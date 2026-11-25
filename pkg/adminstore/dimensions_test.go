@@ -467,11 +467,11 @@ func TestStoreDimensionalComponents_IdenticalReplayDedups(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[:1]
 	var insertSQL, identityArgs = "", []any(nil)
 	tx := &policyTxDouble{
-		execFn: func(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+		execFn: func(ctx context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 			if sql != dimensionaIsolationExec {
 				insertSQL = sql
 			}
-			return dimensionalIdentitySkip(context.Background(), sql)
+			return dimensionalIdentitySkip(ctx, sql)
 		},
 		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
 			require.Contains(t, sql, "FROM dimensional_components", "the skip classifies through the identity SELECT")
@@ -758,7 +758,7 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 			require.False(t, tx.committed)
 			require.Equal(t, scope, candidateArgs)
 			_, updates := partitionDimensionalExecs(tx)
-			require.Len(t, updates, 0, "a rejected correction binds nothing")
+			require.Empty(t, updates, "a rejected correction binds nothing")
 		})
 	}
 }
@@ -808,7 +808,7 @@ func TestStoreDimensionalComponents_CorrectionPairGateRejects(t *testing.T) {
 			require.False(t, tx.committed)
 			inserts, updates := partitionDimensionalExecs(tx)
 			require.Len(t, inserts, 1, "the insert happened before the verdict")
-			require.Len(t, updates, 0, "a rejected pair never binds lineage")
+			require.Empty(t, updates, "a rejected pair never binds lineage")
 		})
 	}
 }
@@ -822,11 +822,11 @@ func TestStoreDimensionalComponents_CorrectionPairGateRejects(t *testing.T) {
 func TestStoreDimensionalComponents_LineageBindIsChecked(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[3:4]
 	tx := &policyTxDouble{
-		execFn: func(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+		execFn: func(ctx context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 			if strings.Contains(sql, "SET corrects_event_id") {
 				return pgconn.NewCommandTag("UPDATE 0"), nil
 			}
-			return dimensionalFreshInsert(context.Background(), sql)
+			return dimensionalFreshInsert(ctx, sql)
 		},
 		queryRowFn: func(_ context.Context, sql string, _ ...any) pgx.Row {
 			require.Contains(t, sql, "count(*), min(event_id), min(meter), min(unit)")

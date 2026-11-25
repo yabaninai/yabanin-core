@@ -382,17 +382,17 @@ func (e *DimensionalReplayConflictError) Error() string {
 type DimensionalCorrectionTargetReason string
 
 const (
-	// CorrectionTargetMissing: no stored component carries the referenced
-	// component_id anywhere in the org scope.
+	// CorrectionTargetMissing means no stored component carries the
+	// referenced component_id anywhere in the org scope.
 	CorrectionTargetMissing DimensionalCorrectionTargetReason = "missing"
-	// CorrectionTargetAmbiguous: the referenced component_id matches more
-	// than one stored component in the correction's own tenant.
+	// CorrectionTargetAmbiguous means the referenced component_id matches
+	// more than one stored component in the correction's own tenant.
 	CorrectionTargetAmbiguous DimensionalCorrectionTargetReason = "ambiguous"
-	// CorrectionTargetCrossTenant: the referenced component_id exists in the
-	// org scope but only under another tenant; corrections never cross
-	// tenants.
+	// CorrectionTargetCrossTenant means the referenced component_id exists
+	// in the org scope but only under another tenant; corrections never
+	// cross tenants.
 	CorrectionTargetCrossTenant DimensionalCorrectionTargetReason = "cross-tenant"
-	// CorrectionTargetInvalidPair: exactly one same-tenant predecessor
+	// CorrectionTargetInvalidPair means exactly one same-tenant predecessor
 	// exists, but the correction pair violates the value-binding contract
 	// (dimensions.BindCorrection): the event_id must differ and meter and
 	// unit must match.

@@ -957,7 +957,7 @@ func TestDimensionalComponents_CorrectionLineage_Integration(t *testing.T) {
 		require.ErrorAs(t, err, &target)
 		require.Equal(t, want, target.Reason)
 		require.Equal(t, "comp-co2-prior", target.CorrectsComponentID)
-		require.EqualValues(t, wantMatches, target.Matches)
+		require.Equal(t, wantMatches, target.Matches)
 		require.Equal(t, before, dimensionalCount(t, ctx, pool, orgA, tenant),
 			"the rejected correction changed nothing")
 		require.Zero(t, countFor("comp-co2-unknown"), "the rejected correction persisted nothing")
@@ -1172,7 +1172,7 @@ func assertSnapshotWindowMutantBinds(t *testing.T, ctx context.Context, pool *pg
 	// connection already returned to the pool — the use-after-release
 	// puddle panic the first real-database run hit.
 	t.Cleanup(func() {
-		_, _ = holdConn.Exec(context.Background(), "ROLLBACK")
+		_, _ = holdConn.Exec(context.WithoutCancel(ctx), "ROLLBACK")
 		holdConn.Release()
 	})
 	dimensionalHoldUncommittedCandidate(t, ctx, holdConn, orgID, tenantID, "evt-frozen-0d")
@@ -1254,7 +1254,7 @@ func TestDimensionalComponents_LineageSnapshotWindow_Integration(t *testing.T) {
 	holdConn, err := pool.Acquire(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = holdConn.Exec(context.Background(), "ROLLBACK")
+		_, _ = holdConn.Exec(context.WithoutCancel(ctx), "ROLLBACK")
 		holdConn.Release()
 	})
 	dimensionalHoldUncommittedCandidate(t, ctx, holdConn, orgB, tenant, "evt-frozen-0d")
