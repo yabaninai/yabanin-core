@@ -1282,16 +1282,21 @@ func fam01Hop03(t *testing.T) {
 // is one JudgeChat round trip with literal expected effects — the caller
 // error, exactly one RequestID-matched request.completed event with its
 // termination, wire status and zero spend — and each episode releases
-// its shared-loop hop inline per the shared-fuzz-t contract.
+// its shared-loop hop inline per the shared-fuzz-t contract. The settle
+// provider fallback (a target with no provider name priced as literal
+// "openai") and the nil-store terminal commit on an admitted identity
+// are exercised directly on the helper contracts JudgeChat structurally
+// shadows.
 //
 // Structural caps reported to the record: the nil-store arm of
-// commitHopTerminal is shadowed by the failed durable start (through
-// JudgeChat the store is always wired before dispatch), and the
-// releaseUndispatched structural sentinel is exercised directly on a
-// zero client — JudgeChat's never-dispatched path still always carries
-// its callErr, so the fallback stays unreachable through the transport;
-// the enforce-mode never-dispatched release with a live reservation
-// lives in fam01Hop03 (h) behind Docker.
+// commitHopTerminal is exercised directly on an admitted identity —
+// through JudgeChat the store is always wired before dispatch, so the
+// arm stays unreachable there — and the releaseUndispatched structural
+// sentinel is exercised directly on a zero client; JudgeChat's
+// never-dispatched path still always carries its callErr, so the
+// fallback stays unreachable through the transport, and the enforce-mode
+// never-dispatched release with a live reservation lives in fam01Hop03
+// (h) behind Docker.
 func fam01Hop04(t *testing.T) {
 	t.Helper()
 
@@ -1611,11 +1616,56 @@ func fam01Hop04(t *testing.T) {
 	// on a zero client: JudgeChat's never-dispatched path always carries
 	// its callErr, so this validates the helper's separately documented
 	// fallback (a transport reporting success without dispatching), not a
-	// wire path. The nil reservation must skip settlement — a broken nil
-	// guard would call Finalize on the nil admission and panic — and the
-	// zero client leaves no event, upstream or admission trace.
+	// wire path.
 	sentinel := (&budgetedJudgeClient{}).releaseUndispatched(nil, nil)
 	require.EqualError(t, sentinel, "judge hop never dispatched")
+
+	// 18. The settle provider fallback: a target with no provider name is
+	// priced as literal "openai" before ComputeCost. The event fact is
+	// pinned against an independently computed openai quote — positive,
+	// while the same usage under an unnamed provider prices exactly zero,
+	// so the equality proves the fallback fired. Nil reservation and a
+	// request context without a workload label keep the call free of
+	// Finalize and workload charges; the hop settles completed with
+	// exactly one event and no error.
+	events18, restore18 := fam01CaptureEvents(t)
+	usage18 := provider.Usage{PromptTokens: 111, CompletionTokens: 37}
+	target18 := llmjudge.Target{Model: "gpt-4o-mini"}
+	expected18 := provider.ComputeCost(usage18, "openai", "gpt-4o-mini")
+	require.Positive(t, expected18.EstimatedCostUSD, "the fixture must price positive under the openai name")
+	require.Zero(t, provider.ComputeCost(usage18, "", "gpt-4o-mini").EstimatedCostUSD,
+		"an unnamed provider would price exactly zero: the equality below proves the fallback")
+	client18 := &budgetedJudgeClient{log: judgeHopLogger(t), now: time.Now}
+	err = client18.settle(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-prov")),
+		judgeHopRequest("gpt-4o-mini"), target18, time.Now(), usage18, http.StatusOK, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, fam01CountEvents(events18(), "request.completed", "fam01-hop4-prov"))
+	ev18 := fam01FindEventFor(events18(), "request.completed", "fam01-hop4-prov")
+	require.NotNil(t, ev18)
+	require.Equal(t, expected18.EstimatedCostUSD, ev18.EstimatedCostUSD,
+		"the settled cost must be the openai-quoted value, not the unnamed zero")
+	require.Equal(t, string(budget.TerminationCompleted), ev18.Termination, "a settled success completes")
+	require.Empty(t, ev18.Error)
+	require.Empty(t, ev18.Reservations, "a nil reservation publishes no reserve tuples")
+	restore18()
+
+	// 19. The nil-store terminal commit on an ADMITTED identity fails
+	// closed: the wrapped ErrInvocationStoreUnavailable names the exact
+	// invocation, the event stays unstamped and nothing publishes.
+	events19, restore19 := fam01CaptureEvents(t)
+	h19 := newInvocationIdentity("org-judge", "fam01-hop4-nostore", "sess", "key", "skey", "gpt-4o-mini")
+	require.NoError(t, h19.beginPaidDispatch(context.Background(), &fakeInvocationStore{}, invocationKindJudge))
+	require.True(t, h19.Admitted(), "the fixture must start from an admitted identity")
+	client19 := &budgetedJudgeClient{log: judgeHopLogger(t), now: time.Now}
+	ev19 := &eventpub.Event{}
+	err = client19.commitHopTerminal(context.Background(), h19, ev19)
+	require.ErrorIs(t, err, ErrInvocationStoreUnavailable)
+	require.Contains(t, err.Error(), "admitted invocation")
+	require.Contains(t, err.Error(), h19.ID(), "the wrap must name the exact invocation")
+	require.Contains(t, err.Error(), "nil store")
+	require.Zero(t, ev19.TS, "the nil store returns before the terminal stamp")
+	require.Nil(t, fam01FindEvent(events19(), "request.completed"), "a failed commit publishes nothing")
+	restore19()
 }
 
 // --- generated contract: varying-input oracles (hermetic, no Docker) ---
