@@ -19,6 +19,11 @@
 //     HOP-01..04    pkg/gateway/agent_hop_budget.go   (hop guards, settle
 //     oracles, §5 admission matrix off/shadow/enforce, dispatch-local
 //     failures, wire read/translate arms, terminal commit ladder)
+//     NATIVE-01     pkg/gateway/messages_native_toolgate.go (native
+//     Messages JSON tool gate: byte identity, envelope tolerance,
+//     denied/args-denied tool_use removal with the per-tool metric,
+//     the all-denied stop repair and its non-string no-op, the
+//     survivor rule, the absent-input empty-document guard)
 //
 //   - Generated contract: every other payload — the empty one included,
 //     a real boundary whose expected behavior the ADMIN arm computes
@@ -74,6 +79,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
@@ -84,6 +90,7 @@ import (
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/labels"
+	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/money"
 	"github.com/reireirei/yabanin/pkg/pipeline"
 	"github.com/reireirei/yabanin/pkg/pipeline/llmjudge"
@@ -94,11 +101,13 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/router"
 	"github.com/reireirei/yabanin/pkg/testdb"
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// FuzzGatewayFamily01 dispatches the seventeen frozen one-byte registry seeds
-// 0x01..0x11 (ADMIN-01..04, ADMIT-01..09, HOP-01..04 in order) and routes
+// FuzzGatewayFamily01 dispatches the eighteen frozen one-byte registry seeds
+// 0x01..0x12 (ADMIN-01..04, ADMIT-01..09, HOP-01..04, NATIVE-01 in order)
+// and routes
 // every other payload — including the empty one — into the generated
 // contract fam01Generated. The empty input is not skipped: the ADMIN arm
 // independently expects the empty bootstrap password to be refused, and the
@@ -113,10 +122,11 @@ var fam01Registry = map[byte]func(*testing.T){
 	12: fam01Admit05, 13: fam01Admit06, 14: fam01Admit07,
 	15: fam01Admit08, 16: fam01Admit09,
 	17: fam01Hop04,
+	18: fam01Native01,
 }
 
 func FuzzGatewayFamily01(f *testing.F) {
-	for i := byte(1); i <= 17; i++ {
+	for i := byte(1); i <= 18; i++ {
 		f.Add([]byte{i})
 	}
 	f.Add([]byte("custard-model-42"))
@@ -1666,6 +1676,141 @@ func fam01Hop04(t *testing.T) {
 	require.Zero(t, ev19.TS, "the nil store returns before the terminal stamp")
 	require.Nil(t, fam01FindEvent(events19(), "request.completed"), "a failed commit publishes nothing")
 	restore19()
+}
+
+// --- NATIVE-01: native Messages JSON tool gate (hermetic) -------------
+
+// fam01Native01 drives the TOOL-02 native JSON gate directly with
+// literal bodies (no HTTP stand — the SSE surface is a separate record):
+// gateNativeToolUseJSON for byte identity, envelope tolerance and the
+// exact re-marshaled strip results, nativeBlockAllowed for the per-block
+// drop/name/isTool decisions, nativeStopReason for the finish reader.
+// Every rewritten case pins the expected bytes independently as a
+// literal: the gate re-marshals the envelope map, so members come out
+// sorted and every surviving member and block is the raw byte-verbatim
+// JSON the input carried.
+//
+// Marshal-fallback caps reported to the record: the json.Marshal error
+// arms of gateNativeToolUseJSON (kept-list and envelope) are not
+// constructible — every kept block and every envelope member originates
+// from a successful json.Unmarshal of the same input bytes, so both
+// marshals always succeed; the arms are defense-in-depth only.
+func fam01Native01(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+
+	// 1. No policy engine wired: the gate is a byte-identity no-op.
+	reply := `{"id":"n1","type":"message","content":[{"type":"tool_use","id":"t1","name":"bash","input":{}}],"stop_reason":"tool_use"}`
+	got, denied := (&gateway{}).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Nil(t, denied)
+	require.Equal(t, reply, string(got), "no policy engine: byte identity")
+
+	// 2. Gates live, the body is not a shaped message envelope: not JSON
+	//    at all, a bare array, a missing content member, a non-array
+	//    content member, an empty content array — every one passes
+	//    through byte-identical with no denial.
+	policies := []toolpolicy.Policy{denyTool("bash")}
+	for _, broken := range []string{
+		`totally not json`,
+		`[]`,
+		`{"id":"n2c"}`,
+		`{"content":"just text"}`,
+		`{"content":[]}`,
+	} {
+		got, denied = gateWith(policies...).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(broken))
+		require.Empty(t, denied, "an unshaped envelope denies nothing")
+		require.Equal(t, broken, string(got), "an unshaped envelope passes untouched")
+	}
+
+	// 3. A content block that is not a JSON object: nativeBlockAllowed
+	//    cannot parse it into a block head, so it passes (no drop, no
+	//    name, not a tool) and the reply keeps byte identity.
+	drop, name, isTool := gateWith(policies...).nativeBlockAllowed(ctx, "org-1", "*", json.RawMessage(`42`))
+	require.False(t, drop)
+	require.Empty(t, name)
+	require.False(t, isTool)
+	reply = `{"id":"n3","type":"message","content":[42],"stop_reason":"end_turn"}`
+	got, denied = gateWith(policies...).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Empty(t, denied)
+	require.Equal(t, reply, string(got), "a non-object content block passes untouched")
+
+	// 4. A nameless tool_use declaration fails closed: dropped without a
+	//    metric name (the gate-level denial list stays empty), and with
+	//    every call removed a stranded tool_use finish rewrites.
+	drop, name, isTool = gateWith(policies...).nativeBlockAllowed(ctx, "org-1", "*",
+		json.RawMessage(`{"type":"tool_use","id":"t4","name":"","input":{}}`))
+	require.True(t, drop, "a nameless tool_use is an ambiguous declaration")
+	require.Empty(t, name, "a nameless denial carries no metric name")
+	require.True(t, isTool)
+	reply = `{"id":"n4","type":"message","content":[{"type":"tool_use","id":"t4","name":"","input":{}}],"stop_reason":"tool_use"}`
+	got, denied = gateWith(policies...).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Empty(t, denied)
+	require.Equal(t, `{"content":[],"id":"n4","stop_reason":"end_turn","type":"message"}`,
+		string(got), "the nameless declaration is stripped and the finish rewrites")
+
+	// 5. An allowed named tool_use with NO input member: the guard sees
+	//    the canonical empty document; nothing is dropped.
+	drop, name, isTool = gateWith(denyTool("shell")).nativeBlockAllowed(ctx, "org-1", "*",
+		json.RawMessage(`{"type":"tool_use","id":"t5","name":"bash"}`))
+	require.False(t, drop)
+	require.Equal(t, "bash", name)
+	require.True(t, isTool)
+	reply = `{"id":"n5","type":"message","content":[{"type":"tool_use","id":"t5","name":"bash"}],"stop_reason":"tool_use"}`
+	got, denied = gateWith(denyTool("shell")).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Empty(t, denied)
+	require.Equal(t, reply, string(got), "an allowed absent-input tool_use passes untouched")
+
+	// 6. A denied named tool_use: dropped under its name, counted once
+	//    per tool, and the all-denied tool_use finish rewrites to
+	//    end_turn. Expected bytes: surviving members verbatim, members
+	//    sorted by the envelope re-marshal.
+	reply = `{"id":"n6","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"text","text":"working"},{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
+	deniedBefore := testutil.ToFloat64(metrics.ToolPolicyDeniedTotal.WithLabelValues("org-1", "bash"))
+	got, denied = gateWith(denyTool("bash")).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.ToolPolicyDeniedTotal.WithLabelValues("org-1", "bash"))-deniedBefore,
+		"the denied tool name counts exactly once")
+	require.Equal(t, []string{"bash"}, denied)
+	require.Equal(t,
+		`{"content":[{"type":"text","text":"working"}],"id":"n6","model":"claude-upstream","role":"assistant","stop_reason":"end_turn","type":"message","usage":{"input_tokens":3,"output_tokens":4}}`,
+		string(got), "the denied block is stripped and the stranded finish rewrites")
+
+	// 7. A declared-args guard denial (allow row with deny_regex): the
+	//    matched call is dropped exactly like a deny row, under its name.
+	argsPolicies := []toolpolicy.Policy{sseArgsDenyRow("calculator", "SECRET-TOKEN")}
+	drop, name, isTool = gateWith(argsPolicies...).nativeBlockAllowed(ctx, "org-1", "*",
+		json.RawMessage(`{"type":"tool_use","id":"t7","name":"calculator","input":{"expr":"SECRET-TOKEN-123 + 1"}}`))
+	require.True(t, drop)
+	require.Equal(t, "calculator", name)
+	require.True(t, isTool)
+	reply = `{"id":"n7","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"tool_use","id":"toolu_9","name":"calculator","input":{"expr":"SECRET-TOKEN-123 + 1"}}],"stop_reason":"tool_use"}`
+	got, denied = gateWith(argsPolicies...).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Equal(t, []string{"calculator"}, denied)
+	require.Equal(t,
+		`{"content":[],"id":"n7","model":"claude-upstream","role":"assistant","stop_reason":"end_turn","type":"message"}`,
+		string(got), "an args-guard denial strips the call and rewrites the finish")
+
+	// 8. A NON-STRING stop_reason: nativeStopReason refuses it, so the
+	//    all-denied repair leaves the raw member untouched.
+	reason, ok := nativeStopReason(json.RawMessage(`42`))
+	require.False(t, ok, "a non-string stop_reason is not readable")
+	require.Empty(t, reason)
+	reason, ok = nativeStopReason(json.RawMessage(`"tool_use"`))
+	require.True(t, ok)
+	require.Equal(t, "tool_use", reason)
+	reply = `{"id":"n8","type":"message","content":[{"type":"tool_use","name":"bash","input":{}}],"stop_reason":42}`
+	got, denied = gateWith(policies...).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Equal(t, []string{"bash"}, denied)
+	require.Equal(t, `{"content":[],"id":"n8","stop_reason":42,"type":"message"}`,
+		string(got), "a non-string stop_reason is not rewritten")
+
+	// 9. Mixed allowed + denied: the allowed call survives verbatim and
+	//    a survivor keeps the loop alive — the finish stays tool_use.
+	reply = `{"id":"n9","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"tool_use","id":"t1","name":"bash","input":{}},{"type":"tool_use","id":"t2","name":"calculator","input":{"expr":"2+2"}}],"stop_reason":"tool_use"}`
+	got, denied = gateWith(denyTool("bash")).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Equal(t, []string{"bash"}, denied)
+	require.Equal(t,
+		`{"content":[{"type":"tool_use","id":"t2","name":"calculator","input":{"expr":"2+2"}}],"id":"n9","model":"claude-upstream","role":"assistant","stop_reason":"tool_use","type":"message"}`,
+		string(got), "a survivor keeps its call and the original tool_use finish")
 }
 
 // --- generated contract: varying-input oracles (hermetic, no Docker) ---
