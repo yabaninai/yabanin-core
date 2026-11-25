@@ -1287,10 +1287,11 @@ func fam01Hop03(t *testing.T) {
 // Structural caps reported to the record: the nil-store arm of
 // commitHopTerminal is shadowed by the failed durable start (through
 // JudgeChat the store is always wired before dispatch), and the
-// releaseUndispatched structural sentinel never fires because a
-// never-dispatched hop always carries its callErr; the enforce-mode
-// never-dispatched release with a live reservation lives in fam01Hop03
-// (h) behind Docker.
+// releaseUndispatched structural sentinel is exercised directly on a
+// zero client — JudgeChat's never-dispatched path still always carries
+// its callErr, so the fallback stays unreachable through the transport;
+// the enforce-mode never-dispatched release with a live reservation
+// lives in fam01Hop03 (h) behind Docker.
 func fam01Hop04(t *testing.T) {
 	t.Helper()
 
@@ -1605,6 +1606,16 @@ func fam01Hop04(t *testing.T) {
 
 	// 16. Nil meta carries no team scope.
 	require.Equal(t, "", hopTeamScope(nil))
+
+	// 17. The releaseUndispatched defensive sentinel, exercised directly
+	// on a zero client: JudgeChat's never-dispatched path always carries
+	// its callErr, so this validates the helper's separately documented
+	// fallback (a transport reporting success without dispatching), not a
+	// wire path. The nil reservation must skip settlement — a broken nil
+	// guard would call Finalize on the nil admission and panic — and the
+	// zero client leaves no event, upstream or admission trace.
+	sentinel := (&budgetedJudgeClient{}).releaseUndispatched(nil, nil)
+	require.EqualError(t, sentinel, "judge hop never dispatched")
 }
 
 // --- generated contract: varying-input oracles (hermetic, no Docker) ---
