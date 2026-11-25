@@ -5,8 +5,10 @@ package migrate
 // 0035_dimensional_components lifecycle audit on a disposable database
 // (Docker/testcontainers, same gate as TestRun_UpDownUpCycle):
 //   - the up applies cleanly on a fresh install and creates the table with
-//     its FORCE RLS posture and closed-set CHECKs,
-//   - the down (to 0034) is the structural reverse and drops the table,
+//     its FORCE RLS posture and closed-set CHECKs (the install runs through
+//     the later 0036 index migration and lands at the 0036 head),
+//   - the down (to 0034) is the structural reverse: it removes the 0036
+//     lineage index on the way and drops the table,
 //   - re-upgrading restores it, and a pre-existing request_logs row — the
 //     monetary read contract — survives the whole cycle bit-for-bit via the
 //     row_to_json snapshot (created_at/updated_at included).
@@ -52,10 +54,10 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 	t.Cleanup(func() { waitPool.Close() })
 	waitForDBReady(t, ctx, waitPool)
 
-	// Fresh install: the full set including 0035 applies.
+	// Fresh install: the full set including 0036 applies.
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 35, up1.Version, "the fresh install must land at the 0035 head")
+	require.EqualValues(t, 36, up1.Version, "the fresh install must land at the 0036 head")
 	requireTableExists(t, connStr, "dimensional_components")
 
 	// Seed: one dimensional row and one monetary request_logs row (with an
@@ -83,11 +85,11 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 		 WHERE rl.request_id = 'req-cycle'`).Scan(&moneyRowAfterDown))
 	require.Equal(t, moneyRow, moneyRowAfterDown, "request_logs must survive the 0035 down unchanged")
 
-	// Re-upgrade to 0035: the table is back (empty), the money row is still
-	// bit-for-bit identical — created_at/updated_at untouched.
+	// Re-upgrade to the 0036 head: the table is back (empty), the money row
+	// is still bit-for-bit identical — created_at/updated_at untouched.
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 35, up2.Version)
+	require.EqualValues(t, 36, up2.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 	var dimCount int64
 	require.NoError(t, p.QueryRow(ctx,
