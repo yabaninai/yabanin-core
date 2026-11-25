@@ -6,9 +6,10 @@ package migrate
 // (Docker/testcontainers, same gate as TestRun_UpDownUpCycle):
 //   - the up applies cleanly on a fresh install and creates the table with
 //     its FORCE RLS posture and closed-set CHECKs (the install runs through
-//     the later 0036 index migration and lands at the 0036 head),
+//     the later 0036 lineage migration and lands at the 0036 head),
 //   - the down (to 0034) is the structural reverse: it removes the 0036
-//     lineage index on the way and drops the table,
+//     lineage structure (binding column and lookup index) on the way and
+//     drops the table,
 //   - re-upgrading restores it, and a pre-existing request_logs row — the
 //     monetary read contract — survives the whole cycle bit-for-bit via the
 //     row_to_json snapshot (created_at/updated_at included).

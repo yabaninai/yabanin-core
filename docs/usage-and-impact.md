@@ -105,9 +105,17 @@ differs in any field is a typed conflict that names the first differing
 field and never stores as an update; stored rows are immutable, and the
 `INSERT ... ON CONFLICT ... DO NOTHING` arbiter keeps concurrent duplicate
 deliveries at exactly one row. A fresh corrected component must reference a
-predecessor that resolves to exactly one stored row in its own tenant:
-missing, ambiguous and cross-tenant references are typed rejections that
-persist nothing, so correction chains stay explicit and append-only.
+predecessor that resolves to exactly one stored row in its own tenant that
+also matches the value-binding pair contract (its event id differs; meter
+and unit agree): missing, ambiguous, cross-tenant and pair-incompatible
+references are typed rejections that persist nothing, so correction chains
+stay explicit and append-only. On acceptance the store binds the resolved
+predecessor's event id on the stored row (`corrects_event_id`, migration
+0036): lineage is decided once at admission, a replay's dedup verdict rides
+that stored binding — later predecessors with the same component id cannot
+orphan or re-point an accepted correction, and a replay never re-resolves —
+while a row whose reference could not be resolved (ambiguous legacy data)
+refuses its exact replay fail-closed instead of guessing lineage.
 
 Limitation: persistence semantics only. Nothing writes these components
 yet — there is no gateway ingestion, no correction lineage application in

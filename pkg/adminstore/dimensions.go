@@ -55,11 +55,22 @@ package adminstore
 //
 // Correction lineage policy (CM-00-03): a corrected component must reference
 // a predecessor that resolves to exactly one stored row in its own tenant
-// inside the org scope. Missing, ambiguous (the referenced component_id
-// matches several same-tenant rows) and cross-tenant references are typed
-// rejections (DimensionalCorrectionTargetError); a rejected lineage fails
-// inside the insert's transaction, so the whole batch rolls back.
-// Predecessor rows are never updated or deleted — lineage is append-only.
+// inside the org scope, and the pair must be compatible (the correction's
+// event_id differs from the predecessor's; meter and unit match, the
+// value-binding contract of dimensions.BindCorrection). Missing, ambiguous
+// (the referenced component_id matches several same-tenant rows),
+// cross-tenant and pair-incompatible references are typed rejections
+// (DimensionalCorrectionTargetError); a rejected lineage fails inside the
+// insert's transaction, so the whole batch rolls back. An accepted
+// correction permanently records the resolved predecessor's event_id in
+// corrects_event_id (migration 0036), so the binding survives later
+// same-tenant admissions that make the bare component_id ambiguous —
+// repeated component_ids stay legal, and the stored binding, not a
+// re-resolution, defines what a correction corrects. Rows admitted before
+// that column existed whose reference cannot be resolved to exactly one
+// candidate are replayed fail-closed (DimensionalLegacyCorrectionError):
+// lineage is never guessed. Predecessor rows are never updated or deleted —
+// lineage is append-only.
 
 import (
 	"context"
@@ -281,7 +292,14 @@ type dimensionalComponentCarrier struct {
 	precision           dimensions.Precision
 	lifecycle           dimensions.Lifecycle
 	correctsComponentID string
-	coverage            []string
+	// correctsEventID is resolved storage provenance, not declared payload:
+	// an incoming carrier never carries it (nil), and the replay comparison
+	// deliberately skips it — a deduplicated correction keeps the binding
+	// its original admission stored, no matter how the lineage tree grew
+	// since. NULL means the row's correction reference has no recorded
+	// resolution (legacy rows; replay of such rows fails closed).
+	correctsEventID *string
+	coverage        []string
 }
 
 // dimensionalCarrierFromComponent maps a validated component onto its
@@ -344,7 +362,13 @@ type DimensionalReplayConflictError struct {
 	TenantID    string
 	EventID     string
 	ComponentID string
-	// Field names the first differing immutable field, in carrier order.
+	// Field names the first differing immutable field in the fixed
+	// comparison order: the scalar table (tenant_id, event_id, component_id,
+	// request_id, task_id, meter, unit, source_kind, source_ref, method,
+	// formula, factor_version, boundary, allocation_basis, precision,
+	// lifecycle, corrects_component_id), then the nullable texts (quantity,
+	// bounds_lower, bounds_upper), then the instants (event_time,
+	// effective_time), then coverage_meters.
 	Field string
 }
 
@@ -368,6 +392,11 @@ const (
 	// org scope but only under another tenant; corrections never cross
 	// tenants.
 	CorrectionTargetCrossTenant DimensionalCorrectionTargetReason = "cross-tenant"
+	// CorrectionTargetInvalidPair: exactly one same-tenant predecessor
+	// exists, but the correction pair violates the value-binding contract
+	// (dimensions.BindCorrection): the event_id must differ and meter and
+	// unit must match.
+	CorrectionTargetInvalidPair DimensionalCorrectionTargetReason = "invalid-pair"
 )
 
 // DimensionalCorrectionTargetError rejects a correction whose predecessor
@@ -379,9 +408,10 @@ type DimensionalCorrectionTargetError struct {
 	ComponentID         string
 	CorrectsComponentID string
 	Reason              DimensionalCorrectionTargetReason
-	// Matches is the candidate count that produced the classification: the
-	// same-tenant count for ambiguous, the org-wide other-tenant count for
-	// cross-tenant.
+	// Matches is the same-tenant candidate count for ambiguous. For
+	// cross-tenant it is only the EXISTS bit (1): other tenants' row
+	// cardinality is not this tenant's data and is never disclosed. Missing
+	// and invalid-pair carry 0 and 1 respectively.
 	Matches int64
 }
 
@@ -391,8 +421,11 @@ func (e *DimensionalCorrectionTargetError) Error() string {
 		return fmt.Sprintf("dimensional correction rejected: component %q (tenant %q, event %q) corrects %q, which matches %d stored components in the tenant; the reference is ambiguous and nothing is stored",
 			e.ComponentID, e.TenantID, e.EventID, e.CorrectsComponentID, e.Matches)
 	case CorrectionTargetCrossTenant:
-		return fmt.Sprintf("dimensional correction rejected: component %q (tenant %q, event %q) corrects %q, which exists only under another tenant of this organization (%d candidate rows); corrections never cross tenants and nothing is stored",
-			e.ComponentID, e.TenantID, e.EventID, e.CorrectsComponentID, e.Matches)
+		return fmt.Sprintf("dimensional correction rejected: component %q (tenant %q, event %q) corrects %q, which exists only under another tenant of this organization; corrections never cross tenants and nothing is stored",
+			e.ComponentID, e.TenantID, e.EventID, e.CorrectsComponentID)
+	case CorrectionTargetInvalidPair:
+		return fmt.Sprintf("dimensional correction rejected: component %q (tenant %q, event %q) corrects %q, but the pair is incompatible: a correction must carry a different event_id and the predecessor's meter and unit; nothing is stored",
+			e.ComponentID, e.TenantID, e.EventID, e.CorrectsComponentID)
 	default:
 		return fmt.Sprintf("dimensional correction rejected: component %q (tenant %q, event %q) corrects %q, but no stored component with that component_id exists in the organization scope; corrections append lineage and never invent predecessors",
 			e.ComponentID, e.TenantID, e.EventID, e.CorrectsComponentID)
@@ -403,13 +436,30 @@ func (e *DimensionalCorrectionTargetError) Error() string {
 // delivery identity, in the carrier's field order (the explicit-column
 // compatibility pattern; the org scope is a bound argument, never caller
 // data in the payload).
+// The list ends with corrects_event_id: the replay classifier reads the
+// stored lineage binding (NULL until 0036-style admission bound it) so an
+// unresolvable legacy correction replays fail-closed instead of deduping on
+// an unverifiable reference.
 const dimensionalIdentitySelectSQL = `SELECT tenant_id, event_id, component_id, request_id, task_id,
 	meter, unit, quantity_text, bounds_lower_text, bounds_upper_text,
 	source_kind, source_ref, method, formula, factor_version,
 	event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos,
 	boundary, allocation_basis,
-	precision_kind, lifecycle, corrects_component_id, coverage_meters
+	precision_kind, lifecycle, corrects_component_id, corrects_event_id, coverage_meters
 FROM dimensional_components
+WHERE org_id = $1 AND tenant_id = $2 AND event_id = $3 AND component_id = $4`
+
+// dimensionalLineagePredecessorSQL reads the single same-tenant candidate a
+// correction reference resolved to: its event_id feeds the stored binding,
+// and the pair gate checks the correction against exactly this row.
+const dimensionalLineagePredecessorSQL = `SELECT event_id, meter, unit FROM dimensional_components
+WHERE org_id = $1 AND tenant_id = $2 AND component_id = $3`
+
+// dimensionalLineageBindSQL records the resolved predecessor's event_id on
+// the just-inserted correction row, same transaction: the stored binding —
+// not a live re-resolution — is what the lineage says from now on.
+const dimensionalLineageBindSQL = `UPDATE dimensional_components
+SET corrects_event_id = $5
 WHERE org_id = $1 AND tenant_id = $2 AND event_id = $3 AND component_id = $4`
 
 // dimensionalLineageSameTenantSQL counts the stored candidates a correction
@@ -417,10 +467,14 @@ WHERE org_id = $1 AND tenant_id = $2 AND event_id = $3 AND component_id = $4`
 const dimensionalLineageSameTenantSQL = `SELECT count(*) FROM dimensional_components
 WHERE org_id = $1 AND tenant_id = $2 AND component_id = $3`
 
-// dimensionalLineageOtherTenantSQL counts the same component_id under other
-// tenants of the org scope — the cross-tenant classification input.
-const dimensionalLineageOtherTenantSQL = `SELECT count(*) FROM dimensional_components
-WHERE org_id = $1 AND tenant_id <> $2 AND component_id = $3`
+// dimensionalLineageOtherTenantSQL asks whether the same component_id exists
+// under other tenants of the org scope. It is a plain EXISTS on purpose:
+// the cross-tenant verdict needs existence, and other tenants' row
+// cardinality must never reach this tenant's error.
+const dimensionalLineageOtherTenantSQL = `SELECT EXISTS (
+	SELECT 1 FROM dimensional_components
+	WHERE org_id = $1 AND tenant_id <> $2 AND component_id = $3
+)`
 
 // scanDimensionalCarrier reads one stored row into the comparison carrier;
 // the scan destinations mirror the carrier field order exactly.
@@ -431,7 +485,7 @@ func scanDimensionalCarrier(row pgx.Row) (dimensionalComponentCarrier, error) {
 		&k.sourceKind, &k.sourceRef, &k.method, &k.formula, &k.factorVersion,
 		&k.eventSec, &k.eventNanos, &k.effectiveSec, &k.effectiveNanos,
 		&k.boundary, &k.allocationBasis,
-		&k.precision, &k.lifecycle, &k.correctsComponentID, &k.coverage)
+		&k.precision, &k.lifecycle, &k.correctsComponentID, &k.correctsEventID, &k.coverage)
 	if err != nil {
 		return dimensionalComponentCarrier{}, err
 	}
@@ -440,7 +494,12 @@ func scanDimensionalCarrier(row pgx.Row) (dimensionalComponentCarrier, error) {
 
 // dimensionalCarrierDifference returns the name of the first immutable
 // field whose canonical carrier differs, or "" when the payloads are
-// byte-identical. Coverage compares order-sensitively: the stored text[]
+// byte-identical. The comparison order is the fixed table order named in
+// the DimensionalReplayConflictError.Field contract: scalar fields first
+// (through corrects_component_id), then the nullable texts (quantity,
+// bounds), then the instants, then coverage — source_kind IS compared
+// before quantity. corrects_event_id is resolved provenance and is never
+// compared. Coverage compares order-sensitively: the stored text[]
 // keeps delivery order, and a reordered coverage list is a different
 // payload. Absent (NULL) quantity/bounds carriers only equal absence — nil
 // is unknown, never zero.
@@ -582,8 +641,14 @@ func (s *Store) StoreDimensionalComponents(ctx context.Context, orgID string, co
 //
 //   - the statement inserted (RowsAffected 1): a fresh admission, gated by
 //     the correction-lineage resolution — a correction whose predecessor
-//     does not resolve exactly fails inside this transaction and the whole
-//     batch rolls back.
+//     does not resolve exactly (or whose pair is incompatible) fails inside
+//     this transaction and the whole batch rolls back; a resolvable
+//     correction records its predecessor's event_id on the row in the same
+//     transaction (dimensionalLineageBindSQL). The gate runs strictly after
+//     the arbiter's verdict, so a replayed correction is classified, never
+//     re-resolved — a correction stays bound to the predecessor its
+//     original admission resolved even once later admissions make the bare
+//     component_id ambiguous.
 //   - the statement skipped (RowsAffected 0): the delivery-identity primary
 //     key already holds this identity. The DO NOTHING skip kept the
 //     transaction usable, and a concurrent duplicate serialized on the key
@@ -606,7 +671,18 @@ func storeDimensionalComponent(ctx context.Context, tx auditTx, orgID string, c 
 	if tag.RowsAffected() == 0 {
 		return classifyDimensionalReplay(ctx, tx, orgID, carrier)
 	}
-	return resolveDimensionalCorrectionLineage(ctx, tx, orgID, c)
+	predEvent, err := resolveDimensionalCorrectionLineage(ctx, tx, orgID, c)
+	if err != nil {
+		return err
+	}
+	if predEvent == "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, dimensionalLineageBindSQL,
+		orgID, c.TenantID, c.EventID, c.ComponentID, predEvent); err != nil {
+		return fmt.Errorf("bind resolved lineage of component %q: %w", c.ComponentID, err)
+	}
+	return nil
 }
 
 // classifyDimensionalReplay classifies an identity skip by reading the
@@ -630,51 +706,101 @@ func classifyDimensionalReplay(ctx context.Context, tx auditTx, orgID string, ca
 			Field:       diff,
 		}
 	}
+	// Fail closed for unresolvable legacy corrections: the row predates the
+	// stored binding (corrects_event_id is NULL), so byte-identity of the
+	// declared payload cannot prove what the original admission bound —
+	// replays never re-resolve, and lineage is never guessed. The delivery
+	// is refused loudly instead of deduplicated on an unverifiable
+	// reference; rows with a recorded binding (including everything this
+	// store writes) are unaffected.
+	if stored.correctsComponentID != "" && stored.correctsEventID == nil {
+		return &DimensionalLegacyCorrectionError{
+			TenantID:            carrier.tenantID,
+			EventID:             carrier.eventID,
+			ComponentID:         carrier.componentID,
+			CorrectsComponentID: stored.correctsComponentID,
+		}
+	}
 	return nil // exact replay: deduplicated, nothing written
+}
+
+// DimensionalLegacyCorrectionError refuses the replay of a correction row
+// whose stored lineage binding is missing (a pre-0036 row that 0036's
+// single-candidate backfill could not resolve). The declared payload may be
+// byte-identical, but without the recorded binding the store cannot verify
+// what the original delivery corrected without fabricating lineage — so the
+// replay fails closed rather than deduplicating.
+type DimensionalLegacyCorrectionError struct {
+	TenantID            string
+	EventID             string
+	ComponentID         string
+	CorrectsComponentID string
+}
+
+func (e *DimensionalLegacyCorrectionError) Error() string {
+	return fmt.Sprintf("dimensional replay refused: component %q (tenant %q, event %q) corrects %q, but the stored row predates the recorded lineage binding and the reference no longer resolves to exactly one candidate; the replay fails closed — resolve the legacy lineage out of band, never by re-admitting the payload",
+		e.ComponentID, e.TenantID, e.EventID, e.CorrectsComponentID)
 }
 
 // resolveDimensionalCorrectionLineage gates a FRESH correction insert: the
 // predecessor reference must resolve to exactly one stored component in the
-// correction's own tenant, inside the org scope. Replays never re-resolve —
-// a deduplicated correction keeps its original accepted verdict — and
-// BindCorrection gives every successor its own component id, so explicit
-// chains resolve one predecessor at a time.
-func resolveDimensionalCorrectionLineage(ctx context.Context, tx auditTx, orgID string, c dimensions.Component) error {
+// correction's own tenant, inside the org scope, and the pair must be
+// compatible (different event_id; equal meter and unit — the value-binding
+// contract of dimensions.BindCorrection). It returns the resolved
+// predecessor's event_id for the caller to record as the row's permanent
+// lineage binding; the empty string means the component is not a correction.
+// Replays never re-resolve — a deduplicated correction keeps its original
+// accepted verdict — and BindCorrection gives every successor its own
+// component id, so explicit chains resolve one predecessor at a time.
+// dimensionalCorrectionPairMatches mirrors dimensions.BindCorrection's pair
+// contract at the stored-row level: the correction's event id must differ
+// from its resolved predecessor's, and meter and unit must agree — the
+// value bindings a correction re-asserts on the exact row it supersedes.
+func dimensionalCorrectionPairMatches(c dimensions.Component, predEvent, predMeter, predUnit string) bool {
+	return predEvent != c.EventID && predMeter == c.Meter && predUnit == c.Unit
+}
+
+func resolveDimensionalCorrectionLineage(ctx context.Context, tx auditTx, orgID string, c dimensions.Component) (string, error) {
 	if c.Lifecycle != dimensions.LifecycleCorrected {
-		return nil
+		return "", nil
+	}
+	target := func(reason DimensionalCorrectionTargetReason, matches int64) *DimensionalCorrectionTargetError {
+		return &DimensionalCorrectionTargetError{
+			TenantID: c.TenantID, EventID: c.EventID, ComponentID: c.ComponentID,
+			CorrectsComponentID: c.CorrectsComponentID,
+			Reason:              reason,
+			Matches:             matches,
+		}
 	}
 	var sameTenant int64
 	if err := tx.QueryRow(ctx, dimensionalLineageSameTenantSQL, orgID, c.TenantID, c.CorrectsComponentID).Scan(&sameTenant); err != nil {
-		return fmt.Errorf("resolve correction lineage for component %q: %w", c.ComponentID, err)
+		return "", fmt.Errorf("resolve correction lineage for component %q: %w", c.ComponentID, err)
 	}
-	switch {
-	case sameTenant == 1:
-		return nil
-	case sameTenant > 1:
-		return &DimensionalCorrectionTargetError{
-			TenantID: c.TenantID, EventID: c.EventID, ComponentID: c.ComponentID,
-			CorrectsComponentID: c.CorrectsComponentID,
-			Reason:              CorrectionTargetAmbiguous,
-			Matches:             sameTenant,
+	if sameTenant > 1 {
+		return "", target(CorrectionTargetAmbiguous, sameTenant)
+	}
+	if sameTenant == 1 {
+		// Read exactly the row the reference resolved to: the pair gate and
+		// the stored binding both key THIS predecessor, not the reference.
+		var predEvent, predMeter, predUnit string
+		if err := tx.QueryRow(ctx, dimensionalLineagePredecessorSQL, orgID, c.TenantID, c.CorrectsComponentID).Scan(&predEvent, &predMeter, &predUnit); err != nil {
+			return "", fmt.Errorf("read resolved predecessor of component %q: %w", c.ComponentID, err)
 		}
-	}
-	var otherTenants int64
-	if err := tx.QueryRow(ctx, dimensionalLineageOtherTenantSQL, orgID, c.TenantID, c.CorrectsComponentID).Scan(&otherTenants); err != nil {
-		return fmt.Errorf("resolve correction lineage for component %q: %w", c.ComponentID, err)
-	}
-	if otherTenants > 0 {
-		return &DimensionalCorrectionTargetError{
-			TenantID: c.TenantID, EventID: c.EventID, ComponentID: c.ComponentID,
-			CorrectsComponentID: c.CorrectsComponentID,
-			Reason:              CorrectionTargetCrossTenant,
-			Matches:             otherTenants,
+		if !dimensionalCorrectionPairMatches(c, predEvent, predMeter, predUnit) {
+			return "", target(CorrectionTargetInvalidPair, 1)
 		}
+		return predEvent, nil
 	}
-	return &DimensionalCorrectionTargetError{
-		TenantID: c.TenantID, EventID: c.EventID, ComponentID: c.ComponentID,
-		CorrectsComponentID: c.CorrectsComponentID,
-		Reason:              CorrectionTargetMissing,
+	var otherExists bool
+	if err := tx.QueryRow(ctx, dimensionalLineageOtherTenantSQL, orgID, c.TenantID, c.CorrectsComponentID).Scan(&otherExists); err != nil {
+		return "", fmt.Errorf("resolve correction lineage for component %q: %w", c.ComponentID, err)
 	}
+	if otherExists {
+		// The EXISTS bit only: other tenants' cardinality is not this
+		// tenant's data and stays out of the error.
+		return "", target(CorrectionTargetCrossTenant, 1)
+	}
+	return "", target(CorrectionTargetMissing, 0)
 }
 
 // ListDimensionalComponents returns one page of the requested tenant's

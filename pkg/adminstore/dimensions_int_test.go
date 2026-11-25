@@ -1,7 +1,7 @@
 package adminstore
 
 // DB-gated integration coverage for the CM-00-02 dimensional-component leaf
-// (dimensions.go, migration 0035). Runs against the package's disposable,
+// (dimensions.go, migrations 0035+0036). Runs against the package's disposable,
 // fully migrated Postgres stand: skipped in -short, Docker required outside
 // -short (QG2-B3). Tests serialize on the package mutex (openAdminTestPool).
 //
@@ -44,11 +44,15 @@ package adminstore
 //     admissions of one identity leave exactly one row with the loser
 //     classified against the committed winner.
 //   - CM-00-03 correction lineage (real Postgres): a fresh correction
-//     resolves its predecessor to exactly one same-tenant row — missing,
-//     ambiguous and cross-tenant references are typed rejections that
-//     persist nothing; explicit chains P→C1→C2 resolve one link at a time;
-//     a deduplicated replay never re-resolves, even after the predecessor
-//     row is gone.
+//     resolves its predecessor to exactly one same-tenant row that also
+//     passes the value-binding pair contract (event differs, meter and
+//     unit match) — missing, ambiguous, cross-tenant and pair-incompatible
+//     references are typed rejections that persist nothing. A resolved
+//     correction stores the RESOLVED predecessor event (corrects_event_id,
+//     migration 0036): the binding survives later seeds that would make
+//     the bare reference ambiguous, so a deduplicated replay never
+//     re-resolves, and an exact replay whose stored binding was stripped
+//     (legacy rows) fails closed — it is never re-guessed.
 
 import (
 	"context"
@@ -57,10 +61,12 @@ import (
 	"log/slog"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/dimensions"
 	"github.com/reireirei/yabanin/pkg/testdb"
@@ -97,11 +103,12 @@ func dimensionalCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 	return n
 }
 
-// dimensionalSeedPredecessor persists the corrected fixture component's
-// predecessor (comp-co2-prior, evt-frozen-0, provisional, meter
-// emissions.co2e) by raw SQL — an independent write path, so the store's
-// lineage gate resolves against a row it did not write itself.
-func dimensionalSeedPredecessor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, tenantID string) {
+// dimensionalSeedCandidate persists one predecessor-shaped row by raw SQL —
+// an independent write path, so the store's lineage gate resolves against
+// rows it did not write itself. The quantity stays NULL: unknown precision
+// carries no quantity (the CHECK constraint forbids the combination), the
+// rule the fixtures themselves must honor.
+func dimensionalSeedCandidate(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, tenantID, eventID, meter, unit string) {
 	t.Helper()
 	_, err := pool.Exec(ctx, `
 		INSERT INTO dimensional_components
@@ -109,11 +116,21 @@ func dimensionalSeedPredecessor(t *testing.T, ctx context.Context, pool *pgxpool
 			 quantity_text, source_kind, source_ref, method, factor_version,
 			 event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos,
 			 boundary, precision_kind, lifecycle)
-		VALUES ($1::uuid, $2, 'evt-frozen-0', 'comp-co2-prior', 'req-frozen-0', 'emissions.co2e', 'gCO2e',
-			 '12.5', 'estimate', 'grid-mix', 'factor-lookup', 'ef-v3',
+		VALUES ($1::uuid, $2, $3, 'comp-co2-prior', 'req-frozen-0', $4, $5,
+			 NULL, 'estimate', 'grid-mix', 'factor-lookup', 'ef-v3',
 			 1795515330, 123456789, 1795515330, 123456789,
-			 'allocation', 'unknown', 'provisional')`, orgID, tenantID)
+			 'allocation', 'unknown', 'provisional')`, orgID, tenantID, eventID, meter, unit)
 	require.NoError(t, err)
+}
+
+// dimensionalSeedPredecessor persists the corrected fixture component's
+// predecessor (comp-co2-prior, evt-frozen-0, provisional, meter
+// emissions.co2e, unit gCO2e — a pair-compatible row): an independent
+// write path, so the store's lineage gate resolves against a row it did
+// not write itself.
+func dimensionalSeedPredecessor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, tenantID string) {
+	t.Helper()
+	dimensionalSeedCandidate(t, ctx, pool, orgID, tenantID, "evt-frozen-0", "emissions.co2e", "gCO2e")
 }
 
 // TestDimensionalComponents_FrozenFixtureRoundtrip_Integration: the JSON
@@ -811,11 +828,25 @@ func TestDimensionalComponents_ReplayDedupAndConflict_Integration(t *testing.T) 
 	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, mixed))
 	require.EqualValues(t, 2, dimensionalCount(t, ctx, pool, orgA, tenant), "only the fresh row is added; the replay contributes nothing")
 
-	// The conflicting variant rolls the whole batch back: nothing persists.
-	bad := append(append([]dimensions.Component{}, altered...), fresh...)
+	// The conflicting variant rolls the whole batch back. The truly-new
+	// identity is listed FIRST and the conflicting replay SECOND: a
+	// per-item-commit build would have stored the fresh row, so its
+	// absence — checked by independent SQL — proves the rollback.
+	trulyNew := dimensionalFrozenComponents(t)[4:5] // comp-energy-point, provisional, never stored before
+	bad := append(append([]dimensions.Component{}, trulyNew...), altered...)
 	err = store.StoreDimensionalComponents(ctx, orgA, bad)
+	var batchConflict *DimensionalReplayConflictError
 	require.Error(t, err)
+	require.ErrorAs(t, err, &batchConflict)
+	require.Equal(t, "quantity", batchConflict.Field)
 	require.EqualValues(t, 2, dimensionalCount(t, ctx, pool, orgA, tenant), "a conflicting batch persists nothing")
+	var newCount int64
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM dimensional_components
+		 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-energy-point'`,
+		orgA, tenant).Scan(&newCount))
+	require.Zero(t, newCount, "the fresh row listed before the conflict never landed")
+	require.Equal(t, "0.02", storedQuantity(), "the original payload survives the conflicting batch")
 }
 
 // TestDimensionalComponents_ConcurrentAdmissionSingleRow_Integration: the
@@ -903,8 +934,22 @@ func TestDimensionalComponents_CorrectionLineage_Integration(t *testing.T) {
 	orgA, orgB := dimensionalTestOrgs(t, ctx, pool)
 	tenant := "tenant-frozen"
 	correction := dimensionalFrozenComponents(t)[3:4] // comp-co2-unknown corrects comp-co2-prior
+	countFor := func(componentID string) int64 {
+		t.Helper()
+		var n int64
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM dimensional_components
+			 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = $3`,
+			orgA, tenant, componentID).Scan(&n))
+		return n
+	}
+	// The rollback oracle: the tenant scope already holds seeded candidate
+	// rows, so the check is that the pre-call count is unchanged AND the
+	// rejected correction's own identity stored nothing — those are
+	// different assertions (seeds vs the correction under test).
 	reject := func(want DimensionalCorrectionTargetReason, wantMatches int64) {
 		t.Helper()
+		before := dimensionalCount(t, ctx, pool, orgA, tenant)
 		err := store.StoreDimensionalComponents(ctx, orgA, correction)
 		var target *DimensionalCorrectionTargetError
 		require.Error(t, err)
@@ -912,48 +957,88 @@ func TestDimensionalComponents_CorrectionLineage_Integration(t *testing.T) {
 		require.Equal(t, want, target.Reason)
 		require.Equal(t, "comp-co2-prior", target.CorrectsComponentID)
 		require.EqualValues(t, wantMatches, target.Matches)
-		require.Zero(t, dimensionalCount(t, ctx, pool, orgA, tenant), "the rejected correction persisted nothing")
+		require.Equal(t, before, dimensionalCount(t, ctx, pool, orgA, tenant),
+			"the rejected correction changed nothing")
+		require.Zero(t, countFor("comp-co2-unknown"), "the rejected correction persisted nothing")
+		if want == CorrectionTargetCrossTenant {
+			require.NotContains(t, err.Error(), "candidate rows",
+				"the cross-tenant verdict never discloses other tenants' cardinality")
+		}
 	}
 
 	// Missing: no candidate anywhere in the org scope.
 	reject(CorrectionTargetMissing, 0)
 
 	// Cross-tenant: the predecessor exists, but only under another tenant
-	// of the same org — corrections never cross tenants.
-	dimensionalSeedPredecessor(t, ctx, pool, orgA, "tenant-other")
+	// of the same org — corrections never cross tenants. The verdict rides
+	// an EXISTS probe: Matches is 1, never the other tenants' row count.
+	dimensionalSeedCandidate(t, ctx, pool, orgA, "tenant-other", "evt-frozen-0", "emissions.co2e", "gCO2e")
 	reject(CorrectionTargetCrossTenant, 1)
 
 	// Ambiguous: two same-tenant candidates share the referenced id.
 	for _, evt := range []string{"evt-frozen-0", "evt-frozen-0b"} {
-		_, err := pool.Exec(ctx, `
-			INSERT INTO dimensional_components
-				(org_id, tenant_id, event_id, component_id, request_id, meter, unit,
-				 quantity_text, source_kind, source_ref, method, factor_version,
-				 event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos,
-				 boundary, precision_kind, lifecycle)
-			VALUES ($1::uuid, $2, $3, 'comp-co2-prior', 'req-ambig', 'emissions.co2e', 'gCO2e',
-				 '12.5', 'estimate', 'grid-mix', 'factor-lookup', 'ef-v3',
-				 1795515330, 123456789, 1795515330, 123456789,
-				 'allocation', 'unknown', 'provisional')`, orgA, tenant, evt)
-		require.NoError(t, err)
+		dimensionalSeedCandidate(t, ctx, pool, orgA, tenant, evt, "emissions.co2e", "gCO2e")
 	}
 	reject(CorrectionTargetAmbiguous, 2)
 
-	// Resolution on a fresh org: the seeded predecessor resolves to exactly
-	// one same-tenant candidate, the corrected fixture component stores,
-	// and its successor — its own component id, its own event id — resolves
-	// one link further: the explicit chain P→C1→C2.
+	// Resolution + resolved binding on a fresh org: the seeded predecessor
+	// resolves to exactly one same-tenant candidate, the corrected fixture
+	// component stores, and the store binds the RESOLVED predecessor event
+	// (corrects_event_id) on the stored row — the binding, not just the
+	// reference, is what lineage means from now on.
 	dimensionalSeedPredecessor(t, ctx, pool, orgB, tenant)
 	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, correction),
 		"a resolvable predecessor admits the correction")
 	require.EqualValues(t, 2, dimensionalCount(t, ctx, pool, orgB, tenant))
+	boundEvent := func(componentID string) *string {
+		t.Helper()
+		var bound *string
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT corrects_event_id FROM dimensional_components
+			 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = $3`,
+			orgB, tenant, componentID).Scan(&bound))
+		return bound
+	}
+	require.NotNil(t, boundEvent("comp-co2-unknown"))
+	require.Equal(t, "evt-frozen-0", *boundEvent("comp-co2-unknown"),
+		"the store binds the resolved predecessor event id")
+
+	// The stored binding is stable against later seeds: a second same-tenant
+	// predecessor makes the bare reference ambiguous for everyone else, yet
+	// the already-bound correction still replays as a dedup — the verdict
+	// rides the stored binding, lineage is never re-resolved (a
+	// re-resolving implementation fails here).
+	dimensionalSeedCandidate(t, ctx, pool, orgB, tenant, "evt-frozen-0c", "emissions.co2e", "gCO2e")
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, correction),
+		"the bound correction dedups on its stored verdict despite the now-ambiguous reference")
+	require.EqualValues(t, 3, dimensionalCount(t, ctx, pool, orgB, tenant), "the replay adds nothing")
+
+	// A NEW correction with the same now-ambiguous bare reference is
+	// rejected: a row without a stored binding cannot guess lineage.
+	bare := dimensionalFrozenComponents(t)[3:4]
+	bare[0].ComponentID = "comp-co2-bare"
+	bare[0].EventID = "evt-frozen-bare"
+	err := store.StoreDimensionalComponents(ctx, orgB, bare)
+	var bareTarget *DimensionalCorrectionTargetError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &bareTarget)
+	require.Equal(t, CorrectionTargetAmbiguous, bareTarget.Reason)
+	require.EqualValues(t, 2, bareTarget.Matches)
+	require.EqualValues(t, 3, dimensionalCount(t, ctx, pool, orgB, tenant), "the bare correction persisted nothing")
+
+	// The explicit chain P→C1→C2 stores one link at a time; each link
+	// binds its own resolved predecessor event. The successor — its own
+	// component id, its own event id — resolves one link further.
 	successor := dimensionalFrozenComponents(t)[3:4]
 	successor[0].ComponentID = "comp-co2-v2"
 	successor[0].EventID = "evt-frozen-2"
 	successor[0].CorrectsComponentID = "comp-co2-unknown"
 	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, successor),
 		"each chain link resolves its own predecessor")
-	require.EqualValues(t, 3, dimensionalCount(t, ctx, pool, orgB, tenant))
+	require.EqualValues(t, 4, dimensionalCount(t, ctx, pool, orgB, tenant))
+	require.NotNil(t, boundEvent("comp-co2-v2"))
+	require.Equal(t, "evt-frozen-1", *boundEvent("comp-co2-v2"),
+		"the chain link binds its own predecessor's event id")
 
 	got, total, err := store.ListDimensionalComponents(ctx, orgB, tenant,
 		DimensionalComponentFilters{EventID: "evt-frozen-2"})
@@ -961,15 +1046,102 @@ func TestDimensionalComponents_CorrectionLineage_Integration(t *testing.T) {
 	require.EqualValues(t, 1, total)
 	require.Equal(t, "comp-co2-unknown", got[0].CorrectsComponentID, "the chain link stores the explicit reference")
 
-	// A deduplicated replay never re-resolves: with the predecessor row
-	// deleted underneath it (raw SQL — the store itself never deletes),
-	// the exact correction replay still dedups on its accepted verdict.
+	// Legacy fail-closed on real rows: stripping the stored binding by raw
+	// SQL (a pre-0036 row the single-candidate backfill could not resolve)
+	// leaves the exact replay unverifiable — the store refuses it loudly
+	// instead of re-resolving lineage or deduping silently.
 	_, err = pool.Exec(ctx,
-		`DELETE FROM dimensional_components
-		 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-prior'`,
+		`UPDATE dimensional_components SET corrects_event_id = NULL
+		 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-unknown'`,
 		orgB, tenant)
 	require.NoError(t, err)
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, correction),
-		"the replay classifies as a dedup without consulting lineage")
-	require.EqualValues(t, 2, dimensionalCount(t, ctx, pool, orgB, tenant), "the replay adds nothing")
+	err = store.StoreDimensionalComponents(ctx, orgB, correction)
+	var legacy *DimensionalLegacyCorrectionError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &legacy)
+	require.Equal(t, "tenant-frozen", legacy.TenantID)
+	require.Equal(t, "evt-frozen-1", legacy.EventID)
+	require.Equal(t, "comp-co2-unknown", legacy.ComponentID)
+	require.Equal(t, "comp-co2-prior", legacy.CorrectsComponentID)
+	require.Contains(t, err.Error(), "fails closed")
+	require.EqualValues(t, 4, dimensionalCount(t, ctx, pool, orgB, tenant), "the legacy replay persists nothing")
+}
+
+// TestDimensionalComponents_CorrectionPairGate_Integration: the single
+// same-tenant predecessor must ALSO satisfy the value-binding pair
+// contract (dimensions.BindCorrection): the correction's event_id differs
+// and meter and unit match. Pair-incompatible corrections are typed
+// invalid-pair rejections persisting nothing — enforced in the store path
+// against real rows, not only in BindCorrection's own tests. Each subtest
+// gets a fresh org: a shared scope would turn later seeds into ambiguity,
+// which is a different verdict.
+func TestDimensionalComponents_CorrectionPairGate_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: requires the adminstore database")
+	}
+	pool := openAdminTestPool(t)
+	store := New(pool, slog.New(slog.DiscardHandler), nil)
+	ctx := context.Background()
+	correction := dimensionalFrozenComponents(t)[3:4] // evt-frozen-1, emissions.co2e, gCO2e
+	cases := []struct {
+		name                 string
+		predEvent, predMeter string
+		predUnit             string
+	}{
+		{"same event_id as the correction", "evt-frozen-1", "emissions.co2e", "gCO2e"},
+		{"meter differs from the predecessor", "evt-frozen-0", "usage.cost", "gCO2e"},
+		{"unit differs from the predecessor", "evt-frozen-0", "emissions.co2e", "USD"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			org, _ := dimensionalTestOrgs(t, ctx, pool)
+			tenant := "tenant-frozen"
+			dimensionalSeedCandidate(t, ctx, pool, org, tenant, tc.predEvent, tc.predMeter, tc.predUnit)
+			err := store.StoreDimensionalComponents(ctx, org, correction)
+			var target *DimensionalCorrectionTargetError
+			require.Error(t, err)
+			require.ErrorAs(t, err, &target)
+			require.Equal(t, CorrectionTargetInvalidPair, target.Reason)
+			require.EqualValues(t, 1, target.Matches, "the pair verdict keys the single resolved candidate")
+			require.Equal(t, "comp-co2-prior", target.CorrectsComponentID)
+			require.Contains(t, err.Error(), "pair is incompatible")
+			var n int64
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT count(*) FROM dimensional_components
+				 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-unknown'`,
+				org, tenant).Scan(&n))
+			require.Zero(t, n, "a pair-incompatible correction persisted nothing")
+		})
+	}
+}
+
+// TestDimensionalComponents_KnownRedArbiterMutant_Integration: the intended
+// SQL assertion on the real database — a COMPILED mutant INSERT with the
+// arbiter clause stripped (what a plain-INSERT build would run) collides
+// on the delivery-identity primary key on replay, surfacing the unique-key
+// violation the production protocol prevents.
+func TestDimensionalComponents_KnownRedArbiterMutant_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: requires the adminstore database")
+	}
+	pool := openAdminTestPool(t)
+	ctx := context.Background()
+	orgA, _ := dimensionalTestOrgs(t, ctx, pool)
+	comps := dimensionalFrozenComponents(t)[:1]
+	carrier := dimensionalCarrierFromComponent(comps[0])
+
+	require.Contains(t, dimensionalInsertSQL, "ON CONFLICT ON CONSTRAINT dimensional_components_pkey DO NOTHING")
+	mutantSQL := strings.TrimSpace(strings.Replace(dimensionalInsertSQL,
+		"ON CONFLICT ON CONSTRAINT dimensional_components_pkey DO NOTHING", "", 1))
+	require.NotContains(t, mutantSQL, "ON CONFLICT", "premise: the mutant lost the arbiter")
+	args := dimensionalInsertArgs(orgA, carrier)
+
+	_, err := pool.Exec(ctx, mutantSQL, args...)
+	require.NoError(t, err, "premise: the mutant stores the first admission like production")
+	_, err = pool.Exec(ctx, mutantSQL, args...)
+	require.Error(t, err, "the mutant INSERT collides on replay instead of skipping")
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23505", pgErr.Code,
+		"the collision is the unique-key violation the arbiter clause exists to prevent")
 }

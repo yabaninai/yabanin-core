@@ -278,13 +278,17 @@ func TestStoreDimensionalComponents_RefusesEmptyOrg(t *testing.T) {
 // stays NULL, and the closed-set precision kinds bind as plain text.
 func TestStoreDimensionalComponents_BindsOrgScopeAndCanonicalDecimals(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)
-	var lineageArgs []any
+	var lineageArgs, predecessorArgs []any
 	tx := &policyTxDouble{
 		execFn: dimensionalFreshInsert,
 		// The fixture's one corrected component resolves its predecessor
 		// before the batch commits; the six provisional inserts never do.
 		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
-			require.Contains(t, sql, "count(*)", "a fresh batch only reads lineage candidate counts")
+			if strings.Contains(sql, "SELECT event_id, meter, unit") {
+				predecessorArgs = args
+				return &mockPGXRow{data: [][]interface{}{{"evt-frozen-0", "emissions.co2e", "gCO2e"}}}
+			}
+			require.Contains(t, sql, "count(*)", "a fresh batch only reads lineage candidate counts and its resolved predecessor")
 			lineageArgs = args
 			return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
 		},
@@ -299,8 +303,18 @@ func TestStoreDimensionalComponents_BindsOrgScopeAndCanonicalDecimals(t *testing
 		[]any{"11111111-1111-1111-1111-111111111111", "tenant-frozen", "comp-co2-prior"},
 		lineageArgs,
 		"the lineage count keys the org scope, the correction's tenant and the referenced component id")
+	require.Equal(t,
+		[]any{"11111111-1111-1111-1111-111111111111", "tenant-frozen", "comp-co2-prior"},
+		predecessorArgs,
+		"the pair gate reads exactly the row the reference resolved to")
 
-	inserts := dimensionalInsertExecs(tx)
+	inserts, updates := partitionDimensionalExecs(tx)
+	require.Len(t, updates, 1, "the resolvable correction binds its predecessor once")
+	require.Contains(t, updates[0].sql, "SET corrects_event_id", "the binding UPDATE writes the resolved predecessor identity")
+	require.Equal(t,
+		[]any{"11111111-1111-1111-1111-111111111111", "tenant-frozen", "evt-frozen-1", "comp-co2-unknown", "evt-frozen-0"},
+		updates[0].args,
+		"the stored binding keys the correction's delivery identity and records the resolved predecessor event")
 	require.Len(t, inserts, 6)
 	for i, e := range inserts {
 		require.Contains(t, e.sql, "INSERT INTO dimensional_components", "exec %d", i)
@@ -383,12 +397,19 @@ func (r *dimensionalRowFake) Scan(dest ...any) error {
 // path), in the carrier SELECT's column order. quantity/bounds/coverage
 // parameterize the drift surface; the identity cell names the stored
 // component so the identity-keyed SELECT reads plausibly.
-func dimensionalStoredRowFor(componentID string, quantity, lower, upper *string, precision dimensions.Precision, lifecycle dimensions.Lifecycle, corrects string, coverage []string) []any {
+// dimensionalStoredRowFor builds one fake committed winner in the
+// dimensionalIdentitySelectSQL order (26 columns: the declared payload plus
+// the resolved corrects_event_id binding — an empty string scans as NULL).
+func dimensionalStoredRowFor(componentID string, quantity, lower, upper *string, precision dimensions.Precision, lifecycle dimensions.Lifecycle, corrects string, coverage []string, correctsEvent string) []any {
 	text := func(s *string) any {
 		if s == nil {
 			return nil
 		}
 		return *s
+	}
+	resolved := any(nil)
+	if correctsEvent != "" {
+		resolved = correctsEvent
 	}
 	return []any{
 		"tenant-frozen", "evt-frozen-1", componentID, "req-frozen-1", "",
@@ -396,8 +417,22 @@ func dimensionalStoredRowFor(componentID string, quantity, lower, upper *string,
 		"gateway", "resp-body", "provider-report", "", "tariff-2026-11",
 		strconv.FormatInt(dimensionalFrozenInstant.Unix(), 10), dimensionalFractionNanos(dimensionalFrozenInstant),
 		strconv.FormatInt(dimensionalFrozenInstant.Unix(), 10), dimensionalFractionNanos(dimensionalFrozenInstant),
-		"measurement", "", string(precision), string(lifecycle), corrects, coverage,
+		"measurement", "", string(precision), string(lifecycle), corrects, resolved, coverage,
 	}
+}
+
+// partitionDimensionalExecs splits the recorded execs into the identity
+// INSERTs and the lineage-binding UPDATEs (the fresh-correction flow issues
+// one UPDATE per resolvable corrected component, after its INSERT).
+func partitionDimensionalExecs(tx *policyTxDouble) (inserts, updates []policyExecRecord) {
+	for _, e := range dimensionalInsertExecs(tx) {
+		if strings.Contains(e.sql, "INSERT INTO dimensional_components") {
+			inserts = append(inserts, e)
+			continue
+		}
+		updates = append(updates, e)
+	}
+	return inserts, updates
 }
 
 // dimensionalStoredRowMutate replaces one named cell of a fake stored row;
@@ -449,7 +484,7 @@ func TestStoreDimensionalComponents_IdenticalReplayDedups(t *testing.T) {
 			require.Contains(t, sql, "FROM dimensional_components", "the skip classifies through the identity SELECT")
 			identityArgs = args
 			return &dimensionalRowFake{row: dimensionalStoredRowFor("comp-usd-fee",
-				ptrString("0.02"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", []string{})}
+				ptrString("0.02"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", []string{}, "")}
 		},
 	}
 	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
@@ -487,19 +522,19 @@ func TestStoreDimensionalComponents_ConflictingReplayRejects(t *testing.T) {
 		field  string
 	}{
 		{"quantity drifts",
-			dimensionalStoredRowFor("comp-usd-fee", ptrString("0.03"), lower, upper, precision, lifecycle, "", []string{}), "quantity"},
+			dimensionalStoredRowFor("comp-usd-fee", ptrString("0.03"), lower, upper, precision, lifecycle, "", []string{}, ""), "quantity"},
 		{"quantity presence drifts",
-			dimensionalStoredRowFor("comp-usd-fee", nil, lower, upper, precision, lifecycle, "", []string{}), "quantity"},
+			dimensionalStoredRowFor("comp-usd-fee", nil, lower, upper, precision, lifecycle, "", []string{}, ""), "quantity"},
 		{"absent bounds appear",
-			dimensionalStoredRowFor("comp-usd-fee", quantity, ptrString("0.4"), upper, precision, lifecycle, "", []string{}), "bounds_lower"},
+			dimensionalStoredRowFor("comp-usd-fee", quantity, ptrString("0.4"), upper, precision, lifecycle, "", []string{}, ""), "bounds_lower"},
 		{"meter drifts",
-			dimensionalStoredRowMutate(dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{}), 5, "energy.grid"), "meter"},
+			dimensionalStoredRowMutate(dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{}, ""), 5, "energy.grid"), "meter"},
 		{"factor version drifts",
-			dimensionalStoredRowMutate(dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{}), 14, "tariff-2026-12"), "factor_version"},
+			dimensionalStoredRowMutate(dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{}, ""), 14, "tariff-2026-12"), "factor_version"},
 		{"event fraction drifts",
-			dimensionalStoredRowMutate(dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{}), 16, int32(123456790)), "event_time"},
+			dimensionalStoredRowMutate(dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{}, ""), 16, int32(123456790)), "event_time"},
 		{"coverage appears",
-			dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{"emissions.co2e"}), "coverage_meters"},
+			dimensionalStoredRowFor("comp-usd-fee", quantity, lower, upper, precision, lifecycle, "", []string{"emissions.co2e"}, ""), "coverage_meters"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -619,7 +654,7 @@ func TestStoreDimensionalComponents_ReplayedCorrectionNeverReResolves(t *testing
 		strconv.FormatInt(dimensionalFrozenInstant.Unix(), 10), dimensionalFractionNanos(dimensionalFrozenInstant),
 		strconv.FormatInt(dimensionalFrozenInstant.Unix(), 10), dimensionalFractionNanos(dimensionalFrozenInstant),
 		"allocation", "", "unknown", "corrected", "comp-co2-prior",
-		[]string{"emissions.co2e"},
+		"evt-frozen-0", []string{"emissions.co2e"},
 	}
 	lineageCounts := 0
 	tx := &policyTxDouble{
@@ -653,29 +688,34 @@ func TestStoreDimensionalComponents_ReplayedCorrectionNeverReResolves(t *testing
 func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[3:4]
 	cases := []struct {
-		name         string
-		sameTenant   int64
-		otherTenants int64
-		wantErr      DimensionalCorrectionTargetReason // "" accepts
-		wantMatches  int64
-		wantPhrase   string // the stable phrase the typed message uses for the reason
+		name        string
+		sameTenant  int64
+		predRow     []any // the single candidate the pair gate reads (sameTenant == 1)
+		otherExists bool
+		wantErr     DimensionalCorrectionTargetReason // "" accepts
+		wantMatches int64
+		wantPhrase  string // the stable phrase the typed message uses for the reason
 	}{
-		{"single same-tenant predecessor resolves", 1, 0, "", 0, ""},
-		{"two same-tenant candidates are ambiguous", 2, 0, CorrectionTargetAmbiguous, 2, "is ambiguous"},
-		{"only other-tenant candidates are cross-tenant", 0, 3, CorrectionTargetCrossTenant, 3, "never cross tenants"},
-		{"no candidates anywhere are missing", 0, 0, CorrectionTargetMissing, 0, "never invent predecessors"},
+		{"single same-tenant predecessor resolves", 1, []any{"evt-frozen-0", "emissions.co2e", "gCO2e"}, false, "", 0, ""},
+		{"two same-tenant candidates are ambiguous", 2, nil, false, CorrectionTargetAmbiguous, 2, "is ambiguous"},
+		{"only other-tenant candidates are cross-tenant", 0, nil, true, CorrectionTargetCrossTenant, 1, "never cross tenants"},
+		{"no candidates anywhere are missing", 0, nil, false, CorrectionTargetMissing, 0, "never invent predecessors"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var sameArgs, otherArgs []any
+			var sameArgs, otherArgs, predArgs []any
 			tx := &policyTxDouble{
 				execFn: dimensionalFreshInsert,
 				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
-					require.Contains(t, sql, "count(*)", "lineage resolution counts candidates")
-					if strings.Contains(sql, "tenant_id <> $2") {
+					if strings.Contains(sql, "EXISTS") {
 						otherArgs = args
-						return &mockPGXRow{data: [][]interface{}{{tc.otherTenants}}}
+						return &mockPGXRow{data: [][]interface{}{{tc.otherExists}}}
 					}
+					if strings.Contains(sql, "SELECT event_id, meter, unit") {
+						predArgs = args
+						return &mockPGXRow{data: [][]interface{}{tc.predRow}}
+					}
+					require.Contains(t, sql, "count(*)", "lineage resolution counts the same-tenant candidates")
 					sameArgs = args
 					return &mockPGXRow{data: [][]interface{}{{tc.sameTenant}}}
 				},
@@ -692,7 +732,14 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 				require.True(t, tx.committed)
 				require.False(t, tx.rolledBack)
 				require.Equal(t, scope, sameArgs, "the same-tenant count keys org, tenant and referenced component")
+				require.Equal(t, scope, predArgs, "the pair gate reads exactly the resolved row")
 				require.Nil(t, otherArgs, "a resolved predecessor never probes other tenants")
+				inserts, updates := partitionDimensionalExecs(tx)
+				require.Len(t, inserts, 1)
+				require.Len(t, updates, 1, "the resolvable correction binds its resolved predecessor event")
+				require.Equal(t,
+					[]any{"org-1", "tenant-frozen", "evt-frozen-1", "comp-co2-unknown", "evt-frozen-0"},
+					updates[0].args)
 				return
 			}
 			var target *DimensionalCorrectionTargetError
@@ -705,56 +752,211 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 			require.Equal(t, "comp-co2-unknown", target.ComponentID)
 			require.Equal(t, "comp-co2-prior", target.CorrectsComponentID)
 			require.Contains(t, err.Error(), tc.wantPhrase, "the message names the lineage failure")
+			if tc.wantErr == CorrectionTargetCrossTenant {
+				require.NotContains(t, err.Error(), "candidate rows",
+					"the cross-tenant verdict never discloses other tenants' cardinality")
+			}
 			require.True(t, tx.rolledBack, "an unresolved lineage rolls the whole batch back")
 			require.False(t, tx.committed)
 			require.Equal(t, scope, sameArgs)
+			_, updates := partitionDimensionalExecs(tx)
+			require.Len(t, updates, 0, "a rejected correction binds nothing")
 		})
 	}
 }
 
-// TestKnownRed_ReplayClassifierDetectsSilentDedup: the control variant —
-// the pre-CM-00-03 postures this classifier replaces (silent dedup: every
-// identity collision accepted; in-place update: the existing row wins)
-// both accept a replay whose quantity drifted; the CM-00-03 classifier
-// must name the drift instead.
+// TestStoreDimensionalComponents_CorrectionPairGateRejects: the single
+// same-tenant predecessor must ALSO pass the value-binding pair contract
+// (dimensions.BindCorrection): the correction's event_id differs and meter
+// and unit match. A pair-incompatible correction is a typed rejection and
+// binds nothing — checked through the store path, not BindCorrection alone.
+func TestStoreDimensionalComponents_CorrectionPairGateRejects(t *testing.T) {
+	comps := dimensionalFrozenComponents(t)[3:4] // comp-co2-unknown: evt-frozen-1, emissions.co2e, gCO2e
+	cases := []struct {
+		name    string
+		predRow []any
+	}{
+		{"same event_id as the predecessor", []any{"evt-frozen-1", "emissions.co2e", "gCO2e"}},
+		{"meter differs from the predecessor", []any{"evt-frozen-0", "usage.cost", "gCO2e"}},
+		{"unit differs from the predecessor", []any{"evt-frozen-0", "emissions.co2e", "USD"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := &policyTxDouble{
+				execFn: dimensionalFreshInsert,
+				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+					if strings.Contains(sql, "count(*)") {
+						return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
+					}
+					require.Contains(t, sql, "SELECT event_id, meter, unit")
+					return &mockPGXRow{data: [][]interface{}{tc.predRow}}
+				},
+			}
+			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+				return tx, nil
+			}}, newTestLogger(), nil)
+
+			err := store.StoreDimensionalComponents(context.Background(), "org-1", comps)
+
+			var target *DimensionalCorrectionTargetError
+			require.Error(t, err)
+			require.ErrorAs(t, err, &target)
+			require.Equal(t, CorrectionTargetInvalidPair, target.Reason)
+			require.EqualValues(t, 1, target.Matches, "the pair verdict keys the single resolved candidate")
+			require.Equal(t, "comp-co2-prior", target.CorrectsComponentID)
+			require.Contains(t, err.Error(), "pair is incompatible")
+			require.True(t, tx.rolledBack, "an incompatible pair rolls the whole batch back")
+			require.False(t, tx.committed)
+			inserts, updates := partitionDimensionalExecs(tx)
+			require.Len(t, inserts, 1, "the insert happened before the verdict")
+			require.Len(t, updates, 0, "a rejected pair never binds lineage")
+		})
+	}
+}
+
+// TestStoreDimensionalComponents_LegacyCorrectionReplayFailsClosed: a
+// committed winner whose correction reference has NO recorded resolution
+// (a pre-0036 row the single-candidate backfill could not resolve) refuses
+// its exact replay loudly. Lineage is never guessed, and replays never
+// re-resolve: without the stored binding the dedup verdict is unverifiable.
+func TestStoreDimensionalComponents_LegacyCorrectionReplayFailsClosed(t *testing.T) {
+	comps := dimensionalFrozenComponents(t)[3:4]
+	stored := dimensionalStoredRowFor("comp-co2-unknown", nil, nil, nil,
+		dimensions.PrecisionUnknown, dimensions.LifecycleCorrected, "comp-co2-prior",
+		[]string{"emissions.co2e"}, "") // resolved binding: NULL (legacy)
+	// Reshape the comp-usd-fee-shaped helper row into the corrected fixture
+	// component's exact stored payload, so the incoming replay is
+	// byte-identical and ONLY the missing binding can fail it.
+	stored[5] = "emissions.co2e"
+	stored[6] = "gCO2e"
+	stored[10] = "estimate"
+	stored[11] = "grid-mix"
+	stored[12] = "factor-lookup"
+	stored[14] = ""
+	stored[19] = "allocation"
+	tx := &policyTxDouble{
+		execFn: dimensionalIdentitySkip,
+		queryRowFn: func(_ context.Context, sql string, _ ...any) pgx.Row {
+			require.NotContains(t, sql, "count(*)", "the fail-closed refusal must not re-resolve lineage")
+			require.NotContains(t, sql, "EXISTS")
+			return &dimensionalRowFake{row: stored}
+		},
+	}
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+		return tx, nil
+	}}, newTestLogger(), nil)
+
+	err := store.StoreDimensionalComponents(context.Background(), "org-1", comps)
+
+	var legacy *DimensionalLegacyCorrectionError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &legacy)
+	require.Equal(t, "tenant-frozen", legacy.TenantID)
+	require.Equal(t, "evt-frozen-1", legacy.EventID)
+	require.Equal(t, "comp-co2-unknown", legacy.ComponentID)
+	require.Equal(t, "comp-co2-prior", legacy.CorrectsComponentID)
+	require.Contains(t, err.Error(), "fails closed")
+	require.True(t, tx.rolledBack, "an unverifiable legacy replay never dedups")
+	require.False(t, tx.committed)
+	require.Len(t, dimensionalInsertExecs(tx), 1, "DO NOTHING wrote nothing before the refusal")
+}
+
+// TestKnownRed_ReplayClassifierDetectsSilentDedup: the control variant — a
+// COMPILED isolated mutant of the actual classification flow (same identity
+// SELECT, same carrier scan, the comparison removed: silent dedup) accepts
+// a replay whose quantity drifted, while the production classifier names
+// the drift; and the arbiter-SQL assertion shows the mutant INSERT (the ON
+// CONFLICT clause stripped) loses exactly the property the protocol needs.
 func TestKnownRed_ReplayClassifierDetectsSilentDedup(t *testing.T) {
-	incoming := dimensionalCarrierFromComponent(dimensionalFrozenComponents(t)[0])
+	comps := dimensionalFrozenComponents(t)[:1]
+	incoming := dimensionalCarrierFromComponent(comps[0])
 	stored, err := scanDimensionalCarrier(&dimensionalRowFake{row: dimensionalStoredRowFor("comp-usd-fee",
-		ptrString("0.03"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", []string{})})
+		ptrString("0.03"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", []string{}, "")})
 	require.NoError(t, err)
 	require.NotNil(t, incoming.quantity)
 	require.NotEqual(t, *incoming.quantity, *stored.quantity, "premise: the replayed quantity drifted")
 
-	silentDedup := func(incoming, stored *dimensionalComponentCarrier) string { return "" }
-	inPlaceUpdate := func(incoming, stored *dimensionalComponentCarrier) string { return "" }
-	require.Empty(t, silentDedup(&incoming, &stored), "premise: the silent-dedup posture accepts the drifted replay")
-	require.Empty(t, inPlaceUpdate(&incoming, &stored), "premise: the in-place-update posture accepts the drifted replay")
-	require.Equal(t, "quantity", dimensionalCarrierDifference(&incoming, &stored),
-		"the CM-00-03 classifier must classify what the broken postures accept")
+	// The isolated mutant: a compile-checked copy of the real flow — the
+	// same identity SELECT through the same double, the diff gate deleted.
+	dimensionalSilentDedupMutant := func(ctx context.Context, tx auditTx, orgID string, carrier dimensionalComponentCarrier) error {
+		if _, err := scanDimensionalCarrier(tx.QueryRow(ctx, dimensionalIdentitySelectSQL,
+			orgID, carrier.tenantID, carrier.eventID, carrier.componentID)); err != nil {
+			return err
+		}
+		return nil // the broken posture: every identity collision accepted
+	}
+	tx := &policyTxDouble{
+		queryRowFn: func(context.Context, string, ...any) pgx.Row {
+			return &dimensionalRowFake{row: dimensionalStoredRowFor("comp-usd-fee",
+				ptrString("0.03"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", []string{}, "")}
+		},
+	}
+	require.NoError(t, dimensionalSilentDedupMutant(context.Background(), tx, "org-1", incoming),
+		"premise: the mutant classifier accepts the drifted replay")
+	var conflict *DimensionalReplayConflictError
+	err = classifyDimensionalReplay(context.Background(), tx, "org-1", incoming)
+	require.Error(t, err)
+	require.ErrorAs(t, err, &conflict)
+	require.Equal(t, "quantity", conflict.Field,
+		"the CM-00-03 classifier must classify what the mutant accepts")
+
+	// The intended SQL assertion: the production INSERT carries the arbiter;
+	// the mutant INSERT (clause stripped — what a plain-INSERT build runs)
+	// does not, and a plain-INSERT collision aborts the transaction instead
+	// of leaving it classifiable.
+	require.Contains(t, dimensionalInsertSQL, "ON CONFLICT ON CONSTRAINT dimensional_components_pkey DO NOTHING")
+	dimensionalMutantInsertSQL := strings.TrimSpace(strings.Replace(dimensionalInsertSQL,
+		"ON CONFLICT ON CONSTRAINT dimensional_components_pkey DO NOTHING", "", 1))
+	require.NotEqual(t, dimensionalInsertSQL, dimensionalMutantInsertSQL)
+	require.NotContains(t, dimensionalMutantInsertSQL, "ON CONFLICT")
 }
 
 // TestKnownRed_LineageOracleRejectsPermissiveVariant: the control variant —
-// a resolver that stores any correction whose reference merely resolves
-// SOMEWHERE (or nowhere, trusting a later reconciliation) accepts an orphan
-// correction; the CM-00-03 gate must reject it with the typed reason.
+// a COMPILED isolated mutant resolver (trust-the-reference: binds an
+// unverified predecessor without consulting the store) accepts the orphan
+// correction, while the production gate rejects it with the typed reason;
+// and the tenant-scope SQL assertion shows the leak mutant (tenant filter
+// stripped from the same-tenant probe) fails the scope oracle.
 func TestKnownRed_LineageOracleRejectsPermissiveVariant(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[3:4]
+	probes := 0
 	tx := &policyTxDouble{
 		queryRowFn: func(_ context.Context, sql string, _ ...any) pgx.Row {
+			probes++
+			if strings.Contains(sql, "EXISTS") {
+				return &mockPGXRow{data: [][]interface{}{{false}}}
+			}
 			require.Contains(t, sql, "count(*)", "lineage resolution counts candidates")
 			return &mockPGXRow{data: [][]interface{}{{int64(0)}}}
 		},
 	}
 
-	permissive := func(rejection error) error { return nil } // the trust-the-reference posture
-	require.NoError(t, permissive(nil), "premise: the permissive resolver stores the orphan correction")
+	// The isolated mutant: compile-checked, same signature as the real
+	// resolver, the store consultation deleted.
+	dimensionalPermissiveLineageMutant := func(ctx context.Context, tx auditTx, orgID string, c dimensions.Component) (string, error) {
+		return "evt-unverified", nil // the trust-the-reference posture
+	}
+	bound, mutantErr := dimensionalPermissiveLineageMutant(context.Background(), tx, "org-1", comps[0])
+	require.NoError(t, mutantErr, "premise: the permissive resolver stores the orphan correction")
+	require.Equal(t, "evt-unverified", bound, "premise: the mutant binds an unverified predecessor")
+	require.Zero(t, probes, "premise: the mutant never consults the store")
 
-	err := resolveDimensionalCorrectionLineage(context.Background(), tx, "org-1", comps[0])
+	_, err := resolveDimensionalCorrectionLineage(context.Background(), tx, "org-1", comps[0])
 	var target *DimensionalCorrectionTargetError
 	require.Error(t, err)
 	require.ErrorAs(t, err, &target)
 	require.Equal(t, CorrectionTargetMissing, target.Reason)
 	require.EqualValues(t, 0, target.Matches)
+	require.Equal(t, 2, probes, "the missing verdict probes the same-tenant count, then the cross-tenant EXISTS")
+
+	// The intended SQL assertion: the same-tenant probe keys the tenant
+	// scope; the leak mutant (filter stripped) fails the scope oracle.
+	require.Contains(t, dimensionalLineageSameTenantSQL, "org_id = $1 AND tenant_id = $2 AND component_id = $3")
+	dimensionalMutantSameTenantSQL := strings.Replace(dimensionalLineageSameTenantSQL, " AND tenant_id = $2", "", 1)
+	require.NotContains(t, dimensionalMutantSameTenantSQL, "tenant_id")
+	require.Error(t, dimensionalTenantScopeOracle(dimensionalMutantSameTenantSQL,
+		[]any{"org-1", "tenant-frozen"}, "org-1", "tenant-frozen"),
+		"the tenant-stripped probe must fail the tenant-scope oracle")
 }
 
 // TestListDimensionalComponents_RequiresOrgAndTenant: neither id is
