@@ -174,10 +174,19 @@ func fuzzAudioModeSeeds() []string {
 // every statement-bearing block of audio_transcriptions.go. The model string
 // is a live fuzz input (it flows through resolution, the metadata projection
 // and the rebuild as an arbitrary alias); every other input is fixed per
-// mode so the replay stays deterministic.
+// mode so the replay stays deterministic. The success partition itself is
+// seeded for deterministic replay: happy and langfields each pin the empty
+// refusal, both registry aliases and a distinct in-limit fallback name, so
+// a regression that rewrites every non-empty name to whisper-1 fails on
+// seeds alone.
 func FuzzAudioTranscriptionsSeedScenarios(f *testing.F) {
 	for _, mode := range fuzzAudioModeSeeds() {
 		f.Add(mode, "m")
+	}
+	for _, mode := range []string{"happy", "langfields"} {
+		f.Add(mode, "")
+		f.Add(mode, "tts")
+		f.Add(mode, "fallback-model")
 	}
 
 	f.Fuzz(func(t *testing.T, mode, model string) {
@@ -252,12 +261,17 @@ func FuzzAudioTranscriptionsSeedScenarios(f *testing.F) {
 
 // fuzzAudioHappy: the canonical served path — alias rewritten to the
 // registry name, fields forwarded, the file byte-identical, the upstream
-// JSON answered verbatim with the upstream Content-Type, and the completed
-// event settled zero-cost with no invented tokens.
+// JSON answered verbatim with the upstream Content-Type forwarded (a
+// distinct explicit type, so a handler that hardcodes the default literal
+// fails this oracle; noct owns the empty-header default), and the completed
+// event settled zero-cost with no invented tokens. The fuzz model is
+// partitioned explicitly: empty refused, oversize refused 413, alias
+// domain rewritten, fallback names forwarded unchanged.
 func fuzzAudioHappy(t *testing.T, model string) {
 	wav := audioFixtureBytes(t, "hello.wav")
+	const upstreamCT = "application/json; charset=utf-8"
 	var hits atomic.Int64
-	server, wire := fuzzAudioUpstream(t, "application/json", `{"text":"ok"}`, &hits)
+	server, wire := fuzzAudioUpstream(t, upstreamCT, `{"text":"ok"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
 	read := unitEventCapture(gw)
 
@@ -279,9 +293,28 @@ func fuzzAudioHappy(t *testing.T, model string) {
 		return
 	}
 
+	if len(model) > audioMaxFieldBytes {
+		// Size qualification: a model past the 10 MiB field cap is
+		// refused by the form reader before resolution — 413, zero
+		// arrivals, no event. Without this arm the identity oracle
+		// would claim a 200 for inputs production never serves.
+		body, ct := buildAudioMultipart(t, map[string]string{"model": model, "prompt": "hello there"}, "file", "hello.wav", "audio/wav", wav)
+		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
+		if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "request body too large") {
+			t.Fatalf("oversize model: status %d body %s", rec.Code, rec.Body.String())
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("oversize model reached upstream %d times", hits.Load())
+		}
+		if ev := read(); ev != nil {
+			t.Fatalf("oversize model emitted %+v", ev)
+		}
+		return
+	}
+
 	// Success domain: the stub resolver aliases "m" and "tts" to
-	// whisper-1; any other non-empty name resolves through the fallback
-	// policy and is forwarded unchanged.
+	// whisper-1; any other in-limit non-empty name resolves through the
+	// fallback policy and is forwarded unchanged.
 	wantModel := model
 	if model == "m" || model == "tts" {
 		wantModel = "whisper-1"
@@ -291,8 +324,8 @@ func fuzzAudioHappy(t *testing.T, model string) {
 	if rec.Code != http.StatusOK || rec.Body.String() != `{"text":"ok"}` {
 		t.Fatalf("status %d body %q", rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get("Content-Type") != "application/json" {
-		t.Fatalf("content type %q", rec.Header().Get("Content-Type"))
+	if got := rec.Header().Get("Content-Type"); got != upstreamCT {
+		t.Fatalf("content type %q, want the upstream type forwarded verbatim (%s)", got, upstreamCT)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("upstream arrivals %d", hits.Load())
@@ -327,12 +360,14 @@ func fuzzAudioHappy(t *testing.T, model string) {
 // fuzzAudioLangFields: every optional transcription field survives the
 // stream-parse/rebuild round trip verbatim; only the model value is
 // rewritten, following fuzzAudioHappy's explicit partition (empty name
-// refused 400 with zero arrivals, the alias domain rewritten to the
-// registry name, other non-empty names forwarded unchanged).
+// refused 400 with zero arrivals and NO completed event, oversize names
+// refused 413, the alias domain rewritten to the registry name, other
+// in-limit non-empty names forwarded unchanged).
 func fuzzAudioLangFields(t *testing.T, model string) {
 	var hits atomic.Int64
 	server, wire := fuzzAudioUpstream(t, "application/json", `{"text":"ok"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
+	read := unitEventCapture(gw)
 	fields := map[string]string{
 		"model": model, "language": "en", "prompt": "transcribe",
 		"temperature": "0.2", "response_format": "verbose_json",
@@ -340,12 +375,36 @@ func fuzzAudioLangFields(t *testing.T, model string) {
 	body, ct := fuzzAudioFormBody(t, fields)
 
 	if model == "" {
+		// Independent oracle: readTranscriptionRequest refuses an empty
+		// model name before admission or dispatch — 400, no upstream
+		// arrival, no completed event. The event capture mirrors happy:
+		// a refusal that emitted request.completed would fail here.
 		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model is required") {
 			t.Fatalf("empty model: status %d body %s", rec.Code, rec.Body.String())
 		}
 		if hits.Load() != 0 {
 			t.Fatalf("empty model reached upstream %d times", hits.Load())
+		}
+		if ev := read(); ev != nil {
+			t.Fatalf("empty model emitted %+v", ev)
+		}
+		return
+	}
+
+	if len(model) > audioMaxFieldBytes {
+		// Size qualification mirrors happy: past the 10 MiB field cap the
+		// form reader refuses before resolution — 413, zero arrivals, no
+		// event.
+		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
+		if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "request body too large") {
+			t.Fatalf("oversize model: status %d body %s", rec.Code, rec.Body.String())
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("oversize model reached upstream %d times", hits.Load())
+		}
+		if ev := read(); ev != nil {
+			t.Fatalf("oversize model emitted %+v", ev)
 		}
 		return
 	}
@@ -511,6 +570,34 @@ func fuzzAudioNoContentType(t *testing.T) {
 				break
 			}
 		}
+		// Drain the full POST body before replying: replying while the
+		// request body is still unread lets the close surface as a TCP
+		// reset and fail this mode for transport reasons instead of the
+		// Content-Type policy under test.
+		split := bytes.Index(seen, []byte("\r\n\r\n"))
+		if split < 0 {
+			split = len(seen) - 4
+		}
+		if split < 0 {
+			split = 0
+		}
+		clen := 0
+		for _, line := range bytes.Split(seen[:split], []byte("\r\n")) {
+			kv := bytes.SplitN(line, []byte(":"), 2)
+			if len(kv) == 2 && bytes.Equal(bytes.TrimSpace(kv[0]), []byte("Content-Length")) {
+				if n, err := strconv.Atoi(string(bytes.TrimSpace(kv[1]))); err == nil {
+					clen = n
+				}
+			}
+		}
+		have := len(seen) - split - 4
+		for have < clen {
+			n, rerr := conn.Read(chunk)
+			have += n
+			if rerr != nil {
+				break
+			}
+		}
 		resp := "HTTP/1.1 200 OK\r\nContent-Length: " + strconv.Itoa(len(reply)) +
 			"\r\nConnection: close\r\n\r\n" + reply
 		_, _ = conn.Write([]byte(resp))
@@ -660,12 +747,29 @@ func fuzzAudioConfirmFail(t *testing.T) {
 	}
 }
 
-// fuzzAudioTransportFail: a closed upstream port fails the dispatch — 502
-// upstream request failed, reservation released without an event.
+// fuzzAudioTransportFail: an upstream that accepts and closes without a
+// response fails the dispatch — 502 upstream request failed, reservation
+// released without an event. The peer is a controlled local listener, so
+// the failure never depends on a foreign port happening to be closed.
 func fuzzAudioTransportFail(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
 	info := resolver.ModelInfo{
 		ModelName: "whisper-1", Provider: "openai",
-		UpstreamURL: "http://127.0.0.1:1", UpstreamAPIKey: "up", Enabled: true,
+		UpstreamURL:    fmt.Sprintf("http://127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port),
+		UpstreamAPIKey: "up", Enabled: true,
 	}
 	gw := newAudioGateway(t, info)
 	read := unitEventCapture(gw)
