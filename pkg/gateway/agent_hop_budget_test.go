@@ -36,6 +36,15 @@ type judgeHopUpstream struct {
 	status int
 	body   string
 	hits   atomic.Int64
+	// raw, when set, replaces the default JSON response so a case can
+	// stage exact wire misbehavior (e.g. a body truncated under its
+	// declared Content-Length).
+	raw func(http.ResponseWriter, *http.Request)
+	// provider / upstreamURL override the default model resolver's
+	// Target so a case can route through a different provider adapter
+	// without rebuilding the client fixture.
+	provider    string
+	upstreamURL string
 
 	t *testing.T
 }
@@ -45,6 +54,10 @@ func (m *judgeHopUpstream) handler() http.Handler {
 		m.hits.Add(1)
 		if r.Header.Get(llmjudge.JudgeHeader) == "" {
 			m.t.Errorf("judge hop reached the wire without the %s marker", llmjudge.JudgeHeader)
+		}
+		if m.raw != nil {
+			m.raw(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(m.status)
@@ -87,7 +100,14 @@ func newJudgeHopClient(t *testing.T, up *judgeHopUpstream, mut func(c *budgetedJ
 	client := &budgetedJudgeClient{
 		pool: pool,
 		models: llmjudge.ModelResolverFunc(func(_ context.Context, ref string) (llmjudge.Target, error) {
-			return llmjudge.Target{Model: ref, Provider: "openai", UpstreamURL: srv.URL}, nil
+			provName, url := "openai", srv.URL
+			if up.provider != "" {
+				provName = up.provider
+			}
+			if up.upstreamURL != "" {
+				url = up.upstreamURL
+			}
+			return llmjudge.Target{Model: ref, Provider: provName, UpstreamURL: url}, nil
 		}),
 		keys: llmjudge.KeyResolverFunc(func(context.Context, string, llmjudge.Target) (string, error) {
 			return "upstream-key", nil
