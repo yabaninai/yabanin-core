@@ -1321,4 +1321,43 @@ func fam01GeneratedHop(t *testing.T, ref string) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(gotBody), &wire))
 	require.Equal(t, ref, wire.Model, "the resolved target model must be the wire model")
+
+	// Preview3 seed-gate block demand: the conservative selector widens this
+	// package (the PR adds package-level state), so the constructor's
+	// nil-logger default — the "Span 131" branch — must be reachable from the
+	// SEED corpus itself. The gwcov unit test covers the branch, but the fuzz
+	// gate replays only this corpus, whose retained text seeds drive this arm
+	// deterministically. Build the client through the exported constructor
+	// with a NIL logger, pin the slog.Default() fallback, then settle one
+	// full hop on a fresh episode so the settle-path Debug runs under the
+	// process default logger without a nil-pointer panic. The option keeps
+	// this call site's opts-loop coverage; the first client above keeps its
+	// own non-nil logger and wire-shape oracles.
+	dlClient := NewBudgetedJudgeClient(
+		upstream.NewPool(upstream.Options{}),
+		llmjudge.ModelResolverFunc(func(_ context.Context, m string) (llmjudge.Target, error) {
+			return llmjudge.Target{Model: m, Provider: "openai", UpstreamURL: srv.URL}, nil
+		}),
+		llmjudge.KeyResolverFunc(func(context.Context, string, llmjudge.Target) (string, error) {
+			return "upstream-key", nil
+		}),
+		budget.NewAdmission(nil, budget.ScopedRateSource{}, nil, "fam01-gen-dl", budget.ModeOff, nil, budget.AdmissionConfig{}),
+		budget.NewLoopBudget(2, time.Minute),
+		nil, nil, nil, // NIL logger: the constructor must default to slog.Default()
+		WithJudgeInvocationStore(&fakeInvocationStore{}),
+	)
+	dlc, ok := dlClient.(*budgetedJudgeClient)
+	require.True(t, ok, "the constructor must return the package-local client")
+	require.Equal(t, slog.Default(), dlc.log, "a nil log argument must default to slog.Default()")
+
+	events, restore := fam01CaptureEvents(t)
+	dlResp, dlErr := dlClient.JudgeChat(
+		requestid.NewContext(context.Background(), requestid.ID("fam01-gen-hop-dl")),
+		judgeHopRequest(ref),
+	)
+	require.NoError(t, dlErr)
+	require.JSONEq(t, `{"verdict":"allow"}`, dlResp.Content)
+	restore()
+	require.NotNil(t, fam01FindEvent(events(), "request.completed"),
+		"the nil-logger hop must settle exactly one completion event")
 }
