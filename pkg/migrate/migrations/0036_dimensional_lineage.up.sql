@@ -13,13 +13,15 @@
 --    correction reference but no recorded resolution get that resolution
 --    ONLY where the referenced id has exactly one same-tenant candidate
 --    row (org-scoped) AND that candidate passes the same value-binding
---    pair contract the admission gate enforces (the correction's event_id
---    differs; meter and unit match). Ambiguous or pair-incompatible
---    references stay NULL on purpose: guessing would fabricate lineage,
---    and the store refuses such replays fail-closed instead.
+--    pair contract the admission gate enforces (the predecessor's event_id
+--    is nonempty — '' is the absence marker and never bindable — the
+--    correction's event_id differs; meter and unit match). Ambiguous,
+--    pair-incompatible or empty-event references stay NULL on purpose:
+--    guessing would fabricate lineage, and the store refuses such replays
+--    fail-closed instead.
 --
--- 3. The lineage lookup index. The gate's candidate probes (same-tenant
---    count, cross-tenant EXISTS, single-candidate resolution) filter on
+-- 3. The lineage lookup index. The gate's candidate probes (single-
+--    statement count+candidate read, cross-tenant EXISTS) filter on
 --    (org_id, tenant_id, component_id): the delivery-identity primary
 --    key's leading prefix does not serve that probe, so every lineage
 --    resolution would otherwise scan the table. The index is deliberately
@@ -27,6 +29,19 @@
 --    component_id, and that multi-row case is exactly the ambiguity the
 --    gate must detect; a unique index would turn lineage ambiguity into an
 --    admission failure.
+--
+-- Fail-closed under FORCE RLS: the migration session runs under the login
+-- role (SET ROLE NONE) and pins app.region, never app.current_org — so if
+-- the executing role cannot see the full table through the 0035 org policy
+-- (a non-owner, or an owner without BYPASSRLS under FORCE RLS), the backfill
+-- UPDATE below would silently match zero rows and still record version 36
+-- with the mandatory binding missing. This migration file executes as one
+-- implicit transaction (a single multi-statement simple query), so
+-- SET LOCAL scopes row_security=off to exactly that transaction: RLS
+-- filtering turns into a loud error instead of a silent empty set, and the
+-- setting reverts at commit. The org policy itself is untouched —
+-- ENABLE/FORCE RLS and the app.current_org policy stay exactly as 0035
+-- created them.
 --
 -- Pure additive: one nullable column, one backfill touching only rows the
 -- column itself covers, one new index. No existing column, constraint or
@@ -37,6 +52,8 @@
 ALTER TABLE public.dimensional_components
     ADD COLUMN corrects_event_id text;
 
+SET LOCAL row_security = off;
+
 UPDATE public.dimensional_components AS c
 SET corrects_event_id = p.event_id
 FROM public.dimensional_components AS p
@@ -45,6 +62,7 @@ WHERE c.corrects_component_id <> ''
   AND p.org_id = c.org_id
   AND p.tenant_id = c.tenant_id
   AND p.component_id = c.corrects_component_id
+  AND p.event_id <> ''
   AND p.event_id <> c.event_id
   AND p.meter = c.meter
   AND p.unit = c.unit

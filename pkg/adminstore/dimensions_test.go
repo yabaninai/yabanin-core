@@ -278,19 +278,16 @@ func TestStoreDimensionalComponents_RefusesEmptyOrg(t *testing.T) {
 // stays NULL, and the closed-set precision kinds bind as plain text.
 func TestStoreDimensionalComponents_BindsOrgScopeAndCanonicalDecimals(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)
-	var lineageArgs, predecessorArgs []any
+	var lineageArgs []any
 	tx := &policyTxDouble{
 		execFn: dimensionalFreshInsert,
 		// The fixture's one corrected component resolves its predecessor
 		// before the batch commits; the six provisional inserts never do.
 		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
-			if strings.Contains(sql, "SELECT event_id, meter, unit") {
-				predecessorArgs = args
-				return &mockPGXRow{data: [][]interface{}{{"evt-frozen-0", "emissions.co2e", "gCO2e"}}}
-			}
-			require.Contains(t, sql, "count(*)", "a fresh batch only reads lineage candidate counts and its resolved predecessor")
+			require.Contains(t, sql, "count(*), min(event_id), min(meter), min(unit)",
+				"a fresh batch reads the candidate count and its fields in ONE single-snapshot statement")
 			lineageArgs = args
-			return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
+			return &mockPGXRow{data: [][]interface{}{{int64(1), "evt-frozen-0", "emissions.co2e", "gCO2e"}}}
 		},
 	}
 	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
@@ -302,11 +299,7 @@ func TestStoreDimensionalComponents_BindsOrgScopeAndCanonicalDecimals(t *testing
 	require.Equal(t,
 		[]any{"11111111-1111-1111-1111-111111111111", "tenant-frozen", "comp-co2-prior"},
 		lineageArgs,
-		"the lineage count keys the org scope, the correction's tenant and the referenced component id")
-	require.Equal(t,
-		[]any{"11111111-1111-1111-1111-111111111111", "tenant-frozen", "comp-co2-prior"},
-		predecessorArgs,
-		"the pair gate reads exactly the row the reference resolved to")
+		"the single-snapshot candidate read keys the org scope, the correction's tenant and the referenced component id")
 
 	inserts, updates := partitionDimensionalExecs(tx)
 	require.Len(t, updates, 1, "the resolvable correction binds its predecessor once")
@@ -683,18 +676,21 @@ func TestStoreDimensionalComponents_ReplayedCorrectionNeverReResolves(t *testing
 // TestStoreDimensionalComponents_CorrectionLineageResolution: a FRESH
 // corrected component must reference exactly one stored predecessor in its
 // own tenant, org-scoped. Two same-tenant candidates are ambiguous; only
-// other-tenant candidates are cross-tenant; none anywhere is missing. Every
+// other-tenant candidates are cross-tenant; none anywhere is missing. The
+// count and the candidate fields are read in ONE single-snapshot statement
+// (min() of a single-row set is that row's value): a concurrent admission
+// landing between two separate reads could never straddle the verdict. Every
 // rejection is typed and rolls the batch back — nothing partial stores.
 func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[3:4]
 	cases := []struct {
-		name        string
-		sameTenant  int64
-		predRow     []any // the single candidate the pair gate reads (sameTenant == 1)
-		otherExists bool
-		wantErr     DimensionalCorrectionTargetReason // "" accepts
-		wantMatches int64
-		wantPhrase  string // the stable phrase the typed message uses for the reason
+		name         string
+		sameTenant   int64
+		candidateRow []any // min(event_id), min(meter), min(unit) of the single candidate
+		otherExists  bool
+		wantErr      DimensionalCorrectionTargetReason // "" accepts
+		wantMatches  int64
+		wantPhrase   string // the stable phrase the typed message uses for the reason
 	}{
 		{"single same-tenant predecessor resolves", 1, []any{"evt-frozen-0", "emissions.co2e", "gCO2e"}, false, "", 0, ""},
 		{"two same-tenant candidates are ambiguous", 2, nil, false, CorrectionTargetAmbiguous, 2, "is ambiguous"},
@@ -703,7 +699,7 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var sameArgs, otherArgs, predArgs []any
+			var candidateArgs, otherArgs []any
 			tx := &policyTxDouble{
 				execFn: dimensionalFreshInsert,
 				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
@@ -711,13 +707,16 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 						otherArgs = args
 						return &mockPGXRow{data: [][]interface{}{{tc.otherExists}}}
 					}
-					if strings.Contains(sql, "SELECT event_id, meter, unit") {
-						predArgs = args
-						return &mockPGXRow{data: [][]interface{}{tc.predRow}}
+					require.Contains(t, sql, "count(*), min(event_id), min(meter), min(unit)",
+						"lineage resolution reads the count and candidate fields in one statement")
+					candidateArgs = args
+					row := []any{tc.sameTenant}
+					if tc.candidateRow != nil {
+						row = append(row, tc.candidateRow...)
+					} else {
+						row = append(row, nil, nil, nil)
 					}
-					require.Contains(t, sql, "count(*)", "lineage resolution counts the same-tenant candidates")
-					sameArgs = args
-					return &mockPGXRow{data: [][]interface{}{{tc.sameTenant}}}
+					return &mockPGXRow{data: [][]interface{}{row}}
 				},
 			}
 			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
@@ -731,8 +730,7 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, tx.committed)
 				require.False(t, tx.rolledBack)
-				require.Equal(t, scope, sameArgs, "the same-tenant count keys org, tenant and referenced component")
-				require.Equal(t, scope, predArgs, "the pair gate reads exactly the resolved row")
+				require.Equal(t, scope, candidateArgs, "the single-snapshot read keys org, tenant and referenced component")
 				require.Nil(t, otherArgs, "a resolved predecessor never probes other tenants")
 				inserts, updates := partitionDimensionalExecs(tx)
 				require.Len(t, inserts, 1)
@@ -758,7 +756,7 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 			}
 			require.True(t, tx.rolledBack, "an unresolved lineage rolls the whole batch back")
 			require.False(t, tx.committed)
-			require.Equal(t, scope, sameArgs)
+			require.Equal(t, scope, candidateArgs)
 			_, updates := partitionDimensionalExecs(tx)
 			require.Len(t, updates, 0, "a rejected correction binds nothing")
 		})
@@ -767,29 +765,30 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 
 // TestStoreDimensionalComponents_CorrectionPairGateRejects: the single
 // same-tenant predecessor must ALSO pass the value-binding pair contract
-// (dimensions.BindCorrection): the correction's event_id differs and meter
-// and unit match. A pair-incompatible correction is a typed rejection and
-// binds nothing — checked through the store path, not BindCorrection alone.
+// (dimensions.BindCorrection): a nonempty predecessor event_id (0035's text
+// NOT NULL admits ” — the absence marker is never bindable lineage), the
+// correction's event_id differs from it, and meter and unit match. A
+// pair-incompatible correction is a typed rejection and binds nothing —
+// checked through the store path, not BindCorrection alone.
 func TestStoreDimensionalComponents_CorrectionPairGateRejects(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[3:4] // comp-co2-unknown: evt-frozen-1, emissions.co2e, gCO2e
 	cases := []struct {
-		name    string
-		predRow []any
+		name         string
+		candidateRow []any
 	}{
 		{"same event_id as the predecessor", []any{"evt-frozen-1", "emissions.co2e", "gCO2e"}},
 		{"meter differs from the predecessor", []any{"evt-frozen-0", "usage.cost", "gCO2e"}},
 		{"unit differs from the predecessor", []any{"evt-frozen-0", "emissions.co2e", "USD"}},
+		{"predecessor event_id is empty", []any{"", "emissions.co2e", "gCO2e"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tx := &policyTxDouble{
 				execFn: dimensionalFreshInsert,
 				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
-					if strings.Contains(sql, "count(*)") {
-						return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
-					}
-					require.Contains(t, sql, "SELECT event_id, meter, unit")
-					return &mockPGXRow{data: [][]interface{}{tc.predRow}}
+					require.Contains(t, sql, "count(*), min(event_id), min(meter), min(unit)",
+						"the pair verdict reads the single-snapshot candidate statement")
+					return &mockPGXRow{data: [][]interface{}{append([]any{int64(1)}, tc.candidateRow...)}}
 				},
 			}
 			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
@@ -812,6 +811,63 @@ func TestStoreDimensionalComponents_CorrectionPairGateRejects(t *testing.T) {
 			require.Len(t, updates, 0, "a rejected pair never binds lineage")
 		})
 	}
+}
+
+// TestStoreDimensionalComponents_LineageBindIsChecked: binding is
+// fail-closed — the bind UPDATE must touch exactly the one row the fresh
+// admission wrote. A RowsAffected 0 (a lost WHERE key, a driver posture,
+// a future regression) must refuse the batch with the typed bind error and
+// roll back, never pass as a bound correction whose replay would then hit
+// the legacy fail-closed refusal.
+func TestStoreDimensionalComponents_LineageBindIsChecked(t *testing.T) {
+	comps := dimensionalFrozenComponents(t)[3:4]
+	tx := &policyTxDouble{
+		execFn: func(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+			if strings.Contains(sql, "SET corrects_event_id") {
+				return pgconn.NewCommandTag("UPDATE 0"), nil
+			}
+			return dimensionalFreshInsert(context.Background(), sql)
+		},
+		queryRowFn: func(_ context.Context, sql string, _ ...any) pgx.Row {
+			require.Contains(t, sql, "count(*), min(event_id), min(meter), min(unit)")
+			return &mockPGXRow{data: [][]interface{}{{int64(1), "evt-frozen-0", "emissions.co2e", "gCO2e"}}}
+		},
+	}
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+		return tx, nil
+	}}, newTestLogger(), nil)
+
+	err := store.StoreDimensionalComponents(context.Background(), "org-1", comps)
+
+	var bind *DimensionalLineageBindError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &bind)
+	require.Equal(t, "tenant-frozen", bind.TenantID)
+	require.Equal(t, "evt-frozen-1", bind.EventID)
+	require.Equal(t, "comp-co2-unknown", bind.ComponentID)
+	require.Equal(t, "comp-co2-prior", bind.CorrectsComponentID)
+	require.Equal(t, "evt-frozen-0", bind.PredEvent)
+	require.EqualValues(t, 0, bind.RowsAffected)
+	require.Contains(t, err.Error(), "modified 0 rows instead of the one freshly inserted correction row")
+	require.True(t, tx.rolledBack, "an unchecked bind refusal rolls the whole batch back")
+	require.False(t, tx.committed)
+}
+
+// TestBindDimensionalCorrectionLineage_EmptyEventRefused: the direct
+// refusal oracle on the bind helper — an empty resolved predecessor event
+// id (the absence marker 0035's text NOT NULL admits) can never be bound
+// as lineage. The store path normally rejects the empty event earlier, at
+// the pair gate; this pins the helper's own invariant too.
+func TestBindDimensionalCorrectionLineage_EmptyEventRefused(t *testing.T) {
+	comps := dimensionalFrozenComponents(t)[3:4]
+	err := bindDimensionalCorrectionLineage(context.Background(), &policyTxDouble{}, "org-1", comps[0], "")
+
+	var bind *DimensionalLineageBindError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &bind)
+	require.Empty(t, bind.PredEvent)
+	require.EqualValues(t, 0, bind.RowsAffected)
+	require.Contains(t, err.Error(), "absence marker cannot be bound as lineage")
 }
 
 // TestStoreDimensionalComponents_LegacyCorrectionReplayFailsClosed: a
@@ -916,7 +972,16 @@ func TestKnownRed_ReplayClassifierDetectsSilentDedup(t *testing.T) {
 // unverified predecessor without consulting the store) accepts the orphan
 // correction, while the production gate rejects it with the typed reason;
 // and the tenant-scope SQL assertion shows the leak mutant (tenant filter
-// stripped from the same-tenant probe) fails the scope oracle.
+// stripped from the single-snapshot candidate probe) fails the scope
+// oracle. Scope note (review R2): this local stub is a VERDICT COMPARISON —
+// it shows the production gate rejects what a permissive resolver accepts;
+// it is not, and is not claimed as, proof of a mutated production writer's
+// end-to-end behavior. Writer-level mutation is proven by the executable
+// SQL mutants running the production flow against real PostgreSQL
+// (TestDimensionalComponents_KnownRedArbiterMutant_Integration,
+// TestDimensionalComponents_LineageSnapshotWindow_Integration); executing
+// source-mutated production files is the isolated reviewer lease's job —
+// this environment has no Docker.
 func TestKnownRed_LineageOracleRejectsPermissiveVariant(t *testing.T) {
 	comps := dimensionalFrozenComponents(t)[3:4]
 	probes := 0
@@ -947,12 +1012,12 @@ func TestKnownRed_LineageOracleRejectsPermissiveVariant(t *testing.T) {
 	require.ErrorAs(t, err, &target)
 	require.Equal(t, CorrectionTargetMissing, target.Reason)
 	require.EqualValues(t, 0, target.Matches)
-	require.Equal(t, 2, probes, "the missing verdict probes the same-tenant count, then the cross-tenant EXISTS")
+	require.Equal(t, 2, probes, "the missing verdict probes the single-snapshot candidate statement, then the cross-tenant EXISTS")
 
-	// The intended SQL assertion: the same-tenant probe keys the tenant
+	// The intended SQL assertion: the candidate probe keys the tenant
 	// scope; the leak mutant (filter stripped) fails the scope oracle.
-	require.Contains(t, dimensionalLineageSameTenantSQL, "org_id = $1 AND tenant_id = $2 AND component_id = $3")
-	dimensionalMutantSameTenantSQL := strings.Replace(dimensionalLineageSameTenantSQL, " AND tenant_id = $2", "", 1)
+	require.Contains(t, dimensionalLineageCandidateSQL, "org_id = $1 AND tenant_id = $2 AND component_id = $3")
+	dimensionalMutantSameTenantSQL := strings.Replace(dimensionalLineageCandidateSQL, " AND tenant_id = $2", "", 1)
 	require.NotContains(t, dimensionalMutantSameTenantSQL, "tenant_id")
 	require.Error(t, dimensionalTenantScopeOracle(dimensionalMutantSameTenantSQL,
 		[]any{"org-1", "tenant-frozen"}, "org-1", "tenant-frozen"),

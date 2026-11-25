@@ -106,7 +106,8 @@ func dimensionalCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 // dimensionalSeedCandidate persists one predecessor-shaped row by raw SQL —
 // an independent write path, so the store's lineage gate resolves against
 // rows it did not write itself. The quantity stays NULL: unknown precision
-// carries no quantity (the CHECK constraint forbids the combination), the
+// carries no quantity — the store's Go validation rejects that combination
+// before any SQL runs (0035's CHECK constraints do not enforce it), the
 // rule the fixtures themselves must honor.
 func dimensionalSeedCandidate(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, tenantID, eventID, meter, unit string) {
 	t.Helper()
@@ -1120,6 +1121,167 @@ func TestDimensionalComponents_CorrectionPairGate_Integration(t *testing.T) {
 // arbiter clause stripped (what a plain-INSERT build would run) collides
 // on the delivery-identity primary key on replay, surfacing the unique-key
 // violation the production protocol prevents.
+// dimensionalHoldUncommittedCandidate inserts a second same-tenant candidate
+// on a dedicated connection INSIDE an open transaction and leaves it
+// uncommitted: the controlled commit-order primitive the snapshot-window
+// regression needs (invisible to every other snapshot until the hold
+// commits).
+func dimensionalHoldUncommittedCandidate(t *testing.T, ctx context.Context, conn *pgxpool.Conn, orgID, tenantID, eventID string) {
+	t.Helper()
+	_, err := conn.Exec(ctx, "BEGIN")
+	require.NoError(t, err)
+	_, err = conn.Exec(ctx, `
+		INSERT INTO dimensional_components
+			(org_id, tenant_id, event_id, component_id, request_id, meter, unit,
+			 quantity_text, source_kind, source_ref, method, factor_version,
+			 event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos,
+			 boundary, precision_kind, lifecycle)
+		VALUES ($1::uuid, $2, $3, 'comp-co2-prior', 'req-frozen-0', 'emissions.co2e', 'gCO2e',
+			 NULL, 'estimate', 'grid-mix', 'factor-lookup', 'ef-v3',
+			 1795515330, 123456789, 1795515330, 123456789,
+			 'allocation', 'unknown', 'provisional')`, orgID, tenantID, eventID)
+	require.NoError(t, err)
+}
+
+// dimensionalReleaseHold commits the held transaction, making the pending
+// candidate visible to every new snapshot.
+func dimensionalReleaseHold(t *testing.T, ctx context.Context, conn *pgxpool.Conn) {
+	t.Helper()
+	_, err := conn.Exec(ctx, "COMMIT")
+	require.NoError(t, err)
+}
+
+// assertSnapshotWindowMutantBinds is the red control for the resolution
+// window: a compiled OLD-shape resolver — the candidate count and the
+// predecessor read as TWO separate statements, the second ORDER-less — run
+// against a controlled commit. The second same-tenant candidate commits
+// BETWEEN the mutant's reads, and the mutant still binds a row, although
+// the reference's true cardinality is already 2. Each statement of the
+// autocommit mutant reads its own READ COMMITTED snapshot, exactly the
+// straddle the same-transaction legacy code was exposed to. Returns the
+// event id the mutant bound.
+func assertSnapshotWindowMutantBinds(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, tenantID string) string {
+	t.Helper()
+	mutantConn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer mutantConn.Release()
+	holdConn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer holdConn.Release()
+	dimensionalHoldUncommittedCandidate(t, ctx, holdConn, orgID, tenantID, "evt-frozen-0d")
+	t.Cleanup(func() { _, _ = holdConn.Exec(context.Background(), "ROLLBACK") })
+
+	window, release := make(chan struct{}), make(chan struct{})
+	var bound string
+	done := make(chan error, 1)
+	mutant := func() error {
+		var sameTenant int64
+		if err := mutantConn.QueryRow(ctx, `SELECT count(*) FROM dimensional_components
+			WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-prior'`,
+			orgID, tenantID).Scan(&sameTenant); err != nil {
+			return err
+		}
+		if sameTenant != 1 {
+			return fmt.Errorf("premise: the committed snapshot holds exactly one candidate, got %d", sameTenant)
+		}
+		window <- struct{}{}
+		<-release // the second candidate commits while this resolver sits between its two reads
+		return mutantConn.QueryRow(ctx, `SELECT event_id FROM dimensional_components
+			WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-prior'`).Scan(&bound)
+	}
+	go func() { done <- mutant() }()
+
+	<-window
+	dimensionalReleaseHold(t, ctx, holdConn)
+	var committedCount int64
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM dimensional_components
+		 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-prior'`,
+		orgID, tenantID).Scan(&committedCount))
+	require.EqualValues(t, 2, committedCount,
+		"premise: the reference is ambiguous in every snapshot taken after the commit")
+	close(release)
+	require.NoError(t, <-done,
+		"the two-read mutant binds across the straddled commit: the TOCTOU window is real")
+	require.Contains(t, []string{"evt-frozen-0", "evt-frozen-0d"}, bound,
+		"the mutant bound SOME row while the candidate set held cardinality 2 — never a unique-candidate verdict")
+	return bound
+}
+
+// TestDimensionalComponents_LineageSnapshotWindow_Integration: the Astra R2
+// TOCTOU regression — two connections, controlled commit order. Phase A
+// proves the window real: a compiled OLD-shape two-read resolver binds a
+// candidate while a concurrent commit makes the reference ambiguous
+// mid-resolution. Phase B runs the production store through the identical
+// window — the second candidate is uncommitted for the whole store call and
+// commits only after it returned — and the verdict stays the single
+// snapshot's: the correction binds exactly the one committed candidate it
+// saw, the later commit can never re-point or orphan the bound row (its
+// replay rides the stored binding), and a NEW correction with the same
+// now-ambiguous reference is refused. No concurrent delivery of one
+// identity — this is the resolution window the concurrency race does not
+// cover. (Kimi lease gate: `go test -race -tags integration
+// ./pkg/adminstore -run '^TestDimensionalComponents_LineageSnapshotWindow$' -count=1`.)
+func TestDimensionalComponents_LineageSnapshotWindow_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: requires the adminstore database")
+	}
+	pool := openAdminTestPool(t)
+	store := New(pool, slog.New(slog.DiscardHandler), nil)
+	ctx := context.Background()
+	orgA, orgB := dimensionalTestOrgs(t, ctx, pool)
+	tenant := "tenant-frozen"
+
+	// Phase A — the red control: the two-read straddle binds on this
+	// database, with this schema, under this isolation level.
+	dimensionalSeedCandidate(t, ctx, pool, orgA, tenant, "evt-frozen-0", "emissions.co2e", "gCO2e")
+	assertSnapshotWindowMutantBinds(t, ctx, pool, orgA, tenant)
+
+	// Phase B — the production resolver inside the identical window: the
+	// second candidate is UNCOMMITTED when the store runs and commits only
+	// after the store returned. The single-snapshot candidate statement sees
+	// exactly the pre-commit picture (count 1, fields of that one row), so
+	// the correction admits bound to the only row any snapshot of the
+	// store's transaction could see.
+	dimensionalSeedCandidate(t, ctx, pool, orgB, tenant, "evt-frozen-0", "emissions.co2e", "gCO2e")
+	holdConn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer holdConn.Release()
+	dimensionalHoldUncommittedCandidate(t, ctx, holdConn, orgB, tenant, "evt-frozen-0d")
+	t.Cleanup(func() { _, _ = holdConn.Exec(context.Background(), "ROLLBACK") })
+	correction := dimensionalFrozenComponents(t)[3:4] // comp-co2-unknown corrects comp-co2-prior
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, correction),
+		"the store observes exactly the committed candidate set: the correction admits")
+	dimensionalReleaseHold(t, ctx, holdConn)
+
+	var bound *string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT corrects_event_id FROM dimensional_components
+		 WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-unknown'`,
+		orgB, tenant).Scan(&bound))
+	require.NotNil(t, bound)
+	require.Equal(t, "evt-frozen-0", *bound,
+		"the binding keys the candidate the store's single snapshot actually saw, not the post-commit straddle row")
+
+	// The committed straddle freezes the REFERENCE for new admissions only:
+	// the already-bound correction replays as a dedup — its verdict rides
+	// the stored binding — while a NEW correction with the same
+	// now-ambiguous reference is refused and persists nothing.
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, correction),
+		"the bound correction dedups on its stored verdict despite the committed straddle")
+	straddle := dimensionalFrozenComponents(t)[3:4]
+	straddle[0].ComponentID = "comp-co2-bare"
+	straddle[0].EventID = "evt-frozen-bare"
+	err = store.StoreDimensionalComponents(ctx, orgB, straddle)
+	var target *DimensionalCorrectionTargetError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &target)
+	require.Equal(t, CorrectionTargetAmbiguous, target.Reason)
+	require.EqualValues(t, 2, target.Matches)
+	require.EqualValues(t, 3, dimensionalCount(t, ctx, pool, orgB, tenant),
+		"the refused correction stored nothing: P1, the bound correction, the held candidate")
+}
+
 func TestDimensionalComponents_KnownRedArbiterMutant_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: requires the adminstore database")
