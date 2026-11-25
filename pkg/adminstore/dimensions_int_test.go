@@ -1167,9 +1167,15 @@ func assertSnapshotWindowMutantBinds(t *testing.T, ctx context.Context, pool *pg
 	defer mutantConn.Release()
 	holdConn, err := pool.Acquire(ctx)
 	require.NoError(t, err)
-	defer holdConn.Release()
+	// The hold's cleanup rolls back and releases the SAME still-acquired
+	// connection: deferring Release separately left the cleanup Exec'ing a
+	// connection already returned to the pool — the use-after-release
+	// puddle panic the first real-database run hit.
+	t.Cleanup(func() {
+		_, _ = holdConn.Exec(context.Background(), "ROLLBACK")
+		holdConn.Release()
+	})
 	dimensionalHoldUncommittedCandidate(t, ctx, holdConn, orgID, tenantID, "evt-frozen-0d")
-	t.Cleanup(func() { _, _ = holdConn.Exec(context.Background(), "ROLLBACK") })
 
 	window, release := make(chan struct{}), make(chan struct{})
 	var bound string
@@ -1187,7 +1193,8 @@ func assertSnapshotWindowMutantBinds(t *testing.T, ctx context.Context, pool *pg
 		window <- struct{}{}
 		<-release // the second candidate commits while this resolver sits between its two reads
 		return mutantConn.QueryRow(ctx, `SELECT event_id FROM dimensional_components
-			WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-prior'`).Scan(&bound)
+			WHERE org_id = $1::uuid AND tenant_id = $2 AND component_id = 'comp-co2-prior'`,
+			orgID, tenantID).Scan(&bound)
 	}
 	go func() { done <- mutant() }()
 
@@ -1221,7 +1228,7 @@ func assertSnapshotWindowMutantBinds(t *testing.T, ctx context.Context, pool *pg
 // now-ambiguous reference is refused. No concurrent delivery of one
 // identity — this is the resolution window the concurrency race does not
 // cover. (Kimi lease gate: `go test -race -tags integration
-// ./pkg/adminstore -run '^TestDimensionalComponents_LineageSnapshotWindow$' -count=1`.)
+// ./pkg/adminstore -run '^TestDimensionalComponents_LineageSnapshotWindow_Integration$' -count=1`.)
 func TestDimensionalComponents_LineageSnapshotWindow_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: requires the adminstore database")
@@ -1246,9 +1253,11 @@ func TestDimensionalComponents_LineageSnapshotWindow_Integration(t *testing.T) {
 	dimensionalSeedCandidate(t, ctx, pool, orgB, tenant, "evt-frozen-0", "emissions.co2e", "gCO2e")
 	holdConn, err := pool.Acquire(ctx)
 	require.NoError(t, err)
-	defer holdConn.Release()
+	t.Cleanup(func() {
+		_, _ = holdConn.Exec(context.Background(), "ROLLBACK")
+		holdConn.Release()
+	})
 	dimensionalHoldUncommittedCandidate(t, ctx, holdConn, orgB, tenant, "evt-frozen-0d")
-	t.Cleanup(func() { _, _ = holdConn.Exec(context.Background(), "ROLLBACK") })
 	correction := dimensionalFrozenComponents(t)[3:4] // comp-co2-unknown corrects comp-co2-prior
 	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, correction),
 		"the store observes exactly the committed candidate set: the correction admits")
