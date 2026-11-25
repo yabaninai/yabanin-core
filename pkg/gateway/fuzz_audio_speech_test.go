@@ -42,7 +42,7 @@ import (
 //	pick 11 — non-openai-compat provider refused after admission,
 //	pick 12 — nil upstream pool refused (502),
 //	pick 13 — enforce-mode reservation denial (unpriced model),
-//	pick 14 — tenantless request fails the durable start (503),
+//	pick 14 — tenantless request fails the durable start (503, zero provider arrivals),
 //	pick 15 — pool refuses the upstream URL (502 pre-dispatch),
 //	pick 16 — empty per-model API key falls back to the gateway key,
 //	pick 17 — upstream unreachable at Do → 502 upstream_error finalize,
@@ -395,11 +395,14 @@ func fuzzAudioSpeechReserveDeny(t *testing.T, _ string) {
 
 // fuzzAudioSpeechTenantlessStart pins the confirmPaidStart !ok early return:
 // an org-less request fails the fail-closed durable start (no tenant
-// attribution) and is answered 503 history_unavailable with zero provider
-// arrivals.
+// attribution) and is answered 503 history_unavailable. The live loopback
+// upstream and its hit counter prove the zero-arrival invariant: the client
+// body never reaches a provider, even if a regression reordered the
+// tenant-identity check after the dispatch.
 func fuzzAudioSpeechTenantlessStart(t *testing.T, _ string) {
 	t.Helper()
-	gw := fuzzAudioRefusalGateway(t)
+	server, hits := fuzzAudioSpeechUpstream(t, "audio/mpeg", []byte("never-audio"), nil)
+	gw := newAudioGateway(t, audioTestModel(server.URL))
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost,
 		"/v1/audio/speech", strings.NewReader(fuzzAudioSpeechValidBody()))
 	req.Header.Set("Content-Type", "application/json") // no identity headers
@@ -413,6 +416,9 @@ func fuzzAudioSpeechTenantlessStart(t *testing.T, _ string) {
 	}
 	if !strings.Contains(rec.Body.String(), "start could not be confirmed") {
 		t.Fatalf("503 body %s", rec.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("a tenantless request must reach zero provider arrivals: %d", hits.Load())
 	}
 	store := gw.invocations.(*fakeInvocationStore)
 	if len(store.admitted) != 0 {
