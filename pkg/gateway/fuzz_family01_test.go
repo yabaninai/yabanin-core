@@ -1263,7 +1263,8 @@ func fam01Hop03(t *testing.T) {
 
 // fam01Hop04 drives the seams between admission and settlement that the
 // seed corpus could not reach before: never-dispatched releases (key
-// resolve failure, unwired upstream URL, failed durable start on a nil
+// resolve failure, model-resolve failure with the §5 stage never
+// consulted, unwired upstream URL, failed durable start on a nil
 // invocation store), the wire connect failure against a test-owned
 // bound-but-not-listening socket (kernel ECONNREFUSED), a NaN
 // temperature the wire encoder refuses (the judge request encode arm),
@@ -1308,6 +1309,39 @@ func fam01Hop04(t *testing.T) {
 	require.Nil(t, fam01FindEvent(events(), "request.completed"), "an undispatched hop settles nothing")
 	restore()
 	sharedLoopBudget().Release("fam01-hop4-key")
+
+	// 1b. Model-resolve failure: a resolver error fails the hop before
+	// the §5 stage — no plan, no reserve, no wire, no settlement.
+	up1b := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events1b, restore1b := fam01CaptureEvents(t)
+	loaderCalls := 0
+	admission1b := budget.NewAdmission(nil,
+		budget.ScopedRateSource{Base: budget.BaseRateSource{Pricer: fam01Pricer{}}},
+		nil, "fam01-hop4-model", budget.ModeEnforce,
+		func(context.Context, string) (budget.OrgSettings, error) {
+			loaderCalls++
+			return budget.OrgSettings{Mode: budget.ModeEnforce}, nil
+		}, budget.DefaultAdmissionConfig())
+	var sawRef string
+	modelErr := errors.New("fam01-hop4: model ref refused")
+	client1b, req1b := newJudgeHopClient(t, up1b, func(c *budgetedJudgeClient) {
+		c.admission = admission1b
+		c.models = llmjudge.ModelResolverFunc(func(_ context.Context, ref string) (llmjudge.Target, error) {
+			sawRef = ref
+			return llmjudge.Target{}, modelErr
+		})
+	})
+	_, err = client1b.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-model")), req1b)
+	require.Error(t, err)
+	require.ErrorIs(t, err, modelErr, "the resolver sentinel must propagate through the wrap chain")
+	require.Contains(t, err.Error(), "judge model resolve")
+	require.NotContains(t, err.Error(), "judge hop budget admission", "the failure predates the §5 stage")
+	require.Equal(t, "gpt-4o-mini", sawRef, "the resolver observed the hop's requested ModelRef")
+	require.Zero(t, loaderCalls, "the §5 stage never ran: no plan estimated, nothing reserved")
+	require.Zero(t, up1b.hits.Load(), "a model-less hop must not reach the wire")
+	require.Nil(t, fam01FindEvent(events1b(), "request.completed"), "an undispatched hop settles nothing")
+	restore1b()
+	sharedLoopBudget().Release("fam01-hop4-model")
 
 	// 2. Unwired upstream URL: the pool refuses it before any client.
 	up2 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
