@@ -1760,6 +1760,28 @@ func fam01Native01(t *testing.T) {
 	require.Empty(t, denied)
 	require.Equal(t, reply, string(got), "an allowed absent-input tool_use passes untouched")
 
+	// 5b. The canonical empty document is distinguishable from a nil
+	//     argument or a skipped guard: an args rule anchored to exactly
+	//     `{}` denies the absent-input call under its name, the gate
+	//     removes it, and the stranded tool_use finish rewrites to
+	//     end_turn — while the byte-identity twin above proves the same
+	//     call passes when no rule matches. Pattern note: `^[{}]$` is a
+	//     single-character class in RE2 (it matches "{" or "}" alone, not
+	//     the two-byte document), so the exact-document anchor is the
+	//     escaped `^\{\}$`; compileRegexes hands the raw pattern to
+	//     regexp.Compile and CheckArgs matches the raw args document.
+	emptyRules := []toolpolicy.Policy{sseArgsDenyRow("bash", `^\{\}$`)}
+	drop, name, isTool = gateWith(emptyRules...).nativeBlockAllowed(ctx, "org-1", "*",
+		json.RawMessage(`{"type":"tool_use","id":"t5b","name":"bash"}`))
+	require.True(t, drop, "the empty-document rule denies the absent-input call")
+	require.Equal(t, "bash", name)
+	require.True(t, isTool)
+	reply = `{"id":"n5b","type":"message","content":[{"type":"tool_use","id":"t5b","name":"bash"}],"stop_reason":"tool_use"}`
+	got, denied = gateWith(emptyRules...).gateNativeToolUseJSON(ctx, "org-1", "*", []byte(reply))
+	require.Equal(t, []string{"bash"}, denied)
+	require.Equal(t, `{"content":[],"id":"n5b","stop_reason":"end_turn","type":"message"}`,
+		string(got), "the absent-input call is stripped and the finish rewrites")
+
 	// 6. A denied named tool_use: dropped under its name, counted once
 	//    per tool, and the all-denied tool_use finish rewrites to
 	//    end_turn. Expected bytes: surviving members verbatim, members
