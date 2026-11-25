@@ -278,7 +278,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 	// only after row_security has been pinned off inside the migration's
 	// transaction, and only over nonempty predecessor events.
 	for _, path := range []string{"migrations/0036_dimensional_lineage.up.sql",
-		"../migrations/0036_dimensional_lineage.up.sql"} {
+		"../../migrations/0036_dimensional_lineage.up.sql"} {
 		sql, readErr := os.ReadFile(path)
 		require.NoError(t, readErr, "the 0036 mirror must exist at %s", path)
 		setIdx := strings.Index(string(sql), "SET LOCAL row_security = off;")
