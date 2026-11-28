@@ -1591,10 +1591,7 @@ func rewriteNativeStopReason(frame []byte, payload []byte) ([]byte, bool) {
 		return frame, false
 	}
 	delta["stop_reason"] = json.RawMessage(`"end_turn"`)
-	rewritten, err := json.Marshal(delta)
-	if err != nil {
-		return frame, false
-	}
+	rewritten, _ := json.Marshal(delta) // delta re-marshals: it unmarshalled from JSON
 	members["delta"] = rewritten
 	return spliceNativeDataLine(frame, members)
 }
