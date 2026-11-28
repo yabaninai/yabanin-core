@@ -125,10 +125,10 @@ func (gw *gateway) gateToolCallsJSON(ctx context.Context, orgID, subject string,
 	if !changed {
 		return resp, nil
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return resp, denied // never fail the response over a filter bug
-	}
+	// doc holds only values decoded from resp (nil/bool/string/finite
+	// float64 in acyclic string-keyed containers); filtering deletes keys
+	// or reassigns such values, so the re-marshal cannot fail.
+	out, _ := json.Marshal(doc)
 	return out, denied
 }
 

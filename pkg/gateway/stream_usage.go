@@ -75,7 +75,7 @@ func addStreamUsageOption(root map[string]json.RawMessage, body []byte) (out []b
 // setStreamUsageOption handles a body whose stream_options lacks
 // include_usage (or sets it to false): it sets the flag to true, preserves
 // every other stream_options key and re-marshals both levels. Unreadable
-// stream_options and marshal errors fail open to the original body.
+// stream_options and the root re-marshal fail open to the original body.
 func setStreamUsageOption(root map[string]json.RawMessage, soRaw json.RawMessage, body []byte) (out []byte, clientRequested bool) {
 	var so map[string]json.RawMessage
 	if err := json.Unmarshal(soRaw, &so); err != nil || so == nil {
@@ -85,13 +85,13 @@ func setStreamUsageOption(root map[string]json.RawMessage, soRaw json.RawMessage
 		return body, true
 	}
 
+	// so holds raw members decoded from soRaw plus the literal true, so
+	// this marshal cannot fail; the root re-marshal below still can
+	// (caller-supplied invalid raw sibling) and stays fail-open.
 	so["include_usage"] = json.RawMessage("true")
-	soBytes, err := json.Marshal(so)
-	if err != nil {
-		return body, true
-	}
+	soBytes, _ := json.Marshal(so)
 	root["stream_options"] = json.RawMessage(soBytes)
-	out, err = json.Marshal(root)
+	out, err := json.Marshal(root)
 	if err != nil {
 		return body, true
 	}

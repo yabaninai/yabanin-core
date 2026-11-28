@@ -16,7 +16,9 @@ var classEffort = map[classifier.Class]string{
 }
 
 // injectReasoningEffort sets "reasoning_effort" in an OpenAI-format request
-// body. Best-effort: any unmarshal/marshal error returns body unchanged.
+// body. Best-effort: an unreadable body returns unchanged; the effort value
+// is a plain string and the root is map[string]json.RawMessage decoded from
+// the body, so neither marshal can fail.
 //
 // The patch goes through map[string]json.RawMessage (not
 // map[string]interface{}): a float64 round-trip would silently corrupt
@@ -31,15 +33,9 @@ func injectReasoningEffort(body []byte, effort string) []byte {
 	if err := json.Unmarshal(body, &root); err != nil || root == nil {
 		return body
 	}
-	enc, err := json.Marshal(effort)
-	if err != nil {
-		return body
-	}
+	enc, _ := json.Marshal(effort)
 	root["reasoning_effort"] = enc
-	out, err := json.Marshal(root)
-	if err != nil {
-		return body
-	}
+	out, _ := json.Marshal(root)
 	return out
 }
 
