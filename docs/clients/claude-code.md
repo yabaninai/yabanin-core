@@ -137,6 +137,11 @@ gateway key above and the gateway authenticates upstream with the org key.
   that terminal's place), counted under `gateway_silent_failures_total`
   (place `native_toolgate_stream_end`; an unreadable payload counts under
   the `unreadable_tool_use_index` reason).
+- Protocol-fault behavior (denied tool, upstream 429, malformed or
+  truncated SSE, unknown event fields, idle timeout after acceptance) is
+  pinned by gateway acceptance controls against a local mock upstream:
+  the retry owner is the client — the gateway dispatches exactly one
+  upstream request per client request and never re-dispatches on its own.
 - Fixture coverage is not a live Claude Code run.
 
 ## Check
