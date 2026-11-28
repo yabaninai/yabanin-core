@@ -184,20 +184,12 @@ func (a *AuthMiddleware) ServeHTTP(next http.Handler) http.Handler {
 		}
 
 		if resolved != nil {
-			keyLabels := resolved.Labels
-			if keyLabels == nil {
-				keyLabels = labels.Set{}
-			}
 			sources := []labels.Source{{
-				Name: "key", Labels: keyLabels, Locked: resolved.LabelsLocked,
+				Name: "key", Labels: resolved.Labels, Locked: resolved.LabelsLocked,
 			}}
 			if resolved.SessionKeyID != "" {
-				sessionLabels := resolved.SessionLabels
-				if sessionLabels == nil {
-					sessionLabels = labels.Set{}
-				}
 				sources = append(sources, labels.Source{
-					Name: "session", Labels: sessionLabels, Locked: resolved.SessionLabelsLocked,
+					Name: "session", Labels: resolved.SessionLabels, Locked: resolved.SessionLabelsLocked,
 				})
 			}
 			ctx := withPrincipalLabelSources(r.Context(), sources)
