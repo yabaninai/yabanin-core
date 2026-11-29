@@ -670,13 +670,10 @@ func closeOpenAnthropicBlocks(w http.ResponseWriter, flusher http.Flusher, open 
 	}
 	sort.Ints(indices)
 	for _, idx := range indices {
-		doc, err := json.Marshal(struct {
+		doc, _ := json.Marshal(struct {
 			Type  string `json:"type"`
 			Index int    `json:"index"`
 		}{Type: "content_block_stop", Index: idx})
-		if err != nil {
-			continue
-		}
 		if werr := apiformat.WriteSSEEvent(w, "content_block_stop", doc); werr != nil {
 			slog.Debug("native stream close write failed, client disconnected", "error", werr)
 			return
@@ -740,7 +737,7 @@ func (u anthStreamUsage) usage() provider.Usage {
 	if !u.seen {
 		return provider.Usage{Source: provider.UsageSourceNone}
 	}
-	raw, err := json.Marshal(map[string]any{
+	raw, _ := json.Marshal(map[string]any{
 		"usage": map[string]int64{
 			"input_tokens":                u.input,
 			"output_tokens":               u.output,
@@ -748,9 +745,6 @@ func (u anthStreamUsage) usage() provider.Usage {
 			"cache_creation_input_tokens": u.cacheCreate,
 		},
 	})
-	if err != nil {
-		return provider.Usage{Source: provider.UsageSourceNone}
-	}
 	return provider.Anthropic{}.ParseUsage(raw)
 }
 

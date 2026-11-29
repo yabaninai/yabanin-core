@@ -1,33 +1,25 @@
 package cli
 
-// CORE-P3-SEED-NATIVE-MESSAGES-01: deterministic seed coverage for
-// pkg/gateway/messages_native.go. The supplied fuzz-seeds.cover profile
-// pins the statement-bearing blocks a deterministic seed replay leaves at
-// zero; this file closes every reachable one with bounded, provider-free
-// cases: an SSE-relay property harness (FuzzNativeMessagesSeedRelay),
-// direct seam units for the hold/relay/close/usage/accounting helpers, and
-// end-to-end gateway cases riding the existing native fixtures. Assertions
-// pin exact frames, byte identity, single-terminal order and fail-closed
-// envelopes.
-//
-// Unreachable by construction (left for review, no production code or
-// hooks touched):
-//   - closeOpenAnthropicBlocks: json.Marshal of struct{Type string;
-//     Index int} — a fixed two-field struct of marshalable types cannot
-//     fail, so the continue branch is dead.
-//   - anthStreamUsage.usage: json.Marshal of a fixed map[string]any whose
-//     values are plain int64 under string keys cannot fail, so the
-//     UsageSourceNone fallback is dead.
+// Deterministic seed coverage for messages_native.go: a test-local relay
+// model checked byte-exactly against every seed and blob, hand-derived
+// vectors independent of the production relay, end-to-end scenarios.
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/reireirei/yabanin/pkg/adminstore"
@@ -35,21 +27,45 @@ import (
 	"github.com/reireirei/yabanin/pkg/budget"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/provider"
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/stretchr/testify/require"
 )
 
-// ---------------------------------------------------------------------------
-// Shared fixtures
-// ---------------------------------------------------------------------------
-
 const (
-	seedStopRecord    = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	seedErrorRecord   = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"seed\"}}\n\n"
-	seedStreamPayload = ": ping\n\n" +
+	seedStopRecord  = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	seedErrorRecord = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"seed\"}}\n\n"
+
+	// seedSynthesizedErrorFrame is the fixed closing frame
+	// closeOpenAnthropicBlocks appends to a stream that ended without a
+	// delivered terminal.
+	seedSynthesizedErrorFrame = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"stream interrupted\"}}\n\n"
+
+	// seedStopFrameZero and seedStopFrameFive are the synthesized close
+	// frames for open block indices 0 and 5.
+	seedStopFrameZero = "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+	seedStopFrameFive = "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":5}\n\n"
+
+	// seedStopFrameTwo is the synthesized close frame for open block index 2.
+	seedStopFrameTwo = "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n"
+
+	// seedAccountingFailureFrame is the fixed frame
+	// writeAnthropicStreamAccountingFailure writes when a stream's durable
+	// usage record fails to commit.
+	seedAccountingFailureFrame = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"accounting_commit_failed: stream completed but its durable usage record could not be committed; NOT safe to retry — support reconciles the charge\"}}\n\n"
+
+	// seedStreamHead is the stream payload up to (not including) the
+	// terminal record.
+	seedStreamHead = ": ping\n\n" +
 		"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\n" +
 		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n" +
-		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n" +
-		seedStopRecord
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n"
+
+	seedStreamPayload = seedStreamHead + seedStopRecord
+
+	// seedUsage73Stream bills 5/2 on message_start and replaces them with
+	// 7/3 on a top-level message_delta usage (merge replaces present fields).
+	seedUsage73Stream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}\n\n"
 
 	seedJSONPayload = `{"id":"msg_seed","type":"message","role":"assistant","model":"claude-upstream",` +
 		`"content":[{"type":"text","text":"seed answer"}],"stop_reason":"end_turn","stop_sequence":null,` +
@@ -78,21 +94,49 @@ func (w *seedPanicWriter) Write([]byte) (int, error) {
 	panic("seed: client gone")
 }
 
+// seedCountingWriter counts attempted client writes and flushes, and can
+// fail every write (the seam contracts: exactly one attempted write, zero
+// flushes after a failed one).
+type seedCountingWriter struct {
+	Body      bytes.Buffer
+	writes    int
+	flushes   int
+	failEvery bool
+}
+
+func (w *seedCountingWriter) Header() http.Header { return http.Header{} }
+func (w *seedCountingWriter) WriteHeader(int)     {}
+func (w *seedCountingWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.failEvery {
+		return 0, errClientGoneWrite
+	}
+	return w.Body.Write(p)
+}
+func (w *seedCountingWriter) Flush() { w.flushes++ }
+
 // seedNeverUpstream fails every request and fails the test if the gateway
 // ever contacts it — refusal paths must produce zero provider arrivals.
 func seedNeverUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
+	var mu sync.Mutex
 	hit := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
 		hit = true
+		mu.Unlock()
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	t.Cleanup(server.Close)
+	// LIFO: the hit check registers first so server.Close (which joins
+	// in-flight handlers) runs before it.
 	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
 		if hit {
 			t.Errorf("refusal path must not contact the upstream")
 		}
 	})
+	t.Cleanup(server.Close)
 	return server
 }
 
@@ -123,134 +167,886 @@ func seedPostMessagesWithHeader(t *testing.T, gw *gateway, body, key, value stri
 	return rec
 }
 
-// ---------------------------------------------------------------------------
-// Fuzz: SSE relay property harness (byte identity + single-terminal canon)
-// ---------------------------------------------------------------------------
-
-// FuzzNativeMessagesSeedRelay drives relayAnthropicSSE over arbitrary
-// upstream SSE byte streams through an armed terminal hold and a bare
-// writer. Properties pinned for every input:
-//  1. the bare relay forwards exactly the input's complete-line prefix,
-//     verbatim, closing a boundary-aligned salvageable tail with CRLF;
-//  2. usage counts never go negative and settle without error;
-//  3. the delivered stream (held terminal released) carries at most one
-//     message_stop and at most one error event, and never a success
-//     terminal after a failure terminal.
-func FuzzNativeMessagesSeedRelay(f *testing.F) {
-	seeds := []string{
-		seedStreamPayload,
-		seedStopRecord,
-		seedErrorRecord,
-		": ping\n\n",
-		"\n\n\n",
-		"",
-		"data: {\"type\":\"message_stop\"}\r",
-		"event: message_stop\ndata: {\"type\":\"message_stop\"}",
-		seedStopRecord + seedErrorRecord,
-		seedErrorRecord + seedStopRecord,
-		"event: message_start\ndata: not-json\n\n",
-		"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r",
-		"event: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n",
-		"id: 7\nretry: 10\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
-		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+// seedPostMessagesHeaders is postMessages with several extra request headers.
+func seedPostMessagesHeaders(t *testing.T, gw *gateway, body string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Content-Type", "application/json")
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
-	for _, seed := range seeds {
-		f.Add([]byte(seed))
+	rec := httptest.NewRecorder()
+	r := chi.NewRouter()
+	gw.routes(r)
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func seedJSONUpstream(t *testing.T, status int, contentType, body string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func seedStreamUpstream(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// Scenario codes: a blob whose first byte names a scenario dispatches that
+// shared driver; byte 0 marks a relay seed (the rest is the upstream
+// stream); any other leading byte runs the pure relay property.
+const (
+	seedScenarioRelay byte = iota
+	seedScenarioHoldSeams
+	seedScenarioRelayWriteSeams
+	seedScenarioRelayTailSeams
+	seedScenarioCloseSeams
+	seedScenarioTaskingRefusal
+	seedScenarioPoolUnwired
+	seedScenarioRouteHint
+	seedScenarioReservation
+	seedScenarioClientRefusal
+	seedScenarioPostDeny
+	seedScenarioPostDenyFactsFault
+	seedScenarioPostMask
+	seedScenarioJSONFactsFault
+	seedScenarioJSONSuccess
+	seedScenarioUpstreamErrorFactsFault
+	seedScenarioUpstreamErrorNoCT
+	seedScenarioStreamSuccess
+	seedScenarioStreamFactsFault
+	seedScenarioPreDeny
+	seedScenarioStartRefusal
+	seedScenarioDispatchRefusal
+	seedScenarioTruncatedBody
+	seedScenarioStreamUpstreamError
+	seedScenarioStreamIdleToolGate
+	seedScenarioHoldUnarmed
+	seedScenarioHoldWriteError
+	seedScenarioRelayLimits
+	seedScenarioExtraHeaders
+	seedScenarioUsageMerge
+	seedScenarioSentinel
+)
+
+// seedEvent is the model's event record.
+type seedEvent struct {
+	name string
+	data string
+}
+
+// seedSplitLines splits a stream the way the wire grammar frames it: LF,
+// CRLF and a lone CR each terminate a line; an unterminated tail is
+// reported separately and is always withheld by the relay.
+func seedSplitLines(blob []byte) (lines []string, partial string) {
+	start, i := 0, 0
+	for i < len(blob) {
+		switch blob[i] {
+		case '\n':
+			lines = append(lines, string(blob[start:i+1]))
+			i++
+			start = i
+		case '\r':
+			end := i + 1
+			if i+1 < len(blob) && blob[i+1] == '\n' {
+				end = i + 2
+			}
+			lines = append(lines, string(blob[start:end]))
+			i = end
+			start = i
+		default:
+			i++
+		}
+	}
+	if start < len(blob) {
+		partial = string(blob[start:])
+	}
+	return lines, partial
+}
+
+// seedLineContent strips one line terminator.
+func seedLineContent(line string) string {
+	line = strings.TrimSuffix(line, "\n")
+	return strings.TrimSuffix(line, "\r")
+}
+
+// seedCutLine splits off the first line including its terminator.
+func seedCutLine(s string) (string, string) {
+	i := strings.IndexAny(s, "\r\n")
+	if i < 0 {
+		return s, ""
+	}
+	if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+		return s[:i+2], s[i+2:]
+	}
+	return s[:i+1], s[i+1:]
+}
+
+// seedLineLimit is the model's own bound on line and frame buffering:
+// deliberately test-local (not apiformat.SSEStreamLineLimit) so the oracle
+// cannot silently inherit a change to the code under test.
+const seedLineLimit = 8 << 20
+
+// seedParseStream parses one fresh parser's worth of records — exactly what
+// the relay's writeFrame and the hold's classifier each run: comments skip,
+// field lines batch, a blank dispatches, the final Flush settles the tail.
+func seedParseStream(s string) []seedEvent {
+	var (
+		events  []seedEvent
+		name    string
+		data    strings.Builder
+		fields  int
+		pending bool
+	)
+	dispatch := func() {
+		if pending {
+			events = append(events, seedEvent{name: name, data: data.String()})
+		}
+		name, pending = "", false
+		data.Reset()
+		fields = 0
+	}
+	lines, _ := seedSplitLines([]byte(s))
+	for _, line := range lines {
+		content := seedLineContent(line)
+		if content == "" {
+			dispatch()
+			continue
+		}
+		if content[0] == ':' {
+			continue
+		}
+		field, value, _ := strings.Cut(content, ":")
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "event":
+			name, pending = value, true
+		case "data":
+			// One separator PER DATA FIELD, even when an earlier field
+			// was empty: "data:\ndata: [DONE]" joins to "\n[DONE]",
+			// which is neither the sentinel nor valid JSON.
+			if fields > 0 {
+				data.WriteByte('\n')
+			}
+			data.WriteString(value)
+			fields++
+			pending = true
+		}
+	}
+	dispatch()
+	return events
+}
+
+// seedEventName resolves an event's name independently of production code:
+// an explicit event field wins, otherwise the data payload's type field.
+func seedEventName(ev seedEvent) string {
+	if ev.name != "" {
+		return ev.name
+	}
+	var doc struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal([]byte(ev.data), &doc) != nil {
+		return ""
+	}
+	return doc.Type
+}
+
+// seedFrameBuffer mirrors the relay's frame accumulator: field lines batch
+// until a blank separator; the buffer is salvaged at a boundary-aligned end
+// only when its joined data payloads decode.
+type seedFrameBuffer struct {
+	buf []byte
+}
+
+func (f *seedFrameBuffer) add(line string) (blank, overflow bool) {
+	// The whole-frame bound is enforced BEFORE the blank check: a frame
+	// that would cross the limit never sees its separator acknowledged.
+	if len(f.buf)+len(line) > seedLineLimit {
+		return false, true
+	}
+	content := seedLineContent(line)
+	if len(content) == 0 {
+		return true, false
+	}
+	f.buf = append(f.buf, line...)
+	return false, false
+}
+
+func (f *seedFrameBuffer) take() string {
+	out := string(f.buf)
+	f.buf = nil
+	return out
+}
+
+func (f *seedFrameBuffer) salvageable() bool {
+	var data []byte
+	hasData := false
+	for rest := string(f.buf); rest != ""; {
+		var line string
+		line, rest = seedCutLine(rest)
+		content := seedLineContent(line)
+		if content == "" || content[0] == ':' {
+			continue
+		}
+		payload, ok := strings.CutPrefix(content, "data:")
+		if !ok {
+			continue
+		}
+		// Separator per data field, matching the parser join: an empty
+		// first data field still counts (the "\n[DONE]" discriminator).
+		if hasData {
+			data = append(data, '\n')
+		}
+		data = append(data, strings.TrimPrefix(payload, " ")...)
+		hasData = true
+	}
+	return hasData && (string(data) == "[DONE]" || json.Valid(data))
+}
+
+// seedTailRun scans a written stream for its trailing terminator run
+// (capped at two) and a hanging CR, mirroring the passthrough tail tracker.
+func seedTailRun(written string) (run int, hang bool) {
+	for i := 0; i < len(written); i++ {
+		switch written[i] {
+		case '\n':
+			if hang {
+				hang = false
+				continue
+			}
+			if run < 2 {
+				run++
+			}
+		case '\r':
+			if run < 2 {
+				run++
+			}
+			hang = true
+		default:
+			run, hang = 0, false
+		}
+	}
+	return run, hang
+}
+
+// seedUsageModel mirrors the relay's usage accumulator: merge replaces the
+// fields the payload carries.
+type seedUsageModel struct {
+	input, output, cacheRead, cacheCreate int64
+	seen                                  bool
+}
+
+// seedNoteUsage merges one event's usage payload: only message_start and
+// message_delta carry usage; a top-level usage wins over the nested one;
+// unparsable payloads are dropped.
+func seedNoteUsage(u *seedUsageModel, ev seedEvent) {
+	switch seedEventName(ev) {
+	case "message_start", "message_delta":
+	default:
+		return
+	}
+	var doc struct {
+		Message struct {
+			Usage *seedRawUsage `json:"usage"`
+		} `json:"message"`
+		Usage *seedRawUsage `json:"usage"`
+	}
+	if json.Unmarshal([]byte(ev.data), &doc) != nil {
+		return
+	}
+	raw := doc.Usage
+	if raw == nil {
+		raw = doc.Message.Usage
+	}
+	if raw == nil {
+		return
+	}
+	u.seen = true
+	if raw.Input != nil {
+		u.input = *raw.Input
+	}
+	if raw.Output != nil {
+		u.output = *raw.Output
+	}
+	if raw.CacheRead != nil {
+		u.cacheRead = *raw.CacheRead
+	}
+	if raw.CacheCreate != nil {
+		u.cacheCreate = *raw.CacheCreate
+	}
+}
+
+type seedRawUsage struct {
+	Input       *int64 `json:"input_tokens"`
+	Output      *int64 `json:"output_tokens"`
+	CacheRead   *int64 `json:"cache_read_input_tokens"`
+	CacheCreate *int64 `json:"cache_creation_input_tokens"`
+}
+
+// seedModelRun is one independent run of the relay state machine against a
+// fixed input stream.
+type seedModelRun struct {
+	armed    bool
+	out      strings.Builder // bytes the client received
+	pumped   strings.Builder // bytes the tail tracker accepted
+	usage    seedUsageModel
+	open     map[int]struct{}
+	sawStop  bool
+	sawError bool
+	held     string
+	holdFail bool
+	frames   seedFrameBuffer
+}
+
+// write mirrors writeFrame for dispatch blobs and the direct composers for
+// raw blobs: the armed hold classifies every blob, the client receives what
+// survives, dispatch blobs settle usage and lifecycle from the read.
+func (m *seedModelRun) write(blob string, dispatch bool) {
+	m.out.WriteString(m.holdDeliver(blob))
+	if dispatch {
+		m.dispatch(blob)
+	}
+}
+
+// holdDeliver mirrors the armed hold's classification: an error record
+// passes through and ends the stream, message_stop latches first-wins and
+// withholds until release, everything else passes through unchanged.
+func (m *seedModelRun) holdDeliver(blob string) string {
+	if !m.armed {
+		return blob
+	}
+	events := seedParseStream(blob)
+	if len(events) == 0 {
+		return blob
+	}
+	switch seedEventName(events[0]) {
+	case "error":
+		m.holdFail = true
+		m.held = ""
+		return blob
+	case "message_stop":
+		if m.held == "" && !m.holdFail {
+			m.held = blob
+		}
+		return ""
+	}
+	return blob
+}
+
+// dispatch mirrors the dispatch path's settle work: the blob is pumped to
+// the tail tracker and usage plus lifecycle/block tracking run over every
+// parsed event.
+func (m *seedModelRun) dispatch(blob string) {
+	m.pumped.WriteString(blob)
+	for _, ev := range seedParseStream(blob) {
+		seedNoteUsage(&m.usage, ev)
+		switch seedEventName(ev) {
+		case "content_block_start":
+			m.trackBlock(ev.data, true)
+		case "content_block_stop":
+			m.trackBlock(ev.data, false)
+		case "message_stop":
+			m.sawStop = true
+		case "error":
+			m.sawError = true
+		}
+	}
+}
+
+// trackBlock mirrors the lifecycle decode asymmetry: a start needs its
+// index field present and non-null (otherwise nothing opens), while a stop
+// decodes a plain integer — an absent index stops block 0.
+func (m *seedModelRun) trackBlock(data string, open bool) {
+	if open {
+		var doc struct {
+			Index *int `json:"index"`
+		}
+		if json.Unmarshal([]byte(data), &doc) != nil || doc.Index == nil {
+			return
+		}
+		m.open[*doc.Index] = struct{}{}
+		return
+	}
+	var doc struct {
+		Index int `json:"index"`
+	}
+	if json.Unmarshal([]byte(data), &doc) != nil {
+		return
+	}
+	delete(m.open, doc.Index)
+}
+
+// drain mirrors the relay's read loop. Every completed line — comments
+// included — is bounded before delivery; an over-limit line or partial
+// ends the run with no salvage of the held frame, like ErrSSELineLimit.
+func (m *seedModelRun) drain(stream string) {
+	lines, partial := seedSplitLines([]byte(stream))
+	for _, line := range lines {
+		if m.drainLine(line) {
+			return
+		}
+	}
+	if len(partial) > seedLineLimit {
+		return
+	}
+	// A torn partial vetoes salvage: the cut proves the upstream was still
+	// writing the event, so no boundary-aligned end was established.
+	if partial == "" && m.frames.salvageable() {
+		m.write(m.frames.take()+"\r\n", true)
+	}
+}
+
+// drainLine routes one complete line and reports whether the drain ended:
+// comments forward immediately, field lines batch into frames, a blank
+// separator dispatches the frame, the first delivered terminal ends it.
+func (m *seedModelRun) drainLine(line string) bool {
+	content := seedLineContent(line)
+	if len(content) > seedLineLimit {
+		return true
+	}
+	if len(content) > 0 && content[0] == ':' {
+		m.write(line, true)
+		return false
+	}
+	blank, overflow := m.frames.add(line)
+	if overflow {
+		return true
+	}
+	if !blank {
+		return false
+	}
+	m.write(m.frames.take()+line, true)
+	return m.sawStop || m.sawError
+}
+
+// settle mirrors the relay's settle: close a torn tail, then — only when no
+// terminal was delivered — close still-open blocks and synthesize the
+// fixed error frame.
+func (m *seedModelRun) settle() {
+	if m.pumped.Len() > 0 {
+		if run, hang := seedTailRun(m.pumped.String()); run < 2 {
+			if hang || run == 0 {
+				m.write("\n\n", false)
+			} else {
+				m.write("\n", false)
+			}
+		}
+	}
+	if m.sawStop || m.sawError {
+		return
+	}
+	indices := make([]int, 0, len(m.open))
+	for idx := range m.open {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	for _, idx := range indices {
+		m.write("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":"+
+			strconv.Itoa(idx)+"}\n\n", false)
+	}
+	m.write(seedSynthesizedErrorFrame, false)
+}
+
+// finish appends the released hold payload at the very end of the run.
+func (m *seedModelRun) finish() string {
+	if m.armed && m.held != "" {
+		m.out.WriteString(m.held)
+	}
+	return m.out.String()
+}
+
+// terminalName resolves the surviving terminal's literal name: the
+// delivered one, else the synthesized error frame's.
+func (m *seedModelRun) terminalName() string {
+	if m.sawStop {
+		return "message_stop"
+	}
+	return "error"
+}
+
+// seedRelayExpectation is the model's full prediction for one input stream.
+type seedRelayExpectation struct {
+	bare, armed        string
+	prompt, completion int64
+	seen               bool
+	terminal           string
+}
+
+// seedModelRelay runs the independent model twice — bare writer and armed
+// hold with release — deriving settled usage as the production decoder
+// does: prompt = input + cache read + creation, completion = output.
+func seedModelRelay(stream string) seedRelayExpectation {
+	bare := &seedModelRun{open: map[int]struct{}{}}
+	bare.drain(stream)
+	bare.settle()
+	armed := &seedModelRun{open: map[int]struct{}{}, armed: true}
+	armed.drain(stream)
+	armed.settle()
+	return seedRelayExpectation{
+		bare:       bare.finish(),
+		armed:      armed.finish(),
+		prompt:     bare.usage.input + bare.usage.cacheRead + bare.usage.cacheCreate,
+		completion: bare.usage.output,
+		seen:       bare.usage.seen,
+		terminal:   bare.terminalName(),
+	}
+}
+
+// seedRelayVector pins one frozen relay seed to hand-derived records: exact
+// bare and released-hold bytes, settled usage counters, and the surviving
+// terminal's literal name — built by hand, independent of relay and model.
+type seedRelayVector struct {
+	stream             string
+	bare, armed        string
+	prompt, completion int64
+	seen               bool
+	terminal           string
+}
+
+var seedRelayVectorsLiteral = []seedRelayVector{
+	// Empty stream: only the synthesized close.
+	{stream: "", bare: seedSynthesizedErrorFrame, armed: seedSynthesizedErrorFrame, terminal: "error"},
+	// Comment plus separator: passthrough, no terminal, synthesized close.
+	{stream: ": ping\n\n",
+		bare:     ": ping\n\n" + seedSynthesizedErrorFrame,
+		armed:    ": ping\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Dangling comment line: torn tail closed with one LF, then the close.
+	{stream: ": ping\n",
+		bare:     ": ping\n\n" + seedSynthesizedErrorFrame,
+		armed:    ": ping\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Blank separators only: not torn (two terminators), just the close.
+	{stream: "\n\n\n",
+		bare:     "\n\n\n" + seedSynthesizedErrorFrame,
+		armed:    "\n\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Dangling lone CR: hanging tail closed with two LFs, then the close.
+	{stream: "\r",
+		bare:     "\r\n\n" + seedSynthesizedErrorFrame,
+		armed:    "\r\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Complete terminal frames dispatch verbatim and end the message.
+	{stream: seedStopRecord, bare: seedStopRecord, armed: seedStopRecord, terminal: "message_stop"},
+	{stream: "data: {\"type\":\"message_stop\"}\n\n",
+		bare:     "data: {\"type\":\"message_stop\"}\n\n",
+		armed:    "data: {\"type\":\"message_stop\"}\n\n",
+		terminal: "message_stop"},
+	{stream: seedErrorRecord, bare: seedErrorRecord, armed: seedErrorRecord, terminal: "error"},
+	// A boundary-aligned decodable data line missing only its separator is
+	// salvaged with CRLF; the lone-CR line terminator plus the CRLF leaves
+	// the tail settled (two terminators), so nothing else is appended.
+	{stream: "data: {\"type\":\"message_stop\"}\r",
+		bare:     "data: {\"type\":\"message_stop\"}\r\r\n",
+		armed:    "data: {\"type\":\"message_stop\"}\r\r\n",
+		terminal: "message_stop"},
+	// A buffered event line without a data line is not salvageable: withheld.
+	{stream: "event: message_stop\n",
+		bare:     seedSynthesizedErrorFrame,
+		armed:    seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// A cut partial line is withheld entirely.
+	{stream: "data: {\"type\":\"mess\"",
+		bare:     seedSynthesizedErrorFrame,
+		armed:    seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Interleaved keepalive comment, a decodable content_block_start frame
+	// and a cut partial delta line: the torn partial vetoes the salvage of
+	// the buffered frame (the cut proves the upstream was still writing
+	// the event), so only the comment forwards; the tail closes it with
+	// one LF and the error frame follows. No block was delivered, so no
+	// content_block_stop is synthesized. The output is not a prefix of the
+	// input's frames.
+	{stream: ": ka\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2}\ndata: {\"type\":\"content_block_delta\"",
+		bare:     ": ka\n\n" + seedSynthesizedErrorFrame,
+		armed:    ": ka\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// A delivered content_block_start with no content_block_stop and no
+	// terminal: the delivered block is closed in ascending index order and
+	// the fixed error frame ends the stream.
+	{stream: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2}\n\n",
+		bare:     "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2}\n\n" + seedStopFrameTwo + seedSynthesizedErrorFrame,
+		armed:    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2}\n\n" + seedStopFrameTwo + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Index decode asymmetry: a START without an index field opens nothing
+	// (no stop is synthesized for it).
+	{stream: "event: content_block_start\ndata: {\"type\":\"content_block_start\"}\n\n",
+		bare:     "event: content_block_start\ndata: {\"type\":\"content_block_start\"}\n\n" + seedSynthesizedErrorFrame,
+		armed:    "event: content_block_start\ndata: {\"type\":\"content_block_start\"}\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// A null index is the same: no block opens, nothing is closed.
+	{stream: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":null}\n\n",
+		bare:     "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":null}\n\n" + seedSynthesizedErrorFrame,
+		armed:    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":null}\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// An explicit zero index DOES open block 0.
+	{stream: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n",
+		bare:     "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n" + seedStopFrameZero + seedSynthesizedErrorFrame,
+		armed:    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n" + seedStopFrameZero + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// A STOP decodes a plain integer: with blocks 0 and 5 open, an
+	// absent index deletes block 0 and block 5 is closed synthesized.
+	{stream: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":5}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\"}\n\n",
+		bare: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n" +
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":5}\n\n" +
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\"}\n\n" +
+			seedStopFrameFive + seedSynthesizedErrorFrame,
+		armed: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n" +
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":5}\n\n" +
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\"}\n\n" +
+			seedStopFrameFive + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Billed usage: message_start 5/2 replaced by message_delta 7/3; the
+	// synthesized close follows (no terminal).
+	{stream: seedUsage73Stream,
+		bare:   seedUsage73Stream + seedSynthesizedErrorFrame,
+		armed:  seedUsage73Stream + seedSynthesizedErrorFrame,
+		prompt: 7, completion: 3, seen: true,
+		terminal: "error"},
+	// Signed negative counters: the decoder accepts and settles them
+	// verbatim (known residual defect; asserted as equality only).
+	{stream: "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n",
+		bare:   "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
+		armed:  "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
+		prompt: -4, completion: 2, seen: true,
+		terminal: "error"},
+	// Unparsable usage payload: dropped, no usage source.
+	{stream: "data: {bad\n\n",
+		bare:     "data: {bad\n\n" + seedSynthesizedErrorFrame,
+		armed:    "data: {bad\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Unparsable data under a usage-bearing event name: dropped.
+	{stream: "event: message_start\ndata: not-json\n\n",
+		bare:     "event: message_start\ndata: not-json\n\n" + seedSynthesizedErrorFrame,
+		armed:    "event: message_start\ndata: not-json\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Non-terminal event types are ignored by usage and lifecycle.
+	{stream: "event: ping\ndata: {\"type\":\"ping\",\"vendor_exotic\":1}\n\n",
+		bare:     "event: ping\ndata: {\"type\":\"ping\",\"vendor_exotic\":1}\n\n" + seedSynthesizedErrorFrame,
+		armed:    "event: ping\ndata: {\"type\":\"ping\",\"vendor_exotic\":1}\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Terminal order: the first delivered terminal ends the drain; later
+	// records are never pulled.
+	{stream: seedStopRecord + seedErrorRecord,
+		bare: seedStopRecord, armed: seedStopRecord, terminal: "message_stop"},
+	{stream: seedErrorRecord + seedStopRecord,
+		bare: seedErrorRecord, armed: seedErrorRecord, terminal: "error"},
+	{stream: seedStopRecord + seedStopRecord,
+		bare: seedStopRecord, armed: seedStopRecord, terminal: "message_stop"},
+	// CRLF dialect frames whole and dispatches on the CRLF separator.
+	{stream: "event: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n",
+		bare:     "event: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n",
+		armed:    "event: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n",
+		terminal: "message_stop"},
+	// Lone-CR dialect: every line terminates, the final CR is the separator.
+	{stream: "event: message_stop\rdata: {\"type\":\"message_stop\"}\r\r",
+		bare:     "event: message_stop\rdata: {\"type\":\"message_stop\"}\r\r",
+		armed:    "event: message_stop\rdata: {\"type\":\"message_stop\"}\r\r",
+		terminal: "message_stop"},
+	// Salvaged usage frame: message_start on a lone-CR line, boundary-
+	// aligned end, settled usage, synthesized close.
+	{stream: "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r",
+		bare:   "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r\r\n" + seedSynthesizedErrorFrame,
+		armed:  "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r\r\n" + seedSynthesizedErrorFrame,
+		prompt: 1, completion: 0, seen: true,
+		terminal: "error"},
+	// Unknown field lines ride the frame verbatim; content_block_stop only
+	// untracks, it never terminates.
+	{stream: "id: 7\nretry: 10\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+		bare:     "id: 7\nretry: 10\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" + seedSynthesizedErrorFrame,
+		armed:    "id: 7\nretry: 10\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" + seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// The full canonical stream: comment, usage-bearing frames, stop; the
+	// armed hold releases a byte-identical stream.
+	{stream: seedStreamPayload,
+		bare:   seedStreamPayload,
+		armed:  seedStreamPayload,
+		prompt: 7, completion: 3, seen: true,
+		terminal: "message_stop"},
+	// Data-field join, empty first field: "data:\ndata: [DONE]" joins to
+	// "\n[DONE]" — neither the sentinel nor JSON, so a boundary-aligned
+	// end does NOT salvage the frame.
+	{stream: "data:\ndata: [DONE]\n",
+		bare:     seedSynthesizedErrorFrame,
+		armed:    seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Data-field join, multiline JSON: the joined payload decodes, so the
+	// boundary-aligned end salvages the frame with CRLF and the payload's
+	// type member ends the stream.
+	{stream: "data: {\"type\":\ndata: \"message_stop\"}\n",
+		bare:     "data: {\"type\":\ndata: \"message_stop\"}\n\r\n",
+		armed:    "data: {\"type\":\ndata: \"message_stop\"}\n\r\n",
+		terminal: "message_stop"},
+	// Data-field join, multiline non-decodable: "{\n[DONE]" is neither
+	// sentinel nor JSON, so the frame is dropped.
+	{stream: "data: {\ndata: [DONE]\n",
+		bare:     seedSynthesizedErrorFrame,
+		armed:    seedSynthesizedErrorFrame,
+		terminal: "error"},
+	// Arbitrary non-seed bytes ride the pure relay property (leading byte
+	// beyond the scenario codes): "z" buffers as a partial and is withheld.
+	{stream: "z",
+		bare:     seedSynthesizedErrorFrame,
+		armed:    seedSynthesizedErrorFrame,
+		terminal: "error"},
+}
+
+// seedLimitVectors pins the SSE buffering boundary: a comment or frame over
+// the per-line bound is dropped, a frame exactly at the bound is delivered
+// whole; the megabyte fixtures are built programmatically.
+func seedLimitVectors() []seedRelayVector {
+	L := seedLineLimit
+	exact := "data: {\"type\":\"message_stop\",\"pad\":\"" + strings.Repeat("x", L-40) + "\"}\n\n"
+	return []seedRelayVector{
+		{stream: ":" + strings.Repeat("x", L) + "\n",
+			bare:     seedSynthesizedErrorFrame,
+			armed:    seedSynthesizedErrorFrame,
+			terminal: "error"},
+		{stream: strings.Repeat("x", L-1) + "\n\n",
+			bare:     seedSynthesizedErrorFrame,
+			armed:    seedSynthesizedErrorFrame,
+			terminal: "error"},
+		{stream: exact, bare: exact, armed: exact, terminal: "message_stop"},
+	}
+}
+
+// seedRelayVectors is the frozen vector set: the literal seeds plus the
+// buffering-boundary fixtures.
+var seedRelayVectors = append(seedRelayVectorsLiteral, seedLimitVectors()...)
+
+// seedRelayVectorFor reports the hand-derived vector for a frozen relay
+// seed, if the stream is one.
+func seedRelayVectorFor(stream string) (seedRelayVector, bool) {
+	for i := range seedRelayVectors {
+		if seedRelayVectors[i].stream == stream {
+			return seedRelayVectors[i], true
+		}
+	}
+	return seedRelayVector{}, false
+}
+
+// seedBrief renders a compact description of a possibly megabyte-scale
+// fixture for failure messages: short values quote verbatim, long ones
+// show the quoted head, the byte length, and a SHA-256 digest.
+func seedBrief(s string) string {
+	if len(s) <= 96 {
+		return strconv.Quote(s)
+	}
+	return fmt.Sprintf("%s... (%d bytes, sha256 %x)", strconv.Quote(s[:48]), len(s), sha256.Sum256([]byte(s)))
+}
+
+// seedRequireSameBytes asserts byte equality without dumping megabytes:
+// short values compare via require.Equal for a readable diff; long values
+// compare length then digest, with seedBrief(want) in the message.
+func seedRequireSameBytes(t *testing.T, want, got, label string) {
+	t.Helper()
+	if len(want) <= 4096 && len(got) <= 4096 {
+		require.Equal(t, want, got, "%s: want %s", label, seedBrief(want))
+		return
+	}
+	require.Equal(t, len(want), len(got), "%s: length mismatch, want %d bytes", label, len(want))
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(want))), fmt.Sprintf("%x", sha256.Sum256([]byte(got))),
+		"%s: bytes mismatch, want %s", label, seedBrief(want))
+}
+
+// seedRequireSingleTerminal asserts the terminal canon with literal event
+// names: exactly one terminal record, the expected one — zero terminals,
+// two stops, or a stop-after-error all fail.
+func seedRequireSingleTerminal(t *testing.T, delivered, want string) {
+	t.Helper()
+	var terminals []string
+	for _, ev := range seedParseStream(delivered) {
+		if name := seedEventName(ev); name == "message_stop" || name == "error" {
+			terminals = append(terminals, name)
+		}
+	}
+	require.Len(t, terminals, 1, "delivered stream must carry exactly one terminal record: %s", seedBrief(delivered))
+	require.Equal(t, want, terminals[0], "unexpected surviving terminal: %s", seedBrief(delivered))
+}
+
+// seedRunRelaySeed drives relayAnthropicSSE bare and armed-with-release,
+// checks both runs against the model, and pins frozen seeds to their
+// hand-derived records via seedRequireSameBytes (no megabyte dumps).
+func seedRunRelaySeed(t *testing.T, stream string) {
+	t.Helper()
+	label := "relay seed " + seedBrief(stream)
+	want := seedModelRelay(stream)
+	if vector, frozen := seedRelayVectorFor(stream); frozen {
+		seedRequireSameBytes(t, vector.bare, want.bare, "model bare output vs hand-derived vector for "+label)
+		seedRequireSameBytes(t, vector.armed, want.armed, "model armed output vs hand-derived vector for "+label)
+		require.Equal(t, vector.prompt, want.prompt, "model prompt usage must match the hand-derived vector for %s", label)
+		require.Equal(t, vector.completion, want.completion, "model completion usage must match the hand-derived vector for %s", label)
+		require.Equal(t, vector.seen, want.seen, "model usage source must match the hand-derived vector for %s", label)
+		require.Equal(t, vector.terminal, want.terminal, "model terminal must match the hand-derived vector for %s", label)
+	}
+
+	bare := httptest.NewRecorder()
+	usage, err := relayAnthropicSSE(bare, bytes.NewReader([]byte(stream)))
+	require.NoError(t, err)
+	seedRequireSameBytes(t, want.bare, bare.Body.String(), "bare relay output vs independent model for "+label)
+
+	armed := httptest.NewRecorder()
+	hold := seedArmedHold(armed)
+	_, err = relayAnthropicSSE(hold, bytes.NewReader([]byte(stream)))
+	require.NoError(t, err)
+	hold.release()
+	seedRequireSameBytes(t, want.armed, armed.Body.String(), "released-hold output vs independent model for "+label)
+
+	require.Equal(t, want.prompt, usage.PromptTokens, "settled prompt usage must match the independent model for %s", label)
+	require.Equal(t, want.completion, usage.CompletionTokens, "settled completion usage must match the independent model for %s", label)
+	require.Equal(t, want.seen, usage.Source != provider.UsageSourceNone, "usage source must match the independent model for %s", label)
+	seedRequireSingleTerminal(t, bare.Body.String(), want.terminal)
+	seedRequireSingleTerminal(t, armed.Body.String(), want.terminal)
+}
+
+// FuzzNativeMessagesSeedRelay checks relayAnthropicSSE against the model
+// for arbitrary SSE streams — bare and armed — byte-exact in output, usage,
+// and one-terminal canon; frozen seeds pin records/scenarios.
+func FuzzNativeMessagesSeedRelay(f *testing.F) {
+	for i := range seedRelayVectors {
+		f.Add(append([]byte{seedScenarioRelay}, seedRelayVectors[i].stream...))
+	}
+	for code := seedScenarioHoldSeams; code < seedScenarioSentinel; code++ {
+		f.Add([]byte{code})
 	}
 
 	f.Fuzz(func(t *testing.T, blob []byte) {
-		bare := httptest.NewRecorder()
-		usage, err := relayAnthropicSSE(bare, bytes.NewReader(blob))
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, usage.PromptTokens, int64(0))
-		require.GreaterOrEqual(t, usage.CompletionTokens, int64(0))
-		delivered := bare.Body.String()
-		// Property 1: complete-line prefix verbatim. The only tolerated
-		// additions are (a) the salvage closure's CRLF on a decodable tail,
-		// (b) the tail tracker's torn-tail closure of one or two LFs
-		// (ssePassthroughTail.complete), and (c) the synthesized in-protocol
-		// close (content_block_stop frames plus one fixed error frame) of a
-		// stream that ended without a delivered terminal.
-		require.True(t, seedRelayPrefixHolds(string(blob), delivered),
-			"relay must forward the input's complete-line prefix verbatim, got %q of %q", delivered, string(blob))
-
-		armed := httptest.NewRecorder()
-		hold := seedArmedHold(armed)
-		_, err = relayAnthropicSSE(hold, bytes.NewReader(blob))
-		require.NoError(t, err)
-		hold.release()
-
-		checkSeedTerminalCanon(t, delivered)
-		checkSeedTerminalCanon(t, armed.Body.String())
+		switch {
+		case len(blob) == 0 || blob[0] == seedScenarioRelay:
+			var stream []byte
+			if len(blob) > 0 {
+				stream = blob[1:]
+			}
+			seedRunRelaySeed(t, string(stream))
+		case blob[0] < seedScenarioSentinel:
+			seedRunScenario(t, blob[0])
+		default:
+			seedRunRelaySeed(t, string(blob))
+		}
 	})
 }
 
-// seedSynthesizedErrorFrame is the fixed closing frame
-// closeOpenAnthropicBlocks appends to a stream that ended without a
-// delivered terminal.
-const seedSynthesizedErrorFrame = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"stream interrupted\"}}\n\n"
-
-var seedSynthesizedStopFrame = regexp.MustCompile(
-	`event: content_block_stop\ndata: \{"type":"content_block_stop","index":\d+\}\n\n\z`)
-
-// seedStripSynthesizedClose removes the relay's synthesized close records
-// from a delivered stream so the remainder can be compared against the
-// upstream input.
-func seedStripSynthesizedClose(delivered string) string {
-	rest := delivered
-	for {
-		if strings.HasSuffix(rest, seedSynthesizedErrorFrame) {
-			rest = strings.TrimSuffix(rest, seedSynthesizedErrorFrame)
-			continue
-		}
-		if loc := seedSynthesizedStopFrame.FindStringIndex(rest); loc != nil {
-			rest = rest[:loc[0]]
-			continue
-		}
-		return strings.TrimSuffix(rest, "\r\n")
-	}
-}
-
-// seedRelayPrefixHolds reports whether delivered is the upstream input's
-// complete-line prefix plus only the tolerated relay closures: the tail
-// tracker's 1-2 LF torn-tail completion, the salvage closure's CRLF, and
-// the synthesized content_block_stop/error close frames.
-func seedRelayPrefixHolds(blob, delivered string) bool {
-	rest := seedStripSynthesizedClose(delivered)
-	for _, closure := range []string{"", "\n", "\n\n", "\r\n"} {
-		if strings.HasPrefix(blob, strings.TrimSuffix(rest, closure)) {
-			return true
-		}
-	}
-	return false
-}
-
-// checkSeedTerminalCanon asserts property 3 on one delivered stream.
-func checkSeedTerminalCanon(t *testing.T, delivered string) {
+// seedHoldSeamScenario: a second success terminal while the first is
+// buffered at the seam is dropped, a success after a forwarded failure is
+// dropped, event-less records pass through — never two terminals.
+func seedHoldSeamScenario(t *testing.T) {
 	t.Helper()
-	stops, sawTerminal := 0, false
-	for _, ev := range apiformat.ParseSSE([]byte(delivered)) {
-		switch nativeEventName(ev) {
-		case "message_stop":
-			stops++
-			require.False(t, sawTerminal, "success terminal must not follow a terminal: %q", delivered)
-			require.LessOrEqual(t, stops, 1, "at most one message_stop may be delivered: %q", delivered)
-			sawTerminal = true
-		case "error":
-			sawTerminal = true
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Direct seam units: nativeTerminalHold
-// ---------------------------------------------------------------------------
-
-// TestMessagesNativeSeedBlocks_HoldDuplicateSuccessTerminal: a second
-// success terminal while the first is buffered at the seam is dropped, and
-// a success terminal after a forwarded failure terminal is dropped — the
-// hold must never deliver two terminals.
-func TestMessagesNativeSeedBlocks_HoldDuplicateSuccessTerminal(t *testing.T) {
 	t.Run("duplicate while held", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		h := seedArmedHold(rec)
@@ -283,93 +1079,113 @@ func TestMessagesNativeSeedBlocks_HoldDuplicateSuccessTerminal(t *testing.T) {
 		h.release()
 		require.Equal(t, seedErrorRecord, rec.Body.String())
 	})
+
+	t.Run("zero-event passthrough", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h := seedArmedHold(rec)
+		for _, blob := range []string{": ping\n\n", "\r\n", "\n\n"} {
+			n, err := h.Write([]byte(blob))
+			require.NoError(t, err)
+			require.Equal(t, len(blob), n)
+		}
+		require.Equal(t, ": ping\n\n\r\n\n\n", rec.Body.String())
+		require.Empty(t, h.held, "no terminal may be held for event-less records")
+	})
 }
 
-// TestMessagesNativeSeedBlocks_HoldZeroEventPassthrough: records that
-// complete no event — keepalive comments, blank separators — pass the
-// armed hold immediately, byte-identically.
-func TestMessagesNativeSeedBlocks_HoldZeroEventPassthrough(t *testing.T) {
-	rec := httptest.NewRecorder()
-	h := seedArmedHold(rec)
-	for _, blob := range []string{": ping\n\n", "\r\n", "\n\n"} {
-		n, err := h.Write([]byte(blob))
-		require.NoError(t, err)
-		require.Equal(t, len(blob), n)
-	}
-	require.Equal(t, ": ping\n\n\r\n\n\n", rec.Body.String())
-	require.Empty(t, h.held, "no terminal may be held for event-less records")
-}
-
-// ---------------------------------------------------------------------------
-// Direct seam units: anthStreamRelay
-// ---------------------------------------------------------------------------
-
-// TestMessagesNativeSeedBlocks_WriteFrameEmptyAndErrorLatch: an empty blob
-// is a no-op; the first client-write failure latches werr, stops further
-// writes, and stops delivered lifecycle tracking while usage still settles
-// from what was read.
-func TestMessagesNativeSeedBlocks_WriteFrameEmptyAndErrorLatch(t *testing.T) {
+// seedRelayWriteSeamScenario: an empty blob is a no-op; a failed
+// content_block_start write latches werr so the follow-up stop is never
+// attempted (one write, zero flushes); usage still settles from the read.
+func seedRelayWriteSeamScenario(t *testing.T) {
+	t.Helper()
 	emptyRec := httptest.NewRecorder()
 	empty := newAnthStreamRelay(emptyRec)
 	empty.writeFrame(nil)
 	require.Empty(t, emptyRec.Body.String())
 
-	rl := newAnthStreamRelay(&failWritesWriter{})
-	rl.writeFrame([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":4}}}\n\n"))
-	require.ErrorIs(t, rl.werr, errClientGoneWrite)
-	require.Empty(t, rl.lifecycle.open, "lifecycle tracks only client-delivered events")
-	require.Equal(t, int64(4), rl.acc.input, "usage settles from what was read")
-
+	latch := &seedCountingWriter{failEvery: true}
+	rl := newAnthStreamRelay(latch)
+	rl.writeFrame([]byte("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n"))
 	rl.writeFrame([]byte(seedStopRecord))
+	require.Equal(t, 1, latch.writes, "the first failed write must be the only attempted write")
+	require.Equal(t, 0, latch.flushes, "a failed write must not reach the flush")
 	require.ErrorIs(t, rl.werr, errClientGoneWrite)
+
+	rl.writeFrame([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":4}}}\n\n"))
+	require.ErrorIs(t, rl.werr, errClientGoneWrite, "the latch must hold")
+	require.Equal(t, 1, latch.writes, "writes must stop after the latch")
+	require.Equal(t, 0, latch.flushes)
+	require.Equal(t, int64(4), rl.acc.input, "usage settles from what was read")
+	require.Empty(t, rl.lifecycle.open, "lifecycle tracks only client-delivered events")
 }
 
-// TestMessagesNativeSeedBlocks_SettleFlushesPendingLoneCRUsage: a record
-// whose lone-CR separator left its event pending settles at the drain's
-// end: the final Flush feeds usage and lifecycle, and the missing
-// terminal synthesizes the in-protocol close.
-func TestMessagesNativeSeedBlocks_SettleFlushesPendingLoneCRUsage(t *testing.T) {
-	rec := httptest.NewRecorder()
-	tail := &ssePassthroughTail{w: rec}
+// seedRelayTailSeamScenario: a lone-CR-pending event settles at the drain's
+// end (Flush feeds usage), the missing terminal synthesizes the in-protocol
+// close, and a failing writer aborts mid-close yet still flushes.
+func seedRelayTailSeamScenario(t *testing.T) {
+	t.Helper()
+	const deltaFrame = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\r"
+
+	ok := httptest.NewRecorder()
+	tail := &ssePassthroughTail{w: ok}
 	rl := newAnthStreamRelay(tail)
-	rl.parser.Feed([]byte("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\r"))
-	require.Empty(t, rec.Body.String(), "the pending event must not dispatch before the settle")
+	events := rl.parser.Feed([]byte(deltaFrame))
+	require.Empty(t, events, "the lone-CR separator must leave the event pending, not dispatched")
+	require.Empty(t, ok.Body.String(), "the pending event must not dispatch before the settle")
 
 	usage, err := rl.settle(tail)
 	require.NoError(t, err)
-	require.Equal(t, int64(7), usage.CompletionTokens)
+	require.Equal(t, int64(7), usage.CompletionTokens, "the settle flush must settle the pending delta's usage")
+	require.Equal(t, int64(0), usage.PromptTokens)
 	require.False(t, rl.lifecycle.terminal(), "message_delta is not a terminal")
-	require.Contains(t, rec.Body.String(), "event: error", "a stream ending without a terminal must be closed in-protocol")
+	require.Contains(t, ok.Body.String(), "event: error", "a stream ending without a terminal must be closed in-protocol")
+
+	failing := &seedCountingWriter{failEvery: true}
+	failTail := &ssePassthroughTail{w: failing}
+	rlFail := newAnthStreamRelay(failTail)
+	require.Empty(t, rlFail.parser.Feed([]byte(deltaFrame)), "the failing arm holds the event pending too")
+	_, _ = rlFail.settle(failTail)
+	require.Equal(t, 1, failing.writes, "a failed chunk must abort the close at its first write")
+	require.Equal(t, 1, failing.flushes, "the final frame's write failure does not early-return; the close still flushes")
 }
 
-// ---------------------------------------------------------------------------
-// Direct seam units: closeOpenAnthropicBlocks containment
-// ---------------------------------------------------------------------------
-
-// TestMessagesNativeSeedBlocks_CloseBlocksPanicContained: a client write
-// panic inside net/http is contained so the caller's cleanup always runs.
-func TestMessagesNativeSeedBlocks_CloseBlocksPanicContained(t *testing.T) {
+// seedCloseSeamScenario: a client write panic is contained; a failed stop
+// write ends the close (no stacked error frame, no flush); a successful
+// close emits the fixed error frame then exactly one flush.
+func seedCloseSeamScenario(t *testing.T) {
+	t.Helper()
 	require.NotPanics(t, func() {
 		closeOpenAnthropicBlocks(&seedPanicWriter{}, nil, map[int]struct{}{3: {}})
 	})
-}
 
-// TestMessagesNativeSeedBlocks_CloseBlocksWriteFailureStops: the first
-// failed stop write ends the close (no error frame stacks); with no open
-// blocks the failure lands on the closing error frame itself.
-func TestMessagesNativeSeedBlocks_CloseBlocksWriteFailureStops(t *testing.T) {
-	stopAttempt := &failWritesWriter{}
-	closeOpenAnthropicBlocks(stopAttempt, nil, map[int]struct{}{0: {}, 1: {}})
+	stopAttempt := &seedCountingWriter{failEvery: true}
+	closeOpenAnthropicBlocks(stopAttempt, stopAttempt, map[int]struct{}{0: {}, 1: {}})
 	require.Equal(t, 1, stopAttempt.writes, "after a failed stop write no further frames may be attempted")
+	require.Equal(t, 0, stopAttempt.flushes, "a failed close write must not flush")
 
-	errorAttempt := &failWritesWriter{}
-	closeOpenAnthropicBlocks(errorAttempt, nil, nil)
-	require.Equal(t, 1, errorAttempt.writes, "the synthesized error frame is the single attempted write")
+	// Indices come out of map iteration in random order; the close is
+	// pinned to ascending output order with an exact-body assertion.
+	unsorted := &seedCountingWriter{}
+	closeOpenAnthropicBlocks(unsorted, unsorted, map[int]struct{}{9: {}, 5: {}, 2: {}})
+	require.Equal(t, seedStopFrameTwo+seedStopFrameFive+
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":9}\n\n"+
+		seedSynthesizedErrorFrame, unsorted.Body.String(),
+		"open blocks must close in ascending index order regardless of map order")
+
+	errorAttempt := &seedCountingWriter{}
+	closeOpenAnthropicBlocks(errorAttempt, errorAttempt, nil)
+	require.Equal(t, seedSynthesizedErrorFrame, errorAttempt.Body.String(), "the bare close writes exactly the fixed error frame")
+	require.Equal(t, 1, errorAttempt.flushes, "a successful close flushes exactly once")
+
+	acctFail := &seedCountingWriter{failEvery: true}
+	writeAnthropicStreamAccountingFailure(acctFail)
+	require.Equal(t, 1, acctFail.writes, "the accounting-failure close stops at its first failed write")
+	require.Equal(t, 0, acctFail.flushes, "a failed accounting write must not flush")
+	acctOK := &seedCountingWriter{}
+	writeAnthropicStreamAccountingFailure(acctOK)
+	require.Equal(t, seedAccountingFailureFrame, acctOK.Body.String(), "the accounting-failure frame is fixed")
+	require.Equal(t, 1, acctOK.flushes, "a successful accounting close flushes exactly once")
 }
-
-// ---------------------------------------------------------------------------
-// Direct seam units: usage accounting
-// ---------------------------------------------------------------------------
 
 // TestMessagesNativeSeedBlocks_UsageNoteMalformedDropped: a usage event
 // whose data is not JSON is dropped — no usage source, no synthesized
@@ -385,36 +1201,28 @@ func TestMessagesNativeSeedBlocks_UsageNoteMalformedDropped(t *testing.T) {
 	require.Equal(t, int64(9), usage.PromptTokens)
 }
 
-// TestMessagesNativeSeedBlocks_AccountingFailureWriteErrorContained: the
-// accounting-failure frame is best-effort — a failed client write must not
-// panic or reach the flush.
-func TestMessagesNativeSeedBlocks_AccountingFailureWriteErrorContained(t *testing.T) {
-	require.NotPanics(t, func() {
-		writeAnthropicStreamAccountingFailure(&failWritesWriter{})
-	})
-}
-
-// ---------------------------------------------------------------------------
-// End to end: refusals before any provider arrival
-// ---------------------------------------------------------------------------
-
-// TestMessagesNativeSeedBlocks_AdmissionTaskingRefusal: a malformed
-// X-Yabanin-Task header refuses in admission with 400, zero upstream
-// arrivals, zero events.
-func TestMessagesNativeSeedBlocks_AdmissionTaskingRefusal(t *testing.T) {
+// seedTaskingRefusalScenario: a malformed X-Yabanin-Task header refuses in
+// admission with 400, zero upstream arrivals, zero events.
+func seedTaskingRefusalScenario(t *testing.T) {
+	t.Helper()
 	server := seedNeverUpstream(t)
 	gw := nativeMessagesGateway(t, server.URL)
 
+	published := 0
+	restore := observeEvent(func(*eventpub.Event) { published++ })
+	defer restore()
 	rec := seedPostMessagesWithHeader(t, gw,
 		`{"model":"claude-3-5-sonnet","max_tokens":1,"messages":[{"role":"user","content":"seed"}]}`,
 		"X-Yabanin-Task", "bad task!")
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "X-Yabanin-Task must match")
+	require.Zero(t, published, "a tasking refusal must not publish analytics events")
 }
 
-// TestMessagesNativeSeedBlocks_PoolUnwired: an admitted request on a
-// gateway without an upstream pool answers the 502 fail-closed envelope.
-func TestMessagesNativeSeedBlocks_PoolUnwired(t *testing.T) {
+// seedPoolUnwiredScenario: an admitted request on a gateway without an
+// upstream pool answers the 502 fail-closed envelope.
+func seedPoolUnwiredScenario(t *testing.T) {
+	t.Helper()
 	server := seedNeverUpstream(t)
 	gw := nativeMessagesGateway(t, server.URL)
 	gw.pool = nil
@@ -424,10 +1232,11 @@ func TestMessagesNativeSeedBlocks_PoolUnwired(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "upstream is not configured")
 }
 
-// TestMessagesNativeSeedBlocks_RouteHintUnsatisfiable: an enforce-mode
-// route hint naming a foreign provider refuses the single-candidate native
-// pipeline with 400 before any reservation or provider dial.
-func TestMessagesNativeSeedBlocks_RouteHintUnsatisfiable(t *testing.T) {
+// seedRouteHintScenario: an enforce-mode route hint naming a foreign
+// provider refuses the single-candidate native pipeline with 400 before
+// any reservation or provider dial.
+func seedRouteHintScenario(t *testing.T) {
+	t.Helper()
 	server := seedNeverUpstream(t)
 	gw := nativeMessagesGateway(t, server.URL)
 	gw.policyRuntime = seedMessagesRuntime(t, routeHintYAML("seed-hint", "openai"))
@@ -438,10 +1247,10 @@ func TestMessagesNativeSeedBlocks_RouteHintUnsatisfiable(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "no fallback chain to reorder")
 }
 
-// TestMessagesNativeSeedBlocks_ReservationRefusal: an enforce-mode
-// reservation admission with no rate source refuses the unpriced model
-// with 403 before any provider dial.
-func TestMessagesNativeSeedBlocks_ReservationRefusal(t *testing.T) {
+// seedReservationScenario: an enforce-mode reservation admission with no
+// rate source refuses the unpriced model with 403 before any provider dial.
+func seedReservationScenario(t *testing.T) {
+	t.Helper()
 	server := seedNeverUpstream(t)
 	gw := nativeMessagesGateway(t, server.URL)
 	gw.admission = budget.NewAdmission(nil, budget.ScopedRateSource{}, gw.log,
@@ -452,10 +1261,10 @@ func TestMessagesNativeSeedBlocks_ReservationRefusal(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "model pricing unavailable")
 }
 
-// TestMessagesNativeSeedBlocks_UpstreamClientRefusal: a model whose
-// upstream URL fails pool validation refuses with the 502 client envelope,
-// zero provider arrivals.
-func TestMessagesNativeSeedBlocks_UpstreamClientRefusal(t *testing.T) {
+// seedClientRefusalScenario: a model whose upstream URL fails pool
+// validation refuses with the 502 client envelope, zero provider arrivals.
+func seedClientRefusalScenario(t *testing.T) {
+	t.Helper()
 	server := seedNeverUpstream(t)
 	gw := responsesTestGateway(t, server.URL)
 	gw.res = stubModelResolver{
@@ -473,33 +1282,57 @@ func TestMessagesNativeSeedBlocks_UpstreamClientRefusal(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "failed to initialise upstream client")
 }
 
-// ---------------------------------------------------------------------------
-// End to end: post-upstream policy on the buffered JSON reply
-// ---------------------------------------------------------------------------
-
-func seedJSONUpstream(t *testing.T, status int, contentType, body string) *httptest.Server {
+// seedPostDenyScenario: the post-upstream deny answers 400 with the policy
+// envelope, the trigger never reaches the client, and exactly one
+// request.failed event is billed with the upstream usage verbatim.
+func seedPostDenyScenario(t *testing.T) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if contentType != "" {
-			w.Header().Set("Content-Type", contentType)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, body)
-	}))
-	t.Cleanup(server.Close)
-	return server
-}
-
-// TestMessagesNativeSeedBlocks_PostUpstreamDeny: the post-upstream deny
-// answers 400 with the policy envelope, the trigger never reaches the
-// client, and exactly one request.failed event is billed.
-func TestMessagesNativeSeedBlocks_PostUpstreamDeny(t *testing.T) {
 	up := seedJSONUpstream(t, http.StatusOK, "application/json",
 		`{"id":"msg_seed","type":"message","role":"assistant","model":"claude-upstream",`+
 			`"content":[{"type":"text","text":"answer with seedleak inside"}],"stop_reason":"end_turn",`+
 			`"usage":{"input_tokens":5,"output_tokens":2}}`)
 	gw := nativeMessagesGateway(t, up.URL)
 	gw.policyRuntime = seedMessagesRuntime(t, r011PostUpstreamYAML(r011DenyWordStep("seedleak")))
+
+	var failed, billedIn, billedOut = 0, int64(0), int64(0)
+	restore := observeEvent(func(e *eventpub.Event) {
+		if e.Endpoint == "messages" && e.EventType == "request.failed" {
+			failed++
+			billedIn, billedOut = e.TokensIn, e.TokensOut
+		}
+	})
+	t.Cleanup(restore)
+
+	rec := postMessagesForOrg(t, gw,
+		`{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`, testOrg)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), "seedleak")
+	require.Contains(t, rec.Body.String(), "blocked by organization policy")
+	require.Equal(t, 1, failed, "the denial must settle exactly one request.failed event")
+	require.Equal(t, int64(5), billedIn, "the denial must bill the upstream input usage verbatim")
+	require.Equal(t, int64(2), billedOut, "the denial must bill the upstream output usage verbatim")
+
+	store := gw.invocations.(*fakeInvocationStore)
+	require.Equal(t, 1, store.factsCalls, "the denial must attempt exactly one durable terminal-facts commit")
+	require.Len(t, store.facts, 1, "a healthy store must retain the denial facts")
+	require.Equal(t, "5", store.facts[0].Fields["tokens_in"], "the retained facts must carry the settled input usage")
+	require.Equal(t, "2", store.facts[0].Fields["tokens_out"], "the retained facts must carry the settled output usage")
+	require.Equal(t, "request.failed", store.facts[0].Fields["event_type"], "the retained facts must carry the terminal kind")
+}
+
+// seedPostDenyFactsFaultScenario: a failed terminal-facts commit under a
+// denial is log-only — the client envelope stays the 400 policy refusal,
+// the commit was attempted exactly once, and the event stays withheld.
+func seedPostDenyFactsFaultScenario(t *testing.T) {
+	t.Helper()
+	up := seedJSONUpstream(t, http.StatusOK, "application/json",
+		`{"id":"msg_seed","type":"message","role":"assistant","model":"claude-upstream",`+
+			`"content":[{"type":"text","text":"answer with seedleak inside"}],"stop_reason":"end_turn",`+
+			`"usage":{"input_tokens":5,"output_tokens":2}}`)
+	gw := nativeMessagesGateway(t, up.URL)
+	gw.policyRuntime = seedMessagesRuntime(t, r011PostUpstreamYAML(r011DenyWordStep("seedleak")))
+	store := &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
+	gw.invocations = store
 
 	var failed int
 	restore := observeEvent(func(e *eventpub.Event) {
@@ -514,33 +1347,16 @@ func TestMessagesNativeSeedBlocks_PostUpstreamDeny(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), "seedleak")
 	require.Contains(t, rec.Body.String(), "blocked by organization policy")
-	require.Equal(t, 1, failed, "the denial must settle exactly one request.failed event")
+	require.Equal(t, 0, failed, "the failed durable commit withholds the consumer event")
+	require.Equal(t, 1, store.factsCalls, "the commit must be attempted exactly once")
+	require.Empty(t, store.facts, "the failed commit must withhold the terminal facts")
 }
 
-// TestMessagesNativeSeedBlocks_PostUpstreamDenyFactsFault: a failed
-// terminal-facts commit under a denial is log-only — the client envelope
-// stays the 400 policy refusal.
-func TestMessagesNativeSeedBlocks_PostUpstreamDenyFactsFault(t *testing.T) {
-	up := seedJSONUpstream(t, http.StatusOK, "application/json",
-		`{"id":"msg_seed","type":"message","role":"assistant","model":"claude-upstream",`+
-			`"content":[{"type":"text","text":"answer with seedleak inside"}],"stop_reason":"end_turn",`+
-			`"usage":{"input_tokens":5,"output_tokens":2}}`)
-	gw := nativeMessagesGateway(t, up.URL)
-	gw.policyRuntime = seedMessagesRuntime(t, r011PostUpstreamYAML(r011DenyWordStep("seedleak")))
-	gw.invocations = &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
-
-	rec := postMessagesForOrg(t, gw,
-		`{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`, testOrg)
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.NotContains(t, rec.Body.String(), "seedleak")
-	require.Contains(t, rec.Body.String(), "blocked by organization policy")
-}
-
-// TestMessagesNativeSeedBlocks_PostUpstreamMask: a post-upstream mutator
-// rewrites what the client sees — the secret is gone, the replacement
-// token is present, the reply stays a payable 200 with the original
-// usage.
-func TestMessagesNativeSeedBlocks_PostUpstreamMask(t *testing.T) {
+// seedPostMaskScenario: a post-upstream mutator rewrites what the client
+// sees — the secret is gone, the replacement token is present, and the
+// reply stays a payable 200 billed with the original usage.
+func seedPostMaskScenario(t *testing.T) {
+	t.Helper()
 	up := seedJSONUpstream(t, http.StatusOK, "application/json",
 		`{"id":"msg_seed","type":"message","role":"assistant","model":"claude-upstream",`+
 			`"content":[{"type":"text","text":"badge seedbadge-777 issued"}],"stop_reason":"end_turn",`+
@@ -548,10 +1364,11 @@ func TestMessagesNativeSeedBlocks_PostUpstreamMask(t *testing.T) {
 	gw := nativeMessagesGateway(t, up.URL)
 	gw.policyRuntime = seedMessagesRuntime(t, r011PostUpstreamYAML(r011RedactStep("badge", "seedbadge-777")))
 
-	var completed int
+	var completed, billedIn, billedOut = 0, int64(0), int64(0)
 	restore := observeEvent(func(e *eventpub.Event) {
 		if e.Endpoint == "messages" && e.EventType == "request.completed" {
 			completed++
+			billedIn, billedOut = e.TokensIn, e.TokensOut
 		}
 	})
 	t.Cleanup(restore)
@@ -562,45 +1379,68 @@ func TestMessagesNativeSeedBlocks_PostUpstreamMask(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), "seedbadge-777", "the masked body must never carry the secret")
 	require.Contains(t, rec.Body.String(), "[REDACTED:", "the redaction token must replace the match")
 	require.Equal(t, 1, completed)
+	require.Equal(t, int64(5), billedIn, "the masked success must bill the upstream input usage verbatim")
+	require.Equal(t, int64(2), billedOut, "the masked success must bill the upstream output usage verbatim")
+
+	store := gw.invocations.(*fakeInvocationStore)
+	require.Equal(t, 1, store.factsCalls)
+	require.Len(t, store.facts, 1, "a healthy store must retain the payable facts")
+	require.Equal(t, "5", store.facts[0].Fields["tokens_in"])
+	require.Equal(t, "2", store.facts[0].Fields["tokens_out"])
+	require.Equal(t, "request.completed", store.facts[0].Fields["event_type"])
 }
 
-// TestMessagesNativeSeedBlocks_JSONFactsFaultTerminal: a success whose
-// durable usage record fails to commit must never surface as a payable
-// 200 — the 500 accounting envelope answers instead.
-func TestMessagesNativeSeedBlocks_JSONFactsFaultTerminal(t *testing.T) {
+// seedJSONFactsFaultScenario: a success whose durable usage commit fails
+// must never surface as a payable 200 — the 500 accounting envelope
+// answers instead, the upstream body is withheld, no completed event.
+func seedJSONFactsFaultScenario(t *testing.T) {
+	t.Helper()
 	up := seedJSONUpstream(t, http.StatusOK, "application/json", seedJSONPayload)
 	gw := nativeMessagesGateway(t, up.URL)
-	gw.invocations = &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
+	store := &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
+	gw.invocations = store
+
+	var completed int
+	restore := observeEvent(func(e *eventpub.Event) {
+		if e.Endpoint == "messages" && e.EventType == "request.completed" {
+			completed++
+		}
+	})
+	t.Cleanup(restore)
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), "seed answer", "the upstream body must be withheld")
 	require.Contains(t, rec.Body.String(), "NOT safe to retry")
 	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+	require.Equal(t, 0, completed, "no payable completed event may settle for a failed durable commit")
+	require.Equal(t, 1, store.factsCalls, "the commit must be attempted exactly once")
+	require.Empty(t, store.facts, "the failed commit must withhold the terminal facts")
 }
 
-// ---------------------------------------------------------------------------
-// End to end: upstream error passthrough
-// ---------------------------------------------------------------------------
-
-// TestMessagesNativeSeedBlocks_UpstreamErrorFactsFault: an upstream error
-// status forwards the provider body verbatim (Content-Type passthrough);
-// a failed terminal-facts commit is log-only there.
-func TestMessagesNativeSeedBlocks_UpstreamErrorFactsFault(t *testing.T) {
+// seedUpstreamErrorFactsFaultScenario: an upstream error status forwards
+// the provider body verbatim (Content-Type passthrough); a failed
+// terminal-facts commit is log-only there — attempted once, withheld.
+func seedUpstreamErrorFactsFaultScenario(t *testing.T) {
+	t.Helper()
 	const errBody = `{"type":"error","error":{"type":"overloaded_error","message":"seed upstream failure"}}`
 	up := seedJSONUpstream(t, http.StatusInternalServerError, "application/json", errBody)
 	gw := nativeMessagesGateway(t, up.URL)
-	gw.invocations = &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
+	store := &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
+	gw.invocations = store
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	require.Equal(t, errBody, rec.Body.String(), "the upstream error body must forward verbatim")
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	require.Equal(t, 1, store.factsCalls, "the commit must be attempted exactly once")
+	require.Empty(t, store.facts, "the failed commit must withhold the terminal facts")
 }
 
-// TestMessagesNativeSeedBlocks_UpstreamErrorNoContentType: an error reply
-// with no Content-Type falls back to application/json for the client.
-func TestMessagesNativeSeedBlocks_UpstreamErrorNoContentType(t *testing.T) {
+// seedUpstreamErrorNoCTScenario: an error reply with no Content-Type falls
+// back to application/json for the client.
+func seedUpstreamErrorNoCTScenario(t *testing.T) {
+	t.Helper()
 	up := seedJSONUpstream(t, http.StatusBadGateway, "", "")
 	gw := nativeMessagesGateway(t, up.URL)
 
@@ -612,22 +1452,106 @@ func TestMessagesNativeSeedBlocks_UpstreamErrorNoContentType(t *testing.T) {
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 }
 
-// ---------------------------------------------------------------------------
-// End to end: streaming success and buffered success
-// ---------------------------------------------------------------------------
+// seedSequencedStore snapshots the client-visible body at the instant the
+// durable terminal-facts commit runs, pinning the commit-before-terminal
+// order at the store boundary.
+type seedSequencedStore struct {
+	fakeInvocationStore
+	rec          *httptest.ResponseRecorder
+	bodyAtCommit string
+}
 
-// TestMessagesNativeSeedBlocks_StreamPassthroughTerminalOrder: the full
-// stream — keepalive comment, usage-bearing frames, message_stop —
-// forwards byte-identically with the held terminal released after the
-// durable commit, and settles one completed event with the delivered
-// usage.
-func TestMessagesNativeSeedBlocks_StreamPassthroughTerminalOrder(t *testing.T) {
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, seedStreamPayload)
-	}))
-	t.Cleanup(up.Close)
+func (s *seedSequencedStore) RecordTerminalFacts(ctx context.Context, rec terminalFactsRecord) error {
+	s.bodyAtCommit = s.rec.Body.String()
+	return s.fakeInvocationStore.RecordTerminalFacts(ctx, rec)
+}
+
+// seedStreamSuccessScenario: the full stream — keepalive comment,
+// usage-bearing frames, message_stop — forwards byte-identically with the
+// terminal released after the durable commit and one completed event.
+func seedStreamSuccessScenario(t *testing.T) {
+	t.Helper()
+	up := seedStreamUpstream(t, seedStreamPayload)
 	gw := nativeMessagesGateway(t, up.URL)
+
+	rec := httptest.NewRecorder()
+	store := &seedSequencedStore{rec: rec}
+	gw.invocations = store
+
+	var completed, billedIn, billedOut = 0, int64(0), int64(0)
+	restore := observeEvent(func(e *eventpub.Event) {
+		if e.Endpoint == "messages" && e.EventType == "request.completed" {
+			completed++
+			billedIn, billedOut = e.TokensIn, e.TokensOut
+		}
+	})
+	t.Cleanup(restore)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages",
+		strings.NewReader(`{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`))
+	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Content-Type", "application/json")
+	r := chi.NewRouter()
+	gw.routes(r)
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	require.Equal(t, seedStreamPayload, rec.Body.String(), "the armed hold must release a byte-identical stream")
+	require.Equal(t, 1, completed)
+	require.Equal(t, int64(7), billedIn, "the stream must bill the relayed input usage")
+	require.Equal(t, int64(3), billedOut, "the stream must bill the relayed output usage")
+
+	require.Equal(t, seedStreamHead, store.bodyAtCommit,
+		"at the durable commit the client must hold everything but the released terminal — commit before terminal")
+	require.Equal(t, 1, store.factsCalls)
+	require.Len(t, store.facts, 1, "a healthy store must retain the payable facts")
+	require.Equal(t, "7", store.facts[0].Fields["tokens_in"])
+	require.Equal(t, "3", store.facts[0].Fields["tokens_out"])
+	require.Equal(t, "request.completed", store.facts[0].Fields["event_type"])
+}
+
+// seedJSONSuccessScenario: the buffered reply forwards byte-identically,
+// unknown provider fields included, with the usage-derived settlement.
+func seedJSONSuccessScenario(t *testing.T) {
+	t.Helper()
+	up := seedJSONUpstream(t, http.StatusOK, "application/json", seedJSONPayload)
+	gw := nativeMessagesGateway(t, up.URL)
+
+	var completed, billedIn, billedOut = 0, int64(0), int64(0)
+	restore := observeEvent(func(e *eventpub.Event) {
+		if e.Endpoint == "messages" && e.EventType == "request.completed" {
+			completed++
+			billedIn, billedOut = e.TokensIn, e.TokensOut
+		}
+	})
+	t.Cleanup(restore)
+
+	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, seedJSONPayload, rec.Body.String(), "unknown fields must survive the forward byte-identically")
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	require.Equal(t, 1, completed)
+	require.Equal(t, int64(7), billedIn, "the buffered success must bill the derived input usage")
+	require.Equal(t, int64(3), billedOut, "the buffered success must bill the derived output usage")
+
+	store := gw.invocations.(*fakeInvocationStore)
+	require.Equal(t, 1, store.factsCalls)
+	require.Len(t, store.facts, 1, "a healthy store must retain the payable facts")
+	require.Equal(t, "7", store.facts[0].Fields["tokens_in"])
+	require.Equal(t, "3", store.facts[0].Fields["tokens_out"])
+	require.Equal(t, "request.completed", store.facts[0].Fields["event_type"])
+}
+
+// seedStreamFactsFaultScenario: a stream whose durable usage commit fails
+// must never surface as payable — the held terminal is dropped, the fixed
+// accounting-failure frame replaces it, no completed event settles.
+func seedStreamFactsFaultScenario(t *testing.T) {
+	t.Helper()
+	up := seedStreamUpstream(t, seedStreamPayload)
+	gw := nativeMessagesGateway(t, up.URL)
+	store := &fakeInvocationStore{factsErr: errors.New("seed: facts store down")}
+	gw.invocations = store
 
 	var completed int
 	restore := observeEvent(func(e *eventpub.Event) {
@@ -639,20 +1563,461 @@ func TestMessagesNativeSeedBlocks_StreamPassthroughTerminalOrder(t *testing.T) {
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
-	require.Equal(t, seedStreamPayload, rec.Body.String(), "the armed hold must release a byte-identical stream")
-	require.Equal(t, 1, completed)
+	require.Equal(t, seedStreamHead+seedAccountingFailureFrame, rec.Body.String(),
+		"the withheld terminal must be replaced by the fixed accounting-failure frame")
+	require.Equal(t, 0, completed, "no payable completed event may settle for a failed durable commit")
+	require.Equal(t, 1, store.factsCalls, "the commit must be attempted exactly once")
+	require.Empty(t, store.facts, "the failed commit must withhold the terminal facts")
 }
 
-// TestMessagesNativeSeedBlocks_JSONPassthroughUnknownFields: the buffered
-// reply forwards byte-identically, unknown provider fields included, with
-// the usage-derived settlement.
-func TestMessagesNativeSeedBlocks_JSONPassthroughUnknownFields(t *testing.T) {
-	up := seedJSONUpstream(t, http.StatusOK, "application/json", seedJSONPayload)
-	gw := nativeMessagesGateway(t, up.URL)
+// seedPreDenyScenario: a pre-upstream deny answers 400 with the policy
+// envelope before any reservation or provider dial — the request's own
+// content is the evidence, so zero upstream arrivals accompany it.
+func seedPreDenyScenario(t *testing.T) {
+	t.Helper()
+	server := seedNeverUpstream(t)
+	gw := nativeMessagesGateway(t, server.URL)
+	gw.policyRuntime = seedMessagesRuntime(t, denyWordYAML("seed-pre", "seedword"))
+
+	rec := postMessagesForOrg(t, gw,
+		`{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"give me the seedword"}]}`, testOrg)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	var doc struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rec.Body.String()), &doc), "the pre-deny envelope must decode as JSON")
+	require.Equal(t, "invalid_request_error", doc.Error.Type)
+	// The Anthropic envelope carries the deny code as a message prefix.
+	require.Equal(t, "[content_policy_violation] request blocked by organization policy", doc.Error.Message)
+	require.Empty(t, doc.Error.Code, "the code rides the message prefix, not a field")
+}
+
+// seedStartRefusalScenario: an unconfirmable durable start (the admission
+// write fails) refuses the paid dispatch with the 503 history_unavailable
+// envelope — zero provider arrivals, zero admitted rows, zero facts.
+func seedStartRefusalScenario(t *testing.T) {
+	t.Helper()
+	server := seedNeverUpstream(t)
+	gw := nativeMessagesGateway(t, server.URL)
+	store := &fakeInvocationStore{admitErr: errors.New("seed: durable start unavailable")}
+	gw.invocations = store
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Equal(t, seedJSONPayload, rec.Body.String(), "unknown fields must survive the forward byte-identically")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "history_unavailable")
+	require.Empty(t, store.admitted, "the refused start must leave no admitted row")
+	require.Empty(t, store.facts, "the refused start must leave no terminal facts")
+}
+
+// seedDispatchRefusalScenario: an upstream address that can never accept a
+// connection (TCP port 0) fails the provider dial before any request is
+// sent — the 502 envelope classified as a safe retry, no terminal facts.
+func seedDispatchRefusalScenario(t *testing.T) {
+	t.Helper()
+	const url = "http://127.0.0.1:0"
+
+	gw := nativeMessagesGateway(t, url)
+	store := gw.invocations.(*fakeInvocationStore)
+	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "upstream request failed")
+	require.Equal(t, "true", rec.Header().Get("X-Should-Retry"),
+		"a dial refused before connect is a DefinitelyNotSent dispatch error and a safe retry")
+	require.Empty(t, store.facts, "a refused dial must leave no terminal facts")
+
+	gw = nativeMessagesGateway(t, url)
+	store = gw.invocations.(*fakeInvocationStore)
+	rec = postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "upstream request failed")
+	require.Equal(t, "true", rec.Header().Get("X-Should-Retry"))
+	require.Empty(t, store.facts)
+}
+
+// seedTruncatedBodyScenario: an upstream that truncates under its declared
+// Content-Length fails the buffered read — the 502 paid-body envelope on
+// the JSON arm, the same refusal on the stream arm before headers commit.
+func seedTruncatedBodyScenario(t *testing.T) {
+	t.Helper()
+	truncating := func(status int) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "512")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"type":"error","err`))
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+
+	gw := nativeMessagesGateway(t, truncating(http.StatusOK).URL)
+	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "failed to read upstream response")
+	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"), "a truncated provider answer is never a safe retry")
+
+	gw = nativeMessagesGateway(t, truncating(http.StatusInternalServerError).URL)
+	rec = postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "failed to read upstream response")
+	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"), "a truncated provider answer is never a safe retry")
+}
+
+// seedStreamUpstreamErrorScenario: a streaming request whose provider
+// answers 429 forwards the failure envelope verbatim with the passthrough
+// headers and settles exactly one request.failed event.
+func seedStreamUpstreamErrorScenario(t *testing.T) {
+	t.Helper()
+	const errBody = `{"type":"error","error":{"type":"rate_limit_error","message":"seed rate limited"}}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "7")
+		w.Header().Set("Request-Id", "seed-req-429")
+		w.Header().Set("Anthropic-Ratelimit-Unified-X", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, errBody)
+	}))
+	t.Cleanup(up.Close)
+
+	gw := nativeMessagesGateway(t, up.URL)
+	var failed int
+	restore := observeEvent(func(e *eventpub.Event) {
+		if e.Endpoint == "messages" && e.EventType == "request.failed" {
+			failed++
+		}
+	})
+	t.Cleanup(restore)
+
+	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+	require.Equal(t, errBody, rec.Body.String(), "the upstream error body must forward verbatim on the stream arm")
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	require.Equal(t, "7", rec.Header().Get("Retry-After"), "the provider retry hint must passthrough")
+	require.Equal(t, "seed-req-429", rec.Header().Get("Request-Id"), "the provider request id must passthrough")
+	require.Equal(t, "1", rec.Header().Get("Anthropic-Ratelimit-Unified-X"), "the unified rate limit header must passthrough")
+	require.Equal(t, 1, failed, "the failure must settle exactly one request.failed event")
+}
+
+// seedRecordingToolLoader counts policy loads: it serves no rows for any
+// org, and its load count proves the gate consulted the engine.
+type seedRecordingToolLoader struct {
+	mu    sync.Mutex
+	loads int
+}
+
+func (l *seedRecordingToolLoader) ListEnabled(context.Context, string) ([]toolpolicy.Policy, error) {
+	l.mu.Lock()
+	l.loads++
+	l.mu.Unlock()
+	return nil, nil
+}
+
+// seedToolStream: a stream that declares a tool_use block, the only stream
+// shape whose relay consults the tool-policy engine.
+const seedToolStream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}\n\n" +
+	"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_seed\",\"name\":\"bash\",\"input\":{}}}\n\n" +
+	"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}}\n\n" +
+	"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+	"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}\n\n" +
+	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+// seedStreamIdleToolGateScenario: a tool_use stream drained under the idle
+// watchdog and the lazy native tool gate (an engine with no deny rows)
+// forwards byte-identically, and the gate consults the engine at least once.
+func seedStreamIdleToolGateScenario(t *testing.T) {
+	t.Helper()
+	up := seedStreamUpstream(t, seedToolStream)
+	loader := &seedRecordingToolLoader{}
+	gw := nativeMessagesGateway(t, up.URL)
+	gw.streamIdleTimeout = 30 * time.Second
+	gw.toolPolicies = toolpolicy.NewEngine(loader, time.Minute)
+
+	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, seedToolStream, rec.Body.String(), "without deny policies both wrappers are configuration, not content transforms")
+	loader.mu.Lock()
+	loads := loader.loads
+	loader.mu.Unlock()
+	require.GreaterOrEqual(t, loads, 1, "a tool_use-declaring stream must consult the tool-policy engine")
+}
+
+// seedHoldUnarmedScenario: a hold armed outside the admission scope passes
+// records through unchanged — the terminal is delivered immediately and
+// release is a no-op (nothing was buffered at the seam).
+func seedHoldUnarmedScenario(t *testing.T) {
+	t.Helper()
+	server := seedNeverUpstream(t)
+	gw := nativeMessagesGateway(t, server.URL)
+	rec := httptest.NewRecorder()
+	h := gw.armNativeTerminalHold(rec, t.Context(), nativeEventName, anthNativeSuccessTerminals, anthNativeFailureTerminals)
+
+	n, err := h.Write([]byte(seedStopRecord))
+	require.NoError(t, err)
+	require.Equal(t, len(seedStopRecord), n)
+	require.Equal(t, seedStopRecord, rec.Body.String(), "an unarmed hold must deliver the terminal immediately")
+
+	h.release()
+	require.Equal(t, seedStopRecord, rec.Body.String(), "release must be a no-op on an unarmed hold")
+	require.Nil(t, h.held)
+}
+
+// seedHoldWriteErrorScenario: a failure-terminal dispatch whose client
+// write fails reports the write error to the relay — zero bytes written,
+// the failure latch set, nothing held.
+func seedHoldWriteErrorScenario(t *testing.T) {
+	t.Helper()
+	gone := &seedCountingWriter{failEvery: true}
+	h := &nativeTerminalHold{
+		ResponseWriter: gone,
+		name:           nativeEventName,
+		success:        anthNativeSuccessTerminals,
+		failure:        anthNativeFailureTerminals,
+		armed:          true,
+	}
+
+	n, err := h.Write([]byte(seedErrorRecord))
+	require.Zero(t, n, "a failed terminal write reports zero bytes")
+	require.ErrorIs(t, err, errClientGoneWrite)
+	require.True(t, h.failureSeen(), "the failure latch must set even when the write fails")
+	require.Equal(t, 1, gone.writes, "exactly one write must be attempted")
+}
+
+// seedRelayLimitsScenario runs the buffering-boundary fixtures through the
+// production relay: over-bound comments and one-byte-over frames are
+// dropped, the exactly-at-bound frame is delivered whole, usage stays empty.
+func seedRelayLimitsScenario(t *testing.T) {
+	t.Helper()
+	for _, vector := range seedLimitVectors() {
+		rec := httptest.NewRecorder()
+		usage, err := relayAnthropicSSE(rec, strings.NewReader(vector.stream))
+		require.NoError(t, err, "boundary vector %s must drain cleanly", seedBrief(vector.stream))
+		seedRequireSameBytes(t, vector.bare, rec.Body.String(), "boundary vector vs production relay for "+seedBrief(vector.stream))
+		require.Equal(t, provider.UsageSourceNone, usage.Source, "boundary vector %s must settle no usage", seedBrief(vector.stream))
+		seedRequireSingleTerminal(t, rec.Body.String(), vector.terminal)
+	}
+}
+
+// seedExtraHeadersScenario: the native request's anthropic-beta and
+// anthropic-workspace-id ride the provider dial (with the defaulted
+// anthropic-version), so the upstream observes them verbatim.
+func seedExtraHeadersScenario(t *testing.T) {
+	t.Helper()
+	headers := make(chan http.Header, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case headers <- r.Header.Clone():
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, seedJSONPayload)
+	}))
+	t.Cleanup(up.Close)
+
+	gw := nativeMessagesGateway(t, up.URL)
+	rec := seedPostMessagesHeaders(t, gw,
+		`{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`,
+		map[string]string{"anthropic-beta": "seed-beta-1", "anthropic-workspace-id": "seed-ws-9"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	select {
+	case saw := <-headers:
+		require.Equal(t, "2023-06-01", saw.Get("Anthropic-Version"), "the version header must default")
+		require.Equal(t, "seed-beta-1", saw.Get("Anthropic-Beta"), "the beta header must forward")
+		require.Equal(t, "seed-ws-9", saw.Get("Anthropic-Workspace-Id"), "the workspace header must forward")
+	default:
+		t.Fatalf("the upstream never observed a request")
+	}
+}
+
+// seedUsageMergeScenario: a usage-bearing event whose JSON carries no
+// usage member merges nothing (no source, no counters), and a full usage
+// record merges the cache fields alongside input and output.
+func seedUsageMergeScenario(t *testing.T) {
+	t.Helper()
+	var u anthStreamUsage
+	u.note(apiformat.SSEEvent{Event: "message_delta", Data: `{"type":"message_delta","delta":{}}`})
+	require.Equal(t, provider.UsageSourceNone, u.usage().Source, "a usage-less event must merge nothing")
+
+	u.note(apiformat.SSEEvent{Event: "message_start",
+		Data: `{"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":4,"cache_read_input_tokens":11,"cache_creation_input_tokens":13}}}`})
+	usage := u.usage()
+	require.NotEqual(t, provider.UsageSourceNone, usage.Source)
+	// The seam re-marshals the accumulator and re-parses it with the
+	// provider contract, whose canonical prompt_tokens includes the cache
+	// read and creation portions (9+11+13).
+	require.Equal(t, int64(33), usage.PromptTokens)
+	require.Equal(t, int64(4), usage.CompletionTokens)
+	require.Equal(t, int64(11), usage.CacheReadTokens)
+	require.Equal(t, int64(13), usage.CacheCreationTokens)
+}
+
+var seedScenarioDrivers = map[byte]func(*testing.T){
+	seedScenarioHoldSeams:               seedHoldSeamScenario,
+	seedScenarioRelayWriteSeams:         seedRelayWriteSeamScenario,
+	seedScenarioRelayTailSeams:          seedRelayTailSeamScenario,
+	seedScenarioCloseSeams:              seedCloseSeamScenario,
+	seedScenarioTaskingRefusal:          seedTaskingRefusalScenario,
+	seedScenarioPoolUnwired:             seedPoolUnwiredScenario,
+	seedScenarioRouteHint:               seedRouteHintScenario,
+	seedScenarioReservation:             seedReservationScenario,
+	seedScenarioClientRefusal:           seedClientRefusalScenario,
+	seedScenarioPostDeny:                seedPostDenyScenario,
+	seedScenarioPostDenyFactsFault:      seedPostDenyFactsFaultScenario,
+	seedScenarioPostMask:                seedPostMaskScenario,
+	seedScenarioJSONFactsFault:          seedJSONFactsFaultScenario,
+	seedScenarioJSONSuccess:             seedJSONSuccessScenario,
+	seedScenarioUpstreamErrorFactsFault: seedUpstreamErrorFactsFaultScenario,
+	seedScenarioUpstreamErrorNoCT:       seedUpstreamErrorNoCTScenario,
+	seedScenarioStreamSuccess:           seedStreamSuccessScenario,
+	seedScenarioStreamFactsFault:        seedStreamFactsFaultScenario,
+	seedScenarioPreDeny:                 seedPreDenyScenario,
+	seedScenarioStartRefusal:            seedStartRefusalScenario,
+	seedScenarioDispatchRefusal:         seedDispatchRefusalScenario,
+	seedScenarioTruncatedBody:           seedTruncatedBodyScenario,
+	seedScenarioStreamUpstreamError:     seedStreamUpstreamErrorScenario,
+	seedScenarioStreamIdleToolGate:      seedStreamIdleToolGateScenario,
+	seedScenarioHoldUnarmed:             seedHoldUnarmedScenario,
+	seedScenarioHoldWriteError:          seedHoldWriteErrorScenario,
+	seedScenarioRelayLimits:             seedRelayLimitsScenario,
+	seedScenarioExtraHeaders:            seedExtraHeadersScenario,
+	seedScenarioUsageMerge:              seedUsageMergeScenario,
+}
+
+// seedRunScenario dispatches one frozen scenario seed to its shared driver.
+func seedRunScenario(t *testing.T, code byte) {
+	t.Helper()
+	driver, ok := seedScenarioDrivers[code]
+	require.True(t, ok, "unmapped scenario seed %d", code)
+	driver(t)
+}
+
+func TestMessagesNativeSeedBlocks_AdmissionTaskingRefusal(t *testing.T) {
+	seedTaskingRefusalScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_PoolUnwired(t *testing.T) {
+	seedPoolUnwiredScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_RouteHintUnsatisfiable(t *testing.T) {
+	seedRouteHintScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_ReservationRefusal(t *testing.T) {
+	seedReservationScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_UpstreamClientRefusal(t *testing.T) {
+	seedClientRefusalScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_PostUpstreamDeny(t *testing.T) {
+	seedPostDenyScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_PostUpstreamDenyFactsFault(t *testing.T) {
+	seedPostDenyFactsFaultScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_PostUpstreamMask(t *testing.T) {
+	seedPostMaskScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_JSONFactsFaultTerminal(t *testing.T) {
+	seedJSONFactsFaultScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_UpstreamErrorFactsFault(t *testing.T) {
+	seedUpstreamErrorFactsFaultScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_UpstreamErrorNoContentType(t *testing.T) {
+	seedUpstreamErrorNoCTScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_StreamPassthroughTerminalOrder(t *testing.T) {
+	seedStreamSuccessScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_JSONPassthroughUnknownFields(t *testing.T) {
+	seedJSONSuccessScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_StreamAccountingFaultWithheldEvent(t *testing.T) {
+	seedStreamFactsFaultScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_HoldDuplicateSuccessTerminal(t *testing.T) {
+	seedHoldSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_HoldZeroEventPassthrough(t *testing.T) {
+	seedHoldSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_WriteFrameEmptyAndErrorLatch(t *testing.T) {
+	seedRelayWriteSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_SettleFlushesPendingLoneCRUsage(t *testing.T) {
+	seedRelayTailSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_CloseBlocksPanicContained(t *testing.T) {
+	seedCloseSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_CloseBlocksWriteFailureStops(t *testing.T) {
+	seedCloseSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_AccountingFailureWriteErrorContained(t *testing.T) {
+	seedCloseSeamScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_PreUpstreamDeny(t *testing.T) {
+	seedPreDenyScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_StartRefusal(t *testing.T) {
+	seedStartRefusalScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_DispatchDialRefusal(t *testing.T) {
+	seedDispatchRefusalScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_TruncatedBodyRead(t *testing.T) {
+	seedTruncatedBodyScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_StreamUpstreamErrorPassthrough(t *testing.T) {
+	seedStreamUpstreamErrorScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_StreamIdleToolGatePassthrough(t *testing.T) {
+	seedStreamIdleToolGateScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_HoldUnarmedPassthrough(t *testing.T) {
+	seedHoldUnarmedScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_HoldWriteErrorReported(t *testing.T) {
+	seedHoldWriteErrorScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_RelayLineFrameLimits(t *testing.T) {
+	seedRelayLimitsScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_ExtraHeadersForwarded(t *testing.T) {
+	seedExtraHeadersScenario(t)
+}
+
+func TestMessagesNativeSeedBlocks_UsageMergeVariants(t *testing.T) {
+	seedUsageMergeScenario(t)
 }
