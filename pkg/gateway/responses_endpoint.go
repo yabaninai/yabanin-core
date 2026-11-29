@@ -59,10 +59,8 @@ func unsupportedHeader(names []string) string {
 	if len(joined) <= limit {
 		return joined
 	}
+	// len(suffix) is a constant below limit, so cut can never go negative.
 	cut := limit - len(suffix)
-	if cut < 0 {
-		return suffix
-	}
 	return joined[:cut] + suffix
 }
 
