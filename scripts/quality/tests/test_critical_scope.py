@@ -10736,6 +10736,56 @@ class R2SelectorRepairControls(unittest.TestCase):
                       f'elapsed={elapsed:.3f}s')
         self.budget_evidence(record)
 
+    def budget_qual_go_version(self, module, timed):
+        """The go toolchain one stage resolves in the fixture module:
+        go_env() for preparation; the run_unit_rows env shape, which
+        inherits the process GOTOOLCHAIN, for the timed production call."""
+        if timed:
+            env = dict(os.environ, GOWORK='off', GOFLAGS='',
+                       YABANIN_UNIT_REMAINING_NS='1')
+        else:
+            env = self.go_env()
+        proc = subprocess.run(['go', 'version'], cwd=module,
+                              capture_output=True, text=True, env=env,
+                              timeout=100)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.split()[2]
+
+    def budget_qual_pin_toolchain(self, module):
+        """Pin both stages to the preparation stage's resolved toolchain:
+        run_unit_rows copies the process environment, so the timed
+        production call inherits GOTOOLCHAIN through this pin. Fails when
+        the two stages would resolve different toolchains after it."""
+        pinned = self.budget_qual_go_version(module, timed=False)
+        saved = os.environ.get('GOTOOLCHAIN')
+
+        def restore_toolchain():
+            if saved is None:
+                os.environ.pop('GOTOOLCHAIN', None)
+            else:
+                os.environ['GOTOOLCHAIN'] = saved
+        self.addCleanup(restore_toolchain)
+        os.environ['GOTOOLCHAIN'] = pinned
+        resolved = self.budget_qual_go_version(module, timed=True)
+        self.assertEqual(
+            resolved, pinned,
+            f'timed stage resolved {resolved} while preparation used '
+            f'{pinned}: stages disagree on the toolchain')
+        return pinned
+
+    def budget_qual_warm_run(self, module, helpers):
+        """Warm the exact go run cache the timed legs hit: each helper
+        runs once under the pinned timed env with an empty request, so
+        it exits at once at readRequest while its compile and link land
+        in the cache — go build alone does not warm go run's action."""
+        env = dict(os.environ, GOWORK='off', GOFLAGS='')
+        for helper in helpers:
+            proc = subprocess.run(['go', 'run', str(helper)], cwd=module,
+                                  input='', capture_output=True, text=True,
+                                  env=env, timeout=180)
+            self.assertNotEqual(proc.returncode, 0,
+                                proc.stdout + proc.stderr)
+
     def test_budget01_shared_fifo_qualification(self):
         """BUDGET-SHARED-01 REAL-FIFO qualification, the product form of
         the independently accepted reproducer: ONE absolute shared
@@ -10763,6 +10813,11 @@ class R2SelectorRepairControls(unittest.TestCase):
         current_helper = self.deadline_copy(
             'budget-qual-current.go', budget_ms=8000,
             fifo=(self.BUDGET_DEP, str(fifo)), splices=[log_splice])
+        # One resolved toolchain for both stages, cache warm before the
+        # first timed leg; the pin control above fails loudly otherwise.
+        pinned_toolchain = self.budget_qual_pin_toolchain(module)
+        self.budget_qual_warm_run(
+            module, [baseline_helper, current_helper])
         helper_shas = ','.join(
             copy.name + '='
             + hashlib.sha256(copy.read_bytes()).hexdigest()[:12]
@@ -10772,7 +10827,8 @@ class R2SelectorRepairControls(unittest.TestCase):
         handoff_log = self.root / 'budget-qual.log'
         self.budget_go_wrapper(handoff_log)
         record = [f'helpers={helper_shas}',
-                  f'original-parent-sha256={original_sha}']
+                  f'original-parent-sha256={original_sha}',
+                  f'toolchain={pinned_toolchain}']
 
         def leg(name, caller, use_package, fresh_deadline=False):
             handoff_log.unlink(missing_ok=True)
