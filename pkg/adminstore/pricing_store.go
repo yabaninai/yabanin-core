@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -46,6 +47,9 @@ type UpdatePricingParams struct {
 	EffectiveTo    *time.Time `json:"effective_to,omitempty"`
 	Source         *string    `json:"source,omitempty"`
 	SourceRef      *string    `json:"source_ref,omitempty"`
+	// UpdatedBy stamps the operator identity on the row. It is not decoded
+	// from request bodies; handlers set it from the authenticated admin.
+	UpdatedBy *string `json:"-"`
 }
 
 // ListPricingOptions holds filter options for listing pricing entries.
@@ -86,6 +90,52 @@ func (s *Store) CreatePricing(ctx context.Context, p CreatePricingParams) (*Pric
 	return &entry, nil
 }
 
+// pricingUpdateSets converts a partial update into SET column/value pairs,
+// preserving the historical column order: rate axes, effective_to, then the
+// provenance fields.
+func pricingUpdateSets(p UpdatePricingParams) ([]string, []any, error) {
+	cols := make([]string, 0, 7)
+	vals := make([]any, 0, 7)
+	rates := []struct {
+		col  string
+		rate *float64
+	}{
+		{"input_per_m", p.InputPerM},
+		{"output_per_m", p.OutputPerM},
+		{"cache_write_per_m", p.CacheWritePerM},
+		{"cache_read_per_m", p.CacheReadPerM},
+	}
+	for _, r := range rates {
+		if r.rate != nil {
+			cols = append(cols, r.col)
+			vals = append(vals, *r.rate)
+		}
+	}
+	if p.EffectiveTo != nil {
+		cols = append(cols, "effective_to")
+		vals = append(vals, *p.EffectiveTo)
+	}
+	if p.Source != nil {
+		if err := validatePricingSource(*p.Source); err != nil {
+			return nil, nil, err
+		}
+		cols = append(cols, "source")
+		vals = append(vals, *p.Source)
+	}
+	if p.SourceRef != nil {
+		cols = append(cols, "source_ref")
+		vals = append(vals, *p.SourceRef)
+	}
+	if p.UpdatedBy != nil {
+		cols = append(cols, "updated_by")
+		vals = append(vals, *p.UpdatedBy)
+	}
+	if len(cols) == 0 {
+		return nil, nil, fmt.Errorf("no fields to update")
+	}
+	return cols, vals, nil
+}
+
 // UpdatePricing modifies an existing pricing entry.
 // If EffectiveTo is set, it marks the entry as deprecated/expired.
 func (s *Store) UpdatePricing(ctx context.Context, p UpdatePricingParams) (*PricingEntry, error) {
@@ -93,83 +143,25 @@ func (s *Store) UpdatePricing(ctx context.Context, p UpdatePricingParams) (*Pric
 		return nil, fmt.Errorf("database not available")
 	}
 
+	cols, vals, err := pricingUpdateSets(p)
+	if err != nil {
+		return nil, err
+	}
+
 	query := `UPDATE models_pricing SET`
-	args := []interface{}{}
-	argIdx := 1
-
-	if p.InputPerM != nil {
-		if argIdx > 1 {
+	for i, col := range cols {
+		if i > 0 {
 			query += ","
 		}
-		query += fmt.Sprintf(" input_per_m = $%d", argIdx)
-		args = append(args, *p.InputPerM)
-		argIdx++
+		query += fmt.Sprintf(" %s = $%d", col, i+1)
 	}
-	if p.OutputPerM != nil {
-		if argIdx > 1 {
-			query += ","
-		}
-		query += fmt.Sprintf(" output_per_m = $%d", argIdx)
-		args = append(args, *p.OutputPerM)
-		argIdx++
-	}
-	if p.CacheWritePerM != nil {
-		if argIdx > 1 {
-			query += ","
-		}
-		query += fmt.Sprintf(" cache_write_per_m = $%d", argIdx)
-		args = append(args, *p.CacheWritePerM)
-		argIdx++
-	}
-	if p.CacheReadPerM != nil {
-		if argIdx > 1 {
-			query += ","
-		}
-		query += fmt.Sprintf(" cache_read_per_m = $%d", argIdx)
-		args = append(args, *p.CacheReadPerM)
-		argIdx++
-	}
-	if p.EffectiveTo != nil {
-		if argIdx > 1 {
-			query += ","
-		}
-		query += fmt.Sprintf(" effective_to = $%d", argIdx)
-		args = append(args, *p.EffectiveTo)
-		argIdx++
-	}
-
-	if p.Source != nil {
-		if err := validatePricingSource(*p.Source); err != nil {
-			return nil, err
-		}
-		if argIdx > 1 {
-			query += ","
-		}
-		query += fmt.Sprintf(" source = $%d", argIdx)
-		args = append(args, *p.Source)
-		argIdx++
-	}
-	if p.SourceRef != nil {
-		if argIdx > 1 {
-			query += ","
-		}
-		query += fmt.Sprintf(" source_ref = $%d", argIdx)
-		args = append(args, *p.SourceRef)
-		argIdx++
-	}
-
-	if argIdx == 1 {
-		return nil, fmt.Errorf("no fields to update")
-	}
-
-	query += fmt.Sprintf(" WHERE id = $%d RETURNING "+pricingReturningCols, argIdx)
-	args = append(args, p.ID)
+	query += fmt.Sprintf(" WHERE id = $%d RETURNING "+pricingReturningCols, len(cols)+1)
+	vals = append(vals, p.ID)
 
 	var entry PricingEntry
 	var buf pricingScanBuf
 	buf.entry = &entry
-	err := s.db.QueryRow(ctx, query, args...).Scan(buf.dest()...)
-	if err != nil {
+	if err := s.db.QueryRow(ctx, query, vals...).Scan(buf.dest()...); err != nil {
 		return nil, fmt.Errorf("update pricing: %w", err)
 	}
 	buf.finish()
@@ -194,6 +186,25 @@ func (s *Store) DeletePricing(ctx context.Context, id int64) error {
 	}
 
 	return nil
+}
+
+// GetPricing returns a single pricing entry by id.
+func (s *Store) GetPricing(ctx context.Context, id int64) (*PricingEntry, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not available")
+	}
+
+	var entry PricingEntry
+	var buf pricingScanBuf
+	buf.entry = &entry
+	err := s.db.QueryRow(ctx,
+		`SELECT `+pricingReturningCols+` FROM models_pricing WHERE id = $1`, id).Scan(buf.dest()...)
+	if err != nil {
+		return nil, fmt.Errorf("get pricing: %w", err)
+	}
+	buf.finish()
+
+	return &entry, nil
 }
 
 // ListPricing returns pricing entries with optional filters.
@@ -275,4 +286,67 @@ func validatePricingSource(source string) error {
 	default:
 		return fmt.Errorf("pricing source %q is not allowed", source)
 	}
+}
+
+// maxPricingRateMicros is the largest rate the numeric(10,6) column holds:
+// 9999.999999 USD per million tokens.
+const maxPricingRateMicros = 9999999999
+
+// ValidatePricingRate checks one per-million-token rate against the
+// models_pricing column bounds: finite, non-negative, and within
+// numeric(10,6). field is the wire field name so the error can blame one
+// axis. Rates are compared in micro-USD: 9999.9999995 fails at the column
+// despite float rounding, but such values have no exact float64
+// representation and are accepted here as an unavoidable representation
+// corner.
+func ValidatePricingRate(field string, rate float64) error {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return fmt.Errorf("%s must be a finite number", field)
+	}
+	if math.Round(rate*1e6) < 0 {
+		return fmt.Errorf("%s must not be negative", field)
+	}
+	if math.Round(rate*1e6) > maxPricingRateMicros {
+		return fmt.Errorf("%s exceeds the numeric(10,6) column limit (max 9999.999999)", field)
+	}
+	return nil
+}
+
+// ValidatePricingRates validates every rate axis of a create payload.
+func ValidatePricingRates(p CreatePricingParams) error {
+	for _, r := range []struct {
+		field string
+		rate  float64
+	}{
+		{"input_per_m", p.InputPerM},
+		{"output_per_m", p.OutputPerM},
+		{"cache_write_per_m", p.CacheWritePerM},
+		{"cache_read_per_m", p.CacheReadPerM},
+	} {
+		if err := ValidatePricingRate(r.field, r.rate); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidatePricingUpdateRates validates the rate axes set by an update payload.
+// Unset (nil) axes are skipped.
+func ValidatePricingUpdateRates(p UpdatePricingParams) error {
+	for _, r := range []struct {
+		field string
+		rate  *float64
+	}{
+		{"input_per_m", p.InputPerM},
+		{"output_per_m", p.OutputPerM},
+		{"cache_write_per_m", p.CacheWritePerM},
+		{"cache_read_per_m", p.CacheReadPerM},
+	} {
+		if r.rate != nil {
+			if err := ValidatePricingRate(r.field, *r.rate); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -40,7 +41,37 @@ func (h *AdminHandlers) ListPricingHandler() http.HandlerFunc {
 	}
 }
 
-// CreatePricingHandler creates a new pricing entry.
+// pricingReadStore is the by-ID read capability the journal's before-snapshot
+// needs. StoreInterface does not expose it (widening the interface is outside
+// this lane's scope), so handlers type-assert, the same way caps handlers
+// assert for their store.
+type pricingReadStore interface {
+	GetPricing(ctx context.Context, id int64) (*adminstore.PricingEntry, error)
+}
+
+// pricingBefore loads the pre-mutation row for the journal's before side. It
+// writes the error response itself and returns nil when the row cannot be
+// read: an unavailable read capability fails closed (501) rather than
+// journalling a write without its before side.
+func (h *AdminHandlers) pricingBefore(w http.ResponseWriter, r *http.Request, id int64) *adminstore.PricingEntry {
+	reader, ok := h.store.(pricingReadStore)
+	if !ok {
+		h.respondError(w, r, fmt.Errorf("pricing read capability unavailable"), http.StatusNotImplemented)
+		return nil
+	}
+	before, err := reader.GetPricing(r.Context(), id)
+	if err != nil {
+		h.respondError(w, r, err, http.StatusInternalServerError)
+		return nil
+	}
+	return before
+}
+
+// CreatePricingHandler creates a new pricing entry. Admin-entered rows are
+// the manual path: the server stamps source and operator identity (clients
+// cannot forge catalog provenance), rate axes are bounds-checked against the
+// numeric(10,6) column, and the write is journalled with the created row as
+// the after side (AUX-14b).
 func (h *AdminHandlers) CreatePricingHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.requireStore(w, r) {
@@ -57,6 +88,14 @@ func (h *AdminHandlers) CreatePricingHandler() http.HandlerFunc {
 			h.respondError(w, r, fmt.Errorf("provider and model are required"), http.StatusBadRequest)
 			return
 		}
+		if err := adminstore.ValidatePricingRates(req); err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
+			return
+		}
+
+		// Server-owned provenance: this endpoint is the manual entry path.
+		req.Source = "manual"
+		req.UpdatedBy = adminNameFromContext(r)
 
 		entry, err := h.store.CreatePricing(r.Context(), req)
 		if err != nil {
@@ -67,12 +106,17 @@ func (h *AdminHandlers) CreatePricingHandler() http.HandlerFunc {
 		if h.dbPricer != nil {
 			h.dbPricer.ClearCache()
 		}
+		h.auditLogActionDiff(r, "pricing_create", "models_pricing",
+			fmt.Sprintf("id=%d provider=%s model=%s", entry.ID, entry.Provider, entry.Model), nil, entry)
 
 		writeJSON(w, http.StatusCreated, entry)
 	}
 }
 
-// UpdatePricingHandler updates an existing pricing entry.
+// UpdatePricingHandler updates an existing pricing entry. The pre-update row
+// is read first and journalled alongside the post-update row (AUX-14b); the
+// operator identity is stamped on the row. Set rate axes are bounds-checked
+// against the numeric(10,6) column before anything is read or written.
 func (h *AdminHandlers) UpdatePricingHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.requireStore(w, r) {
@@ -92,6 +136,19 @@ func (h *AdminHandlers) UpdatePricingHandler() http.HandlerFunc {
 			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}
+		if err := adminstore.ValidatePricingUpdateRates(req); err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
+			return
+		}
+
+		before := h.pricingBefore(w, r, id)
+		if before == nil {
+			return
+		}
+
+		if operator := adminNameFromContext(r); operator != "" {
+			req.UpdatedBy = &operator
+		}
 
 		entry, err := h.store.UpdatePricing(r.Context(), req)
 		if err != nil {
@@ -102,12 +159,15 @@ func (h *AdminHandlers) UpdatePricingHandler() http.HandlerFunc {
 		if h.dbPricer != nil {
 			h.dbPricer.ClearCache()
 		}
+		h.auditLogActionDiff(r, "pricing_update", "models_pricing",
+			fmt.Sprintf("id=%d provider=%s model=%s", id, before.Provider, before.Model), before, entry)
 
 		writeJSON(w, http.StatusOK, entry)
 	}
 }
 
-// DeletePricingHandler permanently removes a pricing entry.
+// DeletePricingHandler permanently removes a pricing entry. The removed row
+// is journalled as the before side (AUX-14b); a delete has no after side.
 func (h *AdminHandlers) DeletePricingHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.requireStore(w, r) {
@@ -121,6 +181,11 @@ func (h *AdminHandlers) DeletePricingHandler() http.HandlerFunc {
 			return
 		}
 
+		before := h.pricingBefore(w, r, id)
+		if before == nil {
+			return
+		}
+
 		if err := h.store.DeletePricing(r.Context(), id); err != nil {
 			h.respondError(w, r, err, http.StatusInternalServerError)
 			return
@@ -129,6 +194,8 @@ func (h *AdminHandlers) DeletePricingHandler() http.HandlerFunc {
 		if h.dbPricer != nil {
 			h.dbPricer.ClearCache()
 		}
+		h.auditLogActionDiff(r, "pricing_delete", "models_pricing",
+			fmt.Sprintf("id=%d provider=%s model=%s", id, before.Provider, before.Model), before, nil)
 
 		w.WriteHeader(http.StatusNoContent)
 	}

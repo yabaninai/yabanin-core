@@ -48,6 +48,17 @@ func TestUpdatePricing_ArgIdxIncremented(t *testing.T) {
 			},
 			expectSQL: `UPDATE models_pricing SET input_per_m = $1, output_per_m = $2, cache_write_per_m = $3, cache_read_per_m = $4 WHERE id = $5`,
 		},
+		{
+			// CUI-06-03: the operator stamp participates in the SET list with
+			// its own $N placeholder, after the provenance fields.
+			name: "rate and operator update",
+			params: UpdatePricingParams{
+				ID:        321,
+				InputPerM: ptr64(0.5),
+				UpdatedBy: ptrStr("root@example.com"),
+			},
+			expectSQL: `UPDATE models_pricing SET input_per_m = $1, updated_by = $2 WHERE id = $3`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -148,5 +159,47 @@ func TestUpdatePricing_NoFields(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no fields to update")
 }
+
+func TestGetPricing_ByID(t *testing.T) {
+	var capturedSQL string
+	var capturedArgs []interface{}
+
+	mock := &mockDB{
+		queryRowFn: func(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+			capturedSQL = sql
+			capturedArgs = args
+			return &mockPGXRow{data: [][]interface{}{{
+				int64(7), "openai", "gpt-4o", 2.5, 10.0, 0.01, 0.005, "manual", nil, "root@example.com", time.Now(), nil,
+			}}}
+		},
+	}
+
+	store := newForTest(mock, newTestLogger(), nil)
+	entry, err := store.GetPricing(context.Background(), 7)
+	require.NoError(t, err)
+
+	assert.Contains(t, capturedSQL, `FROM models_pricing WHERE id = $1`)
+	assert.Equal(t, []interface{}{int64(7)}, capturedArgs)
+	assert.Equal(t, int64(7), entry.ID)
+	assert.Equal(t, "openai", entry.Provider)
+	assert.Equal(t, "gpt-4o", entry.Model)
+	assert.InDelta(t, 2.5, entry.InputPerM, 1e-9)
+	assert.Equal(t, "root@example.com", entry.UpdatedBy)
+}
+
+func TestGetPricing_NotFound(t *testing.T) {
+	mock := &mockDB{
+		queryRowFn: func(ctx context.Context, _ string, _ ...interface{}) pgx.Row {
+			return &mockPGXRow{err: pgx.ErrNoRows}
+		},
+	}
+
+	store := newForTest(mock, newTestLogger(), nil)
+	_, err := store.GetPricing(context.Background(), 99)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "get pricing")
+}
+
+func ptrStr(s string) *string { return &s }
 
 func ptr64(f float64) *float64 { return &f }

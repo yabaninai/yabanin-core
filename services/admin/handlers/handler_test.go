@@ -656,6 +656,12 @@ type mockStore struct {
 	experiments   map[string]*cache.Experiment
 	analytics     *adminstore.AnalyticsResult
 	pricingImport func(catalog pricing.PriceFile, mappings []adminstore.CatalogPriceMap, onlyMapped, apply bool, updatedBy string) (adminstore.CatalogImportResult, error)
+	// CUI-06-03: stateful pricing rows (keyed by id) so handler tests can
+	// assert journal before/after values and that rejected writes never
+	// reach the store. pricingCalls counts mutations per verb.
+	pricing      map[int64]*adminstore.PricingEntry
+	pricingNext  int64
+	pricingCalls map[string]int
 }
 
 func newMockStore() *mockStore {
@@ -679,6 +685,8 @@ func newMockStore() *mockStore {
 		keyWhitelist:       make(map[string][]*adminstore.WhitelistEntry),
 		teamWhitelist:      make(map[string][]*adminstore.WhitelistEntry),
 		requestLogStats:    &adminstore.RequestLogStats{TotalRequests: 100, SuccessRate: 0.95, AvgDurationMs: 42.5},
+		pricing:            make(map[int64]*adminstore.PricingEntry),
+		pricingCalls:       make(map[string]int),
 		topModels:          []adminstore.TopModelCount{{ModelName: "gpt-4", Count: 50}, {ModelName: "claude-3", Count: 30}},
 		topOrgs:            []adminstore.TopOrgCount{{OrgID: "org-1", Slug: "acme", Count: 80, TokensIn: 1000}},
 		timeSeries:         []adminstore.TimeSeriesPoint{{Time: "2024-01-01T00:00:00Z", Value: 10}, {Time: "2024-01-01T01:00:00Z", Value: 20}},
@@ -2151,21 +2159,75 @@ func (m *mockStore) GetSavingsReport(_ context.Context, _ string, _ int, _ strin
 		RoutingSavingsPct:  20.0,
 	}, nil
 }
+
+// The pricing CUD mocks are stateful (CUI-06-03): create assigns ids,
+// update/delete/get operate on the stored rows, and every mutation is
+// counted so tests can prove rejected requests never reach the store.
 func (m *mockStore) CreatePricing(_ context.Context, p adminstore.CreatePricingParams) (*adminstore.PricingEntry, error) {
-	return &adminstore.PricingEntry{
-		ID:             1,
+	m.pricingCalls["create"]++
+	m.pricingNext++
+	entry := &adminstore.PricingEntry{
+		ID:             m.pricingNext,
 		Provider:       p.Provider,
 		Model:          p.Model,
 		InputPerM:      p.InputPerM,
 		OutputPerM:     p.OutputPerM,
 		CacheWritePerM: p.CacheWritePerM,
 		CacheReadPerM:  p.CacheReadPerM,
-	}, nil
+		Source:         p.Source,
+		SourceRef:      p.SourceRef,
+		UpdatedBy:      p.UpdatedBy,
+	}
+	m.pricing[entry.ID] = entry
+	out := *entry
+	return &out, nil
 }
 func (m *mockStore) UpdatePricing(_ context.Context, p adminstore.UpdatePricingParams) (*adminstore.PricingEntry, error) {
-	return &adminstore.PricingEntry{ID: p.ID}, nil
+	m.pricingCalls["update"]++
+	cur, ok := m.pricing[p.ID]
+	if !ok {
+		return nil, fmt.Errorf("pricing entry with id %d not found", p.ID)
+	}
+	if p.InputPerM != nil {
+		cur.InputPerM = *p.InputPerM
+	}
+	if p.OutputPerM != nil {
+		cur.OutputPerM = *p.OutputPerM
+	}
+	if p.CacheWritePerM != nil {
+		cur.CacheWritePerM = *p.CacheWritePerM
+	}
+	if p.CacheReadPerM != nil {
+		cur.CacheReadPerM = *p.CacheReadPerM
+	}
+	if p.EffectiveTo != nil {
+		cur.EffectiveTo = p.EffectiveTo
+	}
+	if p.Source != nil {
+		cur.Source = *p.Source
+	}
+	if p.SourceRef != nil {
+		cur.SourceRef = *p.SourceRef
+	}
+	if p.UpdatedBy != nil {
+		cur.UpdatedBy = *p.UpdatedBy
+	}
+	out := *cur
+	return &out, nil
 }
-func (m *mockStore) DeletePricing(_ context.Context, _ int64) error {
+func (m *mockStore) GetPricing(_ context.Context, id int64) (*adminstore.PricingEntry, error) {
+	if cur, ok := m.pricing[id]; ok {
+		out := *cur
+		return &out, nil
+	}
+	return nil, fmt.Errorf("pricing entry with id %d not found", id)
+}
+func (m *mockStore) DeletePricing(_ context.Context, id int64) error {
+	m.pricingCalls["delete"]++
+	if _, ok := m.pricing[id]; !ok {
+		return fmt.Errorf("pricing entry with id %d not found", id)
+	}
+	delete(m.pricing, id)
 	return nil
 }
 func (m *mockStore) ListPricing(_ context.Context, _ adminstore.ListPricingOptions) ([]adminstore.PricingEntry, error) {

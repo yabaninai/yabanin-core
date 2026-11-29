@@ -2806,10 +2806,13 @@ paths:
       x-permission: root
       responses: { "200": { description: Pricing entries } }
     post:
-      summary: Create a pricing entry
+      summary: 'Create a pricing entry. Rate axes are bounds-checked against the numeric(10,6) column: each must be finite, non-negative, and at most 9999.999999 per million tokens — violations return 400 naming the axis. This endpoint is the manual entry path: source is stamped manual and updated_by records the operator identity, both server-owned (client-supplied provenance is overridden). The write is journalled with the created row as the after-side snapshot (X-Audit-Reason header; a missing reason still journals)'
       operationId: createPricing
       x-permission: root
-      responses: { "201": { description: Entry created } }
+      responses:
+        "201": { description: Entry created }
+        "400": { description: Missing provider/model, malformed JSON body, or a rate axis negative/NaN/over 9999.999999 — the error names the axis }
+        "500": { description: Store failure — nothing was written }
   /api/pricing/import:
     post:
       summary: Import catalog pricing with mappings
@@ -2818,19 +2821,27 @@ paths:
       responses: { "200": { description: Import result } }
   /api/pricing/{id}:
     put:
-      summary: Update a pricing entry
+      summary: 'Update a pricing entry. Set rate axes are bounds-checked like create (finite, non-negative, at most 9999.999999 per million tokens). The pre-update row is read first and journalled alongside the post-update row (symmetric before/after snapshots, X-Audit-Reason header; a missing reason still journals), and updated_by is stamped with the operator identity'
       operationId: updatePricing
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
-      responses: { "200": { description: Entry updated } }
+      responses:
+        "200": { description: Entry updated }
+        "400": { description: Malformed id or JSON body, or a set rate axis negative/NaN/over 9999.999999 — the error names the axis }
+        "500": { description: Store failure (including row not found) — nothing was written }
+        "501": { description: Pricing read capability not wired on the store — the update is refused rather than journalled without its before side }
     delete:
-      summary: Delete a pricing entry
+      summary: 'Delete a pricing entry. The removed row is journalled as the before-side snapshot (X-Audit-Reason header; a missing reason still journals); a delete has no after side'
       operationId: deletePricing
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
-      responses: { "200": { description: Entry deleted } }
+      responses:
+        "204": { description: Entry deleted (no content) }
+        "400": { description: Malformed id }
+        "500": { description: Store failure (including row not found) — nothing was deleted }
+        "501": { description: Pricing read capability not wired on the store }
   /api/pricing/export.csv:
     get:
       summary: Export pricing as CSV
