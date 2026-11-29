@@ -12,6 +12,13 @@ RFC3339 `from` and `to` bounds. Organization members need `analytics.read`;
 root administrators can also view it. Viewing usage does not grant permission
 to change budgets, credit balances or organization settings.
 
+All recorded-usage reads apply the same window convention: `[from, to)` —
+a request or ledger settlement counts when its timestamp is at or after
+`from` and strictly before `to`. A row landing exactly on `to` therefore
+belongs to the next window, never to both; two adjacent windows always sum
+to the unsplit result. The window is capped at 366 days and `to` may not lie
+in the future; wider or forward-facing windows return 400.
+
 ## What each quantity means
 
 | Quantity | Source and interpretation |

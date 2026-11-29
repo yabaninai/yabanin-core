@@ -9,6 +9,10 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// maxCostAnalyticsDays bounds the cost report window: a year plus the leap
+// day; anything wider is a bulk export, not a dashboard read.
+const maxCostAnalyticsDays = 366
+
 // CostAnalyticsHandler returns per-org cost breakdown.
 func (h *AdminHandlers) CostAnalyticsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -24,10 +28,15 @@ func (h *AdminHandlers) CostAnalyticsHandler() http.HandlerFunc {
 
 		days := 7 // default last 7 days
 		if d, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && d > 0 {
+			if d > maxCostAnalyticsDays {
+				h.respondError(w, r, fmt.Errorf("days must not exceed %d", maxCostAnalyticsDays), http.StatusBadRequest)
+				return
+			}
 			days = d
 		}
 
-		to := time.Now()
+		// Window end is UTC so the boundary is one instant platform-wide.
+		to := time.Now().UTC()
 		from := to.AddDate(0, 0, -days)
 
 		report, err := h.store.GetCostAnalytics(r.Context(), orgID, from, to, r.URL.Query().Get("provider"))

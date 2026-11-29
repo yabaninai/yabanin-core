@@ -1671,7 +1671,8 @@ func (m *mockStore) RecentErrors(_ context.Context, _ *string, _ int) ([]adminst
 	}
 	return m.recentErrors, nil
 }
-func (m *mockStore) GetCostAnalytics(_ context.Context, _ string, _ time.Time, _ time.Time, _ string) (*adminstore.CostReport, error) {
+func (m *mockStore) GetCostAnalytics(_ context.Context, _ string, from, to time.Time, _ string) (*adminstore.CostReport, error) {
+	costLastFrom, costLastTo = from, to
 	return &adminstore.CostReport{
 		TotalCostUSD:       1.23,
 		CounterfactualCost: 2.46,

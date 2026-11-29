@@ -213,10 +213,16 @@ func (h *AdminHandlers) UnitsSpend() http.HandlerFunc {
 	}
 }
 
+// maxSpendWindowSpan bounds the units-spend window: a year plus the leap
+// day; anything wider is a bulk export, not a status read.
+const maxSpendWindowSpan = 366 * 24 * time.Hour
+
 // parseSpendWindow resolves the optional from/to RFC3339 query values to the
-// measured window: default to=now, from=to-30d (UTC).
+// measured window: default to=now, from=to-30d (UTC). Fails closed on an
+// end in the future or a span above 366 days.
 func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
-	to := time.Now().UTC()
+	now := time.Now().UTC()
+	to := now
 	from := to.Add(-30 * 24 * time.Hour)
 	if toRaw != "" {
 		parsed, err := time.Parse(time.RFC3339, toRaw)
@@ -234,6 +240,12 @@ func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
 	}
 	if from.After(to) {
 		return from, to, fmt.Errorf("from must not be after to")
+	}
+	if to.After(now) {
+		return from, to, fmt.Errorf("to must not be in the future")
+	}
+	if to.Sub(from) > maxSpendWindowSpan {
+		return from, to, fmt.Errorf("window span must not exceed 366 days")
 	}
 	return from, to, nil
 }

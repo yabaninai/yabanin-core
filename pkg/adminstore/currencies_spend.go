@@ -130,7 +130,7 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 			COUNT(*) FILTER (WHERE l.cost_status = 'legacy'),
 			COUNT(*)
 		FROM request_logs l
-		WHERE l.org_id = $1 AND l.created_at BETWEEN $2 AND $3
+		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
 		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
 		orgID, from, to).Scan(&exactTokens, &estTokens, &unknownUsageRows, &legacyRows, &requests)
 	if err != nil {
@@ -150,7 +150,7 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 		SELECT COALESCE(SUM(-amount_cents) FILTER (WHERE type = 'usage'), 0),
 		       COUNT(*) FILTER (WHERE type = 'usage')
 		FROM credit_transactions
-		WHERE org_id = $1 AND created_at BETWEEN $2 AND $3`,
+		WHERE org_id = $1 AND created_at >= $2 AND created_at < $3`,
 		orgID, from, to).Scan(&spentCents, &usageCount)
 	if err != nil {
 		return nil, fmt.Errorf("unit spend: credits: %w", err)

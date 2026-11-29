@@ -48,7 +48,7 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 		return nil, fmt.Errorf("database not available")
 	}
 
-	whereClause := "org_id = $1 AND created_at BETWEEN $2 AND $3 AND COALESCE(ab_group, '') <> 'shadow'"
+	whereClause := "org_id = $1 AND created_at >= $2 AND created_at < $3 AND COALESCE(ab_group, '') <> 'shadow'"
 	args := []interface{}{orgID, from, to}
 	if provider != "" {
 		args = append(args, provider)
@@ -264,7 +264,7 @@ func (s *Store) GetGlobalCostStats(ctx context.Context, from, to time.Time) (*Co
 		return nil, fmt.Errorf("database not available")
 	}
 
-	whereClause := "created_at BETWEEN $1 AND $2 AND COALESCE(ab_group, '') <> 'shadow'"
+	whereClause := "created_at >= $1 AND created_at < $2 AND COALESCE(ab_group, '') <> 'shadow'"
 	args := []interface{}{from, to}
 
 	var totalCost, counterfactual float64

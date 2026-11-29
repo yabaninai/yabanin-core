@@ -36,7 +36,7 @@ func (s *Store) GetCacheAnalytics(ctx context.Context, orgID string, from, to ti
 			COALESCE(SUM(counterfactual_cost_usd), 0) AS counterfactual_cost,
 			COALESCE(AVG(cache_similarity), 0) AS avg_similarity
 		FROM request_logs
-		WHERE org_id = $1 AND created_at BETWEEN $2 AND $3
+		WHERE org_id = $1 AND created_at >= $2 AND created_at < $3
 		  AND COALESCE(ab_group, '') <> 'shadow'
 	`, orgID, from, to).Scan(
 		&totalRequests, &hitsExact, &hitsSemantic, &misses,
