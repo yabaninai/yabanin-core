@@ -2735,6 +2735,129 @@ func TestCreateModel(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
+// TestCreateModel_ValidChain pins the CUI-04-02 success case: a create with
+// a valid chain (known enabled fallback/failover, in-vocabulary tier_pool)
+// stays a 201 — every currently valid request keeps working.
+func TestCreateModel_ValidChain(t *testing.T) {
+	store := newMockStore()
+	store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4o", Enabled: true}
+	store.models["model-2"] = &adminstore.ModelRegistry{ID: "model-2", ModelName: "claude-3", Enabled: true}
+	h := newTestAdminH(store)
+	body := strings.NewReader(`{
+		"model_name":"gpt-4","display_name":"GPT 4","tier":"premium",
+		"fallback_model":"gpt-4o","failover_models":["claude-3"],
+		"tier_pool":["easy","premium"]
+	}`)
+	req := httptest.NewRequestWithContext(context.Background(), "POST", "/api/models", body)
+	w := httptest.NewRecorder()
+	h.CreateModel()(w, req)
+
+	assert.Equal(t, http.StatusCreated, w.Code, "a valid chain must keep creating")
+	created := store.models["model-1"]
+	require.NotNil(t, created)
+	assert.Equal(t, "gpt-4o", derefString(created.FallbackModel))
+	assert.Equal(t, []string{"claude-3"}, created.FailoverModels)
+	assert.Equal(t, []string{"easy", "premium"}, created.TierPool)
+}
+
+// chainErrStore overlays a chain-validation rejection (CUI-04-02) on the
+// mock store's model mutations, mirroring the real store's gate without
+// touching the shared mockStore method bodies; the store-side gate itself
+// is covered in pkg/adminstore.
+type chainErrStore struct {
+	*mockStore
+	createErr error
+	updateErr error
+}
+
+func (s *chainErrStore) CreateModelWithParams(ctx context.Context, p adminstore.CreateModelParams) (*adminstore.ModelRegistry, error) {
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
+	return s.mockStore.CreateModelWithParams(ctx, p)
+}
+
+func (s *chainErrStore) UpdateModelWithParams(ctx context.Context, p adminstore.UpdateModelParams) error {
+	if s.updateErr != nil {
+		return s.updateErr
+	}
+	return s.mockStore.UpdateModelWithParams(ctx, p)
+}
+
+// newChainErrAdminH builds handlers over a store whose model mutations fail
+// with the given chain rejections; the mock state stays assertable.
+func newChainErrAdminH(store *mockStore, createErr, updateErr error) *testAdminHandlers {
+	return &testAdminHandlers{
+		AdminHandlers: New(&chainErrStore{mockStore: store, createErr: createErr, updateErr: updateErr}, "", "", []string{}),
+		store:         store,
+	}
+}
+
+// TestCreateModel_ChainValidation400 pins the CUI-04-02 wire: a store-side
+// chain rejection answers 400 (not 500) with the machine reason next to the
+// human message naming the field, so the drawer's existing ApiError surface
+// renders it.
+func TestCreateModel_ChainValidation400(t *testing.T) {
+	cases := []struct {
+		name   string
+		reason string
+	}{
+		{"invalid_chain_targets", "invalid_chain_targets"},
+		{"chain_cycle", "chain_cycle"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			h := newChainErrAdminH(store, &adminstore.ChainValidationError{
+				Reason:  tc.reason,
+				Message: "fallback_model: unknown or disabled chain target(s): ghost",
+			}, nil)
+			body := strings.NewReader(`{
+				"model_name":"gpt-4","display_name":"GPT 4","tier":"premium",
+				"fallback_model":"ghost"
+			}`)
+			req := httptest.NewRequestWithContext(context.Background(), "POST", "/api/models", body)
+			w := httptest.NewRecorder()
+			h.CreateModel()(w, req)
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500")
+			var resp struct {
+				Error  string `json:"error"`
+				Reason string `json:"reason"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal(t, "fallback_model: unknown or disabled chain target(s): ghost", resp.Error)
+			assert.Equal(t, tc.reason, resp.Reason)
+		})
+	}
+}
+
+// TestUpdateModel_ChainValidation400 pins the update-side wire of the same
+// contract: rejection before any write, 400 with error+reason.
+func TestUpdateModel_ChainValidation400(t *testing.T) {
+	store := newMockStore()
+	store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old"}
+	h := newChainErrAdminH(store, nil, &adminstore.ChainValidationError{
+		Reason:  "invalid_chain_targets",
+		Message: "failover_models: unknown or disabled chain target(s): ghost",
+	})
+	body := strings.NewReader(`{"failover_models":["ghost"]}`)
+	req := httptest.NewRequestWithContext(context.Background(), "PUT", "/api/models/gpt-4", body)
+	w := httptest.NewRecorder()
+	wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500")
+	var resp struct {
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "failover_models: unknown or disabled chain target(s): ghost", resp.Error)
+	assert.Equal(t, "invalid_chain_targets", resp.Reason)
+	// No state change: the stored display name is untouched.
+	assert.Equal(t, "Old", store.models["model-1"].DisplayName)
+}
+
 func TestGetModelByName(t *testing.T) {
 	store := newMockStore()
 	store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4"}

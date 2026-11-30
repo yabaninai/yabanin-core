@@ -1835,7 +1835,9 @@ paths:
       summary: Register a model
       operationId: createModel
       x-permission: root
-      responses: { "201": { description: Model created } }
+      responses:
+        "201": { description: Model created }
+        "400": { description: Invalid chain fields (fallback_model/failover_models/tier_pool) — body carries error plus reason invalid_chain_targets or chain_cycle }
   /api/models/{name}:
     get:
       summary: Get a registered model
@@ -1850,7 +1852,9 @@ paths:
       x-permission: root
       parameters:
         - { name: name, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Model updated } }
+      responses:
+        "200": { description: Model updated }
+        "400": { description: Invalid chain fields (fallback_model/failover_models/tier_pool) — body carries error plus reason invalid_chain_targets or chain_cycle }
     delete:
       summary: Remove a registered model
       operationId: deleteModel

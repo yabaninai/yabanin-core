@@ -35,6 +35,27 @@ func writeConflict(w http.ResponseWriter, current map[string]any) {
 	writeJSON(w, http.StatusConflict, map[string]any{"error": "conflict", "current": current})
 }
 
+// chainValidationBody is the 400 wire shape for write-side chain rejections
+// (CUI-04-02): a machine-readable reason (invalid_chain_targets /
+// chain_cycle) next to the human message naming the field, mirroring the
+// rules-preview error body the drawer's ApiError surface already renders.
+type chainValidationBody struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+}
+
+// writeChainValidationError answers a store-side chain rejection with 400
+// and the reason code. It returns false for every other error so callers
+// keep their generic 5xx path.
+func writeChainValidationError(w http.ResponseWriter, err error) bool {
+	var cv *adminstore.ChainValidationError
+	if !errors.As(err, &cv) {
+		return false
+	}
+	writeJSON(w, http.StatusBadRequest, chainValidationBody{Error: cv.Error(), Reason: cv.Reason})
+	return true
+}
+
 // derefBool renders an optional bool as the zero value for conflict bodies.
 func derefBool(b *bool) bool {
 	return b != nil && *b
@@ -907,6 +928,9 @@ func (h *AdminHandlers) CreateModel() http.HandlerFunc {
 			UpstreamTimeoutMs: req.UpstreamTimeoutMs,
 		})
 		if err != nil {
+			if writeChainValidationError(w, err) {
+				return
+			}
 			h.respondError(w, r, err, http.StatusInternalServerError)
 			return
 		}
@@ -939,6 +963,86 @@ func (h *AdminHandlers) GetModel() http.HandlerFunc {
 	}
 }
 
+// updateModelRequest is the wire shape of PUT /api/models/{name}: the plain
+// string fields are "written" when non-empty; the pointer/slice fields are
+// written whenever present.
+type updateModelRequest struct {
+	DisplayName       string   `json:"display_name,omitempty"`
+	Tier              string   `json:"tier,omitempty"`
+	UpstreamURL       string   `json:"upstream_url,omitempty"`
+	UpstreamKey       string   `json:"upstream_api_key,omitempty"`
+	ClearUpstreamKey  bool     `json:"clear_upstream_key,omitempty"`
+	Provider          *string  `json:"provider,omitempty"`
+	FallbackModel     *string  `json:"fallback_model,omitempty"`
+	FailoverModels    []string `json:"failover_models,omitempty"`
+	TierPool          []string `json:"tier_pool,omitempty"`
+	UpstreamTimeoutMs *int     `json:"upstream_timeout_ms,omitempty"`
+	Enabled           *bool    `json:"enabled,omitempty"`
+}
+
+// decodeUpdateModelRequest parses the update body and rejects the ambiguous
+// key combination up front.
+func decodeUpdateModelRequest(r *http.Request) (updateModelRequest, error) {
+	var req updateModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return req, fmt.Errorf("invalid request body")
+	}
+	if req.ClearUpstreamKey && req.UpstreamKey != "" {
+		return req, fmt.Errorf("use either upstream_api_key or clear_upstream_key, not both")
+	}
+	return req, nil
+}
+
+// updateModelParamPointers converts the written string fields of an update
+// request to their pointer form (empty string = not written).
+func updateModelParamPointers(req updateModelRequest) (displayName, tier, upsURL, upsKey *string) {
+	if req.DisplayName != "" {
+		displayName = &req.DisplayName
+	}
+	if req.Tier != "" {
+		tier = &req.Tier
+	}
+	if req.UpstreamURL != "" {
+		upsURL = &req.UpstreamURL
+	}
+	if req.UpstreamKey != "" {
+		upsKey = &req.UpstreamKey
+	}
+	return displayName, tier, upsURL, upsKey
+}
+
+// invalidateModelCacheAfterUpdate flushes this model's cache entries after
+// an upstream_url/key/enabled change.
+//
+// API contract decision (FIX-04, documented): the model mutation is the
+// contract of this endpoint and keeps its 200 even when the cache
+// invalidation fails — but a failed invalidation is never reported as
+// success. It surfaces as a warn log with the error and an audit entry with
+// result=failed (instead of the old unconditional "cache invalidated"
+// line), so the stale-entry window is visible to operators and the journal.
+func (h *AdminHandlers) invalidateModelCacheAfterUpdate(r *http.Request, name string, upsURL, upsKey *string, clearKey bool, enabled *bool) {
+	if h.inv == nil || (upsURL == nil && upsKey == nil && !clearKey && enabled == nil) {
+		return
+	}
+	// Look up the model's tier and invalidate its cache entries.
+	// Fallback: try invalidating by model name as tier.
+	tier := name
+	if modelInfo, err := h.store.GetModelByName(r.Context(), name); err == nil && modelInfo != nil && modelInfo.Tier != "" {
+		tier = modelInfo.Tier
+	}
+	if err := h.inv.InvalidateModelByTier(r.Context(), tier); err != nil {
+		h.logger.Warn("cache invalidation failed after model update; stale entries remain until TTL",
+			"model", name, "tier", tier, "error", err,
+			"retryable", cache.IsRetryable(r.Context(), err), "canceled", cache.IsCancellation(err))
+		h.auditLogActionWithCtx(r.Context(), r, "invalidate", "cache",
+			fmt.Sprintf("result=failed model=%s tier=%s error=%q retryable=%v",
+				name, tier, err.Error(), cache.IsRetryable(r.Context(), err)))
+	} else {
+		h.logger.Info("cache invalidated after model update", "model", name, "tier", tier,
+			"ups_url_changed", upsURL != nil, "key_changed", upsKey != nil)
+	}
+}
+
 // UpdateModel updates an existing model record.
 func (h *AdminHandlers) UpdateModel() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -946,47 +1050,14 @@ func (h *AdminHandlers) UpdateModel() http.HandlerFunc {
 			return
 		}
 		name := chi.URLParam(r, "name")
-		var req struct {
-			DisplayName       string   `json:"display_name,omitempty"`
-			Tier              string   `json:"tier,omitempty"`
-			UpstreamURL       string   `json:"upstream_url,omitempty"`
-			UpstreamKey       string   `json:"upstream_api_key,omitempty"`
-			ClearUpstreamKey  bool     `json:"clear_upstream_key,omitempty"`
-			Provider          *string  `json:"provider,omitempty"`
-			FallbackModel     *string  `json:"fallback_model,omitempty"`
-			FailoverModels    []string `json:"failover_models,omitempty"`
-			TierPool          []string `json:"tier_pool,omitempty"`
-			UpstreamTimeoutMs *int     `json:"upstream_timeout_ms,omitempty"`
-			Enabled           *bool    `json:"enabled,omitempty"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.respondError(w, r, fmt.Errorf("invalid request body"), http.StatusBadRequest)
+		req, err := decodeUpdateModelRequest(r)
+		if err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
 			return
 		}
-		if req.ClearUpstreamKey && req.UpstreamKey != "" {
-			h.respondError(w, r, fmt.Errorf("use either upstream_api_key or clear_upstream_key, not both"), http.StatusBadRequest)
-			return
-		}
-		var displayName, tier, upsURL, upsKey *string
-		if req.DisplayName != "" {
-			displayName = &req.DisplayName
-		}
-		if req.Tier != "" {
-			tier = &req.Tier
-		}
-		if req.UpstreamURL != "" {
-			upsURL = &req.UpstreamURL
-		}
-		if req.UpstreamKey != "" {
-			upsKey = &req.UpstreamKey
-		}
+		displayName, tier, upsURL, upsKey := updateModelParamPointers(req)
 
-		var displayNameStr string
-		if displayName != nil {
-			displayNameStr = *displayName
-		}
-
-		err := h.store.UpdateModelWithParams(r.Context(), adminstore.UpdateModelParams{
+		err = h.store.UpdateModelWithParams(r.Context(), adminstore.UpdateModelParams{
 			ModelName:         name,
 			DisplayName:       displayName,
 			Tier:              tier,
@@ -1001,40 +1072,16 @@ func (h *AdminHandlers) UpdateModel() http.HandlerFunc {
 			Enabled:           req.Enabled,
 		})
 		if err != nil {
+			if writeChainValidationError(w, err) {
+				return
+			}
 			h.respondError(w, r, err, http.StatusInternalServerError)
 			return
 		}
 
-		// Auto-invalidate cache for this model on upstream_url/key changes.
-		//
-		// API contract decision (FIX-04, documented): the model mutation is
-		// the contract of this endpoint and keeps its 200 even when the
-		// cache invalidation fails — but a failed invalidation is never
-		// reported as success. It surfaces as a warn log with the error and
-		// an audit entry with result=failed (instead of the old unconditional
-		// "cache invalidated" line), so the stale-entry window is visible to
-		// operators and the journal.
-		if h.inv != nil && (upsURL != nil || upsKey != nil || req.ClearUpstreamKey || req.Enabled != nil) {
-			// Look up the model's tier and invalidate its cache entries.
-			// Fallback: try invalidating by model name as tier.
-			tier := name
-			if modelInfo, err := h.store.GetModelByName(r.Context(), name); err == nil && modelInfo != nil && modelInfo.Tier != "" {
-				tier = modelInfo.Tier
-			}
-			if err := h.inv.InvalidateModelByTier(r.Context(), tier); err != nil {
-				h.logger.Warn("cache invalidation failed after model update; stale entries remain until TTL",
-					"model", name, "tier", tier, "error", err,
-					"retryable", cache.IsRetryable(r.Context(), err), "canceled", cache.IsCancellation(err))
-				h.auditLogActionWithCtx(r.Context(), r, "invalidate", "cache",
-					fmt.Sprintf("result=failed model=%s tier=%s error=%q retryable=%v",
-						name, tier, err.Error(), cache.IsRetryable(r.Context(), err)))
-			} else {
-				h.logger.Info("cache invalidated after model update", "model", name, "tier", tier,
-					"ups_url_changed", upsURL != nil, "key_changed", upsKey != nil)
-			}
-		}
+		h.invalidateModelCacheAfterUpdate(r, name, upsURL, upsKey, req.ClearUpstreamKey, req.Enabled)
 
-		h.auditLogAction(r, "update", "model", "name="+name+",display_name="+displayNameStr)
+		h.auditLogAction(r, "update", "model", "name="+name+",display_name="+derefString(displayName))
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }
