@@ -90,6 +90,33 @@ func TestImportPricing_DryRunApplyAndRoot(t *testing.T) {
 	assert.Equal(t, []bool{false, true, true}, applies)
 }
 
+// The import body is one JSON document as well: in apply mode it rewrites
+// prices, so trailing content refuses the whole import.
+func TestImportPricing_RejectsTrailingContent(t *testing.T) {
+	for _, mode := range []string{"dry_run", "apply"} {
+		t.Run(mode, func(t *testing.T) {
+			store := newMockStore()
+			var applies []bool
+			store.pricingImport = func(_ pricing.PriceFile, _ []adminstore.CatalogPriceMap, _, apply bool, _ string) (adminstore.CatalogImportResult, error) {
+				applies = append(applies, apply)
+				return adminstore.CatalogImportResult{}, nil
+			}
+			h := newTestAdminH(store)
+			router := chi.NewRouter()
+			router.Use(adminauth.MustBeRoot())
+			router.Post("/api/pricing/import", h.ImportPricingHandler())
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing/import?mode="+mode,
+				[]byte(`{"catalog":{"source":"src","models":[]},"map":[]} trailing`)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), "invalid request body")
+			assert.Empty(t, applies, "nothing is imported")
+		})
+	}
+}
+
 func rootPricingRequest(method, target string, body []byte) *http.Request {
 	req := httptest.NewRequestWithContext(context.Background(), method, target, bytes.NewReader(body))
 	ctx := context.WithValue(req.Context(), adminauth.ContextKeyIsRoot{}, true)

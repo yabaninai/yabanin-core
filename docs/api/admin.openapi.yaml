@@ -2816,10 +2816,12 @@ paths:
         "501": { description: "Journaled pricing writes are not available on this store; nothing is written" }
   /api/pricing/import:
     post:
-      summary: Import catalog pricing with mappings
+      summary: 'Import catalog pricing with mappings. The body must be exactly one JSON document: trailing text or a second value is a 400 and nothing is imported, in dry_run and in apply mode'
       operationId: importPricing
       x-permission: root
-      responses: { "200": { description: Import result } }
+      responses:
+        "200": { description: Import result }
+        "400": { description: "Malformed mode or a body that is not exactly one JSON document; nothing is imported" }
   /api/pricing/{id}:
     put:
       summary: 'Update a pricing entry (partial update). The body must be exactly one JSON document. Set rate axes are checked like create. source moves the row between the operator-owned classes manual and local_gpu and is an edit on its own; catalog, seed and any other class are a 400. A body with no editable field (a rate axis, effective_to or a non-empty source) is a 400 and is never applied as a provenance-only write. source_ref and updated_by in the body are ignored: the edited row is stamped with the admin origin (internal:admin-api) and the operator. An edited row is operator-owned afterwards (manual, or local_gpu when it was or becomes so); the day-0 sync and the rates-catalog promotion never replace such a row, whereas a catalog import (POST /api/pricing/import) replaces the open row of a mapped model whenever its price differs, whatever its class. The edit is journalled with before/after snapshots, the before side read under the row lock (X-Audit-Reason header; a missing reason still journals); a snapshot keeps an unset cache axis as null and names a stored non-finite price (NaN, Infinity, -Infinity) instead of a number; a text column longer than 512 bytes is cut and marked [truncated], while the id and the rate axes are never cut'

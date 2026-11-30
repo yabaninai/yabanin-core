@@ -335,7 +335,7 @@ func (h *AdminHandlers) ImportPricingHandler() http.HandlerFunc {
 			Map        []adminstore.CatalogPriceMap `json:"map"`
 			OnlyMapped bool                         `json:"only_mapped"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodePricingBody(r, &body); err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}
