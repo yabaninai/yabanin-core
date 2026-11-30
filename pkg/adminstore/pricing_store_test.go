@@ -160,11 +160,11 @@ func TestUpdatePricing_NoFields(t *testing.T) {
 	assert.Contains(t, err.Error(), "no fields to update")
 }
 
-// Only client-editable values make an update; provenance stamps alone do
-// not, so they can never turn an empty patch into a write.
+// Client-editable values make an update: the rate axes, effective_to and
+// the operator-owned class. Provenance stamps alone do not, so they can
+// never turn an empty patch into a write.
 func TestUpdatePricingParams_HasEditableFields(t *testing.T) {
-	stamp, source := ptrStr("root@example.com"), ptrStr(PricingSourceManual)
-	ref := ptrStr(PricingOriginAdmin)
+	stamp, class, ref := ptrStr("root@example.com"), ptrStr(PricingSourceManual), ptrStr(PricingOriginAdmin)
 	cases := []struct {
 		name   string
 		params UpdatePricingParams
@@ -172,7 +172,9 @@ func TestUpdatePricingParams_HasEditableFields(t *testing.T) {
 	}{
 		{"empty patch", UpdatePricingParams{ID: 7}, false},
 		{"operator stamp only", UpdatePricingParams{ID: 7, UpdatedBy: stamp}, false},
-		{"all provenance stamps", UpdatePricingParams{ID: 7, UpdatedBy: stamp, Source: source, SourceRef: ref}, false},
+		{"reference stamp only", UpdatePricingParams{ID: 7, SourceRef: ref}, false},
+		{"empty class only", UpdatePricingParams{ID: 7, Source: ptrStr("")}, false},
+		{"operator-owned class", UpdatePricingParams{ID: 7, Source: class}, true},
 		{"input rate", UpdatePricingParams{ID: 7, InputPerM: ptr64(3)}, true},
 		{"output rate", UpdatePricingParams{ID: 7, OutputPerM: ptr64(3)}, true},
 		{"cache write rate", UpdatePricingParams{ID: 7, CacheWritePerM: ptr64(3)}, true},
@@ -187,7 +189,8 @@ func TestUpdatePricingParams_HasEditableFields(t *testing.T) {
 }
 
 // The schema's operator-owned classes are the only ones an admin write may
-// produce: catalog and seed mean "the catalog machinery may replace this".
+// produce. This is the store's floor for Go callers: the HTTP handlers
+// refuse the other classes outright rather than rewriting them.
 func TestAdminPricingSource(t *testing.T) {
 	cases := map[string]string{
 		"":            PricingSourceManual,
@@ -200,6 +203,25 @@ func TestAdminPricingSource(t *testing.T) {
 	for requested, want := range cases {
 		t.Run("requested "+requested, func(t *testing.T) {
 			assert.Equal(t, want, AdminPricingSource(requested))
+		})
+	}
+}
+
+// Only the operator-owned classes are inputs; catalog and seed belong to
+// the catalog machinery, and an unknown class is refused, never rewritten.
+func TestValidatePricingSourceClass(t *testing.T) {
+	for _, requested := range []string{"", PricingSourceManual, PricingSourceLocalGPU} {
+		t.Run("accepted "+requested, func(t *testing.T) {
+			assert.NoError(t, ValidatePricingSourceClass(requested))
+		})
+	}
+	for _, requested := range []string{PricingSourceCatalog, PricingSourceSeed, "not-a-class", "MANUAL", " manual"} {
+		t.Run("refused "+requested, func(t *testing.T) {
+			err := ValidatePricingSourceClass(requested)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "source", "the error names the field")
+			assert.Contains(t, err.Error(), PricingSourceManual)
+			assert.Contains(t, err.Error(), PricingSourceLocalGPU)
 		})
 	}
 }
@@ -218,38 +240,59 @@ func TestStampPricingCreate(t *testing.T) {
 		assert.Equal(t, PricingSourceLocalGPU, p.Source)
 		assert.Equal(t, PricingOriginAdmin, p.SourceRef)
 	})
-	t.Run("unknown operator leaves attribution unset", func(t *testing.T) {
+	t.Run("unknown operator leaves attribution empty", func(t *testing.T) {
 		p := CreatePricingParams{}
 		StampPricingCreate(&p, "")
 		assert.Empty(t, p.UpdatedBy)
 	})
+	t.Run("unknown operator never keeps a caller's attribution", func(t *testing.T) {
+		p := CreatePricingParams{UpdatedBy: "spoof@example.com"}
+		StampPricingCreate(&p, "")
+		assert.Empty(t, p.UpdatedBy, "attribution is server-derived or absent, never carried over")
+	})
 }
 
+// After an edit the row is operator-owned: it takes the operator-owned
+// class the edit asked for and otherwise keeps its class, with catalog and
+// seed read as manual.
 func TestStampPricingEdit(t *testing.T) {
-	cases := map[string]string{
-		PricingSourceCatalog:  PricingSourceManual,
-		PricingSourceSeed:     PricingSourceManual,
-		PricingSourceManual:   PricingSourceManual,
-		"unexpected":          PricingSourceManual,
-		PricingSourceLocalGPU: PricingSourceLocalGPU,
+	cases := map[string]struct{ before, requested, want string }{
+		"no request keeps manual":                       {PricingSourceManual, "", PricingSourceManual},
+		"no request keeps local_gpu":                    {PricingSourceLocalGPU, "", PricingSourceLocalGPU},
+		"no request turns catalog into manual":          {PricingSourceCatalog, "", PricingSourceManual},
+		"no request turns seed into manual":             {PricingSourceSeed, "", PricingSourceManual},
+		"no request turns an unknown class into manual": {"unexpected", "", PricingSourceManual},
+		"manual to local_gpu":                           {PricingSourceManual, PricingSourceLocalGPU, PricingSourceLocalGPU},
+		"local_gpu to manual":                           {PricingSourceLocalGPU, PricingSourceManual, PricingSourceManual},
+		"catalog to local_gpu":                          {PricingSourceCatalog, PricingSourceLocalGPU, PricingSourceLocalGPU},
+		"a machinery class request is floored":          {PricingSourceLocalGPU, PricingSourceSeed, PricingSourceManual},
 	}
-	for before, want := range cases {
-		t.Run("row was "+before, func(t *testing.T) {
-			forged := ptrStr("forged#x")
-			p := UpdatePricingParams{Source: forged, SourceRef: forged}
-			StampPricingEdit(&p, before, "root@example.com")
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := UpdatePricingParams{}
+			if tc.requested != "" {
+				p.Source = ptrStr(tc.requested)
+			}
+			StampPricingEdit(&p, tc.before, "root@example.com")
 			require.NotNil(t, p.Source)
 			require.NotNil(t, p.SourceRef)
 			require.NotNil(t, p.UpdatedBy)
-			assert.Equal(t, want, *p.Source)
+			assert.Equal(t, tc.want, *p.Source)
 			assert.Equal(t, PricingOriginAdmin, *p.SourceRef)
 			assert.Equal(t, "root@example.com", *p.UpdatedBy)
 		})
 	}
-	t.Run("unknown operator leaves attribution untouched", func(t *testing.T) {
-		p := UpdatePricingParams{}
+	t.Run("reference and operator stamps are replaced", func(t *testing.T) {
+		p := UpdatePricingParams{SourceRef: ptrStr("forged#x"), UpdatedBy: ptrStr("spoof@example.com")}
+		StampPricingEdit(&p, PricingSourceCatalog, "root@example.com")
+		assert.Equal(t, PricingOriginAdmin, *p.SourceRef, "the caller's reference is not written")
+		assert.Equal(t, "root@example.com", *p.UpdatedBy, "the caller's operator is not written")
+	})
+	t.Run("unknown operator clears a caller's attribution", func(t *testing.T) {
+		p := UpdatePricingParams{UpdatedBy: ptrStr("spoof@example.com")}
 		StampPricingEdit(&p, PricingSourceCatalog, "")
-		assert.Nil(t, p.UpdatedBy)
+		require.NotNil(t, p.UpdatedBy)
+		assert.Empty(t, *p.UpdatedBy, "attribution is server-derived or empty, never carried over")
 	})
 }
 

@@ -3,6 +3,7 @@ package adminstore
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,9 @@ func TestUpdatePricingJournaled_LocksRowThenJournalsInSameTx(t *testing.T) {
 	assert.Equal(t, "audit-1", audit[0])
 	assert.Equal(t, PricingActionUpdate, audit[1])
 	assert.Equal(t, PricingResource, audit[2])
-	assert.Equal(t, "id=7 provider=openai model=gpt-4o", audit[3])
+	assert.Equal(t, "id=7", audit[3], "details name the row by id; its text lives in the scrubbed snapshots")
+	assert.Contains(t, audit[10].(string)+audit[11].(string), `"provider":"openai"`, "the snapshots identify the row")
+	assert.Contains(t, audit[10].(string)+audit[11].(string), `"model":"gpt-4o"`)
 	assert.Equal(t, "root-1", audit[4])
 	assert.Equal(t, "root@example.com", audit[5])
 	assert.Equal(t, "203.0.113.7", audit[6])
@@ -199,6 +202,56 @@ func TestUpdatePricingJournaled_KeepsLocalGPUClass(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, PricingSourceLocalGPU, f.statement(t, "UPDATE models_pricing SET").args[1])
+}
+
+// A requested operator-owned class is part of the edit: the UPDATE carries
+// it and the journal records the transition, even when nothing else changed.
+func TestUpdatePricingJournaled_ClassEditIsJournaled(t *testing.T) {
+	before, after := pricingRowValues(), pricingRowValues()
+	after[7], after[8], after[9] = PricingSourceLocalGPU, PricingOriginAdmin, "root@example.com"
+	f := newJournalFixture(func(sql string) pgx.Row {
+		if strings.Contains(sql, "FOR UPDATE") {
+			return pgPricingRow{values: before}
+		}
+		return pgPricingRow{values: after}
+	})
+
+	_, stored, err := f.store.UpdatePricingJournaled(context.Background(),
+		UpdatePricingParams{ID: 7, Source: ptrStr(PricingSourceLocalGPU)}, pricingAuditEvent())
+
+	require.NoError(t, err)
+	assert.Equal(t, PricingSourceLocalGPU, stored.Source)
+	assert.Equal(t, []any{PricingSourceLocalGPU, PricingOriginAdmin, "root@example.com", int64(7)},
+		f.statement(t, "UPDATE models_pricing SET").args)
+	audit := f.statement(t, "INSERT INTO admin_audit_logs").args
+	assert.Contains(t, audit[10], `"source":"manual"`, "before: the class the edit replaced")
+	assert.Contains(t, audit[11], `"source":"local_gpu"`, "after: the requested class")
+}
+
+// The journaled mutations are the store's write API: they enforce the rate
+// bounds themselves, so a Go caller cannot store what the handlers refuse.
+func TestCreatePricingJournaled_RefusesInvalidRateBeforeTransaction(t *testing.T) {
+	f := newJournalFixture(func(string) pgx.Row { return pgPricingRow{values: pricingRowValues()} })
+
+	_, err := f.store.CreatePricingJournaled(context.Background(),
+		CreatePricingParams{Provider: "openai", Model: "gpt-4o", CacheReadPerM: -1}, pricingAuditEvent())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cache_read_per_m")
+	assert.Empty(t, f.tx.stmts, "no statement may run")
+	assert.False(t, f.tx.committed)
+}
+
+func TestUpdatePricingJournaled_RefusesInvalidRateBeforeTransaction(t *testing.T) {
+	f := newJournalFixture(func(string) pgx.Row { return pgPricingRow{values: pricingRowValues()} })
+
+	_, _, err := f.store.UpdatePricingJournaled(context.Background(),
+		UpdatePricingParams{ID: 7, InputPerM: ptr64(math.NaN())}, pricingAuditEvent())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "input_per_m")
+	assert.Empty(t, f.tx.stmts, "no statement may run")
+	assert.False(t, f.tx.committed)
 }
 
 // A provenance stamp is not an edit: an update without a client-editable
@@ -302,7 +355,9 @@ func TestCreatePricingJournaled_InsertsRowAndJournalInSameTx(t *testing.T) {
 	audit := f.statement(t, "INSERT INTO admin_audit_logs").args
 	assert.Equal(t, PricingActionCreate, audit[1])
 	assert.Equal(t, PricingResource, audit[2])
-	assert.Equal(t, "id=7 provider=openai model=gpt-4o", audit[3])
+	assert.Equal(t, "id=7", audit[3], "details name the row by id; its text lives in the scrubbed snapshots")
+	assert.Contains(t, audit[10].(string)+audit[11].(string), `"provider":"openai"`, "the snapshots identify the row")
+	assert.Contains(t, audit[10].(string)+audit[11].(string), `"model":"gpt-4o"`)
 	assert.Equal(t, "root-1", audit[4])
 	assert.Equal(t, "", audit[10], "create has no before side")
 	assert.Contains(t, audit[11], `"input_per_m":2.5`)
@@ -368,7 +423,9 @@ func TestDeletePricingJournaled_DeletesReturningAndJournalsInSameTx(t *testing.T
 	audit := f.statement(t, "INSERT INTO admin_audit_logs").args
 	assert.Equal(t, PricingActionDelete, audit[1])
 	assert.Equal(t, PricingResource, audit[2])
-	assert.Equal(t, "id=7 provider=openai model=gpt-4o", audit[3])
+	assert.Equal(t, "id=7", audit[3], "details name the row by id; its text lives in the scrubbed snapshots")
+	assert.Contains(t, audit[10].(string)+audit[11].(string), `"provider":"openai"`, "the snapshots identify the row")
+	assert.Contains(t, audit[10].(string)+audit[11].(string), `"model":"gpt-4o"`)
 	assert.Equal(t, "root-1", audit[4])
 	assert.Contains(t, audit[10], `"input_per_m":2.5`, "before snapshot is the deleted revision")
 	assert.Equal(t, "", audit[11], "delete has no after side")

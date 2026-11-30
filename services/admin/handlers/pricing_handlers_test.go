@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -96,8 +97,6 @@ func rootPricingRequest(method, target string, body []byte) *http.Request {
 	ctx = context.WithValue(ctx, adminauth.ContextKeyUserID{}, "root-1")
 	return req.WithContext(ctx)
 }
-
-// ---- pricing writes: validation, journal and provenance ----
 
 // pricingRouter mounts the pricing write routes so chi fills the {id} param.
 func pricingRouter(h *testAdminHandlers) *chi.Mux {
@@ -255,7 +254,7 @@ func TestPricingWrites_AcceptExponentNotationAndLimit(t *testing.T) {
 	})
 	t.Run("update", func(t *testing.T) {
 		store := newMockStore()
-		seedPricingRow(store, 7)
+		seedPricingRow(store, 7).InputPerM = 1.25
 		h := newTestAdminH(store)
 		router := pricingRouter(h)
 
@@ -263,8 +262,162 @@ func TestPricingWrites_AcceptExponentNotationAndLimit(t *testing.T) {
 		router.ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7", []byte(`{"input_per_m":25e-1}`)))
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.InDelta(t, 2.5, store.pricing[7].InputPerM, 0)
+		assert.InDelta(t, 2.5, store.pricing[7].InputPerM, 0, "the exponent literal is applied as 2.5")
+		require.Len(t, store.auditRecords, 1)
+		assert.InDelta(t, 1.25, pricingJournalAxis(t, store.auditRecords[0].Before, "input_per_m"), 0, "before: the replaced value")
+		assert.InDelta(t, 2.5, pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"), 0, "after: the requested value")
 	})
+}
+
+// pricingJournalAxis decodes one rate axis of a handler-side journal
+// snapshot.
+func pricingJournalAxis(t *testing.T, snapshot, axis string) float64 {
+	t.Helper()
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal([]byte(snapshot), &decoded))
+	value, ok := decoded[axis].(float64)
+	require.True(t, ok, "%s of %q is not a number", axis, snapshot)
+	return value
+}
+
+// Whitespace after the document is not content: the body is still exactly
+// one document.
+func TestPricingWrites_AcceptTrailingWhitespace(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		store := newMockStore()
+		h := newTestAdminH(store)
+
+		rec := httptest.NewRecorder()
+		pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing",
+			[]byte("{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"input_per_m\":1}\n  \n")))
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.Equal(t, 1, store.pricingCalls["create"])
+	})
+	t.Run("update", func(t *testing.T) {
+		store := newMockStore()
+		seedPricingRow(store, 7)
+		h := newTestAdminH(store)
+
+		rec := httptest.NewRecorder()
+		pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7", []byte("{\"input_per_m\":3}\n")))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.InDelta(t, 3, store.pricing[7].InputPerM, 0)
+	})
+}
+
+// The body must be exactly one JSON document. Content after the document
+// is refused before anything is written: a body the server read only in
+// part is never acknowledged as applied.
+func TestPricingWrites_RejectTrailingContentAfterBody(t *testing.T) {
+	verbs := []struct {
+		name, method, target, document string
+		seeded                         bool
+	}{
+		{"create", http.MethodPost, "/api/pricing", `{"provider":"openai","model":"gpt-4o","input_per_m":0.5,"output_per_m":10}`, false},
+		{"update", http.MethodPut, "/api/pricing/7", `{"input_per_m":3}`, true},
+	}
+	tails := []struct{ name, text string }{
+		{"non-JSON text", ` trailing`},
+		{"a second JSON value", ` {"input_per_m":4}`},
+		{"a stray closing bracket", ` ]`},
+	}
+	for _, verb := range verbs {
+		for _, tail := range tails {
+			t.Run(verb.name+" with "+tail.name, func(t *testing.T) {
+				store := newMockStore()
+				if verb.seeded {
+					seedPricingRow(store, 7)
+				}
+				h := newTestAdminH(store)
+				rec := httptest.NewRecorder()
+
+				pricingRouter(h).ServeHTTP(rec, rootPricingRequest(verb.method, verb.target, []byte(verb.document+tail.text)))
+
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Contains(t, rec.Body.String(), "invalid request body")
+				assert.Empty(t, store.pricingCalls, "nothing reaches the store")
+				assert.Empty(t, store.auditRecords, "nothing is journalled")
+				assert.NotContains(t, store.pricing, int64(1), "no row is created")
+				if verb.seeded {
+					require.Contains(t, store.pricing, int64(7))
+					assert.InDelta(t, 2.5, store.pricing[7].InputPerM, 0, "the row keeps its value")
+				}
+			})
+		}
+	}
+}
+
+// An operator may move a row between the two operator-owned classes, with
+// or without other fields: the requested class reaches the store and the
+// journal records the transition.
+func TestUpdatePricing_AppliesOperatorOwnedClassEdit(t *testing.T) {
+	transitions := []struct{ name, from, body, want string }{
+		{"manual to local_gpu with a rate", adminstore.PricingSourceManual, `{"source":"local_gpu","input_per_m":3}`, adminstore.PricingSourceLocalGPU},
+		{"local_gpu to manual with a rate", adminstore.PricingSourceLocalGPU, `{"source":"manual","input_per_m":3}`, adminstore.PricingSourceManual},
+		{"manual to local_gpu alone", adminstore.PricingSourceManual, `{"source":"local_gpu"}`, adminstore.PricingSourceLocalGPU},
+	}
+	for _, tc := range transitions {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			seedPricingRow(store, 7).Source = tc.from
+			h := newTestAdminH(store)
+			rec := httptest.NewRecorder()
+
+			pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7", []byte(tc.body)))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Len(t, store.pricingUpdates, 1)
+			require.NotNil(t, store.pricingUpdates[0].Source)
+			assert.Equal(t, tc.want, *store.pricingUpdates[0].Source, "the requested class reaches the store")
+			stored := store.pricing[7]
+			assert.Equal(t, tc.want, stored.Source)
+			assert.Equal(t, adminstore.PricingOriginAdmin, stored.SourceRef)
+			assert.Equal(t, "root@example.com", stored.UpdatedBy)
+			require.Len(t, store.auditRecords, 1)
+			assert.Contains(t, store.auditRecords[0].Before, `"source":"`+tc.from+`"`)
+			assert.Contains(t, store.auditRecords[0].After, `"source":"`+tc.want+`"`)
+		})
+	}
+}
+
+// catalog and seed belong to the catalog machinery, and an unknown class is
+// never rewritten silently: both verbs refuse such a class and write
+// nothing.
+func TestPricingWrites_RefuseClassOutsideOperatorOwnership(t *testing.T) {
+	for _, class := range []string{"catalog", "seed", "not-a-class"} {
+		t.Run("create "+class, func(t *testing.T) {
+			store := newMockStore()
+			h := newTestAdminH(store)
+			rec := httptest.NewRecorder()
+
+			pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing",
+				[]byte(`{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":"`+class+`"}`)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), "source", "the error names the field")
+			assert.Empty(t, store.pricingCalls, "nothing reaches the store")
+			assert.Empty(t, store.auditRecords, "nothing is journalled")
+			assert.Empty(t, store.pricing, "no row is created")
+		})
+		t.Run("update "+class, func(t *testing.T) {
+			store := newMockStore()
+			seedPricingRow(store, 7)
+			h := newTestAdminH(store)
+			rec := httptest.NewRecorder()
+
+			pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7",
+				[]byte(`{"input_per_m":3,"source":"`+class+`"}`)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), "source", "the error names the field")
+			assert.Empty(t, store.pricingCalls, "nothing reaches the store")
+			assert.Empty(t, store.auditRecords, "nothing is journalled")
+			assert.InDelta(t, 2.5, store.pricing[7].InputPerM, 0, "the row keeps its value")
+			assert.Equal(t, adminstore.PricingSourceManual, store.pricing[7].Source)
+		})
+	}
 }
 
 // An explicitly null rate is not a number: it is refused rather than read
@@ -341,7 +494,7 @@ func TestCreatePricing_JournalsWithReason(t *testing.T) {
 	assert.Equal(t, "root-1", entry.AdminID)
 	assert.Equal(t, "root@example.com", entry.AdminName)
 	assert.Equal(t, "quarterly price refresh", entry.Reason)
-	assert.Contains(t, entry.Details, "openai")
+	assert.Equal(t, "id=1", entry.Details, "details name the row by its stable id only")
 	assert.Empty(t, entry.Before, "create has no before side")
 
 	var after map[string]any
@@ -378,7 +531,7 @@ func TestCreatePricing_ProvenanceStampedByServer(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing",
-		[]byte(`{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":"catalog","updated_by":"spoof@example.com"}`)))
+		[]byte(`{"provider":"openai","model":"gpt-4o","input_per_m":1,"updated_by":"spoof@example.com"}`)))
 
 	require.Equal(t, http.StatusCreated, rec.Code)
 	var got adminstore.PricingEntry
@@ -410,7 +563,7 @@ func TestUpdatePricing_JournalsBeforeAndAfter(t *testing.T) {
 	assert.Equal(t, "pricing_update", entry.Action)
 	assert.Equal(t, "models_pricing", entry.Resource)
 	assert.Equal(t, "price correction", entry.Reason)
-	assert.Contains(t, entry.Details, "gpt-4o")
+	assert.Equal(t, "id=7", entry.Details, "details name the row by its stable id only")
 
 	var before, after map[string]any
 	require.NoError(t, json.Unmarshal([]byte(entry.Before), &before))
@@ -532,15 +685,18 @@ func TestCreatePricing_RequiresJournaledStore(t *testing.T) {
 	assert.Equal(t, http.StatusNotImplemented, rec.Code)
 }
 
-// A patch with no editable field must not become a provenance-only write:
+// A patch with no editable field (a rate axis, effective_to or a
+// non-empty operator-owned class) must not become a provenance-only write:
 // no mutation, no journal entry, no attribution change.
 func TestUpdatePricing_RejectsPatchWithoutEditableField(t *testing.T) {
 	cases := map[string]string{
-		"empty object":       `{}`,
-		"unknown field only": `{"unknown":1}`,
-		"null rate only":     `{"input_per_m":null}`,
-		"provenance only":    `{"source":"manual","source_ref":"x","updated_by":"spoof@example.com"}`,
-		"unknown and prov":   `{"note":"n/a","source":"catalog"}`,
+		"empty object":                       `{}`,
+		"unknown field only":                 `{"unknown":1}`,
+		"null rate only":                     `{"input_per_m":null}`,
+		"empty class only":                   `{"source":""}`,
+		"null class only":                    `{"source":null}`,
+		"reference and operator only":        `{"source_ref":"x","updated_by":"spoof@example.com"}`,
+		"unknown field with a refused class": `{"note":"n/a","source":"catalog"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -574,19 +730,23 @@ func TestUpdatePricing_EffectiveToAloneIsAnEdit(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, 1, store.pricingCalls["update"])
 	require.Len(t, store.auditRecords, 1)
+	require.NotNil(t, store.pricing[7].EffectiveTo, "the stored row carries the end date")
+	assert.True(t, store.pricing[7].EffectiveTo.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
+	assert.Contains(t, store.auditRecords[0].After, `"effective_to":"2027-01-01T00:00:00Z"`, "the journal records the new end date")
+	assert.NotContains(t, store.auditRecords[0].Before, `"effective_to"`, "the row had no end date before")
 }
 
 // Provenance is server-owned on the way in: the body may only choose the
 // operator-owned class, never the origin reference or the operator.
 func TestCreatePricing_ProvenanceIgnoresBodyReferenceAndOperator(t *testing.T) {
-	t.Run("catalog class is stored as manual", func(t *testing.T) {
+	t.Run("forged reference and operator are ignored", func(t *testing.T) {
 		store := newMockStore()
 		h := newTestAdminH(store)
 		router := pricingRouter(h)
 
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing", []byte(
-			`{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":"catalog","source_ref":"litellm#openai/gpt-4o","updated_by":"spoof@example.com"}`)))
+			`{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":"manual","source_ref":"litellm#openai/gpt-4o","updated_by":"spoof@example.com"}`)))
 
 		require.Equal(t, http.StatusCreated, rec.Code)
 		row := store.pricing[1]
@@ -612,8 +772,9 @@ func TestCreatePricing_ProvenanceIgnoresBodyReferenceAndOperator(t *testing.T) {
 	})
 }
 
-// An edit never relabels a row: the body's source/source_ref/updated_by do
-// not reach the store, and the stored row is stamped from the edited row.
+// The body's source_ref and updated_by never reach the store: an edited
+// row is stamped from the edited row and the authenticated operator, so a
+// correction of catalog data becomes an operator-owned manual row.
 func TestUpdatePricing_BodyProvenanceNeverReachesTheStore(t *testing.T) {
 	store := newMockStore()
 	row := seedPricingRow(store, 7)
@@ -623,12 +784,11 @@ func TestUpdatePricing_BodyProvenanceNeverReachesTheStore(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7", []byte(
-		`{"input_per_m":3,"source":"seed","source_ref":"forged#x","updated_by":"spoof@example.com"}`)))
+		`{"input_per_m":3,"source_ref":"forged#x","updated_by":"spoof@example.com"}`)))
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Len(t, store.pricingUpdates, 1)
 	handed := store.pricingUpdates[0]
-	assert.Nil(t, handed.Source, "the body's source class is not passed on")
 	assert.Nil(t, handed.SourceRef, "the body's reference is not passed on")
 	assert.Nil(t, handed.UpdatedBy, "the body's operator is not passed on")
 	stored := store.pricing[7]

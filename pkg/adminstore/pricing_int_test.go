@@ -45,7 +45,7 @@ func TestStore_PricingCRUD_Integration(t *testing.T) {
 	assert.InDelta(t, 2.5, updated.InputPerM, 1e-9)
 	assert.InDelta(t, 3.0, updated.OutputPerM, 1e-9, "untouched fields keep their values")
 
-	// The by-ID read the journal's before-snapshot relies on.
+	// The by-ID read returns the stored revision.
 	got, err := store.GetPricing(ctx, created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "qa", got.Provider)

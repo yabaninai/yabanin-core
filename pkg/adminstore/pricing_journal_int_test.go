@@ -1,9 +1,10 @@
 package adminstore
 
 // Real-database acceptance of the journaled pricing mutations: the before
-// side under concurrency, the mutation/journal all-or-nothing rule, NULL
-// cache rates, and the provenance of admin-entered rows. DB-gated like
-// TestStore_PricingCRUD_Integration (skipped in -short mode).
+// side under concurrency, the mutation/journal all-or-nothing rule, what
+// the snapshots say about NULL, zero and non-finite stored prices, and the
+// class and provenance of admin-entered and admin-edited rows. DB-gated
+// like TestStore_PricingCRUD_Integration (skipped in -short mode).
 
 import (
 	"context"
@@ -115,14 +116,19 @@ func TestStore_PricingJournaled_CreateProvenanceAndJournal_Integration(t *testin
 	row := f.journal(t, ev.ID)
 	assert.Equal(t, PricingActionCreate, row.action)
 	assert.Equal(t, PricingResource, row.resource)
-	assert.Equal(t, fmt.Sprintf("id=%d provider=qa model=%s", created.ID, f.model), row.details)
+	assert.Equal(t, fmt.Sprintf("id=%d", created.ID), row.details, "details name the row by id only")
 	assert.Equal(t, "qa-root", row.adminID)
 	assert.Equal(t, "qa-root@example.test", row.adminName)
 	assert.Equal(t, "203.0.113.7", row.ip)
 	assert.Equal(t, "quarterly correction", row.reason)
 	assert.Equal(t, "", row.before, "create has no before side")
-	assert.Contains(t, row.after, `"input_per_m":9999.999999`)
-	assert.Contains(t, row.after, `"source":"manual"`)
+	createdSnap := decodeJournalSnapshot(t, row.after)
+	assert.Equal(t, created.ID, createdSnap.ID)
+	assert.Equal(t, "qa", createdSnap.Provider)
+	assert.Equal(t, f.model, createdSnap.Model, "the snapshot, not details, identifies the row")
+	assert.InDelta(t, 9999.999999, createdSnap.InputPerM, 0)
+	assert.Equal(t, PricingSourceManual, createdSnap.Source)
+	assert.Equal(t, float64(0), createdSnap.CacheWritePerM, "an omitted create axis is stored as zero, not NULL")
 	assert.Equal(t, 2, row.hashVersion, "a row with snapshots is hashed under the v2 payload")
 }
 
@@ -208,8 +214,8 @@ func TestStore_PricingJournaled_UpdateSeesConcurrentCorrection_Integration(t *te
 	assert.Equal(t, "4.000000", input, "the later writer's value is stored")
 	row := f.journal(t, auditID)
 	assert.Equal(t, PricingActionUpdate, row.action)
-	assert.Contains(t, row.before, `"input_per_m":3`, "journal: before is the committed correction")
-	assert.Contains(t, row.after, `"input_per_m":4`)
+	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.before).InputPerM, "journal: before is the committed correction")
+	assert.Equal(t, float64(4), decodeJournalSnapshot(t, row.after).InputPerM)
 	assert.Equal(t, "qa-second@example.test", row.adminName)
 }
 
@@ -231,7 +237,7 @@ func TestStore_PricingJournaled_DeleteSeesConcurrentCorrection_Integration(t *te
 	assert.Zero(t, count, "the row is gone")
 	row := f.journal(t, auditID)
 	assert.Equal(t, PricingActionDelete, row.action)
-	assert.Contains(t, row.before, `"input_per_m":3`, "journal: the delete records the value it actually deleted")
+	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.before).InputPerM, "journal: the delete records the value it actually deleted")
 	assert.Equal(t, "", row.after)
 }
 
@@ -255,8 +261,8 @@ func TestStore_PricingJournaled_JournalFailureRefusesChange_Integration(t *testi
 	assert.Equal(t, "2.500000", input, "the refused change left the price untouched")
 	var updates int64
 	require.NoError(t, f.pool.QueryRow(f.ctx,
-		`SELECT count(*) FROM admin_audit_logs WHERE action = $1 AND details LIKE $2`,
-		PricingActionUpdate, fmt.Sprintf("id=%% provider=qa model=%s", f.model)).Scan(&updates))
+		`SELECT count(*) FROM admin_audit_logs WHERE action = $1 AND details = $2`,
+		PricingActionUpdate, fmt.Sprintf("id=%d", id)).Scan(&updates))
 	assert.Zero(t, updates, "no update was journalled")
 
 	// The same edit with a free journal id commits and is journalled once.
@@ -268,8 +274,9 @@ func TestStore_PricingJournaled_JournalFailureRefusesChange_Integration(t *testi
 	input, _ = f.storedPrice(t, id)
 	assert.Equal(t, "3.000000", input)
 	row := f.journal(t, retry.ID)
-	assert.Contains(t, row.before, `"input_per_m":2.5`)
-	assert.Contains(t, row.after, `"input_per_m":3`)
+	assert.Equal(t, float64(2.5), decodeJournalSnapshot(t, row.before).InputPerM)
+	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.after).InputPerM)
+	assert.Equal(t, fmt.Sprintf("id=%d", id), row.details)
 }
 
 // An operator edit turns an imported row into an operator override the
@@ -304,8 +311,8 @@ func TestStore_PricingJournaled_EditOfImportedRow_Integration(t *testing.T) {
 	assert.Equal(t, "manual override (source=manual)", report.Ops[0].Reason)
 
 	row := f.journal(t, f.prefix+"-edit")
-	assert.Contains(t, row.before, `"source":"catalog"`, "the journal keeps the lineage of the replaced row")
-	assert.Contains(t, row.after, `"source":"manual"`)
+	assert.Equal(t, PricingSourceCatalog, decodeJournalSnapshot(t, row.before).Source, "the journal keeps the lineage of the replaced row")
+	assert.Equal(t, PricingSourceManual, decodeJournalSnapshot(t, row.after).Source)
 }
 
 func TestStore_PricingJournaled_EditKeepsLocalGPUClass_Integration(t *testing.T) {
@@ -349,5 +356,95 @@ func TestStore_PricingJournaled_NullCacheRates_Integration(t *testing.T) {
 	removed, err := f.store.DeletePricingJournaled(f.ctx, id, f.audit("delete", "qa-root@example.test"))
 	require.NoError(t, err, "a NULL cache rate must not block the delete")
 	assert.Equal(t, id, removed.ID)
-	assert.Contains(t, f.journal(t, f.prefix+"-delete").before, `"input_per_m":2`, "the NULL cache rates did not block the before snapshot")
+	assert.False(t, removed.cacheWriteStored, "the removed row had no cache write price")
+	removedSnap := decodeJournalSnapshot(t, f.journal(t, f.prefix+"-delete").before)
+	assert.Equal(t, float64(2), removedSnap.InputPerM, "the NULL cache rates did not block the before snapshot")
+	assert.Nil(t, removedSnap.CacheWritePerM, "the removed row's unset cache axes are journalled as null")
+	assert.Nil(t, removedSnap.CacheReadPerM)
+}
+
+// An unset cache axis and an explicit zero are different stored facts: the
+// edit NULL → 0 reaches the column as the number zero and the journal reads
+// null → 0.
+func TestStore_PricingJournaled_NullToZeroCacheRate_Integration(t *testing.T) {
+	f := newPricingJournalFixture(t, "null-to-zero")
+	var id int64
+	require.NoError(t, f.pool.QueryRow(f.ctx, `
+		INSERT INTO models_pricing (provider, model, input_per_m, output_per_m, cache_write_per_m, cache_read_per_m)
+		VALUES ('qa', $1, 1.5, 3, NULL, NULL) RETURNING id`, f.model).Scan(&id))
+
+	zero := 0.0
+	ev := f.audit("set-zero", "qa-root@example.test")
+	_, after, err := f.store.UpdatePricingJournaled(f.ctx, UpdatePricingParams{ID: id, CacheWritePerM: &zero}, ev)
+	require.NoError(t, err)
+	assert.True(t, after.cacheWriteStored)
+	assert.False(t, after.cacheReadStored)
+
+	var storedWrite string
+	var readIsNull bool
+	require.NoError(t, f.pool.QueryRow(f.ctx,
+		`SELECT cache_write_per_m::text, cache_read_per_m IS NULL FROM models_pricing WHERE id = $1`, id).
+		Scan(&storedWrite, &readIsNull))
+	assert.Equal(t, "0.000000", storedWrite, "the column holds an explicit zero")
+	assert.True(t, readIsNull, "the untouched axis is still NULL")
+
+	row := f.journal(t, ev.ID)
+	assert.Equal(t, PricingActionUpdate, row.action)
+	beforeSnap, afterSnap := decodeJournalSnapshot(t, row.before), decodeJournalSnapshot(t, row.after)
+	assert.Nil(t, beforeSnap.CacheWritePerM)
+	assert.Equal(t, float64(0), afterSnap.CacheWritePerM)
+	assert.Nil(t, afterSnap.CacheReadPerM, "the untouched axis stays unset")
+}
+
+// numeric(10,6) accepts NaN: such a row is schema-valid, stays repairable
+// and deletable, and the journal names the value it replaced.
+func TestStore_PricingJournaled_NonFiniteStoredPrice_Integration(t *testing.T) {
+	f := newPricingJournalFixture(t, "nan-price")
+	var id int64
+	require.NoError(t, f.pool.QueryRow(f.ctx, `
+		INSERT INTO models_pricing (provider, model, input_per_m, output_per_m)
+		VALUES ('qa', $1, 'NaN', 10) RETURNING id`, f.model).Scan(&id))
+	var isNaN bool
+	require.NoError(t, f.pool.QueryRow(f.ctx,
+		`SELECT input_per_m = 'NaN' FROM models_pricing WHERE id = $1`, id).Scan(&isNaN))
+	require.True(t, isNaN, "the fixture row really stores NaN")
+
+	three := 3.0
+	repair := f.audit("repair", "qa-root@example.test")
+	_, after, err := f.store.UpdatePricingJournaled(f.ctx, UpdatePricingParams{ID: id, InputPerM: &three}, repair)
+	require.NoError(t, err, "a NaN price must not block its repair")
+	assert.InDelta(t, 3, after.InputPerM, 0)
+	input, _ := f.storedPrice(t, id)
+	assert.Equal(t, "3.000000", input)
+	row := f.journal(t, repair.ID)
+	assert.Equal(t, "NaN", decodeJournalSnapshot(t, row.before).InputPerM)
+	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.after).InputPerM)
+
+	remove := f.audit("remove", "qa-root@example.test")
+	_, err = f.store.DeletePricingJournaled(f.ctx, id, remove)
+	require.NoError(t, err, "a journaled delete still works after the repair")
+	var count int64
+	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT count(*) FROM models_pricing WHERE id = $1`, id).Scan(&count))
+	assert.Zero(t, count)
+}
+
+// A requested operator-owned class is applied and journalled, even when it
+// is the only field of the edit.
+func TestStore_PricingJournaled_ClassEdit_Integration(t *testing.T) {
+	f := newPricingJournalFixture(t, "class-edit")
+	id := f.seed(t, 2.5, PricingSourceManual, "", "")
+
+	ev := f.audit("to-local-gpu", "qa-root@example.test")
+	_, after, err := f.store.UpdatePricingJournaled(f.ctx, UpdatePricingParams{ID: id, Source: ptrStr(PricingSourceLocalGPU)}, ev)
+	require.NoError(t, err)
+	assert.Equal(t, PricingSourceLocalGPU, after.Source)
+	var source, sourceRef string
+	require.NoError(t, f.pool.QueryRow(f.ctx,
+		`SELECT source, source_ref FROM models_pricing WHERE id = $1`, id).Scan(&source, &sourceRef))
+	assert.Equal(t, PricingSourceLocalGPU, source)
+	assert.Equal(t, PricingOriginAdmin, sourceRef)
+	row := f.journal(t, ev.ID)
+	assert.Equal(t, PricingActionUpdate, row.action)
+	assert.Equal(t, PricingSourceManual, decodeJournalSnapshot(t, row.before).Source)
+	assert.Equal(t, PricingSourceLocalGPU, decodeJournalSnapshot(t, row.after).Source)
 }

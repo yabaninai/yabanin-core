@@ -11,9 +11,10 @@ import (
 )
 
 // Source classes of models_pricing. The catalog machinery (import, day-0
-// sync, promotion) owns the catalog and seed classes and reads `source` to
-// decide whether it may replace a price; manual and local_gpu rows are
-// operator overrides it never rewrites.
+// sync, promotion) owns the catalog and seed classes. The day-0 sync and
+// the rates-catalog promotion read `source` and never replace a manual or
+// local_gpu row; a catalog import does not look at the class and replaces
+// the open row of a mapped model whenever its price differs.
 const (
 	PricingSourceManual   = "manual"
 	PricingSourceCatalog  = "catalog"
@@ -48,9 +49,16 @@ type PricingEntry struct {
 	UpdatedBy      string     `json:"updated_by,omitempty"`
 	EffectiveFrom  time.Time  `json:"effective_from"`
 	EffectiveTo    *time.Time `json:"effective_to,omitempty"`
+	// cacheWriteStored and cacheReadStored record whether the row holds a
+	// value on its nullable cache axis. The exported axes flatten an unset
+	// cache price to 0 for the wire; only the audit journal tells the two
+	// apart.
+	cacheWriteStored bool
+	cacheReadStored  bool
 }
 
 // CreatePricingParams holds parameters for creating a new pricing entry.
+// Source is the operator-owned class to store (empty means manual).
 type CreatePricingParams struct {
 	Provider       string  `json:"provider"`
 	Model          string  `json:"model"`
@@ -71,20 +79,23 @@ type UpdatePricingParams struct {
 	CacheWritePerM *float64   `json:"cache_write_per_m,omitempty"`
 	CacheReadPerM  *float64   `json:"cache_read_per_m,omitempty"`
 	EffectiveTo    *time.Time `json:"effective_to,omitempty"`
-	// Source, SourceRef and UpdatedBy are server-owned provenance. They are
-	// never decoded from request bodies: the store stamps them from the row
-	// being edited and the authenticated operator.
-	Source    *string `json:"-"`
+	// Source is the operator-owned class the edit asks for; nil or empty
+	// leaves the class alone.
+	Source *string `json:"source,omitempty"`
+	// SourceRef and UpdatedBy are server-owned provenance. They are never
+	// decoded from request bodies: the store stamps them from the row being
+	// edited and the authenticated operator.
 	SourceRef *string `json:"-"`
 	UpdatedBy *string `json:"-"`
 }
 
 // HasEditableFields reports whether the update carries a client-editable
-// value (a rate axis or effective_to). Provenance stamps do not count: a
-// write that only re-stamps the row is not an edit.
+// value: a rate axis, effective_to or a non-empty operator-owned class.
+// Provenance stamps do not count: a write that only re-stamps the row is
+// not an edit.
 func (p UpdatePricingParams) HasEditableFields() bool {
 	return p.InputPerM != nil || p.OutputPerM != nil || p.CacheWritePerM != nil ||
-		p.CacheReadPerM != nil || p.EffectiveTo != nil
+		p.CacheReadPerM != nil || p.EffectiveTo != nil || (p.Source != nil && *p.Source != "")
 }
 
 // ListPricingOptions holds filter options for listing pricing entries.
@@ -94,10 +105,10 @@ type ListPricingOptions struct {
 	Active   bool   // If true, only return entries where effective_to IS NULL
 }
 
-// AdminPricingSource maps a requested source class to the class an
-// admin-entered or admin-edited row may carry. Only operator-owned classes
-// survive: catalog and seed mark rows the catalog machinery may replace, so
-// this path never writes them, whichever class a client claims.
+// AdminPricingSource maps a source class to the class an admin-entered or
+// admin-edited row may carry. It is the store's floor: only operator-owned
+// classes survive, so this path never writes catalog or seed, whichever
+// class a caller claims.
 func AdminPricingSource(requested string) string {
 	if requested == PricingSourceLocalGPU {
 		return PricingSourceLocalGPU
@@ -105,26 +116,40 @@ func AdminPricingSource(requested string) string {
 	return PricingSourceManual
 }
 
-// StampPricingCreate sets the provenance of an admin-entered row: the
-// operator-owned class requested (manual unless local_gpu), the admin
-// origin reference and, when known, the operator identity.
-func StampPricingCreate(p *CreatePricingParams, operator string) {
-	p.Source, p.SourceRef = AdminPricingSource(p.Source), PricingOriginAdmin
-	if operator != "" {
-		p.UpdatedBy = operator
+// ValidatePricingSourceClass checks the class a client asked for. Only the
+// operator-owned classes are inputs: catalog and seed are written by the
+// catalog machinery alone, and no other class is rewritten silently. An
+// empty class is no request.
+func ValidatePricingSourceClass(requested string) error {
+	switch requested {
+	case "", PricingSourceManual, PricingSourceLocalGPU:
+		return nil
+	default:
+		return fmt.Errorf("source must be %s or %s", PricingSourceManual, PricingSourceLocalGPU)
 	}
 }
 
+// StampPricingCreate sets the provenance of an admin-entered row: the
+// operator-owned class requested (manual unless local_gpu), the admin
+// origin reference and the operator identity. The attribution is always
+// the one the server knows, so a caller's is never kept when it is unknown.
+func StampPricingCreate(p *CreatePricingParams, operator string) {
+	p.Source, p.SourceRef = AdminPricingSource(p.Source), PricingOriginAdmin
+	p.UpdatedBy = operator
+}
+
 // StampPricingEdit sets the provenance of a row an operator just edited.
-// The edited row is operator-owned whichever class it had before: a manual
-// correction of catalog or seed data is an override the catalog machinery
-// must not replace, while local_gpu keeps its class.
+// The row is operator-owned afterwards: it takes the operator-owned class
+// the edit asked for and otherwise keeps its class, with catalog and seed
+// read as manual, since an operator's correction is no longer machinery
+// data. The origin reference and the attribution are the server's alone.
 func StampPricingEdit(p *UpdatePricingParams, beforeSource, operator string) {
-	source, ref := AdminPricingSource(beforeSource), PricingOriginAdmin
-	p.Source, p.SourceRef = &source, &ref
-	if operator != "" {
-		p.UpdatedBy = &operator
+	source := AdminPricingSource(beforeSource)
+	if p.Source != nil && *p.Source != "" {
+		source = AdminPricingSource(*p.Source)
 	}
+	ref := PricingOriginAdmin
+	p.Source, p.SourceRef, p.UpdatedBy = &source, &ref, &operator
 }
 
 // pricingQuerier is the single-row query surface shared by the pool and an
@@ -344,11 +369,13 @@ func (b *pricingScanBuf) dest() []any {
 	}
 }
 
-// finish resolves the nullable columns. A NULL cache rate is "no cache
-// price": the serving pricer COALESCEs it to 0, so the row records what is
-// actually charged.
+// finish resolves the nullable columns. A NULL cache rate reads as no
+// cache price: 0, what the serving pricer charges through COALESCE. Whether
+// the row held a value at all is kept for the journal, which must not
+// report an unset axis as a zero price.
 func (b *pricingScanBuf) finish() {
-	b.entry.CacheWritePerM, b.entry.CacheReadPerM = b.cacheWrite.Float64, b.cacheRead.Float64
+	b.entry.CacheWritePerM, b.entry.cacheWriteStored = b.cacheWrite.Float64, b.cacheWrite.Valid
+	b.entry.CacheReadPerM, b.entry.cacheReadStored = b.cacheRead.Float64, b.cacheRead.Valid
 	if b.sourceRef.Valid {
 		b.entry.SourceRef = b.sourceRef.String
 	}

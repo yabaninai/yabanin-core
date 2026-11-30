@@ -93,8 +93,10 @@ func ParsePricingRate(field string, raw json.RawMessage) (*float64, error) {
 }
 
 // ValidatePricingRateText checks the exact decimal literal of one rate
-// against the column bounds [0, 9999.999999]. A literal that is not a JSON
-// number, null included, is refused with the field name.
+// against the column bounds [0, 9999.999999]. It reads any decimal number
+// and refuses everything else, null included, with the field name. JSON
+// number grammar is the body decoder's check, not this one: a literal such
+// as 01 is in range here and never reaches it through the handlers.
 func ValidatePricingRateText(field, text string) error {
 	d, ok := parsePricingDecimal(text)
 	if !ok {
@@ -155,7 +157,7 @@ func pricingDigit(s string, i int) byte {
 	return '0'
 }
 
-// parsePricingDecimal parses a JSON number literal exactly, in time
+// parsePricingDecimal parses a decimal number literal exactly, in time
 // proportional to its length: the value is never materialized, so an
 // extreme exponent cannot force a large computation.
 func parsePricingDecimal(text string) (pricingDecimal, bool) {
@@ -180,7 +182,7 @@ func parsePricingDecimal(text string) (pricingDecimal, bool) {
 	return d, true
 }
 
-// pricingExponent parses the exponent of a JSON number literal (the e is
+// pricingExponent parses the exponent of a decimal literal (the e is
 // already removed), clamped to ±bound. A mantissa of fewer than bound
 // digits cannot offset the clamp, so it never changes how the value
 // compares against the column range.

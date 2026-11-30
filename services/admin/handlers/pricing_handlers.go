@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -96,10 +98,24 @@ func (h *AdminHandlers) pricingID(w http.ResponseWriter, r *http.Request) (int64
 	return id, true
 }
 
+// decodePricingBody decodes exactly one JSON document into dst. A second
+// value or any other text after the document is an error: a body the server
+// read only in part must never be acknowledged as applied.
+func decodePricingBody(r *http.Request, dst any) error {
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data after the JSON document")
+	}
+	return nil
+}
+
 // pricingCreateBody is the create request with each rate axis kept as its
 // wire literal, so the bounds check sees the exact decimal the client sent.
-// Of the provenance only the source class is an input; source_ref and
-// updated_by are server-owned and never read from the body.
+// Of the provenance only the operator-owned class is an input; source_ref
+// and updated_by are server-owned and never read from the body.
 type pricingCreateBody struct {
 	Provider       string          `json:"provider"`
 	Model          string          `json:"model"`
@@ -111,19 +127,24 @@ type pricingCreateBody struct {
 }
 
 // pricingUpdateBody is the partial-update request in the same literal form.
-// It carries no provenance: the store stamps it from the edited row.
+// source moves the row between the operator-owned classes; the origin
+// reference and the operator are not inputs.
 type pricingUpdateBody struct {
 	InputPerM      json.RawMessage `json:"input_per_m"`
 	OutputPerM     json.RawMessage `json:"output_per_m"`
 	CacheWritePerM json.RawMessage `json:"cache_write_per_m"`
 	CacheReadPerM  json.RawMessage `json:"cache_read_per_m"`
 	EffectiveTo    *time.Time      `json:"effective_to"`
+	Source         *string         `json:"source"`
 }
 
-// params validates the rate literals. An omitted axis keeps create's zero
-// default; an explicit null is refused.
+// params validates the class and the rate literals. An omitted axis keeps
+// create's zero default; an explicit null is refused.
 func (b pricingCreateBody) params() (adminstore.CreatePricingParams, error) {
 	p := adminstore.CreatePricingParams{Provider: b.Provider, Model: b.Model, Source: b.Source}
+	if err := adminstore.ValidatePricingSourceClass(b.Source); err != nil {
+		return p, err
+	}
 	for _, a := range []struct {
 		field string
 		raw   json.RawMessage
@@ -145,9 +166,16 @@ func (b pricingCreateBody) params() (adminstore.CreatePricingParams, error) {
 	return p, nil
 }
 
-// params validates the rate literals; an omitted axis stays untouched.
+// params validates the class and the rate literals; an omitted axis stays
+// untouched.
 func (b pricingUpdateBody) params(id int64) (adminstore.UpdatePricingParams, error) {
 	p := adminstore.UpdatePricingParams{ID: id, EffectiveTo: b.EffectiveTo}
+	if b.Source != nil {
+		if err := adminstore.ValidatePricingSourceClass(*b.Source); err != nil {
+			return p, err
+		}
+		p.Source = b.Source
+	}
 	for _, a := range []struct {
 		field string
 		raw   json.RawMessage
@@ -179,7 +207,7 @@ func (h *AdminHandlers) CreatePricingHandler() http.HandlerFunc {
 		}
 
 		var body pricingCreateBody
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodePricingBody(r, &body); err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}
@@ -209,8 +237,9 @@ func (h *AdminHandlers) CreatePricingHandler() http.HandlerFunc {
 }
 
 // UpdatePricingHandler partially updates a pricing entry. Set rate axes are
-// bounds-checked like create. A patch with no editable field is a 400: it
-// is never turned into a provenance-only write. The store journals the edit
+// bounds-checked like create, and source may move the row between the two
+// operator-owned classes. A patch with no editable field is a 400: it is
+// never turned into a provenance-only write. The store journals the edit
 // with the before side read under the row lock.
 func (h *AdminHandlers) UpdatePricingHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +253,7 @@ func (h *AdminHandlers) UpdatePricingHandler() http.HandlerFunc {
 		}
 
 		var body pricingUpdateBody
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodePricingBody(r, &body); err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}

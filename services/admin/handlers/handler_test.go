@@ -2297,7 +2297,8 @@ func (m *mockStore) journalDown() error {
 }
 
 // commitPricingAudit appends the journal record of one journaled mock
-// mutation to the captured audit records.
+// mutation to the captured audit records. Details name the row by id alone,
+// as the store's journal does.
 func (m *mockStore) commitPricingAudit(action string, ev adminstore.PricingAudit, before, after *adminstore.PricingEntry) error {
 	m.auditMu.Lock()
 	defer m.auditMu.Unlock()
@@ -2310,7 +2311,7 @@ func (m *mockStore) commitPricingAudit(action string, ev adminstore.PricingAudit
 		ID:        ev.ID,
 		Action:    action,
 		Resource:  adminstore.PricingResource,
-		Details:   fmt.Sprintf("id=%d provider=%s model=%s", row.ID, row.Provider, row.Model),
+		Details:   fmt.Sprintf("id=%d", row.ID),
 		AdminID:   ev.AdminID,
 		AdminName: ev.AdminName,
 		IPAddress: ev.IPAddress,

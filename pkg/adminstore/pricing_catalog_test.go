@@ -46,6 +46,47 @@ func TestPlanCatalogImport_ClosesChangedRowAndSkipsMatch(t *testing.T) {
 	assert.Empty(t, ops)
 }
 
+// The import planner replaces the open row of a mapped model whenever its
+// price differs, whatever the row's class. Only the day-0 sync and the
+// rates-catalog promotion treat manual and local_gpu rows as operator
+// overrides, so that is the whole of the protection an admin edit has.
+func TestPlanCatalogImport_ReplacesDifferingOperatorOwnedRow(t *testing.T) {
+	catalog := pricing.PriceFile{
+		Source: "litellm@abc", Date: "2026-09-30", Currency: "USD", Units: "per_1m_tokens",
+		Models: []pricing.PriceFileModel{{Provider: "openai", Model: "gpt-4o", Input: 2.5, Output: 10}},
+	}
+	mappings := []CatalogPriceMap{{
+		RegistryProvider: "openai", RegistryModel: "gpt-4o", CatalogProvider: "openai", CatalogModel: "gpt-4o",
+	}}
+	for _, class := range []string{PricingSourceManual, PricingSourceLocalGPU} {
+		t.Run(class, func(t *testing.T) {
+			active := map[string]*PricingEntry{"openai\x00gpt-4o": {
+				ID: 7, Provider: "openai", Model: "gpt-4o", InputPerM: 3, OutputPerM: 10, Source: class,
+			}}
+
+			_, ops := PlanCatalogImport(catalog, mappings, active, true, "root@example.com")
+
+			require.Len(t, ops, 1, "a differing price is imported whatever the row's class")
+			assert.Equal(t, int64(7), ops[0].CloseID, "the import closes the operator-owned row")
+			assert.Equal(t, PricingSourceCatalog, ops[0].Insert.Source)
+		})
+	}
+
+	key := "openai\x00gpt-4o"
+	open := map[string]*pricing.Day0ActiveRow{key: {ID: 7, Source: PricingSourceManual, InputPerM: 3, OutputPerM: 10}}
+	reports := map[string]pricing.Day0Report{
+		"day-0 sync":              pricing.PlanDay0Sync(catalog, open),
+		"rates-catalog promotion": pricing.PlanCatalogPromotion(catalog, open),
+	}
+	for name, report := range reports {
+		t.Run(name+" skips the operator override", func(t *testing.T) {
+			require.Len(t, report.Ops, 1)
+			assert.Equal(t, pricing.Day0ActionSkip, report.Ops[0].Action)
+			assert.Equal(t, "manual override (source=manual)", report.Ops[0].Reason)
+		})
+	}
+}
+
 func TestImportCatalogPricing_ApplyInsertsAndDryRunDoesNot(t *testing.T) {
 	catalog := pricing.PriceFile{
 		Source: "litellm@abc", Date: "2026-09-30", Currency: "USD", Units: "per_1m_tokens",
