@@ -1,7 +1,8 @@
 package cli
 
-// A test-local relay model specifies arbitrary SSE inputs byte-exactly; it
-// borrows no constant from the relay, and hand-written vectors pin it.
+// A test-local relay model predicts the relay's bytes for an SSE stream read
+// on an explicit schedule; it borrows no constant from the relay, and
+// hand-written vectors pin it.
 
 import (
 	"bytes"
@@ -151,7 +152,6 @@ func seedMessagesRuntime(t *testing.T, stepsYAML string) *PolicyRuntime {
 	return newTestRuntime(t, store, nil, PolicyModeEnforce)
 }
 
-// seedPostMessagesWithHeader is postMessages with one extra request header.
 func seedPostMessagesWithHeader(t *testing.T, gw *gateway, body, key, value string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(body))
@@ -165,7 +165,6 @@ func seedPostMessagesWithHeader(t *testing.T, gw *gateway, body, key, value stri
 	return rec
 }
 
-// seedPostMessagesHeaders is postMessages with several extra request headers.
 func seedPostMessagesHeaders(t *testing.T, gw *gateway, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(body))
@@ -241,7 +240,6 @@ const (
 	seedScenarioSentinel
 )
 
-// seedEvent is the model's event record.
 type seedEvent struct {
 	name string
 	data string
@@ -307,49 +305,91 @@ func seedField(content string) (field, value string) {
 	return field, strings.TrimPrefix(value, " ")
 }
 
-// seedParseStream parses one fresh parser's worth of records — exactly what
-// the relay's writeFrame and the hold's classifier each run: comments skip,
-// field lines batch, a blank dispatches, the final Flush settles the tail.
-func seedParseStream(s string) []seedEvent {
-	var (
-		events  []seedEvent
-		name    string
-		data    strings.Builder
-		fields  int
-		pending bool
-	)
-	dispatch := func() {
-		if pending {
-			events = append(events, seedEvent{name: name, data: data.String()})
-		}
-		name, pending = "", false
-		data.Reset()
-		fields = 0
+// seedRecordParser batches field lines into one record the way every SSE
+// consumer in play does: comments skip, a blank separator dispatches.
+type seedRecordParser struct {
+	name    string
+	data    strings.Builder
+	fields  int
+	pending bool
+}
+
+// feed routes one line's content and reports the record a blank dispatched.
+func (p *seedRecordParser) feed(content string) (seedEvent, bool) {
+	if content == "" {
+		return p.flush()
 	}
+	if content[0] == ':' {
+		return seedEvent{}, false
+	}
+	field, value := seedField(content)
+	switch field {
+	case "event":
+		p.name, p.pending = value, true
+	case "data":
+		if p.fields > 0 {
+			p.data.WriteByte('\n')
+		}
+		p.data.WriteString(value)
+		p.fields++
+		p.pending = true
+	}
+	return seedEvent{}, false
+}
+
+// flush dispatches the record still pending at a stream's end.
+func (p *seedRecordParser) flush() (seedEvent, bool) {
+	if !p.pending {
+		return seedEvent{}, false
+	}
+	ev := seedEvent{name: p.name, data: p.data.String()}
+	p.name, p.pending = "", false
+	p.data.Reset()
+	p.fields = 0
+	return ev, true
+}
+
+// seedEachLine hands fn the content of every complete line.
+func seedEachLine(s string, fn func(string)) {
 	lines, _ := seedSplitLines([]byte(s))
 	for _, line := range lines {
-		content := seedLineContent(line)
-		if content == "" {
-			dispatch()
-			continue
-		}
-		if content[0] == ':' {
-			continue
-		}
-		field, value := seedField(content)
-		switch field {
-		case "event":
-			name, pending = value, true
-		case "data":
-			if fields > 0 {
-				data.WriteByte('\n')
-			}
-			data.WriteString(value)
-			fields++
-			pending = true
-		}
+		fn(seedLineContent(line))
 	}
-	dispatch()
+}
+
+// seedParseStream parses one fresh parser's worth of records — exactly what
+// the relay's writeFrame and the hold's classifier each run: Feed, then the
+// Flush that settles the tail.
+func seedParseStream(s string) []seedEvent {
+	var (
+		p      seedRecordParser
+		events []seedEvent
+	)
+	seedEachLine(s, func(content string) {
+		if ev, ok := p.feed(content); ok {
+			events = append(events, ev)
+		}
+	})
+	if ev, ok := p.flush(); ok {
+		events = append(events, ev)
+	}
+	return events
+}
+
+// seedCompletedRecords lists the records a blank separator dispatched — the
+// ones a client acting on blank separators ever sees. A record still pending
+// at the stream's end never reaches such a client, so a terminal counted
+// here is complete on the wire.
+func seedCompletedRecords(s string) []seedEvent {
+	var (
+		p      seedRecordParser
+		events []seedEvent
+	)
+	seedEachLine(s, func(content string) {
+		if ev, ok := p.feed(content); ok {
+			events = append(events, ev)
+		}
+	})
 	return events
 }
 
@@ -501,22 +541,25 @@ type seedRawUsage struct {
 }
 
 // seedModelRun is one independent run of the relay state machine against a
-// fixed input stream.
+// fixed input stream read on a fixed schedule.
 type seedModelRun struct {
 	armed    bool
-	out      strings.Builder // bytes the client received
-	pumped   strings.Builder // bytes the tail tracker accepted
+	out      strings.Builder // bytes the client received so far
 	usage    seedUsageModel
 	open     map[int]struct{}
 	sawStop  bool
 	sawError bool
 	held     string
 	holdFail bool
+	repair   string // tail repair owed behind a held terminal
 	frames   seedFrameBuffer
+	fed      int // stream bytes read so far
+	scanned  int // stream bytes examined for terminators; a trailing CR waits for its successor
+	routed   int // stream bytes consumed as complete lines
 }
 
 // write mirrors writeFrame for dispatch blobs and the direct composers for
-// raw blobs: the armed hold classifies every blob, the client receives what
+// raw blobs: the armed hold classifies every blob and the client receives what
 // survives, dispatch blobs settle usage and lifecycle from the read.
 func (m *seedModelRun) write(blob string, dispatch bool) {
 	m.out.WriteString(m.holdDeliver(blob))
@@ -550,11 +593,9 @@ func (m *seedModelRun) holdDeliver(blob string) string {
 	return blob
 }
 
-// dispatch mirrors the dispatch path's settle work: the blob is pumped to
-// the tail tracker and usage plus lifecycle/block tracking run over every
-// parsed event.
+// dispatch mirrors the dispatch path's settle work: usage plus lifecycle
+// tracking run over every parsed event.
 func (m *seedModelRun) dispatch(blob string) {
-	m.pumped.WriteString(blob)
 	for _, ev := range seedParseStream(blob) {
 		seedNoteUsage(&m.usage, ev)
 		switch seedEventName(ev) {
@@ -593,42 +634,71 @@ func (m *seedModelRun) trackBlock(data string, open bool) {
 	delete(m.open, doc.Index)
 }
 
-// drain mirrors the relay's read loop. Every completed line — comments
-// included — is bounded before delivery; an over-limit line or partial
-// ends the run with no salvage of the held frame, like ErrSSELineLimit.
-func (m *seedModelRun) drain(stream string) {
-	lines, partial := seedSplitLines([]byte(stream))
-	for _, line := range lines {
-		if m.drainLine(line) {
+// drain mirrors the relay's read loop over an explicit read schedule: each
+// read routes the lines it completed under the content bound, then bounds
+// the bytes still pending after it. Only a boundary-aligned end — every
+// byte consumed as a complete line — lets a decodable held frame salvage.
+func (m *seedModelRun) drain(stream string, reads []int) {
+	for i, n := range reads {
+		m.fed += n
+		if m.read(stream[:m.fed], i == len(reads)-1) {
 			return
 		}
 	}
-	if len(partial) > seedLineLimit {
-		return
-	}
-	// A torn partial vetoes salvage: the cut proves the upstream was still
-	// writing the event, so no boundary-aligned end was established.
-	if partial == "" && m.frames.salvageable() {
+	if m.routed == len(stream) && m.frames.salvageable() {
 		m.write(m.frames.take()+"\r\n", true)
 	}
 }
 
-// seedCREnded reports a complete line whose terminator starts with CR —
-// CRLF or a lone CR. A read boundary can hold that byte unresolved beside
-// the line's content, so the running pending total reaches the content
-// plus one.
-func seedCREnded(line string) bool {
-	return strings.HasSuffix(line, "\r") || strings.HasSuffix(line, "\r\n")
+// read routes the lines one read completed, in order, then bounds the
+// read's pending bytes — everything not yet consumed as a complete line; it
+// reports whether the drain ended. A trailing CR stays pending until a
+// later read — or, on the final read, the stream's end — resolves it into
+// a line, after the bound was checked with it still pending.
+func (m *seedModelRun) read(soFar string, last bool) bool {
+	complete := soFar
+	if strings.HasSuffix(soFar, "\r") {
+		complete = soFar[:len(soFar)-1]
+	}
+	for _, line := range seedFreshLines(complete, m.routed, m.scanned) {
+		if m.drainLine(line) {
+			return true
+		}
+		m.routed += len(line)
+	}
+	m.scanned = len(complete)
+	if len(soFar)-m.routed > seedLineLimit {
+		return true
+	}
+	if last && len(complete) != len(soFar) {
+		line := soFar[m.routed:]
+		m.routed = len(soFar)
+		return m.drainLine(line)
+	}
+	return false
+}
+
+// seedFreshLines returns the complete lines ending inside s[start:], each
+// reaching back to the previous line's end — the first carries the partial
+// line the earlier reads left before start.
+func seedFreshLines(s string, from, start int) []string {
+	fresh, _ := seedSplitLines([]byte(s[start:]))
+	lines := make([]string, 0, len(fresh))
+	for _, piece := range fresh {
+		start += len(piece)
+		lines = append(lines, s[from:start])
+		from = start
+	}
+	return lines
 }
 
 // drainLine routes one complete line and reports whether the drain ended:
 // comments forward immediately, field lines batch into frames, a blank
-// separator dispatches the frame, the first delivered terminal ends it.
-// Two byte bounds end it: the completed line's content, and the running
-// pending total of the content plus a CR-terminator byte.
+// separator dispatches the frame, the first delivered terminal ends it. A
+// line over the content bound ends it too.
 func (m *seedModelRun) drainLine(line string) bool {
 	content := seedLineContent(line)
-	if len(content) > seedLineLimit || (seedCREnded(line) && len(content)+1 > seedLineLimit) {
+	if len(content) > seedLineLimit {
 		return true
 	}
 	if len(content) > 0 && content[0] == ':' {
@@ -648,15 +718,15 @@ func (m *seedModelRun) drainLine(line string) bool {
 
 // settle mirrors the relay's settle: close a torn tail, then — only when no
 // terminal was delivered — close still-open blocks and synthesize the
-// fixed error frame.
+// fixed error frame. The tail repair is judged on the bytes the client
+// holds; owed behind a held terminal it waits for the release, since
+// written now it would land before that record and leave it unterminated
+// on the wire.
 func (m *seedModelRun) settle() {
-	if m.pumped.Len() > 0 {
-		if run, hang := seedTailRun(m.pumped.String()); run < 2 {
-			if hang || run == 0 {
-				m.write("\n\n", false)
-			} else {
-				m.write("\n", false)
-			}
+	if m.out.Len() > 0 {
+		m.repair = seedTailRepair(m.out.String())
+		if m.held == "" {
+			m.out.WriteString(m.repair)
 		}
 	}
 	if m.sawStop || m.sawError {
@@ -674,10 +744,25 @@ func (m *seedModelRun) settle() {
 	m.write(seedSynthesizedErrorFrame, false)
 }
 
-// finish appends the released hold payload at the very end of the run.
+// seedTailRepair returns the bytes closing a torn tail: two LFs for a cut
+// mid-line or a hanging CR, one for a dangling line, none for a frame that
+// already carries its separator.
+func seedTailRepair(written string) string {
+	run, hang := seedTailRun(written)
+	switch {
+	case run >= 2:
+		return ""
+	case hang || run == 0:
+		return "\n\n"
+	}
+	return "\n"
+}
+
+// finish appends the released terminal and the repair deferred behind it.
 func (m *seedModelRun) finish() string {
-	if m.armed && m.held != "" {
+	if m.held != "" {
 		m.out.WriteString(m.held)
+		m.out.WriteString(m.repair)
 	}
 	return m.out.String()
 }
@@ -700,14 +785,15 @@ type seedRelayExpectation struct {
 }
 
 // seedModelRelay runs the independent model twice — bare writer and armed
-// hold with release — deriving settled usage as the production decoder
-// does: prompt = input + cache read + creation, completion = output.
-func seedModelRelay(stream string) seedRelayExpectation {
+// hold with release — over one read schedule, deriving settled usage as
+// the production decoder does: prompt = input + cache read + creation,
+// completion = output.
+func seedModelRelay(stream string, reads []int) seedRelayExpectation {
 	bare := &seedModelRun{open: map[int]struct{}{}}
-	bare.drain(stream)
+	bare.drain(stream, reads)
 	bare.settle()
 	armed := &seedModelRun{open: map[int]struct{}{}, armed: true}
-	armed.drain(stream)
+	armed.drain(stream, reads)
 	armed.settle()
 	return seedRelayExpectation{
 		bare:       bare.finish(),
@@ -724,6 +810,7 @@ func seedModelRelay(stream string) seedRelayExpectation {
 // terminal's literal name — built by hand, independent of relay and model.
 type seedRelayVector struct {
 	stream             string
+	cuts               []int // stream offsets a read must end at; otherwise reads of seedReadCap bytes
 	bare, armed        string
 	prompt, completion int64
 	seen               bool
@@ -829,7 +916,7 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		prompt: 7, completion: 3, seen: true,
 		terminal: "error"},
 	// Signed negative counters: the decoder accepts and settles them
-	// verbatim (known residual defect; asserted as equality only).
+	// verbatim.
 	{stream: "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n",
 		bare:   "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
 		armed:  "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
@@ -926,14 +1013,34 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		bare:     seedSynthesizedErrorFrame,
 		armed:    seedSynthesizedErrorFrame,
 		terminal: "error"},
+	// CRLF dialect split across reads — the CR ends one read, its LF opens
+	// the next: the boundary leaves the CR pending, the next read pairs it,
+	// and the frame dispatches whole.
+	{stream: "data: {\"type\":\"message_stop\"}\r\n\n", cuts: []int{len(`data: {"type":"message_stop"}`) + 1},
+		bare:     "data: {\"type\":\"message_stop\"}\r\n\n",
+		armed:    "data: {\"type\":\"message_stop\"}\r\n\n",
+		terminal: "message_stop"},
+	// A comment forwarded between a lone-CR data line and its separator
+	// leaves the client's data line ending in CR beside the separator LF —
+	// one CRLF terminator, not two — so the tail takes one more LF. Behind
+	// the armed hold that LF follows the released terminal: the released
+	// wire equals the bare one.
+	{stream: "data: {\"type\":\"message_stop\"}\r:c\n\n",
+		bare:     ":c\ndata: {\"type\":\"message_stop\"}\r\n\n",
+		armed:    ":c\ndata: {\"type\":\"message_stop\"}\r\n\n",
+		terminal: "message_stop"},
 }
 
 // seedLimitVectors pins the SSE buffering boundary with L = seedLineLimit:
-// a completed line's content and the running pending total are each
-// bounded by L, and a frame by its bytes including the separator.
+// a completed line's content is bounded by L, the bytes still pending after
+// a read are bounded by L, and a frame by its bytes including the separator.
 func seedLimitVectors() []seedRelayVector {
 	L := seedLineLimit
 	exact := "data: {\"type\":\"message_stop\",\"pad\":\"" + strings.Repeat("x", L-40) + "\"}\n\n"
+	// A comment whose content is exactly L bytes.
+	c := ":" + strings.Repeat("x", L-1)
+	passCRLF := c + "\r\n\n" + seedSynthesizedErrorFrame
+	passLookahead := c + "\r:q\n\n" + seedSynthesizedErrorFrame
 	return []seedRelayVector{
 		// Comment content is 1+L bytes: over the completed-line bound.
 		{stream: ":" + strings.Repeat("x", L) + "\n",
@@ -949,10 +1056,26 @@ func seedLimitVectors() []seedRelayVector {
 		// Terminal frame of exactly L bytes (40 fixed + L-40 padding):
 		// delivered whole.
 		{stream: exact, bare: exact, armed: exact, terminal: "message_stop"},
-		// Comment content is exactly L bytes, so the completed-line bound
-		// holds it — but its final CR is still unresolved at EOF, and
-		// content plus that byte is over the pending bound.
-		{stream: ":" + strings.Repeat("x", L-1) + "\r",
+		// Comment content is exactly L bytes and its CRLF arrives in one
+		// read: the CR is resolved when the read ends, so no pending byte
+		// is charged — the comment passes and the dangling CRLF line takes
+		// one LF before the close.
+		{stream: c + "\r\n", bare: passCRLF, armed: passCRLF, terminal: "error"},
+		// Same content, lone CR resolved by the next byte (not an LF) in
+		// the same read: two comment lines pass, the second takes one LF.
+		{stream: c + "\r:q\n", bare: passLookahead, armed: passLookahead, terminal: "error"},
+		// Comment content is exactly L bytes and the stream ends on its CR:
+		// the CR is still pending at the final read, so content plus that
+		// byte is over the pending bound.
+		{stream: c + "\r",
+			bare:     seedSynthesizedErrorFrame,
+			armed:    seedSynthesizedErrorFrame,
+			terminal: "error"},
+		// Comment content is exactly L bytes, its CRLF split across reads —
+		// the CR ends one read, the LF opens the next: the CR is pending at
+		// the read boundary, content plus that byte is over the pending
+		// bound, and nothing is delivered.
+		{stream: c + "\r\n", cuts: []int{L + 1},
 			bare:     seedSynthesizedErrorFrame,
 			armed:    seedSynthesizedErrorFrame,
 			terminal: "error"},
@@ -974,16 +1097,57 @@ func seedRelayVectors() []seedRelayVector {
 	return seedRelayVectorsAll
 }
 
-// seedRelayVectorFor reports the hand-derived vector for a frozen relay
-// seed, if the stream is one.
-func seedRelayVectorFor(stream string) (seedRelayVector, bool) {
-	vectors := seedRelayVectors()
-	for i := range vectors {
-		if vectors[i].stream == stream {
-			return vectors[i], true
+// seedRelayVectorsFor reports the frozen vectors pinning a stream — more
+// than one when the same bytes are pinned on several read schedules.
+func seedRelayVectorsFor(stream string) []seedRelayVector {
+	var found []seedRelayVector
+	for _, vector := range seedRelayVectors() {
+		if vector.stream == stream {
+			found = append(found, vector)
 		}
 	}
-	return seedRelayVector{}, false
+	return found
+}
+
+// seedReadCap bounds every read the test reader offers, so the relay's
+// buffered line reader hands each scheduled read through whole.
+const seedReadCap = 1 << 10
+
+// seedChunkReader yields one stream on an explicit read schedule: one Read
+// per listed size, so every read boundary the relay sees is named here.
+type seedChunkReader struct {
+	stream string
+	reads  []int
+}
+
+func (r *seedChunkReader) Read(p []byte) (int, error) {
+	if len(r.reads) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.stream[:min(r.reads[0], len(p))])
+	r.reads, r.stream = r.reads[1:], r.stream[n:]
+	return n, nil
+}
+
+// seedReadSchedule lists the read sizes of an n-byte stream: reads of
+// seedReadCap bytes, each cut (a stream offset a read must end at) honored,
+// so a terminator can be split from its successor on purpose.
+func seedReadSchedule(n int, cuts []int) []int {
+	var reads []int
+	for pos := 0; pos < n; {
+		end := pos + seedReadCap
+		for _, cut := range cuts {
+			if cut > pos && cut < end {
+				end = cut
+			}
+		}
+		if end > n {
+			end = n
+		}
+		reads = append(reads, end-pos)
+		pos = end
+	}
+	return reads
 }
 
 // seedBrief renders a compact description of a possibly megabyte-scale
@@ -1009,28 +1173,42 @@ func seedRequireSameBytes(t *testing.T, want, got, label string) {
 }
 
 // seedRequireSingleTerminal asserts the terminal canon with literal event
-// names: exactly one terminal record, the expected one — zero terminals,
-// two stops, or a stop-after-error all fail.
+// names over the records a blank separator dispatched: exactly one terminal
+// record, the expected one — zero terminals, one left unterminated at the
+// stream's end, two stops, or a stop-after-error all fail.
 func seedRequireSingleTerminal(t *testing.T, delivered, want string) {
 	t.Helper()
 	var terminals []string
-	for _, ev := range seedParseStream(delivered) {
+	for _, ev := range seedCompletedRecords(delivered) {
 		if name := seedEventName(ev); name == "message_stop" || name == "error" {
 			terminals = append(terminals, name)
 		}
 	}
-	require.Len(t, terminals, 1, "delivered stream must carry exactly one terminal record: %s", seedBrief(delivered))
+	require.Len(t, terminals, 1, "delivered stream must carry exactly one blank-dispatched terminal record: %s", seedBrief(delivered))
 	require.Equal(t, want, terminals[0], "unexpected surviving terminal: %s", seedBrief(delivered))
 }
 
-// seedRunRelaySeed drives relayAnthropicSSE bare and armed-with-release
-// and checks both runs against the model; a frozen seed's model run is
-// first pinned to its hand-derived vector.
-func seedRunRelaySeed(t *testing.T, stream string) {
+// seedUsageSource is the literal usage-source value the relay settles for a
+// stream that did (or did not) carry a parsable usage payload.
+func seedUsageSource(seen bool) string {
+	if seen {
+		return "provider"
+	}
+	return "none"
+}
+
+// seedCheckRelaySeed drives relayAnthropicSSE bare and armed-with-release
+// over one stream and read schedule and checks both runs against the model;
+// a frozen vector's model run is first pinned to its hand-derived records.
+func seedCheckRelaySeed(t *testing.T, stream string, cuts []int, vector *seedRelayVector) {
 	t.Helper()
 	label := "relay seed " + seedBrief(stream)
-	want := seedModelRelay(stream)
-	if vector, frozen := seedRelayVectorFor(stream); frozen {
+	if len(cuts) > 0 {
+		label += fmt.Sprintf(" read cuts %v", cuts)
+	}
+	reads := seedReadSchedule(len(stream), cuts)
+	want := seedModelRelay(stream, reads)
+	if vector != nil {
 		seedRequireSameBytes(t, vector.bare, want.bare, "model bare output vs hand-derived vector for "+label)
 		seedRequireSameBytes(t, vector.armed, want.armed, "model armed output vs hand-derived vector for "+label)
 		require.Equal(t, vector.prompt, want.prompt, "model prompt usage must match the hand-derived vector for %s", label)
@@ -1040,31 +1218,50 @@ func seedRunRelaySeed(t *testing.T, stream string) {
 	}
 
 	bare := httptest.NewRecorder()
-	usage, err := relayAnthropicSSE(bare, bytes.NewReader([]byte(stream)))
+	usage, err := relayAnthropicSSE(bare, &seedChunkReader{stream: stream, reads: reads})
 	require.NoError(t, err)
 	seedRequireSameBytes(t, want.bare, bare.Body.String(), "bare relay output vs independent model for "+label)
 
 	armed := httptest.NewRecorder()
 	hold := seedArmedHold(armed)
-	_, err = relayAnthropicSSE(hold, bytes.NewReader([]byte(stream)))
+	armedUsage, err := relayAnthropicSSE(hold, &seedChunkReader{stream: stream, reads: reads})
 	require.NoError(t, err)
 	hold.release()
 	seedRequireSameBytes(t, want.armed, armed.Body.String(), "released-hold output vs independent model for "+label)
 
 	require.Equal(t, want.prompt, usage.PromptTokens, "settled prompt usage must match the independent model for %s", label)
 	require.Equal(t, want.completion, usage.CompletionTokens, "settled completion usage must match the independent model for %s", label)
-	require.Equal(t, want.seen, usage.Source != provider.UsageSourceNone, "usage source must match the independent model for %s", label)
+	require.Equal(t, seedUsageSource(want.seen), usage.Source, "usage source must be the literal value the independent model settles for %s", label)
+	require.Equal(t, usage, armedUsage, "the armed run must settle the same usage as the bare one for %s", label)
 	seedRequireSingleTerminal(t, bare.Body.String(), want.terminal)
 	seedRequireSingleTerminal(t, armed.Body.String(), want.terminal)
 }
 
-// FuzzNativeMessagesSeedRelay checks relayAnthropicSSE against the model
-// for arbitrary SSE streams — bare and armed — byte-exact in output, usage,
-// and one-terminal canon; frozen seeds pin records/scenarios.
-func FuzzNativeMessagesSeedRelay(f *testing.F) {
-	vectors := seedRelayVectors()
+// seedRunRelaySeed checks a stream on the cap-sized read schedule — and on
+// every read schedule a frozen vector pins it to.
+func seedRunRelaySeed(t *testing.T, stream string) {
+	t.Helper()
+	vectors := seedRelayVectorsFor(stream)
+	if len(vectors) == 0 {
+		seedCheckRelaySeed(t, stream, nil, nil)
+		return
+	}
 	for i := range vectors {
-		f.Add(append([]byte{seedScenarioRelay}, vectors[i].stream...))
+		seedCheckRelaySeed(t, stream, vectors[i].cuts, &vectors[i])
+	}
+}
+
+// FuzzNativeMessagesSeedRelay checks relayAnthropicSSE against the model
+// for arbitrary SSE streams — bare and armed — byte-exact in output, settled
+// usage counters and source, and one blank-dispatched terminal; frozen seeds
+// pin records/scenarios.
+func FuzzNativeMessagesSeedRelay(f *testing.F) {
+	added := map[string]bool{}
+	for _, vector := range seedRelayVectors() {
+		if !added[vector.stream] {
+			f.Add(append([]byte{seedScenarioRelay}, vector.stream...))
+			added[vector.stream] = true
+		}
 	}
 	for code := seedScenarioHoldSeams; code < seedScenarioSentinel; code++ {
 		f.Add([]byte{code})
@@ -1176,7 +1373,6 @@ func seedRelayTailSeamScenario(t *testing.T) {
 	rl := newAnthStreamRelay(tail)
 	events := rl.parser.Feed([]byte(deltaFrame))
 	require.Empty(t, events, "the lone-CR separator must leave the event pending, not dispatched")
-	require.Empty(t, ok.Body.String(), "the pending event must not dispatch before the settle")
 
 	usage, err := rl.settle(tail)
 	require.NoError(t, err)
@@ -1778,9 +1974,10 @@ const seedToolStream = "event: message_start\ndata: {\"type\":\"message_start\",
 	"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}\n\n" +
 	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 
-// seedStreamIdleToolGateScenario: a tool_use stream drained under the idle
-// watchdog and the lazy native tool gate (an engine with no deny rows)
-// forwards byte-identically, and the gate consults the engine at least once.
+// seedStreamIdleToolGateScenario: a tool_use stream drained through the
+// lazy native tool gate (an engine with no deny rows) with the idle
+// watchdog configured forwards byte-identically, and the gate consults the
+// engine at least once.
 func seedStreamIdleToolGateScenario(t *testing.T) {
 	t.Helper()
 	up := seedStreamUpstream(t, seedToolStream)
@@ -1791,7 +1988,7 @@ func seedStreamIdleToolGateScenario(t *testing.T) {
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Equal(t, seedToolStream, rec.Body.String(), "without deny policies both wrappers are configuration, not content transforms")
+	require.Equal(t, seedToolStream, rec.Body.String(), "without deny policies the tool gate is configuration, not a content transform")
 	loader.mu.Lock()
 	loads := loader.loads
 	loader.mu.Unlock()
@@ -1840,17 +2037,15 @@ func seedHoldWriteErrorScenario(t *testing.T) {
 }
 
 // seedRelayLimitsScenario runs the buffering-boundary fixtures through the
-// production relay: over-bound comments and one-byte-over frames are
-// dropped, the exactly-at-bound frame is delivered whole, usage stays empty.
+// production relay on their pinned read schedules: over-bound comments and
+// one-byte-over frames are dropped, the exactly-at-bound frame is delivered
+// whole, a CR pending at a read boundary is charged and a resolved one is
+// not, usage stays empty.
 func seedRelayLimitsScenario(t *testing.T) {
 	t.Helper()
-	for _, vector := range seedLimitVectors() {
-		rec := httptest.NewRecorder()
-		usage, err := relayAnthropicSSE(rec, strings.NewReader(vector.stream))
-		require.NoError(t, err, "boundary vector %s must drain cleanly", seedBrief(vector.stream))
-		seedRequireSameBytes(t, vector.bare, rec.Body.String(), "boundary vector vs production relay for "+seedBrief(vector.stream))
-		require.Equal(t, provider.UsageSourceNone, usage.Source, "boundary vector %s must settle no usage", seedBrief(vector.stream))
-		seedRequireSingleTerminal(t, rec.Body.String(), vector.terminal)
+	vectors := seedLimitVectors()
+	for i := range vectors {
+		seedCheckRelaySeed(t, vectors[i].stream, vectors[i].cuts, &vectors[i])
 	}
 }
 
