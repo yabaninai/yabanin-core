@@ -95,7 +95,6 @@ func statementKind(sql string) string {
 	return "other"
 }
 
-// sequence lists the recorded statements by kind, in order.
 func (f *journalFixture) sequence() []string {
 	out := make([]string, 0, len(f.tx.stmts))
 	for _, s := range f.tx.stmts {
@@ -104,7 +103,6 @@ func (f *journalFixture) sequence() []string {
 	return out
 }
 
-// statement returns the recorded statement containing fragment.
 func (f *journalFixture) statement(t *testing.T, fragment string) journalStmt {
 	t.Helper()
 	for _, s := range f.tx.stmts {
