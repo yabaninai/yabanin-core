@@ -35,24 +35,30 @@ func writeConflict(w http.ResponseWriter, current map[string]any) {
 	writeJSON(w, http.StatusConflict, map[string]any{"error": "conflict", "current": current})
 }
 
-// chainValidationBody is the 400 wire shape for write-side chain rejections
-// (CUI-04-02): a machine-readable reason (invalid_chain_targets /
-// chain_cycle) next to the human message naming the field, mirroring the
-// rules-preview error body the drawer's ApiError surface already renders.
+// chainValidationBody is the 400 wire shape for a write-side chain
+// rejection. error carries the reason code, the convention for
+// machine-readable 4xx bodies on this API; reason, field and targets give a
+// client everything it needs to render the rejection from its own catalogs
+// instead of parsing prose. targets is empty when the malformation is an
+// empty list member.
 type chainValidationBody struct {
-	Error  string `json:"error"`
-	Reason string `json:"reason"`
+	Error   string   `json:"error"`
+	Reason  string   `json:"reason"`
+	Field   string   `json:"field"`
+	Targets []string `json:"targets"`
 }
 
 // writeChainValidationError answers a store-side chain rejection with 400
-// and the reason code. It returns false for every other error so callers
-// keep their generic 5xx path.
+// and the structured reason. It returns false for every other error so
+// callers keep their generic 5xx path.
 func writeChainValidationError(w http.ResponseWriter, err error) bool {
 	var cv *adminstore.ChainValidationError
 	if !errors.As(err, &cv) {
 		return false
 	}
-	writeJSON(w, http.StatusBadRequest, chainValidationBody{Error: cv.Error(), Reason: cv.Reason})
+	writeJSON(w, http.StatusBadRequest, chainValidationBody{
+		Error: cv.Reason, Reason: cv.Reason, Field: cv.Field, Targets: cv.Targets,
+	})
 	return true
 }
 
@@ -1014,12 +1020,10 @@ func updateModelParamPointers(req updateModelRequest) (displayName, tier, upsURL
 // invalidateModelCacheAfterUpdate flushes this model's cache entries after
 // an upstream_url/key/enabled change.
 //
-// API contract decision (FIX-04, documented): the model mutation is the
-// contract of this endpoint and keeps its 200 even when the cache
-// invalidation fails — but a failed invalidation is never reported as
-// success. It surfaces as a warn log with the error and an audit entry with
-// result=failed (instead of the old unconditional "cache invalidated"
-// line), so the stale-entry window is visible to operators and the journal.
+// The model mutation is the contract of this endpoint and keeps its 200 even
+// when the cache invalidation fails, but a failed invalidation is never
+// reported as success: it surfaces as a warn log and an audit entry with
+// result=failed, so the stale-entry window stays visible to operators.
 func (h *AdminHandlers) invalidateModelCacheAfterUpdate(r *http.Request, name string, upsURL, upsKey *string, clearKey bool, enabled *bool) {
 	if h.inv == nil || (upsURL == nil && upsKey == nil && !clearKey && enabled == nil) {
 		return

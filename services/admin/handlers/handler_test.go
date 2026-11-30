@@ -2735,13 +2735,15 @@ func TestCreateModel(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
-// TestCreateModel_ValidChain pins the CUI-04-02 success case: a create with
-// a valid chain (known enabled fallback/failover, in-vocabulary tier_pool)
-// stays a 201 — every currently valid request keeps working.
+// TestCreateModel_ValidChain pins the pass-through of a valid chain: the
+// handler hands fallback_model/failover_models/tier_pool to the store
+// unchanged and answers 201 with the created row. Whether a chain is valid
+// is the store's decision (pkg/adminstore); the real handler over the real
+// store is exercised by TestModelChainWrites_RealStore.
 func TestCreateModel_ValidChain(t *testing.T) {
 	store := newMockStore()
-	store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4o", Enabled: true}
-	store.models["model-2"] = &adminstore.ModelRegistry{ID: "model-2", ModelName: "claude-3", Enabled: true}
+	store.models["target-1"] = &adminstore.ModelRegistry{ID: "target-1", ModelName: "gpt-4o", Enabled: true}
+	store.models["target-2"] = &adminstore.ModelRegistry{ID: "target-2", ModelName: "claude-3", Enabled: true}
 	h := newTestAdminH(store)
 	body := strings.NewReader(`{
 		"model_name":"gpt-4","display_name":"GPT 4","tier":"premium",
@@ -2752,110 +2754,182 @@ func TestCreateModel_ValidChain(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.CreateModel()(w, req)
 
-	assert.Equal(t, http.StatusCreated, w.Code, "a valid chain must keep creating")
-	created := store.models["model-1"]
-	require.NotNil(t, created)
+	assert.Equal(t, http.StatusCreated, w.Code, "a valid chain must keep creating: %s", w.Body.String())
+	var created adminstore.ModelRegistry
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created), "201 body: %s", w.Body.String())
+	assert.Equal(t, "gpt-4", created.ModelName)
 	assert.Equal(t, "gpt-4o", derefString(created.FallbackModel))
 	assert.Equal(t, []string{"claude-3"}, created.FailoverModels)
 	assert.Equal(t, []string{"easy", "premium"}, created.TierPool)
+
+	stored, err := store.GetModelByName(context.Background(), "gpt-4")
+	require.NoError(t, err, "the created model must be readable by name")
+	assert.Equal(t, "gpt-4o", derefString(stored.FallbackModel))
+	assert.Equal(t, []string{"claude-3"}, stored.FailoverModels)
+	assert.Equal(t, []string{"easy", "premium"}, stored.TierPool)
+	assert.Equal(t, "gpt-4o", store.models["target-1"].ModelName, "a seeded target row must not be overwritten")
 }
 
-// chainErrStore overlays a chain-validation rejection (CUI-04-02) on the
-// mock store's model mutations, mirroring the real store's gate without
-// touching the shared mockStore method bodies; the store-side gate itself
-// is covered in pkg/adminstore.
-type chainErrStore struct {
+// chainGateStore is a mock store whose model mutations refuse exactly the
+// chain shape they are configured for: a request naming badTarget, or (with
+// selfRef set) the model itself, gets the matching ChainValidationError.
+// Any other request falls through to the mock and counts in writes, so a
+// handler test that trips the wrong request would observe the unwanted
+// 201/200. The gate's decision logic is covered in pkg/adminstore.
+type chainGateStore struct {
 	*mockStore
-	createErr error
-	updateErr error
+	badTarget string
+	selfRef   bool
+	writes    int
 }
 
-func (s *chainErrStore) CreateModelWithParams(ctx context.Context, p adminstore.CreateModelParams) (*adminstore.ModelRegistry, error) {
-	if s.createErr != nil {
-		return nil, s.createErr
+// targetRefusal names the field that carries the bad target.
+func (s *chainGateStore) targetRefusal(fallback *string, failover []string) error {
+	if s.badTarget == "" {
+		return nil
 	}
+	if fallback != nil && *fallback == s.badTarget {
+		return &adminstore.ChainValidationError{
+			Reason: adminstore.ChainReasonInvalidTargets, Field: "fallback_model", Targets: []string{s.badTarget},
+		}
+	}
+	for _, f := range failover {
+		if f == s.badTarget {
+			return &adminstore.ChainValidationError{
+				Reason: adminstore.ChainReasonInvalidTargets, Field: "failover_models", Targets: []string{s.badTarget},
+			}
+		}
+	}
+	return nil
+}
+
+// selfRefusal names the field that points back at the model itself.
+func (s *chainGateStore) selfRefusal(modelName string, fallback *string, failover []string) error {
+	if !s.selfRef {
+		return nil
+	}
+	if fallback != nil && *fallback == modelName {
+		return &adminstore.ChainValidationError{
+			Reason: adminstore.ChainReasonCycle, Field: "fallback_model", Targets: []string{modelName},
+		}
+	}
+	for _, f := range failover {
+		if f == modelName {
+			return &adminstore.ChainValidationError{
+				Reason: adminstore.ChainReasonCycle, Field: "failover_models", Targets: []string{modelName},
+			}
+		}
+	}
+	return nil
+}
+
+func (s *chainGateStore) refusal(modelName string, fallback *string, failover []string) error {
+	if err := s.targetRefusal(fallback, failover); err != nil {
+		return err
+	}
+	return s.selfRefusal(modelName, fallback, failover)
+}
+
+func (s *chainGateStore) CreateModelWithParams(ctx context.Context, p adminstore.CreateModelParams) (*adminstore.ModelRegistry, error) {
+	if err := s.refusal(p.ModelName, p.FallbackModel, p.FailoverModels); err != nil {
+		return nil, err
+	}
+	s.writes++
 	return s.mockStore.CreateModelWithParams(ctx, p)
 }
 
-func (s *chainErrStore) UpdateModelWithParams(ctx context.Context, p adminstore.UpdateModelParams) error {
-	if s.updateErr != nil {
-		return s.updateErr
+func (s *chainGateStore) UpdateModelWithParams(ctx context.Context, p adminstore.UpdateModelParams) error {
+	if err := s.refusal(p.ModelName, p.FallbackModel, p.FailoverModels); err != nil {
+		return err
 	}
+	s.writes++
 	return s.mockStore.UpdateModelWithParams(ctx, p)
 }
 
-// newChainErrAdminH builds handlers over a store whose model mutations fail
-// with the given chain rejections; the mock state stays assertable.
-func newChainErrAdminH(store *mockStore, createErr, updateErr error) *testAdminHandlers {
+// newChainGateAdminH builds handlers over a store that refuses the given
+// chain shape; the mock state and the fall-through count stay assertable.
+func newChainGateAdminH(store *mockStore, badTarget string, selfRef bool) (*testAdminHandlers, *chainGateStore) {
+	gate := &chainGateStore{mockStore: store, badTarget: badTarget, selfRef: selfRef}
 	return &testAdminHandlers{
-		AdminHandlers: New(&chainErrStore{mockStore: store, createErr: createErr, updateErr: updateErr}, "", "", []string{}),
+		AdminHandlers: New(gate, "", "", []string{}),
 		store:         store,
-	}
+	}, gate
 }
 
-// TestCreateModel_ChainValidation400 pins the CUI-04-02 wire: a store-side
-// chain rejection answers 400 (not 500) with the machine reason next to the
-// human message naming the field, so the drawer's existing ApiError surface
-// renders it.
+// TestCreateModel_ChainValidation400 pins the wire shape of a store-side
+// chain rejection: 400 (not 500) with the reason code in error and the
+// structured reason/field/targets beside it, and no write and no row left
+// behind. The expected bodies are written out here, independently of the
+// store.
 func TestCreateModel_ChainValidation400(t *testing.T) {
 	cases := []struct {
-		name   string
-		reason string
+		name      string
+		badTarget string
+		selfRef   bool
+		body      string
+		want      chainValidationBody
 	}{
-		{"invalid_chain_targets", "invalid_chain_targets"},
-		{"chain_cycle", "chain_cycle"},
+		{"unknown target", "ghost", false,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"ghost"}`,
+			chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets", Field: "fallback_model", Targets: []string{"ghost"}}},
+		{"self-referencing fallback", "", true,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"gpt-4"}`,
+			chainValidationBody{Error: "chain_cycle", Reason: "chain_cycle", Field: "fallback_model", Targets: []string{"gpt-4"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newMockStore()
-			h := newChainErrAdminH(store, &adminstore.ChainValidationError{
-				Reason:  tc.reason,
-				Message: "fallback_model: unknown or disabled chain target(s): ghost",
-			}, nil)
-			body := strings.NewReader(`{
-				"model_name":"gpt-4","display_name":"GPT 4","tier":"premium",
-				"fallback_model":"ghost"
-			}`)
-			req := httptest.NewRequestWithContext(context.Background(), "POST", "/api/models", body)
+			h, gate := newChainGateAdminH(store, tc.badTarget, tc.selfRef)
+			req := httptest.NewRequestWithContext(context.Background(), "POST", "/api/models", strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
 			h.CreateModel()(w, req)
 
-			assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500")
-			var resp struct {
-				Error  string `json:"error"`
-				Reason string `json:"reason"`
-			}
-			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-			assert.Equal(t, "fallback_model: unknown or disabled chain target(s): ghost", resp.Error)
-			assert.Equal(t, tc.reason, resp.Reason)
+			assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500: %s", w.Body.String())
+			var got chainValidationBody
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got), "body: %s", w.Body.String())
+			assert.Equal(t, tc.want, got)
+			assert.Zero(t, gate.writes, "a rejected create must not reach the store write")
+			_, err := store.GetModelByName(context.Background(), "gpt-4")
+			assert.Error(t, err, "a rejected create must leave no model behind")
 		})
 	}
 }
 
-// TestUpdateModel_ChainValidation400 pins the update-side wire of the same
-// contract: rejection before any write, 400 with error+reason.
+// TestUpdateModel_ChainValidation400 pins the update side: a rejected
+// failover write answers the structured 400, never reaches the store write
+// and leaves the very column it tried to change untouched; a failover the
+// gate accepts does reach the store and is stored.
 func TestUpdateModel_ChainValidation400(t *testing.T) {
 	store := newMockStore()
-	store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old"}
-	h := newChainErrAdminH(store, nil, &adminstore.ChainValidationError{
-		Reason:  "invalid_chain_targets",
-		Message: "failover_models: unknown or disabled chain target(s): ghost",
-	})
-	body := strings.NewReader(`{"failover_models":["ghost"]}`)
-	req := httptest.NewRequestWithContext(context.Background(), "PUT", "/api/models/gpt-4", body)
-	w := httptest.NewRecorder()
-	wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500")
-	var resp struct {
-		Error  string `json:"error"`
-		Reason string `json:"reason"`
+	store.models["model-1"] = &adminstore.ModelRegistry{
+		ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"},
 	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, "failover_models: unknown or disabled chain target(s): ghost", resp.Error)
-	assert.Equal(t, "invalid_chain_targets", resp.Reason)
-	// No state change: the stored display name is untouched.
-	assert.Equal(t, "Old", store.models["model-1"].DisplayName)
+	h, gate := newChainGateAdminH(store, "ghost", false)
+	put := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(context.Background(), "PUT", "/api/models/gpt-4", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+		return w
+	}
+
+	w := put(`{"failover_models":["ghost"]}`)
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500: %s", w.Body.String())
+	var got chainValidationBody
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got), "body: %s", w.Body.String())
+	assert.Equal(t, chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets",
+		Field: "failover_models", Targets: []string{"ghost"}}, got)
+	assert.Zero(t, gate.writes, "a rejected update must not reach the store write")
+	unchanged, err := store.GetModelByName(context.Background(), "gpt-4")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b"}, unchanged.FailoverModels, "the column the rejected write targeted must stay as it was")
+	assert.Equal(t, "Old", unchanged.DisplayName)
+
+	w = put(`{"failover_models":["c"]}`)
+	assert.Equal(t, http.StatusOK, w.Code, "a failover the gate accepts must still be written: %s", w.Body.String())
+	assert.Equal(t, 1, gate.writes)
+	updated, err := store.GetModelByName(context.Background(), "gpt-4")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"c"}, updated.FailoverModels)
 }
 
 func TestGetModelByName(t *testing.T) {
