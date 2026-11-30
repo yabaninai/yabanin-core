@@ -83,7 +83,7 @@ For local workload scenarios without a running gateway, use the
 [offline spend audit](audit.md). Its routing and cache projections remain
 simulations, separate from recorded usage and invoice charges.
 
-## Multidimensional cost components (persistence only)
+## Multidimensional cost components (persistence + replay lineage)
 
 Preview3 adds storage for per-request dimensional cost components (USD
 fees, internal credits, energy, emissions or other configured units)
@@ -97,8 +97,29 @@ are stored per component, keyed by organization, tenant, event and
 component identity. Reads are organization-scoped and return only the
 requested tenant's rows.
 
-Limitation: this is persistence only. Nothing writes these components yet —
-there is no gateway ingestion, no replay deduplication, no correction
-lineage application, no Units & spend surface change, and no analytics or
-budget use. The cards and tables above therefore do not include these
-components, and monetary request-log reads and writes are unchanged.
+Replay semantics (CM-00-03): the delivery identity is the
+`(org, tenant, event, component)` key itself. An exact replay — every
+immutable field equal in its canonical stored form — deduplicates: success,
+no second row, no doubled quantity. A replayed identity whose payload
+differs in any field is a typed conflict that names the first differing
+field and never stores as an update; stored rows are immutable, and the
+`INSERT ... ON CONFLICT ... DO NOTHING` arbiter keeps concurrent duplicate
+deliveries at exactly one row. A fresh corrected component must reference a
+predecessor that resolves to exactly one stored row in its own tenant that
+also matches the value-binding pair contract (its event id differs; meter
+and unit agree): missing, ambiguous, cross-tenant and pair-incompatible
+references are typed rejections that persist nothing, so correction chains
+stay explicit and append-only. On acceptance the store binds the resolved
+predecessor's event id on the stored row (`corrects_event_id`, migration
+0036): lineage is decided once at admission, a replay's dedup verdict rides
+that stored binding — later predecessors with the same component id cannot
+orphan or re-point an accepted correction, and a replay never re-resolves —
+while a row whose reference could not be resolved (ambiguous legacy data)
+refuses its exact replay fail-closed instead of guessing lineage.
+
+Limitation: persistence semantics only. Nothing writes these components
+yet — there is no gateway ingestion, no correction lineage application in
+reads (stored correction references are data, not applied analytics), no
+Units & spend surface change, and no analytics or budget use. The cards and
+tables above therefore do not include these components, and monetary
+request-log reads and writes are unchanged.
