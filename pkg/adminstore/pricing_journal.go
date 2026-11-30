@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/reireirei/yabanin/pkg/auditlog"
 )
@@ -66,7 +69,9 @@ func (s *Store) CreatePricingJournaled(ctx context.Context, p CreatePricingParam
 // returning both revisions. The before side is read under the row lock, so
 // it is the revision the edit replaced even when another writer committed
 // in between; the edited row keeps operator-owned provenance only (see
-// StampPricingEdit).
+// StampPricingEdit). An edit whose stored result could not be returned is
+// refused with ErrPricingUnrepresentable before anything is committed or
+// journalled; such a row can still be deleted.
 func (s *Store) UpdatePricingJournaled(ctx context.Context, p UpdatePricingParams, ev PricingAudit) (before, after *PricingEntry, err error) {
 	if !p.HasEditableFields() {
 		return nil, nil, ErrNoPricingFields
@@ -125,7 +130,10 @@ func (s *Store) commitPricingChange(ctx context.Context, ev PricingAudit, fn fun
 }
 
 // editPricingRow locks and reads the row, stamps the edit's provenance from
-// that locked revision, applies the update and returns both revisions.
+// that locked revision, applies the update and returns both revisions. The
+// UPDATE is issued first so the check sees the revision the database would
+// store; a result the API could not return ends the transaction here, so
+// neither the edit nor a journal row for it is committed.
 func editPricingRow(ctx context.Context, tx auditTx, p UpdatePricingParams, operator string) (pricingChange, error) {
 	before, err := scanPricingRow(tx.QueryRow(ctx,
 		`SELECT `+pricingReturningCols+` FROM models_pricing WHERE id = $1 FOR UPDATE`, p.ID))
@@ -135,6 +143,9 @@ func editPricingRow(ctx context.Context, tx auditTx, p UpdatePricingParams, oper
 	StampPricingEdit(&p, before.Source, operator)
 	after, err := updatePricingRow(ctx, tx, p)
 	if err != nil {
+		return pricingChange{}, err
+	}
+	if err := after.Unrepresentable(); err != nil {
 		return pricingChange{}, err
 	}
 	return pricingChange{action: PricingActionUpdate, before: before, after: after}, nil
@@ -174,12 +185,15 @@ func appendPricingAudit(ctx context.Context, tx auditTx, action string, ev Prici
 
 // pricingSnapshot encodes one row for the journal; an absent side is "".
 // It reports what the row stored, not what the wire entry flattens it to.
+// Every value survives the journal writer's redaction pass, which re-encodes
+// a document it changed through generic JSON numbers: the id is a decimal
+// string and each time is text.
 func pricingSnapshot(e *PricingEntry) (string, error) {
 	if e == nil {
 		return "", nil
 	}
 	raw, err := json.Marshal(pricingSnapshotImage{
-		ID:             e.ID,
+		ID:             strconv.FormatInt(e.ID, 10),
 		Provider:       pricingSnapshotText(e.Provider),
 		Model:          pricingSnapshotText(e.Model),
 		InputPerM:      pricingSnapshotAxis(e.InputPerM),
@@ -189,8 +203,8 @@ func pricingSnapshot(e *PricingEntry) (string, error) {
 		Source:         pricingSnapshotText(e.Source),
 		SourceRef:      pricingSnapshotText(e.SourceRef),
 		UpdatedBy:      pricingSnapshotText(e.UpdatedBy),
-		EffectiveFrom:  e.EffectiveFrom,
-		EffectiveTo:    e.EffectiveTo,
+		EffectiveFrom:  pricingSnapshotTime(e.effectiveFromInfinity, e.EffectiveFrom),
+		EffectiveTo:    pricingSnapshotEndTime(e),
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode pricing snapshot: %w", err)
@@ -216,27 +230,31 @@ func pricingSnapshotText(s string) string {
 }
 
 // pricingSnapshotImage is the journal's image of one models_pricing row.
-// The rate axes carry a number, null for an unset cache price, or the name
-// of a stored non-finite value, which JSON has no numeral for.
+// A rate axis carries a number, null for an unset cache price, or the name
+// of a stored non-finite value, which JSON has no numeral for. The id is a
+// decimal string because a bigint beyond float64's exact range would not
+// survive the writer's redaction pass as a JSON number. A time is text in
+// the form pricingSnapshotTime describes.
 type pricingSnapshotImage struct {
-	ID             int64      `json:"id"`
-	Provider       string     `json:"provider"`
-	Model          string     `json:"model"`
-	InputPerM      any        `json:"input_per_m"`
-	OutputPerM     any        `json:"output_per_m"`
-	CacheWritePerM any        `json:"cache_write_per_m"`
-	CacheReadPerM  any        `json:"cache_read_per_m"`
-	Source         string     `json:"source"`
-	SourceRef      string     `json:"source_ref,omitempty"`
-	UpdatedBy      string     `json:"updated_by,omitempty"`
-	EffectiveFrom  time.Time  `json:"effective_from"`
-	EffectiveTo    *time.Time `json:"effective_to,omitempty"`
+	ID             string `json:"id"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	InputPerM      any    `json:"input_per_m"`
+	OutputPerM     any    `json:"output_per_m"`
+	CacheWritePerM any    `json:"cache_write_per_m"`
+	CacheReadPerM  any    `json:"cache_read_per_m"`
+	Source         string `json:"source"`
+	SourceRef      string `json:"source_ref,omitempty"`
+	UpdatedBy      string `json:"updated_by,omitempty"`
+	EffectiveFrom  string `json:"effective_from"`
+	EffectiveTo    string `json:"effective_to,omitempty"`
 }
 
-// pricingSnapshotAxis is one stored rate. numeric has no finite check, so a
-// stored NaN or infinity is schema-valid; it is named with the spellings
-// PostgreSQL's own JSON output uses instead of failing the whole journal
-// row.
+// pricingSnapshotAxis is one stored rate. PostgreSQL's numeric has no
+// finite check: NaN is admissible even in a numeric(10,6) column, and
+// ±Infinity in an unconstrained one. JSON has no numeral for them, so such
+// a value is named with the spellings PostgreSQL's own JSON output uses
+// instead of failing the whole journal row.
 func pricingSnapshotAxis(rate float64) any {
 	switch {
 	case math.IsNaN(rate):
@@ -256,4 +274,73 @@ func pricingSnapshotNullableAxis(stored bool, rate float64) any {
 		return nil
 	}
 	return pricingSnapshotAxis(rate)
+}
+
+// pricingSnapshotTime renders one stored instant for the journal. The
+// database time domain is wider than a JSON time: timestamptz has years of
+// any length and the open-ended values. An open end is written with
+// PostgreSQL's own spelling and a year outside [0000, 9999] with its full
+// year; inside that range the text is the RFC 3339 form of the wire entry.
+func pricingSnapshotTime(infinity pgtype.InfinityModifier, t time.Time) string {
+	switch infinity {
+	case pgtype.Infinity:
+		return "infinity"
+	case pgtype.NegativeInfinity:
+		return "-infinity"
+	}
+	return t.Format(time.RFC3339Nano)
+}
+
+// pricingSnapshotEndTime is the journal form of effective_to: "" (omitted)
+// when the row has no end.
+func pricingSnapshotEndTime(e *PricingEntry) string {
+	if e.EffectiveTo == nil {
+		return ""
+	}
+	return pricingSnapshotTime(e.effectiveToInfinity, *e.EffectiveTo)
+}
+
+// ErrPricingUnrepresentable reports an edit whose stored result could not be
+// returned as a pricing entry. Nothing of that edit is committed: a change
+// applied without the response describing it would invite a retry that
+// journals it twice. The message names the value and what the request must
+// set to repair the row. A delete is never refused: it returns no entry.
+var ErrPricingUnrepresentable = errors.New("stored result cannot be returned")
+
+// Unrepresentable names the first stored value of the entry that a
+// PricingEntry response cannot carry: a non-finite price on a rate axis, or
+// an instant a JSON time cannot say, an open end included. It is nil for a
+// row the API can return.
+func (e *PricingEntry) Unrepresentable() error {
+	for _, a := range []struct {
+		field string
+		rate  float64
+	}{
+		{"input_per_m", e.InputPerM},
+		{"output_per_m", e.OutputPerM},
+		{"cache_write_per_m", e.CacheWritePerM},
+		{"cache_read_per_m", e.CacheReadPerM},
+	} {
+		if name, ok := pricingSnapshotAxis(a.rate).(string); ok {
+			return fmt.Errorf("%w: %s of the stored row is %s; set %s in the same request to repair it",
+				ErrPricingUnrepresentable, a.field, name, a.field)
+		}
+	}
+	if !pricingTimeReturnable(e.effectiveFromInfinity, e.EffectiveFrom) {
+		return fmt.Errorf("%w: effective_from of the stored row is %s, which the API cannot return; it is not editable, so the row can only be deleted",
+			ErrPricingUnrepresentable, pricingSnapshotTime(e.effectiveFromInfinity, e.EffectiveFrom))
+	}
+	if e.EffectiveTo != nil && !pricingTimeReturnable(e.effectiveToInfinity, *e.EffectiveTo) {
+		return fmt.Errorf("%w: effective_to of the stored row is %s, which the API cannot return; set effective_to in the same request to replace it",
+			ErrPricingUnrepresentable, pricingSnapshotTime(e.effectiveToInfinity, *e.EffectiveTo))
+	}
+	return nil
+}
+
+// pricingTimeReturnable reports whether a JSON time can say a stored
+// instant: time.Time's own encoder decides, so the rule never drifts from
+// what the response would do; an open end never can.
+func pricingTimeReturnable(infinity pgtype.InfinityModifier, t time.Time) bool {
+	_, err := t.MarshalJSON()
+	return infinity == 0 && err == nil
 }

@@ -8,13 +8,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Source classes of models_pricing. The catalog machinery (import, day-0
 // sync, promotion) owns the catalog and seed classes. The day-0 sync and
-// the rates-catalog promotion read `source` and never replace a manual or
-// local_gpu row; a catalog import does not look at the class and replaces
-// the open row of a mapped model whenever its price differs.
+// the rates-catalog promotion read `source` when they plan and skip a row
+// that is manual or local_gpu at that moment; applying a planned update
+// closes the row by id without reading the class again, so a correction
+// that commits after the plan was made can still be closed and replaced by
+// that run. A catalog import does not look at the class and replaces the
+// open row of a mapped model whenever its price differs.
 const (
 	PricingSourceManual   = "manual"
 	PricingSourceCatalog  = "catalog"
@@ -55,6 +59,11 @@ type PricingEntry struct {
 	// apart.
 	cacheWriteStored bool
 	cacheReadStored  bool
+	// effectiveFromInfinity and effectiveToInfinity mark an open-ended
+	// timestamptz (±infinity), which time.Time cannot hold: the exported
+	// fields then carry the nearest instant JSON cannot encode.
+	effectiveFromInfinity pgtype.InfinityModifier
+	effectiveToInfinity   pgtype.InfinityModifier
 }
 
 // CreatePricingParams holds parameters for creating a new pricing entry.
@@ -358,6 +367,11 @@ type pricingScanBuf struct {
 	cacheRead  sql.NullFloat64
 	sourceRef  sql.NullString
 	updatedBy  sql.NullString
+	// The two timestamptz columns are read as pgtype.Timestamptz: unlike
+	// time.Time it keeps an open-ended value (±infinity), which the schema
+	// allows and which would otherwise make the row unreadable.
+	effectiveFrom pgtype.Timestamptz
+	effectiveTo   pgtype.Timestamptz
 }
 
 func (b *pricingScanBuf) dest() []any {
@@ -365,14 +379,14 @@ func (b *pricingScanBuf) dest() []any {
 		&b.entry.ID, &b.entry.Provider, &b.entry.Model,
 		&b.entry.InputPerM, &b.entry.OutputPerM, &b.cacheWrite, &b.cacheRead,
 		&b.entry.Source, &b.sourceRef, &b.updatedBy,
-		&b.entry.EffectiveFrom, &b.entry.EffectiveTo,
+		&b.effectiveFrom, &b.effectiveTo,
 	}
 }
 
 // finish resolves the nullable columns. A NULL cache rate reads as no
 // cache price: 0, what the serving pricer charges through COALESCE. Whether
 // the row held a value at all is kept for the journal, which must not
-// report an unset axis as a zero price.
+// report an unset axis as a zero price. A NULL effective_to stays nil.
 func (b *pricingScanBuf) finish() {
 	b.entry.CacheWritePerM, b.entry.cacheWriteStored = b.cacheWrite.Float64, b.cacheWrite.Valid
 	b.entry.CacheReadPerM, b.entry.cacheReadStored = b.cacheRead.Float64, b.cacheRead.Valid
@@ -382,6 +396,35 @@ func (b *pricingScanBuf) finish() {
 	if b.updatedBy.Valid {
 		b.entry.UpdatedBy = b.updatedBy.String
 	}
+	b.entry.EffectiveFrom = pricingStoredTime(b.effectiveFrom, &b.entry.effectiveFromInfinity)
+	if b.effectiveTo.Valid {
+		to := pricingStoredTime(b.effectiveTo, &b.entry.effectiveToInfinity)
+		b.entry.EffectiveTo = &to
+	}
+}
+
+// pricingOpenEndedFuture and pricingOpenEndedPast stand in the wire entry
+// for an open-ended timestamptz. JSON has no spelling for it, so the entry
+// holds the first instant beyond RFC 3339's four-digit years on that side:
+// a response carrying it fails to encode instead of reporting a false date,
+// and an edit that would leave one in place is refused before commit (see
+// Unrepresentable). The journal writes the database's own spelling.
+var (
+	pricingOpenEndedFuture = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	pricingOpenEndedPast   = time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// pricingStoredTime resolves one scanned timestamptz into the entry's wire
+// time and records an open-ended value in infinity.
+func pricingStoredTime(tz pgtype.Timestamptz, infinity *pgtype.InfinityModifier) time.Time {
+	*infinity = tz.InfinityModifier
+	switch tz.InfinityModifier {
+	case pgtype.Infinity:
+		return pricingOpenEndedFuture
+	case pgtype.NegativeInfinity:
+		return pricingOpenEndedPast
+	}
+	return tz.Time
 }
 
 // scanPricingRow reads one pricing row through any single-row scanner.

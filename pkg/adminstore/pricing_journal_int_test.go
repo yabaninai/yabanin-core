@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -123,7 +125,7 @@ func TestStore_PricingJournaled_CreateProvenanceAndJournal_Integration(t *testin
 	assert.Equal(t, "quarterly correction", row.reason)
 	assert.Equal(t, "", row.before, "create has no before side")
 	createdSnap := decodeJournalSnapshot(t, row.after)
-	assert.Equal(t, created.ID, createdSnap.ID)
+	assert.Equal(t, strconv.FormatInt(created.ID, 10), createdSnap.ID, "the snapshot names the exact row id")
 	assert.Equal(t, "qa", createdSnap.Provider)
 	assert.Equal(t, f.model, createdSnap.Model, "the snapshot, not details, identifies the row")
 	assert.InDelta(t, 9999.999999, createdSnap.InputPerM, 0)
@@ -426,6 +428,68 @@ func TestStore_PricingJournaled_NonFiniteStoredPrice_Integration(t *testing.T) {
 	var count int64
 	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT count(*) FROM models_pricing WHERE id = $1`, id).Scan(&count))
 	assert.Zero(t, count)
+
+	// A row that still holds NaN is deletable on its own, and the journal
+	// names the value it removed.
+	stale := f.seed(t, math.NaN(), PricingSourceManual, "", "")
+	var stillNaN bool
+	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT input_per_m = 'NaN' FROM models_pricing WHERE id = $1`, stale).Scan(&stillNaN))
+	require.True(t, stillNaN, "the second row really stores NaN")
+	removeStale := f.audit("remove-nan", "qa-root@example.test")
+	removed, err := f.store.DeletePricingJournaled(f.ctx, stale, removeStale)
+	require.NoError(t, err, "a row that still holds NaN can be deleted")
+	assert.True(t, math.IsNaN(removed.InputPerM))
+	staleRow := f.journal(t, removeStale.ID)
+	assert.Equal(t, PricingActionDelete, staleRow.action)
+	assert.Equal(t, "NaN", decodeJournalSnapshot(t, staleRow.before).InputPerM, "the snapshot names the removed NaN")
+	assert.Equal(t, "", staleRow.after)
+}
+
+// A timestamptz outside the JSON calendar (a five-digit year, an open end)
+// is schema-valid. It never blocks the delete; an edit that leaves it in
+// place is refused before commit with nothing written; replacing it is a
+// repair whose before side keeps the stored instant.
+func TestStore_PricingJournaled_StoredTimeOutsideJSON_Integration(t *testing.T) {
+	f := newPricingJournalFixture(t, "wide-time")
+	for label, tc := range map[string]struct{ stored, want string }{
+		"five-digit-year": {"10000-01-01", "10000-01-01T00:00:00Z"},
+		"open-end":        {"infinity", "infinity"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			id := f.seed(t, 2.5, PricingSourceManual, "", "")
+			_, err := f.pool.Exec(f.ctx, `UPDATE models_pricing SET effective_to = $2::timestamptz WHERE id = $1`, id, tc.stored)
+			require.NoError(t, err)
+
+			four := 4.0
+			refused := f.audit("refused-"+label, "qa-root@example.test")
+			_, _, err = f.store.UpdatePricingJournaled(f.ctx, UpdatePricingParams{ID: id, InputPerM: &four}, refused)
+			require.ErrorIs(t, err, ErrPricingUnrepresentable, "an edit leaving the stored instant in place is refused")
+			input, _ := f.storedPrice(t, id)
+			assert.Equal(t, "2.500000", input, "the refused edit changed nothing")
+			var refusedRows int64
+			require.NoError(t, f.pool.QueryRow(f.ctx,
+				`SELECT count(*) FROM admin_audit_logs WHERE id = $1`, refused.ID).Scan(&refusedRows))
+			assert.Zero(t, refusedRows, "the refused edit is not journalled")
+
+			until := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+			repair := f.audit("repair-"+label, "qa-root@example.test")
+			_, after, err := f.store.UpdatePricingJournaled(f.ctx, UpdatePricingParams{ID: id, EffectiveTo: &until}, repair)
+			require.NoError(t, err, "replacing the stored instant repairs the row")
+			require.NotNil(t, after.EffectiveTo)
+			assert.True(t, after.EffectiveTo.Equal(until))
+			assert.Equal(t, tc.want, snapshotText(t, f.journal(t, repair.ID).before, "effective_to"),
+				"the journal keeps the instant that was replaced")
+
+			_, err = f.pool.Exec(f.ctx, `UPDATE models_pricing SET effective_to = $2::timestamptz WHERE id = $1`, id, tc.stored)
+			require.NoError(t, err)
+			remove := f.audit("remove-"+label, "qa-root@example.test")
+			_, err = f.store.DeletePricingJournaled(f.ctx, id, remove)
+			require.NoError(t, err, "a stored instant outside the JSON calendar never blocks the delete")
+			removed := f.journal(t, remove.ID)
+			assert.Equal(t, PricingActionDelete, removed.action)
+			assert.Equal(t, tc.want, snapshotText(t, removed.before, "effective_to"))
+		})
+	}
 }
 
 // A requested operator-owned class is applied and journalled, even when it

@@ -14,9 +14,10 @@ import (
 )
 
 // journalSnapshot is a decoded journal snapshot. The rate axes stay decoded
-// JSON values so null, zero and a named non-finite value remain distinct.
+// JSON values so null, zero and a named non-finite value remain distinct;
+// the id is the decimal string the journal writes.
 type journalSnapshot struct {
-	ID             int64  `json:"id"`
+	ID             string `json:"id"`
 	Provider       string `json:"provider"`
 	Model          string `json:"model"`
 	InputPerM      any    `json:"input_per_m"`
@@ -35,17 +36,32 @@ func decodeJournalSnapshot(t *testing.T, raw any) journalSnapshot {
 	return snap
 }
 
+// decodeSnapshotKey returns one member of a journal snapshot by name and
+// whether the writer emitted it at all: decoding into a struct field of
+// type any cannot tell an omitted member from an explicit null.
+func decodeSnapshotKey(t *testing.T, raw any, key string) (json.RawMessage, bool) {
+	t.Helper()
+	text, ok := raw.(string)
+	require.True(t, ok, "snapshot argument must be text, got %T", raw)
+	var members map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(text), &members), "snapshot %q", text)
+	value, present := members[key]
+	return value, present
+}
+
 // cache_write_per_m and cache_read_per_m are nullable: an unset cache price
 // and an explicit zero are different stored facts, although the wire entry
-// flattens both to 0. The journal keeps them apart.
+// flattens both to 0. The journal keeps them apart: the member is present
+// in both cases and is an explicit JSON null when the row stored nothing.
 func TestDeletePricingJournaled_SnapshotKeepsNullCacheRateApartFromZero(t *testing.T) {
 	cases := []struct {
-		name   string
-		stored any // as pgx puts it on the wire; nil is SQL NULL
-		want   any
+		name     string
+		stored   any // as pgx puts it on the wire; nil is SQL NULL
+		want     any
+		wantText string
 	}{
-		{name: "NULL cache rates", stored: nil, want: nil},
-		{name: "explicit zero cache rates", stored: 0.0, want: float64(0)},
+		{name: "NULL cache rates", stored: nil, want: nil, wantText: "null"},
+		{name: "explicit zero cache rates", stored: 0.0, want: float64(0), wantText: "0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,9 +74,15 @@ func TestDeletePricingJournaled_SnapshotKeepsNullCacheRateApartFromZero(t *testi
 			require.NoError(t, err)
 			assert.Equal(t, tc.stored != nil, removed.cacheWriteStored, "the entry remembers whether a value was stored")
 			assert.Equal(t, tc.stored != nil, removed.cacheReadStored)
-			snap := decodeJournalSnapshot(t, f.statement(t, "INSERT INTO admin_audit_logs").args[10])
+			before := f.statement(t, "INSERT INTO admin_audit_logs").args[10]
+			snap := decodeJournalSnapshot(t, before)
 			assert.Equal(t, tc.want, snap.CacheWritePerM)
 			assert.Equal(t, tc.want, snap.CacheReadPerM)
+			for _, axis := range []string{"cache_write_per_m", "cache_read_per_m"} {
+				value, present := decodeSnapshotKey(t, before, axis)
+				assert.True(t, present, "%s is written, not omitted", axis)
+				assert.JSONEq(t, tc.wantText, string(value), "%s of %q", axis, before)
+			}
 		})
 	}
 }
@@ -94,6 +116,12 @@ func TestUpdatePricingJournaled_NullToZeroCacheRateIsAJournaledChange(t *testing
 	assert.Nil(t, beforeSnap.CacheReadPerM)
 	assert.Equal(t, float64(0), afterSnap.CacheWritePerM, "after: an explicit zero price")
 	assert.Equal(t, float64(0), afterSnap.CacheReadPerM)
+	for _, snapshot := range []any{audit[10], audit[11]} {
+		for _, axis := range []string{"cache_write_per_m", "cache_read_per_m"} {
+			_, present := decodeSnapshotKey(t, snapshot, axis)
+			assert.True(t, present, "%s of %q is written on both sides", axis, snapshot)
+		}
+	}
 }
 
 var nonFinitePrices = []struct {
@@ -106,10 +134,10 @@ var nonFinitePrices = []struct {
 	{"negative infinity", math.Inf(-1), "-Infinity"},
 }
 
-// numeric(10,6) has no finite check, so a pre-existing NaN or infinite
-// price is schema-valid. It must not make the row impossible to repair or
-// delete, and the journal names the value it replaced instead of failing
-// to encode it.
+// PostgreSQL's numeric has no finite check: NaN is admissible even in a
+// numeric(10,6) column, and ±Infinity in an unconstrained one. Such a
+// price must not make the row impossible to repair or delete, and the
+// journal names the value it replaced instead of failing to encode it.
 func TestUpdatePricingJournaled_RepairsNonFiniteStoredPrice(t *testing.T) {
 	for _, tc := range nonFinitePrices {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,7 +257,7 @@ func TestPricingSnapshot_BoundsTextColumns(t *testing.T) {
 	require.True(t, strings.HasSuffix(beforeSnap.Model, marker), "the cut is marked: %q", beforeSnap.Model)
 	assert.Equal(t, strings.Repeat("€", 170), strings.TrimSuffix(beforeSnap.Model, marker), "cut back to the rune boundary")
 	assert.Equal(t, beforeSnap.Model, afterSnap.Model)
-	assert.Equal(t, int64(7), beforeSnap.ID)
+	assert.Equal(t, "7", beforeSnap.ID)
 	assert.Equal(t, float64(2.5), beforeSnap.InputPerM, "the rates are never cut")
 	assert.Equal(t, float64(3), afterSnap.InputPerM)
 }
