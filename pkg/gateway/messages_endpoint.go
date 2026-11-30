@@ -35,8 +35,6 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	chatBody, meta, ferr := apiformat.AnthropicToChat(body)
 	if ferr != nil {
-		// A conversion failure is terminal for the request: the error
-		// document is the whole response.
 		writeAnthropicFormat(w, ferr.Status, ferr)
 		return
 	}
@@ -54,11 +52,7 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAnthropicFormat(w http.ResponseWriter, status int, ferr *apiformat.FormatError) {
-	if status == 0 {
-		status = http.StatusBadRequest
-	}
-	// Marshal of a fixed string-only shape cannot fail; the discarded
-	// error arm was unreachable.
+	// Only predeclared strings reach Marshal here, so it cannot fail.
 	raw, _ := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"message": ferr.Message,
@@ -71,8 +65,7 @@ func writeAnthropicFormat(w http.ResponseWriter, status int, ferr *apiformat.For
 }
 
 func writeAnthropicStatus(w http.ResponseWriter, status int, message string) {
-	// Marshal of a fixed string-only shape cannot fail; the discarded
-	// error arm was unreachable.
+	// Only predeclared strings reach Marshal here, so it cannot fail.
 	raw, _ := json.Marshal(map[string]any{
 		"error": map[string]string{"message": message, "type": "invalid_request_error"},
 	})
