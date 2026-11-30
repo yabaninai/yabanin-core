@@ -20,11 +20,12 @@ var classEffort = map[classifier.Class]string{
 // is a plain string and the root is map[string]json.RawMessage decoded from
 // the body, so neither marshal can fail.
 //
-// The patch goes through map[string]json.RawMessage (not
-// map[string]interface{}): a float64 round-trip would silently corrupt
-// extension integers beyond 2^53 in the same body it patches (N07-P01-T04
-// explicit pass-through). Only the injected key is rewritten; every other
-// field keeps its exact encoded value (same idiom as upstream.OverrideModelRaw).
+// The patch goes through map[string]json.RawMessage rather than
+// map[string]interface{}: a float64 round-trip would silently corrupt
+// extension integers beyond 2^53 in the same body it patches. Only the
+// injected key is rewritten; every other value is re-emitted from its raw
+// bytes (compaction and escaping may differ; same idiom as
+// upstream.OverrideModelRaw).
 func injectReasoningEffort(body []byte, effort string) []byte {
 	if effort == "" || len(body) == 0 {
 		return body

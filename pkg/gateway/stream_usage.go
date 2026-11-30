@@ -39,7 +39,8 @@ func streamUsageEnabled(providers []string) map[string]bool {
 //     true, all other stream_options keys preserved, false.
 //
 // The body is re-marshalled via map[string]json.RawMessage so numbers and
-// nested objects (tools, response_format, …) survive byte-accurate.
+// nested objects (tools, response_format, …) survive without a float64
+// round-trip.
 func ensureStreamUsage(body []byte, providerName string, enabled map[string]bool) (out []byte, clientRequested bool) {
 	if providerName == "" {
 		providerName = "openai-compat"
@@ -61,8 +62,9 @@ func ensureStreamUsage(body []byte, providerName string, enabled map[string]bool
 }
 
 // addStreamUsageOption handles a body without stream_options: it adds
-// {"include_usage":true} and re-marshals the root. A marshal error is
-// unreachable for RawMessage roots; keep the fail-open anyway.
+// {"include_usage":true} and re-marshals the root. A root decoded by
+// ensureStreamUsage cannot fail here, but a caller may supply an invalid
+// RawMessage sibling, so the fail-open stays.
 func addStreamUsageOption(root map[string]json.RawMessage, body []byte) (out []byte, clientRequested bool) {
 	root["stream_options"] = json.RawMessage(`{"include_usage":true}`)
 	out, err := json.Marshal(root)
