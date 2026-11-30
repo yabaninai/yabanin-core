@@ -31,11 +31,23 @@ Yabanin already ships an **outbound MCP partner bridge**
   (`YABANIN_MCP_HTTP=1`).
 - **Tools exposed:** `tr_route`, `tr_spend_report`, `tr_set_policy`,
   `tr_lineage_verify`, plus optional `tr_delegate` / `tr_delegation_status`.
-- **Auth:** bridge credential (`YABANIN_PARTNER_API_KEY`), sent as
-  `Authorization: Bearer` to the gateway data plane (`YABANIN_GATEWAY_URL`)
-  and as `X-Admin-Key` to the admin service's read-only `/internal`
-  endpoints (`YABANIN_ADMIN_URL`) — `tr_spend_report` consumes
-  `/internal/analytics/cost`.
+- **Auth, per hop.** The bridge credential (`YABANIN_PARTNER_API_KEY`) and the
+  admin service key (`YABANIN_ADMIN_API_KEY`) are distinct credentials and the
+  bridge does not send both on any single hop
+  (`pkg/mcppartner/client.go`):
+  - `tr_route`: partner credential as `Authorization: Bearer` to the gateway
+    data plane (`YABANIN_GATEWAY_URL`, `POST /v1/chat/completions`).
+  - `tr_spend_report`: admin service key as `X-Admin-Key` **only** to the
+    admin read-only `/internal` group (`GET /internal/analytics/cost`); the
+    partner Bearer is deliberately not forwarded onto the admin surface.
+  - `tr_set_policy` / `tr_lineage_verify`: partner credential as
+    `Authorization: Bearer` to the admin **panel** routes
+    (`PATCH /api/organizations/{id}/routing`,
+    `POST /api/lineage/{id}/verify`) — panel routes that normally require an
+    operator's cookie session, not a machine credential.
+  - `tr_delegate` / `tr_delegation_status`: no HTTP hop at all — they call a
+    local orchestrator in-process (`pkg/mcppartner/handlers.go`,
+    `pkg/delegation`).
 - **Upstream client:** bounded `http.Client` (30 s timeout); this client talks
   to Yabanin's own endpoints only — it never dials arbitrary user-supplied
   URLs.
@@ -58,47 +70,76 @@ all of the following:
   the admin service key (`YABANIN_ADMIN_API_KEY`).
 - **Mutating tools carry the caller's own principal.** A tool that mutates
   state (routing-policy changes, delegation workspace writes) must be
-  invoked with the **caller's own agent-principal key**, and the mutation
-  must be attributed to that caller in the audit trail and in per-agent
-  budget accounting. The bridge never substitutes its own credential for a
-  caller's identity.
+  invoked with the **caller's own agent-principal key**, transported only
+  over a protected channel, and only after an explicit grant for that
+  caller is checked; the mutation must be attributed to that caller in the
+  audit trail and in per-agent budget accounting. This applies to local
+  delegation exactly as it does to HTTP hops. The bridge never substitutes
+  its own credential for a caller's identity.
 - **Off without the credential.** Without `YABANIN_PARTNER_API_KEY` the
   bridge process refuses to start (`services/run/mcp.go`, pinned by
-  `services/run/mcp_test.go`), so the bridge tier stays off; because it is
-  a separate process, the readiness of the gateway, admin and loggerd tiers
-  is unaffected.
+  `services/run/mcp_test.go`). This is the installed half of the rule; the
+  required end state is release-level: a deployment without a provisioned
+  bridge credential runs with the bridge tier **off** (no bridge pod), while
+  the readiness of the other tiers — in this chart the gateway and admin
+  Deployments — is unaffected.
 
 ### 1.2 Current behavior against the contract
 
-The shipped code predates parts of the contract above. The current state,
-honestly:
+The shipped code predates parts of the contract above:
 
 - **Admin-key sharing default.** If `YABANIN_ADMIN_API_KEY` is unset, the
-  bridge credential doubles as the admin service key
-  (`services/run/mcp.go`). That violates the "no operator rights" rule for
-  a compliant deployment: set a separate `YABANIN_ADMIN_API_KEY`, or leave
-  the admin `/internal` surface unconfigured (it is not mounted without a
-  service key).
-- **No caller-principal input yet.** No bridge tool currently accepts a
-  caller identity; today every invocation is attributed to whatever the
-  bridge credential itself resolves to. The per-caller requirement in
-  §1.1 is the required end state, not the shipped behavior.
-- **Two mutating tools are unsupported operations.** `tr_set_policy` and
-  `tr_lineage_verify` call cookie-session admin-panel routes with a machine
-  credential; those routes reject non-session requests, so these tools do
-  not succeed against a real deployment. They are not part of the supported
-  machine contract until a machine-authenticated path for those operations
-  exists.
+  bridge process falls back to using the bridge credential as the admin
+  service key on the `tr_spend_report` hop (`services/run/mcp.go`). Three
+  cases result:
+  - *Neither key configured*: the admin `/internal` surface is not mounted
+    (`services/run/internal_api.go`), so `tr_spend_report` fails —
+    degraded, not misattributed.
+  - *Distinct keys*: `tr_spend_report` authenticates with the service key;
+    the bridge credential is not accepted on the admin surface.
+  - *Same value for both*: the read-only `/internal` hops succeed under the
+    bridge credential. This grants no admin-panel session, but it lets the
+    bridge satisfy the "no operator rights" rule only because `/internal`
+    is read-only; provisioning distinct keys is required for a compliant
+    deployment.
+- **No caller attribution is guaranteed today.** No bridge tool accepts a
+  caller identity. Per hop: `tr_route` acts under whatever the partner
+  Bearer resolves to on the data plane; `tr_spend_report` authenticates as
+  the service key with no caller identity attached; `tr_set_policy` /
+  `tr_lineage_verify` are rejected by their panel routes before any action
+  is taken; `tr_delegate` runs with no credential at all. The per-caller
+  requirement in §1.1 is the required end state, not the shipped behavior.
+- **`tr_set_policy` is an unsupported mutating operation.** It calls the
+  cookie-session admin-panel route `PATCH /api/organizations/{id}/routing`
+  with a machine credential; the panel middleware rejects non-session
+  requests, so the tool does not succeed against a real deployment. It is
+  not part of the supported machine contract until a machine-authenticated
+  path for that operation exists.
+- **`tr_lineage_verify` is read-only, and equally unsupported.** It calls
+  `POST /api/lineage/{request_id}/verify`, which only produces a verdict
+  (`services/admin/handlers/lineage.go`: the handler interface exposes no
+  write method, and the verifier reads attestation, ledger signature and
+  org public key and checks the Ed25519 signature locally). The same
+  session+CSRF+org-permission gate applies, so it too fails against a real
+  deployment — unsupported for authentication reasons, not because it
+  mutates state.
 - **The HTTP-SSE listener authenticates no callers.** Anything that can
-  reach `:8787` can invoke every exposed tool under the bridge's own
-  credential. Run the HTTP-SSE transport on a network reachable only by
-  trusted callers; the stdio transport is process-local by construction.
-- **Chart provisioning is not yet wired.** The "off without the credential"
-  half of the contract is installed at the process level, but the Helm
-  chart currently renders the bridge tier unconditionally and mounts no
-  credential — a deployment running the bridge tier must provision and
-  mount the credential itself until per-deployment provisioning ships in
-  the chart.
+  reach `:8787` can invoke every exposed tool under whatever identity the
+  bridge itself presents — which, per the point above, guarantees no
+  caller attribution today. Run the HTTP-SSE transport on a network
+  reachable only by trusted callers; the stdio transport is process-local
+  by construction.
+- **Chart provisioning is not yet wired.** The Helm chart renders the
+  bridge tier unconditionally — the `mcp` Deployment (1 replica) and its
+  Service are emitted even with no credential provisioned, and no
+  `YABANIN_PARTNER_API_KEY` is mounted anywhere in the default render.
+  The Deployment's readiness/liveness probes target `/healthz` on :8787,
+  which the HTTP-SSE bridge does not serve (`pkg/mcppartner.ServeHTTP`
+  registers only the SSE and message endpoints), so the bridge pod can
+  never report Ready today even with a credential present. "Off without
+  the credential" therefore remains a contract requirement, not installed
+  chart behavior: until provisioning ships, a deployment running the
+  bridge tier must provision and mount the credential itself.
 
 The aggregator is the new work: server registry + access control, identity
 forwarding, metrics, and parameter guards — all on the **gateway** data plane.
