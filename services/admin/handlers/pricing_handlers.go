@@ -144,22 +144,9 @@ func readPricingMembers(dec *json.Decoder, names []string) (map[string]json.RawM
 	}
 	members := make(map[string]json.RawMessage)
 	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
+		if err := readPricingMember(dec, names, members); err != nil {
 			return nil, err
 		}
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return nil, err
-		}
-		name, ok := pricingMemberName(key, names)
-		if !ok {
-			continue
-		}
-		if _, repeated := members[name]; repeated {
-			return nil, fmt.Errorf("member %q occurs more than once", name)
-		}
-		members[name] = value
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, err
@@ -168,6 +155,29 @@ func readPricingMembers(dec *json.Decoder, names []string) (map[string]json.RawM
 		return nil, err
 	}
 	return members, nil
+}
+
+// readPricingMember reads the next member into members under its declared
+// name, or skips a name dst does not recognize. A recognized name seen for
+// the second time is an error.
+func readPricingMember(dec *json.Decoder, names []string, members map[string]json.RawMessage) error {
+	key, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	var value json.RawMessage
+	if err := dec.Decode(&value); err != nil {
+		return err
+	}
+	name, ok := pricingMemberName(key, names)
+	if !ok {
+		return nil
+	}
+	if _, repeated := members[name]; repeated {
+		return fmt.Errorf("member %q occurs more than once", name)
+	}
+	members[name] = value
+	return nil
 }
 
 // requireJSONEOF fails on anything after the document the decoder consumed.
