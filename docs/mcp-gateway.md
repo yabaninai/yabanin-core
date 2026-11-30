@@ -45,9 +45,17 @@ Yabanin already ships an **outbound MCP partner bridge**
     (`PATCH /api/organizations/{id}/routing`,
     `POST /api/lineage/{id}/verify`) — panel routes that normally require an
     operator's cookie session, not a machine credential.
-  - `tr_delegate` / `tr_delegation_status`: no HTTP hop at all — they call a
-    local orchestrator in-process (`pkg/mcppartner/handlers.go`,
-    `pkg/delegation`).
+  - `tr_delegate` / `tr_delegation_status`: two modes. With
+    `YABANIN_DELEGATION_BRIDGE_URL` set, every hop is HTTP to a local
+    delegation sidecar: status probes each executor with `GET /healthz`
+    (`pkg/delegation/status.go:22`), and a selected run posts task, mode,
+    workspace and provider to `POST /v1/delegate`
+    (`pkg/delegation/bridge.go:81`, executors selected in
+    `pkg/mcppartner/delegation.go:32`). Neither hop carries a credential or
+    a caller principal — the sidecar is trusted loopback-local
+    infrastructure that follows no redirects. Without the URL, the
+    orchestrator runs in-process with fake executors: no HTTP request and no
+    file writes (`pkg/delegation/fake.go:27`).
 - **Upstream client:** bounded `http.Client` (30 s timeout); this client talks
   to Yabanin's own endpoints only — it never dials arbitrary user-supplied
   URLs.
@@ -77,8 +85,9 @@ all of the following:
   delegation exactly as it does to HTTP hops. The bridge never substitutes
   its own credential for a caller's identity.
 - **Off without the credential.** Without `YABANIN_PARTNER_API_KEY` the
-  bridge process refuses to start (`services/run/mcp.go`, pinned by
-  `services/run/mcp_test.go`). This is the installed half of the rule; the
+  `mcp` process refuses to start: it exits before constructing any client
+  with `mcp: YABANIN_PARTNER_API_KEY must be set`
+  (`services/run/mcp.go:24`). This is the installed half of the rule; the
   required end state is release-level: a deployment without a provisioned
   bridge credential runs with the bridge tier **off** (no bridge pod), while
   the readiness of the other tiers — in this chart the gateway and admin
@@ -88,26 +97,32 @@ all of the following:
 
 The shipped code predates parts of the contract above:
 
-- **Admin-key sharing default.** If `YABANIN_ADMIN_API_KEY` is unset, the
-  bridge process falls back to using the bridge credential as the admin
-  service key on the `tr_spend_report` hop (`services/run/mcp.go`). Three
-  cases result:
-  - *Neither key configured*: the admin `/internal` surface is not mounted
-    (`services/run/internal_api.go`), so `tr_spend_report` fails —
-    degraded, not misattributed.
-  - *Distinct keys*: `tr_spend_report` authenticates with the service key;
-    the bridge credential is not accepted on the admin surface.
-  - *Same value for both*: the read-only `/internal` hops succeed under the
-    bridge credential. This grants no admin-panel session, but it lets the
-    bridge satisfy the "no operator rights" rule only because `/internal`
-    is read-only; provisioning distinct keys is required for a compliant
-    deployment.
+- **Admin-key sharing default.** Without `YABANIN_PARTNER_API_KEY` the run
+  process refuses to start, so there is no bridge process and no
+  `tr_spend_report` tool at all (`services/run/mcp.go:24` — the check
+  precedes client construction). When only the partner key is set, the
+  bridge presents the **partner credential value** as the admin service key
+  on the `tr_spend_report` hop (`services/run/mcp.go:31`): `X-Admin-Key`
+  carries the partner value, and the **admin process's own**
+  `YABANIN_ADMIN_API_KEY` decides the outcome
+  (`services/admin/handlers/internal_api.go:23`,
+  `pkg/adminauth/auth.go:496`):
+  - *Admin service key unset*: the `/internal` group is not mounted and the
+    endpoint does not exist (`404`).
+  - *Admin service key set to a different value*: `401` — the bridge
+    credential value is not accepted on the admin surface.
+  - *Admin service key equal to the partner value*: the shared value is
+    accepted and the read-only `/internal` hops succeed — including cost
+    data for a supplied org. This grants no admin-panel session; it grants
+    read service access only because `/internal` is read-only. Provisioning
+    distinct keys is required for a compliant deployment.
 - **No caller attribution is guaranteed today.** No bridge tool accepts a
   caller identity. Per hop: `tr_route` acts under whatever the partner
   Bearer resolves to on the data plane; `tr_spend_report` authenticates as
   the service key with no caller identity attached; `tr_set_policy` /
   `tr_lineage_verify` are rejected by their panel routes before any action
-  is taken; `tr_delegate` runs with no credential at all. The per-caller
+  is taken; `tr_delegate` talks to the delegation sidecar (or the in-process
+  fake) with no credential and no caller principal attached. The per-caller
   requirement in §1.1 is the required end state, not the shipped behavior.
 - **`tr_set_policy` is an unsupported mutating operation.** It calls the
   cookie-session admin-panel route `PATCH /api/organizations/{id}/routing`
