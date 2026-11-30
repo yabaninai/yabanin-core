@@ -374,12 +374,14 @@ func TestStore_ModelChain_TargetHeldUntilWriteCommits(t *testing.T) {
 
 	conn, err := pool.Acquire(ctx)
 	require.NoError(t, err)
-	defer conn.Release()
 	const appName = "chain-write-lock-probe"
 	var previous string
 	require.NoError(t, conn.QueryRow(ctx, `SHOW application_name`).Scan(&previous))
+	// application_name is session-scoped: restore it on this connection
+	// before the connection returns to the pool.
 	t.Cleanup(func() {
 		_, _ = conn.Exec(context.Background(), `SELECT set_config('application_name', $1, false)`, previous)
+		conn.Release()
 	})
 	_, err = conn.Exec(ctx, `SELECT set_config('application_name', $1, false)`, appName)
 	require.NoError(t, err)
