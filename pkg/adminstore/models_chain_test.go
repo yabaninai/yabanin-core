@@ -251,7 +251,7 @@ func requireChainError(t *testing.T, err error, reason, field string, targets ..
 	}
 	require.Error(t, err)
 	var cv *ChainValidationError
-	require.True(t, errors.As(err, &cv), "expected *ChainValidationError, got %T: %v", err, err)
+	require.ErrorAs(t, err, &cv, "expected *ChainValidationError, got %T: %v", err, err)
 	assert.Equal(t, reason, cv.Reason)
 	assert.Equal(t, field, cv.Field)
 	assert.Equal(t, targets, cv.Targets)
@@ -607,6 +607,7 @@ func TestUpdateModelWithParams_AcceptsValidChainUpdate(t *testing.T) {
 	c.requireCommitted()
 	c.requireLockReadBeforeWrite("UPDATE models_registry SET")
 	assert.Equal(t, []string{"m-x", "b"}, c.lockedNames, "the update locks its row and its written targets")
+	assert.Equal(t, []interface{}{"b", "m-x"}, c.updateArgs, "UPDATE binds the written fallback and the model name")
 	stored := c.registry["m-x"]
 	require.NotNil(t, stored.fallback)
 	assert.Equal(t, "b", *stored.fallback, "the written fallback must be stored")
