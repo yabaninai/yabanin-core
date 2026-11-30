@@ -218,8 +218,8 @@ func (h *AdminHandlers) UnitsSpend() http.HandlerFunc {
 const maxSpendWindowSpan = 366 * 24 * time.Hour
 
 // parseSpendWindow resolves the optional from/to RFC3339 query values to the
-// measured window: default to=now, from=to-30d (UTC). Fails closed on an
-// end in the future or a span above 366 days.
+// measured window: an omitted bound is now-30d (from) or now (to), in UTC.
+// Fails closed on an end in the future or a span above 366 days.
 func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
 	now := time.Now().UTC()
 	to := now

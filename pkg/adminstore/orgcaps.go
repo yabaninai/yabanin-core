@@ -271,20 +271,22 @@ func (s *Store) UpdateOrgCaps(ctx context.Context, orgID string, u OrgCapsUpdate
 }
 
 // OrgMonthSpendCents returns the org's month-to-date spend in USD cents
-// (UTC month boundary, shadow traffic excluded — the same accounting window
-// the spend alerts use). Cents keep the enforcement comparison integer.
+// (the current UTC month as [start, next start), shadow traffic excluded —
+// the same accounting window the spend alerts use). Cents keep the
+// enforcement comparison integer.
 func (s *Store) OrgMonthSpendCents(ctx context.Context, orgID string) (int64, error) {
 	if s.db == nil {
 		return 0, fmt.Errorf("database not available")
 	}
 	now := time.Now().UTC()
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
 	var usd float64
 	if err := s.db.QueryRow(ctx, `
 		SELECT COALESCE(SUM(cost_in_usd), 0) FROM request_logs
-		WHERE org_id::text = $1 AND created_at >= $2
+		WHERE org_id::text = $1 AND created_at >= $2 AND created_at < $3
 		  AND COALESCE(ab_group, '') <> 'shadow'`,
-		orgID, monthStart,
+		orgID, monthStart, monthEnd,
 	).Scan(&usd); err != nil {
 		return 0, fmt.Errorf("org month spend: %w", err)
 	}

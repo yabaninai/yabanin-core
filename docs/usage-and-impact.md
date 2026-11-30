@@ -12,12 +12,24 @@ RFC3339 `from` and `to` bounds. Organization members need `analytics.read`;
 root administrators can also view it. Viewing usage does not grant permission
 to change budgets, credit balances or organization settings.
 
-All recorded-usage reads apply the same window convention: `[from, to)` —
-a request or ledger settlement counts when its timestamp is at or after
-`from` and strictly before `to`. A row landing exactly on `to` therefore
-belongs to the next window, never to both; two adjacent windows always sum
-to the unsplit result. The window is capped at 366 days and `to` may not lie
-in the future; wider or forward-facing windows return 400.
+The window is half-open, `[from, to)`: a request or ledger settlement counts
+when its timestamp is at or after `from` and strictly before `to`. A row
+landing exactly on `to` belongs to the next window, never to both, so two
+adjacent windows sum to the unsplit result for the additive quantities: the
+request count, tokens, credits spent, recorded cost and what-if cost.
+Estimated CO₂e is reported per window with its own coverage notices and is
+not additive across windows, and an unknown amount is never a number to add.
+
+The same convention applies to the cost report behind the dashboard
+(`GET /api/analytics/{org_id}/cost`, which takes `days`, up to 366, instead
+of explicit bounds) and to the calendar-month budget view. Only
+`GET /api/units/spend` rejects a window longer than 366 days or ending in
+the future with 400; other read endpoints that accept `from` and `to` keep
+their own validation.
+
+Timestamps are stored to the microsecond. A bound with finer precision is
+rounded up to the next microsecond before the comparison, so it never drops
+rows that lie strictly before it.
 
 ## What each quantity means
 
