@@ -31,11 +31,74 @@ Yabanin already ships an **outbound MCP partner bridge**
   (`YABANIN_MCP_HTTP=1`).
 - **Tools exposed:** `tr_route`, `tr_spend_report`, `tr_set_policy`,
   `tr_lineage_verify`, plus optional `tr_delegate` / `tr_delegation_status`.
-- **Auth:** partner API key (`YABANIN_PARTNER_API_KEY`), sent as Bearer to the
-  gateway `:8082` and admin `:8086`.
+- **Auth:** bridge credential (`YABANIN_PARTNER_API_KEY`), sent as
+  `Authorization: Bearer` to the gateway data plane (`YABANIN_GATEWAY_URL`)
+  and as `X-Admin-Key` to the admin service's read-only `/internal`
+  endpoints (`YABANIN_ADMIN_URL`) — `tr_spend_report` consumes
+  `/internal/analytics/cost`.
 - **Upstream client:** bounded `http.Client` (30 s timeout); this client talks
   to Yabanin's own endpoints only — it never dials arbitrary user-supplied
   URLs.
+
+### 1.1 The bridge credential contract
+
+The bridge credential identifies the **bridge** — one machine caller of
+Yabanin's own APIs — and nothing else. A compliant deployment satisfies
+all of the following:
+
+- **One credential per deployment.** Every installation provisions its own
+  bridge credential; a bridge credential is never shared between
+  installations.
+- **Mounted only into the bridge tier.** The bridge tier is a separate
+  auxiliary process (subcommand `mcp`); the credential is provided only to
+  that process and to nothing else in the deployment.
+- **Bridge identity, no operator rights.** The credential must never carry
+  operator rights: it must not stand in for an admin session, must not be
+  accepted as an agent-principal key (`yag_*`), and must not be reused as
+  the admin service key (`YABANIN_ADMIN_API_KEY`).
+- **Mutating tools carry the caller's own principal.** A tool that mutates
+  state (routing-policy changes, delegation workspace writes) must be
+  invoked with the **caller's own agent-principal key**, and the mutation
+  must be attributed to that caller in the audit trail and in per-agent
+  budget accounting. The bridge never substitutes its own credential for a
+  caller's identity.
+- **Off without the credential.** Without `YABANIN_PARTNER_API_KEY` the
+  bridge process refuses to start (`services/run/mcp.go`, pinned by
+  `services/run/mcp_test.go`), so the bridge tier stays off; because it is
+  a separate process, the readiness of the gateway, admin and loggerd tiers
+  is unaffected.
+
+### 1.2 Current behavior against the contract
+
+The shipped code predates parts of the contract above. The current state,
+honestly:
+
+- **Admin-key sharing default.** If `YABANIN_ADMIN_API_KEY` is unset, the
+  bridge credential doubles as the admin service key
+  (`services/run/mcp.go`). That violates the "no operator rights" rule for
+  a compliant deployment: set a separate `YABANIN_ADMIN_API_KEY`, or leave
+  the admin `/internal` surface unconfigured (it is not mounted without a
+  service key).
+- **No caller-principal input yet.** No bridge tool currently accepts a
+  caller identity; today every invocation is attributed to whatever the
+  bridge credential itself resolves to. The per-caller requirement in
+  §1.1 is the required end state, not the shipped behavior.
+- **Two mutating tools are unsupported operations.** `tr_set_policy` and
+  `tr_lineage_verify` call cookie-session admin-panel routes with a machine
+  credential; those routes reject non-session requests, so these tools do
+  not succeed against a real deployment. They are not part of the supported
+  machine contract until a machine-authenticated path for those operations
+  exists.
+- **The HTTP-SSE listener authenticates no callers.** Anything that can
+  reach `:8787` can invoke every exposed tool under the bridge's own
+  credential. Run the HTTP-SSE transport on a network reachable only by
+  trusted callers; the stdio transport is process-local by construction.
+- **Chart provisioning is not yet wired.** The "off without the credential"
+  half of the contract is installed at the process level, but the Helm
+  chart currently renders the bridge tier unconditionally and mounts no
+  credential — a deployment running the bridge tier must provision and
+  mount the credential itself until per-deployment provisioning ships in
+  the chart.
 
 The aggregator is the new work: server registry + access control, identity
 forwarding, metrics, and parameter guards — all on the **gateway** data plane.
