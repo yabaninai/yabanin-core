@@ -656,12 +656,14 @@ type mockStore struct {
 	experiments   map[string]*cache.Experiment
 	analytics     *adminstore.AnalyticsResult
 	pricingImport func(catalog pricing.PriceFile, mappings []adminstore.CatalogPriceMap, onlyMapped, apply bool, updatedBy string) (adminstore.CatalogImportResult, error)
-	// CUI-06-03: stateful pricing rows (keyed by id) so handler tests can
-	// assert journal before/after values and that rejected writes never
-	// reach the store. pricingCalls counts mutations per verb.
-	pricing      map[int64]*adminstore.PricingEntry
-	pricingNext  int64
-	pricingCalls map[string]int
+	// Stateful pricing rows (keyed by id) so handler tests can assert
+	// journal before/after values and that rejected writes never reach the
+	// store. pricingCalls counts mutations per verb; pricingUpdates records
+	// the parameters each journaled update handed to the store.
+	pricing        map[int64]*adminstore.PricingEntry
+	pricingNext    int64
+	pricingCalls   map[string]int
+	pricingUpdates []adminstore.UpdatePricingParams
 }
 
 func newMockStore() *mockStore {
@@ -2160,9 +2162,9 @@ func (m *mockStore) GetSavingsReport(_ context.Context, _ string, _ int, _ strin
 	}, nil
 }
 
-// The pricing CUD mocks are stateful (CUI-06-03): create assigns ids,
-// update/delete/get operate on the stored rows, and every mutation is
-// counted so tests can prove rejected requests never reach the store.
+// The pricing mocks are stateful: create assigns ids, update/delete/get
+// operate on the stored rows, and every mutation is counted so tests can
+// prove rejected requests never reach the store.
 func (m *mockStore) CreatePricing(_ context.Context, p adminstore.CreatePricingParams) (*adminstore.PricingEntry, error) {
 	m.pricingCalls["create"]++
 	m.pricingNext++
@@ -2232,6 +2234,100 @@ func (m *mockStore) DeletePricing(_ context.Context, id int64) error {
 }
 func (m *mockStore) ListPricing(_ context.Context, _ adminstore.ListPricingOptions) ([]adminstore.PricingEntry, error) {
 	return []adminstore.PricingEntry{}, nil
+}
+
+// The journaled pricing mocks mirror the store's contract: a journal that
+// cannot take the entry refuses the mutation before a row changes,
+// provenance is stamped with the store's own helpers, and the journal
+// record carries both snapshots.
+func (m *mockStore) CreatePricingJournaled(_ context.Context, p adminstore.CreatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
+	if err := m.journalDown(); err != nil {
+		return nil, err
+	}
+	adminstore.StampPricingCreate(&p, ev.AdminName)
+	entry, err := m.CreatePricing(context.Background(), p)
+	if err != nil {
+		return nil, err
+	}
+	return entry, m.commitPricingAudit(adminstore.PricingActionCreate, ev, nil, entry)
+}
+
+func (m *mockStore) UpdatePricingJournaled(_ context.Context, p adminstore.UpdatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, *adminstore.PricingEntry, error) {
+	if !p.HasEditableFields() {
+		return nil, nil, adminstore.ErrNoPricingFields
+	}
+	if err := m.journalDown(); err != nil {
+		return nil, nil, err
+	}
+	m.pricingUpdates = append(m.pricingUpdates, p)
+	cur, ok := m.pricing[p.ID]
+	if !ok {
+		return nil, nil, fmt.Errorf("pricing entry with id %d not found", p.ID)
+	}
+	before := *cur
+	adminstore.StampPricingEdit(&p, cur.Source, ev.AdminName)
+	after, err := m.UpdatePricing(context.Background(), p)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &before, after, m.commitPricingAudit(adminstore.PricingActionUpdate, ev, &before, after)
+}
+
+func (m *mockStore) DeletePricingJournaled(_ context.Context, id int64, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
+	if err := m.journalDown(); err != nil {
+		return nil, err
+	}
+	cur, ok := m.pricing[id]
+	if !ok {
+		return nil, fmt.Errorf("pricing entry with id %d not found", id)
+	}
+	before := *cur
+	if err := m.DeletePricing(context.Background(), id); err != nil {
+		return nil, err
+	}
+	return &before, m.commitPricingAudit(adminstore.PricingActionDelete, ev, &before, nil)
+}
+
+// journalDown reports a configured journal outage before a journaled mock
+// touches a row, standing in for the real transaction's rollback.
+func (m *mockStore) journalDown() error {
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	return m.insertAuditErr
+}
+
+// commitPricingAudit appends the journal record of one journaled mock
+// mutation to the captured audit records.
+func (m *mockStore) commitPricingAudit(action string, ev adminstore.PricingAudit, before, after *adminstore.PricingEntry) error {
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	row := after
+	if row == nil {
+		row = before
+	}
+	m.auditSeq++
+	m.auditRecords = append(m.auditRecords, adminstore.AuditLogEntryRecord{
+		ID:        ev.ID,
+		Action:    action,
+		Resource:  adminstore.PricingResource,
+		Details:   fmt.Sprintf("id=%d provider=%s model=%s", row.ID, row.Provider, row.Model),
+		AdminID:   ev.AdminID,
+		AdminName: ev.AdminName,
+		IPAddress: ev.IPAddress,
+		CreatedAt: ev.CreatedAt,
+		Before:    pricingMockSnapshot(before),
+		After:     pricingMockSnapshot(after),
+		Reason:    ev.Reason,
+	})
+	return nil
+}
+
+func pricingMockSnapshot(e *adminstore.PricingEntry) string {
+	if e == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(e)
+	return string(raw)
 }
 func (m *mockStore) ImportCatalogPricing(_ context.Context, catalog pricing.PriceFile, mappings []adminstore.CatalogPriceMap, onlyMapped, apply bool, updatedBy string) (adminstore.CatalogImportResult, error) {
 	if m.pricingImport == nil {

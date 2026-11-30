@@ -3,9 +3,35 @@ package adminstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"math"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Source classes of models_pricing. The catalog machinery (import, day-0
+// sync, promotion) owns the catalog and seed classes and reads `source` to
+// decide whether it may replace a price; manual and local_gpu rows are
+// operator overrides it never rewrites.
+const (
+	PricingSourceManual   = "manual"
+	PricingSourceCatalog  = "catalog"
+	PricingSourceLocalGPU = "local_gpu"
+	PricingSourceSeed     = "seed"
+)
+
+// PricingOriginAdmin is the source_ref stamped on rows an operator enters or
+// edits through the admin API: the schema's per-source reference slot is
+// where an admin-entered price records where it came from.
+const PricingOriginAdmin = "internal:admin-api"
+
+// Journal resource and action names of the pricing mutations.
+const (
+	PricingResource     = "models_pricing"
+	PricingActionCreate = "pricing_create"
+	PricingActionUpdate = "pricing_update"
+	PricingActionDelete = "pricing_delete"
 )
 
 // PricingEntry represents a row in the models_pricing table.
@@ -45,11 +71,20 @@ type UpdatePricingParams struct {
 	CacheWritePerM *float64   `json:"cache_write_per_m,omitempty"`
 	CacheReadPerM  *float64   `json:"cache_read_per_m,omitempty"`
 	EffectiveTo    *time.Time `json:"effective_to,omitempty"`
-	Source         *string    `json:"source,omitempty"`
-	SourceRef      *string    `json:"source_ref,omitempty"`
-	// UpdatedBy stamps the operator identity on the row. It is not decoded
-	// from request bodies; handlers set it from the authenticated admin.
+	// Source, SourceRef and UpdatedBy are server-owned provenance. They are
+	// never decoded from request bodies: the store stamps them from the row
+	// being edited and the authenticated operator.
+	Source    *string `json:"-"`
+	SourceRef *string `json:"-"`
 	UpdatedBy *string `json:"-"`
+}
+
+// HasEditableFields reports whether the update carries a client-editable
+// value (a rate axis or effective_to). Provenance stamps do not count: a
+// write that only re-stamps the row is not an edit.
+func (p UpdatePricingParams) HasEditableFields() bool {
+	return p.InputPerM != nil || p.OutputPerM != nil || p.CacheWritePerM != nil ||
+		p.CacheReadPerM != nil || p.EffectiveTo != nil
 }
 
 // ListPricingOptions holds filter options for listing pricing entries.
@@ -59,35 +94,73 @@ type ListPricingOptions struct {
 	Active   bool   // If true, only return entries where effective_to IS NULL
 }
 
+// AdminPricingSource maps a requested source class to the class an
+// admin-entered or admin-edited row may carry. Only operator-owned classes
+// survive: catalog and seed mark rows the catalog machinery may replace, so
+// this path never writes them, whichever class a client claims.
+func AdminPricingSource(requested string) string {
+	if requested == PricingSourceLocalGPU {
+		return PricingSourceLocalGPU
+	}
+	return PricingSourceManual
+}
+
+// StampPricingCreate sets the provenance of an admin-entered row: the
+// operator-owned class requested (manual unless local_gpu), the admin
+// origin reference and, when known, the operator identity.
+func StampPricingCreate(p *CreatePricingParams, operator string) {
+	p.Source, p.SourceRef = AdminPricingSource(p.Source), PricingOriginAdmin
+	if operator != "" {
+		p.UpdatedBy = operator
+	}
+}
+
+// StampPricingEdit sets the provenance of a row an operator just edited.
+// The edited row is operator-owned whichever class it had before: a manual
+// correction of catalog or seed data is an override the catalog machinery
+// must not replace, while local_gpu keeps its class.
+func StampPricingEdit(p *UpdatePricingParams, beforeSource, operator string) {
+	source, ref := AdminPricingSource(beforeSource), PricingOriginAdmin
+	p.Source, p.SourceRef = &source, &ref
+	if operator != "" {
+		p.UpdatedBy = &operator
+	}
+}
+
+// pricingQuerier is the single-row query surface shared by the pool and an
+// open transaction, so each pricing write runs unchanged inside either.
+type pricingQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // CreatePricing inserts a new pricing entry into models_pricing.
 // It automatically sets effective_from to now() and effective_to to NULL (active).
 func (s *Store) CreatePricing(ctx context.Context, p CreatePricingParams) (*PricingEntry, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
 	}
+	return insertPricingRow(ctx, s.db, p)
+}
 
+// insertPricingRow inserts on q (the pool or an open transaction) and
+// returns the stored row. An empty source defaults to manual.
+func insertPricingRow(ctx context.Context, q pricingQuerier, p CreatePricingParams) (*PricingEntry, error) {
 	source := p.Source
 	if source == "" {
-		source = "manual"
+		source = PricingSourceManual
 	}
 	if err := validatePricingSource(source); err != nil {
 		return nil, err
 	}
-
-	var entry PricingEntry
-	var buf pricingScanBuf
-	buf.entry = &entry
-	err := s.db.QueryRow(ctx, `
+	entry, err := scanPricingRow(q.QueryRow(ctx, `
 		INSERT INTO models_pricing (provider, model, input_per_m, output_per_m, cache_write_per_m, cache_read_per_m, source, source_ref, updated_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, ''))
 		RETURNING `+pricingReturningCols+`
-	`, p.Provider, p.Model, p.InputPerM, p.OutputPerM, p.CacheWritePerM, p.CacheReadPerM, source, p.SourceRef, p.UpdatedBy).Scan(buf.dest()...)
+	`, p.Provider, p.Model, p.InputPerM, p.OutputPerM, p.CacheWritePerM, p.CacheReadPerM, source, p.SourceRef, p.UpdatedBy))
 	if err != nil {
 		return nil, fmt.Errorf("create pricing: %w", err)
 	}
-	buf.finish()
-
-	return &entry, nil
+	return entry, nil
 }
 
 // pricingUpdateSets converts a partial update into SET column/value pairs,
@@ -142,7 +215,12 @@ func (s *Store) UpdatePricing(ctx context.Context, p UpdatePricingParams) (*Pric
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
 	}
+	return updatePricingRow(ctx, s.db, p)
+}
 
+// updatePricingRow applies the partial update on q (the pool or an open
+// transaction) and returns the stored row.
+func updatePricingRow(ctx context.Context, q pricingQuerier, p UpdatePricingParams) (*PricingEntry, error) {
 	cols, vals, err := pricingUpdateSets(p)
 	if err != nil {
 		return nil, err
@@ -158,15 +236,11 @@ func (s *Store) UpdatePricing(ctx context.Context, p UpdatePricingParams) (*Pric
 	query += fmt.Sprintf(" WHERE id = $%d RETURNING "+pricingReturningCols, len(cols)+1)
 	vals = append(vals, p.ID)
 
-	var entry PricingEntry
-	var buf pricingScanBuf
-	buf.entry = &entry
-	if err := s.db.QueryRow(ctx, query, vals...).Scan(buf.dest()...); err != nil {
+	entry, err := scanPricingRow(q.QueryRow(ctx, query, vals...))
+	if err != nil {
 		return nil, fmt.Errorf("update pricing: %w", err)
 	}
-	buf.finish()
-
-	return &entry, nil
+	return entry, nil
 }
 
 // DeletePricing permanently removes a pricing entry from models_pricing.
@@ -174,18 +248,22 @@ func (s *Store) DeletePricing(ctx context.Context, id int64) error {
 	if s.db == nil {
 		return fmt.Errorf("database not available")
 	}
+	_, err := removePricingRow(ctx, s.db, id)
+	return err
+}
 
-	result, err := s.db.Exec(ctx, "DELETE FROM models_pricing WHERE id = $1", id)
+// removePricingRow deletes on q and returns the removed revision: the row
+// comes back from the DELETE itself, never from a separate pre-read.
+func removePricingRow(ctx context.Context, q pricingQuerier, id int64) (*PricingEntry, error) {
+	entry, err := scanPricingRow(q.QueryRow(ctx,
+		`DELETE FROM models_pricing WHERE id = $1 RETURNING `+pricingReturningCols, id))
 	if err != nil {
-		return fmt.Errorf("delete pricing: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("pricing entry with id %d not found", id)
+		}
+		return nil, fmt.Errorf("delete pricing: %w", err)
 	}
-
-	rowsAffected := result.RowsAffected()
-	if rowsAffected == 0 {
-		return fmt.Errorf("pricing entry with id %d not found", id)
-	}
-
-	return nil
+	return entry, nil
 }
 
 // GetPricing returns a single pricing entry by id.
@@ -193,18 +271,12 @@ func (s *Store) GetPricing(ctx context.Context, id int64) (*PricingEntry, error)
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
 	}
-
-	var entry PricingEntry
-	var buf pricingScanBuf
-	buf.entry = &entry
-	err := s.db.QueryRow(ctx,
-		`SELECT `+pricingReturningCols+` FROM models_pricing WHERE id = $1`, id).Scan(buf.dest()...)
+	entry, err := scanPricingRow(s.db.QueryRow(ctx,
+		`SELECT `+pricingReturningCols+` FROM models_pricing WHERE id = $1`, id))
 	if err != nil {
 		return nil, fmt.Errorf("get pricing: %w", err)
 	}
-	buf.finish()
-
-	return &entry, nil
+	return entry, nil
 }
 
 // ListPricing returns pricing entries with optional filters.
@@ -256,21 +328,27 @@ func (s *Store) ListPricing(ctx context.Context, opts ListPricingOptions) ([]Pri
 const pricingReturningCols = `id, provider, model, input_per_m, output_per_m, cache_write_per_m, cache_read_per_m, source, source_ref, updated_by, effective_from, effective_to`
 
 type pricingScanBuf struct {
-	entry     *PricingEntry
-	sourceRef sql.NullString
-	updatedBy sql.NullString
+	entry      *PricingEntry
+	cacheWrite sql.NullFloat64
+	cacheRead  sql.NullFloat64
+	sourceRef  sql.NullString
+	updatedBy  sql.NullString
 }
 
 func (b *pricingScanBuf) dest() []any {
 	return []any{
 		&b.entry.ID, &b.entry.Provider, &b.entry.Model,
-		&b.entry.InputPerM, &b.entry.OutputPerM, &b.entry.CacheWritePerM, &b.entry.CacheReadPerM,
+		&b.entry.InputPerM, &b.entry.OutputPerM, &b.cacheWrite, &b.cacheRead,
 		&b.entry.Source, &b.sourceRef, &b.updatedBy,
 		&b.entry.EffectiveFrom, &b.entry.EffectiveTo,
 	}
 }
 
+// finish resolves the nullable columns. A NULL cache rate is "no cache
+// price": the serving pricer COALESCEs it to 0, so the row records what is
+// actually charged.
 func (b *pricingScanBuf) finish() {
+	b.entry.CacheWritePerM, b.entry.CacheReadPerM = b.cacheWrite.Float64, b.cacheRead.Float64
 	if b.sourceRef.Valid {
 		b.entry.SourceRef = b.sourceRef.String
 	}
@@ -279,74 +357,23 @@ func (b *pricingScanBuf) finish() {
 	}
 }
 
+// scanPricingRow reads one pricing row through any single-row scanner.
+func scanPricingRow(row pgx.Row) (*PricingEntry, error) {
+	var entry PricingEntry
+	var buf pricingScanBuf
+	buf.entry = &entry
+	if err := row.Scan(buf.dest()...); err != nil {
+		return nil, err
+	}
+	buf.finish()
+	return &entry, nil
+}
+
 func validatePricingSource(source string) error {
 	switch source {
-	case "manual", "catalog", "local_gpu", "seed":
+	case PricingSourceManual, PricingSourceCatalog, PricingSourceLocalGPU, PricingSourceSeed:
 		return nil
 	default:
 		return fmt.Errorf("pricing source %q is not allowed", source)
 	}
-}
-
-// maxPricingRateMicros is the largest rate the numeric(10,6) column holds:
-// 9999.999999 USD per million tokens.
-const maxPricingRateMicros = 9999999999
-
-// ValidatePricingRate checks one per-million-token rate against the
-// models_pricing column bounds: finite, non-negative, and within
-// numeric(10,6). field is the wire field name so the error can blame one
-// axis. Rates are compared in micro-USD: 9999.9999995 fails at the column
-// despite float rounding, but such values have no exact float64
-// representation and are accepted here as an unavoidable representation
-// corner.
-func ValidatePricingRate(field string, rate float64) error {
-	if math.IsNaN(rate) || math.IsInf(rate, 0) {
-		return fmt.Errorf("%s must be a finite number", field)
-	}
-	if math.Round(rate*1e6) < 0 {
-		return fmt.Errorf("%s must not be negative", field)
-	}
-	if math.Round(rate*1e6) > maxPricingRateMicros {
-		return fmt.Errorf("%s exceeds the numeric(10,6) column limit (max 9999.999999)", field)
-	}
-	return nil
-}
-
-// ValidatePricingRates validates every rate axis of a create payload.
-func ValidatePricingRates(p CreatePricingParams) error {
-	for _, r := range []struct {
-		field string
-		rate  float64
-	}{
-		{"input_per_m", p.InputPerM},
-		{"output_per_m", p.OutputPerM},
-		{"cache_write_per_m", p.CacheWritePerM},
-		{"cache_read_per_m", p.CacheReadPerM},
-	} {
-		if err := ValidatePricingRate(r.field, r.rate); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ValidatePricingUpdateRates validates the rate axes set by an update payload.
-// Unset (nil) axes are skipped.
-func ValidatePricingUpdateRates(p UpdatePricingParams) error {
-	for _, r := range []struct {
-		field string
-		rate  *float64
-	}{
-		{"input_per_m", p.InputPerM},
-		{"output_per_m", p.OutputPerM},
-		{"cache_write_per_m", p.CacheWritePerM},
-		{"cache_read_per_m", p.CacheReadPerM},
-	} {
-		if r.rate != nil {
-			if err := ValidatePricingRate(r.field, *r.rate); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

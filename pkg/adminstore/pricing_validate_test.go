@@ -1,15 +1,17 @@
 package adminstore
 
 import (
+	"encoding/json"
 	"math"
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// CUI-06-03: every rate axis is bounds-checked against the numeric(10,6)
-// column — finite, non-negative, and at most 9999.999999 per million tokens.
+// Every rate axis is bounds-checked against the numeric(10,6) column:
+// finite, non-negative and at most 9999.999999 per million tokens.
 
 func TestValidatePricingRate(t *testing.T) {
 	tests := []struct {
@@ -22,7 +24,9 @@ func TestValidatePricingRate(t *testing.T) {
 		{name: "typical rate is accepted", rate: 2.5},
 		{name: "column limit is accepted", rate: 9999.999999},
 		{name: "negative rate is rejected", rate: -0.5, wantErr: "must not be negative"},
+		{name: "negative below one micro-unit is rejected", rate: -0.0000001, wantErr: "must not be negative"},
 		{name: "overflowing rate is rejected", rate: 10000, wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "overflowing by a tenth of a micro-unit is rejected", rate: 9999.9999991, wantErr: "exceeds the numeric(10,6) column limit"},
 		{name: "far overflowing rate is rejected", rate: 1e12, wantErr: "exceeds the numeric(10,6) column limit"},
 		{name: "just over the limit is rejected", rate: 9999.9999996, wantErr: "exceeds the numeric(10,6) column limit"},
 		{name: "NaN is rejected", rate: math.NaN(), wantErr: "must be a finite number"},
@@ -107,5 +111,133 @@ func TestValidatePricingUpdateRates(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cache_write_per_m")
+	})
+}
+
+// Wire literals are checked as exact decimals: the column interval is
+// [0, 9999.999999] on the number the client wrote, before any rounding.
+func TestValidatePricingRateText(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		wantErr string // empty means accepted
+	}{
+		{name: "zero", text: "0"},
+		{name: "negative zero is zero", text: "-0"},
+		{name: "negative zero with fraction", text: "-0.0"},
+		{name: "zero times a huge exponent", text: "0e99999999999999999999"},
+		{name: "micro-unit", text: "0.000001"},
+		{name: "typical rate", text: "2.5"},
+		{name: "exponent notation", text: "1e3"},
+		{name: "exponent with plus and capital E", text: "1E+3"},
+		{name: "fraction with exponent", text: "2.5e0"},
+		{name: "trailing zeros beyond the limit", text: "9999.9999990000"},
+		{name: "column limit", text: "9999.999999"},
+		{name: "column limit written with leading zeros", text: "09999.999999"},
+		{name: "tiny positive value", text: "1e-9"},
+		{name: "tiny negative value", text: "-0.0000001", wantErr: "must not be negative"},
+		{name: "tiny negative value in exponent notation", text: "-1e-400", wantErr: "must not be negative"},
+		{name: "negative in exponent notation", text: "-0.5e1", wantErr: "must not be negative"},
+		{name: "a tenth of a micro-unit over the limit", text: "9999.9999991", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "excess invisible to float64", text: "9999.99999900000000001", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "trailing zero makes ten thousand", text: "10000.0", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "exponent notation over the limit", text: "1e4", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "huge value", text: "1e309", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "absurd exponent", text: "1e99999999999999999999", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "null", text: "null", wantErr: "must be a number"},
+		{name: "quoted number", text: `"1"`, wantErr: "must be a number"},
+		{name: "boolean", text: "true", wantErr: "must be a number"},
+		{name: "empty", text: "", wantErr: "must be a number"},
+		{name: "bare sign", text: "-", wantErr: "must be a number"},
+		{name: "dangling fraction", text: "1.", wantErr: "must be a number"},
+		{name: "dangling exponent", text: "1e", wantErr: "must be a number"},
+		{name: "two exponents", text: "1e1e1", wantErr: "must be a number"},
+		{name: "hexadecimal", text: "0x10", wantErr: "must be a number"},
+		{name: "plus sign is not JSON", text: "+1", wantErr: "must be a number"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidatePricingRateText("cache_read_per_m", tt.text)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cache_read_per_m", "the error must name the axis")
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// The expected verdict is derived independently from an exact rational
+// (big.Rat), never from the parser under test.
+func TestValidatePricingRateText_AgreesWithExactRational(t *testing.T) {
+	literals := []string{
+		"0", "-0", "1", "-1", "2.5", "0.5", "10", "100", "9999", "9999.999999",
+		"9999.999998", "9999.9999990", "9999.99999900", "9999.9999990000000000001",
+		"0.0000001", "-0.0000001", "0.0000004999999", "0.0000005", "0.0000005000001",
+		"1e3", "1e4", "1e-3", "9.99999999e3", "1e-9", "1e-400", "-1e-400", "-1e-401",
+		"123456789012345678901234567890", "0.123456789012345678901234567890",
+		"1e309", "-1e309", "3.14159", "2.718281828459045", "1e0", "1E0", "1e+0",
+		"25e-1", "250e-2", "025e-1", "9999999999e-6", "99999999991e-7", "9999999999e-7",
+	}
+	maxRat, ok := new(big.Rat).SetString("9999.999999")
+	require.True(t, ok)
+	for _, text := range literals {
+		t.Run(text, func(t *testing.T) {
+			want, ok := new(big.Rat).SetString(text)
+			require.True(t, ok, "oracle input must be an exact rational")
+			var wantErr string
+			switch {
+			case want.Sign() < 0:
+				wantErr = "must not be negative"
+			case want.Cmp(maxRat) > 0:
+				wantErr = "exceeds the numeric(10,6) column limit"
+			}
+			err := ValidatePricingRateText("input_per_m", text)
+			if wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), wantErr)
+		})
+	}
+}
+
+func TestParsePricingRate(t *testing.T) {
+	t.Run("omitted axis yields no value", func(t *testing.T) {
+		v, err := ParsePricingRate("input_per_m", nil)
+		require.NoError(t, err)
+		assert.Nil(t, v)
+	})
+	t.Run("literal converts to its float value", func(t *testing.T) {
+		v, err := ParsePricingRate("output_per_m", json.RawMessage(`2.5e0`))
+		require.NoError(t, err)
+		require.NotNil(t, v)
+		assert.InDelta(t, 2.5, *v, 0)
+	})
+	t.Run("column limit converts without excess", func(t *testing.T) {
+		v, err := ParsePricingRate("input_per_m", json.RawMessage(`9999.999999`))
+		require.NoError(t, err)
+		require.NotNil(t, v)
+		assert.LessOrEqual(t, *v, float64(9999.999999))
+		require.NoError(t, ValidatePricingRate("input_per_m", *v), "the converted value satisfies the float bounds")
+	})
+	t.Run("explicit null is refused", func(t *testing.T) {
+		v, err := ParsePricingRate("cache_read_per_m", json.RawMessage(`null`))
+		require.Error(t, err)
+		assert.Nil(t, v)
+		assert.Contains(t, err.Error(), "cache_read_per_m")
+	})
+	t.Run("quoted number is refused", func(t *testing.T) {
+		_, err := ParsePricingRate("input_per_m", json.RawMessage(`"1"`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "input_per_m")
+	})
+	t.Run("out-of-interval literal is refused", func(t *testing.T) {
+		_, err := ParsePricingRate("input_per_m", json.RawMessage(`-0.0000001`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "must not be negative")
 	})
 }

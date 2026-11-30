@@ -2806,13 +2806,14 @@ paths:
       x-permission: root
       responses: { "200": { description: Pricing entries } }
     post:
-      summary: 'Create a pricing entry. Rate axes are bounds-checked against the numeric(10,6) column: each must be finite, non-negative, and at most 9999.999999 per million tokens — violations return 400 naming the axis. This endpoint is the manual entry path: source is stamped manual and updated_by records the operator identity, both server-owned (client-supplied provenance is overridden). The write is journalled with the created row as the after-side snapshot (X-Audit-Reason header; a missing reason still journals)'
+      summary: 'Create a pricing entry. Each rate axis is checked as the exact decimal written on the wire and must lie in [0, 9999.999999], the numeric(10,6) column limit; exponent notation is accepted, an omitted axis defaults to 0 and an explicit null is refused. This is the manual entry path: source is stamped manual unless the operator-owned local_gpu class is requested, source_ref is stamped with the admin origin (internal:admin-api) and updated_by with the operator identity, all server-owned; client-supplied source_ref and updated_by are ignored. The write is journalled with the created row as the after-side snapshot (X-Audit-Reason header; a missing reason still journals)'
       operationId: createPricing
       x-permission: root
       responses:
         "201": { description: Entry created }
-        "400": { description: Missing provider/model, malformed JSON body, or a rate axis negative/NaN/over 9999.999999 — the error names the axis }
-        "500": { description: Store failure — nothing was written }
+        "400": { description: "Missing provider/model, malformed JSON body, a rate axis that is null or not a number, or a rate axis outside [0, 9999.999999]; the error names the axis and nothing is written" }
+        "500": { description: "Store or journal failure. The row and its journal entry are one transaction and are not committed without each other; a failure after the commit was sent (lost connection) is ambiguous, so read the entry back before retrying" }
+        "501": { description: "Journaled pricing writes are not available on this store; nothing is written" }
   /api/pricing/import:
     post:
       summary: Import catalog pricing with mappings
@@ -2821,27 +2822,27 @@ paths:
       responses: { "200": { description: Import result } }
   /api/pricing/{id}:
     put:
-      summary: 'Update a pricing entry. Set rate axes are bounds-checked like create (finite, non-negative, at most 9999.999999 per million tokens). The pre-update row is read first and journalled alongside the post-update row (symmetric before/after snapshots, X-Audit-Reason header; a missing reason still journals), and updated_by is stamped with the operator identity'
+      summary: 'Update a pricing entry (partial update). Set rate axes are checked like create. A body with no editable field (a rate axis or effective_to) is a 400 and is never applied as a provenance-only write. Provenance in the body (source, source_ref, updated_by) is ignored: the edited row keeps the local_gpu class or becomes manual, so a correction of catalog or seed data is an operator override the catalog machinery does not replace; source_ref is stamped with the admin origin and updated_by with the operator. The edit is journalled with before/after snapshots, the before side read under the row lock (X-Audit-Reason header; a missing reason still journals)'
       operationId: updatePricing
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Entry updated }
-        "400": { description: Malformed id or JSON body, or a set rate axis negative/NaN/over 9999.999999 — the error names the axis }
-        "500": { description: Store failure (including row not found) — nothing was written }
-        "501": { description: Pricing read capability not wired on the store — the update is refused rather than journalled without its before side }
+        "400": { description: "Malformed id or JSON body, a rate axis that is null, not a number or outside [0, 9999.999999] (the error names the axis), or no editable field (no fields to update); nothing is written" }
+        "500": { description: "Store or journal failure, including an unknown row. The edit and its journal entry are one transaction and are not committed without each other; a failure after the commit was sent (lost connection) is ambiguous, so read the entry back before retrying" }
+        "501": { description: "Journaled pricing writes are not available on this store; the update is refused rather than applied without its journal" }
     delete:
-      summary: 'Delete a pricing entry. The removed row is journalled as the before-side snapshot (X-Audit-Reason header; a missing reason still journals); a delete has no after side'
+      summary: 'Delete a pricing entry. The removed row is journalled as the before-side snapshot in the same transaction, read from the DELETE itself (X-Audit-Reason header; a missing reason still journals); a delete has no after side'
       operationId: deletePricing
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
         "204": { description: Entry deleted (no content) }
-        "400": { description: Malformed id }
-        "500": { description: Store failure (including row not found) — nothing was deleted }
-        "501": { description: Pricing read capability not wired on the store }
+        "400": { description: "Malformed id" }
+        "500": { description: "Store or journal failure, including an unknown row. The delete and its journal entry are one transaction and are not committed without each other; a failure after the commit was sent (lost connection) is ambiguous, so read the entry back before retrying" }
+        "501": { description: "Journaled pricing writes are not available on this store; nothing is deleted" }
   /api/pricing/export.csv:
     get:
       summary: Export pricing as CSV
