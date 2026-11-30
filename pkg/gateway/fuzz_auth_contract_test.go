@@ -1,23 +1,7 @@
 package cli
 
-// FuzzAuthContract is a bounded, seed-mode contract target for the gateway
-// auth surface (auth.go + auth_jwt.go). Scenario selection is by mode token
-// (the established bounded-fuzz idiom in this package): the seed corpus
-// carries every token, so seed replay is fully hermetic and deterministic,
-// and live fuzzing of an unknown token skips immediately so no scenario can
-// fan out. The deterministic seed replay is the whole product of this
-// target; it claims no generated behavioral variation.
-//
-// The scenarios pin the auth contract end to end: static-key modes
-// (strict/header/default), resolver-driven identities (agent/user/session),
-// org isolation, spoof hygiene, the key-expired wire envelope, the JWT
-// fork (form/alg/claims/JWKS error mapping, label sources, metric
-// emission), and the JWKS cache lifecycle (single-flight, TTL refresh,
-// stale serve, fetch failure modes). Oracles state expected values as
-// wire-contract literals (reason strings, metric series, envelope codes),
-// not as the production constants under test, so a reason rename fails the
-// contract instead of following it. No real credentials are used; fixtures
-// are local to this file.
+// FuzzAuthContract selects each auth scenario by a fixed seed token; unknown
+// generated tokens skip, so the seed replay is the target's whole product.
 
 import (
 	"context"
@@ -33,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -130,17 +115,22 @@ var authcScenarios = map[string]func(*testing.T){
 
 // FuzzAuthContract replays the seed corpus; unknown fuzz-generated tokens
 // skip immediately (bounded live fuzzing). The registry pre-check fails the
-// run if a mode token loses its scenario or a scenario loses its mode
-// token, so every seed always replays.
+// run on a mode token without a scenario, a scenario without a mode token,
+// or a mode token registered twice, so every seed always replays.
 func FuzzAuthContract(f *testing.F) {
-	if len(authcScenarios) != len(authcModes) {
-		f.Fatalf("scenario registry drift: %d mode tokens vs %d scenario entries",
-			len(authcModes), len(authcScenarios))
-	}
+	seen := map[string]bool{}
 	for _, mode := range authcModes {
 		if _, ok := authcScenarios[mode]; !ok {
 			f.Fatalf("registered mode %q has no scenario body", mode)
 		}
+		if seen[mode] {
+			f.Fatalf("mode token %q is registered twice", mode)
+		}
+		seen[mode] = true
+	}
+	if len(seen) != len(authcScenarios) {
+		f.Fatalf("scenario registry drift: %d distinct mode tokens vs %d scenario entries",
+			len(seen), len(authcScenarios))
 	}
 	for _, mode := range authcModes {
 		f.Add(mode)
@@ -209,37 +199,46 @@ func authcReq(t *testing.T, mw *AuthMiddleware, setup func(*http.Request)) (*aut
 	return cap, rec
 }
 
-// authcAssertIdentity pins the downstream identity exactly: every trusted
-// header in want must carry exactly that single value; every trusted
-// header absent from want must be gone entirely (not just different from
-// the planted spoof — multi-value smuggling dies here too). The forwarded
-// request must never carry the raw x-api-key credential.
 // authcAssertIdentity pins the identity headers the downstream handler
-// sees: each wanted header exactly once with the exact value; every other
-// trusted header carries no identity — absent, or set to an empty value by
-// the middleware (agent principals have no api key id) — and never a
-// multi-value survivor of the spoof. x-api-key is always stripped.
+// sees. A wanted header carries exactly one value, the expected one — an
+// expected empty value is the middleware's set-but-empty form (an agent
+// principal has no api key id). Every other trusted header must be absent,
+// never set-but-empty and never a multi-value survivor of the spoof.
 func authcAssertIdentity(t *testing.T, h http.Header, want map[string]string) {
 	t.Helper()
 	for _, name := range authcTrustedHeaders {
-		values := h.Values(name)
 		exp, wanted := want[name]
+		values := h.Values(name)
 		switch {
-		case !wanted:
-			if len(values) == 1 && values[0] == "" {
-				continue // set-but-empty carries no identity either
-			}
-			if len(values) != 0 {
-				t.Errorf("%s = %v, want the header to carry no identity", name, values)
-			}
-		case len(values) != 1:
-			t.Errorf("%s = %v, want exactly one value %q", name, values, exp)
-		case values[0] != exp:
+		case !wanted && len(values) != 0:
+			t.Errorf("%s = %q, want the header absent", name, values)
+		case wanted && len(values) != 1:
+			t.Errorf("%s = %q, want exactly one value %q", name, values, exp)
+		case wanted && values[0] != exp:
 			t.Errorf("%s = %q, want exactly %q", name, values[0], exp)
 		}
 	}
-	if got := h.Get("x-api-key"); got != "" {
-		t.Errorf("x-api-key must always be removed before forwarding, got %q", got)
+	// Header.Get reads the first value only, so absence is a zero-value
+	// list, not an empty string: ["", leaked] must fail here.
+	if vals := h.Values("x-api-key"); len(vals) != 0 {
+		t.Errorf("x-api-key must be absent before forwarding, got %q", vals)
+	}
+}
+
+// authcAssertNoCredential fails when any header other than Authorization
+// carries part of the presented credential: the x-api-key conversion moves
+// the key into Authorization and nowhere else.
+func authcAssertNoCredential(t *testing.T, h http.Header, credential string) {
+	t.Helper()
+	for name, values := range h {
+		if strings.EqualFold(name, "Authorization") {
+			continue
+		}
+		for _, v := range values {
+			if strings.Contains(v, credential) {
+				t.Errorf("%s carries the presented credential: %q", name, v)
+			}
+		}
 	}
 }
 
@@ -534,28 +533,33 @@ func authcExpiredResolver() *auth.Resolver {
 }
 
 // authcExecStore is a LastUsedStore double whose Exec parks on release
-// until the test closes it: the request under test must complete while the
-// UPDATE is still pending, proving usage tracking never blocks the request
-// path. Every statement and its batched key ids are recorded verbatim.
+// until the test lets it through: the request under test must complete
+// while the UPDATE is still pending, proving usage tracking never blocks
+// the request path. Each Exec signals its entry; statements and batched key
+// ids are recorded verbatim once released.
 type authcExecStore struct {
 	mu      sync.Mutex
 	sqls    []string
 	ids     [][]string
+	entered chan struct{}
 	release chan struct{}
-	written chan struct{}
+	letGo   func()
+}
+
+func authcNewExecStore() *authcExecStore {
+	s := &authcExecStore{entered: make(chan struct{}, 8), release: make(chan struct{})}
+	s.letGo = sync.OnceFunc(func() { close(s.release) })
+	return s
 }
 
 func (s *authcExecStore) Exec(_ context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
+	s.entered <- struct{}{}
 	<-s.release
 	ids, _ := args[0].([]string)
 	s.mu.Lock()
 	s.sqls = append(s.sqls, sql)
 	s.ids = append(s.ids, append([]string(nil), ids...))
 	s.mu.Unlock()
-	select {
-	case s.written <- struct{}{}:
-	default:
-	}
 	return pgconn.CommandTag{}, nil
 }
 
@@ -575,15 +579,6 @@ func (s *authcExecStore) batches() [][]string {
 
 // --- scripted JWKS double --------------------------------------------------------
 
-// authcOnceGate returns a handler gate plus an idempotent close, safe to
-// call inline and again from a test cleanup if the test fails before the
-// release point.
-func authcOnceGate() (chan struct{}, func()) {
-	gate := make(chan struct{})
-	var once sync.Once
-	return gate, func() { once.Do(func() { close(gate) }) }
-}
-
 // authcFailingTransport fails every request at the transport level, so a
 // client.Do failure path does not depend on a closed ephemeral port
 // staying unused.
@@ -593,23 +588,48 @@ func (authcFailingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("authc: transport dead")
 }
 
+// authcJWKSGate parks one scripted fetch at the transport until release and
+// signals that fetch's arrival on entered, so a test never mistakes an
+// earlier ungated fetch (the cache prime) for the gated one.
+type authcJWKSGate struct {
+	entered     chan struct{}
+	release     chan struct{}
+	releaseOnce func()
+}
+
+func authcNewGate() *authcJWKSGate {
+	g := &authcJWKSGate{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	g.releaseOnce = sync.OnceFunc(func() { close(g.release) })
+	return g
+}
+
+// enter reports the gated fetch, then parks until release.
+func (g *authcJWKSGate) enter() {
+	g.entered <- struct{}{}
+	<-g.release
+}
+
 // authcJWKSOutcome scripts one JWKS response: HTTP status, body and an
-// optional gate the handler parks on until the test closes it.
+// optional gate the fetch parks on until release.
 type authcJWKSOutcome struct {
 	status int
 	body   string
-	gate   chan struct{}
+	gate   *authcJWKSGate
 }
 
-// authcScriptedJWKS serves outcomes in order (the last one repeats), counts
-// fetches and signals every handler entry so the test can pin interleavings.
+// authcJWKSURL is never resolved: the scripted double is an in-process
+// transport. With no sockets, a gated fetch parks on a channel and a
+// synctest bubble can join every refresh worker before state is inspected.
+const authcJWKSURL = "http://authc.invalid/jwks"
+
+// authcScriptedJWKS serves outcomes in order (the last one repeats) and is
+// installed as a JWKS cache's transport. Every fetch is counted before it
+// parks, so the count includes an in-flight one.
 type authcScriptedJWKS struct {
-	srv      *httptest.Server
 	mu       sync.Mutex
 	outcomes []authcJWKSOutcome
-	i        int
+	next     int
 	fetches  int
-	entered  chan struct{}
 }
 
 func authcNewScriptedJWKS(t *testing.T, outcomes ...authcJWKSOutcome) *authcScriptedJWKS {
@@ -617,40 +637,53 @@ func authcNewScriptedJWKS(t *testing.T, outcomes ...authcJWKSOutcome) *authcScri
 	if len(outcomes) == 0 {
 		t.Fatal("authcScriptedJWKS needs at least one outcome")
 	}
-	s := &authcScriptedJWKS{outcomes: outcomes, entered: make(chan struct{}, 8)}
-	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		o := s.outcomes[len(s.outcomes)-1]
-		if s.i < len(s.outcomes) {
-			o = s.outcomes[s.i]
-			s.i++
-		}
-		s.fetches++
-		s.mu.Unlock()
-		select {
-		case s.entered <- struct{}{}:
-		default:
-		}
+	for _, o := range outcomes {
 		if o.gate != nil {
-			<-o.gate
+			t.Cleanup(o.gate.releaseOnce) // a failure before the release point must not strand the parked fetch
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(o.status)
-		_, _ = io.WriteString(w, o.body)
-	}))
-	t.Cleanup(s.srv.Close)
-	return s
+	}
+	return &authcScriptedJWKS{outcomes: outcomes}
 }
 
-func (s *authcScriptedJWKS) url() string { return s.srv.URL }
-func (s *authcScriptedJWKS) count() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.fetches }
-func (s *authcScriptedJWKS) waitEntered(t *testing.T) {
-	t.Helper()
-	select {
-	case <-s.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("gated fetch never reached the scripted JWKS endpoint")
+// RoundTrip serves the next outcome; a gated one parks after it was counted.
+func (s *authcScriptedJWKS) RoundTrip(req *http.Request) (*http.Response, error) {
+	o := s.take()
+	if o.gate != nil {
+		o.gate.enter()
 	}
+	return &http.Response{
+		StatusCode: o.status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(o.body)),
+		Request:    req,
+	}, nil
+}
+
+func (s *authcScriptedJWKS) take() authcJWKSOutcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.outcomes[len(s.outcomes)-1]
+	if s.next < len(s.outcomes) {
+		o = s.outcomes[s.next]
+		s.next++
+	}
+	s.fetches++
+	return o
+}
+
+// cache returns a JWKS cache whose fetches this double serves, with a
+// deterministic refresh deadline (zero jitter).
+func (s *authcScriptedJWKS) cache() *jwksCache {
+	c := newJWKSCache(authcJWKSURL, fuzzDiscardLogger())
+	c.client.Transport = s
+	c.jitter = func(int) int { return 0 }
+	return c
+}
+
+func (s *authcScriptedJWKS) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fetches
 }
 
 func authcJWKSBody(t *testing.T, keys ...jose.JSONWebKey) string {
@@ -681,19 +714,92 @@ func authcUnsignedToken(t *testing.T, kid string) string {
 	return authcAlgToken(t, "RS256", kid)
 }
 
-// authcWaitRefreshDone waits for a scheduled background refresh to finish
-// (refreshRunning flips back to false; the failure branch completes before
-// the deferred store).
-func authcWaitRefreshDone(t *testing.T, c *jwksCache) {
+// --- deterministic refresh oracles ------------------------------------------------
+//
+// Gated scenarios run in a synctest.Test bubble with the in-process JWKS
+// double: synctest.Wait joins every worker — one a broken single-flight guard
+// queued on fetchMu included — before count and state are inspected. A lookup
+// runs in its own goroutine, so one that blocked on the refresh parks there
+// and fails an assertion instead of hanging the bubble.
+
+// authcKeysResult is one cache lookup's outcome.
+type authcKeysResult struct {
+	ks  []jose.JSONWebKey
+	err error
+}
+
+// authcStartLookup runs keys() off the test goroutine; the result channel is
+// buffered, so the goroutine always exits.
+func authcStartLookup(ctx context.Context, c *jwksCache, kid string) <-chan authcKeysResult {
+	ch := make(chan authcKeysResult, 1)
+	go func() {
+		ks, err := c.keys(ctx, kid)
+		ch <- authcKeysResult{ks: ks, err: err}
+	}()
+	return ch
+}
+
+// authcAgePastRefresh advances the bubble's clock beyond the refresh
+// deadline while the set stays within max-stale.
+func authcAgePastRefresh() {
+	time.Sleep(jwtJWKSTTL + time.Second)
+}
+
+// authcAssertRefreshParked runs once the bubble settled after a due lookup:
+// the gated refresh must have signalled its arrival and hold refreshRunning.
+func authcAssertRefreshParked(t *testing.T, gate *authcJWKSGate, c *jwksCache) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if !c.refreshRunning.Load() {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
+	select {
+	case <-gate.entered:
+	default:
+		t.Fatal("the due lookup did not start a background refresh")
 	}
-	t.Fatal("background refresh did not finish within the deadline")
+	if !c.refreshRunning.Load() {
+		t.Fatal("the parked refresh must hold refreshRunning")
+	}
+}
+
+// authcAssertLookupAnswered requires the lookup to have answered with kid
+// already: with its goroutine settled, an empty result channel means the
+// lookup is blocked inside the refresh it scheduled.
+func authcAssertLookupAnswered(t *testing.T, res <-chan authcKeysResult, kid string) {
+	t.Helper()
+	select {
+	case r := <-res:
+		if r.err != nil || len(r.ks) != 1 || r.ks[0].KeyID != kid {
+			t.Fatalf("lookup during the parked refresh = %d keys, err %v, want exactly %s", len(r.ks), r.err, kid)
+		}
+	default:
+		t.Fatal("the due lookup blocked on the background refresh")
+	}
+}
+
+// authcAssertCachedKeys fails unless a synchronous lookup answered exactly kid.
+func authcAssertCachedKeys(t *testing.T, ks []jose.JSONWebKey, err error, kid string) {
+	t.Helper()
+	if err != nil || len(ks) != 1 || ks[0].KeyID != kid {
+		t.Fatalf("lookup = %d keys, err %v, want exactly %s", len(ks), err, kid)
+	}
+}
+
+// authcReleaseAndJoin lets the gated fetch through and joins every worker:
+// afterwards no refresh goroutine is running or queued on fetchMu, so a
+// duplicate worker's fetch is already counted.
+func authcReleaseAndJoin(gate *authcJWKSGate) {
+	gate.releaseOnce()
+	synctest.Wait()
+}
+
+// authcAssertInstalled pins the installed key set to exactly the want kid.
+func authcAssertInstalled(t *testing.T, c *jwksCache, want string) {
+	t.Helper()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	kids := []string{}
+	for _, k := range c.set.Keys {
+		kids = append(kids, k.KeyID)
+	}
+	assert.ElementsMatch(t, []string{want}, kids, "installed JWKS kids after the refresh")
 }
 
 // --- auth.go scenarios -----------------------------------------------------------
@@ -754,9 +860,8 @@ func authcScenarioHeaderStatic(t *testing.T) {
 	if got := cap2.header.Get("Authorization"); got != "Bearer sk-live-1" {
 		t.Errorf("Authorization after x-api-key conversion = %q", got)
 	}
-	if got := cap2.header.Get("x-api-key"); got != "" {
-		t.Errorf("x-api-key leaked upstream: %q", got)
-	}
+	authcAssertIdentity(t, cap2.header, nil)
+	authcAssertNoCredential(t, cap2.header, "sk-live-1")
 }
 
 // authcScenarioHeaderFallback: header mode accepts the fallback key when
@@ -797,7 +902,7 @@ func authcScenarioDefaultFallback(t *testing.T) {
 
 // authcScenarioAgentIdentity: a resolved agent principal is propagated as
 // X-Agent-Id with the org; every other trusted header is gone; the
-// principal and its empty locked label set are exact.
+// principal and its empty label set are exact.
 func authcScenarioAgentIdentity(t *testing.T) {
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
@@ -805,9 +910,12 @@ func authcScenarioAgentIdentity(t *testing.T) {
 		authcSpoof(r)
 	})
 	authcAssertPass(t, "agent identity", cap, rec)
+	// An agent has no api_keys row, so the middleware sets the key id empty;
+	// that one set-but-empty header is the contract, not a leak.
 	authcAssertIdentity(t, cap.header, map[string]string{
-		"X-Agent-Id": "agt-77",
-		"X-Org-Id":   "org-agent-9",
+		"X-Agent-Id":   "agt-77",
+		"X-Org-Id":     "org-agent-9",
+		"X-API-Key-Id": "",
 	})
 	if !cap.hasP || cap.principal.AgentID != "agt-77" || cap.principal.APIKeyID != "" {
 		t.Fatalf("agent principal = %+v", cap.principal)
@@ -1028,51 +1136,68 @@ func authcScenarioGwAdapterFunc(t *testing.T) {
 }
 
 // authcScenarioLastUsedTracker: a resolved personal key records
-// api_keys.last_used_at off the request path. The worker's UPDATE is gated
+// api_keys.last_used_at off the request path. The worker's UPDATE is parked
 // at the store: the request must answer 200 while the write is still
-// pending, and after release exactly one flush lands carrying the
-// resolved key id and the api_keys.last_used_at UPDATE statement.
+// pending, and after release and a joined Close exactly one flush has
+// landed — the resolved key id in the api_keys.last_used_at UPDATE.
 func authcScenarioLastUsedTracker(t *testing.T) {
-	store := &authcExecStore{
-		release: make(chan struct{}),
-		written: make(chan struct{}, 4),
-	}
-	closeRelease := sync.OnceFunc(func() { close(store.release) })
+	synctest.Test(t, func(t *testing.T) {
+		store := authcNewExecStore()
+		tracker := auth.NewLastUsedTracker(context.Background(), store, 128, 1, time.Minute)
+		// Cleanup runs last-in first-out: the store releases the parked UPDATE
+		// and the bubble settles (an in-flight request finishes before the
+		// tracker stops accepting samples), then Close joins the workers —
+		// also when an assertion below failed first.
+		t.Cleanup(tracker.Close)
+		t.Cleanup(func() {
+			store.letGo()
+			synctest.Wait()
+		})
+		mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
+		mw.SetLastUsedTracker(tracker)
 
-	// Defer order matters — release runs before tracker.Close (LIFO), so a
-	// failure between request and release cannot hang the worker drain.
-	tracker := auth.NewLastUsedTracker(context.Background(), store, 128, 1, time.Minute)
-	defer tracker.Close()
-	defer closeRelease()
-	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
-	mw.SetLastUsedTracker(tracker)
+		type served struct {
+			cap *authcCapture
+			rec *httptest.ResponseRecorder
+		}
+		done := make(chan served, 1)
+		go func() {
+			cap, rec := authcReq(t, mw, func(r *http.Request) {
+				r.Header.Set("Authorization", "Bearer "+authcUserToken)
+				authcSpoof(r)
+			})
+			done <- served{cap: cap, rec: rec}
+		}()
+		synctest.Wait() // the worker parks inside Exec; the request must have answered by now
+		var got served
+		select {
+		case got = <-done:
+		default:
+			t.Fatal("the request blocked on the pending last_used_at write")
+		}
+		authcAssertPass(t, "last-used request", got.cap, got.rec)
+		authcAssertIdentity(t, got.cap.header, map[string]string{
+			"X-Org-Id":     "org-user-7",
+			"X-API-Key-Id": "key-11",
+			"X-User-Id":    "usr-9001",
+		})
+		// The worker is inside Exec with the UPDATE still parked: usage
+		// tracking never blocks the request path.
+		if n := len(store.entered); n != 1 {
+			t.Fatalf("Exec calls in flight = %d, want exactly the one parked UPDATE", n)
+		}
+		if n := len(store.statements()); n != 0 {
+			t.Fatalf("statements recorded before release = %d, want 0", n)
+		}
 
-	cap, rec := authcReq(t, mw, func(r *http.Request) {
-		r.Header.Set("Authorization", "Bearer "+authcUserToken)
-		authcSpoof(r)
+		store.letGo()
+		tracker.Close()             // idempotent; every worker has exited once it returns
+		synctest.Sleep(time.Second) // settle: a write deferred past a worker's exit lands before the log is read
+		assert.Equal(t, []string{"UPDATE api_keys SET last_used_at = now() WHERE id = ANY($1)"},
+			store.statements(), "the tracker must write the api_keys.last_used_at UPDATE")
+		assert.Equal(t, [][]string{{"key-11"}}, store.batches(),
+			"the resolved key id must flush exactly once, in one batch")
 	})
-	authcAssertPass(t, "last-used request", cap, rec)
-	authcAssertIdentity(t, cap.header, map[string]string{
-		"X-Org-Id":     "org-user-7",
-		"X-API-Key-Id": "key-11",
-		"X-User-Id":    "usr-9001",
-	})
-	// Gated write (or not yet dequeued) while the request already answered:
-	// usage tracking never blocks the request path.
-	if n := len(store.statements()); n != 0 {
-		t.Fatalf("statements recorded before release = %d, want 0", n)
-	}
-
-	closeRelease() // let the worker's UPDATE complete
-	select {
-	case <-store.written:
-	case <-time.After(5 * time.Second):
-		t.Fatal("last_used_at write never flushed after release")
-	}
-	assert.Equal(t, []string{"UPDATE api_keys SET last_used_at = now() WHERE id = ANY($1)"},
-		store.statements(), "the tracker must write the api_keys.last_used_at UPDATE")
-	assert.Equal(t, [][]string{{"key-11"}}, store.batches(),
-		"the resolved key id must flush exactly once, in one batch")
 }
 
 // authcScenarioLowercaseBearer: a lowercase bearer scheme is accepted
@@ -1239,7 +1364,8 @@ func authcScenarioNextRefresh(t *testing.T) {
 	t0 := time.Unix(1700000000, 0).UTC()
 
 	c.jitter = nil
-	assert.Equal(t, t0.Add(jwtJWKSTTL), c.nextRefresh(t0), "nil jitter must fall back to the bare TTL")
+	c.ttl = 7 * time.Minute // fixture TTL: the expectation must not follow the production default
+	assert.Equal(t, t0.Add(7*time.Minute), c.nextRefresh(t0), "nil jitter must fall back to the bare TTL")
 
 	c.jitter = func(int) int { return 7 }
 	c.ttl = 0
@@ -1260,50 +1386,28 @@ func authcScenarioNextRefresh(t *testing.T) {
 	assert.Equal(t, t0.Add(107*time.Nanosecond), c.nextRefresh(t0), "positive budget must add the injected jitter")
 }
 
-// authcScenarioStaleRotationWindow: pins the concurrent-rotation window the
-// stale-serve arms exist for. scheduleRefresh releases fetchMu BEFORE
-// c.store (the store needs only c.mu), so a freshly fetched set can land
-// while another fetcher still holds fetchMu; that fetcher's inline fetch
-// fails and its post-failure peek sees the live rotated set — serving
-// stale instead of failing closed. The scripted gate makes the
-// interleaving deterministic.
+// authcScenarioStaleRotationWindow: scheduleRefresh releases fetchMu before
+// c.store, so a rotated set can land while another fetcher still holds
+// fetchMu; that fetcher's inline fetch then fails and its post-failure peek
+// serves the rotated set instead of failing closed.
 func authcScenarioStaleRotationWindow(t *testing.T) {
 	kx := mustRSAJWK(t, "kx")
-	gate, closeGate := authcOnceGate()
-	t.Cleanup(closeGate)
-	out := authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}", gate: gate}
-	srv := authcNewScriptedJWKS(t, out)
-	c := newJWKSCache(srv.url(), fuzzDiscardLogger())
+	synctest.Test(t, func(t *testing.T) {
+		gate := authcNewGate()
+		srv := authcNewScriptedJWKS(t, authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}", gate: gate})
+		c := srv.cache()
 
-	type keysResult struct {
-		ks  []jose.JSONWebKey
-		err error
-	}
-	ch := make(chan keysResult, 1)
-	go func() {
-		ks, err := c.keys(context.Background(), "kx")
-		ch <- keysResult{ks: ks, err: err}
-	}()
+		res := authcStartLookup(context.Background(), c, "kx")
+		synctest.Wait()                                               // the fetcher is parked inside the gated fetch, holding fetchMu
+		c.store(&jose.JSONWebKeySet{Keys: []jose.JSONWebKey{kx.pub}}) // the rotation lands
+		authcReleaseAndJoin(gate)                                     // the inline fetch now fails with 500
 
-	srv.waitEntered(t)                                            // fetcher parked inside the gated fetch, holding fetchMu
-	c.store(&jose.JSONWebKeySet{Keys: []jose.JSONWebKey{kx.pub}}) // the rotation lands
-	closeGate()                                                   // the inline fetch now fails with 500
-
-	var res keysResult
-	select {
-	case res = <-ch:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stale-serve lookup never finished")
-	}
-	if res.err != nil {
-		t.Fatalf("stale serve after concurrent rotation: %v", res.err)
-	}
-	if len(res.ks) != 1 || res.ks[0].KeyID != "kx" {
-		t.Fatalf("stale serve keys = %+v, want exactly the rotated-in kx", res.ks)
-	}
-	if got := srv.count(); got != 1 {
-		t.Fatalf("fetches = %d, want exactly the one (failed) inline fetch", got)
-	}
+		r := <-res // the lookup goroutine exited in the join above
+		authcAssertCachedKeys(t, r.ks, r.err, "kx")
+		if got := srv.count(); got != 1 {
+			t.Fatalf("fetches = %d, want exactly the one (failed) inline fetch", got)
+		}
+	})
 }
 
 // authcScenarioSingleFlight: scheduleRefresh is single-flight. With a real
@@ -1313,56 +1417,45 @@ func authcScenarioStaleRotationWindow(t *testing.T) {
 // after release exactly one refresh happened and the distinct rotated
 // key is installed in place of the old one.
 func authcScenarioSingleFlight(t *testing.T) {
-	kold := mustRSAJWK(t, "kold")
-	krot := mustRSAJWK(t, "krot")
-	gate, closeGate := authcOnceGate()
-	t.Cleanup(closeGate)
-	srv := authcNewScriptedJWKS(t,
-		authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, kold.pub)},             // prime
-		authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, krot.pub), gate: gate}, // the gated refresh
-	)
-	c := newJWKSCache(srv.url(), fuzzDiscardLogger())
-	ctx := context.Background()
+	kold, krot, kdup := mustRSAJWK(t, "kold"), mustRSAJWK(t, "krot"), mustRSAJWK(t, "kdup")
+	synctest.Test(t, func(t *testing.T) {
+		gate := authcNewGate()
+		srv := authcNewScriptedJWKS(t,
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, kold.pub)},             // prime
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, krot.pub), gate: gate}, // the gated refresh
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, kdup.pub)},             // only a duplicate worker ever fetches this
+		)
+		c := srv.cache()
+		ctx := context.Background()
 
-	if err := c.refreshSync(ctx); err != nil {
-		t.Fatalf("prime cache: %v", err)
-	}
-	// Age the refresh deadline into the past while keeping the set live.
-	c.mu.Lock()
-	c.refreshDue = time.Now().Add(-time.Minute)
-	c.mu.Unlock()
+		if err := c.refreshSync(ctx); err != nil {
+			t.Fatalf("prime cache: %v", err)
+		}
+		authcAgePastRefresh()
 
-	// The due lookup must return the cached key immediately, before the
-	// background refresh it schedules finishes (that refresh is parked at
-	// the server).
-	ks, err := c.keys(ctx, "kold")
-	if err != nil {
-		t.Fatalf("cached lookup during refresh: %v", err)
-	}
-	if len(ks) != 1 || ks[0].KeyID != "kold" {
-		t.Fatalf("cached keys during refresh = %+v, want exactly the stale kold", ks)
-	}
-	srv.waitEntered(t) // the scheduled refresh is genuinely parked in-flight
-	if !c.refreshRunning.Load() {
-		t.Fatal("gated refresh must hold refreshRunning while parked")
-	}
+		// The due lookup must answer from the cache while the refresh it
+		// schedules is parked in flight.
+		res := authcStartLookup(ctx, c, "kold")
+		synctest.Wait()
+		authcAssertLookupAnswered(t, res, "kold")
+		authcAssertRefreshParked(t, gate, c)
+		if got := srv.count(); got != 2 {
+			t.Fatalf("fetches = %d, want prime + the one parked refresh", got)
+		}
 
-	// A duplicate schedule attempt races the real in-flight refresh: the
-	// CAS must fail, spawning no second fetch and touching no flag.
-	c.scheduleRefresh(ctx)
+		// A duplicate schedule attempt races the real in-flight refresh: the
+		// CAS must fail, spawning no second fetch and touching no flag.
+		c.scheduleRefresh(ctx)
 
-	closeGate() // release: exactly one refresh completes
-	authcWaitRefreshDone(t, c)
-	if got := srv.count(); got != 2 {
-		t.Fatalf("fetches = %d, want prime + exactly one background refresh", got)
-	}
-	c.mu.RLock()
-	haveRot := len(c.set.Key("krot"))
-	haveOld := len(c.set.Key("kold"))
-	c.mu.RUnlock()
-	if haveRot != 1 || haveOld != 0 {
-		t.Fatalf("installed set after refresh: krot=%d kold=%d, want the distinct rotated key only", haveRot, haveOld)
-	}
+		authcReleaseAndJoin(gate)
+		if got := srv.count(); got != 2 {
+			t.Fatalf("fetches = %d, want prime + exactly one background refresh", got)
+		}
+		if c.refreshRunning.Load() {
+			t.Fatal("refreshRunning must be clear once the refresh finished")
+		}
+		authcAssertInstalled(t, c, "krot")
+	})
 }
 
 // authcScenarioBgRefreshFailure: a failing background refresh logs (non-nil
@@ -1370,34 +1463,34 @@ func authcScenarioSingleFlight(t *testing.T) {
 // resets the running flag.
 func authcScenarioBgRefreshFailure(t *testing.T) {
 	kold := mustRSAJWK(t, "kold")
-	srv := authcNewScriptedJWKS(t,
-		authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, kold.pub)},
-		authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}"},
-	)
-	c := newJWKSCache(srv.url(), fuzzDiscardLogger())
-	ctx := context.Background()
+	synctest.Test(t, func(t *testing.T) {
+		srv := authcNewScriptedJWKS(t,
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, kold.pub)},
+			authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}"},
+		)
+		c := srv.cache()
+		ctx := context.Background()
 
-	if err := c.refreshSync(ctx); err != nil {
-		t.Fatalf("prime cache: %v", err)
-	}
-	c.scheduleRefresh(ctx) // goroutine consumes the 500 outcome
-	authcWaitRefreshDone(t, c)
-	if got := srv.count(); got != 2 {
-		t.Fatalf("fetches = %d, want prime + one failed background refresh", got)
-	}
+		if err := c.refreshSync(ctx); err != nil {
+			t.Fatalf("prime cache: %v", err)
+		}
+		c.scheduleRefresh(ctx) // the goroutine consumes the 500 outcome
+		synctest.Wait()        // and has exited
+		if c.refreshRunning.Load() {
+			t.Fatal("a failed refresh must clear refreshRunning")
+		}
+		if got := srv.count(); got != 2 {
+			t.Fatalf("fetches = %d, want prime + one failed background refresh", got)
+		}
 
-	// The stale cache is still the source of truth: kold serves without any
-	// extra fetch.
-	ks, err := c.keys(ctx, "kold")
-	if err != nil {
-		t.Fatalf("stale serve after failed refresh: %v", err)
-	}
-	if len(ks) != 1 || ks[0].KeyID != "kold" {
-		t.Fatalf("stale keys = %+v", ks)
-	}
-	if got := srv.count(); got != 2 {
-		t.Fatalf("stale serve fetched: %d", got)
-	}
+		// The stale cache is still the source of truth: kold serves without any
+		// extra fetch.
+		ks, err := c.keys(ctx, "kold")
+		authcAssertCachedKeys(t, ks, err, "kold")
+		if got := srv.count(); got != 2 {
+			t.Fatalf("stale serve fetched: %d", got)
+		}
+	})
 }
 
 // authcScenarioJWTMiddlewareOracles: serveJWT fork oracles — a verified
@@ -1405,7 +1498,7 @@ func authcScenarioBgRefreshFailure(t *testing.T) {
 // source (labels + policy key list exact); the exported Authenticate
 // returns the exact principal; the same token arrives via x-api-key
 // conversion; expired and missing credentials fail closed at the fork
-// with the exact wire body and error-reason emission.
+// with the exact status, message and error-reason emission.
 func authcScenarioJWTMiddlewareOracles(t *testing.T) {
 	k := mustRSAJWK(t, "kmw")
 	srv := newJWKSServer(t, k)
@@ -1440,6 +1533,7 @@ func authcScenarioJWTMiddlewareOracles(t *testing.T) {
 	})
 	authcAssertPass(t, "jwt via x-api-key", capX, recX)
 	authcAssertIdentity(t, capX.header, map[string]string{"X-Org-Id": "org-42"})
+	authcAssertNoCredential(t, capX.header, happy)
 	authcAssertJWTLabelSource(t, capX, labels.Set{"env": "prod"}, []string{"env", "prod"})
 
 	expired := baseClaims()
@@ -1457,28 +1551,16 @@ func authcScenarioJWTMiddlewareOracles(t *testing.T) {
 	authcAssertDeny(t, "jwt missing", capM, recM, http.StatusUnauthorized, "missing or invalid Authorization header")
 }
 
-// authcAssertJWTLabelSource pins the locked "key" label source and the
-// principal key labels attached from the verified token: exactly one
-// source, carrying exactly want, with exactly the wantKeys policy list.
+// authcAssertJWTLabelSource pins the principal label sources of a verified
+// token to the whole one-element slice — one locked "key" source carrying
+// exactly want, so an attached "session" or second source fails — and the
+// policy label list as an unordered multiset: membership, not order, is
+// the contract.
 func authcAssertJWTLabelSource(t *testing.T, cap *authcCapture, want labels.Set, wantKeys []string) {
 	t.Helper()
-	foundKey := false
-	for _, src := range cap.sources {
-		if src.Name == "key" {
-			if foundKey {
-				t.Fatalf("multiple key label sources attached: %+v", cap.sources)
-			}
-			foundKey = true
-			if !src.Locked {
-				t.Error("jwt key label source must be locked")
-			}
-			assert.Equal(t, want, src.Labels, "key label source must carry the token's key_labels claim")
-		}
-	}
-	if !foundKey {
-		t.Fatalf("no key label source attached: %+v", cap.sources)
-	}
-	assert.Equal(t, wantKeys, cap.keyLabels, "principalKeyLabels must expose exactly the claim keys")
+	assert.Equal(t, []labels.Source{{Name: "key", Labels: want, Locked: true}}, cap.sources,
+		"exactly one locked key label source must be attached")
+	assert.ElementsMatch(t, wantKeys, cap.keyLabels, "principalKeyLabels must expose exactly the claim keys")
 }
 
 // authcScenarioJWTErrorContract: jwtAuthErr.Error() is the client-safe
@@ -1592,7 +1674,7 @@ func authcScenarioJWTAlgReject(t *testing.T) {
 func authcScenarioJWTJWKSUnavailable(t *testing.T) {
 	srv := authcNewScriptedJWKS(t, authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}"})
 	a := NewJWTAuthenticator(JWTWiring{
-		JWKSURL:  srv.url(),
+		JWKSURL:  authcJWKSURL,
 		Issuer:   "https://idp.example",
 		Audience: "yabanin-gateway",
 		OrgClaim: "org_id",
@@ -1600,6 +1682,7 @@ func authcScenarioJWTJWKSUnavailable(t *testing.T) {
 	if a == nil {
 		t.Fatal("authenticator nil")
 	}
+	a.cache.client.Transport = srv
 	a.cache.jitter = func(int) int { return 0 }
 
 	before := jwtErrors("jwks_unavailable")
@@ -1739,12 +1822,11 @@ func authcScenarioJWTClaimsLabels(t *testing.T) {
 	}
 }
 
-// authcScenarioJWKSDoubleCheckHit: a miss parks on fetchMu; while parked, a
-// concurrent rotation stores the requested kid and the
-// double-check peek after acquiring fetchMu serves it with zero fetches.
-// Determinism: the goroutine's first peek runs under a clock pinned past
-// max-stale (any set reads aged-out), so it always misses regardless of
-// when the rotation lands; fetchMu is held until the rotation is in.
+// authcScenarioJWKSDoubleCheckHit: a miss parks on fetchMu; a concurrent
+// rotation stores the requested kid meanwhile, and the double-check peek
+// after acquiring fetchMu serves it with zero fetches. The goroutine's first
+// peek runs under a clock pinned past max-stale, so it always misses, and
+// fetchMu is held until the rotation is in.
 func authcScenarioJWKSDoubleCheckHit(t *testing.T) {
 	srv := newJWKSServer(t, mustRSAJWK(t, "krot")) // must never be fetched
 	c := newJWKSCache(srv.srv.URL, fuzzDiscardLogger())
@@ -1808,8 +1890,7 @@ func authcScenarioJWKSDoubleCheckHit(t *testing.T) {
 func authcScenarioJWKSUnknownKidStale(t *testing.T) {
 	live := mustRSAJWK(t, "klive")
 	srv := authcNewScriptedJWKS(t, authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}"})
-	c := newJWKSCache(srv.url(), fuzzDiscardLogger())
-	c.jitter = func(int) int { return 0 }
+	c := srv.cache()
 	c.store(&jose.JSONWebKeySet{Keys: []jose.JSONWebKey{live.pub}})
 
 	_, err := c.keys(context.Background(), "ghost-9")
@@ -1851,22 +1932,27 @@ func authcScenarioJWKSFetchErrors(t *testing.T) {
 	cRead := newJWKSCache(shortSrv.URL, fuzzDiscardLogger())
 	authcAssertRefreshErr(t, cRead.refreshSync(ctx), "jwks read")
 
-	// Status-200 bodies: too large / unparseable / empty key set, consumed
-	// from one scripted server in slice order (deterministic).
+	// Status-200 bodies from one scripted double in slice order
+	// (deterministic). The body limit is a wire contract of 1 MiB exactly: a
+	// valid set padded to the limit is accepted, one more byte is rejected;
+	// then an unparseable and an empty key set.
+	atLimit := authcJWKSBody(t, mustRSAJWK(t, "klimit").pub)
+	atLimit += strings.Repeat(" ", (1<<20)-len(atLimit))
 	srv := authcNewScriptedJWKS(t,
-		// The body limit is a wire contract: 1 MiB exactly, so 1 MiB + 2
-		// bytes must be rejected.
-		authcJWKSOutcome{status: http.StatusOK, body: strings.Repeat("x", (1<<20)+2)},
+		authcJWKSOutcome{status: http.StatusOK, body: atLimit},
+		authcJWKSOutcome{status: http.StatusOK, body: atLimit + " "},
 		authcJWKSOutcome{status: http.StatusOK, body: "not-json"},
 		authcJWKSOutcome{status: http.StatusOK, body: `{"keys":[]}`},
 	)
+	if err := srv.cache().refreshSync(ctx); err != nil {
+		t.Fatalf("a valid 1 MiB JWKS body is within the limit: %v", err)
+	}
 	want := []string{"jwks response too large", "jwks parse", "jwks has no keys"}
 	for _, reason := range want {
-		c := newJWKSCache(srv.url(), fuzzDiscardLogger())
-		authcAssertRefreshErr(t, c.refreshSync(ctx), reason)
+		authcAssertRefreshErr(t, srv.cache().refreshSync(ctx), reason)
 	}
-	if got := srv.count(); got != len(want) {
-		t.Fatalf("scripted fetches = %d, want %d", got, len(want))
+	if got := srv.count(); got != len(want)+1 {
+		t.Fatalf("scripted fetches = %d, want %d", got, len(want)+1)
 	}
 }
 
@@ -1881,52 +1967,47 @@ func authcAssertRefreshErr(t *testing.T, err error, want string) {
 
 // authcScenarioScheduledRefresh: a due live lookup serves the cached key
 // synchronously AND schedules exactly one background refresh. The refresh
-// is parked at the transport (gate open) while the lookup already answered
-// with the old key — proving the serve is not blocked by the refresh — and
-// after release exactly one fetch happened and the distinct rotated key is
-// installed in place of the old one.
+// is parked at the transport while the lookup already answered with the
+// old key, a second due lookup is served the same way and schedules
+// nothing more, and after release exactly one fetch happened and the
+// distinct rotated key is installed in place of the old one.
 func authcScenarioScheduledRefresh(t *testing.T) {
-	ksched := mustRSAJWK(t, "ksched")
-	krot := mustRSAJWK(t, "krot")
-	gate, closeGate := authcOnceGate()
-	t.Cleanup(closeGate)
-	srv := authcNewScriptedJWKS(t,
-		authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, ksched.pub)},           // prime
-		authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, krot.pub), gate: gate}, // gated refresh
-	)
-	c := newJWKSCache(srv.url(), fuzzDiscardLogger())
-	c.jitter = func(int) int { return 0 } // deterministic due date
-	ctx := context.Background()
+	ksched, krot, kdup := mustRSAJWK(t, "ksched"), mustRSAJWK(t, "krot"), mustRSAJWK(t, "kdup")
+	synctest.Test(t, func(t *testing.T) {
+		gate := authcNewGate()
+		srv := authcNewScriptedJWKS(t,
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, ksched.pub)},           // prime
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, krot.pub), gate: gate}, // the gated refresh
+			authcJWKSOutcome{status: http.StatusOK, body: authcJWKSBody(t, kdup.pub)},             // only a duplicate worker ever fetches this
+		)
+		c := srv.cache()
+		ctx := context.Background()
 
-	if err := c.refreshSync(ctx); err != nil {
-		t.Fatalf("prime cache: %v", err)
-	}
-	c.mu.Lock()
-	c.refreshDue = time.Now().Add(-time.Minute) // due while the set stays live
-	c.mu.Unlock()
+		if err := c.refreshSync(ctx); err != nil {
+			t.Fatalf("prime cache: %v", err)
+		}
+		authcAgePastRefresh()
 
-	ks, err := c.keys(ctx, "ksched")
-	if err != nil {
-		t.Fatalf("due-refresh lookup: %v", err)
-	}
-	if len(ks) != 1 || ks[0].KeyID != "ksched" {
-		t.Fatalf("due-refresh keys = %+v", ks)
-	}
-	srv.waitEntered(t) // the scheduled refresh is genuinely parked in-flight
-	if !c.refreshRunning.Load() {
-		t.Fatal("scheduled refresh must hold refreshRunning while parked")
-	}
+		res := authcStartLookup(ctx, c, "ksched")
+		synctest.Wait()
+		authcAssertLookupAnswered(t, res, "ksched")
+		authcAssertRefreshParked(t, gate, c)
+		if got := srv.count(); got != 2 {
+			t.Fatalf("fetches = %d, want prime + the one parked refresh", got)
+		}
 
-	closeGate() // release: exactly one refresh completes
-	authcWaitRefreshDone(t, c)
-	if got := srv.count(); got != 2 {
-		t.Fatalf("fetches = %d, want prime + one background refresh", got)
-	}
-	c.mu.RLock()
-	haveRot := len(c.set.Key("krot"))
-	haveSched := len(c.set.Key("ksched"))
-	c.mu.RUnlock()
-	if haveRot != 1 || haveSched != 0 {
-		t.Fatalf("installed set after refresh: krot=%d ksched=%d, want the distinct rotated key only", haveRot, haveSched)
-	}
+		// A second due lookup while the refresh is parked is served from the
+		// cache too; its schedule attempt must find the refresh already running.
+		ks, err := c.keys(ctx, "ksched")
+		authcAssertCachedKeys(t, ks, err, "ksched")
+
+		authcReleaseAndJoin(gate)
+		if got := srv.count(); got != 2 {
+			t.Fatalf("fetches = %d, want prime + one background refresh", got)
+		}
+		if c.refreshRunning.Load() {
+			t.Fatal("refreshRunning must be clear once the refresh finished")
+		}
+		authcAssertInstalled(t, c, "krot")
+	})
 }
