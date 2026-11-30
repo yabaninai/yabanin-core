@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/resolver"
@@ -26,14 +29,16 @@ import (
 // cache route fingerprint contract, the exactly-once idle watchdog, the
 // /v1/models registry failure envelope, byte-accurate RawMessage
 // preservation under the reasoning_effort and stream_options patches, and
-// the two stream-usage fail-open contracts. Every selector folds into one
-// of the nine scenarios below, so no input passes without an assertion.
+// the two stream-usage fail-open contracts. Every selector byte folds into
+// one of the nine scenarios.
 func FuzzSmallResiduals(f *testing.F) {
 	for sel := byte(0); sel <= 8; sel++ {
 		f.Add(sel, []byte("frozen-seed"))
 	}
 	f.Fuzz(func(t *testing.T, sel byte, body []byte) {
-		switch sel % 9 {
+		// scenario drives fixture construction and expectations; the raw
+		// sel only varies payload bytes.
+		switch scenario := sel % 9; scenario {
 		case 0:
 			fuzzSmallResidualsUpstreamFP(t)
 		case 1:
@@ -41,9 +46,9 @@ func FuzzSmallResiduals(f *testing.F) {
 		case 2:
 			fuzzSmallResidualsRegistryMidQueryFailure(t)
 		case 3:
-			fuzzSmallResidualsEffortRawPreservation(t, sel, body)
+			fuzzSmallResidualsEffortRawPreservation(t, fuzzSmallResidualsBadByte(sel), body)
 		case 4, 5, 6:
-			fuzzSmallResidualsStreamUsageRawPreservation(t, sel, body)
+			fuzzSmallResidualsStreamUsageRawPreservation(t, scenario, fuzzSmallResidualsBadByte(sel), body)
 		case 7:
 			fuzzSmallResidualsAddArmFailOpen(t, body)
 		case 8:
@@ -55,8 +60,9 @@ func FuzzSmallResiduals(f *testing.F) {
 // fuzzSmallResidualsBadByte returns a lone continuation byte: invalid UTF-8
 // in the fixtures' position (directly after the ASCII "x", with no start
 // byte before it), varied by sel so fuzzed inputs keep the arms
-// deterministic.
-func fuzzSmallResidualsBadByte(sel byte) byte { return 0x80 + (sel % 0x20) }
+// deterministic. It stays a byte slice: string(byte) would UTF-8-encode
+// the value instead of preserving the raw byte.
+func fuzzSmallResidualsBadByte(sel byte) []byte { return []byte{0x80 + (sel % 0x20)} }
 
 // fuzzSmallResidualsModel collapses arbitrary fuzz input into a bounded
 // ASCII model name for the JSON templates below.
@@ -89,10 +95,10 @@ func fuzzSmallResidualsWantRaw(t *testing.T, path string, got, want []byte) {
 
 // fuzzSmallResidualsUpstreamFP pins the cache route fingerprint contract
 // (cache_upstream.go): SHA-256 over provider, a newline and the literal
-// effective base URL, first 16 bytes, "u1:"-prefixed. A re-pointed endpoint
-// or a provider-bound base URL changes the route identity, so warm cache
-// entries degrade to self-healing misses. The expected values are fixed
-// vectors computed independently of the production digest helper.
+// effective base URL, first 16 bytes, "u1:"-prefixed. The expected values
+// are fixed SHA-256 vectors computed independently of the production digest
+// helper (zai-coding is provider-bound: its effective URL is the configured
+// Coding Plan base URL, not the model row's upstream).
 func fuzzSmallResidualsUpstreamFP(t *testing.T) {
 	t.Helper()
 	gw := &gateway{cfg: config.Gateway{
@@ -108,8 +114,6 @@ func fuzzSmallResidualsUpstreamFP(t *testing.T) {
 	if got := gw.cacheUpstreamFP(repointed); got != "u1:b03f58f79ed9c2752298f49de115e094" {
 		t.Fatalf("cacheUpstreamFP(re-pointed) = %q, want independent vector u1:b03f58f79ed9c2752298f49de115e094", got)
 	}
-	// zai-coding is provider-bound: the effective URL is the configured
-	// Coding Plan base URL, not the model row's upstream.
 	zai := resolver.ModelInfo{Provider: "zai-coding"}
 	if got := gw.cacheUpstreamFP(zai); got != "u1:7b8c7a6a72a100ee5a9172f54fc8faf0" {
 		t.Fatalf("cacheUpstreamFP(zai-coding) = %q, want independent vector u1:7b8c7a6a72a100ee5a9172f54fc8faf0", got)
@@ -117,33 +121,30 @@ func fuzzSmallResidualsUpstreamFP(t *testing.T) {
 }
 
 // fuzzSmallResidualsIdleWatchdog pins the exactly-once contract of the
-// idle watchdog (stream_idle.go) across a Timer.Reset re-arm of an
-// already-fired timer (the Go timer contract that re-arms the callback):
-// the CAS guard must keep onIdle to a single run. synctest makes the
-// second expiry deterministic — virtual time advances past the re-armed
-// deadline and quiescence is awaited before counting.
+// idle watchdog (stream_idle.go): re-arming an already-fired timer with
+// Reset re-arms the callback, and the CAS guard must keep onIdle to a
+// single run. synctest makes the second expiry deterministic.
 func fuzzSmallResidualsIdleWatchdog(t *testing.T) {
 	t.Helper()
 	var runs atomic.Int32
 	synctest.Test(t, func(t *testing.T) {
-		// fired lives inside the bubble: blocking on a channel created
-		// outside it would not be a durable block, so the fake clock
-		// could never advance.
+		// fired lives inside the bubble: a channel created outside it
+		// would not be a durable block, so the fake clock could never
+		// advance past a receive on it.
 		fired := make(chan struct{}, 4)
 		ir := newIdleReader(strings.NewReader("x"), time.Hour, func() {
 			runs.Add(1)
 			fired <- struct{}{}
 		})
 		defer ir.Stop()
-		// The first receive orders the first increment.
 		select {
 		case <-fired:
 		case <-time.After(2 * time.Hour):
 			t.Fatal("watchdog did not fire")
 		}
-		ir.timer.Reset(time.Hour) // re-arm after the fire: the second callback run must fail the CAS
-		time.Sleep(2 * time.Hour) // advance fake time past the re-armed deadline
-		synctest.Wait()           // quiescence: any pending callback has completed
+		ir.timer.Reset(time.Hour) // re-arm after the fire
+		time.Sleep(2 * time.Hour) // past the re-armed deadline
+		synctest.Wait()           // any pending callback has completed
 		if got := runs.Load(); got != 1 {
 			t.Fatalf("onIdle ran %d times after a post-fire re-arm, want exactly 1", got)
 		}
@@ -185,8 +186,19 @@ func fuzzSmallResidualsPGRowDescription() []byte {
 	return fuzzSmallResidualsPGMsg('T', payload)
 }
 
-// fuzzSmallResidualsPGError frames the fatal ErrorResponse that pgconn
-// surfaces through the rows reader as rows.Err.
+// fuzzSmallResidualsPGErrorMsg is the fixture's distinct error text: the
+// boundary assertion matches it exactly, so no other failure (EOF,
+// timeout, cancellation, a different server error) can satisfy the seed.
+const fuzzSmallResidualsPGErrorMsg = "registry query failed mid-result-set"
+
+// fuzzSmallResidualsWantModelsSQL is the fixture's own copy of the enabled
+// models query in whitespace-normalized form; the observed wire query is
+// normalized the same way, so a reformatted production constant does not
+// break the oracle.
+const fuzzSmallResidualsWantModelsSQL = `SELECT model_name, display_name, provider, created_at FROM models_registry WHERE enabled = true ORDER BY model_name`
+
+// fuzzSmallResidualsPGError frames the ErrorResponse the registry fixture
+// answers every query with (severity ERROR, SQLSTATE XX000).
 func fuzzSmallResidualsPGError() []byte {
 	var payload []byte
 	payload = append(payload, 'S')
@@ -196,7 +208,7 @@ func fuzzSmallResidualsPGError() []byte {
 	payload = append(payload, "XX000"...)
 	payload = append(payload, 0)
 	payload = append(payload, 'M')
-	payload = append(payload, "registry query failed mid-result-set"...)
+	payload = append(payload, fuzzSmallResidualsPGErrorMsg...)
 	payload = append(payload, 0)
 	payload = append(payload, 0) // field terminator
 	return fuzzSmallResidualsPGMsg('E', payload)
@@ -224,7 +236,9 @@ func fuzzSmallResidualsPGWriteAll(conn net.Conn, msgs ...[]byte) bool {
 }
 
 // fuzzSmallResidualsPGStartup reads and discards the client startup
-// message and completes the minimal authentication sequence.
+// message and completes the minimal authentication sequence. pgx requires
+// these replies (AuthOk, the parameter statuses, ReadyForQuery) before it
+// issues a query.
 func fuzzSmallResidualsPGStartup(conn net.Conn) bool {
 	head := make([]byte, 8)
 	if _, err := io.ReadFull(conn, head); err != nil {
@@ -246,7 +260,7 @@ func fuzzSmallResidualsPGStartup(conn net.Conn) bool {
 }
 
 // fuzzSmallResidualsPGQuery answers one simple-protocol query: row
-// description, fatal ErrorResponse, ReadyForQuery.
+// description, ErrorResponse, ReadyForQuery.
 func fuzzSmallResidualsPGQuery(conn net.Conn) bool {
 	return fuzzSmallResidualsPGWriteAll(conn,
 		fuzzSmallResidualsPGRowDescription(),
@@ -255,15 +269,10 @@ func fuzzSmallResidualsPGQuery(conn net.Conn) bool {
 }
 
 // fuzzSmallResidualsPGServer is the minimal Postgres wire responder the
-// registry case needs. Protocol facts, stated once: pgx's simple protocol
-// requires the startup statuses sent by fuzzSmallResidualsPGStartup (AuthOk,
-// standard_conforming_strings and client_encoding parameter statuses,
-// ReadyForQuery) before queries; a RowDescription must precede the
-// ErrorResponse so rows begin and the failure surfaces as rows.Err (a
-// pre-RowDescription error fails pool.Query instead); ReadyForQuery closes
-// the failed query cycle. Each simple-protocol query is answered with a row
-// description followed by a fatal ErrorResponse — a registry dying between
-// the row description and the rows.
+// registry case needs. Each simple-protocol query is answered with a
+// RowDescription followed by an ErrorResponse: the RowDescription must
+// precede the error so pgx hands back rows and the failure surfaces as
+// rows.Err() instead of failing pool.Query outright.
 type fuzzSmallResidualsPGServer struct {
 	ln net.Listener
 	// queries holds the SQL text of every simple-protocol query that
@@ -326,22 +335,64 @@ func (s *fuzzSmallResidualsPGServer) handle(conn net.Conn) {
 	}
 }
 
+// fuzzSmallResidualsWireTap records the backend bytes the pool's
+// connection actually read. It is the client's view of the exchange, so
+// the test can tell "rows were obtained, then the iterator failed" from a
+// failure that surfaces before any RowDescription arrives — two failures
+// pgx reports with an identical PgError.
+type fuzzSmallResidualsWireTap struct {
+	mu  sync.Mutex
+	raw []byte
+}
+
+func (t *fuzzSmallResidualsWireTap) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.raw = append(t.raw, p...)
+	return len(p), nil
+}
+
+// frames returns the backend message type bytes in arrival order, walking
+// the wire framing (one type byte, then an int32 length covering itself).
+func (t *fuzzSmallResidualsWireTap) frames() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []byte
+	for b := t.raw; len(b) >= 5; {
+		n := binary.BigEndian.Uint32(b[1:5])
+		if n < 4 || uint32(len(b)) < 1+n {
+			break
+		}
+		out = append(out, b[0])
+		b = b[1+n:]
+	}
+	return string(out)
+}
+
 // fuzzSmallResidualsPGPool pins a one-connection simple-protocol pool at
-// the loopback responder: every dial is redirected to redirect regardless
-// of the address the pool asks for.
-func fuzzSmallResidualsPGPool(ctx context.Context, redirect string) (*pgxpool.Pool, error) {
+// the loopback responder (every dial is redirected to redirect regardless
+// of the address the pool asks for) and taps what its connection reads.
+func fuzzSmallResidualsPGPool(ctx context.Context, redirect string) (*pgxpool.Pool, *fuzzSmallResidualsWireTap, error) {
 	pc, err := pgxpool.ParseConfig("postgres://fuzz:fuzz@127.0.0.1/fuzzdb?sslmode=disable")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pc.ConnConfig.DialFunc = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, redirect)
 	}
 	pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	tap := &fuzzSmallResidualsWireTap{}
+	pc.ConnConfig.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		return pgproto3.NewFrontend(io.TeeReader(r, tap), w)
+	}
 	pc.MaxConns = 1
 	pc.MinConns = 0
-	return pgxpool.NewWithConfig(ctx, pc)
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pool, tap, nil
 }
 
 // fuzzSmallResidualsRegistryMidQueryFailure pins the /v1/models contract
@@ -361,28 +412,37 @@ func fuzzSmallResidualsRegistryMidQueryFailure(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := fuzzSmallResidualsPGPool(ctx, ln.Addr().String())
+	pool, tap, err := fuzzSmallResidualsPGPool(ctx, ln.Addr().String())
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
 	defer pool.Close()
 
-	gw := fuzzModelsGateway(newPGModelLister(pool), nil)
+	// Observe the error the real query boundary returns. The production
+	// query runs unchanged through the real pool; only its result is kept.
+	lister := newPGModelLister(pool)
+	var boundaryErr error
+	query := lister.query
+	lister.query = func(ctx context.Context) ([]modelEntry, error) {
+		list, err := query(ctx)
+		boundaryErr = err
+		return list, err
+	}
+	gw := fuzzModelsGateway(lister, nil)
 	w := httptest.NewRecorder()
 	gw.listModels(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/models", nil))
 	// listModels is synchronous: every query it would issue has hit the
 	// wire before the response exists, so the recording needs no polling.
 	fuzzSmallResidualsAssertRegistryFailure(t, w, srv.recordedQueries())
+	fuzzSmallResidualsAssertRegistryBoundary(t, boundaryErr, tap.frames())
 }
 
 // fuzzSmallResidualsAssertRegistryFailure checks the registry failure
 // contract on the wire: the whole body is the 503 failure envelope — the
 // error object with type models_unavailable, and no list fields at all
 // (modelsForRequest discards the model slice on error, so not even an
-// empty list may reach the client) — and exactly the registry query ran:
-// the alias query never dispatched, and the 503 arose from the terminal
-// ErrorResponse behind the registry query rather than a transport failure
-// before it.
+// empty list may reach the client) — and exactly the enabled-models query
+// ran: the alias query never dispatched.
 func fuzzSmallResidualsAssertRegistryFailure(t *testing.T, w *httptest.ResponseRecorder, queries []string) {
 	t.Helper()
 	if w.Code != http.StatusServiceUnavailable {
@@ -399,21 +459,42 @@ func fuzzSmallResidualsAssertRegistryFailure(t *testing.T, w *httptest.ResponseR
 	fuzzSmallResidualsWantRaw(t, "error.type", errObj["type"], []byte(`"models_unavailable"`))
 	fuzzSmallResidualsWantRaw(t, "object at root", body["object"], nil)
 	fuzzSmallResidualsWantRaw(t, "data at root", body["data"], nil)
-	if len(queries) != 1 || queries[0] != enabledModelsSQL {
-		t.Fatalf("wire queries = %q, want exactly [enabledModelsSQL]", queries)
+	if len(queries) != 1 || strings.Join(strings.Fields(queries[0]), " ") != fuzzSmallResidualsWantModelsSQL {
+		t.Fatalf("wire queries = %q, want exactly the fixture's enabled-models query", queries)
+	}
+}
+
+// fuzzSmallResidualsAssertRegistryBoundary checks that the error behind the
+// 503 is the fixture's terminal iterator failure and not an earlier one
+// that yields the same response: it is the fixture's own PgError (a
+// transport failure, timeout or cancellation is not a PgError), and the
+// client obtained a RowDescription before the ErrorResponse (an error sent
+// before any RowDescription fails pool.Query and reports an identical
+// PgError).
+func fuzzSmallResidualsAssertRegistryBoundary(t *testing.T, boundaryErr error, clientFrames string) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(boundaryErr, &pgErr) {
+		t.Fatalf("query boundary error = %v (%T), want the fixture's PgError XX000: a transport or initial-query failure must not satisfy the mid-result-set contract", boundaryErr, boundaryErr)
+	}
+	if pgErr.Code != "XX000" || pgErr.Severity != "ERROR" || pgErr.Message != fuzzSmallResidualsPGErrorMsg {
+		t.Fatalf("query boundary PgError = %s/%s %q, want ERROR/XX000 %q", pgErr.Severity, pgErr.Code, pgErr.Message, fuzzSmallResidualsPGErrorMsg)
+	}
+	// "TE": the client obtained a RowDescription before the ErrorResponse.
+	if !strings.Contains(clientFrames, "TE") {
+		t.Fatalf("client-received frames = %q, want a RowDescription before the ErrorResponse (rows obtained, then the iterator failed)", clientFrames)
 	}
 }
 
 // fuzzSmallResidualsEffortRawPreservation pins the RawMessage idiom behind
 // the reasoning_effort patch: the injected value is exactly "high" at the
-// root, the model field is unchanged, and an invalid-UTF-8 sibling value
-// survives verbatim at its own key (a map[string]interface{} round-trip
-// would coerce it to U+FFFD and corrupt the extension bytes). Decoding the
-// output into map[string]json.RawMessage doubles as the validity check.
-func fuzzSmallResidualsEffortRawPreservation(t *testing.T, sel byte, body []byte) {
+// root, the model field is unchanged, and an invalid-UTF-8 sibling survives
+// verbatim at its own key (a map[string]interface{} round-trip would coerce
+// it to U+FFFD). Decoding into map[string]json.RawMessage doubles as the
+// validity check.
+func fuzzSmallResidualsEffortRawPreservation(t *testing.T, bad []byte, body []byte) {
 	t.Helper()
 	model := fuzzSmallResidualsModel(body)
-	bad := []byte{fuzzSmallResidualsBadByte(sel)}
 	broken := []byte(`{"model":"` + model + `","note":"x` + string(bad) + `"}`)
 	out := injectReasoningEffort(broken, "high")
 	var root map[string]json.RawMessage
@@ -426,12 +507,13 @@ func fuzzSmallResidualsEffortRawPreservation(t *testing.T, sel byte, body []byte
 }
 
 // fuzzSmallResidualsStreamUsageFixture builds the streaming body for each
-// reachable stream_options shape: none (add arm, sel 4), an invalid-UTF-8
-// member inside stream_options (so arm, sel 5), a valid stream_options
-// without include_usage plus a root sibling (root arm, sel 6).
-func fuzzSmallResidualsStreamUsageFixture(sel byte, model string, bad byte) []byte {
-	note := `"x` + string([]byte{bad}) + `"`
-	switch sel {
+// reachable stream_options shape: none (add arm, scenario 4), an
+// invalid-UTF-8 member inside stream_options (so arm, scenario 5), a valid
+// stream_options without include_usage plus a root sibling (root arm,
+// scenario 6).
+func fuzzSmallResidualsStreamUsageFixture(scenario byte, model string, bad []byte) []byte {
+	note := `"x` + string(bad) + `"`
+	switch scenario {
 	case 4:
 		return []byte(`{"model":"` + model + `","note":` + note + `}`)
 	case 5:
@@ -441,13 +523,12 @@ func fuzzSmallResidualsStreamUsageFixture(sel byte, model string, bad byte) []by
 	}
 }
 
-// fuzzSmallResidualsAssertStreamUsage checks the patched streaming body:
-// include_usage lands inside stream_options as the exact literal true (and
-// nowhere else), the model field is unchanged, the invalid-UTF-8 value
-// survives verbatim at its fixture-defined level instead of moving between
-// root and options, and the pre-existing stream_options keys survive
-// alongside the flag.
-func fuzzSmallResidualsAssertStreamUsage(t *testing.T, out []byte, model string, bad []byte, sel byte) {
+// fuzzSmallResidualsAssertStreamUsage checks the patched streaming body at
+// fixture-defined paths: include_usage is the exact literal true inside
+// stream_options and nowhere else, the model is unchanged, the
+// invalid-UTF-8 value stays at its own level, and pre-existing
+// stream_options keys survive alongside the flag.
+func fuzzSmallResidualsAssertStreamUsage(t *testing.T, out []byte, model string, bad []byte, scenario byte) {
 	t.Helper()
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(out, &root); err != nil {
@@ -462,12 +543,12 @@ func fuzzSmallResidualsAssertStreamUsage(t *testing.T, out []byte, model string,
 	fuzzSmallResidualsWantRaw(t, "include_usage at root", root["include_usage"], nil)
 	note := []byte(`"x` + string(bad) + `"`)
 	rootNote, soNote := note, []byte(nil)
-	if sel == 5 {
+	if scenario == 5 {
 		rootNote, soNote = nil, note
 	}
 	fuzzSmallResidualsWantRaw(t, "note at root", root["note"], rootNote)
 	fuzzSmallResidualsWantRaw(t, "note in stream_options", so["note"], soNote)
-	if sel == 6 {
+	if scenario == 6 {
 		fuzzSmallResidualsWantRaw(t, "stream_options.temperature", so["temperature"], []byte(`0`))
 	}
 }
@@ -476,56 +557,58 @@ func fuzzSmallResidualsAssertStreamUsage(t *testing.T, out []byte, model string,
 // behind the stream_options patch for all three reachable shapes. The
 // patched body reports clientRequested=false — the usage-chunk suppression
 // may legitimately engage because the opt-in was injected, not requested.
-func fuzzSmallResidualsStreamUsageRawPreservation(t *testing.T, sel byte, body []byte) {
+func fuzzSmallResidualsStreamUsageRawPreservation(t *testing.T, scenario byte, bad []byte, body []byte) {
 	t.Helper()
 	model := fuzzSmallResidualsModel(body)
-	bad := []byte{fuzzSmallResidualsBadByte(sel)}
-	broken := fuzzSmallResidualsStreamUsageFixture(sel, model, bad[0])
+	broken := fuzzSmallResidualsStreamUsageFixture(scenario, model, bad)
 	out, clientRequested := ensureStreamUsage(broken, "openai", map[string]bool{"openai": true})
 	if clientRequested {
 		t.Fatal("clientRequested=true on a body the gateway successfully patched: usage-chunk suppression would never engage")
 	}
-	fuzzSmallResidualsAssertStreamUsage(t, out, model, bad, sel)
+	fuzzSmallResidualsAssertStreamUsage(t, out, model, bad, scenario)
+}
+
+// fuzzSmallResidualsTruncatedRoot is the outer map that defeats the root
+// re-marshal: its tools sibling is syntactically invalid JSON. It is
+// supplied directly because the HTTP decoder only ever produces roots from
+// a successful Unmarshal.
+func fuzzSmallResidualsTruncatedRoot() map[string]json.RawMessage {
+	return map[string]json.RawMessage{
+		"tools": json.RawMessage(`{"type":"function","function":{`),
+	}
 }
 
 // fuzzSmallResidualsAddArmFailOpen pins the add arm's fail-open contract
-// (stream_usage.go). addStreamUsageOption accepts any caller-supplied
-// root — that is why the malformed outer map is supplied directly rather
-// than through the HTTP decoder, whose roots always come from a successful
-// Unmarshal — so a root carrying a syntactically invalid json.RawMessage
-// sibling must abandon the injection and return the ORIGINAL body
-// byte-for-byte with clientRequested=true: a half-patched document must
-// never reach the upstream hop.
+// (stream_usage.go): a root whose re-marshal fails makes the injection
+// abandon and return the ORIGINAL body byte-for-byte with
+// clientRequested=true, so a half-patched document never reaches the
+// upstream hop. The original is cloned first: a helper that mutated the
+// supplied slice in place and returned it must not pass as "unchanged".
 func fuzzSmallResidualsAddArmFailOpen(t *testing.T, body []byte) {
 	t.Helper()
-	root := map[string]json.RawMessage{
-		"tools": json.RawMessage(`{"type":"function","function":{`), // truncated: invalid JSON
-	}
-	out, clientRequested := addStreamUsageOption(root, body)
+	original := bytes.Clone(body)
+	out, clientRequested := addStreamUsageOption(fuzzSmallResidualsTruncatedRoot(), body)
 	if !clientRequested {
 		t.Fatal("clientRequested=false after a failed add-arm patch: the injection was abandoned, so there is nothing to suppress — fail-open must read as requested=true")
 	}
-	if !bytes.Equal(out, body) {
-		t.Fatalf("add-arm marshal failure returned %q, want the original body %q byte-for-byte", out, body)
+	if !bytes.Equal(out, original) {
+		t.Fatalf("add-arm marshal failure returned %q, want the original body %q byte-for-byte", out, original)
 	}
 }
 
 // fuzzSmallResidualsRootArmFailOpen pins the root arm's fail-open contract
-// (stream_usage.go) with a VALID {} stream_options: the inner so level
-// marshals cleanly and the failure lands exactly on the outer root
-// re-marshal. Same contract as the add arm: original body,
-// clientRequested=true.
+// (stream_usage.go) with a VALID {} stream_options: the inner level
+// marshals cleanly, so the failure lands exactly on the outer root
+// re-marshal. Same contract as the add arm.
 func fuzzSmallResidualsRootArmFailOpen(t *testing.T, body []byte) {
 	t.Helper()
-	root := map[string]json.RawMessage{
-		"tools": json.RawMessage(`{"type":"function","function":{`), // truncated: invalid JSON
-	}
+	original := bytes.Clone(body)
 	soRaw := json.RawMessage(`{}`) // valid: drives the inner level to success
-	out, clientRequested := setStreamUsageOption(root, soRaw, body)
+	out, clientRequested := setStreamUsageOption(fuzzSmallResidualsTruncatedRoot(), soRaw, body)
 	if !clientRequested {
 		t.Fatal("clientRequested=false after a failed root-arm patch: the injection was abandoned, so there is nothing to suppress — fail-open must read as requested=true")
 	}
-	if !bytes.Equal(out, body) {
-		t.Fatalf("root-arm marshal failure returned %q, want the original body %q byte-for-byte", out, body)
+	if !bytes.Equal(out, original) {
+		t.Fatalf("root-arm marshal failure returned %q, want the original body %q byte-for-byte", out, original)
 	}
 }
