@@ -1,12 +1,14 @@
 package handlers
 
 // The units-spend window parser and the cost report window fail closed on an
-// oversized request; a sub-microsecond end is passed on exactly as parsed
-// and a bound finer than a nanosecond is refused rather than rounded.
+// oversized request; a sub-microsecond end is passed on exactly as parsed,
+// and digits past the nanosecond count for the limits instead of refusing
+// the window. The service-key cost route shares the dashboard window.
 
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -98,19 +100,89 @@ func TestParseSpendWindow_Bounds(t *testing.T) {
 	t.Run("a tenth of a nanosecond over 366 days rejected, not rounded down", func(t *testing.T) {
 		_, _, err := parseSpendWindow(leapFrom, "2021-01-01T00:00:00.0000000001Z")
 		require.Error(t, err, "a digit time.Parse cannot keep must not silently shrink the span")
-		assert.Contains(t, err.Error(), "nanosecond")
+		assert.Contains(t, err.Error(), "366")
 	})
 
-	t.Run("a tenth of a nanosecond on the start is refused too", func(t *testing.T) {
-		_, _, err := parseSpendWindow("2020-01-01T00:00:00.0000000001Z", "2021-01-01T00:00:00Z")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "nanosecond")
+	t.Run("a tenth of a nanosecond on the start keeps the span within 366 days", func(t *testing.T) {
+		gotFrom, _, err := parseSpendWindow("2020-01-01T00:00:00.0000000001Z", "2021-01-01T00:00:00Z")
+		require.NoError(t, err, "a window shorter than the limit by any fraction is valid")
+		requireInsideGridCell(t, "from", gotFrom, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
 	})
 
 	t.Run("trailing zero padding keeps the instant", func(t *testing.T) {
 		_, gotTo, err := parseSpendWindow(leapFrom, "2021-01-01T00:00:00.0000000000Z")
 		require.NoError(t, err)
 		assert.True(t, gotTo.Equal(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)), "got %s", gotTo)
+	})
+}
+
+// requireInsideGridCell asserts that a bound which carried digits past the
+// nanosecond lies strictly after the nanosecond instant and no later than
+// the next microsecond. The store rounds a bound up onto the microsecond
+// grid, so this is the cell of the exact instant, and a row stored at the
+// nanosecond instant falls on the side the exact instant puts it.
+func requireInsideGridCell(t *testing.T, name string, got, ns time.Time) {
+	t.Helper()
+	assert.True(t, got.After(ns), "%s %s must be later than the nanosecond instant %s", name, got, ns)
+	assert.False(t, got.After(ns.Add(time.Microsecond)), "%s %s must not pass the microsecond after %s", name, got, ns)
+}
+
+// TestParseSpendWindow_SubNanosecondDigits: RFC3339 admits more than nine
+// fractional digits while time.Time stops at the nanosecond. A short, past
+// window carrying them is valid; the digits still decide the ordering and
+// the 366-day limit, and the store receives the grid cell of the exact
+// instant.
+func TestParseSpendWindow_SubNanosecondDigits(t *testing.T) {
+	t.Run("a past one-hour window is accepted with both bounds kept", func(t *testing.T) {
+		gotFrom, gotTo, err := parseSpendWindow(
+			"2024-02-01T12:00:00.0000010001Z", "2024-02-01T13:00:00.0000010001Z")
+		require.NoError(t, err, "a valid RFC3339 window must not be refused for its precision")
+		requireInsideGridCell(t, "from", gotFrom, time.Date(2024, 2, 1, 12, 0, 0, 1000, time.UTC))
+		requireInsideGridCell(t, "to", gotTo, time.Date(2024, 2, 1, 13, 0, 0, 1000, time.UTC))
+	})
+
+	t.Run("digits past the nanosecond on an off-grid bound are kept", func(t *testing.T) {
+		gotFrom, gotTo, err := parseSpendWindow(
+			"2024-02-01T12:00:00.0000015001Z", "2024-02-01T13:00:00.0000015001Z")
+		require.NoError(t, err)
+		requireInsideGridCell(t, "from", gotFrom, time.Date(2024, 2, 1, 12, 0, 0, 1500, time.UTC))
+		requireInsideGridCell(t, "to", gotTo, time.Date(2024, 2, 1, 13, 0, 0, 1500, time.UTC))
+	})
+
+	// The limit is compared on the exact instants: the same digits on both
+	// bounds leave the span at exactly 366 days, a larger tail on the end
+	// pushes it over, a larger tail on the start keeps it under.
+	span := []struct {
+		name, from, to string
+		refused        bool
+	}{
+		{"same digits on both bounds are exactly 366 days",
+			"2020-01-01T00:00:00.0000000001Z", "2021-01-01T00:00:00.0000000001Z", false},
+		{"a larger tail on the end exceeds 366 days",
+			"2020-01-01T00:00:00.0000000001Z", "2021-01-01T00:00:00.0000000009Z", true},
+		{"a larger tail on the start stays within 366 days",
+			"2020-01-01T00:00:00.0000000009Z", "2021-01-01T00:00:00.0000000001Z", false},
+		{"a tail on the end alone exceeds 366 days",
+			"2020-01-01T00:00:00Z", "2021-01-01T00:00:00.0000000001Z", true},
+		{"a padded tenth digit is still a tail",
+			"2020-01-01T00:00:00Z", "2021-01-01T00:00:00.00000000010Z", true},
+	}
+	for _, c := range span {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, err := parseSpendWindow(c.from, c.to)
+			if !c.refused {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "366")
+		})
+	}
+
+	t.Run("a tail makes an otherwise equal from later than to", func(t *testing.T) {
+		_, _, err := parseSpendWindow("2024-02-01T12:00:00.0000000001Z", "2024-02-01T12:00:00Z")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "from must not be after to")
 	})
 }
 
@@ -142,7 +214,7 @@ func TestCurrenciesUnitsSpend_WindowBounds(t *testing.T) {
 		// Any positive fraction over the limit is an oversized window,
 		// including a tenth fractional digit no timestamp can hold.
 		{"one nanosecond over 366 days is 400", "&from=2020-01-01T00:00:00Z&to=2021-01-01T00:00:00.000000001Z", "366"},
-		{"a tenth of a nanosecond over 366 days is 400", "&from=2020-01-01T00:00:00Z&to=2021-01-01T00:00:00.0000000001Z", "nanosecond"},
+		{"a tenth of a nanosecond over 366 days is 400", "&from=2020-01-01T00:00:00Z&to=2021-01-01T00:00:00.0000000001Z", "366"},
 	}
 	for _, c := range rejected {
 		t.Run(c.name, func(t *testing.T) {
@@ -179,6 +251,12 @@ func TestCurrenciesUnitsSpend_WindowBounds(t *testing.T) {
 		var got adminstore.UnitSpendRollup
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		assert.Equal(t, "2020-01-02T00:00:00.0000005Z", got.Window.To, "the served window must carry the measured fraction")
+	})
+
+	t.Run("a past window with digits past the nanosecond reads", func(t *testing.T) {
+		rec, read := spendGet(t, r, "&from=2024-02-01T12:00:00.0000010001Z&to=2024-02-01T13:00:00.0000010001Z")
+		require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+		assert.True(t, read, "a valid RFC3339 window must not be refused for its precision")
 	})
 }
 
@@ -246,4 +324,67 @@ func TestCostAnalyticsHandler_WindowBounds(t *testing.T) {
 			assert.WithinDuration(t, spy.to.AddDate(0, 0, -7), spy.from, time.Minute)
 		})
 	}
+}
+
+// TestInternalCostReport_WindowPolicy: the service-key cost route is the
+// dashboard's per-org mirror and shares its window policy. A days value
+// above 366 is 400 before any cost read, and a valid window is the bounded
+// UTC window the dashboard handler computes for the same request.
+func TestInternalCostReport_WindowPolicy(t *testing.T) {
+	spy := &costWindowRecorder{mockStore: newMockStore()}
+	h := New(spy, "test-secret-32-bytes-long-here!!", "", []string{})
+	h.SetInternalServiceKey("svc-test-key")
+	t.Cleanup(h.Stop)
+	srv := httptest.NewServer(h.SetupRouter())
+	t.Cleanup(srv.Close)
+
+	get := func(t *testing.T, key, days string) (int, string) {
+		t.Helper()
+		spy.from, spy.to = time.Time{}, time.Time{}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+			srv.URL+"/internal/analytics/cost?org_id=org-1&days="+days, nil)
+		require.NoError(t, err)
+		req.Header.Set("X-Admin-Key", key)
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(raw)
+	}
+
+	for _, days := range []string{"367", "400", "%2B400", "9223372036854775808"} {
+		t.Run("days="+days+" is 400 without a cost read", func(t *testing.T) {
+			code, body := get(t, "svc-test-key", days)
+			require.Equal(t, http.StatusBadRequest, code, "body=%s", body)
+			assert.Contains(t, body, "366")
+			assert.True(t, spy.to.IsZero(), "an oversized window must not reach the store")
+		})
+	}
+
+	t.Run("a valid window is the dashboard's UTC window", func(t *testing.T) {
+		code, body := get(t, "svc-test-key", "9")
+		require.Equal(t, http.StatusOK, code, "body=%s", body)
+		machineFrom, machineTo := spy.from, spy.to
+		// A local-clock window keeps the Local pointer whatever the host
+		// zone is; only a UTC computation yields time.UTC itself.
+		assert.True(t, machineTo.Location() == time.UTC, "the window end must be UTC, got %s", machineTo.Location())
+
+		dash := &testAdminHandlers{AdminHandlers: New(spy, "", "", []string{}), store: spy.mockStore}
+		t.Cleanup(dash.Stop)
+		rec := serveHandlerWithParams(t, dash.CostAnalyticsHandler(),
+			"/api/analytics/{org_id}/cost", http.MethodGet, "/api/analytics/org-1/cost?days=9", nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.True(t, spy.to.Location() == time.UTC)
+		assert.WithinDuration(t, spy.from, machineFrom, time.Minute, "the start must match the dashboard's")
+		assert.WithinDuration(t, spy.to, machineTo, time.Minute, "the end must match the dashboard's")
+	})
+
+	t.Run("the service key is still required before the window is read", func(t *testing.T) {
+		for _, key := range []string{"", "wrong-key"} {
+			code, body := get(t, key, "9")
+			assert.Equal(t, http.StatusUnauthorized, code, "key=%q body=%s", key, body)
+			assert.True(t, spy.to.IsZero(), "key=%q must not reach the store", key)
+		}
+	})
 }

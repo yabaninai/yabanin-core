@@ -3,7 +3,6 @@ package handlers
 import (
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -84,7 +83,9 @@ func (h *AdminHandlers) internalSavingsReport() http.HandlerFunc {
 // internalCostReport returns the org cost analytics for a bounded window.
 // Read-only service path mirroring the dashboard CostAnalyticsHandler, but
 // stateless (X-Admin-Key) for machine callers such as the MCP bridge; org_id
-// is mandatory so a leaked service key never yields a cross-org view.
+// is mandatory so a leaked service key never yields a cross-org view. The
+// window is the dashboard's — at most 366 days, computed in UTC — so both
+// surfaces report the same rows for the same request.
 func (h *AdminHandlers) internalCostReport() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.requireStore(w, r) {
@@ -95,12 +96,11 @@ func (h *AdminHandlers) internalCostReport() http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "org_id query parameter is required"})
 			return
 		}
-		days := 7
-		if d, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && d > 0 {
-			days = d
+		from, to, err := costReportWindow(r.URL.Query().Get("days"))
+		if err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
+			return
 		}
-		to := time.Now()
-		from := to.AddDate(0, 0, -days)
 		report, err := h.store.GetCostAnalytics(r.Context(), orgID, from, to, "")
 		if err != nil {
 			h.respondError(w, r, err, http.StatusInternalServerError)

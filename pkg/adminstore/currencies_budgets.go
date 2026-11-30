@@ -62,7 +62,8 @@ type BudgetCapLine struct {
 // BudgetCapsStatus is the GET /api/budgets payload.
 type BudgetCapsStatus struct {
 	OrgID string `json:"org_id"`
-	// Window is the month-to-date window the used sides cover.
+	// Window is the month the USD and CO₂e used sides cover; the credits
+	// floor compares the current balance and has no window.
 	Window SpendWindow     `json:"window"`
 	Caps   []BudgetCapLine `json:"caps"`
 	// CreditsScale states the wallet-currency definition (credits cap).
@@ -87,8 +88,9 @@ var budgetStatusNow = time.Now
 
 // GetBudgetCapsStatus builds the Policies workspace caps payload. The
 // carbon limit is injected by the caller (handler seam) because no org-side
-// carbon budget row exists yet; nil → carbon cap status unknown. Every cap
-// measures the one month the payload advertises.
+// carbon budget row exists yet; nil → carbon cap status unknown. The USD and
+// CO₂e caps measure the one month the payload advertises; the credits floor
+// compares the current wallet balance, whatever month its movements are from.
 func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLimitGrams *float64) (*BudgetCapsStatus, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
