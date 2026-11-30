@@ -1,10 +1,10 @@
 package cli
 
 // Fuzz seeds for the native Messages tool-use gate (JSON + SSE surfaces
-// of pkg/gateway/messages_native_toolgate.go). Seed byte b (single-byte
-// input) dispatches to frozen case NTG-B-b in ntgBCaseTable; any other
-// input encodes a generated protocol scenario whose observable frames the
-// oracle states independently of the reader.
+// of pkg/gateway/messages_native_toolgate.go). A single byte in
+// 1..len(ntgBCaseTable) replays frozen case NTG-B-<byte>; every other
+// input (0x00, 0x40 and []byte{} included) is a generated scenario whose
+// expected visible frames derive from its step labels alone.
 
 import (
 	"bytes"
@@ -89,7 +89,7 @@ func ntgBPaddedDelta(pad int) string {
 
 // ntgBStagedSrc hands out fixed chunks, retaining any unread suffix of a
 // chunk between Reads, then cancels the request context and reports EOF —
-// the D-15 client-hangup shape at the stream's end.
+// a client hangup at the stream's end.
 type ntgBStagedSrc struct {
 	chunks  [][]byte
 	pending []byte
@@ -227,11 +227,22 @@ func ntgBJ04NamelessStop(t *testing.T) {
 	}
 }
 
+// ntgBEmptyInputBodies are the two declarations whose guard input is the
+// empty document — a tool_use without an input member and one with an
+// explicit empty object — each beside a denied bash call.
+var ntgBEmptyInputBodies = map[string]string{
+	"no input member": `{"id":"m","content":[{"type":"tool_use","id":"t2","name":"calculator"},` +
+		`{"type":"tool_use","id":"t1","name":"bash"}],"stop_reason":"tool_use"}`,
+	"empty object input": `{"id":"m","content":[{"type":"tool_use","id":"t2","name":"calculator","input":{}},` +
+		`{"type":"tool_use","id":"t1","name":"bash"}],"stop_reason":"tool_use"}`,
+}
+
 // NTG-B-05 the declared-args guard on the JSON surface: a denied args
 // regex drops the call and rewrites the finish; under a live args rule a
 // call without an input member and one with an explicit empty object both
 // guard the empty document and survive, with the row's bash denial still
-// dropping the bash call.
+// dropping the bash call — and a rule anchored to the empty document
+// alone denies both, so the guard runs on that document.
 func ntgBJ05ArgsGuard(t *testing.T) {
 	const deniedBody = `{"id":"m","content":[{"type":"tool_use","id":"t2","name":"calculator",` +
 		`"input":{"expr":"SECRET-QQ5"}}],"stop_reason":"tool_use"}`
@@ -245,12 +256,7 @@ func ntgBJ05ArgsGuard(t *testing.T) {
 	}
 
 	engine := gateWith(denyTool("bash"), sseArgsDenyRow("calculator", "SECRET-QQ5"))
-	for name, body := range map[string]string{
-		"no input member": `{"id":"m","content":[{"type":"tool_use","id":"t2","name":"calculator"},` +
-			`{"type":"tool_use","id":"t1","name":"bash"}],"stop_reason":"tool_use"}`,
-		"empty object input": `{"id":"m","content":[{"type":"tool_use","id":"t2","name":"calculator","input":{}},` +
-			`{"type":"tool_use","id":"t1","name":"bash"}],"stop_reason":"tool_use"}`,
-	} {
+	for name, body := range ntgBEmptyInputBodies {
 		got, denied = engine.gateNativeToolUseJSON(context.Background(), "org-1", "*", []byte(body))
 		if len(denied) != 1 || denied[0] != "bash" {
 			t.Fatalf("%s: denial list: %v", name, denied)
@@ -261,6 +267,25 @@ func ntgBJ05ArgsGuard(t *testing.T) {
 		}
 		if reason := ccNativeStopReason(t, string(got)); reason != "tool_use" {
 			t.Fatalf("%s: a survivor keeps the finish: %q", name, reason)
+		}
+	}
+	ntgBPinsArgsEmptyDoc(t)
+}
+
+// ntgBPinsArgsEmptyDoc pins that both empty-input declarations reach the
+// args guard as exactly "{}": a rule matching only that document denies
+// each and empties the content.
+func ntgBPinsArgsEmptyDoc(t *testing.T) {
+	t.Helper()
+	engine := gateWith(denyTool("bash"), sseArgsDenyRow("calculator", `^[{][}]$`))
+	for name, body := range ntgBEmptyInputBodies {
+		got, denied := engine.gateNativeToolUseJSON(context.Background(), "org-1", "*", []byte(body))
+		if len(denied) != 2 || denied[0] != "calculator" || denied[1] != "bash" {
+			t.Fatalf("%s: the empty document must deny the call: %v", name, denied)
+		}
+		ntgBJEmptyContent(t, string(got))
+		if reason := ccNativeStopReason(t, string(got)); reason != "end_turn" {
+			t.Fatalf("%s: an empty call list must rewrite the finish: %q", name, reason)
 		}
 	}
 }
@@ -876,6 +901,34 @@ func ntgBS34DeltaMismatchSplice(t *testing.T) {
 	}
 }
 
+// NTG-B-39 the deny quarantine outranks every hold-mismatch arm: a
+// quarantined index's delta or stop arriving inside another tool's open
+// hold swallows without discarding the hold, so the survivor releases at
+// its own stop through the shifted splice and keeps the finish raw.
+func ntgBS39QuarantineInsideHold(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			"quarantined delta inside the hold",
+			ccMsgStartFrame + ccBashStartFrame + ccCalcStartFrame + ccBashDeltaFrame + ccCalcDeltaFrame + ccCalcStopFrame + ccDeltaFrame + ccStopFrame,
+			ccMsgStartFrame + ntgBCalcStartShift1 + ntgBCalcDeltaShift1 + ntgBCalcStopShift1 + ccDeltaFrame + ccStopFrame,
+		},
+		{
+			"quarantined stop inside the hold",
+			ccMsgStartFrame + ccBashStartFrame + ccCalcStartFrame + ccBashStopFrame + ccCalcStopFrame + ccDeltaFrame + ccStopFrame,
+			ccMsgStartFrame + ntgBCalcStartShift1 + ntgBCalcStopShift1 + ccDeltaFrame + ccStopFrame,
+		},
+	}
+	for _, c := range cases {
+		if out := ntgBDrain(t, c.in, ntgBEngine(denyTool("bash"))); out != c.want {
+			t.Fatalf("%s:\nout %q\nwant %q", c.name, out, c.want)
+		}
+	}
+}
+
 // NTG-B-35 a finish whose stop_reason only matches case-insensitively
 // decodes into the reader struct but misses the exact-key re-decode, so
 // the stranded-finish rewrite declines and the frame rides raw.
@@ -990,13 +1043,15 @@ func ntgBGenRun(in, want []string, wire, vis []string, removed bool) ([]string, 
 	return append(in, wire...), append(want, wire...)
 }
 
-// ntgBGenStream renders the wire stream a scenario encodes and the
-// visible frames the gate contract derives from its labels: a denied run
-// contributes no frames and renumbers every later block to the next
-// visible slot; an allowed run releases at its stop; a finish rewrites to
-// end_turn exactly while every declared call was removed and none
-// survived; an ungated org stays byte identity (handled by the caller).
+// ntgBGenStream renders the wire frames a scenario encodes and the visible
+// frames the gate contract derives from its labels alone: a denied run
+// contributes nothing and shifts every later block down, and a finish
+// rewrites to end_turn exactly while a removal happened and no call
+// survived.
 func ntgBGenStream(data []byte) (in, want []string) {
+	if len(data) == 0 {
+		return nil, nil // no flag byte: no steps either
+	}
 	runs, removed, kept := 0, 0, 0
 	for _, b := range data[1:] {
 		switch ntgBGenStep(b % 5) {
@@ -1075,70 +1130,93 @@ func ntgBGenCheck(t *testing.T, data []byte) {
 	}
 }
 
-// ntgBStepSrc hands out chunks one at a time and blocks between them, so
-// a Read can only return bytes from chunks already supplied; an unread
-// suffix of a chunk is retained.
+// ntgBStepSrc hands out only the chunks offered so far and keeps an unread
+// suffix of a chunk between Reads. A Read that needs a chunk the test has
+// not offered yet fails at once: a withheld or early delivery is reported
+// by the Read that expected it, not by the package timeout.
 type ntgBStepSrc struct {
-	chunks  chan []byte
+	chunks  [][]byte
 	pending []byte
+	i       int
+	closed  bool
+}
+
+var errNTgBReadAhead = errors.New("ntgBStepSrc: read past the offered chunks")
+
+// offer makes one more upstream chunk available to the gate.
+func (s *ntgBStepSrc) offer(chunk string) {
+	s.chunks = append(s.chunks, []byte(chunk))
 }
 
 func (s *ntgBStepSrc) Read(p []byte) (int, error) {
 	for len(s.pending) == 0 {
-		chunk, ok := <-s.chunks
-		if !ok {
-			return 0, io.EOF
+		if s.i == len(s.chunks) {
+			if s.closed {
+				return 0, io.EOF
+			}
+			return 0, errNTgBReadAhead
 		}
-		s.pending = chunk
+		s.pending = s.chunks[s.i]
+		s.i++
 	}
 	n := copy(p, s.pending)
 	s.pending = s.pending[n:]
 	return n, nil
 }
 
-// NTG-B-38 incremental delivery: a completed comment line reaches the
-// next Read alone while an allowed run holds its start frame — the gate
-// never withholds a keepalive behind a held run — and the held run then
-// releases whole at its stop. Read boundaries prove both orderings: the
-// second Read must return the comment before this test supplies the
-// run's remaining frames, so a withholding regression deadlocks here and
-// fails on the timeout.
-func ntgBS38StepTiming(t *testing.T) {
-	src := &ntgBStepSrc{chunks: make(chan []byte, 2)}
-	g := newNativeToolGateReader(context.Background(), src, ntgBEngine(denyTool("bash")), "org-1", "*")
-	src.chunks <- []byte(ccMsgStartFrame + ccCalcStartFrame + ": keepalive\n")
+// ntgBReadExactly collects g across Reads until it has delivered want and
+// nothing more: a short, surplus or reordered delivery fails, whatever the
+// Read boundaries.
+func ntgBReadExactly(t *testing.T, g io.Reader, want string) {
+	t.Helper()
+	var got []byte
 	buf := make([]byte, 8192)
+	for len(got) < len(want) {
+		n, err := g.Read(buf)
+		got = append(got, buf[:n]...)
+		if err != nil {
+			t.Fatalf("delivery of %q stopped after %q: %v", want, got, err)
+		}
+	}
+	if string(got) != want {
+		t.Fatalf("delivery must be exactly %q, got %q", want, got)
+	}
+}
 
-	n, err := g.Read(buf)
-	if err != nil || string(buf[:n]) != ccMsgStartFrame {
-		t.Fatalf("first read must deliver message_start alone: n=%d err=%v got=%q", n, err, buf[:n])
-	}
-	n, err = g.Read(buf)
-	if err != nil || string(buf[:n]) != ": keepalive\n" {
-		t.Fatalf("comment must reach the client while the run holds: n=%d err=%v got=%q", n, err, buf[:n])
-	}
-	src.chunks <- []byte(ccCalcDeltaFrame + ccCalcStopFrame)
-	n, err = g.Read(buf)
-	if err != nil || string(buf[:n]) != ccCalcStartFrame+ccCalcDeltaFrame+ccCalcStopFrame {
-		t.Fatalf("held run must release whole after its stop: n=%d err=%v got=%q", n, err, buf[:n])
-	}
-	close(src.chunks)
+// NTG-B-38 incremental delivery: a completed comment line reaches the
+// client while an allowed run holds — behind its start frame and behind an
+// absorbed delta — and the held run releases whole only at its stop. The
+// delta and a second keepalive are offered before the stop exists
+// upstream, so a release queued on the delta surfaces as surplus.
+func ntgBS38StepTiming(t *testing.T) {
+	src := &ntgBStepSrc{}
+	g := newNativeToolGateReader(context.Background(), src, ntgBEngine(denyTool("bash")), "org-1", "*")
+	src.offer(ccMsgStartFrame + ccCalcStartFrame + ": keepalive\n")
+	ntgBReadExactly(t, g, ccMsgStartFrame+": keepalive\n")
+	src.offer(ccCalcDeltaFrame + ": keepalive\n")
+	ntgBReadExactly(t, g, ": keepalive\n")
+	src.offer(ccCalcStopFrame)
+	ntgBReadExactly(t, g, ccCalcStartFrame+ccCalcDeltaFrame+ccCalcStopFrame)
+	src.closed = true
 	rest, err := io.ReadAll(g)
 	if err != nil || len(rest) != 0 {
 		t.Fatalf("clean end must add nothing: %d bytes %v", len(rest), err)
 	}
 }
 
-// NTG-B-37 oracle negative controls: the wrong observations a substring
-// oracle accepts — a vanished allowed run, a leaked denied run, one
-// finish of a rewritten pair, two finishes with their rewrite fates
-// reversed — plus a duplicated and an out-of-order frame, must each fail
-// the ordered visible-frame check; the matching observation passes.
+// NTG-B-37 oracle negative controls: each wrong observation — a vanished
+// or leaked run, a bare denied delta carrying neither the tool name nor
+// its id, one finish of a rewritten pair, reversed finish fates, a
+// duplicated and an out-of-order frame — must fail the ordered
+// visible-frame check; the matching observation passes.
 func ntgBS37OracleControls(t *testing.T) {
 	_, allowed := ntgBGenStream(ntgBGenSeed(0x01, ntgBGenMsgStart, ntgBGenAllowedRun))
 	deniedIn, denied := ntgBGenStream(ntgBGenSeed(0x01, ntgBGenMsgStart, ntgBGenDeniedRun))
 	_, doubled := ntgBGenStream(ntgBGenSeed(0x01, ntgBGenMsgStart, ntgBGenDeniedRun, ntgBGenFinish, ntgBGenFinish))
 	_, fates := ntgBGenStream(ntgBGenSeed(0x01, ntgBGenDeniedRun, ntgBGenFinish, ntgBGenAllowedRun, ntgBGenFinish))
+	if strings.Contains(deniedIn[2], "bash") || strings.Contains(deniedIn[2], "toolu_") {
+		t.Fatalf("the bare-delta control must carry neither identifier: %q", deniedIn[2])
+	}
 	controls := []struct {
 		name  string
 		want  []string
@@ -1146,6 +1224,7 @@ func ntgBS37OracleControls(t *testing.T) {
 	}{
 		{"vanished allowed run", allowed, []string{ccMsgStartFrame}},
 		{"leaked denied run", denied, deniedIn},
+		{"bare denied delta leaked", denied, []string{ccMsgStartFrame, deniedIn[2]}}, // [2] is the run's delta: no name, no id
 		{"one finish of a rewritten pair", doubled, doubled[:3]},
 		{"finish fates reversed", fates, []string{fates[5], fates[1], fates[2], fates[3], fates[4], fates[0], fates[6]}},
 		{"duplicated frame", allowed, []string{ccMsgStartFrame, allowed[1], allowed[1], allowed[2], allowed[3]}},
@@ -1202,16 +1281,16 @@ var ntgBCaseTable = []func(*testing.T){
 	ntgBS36SpliceMarshalGuard,    // NTG-B-36
 	ntgBS37OracleControls,        // NTG-B-37
 	ntgBS38StepTiming,            // NTG-B-38
+	ntgBS39QuarantineInsideHold,  // NTG-B-39
 }
 
-// FuzzNativeToolGateBlocks covers the native tool-use gate (JSON + SSE
-// surfaces of messages_native_toolgate.go). Single-byte seeds dispatch to
-// the frozen NTG-B corpus; every other input drives a generated protocol
-// scenario under the active/ungated engines with the torn-tail arm.
+// FuzzNativeToolGateBlocks replays the frozen cases and generated
+// scenarios described at the top of this file.
 func FuzzNativeToolGateBlocks(f *testing.F) {
 	for id := 1; id <= len(ntgBCaseTable); id++ {
-		f.Add([]byte{byte(id)}) // frozen regression corpus NTG-B-01..38
+		f.Add([]byte{byte(id)}) // one seed per frozen case
 	}
+	f.Add([]byte{})                                                                                               // no flags, no steps: an empty stream yields nothing
 	f.Add([]byte{0x00})                                                                                           // empty scenario, active engine
 	f.Add([]byte{0x40})                                                                                           // empty scenario, ungated org
 	f.Add(ntgBGenSeed(0x41, ntgBGenMsgStart, ntgBGenTextRun, ntgBGenDeniedRun, ntgBGenAllowedRun, ntgBGenFinish)) // ungated identity
