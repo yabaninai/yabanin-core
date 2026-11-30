@@ -44,6 +44,16 @@ func seedCatalogPrice(t *testing.T, store *Store, model string) {
 // settlement per mark, each row costing 100 tokens, 10 credits and 1 USD.
 func seedRequests(t *testing.T, store *Store, orgID, model string, marks []time.Time, token string) {
 	t.Helper()
+	// Registered before the first insert so a failed seed still removes
+	// the rows that made it in.
+	t.Cleanup(func() {
+		_, _ = store.db.Exec(context.Background(),
+			`DELETE FROM request_logs WHERE request_id LIKE $1`, token+"%")
+		_, _ = store.db.Exec(context.Background(),
+			`DELETE FROM credit_transactions WHERE org_id = $1`, orgID)
+		_, _ = store.db.Exec(context.Background(),
+			`DELETE FROM models_pricing WHERE model = $1`, model)
+	})
 	for i, at := range marks {
 		_, err := store.db.Exec(context.Background(), `
 			INSERT INTO request_logs (
@@ -61,14 +71,6 @@ func seedRequests(t *testing.T, store *Store, orgID, model string, marks []time.
 			VALUES ($1, -10, 90, 'usage', $2)`, orgID, at)
 		require.NoError(t, err, "seed boundary credit transaction %d", i)
 	}
-	t.Cleanup(func() {
-		_, _ = store.db.Exec(context.Background(),
-			`DELETE FROM request_logs WHERE request_id LIKE $1`, token+"%")
-		_, _ = store.db.Exec(context.Background(),
-			`DELETE FROM credit_transactions WHERE org_id = $1`, orgID)
-		_, _ = store.db.Exec(context.Background(),
-			`DELETE FROM models_pricing WHERE model = $1`, model)
-	})
 }
 
 // seedBoundaryFixture seeds a fresh org (its wallet comes with it) and a
