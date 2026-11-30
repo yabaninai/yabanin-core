@@ -2237,9 +2237,10 @@ func (m *mockStore) ListPricing(_ context.Context, _ adminstore.ListPricingOptio
 }
 
 // The journaled pricing mocks mirror the store's contract: a journal that
-// cannot take the entry refuses the mutation before a row changes,
-// provenance is stamped with the store's own helpers, and the journal
-// record carries both snapshots.
+// cannot take the entry refuses the mutation before a row changes, a stored
+// result the response could not carry rolls the edit back, provenance is
+// stamped with the store's own helpers, and the journal record carries both
+// snapshots.
 func (m *mockStore) CreatePricingJournaled(_ context.Context, p adminstore.CreatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
 	if err := m.journalDown(); err != nil {
 		return nil, err
@@ -2268,6 +2269,10 @@ func (m *mockStore) UpdatePricingJournaled(_ context.Context, p adminstore.Updat
 	adminstore.StampPricingEdit(&p, cur.Source, ev.AdminName)
 	after, err := m.UpdatePricing(context.Background(), p)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := after.Unrepresentable(); err != nil {
+		*cur = before // the refused edit rolls back, as the store's transaction does
 		return nil, nil, err
 	}
 	return &before, after, m.commitPricingAudit(adminstore.PricingActionUpdate, ev, &before, after)

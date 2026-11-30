@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -90,9 +91,10 @@ func TestImportPricing_DryRunApplyAndRoot(t *testing.T) {
 	assert.Equal(t, []bool{false, true, true}, applies)
 }
 
-// The import body is one JSON document as well: in apply mode it rewrites
-// prices, so trailing content refuses the whole import.
-func TestImportPricing_RejectsTrailingContent(t *testing.T) {
+// The import reads the first JSON document of the body and ignores what
+// follows it, in both modes; a body that is not JSON is still refused. Only
+// the create and update handlers require exactly one document.
+func TestImportPricing_ReadsFirstDocumentOnly(t *testing.T) {
 	for _, mode := range []string{"dry_run", "apply"} {
 		t.Run(mode, func(t *testing.T) {
 			store := newMockStore()
@@ -110,9 +112,16 @@ func TestImportPricing_RejectsTrailingContent(t *testing.T) {
 			router.ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing/import?mode="+mode,
 				[]byte(`{"catalog":{"source":"src","models":[]},"map":[]} trailing`)))
 
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, []bool{mode == "apply"}, applies, "the first document is imported as asked")
+
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing/import?mode="+mode,
+				[]byte(`{not json`)))
+
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Contains(t, rec.Body.String(), "invalid request body")
-			assert.Empty(t, applies, "nothing is imported")
+			assert.Equal(t, []bool{mode == "apply"}, applies, "a malformed body imports nothing")
 		})
 	}
 }
@@ -871,4 +880,117 @@ func TestPricingCUD_JournalFailureRefusesMutation(t *testing.T) {
 		assert.Contains(t, store.pricing, int64(7), "the row is not deleted without its journal")
 		assert.Empty(t, store.auditRecords)
 	})
+}
+
+// A recognized member may occur once. The decoder matches a name without
+// regard to case or escaping and lets a later member overwrite an earlier
+// one, so a repetition could hide an invalid occurrence behind a valid one.
+func TestPricingWrites_RejectRepeatedMember(t *testing.T) {
+	cases := []struct {
+		name, method, target, body, field string
+	}{
+		{"create: a folded name hides a negative rate", http.MethodPost, "/api/pricing",
+			`{"provider":"openai","model":"gpt-4o","input_per_m":-1,"INPUT_PER_M":3}`, "input_per_m"},
+		{"create: an escaped name hides a negative rate", http.MethodPost, "/api/pricing",
+			`{"provider":"openai","model":"gpt-4o","input_per_m":-1,"\u0069nput_per_m":3}`, "input_per_m"},
+		{"create: a folded name hides an imported class", http.MethodPost, "/api/pricing",
+			`{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":"catalog","\u017Fource":"manual"}`, "source"},
+		{"create: the same name twice", http.MethodPost, "/api/pricing",
+			`{"provider":"openai","model":"gpt-4o","provider":"acme","input_per_m":1}`, "provider"},
+		{"update: a folded name hides a negative rate", http.MethodPut, "/api/pricing/7",
+			`{"input_per_m":-1,"Input_Per_M":3}`, "input_per_m"},
+		{"update: the same name twice", http.MethodPut, "/api/pricing/7",
+			`{"input_per_m":3,"input_per_m":4}`, "input_per_m"},
+		{"update: a folded name hides an imported class", http.MethodPut, "/api/pricing/7",
+			`{"source":"catalog","\u017FOURCE":"manual"}`, "source"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			if tc.method == http.MethodPut {
+				seedPricingRow(store, 7)
+			}
+			h := newTestAdminH(store)
+			rec := httptest.NewRecorder()
+
+			pricingRouter(h).ServeHTTP(rec, rootPricingRequest(tc.method, tc.target, []byte(tc.body)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), tc.field, "the error names the repeated member")
+			assert.Empty(t, store.pricingCalls, "nothing reaches the store")
+			assert.Empty(t, store.auditRecords, "nothing is journalled")
+			assert.NotContains(t, store.pricing, int64(1), "no row is created")
+			if tc.method == http.MethodPut {
+				row := store.pricing[7]
+				require.NotNil(t, row)
+				assert.InDelta(t, 2.5, row.InputPerM, 0, "the row keeps its value")
+				assert.Equal(t, adminstore.PricingSourceManual, row.Source)
+			}
+		})
+	}
+}
+
+// A member still decodes under any single spelling of its name.
+func TestPricingWrites_AcceptSingleMemberInAnySpelling(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		store := newMockStore()
+		h := newTestAdminH(store)
+		rec := httptest.NewRecorder()
+
+		pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing",
+			[]byte(`{"PROVIDER":"openai","Model":"gpt-4o","INPUT_PER_M":2.5,"\u006futput_per_m":10}`)))
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		row := store.pricing[1]
+		require.NotNil(t, row)
+		assert.Equal(t, "openai", row.Provider)
+		assert.InDelta(t, 2.5, row.InputPerM, 0)
+		assert.InDelta(t, 10, row.OutputPerM, 0)
+	})
+	t.Run("update", func(t *testing.T) {
+		store := newMockStore()
+		seedPricingRow(store, 7)
+		h := newTestAdminH(store)
+		rec := httptest.NewRecorder()
+
+		pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7",
+			[]byte(`{"Input_Per_M":3}`)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.InDelta(t, 3, store.pricing[7].InputPerM, 0)
+	})
+}
+
+// An edit that leaves a stored NaN on an untouched axis cannot be answered
+// with a JSON entry. It is refused before anything is applied or
+// journalled, and the error names the axis; setting it in the same request
+// is the repair and returns an encodable entry.
+func TestUpdatePricing_RefusesResultThatCannotBeReturned(t *testing.T) {
+	store := newMockStore()
+	seedPricingRow(store, 7).OutputPerM = math.NaN()
+	h := newTestAdminH(store)
+	router := pricingRouter(h)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7", []byte(`{"input_per_m":3}`)))
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "output_per_m", "the error names the axis to set")
+	assert.Contains(t, rec.Body.String(), "NaN")
+	assert.Empty(t, store.auditRecords, "nothing is journalled")
+	row := store.pricing[7]
+	require.NotNil(t, row)
+	assert.InDelta(t, 2.5, row.InputPerM, 0, "the refused edit changed nothing")
+	assert.True(t, math.IsNaN(row.OutputPerM), "the stored NaN is left as it was")
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7", []byte(`{"input_per_m":3,"output_per_m":10}`)))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got adminstore.PricingEntry
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got), "the repair is answered with a JSON entry")
+	assert.InDelta(t, 3, got.InputPerM, 0)
+	assert.InDelta(t, 10, got.OutputPerM, 0)
+	require.Len(t, store.auditRecords, 1)
+	assert.Equal(t, "pricing_update", store.auditRecords[0].Action)
 }

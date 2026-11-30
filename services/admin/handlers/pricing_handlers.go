@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -98,18 +100,95 @@ func (h *AdminHandlers) pricingID(w http.ResponseWriter, r *http.Request) (int64
 	return id, true
 }
 
-// decodePricingBody decodes exactly one JSON document into dst. A second
-// value or any other text after the document is an error: a body the server
-// read only in part must never be acknowledged as applied.
+// decodePricingBody decodes exactly one JSON object into dst, a pointer to
+// a struct. A second value or any other text after the object is an error:
+// a body the server read only in part must never be acknowledged as
+// applied. A member dst recognizes may occur once: the decoder matches a
+// name without regard to case or escaping and lets a later member overwrite
+// an earlier one, so a repetition could hide an invalid occurrence behind a
+// valid one. Unknown members are ignored.
 func decodePricingBody(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(dst); err != nil {
+	members, err := readPricingMembers(json.NewDecoder(r.Body), pricingBodyNames(dst))
+	if err != nil {
 		return err
 	}
+	canonical, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(canonical, dst)
+}
+
+// pricingBodyNames lists the JSON member names the fields of dst declare.
+func pricingBodyNames(dst any) []string {
+	t := reflect.TypeOf(dst).Elem()
+	names := make([]string, 0, t.NumField())
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// readPricingMembers reads one JSON object and returns the recognized
+// members, each under its declared name and as written on the wire.
+func readPricingMembers(dec *json.Decoder, names []string) (map[string]json.RawMessage, error) {
+	opening, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if opening != json.Delim('{') {
+		return nil, errors.New("expected a JSON object")
+	}
+	members := make(map[string]json.RawMessage)
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		name, ok := pricingMemberName(key, names)
+		if !ok {
+			continue
+		}
+		if _, repeated := members[name]; repeated {
+			return nil, fmt.Errorf("member %q occurs more than once", name)
+		}
+		members[name] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if err := requireJSONEOF(dec); err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+// requireJSONEOF fails on anything after the document the decoder consumed.
+func requireJSONEOF(dec *json.Decoder) error {
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return errors.New("trailing data after the JSON document")
 	}
 	return nil
+}
+
+// pricingMemberName maps a member name to the declared name it decodes
+// into, if any. The comparison is the decoder's own case-insensitive one,
+// so it finds exactly the field a repetition would overwrite.
+func pricingMemberName(key any, names []string) (string, bool) {
+	text, _ := key.(string)
+	for _, name := range names {
+		if strings.EqualFold(text, name) {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // pricingCreateBody is the create request with each rate axis kept as its
@@ -273,13 +352,24 @@ func (h *AdminHandlers) UpdatePricingHandler() http.HandlerFunc {
 
 		_, entry, err := journal.UpdatePricingJournaled(r.Context(), req, h.pricingAudit(r))
 		if err != nil {
-			h.respondError(w, r, err, http.StatusInternalServerError)
+			h.respondError(w, r, err, pricingWriteStatus(err))
 			return
 		}
 
 		h.clearPricingCache()
 		writeJSON(w, http.StatusOK, entry)
 	}
+}
+
+// pricingWriteStatus is the response status of a failed pricing write: a
+// stored result the API could not return is for the client to repair, so
+// its message is sent with a 400; any other failure stays a 500 whose
+// storage detail is not echoed.
+func pricingWriteStatus(err error) int {
+	if errors.Is(err, adminstore.ErrPricingUnrepresentable) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
 }
 
 // DeletePricingHandler permanently removes a pricing entry. The removed
@@ -335,7 +425,7 @@ func (h *AdminHandlers) ImportPricingHandler() http.HandlerFunc {
 			Map        []adminstore.CatalogPriceMap `json:"map"`
 			OnlyMapped bool                         `json:"only_mapped"`
 		}
-		if err := decodePricingBody(r, &body); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}
