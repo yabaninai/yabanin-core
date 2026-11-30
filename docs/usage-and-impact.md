@@ -17,19 +17,24 @@ when its timestamp is at or after `from` and strictly before `to`. A row
 landing exactly on `to` belongs to the next window, never to both, so two
 adjacent windows sum to the unsplit result for the additive quantities: the
 request count, tokens, credits spent, recorded cost and what-if cost.
-Estimated CO₂e is reported per window with its own coverage notices and is
-not additive across windows, and an unknown amount is never a number to add.
+Estimated CO₂e is reported per window with its own coverage notices. Its
+grams add up across adjacent windows only when the same factors apply and
+neither window is unknown; an unknown amount is never a number to add.
 
 The same convention applies to the cost report behind the dashboard
 (`GET /api/analytics/{org_id}/cost`, which takes `days`, up to 366, instead
-of explicit bounds) and to the calendar-month budget view. Only
+of explicit bounds) and to the calendar-month budget view, whose caps all
+measure the single month the response advertises. Only
 `GET /api/units/spend` rejects a window longer than 366 days or ending in
 the future with 400; other read endpoints that accept `from` and `to` keep
 their own validation.
 
 Timestamps are stored to the microsecond. A bound with finer precision is
 rounded up to the next microsecond before the comparison, so it never drops
-rows that lie strictly before it.
+rows that lie strictly before it. The response's `window` echoes the measured
+bounds at full precision, so replaying them reads the same rows. A `from` or
+`to` with a non-zero digit beyond the ninth fractional place is refused with
+400: no timestamp can hold it, and dropping the digit would move the instant.
 
 ## What each quantity means
 

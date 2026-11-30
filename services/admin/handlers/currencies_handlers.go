@@ -225,18 +225,18 @@ func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
 	to := now
 	from := to.Add(-30 * 24 * time.Hour)
 	if toRaw != "" {
-		parsed, err := time.Parse(time.RFC3339, toRaw)
+		parsed, err := parseWindowBound("to", toRaw)
 		if err != nil {
-			return from, to, fmt.Errorf("to must be an RFC3339 timestamp")
+			return from, to, err
 		}
-		to = parsed.UTC()
+		to = parsed
 	}
 	if fromRaw != "" {
-		parsed, err := time.Parse(time.RFC3339, fromRaw)
+		parsed, err := parseWindowBound("from", fromRaw)
 		if err != nil {
-			return from, to, fmt.Errorf("from must be an RFC3339 timestamp")
+			return from, to, err
 		}
-		from = parsed.UTC()
+		from = parsed
 	}
 	if from.After(to) {
 		return from, to, fmt.Errorf("from must not be after to")
@@ -248,6 +248,34 @@ func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
 		return from, to, fmt.Errorf("window span must not exceed 366 days")
 	}
 	return from, to, nil
+}
+
+// parseWindowBound parses one RFC3339 window bound to UTC. A fraction with a
+// non-zero digit past the ninth is refused: time.Parse drops it, which moves
+// the instant and with it the rows the window selects.
+func parseWindowBound(name, raw string) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s must be an RFC3339 timestamp", name)
+	}
+	if dropsFractionDigit(raw) {
+		return time.Time{}, fmt.Errorf("%s must be an RFC3339 timestamp with at most nanosecond precision", name)
+	}
+	return parsed.UTC(), nil
+}
+
+// dropsFractionDigit reports whether a parsed timestamp carries a non-zero
+// fractional digit beyond the ninth.
+func dropsFractionDigit(raw string) bool {
+	dot := strings.IndexAny(raw, ",.")
+	if dot < 0 {
+		return false
+	}
+	frac := raw[dot+1:]
+	if end := strings.IndexFunc(frac, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
+		frac = frac[:end]
+	}
+	return len(frac) > 9 && strings.Trim(frac[9:], "0") != ""
 }
 
 // BudgetCaps handles GET /api/budgets?org_id= — the month-to-date cap

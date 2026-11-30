@@ -30,7 +30,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// SpendWindow is the measured window (RFC 3339).
+// SpendWindow is the measured window, RFC 3339 in UTC with every fractional
+// digit the measured bounds carry: a client replays these fields verbatim,
+// and a bound rendered without them would re-read a different row set.
 type SpendWindow struct {
 	From string `json:"from"`
 	To   string `json:"to"`
@@ -137,8 +139,8 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 	rollup := &UnitSpendRollup{
 		OrgID: orgID,
 		Window: SpendWindow{
-			From: from.UTC().Format(time.RFC3339),
-			To:   to.UTC().Format(time.RFC3339),
+			From: from.UTC().Format(time.RFC3339Nano),
+			To:   to.UTC().Format(time.RFC3339Nano),
 		},
 		Requests:            tokens.requests,
 		Pricing:             report.Pricing,

@@ -76,9 +76,9 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 		avgCost = totalCost / float64(reqCount)
 	}
 
-	// A02: all-or-error — a partial cost report (missing by-model or by-day
-	// rows) would misstate the aggregates, so the breakdown readers below
-	// propagate every Query/Scan/rows.Err instead of swallowing it.
+	// A partial cost report (missing by-model or by-day rows) would misstate
+	// the aggregates, so the breakdown readers below propagate every
+	// Query/Scan/rows.Err instead of swallowing it.
 	byModel, err := s.costByModel(ctx, whereClause, args...)
 	if err != nil {
 		return nil, err
@@ -101,8 +101,6 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 	}, nil
 }
 
-// costByModel reads the per-model breakdown of the request_logs rows a
-// whereClause selects.
 func (s *Store) costByModel(ctx context.Context, whereClause string, args ...interface{}) ([]ModelCostBreakdown, error) {
 	var byModel []ModelCostBreakdown
 	rows, err := s.db.Query(ctx, `
@@ -129,8 +127,8 @@ func (s *Store) costByModel(ctx context.Context, whereClause string, args ...int
 	return byModel, nil
 }
 
-// costByDay reads the per-day breakdown of the request_logs rows a
-// whereClause selects.
+// costByDay buckets by DATE(created_at): the calendar day in the database
+// session time zone, not in any organization's time zone.
 func (s *Store) costByDay(ctx context.Context, whereClause string, args ...interface{}) ([]DailyCost, error) {
 	var byDay []DailyCost
 	dayRows, err := s.db.Query(ctx, `

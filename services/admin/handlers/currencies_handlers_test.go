@@ -72,7 +72,7 @@ func (m *mockStore) GetUnitSpendRollup(_ context.Context, orgID string, from, to
 	}
 	return &adminstore.UnitSpendRollup{
 		OrgID:        orgID,
-		Window:       adminstore.SpendWindow{From: from.Format(time.RFC3339), To: to.Format(time.RFC3339)},
+		Window:       adminstore.SpendWindow{From: from.UTC().Format(time.RFC3339Nano), To: to.UTC().Format(time.RFC3339Nano)},
 		Requests:     7,
 		CreditsScale: adminstore.WalletUnitScale,
 	}, nil

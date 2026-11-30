@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -84,13 +85,29 @@ func findRow(calls []capturedQuery, marker string) (capturedQuery, bool) {
 	return capturedQuery{}, false
 }
 
+// windowOperators matches every comparison applied to created_at.
+var windowOperators = regexp.MustCompile(`created_at\s*(>=|<=|<>|!=|=|<|>)`)
+
+// operatorsOn returns the comparisons a query applies to created_at.
+func operatorsOn(sql string) []string {
+	var ops []string
+	for _, m := range windowOperators.FindAllStringSubmatch(sql, -1) {
+		ops = append(ops, m[1])
+	}
+	return ops
+}
+
 // requireHalfOpen asserts one shipped query applies the reference window
-// convention and binds the window args in (org,) from, to order.
+// convention and binds the window args in (org,) from, to order. The two
+// comparisons must be the only ones on created_at and must be conjoined: a
+// disjunction would widen the window without changing the bound args.
 func requireHalfOpen(t *testing.T, name string, q capturedQuery, predicate string, wantArgs []interface{}) {
 	t.Helper()
 	norm := strings.ReplaceAll(q.sql, "l.created_at", "created_at")
 	require.NotContains(t, norm, "BETWEEN", "%s: closed BETWEEN double-counts the boundary row", name)
 	require.Contains(t, norm, predicate, "%s: the window must follow the half-open reference convention", name)
+	require.Equal(t, []string{">=", "<"}, operatorsOn(norm), "%s: created_at must carry exactly one >= and one < comparison", name)
+	require.NotContains(t, norm, " OR ", "%s: a disjunction would widen the window", name)
 	require.Equal(t, wantArgs, q.args, "%s: window args must bind in (org,) from, to order", name)
 }
 
@@ -163,7 +180,7 @@ func TestUnitSpendRollup_HalfOpenWindow(t *testing.T) {
 
 	wantArgs := []interface{}{"org-1", from, to}
 	for name, marker := range map[string]string{
-		"tokens rollup": "usage_source",
+		"tokens rollup": "SUM(l.tokens_in + l.tokens_out)",
 		"credits spend": "credit_transactions",
 		"carbon rollup": "carbon_factors",
 	} {
@@ -285,12 +302,7 @@ func requireWireWindow(t *testing.T, name string, calls []capturedQuery, cases [
 	t.Helper()
 	reads := 0
 	for _, q := range calls {
-		var bounds []int64
-		for _, arg := range q.args {
-			if at, ok := arg.(time.Time); ok {
-				bounds = append(bounds, driverMicros(t, at))
-			}
-		}
+		bounds := wireBounds(t, q)
 		if len(bounds) == 0 {
 			continue
 		}
@@ -303,6 +315,54 @@ func requireWireWindow(t *testing.T, name string, calls []capturedQuery, cases [
 		}
 	}
 	require.NotZero(t, reads, "%s must ship at least one windowed query", name)
+}
+
+// TestBudgetCapsStatus_OneMonthThroughout: the clock crosses midnight into
+// the next month during the budget-status read. The USD cap must measure the
+// month the payload advertises, not the month a later clock read lands in.
+func TestBudgetCapsStatus_OneMonthThroughout(t *testing.T) {
+	janLast := time.Date(2026, 1, 31, 23, 59, 59, 999000000, time.UTC)
+	febFirst := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	reads := 0
+	previous := budgetStatusNow
+	budgetStatusNow = func() time.Time {
+		reads++
+		if reads == 1 {
+			return janLast
+		}
+		return febFirst
+	}
+	t.Cleanup(func() { budgetStatusNow = previous })
+
+	store := newCapsStore(t, capsFixtures{usageRows: 1})
+	captured := captureRows(store)
+	status, err := store.GetBudgetCapsStatus(context.Background(), capsOrgID, nil)
+	require.NoError(t, err)
+
+	wantArgs := []interface{}{capsOrgID, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), febFirst}
+	assert.Equal(t, "2026-01-01T00:00:00Z", status.Window.From)
+	assert.Equal(t, "2026-02-01T00:00:00Z", status.Window.To)
+	for name, marker := range map[string]string{
+		"usd budget month":    "SUM(cost_in_usd), 0) FROM request_logs",
+		"carbon budget month": "carbon_factors",
+	} {
+		q, ok := findRow(*captured, marker)
+		require.True(t, ok, "the %s query must ship", name)
+		requireHalfOpen(t, name, q, "created_at >= $2 AND created_at < $3", wantArgs)
+	}
+}
+
+// wireBounds returns the microseconds the driver encodes for the time.Time
+// args of one shipped query, in argument order.
+func wireBounds(t *testing.T, q capturedQuery) []int64 {
+	t.Helper()
+	var out []int64
+	for _, arg := range q.args {
+		if at, ok := arg.(time.Time); ok {
+			out = append(out, driverMicros(t, at))
+		}
+	}
+	return out
 }
 
 // windowedReads runs every windowed store read against a capture DB and
@@ -332,7 +392,7 @@ func windowedReads(t *testing.T, from, to time.Time) map[string][]capturedQuery 
 	reads["global cost report"] = append(append([]capturedQuery{}, w.rowCalls...), w.queryCalls...)
 
 	w = &windowCapture{}
-	store = newForTest(w.db(spendRowFor()), newTestLogger(), nil)
+	store = newForTest(w.db(cacheRowFor), newTestLogger(), nil)
 	_, err = store.GetCacheAnalytics(ctx, orgID, from, to)
 	require.NoError(t, err)
 	reads["cache analytics"] = append(append([]capturedQuery{}, w.rowCalls...), w.queryCalls...)
@@ -378,4 +438,35 @@ func TestSpendWindow_RepresentableEndExcludesItsRow(t *testing.T) {
 	for name, calls := range windowedReads(t, from, to) {
 		requireWireWindow(t, name, calls, cases)
 	}
+}
+
+// TestUnitSpendRollup_ServedWindowIsReplayable: the window the rollup
+// returns names the measured bounds exactly, so a client that replays it
+// re-reads the same rows. A bound with sub-second digits is not a whole
+// second: the row at `.000100Z` is inside the measured window and must stay
+// inside the replayed one.
+func TestUnitSpendRollup_ServedWindowIsReplayable(t *testing.T) {
+	from := time.Date(2020, 1, 2, 0, 0, 0, 100000, time.UTC)
+	to := time.Date(2020, 1, 2, 0, 0, 0, 101000, time.UTC)
+
+	w := &windowCapture{}
+	store := newForTest(w.db(spendRowFor(), rollupQueryMarkers()...), newTestLogger(), nil)
+	rollup, err := store.GetUnitSpendRollup(context.Background(), "org-1", from, to)
+	require.NoError(t, err)
+
+	servedFrom, err := time.Parse(time.RFC3339, rollup.Window.From)
+	require.NoError(t, err, "window.from must be RFC3339: %q", rollup.Window.From)
+	servedTo, err := time.Parse(time.RFC3339, rollup.Window.To)
+	require.NoError(t, err, "window.to must be RFC3339: %q", rollup.Window.To)
+	assert.True(t, from.Equal(servedFrom), "served from %s must be the measured %s", servedFrom, from)
+	assert.True(t, to.Equal(servedTo), "served to %s must be the measured %s", servedTo, to)
+
+	replay := &windowCapture{}
+	replayStore := newForTest(replay.db(spendRowFor(), rollupQueryMarkers()...), newTestLogger(), nil)
+	_, err = replayStore.GetUnitSpendRollup(context.Background(), "org-1", servedFrom, servedTo)
+	require.NoError(t, err)
+	requireWireWindow(t, "replayed rollup", replay.rowCalls, []gridCase{
+		{"row at the measured start is inside", from, true},
+		{"row at the measured end is outside", to, false},
+	})
 }
