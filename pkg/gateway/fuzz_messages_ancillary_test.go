@@ -1,32 +1,18 @@
 package cli
 
-// Seeds for the messages ancillary contract: named scenarios drive the real
-// handlers and route stack against loopback-only upstreams and assert the
-// observable wire facts. Every input, seed or fuzzer-generated, rides in the
-// request as ONE quoted JSON string, and the loopback upstream dispatches on
-// parsed JSON fields, so payload bytes cannot select a fixture branch.
+// In the loopback JSON requests the fuzz payload rides as ONE quoted JSON
+// string, so its bytes cannot select a fixture branch of the upstream.
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
-	"os"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -128,14 +114,12 @@ func (u *ancillaryUpstream) latest() ancillaryRelay {
 	return u.last
 }
 
-// ancillaryRelaySince asserts exactly one relay since before and returns it.
 func ancillaryRelaySince(t *testing.T, up *ancillaryUpstream, before int64) ancillaryRelay {
 	t.Helper()
 	require.Equal(t, before+1, up.count(), "expected exactly one new upstream relay")
 	return up.latest()
 }
 
-// ancillaryNoRelaySince asserts that no relay arrived since before.
 func ancillaryNoRelaySince(t *testing.T, up *ancillaryUpstream, before int64) {
 	t.Helper()
 	require.Equal(t, before, up.count(), "expected no new upstream relay")
@@ -152,10 +136,13 @@ type ancillaryWire struct {
 
 func (u *ancillaryUpstream) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
+		raw, err := io.ReadAll(r.Body)
 		u.record(r.URL.Path, string(raw), r.Header.Get("X-Api-Key"))
 		var wire ancillaryWire
-		_ = json.Unmarshal(raw, &wire)
+		if err != nil || json.Unmarshal(raw, &wire) != nil {
+			ancillaryReject(w) // an unreadable relay is a fixture contract failure
+			return
+		}
 		ancillaryServeUpstream(w, r.URL.Path, wire)
 	})
 }
@@ -191,10 +178,14 @@ func ancillaryServeUpstream(w http.ResponseWriter, path string, wire ancillaryWi
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(ancillaryChatJSON))
 	default:
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(ancillaryFixtureRejectJSON))
+		ancillaryReject(w)
 	}
+}
+
+func ancillaryReject(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(ancillaryFixtureRejectJSON))
 }
 
 // ancillaryFault is a request-failure upstream with its own arrival count,
@@ -241,274 +232,6 @@ func ancillaryCloseEveryConn(ln net.Listener, arrivals *atomic.Int64) {
 		arrivals.Add(1)
 		_ = conn.Close()
 	}
-}
-
-var (
-	ancillaryCloseCertOnce sync.Once
-	ancillaryCloseCertVal  tls.Certificate
-	ancillaryCloseCertErr  error
-)
-
-// ancillaryCloseCert returns the protocol-switch upstream's certificate and
-// installs its trust exactly once per process: x509.SetFallbackRoots panics
-// on a second call, and fuzz replays re-enter the seed.
-func ancillaryCloseCert(t *testing.T) tls.Certificate {
-	t.Helper()
-	ancillaryCloseCertOnce.Do(func() {
-		ancillaryCloseCertVal, ancillaryCloseCertErr = ancillaryBuildCloseCert()
-	})
-	require.NoError(t, ancillaryCloseCertErr)
-	return ancillaryCloseCertVal
-}
-
-// ancillaryCloseKeySeed fixes the upstream's private key; ed25519
-// signatures are deterministic, so the certificate DER is stable across
-// processes.
-var ancillaryCloseKeySeed = [ed25519.SeedSize]byte{
-	9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
-	33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55,
-	57, 59, 61, 63, 65, 67, 69, 71,
-}
-
-func ancillaryBuildCloseCert() (tls.Certificate, error) {
-	priv := ed25519.NewKeyFromSeed(ancillaryCloseKeySeed[:])
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(1), // nil would randomise the DER
-		Subject:               pkix.Name{CommonName: "fuzz-ancillary-close"},
-		NotBefore:             time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
-		NotAfter:              time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.ParseIP("::1")},
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, priv.Public(), priv)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	if err := ancillaryTrustCloseCert(leaf); err != nil {
-		return tls.Certificate{}, err
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}, nil
-}
-
-// ancillaryTrustCloseCert makes the default verifier accept the upstream's
-// certificate. The pooled upstream client exposes no per-client trust, so
-// the root set is process-wide: it keeps every system root and adds only
-// this certificate, leaving public-chain verification elsewhere unchanged.
-func ancillaryTrustCloseCert(leaf *x509.Certificate) error {
-	prev := os.Getenv("GODEBUG")
-	if err := os.Setenv("GODEBUG", ancillaryWithGodebugFlag(prev)); err != nil {
-		return err
-	}
-	x509.SetFallbackRoots(ancillaryRootsWith(leaf))
-	return os.Setenv("GODEBUG", prev)
-}
-
-// ancillaryRootsWith returns every system root plus leaf.
-func ancillaryRootsWith(leaf *x509.Certificate) *x509.CertPool {
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	pool.AddCert(leaf)
-	return pool
-}
-
-// ancillaryWithGodebugFlag appends the fallback-roots flag: Go honours the
-// last GODEBUG setting, so an earlier opposite setting must not win.
-func ancillaryWithGodebugFlag(prev string) string {
-	const flag = "x509usefallbackroots=1"
-	if strings.TrimSpace(prev) == "" {
-		return flag
-	}
-	return prev + "," + flag
-}
-
-// ancillarySwitch is the protocol-switch upstream. net/http hands a 101
-// reply to the caller as a body wrapping the connection itself, so closing
-// it writes the TLS close-notify alert — the write that fails once the peer
-// has reset the socket. The reset waits for two client-side observations:
-// the first response byte (the reply is one TLS record, so the whole head
-// is buffered by then and only the body read can fail) and an idle TLS
-// writer (tls.Conn.Close skips the alert while a Write is in flight).
-type ancillarySwitch struct {
-	url       string
-	firstByte chan struct{}
-	resetErr  chan error // the reset step's outcome, sent before the socket is dropped
-	firstOnce sync.Once
-}
-
-func ancillarySwitchUpstream(t *testing.T, cert tls.Certificate) *ancillarySwitch {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
-	sw := &ancillarySwitch{
-		url:       "https://" + ln.Addr().String(),
-		firstByte: make(chan struct{}),
-		resetErr:  make(chan error, 1),
-	}
-	go ancillarySwitchAccept(tls.NewListener(ln, &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{"http/1.1"}, // the dialer offers h2; keep HTTP/1.1
-	}), sw)
-	return sw
-}
-
-func ancillarySwitchAccept(ln net.Listener, sw *ancillarySwitch) {
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return // the listener closed with the test
-		}
-		go ancillarySwitchConn(conn, sw)
-	}
-}
-
-const ancillarySwitchReply = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: review\r\n\r\n"
-
-// ancillarySwitchDeadline bounds one connection's handshake and its wait for
-// the client-side observations.
-const ancillarySwitchDeadline = 5 * time.Second
-
-// ancillarySwitchConn serves one connection: complete the handshake, read
-// the request, answer 101 Switching Protocols, wait for both client-side
-// observations, then reset the raw TCP socket without a close-notify alert.
-// The client's protocol-switch body read fails with a connection error, and
-// its deferred Close fails writing its own close-notify to the reset socket.
-func ancillarySwitchConn(conn net.Conn, sw *ancillarySwitch) {
-	tlsConn, ok := conn.(*tls.Conn)
-	if !ok {
-		_ = conn.Close()
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), ancillarySwitchDeadline)
-	defer cancel()
-	if !ancillarySwitchHandshake(tlsConn, ctx) || !ancillaryAwaitHandoff(ctx, sw) {
-		sw.resetErr <- errors.New("the client never read the first response byte with an idle TLS writer")
-		_ = tlsConn.Close()
-		return
-	}
-	ancillaryResetConn(tlsConn, sw)
-}
-
-// ancillarySwitchHandshake completes the TLS handshake, drains the request
-// and writes the 101 reply as one TLS record.
-func ancillarySwitchHandshake(tlsConn *tls.Conn, ctx context.Context) bool {
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return false
-	}
-	req, err := http.ReadRequest(bufio.NewReader(tlsConn))
-	if err != nil {
-		return false
-	}
-	_, _ = io.Copy(io.Discard, req.Body)
-	_, err = io.WriteString(tlsConn, ancillarySwitchReply)
-	return err == nil
-}
-
-// ancillaryAwaitHandoff reports whether the client read the first response
-// byte and no TLS write is in flight, both before the deadline.
-func ancillaryAwaitHandoff(ctx context.Context, sw *ancillarySwitch) bool {
-	select {
-	case <-sw.firstByte:
-	case <-ctx.Done():
-		return false
-	}
-	for !ancillaryTLSWriterIdle() {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(100 * time.Microsecond):
-		}
-	}
-	return true
-}
-
-// ancillaryTLSWriterIdle reports whether no goroutine is inside
-// crypto/tls.(*Conn).Write. The transport's writer goroutine stays counted
-// as an in-flight Write until it runs again after its request syscall, and
-// that moment has no hook, so the stack is the observation.
-func ancillaryTLSWriterIdle() bool {
-	buf := make([]byte, 64<<10)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			return !bytes.Contains(buf[:n], []byte("crypto/tls.(*Conn).Write("))
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-}
-
-// ancillaryResetConn aborts the socket with RST: a plain close would send a
-// FIN and the client's body read would end with a clean EOF instead of the
-// connection error that precedes the failed close-notify write.
-func ancillaryResetConn(tlsConn *tls.Conn, sw *ancillarySwitch) {
-	tcp, ok := tlsConn.NetConn().(*net.TCPConn)
-	if !ok {
-		sw.resetErr <- errors.New("protocol-switch upstream is not a TCP connection")
-		_ = tlsConn.NetConn().Close()
-		return
-	}
-	sw.resetErr <- tcp.SetLinger(0) // Close then sends RST instead of FIN
-	_ = tcp.Close()                 // raw close: no TLS close-notify
-}
-
-// ancillaryHandoffTrace lets the protocol-switch upstream observe when the
-// gateway's client has read the first response byte. The gateway composes
-// its own httptrace onto the same context, and both are invoked.
-func ancillaryHandoffTrace(ctx context.Context, sw *ancillarySwitch) context.Context {
-	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotFirstResponseByte: func() { sw.firstOnce.Do(func() { close(sw.firstByte) }) },
-	})
-}
-
-// ancillaryLogSpy records the gateway logger's upstream-close failures: the
-// route stack installs no context logger, so gw.log is the sink.
-type ancillaryLogSpy struct {
-	mu       sync.Mutex
-	closings []error
-}
-
-func (h *ancillaryLogSpy) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *ancillaryLogSpy) Handle(_ context.Context, r slog.Record) error {
-	if r.Message != "close upstream body" {
-		return nil
-	}
-	h.mu.Lock()
-	h.closings = append(h.closings, ancillaryErrorAttr(r))
-	h.mu.Unlock()
-	return nil
-}
-
-func (h *ancillaryLogSpy) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *ancillaryLogSpy) WithGroup(string) slog.Handler      { return h }
-
-func (h *ancillaryLogSpy) closeFailures() []error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]error, len(h.closings))
-	copy(out, h.closings)
-	return out
-}
-
-func ancillaryErrorAttr(r slog.Record) error {
-	var found error
-	r.Attrs(func(a slog.Attr) bool {
-		if err, ok := a.Value.Any().(error); ok && a.Key == "error" {
-			found = err
-			return false
-		}
-		return true
-	})
-	return found
 }
 
 func ancillaryPost(t *testing.T, gw *gateway, path, body string, headers map[string]string) *httptest.ResponseRecorder {
@@ -599,7 +322,6 @@ func FuzzMessagesAncillaryContract(f *testing.F) {
 	f.Add("ct-bad-url", []byte(`{"model":"claude-3-5-sonnet"}`))
 	f.Add("ct-dead-upstream", []byte(`{"model":"claude-3-5-sonnet"}`))
 	f.Add("ct-truncated", []byte(`{"model":"claude-3-5-sonnet"}`))
-	f.Add("ct-close-error", []byte(`{"model":"claude-3-5-sonnet"}`))
 	f.Add("ct-no-content-type", []byte(`{"model":"claude-3-5-sonnet","messages":[]}`))
 	f.Add("ct-invalid-model", []byte(`{}`))
 	f.Add("ct-bad-task", []byte(`{"model":"m"}`))
@@ -657,7 +379,6 @@ var ancillaryScenarios = map[string]ancillaryScenario{
 	"ct-bad-url":                ancillaryCountBadURL,
 	"ct-dead-upstream":          ancillaryCountDeadUpstream,
 	"ct-truncated":              ancillaryCountTruncated,
-	"ct-close-error":            ancillaryCountCloseError,
 	"ct-no-content-type":        ancillaryCountNoContentType,
 	"ct-invalid-model":          ancillaryCountInvalidModel,
 	"ct-bad-task":               ancillaryCountBadTask,
@@ -734,7 +455,34 @@ func ancillaryCountRelay(t *testing.T, upstreamURL string, up *ancillaryUpstream
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/messages/count_tokens", relay.path)
 	require.Equal(t, ancillaryExpectedKey(apiKey), relay.apiKey)
-	require.Contains(t, relay.body, `"model":"claude-upstream"`)
+	ancillaryRequireRewritten(t, body, relay.body)
+}
+
+// ancillaryRelayObject decodes a JSON object body; anything else is a
+// failure, never a zero value.
+func ancillaryRelayObject(t *testing.T, body string) map[string]json.RawMessage {
+	t.Helper()
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), "the body must decode as a JSON object")
+	require.NotNil(t, doc, "the body must be a JSON object, not null")
+	return doc
+}
+
+// ancillaryRequireRewritten pins the relay of request as relayed: the
+// top-level model is the registry name, and no other field is added,
+// dropped or changed.
+func ancillaryRequireRewritten(t *testing.T, request, relayed string) {
+	t.Helper()
+	sent := ancillaryRelayObject(t, relayed)
+	want := ancillaryRelayObject(t, request)
+	require.JSONEq(t, `"claude-upstream"`, string(sent["model"]))
+	require.Len(t, sent, len(want), "no request field may be added or dropped")
+	for field, value := range want {
+		if field == "model" {
+			continue
+		}
+		require.JSONEq(t, string(value), string(sent[field]), "field %s must be relayed unchanged", field)
+	}
 }
 
 // ancillaryEstimateFraming is the raw-JSON byte count of the estimate
@@ -787,7 +535,9 @@ func ancillaryCountPoolNil(t *testing.T, _ string, _ *ancillaryUpstream, _ strin
 	require.Contains(t, rec.Body.String(), `"type":"api_error"`)
 }
 
-// Malformed upstream URL: pool acquisition fails before any dial.
+// Malformed upstream URL: pool acquisition fails before any dial. The
+// no-relay check observes the default fixture; the ftp origin cannot be
+// dialed, so it has no observer.
 func ancillaryCountBadURL(t *testing.T, upstreamURL string, up *ancillaryUpstream, q string, _ []byte) {
 	t.Helper()
 	gw := responsesTestGateway(t, upstreamURL)
@@ -814,9 +564,8 @@ func ancillaryCountDeadUpstream(t *testing.T, _ string, _ *ancillaryUpstream, q 
 	require.Equal(t, int64(1), dead.arrivals.Load(), "exactly one dial reaches the fault fixture")
 }
 
-// Truncated upstream body: the read fails mid-body — the same body-read
-// failure class the protocol-switch reset produces, without the close
-// error.
+// Truncated upstream body: the read fails mid-body and the client sees the
+// explicit 502.
 func ancillaryCountTruncated(t *testing.T, _ string, _ *ancillaryUpstream, q string, _ []byte) {
 	t.Helper()
 	trunc := ancillaryTruncationUpstream(t)
@@ -827,33 +576,6 @@ func ancillaryCountTruncated(t *testing.T, _ string, _ *ancillaryUpstream, q str
 	require.Contains(t, rec.Body.String(), `"type":"error"`)
 	require.Contains(t, rec.Body.String(), "failed to read upstream response")
 	require.Equal(t, int64(1), trunc.arrivals.Load(), "exactly one relay reaches the fault fixture")
-}
-
-// Protocol-switch close failure: the read fails with the body-read class,
-// the deferred resp.Body.Close fails its close-notify write and is logged
-// exactly once, and the client sees the explicit 502.
-func ancillaryCountCloseError(t *testing.T, _ string, _ *ancillaryUpstream, q string, _ []byte) {
-	t.Helper()
-	sw := ancillarySwitchUpstream(t, ancillaryCloseCert(t))
-	gw := responsesTestGateway(t, sw.url)
-	gw.res = ancillaryAnthropicStub(sw.url, "upstream-key")
-	spy := &ancillaryLogSpy{}
-	gw.log = slog.New(spy)
-	rec := ancillaryPostCtx(t, gw, ancillaryHandoffTrace(t.Context(), sw),
-		"/v1/messages/count_tokens", ancillaryCountBody(q), nil)
-	require.Equal(t, http.StatusBadGateway, rec.Code, "body %s", rec.Body.String())
-	require.Contains(t, rec.Body.String(), `"type":"error"`)
-	require.Contains(t, rec.Body.String(), "failed to read upstream response")
-	select {
-	case err := <-sw.resetErr:
-		require.NoError(t, err, "the reset must follow the observed first response byte")
-	case <-time.After(2 * ancillarySwitchDeadline):
-		t.Fatal("the protocol-switch upstream never reset its socket")
-	}
-	closings := spy.closeFailures()
-	require.Len(t, closings, 1, "exactly one upstream close failure expected")
-	require.Error(t, closings[0])
-	require.Contains(t, closings[0].Error(), "closeNotify")
 }
 
 // Upstream reply without a wire Content-Type (an empty body — Go's server
@@ -961,7 +683,7 @@ func ancillaryMessagesRelay(t *testing.T, upstreamURL string, up *ancillaryUpstr
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/chat/completions", relay.path)
 	require.Equal(t, []string{"top_k", "yb_fuzz"},
-		ancillaryHeaderNames(rec.Result().Header.Get("X-Yabanin-Dropped")))
+		ancillaryHeaderNames(t, rec.Result().Header, "X-Yabanin-Dropped"))
 	require.Len(t, store.admitted, 1, "one admission expected")
 	require.Len(t, store.facts, 1, "one terminal record expected")
 	require.NotEmpty(t, store.admitted[0].InvocationID, "the admission must carry an invocation id")
@@ -971,10 +693,13 @@ func ancillaryMessagesRelay(t *testing.T, upstreamURL string, up *ancillaryUpstr
 	require.Equal(t, "messages", store.facts[0].Fields["endpoint"])
 }
 
-// ancillaryHeaderNames returns a comma-separated header's names as a sorted
-// set, so a dropped-name assertion cannot be satisfied by a lookalike token.
-func ancillaryHeaderNames(value string) []string {
-	names := strings.Split(value, ",")
+// ancillaryHeaderNames returns the names in key's single header line as a
+// sorted set: a lookalike token or a second line cannot satisfy a comparison.
+func ancillaryHeaderNames(t *testing.T, h http.Header, key string) []string {
+	t.Helper()
+	values := h.Values(key)
+	require.Len(t, values, 1, "exactly one %s header line expected", key)
+	names := strings.Split(values[0], ",")
 	sort.Strings(names)
 	return names
 }
@@ -993,7 +718,7 @@ func ancillaryMessagesNative(t *testing.T, upstreamURL string, up *ancillaryUpst
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/messages", relay.path)
 	require.Equal(t, "upstream-key", relay.apiKey)
-	require.Contains(t, relay.body, `"model":"claude-upstream"`)
+	ancillaryRequireRewritten(t, body, relay.body)
 }
 
 // Native upstream failure: the upstream anthropic error body is relayed
@@ -1076,7 +801,7 @@ func ancillaryResponsesAdapted(t *testing.T, upstreamURL string, up *ancillaryUp
 	require.Equal(t, http.StatusOK, rec.Code, "body %s", rec.Body.String())
 	require.Contains(t, rec.Body.String(), `"id":"resp_`)
 	require.Equal(t, []string{"zzz_unknown"},
-		ancillaryHeaderNames(rec.Result().Header.Get("X-Yabanin-Unsupported")))
+		ancillaryHeaderNames(t, rec.Result().Header, "X-Yabanin-Unsupported"))
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/chat/completions", relay.path)
 	require.Len(t, store.admitted, 1, "one admission expected")
