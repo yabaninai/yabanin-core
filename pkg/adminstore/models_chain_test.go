@@ -1,169 +1,395 @@
 package adminstore
 
-// CUI-04-02: write-side chain validation (server). These tests pin the
-// create/update rejections and the currently-valid requests that must keep
-// working, using the in-package mockDB (no database needed): the registry
-// snapshot query, the effective-chain merge and the write refusal are all
-// observable through the mock's pluggable query/exec hooks.
+// Write-side chain validation (server). These tests pin the create/update
+// rejections and the currently-valid requests that must keep working over an
+// in-memory registry double: the transaction's SQL trace, the locked names,
+// the committed/rolled-back outcome and the registry state a write leaves
+// behind are all observable without a database. The lock semantics
+// themselves (concurrent partial updates, a target disabled mid-write) are
+// proven against Postgres in models_chain_int_test.go.
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	pgconn "github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// chainTestStore wires a store over a mockDB and records which write paths
-// ran, so tests can assert a rejected write leaves no state change.
+// memModel is one in-memory models_registry row of the chain test double.
+type memModel struct {
+	enabled  bool
+	display  string
+	fallback *string
+	failover []string
+	tierPool []string
+}
+
+// chainTestStore wires a store over the registry double and records what
+// the one model transaction ran, so tests can assert the persisted state
+// and that a rejected call neither wrote nor committed.
 type chainTestStore struct {
+	t            *testing.T
 	s            *Store
-	insertCalled bool
-	updateCalled bool
-	registrySeen bool
-	chainRowSeen bool
+	registry     map[string]*memModel
+	tx           *chainTx
 	insertArgs   []interface{}
+	updateArgs   []interface{}
+	lockedNames  []string
+	outsiderCall string
 }
 
-// registryQuery is the registry snapshot the validation gate runs.
-const registryQuery = "SELECT model_name, enabled FROM models_registry"
-
-// storedChainRow implements pgx.Row for the effective-chain lookup
-// (fallback **string, failover *[]string) — a local stand so the shared
-// mockPGXRow type switch stays untouched.
-type storedChainRow struct {
-	fallback interface{} // *string, string or nil
-	failover interface{} // []string or nil
-}
-
-func (r storedChainRow) Scan(dest ...interface{}) error {
-	if f, ok := dest[0].(**string); ok {
-		switch v := r.fallback.(type) {
-		case *string:
-			*f = v
-		case string:
-			*f = &v
-		default:
-			*f = nil
-		}
-	}
-	if fl, ok := dest[1].(*[]string); ok {
-		if s, ok2 := r.failover.([]string); ok2 {
-			*fl = s
-		}
-	}
-	return nil
-}
-
-func newChainTestStore(t *testing.T, registry [][]interface{}, storedRow []interface{}) *chainTestStore {
+// newChainTestStore builds the double over the given registry rows.
+func newChainTestStore(t *testing.T, registry map[string]*memModel) *chainTestStore {
 	t.Helper()
-	c := &chainTestStore{}
+	c := &chainTestStore{t: t, registry: registry}
+	if c.registry == nil {
+		c.registry = map[string]*memModel{}
+	}
 	db := &mockDB{
+		beginAuditTxFn: func(ctx context.Context) (auditTx, error) {
+			c.tx = &chainTx{st: c}
+			return c.tx, nil
+		},
 		queryFn: func(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
-			if strings.Contains(sql, registryQuery) {
-				c.registrySeen = true
-				return rowWithData(registry), nil
-			}
-			return nil, errors.New("unexpected query: " + sql)
+			c.outsideTx("Query", sql)
+			return nil, errors.New("query outside the model transaction")
 		},
 		queryRowFn: func(ctx context.Context, sql string, args ...interface{}) pgx.Row {
-			switch {
-			case strings.Contains(sql, "INSERT INTO models_registry"):
-				c.insertCalled = true
-				c.insertArgs = args
-				return &mockPGXRow{data: [][]interface{}{modelRow13("id-1", "m-x", "")}}
-			case strings.Contains(sql, "fallback_model, failover_models"):
-				c.chainRowSeen = true
-				if storedRow == nil {
-					return &mockPGXRow{err: pgx.ErrNoRows}
-				}
-				return storedChainRow{fallback: storedRow[0], failover: storedRow[1]}
-			default:
-				return &mockPGXRow{err: errors.New("unexpected query row: " + sql)}
-			}
+			c.outsideTx("QueryRow", sql)
+			return &mockPGXRow{err: errors.New("query row outside the model transaction")}
 		},
 		execFn: func(ctx context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
-			c.updateCalled = true
-			return pgconn.NewCommandTag("UPDATE 1"), nil
+			c.outsideTx("Exec", sql)
+			return pgconn.NewCommandTag(""), errors.New("exec outside the model transaction")
 		},
 	}
 	c.s = newForTest(db, newTestLogger(), nil)
 	return c
 }
 
-// requireChainError asserts err is a ChainValidationError with the given
-// reason (the expected values are written here, independent of production
-// code paths).
-func requireChainError(t *testing.T, err error, reason string, msgPart string) {
+// outsideTx records a store call that bypassed the model transaction.
+func (c *chainTestStore) outsideTx(kind, sql string) {
+	c.t.Helper()
+	c.outsiderCall = kind + ": " + sqlHead(sql)
+}
+
+func sqlHead(sql string) string {
+	return strings.Join(strings.Fields(sql), " ")
+}
+
+// chainTx is the transaction double: it records the SQL in execution order
+// and serves the lock read, the INSERT, the UPDATE and the existence probe
+// against the registry.
+type chainTx struct {
+	st         *chainTestStore
+	trace      []string
+	committed  bool
+	rolledBack bool
+}
+
+func (tx *chainTx) record(kind, sql string) {
+	tx.trace = append(tx.trace, kind+": "+sqlHead(sql))
+}
+
+func (tx *chainTx) QueryRow(_ context.Context, sql string, args ...interface{}) pgx.Row {
+	tx.record("QueryRow", sql)
+	switch {
+	case strings.Contains(sql, "INSERT INTO models_registry"):
+		tx.st.insertArgs = args
+		tx.st.registry[args[0].(string)] = &memModel{
+			enabled: true, display: args[1].(string),
+			fallback: stringArg(args[6]), failover: stringSliceArg(args[7]), tierPool: stringSliceArg(args[8]),
+		}
+		return &mockPGXRow{data: [][]interface{}{modelRow13("id-1", args[0].(string), "")}}
+	case strings.Contains(sql, "SELECT EXISTS"):
+		_, ok := tx.st.registry[args[0].(string)]
+		return &mockPGXRow{data: [][]interface{}{{ok}}}
+	}
+	return &mockPGXRow{err: fmt.Errorf("unexpected QueryRow: %s", sql)}
+}
+
+func (tx *chainTx) Query(_ context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+	tx.record("Query", sql)
+	if !strings.Contains(sql, "FOR UPDATE") {
+		return nil, fmt.Errorf("unexpected Query: %s", sql)
+	}
+	tx.st.lockedNames = args[0].([]string)
+	var rows [][]interface{}
+	for _, name := range tx.st.lockedNames {
+		if m, ok := tx.st.registry[name]; ok {
+			rows = append(rows, []interface{}{name, m.enabled, m.fallback, m.failover})
+		}
+	}
+	return &chainLockRows{rows: rows}, nil
+}
+
+func (tx *chainTx) Exec(_ context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
+	tx.record("Exec", sql)
+	if !strings.HasPrefix(sql, "UPDATE models_registry SET ") {
+		return pgconn.NewCommandTag(""), fmt.Errorf("unexpected Exec: %s", sql)
+	}
+	tx.st.updateArgs = args
+	name := args[len(args)-1].(string)
+	if m, ok := tx.st.registry[name]; ok {
+		applySetClauses(m, sql, args)
+	}
+	return pgconn.NewCommandTag("UPDATE 1"), nil
+}
+
+func (tx *chainTx) Commit(context.Context) error   { tx.committed = true; return nil }
+func (tx *chainTx) Rollback(context.Context) error { tx.rolledBack = true; return nil }
+
+// stringArg reads a *string argument (nil stays nil).
+func stringArg(v interface{}) *string {
+	s, _ := v.(*string)
+	return s
+}
+
+// stringSliceArg reads a []string argument (nil becomes empty).
+func stringSliceArg(v interface{}) []string {
+	s, _ := v.([]string)
+	return s
+}
+
+var setClauseRe = regexp.MustCompile(`(\w+) = \$(\d+)`)
+
+// applySetClauses applies the positional SET clause of an UPDATE to the
+// in-memory row, so a test reads the state the update left behind.
+func applySetClauses(m *memModel, sql string, args []interface{}) {
+	for _, c := range setClauseRe.FindAllStringSubmatch(sql, -1) {
+		// The pattern only matches "$<digits>", which is always a valid,
+		// in-range positional argument of the store's UPDATE statements.
+		pos, _ := strconv.Atoi(c[2])
+		v := args[pos-1]
+		switch c[1] {
+		case "fallback_model":
+			// The store binds the dereferenced string; the column keeps "".
+			value := v.(string)
+			m.fallback = &value
+		case "failover_models":
+			m.failover = v.([]string)
+		case "tier_pool":
+			m.tierPool = v.([]string)
+		case "enabled":
+			m.enabled = v.(bool)
+		case "display_name":
+			m.display = v.(string)
+		}
+	}
+}
+
+// chainLockRows serves the lock read's (name, enabled, fallback, failover)
+// columns; the shared mock rows do not scan text[] into a []string.
+type chainLockRows struct {
+	rows [][]interface{}
+	idx  int
+}
+
+func (r *chainLockRows) Next() bool                                   { r.idx++; return r.idx <= len(r.rows) }
+func (r *chainLockRows) Err() error                                   { return nil }
+func (r *chainLockRows) Close()                                       {}
+func (r *chainLockRows) CommandTag() pgconn.CommandTag                { return pgconn.NewCommandTag("") }
+func (r *chainLockRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *chainLockRows) Conn() *pgx.Conn                              { return nil }
+func (r *chainLockRows) TypeMap() *pgtype.Map                         { return nil }
+func (r *chainLockRows) RawValues() [][]byte                          { return nil }
+func (r *chainLockRows) Values() ([]any, error)                       { return nil, nil }
+func (r *chainLockRows) Scan(dest ...interface{}) error {
+	row := r.rows[r.idx-1]
+	*dest[0].(*string) = row[0].(string)
+	*dest[1].(*bool) = row[1].(bool)
+	*dest[2].(**string) = row[2].(*string)
+	*dest[3].(*[]string) = row[3].([]string)
+	return nil
+}
+
+// snapshot copies the registry so a test can prove a rejected call changed
+// nothing.
+func (c *chainTestStore) snapshot() map[string]memModel {
+	out := make(map[string]memModel, len(c.registry))
+	for name, m := range c.registry {
+		out[name] = *m
+	}
+	return out
+}
+
+// traceWith returns the recorded statements containing every given token.
+func (c *chainTestStore) traceWith(tokens ...string) []string {
+	var out []string
+	for _, line := range c.tx.trace {
+		if containsAll(line, tokens) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func containsAll(s string, tokens []string) bool {
+	for _, t := range tokens {
+		if !strings.Contains(s, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// requireChainError asserts err is a ChainValidationError carrying exactly
+// the reason, field and offending entries the test names.
+func requireChainError(t *testing.T, err error, reason, field string, targets ...string) {
 	t.Helper()
+	if targets == nil {
+		targets = []string{}
+	}
 	require.Error(t, err)
 	var cv *ChainValidationError
 	require.True(t, errors.As(err, &cv), "expected *ChainValidationError, got %T: %v", err, err)
 	assert.Equal(t, reason, cv.Reason)
-	assert.Contains(t, cv.Message, msgPart)
+	assert.Equal(t, field, cv.Field)
+	assert.Equal(t, targets, cv.Targets)
+}
+
+// requireRefused asserts the call ran no INSERT/UPDATE, rolled back and
+// left the registry exactly as it was.
+func (c *chainTestStore) requireRefused(before map[string]memModel) {
+	c.t.Helper()
+	assert.Empty(c.t, c.traceWith("INSERT INTO models_registry"), "a refused call must not INSERT")
+	assert.Empty(c.t, c.traceWith("UPDATE models_registry SET"), "a refused call must not UPDATE")
+	assert.False(c.t, c.tx.committed, "a refused call must not commit")
+	assert.True(c.t, c.tx.rolledBack, "a refused call must roll back")
+	assert.Equal(c.t, before, c.snapshot(), "a refused call must leave the registry unchanged")
+	assert.Empty(c.t, c.outsiderCall, "every statement must run inside the model transaction")
+}
+
+// requireCommitted asserts the call committed inside the transaction.
+func (c *chainTestStore) requireCommitted() {
+	c.t.Helper()
+	assert.True(c.t, c.tx.committed, "an accepted call must commit")
+	assert.False(c.t, c.tx.rolledBack, "an accepted call must not roll back")
+	assert.Empty(c.t, c.outsiderCall, "every statement must run inside the model transaction")
+}
+
+// requireLockReadBeforeWrite asserts the lock read precedes the write in the
+// recorded transaction.
+func (c *chainTestStore) requireLockReadBeforeWrite(write string) {
+	c.t.Helper()
+	lock := c.traceWith("SELECT model_name, enabled, fallback_model, failover_models", "FOR UPDATE")
+	require.Len(c.t, lock, 1, "exactly one lock read per chain write")
+	require.Len(c.t, c.traceWith(write), 1, "exactly one %s", write)
+	lockAt, writeAt := -1, -1
+	for i, line := range c.tx.trace {
+		switch {
+		case strings.Contains(line, "FOR UPDATE"):
+			lockAt = i
+		case strings.Contains(line, write):
+			writeAt = i
+		}
+	}
+	assert.Less(c.t, lockAt, writeAt, "the lock read must precede the write it guards")
+}
+
+func chainRegistry() map[string]*memModel {
+	return map[string]*memModel{
+		"m-x": {enabled: true},
+		"m-1": {enabled: true},
+		"m-2": {enabled: true},
+	}
 }
 
 func TestCreateModelWithParams_RejectsUnknownFallbackTarget(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-1", true}, {"m-2", true}}, nil)
+	c := newChainTestStore(t, chainRegistry())
+	before := c.snapshot()
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 		FallbackModel: strPtr("ghost"),
 	})
-	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model")
+	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", "ghost")
 	assert.Contains(t, err.Error(), "ghost")
-	assert.False(t, c.insertCalled, "rejected create must not insert")
+	c.requireRefused(before)
 }
 
 func TestCreateModelWithParams_RejectsDisabledFailoverTarget(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-1", true}, {"m-2", false}}, nil)
+	c := newChainTestStore(t, map[string]*memModel{"m-1": {enabled: true}, "m-2": {enabled: false}})
+	before := c.snapshot()
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 		FailoverModels: []string{"m-2"},
 	})
-	requireChainError(t, err, ChainReasonInvalidTargets, "failover_models")
+	requireChainError(t, err, ChainReasonInvalidTargets, "failover_models", "m-2")
 	assert.Contains(t, err.Error(), "m-2")
-	assert.False(t, c.insertCalled, "rejected create must not insert")
+	c.requireRefused(before)
 }
 
 func TestCreateModelWithParams_RejectsSelfReferencingFallback(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-1", true}}, nil)
+	c := newChainTestStore(t, map[string]*memModel{"m-1": {enabled: true}})
+	before := c.snapshot()
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 		FallbackModel: strPtr("m-x"),
 	})
-	requireChainError(t, err, ChainReasonCycle, "chain cycle")
-	assert.False(t, c.insertCalled, "rejected create must not insert")
-	assert.False(t, c.registrySeen, "cycle fires before the registry snapshot loads")
+	requireChainError(t, err, ChainReasonCycle, "fallback_model", "m-x")
+	c.requireRefused(before)
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "cycle fires before the registry lock read")
 }
 
 func TestCreateModelWithParams_RejectsDuplicateFailoverEntries(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-1", true}}, nil)
+	c := newChainTestStore(t, map[string]*memModel{"m-1": {enabled: true}})
+	before := c.snapshot()
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 		FailoverModels: []string{"m-1", "m-1"},
 	})
-	requireChainError(t, err, ChainReasonCycle, "chain cycle")
-	assert.False(t, c.insertCalled, "rejected create must not insert")
+	requireChainError(t, err, ChainReasonCycle, "failover_models", "m-1")
+	c.requireRefused(before)
 }
 
 func TestCreateModelWithParams_RejectsTierPoolOutsideVocabulary(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-1", true}}, nil)
+	c := newChainTestStore(t, map[string]*memModel{"m-1": {enabled: true}})
+	before := c.snapshot()
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 		TierPool: []string{"easy", "ultra"},
 	})
-	requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool")
+	requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool", "ultra")
 	assert.Contains(t, err.Error(), "ultra")
-	assert.False(t, c.insertCalled, "rejected create must not insert")
-	assert.False(t, c.registrySeen, "tier vocabulary needs no registry snapshot")
+	c.requireRefused(before)
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "tier vocabulary needs no registry lock read")
+}
+
+func TestCreateModelWithParams_RejectsEmptyFailoverMember(t *testing.T) {
+	// JSON null inside the list decodes to "": not a model, yet routeable.
+	c := newChainTestStore(t, map[string]*memModel{"m-1": {enabled: true}})
+	before := c.snapshot()
+	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
+		ModelName: "m-x", DisplayName: "X", Tier: "smart",
+		FailoverModels: []string{"m-1", ""},
+	})
+	requireChainError(t, err, ChainReasonInvalidTargets, "failover_models")
+	c.requireRefused(before)
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "a malformed member is refused before the registry lock read")
+}
+
+func TestCreateModelWithParams_RejectsEmptyTierPoolMember(t *testing.T) {
+	c := newChainTestStore(t, nil)
+	before := c.snapshot()
+	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
+		ModelName: "m-x", DisplayName: "X", Tier: "smart",
+		TierPool: []string{""},
+	})
+	requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool")
+	c.requireRefused(before)
 }
 
 func TestCreateModelWithParams_AcceptsValidChain(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-1", true}, {"m-2", true}}, nil)
+	c := newChainTestStore(t, chainRegistry())
 	m, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 		FallbackModel:  strPtr("m-1"),
@@ -172,116 +398,238 @@ func TestCreateModelWithParams_AcceptsValidChain(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, m)
-	assert.True(t, c.insertCalled, "valid chain must persist")
+	c.requireCommitted()
+	c.requireLockReadBeforeWrite("INSERT INTO models_registry")
+	assert.Equal(t, []string{"m-1", "m-2"}, c.lockedNames, "the create locks exactly its targets")
 	require.Len(t, c.insertArgs, 10)
 	assert.Equal(t, strPtr("m-1"), c.insertArgs[6], "INSERT fallback arg")
 	assert.Equal(t, []string{"m-2"}, c.insertArgs[7], "INSERT failover arg")
 	assert.Equal(t, []string{"easy", "premium"}, c.insertArgs[8], "INSERT tier_pool arg")
+	stored := c.registry["m-x"]
+	require.NotNil(t, stored, "a valid chain must persist")
+	assert.Equal(t, "m-1", *stored.fallback)
+	assert.Equal(t, []string{"m-2"}, stored.failover)
+	assert.Equal(t, []string{"easy", "premium"}, stored.tierPool)
 }
 
 func TestCreateModelWithParams_EmptyChainSkipsRegistrySnapshot(t *testing.T) {
-	c := newChainTestStore(t, nil, nil)
+	c := newChainTestStore(t, nil)
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
 		ModelName: "m-x", DisplayName: "X", Tier: "smart",
 	})
 	require.NoError(t, err)
-	assert.True(t, c.insertCalled)
-	assert.False(t, c.registrySeen, "no chain fields means no snapshot query")
+	c.requireCommitted()
+	assert.Contains(c.t, c.registry, "m-x")
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "no chain fields means no lock read")
 }
 
 func TestUpdateModelWithParams_RejectsUnknownWrittenFallback(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}, {"b", true}}, []interface{}{nil, []string{"b"}})
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, failover: []string{"b"}},
+		"b":   {enabled: true},
+	})
+	before := c.snapshot()
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:     "m-x",
 		FallbackModel: strPtr("ghost"),
 	})
-	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model")
-	assert.True(t, c.chainRowSeen, "written chain merges over the stored row")
-	assert.False(t, c.updateCalled, "rejected update must not write")
+	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", "ghost")
+	assert.Equal(t, []string{"m-x", "ghost"}, c.lockedNames, "written chain merges over the locked stored row")
+	c.requireRefused(before)
 }
 
 func TestUpdateModelWithParams_RejectsSelfReferencingFallback(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}, {"b", true}}, []interface{}{nil, []string{"b"}})
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, failover: []string{"b"}},
+		"b":   {enabled: true},
+	})
+	before := c.snapshot()
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:     "m-x",
 		FallbackModel: strPtr("m-x"),
 	})
-	requireChainError(t, err, ChainReasonCycle, "chain cycle")
-	assert.False(t, c.updateCalled, "rejected update must not write")
+	requireChainError(t, err, ChainReasonCycle, "fallback_model", "m-x")
+	c.requireRefused(before)
 }
 
 func TestUpdateModelWithParams_RejectsFallbackDuplicatingRetainedFailover(t *testing.T) {
-	// Effective chain becomes [m-x, b, b] — the gateway would skip the
-	// repeated hop (the same shape the routing map warns chain_cycle for).
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}, {"b", true}}, []interface{}{nil, []string{"b"}})
+	// Effective chain becomes [m-x, b, b]: a repeated hop is dead
+	// configuration the gateway never tries.
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, failover: []string{"b"}},
+		"b":   {enabled: true},
+	})
+	before := c.snapshot()
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:     "m-x",
 		FallbackModel: strPtr("b"),
 	})
-	requireChainError(t, err, ChainReasonCycle, "chain cycle")
-	assert.False(t, c.updateCalled, "rejected update must not write")
+	requireChainError(t, err, ChainReasonCycle, "fallback_model", "b")
+	c.requireRefused(before)
 }
 
 func TestUpdateModelWithParams_RejectsTierPoolOutsideVocabulary(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}}, []interface{}{nil, []string{}})
+	c := newChainTestStore(t, map[string]*memModel{"m-x": {enabled: true}})
+	before := c.snapshot()
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName: "m-x",
 		TierPool:  []string{"ultra"},
 	})
+	requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool", "ultra")
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "tier-only write never loads the stored chain")
+	c.requireRefused(before)
+}
+
+func TestUpdateModelWithParams_RejectsEmptyFailoverMember(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, failover: []string{"b"}},
+		"b":   {enabled: true},
+	})
+	before := c.snapshot()
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName:      "m-x",
+		FailoverModels: []string{"b", ""},
+	})
+	requireChainError(t, err, ChainReasonInvalidTargets, "failover_models")
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "a malformed member is refused before the registry lock read")
+	c.requireRefused(before)
+}
+
+func TestUpdateModelWithParams_RejectsEmptyTierPoolMember(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{"m-x": {enabled: true}})
+	before := c.snapshot()
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName: "m-x",
+		TierPool:  []string{"easy", ""},
+	})
 	requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool")
-	assert.False(t, c.chainRowSeen, "tier-only write never loads the stored chain")
-	assert.False(t, c.updateCalled, "rejected update must not write")
+	c.requireRefused(before)
+}
+
+func TestUpdateModelWithParams_CycleNamesTheWrittenField(t *testing.T) {
+	// Whichever field the update writes is the one reported: it is the only
+	// one the caller can change to resolve the repeat.
+	cases := []struct {
+		name   string
+		update UpdateModelParams
+		field  string
+	}{
+		{"written fallback repeating a retained failover entry",
+			UpdateModelParams{FallbackModel: strPtr("b")}, "fallback_model"},
+		{"written failover repeating a retained fallback",
+			UpdateModelParams{FailoverModels: []string{"b"}}, "failover_models"},
+		{"both fields written name the second occurrence",
+			UpdateModelParams{FallbackModel: strPtr("b"), FailoverModels: []string{"b"}}, "failover_models"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChainTestStore(t, map[string]*memModel{
+				"m-x": {enabled: true, fallback: strPtr("b"), failover: []string{"b"}},
+				"b":   {enabled: true},
+			})
+			tc.update.ModelName = "m-x"
+			before := c.snapshot()
+			err := c.s.UpdateModelWithParams(context.Background(), tc.update)
+			requireChainError(t, err, ChainReasonCycle, tc.field, "b")
+			c.requireRefused(before)
+		})
+	}
 }
 
 func TestUpdateModelWithParams_UnrelatedFieldsKeepLegacyChain(t *testing.T) {
 	// A display-name change on a model whose stored chain names a model that
 	// no longer exists stays valid: retained targets are not re-checked.
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}}, []interface{}{strPtr("ghost"), []string{"ghost2"}})
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, fallback: strPtr("ghost"), failover: []string{"ghost2"}},
+	})
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:   "m-x",
 		DisplayName: strPtr("Renamed"),
 	})
 	require.NoError(t, err)
-	assert.False(t, c.chainRowSeen, "no chain fields written means no chain query")
-	assert.False(t, c.registrySeen, "no chain fields written means no snapshot query")
+	c.requireCommitted()
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "no chain fields written means no chain query")
+	stored := c.registry["m-x"]
+	assert.Equal(t, "Renamed", stored.display, "the written field must be applied")
+	assert.Equal(t, "ghost", *stored.fallback, "the retained legacy chain must not be rewritten")
 }
 
 func TestUpdateModelWithParams_ClearingLegacyChainAllowed(t *testing.T) {
-	// Clearing is a cleanup write: empty written values are inert, so a
-	// legacy unknown target can be removed without tripping the gate.
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}}, []interface{}{strPtr("ghost"), []string{"ghost2"}})
+	// Clearing is a cleanup write: a legacy unknown target can be removed
+	// without tripping the gate, and the clear must actually be stored.
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, fallback: strPtr("ghost"), failover: []string{"ghost2"}},
+	})
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:      "m-x",
 		FallbackModel:  strPtr(""),
 		FailoverModels: []string{},
 	})
 	require.NoError(t, err)
+	c.requireCommitted()
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "a clear naming no target needs no registry lock read")
+	stored := c.registry["m-x"]
+	require.NotNil(t, stored.fallback)
+	assert.Equal(t, "", *stored.fallback)
+	assert.Empty(t, stored.failover)
+}
+
+func TestUpdateModelWithParams_ClearingFallbackKeepsStoredFailover(t *testing.T) {
+	// Clearing the scalar fallback alone keeps the failover list.
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, fallback: strPtr("b"), failover: []string{"b"}},
+		"b":   {enabled: true},
+	})
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName:     "m-x",
+		FallbackModel: strPtr(""),
+	})
+	require.NoError(t, err)
+	c.requireCommitted()
+	assert.Equal(t, []string{"m-x"}, c.lockedNames, "only the model's own row is locked")
+	stored := c.registry["m-x"]
+	require.NotNil(t, stored.fallback)
+	assert.Equal(t, "", *stored.fallback)
+	assert.Equal(t, []string{"b"}, stored.failover)
 }
 
 func TestUpdateModelWithParams_AcceptsValidChainUpdate(t *testing.T) {
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}, {"b", true}, {"c", true}}, []interface{}{nil, []string{"c"}})
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, failover: []string{"c"}},
+		"b":   {enabled: true},
+		"c":   {enabled: true},
+	})
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:     "m-x",
 		FallbackModel: strPtr("b"),
 	})
 	require.NoError(t, err)
+	c.requireCommitted()
+	c.requireLockReadBeforeWrite("UPDATE models_registry SET")
+	assert.Equal(t, []string{"m-x", "b"}, c.lockedNames, "the update locks its row and its written targets")
+	stored := c.registry["m-x"]
+	require.NotNil(t, stored.fallback)
+	assert.Equal(t, "b", *stored.fallback, "the written fallback must be stored")
+	assert.Equal(t, []string{"c"}, stored.failover, "the retained failover must not be rewritten")
 }
 
 func TestUpdateModelWithParams_MissingRowValidatesWrittenValuesOnly(t *testing.T) {
 	// No stored row: the merge treats the stored chain as empty and the
 	// written values still go through the gate.
-	c := newChainTestStore(t, [][]interface{}{{"m-x", true}, {"b", true}}, nil)
+	c := newChainTestStore(t, map[string]*memModel{"b": {enabled: true}})
+	before := c.snapshot()
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:     "m-x",
 		FallbackModel: strPtr("ghost"),
 	})
-	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model")
-	assert.False(t, c.updateCalled, "rejected update must not write")
+	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", "ghost")
+	c.requireRefused(before)
 }
 
 func TestChainValidationError_Reasons(t *testing.T) {
 	assert.Equal(t, "invalid_chain_targets", ChainReasonInvalidTargets)
 	assert.Equal(t, "chain_cycle", ChainReasonCycle)
-	err := &ChainValidationError{Reason: ChainReasonCycle, Message: "m"}
-	assert.Equal(t, "m", err.Error(), "the human message is the error text")
+	err := &ChainValidationError{Reason: ChainReasonCycle, Field: "fallback_model", Targets: []string{"m"}}
+	assert.Equal(t, "chain_cycle: fallback_model: m", err.Error(), "reason, field and targets form the error text")
+	assert.Equal(t, []string{}, chainError(ChainReasonCycle, "failover_models", nil).Targets, "targets are never null")
 }
