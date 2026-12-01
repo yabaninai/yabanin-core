@@ -281,8 +281,9 @@ func TestStore_PricingJournaled_JournalFailureRefusesChange_Integration(t *testi
 	assert.Equal(t, fmt.Sprintf("id=%d", id), row.details)
 }
 
-// An operator edit turns an imported row into an operator override the
-// catalog promotion must not replace, whichever provenance the caller passed.
+// An operator edit turns an imported row into an operator override, and
+// a catalog promotion that plans after the edit skips the row, whichever
+// provenance the caller passed.
 func TestStore_PricingJournaled_EditOfImportedRow_Integration(t *testing.T) {
 	f := newPricingJournalFixture(t, "edit-imported")
 	id := f.seed(t, 2.5, PricingSourceCatalog, "litellm#openai/gpt-4o", "pricing-sync")

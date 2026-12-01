@@ -2,8 +2,10 @@ package adminstore
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -169,8 +171,9 @@ func TestValidatePricingRateText(t *testing.T) {
 	}
 }
 
-// The expected verdict is derived independently from an exact rational
-// (big.Rat), never from the parser under test.
+// The expected verdict and the expected value are derived independently
+// from an exact rational (big.Rat), never from the parser under test: an
+// accepted literal converts to the float64 nearest to that rational.
 func TestValidatePricingRateText_AgreesWithExactRational(t *testing.T) {
 	literals := []string{
 		"0", "-0", "1", "-1", "2.5", "0.5", "10", "100", "9999", "9999.999999",
@@ -180,6 +183,7 @@ func TestValidatePricingRateText_AgreesWithExactRational(t *testing.T) {
 		"123456789012345678901234567890", "0.123456789012345678901234567890",
 		"1e309", "-1e309", "3.14159", "2.718281828459045", "1e0", "1E0", "1e+0",
 		"25e-1", "250e-2", "025e-1", "9999999999e-6", "99999999991e-7", "9999999999e-7",
+		"12345678e-23", "9999999999e-400", "7e-30",
 	}
 	maxRat, ok := new(big.Rat).SetString("9999.999999")
 	require.True(t, ok)
@@ -197,6 +201,11 @@ func TestValidatePricingRateText_AgreesWithExactRational(t *testing.T) {
 			err := ValidatePricingRateText("input_per_m", text)
 			if wantErr == "" {
 				require.NoError(t, err)
+				v, err := ParsePricingRate("input_per_m", json.RawMessage(text))
+				require.NoError(t, err)
+				require.NotNil(t, v)
+				wantFloat, _ := want.Float64()
+				assert.Equal(t, wantFloat, *v, "the converted value is the float64 nearest the exact rational")
 				return
 			}
 			require.Error(t, err)
@@ -217,12 +226,24 @@ func TestParsePricingRate(t *testing.T) {
 		require.NotNil(t, v)
 		assert.InDelta(t, 2.5, *v, 0)
 	})
-	t.Run("column limit converts without excess", func(t *testing.T) {
+	t.Run("column limit converts to itself", func(t *testing.T) {
 		v, err := ParsePricingRate("input_per_m", json.RawMessage(`9999.999999`))
 		require.NoError(t, err)
 		require.NotNil(t, v)
-		assert.LessOrEqual(t, *v, float64(9999.999999))
+		assert.Equal(t, float64(9999.999999), *v)
 		require.NoError(t, ValidatePricingRate("input_per_m", *v), "the converted value satisfies the float bounds")
+	})
+	t.Run("a tiny exponent is converted exactly", func(t *testing.T) {
+		v, err := ParsePricingRate("input_per_m", json.RawMessage(`12345678e-23`))
+		require.NoError(t, err)
+		require.NotNil(t, v)
+		assert.Equal(t, 1.2345678e-16, *v)
+	})
+	t.Run("a value the column rounds to zero converts to zero", func(t *testing.T) {
+		v, err := ParsePricingRate("input_per_m", json.RawMessage(`1e-99999999999999999999`))
+		require.NoError(t, err)
+		require.NotNil(t, v)
+		assert.Zero(t, *v)
 	})
 	t.Run("explicit null is refused", func(t *testing.T) {
 		v, err := ParsePricingRate("cache_read_per_m", json.RawMessage(`null`))
@@ -240,4 +261,27 @@ func TestParsePricingRate(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "must not be negative")
 	})
+}
+
+// compensatingOne holds two spellings of the exact rate 1 whose significand
+// and exponent offset each other. Each is valid for the column; the
+// converted value is the number they denote, never the zero or infinity a
+// conversion of the significand alone would give.
+var compensatingOne = []string{
+	"0." + strings.Repeat("0", 100001) + "1e+100002",
+	"1" + strings.Repeat("0", 100001) + "e-100001",
+}
+
+func TestParsePricingRate_CompensatingPowersOfTenKeepTheValue(t *testing.T) {
+	for _, literal := range compensatingOne {
+		t.Run(fmt.Sprintf("%d characters, exponent %s", len(literal), literal[strings.IndexAny(literal, "eE"):]), func(t *testing.T) {
+			require.NoError(t, ValidatePricingRateText("input_per_m", literal), "the exact value is in range")
+
+			v, err := ParsePricingRate("input_per_m", json.RawMessage(literal))
+
+			require.NoError(t, err)
+			require.NotNil(t, v)
+			assert.Equal(t, float64(1), *v, "the stored value is the exact rate the literal denotes")
+		})
+	}
 }

@@ -300,7 +300,8 @@ func removePricingRow(ctx context.Context, q pricingQuerier, id int64) (*Pricing
 	return entry, nil
 }
 
-// GetPricing returns a single pricing entry by id.
+// GetPricing returns a single pricing entry by id. A row whose stored
+// instant has no JSON spelling is an error, not a stand-in date.
 func (s *Store) GetPricing(ctx context.Context, id int64) (*PricingEntry, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
@@ -310,10 +311,17 @@ func (s *Store) GetPricing(ctx context.Context, id int64) (*PricingEntry, error)
 	if err != nil {
 		return nil, fmt.Errorf("get pricing: %w", err)
 	}
+	if err := entry.unreturnableTime(); err != nil {
+		return nil, fmt.Errorf("get pricing: %w", err)
+	}
 	return entry, nil
 }
 
-// ListPricing returns pricing entries with optional filters.
+// ListPricing returns pricing entries with optional filters. A row whose
+// stored instant has no JSON spelling (an open end, a year beyond four
+// digits) is left out rather than answered with a stand-in date that would
+// make the whole list unencodable; such a row can still be edited, deleted
+// and journalled by id.
 func (s *Store) ListPricing(ctx context.Context, opts ListPricingOptions) ([]PricingEntry, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
@@ -353,6 +361,9 @@ func (s *Store) ListPricing(ctx context.Context, opts ListPricingOptions) ([]Pri
 			break
 		}
 		buf.finish()
+		if e.unreturnableTime() != nil {
+			continue
+		}
 		entries = append(entries, e)
 	}
 
@@ -415,7 +426,10 @@ var (
 )
 
 // pricingStoredTime resolves one scanned timestamptz into the entry's wire
-// time and records an open-ended value in infinity.
+// time and records an open-ended value in infinity. A finite instant is
+// kept in UTC, the calendar the wire entry, the journal and the
+// returnability check share: RFC 3339 cannot spell a zone offset with
+// seconds, such as local mean time, so pgx's process-zone time would drift.
 func pricingStoredTime(tz pgtype.Timestamptz, infinity *pgtype.InfinityModifier) time.Time {
 	*infinity = tz.InfinityModifier
 	switch tz.InfinityModifier {
@@ -424,7 +438,7 @@ func pricingStoredTime(tz pgtype.Timestamptz, infinity *pgtype.InfinityModifier)
 	case pgtype.NegativeInfinity:
 		return pricingOpenEndedPast
 	}
-	return tz.Time
+	return tz.Time.UTC()
 }
 
 // scanPricingRow reads one pricing row through any single-row scanner.

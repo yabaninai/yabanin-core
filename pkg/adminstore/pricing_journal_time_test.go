@@ -1,11 +1,7 @@
 package adminstore
 
 // The database time domain is wider than a JSON time, and the journal
-// writer re-encodes every document it redacts through generic JSON numbers:
-// a row with a five-digit year or an open end stays deletable and
-// repairable, a row id beyond float64's exact range is journalled exactly,
-// and an edit whose result the API could not return is refused before
-// commit.
+// writer re-encodes every document it redacts through generic JSON numbers.
 
 import (
 	"context"
@@ -25,6 +21,27 @@ var wireFormats = []struct {
 	name string
 	code int16
 }{{"text", pgtype.TextFormatCode}, {"binary", pgtype.BinaryFormatCode}}
+
+// processZones are the zones a scan may land in. The second has an offset
+// of whole minutes minus two seconds, as local mean time zones had: RFC 3339
+// can only say a whole-minute offset, so a local rendering there is off.
+var processZones = []struct {
+	name string
+	loc  *time.Location
+}{
+	{"UTC", time.UTC},
+	{"offset with seconds", time.FixedZone("LMT", -(4*3600 + 56*60 + 2))},
+}
+
+// withProcessZone runs fn with time.Local set to loc; pgx scans timestamptz
+// into the process zone.
+func withProcessZone(t *testing.T, loc *time.Location, fn func(t *testing.T)) {
+	t.Helper()
+	original := time.Local
+	time.Local = loc
+	t.Cleanup(func() { time.Local = original })
+	fn(t)
+}
 
 // storedTimesOutsideJSON are timestamptz values a JSON time cannot say, as
 // pgx puts them on the wire, and the journal's spelling of each.
@@ -279,6 +296,101 @@ func TestPricingJournaled_SnapshotKeepsExactRowIDThroughRedaction(t *testing.T) 
 					assert.NotContains(t, audit[10], canary)
 				}
 			})
+		}
+	}
+}
+
+// journalledInstants are stored instants and the journal text each must
+// produce: UTC, so the text parses back to the exact stored instant.
+var journalledInstants = []struct {
+	name    string
+	stored  time.Time
+	journal string
+}{
+	{"ordinary", auditStamp, "2026-11-30T12:00:00Z"},
+	{"local mean time era", time.Date(1800, 1, 1, 0, 0, 0, 0, time.UTC), "1800-01-01T00:00:00Z"},
+	{"last returnable second", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), "9999-12-31T23:59:59Z"},
+	{"fractional seconds", time.Date(2026, 11, 30, 12, 0, 0, 123456000, time.UTC), "2026-11-30T12:00:00.123456Z"},
+}
+
+// A stored instant is journalled in UTC and the text parses back to that
+// exact instant, whatever zone the process scans in; the wire entry carries
+// the same UTC instant, so the response and the journal never disagree.
+func TestPricingJournal_InstantRoundTripsInEveryZone(t *testing.T) {
+	for _, zone := range processZones {
+		for _, format := range wireFormats {
+			for _, tc := range journalledInstants {
+				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
+					withProcessZone(t, zone.loc, func(t *testing.T) {
+						values := pricingRowValues()
+						values[10], values[11] = tc.stored, tc.stored
+
+						entry, err := scanPricingRow(pgPricingRow{values: values, format: format.code})
+
+						require.NoError(t, err)
+						assert.True(t, entry.EffectiveFrom.Equal(tc.stored), "the wire entry holds the stored instant")
+						assert.Same(t, time.UTC, entry.EffectiveFrom.Location(), "the wire entry is in UTC")
+						require.NotNil(t, entry.EffectiveTo)
+						assert.True(t, entry.EffectiveTo.Equal(tc.stored))
+						assert.Same(t, time.UTC, entry.EffectiveTo.Location())
+						snapshot, err := pricingSnapshot(entry)
+						require.NoError(t, err)
+						for _, key := range []string{"effective_from", "effective_to"} {
+							text := snapshotText(t, snapshot, key)
+							assert.Equal(t, tc.journal, text)
+							back, err := time.Parse(time.RFC3339Nano, text)
+							require.NoError(t, err)
+							assert.True(t, back.Equal(tc.stored), "%s parses back to the stored instant", key)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// The same stored UTC instant is decided the same way in every zone: an
+// edit that leaves the first instant beyond the four-digit years in place
+// is refused before commit, one that leaves the last instant of 9999 is not.
+func TestUpdatePricingJournaled_BoundaryDecisionIsZoneIndependent(t *testing.T) {
+	cases := []struct {
+		name    string
+		stored  time.Time
+		refused bool
+	}{
+		{"first instant beyond the four-digit years", time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), true},
+		{"last instant of the four-digit years", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), false},
+	}
+	for _, zone := range processZones {
+		for _, format := range wireFormats {
+			for _, tc := range cases {
+				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
+					withProcessZone(t, zone.loc, func(t *testing.T) {
+						stored := pricingRowValues()
+						stored[11] = tc.stored
+						result := append([]any(nil), stored...)
+						result[3] = 3.0
+						f := newJournalFixture(func(sql string) pgx.Row {
+							values := result
+							if strings.Contains(sql, "FOR UPDATE") {
+								values = stored
+							}
+							return pgPricingRow{values: values, format: format.code}
+						})
+
+						_, _, err := f.store.UpdatePricingJournaled(context.Background(),
+							UpdatePricingParams{ID: 7, InputPerM: ptr64(3)}, pricingAuditEvent())
+
+						if tc.refused {
+							require.ErrorIs(t, err, ErrPricingUnrepresentable)
+							assert.False(t, f.tx.committed, "the refused edit is not committed")
+							return
+						}
+						require.NoError(t, err)
+						assert.True(t, f.tx.committed, "an encodable end date does not block the edit")
+					})
+				})
+			}
 		}
 	}
 }

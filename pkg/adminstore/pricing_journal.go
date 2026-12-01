@@ -276,11 +276,12 @@ func pricingSnapshotNullableAxis(stored bool, rate float64) any {
 	return pricingSnapshotAxis(rate)
 }
 
-// pricingSnapshotTime renders one stored instant for the journal. The
-// database time domain is wider than a JSON time: timestamptz has years of
-// any length and the open-ended values. An open end is written with
-// PostgreSQL's own spelling and a year outside [0000, 9999] with its full
-// year; inside that range the text is the RFC 3339 form of the wire entry.
+// pricingSnapshotTime renders one stored instant for the journal, always in
+// UTC so the text parses back to the exact instant. The database time
+// domain is wider than a JSON time: timestamptz has years of any length
+// and the open-ended values. An open end is written with PostgreSQL's own
+// spelling and a year outside [0000, 9999] with its full year; inside that
+// range the text is the RFC 3339 form of the wire entry.
 func pricingSnapshotTime(infinity pgtype.InfinityModifier, t time.Time) string {
 	switch infinity {
 	case pgtype.Infinity:
@@ -288,7 +289,7 @@ func pricingSnapshotTime(infinity pgtype.InfinityModifier, t time.Time) string {
 	case pgtype.NegativeInfinity:
 		return "-infinity"
 	}
-	return t.Format(time.RFC3339Nano)
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // pricingSnapshotEndTime is the journal form of effective_to: "" (omitted)
@@ -326,21 +327,50 @@ func (e *PricingEntry) Unrepresentable() error {
 				ErrPricingUnrepresentable, a.field, name, a.field)
 		}
 	}
-	if !pricingTimeReturnable(e.effectiveFromInfinity, e.EffectiveFrom) {
+	switch e.unreturnableTimeField() {
+	case "effective_from":
 		return fmt.Errorf("%w: effective_from of the stored row is %s, which the API cannot return; it is not editable, so the row can only be deleted",
 			ErrPricingUnrepresentable, pricingSnapshotTime(e.effectiveFromInfinity, e.EffectiveFrom))
-	}
-	if e.EffectiveTo != nil && !pricingTimeReturnable(e.effectiveToInfinity, *e.EffectiveTo) {
+	case "effective_to":
 		return fmt.Errorf("%w: effective_to of the stored row is %s, which the API cannot return; set effective_to in the same request to replace it",
 			ErrPricingUnrepresentable, pricingSnapshotTime(e.effectiveToInfinity, *e.EffectiveTo))
 	}
 	return nil
 }
 
+// unreturnableTimeField names the first time column of the entry whose
+// stored instant a JSON time cannot say, or "" when both can be returned.
+// The journal names such an instant and an edit may replace it, but the
+// read projection has no truthful spelling for it (see unreturnableTime).
+func (e *PricingEntry) unreturnableTimeField() string {
+	if !pricingTimeReturnable(e.effectiveFromInfinity, e.EffectiveFrom) {
+		return "effective_from"
+	}
+	if e.EffectiveTo != nil && !pricingTimeReturnable(e.effectiveToInfinity, *e.EffectiveTo) {
+		return "effective_to"
+	}
+	return ""
+}
+
+// unreturnableTime is the read projection's refusal of such an instant: the
+// list, the by-id read and the export never answer with a stand-in date.
+func (e *PricingEntry) unreturnableTime() error {
+	field, infinity, stored := e.unreturnableTimeField(), e.effectiveFromInfinity, e.EffectiveFrom
+	if field == "effective_to" {
+		infinity, stored = e.effectiveToInfinity, *e.EffectiveTo
+	}
+	if field == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %s of the stored row is %s, which the API cannot return",
+		ErrPricingUnrepresentable, field, pricingSnapshotTime(infinity, stored))
+}
+
 // pricingTimeReturnable reports whether a JSON time can say a stored
-// instant: time.Time's own encoder decides, so the rule never drifts from
-// what the response would do; an open end never can.
+// instant, judged in UTC as every entry is scanned: time.Time's own encoder
+// decides, so the rule never drifts from what the response would do; an
+// open end never can.
 func pricingTimeReturnable(infinity pgtype.InfinityModifier, t time.Time) bool {
-	_, err := t.MarshalJSON()
+	_, err := t.UTC().MarshalJSON()
 	return infinity == 0 && err == nil
 }

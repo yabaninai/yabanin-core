@@ -89,7 +89,6 @@ func (h *AdminHandlers) clearPricingCache() {
 	}
 }
 
-// pricingID parses the {id} route parameter, writing the 400 itself.
 func (h *AdminHandlers) pricingID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -119,7 +118,6 @@ func decodePricingBody(r *http.Request, dst any) error {
 	return json.Unmarshal(canonical, dst)
 }
 
-// pricingBodyNames lists the JSON member names the fields of dst declare.
 func pricingBodyNames(dst any) []string {
 	t := reflect.TypeOf(dst).Elem()
 	names := make([]string, 0, t.NumField())
@@ -180,7 +178,6 @@ func readPricingMember(dec *json.Decoder, names []string, members map[string]jso
 	return nil
 }
 
-// requireJSONEOF fails on anything after the document the decoder consumed.
 func requireJSONEOF(dec *json.Decoder) error {
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return errors.New("trailing data after the JSON document")
@@ -485,7 +482,8 @@ func (h *AdminHandlers) ExportPricingCSVHandler() http.HandlerFunc {
 				fmt.Sprintf("%.6f", e.OutputPerM),
 				fmt.Sprintf("%.6f", e.CacheWritePerM),
 				fmt.Sprintf("%.6f", e.CacheReadPerM),
-				e.EffectiveFrom.Format("2006-01-02T15:04:05Z"),
+				// The literal Z is a claim of UTC: render the instant in UTC.
+				e.EffectiveFrom.UTC().Format("2006-01-02T15:04:05Z"),
 			}); err != nil {
 				return
 			}

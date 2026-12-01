@@ -74,19 +74,26 @@ func ValidatePricingUpdateRates(p UpdatePricingParams) error {
 // ParsePricingRate validates and converts one wire rate literal. Bounds are
 // checked on the exact decimal before any float conversion, so a value that
 // is negative or above 9999.999999 is refused even when rounding to
-// micro-units or to float64 would pull it back into range. An omitted axis
-// yields (nil, nil): create applies its zero default, update leaves the axis
-// alone. An explicit null is an error: an unknown price must not be stored
-// as a free one.
+// micro-units or to float64 would pull it back into range. The conversion
+// reads a normalized spelling of that same decimal (see pricingDecimal),
+// never the literal as written, and passes no conversion error through: a
+// significand and an exponent that offset each other still yield the value
+// they denote. An omitted axis yields (nil, nil): create applies its zero
+// default, update leaves the axis alone. An explicit null is an error: an
+// unknown price must not be stored as a free one.
 func ParsePricingRate(field string, raw json.RawMessage) (*float64, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	if err := ValidatePricingRateText(field, string(raw)); err != nil {
+	d, ok := parsePricingDecimal(string(raw))
+	if !ok {
+		return nil, fmt.Errorf("%s must be a number", field)
+	}
+	if err := d.validate(field); err != nil {
 		return nil, err
 	}
-	value, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
+	value, err := d.float64()
+	if err != nil {
 		return nil, fmt.Errorf("%s must be a number", field)
 	}
 	return &value, nil
@@ -102,16 +109,7 @@ func ValidatePricingRateText(field, text string) error {
 	if !ok {
 		return fmt.Errorf("%s must be a number", field)
 	}
-	if d.digits == "" {
-		return nil // zero, whatever its sign or exponent
-	}
-	if d.neg {
-		return fmt.Errorf("%s must not be negative", field)
-	}
-	if d.exceeds(maxPricingRateDigits, maxPricingRatePoint) {
-		return fmt.Errorf("%s exceeds the numeric(10,6) column limit (max 9999.999999)", field)
-	}
-	return nil
+	return d.validate(field)
 }
 
 // The column ceiling as a decimal: 9999.999999 = 0.9999999999 × 10^4.
@@ -128,6 +126,36 @@ type pricingDecimal struct {
 	neg    bool
 	digits string
 	point  int
+}
+
+// validate checks the sign and the magnitude against the column bounds.
+// Zero is in range whatever its sign or exponent.
+func (d pricingDecimal) validate(field string) error {
+	if d.digits == "" {
+		return nil
+	}
+	if d.neg {
+		return fmt.Errorf("%s must not be negative", field)
+	}
+	if d.exceeds(maxPricingRateDigits, maxPricingRatePoint) {
+		return fmt.Errorf("%s exceeds the numeric(10,6) column limit (max 9999.999999)", field)
+	}
+	return nil
+}
+
+// float64 is the float64 nearest to the exact value, zero for no digits. It
+// parses the normalized spelling (one significant digit before the point):
+// converting the literal as written would underflow a long fraction or
+// overflow a long integer before the exponent cancels it.
+func (d pricingDecimal) float64() (float64, error) {
+	if d.digits == "" {
+		return 0, nil
+	}
+	mantissa := d.digits[:1]
+	if len(d.digits) > 1 {
+		mantissa += "." + d.digits[1:]
+	}
+	return strconv.ParseFloat(mantissa+"e"+strconv.Itoa(d.point-1), 64)
 }
 
 // exceeds reports whether d is greater than 0.maxDigits × 10^maxPoint.
@@ -166,7 +194,7 @@ func parsePricingDecimal(text string) (pricingDecimal, bool) {
 	exp := 0
 	if i := strings.IndexAny(text, "eE"); i >= 0 {
 		var ok bool
-		if exp, ok = pricingExponent(text[i+1:], len(text)+8); !ok {
+		if exp, ok = pricingExponent(text[i+1:]); !ok {
 			return d, false
 		}
 		text = text[:i]
@@ -182,16 +210,22 @@ func parsePricingDecimal(text string) (pricingDecimal, bool) {
 	return d, true
 }
 
+// pricingExponentLimit stands in for an exponent beyond any int. No
+// mantissa that fits in a request body offsets it, so the clamp changes
+// neither how the value compares against the column range nor its float64.
+const pricingExponentLimit = 1 << 40
+
 // pricingExponent parses the exponent of a decimal literal (the e is
-// already removed), clamped to ±bound. A mantissa of fewer than bound
-// digits cannot offset the clamp, so it never changes how the value
-// compares against the column range.
-func pricingExponent(s string, bound int) (int, bool) {
+// already removed).
+func pricingExponent(s string) (int, bool) {
 	n, err := strconv.Atoi(s)
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
+	if errors.Is(err, strconv.ErrRange) {
+		return min(max(n, -pricingExponentLimit), pricingExponentLimit), true
+	}
+	if err != nil {
 		return 0, false
 	}
-	return min(max(n, -bound), bound), true
+	return n, true
 }
 
 func allDecimalDigits(s string) bool {

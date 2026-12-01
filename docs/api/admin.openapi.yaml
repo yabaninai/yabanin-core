@@ -2802,11 +2802,34 @@ paths:
   /api/pricing:
     get:
       summary: List pricing entries
+      description: |-
+        The active rows (effective_to is null), optionally filtered by provider and model.
+        Timestamps are RFC 3339 in UTC and an unset cache price reads as 0. A row whose stored
+        instant has no JSON spelling (an open-ended timestamptz, or a year outside 0000-9999) is
+        left out rather than answered with a stand-in date; such a row can still be edited,
+        deleted and journalled by id.
       operationId: listPricing
       x-permission: root
       responses: { "200": { description: Pricing entries } }
     post:
-      summary: 'Create a pricing entry. The body must be exactly one JSON object and a member may occur once: a repeated name, counting case-insensitive and escaped spellings, is refused because its last occurrence would otherwise overwrite the others. Each rate axis is checked as the exact decimal written on the wire and must lie in [0, 9999.999999], the numeric(10,6) column limit; exponent notation is accepted, an omitted axis defaults to 0 and an explicit null is refused. This is the manual entry path and source is an input: manual (the default when omitted) and local_gpu are the two operator-owned classes, and a row may be created in either. catalog and seed are set by the catalog import and promotion code alone, so a source of catalog, seed or any other class is a 400 naming source, and nothing is written or journalled. source_ref is stamped with the admin origin (internal:admin-api) and updated_by with the operator identity, both server-owned; source_ref and updated_by in the body are ignored. The write is journalled with the created row as the after-side snapshot (X-Audit-Reason header; a missing reason still journals)'
+      summary: Create a pricing entry
+      description: |-
+        The body must be exactly one JSON object. Each member the body defines may occur once: a
+        repeated name, counting case-insensitive and escaped spellings, is refused because its last
+        occurrence would otherwise overwrite the others. Unknown members, and the server-owned
+        source_ref and updated_by, are ignored whether absent, present or repeated.
+        Each rate axis is checked as the exact decimal written on the wire and must lie in
+        [0, 9999.999999], the numeric(10,6) column limit; exponent notation is accepted and the
+        stored value is the float64 nearest that exact decimal. An omitted axis defaults to 0 and an
+        explicit null is refused.
+        This is the manual entry path and source is an input: manual (the default when omitted,
+        null or empty) and local_gpu are the two operator-owned classes, and a row may be created in
+        either. catalog and seed are set by the catalog import and promotion code alone, so a
+        source of catalog, seed or any other class is a 400 naming source, and nothing is written or
+        journalled. source_ref is stamped with the admin origin (internal:admin-api) and updated_by
+        with the operator identity, both server-owned.
+        The write is journalled with the created row as the after-side snapshot (X-Audit-Reason
+        header; a missing reason still journals). Snapshot timestamps are UTC.
       operationId: createPricing
       x-permission: root
       responses:
@@ -2822,7 +2845,37 @@ paths:
       responses: { "200": { description: Import result } }
   /api/pricing/{id}:
     put:
-      summary: 'Update a pricing entry (partial update). The body must be exactly one JSON object and a member may occur once, like create. Set rate axes are checked like create. source is an input that moves the row between the two operator-owned classes manual and local_gpu, a class-only body included; catalog and seed are set by the catalog import and promotion code alone, so a source of catalog, seed or any other class is a 400 naming source, and nothing is written or journalled. A body with no editable field (a rate axis, effective_to or a non-empty source) is a 400 and is never applied as a provenance-only write. source_ref and updated_by in the body are ignored: the edited row is stamped with the admin origin (internal:admin-api) and the operator, and is operator-owned afterwards (manual, or local_gpu when it was or becomes so). The day-0 sync and the rates-catalog promotion read the class when they plan and skip a row that is manual or local_gpu at that moment; they do not read it again when the plan is applied, so a correction that commits after a plan was made can still be closed and replaced by that run. A catalog import (POST /api/pricing/import) does not look at the class and replaces the open row of a mapped model whenever its price differs. An edit whose stored result could not be returned as JSON is refused with a 400 before commit that names the field to set in the same request: an untouched axis that still holds a NaN or infinite price, or an effective_to outside the four-digit-year range or open-ended that the request does not replace (an effective_from outside that range refuses every edit, since it is not an input). Nothing is written or journalled, and such a row can still be deleted. The edit is journalled with before/after snapshots, the before side read under the row lock (X-Audit-Reason header; a missing reason still journals); a snapshot keeps an unset cache axis as null, names a stored non-finite price (NaN, Infinity, -Infinity) instead of a number, writes the id as a decimal string and a timestamp outside the four-digit-year range with its full year or an open-ended one as infinity or -infinity; a text column longer than 512 bytes is cut and marked [truncated], while the id and the rate axes are never cut'
+      summary: Update a pricing entry (partial update)
+      description: |-
+        The body must be exactly one JSON object and a member may occur once, like create; set rate
+        axes are checked and converted like create. source moves the row between the two
+        operator-owned classes manual and local_gpu, a class-only body included; an omitted, null or
+        empty source leaves the class alone. catalog and seed are set by the catalog import and
+        promotion code alone, so a source of catalog, seed or any other class is a 400 naming
+        source, and nothing is written or journalled. A body with no editable field (a rate axis,
+        effective_to or a non-empty source) is a 400 and is never applied as a provenance-only
+        write. source_ref and updated_by in the body are ignored: the edited row is stamped with
+        the admin origin (internal:admin-api) and the operator, and is operator-owned afterwards
+        (manual, or local_gpu when it was or becomes so). The day-0 sync and the rates-catalog
+        promotion read the class when they plan and skip a row that is manual or local_gpu at that
+        moment; they do not read it again when the plan is applied, so a correction that commits
+        after a plan was made can still be closed and replaced by that run. A catalog import
+        (POST /api/pricing/import) does not look at the class and replaces the open row of a mapped
+        model whenever its price differs.
+        An edit whose stored result could not be returned as JSON is refused with a 400 before
+        commit that names the field to set in the same request: an untouched axis that still holds a
+        NaN or infinite price, or an effective_to outside the four-digit-year range or open-ended
+        that the request does not replace (an effective_from outside that range refuses every edit,
+        since it is not an input). Nothing is written or journalled, and such a row can still be
+        deleted. The four-digit-year boundary is decided on the UTC instant, whatever the server's
+        time zone.
+        The edit is journalled with before/after snapshots, the before side read under the row lock
+        (X-Audit-Reason header; a missing reason still journals). Snapshot timestamps are RFC 3339
+        in UTC and read back as the exact stored instant. A snapshot keeps an unset cache axis as
+        null, names a stored non-finite price (NaN, Infinity, -Infinity) instead of a number, writes
+        the id as a decimal string and a timestamp outside the four-digit-year range with its full
+        year or an open-ended one as infinity or -infinity; a text column longer than 512 bytes is
+        cut and marked [truncated], while the id and the rate axes are never cut.
       operationId: updatePricing
       x-permission: root
       parameters:
@@ -2833,7 +2886,13 @@ paths:
         "500": { description: "Store or journal failure, including an unknown row. The edit and its journal entry are one transaction and are not committed without each other; a failure after the commit was sent (lost connection) is ambiguous, so read the entry back before retrying" }
         "501": { description: "Journaled pricing writes are not available on this store; the update is refused rather than applied without its journal" }
     delete:
-      summary: 'Delete a pricing entry. The removed row is journalled as the before-side snapshot in the same transaction, read from the DELETE itself (X-Audit-Reason header; a missing reason still journals); a delete has no after side. A schema-valid exceptional row (a stored NaN or infinite price, a timestamp outside the four-digit-year range or an open-ended one) can still be deleted: the snapshot names such a value instead of failing to encode it'
+      summary: Delete a pricing entry
+      description: |-
+        The removed row is journalled as the before-side snapshot in the same transaction, read
+        from the DELETE itself (X-Audit-Reason header; a missing reason still journals); a delete
+        has no after side. A schema-valid exceptional row (a stored NaN or infinite price, a
+        timestamp outside the four-digit-year range or an open-ended one) can still be deleted: the
+        snapshot names such a value instead of failing to encode it.
       operationId: deletePricing
       x-permission: root
       parameters:
@@ -2846,6 +2905,9 @@ paths:
   /api/pricing/export.csv:
     get:
       summary: Export pricing as CSV
+      description: |-
+        The active rows as CSV. effective_from is printed in UTC. A row whose stored instant has no
+        JSON spelling (see GET /api/pricing) is left out, as in the list.
       operationId: exportPricingCSV
       x-permission: root
       responses: { "200": { description: CSV body } }

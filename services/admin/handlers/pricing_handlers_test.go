@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -314,6 +315,95 @@ func pricingJournalAxis(t *testing.T, snapshot, axis string) float64 {
 	value, ok := decoded[axis].(float64)
 	require.True(t, ok, "%s of %q is not a number", axis, snapshot)
 	return value
+}
+
+// pricingListStore answers the pricing reads with fixed entries and
+// remembers the filters each read asked for.
+type pricingListStore struct {
+	StoreInterface
+	entries []adminstore.PricingEntry
+	filters []adminstore.ListPricingOptions
+}
+
+func (s *pricingListStore) ListPricing(_ context.Context, opts adminstore.ListPricingOptions) ([]adminstore.PricingEntry, error) {
+	s.filters = append(s.filters, opts)
+	return s.entries, nil
+}
+
+// The CSV export prints effective_from in UTC: the Z it appends is true for
+// every row, whatever zone the store handed it.
+func TestExportPricingCSV_PrintsEffectiveFromInUTC(t *testing.T) {
+	est := time.FixedZone("EST", -5*3600)
+	store := &pricingListStore{entries: []adminstore.PricingEntry{{
+		ID: 7, Provider: "openai", Model: "gpt-4o", InputPerM: 2.5, OutputPerM: 10,
+		EffectiveFrom: time.Date(2026, 11, 30, 7, 0, 0, 0, est),
+	}}}
+	rec := httptest.NewRecorder()
+
+	newTestAdminHStore(store).ExportPricingCSVHandler().ServeHTTP(rec, rootPricingRequest(http.MethodGet, "/api/pricing/export.csv", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "text/csv", rec.Header().Get("Content-Type"))
+	assert.Contains(t, rec.Body.String(), "7,openai,gpt-4o,2.500000,10.000000,0.000000,0.000000,2026-11-30T12:00:00Z")
+	assert.NotContains(t, rec.Body.String(), "07:00:00Z", "a local wall clock is never printed as UTC")
+	require.Len(t, store.filters, 1)
+	assert.Equal(t, adminstore.ListPricingOptions{Active: true}, store.filters[0], "the export lists the active rows")
+}
+
+// The list passes the provider and model filters to the store and answers
+// with the entries as a JSON array.
+func TestListPricingHandler_EncodesActiveEntries(t *testing.T) {
+	store := &pricingListStore{entries: []adminstore.PricingEntry{
+		{ID: 7, Provider: "openai", Model: "gpt-4o", InputPerM: 2.5, OutputPerM: 10, Source: "manual", EffectiveFrom: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)},
+	}}
+	rec := httptest.NewRecorder()
+	req := rootPricingRequest(http.MethodGet, "/api/pricing?provider=openai&model=gpt-4o", nil)
+
+	newTestAdminHStore(store).ListPricingHandler().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got []adminstore.PricingEntry
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got), "the whole list encodes")
+	require.Len(t, got, 1)
+	assert.Equal(t, int64(7), got[0].ID)
+	assert.Contains(t, rec.Body.String(), `"effective_from":"2026-11-30T12:00:00Z"`)
+	require.Len(t, store.filters, 1)
+	assert.Equal(t, adminstore.ListPricingOptions{Provider: "openai", Model: "gpt-4o", Active: true}, store.filters[0])
+}
+
+// Two spellings of the exact rate 1 whose significand and exponent offset
+// each other store 1 on both verbs, and the journal says 1.
+func TestPricingWrites_CompensatingLiteralStoresOne(t *testing.T) {
+	one := "0." + strings.Repeat("0", 100001) + "1e+100002"
+	other := "1" + strings.Repeat("0", 100001) + "e-100001"
+	t.Run("create", func(t *testing.T) {
+		store := newMockStore()
+		h := newTestAdminH(store)
+
+		rec := httptest.NewRecorder()
+		pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing",
+			[]byte(`{"provider":"openai","model":"gpt-4o","input_per_m":`+one+`}`)))
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NotNil(t, store.pricing[1])
+		assert.Equal(t, float64(1), store.pricing[1].InputPerM, "the row holds the exact rate the literal denotes")
+		require.Len(t, store.auditRecords, 1)
+		assert.Equal(t, float64(1), pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"))
+	})
+	t.Run("update", func(t *testing.T) {
+		store := newMockStore()
+		seedPricingRow(store, 7)
+		h := newTestAdminH(store)
+
+		rec := httptest.NewRecorder()
+		pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPut, "/api/pricing/7",
+			[]byte(`{"input_per_m":`+other+`}`)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, float64(1), store.pricing[7].InputPerM, "the row holds the exact rate the literal denotes")
+		require.Len(t, store.auditRecords, 1)
+		assert.Equal(t, float64(1), pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"))
+	})
 }
 
 // Whitespace after the document is not content: the body is still exactly
@@ -806,6 +896,33 @@ func TestCreatePricing_ProvenanceIgnoresBodyReferenceAndOperator(t *testing.T) {
 		assert.Equal(t, adminstore.PricingSourceLocalGPU, row.Source, "an operator-owned class is a legitimate input")
 		assert.Equal(t, adminstore.PricingOriginAdmin, row.SourceRef)
 	})
+}
+
+// An omitted, null or empty source is no class request: create stores the
+// manual class. The server-owned members are ignored, repeated or not.
+func TestCreatePricing_OmissionRulesForClassAndProvenance(t *testing.T) {
+	bodies := map[string]string{
+		"omitted":  `{"provider":"openai","model":"gpt-4o","input_per_m":1}`,
+		"null":     `{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":null}`,
+		"empty":    `{"provider":"openai","model":"gpt-4o","input_per_m":1,"source":""}`,
+		"repeated": `{"provider":"openai","model":"gpt-4o","input_per_m":1,"source_ref":"a","source_ref":"b"}`,
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			store := newMockStore()
+			h := newTestAdminH(store)
+			rec := httptest.NewRecorder()
+
+			pricingRouter(h).ServeHTTP(rec, rootPricingRequest(http.MethodPost, "/api/pricing", []byte(body)))
+
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			row := store.pricing[1]
+			require.NotNil(t, row)
+			assert.Equal(t, adminstore.PricingSourceManual, row.Source)
+			assert.Equal(t, adminstore.PricingOriginAdmin, row.SourceRef)
+			assert.Equal(t, "root@example.com", row.UpdatedBy)
+		})
+	}
 }
 
 // The body's source_ref and updated_by never reach the store: an edited
