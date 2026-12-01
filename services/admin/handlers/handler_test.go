@@ -3018,6 +3018,10 @@ func TestModelWrites_ListFieldBoundaries(t *testing.T) {
 		{"update with a null field writes nothing", http.MethodPut, `{"failover_models":null}`, http.StatusOK, nil, nil},
 		{"update keeps the last occurrence", http.MethodPut, `{"failover_models":["c"],"failover_models":["d"]}`, http.StatusOK, []string{"d"}, nil},
 		{"update with a null then a list occurrence", http.MethodPut, `{"failover_models":null,"failover_models":["d"]}`, http.StatusOK, []string{"d"}, nil},
+		{"update with a list then a null occurrence writes nothing", http.MethodPut, `{"failover_models":["c"],"failover_models":null}`, http.StatusOK, nil, nil},
+		{"create with a list then a null occurrence writes nothing", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","tier_pool":["easy"],"tier_pool":null}`,
+			http.StatusCreated, nil, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
