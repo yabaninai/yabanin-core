@@ -161,12 +161,19 @@ func acceptanceSeedsFromEnv(v string) []int64 {
 		return []int64{7, 41, 90210}
 	}
 	var seeds []int64
+	seen := make(map[int64]struct{})
 	for _, field := range strings.Split(v, ",") {
 		n, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
 		if err != nil {
 			panic(fmt.Sprintf("CM00_PERMUTATION_SEEDS: %q is not an integer", field))
 		}
-		seeds = append(seeds, n)
+		if _, dup := seen[n]; !dup {
+			seen[n] = struct{}{}
+			seeds = append(seeds, n)
+		}
+	}
+	if len(seeds) < 3 {
+		panic(fmt.Sprintf("CM00_PERMUTATION_SEEDS: need at least 3 distinct seeds, got %d (%q)", len(seeds), v))
 	}
 	return seeds
 }
@@ -304,10 +311,17 @@ var (
 )
 
 // openLostVerdictStand is the isolated stand whose commits succeed but
-// whose verdicts never reach the caller.
-func openLostVerdictStand(t *testing.T) *acceptanceStand {
+// whose verdicts never reach the caller. When appRole is true, the pool
+// binds yabanin_app + acceptanceRegion via regionrouter.ConfigurePool so
+// RLS governs the faulted admission too.
+func openLostVerdictStand(t *testing.T, appRole bool) *acceptanceStand {
 	t.Helper()
-	pool := testdb.PostgresPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = acceptanceWorkers + 2 })
+	pool := testdb.PostgresPool(t, func(cfg *pgxpool.Config) {
+		cfg.MaxConns = acceptanceWorkers + 2
+		if appRole {
+			require.NoError(t, regionrouter.ConfigurePool(cfg, acceptanceRegion))
+		}
+	})
 	store := newForTest(lostVerdictDB{&pgxRowsAdapter{pool}}, slog.New(slog.DiscardHandler), nil)
 	return &acceptanceStand{pool: pool, store: store}
 }
@@ -315,17 +329,18 @@ func openLostVerdictStand(t *testing.T) *acceptanceStand {
 // acceptanceWorld binds two orgs, the fixture deliveries and the store
 // under test; pool is the raw-SQL oracle and never the store's pool.
 type acceptanceWorld struct {
-	pool   *pgxpool.Pool
-	orgA   string
-	orgB   string
-	ids    acceptanceIDs
-	alpha  []dimensions.Component
-	alpha2 []dimensions.Component
-	beta   []dimensions.Component
-	stand  *acceptanceStand
-	reopen func(t *testing.T) *acceptanceStand
-	rng    *rand.Rand
-	money  acceptanceMoney
+	pool    *pgxpool.Pool
+	orgA    string
+	orgB    string
+	ids     acceptanceIDs
+	alpha   []dimensions.Component
+	alpha2  []dimensions.Component
+	beta    []dimensions.Component
+	stand   *acceptanceStand
+	reopen  func(t *testing.T) *acceptanceStand
+	appRole bool
+	rng     *rand.Rand
+	money   acceptanceMoney
 }
 
 func newAcceptanceWorld(t *testing.T, ids acceptanceIDs) *acceptanceWorld {
@@ -368,6 +383,7 @@ func newMoneyAcceptanceWorld(t *testing.T) *acceptanceWorld {
 func newAppRoleAcceptanceWorld(t *testing.T) *acceptanceWorld {
 	t.Helper()
 	world := newAcceptanceWorldOver(t, acceptanceIDs{}, openAppRoleStand)
+	world.appRole = true
 	ctx := context.Background()
 	for _, org := range []string{world.orgA, world.orgB} {
 		seedFixtureBalanceWallet(t, ctx, world.pool, org)
@@ -1100,7 +1116,15 @@ type acceptanceLostRows struct {
 func (w *acceptanceWorld) assertResponseLossReplayedThroughFreshStore(t *testing.T, want acceptanceLostRows) {
 	t.Helper()
 	ctx := context.Background()
-	w.stand = openLostVerdictStand(t)
+	var prevOrgATotal int64
+	require.NoError(t, w.pool.QueryRow(ctx, `SELECT count(*) FROM dimensional_components WHERE org_id = $1`, w.orgA).Scan(&prevOrgATotal))
+	w.stand.pool.Close()
+	w.stand = openLostVerdictStand(t, w.appRole)
+	if w.appRole {
+		// Prove the faulted stand itself runs under yabanin_app + RLS before
+		// admitting any lost-verdict write.
+		w.requireAppRolePosture(t, ctx, prevOrgATotal)
+	}
 	batches := []struct {
 		org   string
 		batch []dimensions.Component
@@ -1160,9 +1184,15 @@ func (w *acceptanceWorld) requireAppRolePosture(t *testing.T, ctx context.Contex
 	require.Equal(t, orgARows, seen, "bound to org A the session sees exactly org A's rows and not org B's")
 }
 
+// indexedVerdict binds each concurrent result back to its input delivery slot.
+type indexedVerdict struct {
+	index int
+	err   error
+}
+
 // concurrentDelivery is one set of deliveries released together through a
-// start barrier; done carries one verdict per delivery.
-type concurrentDelivery struct{ done chan error }
+// start barrier; done carries one indexed verdict per delivery.
+type concurrentDelivery struct{ done chan indexedVerdict }
 
 // repeatBatch clones one delivery n times for the concurrent cases.
 func repeatBatch(batch []dimensions.Component, n int) [][]dimensions.Component {
@@ -1178,13 +1208,13 @@ func repeatBatch(batch []dimensions.Component, n int) [][]dimensions.Component {
 // to completion ahead of the others; each store call is bounded by ctx.
 func (w *acceptanceWorld) launchConcurrently(ctx context.Context, batches [][]dimensions.Component) concurrentDelivery {
 	start, ready := make(chan struct{}), make(chan struct{}, len(batches))
-	d := concurrentDelivery{done: make(chan error, len(batches))}
-	for _, batch := range batches {
-		go func() {
+	d := concurrentDelivery{done: make(chan indexedVerdict, len(batches))}
+	for idx, batch := range batches {
+		go func(i int, b []dimensions.Component) {
 			ready <- struct{}{}
 			<-start
-			d.done <- w.stand.store.StoreDimensionalComponents(ctx, w.orgA, batch)
-		}()
+			d.done <- indexedVerdict{index: i, err: w.stand.store.StoreDimensionalComponents(ctx, w.orgA, b)}
+		}(idx, batch)
 	}
 	for range batches {
 		<-ready
@@ -1193,18 +1223,18 @@ func (w *acceptanceWorld) launchConcurrently(ctx context.Context, batches [][]di
 	return d
 }
 
-// verdicts drains every worker's verdict; a delivery that never returns
-// fails the case at the context deadline instead of hanging it.
+// verdicts drains every worker's verdict ordered by input batch index; a
+// delivery that never returns fails the case at the context deadline.
 func (d concurrentDelivery) verdicts(t *testing.T, ctx context.Context) []error {
 	t.Helper()
-	out := make([]error, 0, cap(d.done))
-	for len(out) < cap(d.done) {
+	out := make([]error, cap(d.done))
+	for collected := 0; collected < cap(d.done); collected++ {
 		select {
-		case err := <-d.done:
-			out = append(out, err)
+		case v := <-d.done:
+			out[v.index] = v.err
 		case <-ctx.Done():
 			require.FailNow(t, "a delivery never returned before the case deadline",
-				"%d of %d verdicts collected: %v", len(out), cap(d.done), ctx.Err())
+				"%d of %d verdicts collected: %v", collected, cap(d.done), ctx.Err())
 		}
 	}
 	return out
@@ -1412,22 +1442,20 @@ func TestDimensionalAcceptance_ResponseLossAfterCommitReplaysThroughFreshStore(t
 	world.requireMoneyUnchanged(t, ctx)
 }
 
-// requireMixedVerdicts pins the outcome of n exact and n altered deliveries
-// of one committed identity: exactly n dedups and n typed conflicts.
+// requireMixedVerdicts pins each delivery slot's outcome: slots [0, n) are
+// exact payloads that must dedup, and slots [n, 2n) are altered payloads that
+// must return the typed quantity replay conflict.
 func requireMixedVerdicts(t *testing.T, verdicts []error, n int) {
 	t.Helper()
-	dedups, conflicts := 0, 0
-	for _, err := range verdicts {
-		if err == nil {
-			dedups++
-			continue
-		}
-		var conflict *DimensionalReplayConflictError
-		require.ErrorAs(t, err, &conflict, "a non-dedup verdict must be the typed conflict")
-		conflicts++
+	require.Len(t, verdicts, 2*n)
+	for i := 0; i < n; i++ {
+		require.NoError(t, verdicts[i], "exact payload slot %d must dedup", i)
 	}
-	require.Equal(t, n, dedups, "exactly the exact payloads dedup")
-	require.Equal(t, n, conflicts, "exactly the altered payloads conflict")
+	for i := n; i < 2*n; i++ {
+		var conflict *DimensionalReplayConflictError
+		require.ErrorAs(t, verdicts[i], &conflict, "altered payload slot %d must return typed conflict", i)
+		require.Equal(t, "quantity", conflict.Field, "altered payload slot %d conflict field", i)
+	}
 }
 
 func TestDimensionalAcceptance_CorrectionDenialsHaveZeroEffect(t *testing.T) {

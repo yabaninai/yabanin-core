@@ -28,7 +28,7 @@ func TestDimensionalAcceptance_MigrationCycleFreshStoreReadBack(t *testing.T) {
 	world.seedCycleMoney(t, ctx)
 	world.deliverAll(t)
 	world.requirePersistedExact(t, ctx)
-	rowsBefore := world.rowsDigest(t, ctx, world.orgA)
+	rowsBefore := world.bothOrgsRows(t, ctx)
 
 	cycleDownKeepsRowsAndMoney(t, world, connStr)
 	cycleReupgradeBindsAndFreshStoreReadsBack(t, world, connStr, rowsBefore)
@@ -116,24 +116,27 @@ func requireLineageColumnAbsent(t *testing.T, ctx context.Context, pool *pgxpool
 func cycleDownKeepsRowsAndMoney(t *testing.T, world *acceptanceWorld, connStr string) {
 	t.Helper()
 	ctx := context.Background()
-	rowsSansBinding := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id")
+	rowsASansBinding := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id")
+	rowsBSansBinding := acceptanceRowsDigest(t, ctx, world.pool, world.orgB, "corrects_event_id")
 
 	requireDowngradeTo(t, ctx, connStr, 35)
 	requireLineageColumnAbsent(t, ctx, world.pool)
-	require.Equal(t, rowsSansBinding, acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id"),
-		"the rows survive the downgrade bit-for-bit")
+	require.Equal(t, rowsASansBinding, acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id"),
+		"org A rows survive the downgrade bit-for-bit")
+	require.Equal(t, rowsBSansBinding, acceptanceRowsDigest(t, ctx, world.pool, world.orgB, "corrects_event_id"),
+		"org B rows survive the downgrade bit-for-bit")
 	world.requireQuantities(t, ctx)
 	world.requireMoneyUnchanged(t, ctx)
 }
 
-func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWorld, connStr, rowsBefore string) {
+func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWorld, connStr string, rowsBefore acceptanceBothOrgsRows) {
 	t.Helper()
 	ctx := context.Background()
 
 	requireUpgradeTo(t, ctx, connStr, 36)
 	requireLineageColumnPresent(t, ctx, world.pool)
 	world.requireLineage(t, ctx)
-	require.Equal(t, rowsBefore, world.rowsDigest(t, ctx, world.orgA), "the whole cycle restores the rows bit-for-bit, bindings included")
+	require.Equal(t, rowsBefore, world.bothOrgsRows(t, ctx), "the whole cycle restores both orgs' rows bit-for-bit, bindings included")
 	world.requireMoneyUnchanged(t, ctx)
 
 	world.restart(t)
