@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 from datetime import datetime, timezone
 import uuid
 
@@ -46,7 +47,7 @@ PROFILES = {
     "eval": ["routing", "guards"],
     "integration": ["integration"],
     "int-modules": ["int-modules"],
-    "full": ["self", "go-complexity", "ts-complexity", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards",
+    "full": ["self", "self-selector", "go-complexity", "ts-complexity", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards",
              "dashboard", "site", "design", "node-sdk", "python-sdk", "bridge",
              "go-sdk", "docs", "nested-go", "int-modules",
              "secrets", "deps", "licenses", "policy", "package", "alerts", "dr"],
@@ -65,7 +66,7 @@ RELEASE_PLAN_DATA = {RELEASE_PLAN_DIR + "PLAN-DATA.md"}
 # suites, image builds, disposable PG drills). Docker Desktop runs the daemon
 # in a CPU-limited VM; overlapping them starves time-sensitive tests into
 # flakes (observed 2026-10-06: slowlog/timing failures under jobs=4). They
-HEAVY_GATES = {"self", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards", "int-modules", "nested-go", "deps", "history-secrets", "commit-secrets", "go-complexity", "journey", "orgpresentation"}
+HEAVY_GATES = {"self", "self-selector", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards", "int-modules", "nested-go", "deps", "history-secrets", "commit-secrets", "go-complexity", "journey", "orgpresentation"}
 LIGHT_GATES = LEAVES - HEAVY_GATES
 DOCKER_GATES = {"critical-go", "tests", "int-modules", "integration", "package", "dr", "image-scan", "journey", "orgpresentation"}
 # NEXT-14b: ordering constraints for the parallel scheduler. The browser gate
@@ -76,6 +77,12 @@ DOCKER_GATES = {"critical-go", "tests", "int-modules", "integration", "package",
 # gate order already guarantees this; the map only constrains jobs>1.
 # The journey gate serves the same dashboard artifact: same constraint.
 GATE_ORDER = {"browser": ("dashboard", "site"), "journey": ("dashboard",), "orgpresentation": ("dashboard",)}
+SELF_TESTS_DIR = "scripts/quality/tests"
+# The conservative critical-scope suite drives Go-toolchain fixtures and is
+# the bulk of the self suite: it runs as its own gate (full profile and
+# quality-infrastructure changes), never inside the unconditional self gate.
+SELF_SELECTOR_TESTS = frozenset({"test_critical_scope"})
+SELF_GATES = ("self", "self-selector")
 
 
 def git(root, *args):
@@ -129,9 +136,16 @@ def snapshot(root):
             "dirty": bool(git(root, "status", "--porcelain", "-z"))}
 
 
+def _selects_selector_suite(path):
+    return (path in ("Makefile", ".golangci.yml", "go.mod", "go.sum")
+            or path.startswith(("scripts/quality/", ".github/workflows/", ".opencode/skills/go-")))
+
+
 def classify(paths):
     reasons = classify_product_paths(paths)
     for path in paths:
+        if _selects_selector_suite(path):
+            reasons.setdefault("self-selector", []).append(path)
         if path.endswith('.go') or Path(path).name in ('go.mod', 'go.sum'):
             gates = ['go-policy', 'critical-go']
             if path.endswith('.go'):
@@ -271,6 +285,53 @@ def expand(profiles):
             raise ValueError(f"Unknown profile: {profile}")
         gates.extend(PROFILES.get(profile, [profile]))
     return list(dict.fromkeys(gates))
+
+
+def self_test_modules(tests_dir, gate):
+    """Test modules of a self gate: `self-selector` is SELF_SELECTOR_TESTS and
+    `self` is every other test_*.py module under tests_dir. A selector module
+    that was renamed or deleted fails both gates instead of passing empty."""
+    if gate not in SELF_GATES:
+        raise ValueError(f"unknown self gate: {gate}")
+    discovered = sorted(path.stem for path in tests_dir.glob("test_*.py") if path.is_file())
+    missing = SELF_SELECTOR_TESTS.difference(discovered)
+    if missing:
+        raise ValueError(f"self-selector modules missing from {tests_dir}: "
+                         f"{sorted(missing)}; update SELF_SELECTOR_TESTS")
+    if gate == "self-selector":
+        modules = sorted(SELF_SELECTOR_TESTS)
+    else:
+        modules = [name for name in discovered if name not in SELF_SELECTOR_TESTS]
+    if not modules:
+        raise ValueError(f"no test modules selected for gate {gate}")
+    return modules
+
+
+def run_self_tests(root, gate, list_only=False):
+    tests_dir = root / SELF_TESTS_DIR
+    modules = self_test_modules(tests_dir, gate)
+    if list_only:
+        print("\n".join(modules))
+        return 0
+    # Same import scope as the previous `unittest discover -s <tests_dir>`:
+    # modules load by bare name with the working directory left unchanged.
+    sys.path.insert(0, str(tests_dir))
+    try:
+        suite = unittest.TestLoader().loadTestsFromNames(modules)
+    except ImportError as error:
+        raise ValueError(f"self-tests {gate}: {error}") from error
+    if not suite.countTestCases():
+        raise ValueError(f"self-tests {gate}: no tests loaded")
+    result = unittest.TextTestRunner().run(suite)
+    if not result.wasSuccessful() or result.testsRun == 0:
+        return 1
+    if gate == "self-selector" and result.skipped:
+        print(f"self-tests {gate}: {len(result.skipped)} skipped test(s) rejected", file=sys.stderr)
+        return 1
+    if len(result.skipped) >= result.testsRun:
+        print(f"self-tests {gate}: all {result.testsRun} test(s) were skipped", file=sys.stderr)
+        return 1
+    return 0
 
 
 def write_json(path, document):
@@ -1278,7 +1339,7 @@ def execute_report(root, report, directory, before, timeout, jobs=1):
     return 0 if report["status"] == "passed" else 1
 
 
-def main():
+def _build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     launch = sub.add_parser("run")
@@ -1298,6 +1359,28 @@ def main():
     verify.add_argument("--require", choices=sorted(set(PROFILES) | {"changed"}), default="full",
                         help="Required profile, or gates inferred from the current diff; defaults to full")
     verify.add_argument("--base", help="With --require changed: include committed changes since merge-base")
+    self_tests = sub.add_parser("self-tests", help="Run one self gate's unit suites (make _quality-self*)")
+    self_tests.add_argument("gate", choices=SELF_GATES)
+    self_tests.add_argument("--list", action="store_true",
+                            help="Print the selected test modules without running them")
+    return parser
+
+
+def _run_evidence(parser, root, args):
+    if args.base and args.require != "changed":
+        parser.error("evidence --base requires --require changed")
+    if args.require == "changed":
+        paths, _ = changed_paths(root, args.base)
+        required = list(classify(paths))
+    else:
+        required = expand([args.require])
+    valid = verify_evidence(root, args.manifest, required)
+    print("Evidence matches current source and logs" if valid else "Evidence failed, stale or modified")
+    return 0 if valid else 1
+
+
+def main():
+    parser = _build_parser()
     args = parser.parse_args()
     root = repository()
     if args.action in ("run", "changed") and args.base is None \
@@ -1310,16 +1393,9 @@ def main():
         # binding to its prior manifest's recorded base.
         args.base = os.environ.get("QUALITY_BASE") or None
     if args.action == "evidence":
-        if args.base and args.require != "changed":
-            parser.error("evidence --base requires --require changed")
-        if args.require == "changed":
-            paths, _ = changed_paths(root, args.base)
-            required = list(classify(paths))
-        else:
-            required = expand([args.require])
-        valid = verify_evidence(root, args.manifest, required)
-        print("Evidence matches current source and logs" if valid else "Evidence failed, stale or modified")
-        return 0 if valid else 1
+        return _run_evidence(parser, root, args)
+    if args.action == "self-tests":
+        return run_self_tests(root, args.gate, args.list)
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if args.action == "run" and args.rerun_failed:
