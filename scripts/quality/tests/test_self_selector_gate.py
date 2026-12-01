@@ -83,31 +83,48 @@ class GateSelectionTests(unittest.TestCase):
                 self.assertIn("self", gates)
                 self.assertIn("self-selector", gates)
 
-    def test_git_rename_and_delete_of_selector_deps_select_gate(self):
+    def _git_repo(self, root):
+        env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e.invalid",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e.invalid"}
+        run = lambda *args: subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, env=env)
+        run("init", "-q")
+        return run
+
+    def test_git_rename_of_selector_helper_selects_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e.invalid",
-                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e.invalid"}
-            run_git = lambda *args: subprocess.run(
-                ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=env)
-            run_git("init", "-q")
+            run_git = self._git_repo(repo)
             helper = repo / "scripts/quality/go_policy/units.go"
             helper.parent.mkdir(parents=True)
             helper.write_text("package main\n")
+            run_git("add", ".")
+            run_git("commit", "-q", "-m", "base")
+            base = run_git("rev-parse", "HEAD").stdout.strip()
+            run_git("mv", "scripts/quality/go_policy/units.go", "scripts/quality/go_policy/units.md")
+            paths, _ = quality.changed_paths(repo, base)
+            self.assertEqual(paths, ["scripts/quality/go_policy/units.go", "scripts/quality/go_policy/units.md"])
+            self.assertIn("self-selector", quality.classify(paths))
+
+    def test_git_delete_only_of_selector_module_selects_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            run_git = self._git_repo(repo)
             test_mod = repo / "scripts/quality/tests/test_critical_scope.py"
             test_mod.parent.mkdir(parents=True)
             test_mod.write_text("# selector\n")
             run_git("add", ".")
             run_git("commit", "-q", "-m", "base")
             base = run_git("rev-parse", "HEAD").stdout.strip()
-            run_git("mv", "scripts/quality/go_policy/units.go", "scripts/quality/go_policy/units.md")
-            paths, _ = quality.changed_paths(repo, base)
-            self.assertIn("scripts/quality/go_policy/units.go", paths)
-            self.assertIn("scripts/quality/go_policy/units.md", paths)
-            self.assertIn("self-selector", quality.classify(paths))
             run_git("rm", "-q", "scripts/quality/tests/test_critical_scope.py")
-            paths_del, _ = quality.changed_paths(repo, base)
-            self.assertIn("self-selector", quality.classify(paths_del))
+            paths, _ = quality.changed_paths(repo, base)
+            self.assertEqual(paths, ["scripts/quality/tests/test_critical_scope.py"])
+            self.assertIn("self-selector", quality.classify(paths))
+
+    def test_unclassified_fallback_keeps_conservative_full_selection(self):
+        gates = quality.classify(["scripts/quickstart/init-env.sh"])
+        self.assertIn("self-selector", gates)
+        self.assertFalse(quality._selects_selector_suite("scripts/quickstart/init-env.sh"))
 
     def test_unrelated_changes_keep_self_but_not_the_selector(self):
         for path in UNRELATED_PATHS:
@@ -268,6 +285,41 @@ class RunnerTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(proc.returncode, 1, proc.stderr)
             self.assertIn("skipped test(s) rejected", proc.stderr)
+
+    def test_self_gate_allows_class_skip_beside_passing_test_and_rejects_all_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / quality.SELF_TESTS_DIR
+            tests_dir.mkdir(parents=True)
+            (tests_dir / "test_critical_scope.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n")
+            (tests_dir / "test_other.py").write_text(
+                "import unittest\n\n"
+                "class SkippedClass(unittest.TestCase):\n"
+                "    @classmethod\n"
+                "    def setUpClass(cls): raise unittest.SkipTest('optional fixture')\n"
+                "    def test_unused(self): pass\n\n"
+                "class RunningClass(unittest.TestCase):\n"
+                "    def test_ok(self): pass\n")
+            script = ("import importlib.util, pathlib, sys\n"
+                      f"sys.path.insert(0, {str(ROOT / 'scripts/quality')!r})\n"
+                      "spec = importlib.util.spec_from_file_location('quality', %r)\n"
+                      "quality = importlib.util.module_from_spec(spec)\n"
+                      "spec.loader.exec_module(quality)\n"
+                      "sys.exit(quality.run_self_tests(pathlib.Path(%r), sys.argv[1]))\n"
+                      % (str(ROOT / "scripts/quality/quality.py"), str(root)))
+            partial = subprocess.run([sys.executable, "-c", script, "self"],
+                                     capture_output=True, text=True, timeout=120)
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            (tests_dir / "test_other.py").write_text(
+                "import unittest\n"
+                "class AllSkipped(unittest.TestCase):\n"
+                "    @unittest.skip('none ran')\n"
+                "    def test_one(self): pass\n")
+            all_skipped = subprocess.run([sys.executable, "-c", script, "self"],
+                                         capture_output=True, text=True, timeout=120)
+            self.assertEqual(all_skipped.returncode, 1, all_skipped.stderr)
+            self.assertIn("all 1 test(s) were skipped", all_skipped.stderr)
 
 
 class MakefileRecipeTests(unittest.TestCase):

@@ -74,15 +74,15 @@ alone does not verify the running backend.
 The `self` gate runs the quality tooling's own unit suites. The conservative
 critical-scope selector suite (`scripts/quality/tests/test_critical_scope.py`)
 builds Go-toolchain fixtures and runs as the separate `self-selector` gate:
-the `full` profile and every change under `scripts/quality/`,
-`.github/workflows/`, `.opencode/skills/go-`, `Makefile`, `.golangci.yml`,
-`go.mod` or `go.sum` select it, while unrelated changed runs keep only `self`.
-Run it alone with `make quality-self-selector` and inspect either partition
-without running it through
-`python3 scripts/quality/quality.py self-tests <gate> --list`. A renamed,
-deleted or skipped selector test fails the gate closed instead of passing as
-an empty run; update `SELF_SELECTOR_TESTS` in `scripts/quality/quality.py`
-alongside a rename or removal.
+the `full` profile, unclassified fallback files, and every change under
+`scripts/quality/`, `.github/workflows/`, `.opencode/skills/go-`, `Makefile`,
+`.golangci.yml`, `go.mod` or `go.sum` select it, while classified unrelated
+changes keep only `self`. Run it alone with `make quality-self-selector` and
+inspect either partition without running it through
+`python3 scripts/quality/quality.py self-tests <gate> --list`. A renamed or
+deleted selector module, or a skipped selector test, fails the gate closed
+instead of passing as an empty run; update `SELF_SELECTOR_TESTS` in
+`scripts/quality/quality.py` alongside a module rename or removal.
 
 ## Read evidence
 

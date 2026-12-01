@@ -323,12 +323,13 @@ def run_self_tests(root, gate, list_only=False):
     if not suite.countTestCases():
         raise ValueError(f"self-tests {gate}: no tests loaded")
     result = unittest.TextTestRunner().run(suite)
+    skipped_cases = sum(1 for item, _ in result.skipped if isinstance(item, unittest.TestCase))
     if not result.wasSuccessful() or result.testsRun == 0:
         return 1
     if gate == "self-selector" and result.skipped:
         print(f"self-tests {gate}: {len(result.skipped)} skipped test(s) rejected", file=sys.stderr)
         return 1
-    if len(result.skipped) >= result.testsRun:
+    if result.testsRun - skipped_cases <= 0:
         print(f"self-tests {gate}: all {result.testsRun} test(s) were skipped", file=sys.stderr)
         return 1
     return 0
