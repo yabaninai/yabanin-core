@@ -2778,9 +2778,11 @@ func TestCreateModel_ValidChain(t *testing.T) {
 // 201/200. The gate's decision logic is covered in pkg/adminstore.
 type chainGateStore struct {
 	*mockStore
-	badTarget string
-	selfRef   bool
-	writes    int
+	badTarget  string
+	selfRef    bool
+	writes     int
+	lastCreate *adminstore.CreateModelParams
+	lastUpdate *adminstore.UpdateModelParams
 }
 
 // targetRefusal names the field that carries the bad target.
@@ -2835,6 +2837,7 @@ func (s *chainGateStore) CreateModelWithParams(ctx context.Context, p adminstore
 		return nil, err
 	}
 	s.writes++
+	s.lastCreate = &p
 	return s.mockStore.CreateModelWithParams(ctx, p)
 }
 
@@ -2843,6 +2846,7 @@ func (s *chainGateStore) UpdateModelWithParams(ctx context.Context, p adminstore
 		return err
 	}
 	s.writes++
+	s.lastUpdate = &p
 	return s.mockStore.UpdateModelWithParams(ctx, p)
 }
 
@@ -2859,22 +2863,25 @@ func newChainGateAdminH(store *mockStore, badTarget string, selfRef bool) (*test
 // TestCreateModel_ChainValidation400 pins the wire shape of a store-side
 // chain rejection: 400 (not 500) with the reason code in error and the
 // structured reason/field/targets beside it, and no write and no row left
-// behind. The expected bodies are written out here, independently of the
-// store.
+// behind. The expected bodies are literal JSON, written out independently
+// of the struct that encodes them.
 func TestCreateModel_ChainValidation400(t *testing.T) {
 	cases := []struct {
 		name      string
 		badTarget string
 		selfRef   bool
 		body      string
-		want      chainValidationBody
+		want      string
 	}{
 		{"unknown target", "ghost", false,
 			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"ghost"}`,
-			chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets", Field: "fallback_model", Targets: []string{"ghost"}}},
+			`{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"fallback_model","targets":["ghost"]}`},
 		{"self-referencing fallback", "", true,
 			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"gpt-4"}`,
-			chainValidationBody{Error: "chain_cycle", Reason: "chain_cycle", Field: "fallback_model", Targets: []string{"gpt-4"}}},
+			`{"error":"chain_cycle","reason":"chain_cycle","field":"fallback_model","targets":["gpt-4"]}`},
+		{"target with an escaped NUL byte", "nul\x00name", false,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"nul\u0000name"}`,
+			`{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"fallback_model","targets":["nul\u0000name"]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2885,9 +2892,8 @@ func TestCreateModel_ChainValidation400(t *testing.T) {
 			h.CreateModel()(w, req)
 
 			assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500: %s", w.Body.String())
-			var got chainValidationBody
-			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got), "body: %s", w.Body.String())
-			assert.Equal(t, tc.want, got)
+			assert.JSONEq(t, tc.want, w.Body.String())
+			assert.NotContains(t, w.Body.String(), "\x00", "a NUL byte is escaped in the JSON body")
 			assert.Zero(t, gate.writes, "a rejected create must not reach the store write")
 			_, err := store.GetModelByName(context.Background(), "gpt-4")
 			assert.Error(t, err, "a rejected create must leave no model behind")
@@ -2914,10 +2920,7 @@ func TestUpdateModel_ChainValidation400(t *testing.T) {
 
 	w := put(`{"failover_models":["ghost"]}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500: %s", w.Body.String())
-	var got chainValidationBody
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got), "body: %s", w.Body.String())
-	assert.Equal(t, chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets",
-		Field: "failover_models", Targets: []string{"ghost"}}, got)
+	assert.JSONEq(t, `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":["ghost"]}`, w.Body.String())
 	assert.Zero(t, gate.writes, "a rejected update must not reach the store write")
 	unchanged, err := store.GetModelByName(context.Background(), "gpt-4")
 	require.NoError(t, err)
@@ -2930,6 +2933,150 @@ func TestUpdateModel_ChainValidation400(t *testing.T) {
 	updated, err := store.GetModelByName(context.Background(), "gpt-4")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"c"}, updated.FailoverModels)
+}
+
+// TestModelWrites_NullListMember400 pins the wire boundary for a JSON null
+// inside a written list field. encoding/json decodes a repeated field in
+// place, so a null member of a later occurrence would keep the earlier
+// occurrence's element and read as a valid name. Every expected body is
+// literal JSON, and a rejected request must leave the store untouched,
+// whatever other fields it carries.
+func TestModelWrites_NullListMember400(t *testing.T) {
+	const wantFailover = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":[]}`
+	const wantTierPool = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"tier_pool","targets":[]}`
+	cases := []struct {
+		name, method, body, want string
+	}{
+		{"create repeats tier_pool with a null member", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","tier_pool":["easy"],"tier_pool":[null]}`, wantTierPool},
+		{"create repeats failover_models with a null member", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c"],"failover_models":[null]}`, wantFailover},
+		{"create carries a null member in an overwritten occurrence", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":[null],"failover_models":["c"]}`, wantFailover},
+		{"create carries a null member beside a valid one", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c",null]}`, wantFailover},
+		{"create carries a single null member", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","tier_pool":[null]}`, wantTierPool},
+		{"update repeats failover_models with a null member", http.MethodPut,
+			`{"failover_models":["c"],"failover_models":[null]}`, wantFailover},
+		{"update repeats tier_pool with a null member beside another field", http.MethodPut,
+			`{"display_name":"Renamed","tier_pool":["easy"],"tier_pool":[null]}`, wantTierPool},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			h, gate := newChainGateAdminH(store, "", false)
+			seeded := &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"}}
+			if tc.method == http.MethodPut {
+				store.models["model-1"] = seeded
+			}
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			if tc.method == http.MethodPost {
+				h.CreateModel()(w, req)
+			} else {
+				wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+			}
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, "a null member is a 400 naming its field: %s", w.Body.String())
+			assert.JSONEq(t, tc.want, w.Body.String())
+			assert.Zero(t, gate.writes, "a rejected write must not reach the store")
+			row, err := store.GetModelByName(context.Background(), "gpt-4")
+			if tc.method == http.MethodPost {
+				assert.Error(t, err, "a rejected create must leave no model behind")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, seeded, row, "a rejected update must leave the row as it was")
+		})
+	}
+}
+
+// TestModelWrites_ListFieldBoundaries pins the list shapes that stay valid
+// and what the store receives for each: an absent or null field is not
+// written (nil), an empty list is a written clear, and a repeated field
+// keeps its last occurrence — a null whole field in an overwritten
+// occurrence is not a member. wantFailover / wantPool compare nil against
+// [] exactly.
+func TestModelWrites_ListFieldBoundaries(t *testing.T) {
+	cases := []struct {
+		name, method, body     string
+		wantStatus             int
+		wantFailover, wantPool []string
+	}{
+		{"create with valid lists", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c"],"tier_pool":["easy","premium"]}`,
+			http.StatusCreated, []string{"c"}, []string{"easy", "premium"}},
+		{"create with empty lists", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":[],"tier_pool":[]}`,
+			http.StatusCreated, []string{}, []string{}},
+		{"create with null fields", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":null,"tier_pool":null}`,
+			http.StatusCreated, nil, nil},
+		{"update clears the failover list", http.MethodPut, `{"failover_models":[]}`, http.StatusOK, []string{}, nil},
+		{"update clears the tier pool", http.MethodPut, `{"tier_pool":[]}`, http.StatusOK, nil, []string{}},
+		{"update with a null field writes nothing", http.MethodPut, `{"failover_models":null}`, http.StatusOK, nil, nil},
+		{"update keeps the last occurrence", http.MethodPut, `{"failover_models":["c"],"failover_models":["d"]}`, http.StatusOK, []string{"d"}, nil},
+		{"update with a null then a list occurrence", http.MethodPut, `{"failover_models":null,"failover_models":["d"]}`, http.StatusOK, []string{"d"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			if tc.method == http.MethodPut {
+				store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"}}
+			}
+			h, gate := newChainGateAdminH(store, "", false)
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			if tc.method == http.MethodPost {
+				h.CreateModel()(w, req)
+			} else {
+				wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+			}
+
+			assert.Equal(t, tc.wantStatus, w.Code, "a valid list shape must keep its status: %s", w.Body.String())
+			assert.Equal(t, 1, gate.writes, "a valid write must reach the store exactly once")
+			if tc.method == http.MethodPost {
+				require.NotNil(t, gate.lastCreate)
+				assert.Equal(t, tc.wantFailover, gate.lastCreate.FailoverModels, "failover_models handed to the store")
+				assert.Equal(t, tc.wantPool, gate.lastCreate.TierPool, "tier_pool handed to the store")
+				return
+			}
+			require.NotNil(t, gate.lastUpdate)
+			assert.Equal(t, tc.wantFailover, gate.lastUpdate.FailoverModels, "failover_models handed to the store")
+			assert.Equal(t, tc.wantPool, gate.lastUpdate.TierPool, "tier_pool handed to the store")
+		})
+	}
+}
+
+// TestModelWrites_NonStringListMemberIsInvalidBody pins that a list member
+// of another JSON type stays the generic malformed-body 400: an unquoted
+// number can never become a chain name.
+func TestModelWrites_NonStringListMemberIsInvalidBody(t *testing.T) {
+	cases := []struct{ name, method, body string }{
+		{"create", http.MethodPost, `{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c",5]}`},
+		{"update", http.MethodPut, `{"tier_pool":["easy",1e3]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			if tc.method == http.MethodPut {
+				store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old"}
+			}
+			h, gate := newChainGateAdminH(store, "", false)
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			if tc.method == http.MethodPost {
+				h.CreateModel()(w, req)
+			} else {
+				wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+			}
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+			assert.JSONEq(t, `{"error":"invalid request body"}`, w.Body.String())
+			assert.Zero(t, gate.writes, "a malformed body must not reach the store")
+		})
+	}
 }
 
 func TestGetModelByName(t *testing.T) {

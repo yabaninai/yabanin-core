@@ -892,6 +892,65 @@ func (h *AdminHandlers) ListModels() http.HandlerFunc {
 	}
 }
 
+// chainList is a written list field of a model write (failover_models,
+// tier_pool). encoding/json decodes a repeated field in place, so a null
+// member of a later occurrence would keep the earlier occurrence's element
+// and read as a valid name: every occurrence is decoded on its own and
+// remembered for the null. A null field value leaves the field unwritten.
+type chainList struct {
+	members    []string
+	nullMember bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *chainList) UnmarshalJSON(data []byte) error {
+	var members []*string
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	if members == nil {
+		l.members = nil
+		return nil
+	}
+	decoded := make([]string, 0, len(members))
+	for _, m := range members {
+		if m == nil {
+			l.nullMember = true
+			continue
+		}
+		decoded = append(decoded, *m)
+	}
+	l.members = decoded
+	return nil
+}
+
+// written returns the list the store receives — nil when the field was
+// absent or null — or the field-specific chain rejection when any occurrence
+// carried a null member.
+func (l chainList) written(field string) ([]string, *adminstore.ChainValidationError) {
+	if !l.nullMember {
+		return l.members, nil
+	}
+	return nil, &adminstore.ChainValidationError{
+		Reason: adminstore.ChainReasonInvalidTargets, Field: field, Targets: []string{},
+	}
+}
+
+// writtenChainLists maps both list fields of a model write to the values
+// the store takes; cv is the rejection to answer when either field carried
+// a null member.
+func writtenChainLists(failover, tierPool chainList) ([]string, []string, *adminstore.ChainValidationError) {
+	failoverMembers, cv := failover.written("failover_models")
+	if cv != nil {
+		return nil, nil, cv
+	}
+	tierPoolMembers, cv := tierPool.written("tier_pool")
+	if cv != nil {
+		return nil, nil, cv
+	}
+	return failoverMembers, tierPoolMembers, nil
+}
+
 // CreateModel creates a new model record.
 func (h *AdminHandlers) CreateModel() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -899,19 +958,24 @@ func (h *AdminHandlers) CreateModel() http.HandlerFunc {
 			return
 		}
 		var req struct {
-			ModelName         string   `json:"model_name"`
-			DisplayName       string   `json:"display_name"`
-			Tier              string   `json:"tier"`
-			UpstreamURL       string   `json:"upstream_url,omitempty"`
-			UpstreamKey       string   `json:"upstream_api_key,omitempty"`
-			Provider          string   `json:"provider,omitempty"`
-			FallbackModel     string   `json:"fallback_model,omitempty"`
-			FailoverModels    []string `json:"failover_models,omitempty"`
-			TierPool          []string `json:"tier_pool,omitempty"`
-			UpstreamTimeoutMs *int     `json:"upstream_timeout_ms,omitempty"`
+			ModelName         string    `json:"model_name"`
+			DisplayName       string    `json:"display_name"`
+			Tier              string    `json:"tier"`
+			UpstreamURL       string    `json:"upstream_url,omitempty"`
+			UpstreamKey       string    `json:"upstream_api_key,omitempty"`
+			Provider          string    `json:"provider,omitempty"`
+			FallbackModel     string    `json:"fallback_model,omitempty"`
+			FailoverModels    chainList `json:"failover_models,omitempty"`
+			TierPool          chainList `json:"tier_pool,omitempty"`
+			UpstreamTimeoutMs *int      `json:"upstream_timeout_ms,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid request body"), http.StatusBadRequest)
+			return
+		}
+		failover, tierPool, cv := writtenChainLists(req.FailoverModels, req.TierPool)
+		if cv != nil {
+			writeChainValidationError(w, cv)
 			return
 		}
 		var upsURL, upsKey *string
@@ -929,8 +993,8 @@ func (h *AdminHandlers) CreateModel() http.HandlerFunc {
 			UpstreamAPIKey:    upsKey,
 			Provider:          req.Provider,
 			FallbackModel:     stringPtr(req.FallbackModel),
-			FailoverModels:    req.FailoverModels,
-			TierPool:          req.TierPool,
+			FailoverModels:    failover,
+			TierPool:          tierPool,
 			UpstreamTimeoutMs: req.UpstreamTimeoutMs,
 		})
 		if err != nil {
@@ -973,17 +1037,17 @@ func (h *AdminHandlers) GetModel() http.HandlerFunc {
 // string fields are "written" when non-empty; the pointer/slice fields are
 // written whenever present.
 type updateModelRequest struct {
-	DisplayName       string   `json:"display_name,omitempty"`
-	Tier              string   `json:"tier,omitempty"`
-	UpstreamURL       string   `json:"upstream_url,omitempty"`
-	UpstreamKey       string   `json:"upstream_api_key,omitempty"`
-	ClearUpstreamKey  bool     `json:"clear_upstream_key,omitempty"`
-	Provider          *string  `json:"provider,omitempty"`
-	FallbackModel     *string  `json:"fallback_model,omitempty"`
-	FailoverModels    []string `json:"failover_models,omitempty"`
-	TierPool          []string `json:"tier_pool,omitempty"`
-	UpstreamTimeoutMs *int     `json:"upstream_timeout_ms,omitempty"`
-	Enabled           *bool    `json:"enabled,omitempty"`
+	DisplayName       string    `json:"display_name,omitempty"`
+	Tier              string    `json:"tier,omitempty"`
+	UpstreamURL       string    `json:"upstream_url,omitempty"`
+	UpstreamKey       string    `json:"upstream_api_key,omitempty"`
+	ClearUpstreamKey  bool      `json:"clear_upstream_key,omitempty"`
+	Provider          *string   `json:"provider,omitempty"`
+	FallbackModel     *string   `json:"fallback_model,omitempty"`
+	FailoverModels    chainList `json:"failover_models,omitempty"`
+	TierPool          chainList `json:"tier_pool,omitempty"`
+	UpstreamTimeoutMs *int      `json:"upstream_timeout_ms,omitempty"`
+	Enabled           *bool     `json:"enabled,omitempty"`
 }
 
 // decodeUpdateModelRequest parses the update body and rejects the ambiguous
@@ -1059,6 +1123,11 @@ func (h *AdminHandlers) UpdateModel() http.HandlerFunc {
 			h.respondError(w, r, err, http.StatusBadRequest)
 			return
 		}
+		failover, tierPool, cv := writtenChainLists(req.FailoverModels, req.TierPool)
+		if cv != nil {
+			writeChainValidationError(w, cv)
+			return
+		}
 		displayName, tier, upsURL, upsKey := updateModelParamPointers(req)
 
 		err = h.store.UpdateModelWithParams(r.Context(), adminstore.UpdateModelParams{
@@ -1070,8 +1139,8 @@ func (h *AdminHandlers) UpdateModel() http.HandlerFunc {
 			ClearUpstreamKey:  req.ClearUpstreamKey,
 			Provider:          req.Provider,
 			FallbackModel:     req.FallbackModel,
-			FailoverModels:    req.FailoverModels,
-			TierPool:          req.TierPool,
+			FailoverModels:    failover,
+			TierPool:          tierPool,
 			UpstreamTimeoutMs: req.UpstreamTimeoutMs,
 			Enabled:           req.Enabled,
 		})

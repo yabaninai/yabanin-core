@@ -2,13 +2,13 @@ package handlers
 
 // Write-side chain validation through the real handler stack over the real
 // store on the disposable Postgres stand: every expected status and wire
-// body is written out in the test, and every persisted effect is read back
-// through the pool, not through the store under test. Needs the Docker
-// stand; skipped in -short mode.
+// body is written out in the test as literal JSON, and every persisted
+// effect is read back through the pool, not through the store under test.
+// Needs the Docker stand; skipped in -short mode.
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -40,7 +40,7 @@ func readModelChainRow(t *testing.T, pool *pgxpool.Pool, name string) (modelChai
 	err := pool.QueryRow(context.Background(),
 		`SELECT display_name, fallback_model, failover_models, tier_pool FROM models_registry WHERE model_name = $1`,
 		name).Scan(&r.display, &r.fallback, &r.failover, &r.tierPool)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return r, false
 	}
 	require.NoError(t, err)
@@ -64,12 +64,12 @@ func putModel(t *testing.T, h *AdminHandlers, name, body string) *httptest.Respo
 	return w
 }
 
-// decodeChainBody parses a 400 chain-rejection body.
-func decodeChainBody(t *testing.T, w *httptest.ResponseRecorder) chainValidationBody {
+// requireChainRejection asserts the 400 status and the literal rejection
+// body, independently of the struct that encodes it.
+func requireChainRejection(t *testing.T, w *httptest.ResponseRecorder, want string) {
 	t.Helper()
-	var got chainValidationBody
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got), "body: %s", w.Body.String())
-	return got
+	assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+	assert.JSONEq(t, want, w.Body.String())
 }
 
 func TestModelChainWrites_RealStore(t *testing.T) {
@@ -78,6 +78,15 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 	run := fmt.Sprintf("%d", time.Now().UnixNano())
 	n := func(label string) string { return "chain-write-" + label + "-" + run }
 	a, b, missing, ghost := n("a"), n("b"), n("missing"), n("ghost")
+	const (
+		bodyMissingFallback     = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"fallback_model","targets":[%q]}`
+		bodyMissingFailover     = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":[%q]}`
+		bodyEmptyFailoverMember = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":[]}`
+		bodyTierPoolEmptyMember = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"tier_pool","targets":[]}`
+		bodySelfCycle           = `{"error":"chain_cycle","reason":"chain_cycle","field":"fallback_model","targets":[%q]}`
+		bodyNulFallback         = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"fallback_model","targets":["nul\u0000name"]}`
+		bodyNulFailover         = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":["nul\u0000name"]}`
+	)
 
 	t.Run("seed targets are created through the handler", func(t *testing.T) {
 		for _, name := range []string{a, b} {
@@ -106,9 +115,7 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		d := n("d")
 		w := postModel(t, h, fmt.Sprintf(
 			`{"model_name":%q,"display_name":"D","tier":"smart","fallback_model":%q}`, d, missing))
-		assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-		assert.Equal(t, chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets",
-			Field: "fallback_model", Targets: []string{missing}}, decodeChainBody(t, w))
+		requireChainRejection(t, w, fmt.Sprintf(bodyMissingFallback, missing))
 		_, ok := readModelChainRow(t, pool, d)
 		assert.False(t, ok, "a rejected create must leave no row behind")
 	})
@@ -117,9 +124,7 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		e := n("e")
 		w := postModel(t, h, fmt.Sprintf(
 			`{"model_name":%q,"display_name":"E","tier":"smart","fallback_model":%q}`, e, e))
-		assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-		assert.Equal(t, chainValidationBody{Error: "chain_cycle", Reason: "chain_cycle",
-			Field: "fallback_model", Targets: []string{e}}, decodeChainBody(t, w))
+		requireChainRejection(t, w, fmt.Sprintf(bodySelfCycle, e))
 		_, ok := readModelChainRow(t, pool, e)
 		assert.False(t, ok, "a rejected create must leave no row behind")
 	})
@@ -128,10 +133,28 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		f := n("f")
 		w := postModel(t, h, fmt.Sprintf(
 			`{"model_name":%q,"display_name":"F","tier":"smart","failover_models":[%q,null]}`, f, b))
-		assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-		assert.Equal(t, chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets",
-			Field: "failover_models", Targets: []string{}}, decodeChainBody(t, w))
+		requireChainRejection(t, w, bodyEmptyFailoverMember)
 		_, ok := readModelChainRow(t, pool, f)
+		assert.False(t, ok, "a rejected create must leave no row behind")
+	})
+
+	t.Run("create with a null member in a repeated field answers 400 and leaves no row", func(t *testing.T) {
+		g := n("g")
+		w := postModel(t, h, fmt.Sprintf(
+			`{"model_name":%q,"display_name":"G","tier":"smart","tier_pool":["easy"],"tier_pool":[null]}`, g))
+		requireChainRejection(t, w, bodyTierPoolEmptyMember)
+		_, ok := readModelChainRow(t, pool, g)
+		assert.False(t, ok, "a rejected create must leave no row behind")
+	})
+
+	// PostgreSQL text cannot hold a NUL byte: the name must be refused as a
+	// client error, not as the driver's encoding error on the way to SQL.
+	t.Run("create naming a target with a NUL byte answers 400 and leaves no row", func(t *testing.T) {
+		k := n("k")
+		w := postModel(t, h, fmt.Sprintf(
+			`{"model_name":%q,"display_name":"K","tier":"smart","fallback_model":"nul\u0000name"}`, k))
+		requireChainRejection(t, w, bodyNulFallback)
+		_, ok := readModelChainRow(t, pool, k)
 		assert.False(t, ok, "a rejected create must leave no row behind")
 	})
 
@@ -139,12 +162,37 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		before, ok := readModelChainRow(t, pool, a)
 		require.True(t, ok)
 		w := putModel(t, h, a, fmt.Sprintf(`{"display_name":"Renamed","failover_models":[%q]}`, ghost))
-		assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-		assert.Equal(t, chainValidationBody{Error: "invalid_chain_targets", Reason: "invalid_chain_targets",
-			Field: "failover_models", Targets: []string{ghost}}, decodeChainBody(t, w))
+		requireChainRejection(t, w, fmt.Sprintf(bodyMissingFailover, ghost))
 		after, ok := readModelChainRow(t, pool, a)
 		require.True(t, ok)
 		assert.Equal(t, before, after, "a rejected update must change nothing, not even the fields it also carried")
+	})
+
+	t.Run("update with a null member in a repeated field answers 400 and leaves the row unchanged", func(t *testing.T) {
+		before, ok := readModelChainRow(t, pool, a)
+		require.True(t, ok)
+		w := putModel(t, h, a, fmt.Sprintf(`{"display_name":"Renamed","failover_models":[%q],"failover_models":[null]}`, b))
+		requireChainRejection(t, w, bodyEmptyFailoverMember)
+		after, ok := readModelChainRow(t, pool, a)
+		require.True(t, ok)
+		assert.Equal(t, before, after, "a rejected update must change nothing, not even the fields it also carried")
+	})
+
+	t.Run("update naming a NUL-byte failover answers 400 and leaves the row unchanged", func(t *testing.T) {
+		before, ok := readModelChainRow(t, pool, b)
+		require.True(t, ok)
+		w := putModel(t, h, b, `{"failover_models":["nul\u0000name"]}`)
+		requireChainRejection(t, w, bodyNulFailover)
+		after, ok := readModelChainRow(t, pool, b)
+		require.True(t, ok)
+		assert.Equal(t, before, after, "a rejected update must leave the row unchanged")
+	})
+
+	t.Run("update of a missing model with a valid chain answers 200 and creates nothing", func(t *testing.T) {
+		w := putModel(t, h, missing, fmt.Sprintf(`{"fallback_model":%q}`, a))
+		assert.Equal(t, http.StatusOK, w.Code, "updating a missing model keeps its historical no-op: %s", w.Body.String())
+		_, ok := readModelChainRow(t, pool, missing)
+		assert.False(t, ok, "an update of a missing model must not create it")
 	})
 
 	t.Run("accepted update persists the chain", func(t *testing.T) {
@@ -161,7 +209,7 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		row, ok := readModelChainRow(t, pool, a)
 		require.True(t, ok)
 		require.NotNil(t, row.fallback)
-		assert.Equal(t, "", *row.fallback)
+		assert.Empty(t, *row.fallback)
 		assert.Empty(t, row.failover)
 	})
 }
