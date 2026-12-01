@@ -282,6 +282,41 @@ func (t *rendezvousTx) Exec(ctx context.Context, sql string, args ...interface{}
 	return t.Tx.Exec(ctx, sql, args...)
 }
 
+func (t *rendezvousTx) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+	t.reach(sql)
+	return t.Tx.QueryRow(ctx, sql, args...)
+}
+
+// rendezvousProbeTx is a pgx.Tx on which only QueryRow is reachable: the
+// probe drives exactly the one statement it checks.
+type rendezvousProbeTx struct {
+	pgx.Tx
+	queryRow func(ctx context.Context, sql string, args ...interface{}) pgx.Row
+}
+
+func (t *rendezvousProbeTx) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+	return t.queryRow(ctx, sql, args...)
+}
+
+// The INSERT of a create runs through QueryRow: a wrapper intercepting only
+// Query and Exec never sees it, so a barrier keyed on the INSERT would wait
+// for its own timeout.
+func TestRendezvousTx_ReportsQueryRow(t *testing.T) {
+	var reached []string
+	forwarded := 0
+	probe := &rendezvousProbeTx{queryRow: func(context.Context, string, ...interface{}) pgx.Row {
+		forwarded++
+		return nil
+	}}
+	tx := &rendezvousTx{Tx: probe, reach: func(sql string) { reached = append(reached, sqlHead(sql)) }}
+
+	tx.QueryRow(context.Background(), "INSERT INTO models_registry (model_name) VALUES ($1)", "m-x")
+
+	assert.Equal(t, []string{"INSERT INTO models_registry (model_name) VALUES ($1)"}, reached,
+		"the INSERT must reach the rendezvous hook before it runs")
+	assert.Equal(t, 1, forwarded, "the statement is forwarded to the real transaction exactly once")
+}
+
 // seedChainRows inserts registry rows with no hops through raw SQL, so the
 // store under test is only exercised by the writes being verified.
 func seedChainRows(t *testing.T, pool *pgxpool.Pool, names ...string) {
