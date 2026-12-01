@@ -6,7 +6,7 @@ package adminstore
 // the committed/rolled-back outcome and the registry state a write leaves
 // behind are all observable without a database. The lock semantics
 // themselves (concurrent partial updates, a target disabled mid-write) are
-// proven against Postgres in models_chain_int_test.go.
+// exercised against Postgres in models_chain_int_test.go.
 
 import (
 	"context"
@@ -37,14 +37,15 @@ type memModel struct {
 // the one model transaction ran, so tests can assert the persisted state
 // and that a rejected call neither wrote nor committed.
 type chainTestStore struct {
-	t            *testing.T
-	s            *Store
-	registry     map[string]*memModel
-	tx           *chainTx
-	insertArgs   []interface{}
-	updateArgs   []interface{}
-	lockedNames  []string
-	outsiderCall string
+	t             *testing.T
+	s             *Store
+	registry      map[string]*memModel
+	tx            *chainTx
+	insertArgs    []interface{}
+	updateArgs    []interface{}
+	lockedNames   []string
+	outsiderCall  string
+	afterLockRead func()
 }
 
 // newChainTestStore builds the double over the given registry rows.
@@ -105,11 +106,16 @@ func (tx *chainTx) QueryRow(_ context.Context, sql string, args ...interface{}) 
 	switch {
 	case strings.Contains(sql, "INSERT INTO models_registry"):
 		tx.st.insertArgs = args
-		tx.st.registry[args[0].(string)] = &memModel{
+		name := args[0].(string)
+		// model_name is unique: like PostgreSQL, the double refuses a repeat.
+		if _, exists := tx.st.registry[name]; exists {
+			return &mockPGXRow{err: fmt.Errorf(`ERROR: duplicate key value violates unique constraint "models_registry_model_name_key" (SQLSTATE 23505)`)}
+		}
+		tx.st.registry[name] = &memModel{
 			enabled: true, display: args[1].(string),
 			fallback: stringArg(args[6]), failover: stringSliceArg(args[7]), tierPool: stringSliceArg(args[8]),
 		}
-		return &mockPGXRow{data: [][]interface{}{modelRow13("id-1", args[0].(string), "")}}
+		return &mockPGXRow{data: [][]interface{}{modelRow13("id-1", name, "")}}
 	case strings.Contains(sql, "SELECT EXISTS"):
 		_, ok := tx.st.registry[args[0].(string)]
 		return &mockPGXRow{data: [][]interface{}{{ok}}}
@@ -123,13 +129,32 @@ func (tx *chainTx) Query(_ context.Context, sql string, args ...interface{}) (pg
 		return nil, fmt.Errorf("unexpected Query: %s", sql)
 	}
 	tx.st.lockedNames = args[0].([]string)
+	if err := refuseUnstorable(tx.st.lockedNames); err != nil {
+		return nil, err
+	}
 	var rows [][]interface{}
 	for _, name := range tx.st.lockedNames {
 		if m, ok := tx.st.registry[name]; ok {
 			rows = append(rows, []interface{}{name, m.enabled, m.fallback, m.failover})
 		}
 	}
+	// The lock read's result is fixed here; a later statement would take a
+	// newer snapshot, which afterLockRead models by changing the registry.
+	if tx.st.afterLockRead != nil {
+		tx.st.afterLockRead()
+	}
 	return &chainLockRows{rows: rows}, nil
+}
+
+// refuseUnstorable models the server's answer to a text parameter holding a
+// NUL byte, which PostgreSQL text cannot represent.
+func refuseUnstorable(names []string) error {
+	for _, name := range names {
+		if strings.ContainsRune(name, 0) {
+			return errors.New(`ERROR: invalid byte sequence for encoding "UTF8": 0x00 (SQLSTATE 22021)`)
+		}
+	}
+	return nil
 }
 
 func (tx *chainTx) Exec(_ context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
@@ -154,7 +179,7 @@ func stringArg(v interface{}) *string {
 	return s
 }
 
-// stringSliceArg reads a []string argument (nil becomes empty).
+// stringSliceArg reads a []string argument (nil stays nil).
 func stringSliceArg(v interface{}) []string {
 	s, _ := v.([]string)
 	return s
@@ -296,9 +321,10 @@ func (c *chainTestStore) requireLockReadBeforeWrite(write string) {
 	assert.Less(c.t, lockAt, writeAt, "the lock read must precede the write it guards")
 }
 
+// chainRegistry seeds two enabled targets and nothing else: the model every
+// create test writes is m-x, and the double refuses a duplicate model_name.
 func chainRegistry() map[string]*memModel {
 	return map[string]*memModel{
-		"m-x": {enabled: true},
 		"m-1": {enabled: true},
 		"m-2": {enabled: true},
 	}
@@ -386,6 +412,32 @@ func TestCreateModelWithParams_RejectsEmptyTierPoolMember(t *testing.T) {
 	})
 	requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool")
 	c.requireRefused(before)
+}
+
+// A JSON \u0000 in a target name reaches the store as a NUL byte, which
+// PostgreSQL text cannot hold: the name is a client error before any SQL,
+// not the driver's encoding error on the lock read's parameter.
+func TestCreateModelWithParams_RejectsUnstorableTargetNames(t *testing.T) {
+	cases := []struct {
+		name   string
+		create CreateModelParams
+		field  string
+		target string
+	}{
+		{"fallback", CreateModelParams{FallbackModel: strPtr("g\x00ost")}, "fallback_model", "g\x00ost"},
+		{"failover member", CreateModelParams{FailoverModels: []string{"m-1", "m\x002"}}, "failover_models", "m\x002"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChainTestStore(t, chainRegistry())
+			before := c.snapshot()
+			tc.create.ModelName, tc.create.DisplayName, tc.create.Tier = "m-x", "X", "smart"
+			_, err := c.s.CreateModelWithParams(context.Background(), tc.create)
+			requireChainError(t, err, ChainReasonInvalidTargets, tc.field, tc.target)
+			assert.Empty(t, c.traceWith("FOR UPDATE"), "an unstorable name is refused before the registry lock read")
+			c.requireRefused(before)
+		})
+	}
 }
 
 func TestCreateModelWithParams_AcceptsValidChain(t *testing.T) {
@@ -506,6 +558,34 @@ func TestUpdateModelWithParams_RejectsEmptyTierPoolMember(t *testing.T) {
 	c.requireRefused(before)
 }
 
+// A written target name carrying a NUL byte is refused before any SQL (see
+// TestCreateModelWithParams_RejectsUnstorableTargetNames).
+func TestUpdateModelWithParams_RejectsUnstorableTargetNames(t *testing.T) {
+	cases := []struct {
+		name   string
+		update UpdateModelParams
+		field  string
+		target string
+	}{
+		{"fallback", UpdateModelParams{FallbackModel: strPtr("g\x00ost")}, "fallback_model", "g\x00ost"},
+		{"failover member", UpdateModelParams{FailoverModels: []string{"b", "m\x002"}}, "failover_models", "m\x002"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChainTestStore(t, map[string]*memModel{
+				"m-x": {enabled: true, failover: []string{"b"}},
+				"b":   {enabled: true},
+			})
+			before := c.snapshot()
+			tc.update.ModelName = "m-x"
+			err := c.s.UpdateModelWithParams(context.Background(), tc.update)
+			requireChainError(t, err, ChainReasonInvalidTargets, tc.field, tc.target)
+			assert.Empty(t, c.traceWith("FOR UPDATE"), "an unstorable name is refused before the registry lock read")
+			c.requireRefused(before)
+		})
+	}
+}
+
 func TestUpdateModelWithParams_CycleNamesTheWrittenField(t *testing.T) {
 	// Whichever field the update writes is the one reported: it is the only
 	// one the caller can change to resolve the repeat.
@@ -570,7 +650,7 @@ func TestUpdateModelWithParams_ClearingLegacyChainAllowed(t *testing.T) {
 	assert.Empty(t, c.traceWith("FOR UPDATE"), "a clear naming no target needs no registry lock read")
 	stored := c.registry["m-x"]
 	require.NotNil(t, stored.fallback)
-	assert.Equal(t, "", *stored.fallback)
+	assert.Empty(t, *stored.fallback)
 	assert.Empty(t, stored.failover)
 }
 
@@ -589,7 +669,7 @@ func TestUpdateModelWithParams_ClearingFallbackKeepsStoredFailover(t *testing.T)
 	assert.Equal(t, []string{"m-x"}, c.lockedNames, "only the model's own row is locked")
 	stored := c.registry["m-x"]
 	require.NotNil(t, stored.fallback)
-	assert.Equal(t, "", *stored.fallback)
+	assert.Empty(t, *stored.fallback)
 	assert.Equal(t, []string{"b"}, stored.failover)
 }
 
@@ -625,6 +705,46 @@ func TestUpdateModelWithParams_MissingRowValidatesWrittenValuesOnly(t *testing.T
 	})
 	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", "ghost")
 	c.requireRefused(before)
+}
+
+func TestUpdateModelWithParams_MissingRowWithValidTargetIsNoOp(t *testing.T) {
+	// Updating a model that does not exist stays the historical no-op: the
+	// written values are validated, nothing is written and the call succeeds.
+	c := newChainTestStore(t, map[string]*memModel{"b": {enabled: true}})
+	before := c.snapshot()
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName:     "m-x",
+		FallbackModel: strPtr("b"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, c.traceWith("UPDATE models_registry SET"), "a missing model has no row to update")
+	c.requireCommitted()
+	assert.Equal(t, before, c.snapshot())
+}
+
+// A create of m-x with failover [b] commits between this update's lock read
+// and its UPDATE: the read's snapshot cannot see m-x, so it validates the
+// written fallback b against an empty stored chain, while the UPDATE would
+// take a newer snapshot and find the new row. Storing b over [b] is a repeat
+// no single write accepts, so the update must stay the no-op it is for a
+// missing model and leave the created row exactly as the create wrote it.
+func TestUpdateModelWithParams_RowCreatedAfterLockReadIsNotWritten(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{"b": {enabled: true}})
+	c.afterLockRead = func() {
+		c.registry["m-x"] = &memModel{enabled: true, display: "X", failover: []string{"b"}}
+	}
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName:     "m-x",
+		FallbackModel: strPtr("b"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, c.traceWith("UPDATE models_registry SET"), "a row the lock read never saw must not be written against an empty snapshot")
+	c.requireCommitted()
+	created := c.registry["m-x"]
+	require.NotNil(t, created)
+	assert.Equal(t, "X", created.display)
+	assert.Nil(t, created.fallback, "the created row's fallback must stay as the create wrote it")
+	assert.Equal(t, []string{"b"}, created.failover)
 }
 
 func TestChainValidationError_Reasons(t *testing.T) {

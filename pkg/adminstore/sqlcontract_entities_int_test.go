@@ -570,12 +570,11 @@ func contractModelDefaultsCreate(t *testing.T, store *Store, fx *contractFixture
 	})
 }
 
-// contractModelFullChainCreate creates -m-c2 with every P3.3 field. The
-// create must succeed and read back: a chain write is refused for a repeated
-// hop, a non-tier tier_pool entry or a target that is missing or disabled,
-// so the fixture names two distinct enabled seeded models and a real tier.
-// contract() would only log a refusal, and every later -m-c2 case would then
-// touch zero rows while staying green.
+// contractModelFullChainCreate creates -m-c2 with every optional field and
+// reads the chain columns back through the pool: contract() only logs a
+// refusal, so a refused create would leave every later -m-c2 case touching
+// zero rows while staying green. The fixture therefore names two distinct
+// enabled seeded models and a real tier.
 func contractModelFullChainCreate(t *testing.T, store *Store, pool *pgxpool.Pool, fx *contractFixture) {
 	t.Helper()
 	contract(t, "CreateModelWithParams/full", func(ctx context.Context) error {

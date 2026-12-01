@@ -85,6 +85,22 @@ func checkTierPool(pool []string) error {
 	return nil
 }
 
+// checkStorableTargets rejects a written target name holding a NUL byte
+// (what a JSON \u0000 decodes to). PostgreSQL text cannot represent it, so
+// the driver would fail the lock read's parameter with an encoding error —
+// not a client rejection; the check therefore runs before any SQL.
+func checkStorableTargets(fallback *string, failover []string) error {
+	if fallback != nil && strings.ContainsRune(*fallback, 0) {
+		return chainError(ChainReasonInvalidTargets, "fallback_model", []string{*fallback})
+	}
+	for _, f := range failover {
+		if strings.ContainsRune(f, 0) {
+			return chainError(ChainReasonInvalidTargets, "failover_models", []string{f})
+		}
+	}
+	return nil
+}
+
 // chainTargetNames flattens the chain fields into the ordered hop list
 // [fallback, failover…], skipping empty entries (legacy rows may hold them).
 func chainTargetNames(fallback *string, failover []string) []string {
@@ -229,15 +245,18 @@ func checkWrittenChainTargets(fallback *string, failover []string, rows map[stri
 }
 
 // validateCreateChain gates a create: tier_pool entries must be in the tier
-// vocabulary, list members non-empty, chain targets registered enabled
-// models, and the chain must not repeat a hop (the new model is its head).
-// q is the transaction the INSERT runs in, so the targets stay locked from
-// the membership read until the INSERT commits.
+// vocabulary, list members non-empty and storable, chain targets registered
+// enabled models, and the chain must not repeat a hop (the new model is its
+// head). q is the transaction the INSERT runs in, so the targets stay locked
+// from the membership read until the INSERT commits.
 func validateCreateChain(ctx context.Context, q modelQuerier, p CreateModelParams) error {
 	if err := checkTierPool(p.TierPool); err != nil {
 		return err
 	}
 	if err := checkListMembers("failover_models", p.FailoverModels); err != nil {
+		return err
+	}
+	if err := checkStorableTargets(p.FallbackModel, p.FailoverModels); err != nil {
 		return err
 	}
 	targets := chainTargetNames(p.FallbackModel, p.FailoverModels)
@@ -277,39 +296,56 @@ func clearsWholeChain(p UpdateModelParams) bool {
 }
 
 // validateUpdateChain gates the fields an update WRITES: tier_pool entries
-// must be in the tier vocabulary, list members non-empty, chain targets
-// registered enabled models, and the EFFECTIVE chain (written over stored)
-// must not repeat a hop. Retained targets are not re-checked, so updates
-// that leave the chain alone keep working against legacy rows.
+// must be in the tier vocabulary, list members non-empty and storable, chain
+// targets registered enabled models, and the EFFECTIVE chain (written over
+// stored) must not repeat a hop. Retained targets are not re-checked, so
+// updates that leave the chain alone keep working against legacy rows.
 //
-// The stored chain is read under the model's row lock inside the UPDATE's
-// transaction, so concurrent partial updates serialize: the second one
-// validates against the first one's committed chain instead of both passing
-// on the pre-update row and together writing a repeat.
-func validateUpdateChain(ctx context.Context, q modelQuerier, p UpdateModelParams) error {
+// writable is false when chain fields are written but the model's own row
+// was absent from the lock read: the UPDATE would take a newer snapshot and
+// could hit a row created since, merged against nothing. The written values
+// are still validated; the caller then keeps the update as the no-op it is
+// for a missing model.
+func validateUpdateChain(ctx context.Context, q modelQuerier, p UpdateModelParams) (writable bool, err error) {
 	if err := checkTierPool(p.TierPool); err != nil {
-		return err
+		return false, err
 	}
 	if err := checkListMembers("failover_models", p.FailoverModels); err != nil {
-		return err
+		return false, err
+	}
+	if err := checkStorableTargets(p.FallbackModel, p.FailoverModels); err != nil {
+		return false, err
 	}
 	if p.FallbackModel == nil && p.FailoverModels == nil {
-		return nil
+		return true, nil
 	}
 	if clearsWholeChain(p) {
-		return nil
+		return true, nil
 	}
+	return validateMergedChain(ctx, q, p)
+}
+
+// validateMergedChain locks the model's own row with the written targets
+// inside the UPDATE's transaction and checks the chain the update would
+// store. That row lock is what serializes concurrent partial updates: the
+// second one validates against the first one's committed chain instead of
+// both passing on the pre-update row and together writing a repeat. It
+// reports false when the model's own row was absent from the lock read.
+func validateMergedChain(ctx context.Context, q modelQuerier, p UpdateModelParams) (bool, error) {
 	targets := chainTargetNames(p.FallbackModel, p.FailoverModels)
 	rows, err := lockChainRows(ctx, q, append([]string{p.ModelName}, targets...))
 	if err != nil {
-		return err
+		return false, err
 	}
-	stored := rows[p.ModelName]
+	stored, found := rows[p.ModelName]
 	fallback, failover := mergeWrittenChain(stored.fallback, stored.failover, p.FallbackModel, p.FailoverModels)
 	if c, ok := findChainCycle(p.ModelName, fallback, failover); ok {
-		return updateCycleError(c, p)
+		return false, updateCycleError(c, p)
 	}
-	return checkWrittenChainTargets(p.FallbackModel, p.FailoverModels, rows)
+	if err := checkWrittenChainTargets(p.FallbackModel, p.FailoverModels, rows); err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 // withModelTx runs fn in one transaction. A rejected fn is rolled back, so
@@ -695,14 +731,20 @@ func verifyModelExists(ctx context.Context, q modelQuerier, name string) error {
 // The written chain fields are validated in the same transaction as the
 // UPDATE (see validateUpdateChain), so an invalid chain is refused with a
 // ChainValidationError before any write; retained fields of a legacy row
-// are not re-checked.
+// are not re-checked. An update that writes chain fields for a model absent
+// from the lock read runs no UPDATE: the statement's newer snapshot could
+// otherwise reach a row the validation never saw.
 func (s *Store) UpdateModelWithParams(ctx context.Context, p UpdateModelParams) error {
 	if s.db == nil {
 		return fmt.Errorf("database not available")
 	}
 	return s.withModelTx(ctx, func(tx auditTx) error {
-		if err := validateUpdateChain(ctx, tx, p); err != nil {
+		writable, err := validateUpdateChain(ctx, tx, p)
+		if err != nil {
 			return err
+		}
+		if !writable {
+			return nil
 		}
 		return s.applyModelUpdate(ctx, tx, p)
 	})

@@ -9,6 +9,7 @@ package adminstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	pgconn "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,14 +43,14 @@ type storedChain struct {
 	tierPool []string
 }
 
-func readChain(t *testing.T, pool *pgxpool.Pool, name string) (storedChain, bool) {
+func readChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name string) (storedChain, bool) {
 	t.Helper()
 	var c storedChain
-	err := pool.QueryRow(context.Background(),
+	err := pool.QueryRow(ctx,
 		`SELECT display_name, enabled, fallback_model, failover_models, tier_pool
 		 FROM models_registry WHERE model_name = $1`, name,
 	).Scan(&c.display, &c.enabled, &c.fallback, &c.failover, &c.tierPool)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return c, false
 	}
 	require.NoError(t, err)
@@ -85,7 +87,7 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 		m, err := store.CreateModelWithParams(ctx, p)
 		require.NoError(t, err)
 		require.NotNil(t, m)
-		got, ok := readChain(t, pool, m.ModelName)
+		got, ok := readChain(t, ctx, pool, m.ModelName)
 		require.True(t, ok, "the created model must be readable by an independent query")
 		require.NotNil(t, got.fallback)
 		assert.Equal(t, a.ModelName, *got.fallback)
@@ -97,7 +99,7 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 		p := mk("d", strPtr(n("no-such-model")), nil)
 		_, err := store.CreateModelWithParams(ctx, p)
 		requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", n("no-such-model"))
-		_, ok := readChain(t, pool, p.ModelName)
+		_, ok := readChain(t, ctx, pool, p.ModelName)
 		assert.False(t, ok, "a rejected create must leave no row behind")
 	})
 
@@ -106,7 +108,7 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 		p.FallbackModel = strPtr(p.ModelName)
 		_, err := store.CreateModelWithParams(ctx, p)
 		requireChainError(t, err, ChainReasonCycle, "fallback_model", p.ModelName)
-		_, ok := readChain(t, pool, p.ModelName)
+		_, ok := readChain(t, ctx, pool, p.ModelName)
 		assert.False(t, ok, "a rejected create must leave no row behind")
 	})
 
@@ -114,47 +116,80 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 		p := mk("f", nil, []string{b.ModelName, ""})
 		_, err := store.CreateModelWithParams(ctx, p)
 		requireChainError(t, err, ChainReasonInvalidTargets, "failover_models")
-		_, ok := readChain(t, pool, p.ModelName)
+		_, ok := readChain(t, ctx, pool, p.ModelName)
 		assert.False(t, ok, "a rejected create must leave no row behind")
 	})
 
 	t.Run("update writing an unknown failover is rejected without a write", func(t *testing.T) {
-		before, ok := readChain(t, pool, a.ModelName)
+		before, ok := readChain(t, ctx, pool, a.ModelName)
 		require.True(t, ok)
 		err := store.UpdateModelWithParams(ctx, UpdateModelParams{
 			ModelName:      a.ModelName,
 			FailoverModels: []string{n("no-such-model")},
 		})
 		requireChainError(t, err, ChainReasonInvalidTargets, "failover_models", n("no-such-model"))
-		after, ok := readChain(t, pool, a.ModelName)
+		after, ok := readChain(t, ctx, pool, a.ModelName)
 		require.True(t, ok)
 		assert.Equal(t, before, after, "a rejected update must leave the row unchanged")
 	})
 
 	t.Run("update with an empty failover member is rejected without a write", func(t *testing.T) {
-		before, ok := readChain(t, pool, b.ModelName)
+		before, ok := readChain(t, ctx, pool, b.ModelName)
 		require.True(t, ok)
 		err := store.UpdateModelWithParams(ctx, UpdateModelParams{
 			ModelName:      b.ModelName,
 			FailoverModels: []string{a.ModelName, ""},
 		})
 		requireChainError(t, err, ChainReasonInvalidTargets, "failover_models")
-		after, ok := readChain(t, pool, b.ModelName)
+		after, ok := readChain(t, ctx, pool, b.ModelName)
 		require.True(t, ok)
 		assert.Equal(t, before, after, "a rejected update must leave the row unchanged")
 	})
 
 	t.Run("update with an empty tier_pool member is rejected without a write", func(t *testing.T) {
-		before, ok := readChain(t, pool, b.ModelName)
+		before, ok := readChain(t, ctx, pool, b.ModelName)
 		require.True(t, ok)
 		err := store.UpdateModelWithParams(ctx, UpdateModelParams{
 			ModelName: b.ModelName,
 			TierPool:  []string{"easy", ""},
 		})
 		requireChainError(t, err, ChainReasonInvalidTargets, "tier_pool")
-		after, ok := readChain(t, pool, b.ModelName)
+		after, ok := readChain(t, ctx, pool, b.ModelName)
 		require.True(t, ok)
 		assert.Equal(t, before, after, "a rejected update must leave the row unchanged")
+	})
+
+	// PostgreSQL text cannot hold a NUL byte: the name must be refused as a
+	// client error, not as the driver's encoding error on the way to SQL.
+	t.Run("create naming a target with a NUL byte is rejected without a write", func(t *testing.T) {
+		p := mk("g", strPtr(n("nul\x00name")), nil)
+		_, err := store.CreateModelWithParams(ctx, p)
+		requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", n("nul\x00name"))
+		_, ok := readChain(t, ctx, pool, p.ModelName)
+		assert.False(t, ok, "a rejected create must leave no row behind")
+	})
+
+	t.Run("update naming a NUL-byte failover is rejected without a write", func(t *testing.T) {
+		before, ok := readChain(t, ctx, pool, b.ModelName)
+		require.True(t, ok)
+		err := store.UpdateModelWithParams(ctx, UpdateModelParams{
+			ModelName:      b.ModelName,
+			FailoverModels: []string{n("nul\x00name")},
+		})
+		requireChainError(t, err, ChainReasonInvalidTargets, "failover_models", n("nul\x00name"))
+		after, ok := readChain(t, ctx, pool, b.ModelName)
+		require.True(t, ok)
+		assert.Equal(t, before, after, "a rejected update must leave the row unchanged")
+	})
+
+	t.Run("update of a missing model with a valid chain is a no-op", func(t *testing.T) {
+		err := store.UpdateModelWithParams(ctx, UpdateModelParams{
+			ModelName:     n("absent"),
+			FallbackModel: strPtr(a.ModelName),
+		})
+		require.NoError(t, err, "updating a missing model keeps its historical no-op")
+		_, ok := readChain(t, ctx, pool, n("absent"))
+		assert.False(t, ok, "an update of a missing model must not create it")
 	})
 
 	t.Run("written fallback duplicating a retained failover is a cycle", func(t *testing.T) {
@@ -162,7 +197,7 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 			ModelName:      a.ModelName,
 			FailoverModels: []string{b.ModelName},
 		}))
-		before, ok := readChain(t, pool, a.ModelName)
+		before, ok := readChain(t, ctx, pool, a.ModelName)
 		require.True(t, ok)
 		require.Nil(t, before.fallback)
 		err := store.UpdateModelWithParams(ctx, UpdateModelParams{
@@ -170,7 +205,7 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 			FallbackModel: strPtr(b.ModelName),
 		})
 		requireCycle(t, err)
-		after, ok := readChain(t, pool, a.ModelName)
+		after, ok := readChain(t, ctx, pool, a.ModelName)
 		require.True(t, ok)
 		assert.Equal(t, before, after, "a rejected update must leave the row unchanged")
 	})
@@ -189,7 +224,7 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 			DisplayName: strPtr("Legacy Renamed"),
 		})
 		require.NoError(t, err, "an unrelated field update must keep a legacy chain untouched")
-		got, ok := readChain(t, pool, name)
+		got, ok := readChain(t, ctx, pool, name)
 		require.True(t, ok)
 		assert.Equal(t, "Legacy Renamed", got.display, "the written field must be stored")
 		require.NotNil(t, got.fallback)
@@ -209,10 +244,10 @@ func TestStore_ModelChainValidation_Integration(t *testing.T) {
 			FallbackModel:  strPtr(""),
 			FailoverModels: []string{},
 		}))
-		got, ok := readChain(t, pool, name)
+		got, ok := readChain(t, ctx, pool, name)
 		require.True(t, ok)
 		require.NotNil(t, got.fallback)
-		assert.Equal(t, "", *got.fallback)
+		assert.Empty(t, *got.fallback)
 		assert.Empty(t, got.failover)
 	})
 }
@@ -225,7 +260,7 @@ type rendezvousDB struct {
 }
 
 func (b *rendezvousDB) BeginAuditTx(ctx context.Context) (auditTx, error) {
-	tx, err := b.Pool.Begin(ctx)
+	tx, err := b.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -261,9 +296,12 @@ func seedChainRows(t *testing.T, pool *pgxpool.Pool, names ...string) {
 
 // Two writers that each pass validation alone cannot compose a chain a
 // single write would refuse: one sets the fallback, the other the failover
-// list, both naming the same target. Whichever commits second must see the
-// first one's chain and be refused with chain_cycle; the stored row names
-// the target exactly once.
+// list, both naming the same target. The first writer is held after its
+// validation, right before its UPDATE, and the second is observed waiting
+// on the lock before the first is released, so the second one's lock read is
+// guaranteed to see the first one's committed chain: it must be refused with
+// chain_cycle, and the stored row names the target exactly once. The second
+// writer runs on its own pool so its wait is observable by name.
 func TestStore_ModelChain_ConcurrentPartialUpdatesSerialize(t *testing.T) {
 	pool := openAdminTestPool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -272,54 +310,129 @@ func TestStore_ModelChain_ConcurrentPartialUpdatesSerialize(t *testing.T) {
 	c, a := "chain-race-c-"+run, "chain-race-a-"+run
 	seedChainRows(t, pool, c, a)
 
-	// Both writers hold at the lock read until both have reached it.
-	var arrived sync.WaitGroup
-	arrived.Add(2)
-	release := make(chan struct{})
-	go func() { arrived.Wait(); close(release) }()
-	store := newForTest(&rendezvousDB{Pool: pool, reach: func(sql string) {
-		if !strings.Contains(sql, "FOR UPDATE") {
-			return
-		}
-		arrived.Done()
-		select {
-		case <-release:
-		case <-ctx.Done():
+	locked, proceed := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	first := newForTest(&rendezvousDB{Pool: pool, reach: func(sql string) {
+		if strings.HasPrefix(sql, "UPDATE models_registry SET") {
+			once.Do(func() {
+				close(locked)
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+				}
+			})
 		}
 	}}, slog.Default(), nil)
+	const secondApp = "chain-race-second"
+	second := newForTest(&rendezvousDB{Pool: testdb.PostgresPool(t, namedPool(secondApp)), reach: func(string) {}}, slog.Default(), nil)
 
-	errs := make(chan error, 2)
+	firstErr := make(chan error, 1)
 	go func() {
-		errs <- store.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: c, FallbackModel: strPtr(a)})
+		firstErr <- first.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: c, FallbackModel: strPtr(a)})
 	}()
+	select {
+	case <-locked:
+	case <-ctx.Done():
+		t.Fatalf("the first writer never reached its UPDATE: %v", ctx.Err())
+	}
+	secondErr := make(chan error, 1)
 	go func() {
-		errs <- store.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: c, FailoverModels: []string{a}})
+		secondErr <- second.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: c, FailoverModels: []string{a}})
 	}()
-	results := make([]error, 0, 2)
-	for len(results) < 2 {
-		select {
-		case err := <-errs:
-			results = append(results, err)
-		case <-ctx.Done():
-			t.Fatalf("the two writers did not both finish: %v", ctx.Err())
-		}
-	}
-	accepted, refused := 0, 0
-	for _, err := range results {
-		switch {
-		case err == nil:
-			accepted++
-		default:
-			requireCycle(t, err)
-			refused++
-		}
-	}
-	assert.Equal(t, 1, accepted, "exactly one partial update may take effect: %v", results)
-	assert.Equal(t, 1, refused, "the other must be refused as a cycle: %v", results)
+	waitForLockWait(t, ctx, pool, secondApp)
+	close(proceed)
 
-	got, ok := readChain(t, pool, c)
+	require.NoError(t, requireFinished(t, ctx, "first writer", firstErr))
+	requireCycle(t, requireFinished(t, ctx, "second writer", secondErr))
+
+	got, ok := readChain(t, ctx, pool, c)
 	require.True(t, ok)
+	require.NotNil(t, got.fallback)
+	assert.Equal(t, a, *got.fallback, "the first writer's fallback is stored")
+	assert.Empty(t, got.failover, "the refused writer's failover list is not stored")
 	assert.Equal(t, 1, countTarget(got, a), "exactly the accepted writer's field names the target: %+v", got)
+}
+
+// A create of c with failover [a] and a partial update of c writing fallback
+// a race. The update's lock read starts before the create commits: its
+// snapshot has no c, so it waits on a and, once the create commits, locks a
+// without seeing c — validating fallback a against an empty stored chain.
+// The UPDATE would take a newer snapshot and find c, storing a over [a]. The
+// update must write nothing: c keeps exactly the chain the create stored.
+// The update runs on its own pool so its lock wait is observable by name.
+func TestStore_ModelChain_RowCreatedDuringUpdateIsNotWritten(t *testing.T) {
+	pool := openAdminTestPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	c, a := "chain-appear-c-"+run, "chain-appear-a-"+run
+	seedChainRows(t, pool, a)
+
+	// Hold the create before its INSERT: it holds a's row lock and c is
+	// invisible to every other snapshot.
+	locked, proceed := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	creator := newForTest(&rendezvousDB{Pool: pool, reach: func(sql string) {
+		if strings.HasPrefix(sql, "INSERT INTO models_registry") {
+			once.Do(func() {
+				close(locked)
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+				}
+			})
+		}
+	}}, slog.Default(), nil)
+	createErr := make(chan error, 1)
+	go func() {
+		_, err := creator.CreateModelWithParams(ctx, CreateModelParams{
+			ModelName: c, DisplayName: "C", Tier: "smart", FailoverModels: []string{a},
+		})
+		createErr <- err
+	}()
+	select {
+	case <-locked:
+	case <-ctx.Done():
+		t.Fatalf("the create never reached its INSERT: %v", ctx.Err())
+	}
+
+	const updateApp = "chain-appear-update"
+	updater := newForTest(&rendezvousDB{Pool: testdb.PostgresPool(t, namedPool(updateApp)), reach: func(string) {}}, slog.Default(), nil)
+	updateErr := make(chan error, 1)
+	go func() {
+		updateErr <- updater.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: c, FallbackModel: strPtr(a)})
+	}()
+	waitForLockWait(t, ctx, pool, updateApp)
+	close(proceed)
+
+	require.NoError(t, requireFinished(t, ctx, "create", createErr))
+	require.NoError(t, requireFinished(t, ctx, "update", updateErr))
+
+	got, ok := readChain(t, ctx, pool, c)
+	require.True(t, ok, "the created model must be readable")
+	assert.Nil(t, got.fallback, "the update must not write the row its lock read never saw")
+	assert.Equal(t, []string{a}, got.failover, "the created chain must stay as the create stored it")
+}
+
+// namedPool tags every connection of a test pool with appName, so a backend
+// of that pool is identifiable in pg_stat_activity.
+func namedPool(appName string) func(*pgxpool.Config) {
+	return func(cfg *pgxpool.Config) {
+		cfg.ConnConfig.RuntimeParams["application_name"] = appName
+	}
+}
+
+// requireFinished returns the write's result, failing unless it arrives
+// before ctx ends.
+func requireFinished(t *testing.T, ctx context.Context, what string, res <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-res:
+		return err
+	case <-ctx.Done():
+		t.Fatalf("the %s did not finish: %v", what, ctx.Err())
+		return nil
+	}
 }
 
 // countTarget counts how many chain fields of the stored row name target.
@@ -406,11 +519,11 @@ func TestStore_ModelChain_TargetHeldUntilWriteCommits(t *testing.T) {
 		t.Fatalf("the disable never completed after the chain write committed: %v", ctx.Err())
 	}
 
-	got, ok := readChain(t, pool, c)
+	got, ok := readChain(t, ctx, pool, c)
 	require.True(t, ok)
 	require.NotNil(t, got.fallback)
 	assert.Equal(t, a, *got.fallback, "the chain write commits while the target is still enabled")
-	target, ok := readChain(t, pool, a)
+	target, ok := readChain(t, ctx, pool, a)
 	require.True(t, ok)
 	assert.False(t, target.enabled, "the later independent disable still takes effect")
 }
