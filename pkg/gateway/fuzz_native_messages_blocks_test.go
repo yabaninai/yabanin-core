@@ -1,8 +1,7 @@
 package cli
 
 // A test-local relay model predicts the relay's bytes for an SSE stream read
-// on an explicit schedule; it borrows no constant from the relay, and
-// hand-written vectors pin it.
+// on an explicit schedule.
 
 import (
 	"bytes"
@@ -66,16 +65,25 @@ const (
 	seedJSONPayload = `{"id":"msg_seed","type":"message","role":"assistant","model":"claude-upstream",` +
 		`"content":[{"type":"text","text":"seed answer"}],"stop_reason":"end_turn","stop_sequence":null,` +
 		`"usage":{"input_tokens":7,"output_tokens":3},"vendor_exotic":{"nested":[1,2,{"x":null}]}}`
+
+	// A usage-bearing start on a lone-CR line, a comment, then the LF
+	// separator: the comment forwards at once and the frame closes with
+	// the separator's missing LF.
+	seedStartDataLine      = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}"
+	seedInterleavedComment = seedStartDataLine + "\r:c\n\n"
+	seedInterleavedClosed  = ":c\n" + seedStartDataLine + "\r\n\n"
 )
 
 // seedArmedHold is a terminal hold wired exactly like armNativeTerminalHold
-// arms it for an admitted invocation with a live durable store.
+// arms it for an admitted invocation with a live durable store: the
+// recorder's flusher included, so release flushes as production does.
 func seedArmedHold(rec *httptest.ResponseRecorder) *nativeTerminalHold {
 	return &nativeTerminalHold{
 		ResponseWriter: rec,
 		name:           nativeEventName,
 		success:        anthNativeSuccessTerminals,
 		failure:        anthNativeFailureTerminals,
+		flusher:        rec,
 		armed:          true,
 	}
 }
@@ -712,19 +720,30 @@ func (m *seedModelRun) drainLine(line string) bool {
 	if !blank {
 		return false
 	}
-	m.write(m.frames.take()+line, true)
+	m.write(seedDispatchFrame(m.frames.take(), line), true)
 	return m.sawStop || m.sawError
 }
 
+// seedDispatchFrame composes the blob a blank separator dispatches: the
+// frame's field lines and the separator, plus the separator's missing LF
+// when a comment forwarded out of the frame left a lone-CR line beside an
+// LF separator — meeting as one CRLF they would swallow the blank line.
+func seedDispatchFrame(frame, separator string) string {
+	blob := frame + separator
+	if strings.HasSuffix(frame, "\r") && strings.HasPrefix(separator, "\n") {
+		blob += "\n"
+	}
+	return blob
+}
+
 // settle mirrors the relay's settle: close a torn tail, then — only when no
-// terminal was delivered — close still-open blocks and synthesize the
-// fixed error frame. The tail repair is judged on the bytes the client
-// holds; owed behind a held terminal it waits for the release, since
-// written now it would land before that record and leave it unterminated
-// on the wire.
+// terminal was delivered — close still-open blocks and synthesize the fixed
+// error frame. The repair is sized on every byte handed the hold — held
+// terminal included — and lands behind it on release: released wire = bare.
 func (m *seedModelRun) settle() {
-	if m.out.Len() > 0 {
-		m.repair = seedTailRepair(m.out.String())
+	delivered := m.out.String() + m.held
+	if delivered != "" {
+		m.repair = seedTailRepair(delivered)
 		if m.held == "" {
 			m.out.WriteString(m.repair)
 		}
@@ -815,6 +834,7 @@ type seedRelayVector struct {
 	prompt, completion int64
 	seen               bool
 	terminal           string
+	records            []seedEvent // when pinned: every record a blank separator must dispatch, name and joined payload, in order
 }
 
 var seedRelayVectorsLiteral = []seedRelayVector{
@@ -1007,8 +1027,7 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		bare:     seedSynthesizedErrorFrame,
 		armed:    seedSynthesizedErrorFrame,
 		terminal: "error"},
-	// Arbitrary non-seed bytes ride the pure relay property (leading byte
-	// beyond the scenario codes): "z" buffers as a partial and is withheld.
+	// An arbitrary non-SSE byte buffers as a partial line and is withheld.
 	{stream: "z",
 		bare:     seedSynthesizedErrorFrame,
 		armed:    seedSynthesizedErrorFrame,
@@ -1022,13 +1041,33 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		terminal: "message_stop"},
 	// A comment forwarded between a lone-CR data line and its separator
 	// leaves the client's data line ending in CR beside the separator LF —
-	// one CRLF terminator, not two — so the tail takes one more LF. Behind
-	// the armed hold that LF follows the released terminal: the released
+	// one CRLF terminator, not two — so the frame takes one more LF. Behind
+	// the armed hold that LF rides inside the held record: the released
 	// wire equals the bare one.
 	{stream: "data: {\"type\":\"message_stop\"}\r:c\n\n",
 		bare:     ":c\ndata: {\"type\":\"message_stop\"}\r\n\n",
 		armed:    ":c\ndata: {\"type\":\"message_stop\"}\r\n\n",
 		terminal: "message_stop"},
+	// A comment forwarded ahead of an already complete terminal frame: the
+	// relay hands the hold the comment and the whole frame, so no repair is
+	// owed behind the release and the wire is the literal.
+	{stream: ":c\ndata: {\"type\":\"message_stop\"}\n\n",
+		bare:     ":c\ndata: {\"type\":\"message_stop\"}\n\n",
+		armed:    ":c\ndata: {\"type\":\"message_stop\"}\n\n",
+		terminal: "message_stop"},
+	// The same lone-CR line, comment and separator ahead of a complete
+	// error record: the closed start frame dispatches on its own boundary
+	// before the error record — two records, two payloads, not one joined.
+	{stream: seedInterleavedComment + seedErrorRecord,
+		bare:     seedInterleavedClosed + seedErrorRecord,
+		armed:    seedInterleavedClosed + seedErrorRecord,
+		prompt:   7,
+		seen:     true,
+		terminal: "error",
+		records: []seedEvent{
+			{data: `{"type":"message_start","message":{"usage":{"input_tokens":7}}}`},
+			{name: "error", data: `{"type":"error","error":{"type":"api_error","message":"seed"}}`},
+		}},
 }
 
 // seedLimitVectors pins the SSE buffering boundary with L = seedLineLimit:
@@ -1220,6 +1259,7 @@ func seedCheckRelaySeed(t *testing.T, stream string, cuts []int, vector *seedRel
 	bare := httptest.NewRecorder()
 	usage, err := relayAnthropicSSE(bare, &seedChunkReader{stream: stream, reads: reads})
 	require.NoError(t, err)
+	seedRequirePinnedRecords(t, vector, bare.Body.String(), "bare", label)
 	seedRequireSameBytes(t, want.bare, bare.Body.String(), "bare relay output vs independent model for "+label)
 
 	armed := httptest.NewRecorder()
@@ -1227,6 +1267,7 @@ func seedCheckRelaySeed(t *testing.T, stream string, cuts []int, vector *seedRel
 	armedUsage, err := relayAnthropicSSE(hold, &seedChunkReader{stream: stream, reads: reads})
 	require.NoError(t, err)
 	hold.release()
+	seedRequirePinnedRecords(t, vector, armed.Body.String(), "released-hold", label)
 	seedRequireSameBytes(t, want.armed, armed.Body.String(), "released-hold output vs independent model for "+label)
 
 	require.Equal(t, want.prompt, usage.PromptTokens, "settled prompt usage must match the independent model for %s", label)
@@ -1237,8 +1278,21 @@ func seedCheckRelaySeed(t *testing.T, stream string, cuts []int, vector *seedRel
 	seedRequireSingleTerminal(t, armed.Body.String(), want.terminal)
 }
 
-// seedRunRelaySeed checks a stream on the cap-sized read schedule — and on
-// every read schedule a frozen vector pins it to.
+// seedRequirePinnedRecords asserts, for a vector that pins them, every
+// record a blank separator dispatched — each name and joined payload — so a
+// record lost into its neighbour fails even when the stream still ends on
+// one terminal.
+func seedRequirePinnedRecords(t *testing.T, vector *seedRelayVector, delivered, run, label string) {
+	t.Helper()
+	if vector == nil || vector.records == nil {
+		return
+	}
+	require.Equal(t, vector.records, seedCompletedRecords(delivered),
+		"%s relay must dispatch each pinned record on its own boundary for %s", run, label)
+}
+
+// seedRunRelaySeed checks a stream on the cap-sized read schedule, or on
+// each read schedule its frozen vectors pin.
 func seedRunRelaySeed(t *testing.T, stream string) {
 	t.Helper()
 	vectors := seedRelayVectorsFor(stream)
@@ -1440,6 +1494,7 @@ func TestMessagesNativeSeedBlocks_UsageNoteMalformedDropped(t *testing.T) {
 	u.note(apiformat.SSEEvent{Event: "message_start", Data: `{"type":"message_start","message":{"usage":{"input_tokens":9}}}`})
 	usage := u.usage()
 	require.NotEqual(t, provider.UsageSourceNone, usage.Source)
+	require.Equal(t, "provider", usage.Source, "a parsable usage payload must settle the provider source")
 	require.Equal(t, int64(9), usage.PromptTokens)
 }
 
@@ -1504,7 +1559,8 @@ func seedReservationScenario(t *testing.T) {
 }
 
 // seedClientRefusalScenario: a model whose upstream URL fails pool
-// validation refuses with the 502 client envelope, zero provider arrivals.
+// validation refuses with the 502 client envelope before any client is
+// built.
 func seedClientRefusalScenario(t *testing.T) {
 	t.Helper()
 	server := seedNeverUpstream(t)
@@ -2037,10 +2093,7 @@ func seedHoldWriteErrorScenario(t *testing.T) {
 }
 
 // seedRelayLimitsScenario runs the buffering-boundary fixtures through the
-// production relay on their pinned read schedules: over-bound comments and
-// one-byte-over frames are dropped, the exactly-at-bound frame is delivered
-// whole, a CR pending at a read boundary is charged and a resolved one is
-// not, usage stays empty.
+// production relay on their pinned read schedules.
 func seedRelayLimitsScenario(t *testing.T) {
 	t.Helper()
 	vectors := seedLimitVectors()
@@ -2093,6 +2146,7 @@ func seedUsageMergeScenario(t *testing.T) {
 		Data: `{"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":4,"cache_read_input_tokens":11,"cache_creation_input_tokens":13}}}`})
 	usage := u.usage()
 	require.NotEqual(t, provider.UsageSourceNone, usage.Source)
+	require.Equal(t, "provider", usage.Source, "a usage record must settle the provider source")
 	// The seam re-marshals the accumulator and re-parses it with the
 	// provider contract, whose canonical prompt_tokens includes the cache
 	// read and creation portions (9+11+13).
