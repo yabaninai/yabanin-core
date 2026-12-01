@@ -31,6 +31,9 @@ type memModel struct {
 	fallback *string
 	failover []string
 	tierPool []string
+	// nullFailoverMember marks a legacy row whose stored failover_models
+	// holds a NULL element: NOT NULL constrains the array, not its members.
+	nullFailoverMember bool
 }
 
 // chainTestStore wires a store over the registry double and records what
@@ -135,7 +138,7 @@ func (tx *chainTx) Query(_ context.Context, sql string, args ...interface{}) (pg
 	var rows [][]interface{}
 	for _, name := range tx.st.lockedNames {
 		if m, ok := tx.st.registry[name]; ok {
-			rows = append(rows, []interface{}{name, m.enabled, m.fallback, m.failover})
+			rows = append(rows, []interface{}{name, m.enabled, m.fallback, encodedFailover(m)})
 		}
 	}
 	// The lock read's result is fixed here; a later statement would take a
@@ -212,8 +215,30 @@ func applySetClauses(m *memModel, sql string, args []interface{}) {
 	}
 }
 
+// chainCodec decodes the lock read's failover list exactly as pgx does
+// against PostgreSQL, a NULL member included.
+var chainCodec = pgtype.NewMap()
+
+// encodedFailover is the wire form of a stored failover list as the lock
+// read hands it to the scanner.
+func encodedFailover(m *memModel) []byte {
+	var texts []pgtype.Text
+	for _, f := range m.failover {
+		texts = append(texts, pgtype.Text{String: f, Valid: true})
+	}
+	if m.nullFailoverMember {
+		texts = append(texts, pgtype.Text{})
+	}
+	buf, err := chainCodec.Encode(pgtype.TextArrayOID, pgtype.BinaryFormatCode, texts, nil)
+	if err != nil {
+		panic(err)
+	}
+	return buf
+}
+
 // chainLockRows serves the lock read's (name, enabled, fallback, failover)
-// columns; the shared mock rows do not scan text[] into a []string.
+// columns; the array column goes through pgx's codec instead of a plain
+// assignment so the destination type decides whether a NULL member scans.
 type chainLockRows struct {
 	rows [][]interface{}
 	idx  int
@@ -233,8 +258,7 @@ func (r *chainLockRows) Scan(dest ...interface{}) error {
 	*dest[0].(*string) = row[0].(string)
 	*dest[1].(*bool) = row[1].(bool)
 	*dest[2].(**string) = row[2].(*string)
-	*dest[3].(*[]string) = row[3].([]string)
-	return nil
+	return chainCodec.Scan(pgtype.TextArrayOID, pgtype.BinaryFormatCode, row[3].([]byte), dest[3])
 }
 
 // snapshot copies the registry so a test can prove a rejected call changed
@@ -671,6 +695,80 @@ func TestUpdateModelWithParams_ClearingFallbackKeepsStoredFailover(t *testing.T)
 	require.NotNil(t, stored.fallback)
 	assert.Empty(t, *stored.fallback)
 	assert.Equal(t, []string{"b"}, stored.failover)
+}
+
+// A stored failover list may hold a NULL element (NOT NULL constrains the
+// array, not its members), and the lock read decodes it the way pgx does.
+// A registered, enabled target carrying one is a valid target like any
+// other: the create names the target, not the target's own chain.
+func TestCreateModelWithParams_TargetWithLegacyNullFailoverMember(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-1": {enabled: true, failover: []string{"m-2"}, nullFailoverMember: true},
+		"m-2": {enabled: true},
+	})
+	m, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
+		ModelName: "m-x", DisplayName: "X", Tier: "smart",
+		FallbackModel: strPtr("m-1"), FailoverModels: []string{"m-2"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, m)
+	c.requireCommitted()
+	c.requireLockReadBeforeWrite("INSERT INTO models_registry")
+	assert.Equal(t, []string{"m-1", "m-2"}, c.lockedNames, "the create locks exactly its targets")
+	stored := c.registry["m-x"]
+	require.NotNil(t, stored, "a valid chain must persist")
+	assert.Equal(t, "m-1", *stored.fallback)
+	assert.Equal(t, []string{"m-2"}, stored.failover)
+}
+
+// Replacing a stored list that holds a NULL element with a valid one is a
+// repair: the merge reads the malformed stored chain without failing on it.
+func TestUpdateModelWithParams_RepairsLegacyNullFailoverMember(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, nullFailoverMember: true},
+		"m-1": {enabled: true},
+	})
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName:      "m-x",
+		FailoverModels: []string{"m-1"},
+	})
+	require.NoError(t, err)
+	c.requireCommitted()
+	stored := c.registry["m-x"]
+	assert.Equal(t, []string{"m-1"}, stored.failover, "the written list must replace the malformed one")
+}
+
+// The stored NULL element is no hop: a written fallback merges with the
+// named stored hops only, so one that repeats them is still a cycle and one
+// that names another enabled model is still stored.
+func TestUpdateModelWithParams_LegacyNullFailoverMemberMergesNamedHops(t *testing.T) {
+	legacy := func() map[string]*memModel {
+		return map[string]*memModel{
+			"m-x": {enabled: true, failover: []string{"m-1"}, nullFailoverMember: true},
+			"m-1": {enabled: true},
+			"m-2": {enabled: true},
+		}
+	}
+	t.Run("written fallback repeating a named hop is a cycle", func(t *testing.T) {
+		c := newChainTestStore(t, legacy())
+		before := c.snapshot()
+		err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+			ModelName: "m-x", FallbackModel: strPtr("m-1"),
+		})
+		requireChainError(t, err, ChainReasonCycle, "fallback_model", "m-1")
+		c.requireRefused(before)
+	})
+	t.Run("written fallback naming another model is stored over the malformed list", func(t *testing.T) {
+		c := newChainTestStore(t, legacy())
+		err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+			ModelName: "m-x", FallbackModel: strPtr("m-2"),
+		})
+		require.NoError(t, err)
+		c.requireCommitted()
+		stored := c.registry["m-x"]
+		assert.Equal(t, "m-2", *stored.fallback, "the written fallback must be stored")
+		assert.Equal(t, []string{"m-1"}, stored.failover, "the retained list is not rewritten")
+	})
 }
 
 func TestUpdateModelWithParams_AcceptsValidChainUpdate(t *testing.T) {

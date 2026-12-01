@@ -212,4 +212,21 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		assert.Empty(t, *row.fallback)
 		assert.Empty(t, row.failover)
 	})
+
+	// failover_models is NOT NULL as an array but may hold a NULL element.
+	// No product write produces the shape, so the legacy target is seeded
+	// with raw SQL; a create naming it must not fail on the target's list.
+	t.Run("create naming a legacy target with a NULL failover member answers 201", func(t *testing.T) {
+		legacy, l := n("legacy"), n("l")
+		_, err := pool.Exec(context.Background(),
+			`INSERT INTO models_registry (model_name, display_name, tier, failover_models)
+			 VALUES ($1, 'Legacy', 'smart', ARRAY[NULL]::text[])`, legacy)
+		require.NoError(t, err)
+		w := postModel(t, h, fmt.Sprintf(`{"model_name":%q,"display_name":"L","tier":"smart","fallback_model":%q}`, l, legacy))
+		assert.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+		row, ok := readModelChainRow(t, pool, l)
+		require.True(t, ok, "the created model must be readable by an independent query")
+		require.NotNil(t, row.fallback)
+		assert.Equal(t, legacy, *row.fallback)
+	})
 }

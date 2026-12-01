@@ -294,6 +294,81 @@ func seedChainRows(t *testing.T, pool *pgxpool.Pool, names ...string) {
 	}
 }
 
+// seedLegacyNullMember inserts an enabled row whose stored failover_models
+// holds a NULL element: NOT NULL constrains the array, not its members, and
+// no product write produces the shape, so it is seeded with raw SQL.
+func seedLegacyNullMember(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name string) {
+	t.Helper()
+	_, err := pool.Exec(ctx,
+		`INSERT INTO models_registry (model_name, display_name, tier, failover_models)
+		 VALUES ($1, 'Legacy', 'smart', ARRAY[NULL]::text[])`, name)
+	require.NoError(t, err, "seed legacy row %s", name)
+}
+
+// readStoredFailover reads a stored failover list member by member, a NULL
+// element included, through the pool rather than the store under test.
+func readStoredFailover(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name string) []*string {
+	t.Helper()
+	var members []*string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT failover_models FROM models_registry WHERE model_name = $1`, name).Scan(&members))
+	return members
+}
+
+// A stored failover list with a NULL element is a legacy shape the gate
+// must tolerate: a create naming that row is valid, an update can write a
+// fallback over the malformed list, and the list can be replaced. pgx
+// refuses to scan a NULL element into a plain string slice, which is what
+// the lock read would otherwise ask of every row it locks.
+func TestStore_ModelChain_LegacyNullFailoverMember(t *testing.T) {
+	store, pool := newChainIntStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	a, b := "chain-legacy-a-"+run, "chain-legacy-b-"+run
+	x, c := "chain-legacy-x-"+run, "chain-legacy-c-"+run
+	seedChainRows(t, pool, a, b)
+	seedLegacyNullMember(t, ctx, pool, x)
+	legacyList := []*string{nil}
+	require.Equal(t, legacyList, readStoredFailover(t, ctx, pool, x), "the seeded row must hold the NULL element")
+
+	t.Run("create naming the legacy row as fallback persists", func(t *testing.T) {
+		m, err := store.CreateModelWithParams(ctx, CreateModelParams{
+			ModelName: c, DisplayName: "C", Tier: "smart", FallbackModel: strPtr(x),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, m)
+		got, ok := readChain(t, ctx, pool, c)
+		require.True(t, ok, "the created model must be readable by an independent query")
+		require.NotNil(t, got.fallback)
+		assert.Equal(t, x, *got.fallback)
+		assert.Equal(t, legacyList, readStoredFailover(t, ctx, pool, x), "a create must not touch the target's own list")
+	})
+
+	t.Run("a fallback written over the malformed list persists", func(t *testing.T) {
+		require.NoError(t, store.UpdateModelWithParams(ctx, UpdateModelParams{
+			ModelName: x, FallbackModel: strPtr(a),
+		}))
+		// readChain scans the list into []string, so it cannot read this
+		// row until the list is repaired: read the written column alone.
+		var fallback *string
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT fallback_model FROM models_registry WHERE model_name = $1`, x).Scan(&fallback))
+		require.NotNil(t, fallback)
+		assert.Equal(t, a, *fallback, "the written fallback must be stored")
+		assert.Equal(t, legacyList, readStoredFailover(t, ctx, pool, x), "the retained list is not rewritten")
+	})
+
+	t.Run("replacing the malformed list persists", func(t *testing.T) {
+		require.NoError(t, store.UpdateModelWithParams(ctx, UpdateModelParams{
+			ModelName: x, FailoverModels: []string{b},
+		}))
+		got, ok := readChain(t, ctx, pool, x)
+		require.True(t, ok)
+		assert.Equal(t, []string{b}, got.failover, "the written list must replace the NULL element")
+		assert.Equal(t, []*string{strPtr(b)}, readStoredFailover(t, ctx, pool, x), "no NULL element may remain")
+	})
+}
+
 // Two writers that each pass validation alone cannot compose a chain a
 // single write would refuse: one sets the fallback, the other the failover
 // list, both naming the same target. The first writer is held after its

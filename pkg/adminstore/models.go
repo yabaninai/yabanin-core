@@ -209,12 +209,29 @@ func lockChainRows(ctx context.Context, q modelQuerier, names []string) (map[str
 	for rows.Next() {
 		var name string
 		var r chainRow
-		if err := rows.Scan(&name, &r.enabled, &r.fallback, &r.failover); err != nil {
+		// failover_models is NOT NULL as an array but may hold NULL elements.
+		// Only the model's own row needs its stored chain, so a malformed list
+		// on any locked row must not fail the read — nor block repairing it.
+		var failover []*string
+		if err := rows.Scan(&name, &r.enabled, &r.fallback, &failover); err != nil {
 			return nil, fmt.Errorf("scan registry row for chain validation: %w", err)
 		}
+		r.failover = namedHops(failover)
 		locked[name] = r
 	}
 	return locked, rows.Err()
+}
+
+// namedHops flattens a stored failover list into its named hops. A NULL
+// element is no hop, like the empty name legacy rows may hold.
+func namedHops(failover []*string) []string {
+	var hops []string
+	for _, f := range failover {
+		if f != nil {
+			hops = append(hops, *f)
+		}
+	}
+	return hops
 }
 
 // checkChainField rejects targets of one written chain field that are not
