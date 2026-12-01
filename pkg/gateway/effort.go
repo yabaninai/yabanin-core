@@ -16,15 +16,12 @@ var classEffort = map[classifier.Class]string{
 }
 
 // injectReasoningEffort sets "reasoning_effort" in an OpenAI-format request
-// body. Best-effort: an unreadable body returns unchanged; the effort value
-// is a plain string and the root is map[string]json.RawMessage decoded from
-// the body, so neither marshal can fail.
-//
-// The patch goes through map[string]json.RawMessage rather than
-// map[string]interface{}: a float64 round-trip would silently corrupt
-// extension integers beyond 2^53 in the same body it patches. Only the
-// injected key is rewritten; every other value is re-emitted from its raw
-// bytes (compaction and escaping may differ; same idiom as
+// body; an unreadable body returns unchanged. It patches through
+// map[string]json.RawMessage rather than map[string]interface{}: a float64
+// round-trip would silently corrupt extension integers beyond 2^53, and
+// the members decoded from the body plus the plain-string effort always
+// marshal. Only the injected key is rewritten; other values are re-emitted
+// from their raw bytes (compaction and escaping may differ; same idiom as
 // upstream.OverrideModelRaw).
 func injectReasoningEffort(body []byte, effort string) []byte {
 	if effort == "" || len(body) == 0 {

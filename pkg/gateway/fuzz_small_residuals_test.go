@@ -56,11 +56,9 @@ func FuzzSmallResiduals(f *testing.F) {
 	})
 }
 
-// fuzzSmallResidualsBadByte returns a lone continuation byte: invalid UTF-8
-// in the fixtures' position (directly after the ASCII "x", with no start
-// byte before it), varied by sel so fuzzed inputs keep the arms
-// deterministic. It stays a byte slice: string(byte) would UTF-8-encode
-// the value instead of preserving the raw byte.
+// fuzzSmallResidualsBadByte returns a lone continuation byte, invalid UTF-8
+// directly after the fixtures' ASCII "x"; it stays bytes because
+// string(byte) would UTF-8-encode it instead of preserving the raw byte.
 func fuzzSmallResidualsBadByte(sel byte) []byte { return []byte{0x80 + (sel % 0x20)} }
 
 // fuzzSmallResidualsModel collapses arbitrary fuzz input into a bounded
@@ -453,10 +451,8 @@ func fuzzSmallResidualsAssertRegistryFailure(t *testing.T, w *httptest.ResponseR
 }
 
 // fuzzSmallResidualsAssertRegistryBoundary checks that the error behind the
-// 503 is the fixture's terminal iterator failure, not an earlier one that
-// yields the same response: it is the fixture's own PgError (a transport
-// failure, timeout or cancellation is not a PgError), and the query reply
-// opened with a RowDescription before the ErrorResponse.
+// 503 is the fixture's own PgError — a transport failure, timeout or
+// cancellation is not — and that it came after rows were obtained.
 func fuzzSmallResidualsAssertRegistryBoundary(t *testing.T, boundaryErr error, clientFrames string) {
 	t.Helper()
 	var pgErr *pgconn.PgError
@@ -493,10 +489,7 @@ func fuzzSmallResidualsEffortRawPreservation(t *testing.T, bad []byte, body []by
 }
 
 // fuzzSmallResidualsStreamUsageFixture builds the streaming body for each
-// reachable stream_options shape: none (add arm, scenario 4), an
-// invalid-UTF-8 member inside stream_options (so arm, scenario 5), a valid
-// stream_options without include_usage plus a root sibling (root arm,
-// scenario 6).
+// of the three reachable stream_options shapes (scenarios 4, 5 and 6).
 func fuzzSmallResidualsStreamUsageFixture(scenario byte, model string, bad []byte) []byte {
 	note := `"x` + string(bad) + `"`
 	switch scenario {
@@ -510,8 +503,8 @@ func fuzzSmallResidualsStreamUsageFixture(scenario byte, model string, bad []byt
 }
 
 // fuzzSmallResidualsAssertStreamUsage checks the patched streaming body at
-// fixture-defined paths: include_usage is the exact literal true inside
-// stream_options and nowhere else, the model is unchanged, the
+// fixture-defined paths: include_usage is the literal true inside
+// stream_options and absent at the root, the model is unchanged, the
 // invalid-UTF-8 value stays at its own level, and pre-existing
 // stream_options keys survive alongside the flag.
 func fuzzSmallResidualsAssertStreamUsage(t *testing.T, out []byte, model string, bad []byte, scenario byte) {
