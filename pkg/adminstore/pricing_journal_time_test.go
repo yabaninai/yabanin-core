@@ -22,15 +22,18 @@ var wireFormats = []struct {
 	code int16
 }{{"text", pgtype.TextFormatCode}, {"binary", pgtype.BinaryFormatCode}}
 
-// processZones are the zones a scan may land in. The second has an offset
-// of whole minutes minus two seconds, as local mean time zones had: RFC 3339
-// can only say a whole-minute offset, so a local rendering there is off.
+// localMeanTime has an offset of whole minutes minus two seconds, as local
+// mean time zones had: RFC 3339 spells it as -04:56, so an instant rendered
+// in it reads back two seconds early.
+var localMeanTime = time.FixedZone("LMT", -(4*3600 + 56*60 + 2))
+
+// processZones are the zones a scan may land in.
 var processZones = []struct {
 	name string
 	loc  *time.Location
 }{
 	{"UTC", time.UTC},
-	{"offset with seconds", time.FixedZone("LMT", -(4*3600 + 56*60 + 2))},
+	{"local mean time", localMeanTime},
 }
 
 // withProcessZone runs fn with time.Local set to loc; pgx scans timestamptz
@@ -346,6 +349,54 @@ func TestPricingJournal_InstantRoundTripsInEveryZone(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The journal renders an instant in UTC whatever location the entry holds,
+// so its text reads back as the stored instant.
+func TestPricingSnapshotTime_RendersUTCForAnyLocation(t *testing.T) {
+	stored := time.Date(1800, 1, 1, 0, 0, 0, 0, time.UTC)
+	entry := &PricingEntry{EffectiveFrom: stored.In(localMeanTime)}
+
+	snapshot, err := pricingSnapshot(entry)
+
+	require.NoError(t, err)
+	text := snapshotText(t, snapshot, "effective_from")
+	assert.Equal(t, "1800-01-01T00:00:00Z", text)
+	back, err := time.Parse(time.RFC3339Nano, text)
+	require.NoError(t, err)
+	assert.True(t, back.Equal(stored), "the journal instant is the stored instant, to the second")
+}
+
+// The four-digit-year boundary is judged on the UTC instant, not on the
+// wall clock of the entry's location: the last local second of 9999 in a
+// zone west of UTC is already year 10000 in UTC and is refused, and the
+// first local second of 10000 in a zone east of UTC is still 9999 in UTC
+// and is returned.
+func TestPricingEntry_UnrepresentableBoundaryJudgedInUTC(t *testing.T) {
+	west := localMeanTime
+	east := time.FixedZone("plus thirty", 30*60)
+	cases := []struct {
+		name    string
+		stored  time.Time
+		refused bool
+	}{
+		{"UTC year 10000 read as local 9999", time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC).In(west), true},
+		{"UTC 9999 read as local year 10000", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).In(east), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := &PricingEntry{EffectiveFrom: auditStamp, EffectiveTo: &tc.stored}
+
+			err := entry.Unrepresentable()
+
+			if tc.refused {
+				require.ErrorIs(t, err, ErrPricingUnrepresentable)
+				assert.Contains(t, err.Error(), "effective_to")
+				return
+			}
+			assert.NoError(t, err)
+		})
 	}
 }
 
