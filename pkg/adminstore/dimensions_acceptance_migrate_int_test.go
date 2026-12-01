@@ -25,8 +25,8 @@ func TestDimensionalAcceptance_MigrationCycleFreshStoreReadBack(t *testing.T) {
 	world := newMigrationAcceptanceWorld(t, store, connStr)
 	ctx := context.Background()
 
-	world.deliverAll(t)
 	world.seedCycleMoney(t, ctx)
+	world.deliverAll(t)
 	world.requirePersistedExact(t, ctx)
 	rowsBefore := world.rowsDigest(t, ctx, world.orgA)
 
@@ -61,21 +61,15 @@ func acceptanceStandOver(t *testing.T, connStr string) *acceptanceStand {
 	return &acceptanceStand{pool: pool, store: New(pool, slog.New(slog.DiscardHandler), nil)}
 }
 
-// seedCycleMoney writes one monetary row per ledger the cycle must leave
-// untouched (request_logs, each wallet and its trail) and snapshots them.
+// seedCycleMoney seeds, before any dimensional delivery, both orgs' wallet
+// trail and org A's settled receipt for the shared request (filed in the
+// runner's region), then snapshots the money the cycle must leave untouched.
 func (w *acceptanceWorld) seedCycleMoney(t *testing.T, ctx context.Context) {
 	t.Helper()
-	_, err := w.pool.Exec(ctx, `
-		INSERT INTO request_logs (org_id, home_region, model_requested, model_used, status_code, duration_ms,
-			tokens_in, tokens_out, request_id, cost_in_usd, cost_status)
-		VALUES ($1::uuid, 'sg', 'm-smart', 'm-smart', 200, 42, 10, 20, 'req-cycle-money', 0.015, 'priced')`, w.orgA)
-	require.NoError(t, err)
 	for _, org := range []string{w.orgA, w.orgB} {
-		_, err = w.pool.Exec(ctx, `INSERT INTO org_credits (org_id, balance_cents) VALUES ($1, 5000)`, org)
-		require.NoError(t, err)
-		_, err = w.pool.Exec(ctx, `INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type) VALUES ($1, 5000, 5000, 'topup')`, org)
-		require.NoError(t, err)
+		seedFixtureBalanceWallet(t, ctx, w.pool, org)
 	}
+	seedSharedRequestMoney(t, ctx, w.pool, w.orgA, w.ids.request(acceptanceSharedRequestEvent), acceptanceRegion)
 	w.money = acceptanceMoney{
 		a: acceptanceMoneyOf(t, ctx, w.pool, w.stand.store, w.orgA),
 		b: acceptanceMoneyOf(t, ctx, w.pool, w.stand.store, w.orgB),
@@ -129,7 +123,7 @@ func cycleDownKeepsRowsAndMoney(t *testing.T, world *acceptanceWorld, connStr st
 	require.Equal(t, rowsSansBinding, acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id"),
 		"the rows survive the downgrade bit-for-bit")
 	world.requireQuantities(t, ctx)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWorld, connStr, rowsBefore string) {
@@ -140,13 +134,14 @@ func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWo
 	requireLineageColumnPresent(t, ctx, world.pool)
 	world.requireLineage(t, ctx)
 	require.Equal(t, rowsBefore, world.rowsDigest(t, ctx, world.orgA), "the whole cycle restores the rows bit-for-bit, bindings included")
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	world.restart(t)
 	world.requirePersistedExact(t, ctx)
 	world.requireStoreReadsScoped(t, ctx)
+	world.requireStoreReadBackPinned(t, ctx)
 	world.assertExactReplayDedups(t)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr string) {
@@ -161,7 +156,7 @@ func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr 
 	requireUpgradeTo(t, ctx, connStr, 36)
 	require.Nil(t, world.boundEvent(t, ctx, world.orgA, primary, world.ids.comp("cost.usd.v2")), "an ambiguous reference is never guessed")
 	require.Equal(t, world.ids.event("1003"), world.mustBoundEvent(t, ctx, world.ids.comp("cost.usd.v3")))
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	world.restart(t)
 	c1 := world.alpha[acceptanceChainStart+1 : acceptanceChainStart+2]
@@ -184,5 +179,5 @@ func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr 
 	require.ErrorAs(t, err, &target)
 	require.Equal(t, CorrectionTargetAmbiguous, target.Reason)
 	require.EqualValues(t, 2, target.Matches)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 }

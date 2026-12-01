@@ -1,8 +1,9 @@
 package adminstore
 
 // Real-database acceptance of the dimensional persistence contract: exact
-// replay, restart, tenant isolation, append-only corrections and coexistence
-// with the monetary ledger. Fixtures are hand-written JSON with hand-counted
+// replay, response loss after commit, restart, tenant isolation, append-only
+// corrections, literal provenance and coexistence with the monetary ledger
+// of the same request. Fixtures are hand-written JSON with hand-counted
 // oracles; every persisted effect is asserted through raw SQL on the
 // package's disposable, fully migrated stand (same helper and gate as
 // dimensions_int_test.go), never through the store's readers alone. A
@@ -13,14 +14,19 @@ package adminstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/dimensions"
+	"github.com/reireirei/yabanin/pkg/regionrouter"
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
@@ -109,8 +115,61 @@ const acceptanceDeadline = 60 * time.Second
 // reached the admission boundary.
 const acceptanceReachDeadline = 5 * time.Second
 
+// acceptanceRegion is the deployment region the application-role stand is
+// bound to; the monetary rows seeded for that stand carry the same
+// home_region, because request_logs RLS is keyed on it.
+const acceptanceRegion = "sg"
+
+// The dimensional request req-1001 shares its org/request identity with an
+// already settled legacy receipt: hand-set 0.015 USD (42 ms, 10/20 tokens)
+// and a 2-cent wallet charge off the fixture balance of 4988. Both are
+// seeded before any dimensional admission so admission, replay and every
+// denial are proven not to touch an existing receipt, charge or settlement
+// of the same request.
+const (
+	acceptanceSharedRequestEvent = "1001"
+	acceptanceSharedReceiptUSD   = 0.015
+	acceptanceSharedChargeCents  = int64(-2)
+	acceptanceFixtureBalance     = int64(4988)
+	acceptanceSharedBalance      = acceptanceFixtureBalance + acceptanceSharedChargeCents
+)
+
+// acceptanceFixtureTrail is the wallet trail every money world starts from:
+// a 5000-cent topup and a 12-cent usage leave the fixture balance. The prior
+// charge's request id is bound per org: usage charges are globally unique on
+// request_id (uniq_credit_transactions_usage_legacy), which is also what
+// makes a second settlement of the shared request fail loudly at the database.
+const acceptanceFixtureTrailSQL = `INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id)
+	VALUES ($1, 5000, 5000, 'topup', NULL), ($1, -12, $2, 'usage', $3)`
+
+// acceptanceMoneyCleanupSQL removes an org's money rows in FK-safe order
+// (request_logs holds a non-cascading reference to organizations).
+var acceptanceMoneyCleanupSQL = []string{
+	`DELETE FROM request_logs WHERE org_id::text = $1`,
+	`DELETE FROM credit_transactions WHERE org_id = $1`,
+	`DELETE FROM org_credits WHERE org_id = $1`,
+}
+
 // acceptancePermutationSeeds drive the generated identifier permutations.
-var acceptancePermutationSeeds = []int64{7, 41, 90210}
+// CM00_PERMUTATION_SEEDS (comma-separated integers) replaces the defaults,
+// so a reviewer can run seeds the author never chose; a malformed value
+// fails loudly rather than silently falling back.
+var acceptancePermutationSeeds = acceptanceSeedsFromEnv(os.Getenv("CM00_PERMUTATION_SEEDS"))
+
+func acceptanceSeedsFromEnv(v string) []int64 {
+	if v == "" {
+		return []int64{7, 41, 90210}
+	}
+	var seeds []int64
+	for _, field := range strings.Split(v, ",") {
+		n, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+		if err != nil {
+			panic(fmt.Sprintf("CM00_PERMUTATION_SEEDS: %q is not an integer", field))
+		}
+		seeds = append(seeds, n)
+	}
+	return seeds
+}
 
 // acceptanceDenials are correction payloads whose predecessor reference
 // must not resolve: the typed reason and the same-tenant candidate count
@@ -199,6 +258,60 @@ func openAcceptanceStand(t *testing.T) *acceptanceStand {
 	return &acceptanceStand{pool: pool, store: New(pool, slog.New(slog.DiscardHandler), nil)}
 }
 
+// openAppRoleStand opens the store under the production pool posture:
+// every connection downgrades to yabanin_app (NOBYPASSRLS) and binds the
+// region through regionrouter.ConfigurePool, exactly as a deployed regional
+// pool is wired, so RLS governs every statement the store issues.
+func openAppRoleStand(t *testing.T) *acceptanceStand {
+	t.Helper()
+	pool := testdb.PostgresPool(t, func(cfg *pgxpool.Config) {
+		cfg.MaxConns = acceptanceWorkers + 2
+		require.NoError(t, regionrouter.ConfigurePool(cfg, acceptanceRegion))
+	})
+	return &acceptanceStand{pool: pool, store: New(pool, slog.New(slog.DiscardHandler), nil)}
+}
+
+// errAcceptanceResponseLost is the verdict that reaches a caller whose
+// transaction committed in PostgreSQL but whose response never arrived.
+var errAcceptanceResponseLost = errors.New("acceptance: the response was lost after commit")
+
+// lostVerdictDB is the store's database seam with one fault: every
+// transaction still commits for real, and a successful commit's verdict is
+// then replaced by errAcceptanceResponseLost. No store statement, validation
+// or PostgreSQL behavior is replaced — only the caller's view of the outcome.
+type lostVerdictDB struct{ pgxdb }
+
+func (d lostVerdictDB) BeginAuditTx(ctx context.Context) (auditTx, error) {
+	tx, err := d.pgxdb.BeginAuditTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lostVerdictTx{auditTx: tx}, nil
+}
+
+type lostVerdictTx struct{ auditTx }
+
+func (tx lostVerdictTx) Commit(ctx context.Context) error {
+	if err := tx.auditTx.Commit(ctx); err != nil {
+		return err
+	}
+	return errAcceptanceResponseLost
+}
+
+var (
+	_ pgxdb   = lostVerdictDB{}
+	_ auditTx = lostVerdictTx{}
+)
+
+// openLostVerdictStand is the isolated stand whose commits succeed but
+// whose verdicts never reach the caller.
+func openLostVerdictStand(t *testing.T) *acceptanceStand {
+	t.Helper()
+	pool := testdb.PostgresPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = acceptanceWorkers + 2 })
+	store := newForTest(lostVerdictDB{&pgxRowsAdapter{pool}}, slog.New(slog.DiscardHandler), nil)
+	return &acceptanceStand{pool: pool, store: store}
+}
+
 // acceptanceWorld binds two orgs, the fixture deliveries and the store
 // under test; pool is the raw-SQL oracle and never the store's pool.
 type acceptanceWorld struct {
@@ -217,11 +330,18 @@ type acceptanceWorld struct {
 
 func newAcceptanceWorld(t *testing.T, ids acceptanceIDs) *acceptanceWorld {
 	t.Helper()
+	return newAcceptanceWorldOver(t, ids, openAcceptanceStand)
+}
+
+// newAcceptanceWorldOver hosts the fixture in two fresh orgs with the store
+// opened by open (superuser, application role, ...), also used on restart.
+func newAcceptanceWorldOver(t *testing.T, ids acceptanceIDs, open func(*testing.T) *acceptanceStand) *acceptanceWorld {
+	t.Helper()
 	world := &acceptanceWorld{
 		pool:   openAdminTestPool(t),
 		ids:    ids,
-		stand:  openAcceptanceStand(t),
-		reopen: openAcceptanceStand,
+		stand:  open(t),
+		reopen: open,
 	}
 	world.alpha, world.alpha2, world.beta = acceptanceFixtures(t, ids)
 	world.orgA, world.orgB = dimensionalTestOrgs(t, context.Background(), world.pool)
@@ -229,13 +349,31 @@ func newAcceptanceWorld(t *testing.T, ids acceptanceIDs) *acceptanceWorld {
 }
 
 // newMoneyAcceptanceWorld hosts the fixture in two orgs that already carry
-// the cross-domain monetary history, and snapshots that history.
+// the cross-domain monetary history and a settled receipt for the shared
+// request, and snapshots that history. The contract fixture files its
+// request_logs rows under home_region GLOBAL.
 func newMoneyAcceptanceWorld(t *testing.T) *acceptanceWorld {
 	t.Helper()
+	ctx := context.Background()
 	world := newAcceptanceWorld(t, acceptanceIDs{})
 	fx := seedContractFixture(t, world.pool)
 	world.orgA, world.orgB = fx.OrgA, fx.OrgB
-	world.money = world.moneySnapshot(t)
+	seedSharedRequestMoney(t, ctx, world.pool, world.orgA, world.ids.request(acceptanceSharedRequestEvent), "GLOBAL")
+	world.money = world.moneySnapshot(t, ctx)
+	return world
+}
+
+// newAppRoleAcceptanceWorld runs the store itself as yabanin_app over the
+// same fixture and the same shared-request money (filed in the bound region).
+func newAppRoleAcceptanceWorld(t *testing.T) *acceptanceWorld {
+	t.Helper()
+	world := newAcceptanceWorldOver(t, acceptanceIDs{}, openAppRoleStand)
+	ctx := context.Background()
+	for _, org := range []string{world.orgA, world.orgB} {
+		seedFixtureBalanceWallet(t, ctx, world.pool, org)
+	}
+	seedSharedRequestMoney(t, ctx, world.pool, world.orgA, world.ids.request(acceptanceSharedRequestEvent), acceptanceRegion)
+	world.money = world.moneySnapshot(t, ctx)
 	return world
 }
 
@@ -248,6 +386,46 @@ func newPermutedAcceptanceWorld(t *testing.T, seed int64) *acceptanceWorld {
 		world.orgA, world.orgB = world.orgB, world.orgA // which org hosts the primary tenant is permuted too
 	}
 	return world
+}
+
+// seedFixtureBalanceWallet seeds the wallet at the fixture balance with the
+// consistent trail the money worlds assume, and owns the teardown of the
+// org's money rows (the contract fixture cleans up its own).
+func seedFixtureBalanceWallet(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string) {
+	t.Helper()
+	_, err := pool.Exec(ctx, `INSERT INTO org_credits (org_id, balance_cents) VALUES ($1, $2)`, org, acceptanceFixtureBalance)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, acceptanceFixtureTrailSQL, org, acceptanceFixtureBalance, "req-prior-"+org)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		for _, q := range acceptanceMoneyCleanupSQL {
+			_, err := pool.Exec(ctx, q, org)
+			require.NoError(t, err, "money seed cleanup")
+		}
+	})
+}
+
+// seedSharedRequestMoney settles the legacy receipt and the wallet charge of
+// the shared request under org, before any dimensional admission. The wallet
+// must stand at the fixture balance: the charge becomes the trail's newest
+// row and the literal read-back pins assume exactly that trail.
+func seedSharedRequestMoney(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, requestID, homeRegion string) {
+	t.Helper()
+	_, err := pool.Exec(ctx, `
+		INSERT INTO request_logs (org_id, home_region, model_requested, model_used, status_code, duration_ms,
+			tokens_in, tokens_out, request_id, cost_in_usd, cost_status)
+		VALUES ($1::uuid, $2, 'm-smart', 'm-smart', 200, 42, 10, 20, $3, $4::numeric, 'priced')`,
+		org, homeRegion, requestID, acceptanceSharedReceiptUSD)
+	require.NoError(t, err)
+	var balance int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT balance_cents FROM org_credits WHERE org_id = $1`, org).Scan(&balance))
+	require.Equal(t, acceptanceFixtureBalance, balance, "the shared-request charge assumes the fixture wallet balance")
+	_, err = pool.Exec(ctx, `UPDATE org_credits SET balance_cents = balance_cents + $2 WHERE org_id = $1`, org, acceptanceSharedChargeCents)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id)
+		VALUES ($1, $2, $3, 'usage', $4)`, org, acceptanceSharedChargeCents, acceptanceSharedBalance, requestID)
+	require.NoError(t, err)
 }
 
 // restart closes the live store's pool and opens a fresh store over a new
@@ -294,10 +472,21 @@ func (w *acceptanceWorld) correction(t *testing.T, event, meter, corrects, quant
 }
 
 // freshDelivery derives a never-stored identity from the fixture's USD fee.
-func (w *acceptanceWorld) freshDelivery(t *testing.T, quantity string) []dimensions.Component {
+func (w *acceptanceWorld) freshDelivery(t *testing.T, event, quantity string) []dimensions.Component {
 	t.Helper()
 	fresh := w.alpha[0]
-	fresh.EventID, fresh.RequestID = w.ids.event("3001"), w.ids.request("3001")
+	fresh.EventID, fresh.RequestID = w.ids.event(event), w.ids.request(event)
+	q := mustDimensionalDecimal(t, quantity)
+	fresh.Quantity = &q
+	return []dimensions.Component{fresh}
+}
+
+// freshBetaDelivery derives a never-stored identity under org B's tenant of
+// the same name, so an identity can be lost and replayed per org.
+func (w *acceptanceWorld) freshBetaDelivery(t *testing.T, event, quantity string) []dimensions.Component {
+	t.Helper()
+	fresh := w.beta[0]
+	fresh.EventID, fresh.RequestID = w.ids.event(event), w.ids.request(event)
 	q := mustDimensionalDecimal(t, quantity)
 	fresh.Quantity = &q
 	return []dimensions.Component{fresh}
@@ -319,16 +508,38 @@ func acceptanceSeedRaw(t *testing.T, ctx context.Context, pool *pgxpool.Pool, or
 	require.NoError(t, err)
 }
 
-// acceptanceRowsDigest folds every stored row of one org into one md5;
-// dropColumn names a binding column to exclude (the down state lacks it).
+// acceptanceRowsAgg folds every stored row of one org into one ordered text
+// — every column, so an in-place edit moves it exactly like an added row;
+// $2 names a binding column to exclude (the down state lacks it).
+const acceptanceRowsAgg = `coalesce(string_agg((to_jsonb(d) - $2::text)::text, E'\n'
+		ORDER BY d.tenant_id, d.event_id, d.component_id), '')`
+
+// acceptanceRowsDigest is the md5 of acceptanceRowsAgg: the compact
+// unchanged-rows oracle.
 func acceptanceRowsDigest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, dropColumn string) string {
 	t.Helper()
 	var digest string
-	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT md5(coalesce(string_agg((to_jsonb(d) - $2::text)::text, E'\n'
-			ORDER BY d.tenant_id, d.event_id, d.component_id), ''))
-		FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, dropColumn).Scan(&digest))
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT md5(`+acceptanceRowsAgg+`) FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, dropColumn).Scan(&digest))
 	return digest
+}
+
+// acceptanceRowsText is the complete row snapshot of one org as plain text,
+// so a mismatch names the row and column that moved.
+func acceptanceRowsText(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string) string {
+	t.Helper()
+	var text string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT `+acceptanceRowsAgg+` FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, "").Scan(&text))
+	return text
+}
+
+// acceptanceBothOrgsRows is the complete row snapshot of both orgs.
+type acceptanceBothOrgsRows struct{ a, b string }
+
+func (w *acceptanceWorld) bothOrgsRows(t *testing.T, ctx context.Context) acceptanceBothOrgsRows {
+	t.Helper()
+	return acceptanceBothOrgsRows{a: acceptanceRowsText(t, ctx, w.pool, w.orgA), b: acceptanceRowsText(t, ctx, w.pool, w.orgB)}
 }
 
 func (w *acceptanceWorld) rowsDigest(t *testing.T, ctx context.Context, org string) string {
@@ -465,9 +676,8 @@ func acceptanceSpendToday(t *testing.T, ctx context.Context, store *Store, org s
 	return 0, ""
 }
 
-func (w *acceptanceWorld) moneySnapshot(t *testing.T) acceptanceMoney {
+func (w *acceptanceWorld) moneySnapshot(t *testing.T, ctx context.Context) acceptanceMoney {
 	t.Helper()
-	ctx := context.Background()
 	return acceptanceMoney{
 		a: acceptanceMoneyOf(t, ctx, w.pool, w.stand.store, w.orgA),
 		b: acceptanceMoneyOf(t, ctx, w.pool, w.stand.store, w.orgB),
@@ -500,19 +710,62 @@ func requireSpendUnchanged(t *testing.T, name string, before, after acceptanceOr
 	require.Zero(t, after.spend, "%s SpendToday must read zero once the UTC day rolls over with no write", name)
 }
 
-func (w *acceptanceWorld) requireMoneyUnchanged(t *testing.T) {
+// requireLegacySharedRequestIntact reads the shared request's legacy money
+// through the store's own readers — the receipt (GetRequestDetail, under the
+// org-wide-metadata decision an operator holds) and the wallet view whose
+// newest row is that request's charge (GetCreditsLedgerView) — and pins it
+// to the seeded literals. An in-place overwrite or a second settlement keyed
+// on the same request fails here even when a row count would not move.
+func (w *acceptanceWorld) requireLegacySharedRequestIntact(t *testing.T, ctx context.Context) {
 	t.Helper()
-	requireAcceptanceMoneyUnchanged(t, w.money, w.moneySnapshot(t))
+	ctx = WithRequestPayloadAccess(ctx, RequestPayloadAccess{OrgWideMetadata: true})
+	requestID := w.ids.request(acceptanceSharedRequestEvent)
+	d, err := w.stand.store.GetRequestDetail(ctx, w.orgA, requestID)
+	require.NoError(t, err, "the shared request's legacy receipt must read back")
+	require.Equal(t, requestID, d.RequestID)
+	require.Equal(t, w.orgA, d.OrgID)
+	require.Equal(t, "m-smart", d.ModelUsed)
+	require.Equal(t, 200, d.StatusCode)
+	require.EqualValues(t, 42, d.DurationMs)
+	require.EqualValues(t, 10, d.TokensIn)
+	require.EqualValues(t, 20, d.TokensOut)
+	require.InDelta(t, acceptanceSharedReceiptUSD, d.CostUSD, 0, "the receipt's cost is the seeded 0.015 USD")
+
+	view, err := w.stand.store.GetCreditsLedgerView(ctx, w.orgA, 10)
+	require.NoError(t, err)
+	require.NotNil(t, view.Wallet)
+	require.Equal(t, acceptanceSharedBalance, view.Wallet.BalanceCents, "the wallet still carries the shared charge exactly once")
+	require.EqualValues(t, 3, view.TransactionCount, "topup, prior usage, shared-request charge: nothing else settled")
+	require.Equal(t, acceptanceSharedBalance, view.LedgerSumCents)
+	require.NotNil(t, view.LedgerConsistent)
+	require.True(t, *view.LedgerConsistent)
+	require.Len(t, view.Transactions, 3)
+	newest := view.Transactions[0]
+	require.Equal(t, "usage", newest.Type)
+	require.Equal(t, acceptanceSharedChargeCents, newest.AmountCents)
+	require.Equal(t, acceptanceSharedBalance, newest.BalanceAfter)
+	require.NotNil(t, newest.RequestID)
+	require.Equal(t, requestID, *newest.RequestID, "the trail's newest row is the shared request's charge")
+}
+
+// requireMoneyUnchanged: every monetary row digest and SpendToday equal the
+// world's snapshot, and the shared request's legacy reads equal their
+// literals.
+func (w *acceptanceWorld) requireMoneyUnchanged(t *testing.T, ctx context.Context) {
+	t.Helper()
+	requireAcceptanceMoneyUnchanged(t, w.money, w.moneySnapshot(t, ctx))
+	w.requireLegacySharedRequestIntact(t, ctx)
 }
 
 // requireOracleDetectsEdit applies one raw in-place edit to org A's ledger
 // and checks that exactly the named table's digest moved.
 func requireOracleDetectsEdit(t *testing.T, w *acceptanceWorld, table, sql string) {
 	t.Helper()
-	before := w.moneySnapshot(t).a.digests()
-	_, err := w.pool.Exec(context.Background(), sql, w.orgA)
+	ctx := context.Background()
+	before := w.moneySnapshot(t, ctx).a.digests()
+	_, err := w.pool.Exec(ctx, sql, w.orgA)
 	require.NoError(t, err)
-	after := w.moneySnapshot(t).a.digests()
+	after := w.moneySnapshot(t, ctx).a.digests()
 	for name := range before {
 		if name == table {
 			require.NotEqual(t, before[name], after[name], "the %s digest must move", table)
@@ -550,6 +803,184 @@ func (w *acceptanceWorld) requireLineage(t *testing.T, ctx context.Context) {
 	require.Equal(t, w.ids.event("1003"), w.mustBoundEvent(t, ctx, w.ids.comp("cost.usd.v3")), "the second link binds the first correction's event")
 }
 
+// acceptanceProvenance is every stored carrier column of one row beyond its
+// identity, read as literal text: canonical decimal texts, the instants'
+// true Unix second and nanosecond fraction, and the coverage array as text.
+type acceptanceProvenance struct {
+	requestID, taskID, meter, unit string
+	quantity, lower, upper         *string
+	sourceKind, sourceRef, method  string
+	formula, factorVersion         string
+	eventSec, effectiveSec         string
+	eventNanos, effectiveNanos     int32
+	boundary, allocationBasis      string
+	precision, lifecycle           string
+	correctsComponentID            string
+	correctsEventID                *string
+	coverage                       string
+}
+
+// acceptanceProvenanceSelect reads one row's provenance by its full
+// identity inside the org scope.
+const acceptanceProvenanceSelect = `SELECT request_id, task_id, meter, unit, quantity_text, bounds_lower_text, bounds_upper_text,
+	source_kind, source_ref, method, formula, factor_version,
+	event_time_unix::text, event_time_nanos, effective_time_unix::text, effective_time_nanos,
+	boundary, allocation_basis, precision_kind, lifecycle, corrects_component_id, corrects_event_id, coverage_meters::text
+	FROM dimensional_components
+	WHERE org_id = $1::uuid AND tenant_id = $2 AND event_id = $3 AND component_id = $4`
+
+func (w *acceptanceWorld) provenance(t *testing.T, ctx context.Context, org, tenant, event, comp string) acceptanceProvenance {
+	t.Helper()
+	var p acceptanceProvenance
+	require.NoError(t, w.pool.QueryRow(ctx, acceptanceProvenanceSelect, org, tenant, event, comp).Scan(
+		&p.requestID, &p.taskID, &p.meter, &p.unit, &p.quantity, &p.lower, &p.upper,
+		&p.sourceKind, &p.sourceRef, &p.method, &p.formula, &p.factorVersion,
+		&p.eventSec, &p.eventNanos, &p.effectiveSec, &p.effectiveNanos,
+		&p.boundary, &p.allocationBasis, &p.precision, &p.lifecycle, &p.correctsComponentID, &p.correctsEventID, &p.coverage))
+	return p
+}
+
+type acceptanceProvenancePin struct {
+	event, comp string
+	want        acceptanceProvenance
+}
+
+// acceptanceProvenancePins are the literal stored carriers of the
+// representative rows — exact, internal, estimated, unknown and corrected —
+// fixed here before any store call. Seconds are the hand-converted Unix
+// second of the fixture's 2026-11-30 instants (09:00, 09:15); the fraction
+// is the fixture's single nanosecond.
+func acceptanceProvenancePins(ids acceptanceIDs) []acceptanceProvenancePin {
+	return []acceptanceProvenancePin{
+		{event: "1001", comp: "cost.usd", want: acceptanceProvenance{
+			requestID: ids.request("1001"), meter: "usage.cost", unit: "USD", quantity: ptrString("0.02"),
+			sourceKind: "gateway", sourceRef: "provider-usage", method: "provider-report", factorVersion: "tariff-2026-11",
+			eventSec: "1796029200", eventNanos: 1, effectiveSec: "1796029200", effectiveNanos: 1,
+			boundary: "measurement", precision: "exact", lifecycle: "provisional", coverage: "{}"}},
+		{event: "1001", comp: "credits", want: acceptanceProvenance{
+			requestID: ids.request("1001"), meter: "usage.credits", unit: "credits", quantity: ptrString("3"),
+			sourceKind: "internal", sourceRef: "wallet-settlement", method: "internal-meter", factorVersion: "ledger-v1",
+			eventSec: "1796029200", eventNanos: 1, effectiveSec: "1796029200", effectiveNanos: 1,
+			boundary: "measurement", precision: "exact", lifecycle: "provisional", coverage: "{}"}},
+		{event: "1001", comp: "energy.wh", want: acceptanceProvenance{
+			requestID: ids.request("1001"), meter: "energy.grid", unit: "Wh", lower: ptrString("0.4"), upper: ptrString("0.6"),
+			sourceKind: "estimate", sourceRef: "cpu-seconds", method: "allocation-share", formula: "cpu_seconds*0.8", factorVersion: "ef-v4",
+			eventSec: "1796029200", eventNanos: 1, effectiveSec: "1796029200", effectiveNanos: 1,
+			boundary: "allocation", allocationBasis: "cpu-seconds", precision: "estimated", lifecycle: "provisional", coverage: "{}"}},
+		{event: "1001", comp: "co2e", want: acceptanceProvenance{
+			requestID: ids.request("1001"), meter: "emissions.co2e", unit: "gCO2e",
+			sourceKind: "estimate", sourceRef: "grid-mix", method: "factor-lookup",
+			eventSec: "1796029200", eventNanos: 1, effectiveSec: "1796029200", effectiveNanos: 1,
+			boundary: "allocation", precision: "unknown", lifecycle: "provisional", coverage: "{}"}},
+		{event: "1003", comp: "cost.usd.v2", want: acceptanceProvenance{
+			requestID: ids.request("1003"), meter: "usage.cost", unit: "USD", quantity: ptrString("0.075"),
+			sourceKind: "gateway", sourceRef: "provider-usage", method: "provider-report", factorVersion: "tariff-2026-11",
+			eventSec: "1796030100", eventNanos: 1, effectiveSec: "1796030100", effectiveNanos: 1,
+			boundary: "measurement", precision: "exact", lifecycle: "corrected",
+			correctsComponentID: ids.comp("cost.usd.chain"), correctsEventID: ptrString(ids.event("1002")), coverage: "{usage.cost}"}},
+	}
+}
+
+// requireProvenancePinned is the independent raw-SQL oracle for what the
+// first admission stored: a valid but wrong provenance written consistently
+// on admission and replay fails here, not only a later drift.
+func (w *acceptanceWorld) requireProvenancePinned(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for _, p := range acceptanceProvenancePins(w.ids) {
+		got := w.provenance(t, ctx, w.orgA, w.ids.tenant(), w.ids.event(p.event), w.ids.comp(p.comp))
+		require.Equal(t, p.want, got, "%s/%s must store its provenance literally", p.event, p.comp)
+	}
+}
+
+// acceptanceReadBack is the provenance a store read must return for one
+// row, as the contract's fields with instants rendered as RFC3339Nano text,
+// so the literal does not depend on time.Time internals.
+type acceptanceReadBack struct {
+	requestID, taskID, meter, unit, quantity        string
+	lower, upper                                    string
+	sourceKind, sourceRef, method                   string
+	formula, factorVersion                          string
+	eventTime, effectiveTime                        string
+	boundary, allocationBasis, precision, lifecycle string
+	corrects                                        string
+	coverage                                        []string
+}
+
+func acceptanceReadBackOf(c dimensions.Component) acceptanceReadBack {
+	r := acceptanceReadBack{
+		requestID: c.RequestID, taskID: c.TaskID, meter: c.Meter, unit: c.Unit,
+		sourceKind: c.SourceKind, sourceRef: c.SourceRef, method: c.Method, formula: c.Formula, factorVersion: c.FactorVersion,
+		eventTime: c.EventTime.Format(time.RFC3339Nano), effectiveTime: c.EffectiveTime.Format(time.RFC3339Nano),
+		boundary: string(c.Boundary), allocationBasis: c.AllocationBasis, precision: string(c.Precision), lifecycle: string(c.Lifecycle),
+		corrects: c.CorrectsComponentID, coverage: c.CoverageMeters,
+	}
+	if c.Quantity != nil {
+		r.quantity = c.Quantity.String()
+	}
+	if c.Bounds != nil {
+		if c.Bounds.Lower != nil {
+			r.lower = c.Bounds.Lower.String()
+		}
+		if c.Bounds.Upper != nil {
+			r.upper = c.Bounds.Upper.String()
+		}
+	}
+	return r
+}
+
+type acceptanceReadBackPin struct {
+	event, comp string
+	want        acceptanceReadBack
+}
+
+// acceptanceReadBackPins are the same representative rows as
+// acceptanceProvenancePins, as the contract must read them back.
+func acceptanceReadBackPins(ids acceptanceIDs) []acceptanceReadBackPin {
+	return []acceptanceReadBackPin{
+		{event: "1001", comp: "cost.usd", want: acceptanceReadBack{
+			requestID: ids.request("1001"), meter: "usage.cost", unit: "USD", quantity: "0.02",
+			sourceKind: "gateway", sourceRef: "provider-usage", method: "provider-report", factorVersion: "tariff-2026-11",
+			eventTime: "2026-11-30T09:00:00.000000001Z", effectiveTime: "2026-11-30T09:00:00.000000001Z",
+			boundary: "measurement", precision: "exact", lifecycle: "provisional"}},
+		{event: "1001", comp: "energy.wh", want: acceptanceReadBack{
+			requestID: ids.request("1001"), meter: "energy.grid", unit: "Wh", lower: "0.4", upper: "0.6",
+			sourceKind: "estimate", sourceRef: "cpu-seconds", method: "allocation-share", formula: "cpu_seconds*0.8", factorVersion: "ef-v4",
+			eventTime: "2026-11-30T09:00:00.000000001Z", effectiveTime: "2026-11-30T09:00:00.000000001Z",
+			boundary: "allocation", allocationBasis: "cpu-seconds", precision: "estimated", lifecycle: "provisional"}},
+		{event: "1001", comp: "co2e", want: acceptanceReadBack{
+			requestID: ids.request("1001"), meter: "emissions.co2e", unit: "gCO2e",
+			sourceKind: "estimate", sourceRef: "grid-mix", method: "factor-lookup",
+			eventTime: "2026-11-30T09:00:00.000000001Z", effectiveTime: "2026-11-30T09:00:00.000000001Z",
+			boundary: "allocation", precision: "unknown", lifecycle: "provisional"}},
+		{event: "1003", comp: "cost.usd.v2", want: acceptanceReadBack{
+			requestID: ids.request("1003"), meter: "usage.cost", unit: "USD", quantity: "0.075",
+			sourceKind: "gateway", sourceRef: "provider-usage", method: "provider-report", factorVersion: "tariff-2026-11",
+			eventTime: "2026-11-30T09:15:00.000000001Z", effectiveTime: "2026-11-30T09:15:00.000000001Z",
+			boundary: "measurement", precision: "exact", lifecycle: "corrected",
+			corrects: ids.comp("cost.usd.chain"), coverage: []string{"usage.cost"}}},
+	}
+}
+
+// requireStoreReadBackPinned reads the primary tenant back through the store
+// under test and pins each representative row's provenance to its literal.
+// Row counts are requireStoreReadsScoped's oracle; a fresh admission or a
+// correction legitimately adds rows beside the pinned ones.
+func (w *acceptanceWorld) requireStoreReadBackPinned(t *testing.T, ctx context.Context) {
+	t.Helper()
+	rows, total, err := w.stand.store.ListDimensionalComponents(ctx, w.orgA, w.ids.tenant(), DimensionalComponentFilters{})
+	require.NoError(t, err)
+	require.Len(t, rows, int(total), "the tenant's rows fit one page")
+	byKey := make(map[string]dimensions.Component, len(rows))
+	for _, c := range rows {
+		byKey[c.EventID+"/"+c.ComponentID] = c
+	}
+	for _, p := range acceptanceReadBackPins(w.ids) {
+		c, ok := byKey[w.ids.event(p.event)+"/"+w.ids.comp(p.comp)]
+		require.True(t, ok, "%s/%s must read back", p.event, p.comp)
+		require.Equal(t, p.want, acceptanceReadBackOf(c), "%s/%s must read back with its stored provenance", p.event, p.comp)
+	}
+}
+
 func (w *acceptanceWorld) requirePersistedExact(t *testing.T, ctx context.Context) {
 	t.Helper()
 	require.EqualValues(t, 8, dimensionalCount(t, ctx, w.pool, w.orgA, w.ids.tenant()), "org A primary tenant: five loose rows plus the three-link chain")
@@ -557,6 +988,7 @@ func (w *acceptanceWorld) requirePersistedExact(t *testing.T, ctx context.Contex
 	require.EqualValues(t, 1, dimensionalCount(t, ctx, w.pool, w.orgB, w.ids.tenant()))
 	w.requireQuantities(t, ctx)
 	w.requireLineage(t, ctx)
+	w.requireProvenancePinned(t, ctx)
 }
 
 func (w *acceptanceWorld) requireStoreReadsScoped(t *testing.T, ctx context.Context) {
@@ -619,6 +1051,113 @@ func (w *acceptanceWorld) assertConflictingReplayRefused(t *testing.T) {
 	require.Equal(t, "quantity", conflict.Field)
 	require.Equal(t, w.ids.event("1001"), conflict.EventID)
 	require.Equal(t, w.ids.comp("cost.usd"), conflict.ComponentID)
+}
+
+// assertProvenanceReplayRefused replays the estimate with one provenance
+// value changed to another VALID one — its formula, its factor version,
+// then its method. None may dedup or update: each is the typed conflict
+// naming the field, and nothing is stored.
+func (w *acceptanceWorld) assertProvenanceReplayRefused(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	before := w.rowsDigest(t, ctx, w.orgA)
+	estimate := 2
+	for _, change := range []struct {
+		field string
+		apply func(*dimensions.Component)
+	}{
+		{"formula", func(c *dimensions.Component) { c.Formula = "cpu_seconds*0.9" }},
+		{"factor_version", func(c *dimensions.Component) { c.FactorVersion = "ef-v5" }},
+		{"method", func(c *dimensions.Component) { c.Method = "allocation-share-v2" }},
+	} {
+		replay := append([]dimensions.Component{}, w.alpha...)
+		change.apply(&replay[estimate])
+		err := w.stand.store.StoreDimensionalComponents(ctx, w.orgA, replay)
+		var conflict *DimensionalReplayConflictError
+		require.ErrorAs(t, err, &conflict, "a replay carrying another valid %s must be the typed conflict", change.field)
+		require.Equal(t, change.field, conflict.Field)
+		require.Equal(t, w.ids.event("1001"), conflict.EventID)
+		require.Equal(t, w.ids.comp("energy.wh"), conflict.ComponentID)
+	}
+	require.Equal(t, before, w.rowsDigest(t, ctx, w.orgA), "no provenance-changing replay stores")
+	w.requireProvenancePinned(t, ctx)
+}
+
+// acceptanceLostRows is the literal primary-tenant state after the lost
+// admissions: the row count per org and the exact usage.cost sum per org at
+// the operands' scale.
+type acceptanceLostRows struct {
+	rowsA, rowsB int64
+	sumA, sumB   string
+}
+
+// assertResponseLossReplayedThroughFreshStore admits one fresh batch per
+// org (0.21 and 1.75) through an isolated stand whose commits succeed but
+// whose verdicts never reach the caller. The privileged oracle then proves
+// both writes committed although the caller got no success, a fresh store
+// replays both batches, and the complete row snapshots of both orgs — every
+// column of every row — must not move.
+func (w *acceptanceWorld) assertResponseLossReplayedThroughFreshStore(t *testing.T, want acceptanceLostRows) {
+	t.Helper()
+	ctx := context.Background()
+	w.stand = openLostVerdictStand(t)
+	batches := []struct {
+		org   string
+		batch []dimensions.Component
+	}{
+		{w.orgA, w.freshDelivery(t, "4001", "0.21")},
+		{w.orgB, w.freshBetaDelivery(t, "4001", "1.75")},
+	}
+	for _, b := range batches {
+		err := w.stand.store.StoreDimensionalComponents(ctx, b.org, b.batch)
+		require.ErrorIs(t, err, errAcceptanceResponseLost, "the caller must not learn the verdict of the committed admission")
+	}
+
+	primary, cost := w.ids.tenant(), w.ids.comp("cost.usd")
+	require.Equal(t, want.rowsA, dimensionalCount(t, ctx, w.pool, w.orgA, primary), "org A's admission committed although its caller never learned it")
+	require.Equal(t, want.rowsB, dimensionalCount(t, ctx, w.pool, w.orgB, primary), "org B's admission committed although its caller never learned it")
+	require.Equal(t, "0.21", w.mustQuantity(t, ctx, w.orgA, primary, w.ids.event("4001"), cost))
+	require.Equal(t, "1.75", w.mustQuantity(t, ctx, w.orgB, primary, w.ids.event("4001"), cost))
+	require.Equal(t, want.sumA, w.exactCostSum(t, ctx, w.orgA, primary), "org A exact usage.cost after the lost admission")
+	require.Equal(t, want.sumB, w.exactCostSum(t, ctx, w.orgB, primary), "org B exact usage.cost after the lost admission")
+	committed := w.bothOrgsRows(t, ctx)
+
+	w.restart(t)
+	for _, b := range batches {
+		require.NoError(t, w.stand.store.StoreDimensionalComponents(ctx, b.org, b.batch), "the replay after the lost verdict must dedup through the fresh store")
+	}
+	require.Equal(t, committed, w.bothOrgsRows(t, ctx), "the replay after the lost verdict must not move a row in either org")
+
+	err := w.stand.store.StoreDimensionalComponents(ctx, w.orgA, w.freshDelivery(t, "4001", "0.22"))
+	var conflict *DimensionalReplayConflictError
+	require.ErrorAs(t, err, &conflict, "an altered redelivery after the lost verdict is a conflict, never an update")
+	require.Equal(t, "quantity", conflict.Field)
+	require.Equal(t, committed, w.bothOrgsRows(t, ctx), "the refused redelivery must not move a row in either org")
+}
+
+// requireAppRolePosture proves the stand really runs as yabanin_app with the
+// org policy live: unbound, the session sees no dimensional row at all;
+// bound to org A, it sees exactly orgARows rows without any org predicate,
+// while org B's stay invisible. Without this the application-role case could
+// pass as an unprivileged-looking superuser run.
+func (w *acceptanceWorld) requireAppRolePosture(t *testing.T, ctx context.Context, orgARows int64) {
+	t.Helper()
+	conn, err := w.stand.pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer func() {
+		_, _ = conn.Exec(ctx, "SELECT set_config('app.current_org', '', false)")
+		conn.Release()
+	}()
+	var user string
+	require.NoError(t, conn.QueryRow(ctx, "SELECT current_user").Scan(&user))
+	require.Equal(t, regionrouter.AppRole, user, "the store under test must run as the application role")
+	var seen int64
+	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`).Scan(&seen))
+	require.Zero(t, seen, "an unbound application-role session must see no dimensional row (fail closed)")
+	_, err = conn.Exec(ctx, "SELECT set_config('app.current_org', $1, false)", w.orgA)
+	require.NoError(t, err)
+	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`).Scan(&seen))
+	require.Equal(t, orgARows, seen, "bound to org A the session sees exactly org A's rows and not org B's")
 }
 
 // concurrentDelivery is one set of deliveries released together through a
@@ -767,7 +1306,9 @@ func TestDimensionalAcceptance_FixedReproducerTwoOrgsExactAndIsolated(t *testing
 
 	world.requirePersistedExact(t, ctx)
 	world.requireStoreReadsScoped(t, ctx)
-	world.requireMoneyUnchanged(t)
+	world.requireStoreReadBackPinned(t, ctx)
+	world.assertProvenanceReplayRefused(t)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
@@ -775,19 +1316,20 @@ func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	world.deliverAll(t)
 	rowsBefore := world.rowsDigest(t, ctx, world.orgA)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	world.assertExactReplayDedups(t)
 	world.assertConflictingReplayRefused(t)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	world.restart(t)
 
 	world.assertExactReplayDedups(t)
 	world.assertConflictingReplayRefused(t)
 	world.requireStoreReadsScoped(t, ctx)
+	world.requireStoreReadBackPinned(t, ctx)
 	require.Equal(t, rowsBefore, world.rowsDigest(t, ctx, world.orgA), "no replay before or after the restart changed a row")
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	// The stored binding, not a live re-resolution, defines lineage: the
 	// bound link still replays once a second row makes its bare reference
@@ -805,22 +1347,20 @@ func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
 	require.ErrorAs(t, err, &target)
 	require.Equal(t, CorrectionTargetAmbiguous, target.Reason)
 	require.EqualValues(t, 2, target.Matches)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 // Phase 1 proves concurrency rather than assuming it: the first admission is
 // held uncommitted while six duplicates are released through a start barrier,
 // and the reach-proof shows every one queued on the held transaction before
-// the commit. Phase 2 is the caller's side of a lost acknowledgement: the
-// store committed, the caller never learned it and redelivers after a
-// restart. No response-transport fault is injected; no service wires this
-// store yet.
+// the commit. Phase 2 redelivers the committed identity after a restart;
+// the response-loss case below is the one that withholds a verdict.
 func TestDimensionalAcceptance_ConcurrentDuplicateDeliveryAndCommittedRedelivery(t *testing.T) {
 	world := newMoneyAcceptanceWorld(t)
 	ctx, cancel := context.WithTimeout(context.Background(), acceptanceDeadline)
 	defer cancel()
 	world.deliverAll(t)
-	fresh := world.freshDelivery(t, "0.44")
+	fresh := world.freshDelivery(t, "3001", "0.44")
 
 	holder := world.holdFirstAdmission(t, ctx, world.orgA, fresh)
 	dupes := world.launchConcurrently(ctx, repeatBatch(fresh, acceptanceWorkers))
@@ -832,21 +1372,44 @@ func TestDimensionalAcceptance_ConcurrentDuplicateDeliveryAndCommittedRedelivery
 		require.NoError(t, err, "every queued duplicate must dedup through the identity skip, never error")
 	}
 	world.requireDuplicateState(t)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
+	committed := world.bothOrgsRows(t, ctx)
 	world.restart(t)
 	for _, err := range world.launchConcurrently(ctx, repeatBatch(fresh, acceptanceWorkers)).verdicts(t, ctx) {
 		require.NoError(t, err, "a redelivered committed identity dedups")
 	}
 	world.requireDuplicateState(t)
-	world.requireMoneyUnchanged(t)
+	require.Equal(t, committed, world.bothOrgsRows(t, ctx), "the post-restart redelivery moves no row in either org")
+	world.requireMoneyUnchanged(t, ctx)
 
-	altered := world.freshDelivery(t, "0.45")
-	before := world.rowsDigest(t, ctx, world.orgA)
+	altered := world.freshDelivery(t, "3001", "0.45")
 	mixed := world.launchConcurrently(ctx, append(repeatBatch(fresh, 3), repeatBatch(altered, 3)...))
 	requireMixedVerdicts(t, mixed.verdicts(t, ctx), 3)
-	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "neither verdict writes")
-	world.requireMoneyUnchanged(t)
+	require.Equal(t, committed, world.bothOrgsRows(t, ctx), "neither verdict writes")
+	world.requireMoneyUnchanged(t, ctx)
+}
+
+// acceptanceLostFixtureRows is the lost-admission state of the bare fixture:
+// org A 0.345 + 0.21 = 0.555 and org B 1.25 + 1.75 = 3, both by hand.
+var acceptanceLostFixtureRows = acceptanceLostRows{rowsA: 9, rowsB: 2, sumA: "0.555", sumB: "3.00"}
+
+// TestDimensionalAcceptance_ResponseLossAfterCommitReplaysThroughFreshStore
+// is the restart-between-durable-write-and-acknowledgement case: the store
+// commits, the caller receives an error instead of success and cannot know
+// the outcome, and the same payload is then redelivered to a fresh store.
+// The lost verdict is the only simulated boundary; the commit, the rows and
+// the replay are real. The replay must dedup and leave both orgs' complete
+// row snapshots byte-identical.
+func TestDimensionalAcceptance_ResponseLossAfterCommitReplaysThroughFreshStore(t *testing.T) {
+	world := newMoneyAcceptanceWorld(t)
+	ctx := context.Background()
+	world.deliverAll(t)
+	world.requirePersistedExact(t, ctx)
+
+	world.assertResponseLossReplayedThroughFreshStore(t, acceptanceLostFixtureRows)
+	world.requireStoreReadBackPinned(t, ctx)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 // requireMixedVerdicts pins the outcome of n exact and n altered deliveries
@@ -874,29 +1437,81 @@ func TestDimensionalAcceptance_CorrectionDenialsHaveZeroEffect(t *testing.T) {
 
 	for _, d := range acceptanceDenials {
 		t.Run(d.id, func(t *testing.T) {
-			c := world.correction(t, d.event, d.meter, d.corrects, "0.09")
-			org := world.orgA
-			if d.orgB {
-				org = world.orgB
-			}
-			if d.tenant2 {
-				c.TenantID = world.ids.tenant2()
-			}
-			beforeA, beforeB := world.rowsDigest(t, ctx, world.orgA), world.rowsDigest(t, ctx, world.orgB)
-
-			err := world.stand.store.StoreDimensionalComponents(ctx, org, []dimensions.Component{c})
-
-			require.Equal(t, beforeA, world.rowsDigest(t, ctx, world.orgA), "the denied correction changed nothing in org A")
-			require.Equal(t, beforeB, world.rowsDigest(t, ctx, world.orgB), "the denied correction changed nothing in org B")
-			var target *DimensionalCorrectionTargetError
-			require.Error(t, err)
-			require.ErrorAs(t, err, &target)
-			require.Equal(t, d.want, target.Reason)
-			require.Equal(t, d.matches, target.Matches)
-			require.Equal(t, world.ids.comp(d.corrects), target.CorrectsComponentID)
+			world.assertCorrectionDenied(t, ctx, d)
 		})
 	}
-	world.requireMoneyUnchanged(t)
+}
+
+// assertCorrectionDenied delivers one unresolvable correction and proves,
+// per denial, the typed reason, that neither org's rows moved, and that the
+// money — including the shared request's legacy receipt — is untouched.
+func (w *acceptanceWorld) assertCorrectionDenied(t *testing.T, ctx context.Context, d acceptanceDenial) {
+	t.Helper()
+	c := w.correction(t, d.event, d.meter, d.corrects, "0.09")
+	org := w.orgA
+	if d.orgB {
+		org = w.orgB
+	}
+	if d.tenant2 {
+		c.TenantID = w.ids.tenant2()
+	}
+	beforeA, beforeB := w.rowsDigest(t, ctx, w.orgA), w.rowsDigest(t, ctx, w.orgB)
+
+	err := w.stand.store.StoreDimensionalComponents(ctx, org, []dimensions.Component{c})
+
+	require.Equal(t, beforeA, w.rowsDigest(t, ctx, w.orgA), "the denied correction changed nothing in org A")
+	require.Equal(t, beforeB, w.rowsDigest(t, ctx, w.orgB), "the denied correction changed nothing in org B")
+	var target *DimensionalCorrectionTargetError
+	require.Error(t, err)
+	require.ErrorAs(t, err, &target)
+	require.Equal(t, d.want, target.Reason)
+	require.Equal(t, d.matches, target.Matches)
+	require.Equal(t, w.ids.comp(d.corrects), target.CorrectsComponentID)
+	w.requireMoneyUnchanged(t, ctx)
+}
+
+// TestDimensionalAcceptance_AppRoleStorePathAdmitsReadsBackAndDeniesScoped
+// runs the store itself as yabanin_app: every write, lineage bind, read and
+// denial the store issues is subject to RLS, not only a separate downgraded
+// SQL probe. The privileged oracle keeps the statement-predicate controls
+// independent of anything RLS could hide.
+func TestDimensionalAcceptance_AppRoleStorePathAdmitsReadsBackAndDeniesScoped(t *testing.T) {
+	world := newAppRoleAcceptanceWorld(t)
+	ctx := context.Background()
+	alpha := append(append([]dimensions.Component{}, world.alpha...), world.alpha2...)
+	require.NoError(t, world.stand.store.StoreDimensionalComponents(ctx, world.orgA, alpha), "the application-role store must admit the fixture")
+	require.NoError(t, world.stand.store.StoreDimensionalComponents(ctx, world.orgB, world.beta), "the application-role store must admit org B's fixture")
+	world.requireAppRolePosture(t, ctx, 9) // eight primary rows, the sibling tenant's, none of org B's
+	world.requirePersistedExact(t, ctx)
+	world.requireStoreReadsScoped(t, ctx)
+	world.requireStoreReadBackPinned(t, ctx)
+	world.assertProvenanceReplayRefused(t)
+	world.requireMoneyUnchanged(t, ctx)
+
+	// A resolvable correction binds through an UPDATE under the policy's
+	// WITH CHECK: admitted and recorded exactly as the superuser path does.
+	world.storeBatch(t, ctx, world.orgA, []dimensions.Component{world.correction(t, "3011", "usage.cost", "cost.usd.v3", "0.09")})
+	require.Equal(t, world.ids.event("1004"), world.mustBoundEvent(t, ctx, world.ids.comp("cost.usd.v9")), "the application-role admission binds the predecessor's event")
+	require.EqualValues(t, 9, dimensionalCount(t, ctx, world.pool, world.orgA, world.ids.tenant()))
+	world.assertCrossTenantDenied(t)
+	world.requireMoneyUnchanged(t, ctx)
+
+	for _, d := range acceptanceDenials {
+		t.Run(d.id, func(t *testing.T) {
+			world.assertCorrectionDenied(t, ctx, d)
+		})
+	}
+
+	world.restart(t)
+	world.requireAppRolePosture(t, ctx, 10) // plus the admitted correction
+	world.requireStoreReadBackPinned(t, ctx)
+	before := world.bothOrgsRows(t, ctx)
+	world.deliverAll(t)
+	require.Equal(t, before, world.bothOrgsRows(t, ctx), "the exact replay through the fresh application-role store changes no row")
+	world.assertConflictingReplayRefused(t)
+	// With the admitted 0.09 correction: org A 0.345 + 0.09 + 0.21 = 0.645 by hand.
+	world.assertResponseLossReplayedThroughFreshStore(t, acceptanceLostRows{rowsA: 10, rowsB: 2, sumA: "0.645", sumB: "3.00"})
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 // TestDimensionalAcceptance_ValidCorrectionAppendsAndPredecessorSurvives is
@@ -927,7 +1542,7 @@ func TestDimensionalAcceptance_ValidCorrectionAppendsAndPredecessorSurvives(t *t
 	admitted := world.rowsDigest(t, ctx, world.orgA)
 	world.storeBatch(t, ctx, world.orgA, []dimensions.Component{v9})
 	require.Equal(t, admitted, world.rowsDigest(t, ctx, world.orgA), "the admitted correction replays as a dedup")
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 func TestDimensionalAcceptance_LegacyUnboundCorrectionReplayFailsClosed(t *testing.T) {
@@ -949,18 +1564,18 @@ func TestDimensionalAcceptance_LegacyUnboundCorrectionReplayFailsClosed(t *testi
 	require.Equal(t, world.ids.comp("cost.usd.v2"), legacy.ComponentID)
 	require.Equal(t, world.ids.event("1003"), legacy.EventID)
 	require.Equal(t, world.ids.comp("cost.usd.chain"), legacy.CorrectsComponentID)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	// The successor's own binding is intact: its replay still dedups.
 	world.storeBatch(t, ctx, world.orgA, c2)
 	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "the bound successor's replay changes nothing")
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 
 	// Once the binding is recorded again the same replay deduplicates.
 	world.setBinding(t, ctx, world.ids.comp("cost.usd.v2"), ptrString(world.ids.event("1002")))
 	world.storeBatch(t, ctx, world.orgA, c1)
 	world.requireLineage(t, ctx)
-	world.requireMoneyUnchanged(t)
+	world.requireMoneyUnchanged(t, ctx)
 }
 
 // TestDimensionalAcceptance_MoneyOracleDetectsInPlaceLedgerEdit keeps the
@@ -971,7 +1586,8 @@ func TestDimensionalAcceptance_MoneyOracleDetectsInPlaceLedgerEdit(t *testing.T)
 	world := newMoneyAcceptanceWorld(t)
 
 	requireOracleDetectsEdit(t, world, "credit_transactions",
-		`UPDATE credit_transactions SET amount_cents = amount_cents - 1, balance_after = balance_after - 1, request_id = 'req-edited' WHERE org_id = $1`)
+		`UPDATE credit_transactions SET amount_cents = amount_cents - 1, balance_after = balance_after - 1,
+			request_id = 'req-edited-' || id::text WHERE org_id = $1`)
 	requireOracleDetectsEdit(t, world, "org_credits",
 		`UPDATE org_credits SET balance_cents = balance_cents + 1 WHERE org_id = $1`)
 	requireOracleDetectsEdit(t, world, "request_logs",
@@ -987,9 +1603,12 @@ func TestDimensionalAcceptance_PermutedIdentifiersKeepOutcome(t *testing.T) {
 
 			world.requirePersistedExact(t, ctx)
 			world.requireStoreReadsScoped(t, ctx)
+			world.requireStoreReadBackPinned(t, ctx)
 			world.assertExactReplayDedups(t)
 			world.assertConflictingReplayRefused(t)
+			world.assertProvenanceReplayRefused(t)
 			world.assertCrossTenantDenied(t)
+			world.assertResponseLossReplayedThroughFreshStore(t, acceptanceLostFixtureRows)
 		})
 	}
 }
