@@ -263,15 +263,26 @@ func authcAssertDeny(t *testing.T, tag string, cap *authcCapture, rec *httptest.
 	}
 }
 
+// authcAssertPrincipal pins the whole trusted identity a resolved key
+// yields: the principal struct field for field (absent ids and zero grants
+// included, cap pointers by pointee) and the whole label source slice in
+// order (names, sets and lock flags). A nil label set is not the empty set.
+func authcAssertPrincipal(t *testing.T, tag string, cap *authcCapture, want principal, sources []labels.Source) {
+	t.Helper()
+	if !cap.hasP {
+		t.Fatalf("%s: no principal in the downstream context", tag)
+	}
+	assert.Equal(t, want, cap.principal, "%s: principal", tag)
+	assert.Equal(t, sources, cap.sources, "%s: label sources", tag)
+}
+
 // --- fake resolver plumbing (local to this file) ---------------------------------
 
 // authcRow is a pgx.Row double with a declared destination shape: kinds
-// lists one tag per SELECT column in the resolver's scan order
-// (s *string, S **string, b *bool, B *[]byte, t *time.Time,
-// T **time.Time, i **int64). Scan verifies the destination count and
-// types against kinds before consuming the typed value slots, so a
-// production scan-shape change fails the lookup instead of silently
-// shifting fixture values into the wrong columns.
+// lists one tag per SELECT column in scan order (s *string, S **string,
+// b *bool, B *[]byte, t *time.Time, T **time.Time, i **int64). Scan fails a
+// destination count or type mismatch, so a scan-shape change cannot shift
+// fixture values into the wrong columns.
 type authcRow struct {
 	err                 error
 	kinds               string
@@ -421,6 +432,8 @@ func (p *authcPool) QueryRow(ctx context.Context, query string, args ...any) pgx
 
 func authcInt64(v int64) *int64 { return &v }
 
+func authcFloat64(v float64) *float64 { return &v }
+
 // authcKeyHash mirrors the resolver's sha256 key-hash lookup key.
 func authcKeyHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -446,6 +459,15 @@ func authcAPIKeyRow(id, org, user string) *authcRow {
 	}
 }
 
+// authcPersonalIdentity is the identity an api_keys row from
+// authcAPIKeyRow yields downstream: the key id, both grants and the locked
+// "key" source from the row's true columns and labels; no agent, session or
+// expiry field is set.
+func authcPersonalIdentity(key string) (principal, []labels.Source) {
+	return principal{APIKeyID: key, CanMintSessions: true, CanReadUsage: true},
+		[]labels.Source{{Name: "key", Labels: labels.Set{"env": "prod"}, Locked: true}}
+}
+
 // authcAgentRow matches agent_keys: id, org, expires_at(NULL).
 func authcAgentRow() *authcRow {
 	return &authcRow{
@@ -454,12 +476,16 @@ func authcAgentRow() *authcRow {
 	}
 }
 
+// authcSessionExpiry is the session row's expires_at, on a whole second in
+// UTC so the resolver's time formatting round-trips it exactly.
+var authcSessionExpiry = time.Unix(2_000_000_000, 0).UTC()
+
 // authcSessionRow matches the session_keys scan shape: s.id, s.org,
 // s.parent, s.labels, s.locked, s.max_tokens, s.max_cost_usd::text,
 // s.expires_at, k.team, k.labels, k.locked, k.user, k.expires_at(NULL).
 // The session query also joins api_keys (session_keys must match first).
 func authcSessionRow() *authcRow {
-	exp := time.Now().Add(time.Hour)
+	exp := authcSessionExpiry
 	return &authcRow{
 		kinds: "sssBbiStsBbsT",
 		strs:  []string{"sess-9", "org-sess-3", "key-11", "2.5", "team-5", "usr-9001"},
@@ -618,8 +644,8 @@ type authcJWKSOutcome struct {
 }
 
 // authcJWKSURL is never resolved: the scripted double is an in-process
-// transport. With no sockets, a gated fetch parks on a channel and a
-// synctest bubble can join every refresh worker before state is inspected.
+// transport. With no sockets, a gated fetch parks on a channel and is
+// durably blocked for synctest.Wait.
 const authcJWKSURL = "http://authc.invalid/jwks"
 
 // authcScriptedJWKS serves outcomes in order (the last one repeats) and is
@@ -717,10 +743,11 @@ func authcUnsignedToken(t *testing.T, kid string) string {
 // --- deterministic refresh oracles ------------------------------------------------
 //
 // Gated scenarios run in a synctest.Test bubble with the in-process JWKS
-// double: synctest.Wait joins every worker — one a broken single-flight guard
-// queued on fetchMu included — before count and state are inspected. A lookup
-// runs in its own goroutine, so one that blocked on the refresh parks there
-// and fails an assertion instead of hanging the bubble.
+// double: synctest.Wait returns once every goroutine is durably blocked
+// (the parked fetch, a worker queued on fetchMu, a blocked lookup alike),
+// not exited, so counts and state are read only then. Lookups run in their
+// own goroutine with a buffered result: a blocked one leaves the channel
+// empty and fails an assertion instead of hanging the bubble.
 
 // authcKeysResult is one cache lookup's outcome.
 type authcKeysResult struct {
@@ -782,9 +809,9 @@ func authcAssertCachedKeys(t *testing.T, ks []jose.JSONWebKey, err error, kid st
 	}
 }
 
-// authcReleaseAndJoin lets the gated fetch through and joins every worker:
-// afterwards no refresh goroutine is running or queued on fetchMu, so a
-// duplicate worker's fetch is already counted.
+// authcReleaseAndJoin lets the gated fetch through and waits for bubble
+// quiescence: the released refresh has stored its set or exited, and a
+// duplicate worker's fetch — counted before it parks — is already observed.
 func authcReleaseAndJoin(gate *authcJWKSGate) {
 	gate.releaseOnce()
 	synctest.Wait()
@@ -857,9 +884,8 @@ func authcScenarioHeaderStatic(t *testing.T) {
 	if rec2.Code != http.StatusOK || !cap2.reached {
 		t.Fatalf("x-api-key conversion: status=%d reached=%v body=%s", rec2.Code, cap2.reached, rec2.Body.String())
 	}
-	if got := cap2.header.Get("Authorization"); got != "Bearer sk-live-1" {
-		t.Errorf("Authorization after x-api-key conversion = %q", got)
-	}
+	assert.Equal(t, []string{"Bearer sk-live-1"}, cap2.header.Values("Authorization"),
+		"x-api-key must convert into exactly one Bearer Authorization value")
 	authcAssertIdentity(t, cap2.header, nil)
 	authcAssertNoCredential(t, cap2.header, "sk-live-1")
 }
@@ -902,7 +928,7 @@ func authcScenarioDefaultFallback(t *testing.T) {
 
 // authcScenarioAgentIdentity: a resolved agent principal is propagated as
 // X-Agent-Id with the org; every other trusted header is gone; the
-// principal and its empty label set are exact.
+// principal and its label source are exact.
 func authcScenarioAgentIdentity(t *testing.T) {
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
@@ -917,16 +943,12 @@ func authcScenarioAgentIdentity(t *testing.T) {
 		"X-Org-Id":     "org-agent-9",
 		"X-API-Key-Id": "",
 	})
-	if !cap.hasP || cap.principal.AgentID != "agt-77" || cap.principal.APIKeyID != "" {
-		t.Fatalf("agent principal = %+v", cap.principal)
-	}
-	if len(cap.sources) != 1 || cap.sources[0].Name != "key" {
-		t.Fatalf("key label sources = %+v", cap.sources)
-	}
 	// Agent keys carry no labels and no lock flag (agent_keys has no locked
-	// column): the source must hold exactly the empty set (not nil), so
+	// column): the one source holds exactly the empty set (not nil), so
 	// policy matching sees a defined label set.
-	assert.Equal(t, labels.Set{}, cap.sources[0].Labels, "agent key label source must carry the empty set")
+	authcAssertPrincipal(t, "agent identity", cap,
+		principal{AgentID: "agt-77"},
+		[]labels.Source{{Name: "key", Labels: labels.Set{}, Locked: false}})
 }
 
 // authcScenarioUserIdentity: a resolved personal key propagates X-User-Id,
@@ -946,21 +968,8 @@ func authcScenarioUserIdentity(t *testing.T) {
 	})
 	// UserID flows to handlers only via X-User-Id; the gateway principal
 	// struct does not carry it.
-	authcAssertUserPrincipal(t, cap)
-	assert.Equal(t, labels.Set{"env": "prod"}, cap.sources[0].Labels, "resolved key labels must ride the locked source")
-}
-
-// authcAssertUserPrincipal pins the resolved personal-key principal: the
-// key id, session mint/usage grants and the single locked "key" source.
-func authcAssertUserPrincipal(t *testing.T, cap *authcCapture) {
-	t.Helper()
-	if !cap.hasP || cap.principal.APIKeyID != "key-11" ||
-		!cap.principal.CanMintSessions || !cap.principal.CanReadUsage {
-		t.Fatalf("personal principal = %+v", cap.principal)
-	}
-	if len(cap.sources) != 1 || cap.sources[0].Name != "key" || !cap.sources[0].Locked {
-		t.Fatalf("key label source = %+v", cap.sources)
-	}
+	want, sources := authcPersonalIdentity("key-11")
+	authcAssertPrincipal(t, "user identity", cap, want, sources)
 }
 
 // authcScenarioSessionIdentity: session keys carry the full principal
@@ -981,46 +990,20 @@ func authcScenarioSessionIdentity(t *testing.T) {
 		"X-Team-Id":        "team-5",
 		"X-User-Id":        "usr-9001",
 	})
-	authcAssertSessionPrincipal(t, cap)
-	authcAssertSessionCaps(t, cap)
-	assert.Equal(t, labels.Set{"tier": "gold"}, cap.sources[0].Labels)
-	assert.Equal(t, labels.Set{"scope": "chat"}, cap.sources[1].Labels)
-}
-
-// authcAssertSessionPrincipal pins the session principal shape: the session
-// key id plus the locked parent "key" and "session" label sources.
-func authcAssertSessionPrincipal(t *testing.T, cap *authcCapture) {
-	t.Helper()
-	if !cap.hasP || cap.principal.SessionKeyID != "sess-9" {
-		t.Fatalf("session principal = %+v", cap.principal)
-	}
-	if len(cap.sources) != 2 {
-		t.Fatalf("session label sources = %+v", cap.sources)
-	}
-	if cap.sources[0].Name != "key" || !cap.sources[0].Locked {
-		t.Fatalf("parent key source = %+v", cap.sources[0])
-	}
-	if cap.sources[1].Name != "session" || !cap.sources[1].Locked {
-		t.Fatalf("session source = %+v", cap.sources[1])
-	}
-}
-
-// authcAssertSessionCaps pins the mint/cost caps, expiry and the zero
-// (NULL) parent-key expiry.
-func authcAssertSessionCaps(t *testing.T, cap *authcCapture) {
-	t.Helper()
-	if cap.principal.SessionMaxTokens == nil || *cap.principal.SessionMaxTokens != 1234 {
-		t.Fatalf("SessionMaxTokens = %v", cap.principal.SessionMaxTokens)
-	}
-	if cap.principal.SessionMaxCostUSD == nil || *cap.principal.SessionMaxCostUSD != 2.5 {
-		t.Fatalf("SessionMaxCostUSD = %v", cap.principal.SessionMaxCostUSD)
-	}
-	if cap.principal.SessionExpiresAt.Before(time.Now()) {
-		t.Fatalf("SessionExpiresAt = %v", cap.principal.SessionExpiresAt)
-	}
-	if !cap.principal.KeyExpiresAt.IsZero() {
-		t.Fatalf("KeyExpiresAt = %v, want zero (NULL parent expiry)", cap.principal.KeyExpiresAt)
-	}
+	// A session carries neither grant, and its parent key has no expiry
+	// (NULL), so KeyExpiresAt stays zero.
+	authcAssertPrincipal(t, "session identity", cap,
+		principal{
+			APIKeyID:          "key-11",
+			SessionKeyID:      "sess-9",
+			SessionMaxTokens:  authcInt64(1234),
+			SessionMaxCostUSD: authcFloat64(2.5),
+			SessionExpiresAt:  authcSessionExpiry,
+		},
+		[]labels.Source{
+			{Name: "key", Labels: labels.Set{"tier": "gold"}, Locked: true},
+			{Name: "session", Labels: labels.Set{"scope": "chat"}, Locked: true},
+		})
 }
 
 // authcScenarioResolveFail: a generic resolver failure in header mode (no
@@ -1091,9 +1074,8 @@ func authcScenarioOrgIsolation(t *testing.T) {
 			"X-API-Key-Id": step.key,
 			"X-User-Id":    step.user,
 		})
-		if !cap.hasP || cap.principal.APIKeyID != step.key {
-			t.Fatalf("%s: principal = %+v, want APIKeyID %s", step.tag, cap.principal, step.key)
-		}
+		want, sources := authcPersonalIdentity(step.key)
+		authcAssertPrincipal(t, step.tag, cap, want, sources)
 	}
 
 	capC, recC := authcReq(t, mw, func(r *http.Request) {
@@ -1124,6 +1106,8 @@ func authcScenarioGwAdapterFunc(t *testing.T) {
 		"X-API-Key-Id": "key-11",
 		"X-User-Id":    "usr-9001",
 	})
+	want, sources := authcPersonalIdentity("key-11")
+	authcAssertPrincipal(t, "adapter passthrough", cap, want, sources)
 
 	cap2, next2 := authcNext()
 	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -1137,9 +1121,9 @@ func authcScenarioGwAdapterFunc(t *testing.T) {
 
 // authcScenarioLastUsedTracker: a resolved personal key records
 // api_keys.last_used_at off the request path. The worker's UPDATE is parked
-// at the store: the request must answer 200 while the write is still
-// pending, and after release and a joined Close exactly one flush has
-// landed — the resolved key id in the api_keys.last_used_at UPDATE.
+// at the store: the request must answer 200 while it is pending, Close must
+// not return while it is pending, and once released Close returns only after
+// the worker exited — the log is read then, with no settle delay.
 func authcScenarioLastUsedTracker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := authcNewExecStore()
@@ -1181,23 +1165,57 @@ func authcScenarioLastUsedTracker(t *testing.T) {
 			"X-API-Key-Id": "key-11",
 			"X-User-Id":    "usr-9001",
 		})
+		want, sources := authcPersonalIdentity("key-11")
+		authcAssertPrincipal(t, "last-used request", got.cap, want, sources)
 		// The worker is inside Exec with the UPDATE still parked: usage
 		// tracking never blocks the request path.
 		if n := len(store.entered); n != 1 {
 			t.Fatalf("Exec calls in flight = %d, want exactly the one parked UPDATE", n)
 		}
-		if n := len(store.statements()); n != 0 {
-			t.Fatalf("statements recorded before release = %d, want 0", n)
+
+		// Close starts with the store still gated: at quiescence it is parked
+		// on the worker inside Exec, so it must not have returned.
+		closed := authcStartClose(tracker)
+		synctest.Wait()
+		if authcCloseReturned(closed) {
+			t.Fatal("Close returned while the UPDATE was still parked")
 		}
 
+		// Released, the worker finishes the UPDATE and exits the closed
+		// queue; workers are the tracker's only writers, so the log is
+		// complete once Close returns.
 		store.letGo()
-		tracker.Close()             // idempotent; every worker has exited once it returns
-		synctest.Sleep(time.Second) // settle: a write deferred past a worker's exit lands before the log is read
+		synctest.Wait()
+		if !authcCloseReturned(closed) {
+			t.Fatal("Close did not return after the parked UPDATE completed")
+		}
 		assert.Equal(t, []string{"UPDATE api_keys SET last_used_at = now() WHERE id = ANY($1)"},
-			store.statements(), "the tracker must write the api_keys.last_used_at UPDATE")
+			store.statements(), "by the time Close returned: the api_keys.last_used_at UPDATE, once")
 		assert.Equal(t, [][]string{{"key-11"}}, store.batches(),
-			"the resolved key id must flush exactly once, in one batch")
+			"by the time Close returned: the resolved key id, in one batch")
 	})
+}
+
+// authcStartClose runs Close off the test goroutine; the returned channel
+// closes once Close has returned.
+func authcStartClose(tracker *auth.LastUsedTracker) <-chan struct{} {
+	closed := make(chan struct{})
+	go func() {
+		tracker.Close()
+		close(closed)
+	}()
+	return closed
+}
+
+// authcCloseReturned reports, at bubble quiescence, whether a Close started
+// with authcStartClose has returned.
+func authcCloseReturned(closed <-chan struct{}) bool {
+	select {
+	case <-closed:
+		return true
+	default:
+		return false
+	}
 }
 
 // authcScenarioLowercaseBearer: a lowercase bearer scheme is accepted
@@ -1533,6 +1551,8 @@ func authcScenarioJWTMiddlewareOracles(t *testing.T) {
 	})
 	authcAssertPass(t, "jwt via x-api-key", capX, recX)
 	authcAssertIdentity(t, capX.header, map[string]string{"X-Org-Id": "org-42"})
+	assert.Equal(t, []string{"Bearer " + happy}, capX.header.Values("Authorization"),
+		"x-api-key must convert into exactly one Bearer Authorization value")
 	authcAssertNoCredential(t, capX.header, happy)
 	authcAssertJWTLabelSource(t, capX, labels.Set{"env": "prod"}, []string{"env", "prod"})
 
@@ -1555,9 +1575,12 @@ func authcScenarioJWTMiddlewareOracles(t *testing.T) {
 // token to the whole one-element slice — one locked "key" source carrying
 // exactly want, so an attached "session" or second source fails — and the
 // policy label list as an unordered multiset: membership, not order, is
-// the contract.
+// the contract. A JWT never yields the resolved-key principal struct.
 func authcAssertJWTLabelSource(t *testing.T, cap *authcCapture, want labels.Set, wantKeys []string) {
 	t.Helper()
+	if cap.hasP {
+		t.Fatalf("a verified JWT must not produce a gateway principal, got %+v", cap.principal)
+	}
 	assert.Equal(t, []labels.Source{{Name: "key", Labels: want, Locked: true}}, cap.sources,
 		"exactly one locked key label source must be attached")
 	assert.ElementsMatch(t, wantKeys, cap.keyLabels, "principalKeyLabels must expose exactly the claim keys")
@@ -1966,11 +1989,10 @@ func authcAssertRefreshErr(t *testing.T, err error, want string) {
 }
 
 // authcScenarioScheduledRefresh: a due live lookup serves the cached key
-// synchronously AND schedules exactly one background refresh. The refresh
-// is parked at the transport while the lookup already answered with the
-// old key, a second due lookup is served the same way and schedules
-// nothing more, and after release exactly one fetch happened and the
-// distinct rotated key is installed in place of the old one.
+// synchronously and schedules exactly one background refresh; a second due
+// lookup while that refresh is parked is served the same way and schedules
+// nothing more. After release exactly one fetch happened and the distinct
+// rotated key is installed in place of the old one.
 func authcScenarioScheduledRefresh(t *testing.T) {
 	ksched, krot, kdup := mustRSAJWK(t, "ksched"), mustRSAJWK(t, "krot"), mustRSAJWK(t, "kdup")
 	synctest.Test(t, func(t *testing.T) {
@@ -1998,8 +2020,12 @@ func authcScenarioScheduledRefresh(t *testing.T) {
 
 		// A second due lookup while the refresh is parked is served from the
 		// cache too; its schedule attempt must find the refresh already running.
-		ks, err := c.keys(ctx, "ksched")
-		authcAssertCachedKeys(t, ks, err, "ksched")
+		res2 := authcStartLookup(ctx, c, "ksched")
+		synctest.Wait()
+		authcAssertLookupAnswered(t, res2, "ksched")
+		if got := srv.count(); got != 2 {
+			t.Fatalf("fetches after the second due lookup = %d, want still prime + the parked refresh", got)
+		}
 
 		authcReleaseAndJoin(gate)
 		if got := srv.count(); got != 2 {
