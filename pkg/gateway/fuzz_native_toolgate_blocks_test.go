@@ -237,12 +237,9 @@ var ntgBEmptyInputBodies = map[string]string{
 		`{"type":"tool_use","id":"t1","name":"bash"}],"stop_reason":"tool_use"}`,
 }
 
-// NTG-B-05 the declared-args guard on the JSON surface: a denied args
-// regex drops the call and rewrites the finish; under a live args rule a
-// call without an input member and one with an explicit empty object both
-// guard the empty document and survive, with the row's bash denial still
-// dropping the bash call — and a rule anchored to the empty document
-// alone denies both, so the guard runs on that document.
+// NTG-B-05 the declared-args guard on the JSON surface: a tool_use
+// without an input member and one with an explicit empty object both
+// reach the guard as the empty document "{}".
 func ntgBJ05ArgsGuard(t *testing.T) {
 	const deniedBody = `{"id":"m","content":[{"type":"tool_use","id":"t2","name":"calculator",` +
 		`"input":{"expr":"SECRET-QQ5"}}],"stop_reason":"tool_use"}`
@@ -1141,9 +1138,11 @@ type ntgBStepSrc struct {
 	closed  bool
 }
 
+// errNTgBReadAhead is what the step source reports when the gate asks for
+// more than the test offered. The gate latches it as its end error, so a
+// reader that hit it cannot continue.
 var errNTgBReadAhead = errors.New("ntgBStepSrc: read past the offered chunks")
 
-// offer makes one more upstream chunk available to the gate.
 func (s *ntgBStepSrc) offer(chunk string) {
 	s.chunks = append(s.chunks, []byte(chunk))
 }
@@ -1164,9 +1163,9 @@ func (s *ntgBStepSrc) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// ntgBReadExactly collects g across Reads until it has delivered want and
-// nothing more: a short, surplus or reordered delivery fails, whatever the
-// Read boundaries.
+// ntgBReadExactly collects g across Reads until it holds want's bytes: a
+// delivery that stops short, runs past want or reorders within it fails,
+// whatever the Read boundaries. What a later Read yields is not its claim.
 func ntgBReadExactly(t *testing.T, g io.Reader, want string) {
 	t.Helper()
 	var got []byte
@@ -1183,18 +1182,55 @@ func ntgBReadExactly(t *testing.T, g io.Reader, want string) {
 	}
 }
 
-// NTG-B-38 incremental delivery: a completed comment line reaches the
-// client while an allowed run holds — behind its start frame and behind an
-// absorbed delta — and the held run releases whole only at its stop. The
-// delta and a second keepalive are offered before the stop exists
-// upstream, so a release queued on the delta surfaces as surplus.
-func ntgBS38StepTiming(t *testing.T) {
+// ntgBS38HeldStep is one held stage of the NTG-B-38 scenario: the upstream
+// chunk offered, then the bytes that alone may be readable afterwards.
+type ntgBS38HeldStep struct {
+	offer, readable string
+}
+
+// ntgBS38HeldSteps declares the calculator run's start, then one of its
+// deltas, each followed by a keepalive: only the keepalive may come through.
+var ntgBS38HeldSteps = []ntgBS38HeldStep{
+	{ccMsgStartFrame + ccCalcStartFrame + ": keepalive\n", ccMsgStartFrame + ": keepalive\n"},
+	{ccCalcDeltaFrame + ": keepalive\n", ": keepalive\n"},
+}
+
+// ntgBS38Held drives a fresh gate through the first stages of the held
+// steps and returns it with the calculator run still held.
+func ntgBS38Held(t *testing.T, stages int) (*nativeToolGateReader, *ntgBStepSrc) {
+	t.Helper()
 	src := &ntgBStepSrc{}
 	g := newNativeToolGateReader(context.Background(), src, ntgBEngine(denyTool("bash")), "org-1", "*")
-	src.offer(ccMsgStartFrame + ccCalcStartFrame + ": keepalive\n")
-	ntgBReadExactly(t, g, ccMsgStartFrame+": keepalive\n")
-	src.offer(ccCalcDeltaFrame + ": keepalive\n")
-	ntgBReadExactly(t, g, ": keepalive\n")
+	for _, step := range ntgBS38HeldSteps[:stages] {
+		src.offer(step.offer)
+		ntgBReadExactly(t, g, step.readable)
+	}
+	return g, src
+}
+
+// ntgBAssertNothingReadable requires one Read to deliver nothing and to
+// report the read-ahead sentinel: the gate asked its source for more
+// instead of releasing held bytes.
+func ntgBAssertNothingReadable(t *testing.T, g io.Reader) {
+	t.Helper()
+	buf := make([]byte, 8192)
+	n, err := g.Read(buf)
+	if n != 0 || !errors.Is(err, errNTgBReadAhead) {
+		t.Fatalf("held bytes must stay unreadable before the stop: Read returned %d bytes %q, err %v", n, ntgBHead(string(buf[:n])), err)
+	}
+}
+
+// NTG-B-38 incremental delivery: a completed comment line reaches the
+// client while an allowed run holds, and the held frames stay unreadable
+// until the run's stop exists upstream — after the start, and again after
+// an absorbed delta, one more Read delivers nothing but the read-ahead
+// sentinel. A fresh reader then releases the run whole at its stop.
+func ntgBS38StepTiming(t *testing.T) {
+	for stages := 1; stages <= len(ntgBS38HeldSteps); stages++ {
+		g, _ := ntgBS38Held(t, stages)
+		ntgBAssertNothingReadable(t, g)
+	}
+	g, src := ntgBS38Held(t, len(ntgBS38HeldSteps))
 	src.offer(ccCalcStopFrame)
 	ntgBReadExactly(t, g, ccCalcStartFrame+ccCalcDeltaFrame+ccCalcStopFrame)
 	src.closed = true
@@ -1204,11 +1240,10 @@ func ntgBS38StepTiming(t *testing.T) {
 	}
 }
 
-// NTG-B-37 oracle negative controls: each wrong observation — a vanished
-// or leaked run, a bare denied delta carrying neither the tool name nor
-// its id, one finish of a rewritten pair, reversed finish fates, a
-// duplicated and an out-of-order frame — must fail the ordered
-// visible-frame check; the matching observation passes.
+// NTG-B-37 oracle negative controls: every wrong observation in the
+// table must fail the visible-frame check and the matching one pass. The
+// bare denied delta carries neither the tool name nor its id: rejecting
+// it takes more than an identifier search.
 func ntgBS37OracleControls(t *testing.T) {
 	_, allowed := ntgBGenStream(ntgBGenSeed(0x01, ntgBGenMsgStart, ntgBGenAllowedRun))
 	deniedIn, denied := ntgBGenStream(ntgBGenSeed(0x01, ntgBGenMsgStart, ntgBGenDeniedRun))
