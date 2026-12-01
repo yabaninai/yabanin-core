@@ -40,10 +40,13 @@ func TestDimensionalAcceptance_MigrationCycleFreshStoreReadBack(t *testing.T) {
 func newMigrationAcceptanceWorld(t *testing.T, store *Store, connStr string) *acceptanceWorld {
 	t.Helper()
 	world := &acceptanceWorld{
-		pool:   acceptanceStandOver(t, connStr).pool,
-		ids:    acceptanceIDs{},
-		stand:  &acceptanceStand{pool: store.pool, store: store},
-		reopen: func(t *testing.T) *acceptanceStand { return acceptanceStandOver(t, connStr) },
+		pool:  acceptanceStandOver(t, connStr).pool,
+		ids:   acceptanceIDs{},
+		stand: &acceptanceStand{pool: store.pool, store: store},
+		reopen: func(t *testing.T) *acceptanceStand {
+			t.Helper()
+			return acceptanceStandOver(t, connStr)
+		},
 	}
 	world.orgA, world.orgB = dimensionalTestOrgs(t, context.Background(), world.pool)
 	world.alpha, world.alpha2, world.beta = acceptanceFixtures(t, world.ids)
@@ -84,7 +87,7 @@ func requireUpgradeTo(t *testing.T, ctx context.Context, connStr string, want in
 	t.Helper()
 	res, err := migrate.Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, want, res.Version)
+	require.Equal(t, want, res.Version)
 }
 
 // requireDowngradeTo runs the real runner down to target.
@@ -173,7 +176,7 @@ func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr 
 	world.storeBatch(t, ctx, world.orgA, world.alpha[acceptanceChainStart+2:])
 	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "the still-bound successor dedups")
 
-	bare := []dimensions.Component{world.correction("3009", "usage.cost", "cost.usd.chain")}
+	bare := []dimensions.Component{world.correction(t, "3009", "usage.cost", "cost.usd.chain", "0.09")}
 	err = world.stand.store.StoreDimensionalComponents(ctx, world.orgA, bare)
 	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "the refused bare correction changes nothing")
 	var target *DimensionalCorrectionTargetError

@@ -16,8 +16,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/dimensions"
@@ -96,6 +96,18 @@ const acceptanceBetaJSON = `[
 
 // acceptanceChainStart indexes the chain's first link (P, C1, C2) in alpha.
 const acceptanceChainStart = 5
+
+// acceptanceWorkers is the number of same-identity deliveries the concurrent
+// cases release at once; the stand's pool holds one connection per worker.
+const acceptanceWorkers = 6
+
+// acceptanceDeadline bounds every store call of the concurrent cases, so a
+// delivery stuck on a lock fails as a deadline error instead of hanging.
+const acceptanceDeadline = 60 * time.Second
+
+// acceptanceReachDeadline bounds the pg_locks poll that proves a delivery
+// reached the admission boundary.
+const acceptanceReachDeadline = 5 * time.Second
 
 // acceptancePermutationSeeds drive the generated identifier permutations.
 var acceptancePermutationSeeds = []int64{7, 41, 90210}
@@ -183,7 +195,7 @@ type acceptanceStand struct {
 
 func openAcceptanceStand(t *testing.T) *acceptanceStand {
 	t.Helper()
-	pool := testdb.PostgresPool(t, func(*pgxpool.Config) {})
+	pool := testdb.PostgresPool(t, func(cfg *pgxpool.Config) { cfg.MaxConns = acceptanceWorkers + 2 })
 	return &acceptanceStand{pool: pool, store: New(pool, slog.New(slog.DiscardHandler), nil)}
 }
 
@@ -270,11 +282,14 @@ func (w *acceptanceWorld) deliverShuffled(t *testing.T) {
 }
 
 // correction re-identifies the fixture's first correction link as a new
-// correction of corrects under meter.
-func (w *acceptanceWorld) correction(event, meter, corrects string) dimensions.Component {
+// correction of corrects under meter, carrying the given quantity.
+func (w *acceptanceWorld) correction(t *testing.T, event, meter, corrects, quantity string) dimensions.Component {
+	t.Helper()
 	c := w.alpha[acceptanceChainStart+1]
 	c.ComponentID, c.EventID, c.RequestID = w.ids.comp("cost.usd.v9"), w.ids.event(event), w.ids.request(event)
 	c.Meter, c.CorrectsComponentID, c.CoverageMeters = meter, w.ids.comp(corrects), []string{meter}
+	q := mustDimensionalDecimal(t, quantity)
+	c.Quantity = &q
 	return c
 }
 
@@ -319,6 +334,18 @@ func acceptanceRowsDigest(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 func (w *acceptanceWorld) rowsDigest(t *testing.T, ctx context.Context, org string) string {
 	t.Helper()
 	return acceptanceRowsDigest(t, ctx, w.pool, org, "")
+}
+
+// rowDigest folds every column of one stored row into one md5: the
+// append-only oracle for a row a later correction supersedes.
+func (w *acceptanceWorld) rowDigest(t *testing.T, ctx context.Context, org, tenant, event, comp string) string {
+	t.Helper()
+	var digest string
+	require.NoError(t, w.pool.QueryRow(ctx, `
+		SELECT md5(to_jsonb(d)::text) FROM dimensional_components d
+		WHERE d.org_id = $1::uuid AND d.tenant_id = $2 AND d.event_id = $3 AND d.component_id = $4`,
+		org, tenant, event, comp).Scan(&digest))
+	return digest
 }
 
 func (w *acceptanceWorld) quantityText(t *testing.T, ctx context.Context, org, tenant, event, comp string) *string {
@@ -387,30 +414,55 @@ func (w *acceptanceWorld) exactCostSum(t *testing.T, ctx context.Context, org, t
 	return sum
 }
 
-// acceptanceOrgMoney snapshots every monetary read the fixture seeds:
-// request_logs rows, SpendToday, the wallet balance and its trail count.
+// acceptanceOrgMoney snapshots every monetary table the fixture seeds —
+// request_logs, the wallet and its transaction trail, each as a digest of
+// the complete rows (an edited amount, balance-after or request reference
+// changes the digest as surely as an added row) — plus SpendToday together
+// with the UTC day the reading belongs to.
 type acceptanceOrgMoney struct {
-	logs    string
-	spend   float64
-	balance int64
-	txCount int64
+	logs, wallets, trail string
+	spend                float64
+	spendDay             string
 }
 
 type acceptanceMoney struct{ a, b acceptanceOrgMoney }
+
+// digests keys the three table digests by table name.
+func (m acceptanceOrgMoney) digests() map[string]string {
+	return map[string]string{"request_logs": m.logs, "org_credits": m.wallets, "credit_transactions": m.trail}
+}
 
 func acceptanceMoneyOf(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *Store, org string) acceptanceOrgMoney {
 	t.Helper()
 	var m acceptanceOrgMoney
 	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT coalesce(string_agg(row_to_json(rl)::text, E'\n' ORDER BY rl.id), '')
-		FROM request_logs rl WHERE rl.org_id::text = $1`, org).Scan(&m.logs))
-	spend, err := store.SpendToday(ctx, org)
-	require.NoError(t, err)
-	m.spend = spend
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT (SELECT balance_cents FROM org_credits WHERE org_id = $1),
-		        (SELECT count(*) FROM credit_transactions WHERE org_id = $1)`, org).Scan(&m.balance, &m.txCount))
+		SELECT coalesce((SELECT string_agg(row_to_json(rl)::text, E'\n' ORDER BY rl.id)
+		                  FROM request_logs rl WHERE rl.org_id::text = $1), ''),
+		       coalesce((SELECT string_agg(row_to_json(w)::text, E'\n' ORDER BY w.org_id)
+		                  FROM org_credits w WHERE w.org_id = $1), ''),
+		       coalesce((SELECT string_agg(row_to_json(ct)::text, E'\n' ORDER BY ct.id)
+		                  FROM credit_transactions ct WHERE ct.org_id = $1), '')`, org).Scan(&m.logs, &m.wallets, &m.trail))
+	m.spend, m.spendDay = acceptanceSpendToday(t, ctx, store, org)
 	return m
+}
+
+// acceptanceSpendToday reads SpendToday together with the UTC day the value
+// belongs to. The reader takes "today" from the wall clock, so the day is
+// bracketed around the read and a sample straddling midnight is retaken:
+// the label provably names the window of the value it carries.
+func acceptanceSpendToday(t *testing.T, ctx context.Context, store *Store, org string) (float64, string) {
+	t.Helper()
+	const utcDay = "2006-01-02"
+	for range 3 {
+		opened := time.Now().UTC().Format(utcDay)
+		spend, err := store.SpendToday(ctx, org)
+		require.NoError(t, err)
+		if closed := time.Now().UTC().Format(utcDay); closed == opened {
+			return spend, closed
+		}
+	}
+	require.FailNow(t, "SpendToday sample straddled UTC midnight three times")
+	return 0, ""
 }
 
 func (w *acceptanceWorld) moneySnapshot(t *testing.T) acceptanceMoney {
@@ -429,15 +481,45 @@ func requireAcceptanceMoneyUnchanged(t *testing.T, before, after acceptanceMoney
 		before, after acceptanceOrgMoney
 	}{{"org A", before.a, after.a}, {"org B", before.b, after.b}} {
 		require.Equal(t, o.before.logs, o.after.logs, "%s request_logs rows must be untouched", o.name)
-		require.InDelta(t, o.before.spend, o.after.spend, 0, "%s SpendToday must be untouched", o.name)
-		require.Equal(t, o.before.balance, o.after.balance, "%s wallet balance must be untouched", o.name)
-		require.Equal(t, o.before.txCount, o.after.txCount, "%s credit trail must be untouched", o.name)
+		require.Equal(t, o.before.wallets, o.after.wallets, "%s wallet rows must be untouched", o.name)
+		require.Equal(t, o.before.trail, o.after.trail, "%s credit trail rows must be untouched", o.name)
+		requireSpendUnchanged(t, o.name, o.before, o.after)
 	}
+}
+
+// requireSpendUnchanged: SpendToday sums since the UTC midnight of the moment
+// it is read. Two samples from one day must match exactly. When the day rolled
+// over between them with no write — the row digests prove that — every row
+// predates the new window and the later reading is exactly zero.
+func requireSpendUnchanged(t *testing.T, name string, before, after acceptanceOrgMoney) {
+	t.Helper()
+	if before.spendDay == after.spendDay {
+		require.InDelta(t, before.spend, after.spend, 0, "%s SpendToday must be untouched", name)
+		return
+	}
+	require.Zero(t, after.spend, "%s SpendToday must read zero once the UTC day rolls over with no write", name)
 }
 
 func (w *acceptanceWorld) requireMoneyUnchanged(t *testing.T) {
 	t.Helper()
 	requireAcceptanceMoneyUnchanged(t, w.money, w.moneySnapshot(t))
+}
+
+// requireOracleDetectsEdit applies one raw in-place edit to org A's ledger
+// and checks that exactly the named table's digest moved.
+func requireOracleDetectsEdit(t *testing.T, w *acceptanceWorld, table, sql string) {
+	t.Helper()
+	before := w.moneySnapshot(t).a.digests()
+	_, err := w.pool.Exec(context.Background(), sql, w.orgA)
+	require.NoError(t, err)
+	after := w.moneySnapshot(t).a.digests()
+	for name := range before {
+		if name == table {
+			require.NotEqual(t, before[name], after[name], "the %s digest must move", table)
+			continue
+		}
+		require.Equal(t, before[name], after[name], "the %s digest must not move", name)
+	}
 }
 
 func (w *acceptanceWorld) requireQuantities(t *testing.T, ctx context.Context) {
@@ -454,6 +536,11 @@ func (w *acceptanceWorld) requireQuantities(t *testing.T, ctx context.Context) {
 	require.NotNil(t, upper)
 	require.Equal(t, "0.4", *lower)
 	require.Equal(t, "0.6", *upper)
+	// Each chain link owns its own quantity: a sum over the tenant cannot
+	// show which event carries which value.
+	require.Equal(t, "0.07", w.mustQuantity(t, ctx, w.orgA, primary, w.ids.event("1002"), w.ids.comp("cost.usd.chain")), "the chain's first link owns 0.07")
+	require.Equal(t, "0.075", w.mustQuantity(t, ctx, w.orgA, primary, w.ids.event("1003"), w.ids.comp("cost.usd.v2")), "the first correction owns 0.075")
+	require.Equal(t, "0.08", w.mustQuantity(t, ctx, w.orgA, primary, w.ids.event("1004"), w.ids.comp("cost.usd.v3")), "the second correction owns 0.08")
 	require.Equal(t, "0.345", w.exactCostSum(t, ctx, w.orgA, primary), "hand-counted: 0.02 + 0.10 + 0.07 + 0.075 + 0.08")
 }
 
@@ -476,7 +563,7 @@ func (w *acceptanceWorld) requireStoreReadsScoped(t *testing.T, ctx context.Cont
 	t.Helper()
 	primary, total, err := w.stand.store.ListDimensionalComponents(ctx, w.orgA, w.ids.tenant(), DimensionalComponentFilters{})
 	require.NoError(t, err)
-	require.EqualValues(t, 8, total)
+	require.EqualValues(t, 8, total, "the primary tenant's store read returns exactly its eight rows and never another tenant's")
 	require.Len(t, primary, 8)
 	for _, c := range primary {
 		require.Equal(t, w.ids.tenant(), c.TenantID, "no row of another tenant may appear in the primary tenant's read")
@@ -527,33 +614,123 @@ func (w *acceptanceWorld) assertConflictingReplayRefused(t *testing.T) {
 		"a conflicting replay must never rewrite the stored payload")
 	require.Equal(t, before, w.rowsDigest(t, ctx, w.orgA), "a conflicting replay never stores as an update")
 	var conflict *DimensionalReplayConflictError
-	require.Error(t, err)
+	require.Error(t, err, "a differing replay must be refused, never accepted as a dedup")
 	require.ErrorAs(t, err, &conflict)
 	require.Equal(t, "quantity", conflict.Field)
 	require.Equal(t, w.ids.event("1001"), conflict.EventID)
 	require.Equal(t, w.ids.comp("cost.usd"), conflict.ComponentID)
 }
 
-// deliverConcurrently runs one delivery from n workers at once and returns
-// the verdicts; assertions stay on the test goroutine.
-func (w *acceptanceWorld) deliverConcurrently(t *testing.T, ctx context.Context, batch []dimensions.Component, workers int) []error {
-	t.Helper()
-	verdicts := make(chan error, workers)
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			verdicts <- w.stand.store.StoreDimensionalComponents(ctx, w.orgA, batch)
-		}()
-	}
-	wg.Wait()
-	close(verdicts)
-	var out []error
-	for err := range verdicts {
-		out = append(out, err)
+// concurrentDelivery is one set of deliveries released together through a
+// start barrier; done carries one verdict per delivery.
+type concurrentDelivery struct{ done chan error }
+
+// repeatBatch clones one delivery n times for the concurrent cases.
+func repeatBatch(batch []dimensions.Component, n int) [][]dimensions.Component {
+	out := make([][]dimensions.Component, n)
+	for i := range out {
+		out[i] = batch
 	}
 	return out
+}
+
+// launchConcurrently parks one worker per batch at a start barrier and
+// releases them only once every worker is waiting, so no delivery can run
+// to completion ahead of the others; each store call is bounded by ctx.
+func (w *acceptanceWorld) launchConcurrently(ctx context.Context, batches [][]dimensions.Component) concurrentDelivery {
+	start, ready := make(chan struct{}), make(chan struct{}, len(batches))
+	d := concurrentDelivery{done: make(chan error, len(batches))}
+	for _, batch := range batches {
+		go func() {
+			ready <- struct{}{}
+			<-start
+			d.done <- w.stand.store.StoreDimensionalComponents(ctx, w.orgA, batch)
+		}()
+	}
+	for range batches {
+		<-ready
+	}
+	close(start)
+	return d
+}
+
+// verdicts drains every worker's verdict; a delivery that never returns
+// fails the case at the context deadline instead of hanging it.
+func (d concurrentDelivery) verdicts(t *testing.T, ctx context.Context) []error {
+	t.Helper()
+	out := make([]error, 0, cap(d.done))
+	for len(out) < cap(d.done) {
+		select {
+		case err := <-d.done:
+			out = append(out, err)
+		case <-ctx.Done():
+			require.FailNow(t, "a delivery never returned before the case deadline",
+				"%d of %d verdicts collected: %v", len(out), cap(d.done), ctx.Err())
+		}
+	}
+	return out
+}
+
+// heldAdmission is a first admission parked uncommitted on a dedicated
+// connection: invisible to every other snapshot until commit.
+type heldAdmission struct {
+	conn *pgxpool.Conn
+	pid  int32
+}
+
+// holdFirstAdmission runs the store's own INSERT for the batch inside an open
+// transaction, so the row that eventually commits is byte-identical to what
+// the store's first admission writes and every concurrent duplicate of the
+// identity must serialize on its key.
+func (w *acceptanceWorld) holdFirstAdmission(t *testing.T, ctx context.Context, org string, batch []dimensions.Component) heldAdmission {
+	t.Helper()
+	conn, err := w.pool.Acquire(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.WithoutCancel(ctx), "ROLLBACK")
+		conn.Release()
+	})
+	_, err = conn.Exec(ctx, "BEGIN")
+	require.NoError(t, err)
+	for _, c := range batch {
+		_, err = conn.Exec(ctx, dimensionalInsertSQL, dimensionalInsertArgs(org, dimensionalCarrierFromComponent(c))...)
+		require.NoError(t, err)
+	}
+	var pid int32
+	require.NoError(t, conn.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+	return heldAdmission{conn: conn, pid: pid}
+}
+
+func (h heldAdmission) commit(t *testing.T, ctx context.Context) {
+	t.Helper()
+	_, err := h.conn.Exec(ctx, "COMMIT")
+	require.NoError(t, err)
+}
+
+// queuedOnHolderSQL counts the backends waiting on the held transaction's own
+// transaction-id lock: the queue a duplicate INSERT ... ON CONFLICT joins
+// while the first admission is uncommitted.
+const queuedOnHolderSQL = `SELECT count(DISTINCT w.pid) FROM pg_locks w
+	WHERE w.locktype = 'transactionid' AND NOT w.granted
+	  AND w.transactionid = ANY (SELECT h.transactionid FROM pg_locks h
+	                              WHERE h.locktype = 'transactionid' AND h.granted AND h.pid = $1)`
+
+// requireQueuedOnHolder is the reach-proof that want deliveries reached the
+// identity INSERT and are serialized on the held admission — not a timed
+// guess: an independent connection polls pg_locks until the queue is that
+// long, and the case fails when the deadline passes first.
+func requireQueuedOnHolder(t *testing.T, ctx context.Context, pool *pgxpool.Pool, holderPID int32, want int) {
+	t.Helper()
+	deadline := time.Now().Add(acceptanceReachDeadline)
+	for {
+		var queued int64
+		require.NoError(t, pool.QueryRow(ctx, queuedOnHolderSQL, holderPID).Scan(&queued))
+		if queued >= int64(want) {
+			return
+		}
+		require.True(t, time.Now().Before(deadline), "only %d of %d deliveries queued on the held admission within %s", queued, want, acceptanceReachDeadline)
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // requireDuplicateState pins the tenant after the duplicate deliveries: one
@@ -570,7 +747,7 @@ func (w *acceptanceWorld) requireDuplicateState(t *testing.T) {
 func (w *acceptanceWorld) assertCrossTenantDenied(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	c := w.correction("2003", "usage.cost", "cost.usd.chain")
+	c := w.correction(t, "2003", "usage.cost", "cost.usd.chain", "0.09")
 	c.TenantID = w.ids.tenant2()
 	before := w.rowsDigest(t, ctx, w.orgA)
 	err := w.stand.store.StoreDimensionalComponents(ctx, w.orgA, []dimensions.Component{c})
@@ -594,13 +771,15 @@ func TestDimensionalAcceptance_FixedReproducerTwoOrgsExactAndIsolated(t *testing
 }
 
 func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
-	world := newAcceptanceWorld(t, acceptanceIDs{})
+	world := newMoneyAcceptanceWorld(t)
 	ctx := context.Background()
 	world.deliverAll(t)
 	rowsBefore := world.rowsDigest(t, ctx, world.orgA)
+	world.requireMoneyUnchanged(t)
 
 	world.assertExactReplayDedups(t)
 	world.assertConflictingReplayRefused(t)
+	world.requireMoneyUnchanged(t)
 
 	world.restart(t)
 
@@ -608,6 +787,7 @@ func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
 	world.assertConflictingReplayRefused(t)
 	world.requireStoreReadsScoped(t, ctx)
 	require.Equal(t, rowsBefore, world.rowsDigest(t, ctx, world.orgA), "no replay before or after the restart changed a row")
+	world.requireMoneyUnchanged(t)
 
 	// The stored binding, not a live re-resolution, defines lineage: the
 	// bound link still replays once a second row makes its bare reference
@@ -616,7 +796,7 @@ func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
 		world.ids.comp("cost.usd.chain"), "usage.cost", "USD", "0.11")
 	world.storeBatch(t, ctx, world.orgA, world.alpha[acceptanceChainStart+1:acceptanceChainStart+2])
 	world.requireLineage(t, ctx)
-	bare := world.correction("3002", "usage.cost", "cost.usd.chain")
+	bare := world.correction(t, "3002", "usage.cost", "cost.usd.chain", "0.09")
 	before := world.rowsDigest(t, ctx, world.orgA)
 	err := world.stand.store.StoreDimensionalComponents(ctx, world.orgA, []dimensions.Component{bare})
 	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "the refused bare correction changes nothing")
@@ -625,54 +805,56 @@ func TestDimensionalAcceptance_ReplayAndConflictAcrossRestart(t *testing.T) {
 	require.ErrorAs(t, err, &target)
 	require.Equal(t, CorrectionTargetAmbiguous, target.Reason)
 	require.EqualValues(t, 2, target.Matches)
+	world.requireMoneyUnchanged(t)
 }
 
-func TestDimensionalAcceptance_ConcurrentDuplicateDeliveryAndLostResponse(t *testing.T) {
-	world := newAcceptanceWorld(t, acceptanceIDs{})
-	ctx := context.Background()
+// Phase 1 proves concurrency rather than assuming it: the first admission is
+// held uncommitted while six duplicates are released through a start barrier,
+// and the reach-proof shows every one queued on the held transaction before
+// the commit. Phase 2 is the caller's side of a lost acknowledgement: the
+// store committed, the caller never learned it and redelivers after a
+// restart. No response-transport fault is injected; no service wires this
+// store yet.
+func TestDimensionalAcceptance_ConcurrentDuplicateDeliveryAndCommittedRedelivery(t *testing.T) {
+	world := newMoneyAcceptanceWorld(t)
+	ctx, cancel := context.WithTimeout(context.Background(), acceptanceDeadline)
+	defer cancel()
 	world.deliverAll(t)
 	fresh := world.freshDelivery(t, "0.44")
 
-	// Six workers deliver one identity at once.
-	for _, err := range world.deliverConcurrently(t, ctx, fresh, 6) {
-		require.NoError(t, err, "the losers must dedup through the identity skip, never error")
+	holder := world.holdFirstAdmission(t, ctx, world.orgA, fresh)
+	dupes := world.launchConcurrently(ctx, repeatBatch(fresh, acceptanceWorkers))
+	requireQueuedOnHolder(t, ctx, world.pool, holder.pid, acceptanceWorkers)
+	require.EqualValues(t, 8, dimensionalCount(t, ctx, world.pool, world.orgA, world.ids.tenant()),
+		"while the admission is held, nothing of it is visible")
+	holder.commit(t, ctx)
+	for _, err := range dupes.verdicts(t, ctx) {
+		require.NoError(t, err, "every queued duplicate must dedup through the identity skip, never error")
 	}
 	world.requireDuplicateState(t)
+	world.requireMoneyUnchanged(t)
 
-	// The acknowledgement never reached the caller: after a restart the
-	// caller redelivers the same payload, concurrently, to the new store.
 	world.restart(t)
-	for _, err := range world.deliverConcurrently(t, ctx, fresh, 6) {
+	for _, err := range world.launchConcurrently(ctx, repeatBatch(fresh, acceptanceWorkers)).verdicts(t, ctx) {
 		require.NoError(t, err, "a redelivered committed identity dedups")
 	}
 	world.requireDuplicateState(t)
+	world.requireMoneyUnchanged(t)
 
 	altered := world.freshDelivery(t, "0.45")
 	before := world.rowsDigest(t, ctx, world.orgA)
-	dedups, conflicts := world.deliverMixedConcurrently(t, ctx, fresh, altered, 3)
-	require.Equal(t, 3, dedups, "exactly the exact payloads dedup")
-	require.Equal(t, 3, conflicts, "exactly the altered payloads conflict")
+	mixed := world.launchConcurrently(ctx, append(repeatBatch(fresh, 3), repeatBatch(altered, 3)...))
+	requireMixedVerdicts(t, mixed.verdicts(t, ctx), 3)
 	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "neither verdict writes")
+	world.requireMoneyUnchanged(t)
 }
 
-// deliverMixedConcurrently runs n exact and n altered deliveries of one
-// identity at once and classifies the verdicts.
-func (w *acceptanceWorld) deliverMixedConcurrently(t *testing.T, ctx context.Context, exact, altered []dimensions.Component, n int) (dedups, conflicts int) {
+// requireMixedVerdicts pins the outcome of n exact and n altered deliveries
+// of one committed identity: exactly n dedups and n typed conflicts.
+func requireMixedVerdicts(t *testing.T, verdicts []error, n int) {
 	t.Helper()
-	verdicts := make(chan error, 2*n)
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		for _, batch := range [][]dimensions.Component{exact, altered} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				verdicts <- w.stand.store.StoreDimensionalComponents(ctx, w.orgA, batch)
-			}()
-		}
-	}
-	wg.Wait()
-	close(verdicts)
-	for err := range verdicts {
+	dedups, conflicts := 0, 0
+	for _, err := range verdicts {
 		if err == nil {
 			dedups++
 			continue
@@ -681,7 +863,8 @@ func (w *acceptanceWorld) deliverMixedConcurrently(t *testing.T, ctx context.Con
 		require.ErrorAs(t, err, &conflict, "a non-dedup verdict must be the typed conflict")
 		conflicts++
 	}
-	return dedups, conflicts
+	require.Equal(t, n, dedups, "exactly the exact payloads dedup")
+	require.Equal(t, n, conflicts, "exactly the altered payloads conflict")
 }
 
 func TestDimensionalAcceptance_CorrectionDenialsHaveZeroEffect(t *testing.T) {
@@ -691,7 +874,7 @@ func TestDimensionalAcceptance_CorrectionDenialsHaveZeroEffect(t *testing.T) {
 
 	for _, d := range acceptanceDenials {
 		t.Run(d.id, func(t *testing.T) {
-			c := world.correction(d.event, d.meter, d.corrects)
+			c := world.correction(t, d.event, d.meter, d.corrects, "0.09")
 			org := world.orgA
 			if d.orgB {
 				org = world.orgB
@@ -716,8 +899,39 @@ func TestDimensionalAcceptance_CorrectionDenialsHaveZeroEffect(t *testing.T) {
 	world.requireMoneyUnchanged(t)
 }
 
+// TestDimensionalAcceptance_ValidCorrectionAppendsAndPredecessorSurvives is
+// the positive control for the denials: a resolvable correction is admitted
+// as a NEW row bound to its predecessor's event, and the superseded row keeps
+// its exact payload — pinned row by row, because a quantity sum cannot show
+// which event owns which quantity. 0.345 + 0.09 = 0.435 by hand.
+func TestDimensionalAcceptance_ValidCorrectionAppendsAndPredecessorSurvives(t *testing.T) {
+	world := newMoneyAcceptanceWorld(t)
+	ctx := context.Background()
+	world.deliverAll(t)
+	primary, v3 := world.ids.tenant(), world.ids.comp("cost.usd.v3")
+	predecessor := world.rowDigest(t, ctx, world.orgA, primary, world.ids.event("1004"), v3)
+
+	v9 := world.correction(t, "3010", "usage.cost", "cost.usd.v3", "0.09")
+	world.storeBatch(t, ctx, world.orgA, []dimensions.Component{v9})
+
+	require.EqualValues(t, 9, dimensionalCount(t, ctx, world.pool, world.orgA, primary), "a valid correction appends exactly one row")
+	require.Equal(t, "0.435", world.exactCostSum(t, ctx, world.orgA, primary), "hand-counted: 0.02 + 0.10 + 0.07 + 0.075 + 0.08 + 0.09")
+	// Count and sum above hold for an in-place edit too; only the row-level
+	// pin below can tell an appended correction from a rewritten predecessor.
+	require.Equal(t, predecessor, world.rowDigest(t, ctx, world.orgA, primary, world.ids.event("1004"), v3), "the superseded row survives byte-for-byte")
+	require.Equal(t, "0.08", world.mustQuantity(t, ctx, world.orgA, primary, world.ids.event("1004"), v3), "the predecessor still owns its 0.08")
+	require.Equal(t, "0.09", world.mustQuantity(t, ctx, world.orgA, primary, world.ids.event("3010"), world.ids.comp("cost.usd.v9")), "the correction owns its own 0.09")
+	require.Equal(t, world.ids.event("1004"), world.mustBoundEvent(t, ctx, world.ids.comp("cost.usd.v9")), "the new link binds the predecessor's event")
+	world.requireLineage(t, ctx)
+
+	admitted := world.rowsDigest(t, ctx, world.orgA)
+	world.storeBatch(t, ctx, world.orgA, []dimensions.Component{v9})
+	require.Equal(t, admitted, world.rowsDigest(t, ctx, world.orgA), "the admitted correction replays as a dedup")
+	world.requireMoneyUnchanged(t)
+}
+
 func TestDimensionalAcceptance_LegacyUnboundCorrectionReplayFailsClosed(t *testing.T) {
-	world := newAcceptanceWorld(t, acceptanceIDs{})
+	world := newMoneyAcceptanceWorld(t)
 	ctx := context.Background()
 	world.deliverAll(t)
 	c1 := world.alpha[acceptanceChainStart+1 : acceptanceChainStart+2]
@@ -735,15 +949,33 @@ func TestDimensionalAcceptance_LegacyUnboundCorrectionReplayFailsClosed(t *testi
 	require.Equal(t, world.ids.comp("cost.usd.v2"), legacy.ComponentID)
 	require.Equal(t, world.ids.event("1003"), legacy.EventID)
 	require.Equal(t, world.ids.comp("cost.usd.chain"), legacy.CorrectsComponentID)
+	world.requireMoneyUnchanged(t)
 
 	// The successor's own binding is intact: its replay still dedups.
 	world.storeBatch(t, ctx, world.orgA, c2)
 	require.Equal(t, before, world.rowsDigest(t, ctx, world.orgA), "the bound successor's replay changes nothing")
+	world.requireMoneyUnchanged(t)
 
 	// Once the binding is recorded again the same replay deduplicates.
 	world.setBinding(t, ctx, world.ids.comp("cost.usd.v2"), ptrString(world.ids.event("1002")))
 	world.storeBatch(t, ctx, world.orgA, c1)
 	world.requireLineage(t, ctx)
+	world.requireMoneyUnchanged(t)
+}
+
+// TestDimensionalAcceptance_MoneyOracleDetectsInPlaceLedgerEdit keeps the
+// monetary oracle honest: an edit to an existing wallet, trail or request_log
+// row — invisible to a balance read or a row count — must move that table's
+// digest and only that one.
+func TestDimensionalAcceptance_MoneyOracleDetectsInPlaceLedgerEdit(t *testing.T) {
+	world := newMoneyAcceptanceWorld(t)
+
+	requireOracleDetectsEdit(t, world, "credit_transactions",
+		`UPDATE credit_transactions SET amount_cents = amount_cents - 1, balance_after = balance_after - 1, request_id = 'req-edited' WHERE org_id = $1`)
+	requireOracleDetectsEdit(t, world, "org_credits",
+		`UPDATE org_credits SET balance_cents = balance_cents + 1 WHERE org_id = $1`)
+	requireOracleDetectsEdit(t, world, "request_logs",
+		`UPDATE request_logs SET cost_in_usd = cost_in_usd + 1 WHERE org_id::text = $1`)
 }
 
 func TestDimensionalAcceptance_PermutedIdentifiersKeepOutcome(t *testing.T) {
