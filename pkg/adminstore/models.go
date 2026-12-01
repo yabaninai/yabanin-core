@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -85,20 +86,28 @@ func checkTierPool(pool []string) error {
 	return nil
 }
 
-// checkStorableTargets rejects a written target name holding a NUL byte
-// (what a JSON \u0000 decodes to). PostgreSQL text cannot represent it, so
-// the driver would fail the lock read's parameter with an encoding error —
-// not a client rejection; the check therefore runs before any SQL.
+// checkStorableTargets rejects a written target name PostgreSQL text cannot
+// hold: a NUL byte (what a JSON \u0000 decodes to) or a byte sequence that
+// is not UTF-8. The driver would otherwise fail the lock read's parameter
+// with an encoding error — not a client rejection; the check therefore runs
+// before any SQL.
 func checkStorableTargets(fallback *string, failover []string) error {
-	if fallback != nil && strings.ContainsRune(*fallback, 0) {
+	if fallback != nil && !storableName(*fallback) {
 		return chainError(ChainReasonInvalidTargets, "fallback_model", []string{*fallback})
 	}
 	for _, f := range failover {
-		if strings.ContainsRune(f, 0) {
+		if !storableName(f) {
 			return chainError(ChainReasonInvalidTargets, "failover_models", []string{f})
 		}
 	}
 	return nil
+}
+
+// storableName reports whether PostgreSQL text can hold the name. U+FFFD,
+// which the JSON decoder writes for undecodable bytes, is valid UTF-8 and
+// is left to registry membership.
+func storableName(name string) bool {
+	return utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }
 
 // chainTargetNames flattens the chain fields into the ordered hop list

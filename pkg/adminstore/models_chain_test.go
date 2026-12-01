@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	pgconn "github.com/jackc/pgx/v5/pgconn"
@@ -150,12 +151,13 @@ func (tx *chainTx) Query(_ context.Context, sql string, args ...interface{}) (pg
 	return &chainLockRows{rows: rows}, nil
 }
 
-// refuseUnstorable models the server's answer to a text parameter holding a
-// NUL byte, which PostgreSQL text cannot represent.
+// refuseUnstorable models the server's answer to a text parameter holding
+// a NUL byte or a sequence that is not UTF-8, neither of which PostgreSQL
+// text can represent.
 func refuseUnstorable(names []string) error {
 	for _, name := range names {
-		if strings.ContainsRune(name, 0) {
-			return errors.New(`ERROR: invalid byte sequence for encoding "UTF8": 0x00 (SQLSTATE 22021)`)
+		if strings.ContainsRune(name, 0) || !utf8.ValidString(name) {
+			return errors.New(`ERROR: invalid byte sequence for encoding "UTF8" (SQLSTATE 22021)`)
 		}
 	}
 	return nil
@@ -610,6 +612,50 @@ func TestUpdateModelWithParams_RejectsUnstorableTargetNames(t *testing.T) {
 			c.requireRefused(before)
 		})
 	}
+}
+
+// A target name that is not valid UTF-8 is refused before any SQL like a
+// NUL byte: PostgreSQL UTF8 text cannot hold it. The JSON decoder already
+// turns such bytes into U+FFFD, so only a direct Go caller can send one.
+func TestChainWrites_RejectNonUTF8TargetNames(t *testing.T) {
+	c := newChainTestStore(t, chainRegistry())
+	before := c.snapshot()
+	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
+		ModelName: "m-x", DisplayName: "X", Tier: "smart",
+		FallbackModel: strPtr("g\xffost"),
+	})
+	requireChainError(t, err, ChainReasonInvalidTargets, "fallback_model", "g\xffost")
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "an unstorable name is refused before the registry lock read")
+	c.requireRefused(before)
+
+	c = newChainTestStore(t, map[string]*memModel{
+		"m-x": {enabled: true, failover: []string{"b"}},
+		"b":   {enabled: true},
+	})
+	before = c.snapshot()
+	err = c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName:      "m-x",
+		FailoverModels: []string{"b", "m\xc3\x28"},
+	})
+	requireChainError(t, err, ChainReasonInvalidTargets, "failover_models", "m\xc3\x28")
+	assert.Empty(t, c.traceWith("FOR UPDATE"), "an unstorable name is refused before the registry lock read")
+	c.requireRefused(before)
+}
+
+// U+FFFD is what the JSON decoder writes for undecodable bytes: a
+// registered model named with it is a valid target, not an encoding error.
+func TestCreateModelWithParams_AcceptsReplacementCharacterTarget(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{"\uFFFD": {enabled: true}})
+	m, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
+		ModelName: "m-x", DisplayName: "X", Tier: "smart",
+		FallbackModel: strPtr("\uFFFD"),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, m)
+	c.requireCommitted()
+	stored := c.registry["m-x"]
+	require.NotNil(t, stored, "a valid chain must persist")
+	assert.Equal(t, "\uFFFD", *stored.fallback)
 }
 
 func TestUpdateModelWithParams_CycleNamesTheWrittenField(t *testing.T) {
