@@ -121,7 +121,7 @@ func TestMigrateRunProvisionsAppReadableViews_Raw_Integration(t *testing.T) {
 		require.NoError(t, rerr, "migrate generation %d", gen)
 		require.NotNil(t, res)
 		assert.Equal(t, probeHeadVersion(t), res.Version,
-			"generation %d: views are not migrations (the head moves for the numbered contract migrations, 0032–0035 today, never for views)", gen)
+			"generation %d: views are not migrations (the head moves for the numbered contract migrations, 0032–0036 today, never for views)", gen)
 	}
 
 	// Raw catalog truth: exactly the seven views exist after Run.

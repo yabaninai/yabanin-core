@@ -8,11 +8,11 @@ beside an existing binary does not change its embedded migration set.
 
 ## Current schema and numbering
 
-- Current embedded head: **0035** (`dimensional_components`). A successful
-  migration to this release records `version = 35` and `dirty = false`.
-- Next available migration number: **0036**.
-- The shipped set contains **34 up/down pairs**: `0001` through `0022`, then
-  `0024` through `0035`. Version **0023 is permanently reserved and unused**;
+- Current embedded head: **0036** (`dimensional_lineage`). A successful
+  migration to this release records `version = 36` and `dirty = false`.
+- Next available migration number: **0037**.
+- The shipped set contains **35 up/down pairs**: `0001` through `0022`, then
+  `0024` through `0036`. Version **0023 is permanently reserved and unused**;
   do not create a replacement file for it or renumber later migrations.
 - Files use the format `NNNN_name.up.sql` and `NNNN_name.down.sql`, with a
   four-digit version and a lowercase descriptive name. Each version has exactly
@@ -50,6 +50,7 @@ The later additions include:
 | `0033` | Removal of the superseded bare `client_session` conflict target (contract of `0032`) |
 | `0034` | Durable policy-decision identity: `invocation_id` on `policy_decisions` (legacy rows stay `''`, bound probes never match them) |
 | `0035` | Per-request dimensional cost-component storage (expand): org-scoped `dimensional_components` rows keyed by `(org_id, tenant_id, event_id, component_id)` with exact decimal text and (numeric true-second, integer fraction) instants — exact roundtrip and chronologically monotonic ordering for every contract-valid instant, wrap-corrected where bigint Unix seconds would alias (timestamptz would truncate sub-microsecond times); `request_logs` untouched |
+| `0036` | Lineage storage + lookup (expand): additive nullable `corrects_event_id` on `dimensional_components` — the resolved predecessor event bound at admission, backfilled only for single-candidate pair-compatible legacy references (ambiguous or pair-incompatible rows stay NULL and fail closed on replay) — plus non-unique btree `idx_dimensional_components_lineage` on `(org_id, tenant_id, component_id)` serving the CM-00-03 correction-lineage gate's candidate probes; deliberately non-unique so lineage ambiguity stays detectable |
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL
