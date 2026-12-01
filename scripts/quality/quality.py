@@ -307,14 +307,23 @@ def self_test_modules(tests_dir, gate):
     return modules
 
 
+class _SelfTestResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.passed_count = 0
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed_count += 1
+
+
 def _self_tests_passed(gate, result):
     if not result.wasSuccessful() or result.testsRun == 0:
         return False
     if gate == "self-selector" and result.skipped:
         print(f"self-tests {gate}: {len(result.skipped)} skipped test(s) rejected", file=sys.stderr)
         return False
-    skipped_cases = sum(1 for item, _ in result.skipped if isinstance(item, unittest.TestCase))
-    if result.testsRun - skipped_cases <= 0:
+    if result.passed_count <= 0:
         print(f"self-tests {gate}: all {result.testsRun} test(s) were skipped", file=sys.stderr)
         return False
     return True
@@ -335,7 +344,7 @@ def run_self_tests(root, gate, list_only=False):
         raise ValueError(f"self-tests {gate}: {error}") from error
     if not suite.countTestCases():
         raise ValueError(f"self-tests {gate}: no tests loaded")
-    result = unittest.TextTestRunner().run(suite)
+    result = unittest.TextTestRunner(resultclass=_SelfTestResult).run(suite)
     return 0 if _self_tests_passed(gate, result) else 1
 
 

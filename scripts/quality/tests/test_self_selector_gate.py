@@ -300,7 +300,13 @@ class RunnerTests(unittest.TestCase):
                 "    def setUpClass(cls): raise unittest.SkipTest('optional fixture')\n"
                 "    def test_unused(self): pass\n\n"
                 "class RunningClass(unittest.TestCase):\n"
-                "    def test_ok(self): pass\n")
+                "    def test_ok(self): pass\n"
+                "    def test_subtests(self):\n"
+                "        for i in (1, 2):\n"
+                "            with self.subTest(skip=i):\n"
+                "                self.skipTest('skipped subtest')\n"
+                "        with self.subTest(ok=True):\n"
+                "            self.assertTrue(True)\n")
             script = ("import importlib.util, pathlib, sys\n"
                       f"sys.path.insert(0, {str(ROOT / 'scripts/quality')!r})\n"
                       "spec = importlib.util.spec_from_file_location('quality', %r)\n"
