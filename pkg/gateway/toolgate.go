@@ -1122,10 +1122,8 @@ func (gw *gateway) builtinToolInvoke(w http.ResponseWriter, r *http.Request, org
 	}
 }
 
-// toolExecutor is the consumer-side surface of the built-in tool executor
-// (the guarded dispatch builtinToolInvoke calls). An executor handler may
-// return an error outside the typed ExecError and the invoke path handles
-// that shape, so the field must not narrow to *toolexec.Executor.
+// toolExecutor is the consumer-side surface of the guarded dispatch
+// builtinToolInvoke calls; a dispatch error need not be a *ExecError.
 type toolExecutor interface {
 	ExecuteGuarded(ctx context.Context, orgID, subject, tool string, params json.RawMessage) (*toolexec.Result, error)
 }
