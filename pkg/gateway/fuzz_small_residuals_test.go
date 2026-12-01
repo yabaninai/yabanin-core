@@ -23,18 +23,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/resolver"
+	"github.com/reireirei/yabanin/pkg/toolexec"
 )
 
 // FuzzSmallResiduals pins residual gateway behaviors hermetically; every
 // selector byte folds into one of the scenarios below.
 func FuzzSmallResiduals(f *testing.F) {
-	for sel := byte(0); sel <= 8; sel++ {
+	for sel := byte(0); sel <= 9; sel++ {
 		f.Add(sel, []byte("frozen-seed"))
 	}
 	f.Fuzz(func(t *testing.T, sel byte, body []byte) {
 		// scenario drives fixture construction and expectations; the raw
 		// sel only varies payload bytes.
-		switch scenario := sel % 9; scenario {
+		switch scenario := sel % 10; scenario {
 		case 0:
 			fuzzSmallResidualsUpstreamFP(t)
 		case 1:
@@ -49,6 +50,8 @@ func FuzzSmallResiduals(f *testing.F) {
 			fuzzSmallResidualsAddArmFailOpen(t, body)
 		case 8:
 			fuzzSmallResidualsRootArmFailOpen(t, body)
+		case 9:
+			fuzzSmallResidualsForeignToolError(t)
 		}
 	})
 }
@@ -592,4 +595,47 @@ func fuzzSmallResidualsRootArmFailOpen(t *testing.T, body []byte) {
 	if !bytes.Equal(out, original) {
 		t.Fatalf("root-arm marshal failure returned %q, want the original body %q byte-for-byte", out, original)
 	}
+}
+
+// fuzzSmallResidualsForeignExecutor stands in for the executor with a
+// failure outside the typed ExecError (no shipped tool returns one).
+type fuzzSmallResidualsForeignExecutor struct{}
+
+func (fuzzSmallResidualsForeignExecutor) ExecuteGuarded(context.Context, string, string, string, json.RawMessage) (*toolexec.Result, error) {
+	return nil, errors.New("fixture failure")
+}
+
+// fuzzSmallResidualsAssertBuiltinError checks the invoke error envelope at
+// its fixture-defined paths: HTTP status, error.type and error.message.
+func fuzzSmallResidualsAssertBuiltinError(t *testing.T, w *httptest.ResponseRecorder, status int, errType, message string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("builtin invoke: status %d body %q, want %d", w.Code, w.Body.String(), status)
+	}
+	var body struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("builtin invoke body is not JSON: %q", w.Body.String())
+	}
+	if body.Error.Type != errType || body.Error.Message != message {
+		t.Fatalf("builtin invoke error = type %q message %q, want type %q message %q", body.Error.Type, body.Error.Message, errType, message)
+	}
+}
+
+// fuzzSmallResidualsForeignToolError pins the invoke contract at the
+// executor boundary (builtinToolInvoke): unconfigured answers 503
+// unavailable; an error outside the typed ExecError is answered as
+// upstream (502) with the error's own text.
+func fuzzSmallResidualsForeignToolError(t *testing.T) {
+	t.Helper()
+	gw := &gateway{log: fuzzDiscardLogger()}
+	fuzzSmallResidualsAssertBuiltinError(t, fuzzBuiltinCall(t, gw, "org1", "time_now", `{}`),
+		http.StatusServiceUnavailable, "unavailable", "built-in tools are not configured")
+	gw.toolExec = fuzzSmallResidualsForeignExecutor{}
+	fuzzSmallResidualsAssertBuiltinError(t, fuzzBuiltinCall(t, gw, "org1", "time_now", `{}`),
+		http.StatusBadGateway, toolexec.ErrCodeUpstream, "fixture failure")
 }

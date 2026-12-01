@@ -1122,6 +1122,14 @@ func (gw *gateway) builtinToolInvoke(w http.ResponseWriter, r *http.Request, org
 	}
 }
 
+// toolExecutor is the consumer-side surface of the built-in tool executor
+// (the guarded dispatch builtinToolInvoke calls). An executor handler may
+// return an error outside the typed ExecError and the invoke path handles
+// that shape, so the field must not narrow to *toolexec.Executor.
+type toolExecutor interface {
+	ExecuteGuarded(ctx context.Context, orgID, subject, tool string, params json.RawMessage) (*toolexec.Result, error)
+}
+
 // builtinToolCatalog serves the built-in tool descriptors (agent-only —
 // same auth surface as the invoke route; mounted under /api/mcp/yabanin).
 func (gw *gateway) builtinToolCatalog(w http.ResponseWriter, r *http.Request) {

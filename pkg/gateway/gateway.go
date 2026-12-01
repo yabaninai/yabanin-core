@@ -1770,7 +1770,7 @@ type gatewayEgress struct {
 	// = allow-all, no behavior change) and the built-in server-side tool
 	// executor (web_fetch et al; nil without a DB pool).
 	toolPolicies *toolpolicy.Engine
-	toolExec     *toolexec.Executor
+	toolExec     toolExecutor
 
 	// MCP-04: resolves an agent-principal ID to its display name so the
 	// upstream MCP call carries X-Yabanin-Agent-Name. Returns "" when the
