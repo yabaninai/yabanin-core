@@ -26,15 +26,12 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolexec"
 )
 
-// FuzzSmallResiduals pins residual gateway behaviors hermetically; every
-// selector byte folds into one of the scenarios below.
+// FuzzSmallResiduals pins residual gateway behaviors hermetically.
 func FuzzSmallResiduals(f *testing.F) {
 	for sel := byte(0); sel <= 9; sel++ {
 		f.Add(sel, []byte("frozen-seed"))
 	}
 	f.Fuzz(func(t *testing.T, sel byte, body []byte) {
-		// scenario drives fixture construction and expectations; the raw
-		// sel only varies payload bytes.
 		switch scenario := sel % 10; scenario {
 		case 0:
 			fuzzSmallResidualsUpstreamFP(t)
@@ -91,9 +88,8 @@ func fuzzSmallResidualsWantRaw(t *testing.T, path string, got, want []byte) {
 }
 
 // fuzzSmallResidualsUpstreamFP pins the cache route fingerprint
-// (cache_upstream.go): expected values are fixed SHA-256 vectors over
-// provider, newline and the literal effective URL (first 16 bytes),
-// computed independently of the production digest helper.
+// (cache_upstream.go) against fixed vectors: SHA-256 over provider,
+// newline and the literal effective URL, first 16 bytes.
 func fuzzSmallResidualsUpstreamFP(t *testing.T) {
 	t.Helper()
 	gw := &gateway{cfg: config.Gateway{
@@ -503,10 +499,7 @@ func fuzzSmallResidualsStreamUsageFixture(scenario byte, model string, bad []byt
 }
 
 // fuzzSmallResidualsAssertStreamUsage checks the patched streaming body at
-// fixture-defined paths: include_usage is the literal true inside
-// stream_options and absent at the root, the model is unchanged, the
-// invalid-UTF-8 value stays at its own level, and pre-existing
-// stream_options keys survive alongside the flag.
+// exact map keys for each of the three fixture shapes.
 func fuzzSmallResidualsAssertStreamUsage(t *testing.T, out []byte, model string, bad []byte, scenario byte) {
 	t.Helper()
 	var root map[string]json.RawMessage
@@ -598,37 +591,50 @@ func (fuzzSmallResidualsForeignExecutor) ExecuteGuarded(context.Context, string,
 	return nil, errors.New("fixture failure")
 }
 
-// fuzzSmallResidualsAssertBuiltinError checks the invoke error envelope at
-// its fixture-defined paths: HTTP status, error.type and error.message.
+// fuzzSmallResidualsWantString decodes the JSON string at an exact map key
+// and compares its value. Map keys match case-sensitively (struct fields
+// do not), so the lowercase wire spelling is pinned as well.
+func fuzzSmallResidualsWantString(t *testing.T, path string, raw json.RawMessage, want string) {
+	t.Helper()
+	var got string
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("%s = %s, want the JSON string %q", path, raw, want)
+	}
+	if got != want {
+		t.Fatalf("%s = %q, want %q", path, got, want)
+	}
+}
+
+// fuzzSmallResidualsAssertBuiltinError checks status and the exact
+// error.type / error.message wire paths.
 func fuzzSmallResidualsAssertBuiltinError(t *testing.T, w *httptest.ResponseRecorder, status int, errType, message string) {
 	t.Helper()
 	if w.Code != status {
 		t.Fatalf("builtin invoke: status %d body %q, want %d", w.Code, w.Body.String(), status)
 	}
-	var body struct {
-		Error struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
+	var body map[string]json.RawMessage
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("builtin invoke body is not JSON: %q", w.Body.String())
 	}
-	if body.Error.Type != errType || body.Error.Message != message {
-		t.Fatalf("builtin invoke error = type %q message %q, want type %q message %q", body.Error.Type, body.Error.Message, errType, message)
+	var errObj map[string]json.RawMessage
+	if err := json.Unmarshal(body["error"], &errObj); err != nil {
+		t.Fatalf("builtin invoke body has no lowercase \"error\" object: %q", w.Body.String())
 	}
+	fuzzSmallResidualsWantString(t, "error.type", errObj["type"], errType)
+	fuzzSmallResidualsWantString(t, "error.message", errObj["message"], message)
 }
 
 // fuzzSmallResidualsForeignToolError pins the invoke contract at the
-// executor boundary (builtinToolInvoke): unconfigured answers 503
-// unavailable; an error outside the typed ExecError is answered as
-// upstream (502) with the error's own text.
+// executor boundary: nil answers unconfigured; a non-ExecError dispatch
+// error is answered as upstream with the error's own text.
 func fuzzSmallResidualsForeignToolError(t *testing.T) {
 	t.Helper()
 	gw := &gateway{log: fuzzDiscardLogger()}
 	fuzzSmallResidualsAssertBuiltinError(t, fuzzBuiltinCall(t, gw, "org1", "time_now", `{}`),
 		http.StatusServiceUnavailable, "unavailable", "built-in tools are not configured")
+	// The wire type is spelled literally on purpose: an expectation that
+	// shares the production constant cannot detect that constant changing.
 	gw.toolExec = fuzzSmallResidualsForeignExecutor{}
 	fuzzSmallResidualsAssertBuiltinError(t, fuzzBuiltinCall(t, gw, "org1", "time_now", `{}`),
-		http.StatusBadGateway, toolexec.ErrCodeUpstream, "fixture failure")
+		http.StatusBadGateway, "upstream", "fixture failure")
 }
