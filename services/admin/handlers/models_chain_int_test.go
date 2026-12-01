@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/pkg/encryption"
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -193,6 +194,18 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 		assert.Equal(t, http.StatusOK, w.Code, "updating a missing model keeps its historical no-op: %s", w.Body.String())
 		_, ok := readModelChainRow(t, pool, missing)
 		assert.False(t, ok, "an update of a missing model must not create it")
+	})
+
+	// The credential check that refuses an unstorable key preceded every
+	// update before chain validation existed; a missing model must not turn
+	// it into an acknowledged 200.
+	t.Run("update of a missing model with an unstorable key answers 500 and creates nothing", func(t *testing.T) {
+		restore := encryption.SetPlaintextPolicyForTest(func() bool { return false })
+		defer restore()
+		w := putModel(t, h, missing, fmt.Sprintf(`{"upstream_api_key":"sk-plain","fallback_model":%q}`, a))
+		assert.Equal(t, http.StatusInternalServerError, w.Code, "the credential refusal must not depend on the row: %s", w.Body.String())
+		_, ok := readModelChainRow(t, pool, missing)
+		assert.False(t, ok, "a refused update must not create the model")
 	})
 
 	t.Run("accepted update persists the chain", func(t *testing.T) {

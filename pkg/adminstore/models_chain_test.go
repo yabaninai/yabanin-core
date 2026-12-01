@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	pgconn "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/reireirei/yabanin/pkg/encryption"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -813,6 +814,55 @@ func TestUpdateModelWithParams_MissingRowWithValidTargetIsNoOp(t *testing.T) {
 	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
 		ModelName:     "m-x",
 		FallbackModel: strPtr("b"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, c.traceWith("UPDATE models_registry SET"), "a missing model has no row to update")
+	c.requireCommitted()
+	assert.Equal(t, before, c.snapshot())
+}
+
+// The credential checks preceded every UPDATE before chain validation
+// existed, so the missing-row no-op must not skip them: a key that cannot
+// be stored, or two conflicting key flags, is refused exactly as it is for
+// an existing row.
+func TestUpdateModelWithParams_MissingRowStillRunsCredentialChecks(t *testing.T) {
+	cases := []struct {
+		name    string
+		update  UpdateModelParams
+		wantErr string
+	}{
+		{"key that cannot be stored",
+			UpdateModelParams{UpstreamAPIKey: strPtr("sk-plain")},
+			"refusing to store provider API key as plaintext"},
+		{"conflicting key flags",
+			UpdateModelParams{ClearUpstreamKey: true, UpstreamAPIKey: strPtr("k")},
+			"clear_upstream_key and upstream_api_key are mutually exclusive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := encryption.SetPlaintextPolicyForTest(func() bool { return false })
+			defer restore()
+			c := newChainTestStore(t, map[string]*memModel{"b": {enabled: true}})
+			before := c.snapshot()
+			tc.update.ModelName, tc.update.FallbackModel = "m-x", strPtr("b")
+			err := c.s.UpdateModelWithParams(context.Background(), tc.update)
+			require.Error(t, err)
+			var cv *ChainValidationError
+			assert.False(t, errors.As(err, &cv), "the refusal is the credential error, not a chain rejection: %v", err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+			c.requireRefused(before)
+		})
+	}
+}
+
+// A storable key on the missing-row path changes nothing: it is prepared,
+// nothing is written and the call stays the historical no-op.
+func TestUpdateModelWithParams_MissingRowWithStorableKeyIsNoOp(t *testing.T) {
+	c := newChainTestStore(t, map[string]*memModel{"b": {enabled: true}})
+	c.s.enc = encryption.MustNew(encryption.EncodeKey())
+	before := c.snapshot()
+	err := c.s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName: "m-x", FallbackModel: strPtr("b"), UpstreamAPIKey: strPtr("sk-live"),
 	})
 	require.NoError(t, err)
 	assert.Empty(t, c.traceWith("UPDATE models_registry SET"), "a missing model has no row to update")

@@ -748,9 +748,9 @@ func verifyModelExists(ctx context.Context, q modelQuerier, name string) error {
 // The written chain fields are validated in the same transaction as the
 // UPDATE (see validateUpdateChain), so an invalid chain is refused with a
 // ChainValidationError before any write; retained fields of a legacy row
-// are not re-checked. An update that writes chain fields for a model absent
-// from the lock read runs no UPDATE: the statement's newer snapshot could
-// otherwise reach a row the validation never saw.
+// are not re-checked. A model absent from the lock read is not written (see
+// validateMergedChain), but its identity fields are still validated: the
+// credential refusal never depended on the row existing.
 func (s *Store) UpdateModelWithParams(ctx context.Context, p UpdateModelParams) error {
 	if s.db == nil {
 		return fmt.Errorf("database not available")
@@ -760,28 +760,42 @@ func (s *Store) UpdateModelWithParams(ctx context.Context, p UpdateModelParams) 
 		if err != nil {
 			return err
 		}
+		set, args, err := s.modelUpdateClauses(p)
+		if err != nil {
+			return err
+		}
 		if !writable {
 			return nil
 		}
-		return s.applyModelUpdate(ctx, tx, p)
+		return s.execModelUpdate(ctx, tx, p, set, args)
 	})
 }
 
-// applyModelUpdate runs one validated partial update inside tx.
-func (s *Store) applyModelUpdate(ctx context.Context, tx auditTx, p UpdateModelParams) error {
+// modelUpdateClauses builds the SET clause and positional arguments of an
+// update. Building the clause validates the identity fields and prepares
+// the key, which preceded every UPDATE before chain validation existed and
+// must therefore not depend on the row being there.
+func (s *Store) modelUpdateClauses(p UpdateModelParams) ([]string, []interface{}, error) {
 	var set []string
 	var args []interface{}
 	n := 1
 	if err := s.modelIdentityClauses(p, &set, &args, &n); err != nil {
-		return err
+		return nil, nil, err
 	}
 	modelRoutingClauses(p, &set, &args, &n)
+	return set, args, nil
+}
+
+// execModelUpdate runs one validated partial update inside tx.
+func (s *Store) execModelUpdate(ctx context.Context, tx auditTx, p UpdateModelParams, set []string, args []interface{}) error {
 	if len(set) == 0 {
 		return verifyModelExists(ctx, tx, p.ModelName)
 	}
 	set = append(set, "updated_at = now()")
 	args = append(args, p.ModelName)
-	query := fmt.Sprintf(`UPDATE models_registry SET %s WHERE model_name = $%d`, joinSetClauses(set), n)
+	// Every parameterized clause binds exactly one argument, so the model
+	// name is the first position after them.
+	query := fmt.Sprintf(`UPDATE models_registry SET %s WHERE model_name = $%d`, joinSetClauses(set), len(args))
 	if _, err := tx.Exec(ctx, query, args...); err != nil {
 		return fmt.Errorf("update model: %w", err)
 	}
