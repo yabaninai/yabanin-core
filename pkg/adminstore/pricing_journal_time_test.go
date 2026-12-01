@@ -262,7 +262,7 @@ func TestPricingEntry_UnrepresentableNamesTheAxis(t *testing.T) {
 // snapshot name the same row exactly, redacted or not.
 func TestPricingJournaled_SnapshotKeepsExactRowIDThroughRedaction(t *testing.T) {
 	const canary = "SYNTHETIC-CANARY-0123456789"
-	const id = 9007199254740993 // 2^53 + 1: no float64 holds it
+	const id = int64(9007199254740993) // 2^53 + 1: no float64 holds it
 	mutations := map[string]struct {
 		run   func(f *journalFixture) error
 		sides []int // journal arguments carrying a snapshot

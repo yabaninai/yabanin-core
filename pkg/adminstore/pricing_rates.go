@@ -212,8 +212,9 @@ func parsePricingDecimal(text string) (pricingDecimal, bool) {
 
 // pricingExponentLimit stands in for an exponent beyond any int. No
 // mantissa that fits in a request body offsets it, so the clamp changes
-// neither how the value compares against the column range nor its float64.
-const pricingExponentLimit = 1 << 40
+// neither how the value compares against the column range nor its float64;
+// it also fits the 32-bit int of every build target.
+const pricingExponentLimit = 1 << 30
 
 // pricingExponent parses the exponent of a decimal literal (the e is
 // already removed).
