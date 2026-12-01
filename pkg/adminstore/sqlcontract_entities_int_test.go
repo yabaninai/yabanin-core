@@ -601,8 +601,6 @@ func contractModelFullChainCreate(t *testing.T, store *Store, pool *pgxpool.Pool
 	})
 }
 
-// requireStoredChain reads the chain columns back through the pool and
-// fails the test unless they hold exactly the values the full create wrote.
 func requireStoredChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name, fallback, failover string, timeout int) {
 	t.Helper()
 	var gotFallback *string
@@ -618,7 +616,6 @@ func requireStoredChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool, n
 	assert.Equal(t, &timeout, gotTimeout, "stored upstream_timeout_ms")
 }
 
-// contractModelReads covers the single-row read (found + missing).
 func contractModelReads(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
 	contract(t, "GetModelByName/found", func(ctx context.Context) error {
@@ -640,7 +637,6 @@ func contractModelReads(t *testing.T, store *Store, fx *contractFixture) {
 	})
 }
 
-// contractModelList drives ListModels over the whole sort surface.
 func contractModelList(t *testing.T, store *Store) {
 	t.Helper()
 	models := 0
@@ -667,7 +663,6 @@ func contractModelList(t *testing.T, store *Store) {
 	}
 }
 
-// contractModelEnabledToggle covers UpdateModelEnabled on -m-c1.
 func contractModelEnabledToggle(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
 	contract(t, "UpdateModelEnabled", func(ctx context.Context) error {

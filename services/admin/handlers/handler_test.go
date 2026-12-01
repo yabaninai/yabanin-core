@@ -2966,9 +2966,8 @@ func TestModelWrites_NullListMember400(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newMockStore()
 			h, gate := newChainGateAdminH(store, "", false)
-			seeded := &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"}}
 			if tc.method == http.MethodPut {
-				store.models["model-1"] = seeded
+				store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"}}
 			}
 			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
@@ -2987,7 +2986,11 @@ func TestModelWrites_NullListMember400(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, seeded, row, "a rejected update must leave the row as it was")
+			// The mock mutates rows in place and GetModelByName returns that
+			// same pointer, so the seeded struct cannot be the oracle.
+			assert.Equal(t, "Old", row.DisplayName, "a rejected update must leave the row as it was")
+			assert.Equal(t, []string{"b"}, row.FailoverModels, "a rejected update must leave the row as it was")
+			assert.Empty(t, row.TierPool, "a rejected update must leave the row as it was")
 		})
 	}
 }

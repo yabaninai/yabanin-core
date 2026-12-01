@@ -416,7 +416,8 @@ func TestCreateModelWithParams_RejectsTierPoolOutsideVocabulary(t *testing.T) {
 }
 
 func TestCreateModelWithParams_RejectsEmptyFailoverMember(t *testing.T) {
-	// JSON null inside the list decodes to "": not a model, yet routeable.
+	// An empty member is not a model, yet the router resolves "" as the
+	// default candidate: it is not an inert entry.
 	c := newChainTestStore(t, map[string]*memModel{"m-1": {enabled: true}})
 	before := c.snapshot()
 	_, err := c.s.CreateModelWithParams(context.Background(), CreateModelParams{
