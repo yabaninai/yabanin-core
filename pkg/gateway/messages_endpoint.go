@@ -25,7 +25,7 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		Model string `json:"model"`
 	}
 	if json.Unmarshal(body, &probe) == nil {
-		// RT-06: probe resolution runs under the request context. A registry
+		// Probe resolution runs under the request context. A registry
 		// outage degrades to the adapted path, where admission re-resolves
 		// the candidate and surfaces 503 — the probe never fabricates data.
 		if info, resErr := gw.resolveModelInfo(r.Context(), probe.Model); resErr == nil && info.Provider == "anthropic" {
@@ -52,7 +52,7 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAnthropicFormat(w http.ResponseWriter, status int, ferr *apiformat.FormatError) {
-	// Only predeclared strings reach Marshal here, so it cannot fail.
+	// A fresh acyclic map of built-in strings cannot fail to marshal.
 	raw, _ := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"message": ferr.Message,
@@ -65,7 +65,7 @@ func writeAnthropicFormat(w http.ResponseWriter, status int, ferr *apiformat.For
 }
 
 func writeAnthropicStatus(w http.ResponseWriter, status int, message string) {
-	// Only predeclared strings reach Marshal here, so it cannot fail.
+	// A fresh acyclic map of built-in strings cannot fail to marshal.
 	raw, _ := json.Marshal(map[string]any{
 		"error": map[string]string{"message": message, "type": "invalid_request_error"},
 	})

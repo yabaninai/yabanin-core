@@ -68,7 +68,7 @@ type fuzzAncillaryErrReader struct{}
 func (fuzzAncillaryErrReader) Read([]byte) (int, error) { return 0, errAncillaryBodyDown }
 
 // ancillaryAnthropicStub resolves the Anthropic native model against a
-// chosen upstream; an empty credential falls back to the gateway key.
+// chosen upstream and its per-model key.
 func ancillaryAnthropicStub(upstreamURL, apiKey string) stubModelResolver {
 	return stubModelResolver{
 		"claude-3-5-sonnet": {
@@ -81,12 +81,12 @@ func ancillaryAnthropicStub(upstreamURL, apiKey string) stubModelResolver {
 	}
 }
 
-// ancillaryRelay is the loopback upstream's latest request, with the
-// credential it presented.
+// ancillaryRelay is the loopback upstream's latest request, with every
+// credential line it presented.
 type ancillaryRelay struct {
-	path   string
-	body   string
-	apiKey string
+	path    string
+	body    string
+	apiKeys []string
 }
 
 // ancillaryUpstream is the shared loopback upstream. It keeps a monotonic
@@ -99,9 +99,9 @@ type ancillaryUpstream struct {
 	last     ancillaryRelay
 }
 
-func (u *ancillaryUpstream) record(path, body, apiKey string) {
+func (u *ancillaryUpstream) record(path, body string, apiKeys []string) {
 	u.mu.Lock()
-	u.last = ancillaryRelay{path: path, body: body, apiKey: apiKey}
+	u.last = ancillaryRelay{path: path, body: body, apiKeys: apiKeys}
 	u.mu.Unlock()
 	u.arrivals.Add(1)
 }
@@ -125,22 +125,31 @@ func ancillaryNoRelaySince(t *testing.T, up *ancillaryUpstream, before int64) {
 	require.Equal(t, before, up.count(), "expected no new upstream relay")
 }
 
-// ancillaryWire is the dispatch contract of the loopback upstream. Dispatch
-// reads parsed JSON fields, so payload bytes embedded as JSON strings can
-// never flip the fixture branch.
+// ancillaryWire is the loopback upstream's dispatch contract.
 type ancillaryWire struct {
 	Stream    bool `json:"stream"`
 	FuzzError bool `json:"yb_fuzz_error"`
 	FuzzNoCT  bool `json:"yb_fuzz_noct"`
 }
 
+// ancillaryDecodeWire accepts a relay only when it is a JSON object: JSON
+// null decodes into a zero ancillaryWire without error, and a zero dispatch
+// would be served as a legitimate request.
+func ancillaryDecodeWire(raw []byte, wire *ancillaryWire) bool {
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(raw, &probe) != nil || probe == nil {
+		return false
+	}
+	return json.Unmarshal(raw, wire) == nil
+}
+
 func (u *ancillaryUpstream) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
-		u.record(r.URL.Path, string(raw), r.Header.Get("X-Api-Key"))
+		u.record(r.URL.Path, string(raw), r.Header.Values("X-Api-Key"))
 		var wire ancillaryWire
-		if err != nil || json.Unmarshal(raw, &wire) != nil {
-			ancillaryReject(w) // an unreadable relay is a fixture contract failure
+		if err != nil || !ancillaryDecodeWire(raw, &wire) {
+			ancillaryReject(w) // an unreadable or non-object relay is a fixture contract failure
 			return
 		}
 		ancillaryServeUpstream(w, r.URL.Path, wire)
@@ -242,7 +251,7 @@ func ancillaryPost(t *testing.T, gw *gateway, path, body string, headers map[str
 func ancillaryPostCtx(t *testing.T, gw *gateway, ctx context.Context, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Authorization", "Bearer "+ancillaryClientKey)
 	req.Header.Set("Content-Type", "application/json")
 	for key, value := range headers {
 		req.Header.Set(key, value)
@@ -254,7 +263,6 @@ func ancillaryPostCtx(t *testing.T, gw *gateway, ctx context.Context, path, body
 	return rec
 }
 
-// ancillaryQuote embeds the fuzzed payload as one JSON string value.
 func ancillaryQuote(payload []byte) string {
 	encoded, err := json.Marshal(string(payload)) // a string cannot fail to marshal
 	if err != nil {
@@ -263,8 +271,7 @@ func ancillaryQuote(payload []byte) string {
 	return string(encoded)
 }
 
-// Canonical request bodies; the fuzzed payload rides inside as one quoted
-// JSON string value.
+// Canonical request bodies.
 func ancillaryCountBody(q string) string {
 	return fmt.Sprintf(`{"model":"claude-3-5-sonnet","messages":[{"role":"user","content":%s}],"yb_fuzz":%s}`, q, q)
 }
@@ -307,9 +314,8 @@ func ancillaryPrefixedBody(q string) string {
 	return fmt.Sprintf(`{"type":"error","error":{"type":"rate_limit_error","message":%s}}`, q)
 }
 
-// FuzzMessagesAncillaryContract drives one ancillaryScenarios entry with
-// the payload embedded as a quoted JSON string; unknown scenario strings
-// drive the canonical fallback set.
+// FuzzMessagesAncillaryContract drives one ancillaryScenarios entry; unknown
+// scenario strings drive the canonical fallback set.
 func FuzzMessagesAncillaryContract(f *testing.F) {
 	up := &ancillaryUpstream{}
 	server := httptest.NewServer(up.handler())
@@ -420,32 +426,39 @@ func ancillaryFallbackDrive(t *testing.T, upstreamURL string, up *ancillaryUpstr
 
 // Passthrough: admitted, anthropic provider, relayed verbatim with the model
 // rewritten to the registry name and the upstream content type preserved.
-// The credential reaches the upstream: the per-model key when set, the
-// gateway key otherwise.
 func ancillaryCountPassthrough(t *testing.T, upstreamURL string, up *ancillaryUpstream, q string, _ []byte) {
 	t.Helper()
-	ancillaryCountRelay(t, upstreamURL, up, ancillaryCountBody(q), "upstream-key")
+	ancillaryCountRelay(t, upstreamURL, up, ancillaryCountBody(q), "model-key")
 }
 
-// Same relay with an empty per-model key: the gateway key is used instead.
+// Same relay with an empty per-model key.
 func ancillaryCountNoUpstreamKey(t *testing.T, upstreamURL string, up *ancillaryUpstream, q string, _ []byte) {
 	t.Helper()
 	ancillaryCountRelay(t, upstreamURL, up, ancillaryCountBody(q), "")
 }
 
-// ancillaryExpectedKey is the credential the relay must present: the
-// per-model key, or the gateway key when the model row carries none.
-func ancillaryExpectedKey(apiKey string) string {
-	if apiKey == "" {
-		return "test-key"
+// The accepted bearer, the gateway's upstream key and the per-model key are
+// three different values, so a relay of the caller's token, or of the wrong
+// gateway key, cannot satisfy the credential assertion.
+const (
+	ancillaryGatewayKey = "gateway-key"
+	ancillaryClientKey  = "test-key"
+)
+
+// ancillaryExpectedKey is the single credential the relay must present: the
+// per-model key, or the gateway's upstream key when the model row carries none.
+func ancillaryExpectedKey(modelKey string) string {
+	if modelKey == "" {
+		return ancillaryGatewayKey
 	}
-	return apiKey
+	return modelKey
 }
 
-func ancillaryCountRelay(t *testing.T, upstreamURL string, up *ancillaryUpstream, body, apiKey string) {
+func ancillaryCountRelay(t *testing.T, upstreamURL string, up *ancillaryUpstream, body, modelKey string) {
 	t.Helper()
 	gw := responsesTestGateway(t, upstreamURL)
-	gw.res = ancillaryAnthropicStub(upstreamURL, apiKey)
+	gw.cfg.APIKey = ancillaryGatewayKey // the auth middleware keeps its copy of the accepted bearer
+	gw.res = ancillaryAnthropicStub(upstreamURL, modelKey)
 	before := up.count()
 	rec := ancillaryPost(t, gw, "/v1/messages/count_tokens", body, nil)
 	require.Equal(t, http.StatusOK, rec.Code, "body %s", rec.Body.String())
@@ -454,7 +467,7 @@ func ancillaryCountRelay(t *testing.T, upstreamURL string, up *ancillaryUpstream
 	require.Equal(t, "application/json", rec.Result().Header.Get("Content-Type"))
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/messages/count_tokens", relay.path)
-	require.Equal(t, ancillaryExpectedKey(apiKey), relay.apiKey)
+	require.Equal(t, []string{ancillaryExpectedKey(modelKey)}, relay.apiKeys, "exactly one credential line is expected")
 	ancillaryRequireRewritten(t, body, relay.body)
 }
 
@@ -640,7 +653,7 @@ func ancillaryCountReadError(t *testing.T, upstreamURL string, up *ancillaryUpst
 	gw := responsesTestGateway(t, upstreamURL)
 	before := up.count()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages/count_tokens", fuzzAncillaryErrReader{})
-	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Authorization", "Bearer "+ancillaryClientKey)
 	rec := httptest.NewRecorder()
 	router := chi.NewRouter()
 	gw.routes(router)
@@ -717,7 +730,7 @@ func ancillaryMessagesNative(t *testing.T, upstreamURL string, up *ancillaryUpst
 	require.Equal(t, ancillaryMessageJSON, rec.Body.String())
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/messages", relay.path)
-	require.Equal(t, "upstream-key", relay.apiKey)
+	require.Equal(t, []string{"upstream-key"}, relay.apiKeys)
 	ancillaryRequireRewritten(t, body, relay.body)
 }
 
@@ -755,7 +768,7 @@ func ancillaryMessagesReadError(t *testing.T, upstreamURL string, up *ancillaryU
 	gw := responsesTestGateway(t, upstreamURL)
 	before := up.count()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", fuzzAncillaryErrReader{})
-	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Authorization", "Bearer "+ancillaryClientKey)
 	rec := httptest.NewRecorder()
 	router := chi.NewRouter()
 	gw.routes(router)
@@ -843,7 +856,7 @@ func ancillaryResponsesReadError(t *testing.T, upstreamURL string, up *ancillary
 	gw := responsesTestGateway(t, upstreamURL)
 	before := up.count()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", fuzzAncillaryErrReader{})
-	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Authorization", "Bearer "+ancillaryClientKey)
 	rec := httptest.NewRecorder()
 	router := chi.NewRouter()
 	gw.routes(router)
@@ -898,9 +911,8 @@ func ancillaryWantNativeFalse(t *testing.T, upstreamURL string, _ *ancillaryUpst
 	require.False(t, gw.wantResponsesNative(req, []byte(`{"model":"m"}`)))
 }
 
-// ancillaryServeEnvelope drives the real error envelope with a synthetic
-// downstream handler to pin the envelope state machine. rec accepts any
-// ResponseRecorder-compatible writer, including the flush spy.
+// ancillaryServeEnvelope runs the real error envelope around a synthetic
+// downstream handler.
 func ancillaryServeEnvelope(t *testing.T, rec http.ResponseWriter, next http.HandlerFunc, body string) {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(body))
@@ -945,6 +957,12 @@ func ancillaryEnvelopeCreated(t *testing.T, _ string, _ *ancillaryUpstream, _ st
 	require.Equal(t, body, rec.Body.String())
 }
 
+// ancillaryConvertedError is the Anthropic error document a held 400
+// converts to: the message is relayed and the type is remapped.
+func ancillaryConvertedError(encodedMessage string) string {
+	return `{"type":"error","error":{"type":"invalid_request_error","message":` + encodedMessage + `}}`
+}
+
 // A held error is buffered: no Flush may reach the underlying writer before
 // finish converts the OpenAI body into the Anthropic error document.
 func ancillaryEnvelopeFlushHold(t *testing.T, _ string, _ *ancillaryUpstream, q string, _ []byte) {
@@ -955,6 +973,7 @@ func ancillaryEnvelopeFlushHold(t *testing.T, _ string, _ *ancillaryUpstream, q 
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(body))
 		w.(http.Flusher).Flush()
+		require.Empty(t, spy.Body.String(), "no raw byte may reach the underlying writer while the error is held")
 	}, body)
 	require.Equal(t, http.StatusBadRequest, spy.Code)
 	require.Contains(t, spy.Body.String(), `"type":"error"`)
@@ -962,6 +981,7 @@ func ancillaryEnvelopeFlushHold(t *testing.T, _ string, _ *ancillaryUpstream, q 
 	require.Equal(t, "application/json", spy.Result().Header.Get("Content-Type"))
 	require.False(t, spy.Flushed, "a held error must not flush to the client")
 	require.Empty(t, spy.flushes, "no flush may reach the underlying writer during hold")
+	require.Equal(t, ancillaryConvertedError(q), spy.Body.String(), "exactly one complete converted document is written")
 }
 
 // Flush on a passing-through stream reaches the client writer.
