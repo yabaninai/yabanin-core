@@ -173,10 +173,8 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 	return rollup, nil
 }
 
-// tokenProvenance cites the request log behind the tokens line.
 const tokenProvenance = "internal:request_logs"
 
-// tokenWindowTotals is the token and row accounting of one window.
 type tokenWindowTotals struct {
 	// provider and estimated are the summed tokens by usage_source.
 	provider, estimated int64
@@ -187,7 +185,6 @@ type tokenWindowTotals struct {
 	requests int64
 }
 
-// measured is the summed token count of every usage-bearing row.
 func (w tokenWindowTotals) measured() int64 {
 	return w.provider + w.estimated
 }

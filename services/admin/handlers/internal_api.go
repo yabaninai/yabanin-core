@@ -84,8 +84,9 @@ func (h *AdminHandlers) internalSavingsReport() http.HandlerFunc {
 // Read-only service path mirroring the dashboard CostAnalyticsHandler, but
 // stateless (X-Admin-Key) for machine callers such as the MCP bridge; org_id
 // is mandatory so a leaked service key never yields a cross-org view. The
-// window is the dashboard's — at most 366 days, computed in UTC — so both
-// surfaces report the same rows for the same request.
+// window policy is the dashboard's — at most 366 days, computed in UTC — so
+// the same `days` yields the same rule on both surfaces; each request
+// samples the clock on its own.
 func (h *AdminHandlers) internalCostReport() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.requireStore(w, r) {

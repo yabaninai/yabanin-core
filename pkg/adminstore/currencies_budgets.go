@@ -83,7 +83,7 @@ func capStatus(used, limit float64) string {
 }
 
 // budgetStatusNow is the clock the caps status reads. One read pins the
-// advertised window and every cap in the payload to the same month.
+// advertised window and the caps measured over it to the same month.
 var budgetStatusNow = time.Now
 
 // GetBudgetCapsStatus builds the Policies workspace caps payload. The

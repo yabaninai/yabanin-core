@@ -18,10 +18,10 @@ landing exactly on `to` belongs to the next window, never to both, so two
 adjacent windows sum to the unsplit result for each additive quantity that is
 a number in both windows: the request count, tokens, credits spent, recorded
 cost, what-if cost and estimated CO₂e grams (the last only while both reads
-see the same factors). Any of them can be unknown in one window — CO₂e
-without a factor, cost without pricing coverage, tokens without recorded
-usage — and an unknown amount is never a number to add; each window carries
-its own coverage notices.
+see the same factors). The request count is always a number. An amount can
+be unknown in one window — CO₂e without a factor, cost without pricing
+coverage, tokens without recorded usage — and an unknown amount is never a
+number to add; each window carries its own coverage notices.
 
 The same convention applies to the cost report behind the dashboard
 (`GET /api/analytics/{org_id}/cost`, which takes `days`, up to 366, instead
@@ -39,10 +39,10 @@ rounded up to the next microsecond before the comparison, so it never drops
 rows that lie strictly before it. RFC3339 allows more than nine fractional
 digits; such a bound is valid, its digits count for the 366-day and future
 checks, and the response's `window` shows it rounded up to the next
-nanosecond, the closest instant a timestamp can hold, which selects the same
-rows. Replaying the echoed `window` therefore reads the same rows, except
-for a request whose UTC year falls outside 0000–9999: it is echoed in a form
-the endpoint does not accept back.
+nanosecond, the first instant a timestamp can hold at or above it, which
+selects the same rows. Replaying the echoed `window` therefore reads the same
+rows, except for a request whose UTC year falls outside 0000–9999: it is
+echoed in a form the endpoint does not accept back.
 
 ## What each quantity means
 

@@ -425,6 +425,26 @@ func TestSpendWindow_SubMicrosecondEndKeepsRowsBeforeIt(t *testing.T) {
 	}
 }
 
+// TestSpendWindow_NanosecondAboveGridSelectsTheNextCell: a bound one
+// nanosecond above a grid point is what the units-spend parser hands the
+// store for digits past the nanosecond. It stands for an exact instant
+// inside the next cell, so the row on the grid point is on the far side of
+// the bound and the row one microsecond up is on the near side.
+func TestSpendWindow_NanosecondAboveGridSelectsTheNextCell(t *testing.T) {
+	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	from := base.Add(time.Nanosecond)
+	to := base.Add(time.Hour).Add(time.Nanosecond)
+	cases := []gridCase{
+		{"row on the grid point under the start is outside", base, false},
+		{"row one microsecond above the start is inside", base.Add(time.Microsecond), true},
+		{"row on the grid point under the end is inside", base.Add(time.Hour), true},
+		{"row one microsecond above the end is outside", base.Add(time.Hour).Add(time.Microsecond), false},
+	}
+	for name, calls := range windowedReads(t, from, to) {
+		requireWireWindow(t, name, calls, cases)
+	}
+}
+
 // TestSpendWindow_RepresentableEndExcludesItsRow: an end that is storable is
 // exclusive, and the row exactly on it belongs to the next window.
 func TestSpendWindow_RepresentableEndExcludesItsRow(t *testing.T) {

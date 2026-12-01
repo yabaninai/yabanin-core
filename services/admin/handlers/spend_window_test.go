@@ -106,7 +106,7 @@ func TestParseSpendWindow_Bounds(t *testing.T) {
 	t.Run("a tenth of a nanosecond on the start keeps the span within 366 days", func(t *testing.T) {
 		gotFrom, _, err := parseSpendWindow("2020-01-01T00:00:00.0000000001Z", "2021-01-01T00:00:00Z")
 		require.NoError(t, err, "a window shorter than the limit by any fraction is valid")
-		requireInsideGridCell(t, "from", gotFrom, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+		requireNanosecondAbove(t, "from", gotFrom, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
 	})
 
 	t.Run("trailing zero padding keeps the instant", func(t *testing.T) {
@@ -116,15 +116,16 @@ func TestParseSpendWindow_Bounds(t *testing.T) {
 	})
 }
 
-// requireInsideGridCell asserts that a bound which carried digits past the
-// nanosecond lies strictly after the nanosecond instant and no later than
-// the next microsecond. The store rounds a bound up onto the microsecond
-// grid, so this is the cell of the exact instant, and a row stored at the
-// nanosecond instant falls on the side the exact instant puts it.
-func requireInsideGridCell(t *testing.T, name string, got, ns time.Time) {
+// requireNanosecondAbove asserts that a bound which carried digits past the
+// nanosecond is exactly one nanosecond above the nanosecond instant: the
+// nearest representable instant on the exact instant's side. The store takes
+// that bound up to the next microsecond, which is also the exact instant's
+// cell, so a row on the nanosecond instant falls on the far side and a row
+// one microsecond up on the near side. A looser cell check would admit a
+// bound in the following cell.
+func requireNanosecondAbove(t *testing.T, name string, got, ns time.Time) {
 	t.Helper()
-	assert.True(t, got.After(ns), "%s %s must be later than the nanosecond instant %s", name, got, ns)
-	assert.False(t, got.After(ns.Add(time.Microsecond)), "%s %s must not pass the microsecond after %s", name, got, ns)
+	assert.True(t, got.Equal(ns.Add(time.Nanosecond)), "%s %s must be exactly one nanosecond above %s", name, got, ns)
 }
 
 // TestParseSpendWindow_SubNanosecondDigits: RFC3339 admits more than nine
@@ -137,16 +138,16 @@ func TestParseSpendWindow_SubNanosecondDigits(t *testing.T) {
 		gotFrom, gotTo, err := parseSpendWindow(
 			"2024-02-01T12:00:00.0000010001Z", "2024-02-01T13:00:00.0000010001Z")
 		require.NoError(t, err, "a valid RFC3339 window must not be refused for its precision")
-		requireInsideGridCell(t, "from", gotFrom, time.Date(2024, 2, 1, 12, 0, 0, 1000, time.UTC))
-		requireInsideGridCell(t, "to", gotTo, time.Date(2024, 2, 1, 13, 0, 0, 1000, time.UTC))
+		requireNanosecondAbove(t, "from", gotFrom, time.Date(2024, 2, 1, 12, 0, 0, 1000, time.UTC))
+		requireNanosecondAbove(t, "to", gotTo, time.Date(2024, 2, 1, 13, 0, 0, 1000, time.UTC))
 	})
 
 	t.Run("digits past the nanosecond on an off-grid bound are kept", func(t *testing.T) {
 		gotFrom, gotTo, err := parseSpendWindow(
 			"2024-02-01T12:00:00.0000015001Z", "2024-02-01T13:00:00.0000015001Z")
 		require.NoError(t, err)
-		requireInsideGridCell(t, "from", gotFrom, time.Date(2024, 2, 1, 12, 0, 0, 1500, time.UTC))
-		requireInsideGridCell(t, "to", gotTo, time.Date(2024, 2, 1, 13, 0, 0, 1500, time.UTC))
+		requireNanosecondAbove(t, "from", gotFrom, time.Date(2024, 2, 1, 12, 0, 0, 1500, time.UTC))
+		requireNanosecondAbove(t, "to", gotTo, time.Date(2024, 2, 1, 13, 0, 0, 1500, time.UTC))
 	})
 
 	// The limit is compared on the exact instants: the same digits on both
