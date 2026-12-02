@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -339,7 +339,7 @@ type acceptanceWorld struct {
 	stand   *acceptanceStand
 	reopen  func(t *testing.T) *acceptanceStand
 	appRole bool
-	rng     *rand.Rand
+	order   []int // enumerated delivery order of the independent admissions; nil unless permuted
 	money   acceptanceMoney
 }
 
@@ -393,14 +393,61 @@ func newAppRoleAcceptanceWorld(t *testing.T) *acceptanceWorld {
 	return world
 }
 
+// acceptanceFactorials[i] is i! for unranking the independent admissions.
+var acceptanceFactorials = [...]int64{1, 1, 2, 6, 24, 120}
+
+// acceptanceSuffix renders the seed's 64 bits, two's complement included, as
+// the identifier suffix without leaving int64: every bit takes part, so no
+// two seeds share an identity.
+func acceptanceSuffix(seed int64) string {
+	high, low := seed>>32, seed&(1<<32-1)
+	if high < 0 {
+		high += 1 << 32
+	}
+	return fmt.Sprintf("p%08x%08x", high, low)
+}
+
+// acceptanceHostsSwapped reports which organization hosts the primary tenant
+// for a seed: bit 16, above every bit the delivery rank consumes, so the host
+// choice never reduces to the seed's parity.
+func acceptanceHostsSwapped(seed int64) bool {
+	return seed>>16&1 == 1
+}
+
+// acceptanceOrder unranks the delivery order of the n independent admissions:
+// the factorial-number-system digits of the seed modulo n! select each next
+// row, so every rank is one distinct ordering and no random source exists.
+func acceptanceOrder(seed int64, n int) []int {
+	available := make([]int, n)
+	for i := range available {
+		available[i] = i
+	}
+	rank := seed % acceptanceFactorials[n]
+	if rank < 0 {
+		rank += acceptanceFactorials[n]
+	}
+	order := make([]int, 0, n)
+	for remaining := n; remaining > 0; remaining-- {
+		factorial := acceptanceFactorials[remaining-1]
+		next := rank / factorial
+		order = append(order, available[next])
+		available = append(available[:next], available[next+1:]...)
+		rank %= factorial
+	}
+	return order
+}
+
+// newPermutedAcceptanceWorld is the enumerated world of one seed: every
+// identifier carries the seed's full suffix, the host organization comes from
+// bit 16 and the independent admissions from the unranked order. Nothing is
+// random; a seed names exactly one world.
 func newPermutedAcceptanceWorld(t *testing.T, seed int64) *acceptanceWorld {
 	t.Helper()
-	rng := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: deterministic permutation fixture, not a security boundary
-	world := newAcceptanceWorld(t, acceptanceIDs{suffix: fmt.Sprintf("p%08x", rng.Uint32())})
-	world.rng = rng
-	if rng.Intn(2) == 1 {
+	world := newAcceptanceWorld(t, acceptanceIDs{suffix: acceptanceSuffix(seed)})
+	if acceptanceHostsSwapped(seed) {
 		world.orgA, world.orgB = world.orgB, world.orgA // which org hosts the primary tenant is permuted too
 	}
+	world.order = acceptanceOrder(seed, acceptanceChainStart)
 	return world
 }
 
@@ -464,13 +511,17 @@ func (w *acceptanceWorld) deliverAll(t *testing.T) {
 	w.storeBatch(t, ctx, w.orgB, w.beta)
 }
 
-// deliverShuffled delivers the non-chain rows in a seeded order; the chain
-// keeps its lineage order because a link resolves against stored rows only.
+// deliverShuffled delivers the independent admissions in the enumerated
+// order; the chain follows last in lineage order because a link resolves
+// against stored rows only.
 func (w *acceptanceWorld) deliverShuffled(t *testing.T) {
 	t.Helper()
+	require.Len(t, w.order, acceptanceChainStart, "deliverShuffled needs an enumerated world")
 	ctx := context.Background()
-	loose := append([]dimensions.Component{}, w.alpha[:acceptanceChainStart]...)
-	w.rng.Shuffle(len(loose), func(i, j int) { loose[i], loose[j] = loose[j], loose[i] })
+	loose := make([]dimensions.Component, acceptanceChainStart)
+	for position, index := range w.order {
+		loose[position] = w.alpha[index]
+	}
 	w.storeBatch(t, ctx, w.orgA, append(append(loose, w.alpha[acceptanceChainStart:]...), w.alpha2...))
 	w.storeBatch(t, ctx, w.orgB, w.beta)
 }
@@ -1639,4 +1690,57 @@ func TestDimensionalAcceptance_PermutedIdentifiersKeepOutcome(t *testing.T) {
 			world.assertResponseLossReplayedThroughFreshStore(t, acceptanceLostFixtureRows)
 		})
 	}
+}
+
+// TestAcceptancePermutation_EnumeratedWorlds pins hand-unranked worlds: the
+// 64-bit suffix, the host organization (bit 16) and the delivery order
+// (factorial digits of the seed modulo 120) for the reviewer seeds and edges.
+func TestAcceptancePermutation_EnumeratedWorlds(t *testing.T) {
+	cases := []struct {
+		seed         int64
+		suffix       string
+		hostsSwapped bool
+		order        []int
+	}{
+		{271, "p000000000000010f", false, []int{1, 2, 0, 4, 3}},
+		{1543, "p0000000000000607", false, []int{4, 1, 0, 3, 2}},
+		{65537, "p0000000000010001", true, []int{0, 3, 4, 2, 1}},
+		{0, "p0000000000000000", false, []int{0, 1, 2, 3, 4}},
+		{119, "p0000000000000077", false, []int{4, 3, 2, 1, 0}},
+		{65536, "p0000000000010000", true, []int{0, 3, 4, 1, 2}},
+		{-1, "pffffffffffffffff", true, []int{4, 3, 2, 1, 0}},
+		{math.MaxInt64, "p7fffffffffffffff", true, []int{0, 2, 1, 4, 3}},
+		{math.MinInt64, "p8000000000000000", false, []int{4, 2, 3, 0, 1}},
+	}
+	for _, tc := range cases {
+		t.Run(strconv.FormatInt(tc.seed, 10), func(t *testing.T) {
+			require.Equal(t, tc.suffix, acceptanceSuffix(tc.seed))
+			require.Equal(t, tc.hostsSwapped, acceptanceHostsSwapped(tc.seed))
+			require.Equal(t, tc.order, acceptanceOrder(tc.seed, acceptanceChainStart))
+		})
+	}
+}
+
+// TestAcceptancePermutation_ReviewerSeedsVaryHostsAndOrders keeps the three
+// reviewer seeds meaningful: both host organizations appear and every seed
+// delivers its own order, while the chain's rows stay outside the order.
+func TestAcceptancePermutation_ReviewerSeedsVaryHostsAndOrders(t *testing.T) {
+	hosts, orders, suffixes := map[bool]bool{}, map[string]bool{}, map[string]bool{}
+	for _, seed := range []int64{271, 1543, 65537} {
+		hosts[acceptanceHostsSwapped(seed)] = true
+		suffixes[acceptanceSuffix(seed)] = true
+		order := acceptanceOrder(seed, acceptanceChainStart)
+		require.Len(t, order, acceptanceChainStart)
+		seen := map[int]bool{}
+		for _, index := range order {
+			require.Less(t, index, acceptanceChainStart, "the chain's rows are never reordered")
+			seen[index] = true
+		}
+		require.Len(t, seen, acceptanceChainStart, "every independent admission is delivered exactly once")
+		orders[fmt.Sprint(order)] = true
+	}
+	require.Len(t, hosts, 2, "the reviewer seeds must place the primary tenant under both organizations")
+	require.Len(t, orders, 3, "every reviewer seed must deliver its own order")
+	require.Len(t, suffixes, 3)
+	require.NotEqual(t, acceptanceSuffix(1), acceptanceSuffix(1<<32), "bits above the low 32 are part of the identity")
 }
