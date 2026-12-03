@@ -496,7 +496,17 @@ func topClusters(records []Record, costs []Cost, total float64, top int) []Clust
 		}
 		out = append(out, Cluster{Hash: h, Requests: a.requests, CostUSD: a.cost, Share: share})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CostUSD > out[j].CostUSD })
+	// Clusters come out of a map in random order; equal spend (every request
+	// unpriced) must still report the same largest cluster on every run.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CostUSD != out[j].CostUSD {
+			return out[i].CostUSD > out[j].CostUSD
+		}
+		if out[i].Requests != out[j].Requests {
+			return out[i].Requests > out[j].Requests
+		}
+		return out[i].Hash < out[j].Hash
+	})
 	if len(out) > top {
 		out = out[:top]
 	}

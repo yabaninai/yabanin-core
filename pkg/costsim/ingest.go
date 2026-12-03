@@ -282,6 +282,25 @@ var knownCSVColumns = map[string]string{
 	"created_at":        "timestamp",
 }
 
+// csvColumnIndex maps each canonical column key to its position in header.
+func csvColumnIndex(header []string) map[string]int {
+	colIndex := map[string]int{}
+	for i, name := range header {
+		if key, ok := knownCSVColumns[strings.ToLower(strings.TrimSpace(name))]; ok {
+			colIndex[key] = i
+		}
+	}
+	return colIndex
+}
+
+// isCSVHeader reports whether a line carries a recognized model column, the
+// least a CSV export must provide.
+func isCSVHeader(line string) bool {
+	header, err := csv.NewReader(strings.NewReader(line)).Read()
+	_, hasModel := csvColumnIndex(header)["model"]
+	return err == nil && hasModel
+}
+
 func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner, prefix string) error {
 	reader := csv.NewReader(&lineReader{s: scanner, pending: prefix})
 	reader.FieldsPerRecord = -1 // header-driven; allow variable column counts
@@ -290,12 +309,7 @@ func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner, prefi
 	if err != nil {
 		return fmt.Errorf("read csv header: %w", err)
 	}
-	colIndex := map[string]int{}
-	for i, name := range header {
-		if key, ok := knownCSVColumns[strings.ToLower(strings.TrimSpace(name))]; ok {
-			colIndex[key] = i
-		}
-	}
+	colIndex := csvColumnIndex(header)
 	if _, ok := colIndex["model"]; !ok {
 		return fmt.Errorf("csv has no recognized model column (got %q)", header)
 	}

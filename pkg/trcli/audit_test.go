@@ -139,3 +139,106 @@ func TestAuditCommand_NoNetworkRequired(t *testing.T) {
 	require.NoError(t, err, "audit must not require gateway credentials")
 	assert.Contains(t, out, "## 1. Summary")
 }
+
+// sniffedRows are five requests with declared token counts: a prompt sent
+// once, a distinct prompt, the first prompt repeated, and two without
+// prompts. Exact reuse can only hit the third row, avoiding its own 12 + 7.
+const sniffedRows = `{"model":"gpt-4o","messages":[{"content":"alpha-canary"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}` + "\n" +
+	`{"model":"gpt-4o","messages":[{"content":"beta-canary"}],"usage":{"prompt_tokens":11,"completion_tokens":5}}` + "\n" +
+	`{"model":"gpt-4o","messages":[{"content":"alpha-canary"}],"usage":{"prompt_tokens":12,"completion_tokens":7}}` + "\n" +
+	`{"model":"gpt-4o","usage":{"prompt_tokens":13,"completion_tokens":2}}` + "\n" +
+	`{"model":"gpt-4o","usage":{"prompt_tokens":14,"completion_tokens":9}}` + "\n"
+
+// sniffedCSV carries the same five requests as CSV.
+const sniffedCSV = "model,prompt,tokens_in,tokens_out\n" +
+	"gpt-4o,alpha-canary,10,3\n" +
+	"gpt-4o,beta-canary,11,5\n" +
+	"gpt-4o,alpha-canary,12,7\n" +
+	"gpt-4o,,13,2\n" +
+	"gpt-4o,,14,9\n"
+
+// sniffedLog puts a malformed line first: the input a nameless source used
+// to commit to CSV before any line could be counted as skipped.
+const sniffedLog = "this line is not a request\n" + sniffedRows
+
+// runAuditJSON runs the in-process audit command over input (a path or "-")
+// with the given stdin and returns its JSON report.
+func runAuditJSON(t *testing.T, stdin, input string, extra ...string) string {
+	t.Helper()
+	args := append([]string{"audit", input, "-f", "json", "--provider", "local-pricer", "--no-prompts"}, extra...)
+	out, err := runTrIn(t, stdin, args...)
+	require.NoError(t, err, "audit %s: %s", input, out)
+	return out
+}
+
+// auditJSONSections parses a JSON report without Source and GeneratedAt, the
+// only fields that may differ between runs over the same bytes.
+func auditJSONSections(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var rep map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &rep), "report: %s", out)
+	delete(rep, "Source")
+	delete(rep, "GeneratedAt")
+	return rep
+}
+
+func TestAuditSniff_MalformedFirstLineSameBytesEveryTransport(t *testing.T) {
+	named := filepath.Join(t.TempDir(), "requests.jsonl")
+	plain := filepath.Join(t.TempDir(), "requests")
+	require.NoError(t, os.WriteFile(named, []byte(sniffedLog), 0o600))
+	require.NoError(t, os.WriteFile(plain, []byte(sniffedLog), 0o600))
+
+	var want map[string]any
+	for _, input := range []string{named, plain, "-"} {
+		out := runAuditJSON(t, sniffedLog, input)
+		assert.NotContains(t, out, "alpha-canary")
+		assert.NotContains(t, out, "beta-canary")
+		got := auditJSONSections(t, out)
+		if want == nil {
+			want = got
+		}
+		require.Equal(t, want, got, "%s: the same bytes must render the same report", input)
+
+		// Independently counted: five requests parse, the leading line is the
+		// one skipped, and only the repeated row's own tokens are avoided.
+		var rep audit.AuditReport
+		require.NoError(t, json.Unmarshal([]byte(out), &rep))
+		require.Equal(t, 5, rep.S1.Requests, "%s: requests", input)
+		require.Equal(t, 5, rep.S5.Parsed, "%s: parsed", input)
+		require.Equal(t, 1, rep.S5.Skipped, "%s: skipped", input)
+		require.Equal(t, 6, rep.S5.Denominator, "%s: denominator", input)
+		require.InDelta(t, 20.0, rep.S3.HitRatePct, 1e-9, "%s: one hit over five requests", input)
+		require.Equal(t, 19, rep.S3.TokensAvoided, "%s: tokens avoided", input)
+		require.Len(t, rep.S1.TopProviders, 1, "%s: one overridden provider", input)
+		require.Equal(t, "local-pricer", rep.S1.TopProviders[0].Name, "%s: --provider must override inference", input)
+		require.Equal(t, 5, rep.S1.TopProviders[0].Requests, "%s: override applies to every record", input)
+	}
+
+	// The cache-off control removes the hit and leaves the ingestion account.
+	var off audit.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(runAuditJSON(t, sniffedLog, "-", "--cache-mode", "off")), &off))
+	require.Zero(t, off.S3.HitRatePct)
+	require.Zero(t, off.S3.TokensAvoided)
+	require.Equal(t, 1, off.S5.Skipped)
+}
+
+func TestAuditSniff_CleanCSVOnStdin(t *testing.T) {
+	var rep audit.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(runAuditJSON(t, sniffedCSV, "-")), &rep))
+	assert.Equal(t, 5, rep.S5.Parsed, "parsed")
+	assert.Equal(t, 0, rep.S5.Skipped, "skipped")
+	assert.Equal(t, 5, rep.S5.Denominator, "denominator")
+	assert.Equal(t, 19, rep.S3.TokensAvoided, "the repeated CSV row still hits once")
+}
+
+func TestAuditSniff_InvalidStdinStillFails(t *testing.T) {
+	cases := map[string]struct{ stdin, want string }{
+		"plain text only":    {"not a request log\n", "no recognized model column"},
+		"json without audit": {`{"foo":1}` + "\n", "no records ingested from - (parsed=0, parse-errors=1)"},
+	}
+	for name, tc := range cases {
+		_, err := runTrIn(t, tc.stdin, "audit", "-")
+		require.Error(t, err, "%s: must fail, not render a report", name)
+		assert.Contains(t, err.Error(), tc.want, name)
+	}
+}

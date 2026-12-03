@@ -90,7 +90,19 @@ An invalid `--format` or `--cache-mode` is rejected, never silently defaulted.
 
 ## Input formats
 
-The ingest auto-detects the format, or you can rely on the sniffing:
+The file extension selects the format: `.json`, `.jsonl` and `.ndjson` are
+read as JSONL and `.csv` as CSV. Any other file name, including `-` for
+stdin, is recognized from its content:
+
+- A JSON object on the first non-blank line selects JSONL.
+- A first line that is a CSV header naming a model column selects CSV.
+- Otherwise the line is counted as skipped and the following lines are
+  checked for a JSON object within the first 64 non-blank lines. A JSON
+  object there selects JSONL, and the skipped lines stay in the data-quality
+  count. If none appears, the input is read as CSV from its first line and
+  fails on that header, so text that is not a request log is rejected.
+
+The supported shapes:
 
 - **OpenAI-style JSONL** — one JSON object per line, in either the flat shape
   (`model`, `usage.prompt_tokens`, `usage.completion_tokens`, `messages`,
@@ -157,6 +169,10 @@ intended to remain stable. The `generated` timestamp changes between runs.
 Record the source revision and pricing fingerprint alongside any archived
 report so a later run can identify changes in code or pricing.
 
+Prompt clusters are ordered by spend, then request count, then prompt hash,
+so equal-spend clusters (every request unpriced) report the same largest
+cluster on every run.
+
 ## Insufficient sample
 
 The report carries a hard **insufficient sample** banner when the input has fewer
@@ -191,6 +207,7 @@ projections.
 | `unknown command "audit"` | Use the `yb` executable built from `cmd/yb`, not the `yabanin` server binary. |
 | Input file cannot be opened | Check the path and read permissions. The examples preserve the temporary path in `AUDIT_DIR`. |
 | No valid records | Correct the input shape; a file containing only invalid rows fails. |
+| `csv has no recognized model column` from a JSONL stream | Name the input `.jsonl`, or remove the leading lines that are not requests: stdin and nameless files skip at most 63 of them before they read the input as CSV. |
 | Some skipped rows | Inspect Data quality before treating totals as coverage of your export. |
 | Unknown model price | Supply a supported model identifier where appropriate; never reinterpret missing price as zero. |
 | Semantic audit unavailable | Use `--cache-mode exact` or `off`. There is no CLI embedder setting in this preview. |

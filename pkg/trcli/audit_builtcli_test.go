@@ -90,6 +90,7 @@ const (
 	auditSemanticRejected                      // audit requests.jsonl --cache-mode semantic
 	auditFileExact                             // audit requests.jsonl -f json --provider local-pricer --no-prompts
 	auditStdinExact                            // audit - -f json --provider local-pricer --no-prompts
+	auditNamelessExact                         // audit requests -f json --provider local-pricer --no-prompts
 )
 
 // auditCommand builds the command for a named scenario. Every argv below is
@@ -115,6 +116,8 @@ func auditCommand(t *testing.T, dir string, scenario auditScenario) *exec.Cmd {
 		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "requests.jsonl", "-f", "json", "--provider", "local-pricer", "--no-prompts")
 	case auditStdinExact:
 		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "-", "-f", "json", "--provider", "local-pricer", "--no-prompts")
+	case auditNamelessExact:
+		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "requests", "-f", "json", "--provider", "local-pricer", "--no-prompts")
 	default:
 		t.Fatalf("unhandled audit scenario %d", scenario)
 	}
@@ -230,6 +233,7 @@ type auditAccounting struct {
 		TokensAvoided int
 	}
 	S5 struct {
+		Parsed      int
 		Skipped     int
 		Denominator int
 	}
@@ -302,6 +306,61 @@ func mapKeys(m map[string]any) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// Sniffed input through the real executable: a malformed first line must be
+// counted as skipped on a nameless file and on stdin exactly as in a .jsonl
+// file, a recognized CSV header must still select CSV, and wholly invalid
+// input must still fail.
+func TestAuditBuiltBinary_SniffedInput(t *testing.T) {
+	dir := buildAuditBinary(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "requests.jsonl"), []byte(sniffedLog), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "requests"), []byte(sniffedLog), 0o600))
+
+	named, _, err := runAuditScenario(t, dir, auditFileExact, "", nil)
+	require.NoError(t, err)
+	want := decodeAuditJSON(t, named)
+	delete(want, "GeneratedAt")
+
+	for name, tc := range map[string]struct {
+		scenario auditScenario
+		stdin    string
+	}{
+		"nameless file": {auditNamelessExact, ""},
+		"stdin":         {auditStdinExact, sniffedLog},
+	} {
+		out, _, err := runAuditScenario(t, dir, tc.scenario, tc.stdin, nil)
+		require.NoError(t, err, name)
+		got := decodeAuditJSON(t, out)
+		delete(got, "GeneratedAt")
+		require.Equal(t, want, got, "%s: the same bytes must render the same report", name)
+
+		// Independently counted: five parsed, the leading line skipped, and
+		// only the repeated row's own 12 + 7 tokens avoided.
+		rep := decodeAuditAccounting(t, out)
+		assert.Equal(t, 5, rep.S5.Parsed, "%s: parsed", name)
+		assert.Equal(t, 1, rep.S5.Skipped, "%s: skipped", name)
+		assert.Equal(t, 6, rep.S5.Denominator, "%s: denominator", name)
+		assert.InDelta(t, 20.0, rep.S3.HitRatePct, 1e-9, "%s: hit rate", name)
+		assert.Equal(t, 19, rep.S3.TokensAvoided, "%s: tokens avoided", name)
+	}
+
+	t.Run("negative: wholly invalid stdin fails with the CSV header error", func(t *testing.T) {
+		_, stderr, err := runAuditScenario(t, dir, auditEmptyStdin, "not a request log\n", nil)
+		require.Error(t, err, "invalid input must fail, not render a report")
+		assert.NotZero(t, execExitCode(err))
+		assert.Contains(t, stderr, "no recognized model column")
+	})
+
+	t.Run("clean CSV is still recognized on stdin", func(t *testing.T) {
+		out, _, err := runAuditScenario(t, dir, auditStdinExact, sniffedCSV, nil)
+		require.NoError(t, err)
+		rep := decodeAuditAccounting(t, out)
+		assert.Equal(t, 5, rep.S5.Parsed, "parsed")
+		assert.Equal(t, 0, rep.S5.Skipped, "skipped")
+		assert.Equal(t, 5, rep.S5.Denominator, "denominator")
+		assert.Equal(t, 19, rep.S3.TokensAvoided, "the repeated CSV row still hits once")
+	})
 }
 
 // execExitCode returns the process exit code, or -1 when the error is not an
