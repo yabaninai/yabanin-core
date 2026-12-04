@@ -33,7 +33,10 @@
   "overrides": {
     "serialize-javascript": "^7.1.4",
     "tinypool": "^2.2.0",
-    "minimatch": "^11.0.3"
+    "minimatch": "^11.0.3",
+    "sockjs": {
+      "websocket-driver": "0.8.2"
+    }
   },
   "browserslist": {
     "production": [

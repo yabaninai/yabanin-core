@@ -176,6 +176,30 @@ func TestGuard_BlocksReservedDial(t *testing.T) {
 	}
 }
 
+// endpointCounters snapshots the process-global per-endpoint callout
+// counters. The kernel can hand a fresh httptest listener the ephemeral port
+// an earlier test already sent from, so the same label may hold a non-zero
+// value before a test starts: assert only what the test itself added.
+type endpointCounters struct {
+	endpoint string
+	requests float64
+	errors   float64
+}
+
+func snapshotCounters(endpoint string) endpointCounters {
+	return endpointCounters{
+		endpoint: endpoint,
+		requests: testutil.ToFloat64(calloutRequests.WithLabelValues(endpoint)),
+		errors:   testutil.ToFloat64(calloutErrors.WithLabelValues(endpoint)),
+	}
+}
+
+// added is the requests/errors counted for the endpoint since the snapshot.
+func (c endpointCounters) added() (float64, float64) {
+	return testutil.ToFloat64(calloutRequests.WithLabelValues(c.endpoint)) - c.requests,
+		testutil.ToFloat64(calloutErrors.WithLabelValues(c.endpoint)) - c.errors
+}
+
 // TestBreaker_OpensAndStopsHitting: after the failure threshold the per-URL
 // breaker sheds the endpoint — further steps fail fast with
 // circuit.ErrCircuitOpen and the upstream request counter stops growing.
@@ -184,9 +208,31 @@ func TestBreaker_OpensAndStopsHitting(t *testing.T) {
 		return http.StatusServiceUnavailable, "application/json", ""
 	}}
 	srv := rec.server(t)
+	assertBreakerSheds(t, srv.URL, &rec.requests)
+}
+
+// TestBreaker_CountersIgnorePrepopulatedLabel: the breaker assertions hold
+// for what the test added even when its endpoint label was already used.
+func TestBreaker_CountersIgnorePrepopulatedLabel(t *testing.T) {
+	rec := &recorder{respond: func(int, *http.Request) (int, string, string) {
+		return http.StatusServiceUnavailable, "application/json", ""
+	}}
+	srv := rec.server(t)
+	// One request and two errors already counted under this label.
+	calloutRequests.WithLabelValues(srv.URL).Add(1)
+	calloutErrors.WithLabelValues(srv.URL).Add(2)
+	assertBreakerSheds(t, srv.URL, &rec.requests)
+}
+
+// assertBreakerSheds runs five failing steps against url and asserts that the
+// per-URL breaker opens after the second, sheds the rest, and that the two
+// real sends are the only requests while all five failures count as errors.
+func assertBreakerSheds(t *testing.T, url string, hits *atomic.Int32) {
+	t.Helper()
+	before := snapshotCounters(url)
 	rt := newTestRuntimeAt(t)
 	comp := compileWith(t, rt, policyYAML("enforce",
-		fmt.Sprintf("%s\n    on_error: fail_open", stepYAML(testStepID, srv.URL, ""))))
+		fmt.Sprintf("%s\n    on_error: fail_open", stepYAML(testStepID, url, ""))))
 
 	// Threshold is 2: runs 1-2 reach the server, 3-5 are shed.
 	for i := 1; i <= 5; i++ {
@@ -194,23 +240,24 @@ func TestBreaker_OpensAndStopsHitting(t *testing.T) {
 		if res.Trace[0].Outcome != pipeline.StepError {
 			t.Fatalf("run %d: outcome = %s, want error", i, res.Trace[0].Outcome)
 		}
-		if got := int(rec.requests.Load()); got != min(i, 2) {
+		if got := int(hits.Load()); got != min(i, 2) {
 			t.Fatalf("run %d: upstream hits = %d, want %d (breaker must stop dialing)", i, got, min(i, 2))
 		}
 	}
-	state, ok := rt.breakerState(srv.URL)
+	state, ok := rt.breakerState(url)
 	if !ok || state != circuit.StateOpen {
 		t.Fatalf("breaker state = %s (found=%v), want open", state, ok)
 	}
 	if !IsBreakerOpen(fmt.Errorf("step failed: %w", circuit.ErrCircuitOpen)) {
 		t.Fatal("IsBreakerOpen lost its sentinel classification")
 	}
+	requests, errs := before.added()
 	// Breaker rejections are counted as callout errors.
-	if n := testutil.ToFloat64(calloutErrors.WithLabelValues(srv.URL)); n < 5 {
-		t.Fatalf("callout_errors_total = %v, want ≥ 5 (incl. shed calls)", n)
+	if errs < 5 {
+		t.Fatalf("callout_errors_total added = %v, want ≥ 5 (incl. shed calls)", errs)
 	}
-	if n := testutil.ToFloat64(calloutRequests.WithLabelValues(srv.URL)); n != 2 {
-		t.Fatalf("callout_requests_total = %v, want 2 (only real sends)", n)
+	if requests != 2 {
+		t.Fatalf("callout_requests_total added = %v, want 2 (only real sends)", requests)
 	}
 }
 
