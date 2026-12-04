@@ -9,7 +9,10 @@ package cli
 //     removed from content, and a "tool_use" stop_reason whose every call
 //     was denied or dropped is rewritten to "end_turn" so a client tool
 //     loop is never stranded. Nothing removed → byte identity, up to the
-//     SSE surface's immediate comment delivery noted below.
+//     SSE surface's immediate comment delivery noted below. A removal
+//     the filter cannot re-encode withholds the whole reply (the caller
+//     answers with the policy-deny envelope): the original body still
+//     carries the removed block and is never released.
 //   - SSE surface (messagesNativeStream): a frame-level gate sits between
 //     the upstream body and the terminal-hold relay. A denied block's
 //     frames are suppressed whole (the client never sees one byte), the
@@ -45,6 +48,10 @@ package cli
 // discards the unresolved run, and a cancelled context fails open (D-15)
 // — held allowed frames release through the shifted path (a release after
 // earlier removals stays renumbered), decided denials stay dropped.
+// Every discard is reported: it warns with the request logger and counts
+// on the silent-failure map (place nativeDiscardPlace, reason = the cap
+// or protocol class) — a dropped call is a tool invocation the client
+// never sees, so it is never silent.
 // Ping and unknown event types touch no state: they cannot orphan a held
 // run or slip past a decided denial. Usage accounting is untouched by
 // design: the relay's usage comes from message_start/message_delta,
@@ -62,6 +69,7 @@ import (
 	"strconv"
 
 	"github.com/reireirei/yabanin/pkg/apiformat"
+	"github.com/reireirei/yabanin/pkg/logctx"
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
@@ -73,46 +81,70 @@ var emptyNativeInput = []byte("{}")
 // Bounded-hold caps: an open allowed run buffers its frames until the
 // stop resolves the guard, so the buffering needs its own ceiling — a
 // pathological or hostile upstream must not grow gateway memory without
-// limit. The caps sit far above any legitimate tool input (per-frame
-// bytes are already bounded by SSEStreamLineLimit at the line reader).
+// limit. Anthropic streams tool input token-granular (input_json_delta),
+// so a legitimate Claude Code Write/Edit/Bash call arrives as thousands
+// of tiny frames: the BYTE caps are the real bound. The frame count only
+// ceilings the per-frame slice overhead — no well-formed delta frame is
+// under nativeHoldMinFrameBytes, so for parseable traffic the buffered
+// bytes cap always binds first (per-frame bytes are already bounded by
+// SSEStreamLineLimit at the line reader).
 const (
-	nativeHoldMaxArgsBytes   = apiformat.SSEStreamLineLimit
-	nativeHoldMaxFrames      = 4096
-	nativeHoldMaxFramesBytes = 2 * apiformat.SSEStreamLineLimit
+	nativeHoldMaxArgsBytes   = apiformat.SSEStreamLineLimit     // 8 MiB of accumulated input
+	nativeHoldMaxFramesBytes = 2 * apiformat.SSEStreamLineLimit // 16 MiB of buffered wire frames
+	nativeHoldMinFrameBytes  = 64
+	nativeHoldMaxFrames      = nativeHoldMaxFramesBytes / nativeHoldMinFrameBytes // 256 Ki frames
 )
 
 // ---- JSON surface ----
+
+// nativeJSONMarshal re-encodes a gated reply. json.Marshal cannot fail on
+// members json.Unmarshal just decoded, so the fail-closed exit of
+// gateNativeToolUseJSON is unreachable from the wire; the indirection
+// exists so a test can prove that exit anyway — a removed block must
+// never ride a filter bug back out.
+var nativeJSONMarshal = json.Marshal
 
 // gateNativeToolUseJSON strips tool_use content blocks the org policy
 // denies from a buffered native Messages reply. Byte identity is
 // preserved when nothing is removed (denials and dropped declarations
 // alike); the denied tool names are returned for logging (the per-tool
-// metric is the tracking surface).
-func (gw *gateway) gateNativeToolUseJSON(ctx context.Context, orgID, subject string, body []byte) ([]byte, []string) {
+// metric is the tracking surface). failed reports a removal whose
+// filtered reply could not be re-encoded: the caller must withhold the
+// response, because the original body still carries the removed block.
+func (gw *gateway) gateNativeToolUseJSON(ctx context.Context, orgID, subject string, body []byte) (out []byte, denied []string, failed bool) {
 	if gw.toolPolicies == nil || !gw.toolPolicies.HasResponseGates(ctx, orgID) {
-		return body, nil
+		return body, nil, false
 	}
 	doc, blocks, ok := nativeMessageBlocks(body)
 	if !ok {
-		return body, nil
+		return body, nil, false
 	}
 	kept, denied, keptTools := gw.filterNativeBlocks(ctx, orgID, subject, blocks)
 	if len(kept) == len(blocks) {
-		return body, denied // nothing removed: byte identity even under args-gate rows
+		return body, denied, false // nothing removed: byte identity even under args-gate rows
 	}
-	content, err := json.Marshal(kept)
+	out, err := nativeFilteredMessage(doc, kept, keptTools)
 	if err != nil {
-		return body, denied // never fail the response over a filter bug
+		logctx.From(ctx, gw.log).Error("native tool policy filter could not re-encode the gated reply; withholding it",
+			"org", orgID, "tools", toolNamesFromDenied(denied), "error", err)
+		return nil, denied, true
+	}
+	return out, denied, false
+}
+
+// nativeFilteredMessage re-encodes the gated message: the surviving
+// blocks replace content and, with no tool_use left alive, a stranded
+// "tool_use" stop_reason normalizes to "end_turn".
+func nativeFilteredMessage(doc map[string]json.RawMessage, kept []json.RawMessage, keptTools bool) ([]byte, error) {
+	content, err := nativeJSONMarshal(kept)
+	if err != nil {
+		return nil, err
 	}
 	doc["content"] = content
 	if !keptTools {
 		nativeStripToolFinish(doc)
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return body, denied
-	}
-	return out, denied
+	return nativeJSONMarshal(doc)
 }
 
 // nativeMessageBlocks decodes the raw message envelope and its content
@@ -246,6 +278,10 @@ type nativeToolGateReader struct {
 	engine  *toolpolicy.Engine
 	orgID   string
 	subject string
+	// log reports fail-closed discards; the stream relay installs its
+	// request logger so a dropped tool call correlates with its ledger
+	// event.
+	log *slog.Logger
 	// ctx is the request context: a client disconnect or the stream
 	// ceiling must stop any hold (D-15) — the surface fails open, as the
 	// chat SSE gate pins it.
@@ -265,11 +301,12 @@ type nativeToolGateReader struct {
 	keptCnt     int // tool_use blocks that survived
 }
 
-// newNativeToolGateReader wraps src for the native stream relay.
+// newNativeToolGateReader wraps src for the native stream relay. Discards
+// log to the default logger until the relay installs its request logger.
 func newNativeToolGateReader(ctx context.Context, src io.Reader, engine *toolpolicy.Engine, orgID, subject string) *nativeToolGateReader {
 	return &nativeToolGateReader{
 		src:    apiformat.NewSSELineReader(bufio.NewReader(src), apiformat.SSEStreamLineLimit),
-		engine: engine, orgID: orgID, subject: subject, ctx: ctx,
+		engine: engine, orgID: orgID, subject: subject, ctx: ctx, log: slog.Default(),
 	}
 }
 
@@ -451,7 +488,7 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 		return
 	}
 	held := g.hold != nil // captured before the discard drops the hold; the raw index itself is signed, so it cannot double as an open-flag
-	g.discardHold()
+	g.discardHold(nativeDiscardMalformed)
 	if held {
 		return // the triggering frame swallows whole with the run it broke
 	}
@@ -489,7 +526,7 @@ func (g *nativeToolGateReader) passthroughFrame(frame []byte, payload []byte) {
 // after a terminal there is no run left to swallow, so a hostile re-use
 // of a decided index cannot extend the denial past the response.
 func (g *nativeToolGateReader) endProtocolFrame(frame []byte, payload []byte) {
-	g.discardHold()
+	g.discardHold(nativeDiscardTerminalInRun)
 	g.pendingDeny = nil
 	g.emitShifted(frame, payload)
 }
@@ -515,7 +552,7 @@ func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 		return // a decided denial's re-declared index stays swallowed
 	}
 	if g.hold != nil {
-		g.discardHold() // overlapping runs violate the protocol: fail closed
+		g.discardHold(nativeDiscardOverlapping) // overlapping runs violate the protocol: fail closed
 	}
 	if doc.Block.Type != "tool_use" {
 		g.emitShifted(frame, payload)
@@ -581,19 +618,19 @@ func (g *nativeToolGateReader) blockDelta(frame []byte, payload []byte) {
 		return
 	}
 	if doc.Index != g.hold.rawIdx {
-		g.discardHold()               // overlapping runs violate the protocol: fail closed
-		g.emitShifted(frame, payload) // another block's delta: its start was visible, quarantined, or not yet declared
+		g.discardHold(nativeDiscardOverlapping) // overlapping runs violate the protocol: fail closed
+		g.emitShifted(frame, payload)           // another block's delta: its start was visible, quarantined, or not yet declared
 		return
 	}
 	if doc.Delta.Type != "input_json_delta" {
 		// The violating frame belongs to the run now discarded: its start
 		// was never visible, so it swallows with the run — a mismatched
 		// delta must not surface headless under another block's index.
-		g.discardHold()
+		g.discardHold(nativeDiscardDeltaType)
 		return
 	}
-	if !g.holdAccepts(len(doc.Delta.PartialJSON), len(frame)) {
-		g.discardHold()
+	if ok, trip := g.holdAccepts(len(doc.Delta.PartialJSON), len(frame)); !ok {
+		g.discardHold(trip)
 		return
 	}
 	g.hold.args.WriteString(doc.Delta.PartialJSON)
@@ -601,14 +638,20 @@ func (g *nativeToolGateReader) blockDelta(frame []byte, payload []byte) {
 	g.hold.framesLen += len(frame)
 }
 
-// holdAccepts reports whether the held run may absorb one more frame:
-// args bytes, frame count and total frame bytes each stay under the
-// bounded-hold caps.
-func (g *nativeToolGateReader) holdAccepts(argsNext, frameNext int) bool {
+// holdAccepts reports whether the held run may absorb one more frame
+// under the bounded-hold caps; otherwise it names the first cap the
+// frame would cross (args bytes, frame count, then total frame bytes).
+func (g *nativeToolGateReader) holdAccepts(argsNext, frameNext int) (bool, nativeDiscardReason) {
 	run := g.hold
-	return run.args.Len()+argsNext <= nativeHoldMaxArgsBytes &&
-		len(run.frames)+1 <= nativeHoldMaxFrames &&
-		run.framesLen+frameNext <= nativeHoldMaxFramesBytes
+	switch {
+	case run.args.Len()+argsNext > nativeHoldMaxArgsBytes:
+		return false, nativeDiscardArgsBytes
+	case len(run.frames)+1 > nativeHoldMaxFrames:
+		return false, nativeDiscardFrameCount
+	case run.framesLen+frameNext > nativeHoldMaxFramesBytes:
+		return false, nativeDiscardFrameBytes
+	}
+	return true, ""
 }
 
 // blockStop resolves the held run at its content_block_stop: the args
@@ -635,7 +678,7 @@ func (g *nativeToolGateReader) blockStop(frame []byte, payload []byte) {
 		return
 	}
 	if g.hold != nil {
-		g.discardHold()
+		g.discardHold(nativeDiscardOverlapping) // a stop for another block leaves the open run unresolved: fail closed
 	}
 	g.emitShifted(frame, payload)
 }
@@ -689,7 +732,7 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 		return
 	}
 	if g.hold != nil {
-		g.discardHold() // a finish inside an unresolved run violates the protocol
+		g.discardHold(nativeDiscardFinishInRun) // a finish inside an unresolved run violates the protocol
 	}
 	if doc.Delta.StopReason == "tool_use" && g.removedCnt > 0 && g.keptCnt == 0 {
 		if out, ok := rewriteNativeStopReason(frame, payload); ok {
@@ -717,15 +760,45 @@ func (g *nativeToolGateReader) denyRun(rawIdx int, name string) {
 	}
 }
 
+// nativeDiscardReason names why an open allowed run was discarded
+// fail-closed. The value doubles as the silent-failure reason label, so
+// one discard reads the same in its Warn line and on /metrics.
+type nativeDiscardReason string
+
+// nativeDiscardPlace is the silent-failure map place of a discarded hold
+// (the pairs are registered in pkg/metrics silentFailurePlaces).
+const nativeDiscardPlace = "native_toolgate_hold"
+
+// Discard reasons: the three bounded-hold caps first, then the upstream
+// protocol violations that resolve an open run.
+const (
+	nativeDiscardArgsBytes     nativeDiscardReason = "cap_args_bytes"
+	nativeDiscardFrameCount    nativeDiscardReason = "cap_frame_count"
+	nativeDiscardFrameBytes    nativeDiscardReason = "cap_frame_bytes"
+	nativeDiscardMalformed     nativeDiscardReason = "malformed_frame"
+	nativeDiscardOverlapping   nativeDiscardReason = "overlapping_run"
+	nativeDiscardDeltaType     nativeDiscardReason = "delta_type_mismatch"
+	nativeDiscardFinishInRun   nativeDiscardReason = "finish_inside_run"
+	nativeDiscardTerminalInRun nativeDiscardReason = "terminal_inside_run"
+)
+
 // discardHold drops the unresolved allowed run fail-closed: its buffered
 // frames were never guardable and release nothing. denyRun marks the
-// removal and quarantines the index, so the run's trailing frames swallow.
-func (g *nativeToolGateReader) discardHold() {
-	if g.hold == nil {
+// removal and quarantines the index, so the run's trailing frames
+// swallow. The discard is never silent — a dropped call is a tool
+// invocation the client never sees — so it warns with the request logger
+// and counts under the silent-failure map by reason.
+func (g *nativeToolGateReader) discardHold(reason nativeDiscardReason) {
+	run := g.hold
+	if run == nil {
 		return
 	}
-	g.denyRun(g.hold.rawIdx, "")
 	g.hold = nil
+	g.denyRun(run.rawIdx, "")
+	g.log.Warn("native tool gate discarded a held tool_use",
+		"org", g.orgID, "tool", run.name, "reason", reason,
+		"frames", len(run.frames), "frame_bytes", run.framesLen, "args_bytes", run.args.Len())
+	metrics.SilentFailure(nativeDiscardPlace, string(reason))
 }
 
 // emitShifted forwards a frame, renumbering its content_block index when

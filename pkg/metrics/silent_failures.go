@@ -92,6 +92,19 @@ var silentFailurePlaces = map[string][]string{
 	// the event was skipped synchronously; "publish_failed" — the bounded
 	// retries against the stream (Redis) were exhausted (queue outage).
 	"event_publish": {"backlog_full", "publish_failed"},
+	// Native Messages SSE tool gate (pkg/gateway messages_native_toolgate.go):
+	// an ALLOWED tool_use run held for the args guard was discarded
+	// fail-closed, so a tool call the model issued never reached the
+	// client. "cap_*" — a bounded-hold limit tripped; a legitimate call can
+	// be lost this way, so a non-zero value warrants a cap review. Every
+	// other reason is an upstream protocol violation inside the open run
+	// (a malformed frame, overlapping blocks, a mismatched delta, a finish
+	// or terminal before the block stopped). Correlate the gateway Warn
+	// "native tool gate discarded a held tool_use" by request ID.
+	"native_toolgate_hold": {
+		"cap_args_bytes", "cap_frame_count", "cap_frame_bytes", "malformed_frame",
+		"overlapping_run", "delta_type_mismatch", "finish_inside_run", "terminal_inside_run",
+	},
 }
 
 // silentFailureCounter is the lookup key → Counter child, built at init so

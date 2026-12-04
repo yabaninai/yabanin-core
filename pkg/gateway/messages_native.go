@@ -116,11 +116,7 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 			rctx = withPolicyEvent(rctx, appendPolicyEvents(policyEventFrom(rctx), postEvent))
 		}
 		if denied {
-			if ferr := gw.finishNativeMessages(w, rctx, admitted, usage, upstreamURL, http.StatusBadRequest, started, resp, "request.failed", "response blocked by organization policy"); ferr != nil {
-				l.Error("terminal facts commit failed; event withheld from consumer", "error", ferr)
-			}
-			apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest,
-				"response blocked by organization policy", policyDenyErrorCode)
+			gw.withholdNativePolicyReply(w, rctx, l, admitted, usage, upstreamURL, started, resp)
 			return
 		}
 		limited = masked
@@ -130,8 +126,15 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 	// parsed from the ORIGINAL body — the tokens were consumed — so the
 	// accounting stays truthful regardless of what the gate removes.
 	var deniedNative []string
-	limited, deniedNative = gw.gateNativeToolUseJSON(rctx, admitted.OrgID, agentSubject(r), limited)
+	limited, deniedNative, gateFailed := gw.gateNativeToolUseJSON(rctx, admitted.OrgID, agentSubject(r), limited)
 	nativeDeniedWarn(l, admitted.OrgID, deniedNative)
+	if gateFailed {
+		// The filter removed a block but could not re-encode the reply: the
+		// original body still carries that block, so the response fails
+		// closed — the policy-deny envelope, never the body.
+		gw.withholdNativePolicyReply(w, rctx, l, admitted, usage, upstreamURL, started, resp)
+		return
+	}
 	if ferr := gw.finishNativeMessages(w, rctx, admitted, usage, upstreamURL, http.StatusOK, started, resp, "request.completed", ""); ferr != nil {
 		// Central binding: usage was dispatched but its durable record did
 		// not commit — the client must not see the upstream body as a
@@ -146,6 +149,22 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(limited)
+}
+
+// withholdNativePolicyReply answers a buffered native reply that
+// organization policy blocked — the post-upstream denial, or a tool-gate
+// removal the filter could not re-encode. The consumed usage is recorded
+// as a failed request (the tokens were produced) and the client gets the
+// policy-deny envelope: never a body carrying a denied block, never a
+// payable success.
+func (gw *gateway) withholdNativePolicyReply(w http.ResponseWriter, ctx context.Context, l *slog.Logger, admitted admitted, usage provider.Usage, upstreamURL string, started time.Time, resp *http.Response) {
+	const blocked = "response blocked by organization policy"
+	if ferr := gw.finishNativeMessages(w, ctx, admitted, usage, upstreamURL, http.StatusBadRequest, started, resp, "request.failed", blocked); ferr != nil {
+		// The client still gets the policy-deny envelope (not the upstream
+		// body); the withheld event is logged loudly.
+		l.Error("terminal facts commit failed; event withheld from consumer", "error", ferr)
+	}
+	apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest, blocked, policyDenyErrorCode)
 }
 
 func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, rctx context.Context, gate *reservationGate, admitted admitted, client *upstream.Client, upstreamBody []byte, apiKey, upstreamURL string, extra http.Header, started time.Time) {
@@ -185,7 +204,9 @@ func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, 
 	// stay contiguous, and a stranded stop_reason is repaired. Activation
 	// is lazy: without deny policies the frames pass byte-identically.
 	if gw.toolPolicies != nil {
-		body = newNativeToolGateReader(streamCtx, body, gw.toolPolicies, admitted.OrgID, agentSubject(r))
+		gate := newNativeToolGateReader(streamCtx, body, gw.toolPolicies, admitted.OrgID, agentSubject(r))
+		gate.log = l // request-scoped: a discarded tool call must correlate with its ledger event
+		body = gate
 	}
 	// The success terminal is ordered after the terminal-facts commit
 	// (Preview2 central binding): the relay writes through the terminal

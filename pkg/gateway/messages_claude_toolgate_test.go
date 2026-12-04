@@ -11,7 +11,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -21,7 +24,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
+	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
@@ -1267,29 +1272,113 @@ func TestMessagesNative_ToolPolicySSENamelessStopRepair(t *testing.T) {
 	}
 }
 
-// TestMessagesNative_ToolGateReaderHoldCaps pins the bounded hold: an
-// allowed run whose delta accumulation crosses the frame-count or total
-// bytes cap discards fail-closed — nothing of the run releases and the
-// gateway never buffers it without limit.
-// ccHoldCapRun streams a capped-run body through a fresh gate and pins
-// the fail-closed contract every bounded-hold cap shares: nothing of the
-// held run may release and the finish must rewrite to end_turn (a cap
-// discard is a removal).
-func ccHoldCapRun(t *testing.T, engine *toolpolicy.Engine, body string) {
+// ---- discard visibility and bounded-hold caps (B1 rework) ----
+
+// ccLogCapture records every record its logger emits as level, message
+// and string attributes.
+type ccLogCapture struct {
+	mu   sync.Mutex
+	recs []ccLogLine
+}
+
+// ccLogLine is one captured log record.
+type ccLogLine struct {
+	level slog.Level
+	msg   string
+	attrs map[string]string
+}
+
+func (c *ccLogCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *ccLogCapture) Handle(_ context.Context, r slog.Record) error {
+	line := ccLogLine{level: r.Level, msg: r.Message, attrs: map[string]string{}}
+	r.Attrs(func(a slog.Attr) bool {
+		line.attrs[a.Key] = a.Value.String()
+		return true
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.recs = append(c.recs, line)
+	return nil
+}
+
+func (c *ccLogCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
+
+func (c *ccLogCapture) WithGroup(string) slog.Handler { return c }
+
+// ccLogger builds a logger whose records land in the returned capture.
+func ccLogger() (*slog.Logger, *ccLogCapture) {
+	capture := &ccLogCapture{}
+	return slog.New(capture), capture
+}
+
+// lines returns the captured lines carrying msg.
+func (c *ccLogCapture) lines(msg string) []ccLogLine {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []ccLogLine
+	for _, line := range c.recs {
+		if line.msg == msg {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// ccDiscardReasons lists every native hold discard reason, so the summed
+// counter below moves on any discard.
+var ccDiscardReasons = []nativeDiscardReason{
+	nativeDiscardArgsBytes, nativeDiscardFrameCount, nativeDiscardFrameBytes, nativeDiscardMalformed,
+	nativeDiscardOverlapping, nativeDiscardDeltaType, nativeDiscardFinishInRun, nativeDiscardTerminalInRun,
+}
+
+// ccDiscardCount sums the silent-failure counters over every discard reason.
+func ccDiscardCount() float64 {
+	var total float64
+	for _, reason := range ccDiscardReasons {
+		total += ccDiscardValue(reason)
+	}
+	return total
+}
+
+// ccDiscardValue reads one discard reason's silent-failure counter.
+func ccDiscardValue(reason nativeDiscardReason) float64 {
+	return testutil.ToFloat64(metrics.SilentFailuresTotal.WithLabelValues(nativeDiscardPlace, string(reason)))
+}
+
+// ccAssertDiscardReported pins the visibility contract of one discard: a
+// single Warn naming the reason and the held tool, and exactly one
+// silent-failure increment under that reason (and under no other).
+// metrics.SilentFailure panics on an unregistered pair, so a discard
+// that reaches this assertion has already proved the registry entry.
+func ccAssertDiscardReported(t *testing.T, logs *ccLogCapture, tool string, reason nativeDiscardReason, totalDelta, reasonDelta float64) {
 	t.Helper()
-	g := newNativeToolGateReader(context.Background(), strings.NewReader(body), engine, "org-1", "*")
-	out, err := io.ReadAll(g)
-	if err != nil {
-		t.Fatalf("read: %v", err)
+	warns := logs.lines("native tool gate discarded a held tool_use")
+	if len(warns) != 1 || warns[0].level != slog.LevelWarn {
+		t.Fatalf("exactly one Warn must report the discarded hold, got %d line(s)", len(warns))
 	}
-	if strings.Contains(string(out), "calculator") || strings.Contains(string(out), "input_json_delta") {
-		t.Fatalf("a run over a bounded-hold cap must release nothing:\n%s", out)
+	if warns[0].attrs["reason"] != string(reason) || warns[0].attrs["tool"] != tool {
+		t.Fatalf("the discard Warn must name tool %q and reason %q, got %+v", tool, reason, warns[0].attrs)
 	}
-	if !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
-		t.Fatalf("a cap discard must count as a removal and rewrite the finish:\n%s", out)
+	if reasonDelta != 1 || totalDelta != 1 {
+		t.Fatalf("the discard must count exactly once under %q (reason delta %v, all-reason delta %v)", reason, reasonDelta, totalDelta)
 	}
 }
 
+// ccAssertNoDiscard pins the negative control of a delivered run: no
+// discard Warn and no silent-failure increment.
+func ccAssertNoDiscard(t *testing.T, logs *ccLogCapture, delta float64) {
+	t.Helper()
+	if n := len(logs.lines("native tool gate discarded a held tool_use")); n != 0 || delta != 0 {
+		t.Fatalf("a delivered run must not report a discard: %d Warn line(s), counter delta %v", n, delta)
+	}
+}
+
+// TestMessagesNative_ToolGateReaderHoldCaps pins the bounded hold: an
+// allowed run whose accumulation crosses a cap discards fail-closed —
+// nothing of the run releases and the gateway never buffers it without
+// limit — and the discard is reported (one Warn, one silent-failure
+// count).
 func TestMessagesNative_ToolGateReaderHoldCaps(t *testing.T) {
 	ccCalcDelta := func(partial string) string {
 		return ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"`+partial+`"}}`)
@@ -1308,17 +1397,46 @@ func TestMessagesNative_ToolGateReaderHoldCaps(t *testing.T) {
 	}
 	engine := toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("shell")}}, time.Minute)
 
-	t.Run("frame count cap", func(t *testing.T) {
-		deltas := make([]string, 0, 4096)
-		for i := 0; i < 4096; i++ {
-			deltas = append(deltas, ccCalcDelta(`{\"n\":`+strconv.Itoa(i)+`}`))
+	t.Run("holdAccepts cap boundaries", func(t *testing.T) {
+		// The real constants at their exact edges: a frame landing on a cap
+		// is accepted, the next one past it is rejected and names the cap.
+		// The frame count is pinned here and not through a stream: 256 Ki
+		// frames is far beyond what the 16 MiB buffered-bytes cap lets any
+		// parseable run reach, so no wire input can trip it on its own.
+		hold := func(frames, frameBytes, argsBytes int) *nativeToolRun {
+			run := &nativeToolRun{frames: make([][]byte, frames), framesLen: frameBytes}
+			run.args.WriteString(strings.Repeat("a", argsBytes))
+			return run
 		}
-		ccHoldCapRun(t, engine, ccStream(deltas))
+		cases := []struct {
+			name      string
+			run       *nativeToolRun
+			argsNext  int
+			frameNext int
+			wantOK    bool
+			wantTrip  nativeDiscardReason
+		}{
+			{"args bytes on the cap", hold(0, 0, nativeHoldMaxArgsBytes-1), 1, 0, true, ""},
+			{"args bytes past the cap", hold(0, 0, nativeHoldMaxArgsBytes-1), 2, 0, false, nativeDiscardArgsBytes},
+			{"frame bytes on the cap", hold(0, nativeHoldMaxFramesBytes-1, 0), 0, 1, true, ""},
+			{"frame bytes past the cap", hold(0, nativeHoldMaxFramesBytes-1, 0), 0, 2, false, nativeDiscardFrameBytes},
+			{"frame count under the cap", hold(nativeHoldMaxFrames-1, 0, 0), 0, 0, true, ""},
+			{"frame count on the cap", hold(nativeHoldMaxFrames, 0, 0), 0, 0, false, nativeDiscardFrameCount},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				g := &nativeToolGateReader{hold: tc.run}
+				if ok, trip := g.holdAccepts(tc.argsNext, tc.frameNext); ok != tc.wantOK || trip != tc.wantTrip {
+					t.Fatalf("holdAccepts(args+%d, frame+%d) = (%v, %q), want (%v, %q)",
+						tc.argsNext, tc.frameNext, ok, trip, tc.wantOK, tc.wantTrip)
+				}
+			})
+		}
 	})
 
 	t.Run("args bytes cap", func(t *testing.T) {
 		big := strings.Repeat("a", 5<<20) // two of these cross the 8 MiB args cap
-		ccHoldCapRun(t, engine, ccStream([]string{ccCalcDelta(big), ccCalcDelta(big)}))
+		ccHoldCapRun(t, engine, nativeDiscardArgsBytes, ccStream([]string{ccCalcDelta(big), ccCalcDelta(big)}))
 	})
 
 	t.Run("frame bytes cap", func(t *testing.T) {
@@ -1332,8 +1450,31 @@ func TestMessagesNative_ToolGateReaderHoldCaps(t *testing.T) {
 		for i := 0; i < 200; i++ {
 			deltas = append(deltas, ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"z":"`+pad+`","delta":{"type":"input_json_delta","partial_json":"{\"n\":`+strconv.Itoa(i)+`}"}}`))
 		}
-		ccHoldCapRun(t, engine, ccStream(deltas))
+		ccHoldCapRun(t, engine, nativeDiscardFrameBytes, ccStream(deltas))
 	})
+}
+
+// ccHoldCapRun streams a capped-run body through a fresh gate and pins
+// the fail-closed contract every bounded-hold cap shares: nothing of the
+// held run may release, the finish must rewrite to end_turn (a cap
+// discard is a removal), and the discard must be reported under reason.
+func ccHoldCapRun(t *testing.T, engine *toolpolicy.Engine, reason nativeDiscardReason, body string) {
+	t.Helper()
+	log, logs := ccLogger()
+	beforeTotal, beforeReason := ccDiscardCount(), ccDiscardValue(reason)
+	g := newNativeToolGateReader(context.Background(), strings.NewReader(body), engine, "org-1", "*")
+	g.log = log
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if strings.Contains(string(out), "calculator") || strings.Contains(string(out), "input_json_delta") {
+		t.Fatalf("a run over a bounded-hold cap must release nothing:\n%s", out)
+	}
+	if !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
+		t.Fatalf("a cap discard must count as a removal and rewrite the finish:\n%s", out)
+	}
+	ccAssertDiscardReported(t, logs, "calculator", reason, ccDiscardCount()-beforeTotal, ccDiscardValue(reason)-beforeReason)
 }
 
 // TestMessagesNative_ToolPolicySSERewritePreservesEnvelope pins the
@@ -1454,4 +1595,263 @@ func TestMessagesNative_ToolGateReaderSubjectAddressing(t *testing.T) {
 	if !strings.Contains(string(out), "bash") || !strings.Contains(string(out), "toolu_1") {
 		t.Fatalf("agent-b has no matching row and must see the run verbatim:\n%s", out)
 	}
+}
+
+// ---- B1 regression: token-granular tool input ----
+
+// ccFineGrainedFrames renders one Claude Code Write call whose input
+// arrives in n token-granular input_json_delta frames at wire index. It
+// returns the frames (the start plus every delta) and the arguments
+// document they carry: the document is cut into n consecutive fragments,
+// so concatenating every delivered partial_json must rebuild it exactly.
+func ccFineGrainedFrames(t *testing.T, index, n int) (frames []string, args string) {
+	t.Helper()
+	ccJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("encode frame payload: %v", err)
+		}
+		return string(b)
+	}
+	var file strings.Builder
+	for i := 0; i < 225; i++ {
+		fmt.Fprintf(&file, "line %04d: the quick brown fox jumps over the lazy dog 0123456789\n", i)
+	}
+	args = ccJSON(map[string]string{"file_path": "/tmp/cc-fine-grained.txt", "content": file.String()})
+	start := ccJSON(map[string]any{
+		"type": "content_block_start", "index": index,
+		"content_block": map[string]any{"type": "tool_use", "id": "toolu_write", "name": "Write", "input": map[string]string{}},
+	})
+	frames = append(frames, "event: content_block_start\ndata: "+start+"\n\n")
+	for i := 0; i < n; i++ {
+		payload := ccJSON(map[string]any{
+			"type": "content_block_delta", "index": index,
+			"delta": map[string]string{"type": "input_json_delta", "partial_json": args[i*len(args)/n : (i+1)*len(args)/n]},
+		})
+		frames = append(frames, "event: content_block_delta\ndata: "+payload+"\n\n")
+	}
+	return frames, args
+}
+
+// ccFineGrainedStream assembles the full upstream stream: message_start,
+// the prefix (none, or a call the policy denies before the Write), the
+// Write frames, their content_block_stop at wire index, the tool_use
+// finish and the terminal.
+func ccFineGrainedStream(prefix, write []string, index int) []string {
+	stop := ccFrame("content_block_stop", `{"type":"content_block_stop","index":`+strconv.Itoa(index)+`}`)
+	stream := append([]string{ccMsgStartFrame}, prefix...)
+	stream = append(stream, write...)
+	return append(stream, stop, ccDeltaFrame, ccStopFrame)
+}
+
+// ccDeniedRMFrames is an rm call declared before the Write. It is
+// unrelated to the Write's own name; it is what the active denyTool("rm")
+// policy removes, which shifts the Write one content index down.
+func ccDeniedRMFrames() []string {
+	return []string{
+		ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_rm","name":"rm","input":{}}}`),
+		ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"rm -rf /tmp/cc-demo\"}"}}`),
+		ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`),
+	}
+}
+
+// ccFineGrainedGateway builds the streaming gateway for the fine-grained
+// controls: the unrelated denyTool("rm") row keeps the gate active — it
+// holds every allowed run — and the gateway log is captured.
+func ccFineGrainedGateway(t *testing.T, upstreamURL string) (*gateway, *ccLogCapture) {
+	t.Helper()
+	gw := nativeMessagesGateway(t, upstreamURL)
+	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("rm")}}, time.Minute)
+	log, logs := ccLogger()
+	gw.log = log
+	return gw, logs
+}
+
+// ccRebuiltPartial concatenates the input_json_delta fragments delivered
+// for the content block at index, returning the rebuilt document and the
+// fragment count.
+func ccRebuiltPartial(frames []map[string]any, index float64) (string, int) {
+	var rebuilt strings.Builder
+	n := 0
+	for _, f := range frames {
+		delta, _ := f["delta"].(map[string]any)
+		if f["type"] != "content_block_delta" || f["index"] != index || delta["type"] != "input_json_delta" {
+			continue
+		}
+		fragment, _ := delta["partial_json"].(string)
+		rebuilt.WriteString(fragment)
+		n++
+	}
+	return rebuilt.String(), n
+}
+
+// ccAssertFineGrainedDelivered pins the delivered Write: all n deltas
+// arrive for the content block at wantIndex and rebuild the arguments
+// document exactly, the block streams at wantIndex, and the finish stays
+// tool_use — the call survived, so the client tool loop stays alive.
+func ccAssertFineGrainedDelivered(t *testing.T, body, args string, deltas int, wantIndex float64) {
+	t.Helper()
+	frames := ccNativeFrames(t, body)
+	rebuilt, n := ccRebuiltPartial(frames, wantIndex)
+	if n != deltas || rebuilt != args {
+		t.Fatalf("the Write must arrive in all %d deltas and rebuild its arguments exactly: got %d deltas, %d of %d argument bytes",
+			deltas, n, len(rebuilt), len(args))
+	}
+	if got := ccBlockByName(t, frames, "Write")["index"]; got != wantIndex {
+		t.Fatalf("the Write block must stream at content index %v, got %v", wantIndex, got)
+	}
+	if reason := ccStopReasonFromDelta(t, frames); reason != "tool_use" {
+		t.Fatalf("a delivered call keeps the tool loop alive (tool_use), got %q", reason)
+	}
+}
+
+// TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered is the B1
+// regression. Anthropic streams tool input token-granular, so a
+// legitimate Claude Code Write arrives as thousands of tiny
+// input_json_delta frames; under an active deny policy the allowed run is
+// held frame by frame and must be delivered whole and intact however many
+// deltas it takes. The former 4096-frame hold cap discarded this run
+// mid-stream: the call vanished and the finish rewrote to end_turn with
+// no log line and no metric.
+func TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered(t *testing.T) {
+	const deltas = 6000 // past the former 4096-frame cap; ~15 KiB of arguments
+	const request = `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`
+
+	t.Run("unrelated deny row keeps byte identity", func(t *testing.T) {
+		write, args := ccFineGrainedFrames(t, 0, deltas)
+		stream := ccFineGrainedStream(nil, write, 0)
+		server := ccNativeSSEUpstream(t, stream)
+		defer server.Close()
+		gw, logs := ccFineGrainedGateway(t, server.URL)
+		before := ccDiscardCount()
+
+		body := ccSSEBody(t, gw, request)
+
+		if want := strings.Join(stream, ""); len(body) != len(want) || body != want {
+			t.Fatalf("a %d-delta allowed Write must stream byte-identically under an unrelated deny row: got %d bytes, want %d; Write present: %v",
+				deltas, len(body), len(want), strings.Contains(body, `"name":"Write"`))
+		}
+		ccAssertFineGrainedDelivered(t, body, args, deltas, 0)
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+	})
+
+	t.Run("delivered after a denied call", func(t *testing.T) {
+		write, args := ccFineGrainedFrames(t, 1, deltas) // the Write follows the denied rm at wire index 1
+		server := ccNativeSSEUpstream(t, ccFineGrainedStream(ccDeniedRMFrames(), write, 1))
+		defer server.Close()
+		gw, logs := ccFineGrainedGateway(t, server.URL)
+		before := ccDiscardCount()
+
+		body := ccSSEBody(t, gw, request)
+
+		if strings.Contains(body, "toolu_rm") || strings.Contains(body, `"name":"rm"`) || strings.Contains(body, "rm -rf") {
+			t.Fatalf("the denied rm call must not reach the stream")
+		}
+		ccAssertFineGrainedDelivered(t, body, args, deltas, 0) // the removal shifts the Write to index 0
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+	})
+}
+
+// ---- JSON surface: fail closed on a filter re-encode failure (F1) ----
+
+// ccRemarshalFailureMsg is the gate's Error line when a removal could not
+// be re-encoded.
+const ccRemarshalFailureMsg = "native tool policy filter could not re-encode the gated reply; withholding it"
+
+// ccFailNativeRemarshal makes the JSON tool gate's re-encode fail for the
+// rest of the test: json.Marshal cannot fail on members it just decoded,
+// so the fail-closed exit has no wire input that reaches it.
+func ccFailNativeRemarshal(t *testing.T) {
+	t.Helper()
+	nativeJSONMarshal = func(any) ([]byte, error) { return nil, errors.New("injected re-encode failure") }
+	t.Cleanup(func() { nativeJSONMarshal = json.Marshal })
+}
+
+// ccPostNativeJSON serves reply from a mock upstream and posts one
+// buffered native request through a gateway carrying the tool policies;
+// the gateway log is captured.
+func ccPostNativeJSON(t *testing.T, reply string, policies ...toolpolicy.Policy) (*httptest.ResponseRecorder, *ccLogCapture) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(server.Close)
+	gw := nativeMessagesGateway(t, server.URL)
+	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: policies}, time.Minute)
+	log, logs := ccLogger()
+	gw.log = log
+	return postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`), logs
+}
+
+// ccAssertNativeWithheld pins the fail-closed reply: the policy-deny
+// envelope (400, policyDenyErrorCode), none of the removed block's
+// markers, and a request.failed ledger terminal.
+func ccAssertNativeWithheld(t *testing.T, rec *httptest.ResponseRecorder, ev *eventpub.Event, markers ...string) {
+	t.Helper()
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), policyDenyErrorCode) {
+		t.Fatalf("a withheld reply must answer 400 %s, got %d %s", policyDenyErrorCode, rec.Code, rec.Body.String())
+	}
+	for _, marker := range markers {
+		if strings.Contains(rec.Body.String(), marker) {
+			t.Fatalf("the removed block must not ride the filter failure out: %s", rec.Body.String())
+		}
+	}
+	if ev == nil || ev.EventType != "request.failed" {
+		t.Fatalf("a withheld reply must close as request.failed in the ledger, got %+v", ev)
+	}
+}
+
+// ccAssertRemarshalFailureLogged pins the Error line that explains a
+// withheld reply: the denied tool names and the cause.
+func ccAssertRemarshalFailureLogged(t *testing.T, logs *ccLogCapture, tools string) {
+	t.Helper()
+	lines := logs.lines(ccRemarshalFailureMsg)
+	if len(lines) != 1 || lines[0].level != slog.LevelError {
+		t.Fatalf("exactly one Error must report the withheld reply, got %d line(s)", len(lines))
+	}
+	if lines[0].attrs["tools"] != tools || !strings.Contains(lines[0].attrs["error"], "injected re-encode failure") {
+		t.Fatalf("the Error must name the denied tools %q and the cause, got %+v", tools, lines[0].attrs)
+	}
+}
+
+// TestMessagesNative_ToolPolicyJSONFilterFailsClosed pins F1: once the
+// filter removed a block, a re-encode failure must never release the
+// original body — it still carries the removed block. The response fails
+// closed with the policy-deny envelope and the ledger records a failed
+// request. With nothing removed the gate never re-encodes, so the same
+// failure leaves the byte-identical reply untouched.
+func TestMessagesNative_ToolPolicyJSONFilterFailsClosed(t *testing.T) {
+	ccFailNativeRemarshal(t)
+	terminal, _ := ccCaptureNativeLedger(t)
+
+	t.Run("denied block", func(t *testing.T) {
+		const reply = `{"id":"msg_f1","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"text","text":"working"},{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
+		rec, logs := ccPostNativeJSON(t, reply, denyTool("bash"))
+		ccAssertNativeWithheld(t, rec, terminal(), "bash", "toolu_1")
+		ccAssertRemarshalFailureLogged(t, logs, "bash")
+	})
+
+	t.Run("dropped nameless block", func(t *testing.T) {
+		// No NAMED denial here, yet a block was removed: the original body
+		// would release the ambiguous executable declaration.
+		const reply = `{"id":"msg_f3","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"tool_use","id":"toolu_x"}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}`
+		rec, logs := ccPostNativeJSON(t, reply, denyTool("shell"))
+		ccAssertNativeWithheld(t, rec, terminal(), "toolu_x")
+		ccAssertRemarshalFailureLogged(t, logs, "")
+	})
+
+	t.Run("nothing removed", func(t *testing.T) {
+		const reply = `{"id":"msg_f2","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"tool_use","id":"toolu_9","name":"calculator","input":{"expr":"2+2"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}`
+		rec, logs := ccPostNativeJSON(t, reply, denyTool("bash"))
+		if rec.Code != http.StatusOK || rec.Body.String() != reply {
+			t.Fatalf("with nothing removed the gate never re-encodes: %d %s", rec.Code, rec.Body.String())
+		}
+		if n := len(logs.lines(ccRemarshalFailureMsg)); n != 0 {
+			t.Fatalf("an untouched reply must not report a withheld reply: %d line(s)", n)
+		}
+		if ev := terminal(); ev == nil || ev.EventType != "request.completed" {
+			t.Fatalf("an untouched reply completes normally in the ledger, got %+v", ev)
+		}
+	})
 }
