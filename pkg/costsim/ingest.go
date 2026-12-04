@@ -293,16 +293,15 @@ func csvColumnIndex(header []string) map[string]int {
 	return colIndex
 }
 
-// isCSVHeader reports whether a line carries a recognized model column, the
-// least a CSV export must provide.
-func isCSVHeader(line string) bool {
-	header, err := csv.NewReader(strings.NewReader(line)).Read()
-	_, hasModel := csvColumnIndex(header)["model"]
-	return err == nil && hasModel
+// hasModelColumn reports whether a CSV header names a recognized model column,
+// the least a CSV export must provide.
+func hasModelColumn(header []string) bool {
+	_, ok := csvColumnIndex(header)["model"]
+	return ok
 }
 
-func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner, prefix string) error {
-	reader := csv.NewReader(&lineReader{s: scanner, pending: prefix})
+func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner) error {
+	reader := csv.NewReader(&lineReader{s: scanner})
 	reader.FieldsPerRecord = -1 // header-driven; allow variable column counts
 
 	header, err := reader.Read()
@@ -310,7 +309,7 @@ func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner, prefi
 		return fmt.Errorf("read csv header: %w", err)
 	}
 	colIndex := csvColumnIndex(header)
-	if _, ok := colIndex["model"]; !ok {
+	if !hasModelColumn(header) {
 		return fmt.Errorf("csv has no recognized model column (got %q)", header)
 	}
 
@@ -388,9 +387,9 @@ func csvRowToRecord(row []string, idx map[string]int) (Record, error) {
 	return r, nil
 }
 
-// lineReader adapts a *bufio.Scanner to io.Reader so csv.NewReader can consume
-// the remaining lines after the manually-read header. pending replays the line
-// consumed by auto-format sniffing so the header is not lost.
+// lineReader adapts a *bufio.Scanner to io.Reader so csv.NewReader consumes
+// the same bounded lines as the JSONL reader. Each line gets its newline back,
+// so a quoted field spanning lines reaches the CSV reader whole.
 type lineReader struct {
 	s       *bufio.Scanner
 	pending string

@@ -140,26 +140,61 @@ func TestAuditCommand_NoNetworkRequired(t *testing.T) {
 	assert.Contains(t, out, "## 1. Summary")
 }
 
-// sniffedRows are five requests with declared token counts: a prompt sent
+// auditRows are five requests with declared token counts: a prompt sent
 // once, a distinct prompt, the first prompt repeated, and two without
 // prompts. Exact reuse can only hit the third row, avoiding its own 12 + 7.
-const sniffedRows = `{"model":"gpt-4o","messages":[{"content":"alpha-canary"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}` + "\n" +
+const auditRows = `{"model":"gpt-4o","messages":[{"content":"alpha-canary"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}` + "\n" +
 	`{"model":"gpt-4o","messages":[{"content":"beta-canary"}],"usage":{"prompt_tokens":11,"completion_tokens":5}}` + "\n" +
 	`{"model":"gpt-4o","messages":[{"content":"alpha-canary"}],"usage":{"prompt_tokens":12,"completion_tokens":7}}` + "\n" +
 	`{"model":"gpt-4o","usage":{"prompt_tokens":13,"completion_tokens":2}}` + "\n" +
 	`{"model":"gpt-4o","usage":{"prompt_tokens":14,"completion_tokens":9}}` + "\n"
 
-// sniffedCSV carries the same five requests as CSV.
-const sniffedCSV = "model,prompt,tokens_in,tokens_out\n" +
+// auditRowsCSV carries the same five requests as CSV.
+const auditRowsCSV = "model,prompt,tokens_in,tokens_out\n" +
 	"gpt-4o,alpha-canary,10,3\n" +
 	"gpt-4o,beta-canary,11,5\n" +
 	"gpt-4o,alpha-canary,12,7\n" +
 	"gpt-4o,,13,2\n" +
 	"gpt-4o,,14,9\n"
 
-// sniffedLog puts a malformed line first: the input a nameless source used
-// to commit to CSV before any line could be counted as skipped.
-const sniffedLog = "this line is not a request\n" + sniffedRows
+// auditTieRows are four requests of an unpriced model, so every prompt
+// cluster spends $0 and spend alone cannot order them. Prompt "a" repeats.
+const auditTieRows = `{"model":"unpriced-model","messages":[{"content":"c"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}` + "\n" +
+	`{"model":"unpriced-model","messages":[{"content":"a"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}` + "\n" +
+	`{"model":"unpriced-model","messages":[{"content":"b"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}` + "\n" +
+	`{"model":"unpriced-model","messages":[{"content":"a"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}` + "\n"
+
+// auditFixture is an input read three ways: a file name that declares its
+// format, a nameless file, and stdin. parsed and skipped are counted by hand,
+// and every fixture repeats exactly one prompt, so exact reuse avoids only
+// that row's own 12 + 7 tokens.
+type auditFixture struct {
+	name    string
+	ext     string // the extension that declares the format
+	input   string
+	parsed  int
+	skipped int
+}
+
+var auditSniffFixtures = []auditFixture{
+	{"malformed line first", ".jsonl", "this line is not a request\n" + auditRows, 5, 1},
+	{"malformed row opening a brace first", ".jsonl", "{broken\n" + auditRows, 5, 1},
+	{"plain csv header", ".csv", auditRowsCSV, 5, 0},
+	{"quoted header field spanning lines", ".csv", "model,\"ignored\ncolumn\",prompt,tokens_in,tokens_out\n" +
+		"gpt-4o,x,alpha-canary,10,3\ngpt-4o,x,beta-canary,11,5\ngpt-4o,x,alpha-canary,12,7\n", 3, 0},
+	{"header column opening a brace", ".csv", "{annotation},model,prompt,tokens_in,tokens_out\n" +
+		"a,gpt-4o,alpha-canary,10,3\nb,gpt-4o,beta-canary,11,5\na,gpt-4o,alpha-canary,12,7\n", 3, 0},
+}
+
+// auditInvalidInputs are rejected by the CLI. Each names the message it must
+// fail with; none may render a report.
+var auditInvalidInputs = map[string]struct{ stdin, want string }{
+	"plain text only":           {"not a request log\n", "no recognized model column"},
+	"csv header without model":  {"a,b\n1,2\n", "no recognized model column"},
+	"header quote never closed": {"model,\"never closes\n1,2\n", `extraneous or missing " in quoted-field`},
+	"json past the window":      {strings.Repeat("not a request\n", 64) + `{"model":"gpt-4o"}` + "\n", "no recognized model column"},
+	"json without audit data":   {`{"foo":1}` + "\n", "no records ingested from - (parsed=0, parse-errors=1)"},
+}
 
 // runAuditJSON runs the in-process audit command over input (a path or "-")
 // with the given stdin and returns its JSON report.
@@ -169,6 +204,22 @@ func runAuditJSON(t *testing.T, stdin, input string, extra ...string) string {
 	out, err := runTrIn(t, stdin, args...)
 	require.NoError(t, err, "audit %s: %s", input, out)
 	return out
+}
+
+// runAuditStdio runs the in-process audit command with stdout and stderr
+// captured apart, so a rejected input can be shown to render no report.
+func runAuditStdio(t *testing.T, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	root := RootCommand()
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+	var out, errOut bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetIn(strings.NewReader(stdin))
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), errOut.String(), err
 }
 
 // auditJSONSections parses a JSON report without Source and GeneratedAt, the
@@ -182,63 +233,114 @@ func auditJSONSections(t *testing.T, out string) map[string]any {
 	return rep
 }
 
-func TestAuditSniff_MalformedFirstLineSameBytesEveryTransport(t *testing.T) {
-	named := filepath.Join(t.TempDir(), "requests.jsonl")
-	plain := filepath.Join(t.TempDir(), "requests")
-	require.NoError(t, os.WriteFile(named, []byte(sniffedLog), 0o600))
-	require.NoError(t, os.WriteFile(plain, []byte(sniffedLog), 0o600))
+// assertAuditAccounting checks a report against the hand count: the parsed
+// and skipped lines, one exact hit on the repeated row avoiding only its own
+// 12 + 7 tokens, and the provider override on every request.
+func assertAuditAccounting(t *testing.T, label string, rep audit.AuditReport, fx auditFixture) {
+	t.Helper()
+	assert.Equal(t, fx.parsed, rep.S1.Requests, "%s: requests", label)
+	assert.Equal(t, fx.parsed, rep.S5.Parsed, "%s: parsed", label)
+	assert.Equal(t, fx.skipped, rep.S5.Skipped, "%s: skipped", label)
+	assert.Equal(t, fx.parsed+fx.skipped, rep.S5.Denominator, "%s: denominator", label)
+	assert.Equal(t, audit.ModeExact, rep.S3.Mode, "%s: mode", label)
+	assert.InDelta(t, 100/float64(fx.parsed), rep.S3.HitRatePct, 1e-9, "%s: one hit over the parsed requests", label)
+	assert.Equal(t, 19, rep.S3.TokensAvoided, "%s: tokens avoided", label)
+	if assert.Len(t, rep.S1.TopProviders, 1, "%s: one overridden provider", label) {
+		assert.Equal(t, "local-pricer", rep.S1.TopProviders[0].Name, "%s: --provider must override inference", label)
+		assert.Equal(t, fx.parsed, rep.S1.TopProviders[0].Requests, "%s: override applies to every record", label)
+	}
+}
 
+// assertAuditCacheOff checks the cache-off control: no hit, nothing avoided,
+// and the ingestion account unchanged.
+func assertAuditCacheOff(t *testing.T, label string, rep audit.AuditReport, skipped int) {
+	t.Helper()
+	assert.Equal(t, audit.ModeOff, rep.S3.Mode, "%s: mode", label)
+	assert.Zero(t, rep.S3.HitRatePct, "%s: hit rate", label)
+	assert.Zero(t, rep.S3.TokensAvoided, "%s: tokens avoided", label)
+	assert.Equal(t, skipped, rep.S5.Skipped, "%s: skipped", label)
+}
+
+// assertLargestClusterFinding requires the one cluster finding and its text:
+// among equal-spend clusters the two-request cluster is the largest.
+func assertLargestClusterFinding(t *testing.T, rep audit.AuditReport) {
+	t.Helper()
+	var found []audit.Finding
+	for _, f := range rep.S2 {
+		if f.Name == "Top prompt clusters" {
+			found = append(found, f)
+		}
+	}
+	require.Len(t, found, 1, "the cluster finding must be reported exactly once")
+	assert.Equal(t, "top 3 repeated prompts hold $0.00 of spend (largest $0.00 across 2 requests).", found[0].Detail)
+}
+
+func TestAuditSniff_SameBytesEveryTransport(t *testing.T) {
+	for _, fx := range auditSniffFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			dir := t.TempDir()
+			declared := filepath.Join(dir, "requests"+fx.ext)
+			plain := filepath.Join(dir, "requests")
+			require.NoError(t, os.WriteFile(declared, []byte(fx.input), 0o600))
+			require.NoError(t, os.WriteFile(plain, []byte(fx.input), 0o600))
+
+			var want map[string]any
+			for _, tc := range []struct{ input, source string }{{declared, declared}, {plain, plain}, {"-", "-"}} {
+				out := runAuditJSON(t, fx.input, tc.input)
+				assert.NotContains(t, out, "alpha-canary", "%s: raw prompt text", tc.input)
+				assert.NotContains(t, out, "beta-canary", "%s: raw prompt text", tc.input)
+
+				// The typed Source names the input exactly as typed, checked
+				// before Source is dropped for the comparison below.
+				var rep audit.AuditReport
+				require.NoError(t, json.Unmarshal([]byte(out), &rep))
+				require.Equal(t, tc.source, rep.Source, "%s: Source", tc.input)
+				assertAuditAccounting(t, tc.input, rep, fx)
+
+				got := auditJSONSections(t, out)
+				if want == nil {
+					want = got
+				}
+				require.Equal(t, want, got, "%s: the same bytes must render the same report", tc.input)
+			}
+
+			var off audit.AuditReport
+			require.NoError(t, json.Unmarshal([]byte(runAuditJSON(t, fx.input, "-", "--cache-mode", "off")), &off))
+			assertAuditCacheOff(t, "stdin cache off", off, fx.skipped)
+		})
+	}
+}
+
+func TestAuditSniff_InvalidInputRendersNoReport(t *testing.T) {
+	for name, tc := range auditInvalidInputs {
+		stdout, _, err := runAuditStdio(t, tc.stdin, "audit", "-")
+		require.Error(t, err, "%s: must fail, not render a report", name)
+		assert.Contains(t, err.Error(), tc.want, name)
+		assert.Empty(t, stdout, "%s: a rejected input must render nothing on stdout", name)
+	}
+}
+
+func TestAudit_LargestClusterFindingIsPresentAndStable(t *testing.T) {
+	// Map iteration order changes per run; the reported finding must not.
 	var want map[string]any
-	for _, input := range []string{named, plain, "-"} {
-		out := runAuditJSON(t, sniffedLog, input)
-		assert.NotContains(t, out, "alpha-canary")
-		assert.NotContains(t, out, "beta-canary")
+	for run := 0; run < 12; run++ {
+		out := runAuditJSON(t, auditTieRows, "-")
+		var rep audit.AuditReport
+		require.NoError(t, json.Unmarshal([]byte(out), &rep))
+		assert.Equal(t, 4, rep.S1.Requests, "run %d: requests", run)
+		assert.Equal(t, 4, rep.S1.UnpricedRequests, "run %d: every request unpriced", run)
+		assertLargestClusterFinding(t, rep)
+		assert.Equal(t, 6, rep.S3.TokensAvoided, "run %d: exact reuse avoids the repeated row's own 5 + 1", run)
+
 		got := auditJSONSections(t, out)
 		if want == nil {
 			want = got
 		}
-		require.Equal(t, want, got, "%s: the same bytes must render the same report", input)
-
-		// Independently counted: five requests parse, the leading line is the
-		// one skipped, and only the repeated row's own tokens are avoided.
-		var rep audit.AuditReport
-		require.NoError(t, json.Unmarshal([]byte(out), &rep))
-		require.Equal(t, 5, rep.S1.Requests, "%s: requests", input)
-		require.Equal(t, 5, rep.S5.Parsed, "%s: parsed", input)
-		require.Equal(t, 1, rep.S5.Skipped, "%s: skipped", input)
-		require.Equal(t, 6, rep.S5.Denominator, "%s: denominator", input)
-		require.InDelta(t, 20.0, rep.S3.HitRatePct, 1e-9, "%s: one hit over five requests", input)
-		require.Equal(t, 19, rep.S3.TokensAvoided, "%s: tokens avoided", input)
-		require.Len(t, rep.S1.TopProviders, 1, "%s: one overridden provider", input)
-		require.Equal(t, "local-pricer", rep.S1.TopProviders[0].Name, "%s: --provider must override inference", input)
-		require.Equal(t, 5, rep.S1.TopProviders[0].Requests, "%s: override applies to every record", input)
+		require.Equal(t, want, got, "run %d: equal-spend clusters must not follow map order", run)
 	}
 
-	// The cache-off control removes the hit and leaves the ingestion account.
 	var off audit.AuditReport
-	require.NoError(t, json.Unmarshal([]byte(runAuditJSON(t, sniffedLog, "-", "--cache-mode", "off")), &off))
-	require.Zero(t, off.S3.HitRatePct)
-	require.Zero(t, off.S3.TokensAvoided)
-	require.Equal(t, 1, off.S5.Skipped)
-}
-
-func TestAuditSniff_CleanCSVOnStdin(t *testing.T) {
-	var rep audit.AuditReport
-	require.NoError(t, json.Unmarshal([]byte(runAuditJSON(t, sniffedCSV, "-")), &rep))
-	assert.Equal(t, 5, rep.S5.Parsed, "parsed")
-	assert.Equal(t, 0, rep.S5.Skipped, "skipped")
-	assert.Equal(t, 5, rep.S5.Denominator, "denominator")
-	assert.Equal(t, 19, rep.S3.TokensAvoided, "the repeated CSV row still hits once")
-}
-
-func TestAuditSniff_InvalidStdinStillFails(t *testing.T) {
-	cases := map[string]struct{ stdin, want string }{
-		"plain text only":    {"not a request log\n", "no recognized model column"},
-		"json without audit": {`{"foo":1}` + "\n", "no records ingested from - (parsed=0, parse-errors=1)"},
-	}
-	for name, tc := range cases {
-		_, err := runTrIn(t, tc.stdin, "audit", "-")
-		require.Error(t, err, "%s: must fail, not render a report", name)
-		assert.Contains(t, err.Error(), tc.want, name)
-	}
+	require.NoError(t, json.Unmarshal([]byte(runAuditJSON(t, auditTieRows, "-", "--cache-mode", "off")), &off))
+	assertAuditCacheOff(t, "cache off", off, 0)
+	assertLargestClusterFinding(t, off)
 }

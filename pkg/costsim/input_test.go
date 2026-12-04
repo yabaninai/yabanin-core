@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,66 +17,111 @@ const (
 	sniffRowBare1  = `{"model":"gpt-4o","usage":{"prompt_tokens":13,"completion_tokens":2}}`
 	sniffRowBare2  = `{"model":"gpt-4o","usage":{"prompt_tokens":14,"completion_tokens":9}}`
 	sniffBadLine   = "this line is not a request"
+	// A malformed row that still opens a JSON object.
+	sniffBrokenRow = "{broken"
+
+	// sniffQuotedPrompt is one CSV field holding a line break and a brace.
+	sniffQuotedPrompt = "line one\n{brace} line two"
 )
 
 var sniffRows = []string{sniffRowAlpha, sniffRowBeta, sniffRowRepeat, sniffRowBare1, sniffRowBare2}
 
-// sniffLog places the malformed line at position badAt (0 = first, 5 = last)
+// sniffLog places a malformed line at position badAt (0 = first, 5 = last)
 // around the same five requests.
-func sniffLog(badAt int) string {
+func sniffLog(badAt int, badLine string) string {
 	lines := append([]string(nil), sniffRows[:badAt]...)
-	lines = append(lines, sniffBadLine)
+	lines = append(lines, badLine)
 	lines = append(lines, sniffRows[badAt:]...)
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// sniffTransports are the ingest routes a log can take: the extension selects
-// JSONL outright, while a nameless file and stdin must recognize the format.
-var sniffTransports = map[string]func(t *testing.T, log string, opts IngestOptions) ([]Record, IngestStats, error){
-	"jsonl-file": func(t *testing.T, log string, opts IngestOptions) ([]Record, IngestStats, error) {
-		t.Helper()
-		return Ingest(t.Context(), writeFile(t, "requests.jsonl", log), opts)
-	},
-	"plain-file": func(t *testing.T, log string, opts IngestOptions) ([]Record, IngestStats, error) {
-		t.Helper()
-		return Ingest(t.Context(), writeFile(t, "requests", log), opts)
-	},
-	"stdin": func(t *testing.T, log string, opts IngestOptions) ([]Record, IngestStats, error) {
-		t.Helper()
-		return IngestReader(t.Context(), strings.NewReader(log), "", opts)
-	},
+// sniffFixture is one input with the result counted by hand: the prompt
+// tokens of its parsed records in input order, and its skipped lines. Every
+// fixture repeats exactly one prompt before a later row, so exact reuse
+// avoids only that row's own 12 + 7 tokens.
+type sniffFixture struct {
+	name    string
+	ext     string // the file-name extension that declares the format
+	input   string
+	tokens  string
+	skipped int
 }
 
-func TestSniff_MalformedLinePositionAndTransportAgree(t *testing.T) {
-	opts := IngestOptions{NoPrompts: true, Provider: "operator-test-provider"}
-	for _, badAt := range []int{0, 1, 5} {
-		for transport, ingest := range sniffTransports {
-			label := "bad line at " + strconv.Itoa(badAt) + " via " + transport
-			recs, stats, err := ingest(t, sniffLog(badAt), opts)
-			if err != nil {
-				t.Fatalf("%s: %v", label, err)
-			}
-			assertSniffedAccounting(t, label, recs, stats)
-			assertOneExactHit(t, label, recs)
-		}
-	}
+var sniffFixtures = []sniffFixture{
+	{"malformed line first", ".jsonl", sniffLog(0, sniffBadLine), "10,11,12,13,14", 1},
+	{"malformed line second", ".jsonl", sniffLog(1, sniffBadLine), "10,11,12,13,14", 1},
+	{"malformed line last", ".jsonl", sniffLog(5, sniffBadLine), "10,11,12,13,14", 1},
+	{"malformed row opening a brace first", ".jsonl", sniffLog(0, sniffBrokenRow), "10,11,12,13,14", 1},
+	{"plain csv header", ".csv", "model,prompt,tokens_in,tokens_out\n" +
+		"gpt-4o,alpha,10,3\ngpt-4o,beta,11,5\ngpt-4o,alpha,12,7\ngpt-4o,,13,2\ngpt-4o,,14,9\n",
+		"10,11,12,13,14", 0},
+	{"quoted header field spanning lines", ".csv", "model,\"ignored\ncolumn\",prompt,tokens_in,tokens_out\n" +
+		"gpt-4o,x,alpha,10,3\ngpt-4o,x,beta,11,5\ngpt-4o,x,alpha,12,7\n",
+		"10,11,12", 0},
+	{"header column opening a brace", ".csv", "{annotation},model,prompt,tokens_in,tokens_out\n" +
+		"a,gpt-4o,alpha,10,3\nb,gpt-4o,beta,11,5\na,gpt-4o,alpha,12,7\n",
+		"10,11,12", 0},
+	{"quoted data field spanning lines", ".csv", "model,prompt,tokens_in,tokens_out\n" +
+		"gpt-4o,\"" + sniffQuotedPrompt + "\",10,3\ngpt-4o,plain,11,5\ngpt-4o,\"" + sniffQuotedPrompt + "\",12,7\n",
+		"10,11,12", 0},
 }
 
-// assertSniffedAccounting checks the independently counted ingestion result:
-// five requests in input order, the malformed line as the single skip, no raw
-// prompt text and the whole-file provider on every record.
-func assertSniffedAccounting(t *testing.T, label string, recs []Record, stats IngestStats) {
+// sniffDeclared reads the input from a file whose extension states its format.
+func sniffDeclared(t *testing.T, ext, input string, opts IngestOptions) ([]Record, IngestStats, error) {
 	t.Helper()
-	if stats.ParseErrorCount != 1 {
-		t.Errorf("%s: skipped=%d, want the malformed line alone", label, stats.ParseErrorCount)
+	return Ingest(t.Context(), writeFile(t, "requests"+ext, input), opts)
+}
+
+// sniffUndeclared are the transports that must recognize the format
+// themselves: a file name that states nothing, and stdin.
+var sniffUndeclared = []struct {
+	name   string
+	ingest func(t *testing.T, input string, opts IngestOptions) ([]Record, IngestStats, error)
+}{
+	{"nameless file", func(t *testing.T, input string, opts IngestOptions) ([]Record, IngestStats, error) {
+		t.Helper()
+		return Ingest(t.Context(), writeFile(t, "requests", input), opts)
+	}},
+	{"stdin", func(t *testing.T, input string, opts IngestOptions) ([]Record, IngestStats, error) {
+		t.Helper()
+		return IngestReader(t.Context(), strings.NewReader(input), "", opts)
+	}},
+}
+
+func TestSniff_EveryTransportReadsTheSameBytes(t *testing.T) {
+	opts := IngestOptions{NoPrompts: true, Provider: "operator-test-provider"}
+	for _, fx := range sniffFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			requests := len(strings.Split(fx.tokens, ","))
+			want, wantStats, err := sniffDeclared(t, fx.ext, fx.input, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertSniffedAccounting(t, "declared file", want, wantStats, fx)
+			assertOneExactHit(t, "declared file", want, requests)
+
+			for _, tr := range sniffUndeclared {
+				recs, stats, err := tr.ingest(t, fx.input, opts)
+				if err != nil {
+					t.Fatalf("%s: %v", tr.name, err)
+				}
+				if !reflect.DeepEqual(recs, want) || !reflect.DeepEqual(stats, wantStats) {
+					t.Errorf("%s: records %+v / stats %+v, want the declared file's %+v / %+v",
+						tr.name, recs, stats, want, wantStats)
+				}
+				assertSniffedAccounting(t, tr.name, recs, stats, fx)
+				assertOneExactHit(t, tr.name, recs, requests)
+			}
+		})
 	}
-	if got := stats.Parsed + stats.ParseErrorCount; got != 6 {
-		t.Errorf("%s: denominator=%d, want 6", label, got)
-	}
-	if stats.Parsed != 5 || len(stats.ParseErrorExamples) != 1 {
-		t.Errorf("%s: parsed=%d examples=%d, want 5 and 1", label, stats.Parsed, len(stats.ParseErrorExamples))
-	}
-	var tokens []string
+}
+
+// assertSniffedAccounting checks the ingestion result against the hand count:
+// the prompt tokens in input order, the skipped lines, no raw prompt text and
+// the whole-file provider on every record.
+func assertSniffedAccounting(t *testing.T, label string, recs []Record, stats IngestStats, want sniffFixture) {
+	t.Helper()
+	tokens := make([]string, 0, len(recs))
 	for _, r := range recs {
 		tokens = append(tokens, strconv.Itoa(r.PromptTokens))
 		if r.Prompt != "" {
@@ -85,67 +131,85 @@ func assertSniffedAccounting(t *testing.T, label string, recs []Record, stats In
 			t.Errorf("%s: provider = %q, want the whole-file override", label, r.Provider)
 		}
 	}
-	// Request order survives: 10, 11, 12, 13, 14 prompt tokens.
-	if got, want := strings.Join(tokens, ","), "10,11,12,13,14"; got != want {
-		t.Errorf("%s: prompt tokens %s, want %s", label, got, want)
+	if got := strings.Join(tokens, ","); got != want.tokens {
+		t.Errorf("%s: prompt tokens %s, want %s", label, got, want.tokens)
+	}
+	if stats.ParseErrorCount != want.skipped || len(stats.ParseErrorExamples) != want.skipped {
+		t.Errorf("%s: skipped=%d examples=%d, want %d", label, stats.ParseErrorCount, len(stats.ParseErrorExamples), want.skipped)
+	}
+	if stats.Parsed+stats.ParseErrorCount != len(tokens)+want.skipped {
+		t.Errorf("%s: denominator=%d, want %d", label, stats.Parsed+stats.ParseErrorCount, len(tokens)+want.skipped)
 	}
 }
 
-// assertOneExactHit checks the simulated reuse over five parsed records: one
-// hit on the repeated row avoids its own 19 tokens, and the cache-off control
+// assertOneExactHit checks the simulated reuse over requests records: one hit
+// on the repeated row avoids its own 19 tokens, and the cache-off control
 // avoids nothing.
-func assertOneExactHit(t *testing.T, label string, recs []Record) {
+func assertOneExactHit(t *testing.T, label string, recs []Record, requests int) {
 	t.Helper()
 	res, err := SimulateCache(recs, SimCacheOptions{Mode: ModeExact})
 	if err != nil {
 		t.Fatalf("%s: simulate: %v", label, err)
 	}
-	if res.Requests != 5 || res.Hits != 1 || res.TokensAvoided != 19 {
-		t.Errorf("%s: requests=%d hits=%d avoided=%d, want 5/1/19",
-			label, res.Requests, res.Hits, res.TokensAvoided)
+	if res.Requests != requests || res.Hits != 1 || res.TokensAvoided != 19 {
+		t.Errorf("%s: requests=%d hits=%d avoided=%d, want %d/1/19",
+			label, res.Requests, res.Hits, res.TokensAvoided, requests)
 	}
 	off, err := SimulateCache(recs, SimCacheOptions{Mode: ModeOff})
 	if err != nil {
 		t.Fatalf("%s: simulate off: %v", label, err)
 	}
-	if off.Hits != 0 || off.TokensAvoided != 0 {
-		t.Errorf("%s: cache off avoided %d tokens over %d hits, want 0/0", label, off.TokensAvoided, off.Hits)
+	if off.Requests != 0 || off.Hits != 0 || off.TokensAvoided != 0 {
+		t.Errorf("%s: cache off requests=%d hits=%d avoided=%d, want 0/0/0", label, off.Requests, off.Hits, off.TokensAvoided)
 	}
 }
 
-func TestSniff_CleanCSVHeaderStillSelectsCSV(t *testing.T) {
-	// The same five requests as CSV: the header names a model column, so the
-	// stream is CSV and nothing is skipped.
-	const csv = "model,prompt,tokens_in,tokens_out\n" +
-		"gpt-4o,alpha,10,3\n" +
-		"gpt-4o,beta,11,5\n" +
-		"gpt-4o,alpha,12,7\n" +
-		"gpt-4o,,13,2\n" +
-		"gpt-4o,,14,9\n"
-	recs, stats, err := IngestReader(t.Context(), strings.NewReader(csv), "", IngestOptions{})
+func TestSniff_QuotedFieldKeepsItsBytes(t *testing.T) {
+	// With prompts kept, a field holding a line break and a brace reaches the
+	// record whole from stdin, exactly as from a .csv file.
+	const input = "model,prompt,tokens_in,tokens_out\n" +
+		"gpt-4o,\"" + sniffQuotedPrompt + "\",10,3\n" +
+		"gpt-4o,plain,11,5\n"
+	want, _, err := Ingest(t.Context(), writeFile(t, "requests.csv", input), IngestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromStdin, stats, err := IngestReader(t.Context(), strings.NewReader(input), "", IngestOptions{})
 	if err != nil {
 		t.Fatalf("csv via stdin: %v", err)
 	}
-	if len(recs) != 5 || stats.ParseErrorCount != 0 {
-		t.Fatalf("csv via stdin: parsed=%d skipped=%d, want 5/0", len(recs), stats.ParseErrorCount)
+	if !reflect.DeepEqual(fromStdin, want) {
+		t.Errorf("stdin records %+v, want the .csv file's %+v", fromStdin, want)
 	}
-	assertOneExactHit(t, "csv via stdin", recs)
+	if len(fromStdin) != 2 || stats.ParseErrorCount != 0 {
+		t.Fatalf("csv via stdin: parsed=%d skipped=%d, want 2/0", len(fromStdin), stats.ParseErrorCount)
+	}
+	if fromStdin[0].Prompt != sniffQuotedPrompt || fromStdin[0].PromptTokens != 10 {
+		t.Errorf("quoted prompt = %q tokens=%d, want %q and 10", fromStdin[0].Prompt, fromStdin[0].PromptTokens, sniffQuotedPrompt)
+	}
+}
 
-	// A quoted prompt may span lines and its continuation may begin with '{';
-	// the recognized header still decides the format.
-	const multiline = "model,prompt,tokens_in,tokens_out\n" +
-		"gpt-4o,\"line one\n" +
-		"{brace} line two\",10,3\n" +
-		"gpt-4o,plain,11,5\n"
-	recs, stats, err = IngestReader(t.Context(), strings.NewReader(multiline), "", IngestOptions{})
+func TestSniff_QuotedHeaderWithoutPromptColumn(t *testing.T) {
+	// A header whose quoted field spans lines, with no prompt column: the
+	// second value is an unrecognized column, so the row keeps only its model
+	// and token count, from stdin as from a .csv file.
+	const input = "model,\"ignored\ncolumn\",tokens_in\ngpt-4o,x,10\n"
+	want, _, err := Ingest(t.Context(), writeFile(t, "requests.csv", input), IngestOptions{})
 	if err != nil {
-		t.Fatalf("multiline csv via stdin: %v", err)
+		t.Fatal(err)
 	}
-	if len(recs) != 2 || stats.ParseErrorCount != 0 {
-		t.Fatalf("multiline csv via stdin: parsed=%d skipped=%d, want 2/0", len(recs), stats.ParseErrorCount)
+	recs, stats, err := IngestReader(t.Context(), strings.NewReader(input), "", IngestOptions{})
+	if err != nil {
+		t.Fatalf("csv via stdin: %v", err)
 	}
-	if recs[0].Prompt != "line one\n{brace} line two" || recs[0].PromptTokens != 10 {
-		t.Errorf("multiline prompt = %q tokens=%d", recs[0].Prompt, recs[0].PromptTokens)
+	if !reflect.DeepEqual(recs, want) {
+		t.Fatalf("stdin records %+v, want the .csv file's %+v", recs, want)
+	}
+	if len(recs) != 1 || stats.ParseErrorCount != 0 {
+		t.Fatalf("csv via stdin: parsed=%d skipped=%d, want 1/0", len(recs), stats.ParseErrorCount)
+	}
+	if recs[0].Model != "gpt-4o" || recs[0].Prompt != "" || recs[0].PromptTokens != 10 || recs[0].CompletionTokens != 0 {
+		t.Errorf("record = %+v, want gpt-4o / no prompt / 10 / 0", recs[0])
 	}
 }
 
@@ -173,28 +237,54 @@ func TestSniff_LookaheadIsBounded(t *testing.T) {
 	}
 }
 
+func TestSniff_RecognitionReadsABoundedPrefix(t *testing.T) {
+	// A malformed leading line is skipped, however long, when the JSON object
+	// after it lies within the recognized prefix...
+	long := strings.Repeat("x", sniffPrefixBytes-4096)
+	recs, stats, err := IngestReader(t.Context(), strings.NewReader(long+"\n"+sniffRowAlpha+"\n"), "", IngestOptions{})
+	if err != nil {
+		t.Fatalf("long leading line then a request: %v", err)
+	}
+	if len(recs) != 1 || stats.ParseErrorCount != 1 {
+		t.Errorf("parsed=%d skipped=%d, want 1 and 1", len(recs), stats.ParseErrorCount)
+	}
+
+	// ...and one that fills the whole prefix hides the request behind it, so
+	// the input is read as CSV and fails on that line as its header.
+	beyond := strings.Repeat("x", sniffPrefixBytes+1)
+	_, _, err = IngestReader(t.Context(), strings.NewReader(beyond+"\n"+sniffRowAlpha+"\n"), "", IngestOptions{})
+	if err == nil || !strings.Contains(err.Error(), "no recognized model column") {
+		t.Errorf("leading line past the prefix: err = %v, want the CSV header error", err)
+	}
+}
+
 func TestSniff_UnrecognizedInputIsRejected(t *testing.T) {
 	beyond := strings.Repeat(sniffBadLine+"\n", sniffLookahead) + sniffRowAlpha + "\n"
-	rejected := map[string]string{
-		"plain text only":      "hello\nworld\n",
-		"csv header no model":  "a,b\n1,2\n",
-		"json past the window": beyond,
+	const noModel = "no recognized model column"
+	rejected := map[string]struct{ input, want string }{
+		"plain text only":           {"hello\nworld\n", noModel},
+		"csv header no model":       {"a,b\n1,2\n", noModel},
+		"header quote never closed": {"model,\"never closes\n1,2\n", `extraneous or missing " in quoted-field`},
+		"json past the window":      {beyond, noModel},
 	}
-	for name, input := range rejected {
-		_, _, err := IngestReader(t.Context(), strings.NewReader(input), "", IngestOptions{})
-		if err == nil || !strings.Contains(err.Error(), "no recognized model column") {
-			t.Errorf("%s: err = %v, want the CSV header error", name, err)
+	for name, tc := range rejected {
+		_, _, err := IngestReader(t.Context(), strings.NewReader(tc.input), "", IngestOptions{})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to contain %q", name, err, tc.want)
 		}
 	}
 
 	// Counted input is not an ingest error: no records and every line skipped,
 	// so the CLI rejects it as an empty result instead of rendering a report.
+	// A line opening a brace is a malformed JSON row unless it is a CSV header
+	// naming a model column, so such a header without one is counted too.
 	counted := map[string]struct {
 		input   string
 		skipped int
 	}{
 		"blank lines only":        {"\n\n  \n", 0},
 		"json without audit data": {"{\"foo\":1}\n{\"bar\":2}\n", 2},
+		"brace header no model":   {"{annotation},tokens_in\n1,2\n", 2},
 	}
 	for name, tc := range counted {
 		recs, stats, err := IngestReader(t.Context(), strings.NewReader(tc.input), "", IngestOptions{})

@@ -92,15 +92,15 @@ An invalid `--format` or `--cache-mode` is rejected, never silently defaulted.
 
 The file extension selects the format: `.json`, `.jsonl` and `.ndjson` are
 read as JSONL and `.csv` as CSV. Any other file name, including `-` for
-stdin, is recognized from its content:
+stdin, is recognized from the first 64 KiB of its content, which is then read
+again in full by the selected reader:
 
-- A JSON object on the first non-blank line selects JSONL.
-- A first line that is a CSV header naming a model column selects CSV.
-- Otherwise the line is counted as skipped and the following lines are
-  checked for a JSON object within the first 64 non-blank lines. A JSON
-  object there selects JSONL, and the skipped lines stay in the data-quality
-  count. If none appears, the input is read as CSV from its first line and
-  fails on that header, so text that is not a request log is rejected.
+- A first CSV record (the header) that names a model column selects CSV, even
+  when a quoted header field spans lines or the first field opens with `{`.
+- Otherwise, a JSON object on one of the first 64 non-blank lines selects
+  JSONL; the lines before it stay in the data-quality count as skipped.
+- Otherwise the input is read as CSV and fails on its first line as the
+  header, so text that is not a request log is rejected.
 
 The supported shapes:
 
@@ -207,7 +207,7 @@ projections.
 | `unknown command "audit"` | Use the `yb` executable built from `cmd/yb`, not the `yabanin` server binary. |
 | Input file cannot be opened | Check the path and read permissions. The examples preserve the temporary path in `AUDIT_DIR`. |
 | No valid records | Correct the input shape; a file containing only invalid rows fails. |
-| `csv has no recognized model column` from a JSONL stream | Name the input `.jsonl`, or remove the leading lines that are not requests: stdin and nameless files skip at most 63 of them before they read the input as CSV. |
+| `csv has no recognized model column` from a JSONL stream | Name the input `.jsonl`, or remove the leading lines that are not requests: stdin and nameless files skip at most 63 of them, within the first 64 KiB, before they read the input as CSV. |
 | Some skipped rows | Inspect Data quality before treating totals as coverage of your export. |
 | Unknown model price | Supply a supported model identifier where appropriate; never reinterpret missing price as zero. |
 | Semantic audit unavailable | Use `--cache-mode exact` or `off`. There is no CLI embedder setting in this preview. |
