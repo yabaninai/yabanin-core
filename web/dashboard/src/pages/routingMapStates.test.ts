@@ -126,3 +126,96 @@ describe('CV-01 routing map states (V01 rendering child)', () => {
       'selection eases are disabled there')
   })
 })
+
+// CUI-04-03 (routing actual/snapshot UI leaf): the same pinning rationale as
+// the CV-01 blocks above — the JSX page cannot execute under the node
+// strip-types harness, so the panel wiring and the status-branched copy are
+// pinned at source level here, while the wrappers' URL/query/payload
+// contract and their ApiError surfacing run for real in
+// src/api/routing.test.ts (the Go side of the contract is pinned by
+// services/admin/handlers/routing_actual_snapshot_test.go).
+describe('CUI-04-03 recorded paths and snapshot panels', () => {
+  const page = src('RoutingMapPage.tsx')
+  const actual = page.slice(page.indexOf('// ===== Recorded request paths'), page.indexOf('// ===== Active routing snapshot'))
+  const snapshot = page.slice(page.indexOf('// ===== Active routing snapshot'))
+
+  it('RoutingMapPage: mounts both panels inside the org scope, no second period control', () => {
+    assert.match(page, /import \{[\s\S]*?getRoutingActual[\s\S]*?getRoutingSnapshot[\s\S]*?\} from '\.\.\/api\/routing'/,
+      'both new wrappers come from the routing API module')
+    assert.match(page, /<ActualPanel org=\{org\} period=\{healthPeriod\} \/>/,
+      'the recorded-paths panel reuses the shared GlobalScope period (healthPeriodParam vocabulary)')
+    assert.match(page, /<SnapshotPanel org=\{org\} \/>/,
+      'the snapshot panel needs only the org — it is a point-in-time read, not windowed')
+  })
+
+  it('ActualPanel: fetches the shared window; failure is honest and offers retry', () => {
+    assert.match(actual, /data-testid="routing-actual"/, 'the panel is addressable as a unit')
+    assert.match(actual, /getRoutingActual\(org, period\)/, 'fetches org + the shared period')
+    assert.match(actual, /const g = \+\+actualGen\.current/, 'stale responses are ignored by generation')
+    assert.match(actual, /setReport\(null\)[\s\S]*?setState\('failed'\)/,
+      'a failed load drops the stale rows — old data is never painted as current')
+    assert.match(actual, /err instanceof ApiError \? \{ status: err\.status, message: err\.message \} : \{ message: String\(err\) \}/,
+      'the HTTP status is captured for the copy branch')
+  })
+
+  it('ActualPanel: the copy branches on the same status contract as the map', () => {
+    assert.match(actual, /if \(status === 401 \|\| status === 403\) return t\('routingMap\.actualSessionRequired'\)/,
+      '401/403 is a session/permission problem with its own copy')
+    assert.match(actual, /if \(status === 404\) return t\('routingMap\.actualNoAccess'\)/,
+      '404 says both possible causes — foreign org or member without analytics permission, indistinguishable by design')
+    assert.match(actual, /return t\('routingMap\.actualFailed'\)/, 'any other failure is the plain load-failure copy')
+    assert.match(actual, /action=\{\{ label: t\('common\.retry'\), onClick: \(\) => setTick\(n => n \+ 1\) \}\}/,
+      'the one useful next action is retry')
+    assert.match(actual, /empty=\{t\('routingMap\.emptyActual'\)\}/,
+      'an empty window is an honest empty state, not an error')
+  })
+
+  it('ActualTable: the API numbers as-is, share as percent, explorer drill-down', () => {
+    assert.match(actual, /key: 'from', header: t\('routingMap\.colRequested'\), type: 'text', mono: true/)
+    assert.match(actual, /key: 'to', header: t\('routingMap\.colUsed'\), type: 'text', mono: true/)
+    assert.match(actual, /key: 'requests', header: t\('routingMap\.colRequests'\), format: 'number', align: 'right'/)
+    assert.match(actual, /key: 'share', header: t\('routingMap\.colShare'\), format: 'percent', align: 'right'/,
+      'edge share is the API fraction (of attributed traffic) formatted as a percent')
+    assert.match(actual, /report\.coverage\.attributed_requests[\s\S]*?report\.coverage\.total_requests[\s\S]*?report\.coverage\.unattributed_requests/,
+      'the coverage sentence interpolates the API coverage fields — never re-derived client-side')
+    assert.match(actual, /formatPercentRatio\(report\.coverage\.share, uiLocale\(\)\)/,
+      'the coverage share renders locale-formatted')
+    assert.match(actual, /renderActions=\{e => <RequestsLink model=\{e\.to\} \/>/,
+      'each edge drills into the request explorer on the model that served it (UI contract #9)')
+  })
+
+  it('SnapshotPanel: fetches once per org; failure copy and retry follow the same contract', () => {
+    assert.match(snapshot, /data-testid="routing-snapshot"/, 'the panel is addressable as a unit')
+    assert.match(snapshot, /getRoutingSnapshot\(org\)/, 'fetches the org snapshot')
+    assert.match(snapshot, /const g = \+\+snapshotGen\.current/, 'stale responses are ignored by generation')
+    assert.match(snapshot, /setSnap\(null\)[\s\S]*?setState\('failed'\)/,
+      'a failed load drops the stale snapshot')
+    assert.match(snapshot, /if \(status === 401 \|\| status === 403\) return t\('routingMap\.snapshotSessionRequired'\)/,
+      '401/403 is a session/permission problem with its own copy')
+    assert.match(snapshot, /if \(status === 404\) return t\('routingMap\.snapshotNoAccess'\)/,
+      '404 says both possible causes — foreign org or member without routing permission')
+    assert.match(snapshot, /return t\('routingMap\.snapshotFailed'\)/, 'any other failure is the plain load-failure copy')
+    assert.match(snapshot, /action=\{\{ label: t\('common\.retry'\), onClick: \(\) => setTick\(n => n \+ 1\) \}\}/,
+      'the one useful next action is retry')
+    assert.match(snapshot, /empty=\{t\('routingMap\.emptySnapshot'\)\}/,
+      'no active overrides is an honest empty state — the base map routes traffic')
+  })
+
+  it('SnapshotTable: evaluation-order columns, capture time, explorer drill-down', () => {
+    assert.match(snapshot, /rows=\{snap\.active_overrides\}/,
+      'the table is the active overrides in the API evaluation order (priority DESC)')
+    assert.match(snapshot, /key: 'match_expr', header: t\('routingMap\.colRule'\), type: 'text', mono: true/)
+    assert.match(snapshot, /key: 'priority', header: t\('routingMap\.colPriority'\), type: 'number', align: 'right'/)
+    assert.match(snapshot, /key: 'target_model', header: t\('routingMap\.colTarget'\), type: 'text', mono: true/)
+    assert.match(snapshot, /formatDateTime\(snap\.captured_at\)/,
+      'the capture time renders through the shared locale-aware formatter')
+    assert.match(snapshot, /renderActions=\{o => <RequestsLink model=\{o\.target_model\} \/>/,
+      'each override drills into the request explorer on its target (UI contract #9)')
+  })
+
+  it('RoutingGraph: the recorded mode stays a disabled placeholder — the aggregate ships as the table', () => {
+    const graph = src('..', 'components', 'astra', 'RoutingGraph.tsx')
+    assert.match(graph, /disabled aria-describedby="routing-graph-mode-recorded-reason"/,
+      'the recorded-paths graph overlay is not wired; flipping the radio without the overlay would lie')
+  })
+})

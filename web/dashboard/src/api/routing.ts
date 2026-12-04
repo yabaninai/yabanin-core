@@ -16,6 +16,18 @@
 //    (capped at 90d server-side). healthPeriodParam maps the shared
 //    GlobalScope preset onto that vocabulary without inventing a
 //    second period control on this screen.
+//  - CUI-04-03, /routing/actual: the recorded requested→used paths over the
+//    same window vocabulary (same parseHealthPeriod, default 24h). Gated by
+//    analytics.read (the request_logs family, same as provider health).
+//    Edge `share` is a fraction of the window's ATTRIBUTED traffic; coverage
+//    counts the whole non-shadow window (share = attributed / total), so an
+//    empty requested model is counted as unattributed, never dropped.
+//    Edges serialize as `[]` (honest empty), never null.
+//  - CUI-04-03, /routing/snapshot: the routing map plus the ACTIVE override
+//    projection (enabled rules, priority DESC — evaluation order) at one
+//    `captured_at`; one store read feeds both sections so they are mutually
+//    consistent. Gated by routing.manage (same audience as the map). The
+//    401/403/404 gate semantics match the map's requireOrgRead.
 
 import { fetchJSON, type RequestOptions } from './http.ts'
 
@@ -61,6 +73,66 @@ export interface RoutingMap {
 
 export async function getRoutingMap(orgId: string, opts?: RequestOptions): Promise<RoutingMap> {
   return fetchJSON(`/routing/map?org_id=${encodeURIComponent(orgId)}`, opts)
+}
+
+// ===== Recorded request paths (CUI-04-03, /routing/actual) =====
+
+export interface RoutingActualEdge {
+  /** model_requested — what the caller asked for. */
+  from: string
+  /** model_used — what actually served (after aliases, rules, fallback, failover). */
+  to: string
+  requests: number
+  /** Fraction of the window's ATTRIBUTED requests on this edge (0..1). */
+  share: number
+}
+
+export interface RoutingActualCoverage {
+  total_requests: number
+  attributed_requests: number
+  /** Requests whose model_requested is empty — they cannot form an edge. */
+  unattributed_requests: number
+  /** attributed / total: how much of the window the edges explain. */
+  share: number
+}
+
+export interface RoutingActualReport {
+  org_id: string
+  period: string
+  from: string
+  to: string
+  edges: RoutingActualEdge[]
+  coverage: RoutingActualCoverage
+}
+
+export async function getRoutingActual(orgId: string, period: string, opts?: RequestOptions): Promise<RoutingActualReport> {
+  return fetchJSON(
+    `/routing/actual?org_id=${encodeURIComponent(orgId)}&period=${encodeURIComponent(period)}`,
+    opts,
+  )
+}
+
+// ===== Active routing snapshot (CUI-04-03, /routing/snapshot) =====
+
+/** One enabled routing rule in evaluation order (priority descending). */
+export interface RoutingActiveOverride {
+  id: string
+  match_expr: string
+  target_model: string
+  priority: number
+}
+
+export interface RoutingSnapshotReport {
+  org_id: string
+  /** RFC3339 UTC — when this mutually consistent map+override view was read. */
+  captured_at: string
+  /** The same payload shape as /routing/map, captured atomically with the overrides. */
+  map: RoutingMap
+  active_overrides: RoutingActiveOverride[]
+}
+
+export async function getRoutingSnapshot(orgId: string, opts?: RequestOptions): Promise<RoutingSnapshotReport> {
+  return fetchJSON(`/routing/snapshot?org_id=${encodeURIComponent(orgId)}`, opts)
 }
 
 export interface ProviderHealthModel {

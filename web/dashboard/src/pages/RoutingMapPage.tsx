@@ -6,7 +6,13 @@
 //   - aliases and routing rules with their target warnings;
 //   - provider health over the shared period: per-provider aggregates with
 //     a plain-SVG traffic sparkline (requests by model — no chart library)
-//     and the per-provider×model rows with p50/p95 and the last error.
+//     and the per-provider×model rows with p50/p95 and the last error;
+//   - recorded request paths (CUI-04-03, /routing/actual): the requested →
+//     used model edges the window actually logged, with counts and shares
+//     and the API's own coverage numbers — never re-derived client-side;
+//   - the active routing snapshot (CUI-04-03, /routing/snapshot): the
+//     enabled overrides in evaluation order plus the capture time — what
+//     the gateway would decide right now.
 // Every model row and health-model row drills into the request explorer
 // with the model filter prefilled (#requests-explorer?…&model=…, UI-contract
 // #9) — the same drill-down the request explorer itself accepts.
@@ -14,8 +20,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps,
+  getRoutingActual, getRoutingMap, getProviderHealth, getRoutingSnapshot, healthPeriodParam, chainSteps,
   type RoutingMap, type RoutingMapModel, type RoutingMapRule, type RoutingMapWarning,
+  type RoutingActualEdge, type RoutingActualReport, type RoutingActiveOverride, type RoutingSnapshotReport,
   type ProviderHealth, type ProviderHealthModel, type ProviderHealthReport,
 } from '../api/routing'
 import { ApiError } from '../api/transport'
@@ -27,7 +34,8 @@ import { GlobalScopeBar } from '../components/GlobalScopeBar'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { currentHashQuery, relatedListHref } from '../lib/inspectUrl'
 import { missingTargetNames } from '../lib/routingTopology'
-import { formatDateTime } from '../i18n/format'
+import { formatPercentRatio } from '../lib/analyticsQuery'
+import { formatDateTime, uiLocale } from '../i18n/format'
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'failed'
 type T = ReturnType<typeof useTranslation>['t']
@@ -187,6 +195,13 @@ export function RoutingMapPage() {
           {healthState === 'ready' && health && (
             <HealthSection health={health} modelRows={modelRows} />
           )}
+
+          {/* CUI-04-03: recorded traffic and the point-in-time snapshot sit
+              below the configuration views — the graph and tables above
+              show what is configured, these show what actually happened
+              and what is currently active. */}
+          <ActualPanel org={org} period={healthPeriod} />
+          <SnapshotPanel org={org} />
         </div>
       )}
     </div>
@@ -597,4 +612,216 @@ function MapStatusBlock({ mapState, map, mapError, onRetry }: {
       : <StateNotice state="stale" message={t('routingMap.mapStale')} />
   }
   return null
+}
+
+// ===== Recorded request paths (CUI-04-03, /routing/actual) =====
+
+/**
+ * Copy for a failed recorded-paths load, branched on the status the API
+ * contract defines — the same three branches as the map (401/403
+ * session/permission; 404 foreign org OR member without analytics
+ * permission, indistinguishable by design; anything else a plain failure).
+ */
+function actualFailCopy(status: number | undefined, t: T): string {
+  if (status === 401 || status === 403) return t('routingMap.actualSessionRequired')
+  if (status === 404) return t('routingMap.actualNoAccess')
+  return t('routingMap.actualFailed')
+}
+
+/**
+ * Self-contained so the page body stays flat: own fetch (org + the shared
+ * period — no second period control), own stale-response guard, honest
+ * failure that drops the previous rows, honest empty.
+ */
+function ActualPanel({ org, period }: { org: string; period: string }) {
+  const { t } = useTranslation()
+  const [report, setReport] = useState<RoutingActualReport | null>(null)
+  const [state, setState] = useState<LoadState>('idle')
+  const [error, setError] = useState<{ status?: number; message: string } | null>(null)
+  const [tick, setTick] = useState(0)
+  const actualGen = useRef(0)
+
+  useEffect(() => {
+    if (!org) {
+      setReport(null)
+      setState('idle')
+      setError(null)
+      return
+    }
+    const g = ++actualGen.current
+    let live = true
+    setState('loading')
+    getRoutingActual(org, period)
+      .then(res => {
+        if (!live || actualGen.current !== g) return
+        setReport(res)
+        setState('ready')
+        setError(null)
+      })
+      .catch((err: unknown) => {
+        if (!live || actualGen.current !== g) return
+        // Honest failure: drop the stale rows instead of painting old
+        // traffic as current — the notice says what happened.
+        setReport(null)
+        setState('failed')
+        setError(err instanceof ApiError ? { status: err.status, message: err.message } : { message: String(err) })
+      })
+    return () => { live = false }
+  }, [org, period, tick])
+
+  return (
+    <section className="space-y-2" data-testid="routing-actual">
+      <h2 className="text-base font-semibold">{t('routingMap.actualTitle')}</h2>
+      <p className="text-sm text-[color:var(--astra-text-muted)]">{t('routingMap.actualHint')}</p>
+      {state === 'failed' && (
+        <StateNotice
+          state="error"
+          message={actualFailCopy(error?.status, t)}
+          action={{ label: t('common.retry'), onClick: () => setTick(n => n + 1) }}
+        />
+      )}
+      {state === 'loading' && <StateNotice state="loading" />}
+      {state === 'ready' && report && <ActualTable report={report} />}
+    </section>
+  )
+}
+
+/**
+ * The recorded-paths table. Every number is the API's own: counts, the
+ * share column (a fraction of attributed traffic, formatted as a percent),
+ * and the coverage sentence — the UI never re-derives shares or totals.
+ */
+function ActualTable({ report }: { report: RoutingActualReport }) {
+  const { t } = useTranslation()
+  const [page, setPage] = useState(1)
+  const columns: DataTableColumn<RoutingActualEdge>[] = [
+    { key: 'from', header: t('routingMap.colRequested'), type: 'text', mono: true },
+    { key: 'to', header: t('routingMap.colUsed'), type: 'text', mono: true },
+    { key: 'requests', header: t('routingMap.colRequests'), format: 'number', align: 'right' },
+    { key: 'share', header: t('routingMap.colShare'), format: 'percent', align: 'right' },
+  ]
+  return (
+    <>
+      <DataTable
+        columns={columns}
+        rows={report.edges}
+        getRowId={e => `${e.from}>${e.to}`}
+        page={page}
+        pageSize={50}
+        onPageChange={setPage}
+        caption={t('routingMap.actualTitle')}
+        empty={t('routingMap.emptyActual')}
+        renderActions={e => <RequestsLink model={e.to} />}
+      />
+      <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-coverage">
+        {t('routingMap.actualCoverage', {
+          attributed: report.coverage.attributed_requests,
+          total: report.coverage.total_requests,
+          unattributed: report.coverage.unattributed_requests,
+          share: formatPercentRatio(report.coverage.share, uiLocale()),
+        })}
+      </p>
+    </>
+  )
+}
+
+// ===== Active routing snapshot (CUI-04-03, /routing/snapshot) =====
+
+/**
+ * Copy for a failed snapshot load — the same three status branches as the
+ * map (the snapshot is gated by routing.manage, the same audience, so the
+ * 404 line names the routing permission).
+ */
+function snapshotFailCopy(status: number | undefined, t: T): string {
+  if (status === 401 || status === 403) return t('routingMap.snapshotSessionRequired')
+  if (status === 404) return t('routingMap.snapshotNoAccess')
+  return t('routingMap.snapshotFailed')
+}
+
+/**
+ * The active-override view: what the gateway would evaluate right now. The
+ * snapshot payload also embeds the routing map (captured atomically with
+ * the overrides); the page deliberately does not render it twice — the map
+ * sections above are that same view — it stays typed here for the future
+ * what-if simulation to run against a consistent point-in-time copy.
+ */
+function SnapshotPanel({ org }: { org: string }) {
+  const { t } = useTranslation()
+  const [snap, setSnap] = useState<RoutingSnapshotReport | null>(null)
+  const [state, setState] = useState<LoadState>('idle')
+  const [error, setError] = useState<{ status?: number; message: string } | null>(null)
+  const [tick, setTick] = useState(0)
+  const snapshotGen = useRef(0)
+
+  useEffect(() => {
+    if (!org) {
+      setSnap(null)
+      setState('idle')
+      setError(null)
+      return
+    }
+    const g = ++snapshotGen.current
+    let live = true
+    setState('loading')
+    getRoutingSnapshot(org)
+      .then(res => {
+        if (!live || snapshotGen.current !== g) return
+        setSnap(res)
+        setState('ready')
+        setError(null)
+      })
+      .catch((err: unknown) => {
+        if (!live || snapshotGen.current !== g) return
+        // Honest failure: drop the stale snapshot, keep the status for copy.
+        setSnap(null)
+        setState('failed')
+        setError(err instanceof ApiError ? { status: err.status, message: err.message } : { message: String(err) })
+      })
+    return () => { live = false }
+  }, [org, tick])
+
+  return (
+    <section className="space-y-2" data-testid="routing-snapshot">
+      <h2 className="text-base font-semibold">{t('routingMap.snapshotTitle')}</h2>
+      <p className="text-sm text-[color:var(--astra-text-muted)]">{t('routingMap.snapshotHint')}</p>
+      {state === 'failed' && (
+        <StateNotice
+          state="error"
+          message={snapshotFailCopy(error?.status, t)}
+          action={{ label: t('common.retry'), onClick: () => setTick(n => n + 1) }}
+        />
+      )}
+      {state === 'loading' && <StateNotice state="loading" />}
+      {state === 'ready' && snap && <SnapshotTable snap={snap} />}
+    </section>
+  )
+}
+
+/** The enabled overrides in evaluation order (the API already sorted them). */
+function SnapshotTable({ snap }: { snap: RoutingSnapshotReport }) {
+  const { t } = useTranslation()
+  const [page, setPage] = useState(1)
+  const columns: DataTableColumn<RoutingActiveOverride>[] = [
+    { key: 'match_expr', header: t('routingMap.colRule'), type: 'text', mono: true },
+    { key: 'priority', header: t('routingMap.colPriority'), type: 'number', align: 'right' },
+    { key: 'target_model', header: t('routingMap.colTarget'), type: 'text', mono: true },
+  ]
+  return (
+    <>
+      <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-snapshot-captured">
+        {t('routingMap.snapshotCaptured', { time: formatDateTime(snap.captured_at) })}
+      </p>
+      <DataTable
+        columns={columns}
+        rows={snap.active_overrides}
+        getRowId={o => o.id}
+        page={page}
+        pageSize={50}
+        onPageChange={setPage}
+        caption={t('routingMap.snapshotTitle')}
+        empty={t('routingMap.emptySnapshot')}
+        renderActions={o => <RequestsLink model={o.target_model} />}
+      />
+    </>
+  )
 }

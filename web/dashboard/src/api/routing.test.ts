@@ -1,11 +1,19 @@
 // URL + query contract (org_id/period encoding), the shared-scope preset →
 // health period mapping, and the chain assembly helper. Runs under
 // `node --test` with a stubbed fetch (same pattern as orgSettings.test.ts).
+//
+// CUI-04-03: the recorded-paths and snapshot wrappers are pinned here the
+// same way — the URLs against the admin routes (routes_admin.golden) and
+// the payloads against the Go handlers' JSON envelopes.
 
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps } from './routing.ts'
+import { ApiError } from './transport.ts'
+import {
+  getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps,
+  getRoutingActual, getRoutingSnapshot,
+} from './routing.ts'
 
 interface Call { url: string; init: RequestInit }
 type Handler = (call: Call) => { status: number; body: unknown }
@@ -55,6 +63,54 @@ test('getProviderHealth requests /api/providers/health with encoded org_id and p
   assert.equal(calls.length, 1)
   assert.equal(calls[0]!.url, '/api/providers/health?org_id=o&period=7d')
   assert.deepEqual(rep.providers, [])
+})
+
+test('getRoutingActual requests /api/routing/actual with the encoded org_id and period', async () => {
+  installFetch(() => ({
+    status: 200,
+    body: {
+      org_id: 'org 1',
+      period: '7d',
+      from: '2026-11-23T00:00:00Z',
+      to: '2026-11-30T00:00:00Z',
+      edges: [{ from: 'm1', to: 'm2', requests: 8, share: 0.8 }],
+      coverage: { total_requests: 10, attributed_requests: 8, unattributed_requests: 2, share: 0.8 },
+    },
+  }))
+  const report = await getRoutingActual('org 1', '7d')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, '/api/routing/actual?org_id=org%201&period=7d')
+  assert.equal(calls[0]!.init.method, undefined, 'routing actual is a read — no method override')
+  assert.equal(report.edges.length, 1)
+  assert.deepEqual(report.edges[0], { from: 'm1', to: 'm2', requests: 8, share: 0.8 })
+  assert.deepEqual(report.coverage, { total_requests: 10, attributed_requests: 8, unattributed_requests: 2, share: 0.8 })
+})
+
+test('getRoutingSnapshot requests /api/routing/snapshot with the encoded org_id', async () => {
+  installFetch(() => ({
+    status: 200,
+    body: {
+      org_id: 'org 1',
+      captured_at: '2026-11-30T12:00:00Z',
+      map: { org_id: 'org 1', models: [], aliases: [], rules: [], warnings: [] },
+      active_overrides: [{ id: 'r1', match_expr: 'token < 100', target_model: 'm2', priority: 5 }],
+    },
+  }))
+  const snap = await getRoutingSnapshot('org 1')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, '/api/routing/snapshot?org_id=org%201')
+  assert.equal(calls[0]!.init.method, undefined, 'routing snapshot is a read — no method override')
+  assert.equal(snap.captured_at, '2026-11-30T12:00:00Z')
+  assert.deepEqual(snap.map.models, [], 'the snapshot embeds the routing map payload')
+  assert.deepEqual(snap.active_overrides, [{ id: 'r1', match_expr: 'token < 100', target_model: 'm2', priority: 5 }])
+})
+
+test('the routing view reads reject with the handler status instead of swallowing it', async () => {
+  // The panels branch their copy on this status (401/403 session,
+  // 404 foreign-org-or-no-permission), so the wrappers must surface it.
+  installFetch(() => ({ status: 404, body: { error: 'not found' } }))
+  await assert.rejects(getRoutingActual('o', '24h'), (err: unknown) => err instanceof ApiError && err.status === 404)
+  await assert.rejects(getRoutingSnapshot('o'), (err: unknown) => err instanceof ApiError && err.status === 404)
 })
 
 test('healthPeriodParam passes direct presets through', () => {
