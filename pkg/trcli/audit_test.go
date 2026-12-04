@@ -178,8 +178,12 @@ type auditFixture struct {
 
 var auditSniffFixtures = []auditFixture{
 	{"malformed line first", ".jsonl", "this line is not a request\n" + auditRows, 5, 1},
+	{"header-like malformed line", ".jsonl", "status,model,notes\n" + auditRows, 5, 1},
 	{"malformed row opening a brace first", ".jsonl", "{broken\n" + auditRows, 5, 1},
 	{"plain csv header", ".csv", auditRowsCSV, 5, 0},
+	{"leading whitespace-only lines", ".csv", " \t\r\n\n  \n" + auditRowsCSV, 5, 0},
+	{"brace-leading csv data", ".csv", "status,model,prompt,tokens_in,tokens_out\n" +
+		"{},gpt-4o,alpha-canary,10,3\n{other},gpt-4o,beta-canary,11,5\n{},gpt-4o,alpha-canary,12,7\n", 3, 0},
 	{"quoted header field spanning lines", ".csv", "model,\"ignored\ncolumn\",prompt,tokens_in,tokens_out\n" +
 		"gpt-4o,x,alpha-canary,10,3\ngpt-4o,x,beta-canary,11,5\ngpt-4o,x,alpha-canary,12,7\n", 3, 0},
 	{"header column opening a brace", ".csv", "{annotation},model,prompt,tokens_in,tokens_out\n" +

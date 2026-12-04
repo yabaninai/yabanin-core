@@ -1,10 +1,15 @@
 package audit
 
 import (
+	"errors"
+	"io"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"github.com/stretchr/testify/require"
 )
 
 // Five requests with declared token counts: a prompt sent once, a distinct
@@ -25,6 +30,41 @@ const (
 )
 
 var sniffRows = []string{sniffRowAlpha, sniffRowBeta, sniffRowRepeat, sniffRowBare1, sniffRowBare2}
+
+func TestDeclaredJSONLStopsAtRecordCap(t *testing.T) {
+	for _, tc := range []struct{ name, format string }{
+		{"requests.ndjson", "auto"},
+		{"requests.csv", "openai-jsonl"},
+	} {
+		input := io.MultiReader(strings.NewReader(sniffRowAlpha+"\n"), iotest.ErrReader(errors.New("read past record cap")))
+		recs, stats, err := IngestReader(t.Context(), input, tc.name, IngestOptions{Format: tc.format, MaxRecords: 1})
+		require.NoError(t, err, tc.name)
+		require.Len(t, recs, 1)
+		require.Equal(t, 10, recs[0].PromptTokens)
+		require.True(t, stats.WasTruncated)
+	}
+}
+
+func TestSniff_QuotedHeaderAtPrefixBoundary(t *testing.T) {
+	const start, end = "model,\"ignored\n{", "\"\n"
+	fill := strings.Repeat("x", sniffPrefixBytes-len(start)-len(end))
+	header := start + fill + end
+	recs, stats, err := IngestReader(t.Context(), strings.NewReader(header+"gpt-4o,x\n"), "", IngestOptions{})
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+	require.Equal(t, "gpt-4o", recs[0].Model)
+	require.Zero(t, stats.ParseErrorCount)
+
+	// Beyond the sniff window the header cannot protect the brace on line 2.
+	long := start + fill + "xx" + end + "gpt-4o,x\n"
+	recs, stats, err = IngestReader(t.Context(), strings.NewReader(long), "", IngestOptions{})
+	require.NoError(t, err)
+	require.Empty(t, recs)
+	require.Equal(t, 3, stats.ParseErrorCount)
+	recs, _, err = IngestReader(t.Context(), strings.NewReader(long), "requests.csv", IngestOptions{})
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+}
 
 // sniffLog places a malformed line at position badAt (0 = first, 5 = last)
 // around the same five requests.
@@ -94,21 +134,15 @@ func TestSniff_EveryTransportReadsTheSameBytes(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			requests := len(strings.Split(fx.tokens, ","))
 			want, wantStats, err := sniffDeclared(t, fx.ext, fx.input, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			assertSniffedAccounting(t, "declared file", want, wantStats, fx)
 			assertOneExactHit(t, "declared file", want, requests)
 
 			for _, tr := range sniffUndeclared {
 				recs, stats, err := tr.ingest(t, fx.input, opts)
-				if err != nil {
-					t.Fatalf("%s: %v", tr.name, err)
-				}
-				if !reflect.DeepEqual(recs, want) || !reflect.DeepEqual(stats, wantStats) {
-					t.Errorf("%s: records %+v / stats %+v, want the declared file's %+v / %+v",
-						tr.name, recs, stats, want, wantStats)
-				}
+				require.NoError(t, err, tr.name)
+				require.Equal(t, want, recs, tr.name)
+				require.Equal(t, wantStats, stats, tr.name)
 				assertSniffedAccounting(t, tr.name, recs, stats, fx)
 				assertOneExactHit(t, tr.name, recs, requests)
 			}
@@ -208,9 +242,10 @@ func TestSniff_QuotedHeaderWithoutPromptColumn(t *testing.T) {
 	if len(recs) != 1 || stats.ParseErrorCount != 0 {
 		t.Fatalf("csv via stdin: parsed=%d skipped=%d, want 1/0", len(recs), stats.ParseErrorCount)
 	}
-	if recs[0].Model != "gpt-4o" || recs[0].Prompt != "" || recs[0].PromptTokens != 10 || recs[0].CompletionTokens != 0 {
-		t.Errorf("record = %+v, want gpt-4o / no prompt / 10 / 0", recs[0])
-	}
+	require.Equal(t, "gpt-4o", recs[0].Model)
+	require.Empty(t, recs[0].Prompt)
+	require.Equal(t, 10, recs[0].PromptTokens)
+	require.Zero(t, recs[0].CompletionTokens)
 }
 
 func TestSniff_LookaheadIsBounded(t *testing.T) {

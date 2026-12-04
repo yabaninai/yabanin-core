@@ -90,17 +90,26 @@ An invalid `--format` or `--cache-mode` is rejected, never silently defaulted.
 
 ## Input formats
 
-The file extension selects the format: `.json`, `.jsonl` and `.ndjson` are
-read as JSONL and `.csv` as CSV. Any other file name, including `-` for
-stdin, is recognized from the first 64 KiB of its content, which is then read
-again in full by the selected reader:
+`yb audit` reads `.json`, `.jsonl` and `.ndjson` files as JSONL and `.csv`
+files as CSV, without sniffing. CLI `--format` selects the **report** format,
+not the input parser. Library callers can override the extension with a
+concrete `IngestOptions.Format` such as `csv` or `openai-jsonl`.
 
-- A first CSV record (the header) that names a model column selects CSV, even
-  when a quoted header field spans lines or the first field opens with `{`.
-- Otherwise, a JSON object on one of the first 64 non-blank lines selects
-  JSONL; the lines before it stay in the data-quality count as skipped.
-- Otherwise the input is read as CSV and fails on its first line as the
-  header, so text that is not a request log is rejected.
+For stdin (`-`) and files with no recognized extension, detection reads only
+as far as needed, up to 64 KiB. Those bytes are still available to the parser.
+Leading whitespace-only lines do not count as records or as a CSV header.
+
+- A CSV header naming `model` or `model_used` can start with `{` or contain a
+  quoted field spanning lines. Only the first 64 KiB are available to recognize
+  a quoted header; use a `.csv` extension to avoid this limit.
+- A single-line header can also be a stray line in a JSONL export. If the next
+  nonblank line is a complete JSON object with at least one member, it selects
+  JSONL and the header-like line counts as skipped. Otherwise the header selects
+  CSV; braces in a CSV field do not by themselves switch the parser.
+- Without a recognized header, a leading `{` on any of the first 64 nonblank
+  lines in the sniff window selects JSONL. This is a prefix signal, not JSON
+  validation: malformed nonblank lines count as skipped. Without that signal,
+  nonblank input is tried as CSV and must have a model column.
 
 The supported shapes:
 
@@ -111,8 +120,9 @@ The supported shapes:
 - **CSV** — header-driven; column names are matched to fields.
 - **This gateway's format** — the JSONL/CSV emitted by Yabanin's own logger.
 
-Malformed lines are counted and skipped; the command fails if no valid rows
-remain. A symlinked input is followed and reported as such in data quality. When token counts are absent they are estimated
+Malformed JSONL lines and unparseable CSV values are counted and skipped;
+invalid CSV syntax (such as an unclosed quote) stops ingestion. The command
+fails if no valid rows remain. A symlinked input is followed and reported as such in data quality. When token counts are absent they are estimated
 from text length at a fixed 4 chars/token, and the report discloses the share of
 rows whose counts were estimated.
 
@@ -207,7 +217,7 @@ projections.
 | `unknown command "audit"` | Use the `yb` executable built from `cmd/yb`, not the `yabanin` server binary. |
 | Input file cannot be opened | Check the path and read permissions. The examples preserve the temporary path in `AUDIT_DIR`. |
 | No valid records | Correct the input shape; a file containing only invalid rows fails. |
-| `csv has no recognized model column` from a JSONL stream | Name the input `.jsonl`, or remove the leading lines that are not requests: stdin and nameless files skip at most 63 of them, within the first 64 KiB, before they read the input as CSV. |
+| `csv has no recognized model column` from a JSONL stream | Save the stream as `.jsonl` to bypass detection, or remove enough leading noise that a line starting with `{` appears within both detection bounds (64 nonblank lines and 64 KiB). |
 | Some skipped rows | Inspect Data quality before treating totals as coverage of your export. |
 | Unknown model price | Supply a supported model identifier where appropriate; never reinterpret missing price as zero. |
 | Semantic audit unavailable | Use `--cache-mode exact` or `off`. There is no CLI embedder setting in this preview. |

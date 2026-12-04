@@ -300,19 +300,46 @@ func hasModelColumn(header []string) bool {
 	return ok
 }
 
-func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner) error {
-	reader := csv.NewReader(&lineReader{s: scanner})
-	reader.FieldsPerRecord = -1 // header-driven; allow variable column counts
+func nextNonBlank(ctx context.Context, s *bufio.Scanner) (string, error) {
+	for s.Scan() {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		line := s.Text()
+		if strings.TrimSpace(line) != "" {
+			return line, nil
+		}
+	}
+	if err := s.Err(); err != nil {
+		return "", err
+	}
+	return "", io.EOF
+}
 
+func csvReader(scanner *bufio.Scanner, first string) *csv.Reader {
+	reader := csv.NewReader(&lineReader{s: scanner, pending: first + "\n"})
+	reader.FieldsPerRecord = -1 // header-driven; allow variable column counts
+	return reader
+}
+
+func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner) error {
+	first, err := nextNonBlank(ctx, scanner)
+	if err != nil {
+		return fmt.Errorf("read csv header: %w", err)
+	}
+	reader := csvReader(scanner, first)
 	header, err := reader.Read()
 	if err != nil {
 		return fmt.Errorf("read csv header: %w", err)
 	}
 	colIndex := csvColumnIndex(header)
-	if !hasModelColumn(header) {
+	if _, ok := colIndex["model"]; !ok {
 		return fmt.Errorf("csv has no recognized model column (got %q)", header)
 	}
+	return b.readCSVRows(ctx, reader, colIndex)
+}
 
+func (b *ingestBatch) readCSVRows(ctx context.Context, reader *csv.Reader, colIndex map[string]int) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()

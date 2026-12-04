@@ -1,6 +1,7 @@
 package trcli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -321,7 +322,7 @@ func TestAuditBuiltBinary_SameBytesEveryTransport(t *testing.T) {
 			if fx.ext == ".csv" {
 				declaredScenario, declaredName = auditCSVExact, "requests.csv"
 			}
-			var want map[string]any
+			var reports []map[string]any
 			for _, tc := range []struct {
 				scenario auditScenario
 				stdin    string
@@ -343,17 +344,44 @@ func TestAuditBuiltBinary_SameBytesEveryTransport(t *testing.T) {
 
 				got := decodeAuditJSON(t, out)
 				delete(got, "GeneratedAt")
-				if want == nil {
-					want = got
-				}
-				require.Equal(t, want, got, "%s: the same bytes must render the same report", tc.source)
+				reports = append(reports, got)
 			}
+			require.Equal(t, reports[0], reports[1], "nameless file")
+			require.Equal(t, reports[0], reports[2], "stdin")
 
 			offOut, stderr, err := runAuditScenario(t, dir, auditStdinOff, fx.input, nil)
 			require.NoError(t, err, "cache off: %s", stderr)
 			var off audit.AuditReport
 			require.NoError(t, json.Unmarshal([]byte(offOut), &off))
 			assertAuditCacheOff(t, "stdin cache off", off, fx.skipped)
+		})
+	}
+}
+
+func TestAuditBuiltBinary_RecordCapOnOpenPipe(t *testing.T) {
+	dir := buildAuditBinary(t)
+	for name, input := range map[string]string{
+		"JSONL": `{"model":"gpt-4o"}` + "\n",
+		"CSV": "model,tokens_in\ngpt-4o,10\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+			defer r.Close()
+			defer w.Close() // no EOF until after the child exits
+			_, err = w.WriteString(input)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, auditTestBinaryName, "audit", "-", "--max-records", "1", "-f", "json")
+			cmd.Dir, cmd.Stdin = dir, r
+			out, err := cmd.Output()
+			require.NoError(t, ctx.Err(), "waited for more input after one complete record")
+			require.NoError(t, err)
+			var rep audit.AuditReport
+			require.NoError(t, json.Unmarshal(out, &rep))
+			require.Equal(t, 1, rep.S5.Parsed)
+			require.Zero(t, rep.S5.Skipped)
 		})
 	}
 }

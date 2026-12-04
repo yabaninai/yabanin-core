@@ -467,34 +467,32 @@ func prefixBloat(records []Record, costs []Cost) (tokens int, costUSD float64, g
 	return tokens, costUSD, groups
 }
 
-func topClusters(records []Record, costs []Cost, total float64, top int) []Cluster {
-	type acc struct {
-		requests int
-		cost     float64
-	}
-	m := map[string]*acc{}
+func clusterTotals(records []Record, costs []Cost) map[string]Cluster {
+	m := map[string]Cluster{}
 	for i, r := range records {
 		h := promptHashFor(r)
 		if h == "" {
 			continue
 		}
-		a, ok := m[h]
-		if !ok {
-			a = &acc{}
-			m[h] = a
-		}
-		a.requests++
+		c := m[h]
+		c.Hash = h
+		c.Requests++
 		if Priced(r) {
-			a.cost += costs[i].Total()
+			c.CostUSD += costs[i].Total()
 		}
+		m[h] = c
 	}
+	return m
+}
+
+func topClusters(records []Record, costs []Cost, total float64, top int) []Cluster {
+	m := clusterTotals(records, costs)
 	out := make([]Cluster, 0, len(m))
-	for h, a := range m {
-		share := 0.0
+	for _, c := range m {
 		if total > 0 {
-			share = a.cost / total
+			c.Share = c.CostUSD / total
 		}
-		out = append(out, Cluster{Hash: h, Requests: a.requests, CostUSD: a.cost, Share: share})
+		out = append(out, c)
 	}
 	// Clusters come out of a map in random order; equal spend (every request
 	// unpriced) must still report the same largest cluster on every run.

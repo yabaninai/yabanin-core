@@ -6,7 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,16 +27,7 @@ func IngestReader(ctx context.Context, r io.Reader, name string, opts IngestOpti
 		opts.MaxRecords = DefaultMaxRecords
 	}
 	b := ingestBatch{opts: opts, stats: IngestStats{Cap: opts.MaxRecords}}
-	// The buffered reader keeps the leading bytes a nameless input is
-	// recognized from, so the chosen reader then reads the same bytes again.
-	br := bufio.NewReaderSize(r, sniffPrefixBytes)
-	prefix, err := br.Peek(sniffPrefixBytes)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, IngestStats{}, fmt.Errorf("read input: %w", err)
-	}
-	s := bufio.NewScanner(br)
-	s.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	if err := b.read(ctx, s, inputFormat(name, opts.Format), prefix, errors.Is(err, io.EOF)); err != nil {
+	if err := b.read(ctx, r, inputFormat(name, opts.Format)); err != nil {
 		return nil, IngestStats{}, err
 	}
 	b.stats.Parsed = len(b.rows)
@@ -57,21 +48,24 @@ func inputFormat(name, format string) string {
 	}
 }
 
-// read parses the stream as format. prefix is the input's leading bytes and
-// atEOF reports that they are the whole input; only the sniffed formats use
-// either.
-func (b *ingestBatch) read(ctx context.Context, s *bufio.Scanner, format string, prefix []byte, atEOF bool) error {
+func inputScanner(r io.Reader) *bufio.Scanner {
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	return s
+}
+
+func (b *ingestBatch) read(ctx context.Context, r io.Reader, format string) error {
 	switch format {
 	case "csv", "tokenrouter-csv", "yabanin-csv":
-		return b.readCSV(ctx, s)
+		return b.readCSV(ctx, inputScanner(r))
 	case "openai-jsonl":
-		return b.readJSONL(ctx, s, parseOpenAIJSONLLine)
+		return b.readJSONL(ctx, inputScanner(r), parseOpenAIJSONLLine)
 	case "jsonl":
-		return b.readJSONL(ctx, s, parseAuditJSON)
+		return b.readJSONL(ctx, inputScanner(r), parseAuditJSON)
 	case "auto":
-		return b.readSniffed(ctx, s, parseAuditJSON, prefix, atEOF)
+		return b.readSniffed(ctx, r, parseAuditJSON)
 	case "tokenrouter", "yabanin":
-		return b.readSniffed(ctx, s, parseTokenRouterLine, prefix, atEOF)
+		return b.readSniffed(ctx, r, parseTokenRouterLine)
 	default:
 		return fmt.Errorf("unsupported format %q", format)
 	}
@@ -90,12 +84,18 @@ const (
 // format is decided.
 const sniffPrefixBytes = 64 * 1024
 
-// sniffLookahead is the number of leading nonblank lines examined for a JSON
-// object when the first is neither a JSON object nor a CSV header.
+// Without a model header, look for a leading brace on at most this many nonblank lines.
 const sniffLookahead = 64
 
-func (b *ingestBatch) readSniffed(ctx context.Context, s *bufio.Scanner, parse func(string) (Record, error), prefix []byte, atEOF bool) error {
-	switch sniffedFormat(prefix, atEOF) {
+func (b *ingestBatch) readSniffed(ctx context.Context, r io.Reader, parse func(string) (Record, error)) error {
+	var prefix bytes.Buffer
+	probe := io.TeeReader(io.LimitReader(r, sniffPrefixBytes), &prefix)
+	kind, err := sniffedFormat(ctx, probe, &prefix)
+	if err != nil {
+		return fmt.Errorf("read input: %w", err)
+	}
+	s := inputScanner(io.MultiReader(&prefix, r))
+	switch kind {
 	case sniffedJSONL:
 		return b.readJSONL(ctx, s, parse)
 	case sniffedCSV:
@@ -105,43 +105,62 @@ func (b *ingestBatch) readSniffed(ctx context.Context, s *bufio.Scanner, parse f
 	}
 }
 
-// sniffedFormat decides how a nameless input is read from its leading bytes.
-// A first CSV record that is a header naming a model column selects CSV, even
-// with a quoted field spanning lines or a first field opening with '{'.
-// Otherwise a JSON object on one of the first sniffLookahead nonblank lines
-// selects JSONL; anything else is read as CSV and fails its header check.
-func sniffedFormat(prefix []byte, atEOF bool) sniffedKind {
-	if header, err := csv.NewReader(bytes.NewReader(prefix)).Read(); err == nil && hasModelColumn(header) {
-		return sniffedCSV
+func sniffedFormat(ctx context.Context, probe io.Reader, prefix *bytes.Buffer) (sniffedKind, error) {
+	s := inputScanner(probe)
+	first, err := nextNonBlank(ctx, s)
+	if errors.Is(err, io.EOF) && prefix.Len() == sniffPrefixBytes {
+		return sniffedCSV, nil
 	}
-	lines := leadingNonBlankLines(prefix, sniffLookahead)
-	for _, line := range lines {
-		if line[0] == '{' {
-			return sniffedJSONL
+	if errors.Is(err, io.EOF) {
+		return sniffedNone, nil
+	}
+	if err != nil {
+		return sniffedNone, err
+	}
+	header := csvReader(s, first)
+	fields, err := header.Read()
+	if s.Err() != nil {
+		return sniffedNone, s.Err()
+	}
+	if err == nil && hasModelColumn(fields) {
+		if header.InputOffset() > int64(len(first)+1) {
+			return sniffedCSV, nil // a complete multiline header, not a stray JSONL line
 		}
+		return sniffAfterHeader(ctx, s)
 	}
-	if len(lines) == 0 && atEOF {
-		return sniffedNone
-	}
-	return sniffedCSV
+	// A failed quoted header may have consumed several lines; include them
+	// and any scanner read-ahead before continuing the bounded probe.
+	return sniffJSONLines(ctx, inputScanner(io.MultiReader(bytes.NewReader(prefix.Bytes()), probe)))
 }
 
-// leadingNonBlankLines returns up to max leading lines of prefix that hold
-// more than whitespace, trimmed. The last may be cut by the end of the prefix.
-func leadingNonBlankLines(prefix []byte, max int) [][]byte {
-	var lines [][]byte
-	for len(lines) < max && len(prefix) > 0 {
-		line := prefix
-		if i := bytes.IndexByte(prefix, '\n'); i >= 0 {
-			line, prefix = prefix[:i], prefix[i+1:]
-		} else {
-			prefix = nil
+func sniffAfterHeader(ctx context.Context, s *bufio.Scanner) (sniffedKind, error) {
+	line, err := nextNonBlank(ctx, s)
+	if errors.Is(err, io.EOF) {
+		return sniffedCSV, nil
+	}
+	text := strings.TrimSpace(line)
+	// An empty object is also a valid unquoted CSV field. A JSON member's
+	// quoted key, in contrast, cannot occur in a brace-leading CSV field.
+	if strings.HasPrefix(text, "{") && strings.Contains(text, `"`) && json.Valid([]byte(text)) {
+		return sniffedJSONL, nil
+	}
+	return sniffedCSV, err
+}
+
+func sniffJSONLines(ctx context.Context, s *bufio.Scanner) (sniffedKind, error) {
+	for range sniffLookahead {
+		line, err := nextNonBlank(ctx, s)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			lines = append(lines, trimmed)
+		if err != nil {
+			return sniffedNone, err
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "{") {
+			return sniffedJSONL, nil
 		}
 	}
-	return lines
+	return sniffedCSV, nil
 }
 
 func parseAuditJSON(line string) (Record, error) {
