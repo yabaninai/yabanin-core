@@ -37,7 +37,7 @@ spec:
       labels:
         app: yabinin-mcp
     spec:
-      serviceAccountName: {{ .Release.Name }}-yabanin
+      serviceAccountName: {{ include "yabanin.serviceAccountName" . }}
       containers:
         - name: mcp
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

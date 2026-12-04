@@ -44,7 +44,7 @@ spec:
         app: yabinin-gateway
         region: {{ .Values.gateway.region | default "sg" }}
     spec:
-      serviceAccountName: {{ .Release.Name }}-yabanin
+      serviceAccountName: {{ include "yabanin.serviceAccountName" . }}
       securityContext:
         runAsNonRoot: true
         fsGroup: 1000
@@ -207,7 +207,7 @@ spec:
       labels:
         app: yabinin-admin
     spec:
-      serviceAccountName: {{ .Release.Name }}-yabanin
+      serviceAccountName: {{ include "yabanin.serviceAccountName" . }}
       containers:
         - name: admin
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

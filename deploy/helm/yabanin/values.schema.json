@@ -19,6 +19,19 @@
         "type": { "type": "string" }
       }
     },
+    "serviceAccount": {
+      "type": "object",
+      "description": "Pod identity for every workload; create=false requires name of an account that already exists in the release namespace",
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": {
+          "description": "Empty names the chart-created account <release>-yabanin; otherwise a DNS-1123 subdomain",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        }
+      }
+    },
     "strategy": {
       "type": "object",
       "properties": {

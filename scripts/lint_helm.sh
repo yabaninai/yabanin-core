@@ -26,4 +26,5 @@ for chart in deploy/helm/*/; do
 done
 python3 scripts/helm_mcp_contract_test.py || fail=1
 python3 scripts/helm_operator_sa_contract_test.py || fail=1
+python3 scripts/helm_serviceaccount_binding_test.py || fail=1
 exit $fail

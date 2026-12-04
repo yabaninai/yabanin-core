@@ -82,6 +82,15 @@ service:
   type: ClusterIP
   port: 8082
 
+# Pod identity: the release creates <release>-yabanin (no API token mount) and
+# runs every workload pod on it. For an account provisioned outside the release
+# instead, set create=false and name it; it must already exist in the release
+# namespace and its token/RBAC settings are the operator's. An unnamed external
+# account fails the render rather than binding the namespace default account.
+serviceAccount:
+  create: true
+  name: ""
+
 resources:
   limits:
     cpu: "1"
