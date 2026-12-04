@@ -9,19 +9,23 @@ P2 naming an operator-managed Secret (secrets.migration.existingSecret, with an
    else in the render; name and key render as YAML strings, so a value such as
    123, null, true or 0123 reaches the API server as written.
 P3 a key the chart-rendered Secret lacks, a malformed name or key (including
-   the "." and ".."-prefixed keys Kubernetes refuses), and non-string values
-   fail the render naming the offending value; the template guards also hold
-   under --skip-schema-validation.
+    the "." and ".."-prefixed keys Kubernetes refuses), and non-string values
+    fail the render naming the offending value; the template guards also hold
+    in a schema-free copy of the chart (Core CI's Helm v3.15.0 has no
+    --skip-schema-validation flag).
 Controls: the pre-fix shape and each broken reference, placement or byte of a
    clean render must fail the intended assertion for its reason.
 
 Usage: python3 scripts/helm_migrate_pg_secret_contract_test.py  (from repo root; helm required)
 """
 import base64
+import contextlib
 import copy
 import json
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -48,16 +52,35 @@ PG_URIS = {
 YAML_AMBIGUOUS = ("123", "null", "true", "0123")
 
 
-def helm(values, release=RELEASE, values_file=None, skip_schema=False):
-    """`helm template`, which contacts no cluster; values travel as JSON on stdin.
-    `skip_schema` drops the value schema, leaving only the template guards."""
-    args = ["helm", "template", release, str(CHART), "--kube-version", "1.25.0"]
+@contextlib.contextmanager
+def schema_free_chart():
+    """A disposable copy of the chart without values.schema.json, for renders
+    that must meet only the template guards. Helm applies no value schema to it
+    on any version; Core CI's v3.15.0 has no --skip-schema-validation flag."""
+    with tempfile.TemporaryDirectory() as directory:
+        chart = Path(directory) / CHART.name
+        shutil.copytree(CHART, chart)
+        (chart / "values.schema.json").unlink()
+        yield chart
+
+
+def template(values, release, values_file, chart):
+    """`helm template` of the chart directory `chart`; it contacts no cluster,
+    and values travel as JSON on stdin."""
+    args = ["helm", "template", release, str(chart), "--kube-version", "1.25.0"]
     if values_file:
         args += ["--values", str(values_file)]
-    if skip_schema:
-        args.append("--skip-schema-validation")
     command = [*args, "--values", "-"]
     return subprocess.run(command, input=json.dumps(values), text=True, capture_output=True, cwd=ROOT)
+
+
+def helm(values, release=RELEASE, values_file=None, skip_schema=False):
+    """`helm template` of the chart; `skip_schema` renders a schema-free copy
+    of it instead, leaving only the template guards."""
+    if not skip_schema:
+        return template(values, release, values_file, CHART)
+    with schema_free_chart() as chart:
+        return template(values, release, values_file, chart)
 
 
 def render(values, release=RELEASE, values_file=None, skip_schema=False):
