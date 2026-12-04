@@ -44,7 +44,7 @@ spec:
         app: yabinin-gateway
         region: {{ .Values.gateway.region | default "sg" }}
     spec:
-      serviceAccountName: {{ .Release.Name }}-yabanin
+      serviceAccountName: {{ include "yabanin.serviceAccountName" . | quote }}
       securityContext:
         runAsNonRoot: true
         fsGroup: 1000
@@ -56,11 +56,24 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           args: ["migrate"]
           env:
+            {{- $migration := .Values.secrets.migration | default dict }}
+            {{- $rendered := printf "%s-secrets" .Release.Name }}
+            {{- $key := $migration.existingSecretKey | default "pg_uri" }}
+            {{- /* Kubernetes rejects "." and every Secret key starting with "..", so the pod
+                  would be refused. The value schema rejects them first; this also holds with
+                  --skip-schema-validation. */}}
+            {{- if or (eq $key ".") (hasPrefix ".." $key) }}
+            {{- fail (printf `secrets.migration.existingSecretKey=%q is not a valid Secret key: Kubernetes rejects "." and every key starting with ".."` $key) }}
+            {{- end }}
+            {{- /* A key the chart-rendered Secret lacks would otherwise only fail inside the pod. */}}
+            {{- if and (or (empty $migration.existingSecret) (eq $migration.existingSecret $rendered)) (ne $key "pg_uri") }}
+            {{- fail (printf "secrets.migration.existingSecretKey=%s is not a key of the chart-rendered %s Secret; set secrets.migration.existingSecret to an operator-managed Secret that carries it" $key $rendered) }}
+            {{- end }}
             - name: YABANIN_PG_URI
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: pg_uri
+                  name: {{ $migration.existingSecret | default $rendered | quote }}
+                  key: {{ $key | quote }}
             - name: YABANIN_REGION
               value: {{ .Values.gateway.region | default "sg" }}
       containers:
@@ -207,7 +220,7 @@ spec:
       labels:
         app: yabinin-admin
     spec:
-      serviceAccountName: {{ .Release.Name }}-yabanin
+      serviceAccountName: {{ include "yabanin.serviceAccountName" . | quote }}
       containers:
         - name: admin
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

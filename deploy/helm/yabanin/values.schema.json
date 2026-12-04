@@ -19,6 +19,19 @@
         "type": { "type": "string" }
       }
     },
+    "serviceAccount": {
+      "type": "object",
+      "description": "Pod identity for every workload; create=false requires name of an account that already exists in the release namespace",
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": {
+          "description": "Empty names the chart-created account <release>-yabanin; otherwise a DNS-1123 subdomain",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        }
+      }
+    },
     "strategy": {
       "type": "object",
       "properties": {
@@ -89,6 +102,29 @@
         "when_unsatisfiable": {
           "description": "DoNotSchedule = hard spread (documented HA); ScheduleAnyway = explicit degraded fallback",
           "enum": ["DoNotSchedule", "ScheduleAnyway"]
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "migration": {
+          "description": "PostgreSQL Secret read by the migrate init container; empty defaults keep <release>-secrets/pg_uri",
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "description": "Operator-managed Secret name (DNS subdomain, at most 253 characters); empty reads pg_uri from the chart-rendered <release>-secrets Secret",
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+            },
+            "existingSecretKey": {
+              "description": "Key of that Secret: alphanumeric, '-', '_' or '.', but neither \".\" nor starting with \"..\" (Kubernetes rejects those). pg_uri is the only PostgreSQL key of the chart-rendered Secret, so any other key needs a different existingSecret (render-time fail)",
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^(?:[-_a-zA-Z0-9]|\\.[-_a-zA-Z0-9])[-._a-zA-Z0-9]*$"
+            }
+          }
         }
       }
     },
