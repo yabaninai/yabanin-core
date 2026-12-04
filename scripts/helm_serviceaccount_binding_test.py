@@ -11,13 +11,18 @@ P2 serviceAccount.name renames the created account and moves every pod.
 P3 serviceAccount.create=false renders no account, binds every pod to the named
    external account and changes nothing else.
 P4 the archive carries every helper template the pod specs include.
-N1-N5 known-red values: an unnamed or null external account, a non-boolean
-   create, a malformed name and a non-object section fail the render naming
-   the offending key instead of binding the namespace default account.
-N6-N13 known-red documents: the historical misspelled reference, an account
-   produced in another namespace, a workload on another account, an extra or
-   renamed account, a dropped reference, a token-mounting account and a
-   missing workload must fail the P1 assertion naming the resource.
+P5 a name YAML would otherwise read as a number, null or boolean ("123",
+   "null", "true") stays a string at the account and every pod, created or
+   external.
+N1-N6 known-red values: an unnamed or null external account, a non-boolean
+    create, a number-typed name, a malformed name and a non-object section
+    fail the render naming the offending key instead of binding the namespace
+    default account.
+N7-N15 known-red documents: the historical misspelled reference, an account
+    produced in another namespace, a workload on another account, an extra or
+    renamed account, a dropped reference, a token-mounting account, a
+    pod-level token mount and a missing workload must fail the P1 assertion
+    naming the resource.
 
 Usage: python3 scripts/helm_serviceaccount_binding_test.py  (from repo root; helm required)
 """
@@ -39,6 +44,7 @@ ACCOUNT = f"{RELEASE}-yabanin"  # the account an unconfigured release creates
 EXTERNAL_ACCOUNT = "team-yabanin"
 MISSPELLED_ACCOUNT = f"{RELEASE}-yabinin"  # the reference the chart shipped before the fix
 WORKLOADS = ("gateway", "admin", "mcp")  # Deployment suffixes under RELEASE
+MISTYPED_NAMES = ("123", "null", "true")  # schema-valid names a bare YAML scalar turns into non-strings
 POD_SPEC_PATHS = {
     "Pod": ("spec",),
     "Deployment": ("spec", "template", "spec"),
@@ -157,12 +163,26 @@ def assert_pod_identity(docs, release, namespace, account, *, created):
         raise AssertionError(f"workloads missing from the render: {missing}")
 
 
+def identity_names(docs):
+    """Every spelled pod identity in the render: account names and pod `serviceAccountName`s."""
+    return ([doc["metadata"]["name"] for doc in docs if doc.get("kind") == "ServiceAccount"]
+            + [pod_spec(doc).get("serviceAccountName") for doc in pod_bearing(docs)])
+
+
 def assert_no_token_mount(docs):
-    """A chart-created account never mounts an API token: no workload calls the Kubernetes API."""
+    """The render opts every workload out of an automatic API token mount: the
+    chart-created account opts out and no pod spec overrides it with true (a
+    pod-level setting wins over the account's; absent, null or false defers)."""
     for doc in docs:
         if doc.get("kind") == "ServiceAccount" and doc.get("automountServiceAccountToken") is not False:
             raise AssertionError(
                 f"{describe(doc)}: automountServiceAccountToken is {doc.get('automountServiceAccountToken')!r}, expected False")
+        if doc.get("kind") not in POD_SPEC_PATHS:
+            continue
+        setting = pod_spec(doc).get("automountServiceAccountToken")
+        if setting is not None and setting is not False:
+            raise AssertionError(f"{describe(doc)}: pod-level automountServiceAccountToken is {setting!r}, expected "
+                                 "absent, null or False: it overrides the account's opt-out and mounts an API token")
 
 
 def assert_default(docs):
@@ -203,6 +223,10 @@ def mount_api_token(docs):
     service_account(docs)["automountServiceAccountToken"] = True
 
 
+def mount_api_token_on_a_pod(docs):
+    pod_spec(workload(docs, "gateway"))["automountServiceAccountToken"] = True
+
+
 def drop_mcp(docs):
     docs.remove(workload(docs, "mcp"))
 
@@ -216,6 +240,7 @@ KNOWN_RED_DOCUMENTS = {
     "account renamed everywhere": (rename_account_everywhere, f"{RELEASE}-other"),
     "dropped reference": (drop_admin_reference, f"Deployment/{RELEASE}-admin"),
     "token-mounting account": (mount_api_token, "automountServiceAccountToken"),
+    "token-mounting pod": (mount_api_token_on_a_pod, f"Deployment/{RELEASE}-gateway"),
     "workload missing from the render": (drop_mcp, f"{RELEASE}-mcp"),
 }
 
@@ -224,6 +249,7 @@ KNOWN_RED_VALUES = {
     "external account left unnamed": (("--set", "serviceAccount.create=false"), "serviceAccount.name"),
     "null section": (("--set", "serviceAccount=null"), "serviceAccount.name"),
     "non-boolean create": (("--set-string", "serviceAccount.create=false"), "serviceAccount.create"),
+    "number-typed name": (("--set", "serviceAccount.name=123"), "serviceAccount.name"),
     "malformed external name": (("--set", "serviceAccount.create=false", "--set", "serviceAccount.name=Team_Yabanin"),
                                 "serviceAccount.name"),
     "non-object section": (("--set", "serviceAccount=team"), "serviceAccount"),
@@ -266,6 +292,23 @@ class HelmServiceAccountBindingTests(unittest.TestCase):
     def test_identity_follows_release_and_namespace(self):
         docs = render(self.archive, release="acme.prod-1", namespace="acme")
         assert_pod_identity(docs, "acme.prod-1", "acme", "acme.prod-1-yabanin", created=True)
+
+    def test_names_yaml_would_mistype_stay_strings(self):
+        for created in (True, False):
+            for name in MISTYPED_NAMES:
+                with self.subTest(created=created, name=name):
+                    docs = render(self.archive, "--set", f"serviceAccount.create={created}",
+                                  "--set-string", f"serviceAccount.name={name}")
+                    assert_pod_identity(docs, RELEASE, NAMESPACE, name, created=created)
+                    for spelled in identity_names(docs):
+                        self.assertIsInstance(spelled, str)
+                        self.assertEqual(spelled, name)
+
+    def test_explicit_pod_level_opt_out_stays_accepted(self):
+        docs = render(self.archive)
+        for suffix in WORKLOADS:
+            pod_spec(workload(docs, suffix))["automountServiceAccountToken"] = False
+        assert_default(docs)
 
     def test_archive_carries_every_helper_template(self):
         source = {str(path.relative_to(CHART)) for path in (CHART / "templates").glob("_*.tpl")}
