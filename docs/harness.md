@@ -48,6 +48,46 @@ working directory. A check against the installed Claude Code and Codex
 helpers was not run in this change; the cache key includes the encoded
 label set, so a different branch produces a different file.
 
+## Key modes and mode migration (proposed contract)
+
+A tool helper resolves one of two key modes:
+
+- **parent mode** (the default) — the helper returns the profile's stored API key.
+- **session mode** — the helper mints a scoped `ybs_` session key with the
+  tool's TTL and label set, as described under "Session keys".
+
+Before any command applies or changes a tool's key mode, it must present:
+
+1. **Principal** — the profile name and credential-store reference that will
+   supply the key.
+2. **Billing owner** — the account the gateway bills for requests under it.
+3. **Server endpoint** — the effective gateway base URL after flag,
+   `YABANIN_GATEWAY_URL` and stored-profile resolution.
+4. **Observable capabilities** — the model list the gateway serves at
+   `/v1/models`.
+
+A mode change goes through the same journal, lock, plan/diff, confirmation and
+rollback machinery as `connect` and `disconnect`; there is no second launcher
+or state file. The migration is recorded in the tool's harness transaction
+alongside its file changes, so `disconnect` reverts both the files and the
+mode. `--dry-run` prints the planned config and journal changes and writes
+nothing.
+
+Command names are proposed until source review:
+
+| Command (proposed) | Effect |
+| --- | --- |
+| `yb harness mode <tool>` | Print the current mode, principal, billing owner, endpoint and capabilities |
+| `yb harness mode <tool> parent\|session [--ttl 8h]` | Preview the migration, confirm, then apply through the journal; `--dry-run` prints the preview only |
+
+Current state: `--session` on `connect` is the only mode input; the mode is
+stored in `~/.yabanin/config.json` and is not yet part of the harness journal,
+so `disconnect` leaves it set; `connect` prints warnings and diffs but not the
+four presentation facts above (the billing owner has no gateway response field
+yet); and no mode-switch command exists. Refusing to fall back to the parent
+key when a session-key mint fails, and a doctor that does not need the parent
+key, are separate follow-up contracts.
+
 ## Adding support for another tool
 
 To contribute a new client adapter (render-only `yb client-config` output,
