@@ -79,9 +79,15 @@ resolved like this:
 
 **Effective target.** `--gateway-url` when given, else `YABANIN_GATEWAY_URL`
 when set, else the `default` profile's stored URL
-(`pkg/trcli/harness.go:365-378`, `pkg/trcli/login.go:266-273`). Session keys
-are minted against that URL (`pkg/trcli/session_harness.go:54-58`,
-`pkg/trcli/session.go:54-77`).
+(`pkg/trcli/harness.go:365-378`, `pkg/trcli/login.go:266-273`); that value
+is what the tool is configured with (`pkg/trcli/harness.go:423-424`). The
+session key helper resolves its own target and never consults the flag:
+`YABANIN_GATEWAY_URL` when set, else the stored URL
+(`pkg/trcli/session_harness.go:54-58`). It mints against that value
+(`pkg/trcli/session_harness.go:73-75`, `pkg/trcli/session.go:54-77`) and keys
+the session cache with it (`pkg/trcli/session_harness.go:58`). So when
+`--gateway-url` differs from the helper's target, the tool is configured for
+one gateway while its session key is minted for another.
 
 Before any command applies or changes a tool's key mode, it must present:
 
@@ -107,12 +113,21 @@ Before any command applies or changes a tool's key mode, it must present:
    (`pkg/gateway/sessionkeys_api.go:419-437`) and is refused for session keys
    (`pkg/gateway/sessionkeys_api.go:401-405`).
 3. **Server endpoint** — the effective gateway base URL, resolved as above.
+   In session mode the preview must also name the target the session key
+   helper resolves — `YABANIN_GATEWAY_URL` when set, else the stored URL —
+   because the helper does not consult the flag
+   (`pkg/trcli/session_harness.go:54-58`). When the two differ, the preview
+   must name the divergence and refuse to apply without an explicit
+   confirmation.
 4. **Observable capabilities** — what the *effective* credential can use.
-   Today's only probe (`fetchModels`, `pkg/trcli/harness.go:436-466`)
-   authenticates as the parent credential and reads model ids. It does not
-   establish what a session key can do: mint permission is checked only at
-   mint time (`pkg/gateway/sessionkeys_api.go:78-82`), and the model list
-   says nothing about endpoint capability. By source a session key resolves
+    Today's probes authenticate as the parent credential. The models probe
+    (`fetchModels`, `pkg/trcli/harness.go:436-466`) reads model ids; the
+    endpoint probe (`probeTools`, `pkg/trcli/harness.go:468-506`) posts an
+    empty `{}` and rejects only a 401 answer, or a 404 without `--force`
+    (`pkg/trcli/harness.go:498-503`). Neither establishes what a session key
+    can do: mint permission is checked only at mint time
+    (`pkg/gateway/sessionkeys_api.go:78-82`), and the model list says
+    nothing about endpoint capability. By source a session key resolves
     to its parent's key and organization (`pkg/auth/resolver.go:402`), so its
     model list should equal the parent's; that is unverified on an installed
     client.
