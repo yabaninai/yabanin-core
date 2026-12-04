@@ -6,7 +6,7 @@ API key into the tool's config.
 | Command | Effect |
 | --- | --- |
 | `yb harness list` | Tool, support, install, config path, connected or drift |
-| `yb harness connect <tool>` | Plan, diff, then apply. `--yes` skips the prompt. A non-TTY without `--yes` changes nothing. `--dry-run` prints the planned file diff and writes nothing |
+| `yb harness connect <tool>` | Plan, diff, then apply. `--yes` skips the prompt. A non-TTY without `--yes` changes nothing. `--dry-run` prints the planned file diff and warnings and writes no local state: no config edit, no journal transaction, no session-mode persistence, even with `--yes` (`pkg/trcli/harness.go:117-153`, `:160-175`). It is not offline: it first resolves the gateway URL, calls `GET /v1/models` and posts an empty `{}` probe to the tool's endpoint (`/v1/responses` for Codex, `/v1/messages` for Claude Code) with the default credential, and may print `already connected` (`pkg/trcli/harness.go:436-506`, `pkg/trcli/harness.go:145-147`). Those probes are authenticated gateway requests and can touch server-side last-used state (`pkg/gateway/auth.go:133-144`) |
 | `yb harness disconnect <tool>` | Roll the last applied edit back |
 | `yb harness status` | Applied transactions and drift |
 | `yb harness doctor <tool>` | Check the config and the gateway. The key is not printed |
@@ -50,45 +50,200 @@ label set, so a different branch produces a different file.
 
 ## Key modes and mode migration (proposed contract)
 
-A tool helper resolves one of two key modes:
+A tool helper resolves one of two key modes (`harnessKey`,
+`pkg/trcli/session_harness.go:27-83`). Source anchors are `path:line` ranges
+at revision `af1e8e6f`.
 
-- **parent mode** (the default) — the helper returns the profile's stored API key.
-- **session mode** — the helper mints a scoped `ybs_` session key with the
-  tool's TTL and label set, as described under "Session keys".
+**Effective credential.** The credential that actually reaches the tool is
+resolved like this:
+
+- The **parent credential** is whatever `lookupAPIKey(ctx, "default")`
+  returns: the `YABANIN_API_KEY` environment variable when it is set, and only
+  otherwise the credential-store entry named `default`
+  (`pkg/trcli/harness.go:559-575`). The store is whichever the current
+  platform opens — on Linux `secret-tool` when installed, else the file
+  fallback (`pkg/trcli/credstore/secrettool_linux.go:4-9`) — and the
+  profile's `key_ref` is not consulted. "The profile's stored API key" is
+  therefore not a safe description of the parent credential.
+- **parent mode** (the default) returns the parent credential
+  (`pkg/trcli/session_harness.go:40-43`).
+- **session mode** does not always mint. It returns a cached, unexpired
+  `ybs_` key when one exists for the tool, gateway and label set
+  (`pkg/trcli/session_harness.go:62-64`,
+  `pkg/trcli/session.go:216-229`), and otherwise mints one from the parent
+  credential (`pkg/trcli/session_harness.go:65-82`). When the working
+  directory, the label set, the cache path or the TTL cannot be resolved, or
+  the mint fails, it returns the **parent credential** and prints a warning
+  on stderr (`pkg/trcli/session_harness.go:46-78`,
+  `pkg/trcli/session_harness.go:85-88`).
+
+**Effective target.** `--gateway-url` when given, else `YABANIN_GATEWAY_URL`
+when set, else the `default` profile's stored URL
+(`pkg/trcli/harness.go:365-378`, `pkg/trcli/login.go:266-273`). Session keys
+are minted against that URL (`pkg/trcli/session_harness.go:54-58`,
+`pkg/trcli/session.go:54-77`).
 
 Before any command applies or changes a tool's key mode, it must present:
 
-1. **Principal** — the profile name and credential-store reference that will
-   supply the key.
-2. **Billing owner** — the account the gateway bills for requests under it.
-3. **Server endpoint** — the effective gateway base URL after flag,
-   `YABANIN_GATEWAY_URL` and stored-profile resolution.
-4. **Observable capabilities** — the model list the gateway serves at
-   `/v1/models`.
+1. **Principal** — the *origin* of the effective credential, never its value:
+   `environment:YABANIN_API_KEY`; or the credential-store kind and the entry
+   name (`default`); or, in session mode, `cached session key` or `new
+   session key` together with its parent origin. A stored `key_ref` is a
+   reference, not proof of which credential the helper will return, and must
+   not be presented as the effective one. When `YABANIN_API_KEY` is set and a
+   stored `default` credential also exists, the preview must name the
+   environment as effective and refuse to apply without an explicit
+   confirmation, or show a non-secret fingerprint of each.
+2. **Billing owner** — the account the gateway bills. **Undetermined**: no
+   gateway response names it. `GET /v1/models` returns model ids only
+   (`pkg/gateway/models_endpoint.go:258-285`); the session-key mint returns
+   `id`, `key`, `expires_at`, `labels` and `dropped`
+   (`pkg/gateway/sessionkeys_api.go:166-169`); `GET /v1/yabanin/usage`
+   returns aggregates with no account identity
+   (`pkg/gateway/sessionkeys_api.go:327-337`). The preview must print
+   "undetermined" until an authenticated gateway identity response exists,
+   which is an owner and architecture decision. As a ledger-side check,
+   `GET /v1/yabanin/usage` is scoped to the calling key
+   (`pkg/gateway/sessionkeys_api.go:419-437`) and is refused for session keys
+   (`pkg/gateway/sessionkeys_api.go:401-405`).
+3. **Server endpoint** — the effective gateway base URL, resolved as above.
+4. **Observable capabilities** — what the *effective* credential can use.
+   Today's only probe (`fetchModels`, `pkg/trcli/harness.go:436-466`)
+   authenticates as the parent credential and reads model ids. It does not
+   establish what a session key can do: mint permission is checked only at
+   mint time (`pkg/gateway/sessionkeys_api.go:78-82`), and the model list
+   says nothing about endpoint capability. By source a session key resolves
+    to its parent's key and organization (`pkg/auth/resolver.go:402`), so its
+    model list should equal the parent's; that is unverified on an installed
+    client.
+
+**Verifying the two unresolved facts.** Billing owner: send one request with
+the effective credential, then read `GET /v1/yabanin/usage` with the parent
+credential and check that the request count for that key moved. Capabilities:
+in a throwaway organization, list `GET /v1/models` and probe the tool
+endpoint once with the parent credential and once with a minted session key,
+then diff the two results. Until those runs exist, the capability line is a
+parent-credential observation and the owner line stays "undetermined".
 
 A mode change goes through the same journal, lock, plan/diff, confirmation and
 rollback machinery as `connect` and `disconnect`; there is no second launcher
-or state file. The migration is recorded in the tool's harness transaction
-alongside its file changes, so `disconnect` reverts both the files and the
+or state file. The migration is recorded in the tool's harness
+transaction alongside its file changes, so `disconnect` reverts both the files and the
 mode. The mode command's `--dry-run` prints the four presentation facts and
 the planned config and journal changes, and writes nothing. It is a
-different flag from the existing `connect --dry-run`, which prints only the
-planned file diff and warnings.
+different flag from the existing `connect --dry-run`, which prints the
+planned file diff and warnings but still contacts the gateway (see the
+table above).
 
 Command names are proposed until source review:
 
 | Command (proposed) | Effect |
 | --- | --- |
-| `yb harness mode <tool>` | Print the current mode, principal, billing owner, endpoint and capabilities |
+| `yb harness mode <tool>` | Print the current mode, principal origin, billing owner, endpoint and capabilities |
 | `yb harness mode <tool> parent\|session [--ttl 8h]` | Preview the migration, confirm, then apply through the journal; `--dry-run` prints the preview only |
 
-Current state: `--session` on `connect` is the only mode input; the mode is
-stored in `~/.yabanin/config.json` and is not yet part of the harness journal,
-so `disconnect` leaves it set; `connect` prints warnings and diffs but not the
-four presentation facts above (the billing owner has no gateway response field
-yet); and no mode-switch command exists. Refusing to fall back to the parent
-key when a session-key mint fails, and a doctor that does not need the parent
-key, are separate follow-up contracts.
+Current state: `--session` on `connect` is the only mode input
+(`pkg/trcli/harness.go:103-104`); the mode is stored in `~/.yabanin/config.json`
+under `harness.<tool>.session` (`pkg/trcli/session_harness.go:13-25`,
+`pkg/trcli/login.go:223-232`) and is not part of the harness journal, so
+`disconnect` leaves it set (`pkg/trcli/harness.go:200-218`); `connect`
+prints warnings and diffs but not the four presentation facts; and no
+mode-switch command exists (`pkg/trcli/harness.go:25-32`).
+
+### Residuals and follow-up proposals
+
+| Area | What exists | Residual |
+| --- | --- | --- |
+| Apply and rollback | `Engine.Apply`, `Engine.Rollback` (`pkg/harness/engine.go:108-143`, `pkg/harness/engine.go:236-321`), `runHarnessConnect` (`pkg/trcli/harness.go:160-175`) | The session mode lives outside the journal; `disconnect` does not revert it. Bound to CP-C03-02. |
+| Doctor | `runHarnessDoctor` (`pkg/trcli/harness.go:268-315`) | Needs the parent credential to report and to probe. Bound to CP-C03-03. |
+| Session minting | `harnessKey` (`pkg/trcli/session_harness.go:27-83`) | Falls back to the parent credential on five failure paths. Bound to CP-C03-03. |
+| Mode switching | `harnessCmd` (`pkg/trcli/harness.go:25-32`), `harnessConnectCmd` (`pkg/trcli/harness.go:85-106`) | No mode command, no presentation facts. Bound to CP-C03-04. |
+
+Each follow-up child has one proposal with its success example, two failure
+cases and an independent oracle.
+
+### CP-C03-02: apply and roll back one official-client configuration safely
+
+**Bound.** `Engine.Apply` (`pkg/harness/engine.go:108-143`) and
+`Engine.Rollback` (`pkg/harness/engine.go:236-321`), driven by
+`runHarnessConnect` (`pkg/trcli/harness.go:160-175`) and `disconnect`
+(`pkg/trcli/harness.go:179-225`). The session mode is written separately by
+`saveHarnessSession` (`pkg/trcli/session_harness.go:13-25`).
+
+**Proposal.** Record the mode in the tool's harness transaction so that
+`disconnect` reverts the files and the mode together.
+
+- **Success example.** `connect codex --session`, then `disconnect codex`:
+  `~/.codex/config.toml` is byte-identical to its pre-connect content, the
+  journal shows the transaction `rolled_back`, and `config.json` no longer
+  carries `harness.codex.session`.
+- **Failure case 1.** A file edited by hand between plan and apply: `Apply`
+  refuses with "file changed since planning", records nothing and restores
+  any earlier file of the same plan (`pkg/harness/engine.go:119-123`,
+  `pkg/harness/engine.go:145-160`).
+- **Failure case 2.** A managed block edited by hand before rollback: only
+  the managed block is removed, the hand edit survives, and the file reports
+  `unapplied` (`pkg/harness/engine.go:288-305`).
+- **Independent oracle.** SHA-256 hashes of the tool config taken by the
+  test before and after, the journal file read directly from
+  `~/.yabanin/harness`, and `config.json` read directly. None of them is
+  `yb`'s own status output.
+
+### CP-C03-03: secret-free doctor and fail-closed session minting
+
+**Bound.** `runHarnessDoctor` (`pkg/trcli/harness.go:268-315`), which needs
+the parent credential to report (`pkg/trcli/harness.go:278-281`) and to
+probe (`pkg/trcli/harness.go:289-291`); and the fallback paths of
+`harnessKey` (`pkg/trcli/session_harness.go:46-78`,
+`pkg/trcli/session_harness.go:85-88`).
+
+**Proposal.** A doctor that reads no parent secret and checks config,
+endpoint and mode consistency; and a session mode that fails closed when the
+mint fails, with the parent fallback only behind an explicit flag.
+
+- **Success example.** Session mode, mint endpoint unreachable: `yb harness
+  key --tool codex` exits non-zero and prints nothing on stdout; the parent
+  credential appears in no output.
+- **Failure case 1.** An unexpired cached `ybs_` key exists: it is returned
+  and no mint request is made; the recipient count stays zero
+  (`pkg/trcli/session_harness.go:62-64`).
+- **Failure case 2.** The parent key cannot mint (403
+  `session_mint_not_allowed`, `pkg/gateway/sessionkeys_api.go:78-82`): the
+  helper fails closed and never prints the parent credential.
+- **Independent oracle.** The recipient's request log for
+  `/v1/yabanin/session-keys`, a capture of the helper's stdout and stderr,
+  and a canary parent key searched for in every output. Which credential an
+  installed Codex actually sends is **undetermined**; a version-bound check
+  of the installed binary's `auth.command` handling would settle it.
+
+### CP-C03-04: mode switching, cancellation and client upgrade
+
+**Bound.** `harnessCmd` (`pkg/trcli/harness.go:25-32`),
+`harnessConnectCmd` (`pkg/trcli/harness.go:85-106`), the dry-run return
+(`pkg/trcli/harness.go:150-153`), `confirmApply`
+(`pkg/trcli/harness.go:540-557`) and `lookupAPIKey`
+(`pkg/trcli/harness.go:559-575`).
+
+**Proposal.** A mode command that previews the four presentation facts bound
+to the effective credential and target, then applies through the journal.
+
+- **Success example.** `yb harness mode codex session --dry-run` prints the
+  principal origin, the billing owner as "undetermined", the effective base
+  URL and the model ids. Hashes and mtimes of `~/.codex/config.toml`,
+  `config.json`, the journal directory and the session cache directory are
+  unchanged.
+- **Failure case 1.** `YABANIN_API_KEY` is set and a different stored
+  `default` credential exists: the preview names the environment as
+  effective and does not apply without the explicit confirmation.
+- **Failure case 2.** A non-TTY without `--yes`: nothing is applied
+  (`pkg/trcli/harness.go:540-545`).
+- **Independent oracle.** File hashes and directory listings captured by the
+  test, and a recipient log of the gateway calls whose bearer values are
+  compared by fingerprint, never in plaintext.
+- **Undetermined.** Client upgrade: whether a newer Codex still honours the
+  rendered `env_key` and `auth.command` block
+  (`pkg/clientconfig/codex.go:29-51`) needs a version-bound check of the
+  installed binary.
 
 ## Adding support for another tool
 

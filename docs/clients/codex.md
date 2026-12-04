@@ -1,17 +1,43 @@
 # Codex
 
 Point Codex at the gateway Responses API. This page is the client contract:
-what the gateway supports, what it refuses, and what it discloses.
+what the gateway supports, what it refuses, and what it discloses. Source
+anchors are `path:line` ranges at revision `af1e8e6f`. A bare `:line` range
+continues the path of the previous anchor on the same line.
 
-Verification scope: a mock Codex CLI end-to-end run
-(`TestResponses_CodexCLI_MockE2E`) plus a real codex-cli binary e2e —
-verified 0.166.0 (2026-11-03) and re-verified 0.167.0 (2026-11-09,
-request-order capture; the suite pins 0.167.0 for the tools, unsupported-tool
-and cancel scenarios) — against a local mock upstream; see the
-[compatibility matrix](../compatibility.md). The real-binary evidence covers
-the translated route. Native forwarding is verified by gateway-level
-fixtures only; a real-binary run on the native route is recorded as
-unverified. A paid-upstream live run is not covered by either.
+## Verification scope
+
+Three kinds of evidence exist, and they are not interchangeable:
+
+- A mock Codex CLI end-to-end run (`TestResponses_CodexCLI_MockE2E`,
+  `pkg/gateway/responses_codex_cli_test.go:135`) drives the gateway from an
+  in-test HTTP client shaped like the CLI. It is regression coverage, not a
+  statement about the real binary (`pkg/gateway/responses_codex_cli_test.go:19-32`).
+- The baseline real-binary smoke test (`TestResponses_CodexCLI_RealE2E`,
+  `pkg/gateway/responses_codex_real_test.go:63-175`) runs whichever `codex`
+  binary it finds. It is intentionally not version-pinned and skips loudly
+  when no binary is installed (`pkg/gateway/responses_codex_real_test.go:38-55`,
+  `pkg/gateway/responses_codex_real_test.go:64-70`).
+- The tool-loop, unsupported-tool and cancel scenarios are pinned. They run
+  only when `codex --version` reports `codexExpectedVersion`, currently
+  `0.167.0`, and skip loudly otherwise
+  (`pkg/gateway/responses_codex_real_test.go:201`,
+  `pkg/gateway/responses_codex_real_test.go:207-235`). The suite records
+  evidence for 0.166.0 (2026-11-03) and 0.167.0 (2026-11-09)
+  (`pkg/gateway/responses_codex_real_test.go:191-197`).
+
+The committed request-body capture is from 0.166.0 only
+(`pkg/gateway/testdata/compat/real/manifest.json:47-62`). The linked rows in
+the [compatibility matrix](../compatibility.md) and
+[SDK versions](sdk-versions.md) still record the 2026-11-03 run on 0.166.0;
+they lag the 0.167.0 pin. Which scenarios were re-run on 0.167.0 is recorded
+only in the suite comment above; the baseline smoke test keeps no version
+record of its own.
+
+Every real-binary run covers the translated route against a local mock
+upstream. Native forwarding is verified by gateway-level fixtures only; a
+real-binary run on the native route is recorded as unverified. A
+paid-upstream live run is not covered by either.
 
 ## Config
 
@@ -47,195 +73,659 @@ export YABANIN_API_KEY
 The gateway also renders this file on request: `yb client-config --client
 codex --base-url <gateway-url>` produces the same provider block (plus an
 `env_http_headers` line naming `YABANIN_LABELS`) with either `env_key` or a
-helper `auth.command`; the rendered output never contains key material.
+helper `auth.command` (`pkg/clientconfig/codex.go:29-51`). The default is
+`--key-mode env`; `helper` renders `yb harness key --tool codex` as the
+command (`pkg/trcli/client_config.go:31-32`,
+`pkg/trcli/client_config.go:73-75`). The rendered output never contains key
+material.
 
 ## Endpoint and route selection
 
-`POST /v1/responses`. The gateway selects between two routes:
+`POST /v1/responses` (`pkg/gateway/gateway.go:1998`). Before any routing, a
+non-empty `previous_response_id` is refused on both routes (see
+Statelessness). The gateway then selects between two routes
+(`wantResponsesNative`, `pkg/gateway/responses_endpoint.go:82-106`):
 
-- **Native forwarding**: the request body is forwarded unchanged to the
-  provider's `/v1/responses`, and the reply (JSON or SSE) is relayed back
-  unchanged. This route requires all of: the model resolves to a provider
-  listed in the gateway's native-Responses provider list (default: `openai`;
-  operators extend it with `YABANIN_RESPONSES_NATIVE_PROVIDERS`), and the
-  organization carries no deny tool policy.
-- **Translated**: the Responses request is translated to a chat-completions
-  request and the reply is recomposed as a Responses response. All other
-  models ride this route, including orgs with a deny tool policy.
+- **Native forwarding** is selected only when all of these hold: the
+  gateway's native-Responses provider list is non-empty (default `openai`;
+  `YABANIN_RESPONSES_NATIVE_PROVIDERS`, `pkg/config/config.go:926-935`); the
+  body is a JSON object with a non-empty `model`; that model resolves through
+  the registry; the resolved provider is on the list; and the tool-policy
+  engine reports no enabled deny policy for the organization.
+- **Translated** serves everything else, including organizations with a
+  loaded deny tool policy.
 
-The route is not separately announced on the response. On the translated
-route, fidelity loss is disclosed per field in the comma-separated
-`X-Yabanin-Unsupported` response header (capped at 1024 bytes). The header
-names only these tokens:
+Three conditions deserve precision:
 
-- `reasoning` — a non-null `reasoning.effort` is never forwarded.
-- `text.verbosity`
-- `tool:<type>` — a tool whose `type` is neither `function` nor `custom`.
-- `input:<type>` — an input item or content part of an unhandled type; an
-  `input` that is neither a string nor an array is announced as `input`.
-- `tool_choice` — a value that is not `auto`, `none`, `required` or a named
-  `function`/`custom` choice; the request proceeds as `auto`.
-- `tool_output_non_text` — a tool output that is not a plain string;
-  non-text parts become `[non-text tool output omitted]`.
-- `<unknown key>` — an unrecognised top-level request field, named by its
-  own key.
+- A registry resolution error sends the request to the translated route,
+  where admission answers 503 (`pkg/gateway/responses_endpoint.go:92-97`).
+- "No deny policy" is what `HasDenyPolicies` reports. When the policy rows
+  cannot be loaded it returns false
+  (`pkg/toolpolicy/toolpolicy.go:520-533`), so a policy-load error selects
+  the native route as if the organization had no deny policy.
+  `TestResponsesNative_DenyPolicyUsesTranslation` covers the loaded case
+  (`pkg/gateway/responses_native_test.go:97`).
+- On the translated route the upstream is the resolved model's provider
+  endpoint. A chat-completions provider receives `/v1/chat/completions`; a
+  model on another protocol is served through that provider's adapter, for
+  example an Anthropic target receives `/v1/messages`
+  (`pkg/gateway/rt02_test.go:569-585`).
 
-The disclosure is not complete. The translated route also drops the
-following without any header entry:
+### Native route: what "forwarded" means
 
-- `reasoning` items resent in `input` (Codex's encrypted-reasoning resend):
-  always stripped, because a chat-completions upstream cannot carry them.
-- `reasoning.summary` when `reasoning.effort` is absent or null.
-- an unknown `text.format.type`: only `text`, `json_object` and
-  `json_schema` are translated; any other value is ignored.
-- recognised top-level fields that are not forwarded: `store`, `include`,
-  `truncation`, `service_tier`, `max_tool_calls`, `top_logprobs` and
-  `stream_options`; `metadata` is echoed in the response but not sent
-  upstream.
-- a malformed optional value (`prompt_cache_key`, `stream`, `user`,
-  `reasoning`): treated as absent.
+The native route is a protocol passthrough, not a byte-identical one. Before
+dispatch the request body can change three times:
 
-A translated response that dropped nothing is wire-compatible with a native
-one.
+1. Admission guard hooks may redact it; a deny answers 400
+   (`pkg/gateway/admission.go:195-208`, `pkg/gateway/guard.go:39-51`).
+2. The pre-upstream organization policy may mask it; a deny answers 400
+   (`pkg/gateway/responses_native.go:50-54`,
+   `pkg/gateway/gateway_policy.go:1525-1536`).
+3. The `model` member is replaced by the resolved canonical model name, so an
+   alias becomes its target, and the body is re-encoded from a JSON map: member
+   order and formatting are not the client's
+   (`pkg/gateway/paid_route_common.go:90-107`,
+   `pkg/upstream/client.go:518-533`).
+   `TestRT02_Alias_UniformBehavior_AllEndpoints` expects the upstream to see
+   the alias target on `/v1/responses`
+   (`pkg/gateway/rt02_test.go:536`, `:549-550`).
+
+The reply:
+
+- JSON, non-200: forwarded with the provider's status, body and the
+  pass-through headers (`pkg/gateway/responses_native.go:147-158`).
+- JSON, 200: forwarded after the post-upstream policy ran on it. A mask
+  replaces the body; a deny answers 400 and withholds the reply; a failed
+  terminal-facts commit replaces it with a 500 `accounting_commit_failed`
+  envelope (`pkg/gateway/responses_native.go:106-144`).
+- SSE: provider frames are relayed as sent, with `Content-Type` set to
+  `text/event-stream` (`pkg/gateway/responses_native.go:176-196`). See
+  Streaming terminal states for the cases where the gateway writes a frame of
+  its own.
+
+No header announces these request changes. A client that needs proof of what
+the provider received must observe the provider leg, not the gateway.
+
+### Translated route: disclosed request drops
+
+The Responses request is translated into a chat-completions request
+(`ResponsesToChat`, `pkg/apiformat/responses_to_chat.go:14-117`) and served by
+the gateway's chat handler (`pkg/gateway/responses_endpoint.go:33-51`). The
+reply is recomposed as a Responses response.
+
+On this route, fidelity loss is disclosed per field in the comma-separated
+`X-Yabanin-Unsupported` response header (capped at 1024 bytes,
+`pkg/gateway/responses_endpoint.go:55-67`). The header is computed only from
+the request translation (`pkg/gateway/responses_endpoint.go:38-40`); it says
+nothing about the response. Each token appears once, and unknown top-level
+keys are visited in map order, so their relative order is not stable
+(`pkg/apiformat/responses_to_chat.go:789-799`,
+`pkg/apiformat/responses_to_chat.go:146-152`). The header names only these
+eight token forms, under exactly these conditions:
+
+| Token | Announced when | Source |
+| --- | --- | --- |
+| `reasoning` | `reasoning` decodes and `reasoning.effort` is present and not null (any value, including an empty string) | `pkg/apiformat/responses_to_chat.go:757-771` |
+| `text.verbosity` | `text` decodes and `text.verbosity` is present and not null | `pkg/apiformat/responses_to_chat.go:714-734` |
+| `tool:<type>` | a `tools` entry has a `type` other than `function` or `custom`; an entry with no `type` announces `tool:` | `pkg/apiformat/responses_to_chat.go:613-639` |
+| `input:<type>` | an `input` item has an unhandled `type` (anything other than `message`, `function_call`, `custom_tool_call`, `function_call_output`, `custom_tool_call_output`, `reasoning`, `item_reference`); or a user-shaped content part has a `type` other than `input_text`, `text`, `input_image`, `input_file`, `input_audio` | `pkg/apiformat/responses_to_chat.go:284-322`, `:361-383` |
+| `input` | `input` is present, not null, and begins with neither `"` nor `[` (a number, a boolean, an object) | `pkg/apiformat/responses_to_chat.go:227-245` |
+| `tool_choice` | the value is neither `auto`, `none` nor `required`, nor an object with `type` `function` or `custom` and a non-empty `name`; the request proceeds as `auto` | `pkg/apiformat/responses_to_chat.go:689-712` |
+| `tool_output_non_text` | (a) an array tool output contains a part whose `type` is none of `input_text`, `output_text`, `text` or absent; the part becomes `[non-text tool output omitted]`; or (b) a tool output (`function_call_output` or `custom_tool_call_output`) is neither a string nor an array that decodes into objects; the raw JSON text is forwarded as the tool message content, not a placeholder | `pkg/apiformat/responses_to_chat.go:309-311`, `:531-561` |
+| `<unknown key>` | a top-level key outside the recognised set, named by its own key | `pkg/apiformat/responses_to_chat.go:136-152` |
+
+For the committed 0.166.0 capture the header is exactly
+`client_metadata,tool:namespace,tool:web_search`
+(`pkg/gateway/compat_real_fixtures_test.go:434-437`).
+
+### Translated route: silent losses
+
+The disclosure covers announced request drops only. The lists below are
+losses no header and no error mentions.
+
+**Silent request losses.**
+
+| Lost | Condition | Source |
+| --- | --- | --- |
+| The whole `input` | `input` is null or absent; the request proceeds on `instructions` alone, or fails with 400 `empty_input` when that yields no message | `pkg/apiformat/responses_to_chat.go:227-234`, `:60-62` |
+| An input item | it has neither a `type` nor a `role` | `pkg/apiformat/responses_to_chat.go:292-294`, `:316-320` |
+| Item members other than `type`, `role`, `content`, `call_id`, `name`, `arguments`, `input` and `output` (`id` and `status` included) | always | `pkg/apiformat/responses_to_chat.go:285-288`, `:325-327`, `:472-477`, `:521-524` |
+| `reasoning` items resent in `input` (Codex's encrypted-reasoning resend) | always skipped; a chat-completions upstream cannot carry them | `pkg/apiformat/responses_to_chat.go:312-313` |
+| Non-text parts of `system` and `developer` messages | content is flattened to the `text` of its parts, joined by a newline | `pkg/apiformat/responses_to_chat.go:331-333`, `:446-469` |
+| Non-text parts of `assistant` messages | content is flattened to the `text` or `refusal` of its parts, concatenated without a separator | `pkg/apiformat/responses_to_chat.go:334-335`, `:415-444` |
+| Message boundaries between system messages | leading system messages are merged into one; a later system message becomes a user message prefixed `[system]` and a newline | `pkg/apiformat/responses_to_chat.go:579-611` |
+| A user message's content | when it is neither a string nor an array it becomes an empty string | `pkg/apiformat/responses_to_chat.go:346-353` |
+| The parts structure of an all-text user message | the parts are joined with a blank line into one string | `pkg/apiformat/responses_to_chat.go:358-387` |
+| An image URL | an `input_image` part whose `image_url` is null, malformed or absent becomes an image part with an empty URL | `pkg/apiformat/responses_to_chat.go:367-375`, `:395-413` |
+| Tool definition members | a `function` tool carries only `name`, `description`, `parameters`, `strict`; a `custom` tool's grammar is folded into a parameter description and cut at 8192 bytes | `pkg/apiformat/responses_to_chat.go:641-657`, `:659-687` |
+| Empty `function_call` arguments | missing, null or empty arguments become `{}` | `pkg/apiformat/responses_to_chat.go:505-518` |
+| A tool output | missing or null output becomes an empty tool message; an array of only text parts is joined with a newline; neither is announced | `pkg/apiformat/responses_to_chat.go:531-557` |
+| `instructions` as a message | when it is not a non-empty string it adds no system message (it is still echoed into the response) | `pkg/apiformat/responses_to_chat.go:221-226`, `:31-33` |
+| `safety_identifier` | used only when `user` is empty or absent; whichever is used is echoed as the response's `user` | `pkg/apiformat/responses_to_chat.go:773-787` |
+| `reasoning.summary` | never carried; the chat request has no such member | `pkg/apiformat/responses_to_chat.go:757-771`, `pkg/apiformat/chat_types.go:9-24` |
+| An unknown `text.format.type` | only `text`, `json_object` and `json_schema` are translated | `pkg/apiformat/responses_to_chat.go:735-754` |
+| `store`, `include`, `truncation`, `service_tier`, `max_tool_calls`, `top_logprobs`, `stream_options` | recognised, never forwarded; `metadata` is echoed into the response but not sent upstream | `pkg/apiformat/responses_to_chat.go:136-144`, `pkg/apiformat/chat_types.go:9-24` |
+| A malformed optional value | `prompt_cache_key`, `stream`, `user` and `reasoning` are treated as absent (a metric is counted, no token); `parallel_tool_calls`, `max_output_tokens`, `temperature`, `top_p` and `text` are treated as absent with no token and no metric | `pkg/apiformat/responses_to_chat.go:49-53`, `:65-68`, `:80-107`, `:729-731`, `:765-767`, `:773-778` |
+
+**Silent response losses.** The translated response is recomposed, so these
+differ from the provider's reply on every request, with or without a drop
+header.
+
+| Lost or replaced | JSON (non-streaming) | SSE (streaming) |
+| --- | --- | --- |
+| Choices other than the first | only `choices[0]` is used; zero choices answers 502 (`pkg/apiformat/chat_to_responses.go:30-34`, `pkg/apiformat/responses_stream.go:490-497`) | only `choices[0]`, and only while its `index` is 0 (`pkg/apiformat/responses_stream.go:272-278`) |
+| Provider ids | gateway-minted `resp_`/`msg_`/`call_`/`fc_`/`ctc_` ids, except a non-empty tool-call `id`, kept as `call_id` (`pkg/apiformat/chat_to_responses.go:40`, `:80-112`) | gateway-minted `msg_`/`call_`/`fc_`/`ctc_` ids; gateway-assigned `sequence_number` (`pkg/apiformat/responses_stream.go:292`, `:365-396`, `:461-467`) |
+| Annotations | always `[]` (`pkg/apiformat/chat_to_responses.go:66-70`) | always `[]` (`pkg/apiformat/responses_stream.go:300-308`) |
+| `reasoning_content` | not emitted (`pkg/apiformat/chat_to_responses.go:16`) | the delta is never read (`pkg/apiformat/responses_stream.go:279-287`) |
+| Refusal, logprobs and other upstream members | refusal is kept as a `refusal` part; logprobs and unknown members are not read (`pkg/apiformat/chat_types.go:80-104`) | `refusal` and `logprobs` deltas have no field to land in (`pkg/apiformat/chat_types.go:136-149`) |
+| A malformed chunk | n/a | skipped (`pkg/apiformat/responses_stream.go:256-260`) |
+| The event sequence | n/a | gateway-composed events; tool-call arguments and custom-tool input arrive as one delta each at the end of the stream (`pkg/apiformat/responses_stream.go:376-395`) |
+| Upstream silence | n/a | the gateway injects `: keepalive` comments (`pkg/apiformat/responses_stream.go:191-229`) |
+| `finish_reason` | `length` becomes `incomplete` with `max_output_tokens`; `content_filter` becomes `incomplete` with `content_filter` (`pkg/apiformat/chat_to_responses.go:46-55`) | only `length` becomes `response.incomplete`; every other value, `content_filter` included, becomes `response.completed` (`pkg/apiformat/responses_stream.go:352-359`) |
+| Response fields | fixed or echoed from the request: `previous_response_id` null, `store` false, `truncation` `disabled`, `temperature` and `top_p` default 1.0 and `parallel_tool_calls` default true unless the request set them (`pkg/apiformat/chat_to_responses.go:118-155`) | the same projection (`pkg/apiformat/responses_stream.go:410-459`) |
+| Headers set by the chat handler (`X-Cache`, `X-Residency-*`, `X-Yabanin-Model-Fallback`) | not forwarded; only `Content-Type` is set (`pkg/apiformat/responses_stream.go:486-504`) | `X-Yabanin-*`, `X-Cache*` and `X-Residency-*` are forwarded (`pkg/apiformat/responses_stream.go:173-180`) |
+
+Separately from translation, the organization's tool policy can strip denied
+`tool_calls` from a reply (JSON at `pkg/gateway/chat.go:1463`, SSE at
+`pkg/gateway/stream.go:826-833`), and a masking policy can replace content.
+Neither is part of `X-Yabanin-Unsupported`.
+
+An empty `X-Yabanin-Unsupported` header therefore does not establish wire
+equivalence with a native response. It means only that the request
+translation announced nothing.
 
 ## Translated-route refusals
 
 The translation refuses, with 400 and an `invalid_request_error` envelope,
-what it cannot carry. Here empty means `null`, `""`, `{}` or `[]`; an absent
-field is not checked.
+what it cannot carry (`rejectUnsupported`,
+`pkg/apiformat/responses_to_chat.go:183-200`). Two definitions apply
+throughout.
 
-- `conversation` that is not empty (`conversation_not_supported`).
-- `prompt` that is not empty (`prompt_templates_not_supported`).
-- An `input` item of type `item_reference`
-  (`item_reference_not_supported`).
-- An `input_file` content part (`input_file_not_supported`).
-- An `input_audio` content part (`input_audio_not_supported`).
-- An `input_image` content part that carries `file_id` without `image_url`
-  (`input_image_file_id_not_supported`).
+- **Empty is literal.** The raw JSON value, trimmed, equals `null`, `""`,
+  `{}` or `[]` (`emptyJSON`, `pkg/apiformat/responses_to_chat.go:202-205`). A
+  container with inner whitespace such as `{ }` is not empty.
+- **A key is checked only when present.** An absent key is never checked.
 
-These are checked after route selection, so the native route forwards the
-same fields unchanged. `background` is refused the same way (see
-Statelessness below). `previous_response_id` is different: it is refused on
-both routes, before route selection.
+Top-level fields, on the translated route:
+
+| Field | Refused when | Code | Source |
+| --- | --- | --- | --- |
+| `conversation` | present and not empty | `conversation_not_supported` | `pkg/apiformat/responses_to_chat.go:187-189` |
+| `background` | present and decodes to `true` | `background_not_supported` | `pkg/apiformat/responses_to_chat.go:190-195` |
+| `prompt` | present and not empty | `prompt_templates_not_supported` | `pkg/apiformat/responses_to_chat.go:196-198` |
+
+`previous_response_id` is different: it is refused on both routes, before
+route selection (see Statelessness).
+
+Media and reference refusals are bounded by role:
+
+| Refusal | Applies to | Exact condition | Source |
+| --- | --- | --- | --- |
+| `item_reference_not_supported` | an `input` item of any role | the item's `type` is `item_reference` | `pkg/apiformat/responses_to_chat.go:314-315` |
+| `input_file_not_supported`, `input_audio_not_supported` | only a content part of a **user-shaped** message item | part `type` is `input_file` or `input_audio` | `pkg/apiformat/responses_to_chat.go:361-379` |
+| `input_image_file_id_not_supported` | only a content part of a **user-shaped** message item | part `type` is `input_image`, a `file_id` **key** is present and no `image_url` **key** is present | `pkg/apiformat/responses_to_chat.go:367-373` |
+
+A **user-shaped** message item is `type: "message"` whose `role` is not
+`system`, `developer` or `assistant`. It covers `user`, an unknown role, a
+role with no `type`, and no role at all
+(`pkg/apiformat/responses_to_chat.go:292-297`,
+`pkg/apiformat/responses_to_chat.go:324-343`).
+
+Not refused, and not announced:
+
+- `system`, `developer` and `assistant` message items never reach the media
+  check. Their content is flattened to text, so a file, audio or image part
+  there is dropped silently (`pkg/apiformat/responses_to_chat.go:331-335`,
+  `pkg/apiformat/responses_to_chat.go:415-469`).
+- The check is on key presence, not value. An `input_image` part with
+  `file_id` and `"image_url": null` is not refused; it is forwarded as an
+  image part with an empty URL (`pkg/apiformat/responses_to_chat.go:367-375`,
+  `pkg/apiformat/responses_to_chat.go:395-413`).
+
+The native route does not run the translated checks; it forwards the same
+fields subject to the request changes described above.
 
 ## Statelessness
 
 The gateway keeps no response state on any path.
 
-- `previous_response_id` is refused with 400 on both routes, for any
-  non-empty value, before any upstream call: Codex's full-history resend
+- `previous_response_id` is refused with 400
+  (`previous_response_not_supported`) on both routes, for any non-empty value
+  and any shape, before any upstream call
+  (`pkg/apiformat/responses_to_chat.go:173-181`,
+  `pkg/gateway/responses_endpoint.go:25-28`). Codex's full-history resend
   (`store=false`) is the supported flow. Send the whole conversation in
   `input` every turn.
 - Requests are served synchronously. There is no route to retrieve or cancel
   a response after the fact (`GET /v1/responses/{id}` and
   `POST /v1/responses/{id}/cancel` do not exist on the gateway). Do not set
   `background: true`: the translated route refuses it with 400
-  (`background_not_supported`); the native route forwards the field
-  unchanged and leaves it to the provider.
+  (`background_not_supported`); the native route forwards the field and
+  leaves it to the provider.
 
 ## Streaming terminal states
 
-A streamed response ends with exactly one terminal event:
-`response.completed` or `response.incomplete` (success), or
-`response.failed` (failure). On the native route that terminal is the
-provider's own event, relayed unchanged: the gateway appends nothing after
-it and ignores any trailing bytes the provider sends after it. On the
-translated route the gateway composes the terminal itself from the
-chat-completions stream: the finish reason maps to `response.completed`,
-except `length`, which becomes `response.incomplete` with the reason
-`max_output_tokens`; an in-band upstream error becomes `response.failed`.
+A streamed response ends with exactly one terminal event —
+`response.completed` or `response.incomplete` on success, `response.failed`
+on failure — **when the stream reaches the client**. How the terminal is
+produced, and what can break the guarantee, differs by route. What the client
+saw and what the ledger settled are two facts; they do not always agree.
 
-If the upstream stream breaks before the client has received any terminal,
-the gateway closes the stream with an appended `response.failed` event,
-records the request as failed, and charges nothing for the interrupted
-stream. Once a terminal has been delivered to the client it is authoritative:
-a later transport error cannot retroactively fail the response. A stream that
-ends cleanly without a terminal event — an upstream defect — is currently
-settled as success on the native route; the translated route composes its
-terminal itself and cannot lose it.
+**Native route.** The terminal is the provider's own event, relayed as sent.
+The gateway appends nothing after it and stops pulling at the first delivered
+terminal, ignoring trailing bytes (`pkg/gateway/responses_native.go:410-445`,
+`pkg/gateway/responses_native.go:475-483`). When the request was admitted
+with a live durable store, the provider's success terminal is held back until
+its terminal facts commit (`pkg/gateway/messages_native.go:256-270`,
+`pkg/gateway/messages_native.go:302-317`).
 
-A client hangup (SIGINT) is honest: the CLI exits, and the gateway settles
-exactly one terminal event while tearing the upstream relay down. The native
-route bills the consumed prefix; the translated route records a failure
-without a charge. The translated-route hangup is verified on 0.166.0/0.167.0;
-the native-route settlement is covered by gateway fixtures only.
+| Ending | The client gets | The ledger settles | Source |
+| --- | --- | --- | --- |
+| Provider terminal, then clean EOF | the provider's terminal; nothing appended | `request.completed`, or `request.failed` when the terminal was `response.failed` | `pkg/gateway/responses_native.go:209-217`, `:267-277` |
+| Clean EOF without any terminal event | no terminal at all; the gateway appends none | `request.completed` if the facts commit | `pkg/gateway/responses_native.go:209-233`, `pkg/gateway/responses_native.go:456-458` |
+| Client disconnects mid-stream | nothing is guaranteed; writes stop at the first failure and only buffered bytes are drained | `request.completed`, termination `client_cancel`, observed usage | `pkg/gateway/responses_native.go:364-381`, `pkg/gateway/responses_native.go:410-416`, `pkg/gateway/completions_endpoint.go:454-459` |
+| Read failure or idle timeout before any terminal | one appended `response.failed`, code `server_error` (best-effort); a torn partial line is withheld, a complete final event missing its separator is closed and forwarded | `request.failed`; termination `idle_timeout` or `upstream_error` | `pkg/gateway/responses_native.go:242-261`, `pkg/gateway/responses_native.go:282-284`, `pkg/gateway/responses_native.go:447-463` |
+| Transport error after a delivered terminal | nothing appended | follows the delivered terminal | `pkg/gateway/responses_native.go:209-216` |
+| Terminal-facts commit fails after a provider success terminal | the held success terminal is dropped and one `response.failed`, code `accounting_commit_failed`, closes the stream | event withheld from the consumer | `pkg/gateway/responses_native.go:217-231`, `pkg/gateway/messages_native.go:329-349` |
+
+**Translated route, JSON.** The Responses body is composed from `choices[0]`
+after the chat handler finishes (`pkg/apiformat/chat_to_responses.go:15-157`,
+`pkg/apiformat/responses_stream.go:486-504`). It settles `request.completed`;
+when the terminal facts cannot be committed the client gets a 500
+`accounting_commit_failed` envelope instead of the body
+(`pkg/gateway/chat.go:1532-1546`).
+
+An upstream failure whose outcome is unknown — for example the provider
+answered 200 and the reply body could not be read
+(`pkg/upstream/client.go:341-344`) — is answered 502 with code
+`upstream_outcome_unknown`; automatic retry and fallback are suppressed
+(`pkg/gateway/chat.go:985-1027`,
+`pkg/gateway/chat.go:759-768`). It settles `request.failed` with termination
+`upstream_error` and no usage (`pkg/gateway/chat.go:842-898`). No
+`X-Should-Retry` header is set on this path: every setter is on the native
+route or on the accounting-failure path
+(`pkg/gateway/paid_route_common.go:218-232`,
+`pkg/gateway/responses_native.go:540-549`, `pkg/gateway/invocation.go:773-778`,
+`pkg/apiformat/errors.go:80-84`).
+
+**Translated route, SSE.** The gateway composes every event itself from the
+chat-completions stream (`ResponsesStreamWriter`,
+`pkg/apiformat/responses_stream.go:244-363`). `response.created` and
+`response.in_progress` open the stream when the first frame is written
+(`pkg/apiformat/responses_stream.go:158-189`). The chat `[DONE]` terminator
+becomes the terminal: finish reason `length` gives `response.incomplete`
+with `max_output_tokens`, any other reason gives `response.completed`
+(`pkg/apiformat/responses_stream.go:329-363`). An in-band upstream error
+chunk becomes `response.failed` carrying the upstream error's code, or
+`api_error` when it has none (`pkg/apiformat/responses_stream.go:261-265`,
+`pkg/apiformat/responses_stream.go:549-569`).
+
+The chat handler holds `[DONE]` back until its terminal facts commit, but
+only for an admitted request with a live durable store
+(`pkg/gateway/stream.go:1153-1160`, `pkg/gateway/stream.go:1663-1672`). When
+the terminator is not held, the terminal reaches the client as soon as
+`[DONE]` does, before the commit.
+
+| Ending | The client gets | The ledger settles | Source |
+| --- | --- | --- | --- |
+| Chat `[DONE]` with a finish reason | `response.completed` or `response.incomplete`, after the facts commit when the terminator is held | `request.completed` | `pkg/apiformat/responses_stream.go:252-255`, `:329-363`, `pkg/gateway/stream.go:1663-1672` |
+| Upstream EOF without `[DONE]` | `response.failed`, `api_error`, "stream interrupted" | `request.failed`, termination `upstream_error` | `pkg/provider/stream.go:164-166`, `pkg/gateway/stream.go:1553-1572`, `:1630-1638` |
+| Read failure before the terminator | same frame | `request.failed`, termination `upstream_error` | `pkg/gateway/stream.go:1553-1572`, `:1630-1638` |
+| Idle timeout | `response.failed`, `api_error`, "upstream stream idle timeout" | `request.failed`, termination `idle_timeout` | `pkg/gateway/stream.go:1565-1566`, `:1630-1633` |
+| Client disconnects mid-stream | nothing is guaranteed; the error frame is best-effort | `request.failed`, termination `client_cancel` | `pkg/gateway/stream.go:2161-2177`, `:1634-1636`, `pkg/gateway/responses_cancel_test.go:180-185` |
+| Read failure after `[DONE]` reached the client | no second frame | `request.failed` ("stream drain failed: …") | `pkg/gateway/stream.go:1563-1570`, `pkg/gateway/n03p1t06_joint_scenario_test.go:595-631` |
+| Read failure while `[DONE]` is still held | the held terminator is dropped and `response.failed`, `api_error`, is written | `request.failed` | `pkg/gateway/stream.go:1561-1570` |
+| Facts commit fails after a clean drain | terminator held: it is dropped and `response.failed`, code `accounting_commit_failed`, is written. Terminator not held: the completion was already emitted and the error frame is discarded | event withheld from the consumer | `pkg/gateway/stream.go:1663-1671`, `pkg/apiformat/responses_stream.go:244-247`, `:261-265` |
+| Prefix policy deny | `response.failed`, code `policy_aborted` | `request.failed`, termination `policy_denied` | `pkg/gateway/stream_policy.go:264-293`, `pkg/gateway/stream.go:1038-1116` |
+
+Two consequences follow. A disconnected client need not receive any final
+frame on either route (`pkg/gateway/responses_cancel_test.go:104-106`,
+`pkg/gateway/responses_cancel_test.go:186-188`). And on the translated route
+the wire can show a completion for a request that settles `request.failed`
+or whose settlement could not be committed. A terminal that reached the
+client is final on the wire; it is not a statement about the ledger.
+
+## Cancellation and billing
+
+A client hangup (SIGINT) is honest: the CLI exits, the gateway tears the
+upstream relay down and settles exactly one terminal event. The real-binary
+cancel scenario is pinned to 0.167.0 on the translated route
+(`pkg/gateway/responses_codex_real_test.go:760-919`); the native-route
+settlement is covered by gateway fixtures only.
+
+| | Native stream | Translated stream |
+| --- | --- | --- |
+| Terminal event | `request.completed` | `request.failed` |
+| Termination | `client_cancel` | `client_cancel` |
+| Usage | the observed prefix | the observed prefix |
+| Pinned by | `pkg/gateway/responses_cancel_test.go:87-103` | `pkg/gateway/responses_cancel_test.go:176-185` |
+| Settled by | `pkg/gateway/responses_native.go:558-576`, `pkg/gateway/completions_endpoint.go:454-459` | `pkg/gateway/stream.go:1527-1551`, `:1630-1638` |
+
+**"No charge" is not guaranteed.** Whether an interrupted stream is billed is
+decided by the log consumer from the event's termination and usage, not from
+the gateway's event type or a test comment:
+
+- A failed request whose termination is `upstream_error` and whose usage is
+  known is absorbed by the platform: no charge intent in any mode
+  (`services/loggerd/consumer/stream.go:887-899`,
+  `services/loggerd/consumer/stream.go:917-921`).
+- A failed request with known usage and a positive quote under any other
+  termination, `client_cancel` and `idle_timeout` included, creates charge
+  intents when the organization's reservations mode is `enforce`; `shadow`
+  only counts what would be billed; `off` bills nothing
+  (`services/loggerd/consumer/stream.go:932-960`). The intents are
+  `settlement_jobs` rows, one per charged scope, committed with the request
+  log row (`services/loggerd/consumer/stream.go:81-92`,
+  `services/loggerd/consumer/stream.go:1007-1023`,
+  `services/loggerd/consumer/stream.go:1043-1091`).
+- A native cancel settles as `request.completed` and is accounted with its
+  observed usage and computed cost like any completed request
+  (`pkg/gateway/responses_native.go:560-569`). With no observed usage there
+  is nothing to price.
+
+So a cancelled or idle-timed-out translated stream with priced partial usage
+can be billed in enforce mode. The same holds for a native idle timeout. The
+gateway's event labels are not the ledger; the proposal under
+CP-C01-03 names the oracle that is.
 
 ## Model discovery
 
 `GET /v1/models` and `GET /v1/models/{id}` list the registry's enabled
 models and model aliases in the OpenAI-compatible shape (`id`, `object`,
-`created`, `owned_by`). The list is already filtered for the calling key:
-when a model whitelist entry exists, a key-scoped entry decides first and a
-team-scoped entry second, and a model with neither entry is allowed. An
-alias is checked on its target model. `GET /v1/models/{id}` answers 404 for
-an id outside that filtered list. The listing does not say which models
-ride the native route; that depends on the gateway's provider list and org
-policy (see above), not on the model entry.
+`created`, `owned_by`) (`pkg/gateway/models_endpoint.go:62-118`,
+`pkg/gateway/models_endpoint.go:258-285`).
+
+- **Source.** With a database the list is the enabled `models_registry` rows
+  plus `model_aliases`, cached for 30 seconds (`pkg/gateway/models_endpoint.go:60`,
+  `pkg/gateway/models_endpoint.go:120-147`). Without one, the list is the
+  configured fallback model alone, or empty when none is configured
+  (`pkg/gateway/models_endpoint.go:149-161`).
+- **Filtering.** The list is already filtered for the calling key: a
+  key-scoped whitelist entry decides first and a team-scoped entry second,
+  and a model with neither entry is allowed
+  (`pkg/whitelist/loader.go:37-72`). An alias is checked on its target
+  (`pkg/gateway/models_endpoint.go:217-221`). A request with no key identity
+  is allowed everything (`pkg/whitelist/loader.go:45-48`).
+- **List versus detail.** The list is capped at `?limit=` entries (default and
+  maximum 1000; an invalid value falls back to 1000)
+  (`pkg/gateway/models_endpoint.go:235-245`). The OpenAI list shape has no
+  `has_more`, so a truncated list is not marked
+  (`pkg/gateway/models_endpoint.go:265-268`). `GET /v1/models/{id}` is not
+  capped: it answers 200 for an id in the filtered list and 404
+  (`model not found`) otherwise (`pkg/gateway/models_endpoint.go:180-197`).
+- **503.** Both endpoints answer 503 `models_unavailable` when no lister is
+  configured or the registry lookup fails (2-second bound), and 503
+  `whitelist_check_unavailable` when a whitelist lookup fails
+  (`pkg/gateway/models_endpoint.go:199-233`).
+
+The listing does not say which models ride the native route; that depends on
+the gateway's provider list and org policy (see above), not on the model
+entry.
+
+### Session affinity
 
 On the translated route, `prompt_cache_key` (Codex's session UUID) becomes
-the request's session id, so all turns of one session land on the same
-affinity key. This applies only when the request carries no `X-Session-Id`
-header — an explicit header wins — and the value is a well-formed id: 1 to
-128 characters drawn from letters, digits, `.`, `_`, `:` and `-`, the shape
-`X-Yabanin-Task` accepts. Otherwise the field is ignored for affinity and
-is not announced.
+the request's session id (`X-Session-Id`), so all turns of one session share
+one session identity. This applies only when the request carries no
+non-empty `X-Session-Id` header — a non-empty header wins — and the value is
+a well-formed id: 1 to 128 characters drawn from letters, digits, `.`, `_`,
+`:` and `-`, the shape `X-Yabanin-Task` accepts
+(`pkg/gateway/responses_endpoint.go:46-48`, `pkg/budget/task.go:10-19`).
+Otherwise the field is ignored for affinity and is not announced.
+
+Session identity is a routing and attribution input, not a same-backend
+guarantee: the chat handler consumes it as the request's session id, for
+example as the preferred-model hint of tier routing
+(`pkg/gateway/admission.go:181`, `pkg/gateway/chat.go:507-514`).
 
 ## Policy compatibility
 
 Organization policy attaches by endpoint: `responses` on the native route,
-`chat` on the translated route, which rides the chat-completions relay. A
-deny tool policy forces the translated route: the request is served by
-translation, with dropped fields announced, rather than forwarded natively.
+`chat` on the translated route, which rides the chat-completions relay. Which
+stages run depends on the route, the policy runtime mode, and on the
+translated route whether the answer came from the cache.
 
-- Before dispatch, on either route and for JSON and streaming requests
-  alike, masking and deny policies run on the request; a deny answers 400
-  (`request blocked by organization policy`) and nothing reaches the
-  provider.
-- After the upstream reply, what runs depends on the route and the mode:
+**Route selection.** A loaded deny tool policy forces the translated route
+(`pkg/gateway/responses_endpoint.go:101-104`).
 
-  - Non-streaming JSON, both routes: masking replaces the body the client
-    sees; a deny answers 400 (`response blocked by organization policy`,
-    code `content_policy_violation`) and the reply is withheld.
-  - Translated stream: the stream-stage policies run while frames are
-    relayed. A prefix deny ends the stream in band with a `response.failed`
-    event (code `policy_aborted`). The response has already begun with 200,
-    so this is not an HTTP 400. A final-stage deny arrives after delivery
-    and cannot recall bytes: it is recorded as a flag and the stream is not
-    cut.
-  - Native stream: no post-upstream policy runs. Provider frames are
-    relayed as sent, so output masking and output denial are not applied on
-    this path; only the pre-dispatch check above covers it. This is a
-    current limit.
+**Runtime mode.** With the runtime off or absent, or no organization
+resolved, no policy runs (`pkg/gateway/gateway_policy.go:1495-1500`). In
+shadow mode every policy is compiled as shadow, so it never mutates and never
+denies (`pkg/gateway/gateway_policy.go:738-743`). Everything below describes
+enforce mode.
+
+**Pre-dispatch, both routes, JSON and stream.** Masking and deny policies run
+on the request; a deny answers 400 (`request blocked by organization policy`,
+code `content_policy_violation`) and nothing reaches the provider
+(`pkg/gateway/gateway_policy.go:1518-1536`; native call site
+`pkg/gateway/responses_native.go:50-54`). A mask rewrites the forwarded body
+on the native route too.
+
+**Post-upstream, non-streaming, both routes.** Masking replaces the body the
+client sees; a deny answers 400 (`response blocked by organization policy`,
+code `content_policy_violation`) and the reply is withheld
+(`pkg/gateway/responses_native.go:114-128`, `pkg/gateway/chat.go:1584-1597`).
+If the denied request's terminal facts cannot be committed, the 400 is
+replaced by the 500 `accounting_commit_failed` envelope
+(`pkg/gateway/chat.go:1880-1886`).
+
+**Post-upstream, live translated stream.** The stream stages run only when a
+`stream_prefix` or `stream_final` policy is attached to `chat` for the
+organization (`pkg/gateway/stream.go:973-1020`).
+
+- A prefix deny ends the stream in band with a `response.failed` event, code
+  `policy_aborted`. The abort travels inside the 200 SSE response (the
+  Responses stream opens with `response.created` when the first frame is
+  written), so it is not an HTTP 400. The request settles `request.failed`
+  with termination `policy_denied` (`pkg/gateway/stream_policy.go:264-293`,
+  `pkg/pipeline/streaming/prefixgate.go:230-239`,
+  `pkg/gateway/stream.go:1038-1116`).
+- A final-stage deny arrives after delivery and cannot recall bytes: it is
+  degraded to a flag on the decision record and the stream is not cut
+  (`pkg/gateway/stream_policy.go:103-119`,
+  `pkg/gateway/stream_policy.go:400-411`).
+
+**Post-upstream, native stream.** No post-upstream policy runs
+(`pkg/gateway/responses_native.go:160-234`). Output masking and output denial
+are not applied on this path; only the pre-dispatch check covers it. This is
+a current limit.
+
+**Cached translated replies.** A warm cache entry is re-governed with the
+current policy before anything is written (`pkg/gateway/chat.go:1153-1184`):
+the post-upstream stage runs on the cached document, and for a streaming
+request the `stream_prefix` and `stream_final` stages run on the replay too
+(`pkg/gateway/chat.go:1247-1275`,
+`pkg/gateway/gateway_policy.go:1593-1645`). A deny at either stage answers
+HTTP 400 (`response blocked by organization policy`,
+`content_policy_violation`) before any SSE byte. A final-stage deny is
+terminal here, unlike a live stream, because nothing has been issued
+(`pkg/gateway/chat.go:1365-1411`). Cache replays require a cache service and,
+for streams, `cache_stream_enabled` (`pkg/gateway/chat.go:1225-1233`).
+
+Tool-call gating is separate from the adapter's request-field disclosure: see
+Silent losses.
 
 ## Bring your own provider key (BYOK)
 
 Your org admin adds the upstream provider key once in the admin console
 (**Settings → Provider keys** — see [BYOK](../byok.md)). When the model routes
-through the org credential, the client needs no changes: keep the `yb_…`
-gateway key above and the gateway authenticates upstream with the org key.
+through the org credential, the client needs no changes: keep the
+`yb_…` gateway key above and the gateway authenticates upstream with the org
+key.
 
 ## Limits
 
-- Auth surface: API-key bearer (`yb_…`) only. The Codex ChatGPT-OAuth login
-  (`codex login`) is not supported; configure `env_key` as shown above.
-- Wire behavior (0.166.0/0.167.0, verified): every turn sends `store=false`
-  and `previous_response_id=null` with a full-history resend; there is no
-  config lever to force `previous_response_id` on a custom provider. An
-  unsupported tool call the CLI cannot register is fed back verbatim as
-  `unsupported call: <name>` and the run completes with the limitation
-  reported.
+- Auth surface: bearer credentials only, read from `Authorization` (or from
+  `x-api-key` when `Authorization` is absent, `pkg/gateway/auth.go:71-78`).
+  `yb_…` is one example, not the only accepted credential: the configured
+  static gateway key (`pkg/gateway/auth.go:105-131`) and a resolved `ybs_…`
+  session key (`pkg/auth/resolver.go:286-292`) are accepted as well. The
+  Codex ChatGPT-OAuth login (`codex login`) is not supported; configure
+  `env_key` or the helper as shown above.
+- Wire behavior of the tested turns: the committed 0.166.0 capture sends
+  `store=false` and carries no `previous_response_id` member at all
+  (`pkg/gateway/testdata/compat/real/codex_responses_turn.json:490-509`);
+  the 0.167.0-pinned assertion accepts `previous_response_id` as null or
+  absent (`pkg/gateway/responses_codex_real_test.go:372-389`). So the tested
+  turns never carried a continuation id. The pinned tool-loop scenario asserts
+  that its second turn resends the user turn, the tool call and the tool
+  output (`pkg/gateway/responses_codex_real_test.go:582-601`); the 0.166.0
+  capture is a single turn and shows no resend by itself.
+  Whether 0.167.0 emits the member as null or omits it is undetermined: no
+  0.167.0 body capture is committed, and a version-bound capture would settle
+  it. The suite records that 0.166.0 has no config lever to force
+  `previous_response_id` on a custom provider
+  (`pkg/gateway/responses_codex_real_test.go:191-197`); the 0.167.0 config
+  behavior is undetermined until a version-bound config and source check with
+  a capture.
+- An unsupported tool call the CLI cannot register is fed back verbatim as
+  `unsupported call: <name>`, and the run completes with the limitation
+  reported (`pkg/gateway/responses_codex_real_test.go:682-694`,
+  `pkg/gateway/responses_codex_real_test.go:745-749`).
 - Native route: provider replies are forwarded with their status and a
   small pass-through header set (`Content-Type`, `Retry-After`,
-  `X-Request-Id`) — non-`2xx` errors and successful replies alike; a
-  stream's `Content-Type` becomes the gateway's `text/event-stream`. A
-  provider `X-Should-Retry: false` is forwarded unchanged, and no other
-  provider value is passed through. A dispatch that was definitely not
-  sent carries `X-Should-Retry: true`; an unknown outcome after dispatch,
-  or a failure reading a body the provider has already answered, carries
-  `X-Should-Retry: false`.
+  `X-Request-Id`), and a provider `X-Should-Retry: false` is forwarded
+  unchanged; no other provider header is passed through
+  (`pkg/gateway/responses_native.go:540-549`). A non-streaming dispatch that
+  was definitely not sent carries `X-Should-Retry: true`; an unknown outcome
+  after dispatch, or a failure reading a body the provider has already
+  answered, carries `X-Should-Retry: false`
+  (`pkg/gateway/paid_route_common.go:218-252`). These headers are set before
+  any response is written; an SSE response whose headers are already
+  committed carries none of them.
 - Client confirmation: real `codex exec` against the gateway with a mock
   upstream, translated route; live paid-upstream runs and the native route
   are not covered by that evidence (see the matrix).
+
+## Residuals and follow-up proposals
+
+This section binds what exists to symbols and records the residual. Each
+follow-up child has one proposal with its success example, two failure cases
+and an independent oracle. **Undetermined** means the source cannot settle
+the point; the evidence that would is named with it.
+
+| Area | What exists | Residual |
+| --- | --- | --- |
+| Route selection | `wantResponsesNative` (`pkg/gateway/responses_endpoint.go:82-106`) | A tool-policy load error selects the native route (`pkg/toolpolicy/toolpolicy.go:523-527`). Whether that should fail closed is an owner decision; not bound to a child. |
+| Native request | `responsesNative` (`pkg/gateway/responses_native.go:24-84`), `paidUpstreamClient` (`pkg/gateway/paid_route_common.go:90-107`), `upstream.OverrideModelRaw` (`pkg/upstream/client.go:518-533`) | The three request changes are unannounced. Disclosing them is an owner decision; not bound to a child. |
+| Request translation | `ResponsesToChat` (`pkg/apiformat/responses_to_chat.go:14-117`), `addDropped` (ten call sites, eight token forms, `pkg/apiformat/responses_to_chat.go:789-799`) | The silent request losses above, bound to `translateInputItem`, `translateMessageItem`, `userContent`, `textOf`, `assistantText`, `toolOutputText`, `applyTextFormat`, `applyUser`, `normalizeSystems` (`pkg/apiformat/responses_to_chat.go:284-343`, `:345-393`, `:415-469`, `:531-561`, `:579-611`, `:714-787`). Which are acceptable for a full-fidelity claim is an owner decision; not bound to a child. |
+| Response recomposition | `ChatToResponses` (`pkg/apiformat/chat_to_responses.go:15-157`), `ResponsesStreamWriter` (`pkg/apiformat/responses_stream.go:244-363`) | `content_filter` maps to `incomplete` in JSON and to `completed` in SSE (`pkg/apiformat/chat_to_responses.go:46-55`, `pkg/apiformat/responses_stream.go:352-359`). Which is intended is undetermined; the Responses stream contract for `content_filter` would settle it. Not bound to a child. |
+| Translated JSON headers | `finishJSONLocked` (`pkg/apiformat/responses_stream.go:486-504`) | Headers the chat handler sets (`X-Yabanin-Model-Fallback`, `X-Residency-*`, `X-Cache`) are not forwarded on the JSON path, while the SSE path forwards them (`pkg/apiformat/responses_stream.go:173-180`). Read from source; no fixture was found that asserts it on this path. Not bound to a child; an owner decision. |
+| Native stream terminal | `responsesNativeStream` (`pkg/gateway/responses_native.go:160-234`), `relayResponsesSSE` (`pkg/gateway/responses_native.go:475-483`) | No terminal frame when the provider stream ends without one. Bound to CP-C01-02. |
+| Disconnect and settlement | `finishDrainFailure` (`pkg/gateway/stream.go:1527-1551`), `drainFailureTermination` (`pkg/gateway/stream.go:1630-1638`), `finishResponsesNative` (`pkg/gateway/responses_native.go:558-623`), consumer `handleRequestFailedProfile` (`services/loggerd/consumer/stream.go:862-910`) | Route-dependent event type and mode-dependent charge. Bound to CP-C01-03. |
+| Policy on the native stream | `responsesNativeStream` (`pkg/gateway/responses_native.go:160-234`) | No post-upstream masking or denial. Whether native streams should carry it, and how without buffering the whole reply, is undetermined; an owner decision. A candidate for CP-C01-02, not selected below. |
+| Real-binary acceptance | `requirePinnedCodex` (`pkg/gateway/responses_codex_real_test.go:207-235`) | Native route and paid upstream are unverified with a real binary; no 0.167.0 wire capture is committed. Bound to CP-C01-04. |
+
+### CP-C01-02: one audited native event gap
+
+**Bound.** `responsesNativeStream` (`pkg/gateway/responses_native.go:209-233`)
+and `finishRead` (`pkg/gateway/responses_native.go:449-463`). A clean EOF
+returns `(nil, true)` and, with no delivered terminal, falls through to the
+`request.completed` finisher: nothing is appended. No fixture pins this
+no-terminal case; `TestResponsesNative_StreamCleanEOF_IsSuccess` pins clean
+EOF *after* a terminal (`pkg/gateway/responses_failure_test.go:374-431`).
+
+**Proposal.** When a native stream ends with no terminal delivered to the
+client, append exactly one gateway-composed `response.failed` and settle
+`request.failed`, reusing the drain-failure path
+(`finishResponsesStreamDrainFailure`,
+`pkg/gateway/responses_native.go:242-261`) and frame writer
+(`writeResponsesStreamFailedCode`,
+`pkg/gateway/responses_native.go:296-316`).
+
+- **Success example.** The provider sends `response.created` and one delta,
+  then closes cleanly. A client that is not the gateway's test writer reads
+  exactly one terminal, `response.failed` with `error.code` `server_error`,
+  and no `response.completed`.
+- **Failure case 1.** The provider sends `response.completed`, then trailing
+  bytes or a transport cut. The client reads exactly one terminal, the
+  provider's own, and no gateway frame; the ledger keeps `request.completed`
+  (`pkg/gateway/responses_native.go:209-216`,
+  `pkg/gateway/responses_native.go:427-441`, pinned by
+  `pkg/gateway/sibling_stream_tail_test.go:1495-1530`).
+- **Failure case 2.** The provider sends `response.completed` and the
+  terminal-facts commit fails. The client reads exactly one terminal,
+  `response.failed` with `error.code` `accounting_commit_failed`; the withheld
+  `response.completed` never reaches it
+  (`pkg/gateway/responses_native.go:217-231`). A rig that cannot make the
+  commit fail reports this case as not run, never as passed.
+- **Independent oracle.** The wire, read by a separate HTTP client process
+  that counts `event: response.completed`, `response.incomplete` and
+  `response.failed` lines; and the `request_logs` row for the run's request
+  id, read through a scoped read-only query. Neither uses the gateway's own
+  accounting helpers.
+
+### CP-C01-03: disconnect, retry and admission settlement
+
+**Bound.** `finishDrainFailure` and `drainFailureTermination`
+(`pkg/gateway/stream.go:1527-1551`,
+`pkg/gateway/stream.go:1630-1638`), `finishResponsesNative`
+(`pkg/gateway/responses_native.go:558-623`), `completionTermination`
+(`pkg/gateway/completions_endpoint.go:454-459`), and the consumer's
+`handleRequestFailedProfile`, `classifyFailedCharge` and
+`billablePlanForMode` (`services/loggerd/consumer/stream.go:862-960`).
+
+**Proposal.** Freeze one contract per termination class across both routes —
+event type, termination stamp and charge outcome — and pin it with a ledger
+oracle. The direction is **undetermined**: either the native cancel becomes
+`request.failed` or the translated cancel becomes a completed prefix, and
+that is an owner decision; what would settle it is the decision plus the
+accounting design record, not more source reading.
+
+- **Success example.** An enforce-mode organization, a priced model, a
+  translated stream cancelled after a usage-bearing frame. For the run's
+  request id there is exactly one `request_logs` row (`request.failed`,
+  termination `client_cancel`) and exactly one positive `settlement_jobs`
+  intent per charged scope; the controlled upstream observed one relay
+  teardown.
+- **Failure case 1.** The same cancel on the native route: exactly one
+  `request_logs` row with termination `client_cancel` and one debit.
+  Redelivering the event adds nothing (`ON CONFLICT … DO NOTHING`,
+  `services/loggerd/consumer/stream.go:81-92`).
+- **Failure case 2.** An upstream break with priced partial usage
+  (termination `upstream_error`): zero charge intents; only the absorbed-cost
+  metric moves (`services/loggerd/consumer/stream.go:891-892`,
+  `services/loggerd/consumer/stream.go:917-921`).
+- **Independent oracle.** A scoped read-only SQL over `request_logs` and
+  `settlement_jobs` keyed by the run's request id, plus the controlled
+  upstream's own count of requests and disconnects. The gateway event stream
+  is an input to explain a mismatch, never the expected value.
+
+### CP-C01-04: accept the pinned official Codex binary through the real gateway
+
+**Bound.** `codexExpectedVersion` and `requirePinnedCodex`
+(`pkg/gateway/responses_codex_real_test.go:201`,
+`pkg/gateway/responses_codex_real_test.go:207-235`), the four real-binary
+scenarios (`pkg/gateway/responses_codex_real_test.go:63-175`,
+`pkg/gateway/responses_codex_real_test.go:444-665`,
+`pkg/gateway/responses_codex_real_test.go:673-751`,
+`pkg/gateway/responses_codex_real_test.go:760-919`) and the envelope
+assertion `chatResponsesStateless`
+(`pkg/gateway/responses_codex_real_test.go:372-389`). The capture fixture is
+0.166.0 (`pkg/gateway/testdata/compat/real/manifest.json:47-62`).
+
+**Proposal.** Accept the binary pinned at `codexExpectedVersion` on both
+routes against a controllable local upstream through the real gateway
+artifact, and commit the 0.167.0 request body as a version-bound capture.
+
+- **Success example.** With the model's provider on the native list and no
+  deny policy, `codex exec` at 0.167.0 rides the native route: the controlled
+  upstream receives one `/v1/responses` body per turn whose `model` is the
+  canonical target, the CLI prints the canned answer, and there is one
+  `request.completed` row per turn.
+- **Failure case 1.** The binary reports another version: the run is
+  reported as not run (the pin skips loudly,
+  `pkg/gateway/responses_codex_real_test.go:228-232`), never as passed.
+- **Failure case 2.** A continuation id on the wire: the gateway answers 400
+  `previous_response_not_supported` and the controlled upstream receives zero
+  bodies (`pkg/gateway/responses_endpoint.go:25-28`).
+- **Independent oracle.** The controlled upstream's received-request log
+  (path, count, body), the CLI's own exit status and last-message file, and
+  the `request_logs` rows for the run's request ids. A Codex-shaped JSON
+  fixture does not count as the binary.
+- **Undetermined.** `previous_response_id` null versus absent on 0.167.0,
+  and whether 0.167.0 has a config lever for it: both need the version-bound
+  capture and config check this child would produce.
 
 ## Check
 
