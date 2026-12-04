@@ -6,9 +6,12 @@ P1 stock values and every shipped regional overlay bind the `migrate` init
    operator's secrets.pg_uri bytes.
 P2 naming an operator-managed Secret (secrets.migration.existingSecret, with an
    optional existingSecretKey) re-points that one reference and changes nothing
-   else in the render.
-P3 a key the chart-rendered Secret lacks, a malformed name or key, and
-   non-string values fail the render naming the offending value.
+   else in the render; name and key render as YAML strings, so a value such as
+   123, null, true or 0123 reaches the API server as written.
+P3 a key the chart-rendered Secret lacks, a malformed name or key (including
+   the "." and ".."-prefixed keys Kubernetes refuses), and non-string values
+   fail the render naming the offending value; the template guards also hold
+   under --skip-schema-validation.
 Controls: the pre-fix shape and each broken reference, placement or byte of a
    clean render must fail the intended assertion for its reason.
 
@@ -31,6 +34,7 @@ POD_SECTIONS = ("initContainers", "containers")
 KEY_THE_RENDERED_SECRET_LACKS = ("secrets.migration.existingSecretKey=uri is not a key of the chart-rendered "
                                  "mig-pg-secrets Secret; set secrets.migration.existingSecret to an operator-managed "
                                  "Secret that carries it")
+KEY_KUBERNETES_REJECTS = 'is not a valid Secret key: Kubernetes rejects "." and every key starting with ".."'
 
 # Hand-picked bytes: punctuation that Helm values, YAML and base64 could each
 # reshape. Synthetic, password-free, .invalid hosts; one per release.
@@ -39,19 +43,25 @@ PG_URIS = {
     "beta": "postgres://owner@db.beta.invalid:6543/yabanin?sslmode=require&app=b%2Fc&opt=d=e",
 }
 
+# A legal Secret name and key that unquoted YAML reads as an int, null or bool
+# (0123 is the octal for 83) instead of the string the operator wrote.
+YAML_AMBIGUOUS = ("123", "null", "true", "0123")
 
 
-def helm(values, release=RELEASE, values_file=None):
-    """`helm template`, which contacts no cluster; values travel as JSON on stdin."""
+def helm(values, release=RELEASE, values_file=None, skip_schema=False):
+    """`helm template`, which contacts no cluster; values travel as JSON on stdin.
+    `skip_schema` drops the value schema, leaving only the template guards."""
     args = ["helm", "template", release, str(CHART), "--kube-version", "1.25.0"]
     if values_file:
         args += ["--values", str(values_file)]
+    if skip_schema:
+        args.append("--skip-schema-validation")
     command = [*args, "--values", "-"]
     return subprocess.run(command, input=json.dumps(values), text=True, capture_output=True, cwd=ROOT)
 
 
-def render(values, release=RELEASE, values_file=None):
-    rendered = helm(values, release, values_file)
+def render(values, release=RELEASE, values_file=None, skip_schema=False):
+    rendered = helm(values, release, values_file, skip_schema)
     if rendered.returncode != 0:
         raise AssertionError(f"helm template {release} exited {rendered.returncode}: {rendered.stderr.strip()}")
     return rendered.stdout
@@ -81,19 +91,38 @@ def migrate_containers(docs, release):
             for container in pod.get(section) or [] if container["name"] == "migrate"]
 
 
-def migrate_ref(docs, release):
-    """secretKeyRef of the single `migrate` init container's YABANIN_PG_URI."""
+def migrate_container(docs, release):
+    """The `migrate` init container of the `<release>-gateway` pod."""
     placements = migrate_containers(docs, release)
     found_in = [section for section, _ in placements]
     if found_in != ["initContainers"]:
         raise AssertionError(
             f"'migrate' must run only as an init container of {release}-gateway; pod sections holding it: {found_in}")
-    env = {entry["name"]: entry for entry in placements[0][1].get("env") or []}
-    binding = env.get("YABANIN_PG_URI")
+    return placements[0][1]
+
+
+def migrate_ref(docs, release):
+    """secretKeyRef of the single `migrate` init container's single YABANIN_PG_URI env entry."""
+    entries = [entry for entry in migrate_container(docs, release).get("env") or []
+               if entry["name"] == "YABANIN_PG_URI"]
+    if len(entries) > 1:
+        raise AssertionError(f"{release}-gateway migrate container lists YABANIN_PG_URI {len(entries)} times; it must "
+                             "list it exactly once (the entry listed last wins)")
+    binding = entries[0] if entries else None
     if binding is None or "secretKeyRef" not in (binding.get("valueFrom") or {}):
         raise AssertionError(f"{release}-gateway migrate container has no YABANIN_PG_URI secretKeyRef env "
                              "(envFrom imports keys under literal names the runner never reads)")
     return binding["valueFrom"]["secretKeyRef"]
+
+
+def assert_ref_strings(docs, release):
+    """The migrate secretKeyRef name and key parse as YAML strings: unquoted, a
+    value such as 123, null, true or 0123 reaches the API server as another type."""
+    ref = migrate_ref(docs, release)
+    for field in ("name", "key"):
+        if not isinstance(ref.get(field), str):
+            raise AssertionError(f"{release}-gateway migrate YABANIN_PG_URI secretKeyRef.{field} must be a YAML string, "
+                                 f"got {type(ref.get(field)).__name__} {ref.get(field)!r}; the chart must quote it")
 
 
 def rendered_key_bytes(docs, name, key):
@@ -166,6 +195,14 @@ def with_env_from_only(docs, release):
     return mutant
 
 
+def with_duplicated_pg_uri_env(docs, release, entry):
+    """Copy of rendered docs with `entry` appended after the migrate container's
+    YABANIN_PG_URI: two entries of that name, the last one winning."""
+    mutant = copy.deepcopy(docs)
+    migrate_container(mutant, release)["env"].append(entry)
+    return mutant
+
+
 def with_secret_key(docs, name, key, value):
     """Copy of rendered docs with Secret `name` key `key` holding `value`, or
     removed when None."""
@@ -220,6 +257,10 @@ class HelmMigratePgSecretContractTests(unittest.TestCase):
     )
     # (release, Secret name, key) of a stock render
     STOCK = (RELEASE, f"{RELEASE}-secrets", "pg_uri")
+    # Secret keys Kubernetes refuses: "." alone and every key starting with ".."
+    KUBERNETES_ILLEGAL_KEYS = (".", "..", "..data", "..pg_uri")
+    # Dotted Secret keys Kubernetes accepts
+    DOTTED_KEYS = (".pg_uri", "a..b", "pg.uri")
 
     def test_stock_reads_the_rendered_secret_pg_uri(self):
         for values_file in [None, *sorted(CHART.glob("values-*.yaml"))]:
@@ -244,6 +285,23 @@ class HelmMigratePgSecretContractTests(unittest.TestCase):
                 docs = documents(render(migration({"existingSecret": name}), release))
                 assert_migrate_binding(docs, release, name, "pg_uri")
 
+    def test_yaml_ambiguous_names_and_keys_render_as_strings(self):
+        for token in YAML_AMBIGUOUS:
+            for name, key in ((token, "pg_uri"), ("ops-db", token), (token, token)):
+                with self.subTest(name=name, key=key):
+                    docs = documents(render(migration({"existingSecret": name, "existingSecretKey": key})))
+                    assert_migrate_binding(docs, RELEASE, name, key)
+                    assert_ref_strings(docs, RELEASE)
+
+    def test_dotted_keys_render_with_and_without_the_schema(self):
+        for key in self.DOTTED_KEYS:
+            for skip_schema in (False, True):
+                with self.subTest(key=key, skip_schema=skip_schema):
+                    settings = migration({"existingSecret": "ops-db", "existingSecretKey": key})
+                    docs = documents(render(settings, skip_schema=skip_schema))
+                    assert_migrate_binding(docs, RELEASE, "ops-db", key)
+                    assert_ref_strings(docs, RELEASE)
+
     def test_explicit_defaults_render_byte_identical_to_stock(self):
         stock = render({})
         # Helm drops a null key, which must behave like the absent setting.
@@ -252,8 +310,8 @@ class HelmMigratePgSecretContractTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.assertEqual(render(migration(settings)), stock)
 
-    def render_failure(self, settings):
-        failed = helm(migration(settings))
+    def render_failure(self, settings, skip_schema=False):
+        failed = helm(migration(settings), skip_schema=skip_schema)
         self.assertNotEqual(failed.returncode, 0, f"helm template accepted {json.dumps(settings)}")
         return failed.stderr
 
@@ -261,6 +319,15 @@ class HelmMigratePgSecretContractTests(unittest.TestCase):
         for settings, message in self.REJECTED:
             with self.subTest(settings=settings):
                 self.assertIn(message, self.render_failure(settings))
+
+    def test_kubernetes_illegal_keys_fail_with_and_without_the_schema(self):
+        for key in self.KUBERNETES_ILLEGAL_KEYS:
+            for settings in ({"existingSecretKey": key}, {"existingSecret": "ops-db", "existingSecretKey": key}):
+                with self.subTest(settings=settings):
+                    self.assertIn("- secrets.migration.existingSecretKey: Does not match pattern",
+                                  self.render_failure(settings))
+                    self.assertIn(f'secrets.migration.existingSecretKey="{key}" {KEY_KUBERNETES_REJECTS}',
+                                  self.render_failure(settings, skip_schema=True))
 
     def clean_stock(self):
         """A stock render asserted clean first: the premise of every control."""
@@ -289,6 +356,30 @@ class HelmMigratePgSecretContractTests(unittest.TestCase):
         null_env = copy.deepcopy(docs)
         migrate_containers(null_env, RELEASE)[0][1]["env"] = None
         self.assert_rejected(assert_migrate_binding, null_env, reason, "null env", *stock)
+
+    def test_negative_control_duplicated_pg_uri_env_fails(self):
+        docs, uri = self.clean_stock()
+        real = {"name": "YABANIN_PG_URI",
+                "valueFrom": {"secretKeyRef": {"name": f"{RELEASE}-secrets", "key": "pg_uri"}}}
+        for label, entry in (("literal value that would win", {"name": "YABANIN_PG_URI", "value": PG_URIS["beta"]}),
+                             ("second copy of the right reference", real)):
+            with self.subTest(control=label):
+                self.assert_rejected(assert_migrate_binding, with_duplicated_pg_uri_env(docs, RELEASE, entry),
+                                     "lists YABANIN_PG_URI 2 times", label, *self.STOCK, uri)
+
+    def test_negative_control_unquoted_reference_fails(self):
+        """The pre-fix chart: the same reference without its quotes."""
+        for token in YAML_AMBIGUOUS:
+            for field in ("name", "key"):
+                with self.subTest(field=field, token=token):
+                    text = render(migration({"existingSecret": token, "existingSecretKey": token}))
+                    quoted = f'{field}: "{token}"'
+                    self.assertEqual(text.count(quoted), 1, "premise: the chart quotes the migrate reference")
+                    unquoted = documents(text.replace(quoted, f"{field}: {token}"))
+                    self.assert_rejected(assert_ref_strings, unquoted, "must be a YAML string",
+                                         f"unquoted {field}", RELEASE)
+                    self.assert_rejected(assert_migrate_binding, unquoted, "must read Secret",
+                                         f"unquoted {field}", RELEASE, token, token)
 
     def test_negative_control_wrong_reference_fails(self):
         docs, uri = self.clean_stock()

@@ -119,10 +119,10 @@
               "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
             },
             "existingSecretKey": {
-              "description": "Key of that Secret; pg_uri is the only PostgreSQL key of the chart-rendered Secret, so any other key needs a different existingSecret (render-time fail)",
+              "description": "Key of that Secret: alphanumeric, '-', '_' or '.', but neither \".\" nor starting with \"..\" (Kubernetes rejects those). pg_uri is the only PostgreSQL key of the chart-rendered Secret, so any other key needs a different existingSecret (render-time fail)",
               "type": "string",
               "maxLength": 253,
-              "pattern": "^[-._a-zA-Z0-9]+$"
+              "pattern": "^(?:[-_a-zA-Z0-9]|\\.[-_a-zA-Z0-9])[-._a-zA-Z0-9]*$"
             }
           }
         }
