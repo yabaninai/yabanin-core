@@ -16,19 +16,27 @@
 //    (capped at 90d server-side). healthPeriodParam maps the shared
 //    GlobalScope preset onto that vocabulary without inventing a
 //    second period control on this screen.
-//  - CUI-04-03, /routing/actual: the recorded requested→used paths over the
-//    same window vocabulary (same parseHealthPeriod, default 24h). Gated by
+//  - /routing/actual: the recorded requested→used paths over a LOOKBACK
+//    window (the `period` vocabulary, default 24h). The read takes a length
+//    ending at the server's now, never start/end bounds; `from`/`to` in the
+//    response are the bounds the server actually read. Gated by
 //    analytics.read (the request_logs family, same as provider health).
 //    Edge `share` is a fraction of the window's ATTRIBUTED traffic; coverage
 //    counts the whole non-shadow window (share = attributed / total), so an
-//    empty requested model is counted as unattributed, never dropped.
+//    empty requested model is counted as unattributed, never dropped. A
+//    serving model (`to`) may be blank — those rows are edges without one.
 //    Edges serialize as `[]` (honest empty), never null.
-//  - CUI-04-03, /routing/snapshot: the routing map plus the ACTIVE override
-//    projection (enabled rules, priority DESC — evaluation order) at one
-//    `captured_at`; one store read feeds both sections so they are mutually
-//    consistent. Gated by routing.manage (same audience as the map). The
+//  - /routing/snapshot: the routing map plus the ACTIVE override projection
+//    (enabled rules, priority DESC — evaluation order) at one `captured_at`;
+//    one store read feeds both sections so they are mutually consistent. It
+//    is a point-in-time read of stored configuration, not an evaluation of
+//    any request. Gated by routing.manage (same audience as the map). The
 //    401/403/404 gate semantics match the map's requireOrgRead.
+//  - The two wrappers below validate the whole envelope before returning
+//    (./envelope): a 2xx body of another shape rejects, so the screen shows
+//    its failure state instead of rendering a wrong shape as data.
 
+import { EnvelopeError, parseEnvelope, type Schema } from './envelope.ts'
 import { fetchJSON, type RequestOptions } from './http.ts'
 
 export interface RoutingMapModel {
@@ -75,12 +83,12 @@ export async function getRoutingMap(orgId: string, opts?: RequestOptions): Promi
   return fetchJSON(`/routing/map?org_id=${encodeURIComponent(orgId)}`, opts)
 }
 
-// ===== Recorded request paths (CUI-04-03, /routing/actual) =====
+// ===== Recorded request paths (/routing/actual) =====
 
 export interface RoutingActualEdge {
   /** model_requested — what the caller asked for. */
   from: string
-  /** model_used — what actually served (after aliases, rules, fallback, failover). */
+  /** model_used — what actually served (after aliases, rules, fallback, failover); blank when the log has none. */
   to: string
   requests: number
   /** Fraction of the window's ATTRIBUTED requests on this edge (0..1). */
@@ -105,14 +113,38 @@ export interface RoutingActualReport {
   coverage: RoutingActualCoverage
 }
 
+// The envelope as services/admin/handlers/routing_actual.go encodes it.
+const ACTUAL_REPORT = {
+  org_id: 'string',
+  period: 'string',
+  from: 'timestamp',
+  to: 'timestamp',
+  edges: [{ from: 'string', to: 'string', requests: 'number', share: 'number' }],
+  coverage: {
+    total_requests: 'number',
+    attributed_requests: 'number',
+    unattributed_requests: 'number',
+    share: 'number',
+  },
+} as const satisfies Schema
+
 export async function getRoutingActual(orgId: string, period: string, opts?: RequestOptions): Promise<RoutingActualReport> {
-  return fetchJSON(
+  const payload = await fetchJSON<unknown>(
     `/routing/actual?org_id=${encodeURIComponent(orgId)}&period=${encodeURIComponent(period)}`,
     opts,
   )
+  return scopedTo(orgId, parseEnvelope(ACTUAL_REPORT, payload, 'routing/actual'))
 }
 
-// ===== Active routing snapshot (CUI-04-03, /routing/snapshot) =====
+/** A read answered for any org but the requested one is never handed to the caller. */
+function scopedTo<T extends { org_id: string }>(orgId: string, report: T): T {
+  if (report.org_id !== orgId) {
+    throw new EnvelopeError('org_id', `the requested org ${JSON.stringify(orgId)}`, JSON.stringify(report.org_id))
+  }
+  return report
+}
+
+// ===== Routing snapshot (/routing/snapshot) =====
 
 /** One enabled routing rule in evaluation order (priority descending). */
 export interface RoutingActiveOverride {
@@ -131,8 +163,29 @@ export interface RoutingSnapshotReport {
   active_overrides: RoutingActiveOverride[]
 }
 
+// The envelope as services/admin/handlers/routing_snapshot.go encodes it.
+// Optional fields (`fallback_model`, a warning's `target`) are left as sent.
+const ROUTING_MAP = {
+  org_id: 'string',
+  models: [{
+    model_name: 'string', display_name: 'string', tier: 'string', provider: 'string', enabled: 'boolean',
+    failover_models: ['string'], tier_pool: ['string'],
+  }],
+  aliases: [{ alias: 'string', target_model: 'string' }],
+  rules: [{ id: 'string', match_expr: 'string', target_model: 'string', priority: 'number', enabled: 'boolean' }],
+  warnings: [{ code: 'string', scope: 'string', source: 'string', message: 'string' }],
+} as const satisfies Schema
+
+const SNAPSHOT_REPORT = {
+  org_id: 'string',
+  captured_at: 'timestamp',
+  map: ROUTING_MAP,
+  active_overrides: [{ id: 'string', match_expr: 'string', target_model: 'string', priority: 'number' }],
+} as const satisfies Schema
+
 export async function getRoutingSnapshot(orgId: string, opts?: RequestOptions): Promise<RoutingSnapshotReport> {
-  return fetchJSON(`/routing/snapshot?org_id=${encodeURIComponent(orgId)}`, opts)
+  const payload = await fetchJSON<unknown>(`/routing/snapshot?org_id=${encodeURIComponent(orgId)}`, opts)
+  return scopedTo(orgId, parseEnvelope(SNAPSHOT_REPORT, payload, 'routing/snapshot'))
 }
 
 export interface ProviderHealthModel {
