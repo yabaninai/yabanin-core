@@ -1,9 +1,11 @@
 // API, services/admin/handlers/routing_map.go / provider_health.go).
 //
 // Contract notes (yabanin-contracts):
-//  - Both endpoints are org-scoped reads; a foreign org or a membership
-//    without the permission is answered 404 by the handler (no existence
-//    leak), which callers surface as an honest error state.
+//  - Every view is an org-scoped read. The session middleware answers 401
+//    without a session; inside the handler, root passes and a member needs
+//    the view's permission — anyone else gets the blind 404 (no existence
+//    leak). These handlers never answer 403. Callers surface the status as
+//    an honest error state.
 //  - `warnings` codes are stable machine identifiers (chain_target_missing |
 //    chain_target_disabled | chain_cycle | alias_target_missing |
 //    alias_target_disabled | rule_target_missing | rule_target_disabled);
@@ -30,11 +32,12 @@
 //    (enabled rules, priority DESC — evaluation order) at one `captured_at`;
 //    one store read feeds both sections so they are mutually consistent. It
 //    is a point-in-time read of stored configuration, not an evaluation of
-//    any request. Gated by routing.manage (same audience as the map). The
-//    401/403/404 gate semantics match the map's requireOrgRead.
-//  - The two wrappers below validate the whole envelope before returning
-//    (./envelope): a 2xx body of another shape rejects, so the screen shows
-//    its failure state instead of rendering a wrong shape as data.
+//    any request. Gated by routing.manage (same audience as the map).
+//  - Every wrapper validates the envelope it documents (./envelope) and
+//    binds the echoed `org_id` to the requested org — the snapshot's
+//    embedded map included — so a 2xx body of another shape or another org
+//    rejects and the screen shows its failure state. The health read binds
+//    its org echo alone; its rows are rendered as sent.
 
 import { EnvelopeError, parseEnvelope, type Schema } from './envelope.ts'
 import { fetchJSON, type RequestOptions } from './http.ts'
@@ -79,8 +82,31 @@ export interface RoutingMap {
   warnings: RoutingMapWarning[]
 }
 
+// The map payload as services/admin/handlers/routing_map.go and
+// routing_snapshot.go encode it. A nullable pointer (`fallback_model`) and
+// an omitempty string (a warning's `target`) are validated when present.
+const ROUTING_MAP = {
+  org_id: 'string',
+  models: [{
+    model_name: 'string', display_name: 'string', tier: 'string', provider: 'string', enabled: 'boolean',
+    fallback_model: 'nullable-string', failover_models: ['string'], tier_pool: ['string'],
+  }],
+  aliases: [{ alias: 'string', target_model: 'string' }],
+  rules: [{ id: 'string', match_expr: 'string', target_model: 'string', priority: 'integer', enabled: 'boolean' }],
+  warnings: [{ code: 'string', scope: 'string', source: 'string', target: 'optional-string', message: 'string' }],
+} as const satisfies Schema
+
+/** A read answered for any org but the requested one is never handed to the caller. */
+function scopedTo<T extends { org_id: string }>(orgId: string, report: T, path = 'org_id'): T {
+  if (report.org_id !== orgId) {
+    throw new EnvelopeError(path, `the requested org ${JSON.stringify(orgId)}`, JSON.stringify(report.org_id))
+  }
+  return report
+}
+
 export async function getRoutingMap(orgId: string, opts?: RequestOptions): Promise<RoutingMap> {
-  return fetchJSON(`/routing/map?org_id=${encodeURIComponent(orgId)}`, opts)
+  const payload = await fetchJSON<unknown>(`/routing/map?org_id=${encodeURIComponent(orgId)}`, opts)
+  return scopedTo(orgId, parseEnvelope(ROUTING_MAP, payload, 'routing/map'))
 }
 
 // ===== Recorded request paths (/routing/actual) =====
@@ -119,12 +145,12 @@ const ACTUAL_REPORT = {
   period: 'string',
   from: 'timestamp',
   to: 'timestamp',
-  edges: [{ from: 'string', to: 'string', requests: 'number', share: 'number' }],
+  edges: [{ from: 'string', to: 'string', requests: 'count', share: 'ratio' }],
   coverage: {
-    total_requests: 'number',
-    attributed_requests: 'number',
-    unattributed_requests: 'number',
-    share: 'number',
+    total_requests: 'count',
+    attributed_requests: 'count',
+    unattributed_requests: 'count',
+    share: 'ratio',
   },
 } as const satisfies Schema
 
@@ -134,14 +160,6 @@ export async function getRoutingActual(orgId: string, period: string, opts?: Req
     opts,
   )
   return scopedTo(orgId, parseEnvelope(ACTUAL_REPORT, payload, 'routing/actual'))
-}
-
-/** A read answered for any org but the requested one is never handed to the caller. */
-function scopedTo<T extends { org_id: string }>(orgId: string, report: T): T {
-  if (report.org_id !== orgId) {
-    throw new EnvelopeError('org_id', `the requested org ${JSON.stringify(orgId)}`, JSON.stringify(report.org_id))
-  }
-  return report
 }
 
 // ===== Routing snapshot (/routing/snapshot) =====
@@ -164,28 +182,19 @@ export interface RoutingSnapshotReport {
 }
 
 // The envelope as services/admin/handlers/routing_snapshot.go encodes it.
-// Optional fields (`fallback_model`, a warning's `target`) are left as sent.
-const ROUTING_MAP = {
-  org_id: 'string',
-  models: [{
-    model_name: 'string', display_name: 'string', tier: 'string', provider: 'string', enabled: 'boolean',
-    failover_models: ['string'], tier_pool: ['string'],
-  }],
-  aliases: [{ alias: 'string', target_model: 'string' }],
-  rules: [{ id: 'string', match_expr: 'string', target_model: 'string', priority: 'number', enabled: 'boolean' }],
-  warnings: [{ code: 'string', scope: 'string', source: 'string', message: 'string' }],
-} as const satisfies Schema
-
 const SNAPSHOT_REPORT = {
   org_id: 'string',
   captured_at: 'timestamp',
   map: ROUTING_MAP,
-  active_overrides: [{ id: 'string', match_expr: 'string', target_model: 'string', priority: 'number' }],
+  active_overrides: [{ id: 'string', match_expr: 'string', target_model: 'string', priority: 'integer' }],
 } as const satisfies Schema
 
 export async function getRoutingSnapshot(orgId: string, opts?: RequestOptions): Promise<RoutingSnapshotReport> {
   const payload = await fetchJSON<unknown>(`/routing/snapshot?org_id=${encodeURIComponent(orgId)}`, opts)
-  return scopedTo(orgId, parseEnvelope(SNAPSHOT_REPORT, payload, 'routing/snapshot'))
+  const snapshot = scopedTo(orgId, parseEnvelope(SNAPSHOT_REPORT, payload, 'routing/snapshot'))
+  // The embedded map is the part a what-if simulation reads: it is bound to the org on its own.
+  scopedTo(orgId, snapshot.map, 'map.org_id')
+  return snapshot
 }
 
 export interface ProviderHealthModel {
@@ -215,11 +224,16 @@ export interface ProviderHealthReport {
   providers: ProviderHealth[]
 }
 
+// Binding the health read to its org echo needs the org to be a string; the rows stay as sent.
+const ORG_ECHO = { org_id: 'string' } as const satisfies Schema
+
 export async function getProviderHealth(orgId: string, period: string, opts?: RequestOptions): Promise<ProviderHealthReport> {
-  return fetchJSON(
+  const payload = await fetchJSON<unknown>(
     `/providers/health?org_id=${encodeURIComponent(orgId)}&period=${encodeURIComponent(period)}`,
     opts,
   )
+  scopedTo(orgId, parseEnvelope(ORG_ECHO, payload, 'providers/health'))
+  return payload as ProviderHealthReport
 }
 
 // ===== Pure helpers (unit-tested in ./routing.test.ts) =====

@@ -826,7 +826,7 @@
     "actualSessionRequired": "Sua sessão ou permissões não permitem mais ler estes caminhos registrados. Tente novamente após entrar novamente ou recuperar o acesso.",
     "actualNoAccess": "Não há caminhos registrados aqui: a organização não existe ou sua conta não é membro com permissão de analytics. A API não distingue os dois casos.",
     "emptyActual": "Nenhum caminho de solicitação foi registrado nessa janela móvel.",
-    "actualCoverage": "Os caminhos registrados explicam {{attributed}} de {{total}} solicitações dessa janela móvel ({{share}}); {{unattributed}} não registram o modelo solicitado.",
+    "actualCoverage": "Os caminhos registrados explicam {{attributed}} de {{total}} solicitações não shadow dessa janela móvel ({{share}}); {{unattributed}} não registram o modelo solicitado. Tráfego shadow não é contado.",
     "colRequested": "Solicitado",
     "colUsed": "Usado",
     "colShare": "Fatia",

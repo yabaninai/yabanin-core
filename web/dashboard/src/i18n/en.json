@@ -821,7 +821,7 @@
     "actualSessionRequired": "Your session or permissions no longer allow reading these recorded paths. Retry after signing in again or regaining access.",
     "actualNoAccess": "No recorded paths here: the organization either does not exist or your account is not a member with analytics permission. The API does not distinguish the two.",
     "emptyActual": "No request paths were recorded in that rolling window.",
-    "actualCoverage": "The recorded paths attribute {{attributed}} of {{total}} requests in that rolling window ({{share}}); {{unattributed}} carry no requested model.",
+    "actualCoverage": "The recorded paths attribute {{attributed}} of {{total}} non-shadow requests in that rolling window ({{share}}); {{unattributed}} carry no requested model. Shadow traffic is not counted.",
     "colRequested": "Requested",
     "colUsed": "Used",
     "colShare": "Share",

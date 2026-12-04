@@ -11,7 +11,8 @@
 //     edges a rolling lookback window logged, with counts and shares and
 //     the API's own coverage numbers — never re-derived client-side. The
 //     read takes a lookback length, not start/end bounds, so the panel
-//     states the bounds the server reports;
+//     states the bounds the server reports, and a row's drill-down opens
+//     the explorer pinned to those bounds;
 //   - the routing snapshot (/routing/snapshot): the enabled overrides in
 //     evaluation order plus the capture time — a point-in-time read of the
 //     stored configuration, not a live evaluation of any request.
@@ -45,7 +46,7 @@ import { missingTargetNames } from '../lib/routingTopology'
 import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
 import { formatDateTime, uiLocale } from '../i18n/format'
-import { edgeDrillParams, edgeRowId, recordedWindow, type RecordedWindow, type ScopeWindow } from './routingMapModel'
+import { edgeDrillParams, edgeRowId, recordedWindow, type DrillFilter, type RecordedWindow, type ScopeWindow } from './routingMapModel'
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -246,16 +247,20 @@ function NotRecorded() {
 /**
  * Explorer drill-down (UI-contract #9): the current hash query (org,
  * period, locale) is carried and the filter params are prefilled on the
- * explorer. A null filter — nothing recorded to filter on — renders the
- * not-recorded mark instead of a link that would open the explorer
- * unfiltered.
+ * explorer. A filter that pins its own window drops the scope's live
+ * preset: the explorer reads the pinned bounds, and a carried preset would
+ * misdescribe them. A null filter — nothing recorded to filter on —
+ * renders the not-recorded mark instead of a link that would open the
+ * explorer unfiltered.
  */
-function RequestsLink({ filter }: { filter: Record<string, string> | null }) {
+function RequestsLink({ filter }: { filter: DrillFilter | null }) {
   const { t } = useTranslation()
   if (filter === null) return <NotRecorded />
+  const query = currentHashQuery()
+  if ('from' in filter) query.delete('period')
   return (
     <a
-      href={relatedListHref('requests-explorer', currentHashQuery(), filter)}
+      href={relatedListHref('requests-explorer', query, filter)}
       className="underline decoration-dotted underline-offset-2"
       data-testid={`routing-requests-${filter.model ?? ''}`}
     >
@@ -452,7 +457,7 @@ function HealthSection({ health, modelRows }: {
   const [modelPage, setModelPage] = useState(1)
   if (health.providers.length === 0) {
     return (
-      <section className="space-y-2">
+      <section className="space-y-2" data-testid="routing-health">
         <h2 className="text-base font-semibold">{t('routingMap.healthTitle')}</h2>
         <StateNotice state="empty" message={t('routingMap.emptyHealth')} />
       </section>
@@ -479,7 +484,7 @@ function HealthSection({ health, modelRows }: {
     { key: 'last_error', header: t('routingMap.colLastError'), sortable: false, render: r => <LastErrorCell row={r} /> },
   ]
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" data-testid="routing-health">
       <h2 className="text-base font-semibold">{t('routingMap.healthTitle')}</h2>
       <DataTable
         columns={providerColumns}
@@ -571,10 +576,10 @@ function MapStatusBlock({ read, onRetry }: { read: ScopedRead<RoutingMap>; onRet
 
 /**
  * The pending or failed notice of one scoped read. The copy branches on the
- * status the API contract defines: 401/403 session/permission; 404 foreign
- * org OR member without the permission, indistinguishable by design;
- * anything else — network, timeout, a response of the wrong shape — a plain
- * failure. The one useful next action is retry.
+ * status the API contract defines: 401 no session; 404 a foreign org or a
+ * member without the permission (deliberately indistinguishable); anything
+ * else — network, timeout, a wrong shape, another org's echo, a defensive
+ * 403 — a plain failure. The one useful next action is retry.
  */
 function ReadStatus({ read, failCopy, onRetry }: {
   read: ScopedRead<unknown>
@@ -688,11 +693,11 @@ function snapshotFailCopy(status: number | undefined, t: T): string {
 
 /**
  * The overrides that were enabled when the snapshot was captured — a
- * point-in-time read, not an evaluation of any request. The payload also
- * embeds the routing map (read together with the overrides); the page
- * deliberately does not render it twice — the map sections above are that
- * same view — it stays typed for a future what-if simulation that needs a
- * consistent copy.
+ * point-in-time read, not an evaluation of any request. Only the embedded
+ * map and the overrides are mutually consistent (one store read); the map
+ * sections above come from a separate read and may already differ. The
+ * embedded map is not rendered — it stays typed for a what-if simulation
+ * that needs the consistent copy.
  */
 function SnapshotPanel({ org }: { org: string }) {
   const { t } = useTranslation()

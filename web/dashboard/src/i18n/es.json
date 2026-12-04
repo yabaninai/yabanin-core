@@ -826,7 +826,7 @@
     "actualSessionRequired": "Tu sesión o permisos ya no permiten leer estas rutas registradas. Reintenta tras iniciar sesión de nuevo o recuperar el acceso.",
     "actualNoAccess": "No hay rutas registradas aquí: la organización no existe o tu cuenta no es miembro con permiso de analítica. La API no distingue ambos casos.",
     "emptyActual": "No se registraron rutas de solicitudes en esa ventana móvil.",
-    "actualCoverage": "Las rutas registradas explican {{attributed}} de {{total}} solicitudes de esa ventana móvil ({{share}}); {{unattributed}} no registran el modelo solicitado.",
+    "actualCoverage": "Las rutas registradas explican {{attributed}} de {{total}} solicitudes no shadow de esa ventana móvil ({{share}}); {{unattributed}} no registran el modelo solicitado. El tráfico shadow no se cuenta.",
     "colRequested": "Solicitado",
     "colUsed": "Usado",
     "colShare": "Proporción",

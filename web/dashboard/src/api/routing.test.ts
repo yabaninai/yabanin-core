@@ -1,9 +1,11 @@
 // URL + query contract (org_id/period encoding), the shared-scope preset →
 // health period mapping, and the chain assembly helper. Runs under
 // `node --test` with a stubbed fetch (same pattern as orgSettings.test.ts).
-// The recorded-paths and snapshot wrappers are also held to their JSON
-// envelopes (as the Go handlers encode them): a 2xx body of another shape
-// rejects, naming the first field that does not match.
+// Every routing view is also held to its JSON envelope (as the Go handlers
+// encode them) and to the org it was requested for: a 2xx body of another
+// shape, a malformed value or another org's echo rejects, naming the first
+// field that does not match. The stub answers what the handlers answer, so
+// the status a caller gets — the permission split included — is pinned too.
 
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,7 +18,8 @@ import {
 } from './routing.ts'
 
 interface Call { url: string; init: RequestInit }
-type Handler = (call: Call) => { status: number; body: unknown }
+type Answer = { status: number; body: unknown }
+type Handler = (call: Call) => Answer
 
 const realFetch = globalThis.fetch
 const calls: Call[] = []
@@ -42,103 +45,200 @@ afterEach(() => {
   globalThis.fetch = realFetch
 })
 
-test('getRoutingMap requests /api/routing/map with the encoded org_id', async () => {
-  installFetch(() => ({
-    status: 200,
-    body: { org_id: 'org 1', models: [], aliases: [], rules: [], warnings: [] },
-  }))
-  const map = await getRoutingMap('org 1')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0]!.url, '/api/routing/map?org_id=org%201')
-  assert.equal(calls[0]!.init.method, undefined, 'routing map is a read — no method override')
-  assert.equal(map.warnings.length, 0)
-})
+// ===== Server-realizable envelopes (the shapes the handlers encode) =====
 
-test('getProviderHealth requests /api/providers/health with encoded org_id and period', async () => {
-  installFetch(() => ({
-    status: 200,
-    body: { org_id: 'o', period: '7d', from: 'f', to: 't', providers: [] },
-  }))
-  const rep = await getProviderHealth('o', '7d')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0]!.url, '/api/providers/health?org_id=o&period=7d')
-  assert.deepEqual(rep.providers, [])
-})
+const FROM = '2026-11-23T00:00:00Z'
+const TO = '2026-11-30T00:00:00Z'
 
-test('getRoutingActual requests /api/routing/actual with the encoded org_id and period', async () => {
-  installFetch(() => ({
-    status: 200,
-    body: {
-      org_id: 'org 1',
-      period: '7d',
-      from: '2026-11-23T00:00:00Z',
-      to: '2026-11-30T00:00:00Z',
-      edges: [{ from: 'm1', to: 'm2', requests: 8, share: 0.8 }],
-      coverage: { total_requests: 10, attributed_requests: 8, unattributed_requests: 2, share: 0.8 },
-    },
-  }))
-  const report = await getRoutingActual('org 1', '7d')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0]!.url, '/api/routing/actual?org_id=org%201&period=7d')
-  assert.equal(calls[0]!.init.method, undefined, 'routing actual is a read — no method override')
-  assert.equal(report.edges.length, 1)
-  assert.deepEqual(report.edges[0], { from: 'm1', to: 'm2', requests: 8, share: 0.8 })
-  assert.deepEqual(report.coverage, { total_requests: 10, attributed_requests: 8, unattributed_requests: 2, share: 0.8 })
-})
+// The map as GetRoutingMap encodes it. Active overrides are its enabled
+// rules in priority order, so the snapshot below projects exactly these.
+const MAP = {
+  org_id: 'org 1',
+  models: [{
+    model_name: 'm2', display_name: 'M2', tier: 'standard', provider: 'p', enabled: true,
+    fallback_model: 'm1', failover_models: ['m3'], tier_pool: [],
+  }],
+  aliases: [],
+  rules: [
+    { id: 'r-high', match_expr: "session starts 'agent-'", target_model: 'm-b', priority: 10, enabled: true },
+    { id: 'r-low', match_expr: 'token < 100', target_model: 'm2', priority: 5, enabled: true },
+    { id: 'r-off', match_expr: 'tier == "premium"', target_model: 'm-x', priority: 100, enabled: false },
+  ],
+  warnings: [{ code: 'rule_target_missing', scope: 'rule', source: 'r-low', target: 'ghost', message: 'no row' }],
+}
 
-test('getRoutingSnapshot requests /api/routing/snapshot with the encoded org_id', async () => {
-  installFetch(() => ({
-    status: 200,
-    body: {
-      org_id: 'org 1',
-      captured_at: '2026-11-30T12:00:00Z',
-      map: { org_id: 'org 1', models: [], aliases: [], rules: [], warnings: [] },
-      active_overrides: [{ id: 'r1', match_expr: 'token < 100', target_model: 'm2', priority: 5 }],
-    },
-  }))
-  const snap = await getRoutingSnapshot('org 1')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0]!.url, '/api/routing/snapshot?org_id=org%201')
-  assert.equal(calls[0]!.init.method, undefined, 'routing snapshot is a read — no method override')
-  assert.equal(snap.captured_at, '2026-11-30T12:00:00Z')
-  assert.deepEqual(snap.map.models, [], 'the snapshot embeds the routing map payload')
-  assert.deepEqual(snap.active_overrides, [{ id: 'r1', match_expr: 'token < 100', target_model: 'm2', priority: 5 }])
-})
-
-test('the routing view reads reject with the handler status instead of swallowing it', async () => {
-  // The panels branch their copy on this status (401/403 session,
-  // 404 foreign-org-or-no-permission), so the wrappers must surface it.
-  installFetch(() => ({ status: 404, body: { error: 'not found' } }))
-  await assert.rejects(getRoutingActual('o', '24h'), (err: unknown) => err instanceof ApiError && err.status === 404)
-  await assert.rejects(getRoutingSnapshot('o'), (err: unknown) => err instanceof ApiError && err.status === 404)
-})
-
-// ===== Response envelopes: fail-closed =====
-
+// Recorded paths as groupActualRouting folds them: 3× m-a→m-a2, 2× m-b→m-b2,
+// 1× m-a→m-a1 and one row without a requested model — 6 of 8 attributed, the
+// edge shares dividing by 6 (1/2, 1/3, 1/6) and the coverage share by 8.
 const ACTUAL = {
   org_id: 'org 1',
   period: '7d',
-  from: '2026-11-23T00:00:00Z',
-  to: '2026-11-30T00:00:00Z',
-  edges: [{ from: 'm1', to: 'm2', requests: 8, share: 0.8 }],
-  coverage: { total_requests: 10, attributed_requests: 8, unattributed_requests: 2, share: 0.8 },
+  from: FROM,
+  to: TO,
+  edges: [
+    { from: 'm-a', to: 'm-a2', requests: 3, share: 0.5 },
+    { from: 'm-b', to: 'm-b2', requests: 2, share: 1 / 3 },
+    { from: 'm-a', to: 'm-a1', requests: 1, share: 1 / 6 },
+  ],
+  coverage: { total_requests: 8, attributed_requests: 6, unattributed_requests: 2, share: 0.75 },
 }
 
 const SNAPSHOT = {
   org_id: 'org 1',
   captured_at: '2026-11-30T12:00:00Z',
-  map: {
-    org_id: 'org 1',
-    models: [{
-      model_name: 'm2', display_name: 'M2', tier: 'standard', provider: 'p', enabled: true,
-      fallback_model: null, failover_models: [], tier_pool: [],
-    }],
-    aliases: [],
-    rules: [{ id: 'r1', match_expr: 'token < 100', target_model: 'm2', priority: 5, enabled: true }],
-    warnings: [{ code: 'rule_target_missing', scope: 'rule', source: 'r1', message: 'no row' }],
-  },
-  active_overrides: [{ id: 'r1', match_expr: 'token < 100', target_model: 'm2', priority: 5 }],
+  map: MAP,
+  active_overrides: [
+    { id: 'r-high', match_expr: "session starts 'agent-'", target_model: 'm-b', priority: 10 },
+    { id: 'r-low', match_expr: 'token < 100', target_model: 'm2', priority: 5 },
+  ],
 }
+
+// last_error_at is a Go time.Time (RFC3339 with a fraction), unlike the
+// handler's own whole-second bounds.
+const HEALTH = {
+  org_id: 'org 1',
+  period: '7d',
+  from: FROM,
+  to: TO,
+  providers: [{
+    provider: 'p', requests: 10, errors: 1, error_rate: 0.1,
+    models: [{
+      model: 'm1', requests: 10, errors: 1, error_rate: 0.1, p50_ms: 120.5, p95_ms: 900.25,
+      last_error: 'upstream timeout', last_error_at: '2026-11-29T08:00:00.123456Z',
+    }],
+  }],
+}
+
+// ===== URL + query contract =====
+
+test('getRoutingMap requests /api/routing/map with the encoded org_id', async () => {
+  installFetch(() => ({ status: 200, body: MAP }))
+  const map = await getRoutingMap('org 1')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, '/api/routing/map?org_id=org%201')
+  assert.equal(calls[0]!.init.method, undefined, 'routing map is a read — no method override')
+  assert.deepEqual(map.rules.map(r => r.id), ['r-high', 'r-low', 'r-off'])
+})
+
+test('getProviderHealth requests /api/providers/health with encoded org_id and period', async () => {
+  installFetch(() => ({ status: 200, body: HEALTH }))
+  const rep = await getProviderHealth('org 1', '7d')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, '/api/providers/health?org_id=org%201&period=7d')
+  assert.equal(rep.providers[0]?.models[0]?.p95_ms, 900.25)
+})
+
+test('getRoutingActual requests /api/routing/actual with the encoded org_id and period', async () => {
+  installFetch(() => ({ status: 200, body: ACTUAL }))
+  const report = await getRoutingActual('org 1', '7d')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, '/api/routing/actual?org_id=org%201&period=7d')
+  assert.equal(calls[0]!.init.method, undefined, 'routing actual is a read — no method override')
+  assert.deepEqual(report.edges[2], { from: 'm-a', to: 'm-a1', requests: 1, share: 1 / 6 })
+  assert.deepEqual(report.coverage, { total_requests: 8, attributed_requests: 6, unattributed_requests: 2, share: 0.75 })
+})
+
+test('getRoutingSnapshot requests /api/routing/snapshot with the encoded org_id', async () => {
+  installFetch(() => ({ status: 200, body: SNAPSHOT }))
+  const snap = await getRoutingSnapshot('org 1')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, '/api/routing/snapshot?org_id=org%201')
+  assert.equal(calls[0]!.init.method, undefined, 'routing snapshot is a read — no method override')
+  assert.equal(snap.captured_at, '2026-11-30T12:00:00Z')
+  assert.deepEqual(snap.map.models.map(m => m.model_name), ['m2'], 'the snapshot embeds the routing map payload')
+  assert.deepEqual(snap.active_overrides.map(o => o.id), ['r-high', 'r-low'])
+})
+
+// ===== Status contract: the stub answers what the handlers answer =====
+
+type View = 'map' | 'health' | 'actual' | 'snapshot'
+const VIEWS: readonly View[] = ['map', 'health', 'actual', 'snapshot']
+
+const ROOT: Record<View, string> = {
+  map: 'routing/map', health: 'providers/health', actual: 'routing/actual', snapshot: 'routing/snapshot',
+}
+
+/** The four reads as the page issues them, all for `org 1`. */
+const READS: Record<View, () => Promise<unknown>> = {
+  map: () => getRoutingMap('org 1'),
+  health: () => getProviderHealth('org 1', '7d'),
+  actual: () => getRoutingActual('org 1', '7d'),
+  snapshot: () => getRoutingSnapshot('org 1'),
+}
+
+// What each view answers per caller, as requireOrgRead and the role
+// permission sets decide it: no session is the session middleware's 401
+// ({"error":"unauthorized"}); root passes; a member needs the view's
+// permission; a foreign org or a membership without it gets the blind 404.
+// A reader holds analytics.read only, a partner nothing. These handlers
+// never answer 403.
+//   caller       map  health  actual  snapshot
+const ANSWERS: Array<[caller: string, map: number, health: number, actual: number, snapshot: number]> = [
+  ['anon', 401, 401, 401, 401],
+  ['root', 200, 200, 200, 200],
+  ['operator', 200, 200, 200, 200],
+  ['reader', 404, 200, 200, 404],
+  ['partner', 404, 404, 404, 404],
+  ['non-member', 404, 404, 404, 404],
+]
+
+interface Caller { session: boolean; root: boolean; member: boolean; permissions: string[] }
+
+const SIGNED_IN: Caller = { session: true, root: false, member: false, permissions: [] }
+const CALLERS: Record<string, Caller> = {
+  anon: { ...SIGNED_IN, session: false },
+  root: { ...SIGNED_IN, root: true },
+  operator: { ...SIGNED_IN, member: true, permissions: ['analytics.read', 'routing.manage'] },
+  reader: { ...SIGNED_IN, member: true, permissions: ['analytics.read'] },
+  partner: { ...SIGNED_IN, member: true, permissions: [] },
+  'non-member': { ...SIGNED_IN, permissions: ['analytics.read', 'routing.manage'] },
+}
+
+// routing_map.go and routing_snapshot.go gate on routing.manage;
+// routing_actual.go and provider_health.go on analytics.read.
+const VIEW_PERMISSION: Record<View, string> = {
+  map: 'routing.manage', health: 'analytics.read', actual: 'analytics.read', snapshot: 'routing.manage',
+}
+
+const OK_BODY: Record<View, unknown> = { map: MAP, health: HEALTH, actual: ACTUAL, snapshot: SNAPSHOT }
+
+/** The handlers' own decision for a caller; the 401 body is the session middleware's JSON. */
+function handlerAnswer(view: View, caller: Caller): Answer {
+  if (!caller.session) return { status: 401, body: { error: 'unauthorized' } }
+  const allowed = caller.root || (caller.member && caller.permissions.includes(VIEW_PERMISSION[view]))
+  if (!allowed) return { status: 404, body: { error: 'not found' } }
+  return { status: 200, body: OK_BODY[view] }
+}
+
+function statusOf(error: unknown): number {
+  return error instanceof ApiError ? error.status : Number.NaN
+}
+
+/** One read against a stub; resolves to 200, or to the status the read reported. */
+async function reported(read: () => Promise<unknown>, answer: () => Answer): Promise<number> {
+  installFetch(answer)
+  return read().then(() => 200, statusOf)
+}
+
+test('each read surfaces the handler answer for the caller — a reader gets recorded paths but not the snapshot', async () => {
+  for (const [caller, ...expected] of ANSWERS) {
+    for (const [index, view] of VIEWS.entries()) {
+      const status = await reported(READS[view], () => handlerAnswer(view, CALLERS[caller]!))
+      assert.equal(status, expected[index], `${caller} GET ${view}`)
+    }
+  }
+})
+
+test('an answered status reaches the caller exactly — 401, a defensive 403, the blind 404, 500', async () => {
+  for (const view of VIEWS) {
+    for (const status of [401, 403, 404, 500]) {
+      const got = await reported(READS[view], () => ({ status, body: { error: 'x' } }))
+      assert.equal(got, status, `${view} answered ${status}`)
+    }
+  }
+})
+
+// ===== Response envelopes: fail-closed =====
 
 /** A deep copy of `base` with the value at a dotted path replaced (`undefined` removes the field). */
 function withPath(base: Record<string, unknown>, path: string, value: unknown): unknown {
@@ -155,44 +255,96 @@ function withPath(base: Record<string, unknown>, path: string, value: unknown): 
 const isEnvelopeErrorAt = (path: string) => (err: unknown): boolean =>
   err instanceof EnvelopeError && err.path === path
 
-test('a matching envelope is returned as typed data — unlisted optional fields pass through', async () => {
+test('a matching envelope is returned as typed data, an unlisted future field included', async () => {
   installFetch(() => ({ status: 200, body: ACTUAL }))
   assert.deepEqual(await getRoutingActual('org 1', '7d'), ACTUAL)
   installFetch(() => ({ status: 200, body: SNAPSHOT }))
   assert.deepEqual(await getRoutingSnapshot('org 1'), SNAPSHOT)
+  const future = { ...ACTUAL, future_field: { any: 'shape' } }
+  installFetch(() => ({ status: 200, body: future }))
+  assert.deepEqual(await getRoutingActual('org 1', '7d'), future)
 })
 
-test('a read answered for another org than the one requested rejects', async () => {
-  installFetch(() => ({ status: 200, body: { ...ACTUAL, org_id: 'org 2' } }))
-  await assert.rejects(getRoutingActual('org 1', '7d'), isEnvelopeErrorAt('org_id'))
-  installFetch(() => ({ status: 200, body: { ...SNAPSHOT, org_id: 'org 2' } }))
-  await assert.rejects(getRoutingSnapshot('org 1'), isEnvelopeErrorAt('org_id'))
+test('known optional fields pass through in every form the server sends — omitted, null, a string', async () => {
+  for (const value of [undefined, null, 'm1', '']) {
+    installFetch(() => ({ status: 200, body: withPath(MAP, 'models.0.fallback_model', value) }))
+    assert.equal((await getRoutingMap('org 1')).models[0]?.fallback_model, value)
+  }
+  for (const value of [undefined, 'ghost']) {
+    installFetch(() => ({ status: 200, body: withPath(MAP, 'warnings.0.target', value) }))
+    assert.equal((await getRoutingMap('org 1')).warnings[0]?.target, value)
+  }
+})
+
+test('a read answered for another org than the one requested rejects — every read', async () => {
+  const foreign: Array<[View, unknown]> = [
+    ['map', { ...MAP, org_id: 'org 2' }],
+    ['health', { ...HEALTH, org_id: 'org 2' }],
+    ['actual', { ...ACTUAL, org_id: 'org 2' }],
+    ['snapshot', { ...SNAPSHOT, org_id: 'org 2' }],
+  ]
+  for (const [view, body] of foreign) {
+    installFetch(() => ({ status: 200, body }))
+    await assert.rejects(READS[view](), isEnvelopeErrorAt('org_id'), `${view} echoed another org`)
+  }
+})
+
+test("a snapshot whose outer org is right but whose embedded map is another org's rejects", async () => {
+  installFetch(() => ({ status: 200, body: { ...SNAPSHOT, map: { ...MAP, org_id: 'org 2' } } }))
+  await assert.rejects(getRoutingSnapshot('org 1'), isEnvelopeErrorAt('map.org_id'))
+})
+
+test('the health read binds its org echo — absent, not a string or another org is a broken envelope', async () => {
+  const cases: Array<[unknown, string]> = [
+    [withPath(HEALTH, 'org_id', undefined), `${ROOT.health}.org_id`],
+    [{ ...HEALTH, org_id: 7 }, `${ROOT.health}.org_id`],
+    [{ ...HEALTH, org_id: 'org 2' }, 'org_id'],
+  ]
+  for (const [body, expected] of cases) {
+    installFetch(() => ({ status: 200, body }))
+    await assert.rejects(getProviderHealth('org 1', '7d'), isEnvelopeErrorAt(expected))
+  }
 })
 
 test('a 2xx body that is not an object rejects at its root instead of reaching the screen', async () => {
   for (const body of [null, [], 'ok', 7, undefined]) {
-    installFetch(() => ({ status: 200, body }))
-    await assert.rejects(getRoutingActual('org 1', '7d'), isEnvelopeErrorAt('routing/actual'))
-    await assert.rejects(getRoutingSnapshot('org 1'), isEnvelopeErrorAt('routing/snapshot'))
+    for (const view of VIEWS) {
+      installFetch(() => ({ status: 200, body }))
+      await assert.rejects(READS[view](), isEnvelopeErrorAt(ROOT[view]), `${view}: ${String(body)}`)
+    }
   }
 })
 
 test('an empty object is a broken envelope, never an honest empty result', async () => {
-  installFetch(() => ({ status: 200, body: {} }))
-  await assert.rejects(getRoutingActual('org 1', '7d'), isEnvelopeErrorAt('routing/actual.org_id'))
-  await assert.rejects(getRoutingSnapshot('org 1'), isEnvelopeErrorAt('routing/snapshot.org_id'))
+  for (const view of VIEWS) {
+    installFetch(() => ({ status: 200, body: {} }))
+    await assert.rejects(READS[view](), isEnvelopeErrorAt(`${ROOT[view]}.org_id`), view)
+  }
 })
 
-test('the recorded-paths envelope rejects each drifted field, naming it', async () => {
+test('the recorded-paths envelope rejects each malformed value, naming it', async () => {
   const cases: Array<[string, unknown, string]> = [
     ['edges.0.requests', 'eight', 'routing/actual.edges[0].requests'],
+    ['edges.0.requests', 1.5, 'routing/actual.edges[0].requests'],
+    ['edges.0.requests', -1, 'routing/actual.edges[0].requests'],
+    // JSON `1e400` decodes to Infinity on the wire.
+    ['edges.0.requests', JSON.parse('1e400'), 'routing/actual.edges[0].requests'],
     ['edges.0.share', '80%', 'routing/actual.edges[0].share'],
+    ['edges.0.share', 1.5, 'routing/actual.edges[0].share'],
+    ['edges.0.share', -0.1, 'routing/actual.edges[0].share'],
+    ['edges.0.share', JSON.parse('1e400'), 'routing/actual.edges[0].share'],
     ['edges.0.to', undefined, 'routing/actual.edges[0].to'],
     ['edges', null, 'routing/actual.edges'],
     ['coverage.total_requests', '10', 'routing/actual.coverage.total_requests'],
+    ['coverage.unattributed_requests', JSON.parse('1e400'), 'routing/actual.coverage.unattributed_requests'],
     ['coverage', undefined, 'routing/actual.coverage'],
     ['from', 'yesterday', 'routing/actual.from'],
+    ['from', '1', 'routing/actual.from'],
+    ['from', '2026-11-23', 'routing/actual.from'],
+    // An impossible date: Date parsing would roll it over to March instead of failing.
+    ['from', '2026-02-30T00:00:00Z', 'routing/actual.from'],
     ['to', 1761955200000, 'routing/actual.to'],
+    ['to', '2026-11-23T00:00:00', 'routing/actual.to'],
     ['period', undefined, 'routing/actual.period'],
   ]
   for (const [path, value, expected] of cases) {
@@ -201,17 +353,25 @@ test('the recorded-paths envelope rejects each drifted field, naming it', async 
   }
 })
 
-test('the snapshot envelope rejects each drifted field, naming it', async () => {
+test('the snapshot envelope rejects each malformed value, naming it', async () => {
   const cases: Array<[string, unknown, string]> = [
     ['active_overrides', {}, 'routing/snapshot.active_overrides'],
+    ['active_overrides', null, 'routing/snapshot.active_overrides'],
     ['active_overrides.0.priority', '5', 'routing/snapshot.active_overrides[0].priority'],
+    ['active_overrides.0.priority', 1.5, 'routing/snapshot.active_overrides[0].priority'],
     ['captured_at', 20261130, 'routing/snapshot.captured_at'],
     ['captured_at', 'last Tuesday', 'routing/snapshot.captured_at'],
+    ['captured_at', '1', 'routing/snapshot.captured_at'],
     ['map', undefined, 'routing/snapshot.map'],
     ['map.models', null, 'routing/snapshot.map.models'],
     ['map.models.0.enabled', 'yes', 'routing/snapshot.map.models[0].enabled'],
+    ['map.models.0.fallback_model', 5, 'routing/snapshot.map.models[0].fallback_model'],
+    ['map.models.0.fallback_model', {}, 'routing/snapshot.map.models[0].fallback_model'],
+    ['map.models.0.failover_models', 'none', 'routing/snapshot.map.models[0].failover_models'],
     ['map.rules.0.priority', 'high', 'routing/snapshot.map.rules[0].priority'],
+    ['map.rules.0.priority', 2.5, 'routing/snapshot.map.rules[0].priority'],
     ['map.warnings.0.message', undefined, 'routing/snapshot.map.warnings[0].message'],
+    ['map.warnings.0.target', 7, 'routing/snapshot.map.warnings[0].target'],
   ]
   for (const [path, value, expected] of cases) {
     installFetch(() => ({ status: 200, body: withPath(SNAPSHOT, path, value) }))
@@ -219,12 +379,28 @@ test('the snapshot envelope rejects each drifted field, naming it', async () => 
   }
 })
 
+test('the routing map rejects drifted fields too — the page map and the snapshot map share one envelope', async () => {
+  const cases: Array<[string, unknown, string]> = [
+    ['org_id', undefined, 'routing/map.org_id'],
+    ['models.0.failover_models', null, 'routing/map.models[0].failover_models'],
+    ['models.0.fallback_model', 5, 'routing/map.models[0].fallback_model'],
+    ['rules.0.enabled', 1, 'routing/map.rules[0].enabled'],
+    ['warnings.0.target', false, 'routing/map.warnings[0].target'],
+  ]
+  for (const [path, value, expected] of cases) {
+    installFetch(() => ({ status: 200, body: withPath(MAP, path, value) }))
+    await assert.rejects(getRoutingMap('org 1'), isEnvelopeErrorAt(expected))
+  }
+})
+
 test('an envelope failure is not an HTTP error — the copy branch stays the plain failure, never a session or access claim', async () => {
   const notHttp = (err: unknown): boolean => err instanceof EnvelopeError && !(err instanceof ApiError)
   installFetch(() => ({ status: 200, body: withPath(ACTUAL, 'edges', null) }))
   await assert.rejects(getRoutingActual('org 1', '7d'), notHttp)
-  installFetch(() => ({ status: 200, body: withPath(SNAPSHOT, 'map.rules', 'none') }))
+  installFetch(() => ({ status: 200, body: { ...SNAPSHOT, map: { ...MAP, org_id: 'org 2' } } }))
   await assert.rejects(getRoutingSnapshot('org 1'), notHttp)
+  installFetch(() => ({ status: 200, body: { ...MAP, org_id: 'org 2' } }))
+  await assert.rejects(getRoutingMap('org 1'), notHttp)
 })
 
 test('healthPeriodParam passes direct presets through', () => {

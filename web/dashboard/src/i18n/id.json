@@ -816,7 +816,7 @@
     "actualSessionRequired": "Sesi atau izin Anda tidak lagi mengizinkan membaca jalur tercatat ini. Coba lagi setelah masuk kembali atau memperoleh kembali akses.",
     "actualNoAccess": "Tidak ada jalur tercatat di sini: organisasi tidak ada, atau akun Anda bukan anggota dengan izin analitik. API tidak membedakan keduanya.",
     "emptyActual": "Tidak ada jalur permintaan yang tercatat pada jendela bergulir tersebut.",
-    "actualCoverage": "Jalur tercatat menjelaskan {{attributed}} dari {{total}} permintaan pada jendela bergulir tersebut ({{share}}); {{unattributed}} tidak mencatat model yang diminta.",
+    "actualCoverage": "Jalur tercatat menjelaskan {{attributed}} dari {{total}} permintaan non-shadow pada jendela bergulir tersebut ({{share}}); {{unattributed}} tidak mencatat model yang diminta. Trafik shadow tidak dihitung.",
     "colRequested": "Diminta",
     "colUsed": "Terpakai",
     "colShare": "Pangsa",

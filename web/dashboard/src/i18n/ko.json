@@ -816,7 +816,7 @@
     "actualSessionRequired": "세션 또는 권한이 변경되어 이 기록 경로를 더 이상 읽을 수 없습니다. 다시 로그인하거나 접근 권한을 회복한 후 재시도하세요.",
     "actualNoAccess": "여기에는 기록 경로가 없습니다: 조직이 존재하지 않거나 계정이 분석 권한이 있는 머버가 아닙니다. API는 이 둘을 구분하지 않습니다.",
     "emptyActual": "해당 롤링 창에 기록된 요청 경로가 없습니다.",
-    "actualCoverage": "기록 경로는 해당 롤링 창의 {{total}}건 요청 중 {{attributed}}건을 설명합니다 ({{share}}). {{unattributed}}건은 요청 모델이 기록되지 않았습니다.",
+    "actualCoverage": "기록 경로는 해당 롤링 창의 섀도우가 아닌 {{total}}건 요청 중 {{attributed}}건을 설명합니다 ({{share}}). {{unattributed}}건은 요청 모델이 기록되지 않았습니다. 섀도우 트래픽은 포함되지 않습니다.",
     "colRequested": "요청됨",
     "colUsed": "사용됨",
     "colShare": "비중",

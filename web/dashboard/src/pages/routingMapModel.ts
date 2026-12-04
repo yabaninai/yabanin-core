@@ -32,16 +32,20 @@ export function recordedWindow(scope: ScopeWindow, report: { from: string; to: s
   }
 }
 
+/** An explorer drill-down: the model to list, plus the bounds of the read a recorded row pins. */
+export type DrillFilter = { model: string } | { model: string; from: string; to: string }
+
 /**
- * Explorer filter params for one recorded edge: the serving model, plus the
- * window actually read when the selected custom bounds were not it. Null
+ * Explorer filter params for one recorded edge: the serving model and the
+ * window the row was read from. The bounds are pinned for a preset too —
+ * the explorer would otherwise anchor the preset to its own fetch time,
+ * and requests counted in this row could fall outside that window. Null
  * when no serving model was recorded — a link would then open the explorer
  * unfiltered and pass other models off as this row.
  */
-export function edgeDrillParams(edge: { to: string }, covered: RecordedWindow): Record<string, string> | null {
+export function edgeDrillParams(edge: { to: string }, covered: RecordedWindow): DrillFilter | null {
   const model = edge.to.trim()
   if (model === '') return null
-  if (covered.kind !== 'custom-not-applied') return { model }
   return { model, from: covered.from, to: covered.to }
 }
 
