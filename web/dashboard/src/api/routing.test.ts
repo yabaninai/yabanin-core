@@ -274,6 +274,11 @@ test('known optional fields pass through in every form the server sends — omit
     installFetch(() => ({ status: 200, body: withPath(MAP, 'warnings.0.target', value) }))
     assert.equal((await getRoutingMap('org 1')).warnings[0]?.target, value)
   }
+  // Health: Go omitempty on a string and a pointer — absent, or present.
+  for (const field of ['last_error', 'last_error_at']) {
+    installFetch(() => ({ status: 200, body: withPath(HEALTH, `providers.0.models.0.${field}`, undefined) }))
+    assert.equal((await getProviderHealth('org 1', '7d')).providers[0]?.models[0]?.[field], undefined)
+  }
 })
 
 test('a read answered for another org than the one requested rejects — every read', async () => {
@@ -304,6 +309,78 @@ test('the health read binds its org echo — absent, not a string or another org
     installFetch(() => ({ status: 200, body }))
     await assert.rejects(getProviderHealth('org 1', '7d'), isEnvelopeErrorAt(expected))
   }
+})
+
+test('the health envelope rejects each malformed row, naming it — a correct org echo does not vouch for the rows', async () => {
+  const row = `providers/health.providers[0]`
+  const model = (field: string) => `${row}.models[0].${field}`
+  const cases: Array<[string, unknown, string]> = [
+    ['providers', null, 'providers/health.providers'],
+    ['providers', {}, 'providers/health.providers'],
+    ['providers', 'none', 'providers/health.providers'],
+    ['providers', [null], `${row}`],
+    ['providers', [{}], `${row}.provider`],
+    ['providers.0.provider', undefined, `${row}.provider`],
+    ['providers.0.requests', '10', `${row}.requests`],
+    ['providers.0.requests', 1.5, `${row}.requests`],
+    ['providers.0.requests', -1, `${row}.requests`],
+    ['providers.0.requests', JSON.parse('1e400'), `${row}.requests`],
+    ['providers.0.errors', null, `${row}.errors`],
+    ['providers.0.error_rate', 1.5, `${row}.error_rate`],
+    ['providers.0.error_rate', '10%', `${row}.error_rate`],
+    ['providers.0.models', null, `${row}.models`],
+    ['providers.0.models', [{}], model('model')],
+    ['providers.0.models.0.requests', 'ten', model('requests')],
+    ['providers.0.models.0.error_rate', 2, model('error_rate')],
+    // JSON `1e400` decodes to Infinity on the wire; a percentile is a float, so it is not a count.
+    ['providers.0.models.0.p50_ms', '120.5', model('p50_ms')],
+    ['providers.0.models.0.p50_ms', JSON.parse('1e400'), model('p50_ms')],
+    ['providers.0.models.0.p50_ms', undefined, model('p50_ms')],
+    ['providers.0.models.0.p95_ms', JSON.parse('-1e400'), model('p95_ms')],
+    ['providers.0.models.0.p95_ms', null, model('p95_ms')],
+    ['providers.0.models.0.p95_ms', '900', model('p95_ms')],
+    // Both error fields are Go omitempty (a string, a pointer): absent or a string, never null.
+    ['providers.0.models.0.last_error', null, model('last_error')],
+    ['providers.0.models.0.last_error', 7, model('last_error')],
+    ['providers.0.models.0.last_error_at', null, model('last_error_at')],
+    ['providers.0.models.0.last_error_at', 20261129080000, model('last_error_at')],
+    ['period', undefined, 'providers/health.period'],
+    // The bounds are the handler's whole-second UTC form, as for /routing/actual.
+    ['from', '2026-11-23T00:00:00', 'providers/health.from'],
+    ['to', 'yesterday', 'providers/health.to'],
+  ]
+  for (const [path, value, expected] of cases) {
+    installFetch(() => ({ status: 200, body: withPath(HEALTH, path, value) }))
+    await assert.rejects(getProviderHealth('org 1', '7d'), isEnvelopeErrorAt(expected), path)
+  }
+})
+
+test('the health envelope accepts every form the handler encodes — an empty window, whole-number percentiles, the Go time with a fraction and a zone', async () => {
+  installFetch(() => ({ status: 200, body: HEALTH }))
+  assert.deepEqual(await getProviderHealth('org 1', '7d'), HEALTH)
+  // groupProviderHealth: a model the registry does not know is grouped under "unknown"; a blank
+  // model_used stays a blank model; interpolated integer durations land on whole numbers too; a
+  // row without an error omits both error fields.
+  const quiet = {
+    ...HEALTH,
+    providers: [
+      { provider: 'unknown', requests: 1, errors: 0, error_rate: 0, models: [{ model: '', requests: 1, errors: 0, error_rate: 0, p50_ms: 0, p95_ms: 0 }] },
+      { provider: 'p', requests: 2, errors: 0, error_rate: 0, models: [{ model: 'm1', requests: 2, errors: 0, error_rate: 0, p50_ms: 150, p95_ms: 150 }] },
+    ],
+  }
+  installFetch(() => ({ status: 200, body: quiet }))
+  assert.deepEqual(await getProviderHealth('org 1', '7d'), quiet)
+  installFetch(() => ({ status: 200, body: { ...HEALTH, providers: [] } }))
+  assert.deepEqual((await getProviderHealth('org 1', '7d')).providers, [], 'an empty window is an honest empty array')
+  // last_error_at is the scanned time.Time as Go marshals it: a fraction, and a zone the handler
+  // does not normalize — neither fits the UTC `timestamp` kind.
+  for (const at of ['2026-11-29T08:00:00.123456+03:00', '2026-11-29T08:00:00.123456789Z']) {
+    installFetch(() => ({ status: 200, body: withPath(HEALTH, 'providers.0.models.0.last_error_at', at) }))
+    assert.equal((await getProviderHealth('org 1', '7d')).providers[0]?.models[0]?.last_error_at, at)
+  }
+  const future = withPath(HEALTH, 'providers.0.models.0.future_field', { any: 'shape' })
+  installFetch(() => ({ status: 200, body: future }))
+  assert.deepEqual(await getProviderHealth('org 1', '7d'), future, 'an unlisted future field passes through')
 })
 
 test('a 2xx body that is not an object rejects at its root instead of reaching the screen', async () => {
@@ -401,6 +478,8 @@ test('an envelope failure is not an HTTP error — the copy branch stays the pla
   await assert.rejects(getRoutingSnapshot('org 1'), notHttp)
   installFetch(() => ({ status: 200, body: { ...MAP, org_id: 'org 2' } }))
   await assert.rejects(getRoutingMap('org 1'), notHttp)
+  installFetch(() => ({ status: 200, body: withPath(HEALTH, 'providers', [{}]) }))
+  await assert.rejects(getProviderHealth('org 1', '7d'), notHttp)
 })
 
 test('healthPeriodParam passes direct presets through', () => {

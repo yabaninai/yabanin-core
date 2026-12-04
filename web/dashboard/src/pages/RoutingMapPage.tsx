@@ -45,7 +45,7 @@ import { currentHashQuery, relatedListHref } from '../lib/inspectUrl'
 import { missingTargetNames } from '../lib/routingTopology'
 import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
-import { formatDateTime, uiLocale } from '../i18n/format'
+import { formatDateTime, formatNumber, uiLocale } from '../i18n/format'
 import { edgeDrillParams, edgeRowId, recordedWindow, type DrillFilter, type RecordedWindow, type ScopeWindow } from './routingMapModel'
 
 type T = ReturnType<typeof useTranslation>['t']
@@ -672,9 +672,9 @@ function ActualTable({ report, scope }: { report: RoutingActualReport; scope: Sc
       />
       <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-coverage">
         {t('routingMap.actualCoverage', {
-          attributed: report.coverage.attributed_requests,
-          total: report.coverage.total_requests,
-          unattributed: report.coverage.unattributed_requests,
+          attributed: formatNumber(report.coverage.attributed_requests),
+          total: formatNumber(report.coverage.total_requests),
+          unattributed: formatNumber(report.coverage.unattributed_requests),
           share: formatPercentRatio(report.coverage.share, uiLocale()),
         })}
       </p>

@@ -25,7 +25,10 @@
 //  - an edge without a serving model shows the not-recorded mark and offers
 //    no drill-down link;
 //  - a 2xx body of the wrong shape is a failure notice, never a crash or an
-//    empty table;
+//    empty table — the health rows behind a correct org echo included, while
+//    the reply the handler really encodes (Go omitempty error fields, an
+//    empty window as []) still renders;
+//  - the coverage sentence groups its counts the way the table columns do;
 //  - the snapshot copy is what the locale files say (no live-evaluation
 //    claim) and the graph's recorded mode stays disabled.
 
@@ -303,6 +306,19 @@ const settledSection = (page: Page, testid: string) =>
     const notice = section.querySelector('[role="status"]')?.textContent ?? ''
     return notice !== '' ? !notice.includes(loading) : section.querySelector('table') !== null
   }, [testid, en.states.loading] as const)
+
+/**
+ * Resolves once the health read settled: its failure or honest-empty notice,
+ * or its table. A page a render crash unmounted resolves too — the root is
+ * empty; the caller asserts on the captured errors.
+ */
+const healthSettled = (page: Page) =>
+  page.waitForFunction((copies) => {
+    const body = document.body.textContent ?? ''
+    return copies.some(copy => body.includes(copy))
+      || document.querySelector('[data-testid="routing-health"] table') !== null
+      || (document.getElementById('root')?.childElementCount ?? 0) === 0
+  }, [en.routingMap.healthFailed, en.routingMap.emptyHealth] as const)
 
 /** Resolves once at least `count` status notices are on screen. */
 const noticeCount = (page: Page, count: number) =>
@@ -598,6 +614,26 @@ test('the recorded rows and the coverage sentence show the server figures litera
   } finally { await page.close() }
 })
 
+test('the coverage sentence groups its counts the way the table columns do', async () => {
+  // 1,050 of 1,300: a raw interpolation would read "1050 of 1300" beside a column that says "1,050".
+  const body = {
+    org_id: 'orgA', period: '7d', from: BOUNDS.from, to: BOUNDS.to,
+    edges: [{ from: 'req-1', to: 'used-1', requests: 1050, share: 1050 / 1300 }],
+    coverage: { total_requests: 1300, attributed_requests: 1050, unattributed_requests: 250, share: 1050 / 1300 },
+  }
+  const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'actual:orgA': { status: 200, body } })
+  try {
+    await requested(page, ['actual:orgA'])
+    await settledSection(page, 'routing-actual')
+    const f = await facts(page)
+    assert.deepEqual(texts(f.actual.rows).map(row => row.slice(0, 4)), [['req-1', 'used-1', '1,050', '80.8%']], 'the table groups the count in the UI locale')
+    assert.equal(f.actual.coverage,
+      fill(en.routingMap.actualCoverage, { attributed: '1,050', total: '1,300', unattributed: '250', share: '80.8%' }),
+      'the sentence carries the same grouping as the column beside it')
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
 test('a preset is shown as the rolling window the server reports; its drill-down opens the explorer pinned to that window', async () => {
   const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en')
   try {
@@ -724,6 +760,66 @@ test('a 2xx body of the wrong shape is a failure notice with retry — never a c
     await bodyHas(page, ['orgA-mini'])
     assert.deepEqual(errors, [])
   } finally { await page.close() }
+})
+
+test('a malformed health reply behind a correct org echo is a failure notice — never a crash, and the other views stay mounted', async () => {
+  const model = { model: 'orgA-model', requests: 10, errors: 1, error_rate: 0.1, p50_ms: 120.5, p95_ms: 900.25 }
+  const provider = { provider: 'orgA-provider', requests: 10, errors: 1, error_rate: 0.1, models: [model] }
+  const wellFormed = { org_id: 'orgA', period: '7d', from: BOUNDS.from, to: BOUNDS.to, providers: [provider] }
+  // 200 and the right echo: only the row validation can refuse these. The first two crashed the
+  // page outright; the third carries figures of the wrong wire kind.
+  const broken: Array<[string, unknown]> = [
+    ['null rows', { ...wellFormed, providers: null }],
+    ['an empty provider row', { ...wellFormed, providers: [{}] }],
+    ['figures of the wrong wire kind', { ...wellFormed, providers: [{ ...provider, error_rate: '10%', models: [{ ...model, p50_ms: 'abc', error_rate: 'x' }] }] }],
+  ]
+  for (const [what, body] of broken) {
+    const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'health:orgA': { status: 200, body } })
+    try {
+      await requested(page, ['health:orgA'])
+      await healthSettled(page)
+      assert.deepEqual(errors, [], `${what}: a malformed reply never crashes the render`)
+      await allLoaded(page, 'orgA')
+      const f = await facts(page)
+      assert.ok(f.notices.some(notice => notice.includes(en.routingMap.healthFailed)), `${what}: the plain failure copy is shown`)
+      assert.ok(!f.body.includes(en.routingMap.emptyHealth), `${what}: not passed off as an honest empty window`)
+      assert.equal(await page.locator('[data-testid="routing-health"]').count(), 0, `${what}: no health section is rendered`)
+      assert.deepEqual(texts(f.actual.rows).map(row => row.slice(0, 4)), EDGE_FIGURES, `${what}: the recorded paths still render their figures`)
+    } finally { await page.close() }
+  }
+})
+
+test('the health reply as the handler encodes it still renders — the optional error fields in their Go form, and an empty window as []', async () => {
+  // Go omitempty: both error fields are absent when the window logged none (the default reply).
+  // last_error_at is the scanned Go time.Time — sub-second and not normalized to the handler's
+  // whole-second UTC bounds.
+  const recorded = '2026-11-29T08:00:00.123456+03:00'
+  const body = {
+    org_id: 'orgA', period: '7d', from: BOUNDS.from, to: BOUNDS.to,
+    providers: [{
+      provider: 'orgA-provider', requests: 10, errors: 1, error_rate: 0.1,
+      models: [{ model: 'orgA-model', requests: 10, errors: 1, error_rate: 0.1, p50_ms: 120.5, p95_ms: 900.25, last_error: 'upstream timeout', last_error_at: recorded }],
+    }],
+  }
+  const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'health:orgA': { status: 200, body } })
+  try {
+    await requested(page, ['health:orgA'])
+    await healthSettled(page)
+    assert.deepEqual(errors, [], 'a reply the server can encode is not refused')
+    assert.deepEqual(texts((await facts(page)).health.rows).map(row => row.slice(0, 4)), [PROVIDER_FIGURES], 'the provider table renders its figures')
+    // The per-model table is the health section's second table; the last error is its eighth column.
+    const lastError = await page.locator('[data-testid="routing-health"] table').nth(1).locator('tbody tr').first().locator('td').nth(7).textContent()
+    assert.equal(lastError, `upstream timeout${await instant(page, recorded)}`, 'the last error and its instant render from the Go time form')
+  } finally { await page.close() }
+  const bare = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'health:orgA': { status: 200, body: { ...body, providers: [] } } })
+  try {
+    await requested(bare.page, ['health:orgA'])
+    await healthSettled(bare.page)
+    assert.deepEqual(bare.errors, [])
+    const f = await facts(bare.page)
+    assert.ok(f.body.includes(en.routingMap.emptyHealth), 'an empty window stays the honest empty state')
+    assert.ok(!f.body.includes(en.routingMap.healthFailed), 'not a failure')
+  } finally { await bare.page.close() }
 })
 
 test('the snapshot lists the enabled overrides in evaluation order and renders the locale copy as a point-in-time read', async () => {

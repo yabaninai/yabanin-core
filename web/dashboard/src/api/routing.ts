@@ -36,8 +36,8 @@
 //  - Every wrapper validates the envelope it documents (./envelope) and
 //    binds the echoed `org_id` to the requested org — the snapshot's
 //    embedded map included — so a 2xx body of another shape or another org
-//    rejects and the screen shows its failure state. The health read binds
-//    its org echo alone; its rows are rendered as sent.
+//    rejects and the screen shows its failure state. A correct org echo
+//    does not vouch for a view's rows: those are validated too.
 
 import { EnvelopeError, parseEnvelope, type Schema } from './envelope.ts'
 import { fetchJSON, type RequestOptions } from './http.ts'
@@ -204,8 +204,9 @@ export interface ProviderHealthModel {
   error_rate: number
   p50_ms: number
   p95_ms: number
+  /** Both error fields are Go omitempty: absent when the window logged no error. */
   last_error?: string
-  last_error_at?: string | null
+  last_error_at?: string
 }
 
 export interface ProviderHealth {
@@ -224,16 +225,34 @@ export interface ProviderHealthReport {
   providers: ProviderHealth[]
 }
 
-// Binding the health read to its org echo needs the org to be a string; the rows stay as sent.
-const ORG_ECHO = { org_id: 'string' } as const satisfies Schema
+// The envelope as services/admin/handlers/provider_health.go encodes it
+// over adminstore.ProviderHealth. from/to are the handler's whole-second
+// UTC bounds, as for /routing/actual; requests/errors are COUNT aggregates
+// and error_rate their safeRate quotient (0..1); p50_ms/p95_ms are
+// interpolated percentiles — whole or fractional floats. last_error_at is
+// the scanned Go time.Time, marshaled as RFC3339Nano exactly as scanned:
+// sub-second and not normalized to UTC, so it is a plain string, never the
+// `timestamp` kind.
+const PROVIDER_HEALTH = {
+  org_id: 'string',
+  period: 'string',
+  from: 'timestamp',
+  to: 'timestamp',
+  providers: [{
+    provider: 'string', requests: 'count', errors: 'count', error_rate: 'ratio',
+    models: [{
+      model: 'string', requests: 'count', errors: 'count', error_rate: 'ratio', p50_ms: 'number', p95_ms: 'number',
+      last_error: 'optional-string', last_error_at: 'optional-string',
+    }],
+  }],
+} as const satisfies Schema
 
 export async function getProviderHealth(orgId: string, period: string, opts?: RequestOptions): Promise<ProviderHealthReport> {
   const payload = await fetchJSON<unknown>(
     `/providers/health?org_id=${encodeURIComponent(orgId)}&period=${encodeURIComponent(period)}`,
     opts,
   )
-  scopedTo(orgId, parseEnvelope(ORG_ECHO, payload, 'providers/health'))
-  return payload as ProviderHealthReport
+  return scopedTo(orgId, parseEnvelope(PROVIDER_HEALTH, payload, 'providers/health'))
 }
 
 // ===== Pure helpers (unit-tested in ./routing.test.ts) =====

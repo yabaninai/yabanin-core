@@ -18,7 +18,8 @@ export class EnvelopeError extends Error {
 /**
  * Wire kinds as the Go handlers encode them. `count` is a non-negative
  * integer aggregate, `integer` a signed one (a rule priority), `ratio` a
- * finite fraction within 0..1 and `timestamp` a real RFC3339 UTC instant.
+ * finite fraction within 0..1, `number` a finite float with no range (a
+ * latency percentile) and `timestamp` a real RFC3339 UTC instant.
  * The optional kinds accept an omitted field (Go `omitempty`); a
  * `nullable-string` also accepts a null pointer.
  */
@@ -28,6 +29,7 @@ export type Primitive =
   | 'count'
   | 'integer'
   | 'ratio'
+  | 'number'
   | 'timestamp'
   | 'optional-string'
   | 'nullable-string'
@@ -41,6 +43,7 @@ type PrimitiveOf = {
   count: number
   integer: number
   ratio: number
+  number: number
   timestamp: string
   'optional-string': string | undefined
   'nullable-string': string | null | undefined
@@ -83,6 +86,11 @@ function isRatio(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
 }
 
+// An interpolated percentile (p50_ms, p95_ms): fractional or whole, with no range to hold it to.
+function isFiniteNumber(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
 const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
 
 /**
@@ -102,6 +110,7 @@ const isKind: Record<Primitive, (value: unknown) => boolean> = {
   count: isCount,
   integer: isInteger,
   ratio: isRatio,
+  number: isFiniteNumber,
   timestamp: isTimestamp,
   'optional-string': value => value === undefined || isString(value),
   'nullable-string': value => value === undefined || value === null || isString(value),
