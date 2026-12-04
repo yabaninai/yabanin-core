@@ -152,7 +152,7 @@ describe('CUI-04-03 recorded paths and snapshot panels', () => {
     assert.match(actual, /data-testid="routing-actual"/, 'the panel is addressable as a unit')
     assert.match(actual, /getRoutingActual\(org, period\)/, 'fetches org + the shared period')
     assert.match(actual, /const g = \+\+actualGen\.current/, 'stale responses are ignored by generation')
-    assert.match(actual, /setReport\(null\)[\s\S]*?setState\('failed'\)/,
+    assert.match(actual, /\.catch\(\(err: unknown\) => \{[\s\S]*?setReport\(null\)[\s\S]*?setState\('failed'\)/,
       'a failed load drops the stale rows — old data is never painted as current')
     assert.match(actual, /err instanceof ApiError \? \{ status: err\.status, message: err\.message \} : \{ message: String\(err\) \}/,
       'the HTTP status is captured for the copy branch')
@@ -188,7 +188,7 @@ describe('CUI-04-03 recorded paths and snapshot panels', () => {
     assert.match(snapshot, /data-testid="routing-snapshot"/, 'the panel is addressable as a unit')
     assert.match(snapshot, /getRoutingSnapshot\(org\)/, 'fetches the org snapshot')
     assert.match(snapshot, /const g = \+\+snapshotGen\.current/, 'stale responses are ignored by generation')
-    assert.match(snapshot, /setSnap\(null\)[\s\S]*?setState\('failed'\)/,
+    assert.match(snapshot, /\.catch\(\(err: unknown\) => \{[\s\S]*?setSnap\(null\)[\s\S]*?setState\('failed'\)/,
       'a failed load drops the stale snapshot')
     assert.match(snapshot, /if \(status === 401 \|\| status === 403\) return t\('routingMap\.snapshotSessionRequired'\)/,
       '401/403 is a session/permission problem with its own copy')
