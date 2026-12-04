@@ -111,6 +111,12 @@ secrets:
   cache_hmac_secret: ""
   encryption_key: ""
   session_key: ""
+  # The migrate init container reads its database URI from this Secret key:
+  # pg_uri of the chart-rendered <release>-secrets Secret unless an
+  # operator-managed Secret is named (e.g. for a separate migration login).
+  migration:
+    existingSecret: ""
+    existingSecretKey: "pg_uri"
 
 hpa:
   maxReplicas: 10
