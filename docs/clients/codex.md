@@ -63,14 +63,60 @@ helper `auth.command`; the rendered output never contains key material.
   request and the reply is recomposed as a Responses response. All other
   models ride this route, including orgs with a deny tool policy.
 
-The route is not separately announced on the response. Fidelity loss is
-disclosed per field: anything the translation cannot represent is dropped and
-named in the `X-Yabanin-Unsupported` response header — `reasoning.effort`,
-unknown top-level fields, unsupported input item types, and the like. A
-translated response that dropped nothing is wire-compatible with a native
-one. Reasoning items resent in `input` (Codex's encrypted-reasoning resend)
-are always stripped on the translated route; a chat-completions upstream
-cannot carry them.
+The route is not separately announced on the response. On the translated
+route, fidelity loss is disclosed per field in the comma-separated
+`X-Yabanin-Unsupported` response header (capped at 1024 bytes). The header
+names only these tokens:
+
+- `reasoning` — a non-null `reasoning.effort` is never forwarded.
+- `text.verbosity`
+- `tool:<type>` — a tool whose `type` is neither `function` nor `custom`.
+- `input:<type>` — an input item or content part of an unhandled type; an
+  `input` that is neither a string nor an array is announced as `input`.
+- `tool_choice` — a value that is not `auto`, `none`, `required` or a named
+  `function`/`custom` choice; the request proceeds as `auto`.
+- `tool_output_non_text` — a tool output that is not a plain string;
+  non-text parts become `[non-text tool output omitted]`.
+- `<unknown key>` — an unrecognised top-level request field, named by its
+  own key.
+
+The disclosure is not complete. The translated route also drops the
+following without any header entry:
+
+- `reasoning` items resent in `input` (Codex's encrypted-reasoning resend):
+  always stripped, because a chat-completions upstream cannot carry them.
+- `reasoning.summary` when `reasoning.effort` is absent or null.
+- an unknown `text.format.type`: only `text`, `json_object` and
+  `json_schema` are translated; any other value is ignored.
+- recognised top-level fields that are not forwarded: `store`, `include`,
+  `truncation`, `service_tier`, `max_tool_calls`, `top_logprobs` and
+  `stream_options`; `metadata` is echoed in the response but not sent
+  upstream.
+- a malformed optional value (`prompt_cache_key`, `stream`, `user`,
+  `reasoning`): treated as absent.
+
+A translated response that dropped nothing is wire-compatible with a native
+one.
+
+## Translated-route refusals
+
+The translation refuses, with 400 and an `invalid_request_error` envelope,
+what it cannot carry. Here empty means `null`, `""`, `{}` or `[]`; an absent
+field is not checked.
+
+- `conversation` that is not empty (`conversation_not_supported`).
+- `prompt` that is not empty (`prompt_templates_not_supported`).
+- An `input` item of type `item_reference`
+  (`item_reference_not_supported`).
+- An `input_file` content part (`input_file_not_supported`).
+- An `input_audio` content part (`input_audio_not_supported`).
+- An `input_image` content part that carries `file_id` without `image_url`
+  (`input_image_file_id_not_supported`).
+
+These are checked after route selection, so the native route forwards the
+same fields unchanged. `background` is refused the same way (see
+Statelessness below). `previous_response_id` is different: it is refused on
+both routes, before route selection.
 
 ## Statelessness
 
@@ -89,10 +135,15 @@ The gateway keeps no response state on any path.
 
 ## Streaming terminal states
 
-A streamed response ends with exactly one terminal event from the provider:
+A streamed response ends with exactly one terminal event:
 `response.completed` or `response.incomplete` (success), or
-`response.failed` (failure). The gateway appends nothing after the terminal
-and ignores any trailing bytes the provider sends after it.
+`response.failed` (failure). On the native route that terminal is the
+provider's own event, relayed unchanged: the gateway appends nothing after
+it and ignores any trailing bytes the provider sends after it. On the
+translated route the gateway composes the terminal itself from the
+chat-completions stream: the finish reason maps to `response.completed`,
+except `length`, which becomes `response.incomplete` with the reason
+`max_output_tokens`; an in-band upstream error becomes `response.failed`.
 
 If the upstream stream breaks before the client has received any terminal,
 the gateway closes the stream with an appended `response.failed` event,
@@ -112,27 +163,49 @@ the native-route settlement is covered by gateway fixtures only.
 ## Model discovery
 
 `GET /v1/models` and `GET /v1/models/{id}` list the registry's enabled
-models in the OpenAI-compatible shape (`id`, `object`, `created`,
-`owned_by`). The listing does not say which models ride the native route;
-that depends on the gateway's provider list and org policy (see above), not
-on the model entry.
+models and model aliases in the OpenAI-compatible shape (`id`, `object`,
+`created`, `owned_by`). The list is already filtered for the calling key:
+when a model whitelist entry exists, a key-scoped entry decides first and a
+team-scoped entry second, and a model with neither entry is allowed. An
+alias is checked on its target model. `GET /v1/models/{id}` answers 404 for
+an id outside that filtered list. The listing does not say which models
+ride the native route; that depends on the gateway's provider list and org
+policy (see above), not on the model entry.
 
-On the translated route, `prompt_cache_key` (Codex's session UUID) is mapped
-to session affinity, so all turns of one session land on the same affinity
-key.
+On the translated route, `prompt_cache_key` (Codex's session UUID) becomes
+the request's session id, so all turns of one session land on the same
+affinity key. This applies only when the request carries no `X-Session-Id`
+header — an explicit header wins — and the value is a well-formed id: 1 to
+128 characters drawn from letters, digits, `.`, `_`, `:` and `-`, the shape
+`X-Yabanin-Task` accepts. Otherwise the field is ignored for affinity and
+is not announced.
 
 ## Policy compatibility
 
-Organization policy applies on both routes.
+Organization policy attaches by endpoint: `responses` on the native route,
+`chat` on the translated route, which rides the chat-completions relay. A
+deny tool policy forces the translated route: the request is served by
+translation, with dropped fields announced, rather than forwarded natively.
 
-- Before dispatch, masking and deny policies run on the request; a deny
-  answers 400 (`request blocked by organization policy`) and nothing
-  reaches the provider.
-- After the upstream reply, masking replaces the body the client sees; a
-  deny answers 400 and the reply is withheld.
-- A deny tool policy forces the translated route: the request is served by
-  translation, with dropped fields announced, rather than forwarded
-  natively.
+- Before dispatch, on either route and for JSON and streaming requests
+  alike, masking and deny policies run on the request; a deny answers 400
+  (`request blocked by organization policy`) and nothing reaches the
+  provider.
+- After the upstream reply, what runs depends on the route and the mode:
+
+  - Non-streaming JSON, both routes: masking replaces the body the client
+    sees; a deny answers 400 (`response blocked by organization policy`,
+    code `content_policy_violation`) and the reply is withheld.
+  - Translated stream: the stream-stage policies run while frames are
+    relayed. A prefix deny ends the stream in band with a `response.failed`
+    event (code `policy_aborted`). The response has already begun with 200,
+    so this is not an HTTP 400. A final-stage deny arrives after delivery
+    and cannot recall bytes: it is recorded as a flag and the stream is not
+    cut.
+  - Native stream: no post-upstream policy runs. Provider frames are
+    relayed as sent, so output masking and output denial are not applied on
+    this path; only the pre-dispatch check above covers it. This is a
+    current limit.
 
 ## Bring your own provider key (BYOK)
 
@@ -151,10 +224,15 @@ gateway key above and the gateway authenticates upstream with the org key.
   unsupported tool call the CLI cannot register is fed back verbatim as
   `unsupported call: <name>` and the run completes with the limitation
   reported.
-- Native route: non-`2xx` provider replies are forwarded with their status
-  and a small pass-through header set (`Content-Type`, `Retry-After`,
-  `X-Request-Id`). A dispatch that was definitely not sent carries
-  `X-Should-Retry: true`.
+- Native route: provider replies are forwarded with their status and a
+  small pass-through header set (`Content-Type`, `Retry-After`,
+  `X-Request-Id`) — non-`2xx` errors and successful replies alike; a
+  stream's `Content-Type` becomes the gateway's `text/event-stream`. A
+  provider `X-Should-Retry: false` is forwarded unchanged, and no other
+  provider value is passed through. A dispatch that was definitely not
+  sent carries `X-Should-Retry: true`; an unknown outcome after dispatch,
+  or a failure reading a body the provider has already answered, carries
+  `X-Should-Retry: false`.
 - Client confirmation: real `codex exec` against the gateway with a mock
   upstream, translated route; live paid-upstream runs and the native route
   are not covered by that evidence (see the matrix).

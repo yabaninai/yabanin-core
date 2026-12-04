@@ -6,7 +6,7 @@ API key into the tool's config.
 | Command | Effect |
 | --- | --- |
 | `yb harness list` | Tool, support, install, config path, connected or drift |
-| `yb harness connect <tool>` | Plan, diff, then apply. `--yes` skips the prompt. A non-TTY without `--yes` changes nothing |
+| `yb harness connect <tool>` | Plan, diff, then apply. `--yes` skips the prompt. A non-TTY without `--yes` changes nothing. `--dry-run` prints the planned file diff and writes nothing |
 | `yb harness disconnect <tool>` | Roll the last applied edit back |
 | `yb harness status` | Applied transactions and drift |
 | `yb harness doctor <tool>` | Check the config and the gateway. The key is not printed |
@@ -70,8 +70,10 @@ A mode change goes through the same journal, lock, plan/diff, confirmation and
 rollback machinery as `connect` and `disconnect`; there is no second launcher
 or state file. The migration is recorded in the tool's harness transaction
 alongside its file changes, so `disconnect` reverts both the files and the
-mode. `--dry-run` prints the planned config and journal changes and writes
-nothing.
+mode. The mode command's `--dry-run` prints the four presentation facts and
+the planned config and journal changes, and writes nothing. It is a
+different flag from the existing `connect --dry-run`, which prints only the
+planned file diff and warnings.
 
 Command names are proposed until source review:
 
