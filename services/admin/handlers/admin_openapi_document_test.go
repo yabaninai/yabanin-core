@@ -5,9 +5,9 @@ package handlers
 // mapping a plain scalar ends at its first comma, so an unquoted
 // `description: a, b` is cut after "a" and the rest is read as keyless entries
 // of the mapping: parsers and generators get a truncated description plus junk
-// keys. The route gates read x-permission and summaries only, so nothing else
-// notices. TestAdminOpenAPIDocumentHasNoKeylessEntries walks the whole parsed
-// document and fails on every keyless entry, wherever it appears.
+// keys. None of the other spec gates reads description values, so they stay
+// green over it. TestAdminOpenAPIDocumentHasNoKeylessEntries walks the whole
+// parsed document and fails on every keyless entry, wherever it appears.
 //
 
 import (
@@ -37,8 +37,9 @@ func (e keylessEntry) String() string {
 }
 
 // isImplicitEmpty reports whether node is the empty value a mapping entry
-// gets when nothing follows its key. In a flow mapping only a comma cut
-// produces it: an explicit null is spelled out and keeps its text.
+// gets when nothing follows its key. The text a comma cuts out of an
+// unquoted scalar becomes exactly such an entry; an explicit null is
+// spelled out and keeps its text.
 func isImplicitEmpty(node *yaml.Node) bool {
 	return node.Kind == yaml.ScalarNode && node.Tag == "!!null" && node.Value == ""
 }
@@ -103,7 +104,7 @@ func parseSpecSnippet(t *testing.T, snippet string) *yaml.Node {
 }
 
 // TestAdminOpenAPIDocumentHasNoKeylessEntries fails on every flow-mapping
-// entry the parser read without a value: each one is text a comma cut out of
+// entry the parser read without a value — normally text a comma cut out of
 // an unquoted scalar of the admin spec.
 func TestAdminOpenAPIDocumentHasNoKeylessEntries(t *testing.T) {
 	for _, entry := range keylessEntries(loadSpecDocument(t, adminOpenAPISpec), "") {
