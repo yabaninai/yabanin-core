@@ -9,14 +9,12 @@ package cli
 // or as data stays invisible (the limit rows of TestGatewayOpenAPIStringFields).
 //
 // Rules. A text field (description, summary, title, operationId) must be a
-// string scalar, and no field may be null; an empty quoted string is a
-// string. Plain date text counts as text, but a tag written in the document
-// keeps its type: `!!str 403` is text and an explicit `!!timestamp` is not.
-// Only a scalar << tagged !!merge, the tag of a plain <<, is a merge key;
-// a quoted "<<" and a name tagged !!merge are member names. A key
-// written twice in one mapping is reported at that mapping, in every
-// mapping of the first YAML document, data included. Merged members are
-// judged where they are written, not as the effective merged object.
+// string scalar, and no field may be null. A scalar << tagged !!merge is a
+// merge key as it is written, before an alias is followed: an alias to one
+// is the member name "<<", as a quoted "<<" is. A scalar key written twice
+// in one mapping is reported at that mapping, in every mapping of the first
+// YAML document, data included. Merged members are judged where they are
+// written, not as the effective merged object.
 
 import (
 	"fmt"
@@ -179,17 +177,29 @@ type specKey struct {
 	merge bool   // the key is a merge key
 }
 
-// specMergeTag is the tag of a merge key. As in the yaml.v3 rule for merges
-// (decode.go, isMerge), the value must be << as well: a plain << resolves
-// to this tag and an explicitly tagged !!merge << keeps it, while a quoted
-// "<<" is !!str and !!merge on any other name leaves an ordinary member.
+// specMergeTag is the tag of a merge key.
 const specMergeTag = "!!merge"
 
-// specReadKey returns a mapping key as the walk reads it. An alias key
-// stands for the scalar at the end of its chain; a key that is not a
-// scalar, or a chain that reaches none within specAliasChainLimit links, is
-// read under an empty name.
+// specMergeKey reports whether a mapping key is a merge key as it is
+// written: a scalar << tagged !!merge, as in the yaml.v3 rule for merges
+// (decode.go, isMerge). A plain << resolves to this tag and an explicitly
+// tagged !!merge << keeps it, while a quoted "<<" is !!str and !!merge on
+// any other name leaves an ordinary member. yaml.v3 applies the rule to
+// the key before it follows an alias, so the walk does too: an alias to <<
+// is the member name "<<", not a merge.
+func specMergeKey(key *yaml.Node) bool {
+	return key.Kind == yaml.ScalarNode && key.Value == "<<" && key.Tag == specMergeTag
+}
+
+// specReadKey returns a mapping key as the walk reads it: a merge key as it
+// is written, else the name the key stands for. An alias key stands for
+// the scalar at the end of its chain; a key that is not a scalar, or a
+// chain that reaches none within specAliasChainLimit links, is read under
+// an empty name.
 func (w *specWalk) specReadKey(key *yaml.Node, path string) specKey {
+	if specMergeKey(key) {
+		return specKey{name: key.Value, merge: true}
+	}
 	key, ok := specChainEnd(key)
 	if !ok {
 		w.limit(specKeyChainFinding, path)
@@ -198,7 +208,7 @@ func (w *specWalk) specReadKey(key *yaml.Node, path string) specKey {
 	if key.Kind != yaml.ScalarNode {
 		return specKey{}
 	}
-	return specKey{name: key.Value, merge: key.Value == "<<" && key.Tag == specMergeTag}
+	return specKey{name: key.Value}
 }
 
 // specExtensionMember reports an x- member of a container that allows
@@ -319,9 +329,9 @@ func (w *specWalk) specFieldViolation(name string, value *yaml.Node, path string
 }
 
 // specTextField reports whether the field holds human-readable text. In
-// OpenAPI 3.0.3 description and summary, the title of the info, tag,
-// response, header and schema objects and the operationId of an operation
-// are strings; deprecated is a Boolean and is not one of them.
+// OpenAPI 3.0.3 description, summary and operationId are strings, and so
+// is the title of the info and schema objects; deprecated is a Boolean and
+// is not one of them.
 func specTextField(name string) bool {
 	switch name {
 	case "description", "summary", "title", "operationId":
@@ -358,7 +368,8 @@ func specNodeKind(node *yaml.Node) string {
 }
 
 // specStrictFindings walks the tree as written, before the rule is applied,
-// and reports a key that is written twice in one mapping, at that mapping.
+// and reports a scalar key that is written twice in one mapping, at that
+// mapping.
 // Decoding into nodes keeps both keys where decoding into values refuses
 // them, so the walk alone could judge each copy and pass. Every mapping is
 // read, data included. An alias is not entered: what a merge key brings is
@@ -597,14 +608,22 @@ components: { <<: *more }`,
 responses: { "400": { <<: *shared, content: { application/json: { schema: { type: object } } } } }`,
 			want: ""},
 
-		// Only a << tagged !!merge is a merge key: a quoted one and a name
-		// tagged !!merge are member names, judged like any other member.
+		// Only a << tagged !!merge is a merge key: a quoted one, a name
+		// tagged !!merge and an alias to a plain << are member names, judged
+		// like any other member, because yaml.v3 tests the key as written.
 		{name: "quoted_merge_name_at_its_document_place_is_a_property", source: `components: { schemas: { UsageTotals: { properties: { groups: { type: array, items: { type: object, properties: { "<<": {type: string, description: 403}, requests: {type: integer} } } } } } } }`,
+			want: ".components.schemas.UsageTotals.properties.groups.items.properties.<<.description: not a string: !!int scalar"},
+		{name: "aliased_merge_key_at_its_document_place_is_a_property", source: `x-review-key: &mergeName <<
+components: { schemas: { UsageTotals: { properties: { groups: { type: array, items: { type: object, properties: { *mergeName : {type: string, description: 403}, requests: {type: integer} } } } } } } }`,
 			want: ".components.schemas.UsageTotals.properties.groups.items.properties.<<.description: not a string: !!int scalar"},
 		{name: "single_quoted_merge_name_under_paths_is_a_path_name", source: `paths: { '<<': { get: { description: null } } }`,
 			want: ".paths.<<.get.description: empty value"},
 		{name: "merge_tag_on_another_name_is_a_member_name", source: `properties: {!!merge value: {type: string, description: 403}}`,
 			want: ".properties.value.description: not a string: !!int scalar"},
+		// An explicit !!merge on << is a merge key, as a plain << is.
+		{name: "explicit_merge_tag_on_a_merge_key_is_a_merge", source: `x-shared: &shared { description: ok, leftover }
+responses: { "400": { !!merge <<: *shared } }`,
+			want: ".responses.400.<<.leftover: empty value"},
 
 		// A key written twice in one mapping is reported at that mapping
 		// before anything is judged there; what a merge key brings is no key
@@ -907,6 +926,28 @@ func TestGatewayOpenAPIStringFieldAliasLimits(t *testing.T) {
 				t.Errorf("findings =\n%s\nwant\n%s", got, row.want)
 			}
 		})
+	}
+}
+
+// TestGatewayOpenAPIStringFieldAliasedMergeKey pins the key the parser
+// hands the walk for a plain << reached through an alias: the key is an
+// alias node, and the scalar at the end of its chain would pass the merge
+// test. yaml.v3 tests for a merge before it follows an alias, so the walk
+// reads the key as the member name "<<"; read as a merge, the member under
+// it would be judged as names and its description would stay invisible.
+func TestGatewayOpenAPIStringFieldAliasedMergeKey(t *testing.T) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte("x-key: &name <<\nproperties: { *name : {type: string, description: 403} }"), &doc); err != nil {
+		t.Fatalf("snippet must parse: %v", err)
+	}
+	raw := doc.Content[0].Content[3].Content[0] // the first key of the properties mapping
+	end, ok := specChainEnd(raw)
+	if !ok || raw == end || !specMergeKey(end) {
+		t.Fatalf("key is %v and its chain ends at %q tagged %s; want an alias to a merge scalar", raw.Kind, end.Value, end.Tag)
+	}
+	key := (&specWalk{reported: map[string]bool{}}).specReadKey(raw, ".properties")
+	if want := (specKey{name: "<<"}); key != want {
+		t.Errorf("key read as %#v, want %#v: a member name, not a merge", key, want)
 	}
 }
 
