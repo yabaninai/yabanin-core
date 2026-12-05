@@ -76,6 +76,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/reireirei/yabanin/pkg/apiformat"
@@ -87,6 +88,10 @@ import (
 // emptyNativeInput is the guard input for a tool_use declared with no
 // input member at all.
 var emptyNativeInput = []byte("{}")
+
+// errAmbiguousNativeMember names a payload the gate refused because a
+// decision-bearing member is spelled more than once (nativeAmbiguous).
+var errAmbiguousNativeMember = errors.New("a decision-bearing member is spelled more than once")
 
 // Bounded-hold caps: an open allowed run buffers its frames until the
 // stop resolves the guard, so the buffering needs its own ceiling — a
@@ -194,6 +199,9 @@ func nativeMessageBlocks(body []byte) (doc map[string]json.RawMessage, blocks []
 	if doc == nil {
 		return nil, nil, &nativeDecodeError{member: "message envelope", err: errors.New("not a JSON object")}
 	}
+	if nativeAmbiguous(body, "content", "stop_reason") {
+		return nil, nil, &nativeDecodeError{member: "message envelope", err: errAmbiguousNativeMember}
+	}
 	if raw := doc["content"]; len(raw) > 0 {
 		if err := json.Unmarshal(raw, &blocks); err != nil {
 			return nil, nil, &nativeDecodeError{member: "content", err: err}
@@ -263,6 +271,9 @@ func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string
 	var block nativeBlockHead
 	if err := json.Unmarshal(raw, &block); err != nil {
 		return false, "", false, &nativeDecodeError{member: "content block", err: err}
+	}
+	if nativeAmbiguous(raw, "type", "name", "input") {
+		return false, "", false, &nativeDecodeError{member: "content block", err: errAmbiguousNativeMember}
 	}
 	if block.Type != "tool_use" {
 		return false, "", false, nil
@@ -542,6 +553,10 @@ func (g *nativeToolGateReader) route(frame []byte) {
 			return
 		}
 		g.active = true
+	}
+	if nativeTypeAmbiguous([]byte(ev.Data)) {
+		g.protocolViolation(frame, []byte(ev.Data)) // two readings of the event: neither is gated under
+		return
 	}
 	g.gateFrame(frame, nativeRoutedName(ev), []byte(ev.Data))
 }
@@ -841,7 +856,7 @@ type nativeBlockStart struct {
 // input member already carries a complete document is guarded here.
 func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 	var doc nativeBlockStart
-	if json.Unmarshal(payload, &doc) != nil {
+	if !nativeDecodes(payload, &doc, "index", "content_block", "content_block.type", "content_block.name", "content_block.input") {
 		g.protocolViolation(frame, payload)
 		return
 	}
@@ -903,7 +918,7 @@ type nativeBlockDelta struct {
 // fail-closed instead of growing the hold without limit.
 func (g *nativeToolGateReader) blockDelta(frame []byte, payload []byte) {
 	var doc nativeBlockDelta
-	if json.Unmarshal(payload, &doc) != nil {
+	if !nativeDecodes(payload, &doc, "index", "delta", "delta.type", "delta.partial_json") {
 		g.protocolViolation(frame, payload)
 		return
 	}
@@ -960,7 +975,7 @@ func (g *nativeToolGateReader) blockStop(frame []byte, payload []byte) {
 	var doc struct {
 		Index int `json:"index"`
 	}
-	if json.Unmarshal(payload, &doc) != nil {
+	if !nativeDecodes(payload, &doc, "index") {
 		g.protocolViolation(frame, payload)
 		return
 	}
@@ -1026,7 +1041,7 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 			StopReason string `json:"stop_reason"`
 		} `json:"delta"`
 	}
-	if json.Unmarshal(payload, &doc) != nil {
+	if !nativeDecodes(payload, &doc, "delta", "delta.stop_reason") {
 		if g.unreadFrameEnds(payload) {
 			return
 		}
@@ -1275,22 +1290,143 @@ func nativeMembers(payload []byte) (map[string]json.RawMessage, bool) {
 	return members, true
 }
 
+// nativeMember is one object member: its key and raw value, in wire order.
+type nativeMember struct {
+	key   string
+	value json.RawMessage
+}
+
+// nativeObjectMembers lists an object's direct members in wire order; ok
+// is false for bytes that do not decode as one JSON object. Unlike a map
+// decode it keeps repeated keys apart.
+func nativeObjectMembers(raw []byte) ([]nativeMember, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	var members []nativeMember
+	for dec.More() {
+		tok, err := dec.Token() // the member key
+		if err != nil {
+			return nil, false
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, false
+		}
+		members = append(members, nativeMember{key: tok.(string), value: value})
+	}
+	return members, true
+}
+
+// nativeAmbiguous reports whether a decision-bearing member is spelled
+// more than once in an object payload. Go's tagged decode accepts a
+// case-folded key and lets the LAST match win, so a later alias can name
+// the member the gate decides on while an exact-key or first-wins client
+// reads another. Each path names such a member, dotted into nested
+// objects; a member spelled twice under any casing is ambiguous whatever
+// the values say, and unknown members stay untouched.
+func nativeAmbiguous(payload []byte, paths ...string) bool {
+	for _, path := range paths {
+		if nativePathRepeats(payload, strings.Split(path, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+// nativePathRepeats follows one dotted member path into raw and reports
+// whether its first member repeats; see nativeAmbiguous.
+func nativePathRepeats(raw []byte, path []string) bool {
+	members, ok := nativeObjectMembers(raw)
+	if !ok {
+		return false
+	}
+	var matched []json.RawMessage
+	for _, m := range members {
+		if strings.EqualFold(m.key, path[0]) {
+			matched = append(matched, m.value)
+		}
+	}
+	switch {
+	case len(matched) > 1:
+		return true
+	case len(matched) == 1 && len(path) > 1:
+		return nativePathRepeats(matched[0], path[1:])
+	}
+	return false
+}
+
+// nativeDecodes reports whether a frame payload decodes into doc with
+// every one of its decision-bearing members (paths, dotted) spelled
+// once: an aliased member is read as a payload the gate cannot decode,
+// never gated under one reading and released under another.
+func nativeDecodes(payload []byte, doc any, paths ...string) bool {
+	if json.Unmarshal(payload, doc) != nil {
+		return false
+	}
+	return !nativeAmbiguous(payload, paths...)
+}
+
+// nativeTypeAmbiguous reports whether a payload spells its type member
+// more than once with differing values, one of them a block-protocol
+// event: a client may take any spelling, so the frame is handled as a
+// protocol violation instead of under the one the tagged decode picks.
+// Spellings that agree name one event and are not ambiguous.
+func nativeTypeAmbiguous(payload []byte) bool {
+	members, ok := nativeObjectMembers(payload)
+	if !ok {
+		return false
+	}
+	var spellings []string
+	for _, m := range members {
+		if !strings.EqualFold(m.key, "type") {
+			continue
+		}
+		var typ string
+		if json.Unmarshal(m.value, &typ) == nil {
+			spellings = append(spellings, typ)
+		}
+	}
+	if len(spellings) < 2 {
+		return false
+	}
+	differ, routed := false, nativePayloadRoutedEvents[spellings[0]]
+	for _, typ := range spellings[1:] {
+		differ = differ || typ != spellings[0]
+		routed = routed || nativePayloadRoutedEvents[typ]
+	}
+	return differ && routed
+}
+
 // nativeIntMember reads an integer member tolerantly: exact int64 first,
-// then an integral float64 (JSON numbers unmarshal as float64 under a
-// plain map decode; the raw form keeps the choice available).
+// then an integral float64 that converts back exactly inside the
+// platform int range (JSON numbers unmarshal as float64 under a plain
+// map decode; the raw form keeps the choice available). A number the
+// conversion cannot represent is not an index: a lossy conversion would
+// quarantine or renumber a block the wire never named.
 func nativeIntMember(raw json.RawMessage) (int, bool) {
 	var n json.Number
 	if json.Unmarshal(raw, &n) != nil {
 		return 0, false
 	}
 	if v, err := n.Int64(); err == nil {
-		return int(v), true
+		return nativeExactInt(v)
 	}
 	f, err := n.Float64()
-	if err != nil || f != math.Trunc(f) {
+	if err != nil || f != math.Trunc(f) || f < -1<<63 || f >= 1<<63 {
 		return 0, false
 	}
-	return int(f), true
+	return nativeExactInt(int64(f))
+}
+
+// nativeExactInt reports v as the platform int when it is exactly
+// representable there; see nativeIntMember.
+func nativeExactInt(v int64) (int, bool) {
+	if i := int(v); int64(i) == v {
+		return i, true
+	}
+	return 0, false
 }
 
 // rewriteNativeIndex renumbers a frame's top-level index member for the
@@ -1372,13 +1508,13 @@ func spliceNativeDataLine(frame []byte, members map[string]json.RawMessage) ([]b
 	return out, true
 }
 
-// scanNativeToolUse walks a JSON payload for a decoded "tool_use" string
-// value (the native protocol names blocks through content_block.type).
-// unread reports a walk that stopped on a decode error before it reached
-// the payload's end: the payload may then carry a declaration the walk
-// never saw. Numbers stay exact for that reason — converting them to
-// float64 fails beyond its range and would end the walk early, while
-// clients still decode such a payload.
+// scanNativeToolUse walks a JSON payload through to its end for a decoded
+// "tool_use" string value (the native protocol names blocks through
+// content_block.type). unread reports a walk that stopped on a decode
+// error before it reached the payload's end: the payload may then carry a
+// declaration the walk never saw. Numbers stay exact for that reason —
+// converting them to float64 fails beyond its range and would end the
+// walk early, while clients still decode such a payload.
 func scanNativeToolUse(payload []byte) (toolUse, unread bool) {
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.UseNumber()
@@ -1386,10 +1522,13 @@ func scanNativeToolUse(payload []byte) (toolUse, unread bool) {
 	if err != nil {
 		return false, true
 	}
-	if open, ok := tok.(json.Delim); !ok || (open != '{' && open != '[') {
-		return false, false
+	if open, ok := tok.(json.Delim); ok && (open == '{' || open == '[') {
+		if toolUse, unread = scanToolUseValues(dec); unread {
+			return toolUse, true
+		}
 	}
-	return scanToolUseValues(dec)
+	_, err = dec.Token() // only a clean end may follow a value the walk read through: any byte or error past it is unread
+	return toolUse, !errors.Is(err, io.EOF)
 }
 
 // declaresNativeToolUse reports whether the activation scan must treat a
@@ -1412,16 +1551,20 @@ func decodedNativeToolUse(payload []byte) bool {
 	return toolUse
 }
 
-// scanToolUseValues walks the values of an open container; see
-// scanNativeToolUse.
+// scanToolUseValues walks every value of an open container through its
+// closing delimiter, and remembers a declaration seen on the way: the
+// walk does not stop at one, since bytes past it are still unread bytes.
+// See scanNativeToolUse.
 func scanToolUseValues(dec *json.Decoder) (toolUse, unread bool) {
 	for dec.More() {
-		if toolUse, unread = scanToolUseValue(dec); toolUse || unread {
-			return toolUse, unread
+		found, bad := scanToolUseValue(dec)
+		toolUse = toolUse || found
+		if bad {
+			return toolUse, true
 		}
 	}
 	_, err := dec.Token() // consume the container's closing delimiter
-	return false, err != nil
+	return toolUse, err != nil
 }
 
 // scanToolUseValue reads one value of an open container: a "tool_use"

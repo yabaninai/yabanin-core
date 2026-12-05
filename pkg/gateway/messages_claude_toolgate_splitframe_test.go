@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/reireirei/yabanin/pkg/apiformat"
+	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
@@ -146,7 +147,8 @@ func TestMessagesNative_ToolGateReaderSplitStartPayloadControls(t *testing.T) {
 		stop := ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`)
 		delta := ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"expr\":\"2+2\"}"}}`)
 		g, logs := ccGateWithLog(ccMsgStartFrame+start+delta+stop+ccDeltaFrame+ccStopFrame, denyTool("bash"))
-		before := ccDiscardCount()
+		metrics.SilentFailure(nativeStreamEndPlace, reason) // a nonzero baseline: the allowed run must not move the counter
+		before, beforeEnd := ccDiscardCount(), ccStreamEndValue(reason)
 
 		out, err := io.ReadAll(g)
 
@@ -160,7 +162,7 @@ func TestMessagesNative_ToolGateReaderSplitStartPayloadControls(t *testing.T) {
 			t.Fatalf("a delivered call keeps the tool loop alive (tool_use):\n%s", out)
 		}
 		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
-		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason))
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
 	})
 
 	t.Run("text block forwards", func(t *testing.T) {

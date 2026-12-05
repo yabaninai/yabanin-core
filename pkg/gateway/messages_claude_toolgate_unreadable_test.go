@@ -94,6 +94,7 @@ func TestMessagesNative_ToolGateReaderUnreadableIndexEndsStream(t *testing.T) {
 		held   string // a run the declaration's arrival must discard
 	}{
 		{"fractional index", ccUnreadableIndexStream("1.5", "1"), ""},
+		{"integral number beyond int64", ccUnreadableIndexStream("1e19", "1"), ""},
 		{"non-numeric string index", ccUnreadableIndexStream(`"one"`, "1"), ""},
 		{"another run is held", heldStream, "calculator"},
 	}
