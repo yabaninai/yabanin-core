@@ -82,9 +82,10 @@ gateway key above and the gateway authenticates upstream with the org key.
   its `content_block_stop` and checks the complete input against
   declared-args rules, so a call that check denies never reaches the
   client, not even partially, and a `tool_use` declaration the policy
-  refuses is never released when the gate reads the frame as a block
-  start, whether it decodes the block or cannot read the payload at all
-  (see the stream-end item below). Allowed tool input therefore arrives
+  refuses is never released under either reading of a block start — the
+  frame's event line, or its payload `type` naming `content_block_start` —
+  whether it decodes the block or cannot read the payload at all (see the
+  stream-end item below). Allowed tool input therefore arrives
   later than the upstream sends it; keepalive comments still pass
   immediately.
 - The gate fails closed. It drops an allowed call instead of releasing it
@@ -97,21 +98,21 @@ gateway key above and the gateway authenticates upstream with the org key.
 - The gate ends a stream when it can no longer tell which frames to withhold
   or renumber: more than 262 144 denied blocks left unclosed, as many removed
   blocks, a `tool_use` declaration whose `index` it cannot read, or a frame
-  whose payload it cannot read through (for example a leading byte order
-  mark, nesting past its decoder's limit, or a `NaN`/`Infinity` literal),
-  whatever event line carries it: a content block event, `message_delta`,
-  `message_stop`, `error`, `ping`, an unknown event or no event line. Such
-  a frame is never forwarded. On a content block event the gate can still
-  swallow it instead, with an allowed run whose drop the frame caused or
-  with a denied run that has not reached its stop; under every other event
-  line it always ends the stream, and an allowed run held at that moment is
-  dropped with it. The gateway then closes every open content block with a
-  synthesized `content_block_stop` and ends the stream with one `error`
-  event (`api_error`, `stream interrupted`; when the withheld frame was the
-  upstream's own `message_stop` or `error`, it takes that terminal's
-  place), counted under `gateway_silent_failures_total` (place
-  `native_toolgate_stream_end`; an unreadable payload counts under the
-  `unreadable_tool_use_index` reason).
+  whose non-empty payload it cannot read through (for example a leading byte
+  order mark, nesting past its decoder's limit, or a `NaN`/`Infinity`
+  literal), whatever event line carries it: a content block event,
+  `message_delta`, `message_stop`, `error`, `ping`, an unknown event or no
+  event line. Such a frame is never forwarded. On a content block event the
+  gate can still swallow it instead, with an allowed run whose drop the
+  frame caused or with a denied run that has not reached its stop; under
+  every other event line it always ends the stream, and an allowed run held
+  at that moment is dropped with it. The gateway then closes every open
+  content block with a synthesized `content_block_stop` and ends the stream
+  with one `error` event (`api_error`, `stream interrupted`; when the
+  withheld frame was the upstream's own `message_stop` or `error`, it takes
+  that terminal's place), counted under `gateway_silent_failures_total`
+  (place `native_toolgate_stream_end`; an unreadable payload counts under
+  the `unreadable_tool_use_index` reason).
 - Fixture coverage is not a live Claude Code run.
 
 ## Check

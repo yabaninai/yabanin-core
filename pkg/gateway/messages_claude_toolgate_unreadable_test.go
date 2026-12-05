@@ -332,9 +332,10 @@ func ccAssertUnreadableEndsOnEvent(t *testing.T, event string) {
 
 // TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnMessageDelta pins
 // the unreadable-payload rule through the full relay for the finish event
-// line: an undecodable payload there forwards verbatim in the relay's
-// view (no stop_reason to rewrite), so the gate must end the stream
-// before the frame and the client must see the error terminal instead.
+// line: an undecodable payload there used to forward verbatim in the
+// relay's view (no stop_reason to rewrite), so the gate must end the
+// stream before the frame and the client must see the error terminal
+// instead.
 func TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnMessageDelta(t *testing.T) {
 	ccAssertUnreadableEndsOnEvent(t, "message_delta")
 }
@@ -362,10 +363,10 @@ var ccUnreadableEndEvents = []string{"message_delta", "message_stop", "error"}
 
 // TestMessagesNative_ToolGateReaderUnreadablePayloadEndsOnEndEvent pins
 // the unreadable-payload rule on the end-shaped event lines, at the
-// reader: the finish forwards a frame its typed decode cannot read and
-// the terminal lines forward unconditionally, so with nothing held the
-// unreadable declaration ends the stream there too and the end is
-// reported. The stream up to that frame is delivered.
+// reader: without the guard the finish forwarded a frame its typed decode
+// could not read and the terminal lines forwarded unconditionally, so
+// with nothing held the unreadable declaration must end the stream there
+// too, and the end is reported. The stream up to that frame is delivered.
 func TestMessagesNative_ToolGateReaderUnreadablePayloadEndsOnEndEvent(t *testing.T) {
 	const reason = "unreadable_tool_use_index"
 	for _, event := range ccUnreadableEndEvents {

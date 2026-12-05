@@ -1,0 +1,199 @@
+package cli
+
+// A tool_use declaration can ride a content_block_start event line under
+// a payload type that names another event the gate routes by payload
+// type. The gate must decide that declaration on the start path: routed
+// by its payload type alone it would stream past an active deny rule with
+// its whole input.
+
+import (
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
+)
+
+// ccSplitMarkers are the bytes of the denied declaration below: the tool
+// name, the block id, both argument markers and the delta type.
+var ccSplitMarkers = []string{"bash", "toolu_1", "TYPE-SPLIT-START", "TYPE-SPLIT-DELTA", "input_json_delta"}
+
+// ccSplitBashStarts are bash tool_use declarations carried on a
+// content_block_start event line whose payload type names another event
+// the gate routes by payload type.
+func ccSplitBashStarts() []struct{ name, payload string } {
+	const block = `"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"TYPE-SPLIT-START"}}`
+	return []struct{ name, payload string }{
+		{"payload type message_delta", `{"type":"message_delta",` + block + `}`},
+		{"payload type content_block_delta", `{"type":"content_block_delta","index":0,` + block + `}`},
+		{"payload type content_block_stop", `{"type":"content_block_stop","index":0,` + block + `}`},
+	}
+}
+
+// ccSplitBashStream opens a stream with frame — the bash declaration under
+// a disagreeing event line and payload type — and continues with that
+// block's input_json_delta (carrying TYPE-SPLIT-DELTA), its stop, the
+// finish and the terminal.
+func ccSplitBashStream(frame string) string {
+	return ccMsgStartFrame + frame +
+		ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"TYPE-SPLIT-DELTA\"}"}}`) +
+		ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`) +
+		ccDeltaFrame + ccStopFrame
+}
+
+// ccAssertSplitDenied pins a split declaration the start path decided:
+// the gate activated, exactly one run was removed, and the stream
+// completed with the all-denied finish repair instead of ending.
+func ccAssertSplitDenied(t *testing.T, g *nativeToolGateReader, out []byte, err error) {
+	t.Helper()
+	ccAssertRunSwallowed(t, out, err, ccSplitMarkers...)
+	if !g.active || g.removedCnt != 1 {
+		t.Fatalf("the declaration must be decided by the gate as one removed run (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
+	}
+}
+
+// TestMessagesNative_ToolGateReaderSplitStartPayloadDenied pins that a
+// denied tool_use declaration on a content_block_start event line is
+// decided even when its payload type names another event the gate routes:
+// the start frame, its argument delta and its stop deliver nothing, the
+// finish repairs to end_turn, and the stream is not ended.
+func TestMessagesNative_ToolGateReaderSplitStartPayloadDenied(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	for _, p := range ccSplitBashStarts() {
+		t.Run(p.name, func(t *testing.T) {
+			g, logs := ccGateWithLog(ccSplitBashStream(ccFrame("content_block_start", p.payload)), denyTool("bash"))
+			before := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			ccAssertSplitDenied(t, g, out, err)
+			ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-before)
+		})
+	}
+}
+
+// TestMessagesNative_ToolPolicySSESplitStartPayloadDenied pins the same
+// through the full relay: no byte of the denied declaration reaches the
+// client and the stream closes on its own message_stop with end_turn.
+func TestMessagesNative_ToolPolicySSESplitStartPayloadDenied(t *testing.T) {
+	for _, p := range ccSplitBashStarts() {
+		t.Run(p.name, func(t *testing.T) {
+			server := ccNativeSSEUpstream(t, []string{ccSplitBashStream(ccFrame("content_block_start", p.payload))})
+			defer server.Close()
+			gw := nativeMessagesGateway(t, server.URL)
+			gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+
+			body := ccSSEBody(t, gw, ccStreamRequest)
+
+			for _, marker := range ccSplitMarkers {
+				if strings.Contains(body, marker) {
+					t.Fatalf("a denied tool_use must not reach the client on a start line under another payload type (%q found):\n%s", marker, body)
+				}
+			}
+			frames := ccNativeFrames(t, body)
+			if stops, errs := ccCountType(frames, "message_stop"), ccCountType(frames, "error"); stops != 1 || errs != 0 {
+				t.Fatalf("exactly one terminal expected and it must be message_stop, got %d message_stop and %d error:\n%s", stops, errs, body)
+			}
+			if !strings.Contains(body, `"stop_reason":"end_turn"`) {
+				t.Fatalf("the all-denied finish must rewrite to end_turn:\n%s", body)
+			}
+		})
+	}
+}
+
+// TestMessagesNative_ToolGateReaderStartTypedPayloadDeniedOnEveryEventLine
+// pins the mirror shape: a payload typed content_block_start that declares
+// a denied tool_use delivers nothing whatever event line carries it — a
+// keepalive, an unknown event, the finish, the terminal or the error line.
+func TestMessagesNative_ToolGateReaderStartTypedPayloadDeniedOnEveryEventLine(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	const start = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"TYPE-SPLIT-START"}}}`
+	for _, event := range []string{"ping", "vendor_ping", "message_stop", "error", "message_delta"} {
+		t.Run(event, func(t *testing.T) {
+			g, logs := ccGateWithLog(ccSplitBashStream(ccFrame(event, start)), denyTool("bash"))
+			before := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			ccAssertSplitDenied(t, g, out, err)
+			ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-before)
+		})
+	}
+}
+
+// TestMessagesNative_ToolGateReaderSplitStartPayloadControls bounds the
+// start-line rule: a payload the scan does not count as declaring, an
+// allowed tool_use and a non-executable block all keep their ordinary
+// handling — nothing is over-refused and no stream ends.
+func TestMessagesNative_ToolGateReaderSplitStartPayloadControls(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+
+	t.Run("ping payload type", func(t *testing.T) {
+		frame := ccFrame("content_block_start", `{"type":"ping","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`)
+		g, logs := ccGateWithLog(ccSplitBashStream(frame), denyTool("bash"))
+		before := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertSplitDenied(t, g, out, err)
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-before)
+	})
+
+	t.Run("allowed tool_use is delivered", func(t *testing.T) {
+		start := ccFrame("content_block_start", `{"type":"message_delta","index":0,"content_block":{"type":"tool_use","id":"toolu_2","name":"calculator","input":{}}}`)
+		stop := ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`)
+		delta := ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"expr\":\"2+2\"}"}}`)
+		g, logs := ccGateWithLog(ccMsgStartFrame+start+delta+stop+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before := ccDiscardCount()
+
+		out, err := io.ReadAll(g)
+
+		if err != nil {
+			t.Fatalf("an allowed tool_use must not end the stream: %v", err)
+		}
+		if !g.active || g.removedCnt != 0 || !strings.Contains(string(out), start+delta+stop) {
+			t.Fatalf("an allowed tool_use declared on a start line must be delivered whole at its stop (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
+		}
+		if !strings.Contains(string(out), `"stop_reason":"tool_use"`) || strings.Contains(string(out), `"stop_reason":"end_turn"`) {
+			t.Fatalf("a delivered call keeps the tool loop alive (tool_use):\n%s", out)
+		}
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason))
+	})
+
+	t.Run("text block forwards", func(t *testing.T) {
+		frame := ccFrame("content_block_start", `{"type":"message_delta","index":0,"content_block":{"type":"text","text":"TEXT-SPLIT-MARKER"}}`)
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccBashStopFrame+frame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		beforeEnd, beforeDiscard := ccStreamEndValue(reason), ccDiscardCount()
+
+		out, err := io.ReadAll(g)
+
+		ccAssertRunSwallowed(t, out, err, "bash", "toolu_1", "input_json_delta")
+		if !g.active || !strings.Contains(string(out), frame) {
+			t.Fatalf("a start-line frame that declares no tool_use must forward unchanged under an active gate (active %v):\n%s", g.active, out)
+		}
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-beforeDiscard)
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+	})
+}
+
+// TestMessagesNative_ToolGateReaderPlainFinishOnStartEventLineKeepsFinishPath
+// bounds the start-line rule to declaring payloads: a finish frame that
+// rides a content_block_start event line and carries no tool_use value
+// still takes the finish path, so a held run it arrives inside discards
+// and is reported as a finish inside the run, not as an overlapping run.
+func TestMessagesNative_ToolGateReaderPlainFinishOnStartEventLineKeepsFinishPath(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	finish := "event: content_block_start\ndata: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}` + "\n\n"
+	g, logs := ccGateWithLog(ccMsgStartFrame+ccCalcStartFrame+finish+ccCalcStopFrame+ccStopFrame, denyTool("bash"))
+	before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardFinishInRun)
+	beforeEnd := ccStreamEndValue(reason)
+
+	out, err := io.ReadAll(g)
+
+	ccAssertRunSwallowed(t, out, err, "calculator", "2+2", `"stop_reason":"tool_use"`)
+	ccAssertDiscardReported(t, logs, "calculator", nativeDiscardFinishInRun,
+		ccDiscardCount()-before, ccDiscardValue(nativeDiscardFinishInRun)-beforeReason)
+	ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+}
