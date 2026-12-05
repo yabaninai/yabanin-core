@@ -64,7 +64,6 @@ func TestMessagesNative_ToolPolicyJSONFoldedMemberWithheld(t *testing.T) {
 			}
 		})
 	}
-	}
 }
 
 // TestMessagesNative_ToolGateReaderFoldedIndexAndNameReads pins the two
