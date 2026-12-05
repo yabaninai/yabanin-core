@@ -43,11 +43,17 @@ Discovered ids must contain `claude`. Register aliases such as
 `POST /v1/messages`. `provider=anthropic` is forwarded as-is, including
 `cache_control` and request fields the gateway does not model (such as
 `thinking`). A successful non-stream reply that organization policy leaves
-unmodified is forwarded byte-identically; post-upstream policy may instead
-mask the reply or refuse it with 400. Any other provider is translated
-into chat completions. `POST /v1/messages/count_tokens` forwards to the
-provider for `anthropic` models; other models get a bytes/4 estimate
-announced by the `X-Yabanin-Estimated: true` response header.
+unmodified is forwarded byte-identically. For an organization with a tool
+deny rule or a declared-args rule, a reply that is not a decodable message
+(not a JSON object, a `content` member that is not an array, or a content
+block the gateway cannot read) is answered `502` `api_error` with the
+message `upstream response undecodable (<member>)` and
+`X-Should-Retry: false`: the output was already produced, so the request is
+recorded as failed and a retry pays again. A reply the policy refused keeps
+the `400` policy-deny envelope. Any other provider is translated into chat
+completions. `POST /v1/messages/count_tokens` forwards to the provider for
+`anthropic` models; other models get a bytes/4 estimate announced by the
+`X-Yabanin-Estimated: true` response header.
 
 Native Anthropic forwarding sends `anthropic-version` upstream (`2023-06-01`
 when your request omits it), forwards `anthropic-beta` and
@@ -72,6 +78,25 @@ gateway key above and the gateway authenticates upstream with the org key.
   mode strips denied `tool_use` blocks from the reply (buffered and
   streaming) while keeping the surviving call indices contiguous and
   rewriting a stranded `tool_use` finish to `end_turn`.
+- On the streaming route the gate holds an allowed `tool_use` block until
+  its `content_block_stop` and checks the complete input against
+  declared-args rules, so a denied call never reaches the client, not even
+  partially. Allowed tool input therefore arrives later than the upstream
+  sends it; keepalive comments still pass immediately.
+- The gate fails closed. It drops an allowed call instead of releasing it
+  unchecked when the stream is cut, stalls or ends before the block stops,
+  when the request's duration limit passes, when a malformed or overlapping
+  frame arrives inside the block, or when the held input crosses its bounds
+  (8 MiB of arguments, 16 MiB of frames). Each drop is logged and counted
+  under `gateway_silent_failures_total` (place `native_toolgate_hold`), and
+  the finish rewrites to `end_turn` when no other call survived.
+- The gate ends a stream when it can no longer tell which frames to withhold
+  or renumber: more than 262 144 denied blocks left unclosed, as many removed
+  blocks, or a `tool_use` declaration whose `index` it cannot read. The
+  gateway then closes every open content block with a synthesized
+  `content_block_stop` and ends the stream with one `error` event
+  (`api_error`, `stream interrupted`), counted under
+  `gateway_silent_failures_total` (place `native_toolgate_stream_end`).
 - Fixture coverage is not a live Claude Code run.
 
 ## Check
