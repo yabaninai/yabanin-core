@@ -48,6 +48,17 @@ make quality-changed QUALITY_BASE="$TASK_BASE"
 make quality-changed QUALITY_BASE="$TASK_BASE" QUALITY_EXECUTE=1
 ```
 
+Pull requests opened by `dependabot[bot]` run only the quick CI jobs: Policy
+declarations (G1), Lint and the Docs language gate. This reduces shared
+runner usage; it does not reserve the runner for reviewed changes. Apply
+`full-ci` to run all jobs normally run on a pull request. A maintainer may
+need to create that label in the repository before it can be applied.
+Applying the label alone does not trigger CI; push to the PR branch or
+reopen the PR to start a new run. The nightly integration job is not a PR
+job. The selection keys on the pull request author, not the triggering
+actor, and `tests/test_ci_dependabot_fastpath.py` evaluates the workflow's
+own job conditions.
+
 For a full product check:
 
 ```bash
