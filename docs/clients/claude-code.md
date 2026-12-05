@@ -40,17 +40,27 @@ Discovered ids must contain `claude`. Register aliases such as
 
 ## Endpoint
 
-`POST /v1/messages`. `provider=anthropic` is forwarded as-is, including
-`cache_control` and request fields the gateway does not model (such as
-`thinking`). A successful non-stream reply that organization policy leaves
-unmodified is forwarded byte-identically. For an organization with a tool
-deny rule or a declared-args rule, a reply that is not a decodable message
-(not a JSON object, a `content` member that is not an array, or a content
-block the gateway cannot read) is answered `502` `api_error` with the
-message `upstream response undecodable (<member>)` and
-`X-Should-Retry: false`: the output was already produced, so the request is
-recorded as failed and a retry pays again. A reply the policy refused keeps
-the `400` policy-deny envelope. Any other provider is translated into chat
+`POST /v1/messages`. With `provider=anthropic` the request goes upstream
+in the native Messages format: request fields the gateway does not model
+(such as `thinking` and `cache_control`) are preserved, but the request is
+not forwarded byte for byte — the `model` member is replaced with the
+routed upstream model and the body re-encoded (`pkg/upstream/client.go`,
+`OverrideModelRaw`), after the pre-upstream policy pipeline may have
+rewritten it (`pkg/gateway/messages_native.go`, `policyPreUpstream`). A
+successful non-stream reply that organization policy leaves unmodified —
+no denied block removed, no output mask applied — is forwarded
+byte-identically. For an organization with a tool deny rule or a
+declared-args rule, an upstream `200` reply that is not a message the
+gate can read is answered `502` `api_error` with the message
+`upstream response undecodable (<member>)` and `X-Should-Retry: false`:
+not a JSON object, a `content` member that is not an array, a content
+block the gateway cannot read, or a decision-bearing member (`content`,
+`stop_reason`, a block's `type`, `name` or `input`) spelled more than
+once (`pkg/gateway/messages_native_toolgate.go`, `nativeMessageBlocks`
+and `nativeBlockAllowed`). A missing or `null` `content` carries no block
+and passes. The output was already produced, so the request is recorded
+as failed and a retry pays again. A reply the policy refused keeps the
+`400` policy-deny envelope. Any other provider is translated into chat
 completions. `POST /v1/messages/count_tokens` forwards to the provider for
 `anthropic` models; other models get a bytes/4 estimate announced by the
 `X-Yabanin-Estimated: true` response header.
