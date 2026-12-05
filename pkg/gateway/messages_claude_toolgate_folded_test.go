@@ -74,6 +74,36 @@ func TestMessagesNative_ToolPolicyJSONFoldedServed(t *testing.T) {
 	}
 }
 
+// ccFoldedFinishes are finish frames after a denied run with one of the two
+// members the finish rewrite reads spelled only under a case fold.
+var ccFoldedFinishes = []struct{ name, payload string }{
+	{"delta under a fold, exact stop_reason", `{"type":"message_delta","Delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}`},
+	{"exact delta, stop_reason under a fold", `{"type":"message_delta","delta":{"Stop_Reason":"tool_use"},"usage":{"output_tokens":2}}`},
+}
+
+// TestMessagesNative_ToolGateReaderFoldedFinishForwardedAsItCame pins the
+// finish after a denied run when delta or stop_reason is spelled only
+// under a case fold: the rewrite reads both by the exact key, misses one,
+// and forwards the frame as it came — not repaired to end_turn, and the
+// stream is not ended.
+func TestMessagesNative_ToolGateReaderFoldedFinishForwardedAsItCame(t *testing.T) {
+	for _, tc := range ccFoldedFinishes {
+		t.Run(tc.name, func(t *testing.T) {
+			finish := ccFrame("message_delta", tc.payload)
+			g, _ := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccBashStopFrame+finish+ccStopFrame, denyTool("bash"))
+
+			out, err := io.ReadAll(g)
+
+			if err != nil || g.removedCnt != 1 || g.keptCnt != 0 {
+				t.Fatalf("the finish must arrive after a denied run with no call kept, err=%v removed=%d kept=%d", err, g.removedCnt, g.keptCnt)
+			}
+			if want := ccMsgStartFrame + finish + ccStopFrame; string(out) != want {
+				t.Fatalf("a finish spelled only under a case fold must be forwarded as it came, want:\n%s\ngot:\n%s", want, out)
+			}
+		})
+	}
+}
+
 // TestMessagesNative_ToolGateReaderFoldedIndexAndNameReads pins the two
 // lenient reads on a frame the gate refused: a folded-only index is not
 // read, so the declaration ends the stream instead of entering the

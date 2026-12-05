@@ -35,7 +35,7 @@ lands in one of two fixed buckets: `unreadable_tool_use` for a declaration
 the gate could not read or that names no tool, and `declared_args_guard`
 for a declared-args refusal, whose verdict names no policy row.
 A held stream run the gateway discards — a malformed frame inside the
-block, an overlapping one and a buffering bound crossed, some of the
+block, an overlapping one or a buffering bound crossed, some of the
 discard reasons — is removed without a count on this metric and reported
 on `gateway_silent_failures_total` instead (`docs/clients/claude-code.md`).
 

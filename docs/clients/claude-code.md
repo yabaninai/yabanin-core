@@ -91,9 +91,9 @@ gateway key above and the gateway authenticates upstream with the org key.
   mode strips denied `tool_use` blocks from the reply (buffered and
   streaming) while keeping the surviving call indices contiguous and
   rewriting a stranded `tool_use` finish to `end_turn`. On the stream both
-  rewrites read their member by the exact key (`index`, `delta`,
-  `stop_reason`): one spelled only under a case fold is not renumbered or
-  rewritten.
+  rewrites read by the exact key (`index` for the renumbering, `delta` and
+  `stop_reason` for the finish): one spelled only under a case fold is not
+  renumbered or rewritten.
 - On the streaming route the gate holds an allowed `tool_use` block until
   its `content_block_stop` and checks the complete input against
   declared-args rules, so a call that check denies never reaches the
