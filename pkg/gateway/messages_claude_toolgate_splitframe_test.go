@@ -23,11 +23,13 @@ var ccSplitMarkers = []string{"bash", "toolu_1", "TYPE-SPLIT-START", "TYPE-SPLIT
 
 // ccSplitBashStarts are bash tool_use declarations carried on a
 // content_block_start event line whose payload type names another event
-// the gate routes by payload type.
+// the gate routes by payload type. Each names its block by a real index:
+// a declaration without one is not decided but ends the stream
+// (TestMessagesNative_ToolGateReaderMissingDeclarationIndexEndsStream).
 func ccSplitBashStarts() []struct{ name, payload string } {
 	const block = `"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"TYPE-SPLIT-START"}}`
 	return []struct{ name, payload string }{
-		{"payload type message_delta", `{"type":"message_delta",` + block + `}`},
+		{"payload type message_delta", `{"type":"message_delta","index":0,` + block + `}`},
 		{"payload type content_block_delta", `{"type":"content_block_delta","index":0,` + block + `}`},
 		{"payload type content_block_stop", `{"type":"content_block_stop","index":0,` + block + `}`},
 	}

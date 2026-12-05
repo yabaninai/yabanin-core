@@ -555,6 +555,10 @@ func (g *nativeToolGateReader) route(frame []byte) {
 		g.active = true
 	}
 	if nativeTypeAmbiguous([]byte(ev.Data)) {
+		if name := nativeEventName(ev); (name == "message_stop" || name == "error") && nativeReadsNoToolUseBlock([]byte(ev.Data)) {
+			g.endProtocolFrame(frame, []byte(ev.Data)) // the relay ends its drain at this line: the end forwards, an open run resolves fail-closed
+			return
+		}
 		g.protocolViolation(frame, []byte(ev.Data)) // two readings of the event: neither is gated under
 		return
 	}
@@ -727,28 +731,51 @@ func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 // nativeReadsNoToolUseBlock reports whether a payload the typed block
 // decode rejected still reads, member by member, as no tool_use
 // declaration: its members decode, and the content_block type is a string
-// other than "tool_use", or the block or its type is absent. The scan
-// counts any "tool_use" string — a finish whose stop_reason is tool_use
-// declares there — so this is what tells such a frame from a block the
-// gate cannot read: a type it cannot read as a string, or a payload
-// whose members do not decode, stays a declaration (fail closed).
+// other than "tool_use", or the block or its type is absent. Members are
+// read the way the tagged decode reads them, under any casing: a block
+// riding "Content_Block" or a type riding "TYPE" is still the block the
+// gate would have decided on, so clearing it because no exact key exists
+// would release a declaration raw. The scan counts any "tool_use"
+// string — a finish whose stop_reason is tool_use declares there — so
+// this is what tells such a frame from a block the gate cannot read: a
+// type it cannot read as a string, or a payload whose members do not
+// decode, stays a declaration (fail closed).
 func nativeReadsNoToolUseBlock(payload []byte) bool {
-	members, ok := nativeMembers(payload)
-	if !ok {
+	if _, ok := nativeMembers(payload); !ok {
 		return false
 	}
-	if len(members["content_block"]) == 0 {
-		return true
+	members, _ := nativeObjectMembers(payload)
+	for _, m := range members {
+		if !strings.EqualFold(m.key, "content_block") {
+			continue
+		}
+		if nativeBlockReadsToolUse(m.value) {
+			return false
+		}
 	}
-	block, ok := nativeMembers(members["content_block"])
+	return true // no block member, or every spelling of it names another type
+}
+
+// nativeBlockReadsToolUse reports whether one content_block value names a
+// tool_use block, or cannot be read as naming another: a type spelled
+// "tool_use" under any casing, a type the gate cannot read as a string,
+// or a block that is not a decodable object. A block without a type
+// member is no declaration.
+func nativeBlockReadsToolUse(block []byte) bool {
+	members, ok := nativeObjectMembers(block)
 	if !ok {
-		return false
-	}
-	if len(block["type"]) == 0 {
 		return true
 	}
-	var typ string
-	return json.Unmarshal(block["type"], &typ) == nil && typ != "tool_use"
+	for _, m := range members {
+		if !strings.EqualFold(m.key, "type") {
+			continue
+		}
+		var typ string
+		if json.Unmarshal(m.value, &typ) != nil || typ == "tool_use" {
+			return true
+		}
+	}
+	return false
 }
 
 // unreadFrameEnds ends the stream for a payload the scan could not read
@@ -843,9 +870,11 @@ func (g *nativeToolGateReader) endProtocolFrame(frame []byte, payload []byte) {
 	g.emitShifted(frame, payload)
 }
 
-// nativeBlockStart is the parsed content_block_start payload.
+// nativeBlockStart is the parsed content_block_start payload. Index is a
+// pointer because a value int would alias an absent or null index to
+// zero: nil names no block.
 type nativeBlockStart struct {
-	Index int             `json:"index"`
+	Index *int            `json:"index"`
 	Block nativeBlockHead `json:"content_block"`
 }
 
@@ -853,14 +882,17 @@ type nativeBlockStart struct {
 // the run at once (its deltas and stop swallow later via the quarantine);
 // an allowed run holds its frames until content_block_stop, where the
 // args guard runs over the complete accumulation. A start frame whose
-// input member already carries a complete document is guarded here.
+// input member already carries a complete document is guarded here. A
+// start naming no block is a protocol violation: there is no index to
+// hold, quarantine or renumber, and a tool_use among them ends the
+// stream like a declaration whose index cannot be read.
 func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 	var doc nativeBlockStart
-	if !nativeDecodes(payload, &doc, "index", "content_block", "content_block.type", "content_block.name", "content_block.input") {
+	if !nativeDecodes(payload, &doc, "index", "content_block", "content_block.type", "content_block.name", "content_block.input") || doc.Index == nil {
 		g.protocolViolation(frame, payload)
 		return
 	}
-	if g.pendingDeny[doc.Index] {
+	if g.pendingDeny[*doc.Index] {
 		return // a decided denial's re-declared index stays swallowed
 	}
 	if g.hold != nil {
@@ -871,18 +903,18 @@ func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 		return
 	}
 	if doc.Block.Name == "" {
-		g.denyRun(doc.Index, "") // nameless executable declaration: fail closed
+		g.denyRun(*doc.Index, "") // nameless executable declaration: fail closed
 		return
 	}
 	if d := g.engine.Decide(g.ctx, g.orgID, g.subject, doc.Block.Name); d.Action == toolpolicy.ActionDeny {
-		g.denyRun(doc.Index, doc.Block.Name)
+		g.denyRun(*doc.Index, doc.Block.Name)
 		return
 	}
 	if g.startInputDenied(&doc.Block) {
-		g.denyRun(doc.Index, doc.Block.Name)
+		g.denyRun(*doc.Index, doc.Block.Name)
 		return
 	}
-	g.hold = &nativeToolRun{rawIdx: doc.Index, name: doc.Block.Name, frames: [][]byte{frame}, framesLen: len(frame), startInput: doc.Block.Input}
+	g.hold = &nativeToolRun{rawIdx: *doc.Index, name: doc.Block.Name, frames: [][]byte{frame}, framesLen: len(frame), startInput: doc.Block.Input}
 }
 
 // startInputDenied runs the declared-args guard over a start frame's
@@ -899,9 +931,11 @@ func (g *nativeToolGateReader) startInputDenied(block *nativeBlockHead) bool {
 	return rep.Denied
 }
 
-// nativeBlockDelta is the parsed content_block_delta payload.
+// nativeBlockDelta is the parsed content_block_delta payload. Index is a
+// pointer because a value int would alias an absent or null index to
+// zero: nil names no block.
 type nativeBlockDelta struct {
-	Index int `json:"index"`
+	Index *int `json:"index"`
 	Delta struct {
 		Type        string `json:"type"`
 		PartialJSON string `json:"partial_json"`
@@ -915,21 +949,22 @@ type nativeBlockDelta struct {
 // aimed at the discarded run's own index swallows with it (its start
 // was never visible), while another block's frame still forwards. A
 // delta that would cross the bounded-hold caps discards the run
-// fail-closed instead of growing the hold without limit.
+// fail-closed instead of growing the hold without limit. A delta naming
+// no block is such a violation: it accumulates into nothing.
 func (g *nativeToolGateReader) blockDelta(frame []byte, payload []byte) {
 	var doc nativeBlockDelta
-	if !nativeDecodes(payload, &doc, "index", "delta", "delta.type", "delta.partial_json") {
+	if !nativeDecodes(payload, &doc, "index", "delta", "delta.type", "delta.partial_json") || doc.Index == nil {
 		g.protocolViolation(frame, payload)
 		return
 	}
-	if g.pendingDeny[doc.Index] {
+	if g.pendingDeny[*doc.Index] {
 		return // swallowed whole with its decided-deny run
 	}
 	if g.hold == nil {
 		g.emitShifted(frame, payload)
 		return
 	}
-	if doc.Index != g.hold.rawIdx {
+	if *doc.Index != g.hold.rawIdx {
 		g.discardHold(nativeDiscardOverlapping) // overlapping runs violate the protocol: fail closed
 		g.emitShifted(frame, payload)           // another block's delta: its start was visible, quarantined, or not yet declared
 		return
@@ -970,20 +1005,21 @@ func (g *nativeToolGateReader) holdAccepts(argsNext, frameNext int) (bool, nativ
 // guard runs over the COMPLETE accumulation, a denial drops the run
 // (before the client ever saw a fragment), an allow releases the buffered
 // frames with their visible indices. A quarantined index's stop closes
-// its swallow.
+// its swallow. A stop naming no block is a protocol violation: it may
+// not resolve a hold or close a quarantine at zero.
 func (g *nativeToolGateReader) blockStop(frame []byte, payload []byte) {
 	var doc struct {
-		Index int `json:"index"`
+		Index *int `json:"index"`
 	}
-	if !nativeDecodes(payload, &doc, "index") {
+	if !nativeDecodes(payload, &doc, "index") || doc.Index == nil {
 		g.protocolViolation(frame, payload)
 		return
 	}
-	if g.pendingDeny[doc.Index] {
-		delete(g.pendingDeny, doc.Index) // the denied run is fully consumed
+	if g.pendingDeny[*doc.Index] {
+		delete(g.pendingDeny, *doc.Index) // the denied run is fully consumed
 		return
 	}
-	if g.hold != nil && doc.Index == g.hold.rawIdx {
+	if g.hold != nil && *doc.Index == g.hold.rawIdx {
 		g.hold.frames = append(g.hold.frames, frame) // the stop belongs to the release set
 		g.hold.framesLen += len(frame)
 		g.resolveHold()
