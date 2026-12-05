@@ -93,6 +93,30 @@ var emptyNativeInput = []byte("{}")
 // decision-bearing member is spelled more than once (nativeAmbiguous).
 var errAmbiguousNativeMember = errors.New("a decision-bearing member is spelled more than once")
 
+// errFoldedNativeMember reports a decision-bearing member spelled once,
+// under a case fold: an exact-key read never sees it while the tagged
+// decode (and a key-folding client) does.
+var errFoldedNativeMember = errors.New("a decision-bearing member is spelled under a case fold only")
+
+// nativeFoldedMember names the first direct member of an object whose key
+// folds to one of names without being the exact spelling; "" when there
+// is none. The fold is the tagged decode's (Unicode simple folding), so
+// every key that decode would accept as name is covered.
+func nativeFoldedMember(raw []byte, names ...string) string {
+	members, ok := nativeObjectMembers(raw)
+	if !ok {
+		return ""
+	}
+	for _, m := range members {
+		for _, name := range names {
+			if m.key != name && strings.EqualFold(m.key, name) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 // Bounded-hold caps: an open allowed run buffers its frames until the
 // stop resolves the guard, so the buffering needs its own ceiling — a
 // pathological or hostile upstream must not grow gateway memory without
@@ -189,8 +213,11 @@ func nativeFilteredMessage(doc map[string]json.RawMessage, kept []json.RawMessag
 
 // nativeMessageBlocks decodes the raw message envelope and its content
 // block array. An error means the body is not a message the gate can
-// read: not a JSON object, or a content member that is not an array. A
-// missing or null content carries no block and decodes cleanly.
+// read: not a JSON object, a content or stop_reason member spelled more
+// than once or under a case fold (the block array is read by the exact
+// key, a key-folding client reads the folded one), or a content member
+// that is not an array. A missing or null content carries no block and
+// decodes cleanly.
 func nativeMessageBlocks(body []byte) (doc map[string]json.RawMessage, blocks []json.RawMessage, err error) {
 	doc = map[string]json.RawMessage{}
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -201,6 +228,9 @@ func nativeMessageBlocks(body []byte) (doc map[string]json.RawMessage, blocks []
 	}
 	if nativeAmbiguous(body, "content", "stop_reason") {
 		return nil, nil, &nativeDecodeError{member: "message envelope", err: errAmbiguousNativeMember}
+	}
+	if member := nativeFoldedMember(body, "content", "stop_reason"); member != "" {
+		return nil, nil, &nativeDecodeError{member: member, err: errFoldedNativeMember}
 	}
 	if raw := doc["content"]; len(raw) > 0 {
 		if err := json.Unmarshal(raw, &blocks); err != nil {
