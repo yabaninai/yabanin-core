@@ -7,6 +7,15 @@ package cli
 // the parser. It looks for the damage a cut leaves behind; it is not
 // schema validation, and a remainder that parses as a field, as structure
 // or as data stays invisible (the limit rows of TestGatewayOpenAPIStringFields).
+//
+// Rules. A text field (description, summary, title, operationId) must be a
+// string scalar, and no field may be null; an empty quoted string is a
+// string. Plain date text counts as text, but a tag written in the document
+// keeps its type: `!!str 403` is text and an explicit `!!timestamp` is not.
+// Only a plain << is a merge key; a quoted "<<" is a member name. A key
+// written twice in one mapping is reported at that mapping, in every
+// mapping of the first YAML document, data included. Merged members are
+// judged where they are written, not as the effective merged object.
 
 import (
 	"fmt"
@@ -59,16 +68,18 @@ const (
 // specWalk is the state of one walk over a document.
 type specWalk struct {
 	findings []specStringFinding
-	judged   int                 // description and summary fields judged
+	judged   int                 // text fields judged
 	reported map[string]bool     // limits already reported
 	aliases  map[*yaml.Node]bool // alias nodes followed from the root down to the current node
 	follows  int                 // alias follows so far
 }
 
 // specStringAudit walks a parsed document and returns the state of the walk:
-// its findings in document order and the number of text fields judged.
+// its findings, those of the strict pass first and the rest in document
+// order, and the number of text fields judged.
 func specStringAudit(doc *yaml.Node) *specWalk {
 	w := &specWalk{reported: map[string]bool{}, aliases: map[*yaml.Node]bool{}}
+	w.findings = specStrictFindings(doc, "", w.findings)
 	walkSpecNode(doc, "", specFieldObject, w)
 	return w
 }
@@ -147,29 +158,40 @@ func specChainEnd(node *yaml.Node) (*yaml.Node, bool) {
 // out first: it is data, whatever it holds.
 func walkSpecMapping(node *yaml.Node, path string, ctx specObjectContext, w *specWalk) {
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		key, value := node.Content[i], node.Content[i+1]
-		name := w.specKeyValue(key, path)
-		if specExtensionMember(name, ctx) {
+		keyNode, value := node.Content[i], node.Content[i+1]
+		key := w.specReadKey(keyNode, path)
+		if specExtensionMember(key.name, ctx) {
 			continue
 		}
-		walkSpecEntry(value, path+"."+name, ctx, name, w)
+		walkSpecEntry(value, path+"."+key.name, ctx, key, w)
 	}
 }
 
-// specKeyValue returns the text a mapping key stands for. An alias key
+// specKey is a mapping key as the walk reads it.
+type specKey struct {
+	name  string // the text the key stands for
+	merge bool   // the key is a merge key
+}
+
+// specMergeTag is the tag of a merge key. A plain << resolves to it; a
+// quoted or otherwise tagged << resolves to another tag and is an ordinary
+// member name, as in the yaml.v3 rule for merges (decode.go, isMerge).
+const specMergeTag = "!!merge"
+
+// specReadKey returns a mapping key as the walk reads it. An alias key
 // stands for the scalar at the end of its chain; a key that is not a
 // scalar, or a chain that reaches none within specAliasChainLimit links, is
 // read under an empty name.
-func (w *specWalk) specKeyValue(key *yaml.Node, path string) string {
+func (w *specWalk) specReadKey(key *yaml.Node, path string) specKey {
 	key, ok := specChainEnd(key)
 	if !ok {
 		w.limit(specKeyChainFinding, path)
-		return ""
+		return specKey{}
 	}
 	if key.Kind != yaml.ScalarNode {
-		return ""
+		return specKey{}
 	}
-	return key.Value
+	return specKey{name: key.Value, merge: key.Tag == specMergeTag}
 }
 
 // specExtensionMember reports an x- member of a container that allows
@@ -183,15 +205,15 @@ func specExtensionMember(name string, ctx specObjectContext) bool {
 // the enclosing mapping is read first; it says how the key is interpreted
 // (specEntryContext). Then come the keywords whose value is data and is
 // never entered; every other key is a field.
-func walkSpecEntry(value *yaml.Node, path string, ctx specObjectContext, name string, w *specWalk) {
-	if context, ok := specEntryContext(ctx, name); ok {
+func walkSpecEntry(value *yaml.Node, path string, ctx specObjectContext, key specKey, w *specWalk) {
+	if context, ok := specEntryContext(ctx, key); ok {
 		walkSpecNode(value, path, context, w)
 		return
 	}
-	if specArbitraryValueKeyword(name, ctx) {
+	if specArbitraryValueKeyword(key.name, ctx) {
 		return
 	}
-	walkSpecField(name, value, path, w)
+	walkSpecField(key.name, value, path, w)
 }
 
 // specEntryContext returns the context the value of an entry is walked in
@@ -200,18 +222,18 @@ func walkSpecEntry(value *yaml.Node, path string, ctx specObjectContext, name st
 // A name takes the context of the object it names: the links group of the
 // components holds Link Objects, every other group and every name-keyed
 // container holds ordinary objects.
-func specEntryContext(ctx specObjectContext, name string) (specObjectContext, bool) {
+func specEntryContext(ctx specObjectContext, key specKey) (specObjectContext, bool) {
 	switch {
-	case name == "<<":
+	case key.merge:
 		return ctx, true
 	case ctx == specGroupObject:
-		return specGroupEntryContext(name), true
+		return specGroupEntryContext(key.name), true
 	case ctx == specLinkNameObject:
 		return specLinkObject, true
 	case ctx == specNameObject, ctx == specNameOrExtensionObject:
 		return specFieldObject, true
 	}
-	return specContainerContext(name)
+	return specContainerContext(key.name)
 }
 
 // specGroupEntryContext returns the context of the entries of a components
@@ -289,17 +311,32 @@ func (w *specWalk) specFieldViolation(name string, value *yaml.Node, path string
 	return ""
 }
 
-// specTextField reports whether the field holds human-readable text.
+// specTextField reports whether the field holds human-readable text. In
+// OpenAPI 3.0.3 description and summary, the title of the info, tag,
+// response, header and schema objects and the operationId of an operation
+// are strings; deprecated is a Boolean and is not one of them.
 func specTextField(name string) bool {
-	return name == "description" || name == "summary"
+	switch name {
+	case "description", "summary", "title", "operationId":
+		return true
+	}
+	return false
 }
 
-// specStringScalar reports whether node is a string scalar. Plain date text
-// such as 2026-12-05 counts: YAML 1.2, which OpenAPI uses, resolves it to a
-// string, and only the YAML 1.1 implicit type of yaml.v3 tags it
-// !!timestamp.
+// specStringScalar reports whether node is a string scalar. Plain date
+// text such as 2026-12-05 counts: YAML 1.2, which OpenAPI uses, resolves
+// it to a string, and only the YAML 1.1 implicit type of yaml.v3 tags it
+// !!timestamp. A tag written in the document is not read that way: the
+// parser marks it with yaml.TaggedStyle, and an explicit !!timestamp is a
+// non-string type, as !!int or !!bool are.
 func specStringScalar(value *yaml.Node) bool {
-	return value.Kind == yaml.ScalarNode && (value.Tag == "!!str" || value.Tag == "!!timestamp")
+	if value.Kind != yaml.ScalarNode {
+		return false
+	}
+	if value.Tag == "!!str" {
+		return true
+	}
+	return value.Tag == "!!timestamp" && value.Style&yaml.TaggedStyle == 0
 }
 
 // specNodeKind names the kind and tag of a node for a finding.
@@ -313,9 +350,69 @@ func specNodeKind(node *yaml.Node) string {
 	return node.ShortTag() + " scalar"
 }
 
-// publicSpecStringFloor is the smallest number of description and summary
-// fields a walk of the shipped document may judge; the spec currently
-// carries 297.
+// specStrictFindings walks the tree as written, before the rule is applied,
+// and reports a key that is written twice in one mapping, at that mapping.
+// Decoding into nodes keeps both keys where decoding into values refuses
+// them, so the walk alone could judge each copy and pass. Every mapping is
+// read, data included. An alias is not entered: what a merge key brings is
+// not a key of the mapping that merges it.
+func specStrictFindings(node *yaml.Node, path string, findings []specStringFinding) []specStringFinding {
+	switch node.Kind {
+	case yaml.DocumentNode:
+		if len(node.Content) > 0 {
+			findings = specStrictFindings(node.Content[0], path, findings)
+		}
+	case yaml.SequenceNode:
+		for i, item := range node.Content {
+			findings = specStrictFindings(item, fmt.Sprintf("%s[%d]", path, i), findings)
+		}
+	case yaml.MappingNode:
+		findings = specStrictEntries(node, path, findings)
+	}
+	return findings
+}
+
+// specStrictEntries reads the entries of a mapping for specStrictFindings.
+func specStrictEntries(mapping *yaml.Node, path string, findings []specStringFinding) []specStringFinding {
+	findings = specRepeatedKeys(mapping, path, findings)
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		findings = specStrictFindings(mapping.Content[i+1], path+"."+specKeyText(mapping.Content[i]), findings)
+	}
+	return findings
+}
+
+// specKeyText returns the text a scalar key stands for, following an alias
+// to the end of its chain, or "" for any other key.
+func specKeyText(node *yaml.Node) string {
+	node, ok := specChainEnd(node)
+	if !ok || node.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return node.Value
+}
+
+// specRepeatedKeys appends a finding for each key of the mapping that was
+// written before it. Keys are told apart by the text they stand for, and a
+// key without text is not compared.
+func specRepeatedKeys(mapping *yaml.Node, path string, findings []specStringFinding) []specStringFinding {
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		name := specKeyText(mapping.Content[i])
+		if name == "" {
+			continue
+		}
+		if seen[name] {
+			findings = append(findings, specStringFinding{path: path, detail: fmt.Sprintf("duplicate key %q", name)})
+			continue
+		}
+		seen[name] = true
+	}
+	return findings
+}
+
+// publicSpecStringFloor is the smallest number of text fields a walk of the
+// shipped document may judge; the spec currently carries 335 (260
+// descriptions, 37 summaries, 37 operationIds and one title).
 const publicSpecStringFloor = 250
 
 // loadPublicSpecDocument parses docs/api/openapi.yaml into a node tree.
@@ -347,11 +444,11 @@ func TestGatewayOpenAPIDocumentStringFields(t *testing.T) {
 	doc := loadPublicSpecDocument(t)
 	walk := specStringAudit(doc)
 	for _, finding := range walk.findings {
-		t.Errorf("%s in %s — a description or summary that holds a comma must be quoted, and no field may be empty",
+		t.Errorf("%s in %s — a text field that holds a comma must be quoted and must be a string, no field may be empty and no key may be written twice",
 			finding, publicOpenAPISpec)
 	}
 	if walk.judged < publicSpecStringFloor {
-		t.Fatalf("the walk judged only %d description/summary fields of %s, below the %d floor — it is skipping document structure",
+		t.Fatalf("the walk judged only %d text fields of %s, below the %d floor — it is skipping document structure",
 			walk.judged, publicOpenAPISpec, publicSpecStringFloor)
 	}
 
@@ -376,8 +473,9 @@ func specSnippetWalk(t *testing.T, source string) *specWalk {
 }
 
 // TestGatewayOpenAPIStringFields pins the rule on parsed snippets. The
-// first four rows hold the two cut lines of the public document and their
-// quoted repairs, verbatim and inside their document nesting. Every
+// first five rows hold the two cut lines of the public document and their
+// quoted repairs, verbatim and inside their document nesting; the fifth
+// holds both cuts together, as the document was shipped with them. Every
 // expectation is written out by hand: one line per finding,
 // "<path>: <detail>", or "" when nothing is reported.
 func TestGatewayOpenAPIStringFields(t *testing.T) {
@@ -395,6 +493,9 @@ func TestGatewayOpenAPIStringFields(t *testing.T) {
 			want: ".paths./chat/completions.post.responses.403.or team has no budget configured: empty value"},
 		{name: "403_description_quoted", source: `paths: { /chat/completions: { post: { responses: { "403": {description: "Model not allowed for this key, or team has no budget configured", $ref: "#/components/schemas/Error"} } } } }`,
 			want: ""},
+		{name: "base_document_with_both_cuts_reports_both_empty_entries", source: `components: { schemas: { BatchObject: { properties: { completed_at: {type: integer, description: Unix seconds, terminal state only} } } } }
+paths: { /chat/completions: { post: { responses: { "403": {description: Model not allowed for this key, or team has no budget configured, $ref: "#/components/schemas/Error"} } } } }`,
+			want: ".components.schemas.BatchObject.properties.completed_at.terminal state only: empty value\n.paths./chat/completions.post.responses.403.or team has no budget configured: empty value"},
 		{name: "summary_cut", source: `get: { summary: List models, own org only }`,
 			want: ".get.own org only: empty value"},
 		{name: "parameter_description_cut", source: `parameters: [{ name: mode, in: query, description: Shadow, or enforce }]`,
@@ -431,6 +532,23 @@ info: { description: *none }`,
 			want: ".components.links.next.description: empty value"},
 		{name: "request_body_description_is_empty_outside_a_link", source: `requestBody: { description: }`,
 			want: ".requestBody.description: empty value"},
+
+		// title and operationId are text fields as well.
+		{name: "title_is_a_number", source: `info: { title: 403 }`,
+			want: ".info.title: not a string: !!int scalar"},
+		{name: "title_is_empty", source: `info: { title: }`,
+			want: ".info.title: empty value"},
+		{name: "operation_id_is_a_boolean", source: `get: { operationId: true }`,
+			want: ".get.operationId: not a string: !!bool scalar"},
+		{name: "operation_id_is_a_mapping_at_its_document_place", source: `paths: { /chat/completions: { post: { operationId: {id: createChatCompletion} } } }`,
+			want: ".paths./chat/completions.post.operationId: not a string: !!map mapping"},
+		{name: "title_and_operation_id_strings_pass", source: `info: { title: "Yabanin, API" }
+paths: { /models: { get: { operationId: listModels } } }`,
+			want: ""},
+		{name: "properties_named_title_and_operation_id_are_names", source: `schema: { properties: { title: { type: string }, operationId: { type: boolean } } }`,
+			want: ""},
+		{name: "deprecated_is_a_boolean_and_not_text", source: `get: { deprecated: true }`,
+			want: ""},
 
 		// A name is never a keyword: a name spelled like one is judged
 		// like any other name.
@@ -470,6 +588,34 @@ components: { <<: *more }`,
 		{name: "merge_key_with_a_quoted_description", source: `x-shared: &shared { description: "Shared, quoted" }
 responses: { "400": { <<: *shared, content: { application/json: { schema: { type: object } } } } }`,
 			want: ""},
+
+		// Only a plain << is a merge key: a quoted one is a member name,
+		// and the object under it is judged like any other member.
+		{name: "quoted_merge_name_at_its_document_place_is_a_property", source: `components: { schemas: { UsageTotals: { properties: { groups: { type: array, items: { type: object, properties: { "<<": {type: string, description: 403}, requests: {type: integer} } } } } } } }`,
+			want: ".components.schemas.UsageTotals.properties.groups.items.properties.<<.description: not a string: !!int scalar"},
+		{name: "single_quoted_merge_name_under_paths_is_a_path_name", source: `paths: { '<<': { get: { description: null } } }`,
+			want: ".paths.<<.get.description: empty value"},
+
+		// A key written twice in one mapping is reported at that mapping
+		// before anything is judged there; what a merge key brings is no key
+		// of the mapping that merges it.
+		{name: "duplicate_description_keys_at_their_document_place", source: `servers: [{ url: https://api.yabanin.io/v1, description: "Gateway (production)", description: "Gateway (other wording)" }]`,
+			want: ".servers[0]: duplicate key \"description\""},
+		{name: "single_description_key_per_server_is_not_a_duplicate", source: `servers: [{ url: https://api.yabanin.io/v1, description: "Gateway (production)" }, { url: http://localhost:8082/v1, description: Gateway (local dev) }]`,
+			want: ""},
+		{name: "duplicate_description_keys_where_one_is_a_cut", source: `servers: [{ url: https://api.yabanin.io/v1, description: Gateway, description: broken, and cut }]`,
+			want: ".servers[0]: duplicate key \"description\"\n.servers[0].and cut: empty value"},
+		{name: "duplicate_keys_in_a_merge_source_are_reported_at_the_source", source: `x-shared: &shared { description: first, description: second }
+responses: { "400": { <<: *shared } }`,
+			want: ".x-shared: duplicate key \"description\""},
+		{name: "merged_description_beside_an_explicit_one_is_not_a_duplicate", source: `x-shared: &shared { description: "Shared, quoted" }
+responses: { "400": { <<: *shared, description: "Own, quoted" } }`,
+			want: ""},
+		{name: "duplicate_keys_in_example_data_are_reported", source: `responses: { "200": { example: { id: 1, id: 2 } } }`,
+			want: ".responses.200.example: duplicate key \"id\""},
+		{name: "key_aliased_to_a_written_key_is_a_duplicate", source: `x-key: &key description
+info: { description: ok, *key: also ok }`,
+			want: ".info: duplicate key \"description\""},
 
 		// Aliases are judged as if written in place; each refusal is
 		// reported once per walk.
@@ -569,6 +715,37 @@ info: { description: *text }`,
 			want: ""},
 		{name: "plain_date_time_summary", source: `get: { summary: 2026-12-05T10:00:00Z }`,
 			want: ""},
+
+		// A tag written in the document keeps its type: the implicit
+		// !!timestamp of plain date text is the only non-string tag read as
+		// text.
+		{name: "explicit_timestamp_description_is_not_a_string", source: `info: { description: !!timestamp 2026-12-05 }`,
+			want: ".info.description: not a string: !!timestamp scalar"},
+		{name: "explicit_timestamp_title_is_not_a_string", source: `info: { title: !!timestamp 2026-12-05T10:00:00Z }`,
+			want: ".info.title: not a string: !!timestamp scalar"},
+		{name: "explicit_string_description_of_numeric_text_is_a_string", source: `info: { description: !!str 403 }`,
+			want: ""},
+		{name: "explicit_integer_description_is_not_a_string", source: `info: { description: !!int 403 }`,
+			want: ".info.description: not a string: !!int scalar"},
+
+		// Routes of the walk, each pinned by a text field of the wrong type
+		// placed under it.
+		{name: "all_of_item_description", source: `schema: { allOf: [ { description: 1 } ] }`,
+			want: ".schema.allOf[0].description: not a string: !!int scalar"},
+		{name: "one_of_item_description", source: `input: { oneOf: [ { type: string }, { type: array, items: {}, description: true } ] }`,
+			want: ".input.oneOf[1].description: not a string: !!bool scalar"},
+		{name: "any_of_item_title", source: `schema: { anyOf: [ { title: ~ } ] }`,
+			want: ".schema.anyOf[0].title: empty value"},
+		{name: "parameter_schema_description", source: `parameters: [ { name: mode, in: query, schema: { description: ~ } } ]`,
+			want: ".parameters[0].schema.description: empty value"},
+		{name: "response_content_schema_description", source: `responses: { "200": { content: { application/json: { schema: { description: [] } } } } }`,
+			want: ".responses.200.content.application/json.schema.description: not a string: !!seq sequence"},
+		{name: "example_object_summary_and_description", source: `content: { application/json: { examples: { ok: { summary: 1, description: { a: b } } } } }`,
+			want: ".content.application/json.examples.ok.summary: not a string: !!int scalar\n.content.application/json.examples.ok.description: not a string: !!map mapping"},
+		{name: "security_scheme_description", source: `components: { securitySchemes: { bearerAuth: { type: http, scheme: bearer, description: 403 } } }`,
+			want: ".components.securitySchemes.bearerAuth.description: not a string: !!int scalar"},
+		{name: "component_request_body_description", source: `components: { requestBodies: { body: { description: 403 } } }`,
+			want: ".components.requestBodies.body.description: not a string: !!int scalar"},
 
 		// Shapes of the shipped document that must stay unreported.
 		{name: "root_security_and_security_schemes", source: `security: [{ bearerAuth: [] }]
