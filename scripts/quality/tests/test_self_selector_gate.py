@@ -42,11 +42,11 @@ UNRELATED_PATHS = (
 )
 
 
-def test_ids(suite):
+def collected_ids(suite):
     ids = set()
     for item in suite:
         if isinstance(item, unittest.TestSuite):
-            ids |= test_ids(item)
+            ids |= collected_ids(item)
         else:
             ids.add(item.id())
     return ids
@@ -138,10 +138,10 @@ class MembershipEquivalenceTests(unittest.TestCase):
     def test_partitions_reproduce_the_previous_discovery_without_overlap(self):
         # Oracle: the pre-split `unittest discover -s scripts/quality/tests`
         # command's own discovery of test ids.
-        previous = test_ids(unittest.TestLoader().discover(
+        previous = collected_ids(unittest.TestLoader().discover(
             str(TESTS_DIR), pattern="test_*.py"))
-        self_ids = test_ids(loaded_suite("self"))
-        selector_ids = test_ids(loaded_suite("self-selector"))
+        self_ids = collected_ids(loaded_suite("self"))
+        selector_ids = collected_ids(loaded_suite("self-selector"))
         self.assertTrue(selector_ids)
         self.assertTrue(self_ids.isdisjoint(selector_ids))
         self.assertEqual(self_ids | selector_ids, previous)
