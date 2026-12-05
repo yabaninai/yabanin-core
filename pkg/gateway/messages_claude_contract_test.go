@@ -33,7 +33,7 @@ const ccNativeMessageBody = `{"id":"msg_1","type":"message","role":"assistant","
 // and the stop_reason stays tool_use (a survivor keeps the client tool loop
 // alive); the SAME engine strips the tool call on the translated chat route,
 // proving the engine was active for these requests. The ledger bills the
-// ORIGINAL usage exactly once (CP-C02-02, docs/clients/claude-code.md).
+// ORIGINAL usage exactly once (docs/clients/claude-code.md).
 func TestMessagesNative_ToolPolicyEnforced(t *testing.T) {
 	const nativeBody = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"text","text":"working"},{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}},{"type":"tool_use","id":"toolu_2","name":"calculator","input":{"expr":"2+2"}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
 	const adaptedBody = `{"id":"c1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"calculator","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`

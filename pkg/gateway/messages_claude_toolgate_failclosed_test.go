@@ -1,10 +1,10 @@
 package cli
 
-// CP-C02-02 final-gate regressions: the buffered JSON surface fails closed
-// on a reply it cannot decode, a held tool_use run never reaches the client
-// when the idle watchdog or the stream end resolves it, the SSE rewrites
-// keep parity with the JSON surface, and the gate's telemetry and buffers
-// stay bounded.
+// Fail-closed regressions of the native tool gate: the buffered JSON
+// surface fails closed on a reply it cannot decode, a held tool_use run
+// never reaches the client when the idle watchdog or the stream end
+// resolves it, the SSE rewrites keep parity with the JSON surface, and
+// the gate's telemetry and buffers stay bounded.
 
 import (
 	"context"
@@ -24,25 +24,25 @@ import (
 
 const (
 	ccUndecodableMsg = "native tool policy gate could not decode the upstream reply; withholding it"
-	ccR3StreamReq    = `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`
+	ccStreamRequest  = `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`
 )
 
-// r3HeldStart/r3HeldDelta are a bash tool_use run an unrelated deny row
+// ccHeldBashStart/ccHeldBashDelta are a bash tool_use run an unrelated deny row
 // leaves allowed: the gate holds it for the stop-time args guard.
 var (
-	r3HeldStart = ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`)
-	r3HeldDelta = ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"rm -rf /tmp/cc-r3\"}"}}`)
+	ccHeldBashStart = ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`)
+	ccHeldBashDelta = ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"rm -rf /tmp/cc-held\"}"}}`)
 )
 
-// r3JSONReply wraps content blocks in a native message with a tool_use finish.
-func r3JSONReply(blocks string) string {
-	return `{"id":"msg_r3","type":"message","role":"assistant","model":"claude-upstream","content":[` + blocks + `],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
+// ccToolUseReply wraps content blocks in a native message with a tool_use finish.
+func ccToolUseReply(blocks string) string {
+	return `{"id":"msg_held","type":"message","role":"assistant","model":"claude-upstream","content":[` + blocks + `],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
 }
 
-// r3StallingUpstream serves frames, then holds the request open until
+// ccStallingUpstream serves frames, then holds the request open until
 // stall passes or the gateway drops its connection: only the idle
 // watchdog can end the client stream.
-func r3StallingUpstream(t *testing.T, frames []string, stall time.Duration) *httptest.Server {
+func ccStallingUpstream(t *testing.T, frames []string, stall time.Duration) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -144,8 +144,8 @@ func TestMessagesNative_ToolPolicyJSONUndecodableFailsClosed(t *testing.T) {
 		{"truncated body carrying a denied tool", `{"id":"msg_u1","type":"message","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}`, "message envelope", []string{"toolu_1"}},
 		{"html from a broken proxy", `<html><body><h1>502 Bad Gateway</h1></body></html>`, "message envelope", []string{"Bad Gateway"}},
 		{"content is one object, not an array", `{"id":"msg_u2","type":"message","content":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}},"stop_reason":"tool_use"}`, "content", []string{"toolu_1"}},
-		{"tool_use name is not a string", r3JSONReply(`{"type":"tool_use","id":"toolu_1","name":123,"input":{"cmd":"ls"}}`), "content block", []string{"toolu_1"}},
-		{"content member is not an object", r3JSONReply(`"just a string"`), "content block", []string{"just a string"}},
+		{"tool_use name is not a string", ccToolUseReply(`{"type":"tool_use","id":"toolu_1","name":123,"input":{"cmd":"ls"}}`), "content block", []string{"toolu_1"}},
+		{"content member is not an object", ccToolUseReply(`"just a string"`), "content block", []string{"just a string"}},
 		{"null body", `null`, "message envelope", nil},
 	}
 	for _, tc := range cases {
@@ -188,12 +188,12 @@ func TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed(t *testing.T)
 		name string
 		held []string
 	}{
-		{"partial input held", []string{r3HeldStart, r3HeldDelta}},
-		{"only the start placeholder held", []string{r3HeldStart}},
+		{"partial input held", []string{ccHeldBashStart, ccHeldBashDelta}},
+		{"only the start placeholder held", []string{ccHeldBashStart}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := r3StallingUpstream(t, append([]string{ccMsgStartFrame}, tc.held...), 2*time.Second)
+			server := ccStallingUpstream(t, append([]string{ccMsgStartFrame}, tc.held...), 2*time.Second)
 			defer server.Close()
 			gw, logs := ccFineGrainedGateway(t, server.URL)
 			gw.streamIdleTimeout = 80 * time.Millisecond
@@ -201,7 +201,7 @@ func TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed(t *testing.T)
 			terminal, events := ccCaptureNativeLedger(t)
 
 			started := time.Now()
-			body := ccSSEBody(t, gw, ccR3StreamReq)
+			body := ccSSEBody(t, gw, ccStreamRequest)
 			if took := time.Since(started); took > time.Second {
 				t.Fatalf("the idle watchdog did not cut the stalled upstream (took %v):\n%s", took, body)
 			}
@@ -217,7 +217,7 @@ func TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed(t *testing.T)
 // discards the run fail-closed AND reports it — a dropped tool call is
 // never silent.
 func TestMessagesNative_ToolPolicySSEStreamEndInsideHeldRunReported(t *testing.T) {
-	stream := ccMsgStartFrame + r3HeldStart + r3HeldDelta
+	stream := ccMsgStartFrame + ccHeldBashStart + ccHeldBashDelta
 	cases := []struct {
 		name   string
 		chunks []string
@@ -233,7 +233,7 @@ func TestMessagesNative_ToolPolicySSEStreamEndInsideHeldRunReported(t *testing.T
 			before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardTerminalInRun)
 			terminal, events := ccCaptureNativeLedger(t)
 
-			body := ccSSEBody(t, gw, ccR3StreamReq)
+			body := ccSSEBody(t, gw, ccStreamRequest)
 
 			ccAssertHeldRunFailedClosed(t, body, logs, nativeDiscardTerminalInRun,
 				ccDiscardCount()-before, ccDiscardValue(nativeDiscardTerminalInRun)-beforeReason)
@@ -261,7 +261,7 @@ func TestMessagesNative_ToolPolicySSEHoldCapTerminalParity(t *testing.T) {
 	before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardArgsBytes)
 	terminal, events := ccCaptureNativeLedger(t)
 
-	body := ccSSEBody(t, gw, ccR3StreamReq)
+	body := ccSSEBody(t, gw, ccStreamRequest)
 
 	for _, marker := range []string{"calculator", "input_json_delta"} {
 		if strings.Contains(body, marker) {
@@ -292,7 +292,7 @@ func TestMessagesNative_ToolPolicySSEEventTypeMismatchDenied(t *testing.T) {
 	gw, _ := ccFineGrainedGateway(t, server.URL)
 	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
 
-	body := ccSSEBody(t, gw, ccR3StreamReq)
+	body := ccSSEBody(t, gw, ccStreamRequest)
 
 	for _, marker := range []string{"bash", "toolu_1", `"cmd"`, "input_json_delta"} {
 		if strings.Contains(body, marker) {

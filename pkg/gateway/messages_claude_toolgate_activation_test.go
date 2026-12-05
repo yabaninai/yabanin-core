@@ -116,7 +116,7 @@ func TestMessagesNative_ToolPolicySSEOverflowNumberDoesNotHideDeclaration(t *tes
 	gw := nativeMessagesGateway(t, server.URL)
 	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
 
-	body := ccSSEBody(t, gw, ccR3StreamReq)
+	body := ccSSEBody(t, gw, ccStreamRequest)
 
 	for _, marker := range []string{"bash", "toolu_1", "OVERFLOW-BYPASS", "input_json_delta"} {
 		if strings.Contains(body, marker) {

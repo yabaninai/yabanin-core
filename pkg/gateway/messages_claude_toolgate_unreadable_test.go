@@ -1,9 +1,10 @@
 package cli
 
-// Native tool gate residual regressions: an unreadable tool_use index ends
-// the stream instead of leaking orphan frames, the removed-index ledger
-// stays bounded like the deny quarantine, and a policy refusal keeps the
-// policy envelope that an undecodable upstream reply no longer borrows.
+// Unreadable-index and bounded-ledger regressions of the native tool
+// gate: an unreadable tool_use index ends the stream instead of leaking
+// orphan frames, the removed-index ledger stays bounded like the deny
+// quarantine, and a policy refusal keeps the policy envelope that an
+// undecodable upstream reply does not borrow.
 
 import (
 	"context"
@@ -121,7 +122,7 @@ func TestMessagesNative_ToolPolicySSEUnreadableIndexClosesStream(t *testing.T) {
 	defer server.Close()
 	gw, _ := ccFineGrainedGateway(t, server.URL)
 
-	body := ccSSEBody(t, gw, ccR3StreamReq)
+	body := ccSSEBody(t, gw, ccStreamRequest)
 
 	if strings.Contains(body, "ORPHAN-MARKER") || strings.Contains(body, "input_json_delta") {
 		t.Fatalf("no frame of the unreadable declaration may reach the client:\n%s", body)
@@ -221,7 +222,7 @@ func TestMessagesNative_ToolGateReaderRemovedIndexBounded(t *testing.T) {
 func TestMessagesNative_ToolPolicyRefusalKeepsPolicyEnvelope(t *testing.T) {
 	ccFailNativeRemarshal(t)
 	terminal, _ := ccCaptureNativeLedger(t)
-	const reply = `{"id":"msg_r4","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
+	const reply = `{"id":"msg_refused","type":"message","role":"assistant","model":"claude-upstream","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
 	const blocked = "response blocked by organization policy"
 	rec, _ := ccPostNativeJSON(t, reply, denyTool("bash"))
 	body := rec.Body.String()

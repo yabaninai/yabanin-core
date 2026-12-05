@@ -119,7 +119,7 @@ func TestMessagesNative_ToolPolicySSEDenialOutlivesNonTerminalFrame(t *testing.T
 			gw := nativeMessagesGateway(t, server.URL)
 			gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
 
-			body := ccSSEBody(t, gw, ccR3StreamReq)
+			body := ccSSEBody(t, gw, ccStreamRequest)
 
 			ccAssertDenialHeld(t, body, tc.name)
 			frames := ccNativeFrames(t, body)
@@ -181,7 +181,7 @@ func TestMessagesNative_ToolPolicySSERealTerminalDeliversNothingAfter(t *testing
 	gw := nativeMessagesGateway(t, server.URL)
 	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
 
-	body := ccSSEBody(t, gw, ccR3StreamReq)
+	body := ccSSEBody(t, gw, ccStreamRequest)
 
 	for _, marker := range []string{"bash", "toolu_1", "input_json_delta", "AFTER-TERMINAL"} {
 		if strings.Contains(body, marker) {
@@ -221,7 +221,7 @@ func TestMessagesNative_ToolPolicySSEOrgIsolated(t *testing.T) {
 	gw.toolPolicies = toolpolicy.NewEngine(&orgLoader{byOrg: map[string][]toolpolicy.Policy{"org-1": {denyTool("bash")}}}, time.Minute)
 	post := func(org string) string {
 		gw.auth = NewAuthMiddleware(config.Gateway{AuthMode: "strict", APIKey: "test-key"}, newTestResolver(org, nil))
-		return ccSSEBody(t, gw, ccR3StreamReq)
+		return ccSSEBody(t, gw, ccStreamRequest)
 	}
 
 	if scoped := post("org-1"); strings.Contains(scoped, "bash") || strings.Contains(scoped, "toolu_1") {

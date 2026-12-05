@@ -1,6 +1,6 @@
 package cli
 
-// TOOL-02 native-surface controls (CP-C02-02): the SSE enforcement twin of
+// TOOL-02 native-surface controls: the SSE enforcement twin of
 // TestMessagesNative_ToolPolicyEnforced plus the edge-case contract — args
 // guard, all-denied stop repair, byte-identical passthrough when the policy
 // does not apply, malformed/truncated streams failing closed, unknown
@@ -639,7 +639,7 @@ func TestMessagesNative_ToolPolicyOrgIsolated(t *testing.T) {
 	}
 }
 
-// ---- review regressions (CP-C02-02 rework) ----
+// ---- wire-shape and protocol-edge controls ----
 
 // ccRawSSEUpstream serves raw byte chunks verbatim (frame shapes, terminal
 // styles and cut positions are under the test's control), flushing each.
@@ -1275,7 +1275,7 @@ func TestMessagesNative_ToolPolicySSENamelessStopRepair(t *testing.T) {
 	}
 }
 
-// ---- discard visibility and bounded-hold caps (B1 rework) ----
+// ---- discard visibility and bounded-hold caps ----
 
 // ccLogCapture records every record its logger emits as level, message
 // and string attributes.
@@ -1600,7 +1600,7 @@ func TestMessagesNative_ToolGateReaderSubjectAddressing(t *testing.T) {
 	}
 }
 
-// ---- B1 regression: token-granular tool input ----
+// ---- token-granular tool input ----
 
 // ccFineGrainedFrames renders one Claude Code Write call whose input
 // arrives in n token-granular input_json_delta frames at wire index. It
@@ -1708,16 +1708,16 @@ func ccAssertFineGrainedDelivered(t *testing.T, body, args string, deltas int, w
 	}
 }
 
-// TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered is the B1
-// regression. Anthropic streams tool input token-granular, so a
-// legitimate Claude Code Write arrives as thousands of tiny
-// input_json_delta frames; under an active deny policy the allowed run is
-// held frame by frame and must be delivered whole and intact however many
-// deltas it takes. The former 4096-frame hold cap discarded this run
-// mid-stream: the call vanished and the finish rewrote to end_turn with
-// no log line and no metric.
+// TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered pins the
+// hold against real tool input: Anthropic streams tool input
+// token-granular, so a legitimate Claude Code Write arrives as thousands
+// of tiny input_json_delta frames. Under an active deny policy the
+// allowed run is held frame by frame and must be delivered whole and
+// intact however many deltas it takes — byte-identically when nothing was
+// removed, and at its shifted index after a denied call — with no discard
+// reported.
 func TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered(t *testing.T) {
-	const deltas = 6000 // past the former 4096-frame cap; ~15 KiB of arguments
+	const deltas = 6000 // ~15 KiB of arguments in token-sized fragments
 	const request = `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`
 
 	t.Run("unrelated deny row keeps byte identity", func(t *testing.T) {
@@ -1755,7 +1755,7 @@ func TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered(t *testing.T)
 	})
 }
 
-// ---- JSON surface: fail closed on a filter re-encode failure (F1) ----
+// ---- JSON surface: fail closed on a filter re-encode failure ----
 
 // ccRemarshalFailureMsg is the gate's Error line when a removal could not
 // be re-encoded.
@@ -1818,8 +1818,8 @@ func ccAssertRemarshalFailureLogged(t *testing.T, logs *ccLogCapture, tools stri
 	}
 }
 
-// TestMessagesNative_ToolPolicyJSONFilterFailsClosed pins F1: once the
-// filter removed a block, a re-encode failure must never release the
+// TestMessagesNative_ToolPolicyJSONFilterFailsClosed pins the rule: once
+// the filter removed a block, a re-encode failure must never release the
 // original body — it still carries the removed block. The response fails
 // closed with the policy-deny envelope and the ledger records a failed
 // request. With nothing removed the gate never re-encodes, so the same
