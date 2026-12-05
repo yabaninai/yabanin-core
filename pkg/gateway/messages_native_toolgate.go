@@ -352,13 +352,16 @@ type nativeToolGateReader struct {
 	removedIdx []int
 	hold       *nativeToolRun
 	// pendingDeny quarantines the wire indices of decided-deny runs until
-	// their content_block_stop arrives (or the response protocol ends):
-	// their deltas and stops swallow without buffering, and a re-declared
-	// index cannot resurrect a decided denial. An upstream that never
-	// stops the runs it declares would grow it without limit, so it holds
-	// at most quarantineMax live indices; a denial past the cap ends the
-	// stream fail-closed. quarantineMax is the shared per-stream tracking
-	// bound of the quarantine and of removedIdx.
+	// their content_block_stop arrives: their deltas and stops swallow
+	// without buffering, and a re-declared index cannot resurrect a
+	// decided denial. It is never cleared before the stream ends — an
+	// event the gate alone read as the response's end would otherwise
+	// release a decided denial's later frames into a stream the relay is
+	// still delivering. An upstream that never stops the runs it declares
+	// would grow it without limit, so it holds at most quarantineMax live
+	// indices; a denial past the cap ends the stream fail-closed.
+	// quarantineMax is the shared per-stream tracking bound of the
+	// quarantine and of removedIdx.
 	pendingDeny   map[int]bool
 	quarantineMax int
 	removedCnt    int // tool_use blocks removed (denied or discarded)
@@ -529,21 +532,26 @@ func (g *nativeToolGateReader) route(frame []byte) {
 	g.gateFrame(frame, nativeRoutedName(ev), []byte(ev.Data))
 }
 
-// nativeProtocolEvents are the event names the gate routes by name.
-var nativeProtocolEvents = map[string]bool{
+// nativePayloadRoutedEvents are the protocol events the gate routes by
+// the payload's type member. The events that end a response
+// (message_stop, error) are deliberately absent: see nativeRoutedName.
+var nativePayloadRoutedEvents = map[string]bool{
 	"content_block_start": true, "content_block_delta": true, "content_block_stop": true,
-	"message_delta": true, "message_stop": true, "error": true,
+	"message_delta": true,
 }
 
-// nativeRoutedName resolves the name a frame is gated under: the
-// payload's type member when it names a protocol event, else the event
-// field with the payload type fallback (nativeEventName). A frame whose
-// event line and payload type disagree is gated by the MORE executable
-// reading — a client dispatching on the payload type would execute a
-// tool_use the event line calls a ping, so the denial must see it.
+// nativeRoutedName resolves the name a frame is gated under. A frame
+// whose event line and payload type disagree is gated by the MORE
+// executable reading — a client dispatching on the payload type would
+// execute a tool_use the event line calls a ping, so the denial must see
+// it. The response's end events are the exception: they are classified
+// exactly as the relay classifies them (nativeEventName, the event field
+// first), because only those end the relay's drain. A frame the gate
+// alone read as the end would settle the gate for a stream the relay
+// keeps delivering.
 func nativeRoutedName(ev apiformat.SSEEvent) string {
 	payloadType := nativePayloadType([]byte(ev.Data))
-	if nativeProtocolEvents[payloadType] {
+	if nativePayloadRoutedEvents[payloadType] {
 		return payloadType
 	}
 	return nativeEventName(ev)
@@ -702,13 +710,13 @@ func (g *nativeToolGateReader) passthroughFrame(frame []byte, payload []byte) {
 	g.emitShifted(frame, payload)
 }
 
-// endProtocolFrame closes the response protocol (message_stop, error):
-// an unresolved run resolves fail-closed and the deny quarantine clears —
-// after a terminal there is no run left to swallow, so a hostile re-use
-// of a decided index cannot extend the denial past the response.
+// endProtocolFrame forwards a frame that ends the response for the relay
+// (message_stop, error): an unresolved run resolves fail-closed. The deny
+// quarantine stays in place — it is bounded, lives with the stream and is
+// freed when the stream ends — so no frame of a decided-deny run can
+// surface after this one.
 func (g *nativeToolGateReader) endProtocolFrame(frame []byte, payload []byte) {
 	g.discardHold(nativeDiscardTerminalInRun)
-	g.pendingDeny = nil
 	g.emitShifted(frame, payload)
 }
 
@@ -1068,12 +1076,17 @@ func (g *nativeToolGateReader) emitShifted(frame []byte, payload []byte) {
 func (g *nativeToolGateReader) forward(frame []byte) { g.out = append(g.out, frame...) }
 
 // parseNativeSSEFrame splits one complete frame into the apiformat.SSEEvent
-// view the relay's parser would produce: the event field and the data
-// lines joined with LF. Record splitting and content stripping share the
+// view the relay's parser produces: the event field and the data lines
+// joined with LF. Record splitting and content stripping share the
 // package's terminator rules, so LF, CRLF and lone-CR frames decode
-// identically. The joined payload grows by amortized append: a frame may
-// carry the whole frame bound in tiny data lines, and a per-line string
-// concatenation would copy the accumulated payload again for each.
+// identically, and a field value loses exactly one leading space like
+// the relay's parser strips it — never more. An event name the relay
+// would not match ("message_stop " with a trailing space) must not match
+// here either: the relay keeps draining that stream, so the gate must
+// not treat the frame as its end. The joined payload grows by amortized
+// append: a frame may carry the whole frame bound in tiny data lines,
+// and a per-line string concatenation would copy the accumulated payload
+// again for each.
 func parseNativeSSEFrame(frame []byte) (apiformat.SSEEvent, bool) {
 	var ev apiformat.SSEEvent
 	var data []byte
@@ -1090,7 +1103,7 @@ func parseNativeSSEFrame(frame []byte) (apiformat.SSEEvent, bool) {
 			continue
 		}
 		if name, ok := bytes.CutPrefix(content, []byte("event:")); ok {
-			ev.Event = string(bytes.TrimSpace(name))
+			ev.Event = string(bytes.TrimPrefix(name, []byte(" ")))
 		}
 	}
 	ev.Data = string(data)
