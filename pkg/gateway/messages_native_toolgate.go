@@ -236,21 +236,22 @@ func nativeDeniedWarn(l *slog.Logger, orgID string, denied []string) {
 }
 
 // filterNativeBlocks applies the policy to every content block: denied
-// tool_use blocks drop (counted per tool), everything else passes. keptTools
+// tool_use blocks drop (counted under the deciding row's pattern or a
+// fixed bucket, never the wire name), everything else passes. keptTools
 // reports whether a tool_use block survived — the stop_reason rewrite must
 // not strand a loop that still has a live call. An error names a block the
 // gate could not read: the caller withholds the whole reply.
 func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string, blocks []json.RawMessage) (kept []json.RawMessage, denied []string, keptTools bool, err error) {
 	kept = make([]json.RawMessage, 0, len(blocks))
 	for _, raw := range blocks {
-		drop, name, isTool, err := gw.nativeBlockAllowed(ctx, orgID, subject, raw)
+		drop, name, label, isTool, err := gw.nativeBlockAllowed(ctx, orgID, subject, raw)
 		if err != nil {
 			return nil, denied, false, err
 		}
 		if drop {
 			if name != "" {
 				denied = append(denied, name)
-				metrics.ToolPolicyDeniedTotal.WithLabelValues(orgID, name).Inc()
+				metrics.ToolPolicyDeniedTotal.WithLabelValues(orgID, label).Inc()
 			}
 			continue
 		}
@@ -266,32 +267,34 @@ func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string
 // the deny decision and the declared-args guard under the same
 // server="*" addressing as the chat surface. A block that does not decode
 // is an error, never a pass: a tool_use whose name or input the gate
-// cannot read cannot be proven allowed.
-func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string, raw json.RawMessage) (drop bool, name string, isTool bool, err error) {
+// cannot read cannot be proven allowed. label is the per-tool counter
+// label of a refusal (nativeDecidedLabel); it is empty when nothing is
+// refused.
+func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string, raw json.RawMessage) (drop bool, name, label string, isTool bool, err error) {
 	var block nativeBlockHead
 	if err := json.Unmarshal(raw, &block); err != nil {
-		return false, "", false, &nativeDecodeError{member: "content block", err: err}
+		return false, "", "", false, &nativeDecodeError{member: "content block", err: err}
 	}
 	if nativeAmbiguous(raw, "type", "name", "input") {
-		return false, "", false, &nativeDecodeError{member: "content block", err: errAmbiguousNativeMember}
+		return false, "", "", false, &nativeDecodeError{member: "content block", err: errAmbiguousNativeMember}
 	}
 	if block.Type != "tool_use" {
-		return false, "", false, nil
+		return false, "", "", false, nil
 	}
 	if block.Name == "" {
-		return true, "", true, nil
+		return true, "", "", true, nil
 	}
 	if d := gw.toolPolicies.Decide(ctx, orgID, subject, block.Name); d.Action == toolpolicy.ActionDeny {
-		return true, block.Name, true, nil
+		return true, block.Name, nativeDecidedLabel(d.Matched), true, nil
 	}
 	args := block.Input
 	if len(args) == 0 {
 		args = emptyNativeInput
 	}
 	if rep := gw.toolPolicies.GuardDeclaredArgs(ctx, orgID, subject, block.Name, args); rep.Denied {
-		return true, block.Name, true, nil
+		return true, block.Name, nativeLabelArgsGuard, true, nil
 	}
-	return false, block.Name, true, nil
+	return false, block.Name, "", true, nil
 }
 
 // nativeBlockHead is the policy-visible shape of one content block.
@@ -701,9 +704,9 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 
 // dropUnreadableToolUse fails closed on an undecodable frame whose
 // payload still declares a tool_use (a "tool_use" string value the scan
-// decoded — an unreadable name is cut to a bounded label, since no
-// policy row matched it): the frame drops as a nameless-or-named
-// refusal, and a readable index enters the quarantine so the
+// decoded — an unreadable name reaches the Warn line cut to a bounded
+// label, and counts under one fixed bucket since no policy row matched
+// it): the frame drops as a nameless-or-named refusal, and a readable index enters the quarantine so the
 // declaration's trailing deltas and stops swallow too. An index the gate
 // cannot read cannot be quarantined and nothing could tell that
 // declaration's trailing frames from another block's, so the stream ends
@@ -718,7 +721,7 @@ func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 	name := nativeNameLabel(nativeUnreadableName(payload))
 	g.log.Warn("native tool gate dropped an unreadable tool_use declaration",
 		"org", g.orgID, "tool", name, "index", idx, "index_readable", readable)
-	g.countDenied(name)
+	g.countDenied(nativeLabelUnreadable)
 	if !readable {
 		g.latchStreamEnd(nativeEndUnreadableIndex, "tool", name)
 		return true
@@ -907,11 +910,11 @@ func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 		return
 	}
 	if d := g.engine.Decide(g.ctx, g.orgID, g.subject, doc.Block.Name); d.Action == toolpolicy.ActionDeny {
-		g.denyRun(*doc.Index, doc.Block.Name)
+		g.denyRun(*doc.Index, nativeDecidedLabel(d.Matched))
 		return
 	}
 	if g.startInputDenied(&doc.Block) {
-		g.denyRun(*doc.Index, doc.Block.Name)
+		g.denyRun(*doc.Index, nativeLabelArgsGuard)
 		return
 	}
 	g.hold = &nativeToolRun{rawIdx: *doc.Index, name: doc.Block.Name, frames: [][]byte{frame}, framesLen: len(frame), startInput: doc.Block.Input}
@@ -1058,7 +1061,7 @@ func (g *nativeToolGateReader) resolveHold() {
 		args = emptyNativeInput
 	}
 	if rep := g.engine.GuardDeclaredArgs(g.ctx, g.orgID, g.subject, run.name, args); rep.Denied {
-		g.denyRun(run.rawIdx, run.name)
+		g.denyRun(run.rawIdx, nativeLabelArgsGuard)
 		return
 	}
 	g.keptCnt++
@@ -1111,13 +1114,14 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 
 // denyRun drops a tool_use block at wire index rawIdx: the index enters
 // the deny quarantine (its trailing deltas and stops swallow), the removal
-// counts immediately (blocks after it shift down), and a named denial
-// counts per tool. Nameless declarations fail closed without a metric
-// label (chat parity). The quarantine is consulted first: an upstream
+// counts immediately (blocks after it shift down), and a refusal counts
+// under label, which is always a configured pattern or a fixed bucket —
+// never the wire name. An empty label (nameless declaration, discarded
+// hold) counts nothing (chat parity). The quarantine is consulted first: an upstream
 // that never stops the runs it denies fills both structures in step and
 // reports the live quarantine.
-func (g *nativeToolGateReader) denyRun(rawIdx int, name string) {
-	g.countDenied(name)
+func (g *nativeToolGateReader) denyRun(rawIdx int, label string) {
+	g.countDenied(label)
 	g.quarantine(rawIdx)
 	g.removeRun(rawIdx)
 }
@@ -1141,13 +1145,14 @@ func (g *nativeToolGateReader) indexRemoved(rawIdx int) bool {
 	return at < len(g.removedIdx) && g.removedIdx[at] == rawIdx
 }
 
-// countDenied counts a named refusal per tool; a nameless declaration
-// carries no metric label (chat parity).
-func (g *nativeToolGateReader) countDenied(name string) {
-	if name == "" {
+// countDenied counts a refusal under its counter label, which only
+// nativeDecidedLabel or the fixed buckets supply; an empty label (a
+// nameless declaration) counts nothing (chat parity).
+func (g *nativeToolGateReader) countDenied(label string) {
+	if label == "" {
 		return
 	}
-	metrics.ToolPolicyDeniedTotal.WithLabelValues(g.orgID, name).Inc()
+	metrics.ToolPolicyDeniedTotal.WithLabelValues(g.orgID, label).Inc()
 }
 
 // noteRemovedIndex keeps the removed wire indices ascending (a
@@ -1261,12 +1266,11 @@ const nativeNameLabelBound = 64
 // distinct from a real name of the kept length.
 const nativeNameLabelCut = "..."
 
-// nativeNameLabel bounds a wire-declared tool name for a log attribute
-// or a metric label: at most nativeNameLabelBound bytes of the name
-// (never splitting a rune) followed by nativeNameLabelCut when it was
-// cut. The per-tool counter keeps a child per distinct label forever,
-// and a name from a payload the gate could not decode matches no policy
-// row that would bound it.
+// nativeNameLabel bounds a wire-declared tool name for a log attribute:
+// at most nativeNameLabelBound bytes of the name (never splitting a rune)
+// followed by nativeNameLabelCut when it was cut. Only logs take it: the
+// per-tool counter keeps a child per distinct label forever, so it takes
+// a configured pattern or a fixed bucket instead.
 func nativeNameLabel(name string) string {
 	if len(name) <= nativeNameLabelBound {
 		return name
@@ -1276,6 +1280,30 @@ func nativeNameLabel(name string) string {
 		cut--
 	}
 	return name[:cut] + nativeNameLabelCut
+}
+
+// Per-tool counter labels of a native refusal that no deny row's pattern
+// labels. The counter keeps a child per distinct label for the life of
+// the process and a tool name is wire bytes, so a name no configured row
+// bounds never becomes a label.
+const (
+	// nativeLabelUnreadable: a declaration the gate could not read, so no
+	// row could match its name.
+	nativeLabelUnreadable = "unreadable_tool_use"
+	// nativeLabelArgsGuard: the declared-args guard refused; its verdict
+	// names no policy row.
+	nativeLabelArgsGuard = "declared_args_guard"
+)
+
+// nativeDecidedLabel is the counter label of a decided denial: the
+// pattern of the row that denied the call, which the org's configured
+// rows bound (an exact pattern is the tool's own name). A decision that
+// names no pattern falls to the unreadable bucket rather than the wire.
+func nativeDecidedLabel(matched string) string {
+	if matched == "" {
+		return nativeLabelUnreadable
+	}
+	return matched
 }
 
 // emitShifted forwards a frame, renumbering its content_block index past

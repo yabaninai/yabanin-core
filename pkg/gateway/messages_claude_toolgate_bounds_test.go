@@ -2,11 +2,14 @@ package cli
 
 // Bookkeeping limits of the stream tool gate: what the request context's
 // own deadline does to a held run, how many times one frame removes a
-// content block index, and how much of an upstream-declared tool name
-// leaves the gate in a log attribute or a metric label.
+// content block index, how much of an upstream-declared tool name leaves
+// the gate in a log attribute, and which labels the per-tool denial
+// counter may take.
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -101,9 +104,9 @@ func TestMessagesNative_ToolGateNameLabel(t *testing.T) {
 	}
 }
 
-// ccDeniedToolLabels returns every tool label the per-tool denial
-// counter holds.
-func ccDeniedToolLabels(t *testing.T) []string {
+// ccDeniedToolLabels returns the tool label of every per-tool denial
+// counter series of org.
+func ccDeniedToolLabels(t *testing.T, org string) []string {
 	t.Helper()
 	var labels []string
 	ch := make(chan prometheus.Metric)
@@ -116,23 +119,138 @@ func ccDeniedToolLabels(t *testing.T) []string {
 		if err := metric.Write(&m); err != nil {
 			t.Fatalf("read a denied-counter metric: %v", err)
 		}
+		var orgID, tool string
 		for _, label := range m.Label {
-			if label.GetName() == "tool" {
-				labels = append(labels, label.GetValue())
+			switch label.GetName() {
+			case "org_id":
+				orgID = label.GetValue()
+			case "tool":
+				tool = label.GetValue()
 			}
+		}
+		if orgID == org {
+			labels = append(labels, tool)
 		}
 	}
 	return labels
 }
 
-// TestMessagesNative_ToolGateReaderUnreadableNameLabelBounded pins the
-// only wire-origin name no policy row bounds: an unreadable declaration's
-// tool name reaches the per-tool counter and the Warn line cut to the
-// label bound.
+// ccAssertSeriesBound pins what a refusal added to the per-tool denial
+// counter: no series beyond want (the registry is compared before and
+// after), so a wire-derived name never labels one.
+func ccAssertSeriesBound(t *testing.T, before, after []string, want string) {
+	t.Helper()
+	var added []string
+	for _, label := range after {
+		known := false
+		for _, old := range before {
+			known = known || old == label
+		}
+		if !known {
+			added = append(added, label)
+		}
+	}
+	for _, label := range added {
+		if label != want {
+			t.Fatalf("a wire-derived name must not become a counter label; new series %q besides %q", added, want)
+		}
+	}
+}
+
+// TestMessagesNative_ToolGateDeniedLabelDomain pins the per-tool denial
+// counter's label domain on both surfaces (the stream gate and the
+// buffered filter): a decided denial is labelled by its row's pattern, a
+// refusal that no row's pattern labels by one fixed bucket, and a wire
+// name never labels a series. Each case reads the registry before and
+// after its gate, so the bound is observed.
+func TestMessagesNative_ToolGateDeniedLabelDomain(t *testing.T) {
+	const org = "org-1"
+	run := func(idx int, name, partial string) string {
+		return ccFrame("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":"toolu_%d","name":%q,"input":{}}}`, idx, idx, name)) +
+			ccFrame("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":%q}}`, idx, partial)) +
+			ccFrame("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, idx))
+	}
+	declared := func(idx int, name string) string {
+		return ccFrame("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d.0,"content_block":{"type":"tool_use","id":"toolu_%d","name":%q}}`, idx, idx, name))
+	}
+	blocks := func(names []string, input string) (out []json.RawMessage) {
+		for i, name := range names {
+			out = append(out, json.RawMessage(fmt.Sprintf(`{"type":"tool_use","id":"toolu_%d","name":%q,"input":%s}`, i, name, input)))
+		}
+		return out
+	}
+	overStream := func(t *testing.T, policy toolpolicy.Policy, frames string) {
+		g, _ := ccGateWithLog(ccMsgStartFrame+frames+ccDeltaFrame+ccStopFrame, policy)
+		if _, err := io.ReadAll(g); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+	}
+	overReply := func(t *testing.T, policy toolpolicy.Policy, blocks []json.RawMessage) {
+		kept, _, _, err := gateWith(policy).filterNativeBlocks(context.Background(), org, "a", blocks)
+		if err != nil || len(kept) != 0 {
+			t.Fatalf("every block must be refused: kept %d, err %v", len(kept), err)
+		}
+	}
+	bound := func(t *testing.T, want string, refuse func(t *testing.T)) float64 {
+		t.Helper()
+		valueBefore := ccDeniedValue(want)
+		before := ccDeniedToolLabels(t, org)
+		refuse(t)
+		ccAssertSeriesBound(t, before, ccDeniedToolLabels(t, org), want)
+		return ccDeniedValue(want) - valueBefore
+	}
+	names := []string{"synthetic-alpha", "synthetic-beta", "synthetic-gamma"}
+	var unreadable string
+	for i, name := range names {
+		unreadable += declared(i, name)
+	}
+	var wildcard string
+	for i, name := range names {
+		wildcard += run(i, name, `{"k":"v"}`)
+	}
+
+	cases := []struct {
+		name   string
+		want   string
+		count  float64
+		refuse func(t *testing.T)
+	}{
+		{"unreadable declarations share one bucket", nativeLabelUnreadable, 3, func(t *testing.T) {
+			overStream(t, denyTool("bash"), unreadable)
+		}},
+		{"wildcard deny row labels by its pattern, stream", "synthetic-*", 3, func(t *testing.T) {
+			overStream(t, denyTool("synthetic-*"), wildcard)
+		}},
+		{"wildcard deny row labels by its pattern, buffered reply", "synthetic-*", 3, func(t *testing.T) {
+			overReply(t, denyTool("synthetic-*"), blocks(names, `{}`))
+		}},
+		{"declared-args guard labels one bucket, stream", nativeLabelArgsGuard, 1, func(t *testing.T) {
+			overStream(t, sseArgsDenyRow("calculator", "SECRET-TOKEN"), run(0, "calculator", `{"expr":"SECRET-TOKEN"}`))
+		}},
+		{"declared-args guard labels one bucket, buffered reply", nativeLabelArgsGuard, 1, func(t *testing.T) {
+			overReply(t, sseArgsDenyRow("calculator", "SECRET-TOKEN"), blocks([]string{"calculator"}, `{"expr":"SECRET-TOKEN"}`))
+		}},
+		{"exact deny row control keeps the tool's own name", "bash", 1, func(t *testing.T) {
+			overStream(t, denyTool("bash"), run(0, "bash", `{"cmd":"true"}`))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if d := bound(t, tc.want, tc.refuse); d != tc.count {
+				t.Fatalf("the refusals must count %v under %q, got %v", tc.count, tc.want, d)
+			}
+		})
+	}
+}
+
+// TestMessagesNative_ToolGateReaderUnreadableNameLabelBounded pins the two
+// reports of an unreadable declaration: its tool name reaches the Warn
+// line cut to the label bound, and the per-tool counter takes no wire
+// name at all (one fixed bucket).
 func TestMessagesNative_ToolGateReaderUnreadableNameLabelBounded(t *testing.T) {
 	bigName := strings.Repeat("n", 64<<10)
 	want := strings.Repeat("n", nativeNameLabelBound) + nativeNameLabelCut
-	before := ccDeniedValue(want)
+	before := ccDeniedValue(nativeLabelUnreadable)
 	g, logs := ccGateWithLog(ccMsgStartFrame+
 		ccFrame("content_block_start", `{"type":"content_block_start","index":1.0,"content_block":{"type":"tool_use","id":"toolu_1","name":"`+bigName+`"}}`)+
 		ccDeltaFrame+ccStopFrame, denyTool("bash"))
@@ -140,12 +258,12 @@ func TestMessagesNative_ToolGateReaderUnreadableNameLabelBounded(t *testing.T) {
 	if _, err := io.ReadAll(g); err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if d := ccDeniedValue(want) - before; d != 1 {
-		t.Fatalf("the refusal must count exactly once under the bounded label, got %v", d)
+	if d := ccDeniedValue(nativeLabelUnreadable) - before; d != 1 {
+		t.Fatalf("the refusal must count exactly once under the fixed bucket, got %v", d)
 	}
-	for _, label := range ccDeniedToolLabels(t) {
-		if len(label) > nativeNameLabelBound+len(nativeNameLabelCut) {
-			t.Fatalf("no denial counter label may exceed the label bound, got %d bytes", len(label))
+	for _, label := range ccDeniedToolLabels(t, "org-1") {
+		if len(label) > nativeNameLabelBound+len(nativeNameLabelCut) || label == want {
+			t.Fatalf("no denial counter label may exceed the label bound or be a name the gate could not read, got %q", label)
 		}
 	}
 	warns := logs.lines("native tool gate dropped an unreadable tool_use declaration")
