@@ -69,7 +69,12 @@ func isBlank(c byte) bool {
 // plainScalarEndsAt reports whether the character at index i of line ends
 // the plain scalar it belongs to: a flow indicator does, and so does a ':'
 // followed by a blank or the end of the line (`x: y`); `x:` glued to text
-// (`3:4`) does not.
+// (`3:4`) does not. '?' is deliberately not one of them. The scanner ends a
+// plain scalar at a '?' inside a flow collection too and takes it for the key
+// indicator, so a flow collection with plain text glued to '?' does not
+// parse and the guard never reads it. In a document that does parse, plain
+// text glued to '?' belongs to a block key or to a quoted scalar that spans
+// lines, where the '?' is not a key indicator.
 func plainScalarEndsAt(line string, i int) bool {
 	if strings.ContainsRune(",[]{}", rune(line[i])) {
 		return true
@@ -110,11 +115,17 @@ func skipQuoted(line string, i int) int {
 }
 
 // commentStart returns the index of the '#' that opens a comment in line, or
-// -1 when line has none, reading line as the scanner does. A '#' opens a
-// comment where a token starts or after a blank, so `?#` and `,#` are
-// comments as well. A quote opens a quoted scalar only where a token starts:
-// inside a plain scalar (`it's`, `say "hi`) it is plain text, and nothing
-// inside a quoted scalar opens a comment.
+// -1 when line has none. A '#' opens a comment where a token starts or after
+// a blank: after a flow indicator (`?#`, `,#`) and glued to the closing
+// quote of a quoted scalar (`"x"# y`) as well. A quote opens a quoted scalar
+// only where a token starts: inside a plain scalar (`it's`, `say "hi`) it is
+// plain text, and nothing inside a quoted scalar opens a comment.
+//
+// Detection limit: line is read on its own; no quote state is carried over
+// from the line before. In a quoted scalar that spans lines the text of an
+// inner line is read as if it stood between tokens: in `a: {b: "x\ny? # z",
+// \n c}` the `?` of the inner line is taken for a key indicator and the bare
+// entry `c` is not reported.
 func commentStart(line string) int {
 	between := true // whether the character at i starts a token
 	for i := 0; i < len(line); i++ {
@@ -395,6 +406,35 @@ func TestKeylessEntries(t *testing.T) {
 			snippet: "a: {b: \"x? # y\",\n c}",
 			want: []keylessEntry{
 				{Line: 2, Path: ".a", Stray: "c"},
+			},
+		},
+		{
+			name:    "an escaped double quote does not end a double-quoted scalar",
+			snippet: "a: {b: \"x\\\"? # y\",\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Stray: "c"},
+			},
+		},
+		{
+			name:    "two single quotes inside a single-quoted scalar do not end it",
+			snippet: "a: {b: 'it''s? # y',\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Stray: "c"},
+			},
+		},
+		{
+			name:    "a question mark glued to text in a block key is not a key indicator",
+			snippet: `x?# y: {c, d}`,
+			want: []keylessEntry{
+				{Line: 1, Path: ".x?# y", Stray: "c"},
+				{Line: 1, Path: ".x?# y", Stray: "d"},
+			},
+		},
+		{
+			name:    "a question mark glued to a hash inside a quoted scalar spanning lines does not hide a bare entry",
+			snippet: "a: {b: \"x\n y?# z\",\n c}",
+			want: []keylessEntry{
+				{Line: 3, Path: ".a", Stray: "c"},
 			},
 		},
 		{
