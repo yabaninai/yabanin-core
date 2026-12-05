@@ -297,9 +297,9 @@ func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string
 // the deny decision and the declared-args guard under the same
 // server="*" addressing as the chat surface. A block that does not decode
 // is an error, never a pass: a tool_use whose name or input the gate
-// cannot read cannot be proven allowed. label is the per-tool counter
-// label of a refusal (nativeDecidedLabel); it is empty when nothing is
-// refused.
+// cannot read cannot be proven allowed. label is the counter label of a
+// refusal: the deciding row's pattern, a fixed bucket, or the unreadable
+// bucket for a nameless declaration; it is empty when nothing is refused.
 func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string, raw json.RawMessage) (drop bool, name, label string, isTool bool, err error) {
 	var block nativeBlockHead
 	if err := json.Unmarshal(raw, &block); err != nil {
@@ -846,9 +846,10 @@ func nativePayloadIndex(payload []byte) (int, bool) {
 }
 
 // nativeUnreadableName reads a tool_use declaration's name leniently:
-// the typed block decode failed, but a string name still identifies the
-// refused tool for the log. It decides nothing and labels no counter
-// series: the refusal counts under the unreadable bucket.
+// the frame was refused as unreadable or type-ambiguous, but a string
+// name still identifies the refused tool for the log. It decides nothing
+// and labels no counter series: the refusal counts under the unreadable
+// bucket.
 func nativeUnreadableName(payload []byte) string {
 	var doc struct {
 		ContentBlock struct {
