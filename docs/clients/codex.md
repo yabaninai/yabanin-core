@@ -315,8 +315,8 @@ A streamed response that reaches a connected client normally ends with
 exactly one terminal event — `response.completed` or `response.incomplete`
 on success, `response.failed` on failure. This is not unconditional: a
 native stream that ends cleanly before the provider sent a terminal carries
-none, and a client that disconnects can miss the frame. How the terminal is
-produced differs by route. What the client saw and what the ledger settled
+none when its facts commit, and a client that disconnects can miss the
+frame. How the terminal is produced differs by route. What the client saw and what the ledger settled
 are two facts; they do not always agree.
 
 **Reading the ledger columns.** Every ledger cell below names the finisher
@@ -330,8 +330,8 @@ at all when the organization's reservations mode is `off`
 (`pkg/gateway/reservation_gate.go:57-59`, `:233-236`).
 
 **Native route.** The terminal is the provider's own event, relayed as sent.
-The gateway appends nothing after it and stops pulling at the first delivered
-terminal, ignoring trailing bytes (`pkg/gateway/responses_native.go:410-445`,
+The gateway appends nothing after it when the facts commit, and stops
+pulling at the first delivered terminal, ignoring trailing bytes (`pkg/gateway/responses_native.go:410-445`,
 `pkg/gateway/responses_native.go:475-483`). When the request was admitted
 with a live durable store, the provider's success terminal is held back until
 its terminal facts commit (`pkg/gateway/messages_native.go:256-270`,
@@ -409,7 +409,7 @@ the terminator is not held, the terminal reaches the client as soon as
 | --- | --- | --- | --- |
 | Chat `[DONE]` with a finish reason | `response.completed` or `response.incomplete`, after the facts commit when the terminator is held | `request.completed` | `pkg/apiformat/responses_stream.go:252-255`, `:329-363`, `pkg/gateway/stream.go:1663-1672` |
 | Upstream EOF without its terminal, OpenAI-style stream handler: it returns an error and writes no `[DONE]` | `response.failed`, `api_error`, "stream interrupted" | `request.failed`, termination `upstream_error` | `pkg/provider/stream.go:79-99`, `:164-166`, `pkg/gateway/stream.go:1553-1572`, `:1630-1638` |
-| Upstream EOF without its terminal, Anthropic or Bedrock stream handler: both write `[DONE]` themselves and also return an error | terminator held: the `[DONE]` is dropped and `response.failed`, `api_error`, "stream interrupted" is written. Not held: the `[DONE]` becomes `response.completed` and no failure frame follows | `request.failed`, termination `upstream_error`, in both cases | `pkg/provider/stream.go:595-604`, `pkg/provider/bedrock_stream.go:100-110`, `pkg/gateway/stream.go:1158-1160`, `:1561-1570`, `:2039-2050` |
+| Upstream EOF without its terminal, Anthropic or Bedrock stream handler: both write `[DONE]` themselves and also return an error | terminator held: the `[DONE]` is dropped and `response.failed`, `api_error`, "stream interrupted" is written. Not held: the `[DONE]` becomes the success terminal (`response.completed`, or `response.incomplete` after a `length` finish reason) and no failure frame follows | `request.failed`, termination `upstream_error`, in both cases | `pkg/provider/stream.go:595-604`, `pkg/provider/bedrock_stream.go:100-110`, `pkg/gateway/stream.go:1158-1160`, `:1561-1570`, `:2039-2050` |
 | Upstream EOF without a `finishReason`, Vertex stream handler: it writes `[DONE]` and reports success | `response.completed` with no finish reason | `request.completed` | `pkg/provider/vertex_stream.go:75-84`, `pkg/apiformat/responses_stream.go:352-359` |
 | Read failure before the terminator | same frame | `request.failed`, termination `upstream_error` | `pkg/gateway/stream.go:1553-1572`, `:1630-1638` |
 | Idle timeout | `response.failed`, `api_error`, "upstream stream idle timeout" | `request.failed`, termination `idle_timeout` | `pkg/gateway/stream.go:1565-1566`, `:1630-1633` |
@@ -443,7 +443,7 @@ that finisher's event is published and stamped follows the rules under
 Reading the ledger columns. The real-binary cancel scenario is pinned to
 0.167.0 on the translated route
 (`pkg/gateway/responses_codex_real_test.go:760-919`); the native-route
-settlement is covered by gateway fixtures only.
+finisher is covered by gateway fixtures only.
 
 | | Native stream | Translated stream |
 | --- | --- | --- |
@@ -466,8 +466,9 @@ and the event class chooses the consumer handler
 (`services/loggerd/consumer/stream.go:719-721`). The rules below are those
 of the `request.failed` handler, which reads the event's termination and
 usage (`services/loggerd/consumer/stream.go:862-921`). They apply to the
-translated cancel, which selects the `request.failed` finisher. The native cancel
-settles `request.completed` and is covered by the last bullet. These rules
+translated cancel, which selects the `request.failed` finisher. The native
+cancel selects the `request.completed` finisher and is covered by the last
+bullet. These rules
 are read from the consumer source; no fixture reviewed executes the
 consumer for a cancel:
 
@@ -484,8 +485,8 @@ consumer for a cancel:
   log row (`services/loggerd/consumer/stream.go:81-92`,
   `services/loggerd/consumer/stream.go:1007-1023`,
   `services/loggerd/consumer/stream.go:1043-1091`).
-- A native cancel settles as `request.completed` and is accounted with its
-  observed usage and computed cost like any completed request
+- A native cancel selects the `request.completed` finisher and is accounted
+  with its observed usage and computed cost like any completed request
   (`pkg/gateway/responses_native.go:560-569`). With no observed usage there
   is nothing to price.
 
@@ -673,8 +674,8 @@ key.
 
 This section binds what exists to symbols and records the residual. Each
 residual marked *proposal below* has one proposal with its success example,
-two failure cases and an independent oracle. **Undetermined** means the source cannot settle
-the point; the evidence that would is named with it.
+two failure cases and an independent oracle. **Undetermined** means the
+source cannot settle the point; the evidence that would is named with it.
 
 | Area | What exists | Residual |
 | --- | --- | --- |
@@ -740,8 +741,8 @@ to the client, append exactly one gateway-composed `response.failed` and settle
 - **Independent oracle.** The wire, read by a separate HTTP client process
   that counts `event: response.completed`, `response.incomplete` and
   `response.failed` lines; and the durable record for the run, read through
-  a scoped read-only query. `request_logs` rows carry neither the event
-  type nor the termination
+  a scoped read-only query. The consumer's request-log projection sets
+  neither the event type nor the termination
   (`services/loggerd/consumer/event_mapper.go:635-695`); both are in the
   committed terminal event, `request_terminal_facts.event`, keyed by
   invocation id and carrying its organization
