@@ -583,7 +583,9 @@ func nativeRoutedName(ev apiformat.SSEEvent) string {
 // scan counts it as declaring, and the typed block decode does not read it
 // as a block of another type. That is a tool_use block the decode reads,
 // or a payload the gate cannot decode as a block start at all (fail
-// closed). The scan counts any "tool_use" string, so a block of another
+// closed; the start path then separates a readable payload that names no
+// tool_use block, see protocolViolation). The scan counts any "tool_use"
+// string, so a block of another
 // type — a text block reading "tool_use", or a finish whose stop_reason is
 // tool_use — declares nothing here and keeps the path its payload type
 // names, finish repair and discard reason included.
@@ -656,14 +658,17 @@ func (g *nativeToolGateReader) gateFrame(frame []byte, name string, payload []by
 // read is never proven allowed), so its trailing frames swallow too.
 // Past those swallows, a violation forwards only when the scan read the
 // payload through: one it could not read ends the stream
-// (unreadFrameEnds) instead of reaching a lenient client decoder.
+// (unreadFrameEnds) instead of reaching a lenient client decoder. A
+// payload the gate reads member by member that names no tool_use block
+// is no declaration whatever "tool_use" string it carries, so it is
+// never refused as one.
 func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 	if g.quarantinedJunk(payload) {
 		return
 	}
 	held := g.hold != nil // captured before the discard drops the hold; the raw index itself is signed, so it cannot double as an open-flag
 	g.discardHold(nativeDiscardMalformed)
-	if g.dropUnreadableToolUse(payload) {
+	if !nativeReadsNoToolUseBlock(payload) && g.dropUnreadableToolUse(payload) {
 		return // the triggering frame swallows whole with the run it broke
 	}
 	if held {
@@ -683,7 +688,9 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 // declaration's trailing deltas and stops swallow too. An index the gate
 // cannot read cannot be quarantined and nothing could tell that
 // declaration's trailing frames from another block's, so the stream ends
-// instead of letting them surface as orphans.
+// instead of letting them surface as orphans. protocolViolation rules out
+// a readable payload that names no tool_use block first
+// (nativeReadsNoToolUseBlock).
 func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 	if !decodedNativeToolUse(payload) {
 		return false
@@ -700,6 +707,33 @@ func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 	g.removeRun(idx)
 	g.quarantine(idx)
 	return true
+}
+
+// nativeReadsNoToolUseBlock reports whether a payload the typed block
+// decode rejected still reads, member by member, as no tool_use
+// declaration: its members decode, and the content_block type is a string
+// other than "tool_use", or the block or its type is absent. The scan
+// counts any "tool_use" string — a finish whose stop_reason is tool_use
+// declares there — so this is what tells such a frame from a block the
+// gate cannot read: a type it cannot read as a string, or a payload
+// whose members do not decode, stays a declaration (fail closed).
+func nativeReadsNoToolUseBlock(payload []byte) bool {
+	members, ok := nativeMembers(payload)
+	if !ok {
+		return false
+	}
+	if len(members["content_block"]) == 0 {
+		return true
+	}
+	block, ok := nativeMembers(members["content_block"])
+	if !ok {
+		return false
+	}
+	if len(block["type"]) == 0 {
+		return true
+	}
+	var typ string
+	return json.Unmarshal(block["type"], &typ) == nil && typ != "tool_use"
 }
 
 // unreadFrameEnds ends the stream for a payload the scan could not read

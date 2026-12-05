@@ -296,7 +296,10 @@ func TestMessagesNative_ToolGateReaderStartLineDeclarationControls(t *testing.T)
 	})
 
 	t.Run("an undecodable payload ends the stream", func(t *testing.T) {
-		for _, p := range ccUnreadBashStarts() {
+		// The string "tool_use" decoded before the undecodable bytes: the scan stops at it,
+		// so only the typed decode's failure keeps the frame a declaration.
+		const toolUseFirst = `{"type":"message_delta","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"UNREAD-BYPASS","pad":NaN}}}`
+		for _, p := range append(ccUnreadBashStarts(), struct{ name, payload string }{"NaN literal after the type, payload type message_delta", toolUseFirst}) {
 			g, logs := ccGateWithLog(ccUnreadBashStream(ccFrame("content_block_start", p.payload)), denyTool("bash"))
 			before := ccStreamEndValue(reason)
 
@@ -319,5 +322,99 @@ func TestMessagesNative_ToolGateReaderStartLineDeclarationControls(t *testing.T)
 			t.Fatalf("a tool_use block on a start event line must be decided by the gate as one removed run (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
 		}
 		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-before)
+	})
+}
+
+// ccStrayToolUseStartLine are readable start-line frames the typed block
+// decode rejects on a member of the wrong type while the scan still
+// counts a "tool_use" string: a finish whose index cannot be read, which
+// names no block, and a text block reading "tool_use".
+func ccStrayToolUseStartLine() []struct{ name, data string } {
+	return []struct{ name, data string }{
+		{"a finish that names no block", `{"type":"message_delta","index":"zero","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}`},
+		{"a text block reading tool_use", `{"type":"message_delta","index":"zero","content_block":{"type":"text","text":"tool_use"}}`},
+	}
+}
+
+// ccAssertStrayToolUseForwards pins data — a readable start-line frame
+// carrying a stray "tool_use" string — with nothing held or quarantined:
+// it forwards unchanged, counts as no refusal and ends nothing.
+func ccAssertStrayToolUseForwards(t *testing.T, data string) {
+	t.Helper()
+	const reason = "unreadable_tool_use_index"
+	frame := ccFrame("content_block_start", data)
+	g, logs := ccGateWithLog(ccMsgStartFrame+frame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+	before, beforeEnd := ccDiscardCount(), ccStreamEndValue(reason)
+
+	out, err := io.ReadAll(g)
+
+	if err != nil {
+		t.Fatalf("a readable frame that names no tool_use block must not end the stream: %v", err)
+	}
+	if !g.active || g.removedCnt != 0 {
+		t.Fatalf("a stray tool_use string must count as no refusal (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
+	}
+	if !strings.Contains(string(out), frame) || len(logs.lines("native tool gate dropped an unreadable tool_use declaration")) != 0 {
+		t.Fatalf("a stray tool_use string declares nothing: the frame must forward and be dropped as no declaration:\n%s", out)
+	}
+	ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+	ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+}
+
+// TestMessagesNative_ToolGateReaderStrayToolUseStringOnStartLineIsNoDeclaration
+// pins that a readable start-line frame carrying a "tool_use" string is no
+// declaration once the typed decode fails on another member: it is not
+// refused as a nameless one, which ended the stream under an empty tool
+// label. A run held at its arrival discards as a malformed frame and the
+// frame swallows with it; a live quarantine still takes it, as it takes
+// any frame it cannot attribute. A tool_use block the same member breaks
+// is still refused, and the end carries the tool's own label.
+func TestMessagesNative_ToolGateReaderStrayToolUseStringOnStartLineIsNoDeclaration(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	const finish = `{"type":"message_delta","index":"zero","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}`
+
+	for _, p := range ccStrayToolUseStartLine() {
+		t.Run("nothing held: "+p.name+" forwards", func(t *testing.T) { ccAssertStrayToolUseForwards(t, p.data) })
+	}
+
+	t.Run("a run is held: the frame swallows with it", func(t *testing.T) {
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccCalcStartFrame+ccFrame("content_block_start", finish)+ccCalcStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardMalformed)
+		beforeEnd := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertRunSwallowed(t, out, err, "calculator", "2+2", `"index":"zero"`)
+		if !g.active || g.removedCnt != 1 {
+			t.Fatalf("only the run the frame broke must count as removed (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
+		}
+		ccAssertDiscardReported(t, logs, "calculator", nativeDiscardMalformed,
+			ccDiscardCount()-before, ccDiscardValue(nativeDiscardMalformed)-beforeReason)
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+	})
+
+	t.Run("a denied index is still quarantined: the frame swallows", func(t *testing.T) {
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccFrame("content_block_start", finish)+ccBashStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before, beforeEnd := ccDiscardCount(), ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertRunSwallowed(t, out, err, "bash", "toolu_1", `"index":"zero"`)
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+	})
+
+	t.Run("a tool_use block the same member breaks is still refused", func(t *testing.T) {
+		const data = `{"type":"message_delta","index":"zero","content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"STRAY-CONTROL"}}}`
+		g, logs := ccGateWithLog(ccSplitBashStream(ccFrame("content_block_start", data)), denyTool("bash"))
+		beforeEnd := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "STRAY-CONTROL", "TYPE-SPLIT-DELTA", "input_json_delta", "message_stop")
+		ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-beforeEnd)
+		if tool := logs.lines("native tool gate ended the stream fail-closed")[0].attrs["tool"]; tool != "bash" {
+			t.Fatalf("the end must carry the refused tool's own label, got %q", tool)
+		}
 	})
 }

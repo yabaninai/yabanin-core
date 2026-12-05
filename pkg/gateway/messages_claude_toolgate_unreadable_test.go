@@ -440,8 +440,8 @@ func ccAssertNoStreamEnd(t *testing.T, logs *ccLogCapture, endDelta float64) {
 
 // ccAssertRunSwallowed pins a stream in which a run was refused or
 // discarded without ending the stream: the read completes, none of
-// markers surfaced, and the finish carries the all-denied end_turn
-// repair.
+// markers surfaced, and exactly one finish reaches the client, carrying
+// the all-denied end_turn repair.
 func ccAssertRunSwallowed(t *testing.T, out []byte, err error, markers ...string) {
 	t.Helper()
 	if err != nil {
@@ -452,7 +452,10 @@ func ccAssertRunSwallowed(t *testing.T, out []byte, err error, markers ...string
 			t.Fatalf("nothing of a swallowed run may surface (%q found):\n%s", marker, out)
 		}
 	}
-	if !strings.Contains(string(out), `"type":"message_stop"`) || !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
+	if n := strings.Count(string(out), `"stop_reason":`); !strings.Contains(string(out), `"type":"message_stop"`) || n != 1 {
+		t.Fatalf("the stream must complete with exactly one finish (%d found) and one terminal:\n%s", n, out)
+	}
+	if !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
 		t.Fatalf("the stream must complete with the all-denied finish repair:\n%s", out)
 	}
 }

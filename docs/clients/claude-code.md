@@ -85,7 +85,13 @@ gateway key above and the gateway authenticates upstream with the org key.
   refuses is never released under either reading of a block start — the
   frame's event line, or its payload `type` naming `content_block_start` —
   whether it decodes the block or cannot read the payload at all (see the
-  stream-end item below). Allowed tool input therefore arrives
+  stream-end item below). On a block start event line the gate reads a
+  payload as a `tool_use` declaration when the block's `type` reads as
+  `tool_use`, or when it cannot read the payload, or that `type`,
+  through; a payload it can read that carries the string `tool_use`
+  without such a block — a finish whose `stop_reason` is `tool_use`, or a
+  block of another type — declares nothing and is not refused as a
+  declaration. Allowed tool input therefore arrives
   later than the upstream sends it; keepalive comments still pass
   immediately.
 - The gate fails closed. It drops an allowed call instead of releasing it
