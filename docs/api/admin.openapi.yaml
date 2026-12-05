@@ -52,9 +52,9 @@ components:
         group_key: {type: string, description: Fingerprint of the finding class this incident groups}
         summary: {type: string, description: Latest folded event's human-readable summary}
         severity: {type: string, enum: [low, medium, high]}
-        confidence: {type: number, format: double, description: Grouping quality, 0..1}
+        confidence: {type: number, format: double, description: "Grouping quality, 0..1"}
         status: {type: string, enum: [new, acknowledged, in_progress, resolved, dismissed]}
-        assignee: {type: string, format: uuid, nullable: true, description: Operator member id, null when unassigned}
+        assignee: {type: string, format: uuid, nullable: true, description: "Operator member id, null when unassigned"}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
         event_count: {type: integer, format: int64, minimum: 1}
@@ -75,7 +75,7 @@ components:
         holds no secrets by construction — revocation is punished at
         secret issuance, never by storing key material.
       properties:
-        org_id: {type: string, description: The license org coordinate (TEXT, not a uuid)}
+        org_id: {type: string, description: "The license org coordinate (TEXT, not a uuid)"}
         deployment_id: {type: string, description: The licensed deployment contour identity}
         state: {type: string, enum: [enrolled, active, stale, revoked]}
         revoked: {type: boolean, description: Explicit terminality marker; true exactly when state is revoked}
@@ -87,7 +87,7 @@ components:
           properties:
             format_version: {type: string}
             capabilities: {type: array, items: {type: string}}
-            unsupported: {type: array, items: {type: string}, description: Visible remainder of the negotiation, never silently dropped}
+            unsupported: {type: array, items: {type: string}, description: "Visible remainder of the negotiation, never silently dropped"}
         enrolled_at: {type: string, format: date-time}
         caps_updated_at: {type: string, format: date-time}
         last_heartbeat_at: {type: string, format: date-time, nullable: true, description: Monotone liveness clock; absent until the first verified heartbeat}
@@ -126,7 +126,7 @@ components:
       required: [amount_cents]
       properties:
         amount_cents: {type: integer, format: int64, minimum: 1, description: must be positive}
-        invoice_ref: {type: string, description: optional, stored on the ledger row}
+        invoice_ref: {type: string, description: "optional, stored on the ledger row"}
         reason: {type: string, description: operator motive; the X-Audit-Reason header is the fallback; a missing reason still journals the entry}
     CreditTopUpResponse:
       type: object
@@ -337,7 +337,7 @@ paths:
         - { name: base_url, in: query, required: true, schema: { type: string, maxLength: 2048 }, description: The operator-entered gateway origin (absolute http(s) URL) }
         - { name: key_env, in: query, schema: { type: string, default: YABANIN_API_KEY }, description: Env var the client reads the gateway key from }
         - { name: model, in: query, schema: { type: string, maxLength: 256 }, description: Optional default model id }
-        - { name: labels, in: query, schema: { type: string }, description: Scope labels in the canonical k=v,k=v form (invalid entries drop and ride dropped_labels) }
+        - { name: labels, in: query, schema: { type: string }, description: "Scope labels in the canonical k=v,k=v form (invalid entries drop and ride dropped_labels)" }
       responses:
         "200": { description: "Render payload {agent, format, path, config, key_env, dropped_labels?}" }
         "400": { description: Invalid base_url / key_env / model bound }
@@ -622,7 +622,7 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "201": { description: Delegation issued }
-        "400": { description: Invalid scope, TTL, or subject type }
+        "400": { description: "Invalid scope, TTL, or subject type" }
         "403": { description: Grantor does not hold the requested permissions }
         "404": { description: Agent key not found in this org }
         "409": { description: Agent key is revoked }
@@ -753,7 +753,7 @@ paths:
                 properties:
                   status: { type: string, const: ok }
               example: { status: ok }
-        "400": { description: Invalid JSON, missing enabled, or enabled is not boolean/null }
+        "400": { description: "Invalid JSON, missing enabled, or enabled is not boolean/null" }
         "401": { description: Admin session is missing or invalid }
         "403": { description: Caller lacks org.update in this organization }
         "404": { description: Organization not found }
@@ -865,7 +865,7 @@ paths:
                 required: [data]
                 properties:
                   data: { $ref: "#/components/schemas/SecurityIncident" }
-        "400": { description: Malformed body, empty patch, unknown status word, or a non-uuid assignee }
+        "400": { description: "Malformed body, empty patch, unknown status word, or a non-uuid assignee" }
         "401": { description: Admin session is missing or invalid }
         "403": { description: Caller lacks security.manage in this organization (org_admin only) }
         "404": { description: Incident not found in this organization }
@@ -1229,7 +1229,7 @@ paths:
         endpoint to inspect exactly that invocation.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
-        - { name: rule_id, in: query, description: Routing-rule identity filter (routing_rules.id); STRICT uuid — a malformed value is a 400 naming the field, never a silently ignored filter, schema: { type: string, format: uuid } }
+        - { name: rule_id, in: query, description: "Routing-rule identity filter (routing_rules.id); STRICT uuid — a malformed value is a 400 naming the field, never a silently ignored filter", schema: { type: string, format: uuid } }
       responses:
         "200": { description: Request rows }
         "400": { description: Malformed rule_id (not a uuid) or invalid time filter }
@@ -1279,7 +1279,7 @@ paths:
                 write_error (the client transport failed; usually undeliverable),
                 store_error (the store walk failed mid-stream).
               schema: { type: string, enum: [row_limit, byte_limit, write_error, store_error] }
-        "400": { description: Invalid filter, missing request_id for a payload grant, or invalid grant scope; a payload grant is not consumed }
+        "400": { description: "Invalid filter, missing request_id for a payload grant, or invalid grant scope; a payload grant is not consumed" }
         "403":
           description: >
             Fail-closed denial, one of: request history access denied (content
@@ -1310,7 +1310,7 @@ paths:
             count). Answered as 500 with a JSON error body; no JSONL response
             has begun, no trailer is involved, and a payload grant is NOT
             consumed — the redemption may be retried once the store recovers.
-        "503": { description: Request store, export stream, or retention setting unavailable; a payload grant is not consumed }
+        "503": { description: "Request store, export stream, or retention setting unavailable; a payload grant is not consumed" }
   /api/organizations/{id}/requests/archive-search:
     get:
       summary: Search request history through the unified payload matrix
@@ -2221,7 +2221,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CreditTopUpResponse" }
-        "400": { description: Org id missing, malformed JSON body, or amount_cents not positive }
+        "400": { description: "Org id missing, malformed JSON body, or amount_cents not positive" }
         "403": { description: Not root — the wallet mutation is platform-operator-only }
         "500": { description: Store failure — nothing was applied }
         "503": { description: Credit store not wired }
@@ -2331,7 +2331,7 @@ paths:
         "200": { description: "Catalog snapshot {provider, base_url, count, data: [model-id], discovered: true, verified: false} or refusal {provider, count: 0, reason, status?, error?}" }
         "403": { description: Caller lacks keys.manage on the org }
         "404": { description: Unknown org or credential (a foreign org/credential is indistinguishable from a missing one) }
-        "429": { description: Throttled (1/min per org, shared with the test endpoint) }
+        "429": { description: "Throttled (1/min per org, shared with the test endpoint)" }
         "503": { description: Credential store not wired }
 
   # ── Policy pipelines (OP-0b; policies.manage group, gates in the mount:
@@ -2367,7 +2367,7 @@ paths:
         - { name: page, in: query, schema: { type: integer, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, default: 50, maximum: 100 } }
         - { name: verdict, in: query, description: Filter to one evaluation outcome (deny > mask > flag > allow resolution), schema: { type: string, enum: [allow, flag, mask, deny] } }
-        - { name: mode, in: query, description: Filter shadow (would-have, never applied) or enforce (applied) evaluations, schema: { type: string, enum: [shadow, enforce] } }
+        - { name: mode, in: query, description: "Filter shadow (would-have, never applied) or enforce (applied) evaluations", schema: { type: string, enum: [shadow, enforce] } }
         - { name: policy_id, in: query, description: Exact policy pipeline id the evaluation ran under (no FK — the log survives policy deletion), schema: { type: string } }
         - { name: policy_version, in: query, description: Exact evaluated policy version; 0 is a real value meaning the writer recorded no version, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
         - { name: request_id, in: query, description: Exact request id (the join key with the request explorer); legacy evaluations with an empty request id never match, schema: { type: string } }
@@ -2388,7 +2388,7 @@ paths:
             is then []) — a degraded legacy record must never read as a clean
             "nothing found" verdict. `entity=requests` rows: {request_id,
             evaluations, first_seen_at, last_seen_at}.
-        "400": { description: Invalid filter — unknown entity/verdict/mode value, non-integer/negative/out-of-range policy_version, non-RFC3339 created_from/created_to, or created_from after created_to; the message names the field }
+        "400": { description: "Invalid filter — unknown entity/verdict/mode value, non-integer/negative/out-of-range policy_version, non-RFC3339 created_from/created_to, or created_from after created_to; the message names the field" }
   /api/organizations/{id}/policies:
     get:
       summary: List the org's policy pipelines (rows only; use the detail endpoint for versions and attachments)
@@ -2404,7 +2404,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "201": { description: Pipeline created (version 1, draft) }
+        "201": { description: "Pipeline created (version 1, draft)" }
         "400": { description: Invalid body or YAML failing the syntactic gate }
         "409": { description: A policy with this name already exists in the org }
   /api/organizations/{id}/policies/drift:
@@ -2414,7 +2414,7 @@ paths:
       x-permission: org:policies.manage
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Drift report (per-policy status, latest version authorship, drift_count) } }
+      responses: { "200": { description: "Drift report (per-policy status, latest version authorship, drift_count)" } }
   /api/organizations/{id}/policies/validate:
     post:
       summary: Strict-validate a draft policy document with the SAME parser the store path runs (pkg/pipeline.ParsePolicy + Validate); never touches the store. Invalid documents answer 400 with the exact error text a create/update would produce, so the UI can validate at save time and rely on validate-200 ⟺ stores
@@ -2443,7 +2443,7 @@ paths:
         - { name: policyId, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Applied (the refreshed pipeline row; use GET for the full detail) }
-        "400": { description: Nothing to update, or a payload field failed validation }
+        "400": { description: "Nothing to update, or a payload field failed validation" }
         "404": { description: Pipeline not found in this org (foreign orgs stay invisible) }
         "409": { description: "Stale version token: {error, current:{policy}} — the live pipeline row rides the body; nothing was applied" }
     delete:
@@ -2498,7 +2498,7 @@ paths:
         - { name: rolloutId, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Applied (the refreshed rollout row; use GET for the versions) }
-        "400": { description: Nothing to update, a partial content triple, or a field failed validation }
+        "400": { description: "Nothing to update, a partial content triple, or a field failed validation" }
         "404": { description: Rollout not found in this org (foreign orgs stay invisible) }
     delete:
       summary: Delete a canary rollout (versions cascade)
@@ -2569,7 +2569,7 @@ paths:
       x-permission: root
       responses:
         "200": { description: "Inventory: {packs: [{dir, pack_id, pack_version, files, signature_declared, error?}], active_version, previous_version} — a broken pack directory is listed WITH its error, never hidden; active/previous are the durable requested versions (empty = built-in chain)" }
-        "500": { description: Guard policy store failed, or the configured pack root is unreadable }
+        "500": { description: "Guard policy store failed, or the configured pack root is unreadable" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/status:
     get:
@@ -2589,7 +2589,7 @@ paths:
         "200": { description: "Valid: {status: valid, pack_id, pack_version, digest, detectors} — identical verification semantics to the activate path's stage step, so a valid preview cannot pass where activation would fail" }
         "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
         "404": { description: Unknown pack or version (same fail-closed identity checks as activate) }
-        "409": { description: The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file) }
+        "409": { description: "The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file)" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/simulate:
     post:
@@ -2627,7 +2627,7 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "201": { description: "Prompt created: {prompt, versions: [version 1]}" }
-        "400": { description: Invalid body (name grammar 1..256 chars, empty template, params not a JSON object) }
+        "400": { description: "Invalid body (name grammar 1..256 chars, empty template, params not a JSON object)" }
         "409": { description: A prompt with this name already exists in the org }
   /api/organizations/{id}/prompts/{promptId}:
     get:
@@ -2986,7 +2986,7 @@ paths:
                 pack: { type: string, description: full sealed reference pack JSON }
                 reason: { type: string, description: free-text justification recorded in the audit journal }
       responses:
-        "200": { description: Promotion applied (before, after, rendered diff) }
-        "400": { description: Missing reason, malformed body, invalid pack or broken chain }
+        "200": { description: "Promotion applied (before, after, rendered diff)" }
+        "400": { description: "Missing reason, malformed body, invalid pack or broken chain" }
         "403": { description: Root session required }
         "422": { description: Promotion refused by review gates; refusal is journal-audited }
