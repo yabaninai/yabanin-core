@@ -34,7 +34,12 @@ type specStringFinding struct {
 	detail string
 }
 
-func (f specStringFinding) String() string { return f.path + ": " + f.detail }
+func (f specStringFinding) String() string {
+	if f.path == "" {
+		return "$: " + f.detail
+	}
+	return f.path + ": " + f.detail
+}
 
 // specObjectContext says how the keys of a mapping are read.
 type specObjectContext int
@@ -394,20 +399,21 @@ func specKeyText(node *yaml.Node) string {
 }
 
 // specRepeatedKeys appends a finding for each key of the mapping that was
-// written before it. Keys are told apart by the text they stand for, and a
-// key without text is not compared.
+// written before it. Keys are told apart by the text of the scalar they
+// stand for, an empty text included; a key that is not a scalar is not
+// compared.
 func specRepeatedKeys(mapping *yaml.Node, path string, findings []specStringFinding) []specStringFinding {
 	seen := map[string]bool{}
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		name := specKeyText(mapping.Content[i])
-		if name == "" {
+		key, ok := specChainEnd(mapping.Content[i])
+		if !ok || key.Kind != yaml.ScalarNode {
 			continue
 		}
-		if seen[name] {
-			findings = append(findings, specStringFinding{path: path, detail: fmt.Sprintf("duplicate key %q", name)})
+		if seen[key.Value] {
+			findings = append(findings, specStringFinding{path: path, detail: fmt.Sprintf("duplicate key %q", key.Value)})
 			continue
 		}
-		seen[name] = true
+		seen[key.Value] = true
 	}
 	return findings
 }
@@ -622,6 +628,11 @@ responses: { "400": { <<: *shared, description: "Own, quoted" } }`,
 		{name: "key_aliased_to_a_written_key_is_a_duplicate", source: `x-key: &key description
 info: { description: ok, *key: also ok }`,
 			want: ".info: duplicate key \"description\""},
+		{name: "duplicate_empty_keys_are_reported", source: `properties: { "": { description: first }, "": { description: second } }`,
+			want: ".properties: duplicate key \"\""},
+		{name: "duplicate_root_keys_are_reported_at_the_root", source: `info: { title: first }
+info: { title: second }`,
+			want: "$: duplicate key \"info\""},
 
 		// Aliases are judged as if written in place; each refusal is
 		// reported once per walk.
