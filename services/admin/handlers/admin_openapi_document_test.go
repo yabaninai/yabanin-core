@@ -6,10 +6,10 @@ package handlers
 // `description: a, b` is cut after "a" and the rest is read as keyless entries
 // of the mapping: parsers and generators get a truncated description plus junk
 // keys. TestAdminOpenAPIDocumentHasNoKeylessEntries walks the whole parsed
-// document and fails on every keyless entry of a flow mapping, wherever it
-// appears. Two neighbouring defects are outside this check: a remainder that
-// itself contains `: ` becomes an ordinary keyed pair, and the items of a flow
-// sequence are not judged.
+// document and fails on each keyless entry of a flow mapping that the source
+// of the entry tells apart from a key with no value. Two neighbouring defects
+// are outside this check: a remainder that itself contains `: ` becomes an
+// ordinary keyed pair, and the items of a flow sequence are not judged.
 //
 
 import (
@@ -25,12 +25,12 @@ import (
 type keylessEntry struct {
 	Line  int
 	Path  string // dotted keys from the document root to the flow mapping
-	Key   string // key of the scalar the comma cut, "" when no valued entry precedes it
+	Key   string // key of the plain scalar before the entry, "" when none precedes it
 	Cut   string // text the parser kept of that scalar
 	Stray string // text read as a key instead
 }
 
-// String names the cut scalar and the text it lost.
+// String names the plain scalar before the entry and the text read as a key.
 func (e keylessEntry) String() string {
 	if e.Key == "" {
 		return fmt.Sprintf("line %d: %s: keyless entry %q in a flow mapping", e.Line, e.Path, e.Stray)
@@ -61,14 +61,49 @@ func byteOffset(text string, line, column int) int {
 	return start + len(string([]rune(last)[:column-1]))
 }
 
-// precededByKeyIndicator reports whether the first non-blank character before
-// the position of node is the `?` that marks an explicit key.
+// commentStart returns the index of the '#' that opens a comment in line, or
+// -1 when line has none. A '#' inside a quoted scalar does not open one.
+func commentStart(line string) int {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\' && quote == '"':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '#' && (i == 0 || strings.ContainsRune(" \t", rune(line[i-1]))):
+			return i
+		}
+	}
+	return -1
+}
+
+// precededByKeyIndicator reports whether the first character before the
+// position of node that is neither blank nor comment is the `?` that marks an
+// explicit key.
 func precededByKeyIndicator(text string, node *yaml.Node) bool {
 	i := byteOffset(text, node.Line, node.Column)
-	for i > 0 && strings.ContainsRune(" \t\r\n", rune(text[i-1])) {
-		i--
+	for i > 0 {
+		if strings.ContainsRune(" \t\r\n", rune(text[i-1])) {
+			i--
+			continue
+		}
+		start := strings.LastIndexByte(text[:i], '\n') + 1
+		if c := commentStart(text[start:i]); c >= 0 {
+			i = start + c
+			continue
+		}
+		return text[i-1] == '?'
 	}
-	return i > 0 && text[i-1] == '?'
+	return false
+}
+
+// isPlainScalar reports whether node is an untagged plain scalar, the only
+// spelling a comma can cut.
+func isPlainScalar(node *yaml.Node) bool {
+	return node.Kind == yaml.ScalarNode && node.Style == 0
 }
 
 // isKeyColonPair reports whether node is the one-pair mapping a flow sequence
@@ -87,20 +122,40 @@ func isKeyColonPair(node *yaml.Node) bool {
 // places that value on the ',' or '}' that ends the entry, so the source from
 // the start of key up to val is the key's own spelling for a keyless entry
 // and `spelling: ` for a key with nothing after its colon. Reading that source
-// again as a sequence item tells the two apart for every kind of key.
+// again as a sequence item tells the two apart for an ordinary key; an alias
+// key cannot be read on its own and is judged by the separator written after
+// its name.
 func isWrittenWithoutKey(text string, key, val *yaml.Node) bool {
 	if precededByKeyIndicator(text, key) {
 		return false
 	}
 	span := text[byteOffset(text, key.Line, key.Column):byteOffset(text, val.Line, val.Column)]
+	if key.Kind == yaml.AliasNode {
+		return !isAliasKeyed(span, key.Value)
+	}
 	var entry yaml.Node
 	if err := yaml.Unmarshal([]byte("["+span+"]"), &entry); err != nil {
-		// An alias cannot be read on its own; its name holds no colon, so a
-		// trailing colon is the separator.
 		return !strings.HasSuffix(strings.TrimRight(span, " \t\r\n"), ":")
 	}
 	items := entry.Content[0].Content
 	return len(items) != 1 || !isKeyColonPair(items[0])
+}
+
+// isAliasKeyed reports whether span, the source from an alias key `*name` on,
+// writes that alias with its key separator: a ':' right after the name and
+// optional blanks, followed by a blank, a flow indicator or the end of the
+// span. An alias cannot be read on its own, so its separator is read from the
+// source.
+func isAliasKeyed(span, name string) bool {
+	rest, ok := strings.CutPrefix(span, "*"+name)
+	if !ok {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t\r\n")
+	if !strings.HasPrefix(rest, ":") {
+		return false
+	}
+	return len(rest) == 1 || strings.ContainsRune(" \t\r\n,[]{}", rune(rest[1]))
 }
 
 // keylessEntries lists every keyless entry of the flow mappings under node;
@@ -125,8 +180,10 @@ func keylessEntries(node *yaml.Node, path, text string) []keylessEntry {
 	return out
 }
 
-// flowMappingKeylessEntries lists the keyless entries of one flow mapping,
-// each tied to the nearest earlier entry that has a value.
+// flowMappingKeylessEntries lists the keyless entries of one flow mapping.
+// An entry is tied to the nearest earlier entry that has a value only when
+// that value is a plain scalar, the spelling a comma can cut; otherwise it is
+// reported on its own.
 func flowMappingKeylessEntries(mapping *yaml.Node, path, text string) []keylessEntry {
 	var out []keylessEntry
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
@@ -139,7 +196,7 @@ func flowMappingKeylessEntries(mapping *yaml.Node, path, text string) []keylessE
 			cut -= 2
 		}
 		entry := keylessEntry{Line: key.Line, Path: path, Stray: key.Value}
-		if cut >= 0 {
+		if cut >= 0 && isPlainScalar(mapping.Content[cut+1]) {
 			entry.Key = mapping.Content[cut].Value
 			entry.Cut = mapping.Content[cut+1].Value
 		}
@@ -162,9 +219,10 @@ func parseSpecSource(t *testing.T, raw []byte) (string, *yaml.Node) {
 	return string(raw), doc.Content[0]
 }
 
-// TestAdminOpenAPIDocumentHasNoKeylessEntries fails on every flow-mapping
-// entry of the admin spec that was written without a key — normally text a
-// comma cut out of an unquoted scalar.
+// TestAdminOpenAPIDocumentHasNoKeylessEntries fails on each flow-mapping
+// entry of the admin spec that was written without a key and that the source
+// of the entry tells apart from a key with no value — normally text a comma
+// cut out of an unquoted scalar.
 func TestAdminOpenAPIDocumentHasNoKeylessEntries(t *testing.T) {
 	raw, err := os.ReadFile(adminOpenAPISpec)
 	if err != nil {
@@ -176,11 +234,12 @@ func TestAdminOpenAPIDocumentHasNoKeylessEntries(t *testing.T) {
 	}
 }
 
-// TestKeylessEntries pins the detector in both directions: quoted, block-style
-// and explicitly spelled null values stay silent, and so does a key with
-// nothing after its colon, while a bare entry of a flow mapping — text a comma
-// cut out of an unquoted scalar or otherwise — is reported with the text it
-// lost.
+// TestKeylessEntries pins the detector in both directions: quoted values,
+// plain scalars in a block mapping and explicitly spelled nulls stay silent,
+// and so does a key with nothing after its colon, whatever comment stands next
+// to it; a bare entry of a flow mapping — text a comma cut out of an unquoted
+// scalar or otherwise — is reported, naming the plain scalar before it only
+// when a comma could have cut that scalar.
 func TestKeylessEntries(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -192,11 +251,11 @@ func TestKeylessEntries(t *testing.T) {
 			snippet: `responses: {"400": {description: "a, b, c"}}`,
 		},
 		{
-			name:    "block-style value produces no finding",
+			name:    "a plain scalar in a block mapping produces no finding",
 			snippet: "responses:\n  \"400\":\n    description: a, b, c",
 		},
 		{
-			name:    "explicitly spelled nulls produce no findings",
+			name:    "explicitly spelled nulls, an empty string and an empty sequence produce no findings",
 			snippet: `a: {b: null, c: ~, d: "", e: []}`,
 		},
 		{
@@ -212,8 +271,16 @@ func TestKeylessEntries(t *testing.T) {
 			snippet: `a: {? metadata, b: present}`,
 		},
 		{
+			name:    "an explicit key with a comment before the key produces no finding",
+			snippet: "a: {? # why\n metadata, b: present}",
+		},
+		{
 			name:    "an alias used as a key with no value produces no finding",
 			snippet: "a: &none 1\nb: {c: *none, *none: }",
+		},
+		{
+			name:    "an alias key with a comment in place of its value produces no finding",
+			snippet: "a: &field metadata\nb: {status: ok, *field: # null until configured\n}",
 		},
 		{
 			name:    "unquoted description is cut at every comma",
@@ -221,6 +288,21 @@ func TestKeylessEntries(t *testing.T) {
 			want: []keylessEntry{
 				{Line: 1, Path: ".responses.400", Key: "description", Cut: "a", Stray: "b"},
 				{Line: 1, Path: ".responses.400", Key: "description", Cut: "a", Stray: "c"},
+			},
+		},
+		{
+			name:    "a quoted value is not named as cut",
+			snippet: `responses: {"400": {description: "a", b, c}}`,
+			want: []keylessEntry{
+				{Line: 1, Path: ".responses.400", Stray: "b"},
+				{Line: 1, Path: ".responses.400", Stray: "c"},
+			},
+		},
+		{
+			name:    "a question mark inside a comment does not mark an explicit key",
+			snippet: "a: {b: 1, # ok?\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Key: "b", Cut: "1", Stray: "c"},
 			},
 		},
 		{
