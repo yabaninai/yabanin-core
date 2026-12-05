@@ -19,7 +19,8 @@ import (
 )
 
 // ccFoldedReplies are buffered replies withheld as undecodable; member is
-// the exact spelling the client is told, the first folded one in wire order.
+// the exact spelling the client is told, the first folded one in wire
+// order, or the fixed envelope label for an ambiguous reply.
 var ccFoldedReplies = []struct{ name, reply, member string }{
 	{"block array under Content", `{"id":"msg_1","type":"message","role":"assistant","Content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"FOLD-CMD"}}],"stop_reason":"tool_use"}`, "content"},
 	{"block array under CONTENT", `{"id":"msg_1","type":"message","role":"assistant","CONTENT":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"FOLD-CMD"}}],"stop_reason":"tool_use"}`, "content"},
