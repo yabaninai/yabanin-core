@@ -73,6 +73,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/reireirei/yabanin/pkg/apiformat"
 	"github.com/reireirei/yabanin/pkg/logctx"
@@ -447,17 +448,18 @@ func (g *nativeToolGateReader) salvagesTail(trailing []byte, err error) bool {
 }
 
 // settleEnd resolves the open hold at an upstream end and forwards the
-// trailing partial. A dead request context fails open (D-15, the client
-// is gone): an allowed run's frames release through the shifted path and
-// decided denials still drop. With the client attached — a clean end, a
-// cut, the idle watchdog — an unresolved run DISCARDS fail-closed and
-// reports it: its input was never guardable, and a released start frame
-// would hand the client the wire's empty "{ }" input placeholder or a
-// truncated document as if it were the model's call. The trailing
-// partial forwards raw only when nothing was held (the relay owns
-// torn-tail withholding and terminal synthesis).
+// trailing partial. A request context that died because the client is
+// gone fails open (D-15): an allowed run's frames release through the
+// shifted path and decided denials still drop. With the client attached
+// — a clean end, a cut, the idle watchdog, the stream's own duration
+// limit — an unresolved run DISCARDS fail-closed and reports it: its
+// input was never guardable, and a released start frame would hand the
+// client the wire's empty "{ }" input placeholder or a truncated
+// document as if it were the model's call. The trailing partial forwards
+// raw only when nothing was held (the relay owns torn-tail withholding
+// and terminal synthesis).
 func (g *nativeToolGateReader) settleEnd(trailing []byte) {
-	if g.ctx.Err() != nil {
+	if g.clientGone() {
 		if g.hold != nil {
 			g.releaseRun(g.hold) // D-15: held allowed frames release, index-mapped
 		}
@@ -471,6 +473,15 @@ func (g *nativeToolGateReader) settleEnd(trailing []byte) {
 		return
 	}
 	g.forward(trailing)
+}
+
+// clientGone reports whether the request context died because the client
+// went away. A deadline is not that: the request's duration limit also
+// expires while the client is still attached and reading, so a held run
+// must discard there like at any other end the client witnesses.
+func (g *nativeToolGateReader) clientGone() bool {
+	err := g.ctx.Err()
+	return err != nil && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // nextFrame assembles the next complete upstream event (verbatim lines
@@ -634,19 +645,20 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 }
 
 // dropUnreadableToolUse fails closed on an undecodable frame whose
-// payload still declares a tool_use (the activation scan, decoded string
-// values): the frame drops as a nameless-or-named refusal, and a
-// readable index enters the quarantine so the declaration's trailing
-// deltas and stops swallow too. An index the gate cannot read cannot be
-// quarantined and nothing could tell that declaration's trailing frames
-// from another block's, so the stream ends instead of letting them
-// surface as orphans.
+// payload still declares a tool_use (a "tool_use" string value the scan
+// decoded — an unreadable name is cut to a bounded label, since no
+// policy row matched it): the frame drops as a nameless-or-named
+// refusal, and a readable index enters the quarantine so the
+// declaration's trailing deltas and stops swallow too. An index the gate
+// cannot read cannot be quarantined and nothing could tell that
+// declaration's trailing frames from another block's, so the stream ends
+// instead of letting them surface as orphans.
 func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 	if !decodedNativeToolUse(payload) {
 		return false
 	}
 	idx, readable := nativePayloadIndex(payload)
-	name := nativeUnreadableName(payload)
+	name := nativeNameLabel(nativeUnreadableName(payload))
 	g.log.Warn("native tool gate dropped an unreadable tool_use declaration",
 		"org", g.orgID, "tool", name, "index", idx, "index_readable", readable)
 	g.countDenied(name)
@@ -946,10 +958,22 @@ func (g *nativeToolGateReader) denyRun(rawIdx int, name string) {
 }
 
 // removeRun records one removed tool_use block: it shifts the indices of
-// later frames and counts toward the stranded-finish rewrite.
+// later frames and counts toward the stranded-finish rewrite. A wire
+// index counts once — a frame that breaks a held run and declares a
+// tool_use at that same run's index refuses through both paths, and a
+// second removal would shift every later frame twice.
 func (g *nativeToolGateReader) removeRun(rawIdx int) {
+	if g.indexRemoved(rawIdx) {
+		return
+	}
 	g.removedCnt++
 	g.noteRemovedIndex(rawIdx)
+}
+
+// indexRemoved reports whether rawIdx is already in the removal ledger.
+func (g *nativeToolGateReader) indexRemoved(rawIdx int) bool {
+	at := sort.SearchInts(g.removedIdx, rawIdx)
+	return at < len(g.removedIdx) && g.removedIdx[at] == rawIdx
 }
 
 // countDenied counts a named refusal per tool; a nameless declaration
@@ -1056,9 +1080,35 @@ func (g *nativeToolGateReader) discardHold(reason nativeDiscardReason) {
 	g.hold = nil
 	g.denyRun(run.rawIdx, "")
 	g.log.Warn("native tool gate discarded a held tool_use",
-		"org", g.orgID, "tool", run.name, "reason", reason,
+		"org", g.orgID, "tool", nativeNameLabel(run.name), "reason", reason,
 		"frames", len(run.frames), "frame_bytes", run.framesLen, "args_bytes", run.args.Len())
 	metrics.SilentFailure(nativeDiscardPlace, string(reason))
+}
+
+// nativeNameLabelBound caps how many bytes of an upstream-declared tool
+// name reach a log attribute. A name is wire bytes nothing bounds (a
+// line may be 8 MiB), so a discarded run's Warn reports it cut.
+const nativeNameLabelBound = 64
+
+// nativeNameLabelCut marks a name nativeNameLabel cut, keeping it
+// distinct from a real name of the kept length.
+const nativeNameLabelCut = "..."
+
+// nativeNameLabel bounds a wire-declared tool name for a log attribute
+// or a metric label: at most nativeNameLabelBound bytes of the name
+// (never splitting a rune) followed by nativeNameLabelCut when it was
+// cut. The per-tool counter keeps a child per distinct label forever,
+// and a name from a payload the gate could not decode matches no policy
+// row that would bound it.
+func nativeNameLabel(name string) string {
+	if len(name) <= nativeNameLabelBound {
+		return name
+	}
+	cut := nativeNameLabelBound
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut] + nativeNameLabelCut
 }
 
 // emitShifted forwards a frame, renumbering its content_block index past
