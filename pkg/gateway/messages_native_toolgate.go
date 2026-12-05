@@ -1020,6 +1020,10 @@ func (g *nativeToolGateReader) blockStop(frame []byte, payload []byte) {
 		return
 	}
 	if g.hold != nil && *doc.Index == g.hold.rawIdx {
+		if ok, trip := g.holdAccepts(0, len(frame)); !ok {
+			g.discardHold(trip) // the stop is one of the run's buffered frames: the caps bind on it too
+			return
+		}
 		g.hold.frames = append(g.hold.frames, frame) // the stop belongs to the release set
 		g.hold.framesLen += len(frame)
 		g.resolveHold()
