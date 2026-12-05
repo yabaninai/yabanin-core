@@ -12,7 +12,8 @@ package cli
 // string scalar, and no field may be null; an empty quoted string is a
 // string. Plain date text counts as text, but a tag written in the document
 // keeps its type: `!!str 403` is text and an explicit `!!timestamp` is not.
-// Only a plain << is a merge key; a quoted "<<" is a member name. A key
+// Only a scalar << tagged !!merge, the tag of a plain <<, is a merge key;
+// a quoted "<<" and a name tagged !!merge are member names. A key
 // written twice in one mapping is reported at that mapping, in every
 // mapping of the first YAML document, data included. Merged members are
 // judged where they are written, not as the effective merged object.
@@ -173,9 +174,10 @@ type specKey struct {
 	merge bool   // the key is a merge key
 }
 
-// specMergeTag is the tag of a merge key. A plain << resolves to it; a
-// quoted or otherwise tagged << resolves to another tag and is an ordinary
-// member name, as in the yaml.v3 rule for merges (decode.go, isMerge).
+// specMergeTag is the tag of a merge key. As in the yaml.v3 rule for merges
+// (decode.go, isMerge), the value must be << as well: a plain << resolves
+// to this tag and an explicitly tagged !!merge << keeps it, while a quoted
+// "<<" is !!str and !!merge on any other name leaves an ordinary member.
 const specMergeTag = "!!merge"
 
 // specReadKey returns a mapping key as the walk reads it. An alias key
@@ -191,7 +193,7 @@ func (w *specWalk) specReadKey(key *yaml.Node, path string) specKey {
 	if key.Kind != yaml.ScalarNode {
 		return specKey{}
 	}
-	return specKey{name: key.Value, merge: key.Tag == specMergeTag}
+	return specKey{name: key.Value, merge: key.Value == "<<" && key.Tag == specMergeTag}
 }
 
 // specExtensionMember reports an x- member of a container that allows
@@ -589,12 +591,14 @@ components: { <<: *more }`,
 responses: { "400": { <<: *shared, content: { application/json: { schema: { type: object } } } } }`,
 			want: ""},
 
-		// Only a plain << is a merge key: a quoted one is a member name,
-		// and the object under it is judged like any other member.
+		// Only a << tagged !!merge is a merge key: a quoted one and a name
+		// tagged !!merge are member names, judged like any other member.
 		{name: "quoted_merge_name_at_its_document_place_is_a_property", source: `components: { schemas: { UsageTotals: { properties: { groups: { type: array, items: { type: object, properties: { "<<": {type: string, description: 403}, requests: {type: integer} } } } } } } }`,
 			want: ".components.schemas.UsageTotals.properties.groups.items.properties.<<.description: not a string: !!int scalar"},
 		{name: "single_quoted_merge_name_under_paths_is_a_path_name", source: `paths: { '<<': { get: { description: null } } }`,
 			want: ".paths.<<.get.description: empty value"},
+		{name: "merge_tag_on_another_name_is_a_member_name", source: `properties: {!!merge value: {type: string, description: 403}}`,
+			want: ".properties.value.description: not a string: !!int scalar"},
 
 		// A key written twice in one mapping is reported at that mapping
 		// before anything is judged there; what a merge key brings is no key
@@ -613,6 +617,8 @@ responses: { "400": { <<: *shared, description: "Own, quoted" } }`,
 			want: ""},
 		{name: "duplicate_keys_in_example_data_are_reported", source: `responses: { "200": { example: { id: 1, id: 2 } } }`,
 			want: ".responses.200.example: duplicate key \"id\""},
+		{name: "duplicate_keys_in_an_extension_are_reported", source: `info: { x-note: { id: 1, id: 2 } }`,
+			want: ".info.x-note: duplicate key \"id\""},
 		{name: "key_aliased_to_a_written_key_is_a_duplicate", source: `x-key: &key description
 info: { description: ok, *key: also ok }`,
 			want: ".info: duplicate key \"description\""},
