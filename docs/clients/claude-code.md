@@ -81,11 +81,12 @@ gateway key above and the gateway authenticates upstream with the org key.
 - On the streaming route the gate holds an allowed `tool_use` block until
   its `content_block_stop` and checks the complete input against
   declared-args rules, so a call that check denies never reaches the
-  client, not even partially, and a `tool_use` declaration the deny rules
-  refuse is never released as a content block start, whether the gate
-  reads it from the payload or cannot read the payload at all. Allowed
-  tool input therefore arrives later than the upstream sends it; keepalive
-  comments still pass immediately.
+  client, not even partially, and a `tool_use` declaration the policy
+  refuses is never released when the gate reads the frame as a block
+  start, whether it decodes the block or cannot read the payload at all
+  (see the stream-end item below). Allowed tool input therefore arrives
+  later than the upstream sends it; keepalive comments still pass
+  immediately.
 - The gate fails closed. It drops an allowed call instead of releasing it
   unchecked when the stream is cut, stalls or ends before the block stops,
   when the request's duration limit passes, when a malformed or overlapping
