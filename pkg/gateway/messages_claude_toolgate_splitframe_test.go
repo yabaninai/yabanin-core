@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reireirei/yabanin/pkg/apiformat"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
@@ -196,4 +197,127 @@ func TestMessagesNative_ToolGateReaderPlainFinishOnStartEventLineKeepsFinishPath
 	ccAssertDiscardReported(t, logs, "calculator", nativeDiscardFinishInRun,
 		ccDiscardCount()-before, ccDiscardValue(nativeDiscardFinishInRun)-beforeReason)
 	ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+}
+
+// ccToolUseFinishOnStartLine is a plain finish — stop_reason tool_use —
+// carried on a content_block_start event line.
+const ccToolUseFinishOnStartLine = "event: content_block_start\ndata: " + `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}` + "\n\n"
+
+// TestMessagesNative_ToolGateReaderToolUseFinishOnStartEventLineIsAFinish
+// pins that a finish keeps the finish path whatever event line carries
+// it: its stop_reason value "tool_use" names no block, so nothing may hand
+// the frame to the start path. In every row all calls were removed, so the
+// client must receive the finish exactly once, repaired to end_turn.
+func TestMessagesNative_ToolGateReaderToolUseFinishOnStartEventLineIsAFinish(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	const bashAtZero = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`
+	cases := []struct {
+		name      string
+		stream    string
+		forbidden string // bytes of a removed call that must not surface
+		held      string // the allowed run the finish arrives inside, if any
+	}{
+		{"every call denied: the finish repairs to end_turn",
+			ccMsgStartFrame + ccBashStartFrame + ccBashStopFrame + ccToolUseFinishOnStartLine + ccStopFrame,
+			"bash", ""},
+		{"a denied index is still quarantined: the finish is delivered",
+			ccMsgStartFrame + ccFrame("content_block_start", bashAtZero) + ccToolUseFinishOnStartLine + ccStopFrame,
+			"bash", ""},
+		{"a run is held: the discard reads finish_inside_run",
+			ccMsgStartFrame + ccCalcStartFrame + ccToolUseFinishOnStartLine + ccCalcStopFrame + ccStopFrame,
+			"calculator", "calculator"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g, logs := ccGateWithLog(tc.stream, denyTool("bash"))
+			before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardFinishInRun)
+			beforeEnd := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			ccAssertRunSwallowed(t, out, err, tc.forbidden, `"stop_reason":"tool_use"`)
+			if tc.held != "" {
+				ccAssertDiscardReported(t, logs, tc.held, nativeDiscardFinishInRun,
+					ccDiscardCount()-before, ccDiscardValue(nativeDiscardFinishInRun)-beforeReason)
+			}
+			ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+		})
+	}
+}
+
+// TestMessagesNative_NativeRoutedNameStartLine pins the route of a frame
+// on a content_block_start event line: the event line wins only for a
+// tool_use block the gate decodes, or for a payload it cannot decode as a
+// block start. A block of another type goes by its payload type, wherever
+// in it the string "tool_use" sits.
+func TestMessagesNative_NativeRoutedNameStartLine(t *testing.T) {
+	const head = `{"type":"message_delta","index":0,`
+	cases := []struct{ name, payload, want string }{
+		{"tool_use block", head + `"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`, "content_block_start"},
+		{"text block reading tool_use", head + `"content_block":{"type":"text","text":"tool_use"}}`, "message_delta"},
+		{"tool_use string nested in a text block", head + `"content_block":{"type":"text","text":"a note","input":{"cmd":"tool_use"}}}`, "message_delta"},
+		{"thinking block", head + `"content_block":{"type":"thinking","thinking":"tool_use"}}`, "message_delta"},
+		{"server_tool_use block", head + `"content_block":{"type":"server_tool_use","name":"tool_use"}}`, "message_delta"},
+		{"redacted_thinking block", head + `"content_block":{"type":"redacted_thinking","data":"tool_use"}}`, "message_delta"},
+		{"unknown block type", head + `"content_block":{"type":"vendor_block","detail":"tool_use"}}`, "message_delta"},
+		{"finish whose stop_reason is tool_use", `{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`, "message_delta"},
+		{"readable frame, unreadable index, no tool_use", `{"type":"message_delta","index":"zero","delta":{"stop_reason":"end_turn"}}`, "message_delta"},
+		{"undecodable payload", `{"type":"message_delta","delta":{"stop_reason":"tool_use"`, "content_block_start"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nativeRoutedName(apiformat.SSEEvent{Event: "content_block_start", Data: tc.payload}); got != tc.want {
+				t.Fatalf("a start event line must route this payload as %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestMessagesNative_ToolGateReaderStartLineDeclarationControls bounds the
+// start-line rule by what the gate reads: a block of another type is no
+// declaration, an undecodable payload still ends the stream, and a
+// tool_use block is still decided on the start path.
+func TestMessagesNative_ToolGateReaderStartLineDeclarationControls(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+
+	t.Run("a text block reading tool_use forwards", func(t *testing.T) {
+		frame := ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"tool_use"}}`)
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccBashStopFrame+frame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before, beforeEnd := ccDiscardCount(), ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertRunSwallowed(t, out, err, "bash", "toolu_1", "input_json_delta")
+		if !g.active || g.removedCnt != 1 || !strings.Contains(string(out), frame) {
+			t.Fatalf("a block of another type declares nothing: it must forward, and only the bash call count as removed (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
+		}
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-beforeEnd)
+	})
+
+	t.Run("an undecodable payload ends the stream", func(t *testing.T) {
+		for _, p := range ccUnreadBashStarts() {
+			g, logs := ccGateWithLog(ccUnreadBashStream(ccFrame("content_block_start", p.payload)), denyTool("bash"))
+			before := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta", "message_stop")
+			ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-before)
+		}
+	})
+
+	t.Run("a tool_use block is decided", func(t *testing.T) {
+		const payload = `{"type":"message_delta","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"TOOLUSE-BLOCK"}}}`
+		g, logs := ccGateWithLog(ccSplitBashStream(ccFrame("content_block_start", payload)), denyTool("bash"))
+		before := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertRunSwallowed(t, out, err, "bash", "toolu_1", "TOOLUSE-BLOCK", "input_json_delta")
+		if !g.active || g.removedCnt != 1 {
+			t.Fatalf("a tool_use block on a start event line must be decided by the gate as one removed run (active %v, removed %d):\n%s", g.active, g.removedCnt, out)
+		}
+		ccAssertNoStreamEnd(t, logs, ccStreamEndValue(reason)-before)
+	})
 }

@@ -557,26 +557,42 @@ var nativePayloadRoutedEvents = map[string]bool{
 // nativeRoutedName resolves the name a frame is gated under. A frame
 // whose event line and payload type disagree is gated by the MORE
 // executable reading. On a content_block_start event line that is the
-// event line for every payload the activation scan counts as declaring
-// (a "tool_use" string value, or a payload it could not read through):
-// only the start path decides a declaration, so such a frame must not
-// ride the path of another block-protocol event its payload type names.
-// Every other frame goes by its payload type — a client dispatching on
-// the payload type would execute a tool_use the event line calls a ping,
-// so the denial must see it. The response's end events are the
-// exception: they are classified exactly as the relay classifies them
-// (nativeEventName, the event field first), because only those end the
-// relay's drain. A frame the gate alone read as the end would settle the
-// gate for a stream the relay keeps delivering.
+// event line for a payload that declares a tool_use block start
+// (declaresToolUseBlockStart): only the start path decides a declaration,
+// so such a frame must not ride the path of another block-protocol event
+// its payload type names. Every other frame goes by its payload type — a
+// client dispatching on the payload type would execute a tool_use the
+// event line calls a ping, so the denial must see it. The response's end
+// events are the exception: they are classified exactly as the relay
+// classifies them (nativeEventName, the event field first), because only
+// those end the relay's drain. A frame the gate alone read as the end
+// would settle the gate for a stream the relay keeps delivering.
 func nativeRoutedName(ev apiformat.SSEEvent) string {
-	if name := nativeEventName(ev); name == "content_block_start" && declaresNativeToolUse([]byte(ev.Data)) {
-		return name // the event line names a block start: only the start path decides a tool_use
+	if name := nativeEventName(ev); name == "content_block_start" && declaresToolUseBlockStart([]byte(ev.Data)) {
+		return name // the event line names a tool_use block start: only the start path decides it
 	}
 	payloadType := nativePayloadType([]byte(ev.Data))
 	if nativePayloadRoutedEvents[payloadType] {
 		return payloadType
 	}
 	return nativeEventName(ev)
+}
+
+// declaresToolUseBlockStart reports whether a payload riding a
+// content_block_start event line must take the start path: the activation
+// scan counts it as declaring, and the typed block decode does not read it
+// as a block of another type. That is a tool_use block the decode reads,
+// or a payload the gate cannot decode as a block start at all (fail
+// closed). The scan counts any "tool_use" string, so a block of another
+// type — a text block reading "tool_use", or a finish whose stop_reason is
+// tool_use — declares nothing here and keeps the path its payload type
+// names, finish repair and discard reason included.
+func declaresToolUseBlockStart(payload []byte) bool {
+	if !declaresNativeToolUse(payload) {
+		return false
+	}
+	var doc nativeBlockStart
+	return json.Unmarshal(payload, &doc) != nil || doc.Block.Type == "tool_use"
 }
 
 // nativePayloadType reads a payload's top-level type member; "" when the
