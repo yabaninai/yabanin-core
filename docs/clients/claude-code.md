@@ -56,8 +56,10 @@ gate can read is answered `502` `api_error` with the message
 not a JSON object, a `content` member that is not an array, a content
 block the gateway cannot read, or a decision-bearing member (`content`,
 `stop_reason`, a block's `type`, `name` or `input`) spelled more than
-once (`pkg/gateway/messages_native_toolgate.go`, `nativeMessageBlocks`
-and `nativeBlockAllowed`). A missing or `null` `content` carries no block
+once; the reply's `content` or `stop_reason` spelled under a case fold
+(`Content`) is undecodable the same way, because the block array is read
+by the exact key (`pkg/gateway/messages_native_toolgate.go`,
+`nativeMessageBlocks` and `nativeBlockAllowed`). A missing or `null` `content` carries no block
 and passes. The output was already produced, so the request is recorded
 as failed and a retry pays again. A reply the policy refused keeps the
 `400` policy-deny envelope. Any other provider is translated into chat

@@ -31,9 +31,9 @@ carries a name taken from the upstream bytes, because the counter keeps
 one series per label for the life of the process. A denial decided by a
 deny row is labelled with that row's tool pattern (an exact pattern is
 the tool's own name; a wildcard row labels `prefix*`). Everything else
-lands in one fixed bucket: `unreadable_tool_use` for a declaration the
-gate could not read, and `declared_args_guard` for a declared-args
-refusal, whose verdict names no policy row.
+lands in one of two fixed buckets: `unreadable_tool_use` for a declaration
+the gate could not read or that names no tool, and `declared_args_guard`
+for a declared-args refusal, whose verdict names no policy row.
 
 ## Evaluation order
 

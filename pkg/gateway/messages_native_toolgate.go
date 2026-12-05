@@ -281,8 +281,8 @@ func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string
 		if drop {
 			if name != "" {
 				denied = append(denied, name)
-				metrics.ToolPolicyDeniedTotal.WithLabelValues(orgID, label).Inc()
 			}
+			metrics.ToolPolicyDeniedTotal.WithLabelValues(orgID, label).Inc() // label is never empty for a refusal
 			continue
 		}
 		kept = append(kept, raw)
@@ -312,7 +312,7 @@ func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string
 		return false, "", "", false, nil
 	}
 	if block.Name == "" {
-		return true, "", "", true, nil
+		return true, "", nativeLabelUnreadable, true, nil
 	}
 	if d := gw.toolPolicies.Decide(ctx, orgID, subject, block.Name); d.Action == toolpolicy.ActionDeny {
 		return true, block.Name, nativeDecidedLabel(d.Matched), true, nil
@@ -847,7 +847,8 @@ func nativePayloadIndex(payload []byte) (int, bool) {
 
 // nativeUnreadableName reads a tool_use declaration's name leniently:
 // the typed block decode failed, but a string name still identifies the
-// refused tool for the log and the per-tool metric.
+// refused tool for the log. It decides nothing and labels no counter
+// series: the refusal counts under the unreadable bucket.
 func nativeUnreadableName(payload []byte) string {
 	var doc struct {
 		ContentBlock struct {
@@ -870,12 +871,22 @@ func (g *nativeToolGateReader) quarantinedJunk(payload []byte) bool {
 	if len(g.pendingDeny) == 0 {
 		return false
 	}
-	if members, ok := nativeMembers(payload); ok {
-		if idx, ok := nativeIntMember(members["index"]); ok && !g.pendingDeny[idx] {
-			return false
-		}
+	if idx, ok := nativeQuarantineIndex(payload); ok && !g.pendingDeny[idx] {
+		return false
 	}
 	return true
+}
+
+// nativeQuarantineIndex reads the index a quarantined-junk check may
+// trust: the exact member, spelled once under any casing. An index with a
+// second spelling is unreadable here: a key-folding client may read the
+// other one, which can name a decided-deny run whose start never
+// surfaced.
+func nativeQuarantineIndex(payload []byte) (int, bool) {
+	if nativeAmbiguous(payload, "index") {
+		return 0, false
+	}
+	return nativePayloadIndex(payload)
 }
 
 // passthroughFrame forwards a frame the gate never acts on (pings,
@@ -941,7 +952,7 @@ func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 		return
 	}
 	if doc.Block.Name == "" {
-		g.denyRun(*doc.Index, "") // nameless executable declaration: fail closed
+		g.denyRun(*doc.Index, nativeLabelUnreadable) // nameless executable declaration: fail closed, counted where no row could match
 		return
 	}
 	if d := g.engine.Decide(g.ctx, g.orgID, g.subject, doc.Block.Name); d.Action == toolpolicy.ActionDeny {
@@ -1151,8 +1162,8 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 // the deny quarantine (its trailing deltas and stops swallow), the removal
 // counts immediately (blocks after it shift down), and a refusal counts
 // under label, which is always a configured pattern or a fixed bucket —
-// never the wire name. An empty label (nameless declaration, discarded
-// hold) counts nothing (chat parity). The quarantine is consulted first: an upstream
+// never the wire name. An empty label (a discarded hold) counts nothing
+// (chat parity). The quarantine is consulted first: an upstream
 // that never stops the runs it denies fills both structures in step and
 // reports the live quarantine.
 func (g *nativeToolGateReader) denyRun(rawIdx int, label string) {
@@ -1182,7 +1193,7 @@ func (g *nativeToolGateReader) indexRemoved(rawIdx int) bool {
 
 // countDenied counts a refusal under its counter label, which only
 // nativeDecidedLabel or the fixed buckets supply; an empty label (a
-// nameless declaration) counts nothing (chat parity).
+// discarded hold) counts nothing (chat parity).
 func (g *nativeToolGateReader) countDenied(label string) {
 	if label == "" {
 		return
@@ -1322,8 +1333,8 @@ func nativeNameLabel(name string) string {
 // the process and a tool name is wire bytes, so a name no configured row
 // bounds never becomes a label.
 const (
-	// nativeLabelUnreadable: a declaration the gate could not read, so no
-	// row could match its name.
+	// nativeLabelUnreadable: a declaration the gate could not read, or
+	// that names no tool, so no row could match its name.
 	nativeLabelUnreadable = "unreadable_tool_use"
 	// nativeLabelArgsGuard: the declared-args guard refused; its verdict
 	// names no policy row.
