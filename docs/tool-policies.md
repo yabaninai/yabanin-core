@@ -34,6 +34,10 @@ the tool's own name; a wildcard row labels `prefix*`). Everything else
 lands in one of two fixed buckets: `unreadable_tool_use` for a declaration
 the gate could not read or that names no tool, and `declared_args_guard`
 for a declared-args refusal, whose verdict names no policy row.
+A held stream run the gateway discards — a malformed or overlapping
+frame inside the block, or a buffering bound crossed — is removed without
+a count on this metric and reported on `gateway_silent_failures_total`
+instead (`docs/clients/claude-code.md`).
 
 ## Evaluation order
 

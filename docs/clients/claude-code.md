@@ -59,8 +59,9 @@ block the gateway cannot read, or a decision-bearing member (`content`,
 once; the reply's `content` or `stop_reason` spelled under a case fold
 (`Content`) is undecodable the same way, because the block array is read
 by the exact key (`pkg/gateway/messages_native_toolgate.go`,
-`nativeMessageBlocks` and `nativeBlockAllowed`). A missing or `null` `content` carries no block
-and passes. The output was already produced, so the request is recorded
+`nativeMessageBlocks` and `nativeBlockAllowed`). A missing or `null`
+`content` in the exact spelling carries no block and passes. The output
+was already produced, so the request is recorded
 as failed and a retry pays again. A reply the policy refused keeps the
 `400` policy-deny envelope. Any other provider is translated into chat
 completions. `POST /v1/messages/count_tokens` forwards to the provider for
