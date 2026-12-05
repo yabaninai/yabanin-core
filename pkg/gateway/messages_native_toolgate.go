@@ -642,7 +642,7 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 // from another block's, so the stream ends instead of letting them
 // surface as orphans.
 func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
-	if !declaresNativeToolUse(payload) {
+	if !decodedNativeToolUse(payload) {
 		return false
 	}
 	idx, readable := nativePayloadIndex(payload)
@@ -1219,41 +1219,72 @@ func spliceNativeDataLine(frame []byte, members map[string]json.RawMessage) ([]b
 	return out, true
 }
 
-// declaresNativeToolUse reports whether a JSON payload carries the
-// "tool_use" block type anywhere, reading decoded string VALUES (the
-// native protocol names blocks through content_block.type). Over-detection
-// is harmless — activation only turns filtering on.
-func declaresNativeToolUse(payload []byte) bool {
+// scanNativeToolUse walks a JSON payload for a decoded "tool_use" string
+// value (the native protocol names blocks through content_block.type).
+// unread reports a walk that stopped on a decode error before it reached
+// the payload's end: the payload may then carry a declaration the walk
+// never saw. Numbers stay exact for that reason — converting them to
+// float64 fails beyond its range and would end the walk early, while
+// clients still decode such a payload.
+func scanNativeToolUse(payload []byte) (toolUse, unread bool) {
 	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
-		return false
+		return false, true
 	}
 	if open, ok := tok.(json.Delim); !ok || (open != '{' && open != '[') {
-		return false
+		return false, false
 	}
 	return scanToolUseValues(dec)
 }
 
-// scanToolUseValues walks the decoded payload for a "tool_use" string
-// value (activation scan; see declaresNativeToolUse).
-func scanToolUseValues(dec *json.Decoder) bool {
+// declaresNativeToolUse reports whether the activation scan must treat a
+// payload as carrying the "tool_use" block type: it decoded one, or the
+// walk could not read the payload through. Over-detection is harmless —
+// activation only turns filtering on — while a miss streams a denied
+// declaration un-gated.
+func declaresNativeToolUse(payload []byte) bool {
+	toolUse, unread := scanNativeToolUse(payload)
+	return toolUse || unread
+}
+
+// decodedNativeToolUse reports whether the scan decoded a "tool_use"
+// string value. Unlike declaresNativeToolUse it does not count an unread
+// payload: the refusal of an undecodable frame keys on a declaration the
+// gate actually read, so a frame that merely broke a held run keeps
+// swallowing with it instead of ending the stream.
+func decodedNativeToolUse(payload []byte) bool {
+	toolUse, _ := scanNativeToolUse(payload)
+	return toolUse
+}
+
+// scanToolUseValues walks the values of an open container; see
+// scanNativeToolUse.
+func scanToolUseValues(dec *json.Decoder) (toolUse, unread bool) {
 	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		switch t := tok.(type) {
-		case string:
-			if t == "tool_use" {
-				return true
-			}
-		case json.Delim:
-			if (t == '{' || t == '[') && scanToolUseValues(dec) {
-				return true
-			}
+		if toolUse, unread = scanToolUseValue(dec); toolUse || unread {
+			return toolUse, unread
 		}
 	}
-	_, _ = dec.Token() // consume the container's closing delimiter
-	return false
+	_, err := dec.Token() // consume the container's closing delimiter
+	return false, err != nil
+}
+
+// scanToolUseValue reads one value of an open container: a "tool_use"
+// string is the declaration, a nested container recurses.
+func scanToolUseValue(dec *json.Decoder) (toolUse, unread bool) {
+	tok, err := dec.Token()
+	if err != nil {
+		return false, true
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		value, _ := tok.(string)
+		return value == "tool_use", false
+	}
+	if delim != '{' && delim != '[' {
+		return false, false
+	}
+	return scanToolUseValues(dec)
 }
