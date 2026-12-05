@@ -1,10 +1,11 @@
 package cli
 
-// Unreadable-index and bounded-ledger regressions of the native tool
-// gate: an unreadable tool_use index ends the stream instead of leaking
-// orphan frames, the removed-index ledger stays bounded like the deny
-// quarantine, and a policy refusal keeps the policy envelope that an
-// undecodable upstream reply does not borrow.
+// Unreadable-index, unreadable-payload and bounded-ledger regressions of
+// the native tool gate: a tool_use declaration whose index — or whole
+// payload — the gate cannot read ends the stream instead of leaking
+// orphan frames or an un-gated declaration, the removed-index ledger
+// stays bounded like the deny quarantine, and a policy refusal keeps the
+// policy envelope that an undecodable upstream reply does not borrow.
 
 import (
 	"context"
@@ -159,6 +160,244 @@ func TestMessagesNative_ToolGateReaderNumericStringIndexRecovered(t *testing.T) 
 	if d := ccStreamEndValue(reason) - before; d != 0 || len(logs.lines("native tool gate ended the stream fail-closed")) != 0 {
 		t.Fatalf("a recoverable index must not report a stream end, counter delta %v", d)
 	}
+}
+
+// ccUnreadBashStarts are bash tool_use start declarations whose payload
+// the gate's scan cannot read through while a lenient client decoder
+// still does: a NaN, Infinity or -Infinity literal, a UTF-8 byte order
+// mark or a member nested past the decoder's depth limit, each placed
+// before the block type.
+func ccUnreadBashStarts() []struct{ name, payload string } {
+	const start = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"UNREAD-BYPASS"}}}`
+	return []struct{ name, payload string }{
+		{"NaN literal before the type", `{"n":NaN,` + start[1:]},
+		{"Infinity literal before the type", `{"n":Infinity,` + start[1:]},
+		{"-Infinity literal before the type", `{"n":-Infinity,` + start[1:]},
+		{"UTF-8 byte order mark before the object", "\xEF\xBB\xBF" + start},
+		{"member nested past the decoder's depth limit before the type", `{"pad":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `,` + start[1:]},
+	}
+}
+
+// ccUnreadBashStream opens a stream with frame — the unreadable bash
+// declaration under some event line — and continues with that block's
+// input_json_delta (carrying UNREAD-BYPASS), its stop, the finish and
+// the terminal.
+func ccUnreadBashStream(frame string) string {
+	return ccMsgStartFrame + frame +
+		ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"UNREAD-BYPASS\"}"}}`) +
+		ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`) +
+		ccDeltaFrame + ccStopFrame
+}
+
+// TestMessagesNative_ToolGateReaderUnreadablePayloadEndsStream pins the
+// fail-closed rule for a block-protocol frame whose payload the scan
+// cannot read through: a lenient client decoder may still find the
+// denied tool_use declaration in it, and the gate cannot read the frame
+// well enough to quarantine the run, so with nothing held it refuses the
+// frame by ending the stream and reports the end. The stream up to that
+// frame is delivered.
+func TestMessagesNative_ToolGateReaderUnreadablePayloadEndsStream(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	for _, p := range ccUnreadBashStarts() {
+		for _, event := range []string{"content_block_start", "content_block_delta", "content_block_stop"} {
+			t.Run(p.name+"/"+event, func(t *testing.T) {
+				g, logs := ccGateWithLog(ccUnreadBashStream(ccFrame(event, p.payload)), denyTool("bash"))
+				before := ccStreamEndValue(reason)
+
+				out, err := io.ReadAll(g)
+
+				ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta", "message_stop")
+				if !strings.Contains(string(out), `"type":"message_start"`) {
+					t.Fatalf("the stream before the refused frame must be delivered:\n%s", out)
+				}
+				ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-before)
+			})
+		}
+	}
+}
+
+// TestMessagesNative_ToolGateReaderUnreadablePayloadRidesNoEventLine
+// pins the same rule where the frame bypasses the block-protocol path:
+// an undecodable payload names no type, so its event line alone routes
+// it — a ping, an unknown event, or no event line at all — and it used
+// to pass through untouched. A held run does not spare the stream
+// either: the frame is not swallowed with a run it broke, so it must
+// not be forwarded.
+func TestMessagesNative_ToolGateReaderUnreadablePayloadRidesNoEventLine(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	t.Run("nothing held", func(t *testing.T) {
+		shapes := []struct {
+			name  string
+			frame func(payload string) string
+		}{
+			{"ping", func(p string) string { return ccFrame("ping", p) }},
+			{"unknown event", func(p string) string { return ccFrame("vendor_ping", p) }},
+			{"no event line", func(p string) string { return "data: " + p + "\n\n" }},
+		}
+		for _, sh := range shapes {
+			for _, p := range ccUnreadBashStarts() {
+				t.Run(sh.name+"/"+p.name, func(t *testing.T) {
+					g, logs := ccGateWithLog(ccUnreadBashStream(sh.frame(p.payload)), denyTool("bash"))
+					before := ccStreamEndValue(reason)
+
+					out, err := io.ReadAll(g)
+
+					ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta", "message_stop")
+					ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-before)
+				})
+			}
+		}
+	})
+
+	t.Run("while an allowed run is held", func(t *testing.T) {
+		frame := ccFrame("ping", ccUnreadBashStarts()[0].payload)
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccCalcStartFrame+frame+ccCalcStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardTerminalInRun)
+		beforeEnd := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "calculator", "input_json_delta", "message_stop")
+		ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-beforeEnd)
+		ccAssertDiscardReported(t, logs, "calculator", nativeDiscardTerminalInRun,
+			ccDiscardCount()-before, ccDiscardValue(nativeDiscardTerminalInRun)-beforeReason)
+	})
+}
+
+// TestMessagesNative_ToolPolicySSEUnreadablePayloadClosesStream pins the
+// same rule through the full relay: no byte of the declaration reaches
+// the client, the stream before it is delivered, and the relay closes
+// the stream with its single error terminal.
+func TestMessagesNative_ToolPolicySSEUnreadablePayloadClosesStream(t *testing.T) {
+	type unread struct{ name, frame string }
+	var cases []unread
+	for _, p := range ccUnreadBashStarts() {
+		cases = append(cases, unread{p.name, ccFrame("content_block_start", p.payload)})
+	}
+	cases = append(cases, unread{"NaN literal before the type under a ping event line", ccFrame("ping", ccUnreadBashStarts()[0].payload)})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := ccNativeSSEUpstream(t, []string{
+				ccMsgStartFrame, tc.frame,
+				ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"UNREAD-BYPASS\"}"}}`),
+				ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`),
+				ccDeltaFrame, ccStopFrame,
+			})
+			defer server.Close()
+			gw := nativeMessagesGateway(t, server.URL)
+			gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+
+			body := ccSSEBody(t, gw, ccStreamRequest)
+
+			for _, marker := range []string{"bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta"} {
+				if strings.Contains(body, marker) {
+					t.Fatalf("a denied tool_use declaration the gate cannot read must not reach the client (%q found):\n%s", marker, body)
+				}
+			}
+			frames := ccNativeFrames(t, body)
+			if ccCountType(frames, "message_start") != 1 || ccCountType(frames, "error") != 1 || ccCountType(frames, "message_stop") != 0 {
+				t.Fatalf("the stream before the declaration and one error terminal expected, got:\n%s", body)
+			}
+		})
+	}
+}
+
+// TestMessagesNative_ToolGateReaderUnreadablePayloadExceptionsKeepStream is
+// the control set for the unreadable-payload rule — the cases that must
+// not end the stream. A typed decode failure the scan reads through
+// forwards as before; an empty data line only activates the gate; the
+// unreadable payload inside a held run swallows with that run; under a
+// live deny quarantine it swallows with the quarantined one.
+func TestMessagesNative_ToolGateReaderUnreadablePayloadExceptionsKeepStream(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+
+	t.Run("typed decode fail the scan reads through", func(t *testing.T) {
+		odd := ccFrame("content_block_start", `{"type":"content_block_start","index":"zero","content_block":{"type":"text","text":"FORWARDED-MARKER"}}`)
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccBashStopFrame+odd+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		if err != nil {
+			t.Fatalf("a violation the scan read through must not end the stream: %v", err)
+		}
+		if !g.active || !strings.Contains(string(out), odd) || !strings.Contains(string(out), `"type":"message_stop"`) {
+			t.Fatalf("under an active gate a violation with nothing hidden must forward and complete the stream (active %v):\n%s", g.active, out)
+		}
+		if d := ccStreamEndValue(reason) - before; d != 0 || len(logs.lines("native tool gate ended the stream fail-closed")) != 0 {
+			t.Fatalf("a forwarded violation must not report a stream end, counter delta %v", d)
+		}
+	})
+
+	t.Run("empty data line", func(t *testing.T) {
+		for _, event := range []string{"ping", "content_block_start"} {
+			frame := "event: " + event + "\ndata: \n\n"
+			g, logs := ccGateWithLog(ccMsgStartFrame+frame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+			before := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			if err != nil {
+				t.Fatalf("an empty %s data line must not end the stream: %v", event, err)
+			}
+			if want := ccMsgStartFrame + frame + ccDeltaFrame + ccStopFrame; !g.active || string(out) != want {
+				t.Fatalf("an empty data line must activate the gate (active %v), forward unchanged and complete the stream:\ngot:\n%s\nwant:\n%s", g.active, out, want)
+			}
+			if d := ccStreamEndValue(reason) - before; d != 0 || len(logs.lines("native tool gate ended the stream fail-closed")) != 0 {
+				t.Fatalf("an empty data line must not report a stream end, counter delta %v", d)
+			}
+		}
+	})
+
+	t.Run("unreadable payload inside a held run", func(t *testing.T) {
+		frame := ccFrame("content_block_start", ccUnreadBashStarts()[0].payload)
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccCalcStartFrame+frame+ccCalcStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardMalformed)
+		beforeEnd := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		if err != nil {
+			t.Fatalf("a frame that breaks a held run swallows with it and must not end the stream: %v", err)
+		}
+		for _, marker := range []string{"bash", "toolu_1", "UNREAD-BYPASS", "calculator", "input_json_delta"} {
+			if strings.Contains(string(out), marker) {
+				t.Fatalf("neither the held run nor the unreadable frame may surface (%q found):\n%s", marker, out)
+			}
+		}
+		if !strings.Contains(string(out), `"type":"message_stop"`) || !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
+			t.Fatalf("the stream must complete with the all-denied finish repair:\n%s", out)
+		}
+		ccAssertDiscardReported(t, logs, "calculator", nativeDiscardMalformed,
+			ccDiscardCount()-before, ccDiscardValue(nativeDiscardMalformed)-beforeReason)
+		if d := ccStreamEndValue(reason) - beforeEnd; d != 0 || len(logs.lines("native tool gate ended the stream fail-closed")) != 0 {
+			t.Fatalf("a swallowed frame must not report a stream end, counter delta %v", d)
+		}
+	})
+
+	t.Run("unreadable payload under a live deny quarantine", func(t *testing.T) {
+		frame := ccFrame("content_block_delta", ccUnreadBashStarts()[0].payload)
+		g, logs := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+frame+ccBashStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		before := ccStreamEndValue(reason)
+
+		out, err := io.ReadAll(g)
+
+		if err != nil {
+			t.Fatalf("a frame swallowed under a live deny quarantine must not end the stream: %v", err)
+		}
+		for _, marker := range []string{"bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta"} {
+			if strings.Contains(string(out), marker) {
+				t.Fatalf("the swallowed frame must not surface (%q found):\n%s", marker, out)
+			}
+		}
+		if !strings.Contains(string(out), `"type":"message_stop"`) || !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
+			t.Fatalf("the stream must complete with the all-denied finish repair:\n%s", out)
+		}
+		if d := ccStreamEndValue(reason) - before; d != 0 || len(logs.lines("native tool gate ended the stream fail-closed")) != 0 {
+			t.Fatalf("a swallowed frame must not report a stream end, counter delta %v", d)
+		}
+	})
 }
 
 // ccDeniedRunsStream assembles n denied bash runs, each fully stopped (so

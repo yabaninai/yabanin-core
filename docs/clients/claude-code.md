@@ -92,11 +92,17 @@ gateway key above and the gateway authenticates upstream with the org key.
   the finish rewrites to `end_turn` when no other call survived.
 - The gate ends a stream when it can no longer tell which frames to withhold
   or renumber: more than 262 144 denied blocks left unclosed, as many removed
-  blocks, or a `tool_use` declaration whose `index` it cannot read. The
-  gateway then closes every open content block with a synthesized
-  `content_block_stop` and ends the stream with one `error` event
+  blocks, a `tool_use` declaration whose `index` it cannot read, or a frame on
+  a `ping`, unknown or content block event whose payload it cannot read
+  through (for example a leading byte order mark, nesting past its decoder's
+  limit, or a `NaN`/`Infinity` literal). Such a frame is never forwarded; on
+  a content block event the gate can still swallow it instead, with an
+  allowed run whose drop the frame caused or with a denied run that has not
+  reached its stop. The gateway then closes every open content block with a
+  synthesized `content_block_stop` and ends the stream with one `error` event
   (`api_error`, `stream interrupted`), counted under
-  `gateway_silent_failures_total` (place `native_toolgate_stream_end`).
+  `gateway_silent_failures_total` (place `native_toolgate_stream_end`; an
+  unreadable payload counts under the `unreadable_tool_use_index` reason).
 - Fixture coverage is not a live Claude Code run.
 
 ## Check

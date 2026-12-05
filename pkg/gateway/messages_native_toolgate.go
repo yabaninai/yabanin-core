@@ -52,13 +52,17 @@ package cli
 // discards it the same way. Only a dead REQUEST context fails open
 // (D-15: the client is gone) — held allowed frames release through the
 // shifted path (a release after earlier removals stays renumbered),
-// decided denials stay dropped.
+// decided denials stay dropped. A frame whose payload the scan cannot
+// read through is never forwarded by the block-protocol violation path
+// or by passthroughFrame: the first swallows it with a held run it
+// broke or under a live deny quarantine, every other case ends the
+// stream.
 // Every discard is reported: it warns with the request logger and counts
 // on the silent-failure map (place nativeDiscardPlace, reason = the cap
 // or protocol class) — a dropped call is a tool invocation the client
 // never sees, so it is never silent.
-// Ping and unknown event types touch no state: they cannot orphan a held
-// run or slip past a decided denial. Usage accounting is untouched by
+// Ping and unknown event types touch no run state: they cannot orphan a
+// held run or slip past a decided denial. Usage accounting is untouched by
 // design: the relay's usage comes from message_start/message_delta,
 // which the gate never rewrites except the stop_reason member.
 
@@ -627,8 +631,9 @@ func (g *nativeToolGateReader) gateFrame(frame []byte, name string, payload []by
 // block sequence. A frame that still declares a tool_use is refused on
 // its own, held or not (JSON-surface parity: a block the gate cannot
 // read is never proven allowed), so its trailing frames swallow too.
-// Only a violation with nothing held and nothing executable forwards,
-// the way the relay would have delivered it.
+// Past those swallows, a violation forwards only when the scan read the
+// payload through: one it could not read ends the stream
+// (unreadFrameEnds) instead of reaching a lenient client decoder.
 func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 	if g.quarantinedJunk(payload) {
 		return
@@ -639,6 +644,9 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 		return // the triggering frame swallows whole with the run it broke
 	}
 	if held {
+		return
+	}
+	if g.unreadFrameEnds(payload) {
 		return
 	}
 	g.emitShifted(frame, payload)
@@ -668,6 +676,25 @@ func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 	}
 	g.removeRun(idx)
 	g.quarantine(idx)
+	return true
+}
+
+// unreadFrameEnds ends the stream for a payload the scan could not read
+// through, and reports whether it did. The gate never saw what such a
+// payload carries past its error, while a lenient client decoder — one
+// that accepts a leading byte order mark, nesting past Go's depth limit
+// or a NaN literal — may still decode a tool_use declaration from it: a
+// frame on this path is ended, not forwarded. An empty payload is exempt:
+// it scans as unread only because it holds no token, and a payload the
+// scan read through hides nothing — the walk saw every value.
+func (g *nativeToolGateReader) unreadFrameEnds(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	if _, unread := scanNativeToolUse(payload); !unread {
+		return false
+	}
+	g.latchStreamEnd(nativeEndUnreadableIndex, "tool", "")
 	return true
 }
 
@@ -717,8 +744,14 @@ func (g *nativeToolGateReader) quarantinedJunk(payload []byte) bool {
 // passthroughFrame forwards a frame the gate never acts on (pings,
 // unknown event types): hold state stays untouched, so a keepalive
 // cannot orphan a held run and a mid-run unknown event cannot bypass a
-// decided denial.
+// decided denial. A payload the scan could not read through ends the
+// stream as on the block-protocol path: an undecodable payload routes
+// by its event line alone, so a hidden declaration must not ride a ping
+// or unknown line through.
 func (g *nativeToolGateReader) passthroughFrame(frame []byte, payload []byte) {
+	if g.unreadFrameEnds(payload) {
+		return
+	}
 	g.emitShifted(frame, payload)
 }
 
@@ -1030,6 +1063,8 @@ const nativeStreamEndPlace = "native_toolgate_stream_end"
 const (
 	nativeEndQuarantineFull  = "deny_quarantine_full"
 	nativeEndRemovedIndexCap = "removed_index_cap"
+	// A declaration whose index the gate cannot read, and a payload it
+	// cannot read through at all (unreadFrameEnds): alike unreadable.
 	nativeEndUnreadableIndex = "unreadable_tool_use_index"
 )
 
