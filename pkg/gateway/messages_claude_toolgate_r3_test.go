@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
@@ -79,31 +80,79 @@ func ccAssertHeldRunFailedClosed(t *testing.T, body string, logs *ccLogCapture, 
 	ccAssertDiscardReported(t, logs, "bash", reason, totalDelta, reasonDelta)
 }
 
+// ccAssertUndecodableLogged pins the Error line that explains a withheld
+// undecodable reply: exactly one, naming the member that failed to decode.
+func ccAssertUndecodableLogged(t *testing.T, logs *ccLogCapture, member string) {
+	t.Helper()
+	lines := logs.lines(ccUndecodableMsg)
+	if len(lines) != 1 || lines[0].level != slog.LevelError {
+		t.Fatalf("exactly one Error must report the withheld undecodable reply, got %d line(s)", len(lines))
+	}
+	if !strings.Contains(lines[0].attrs["error"], member) {
+		t.Fatalf("the Error must name the undecodable member %q, got %+v", member, lines[0].attrs)
+	}
+}
+
+// ccAssertNativeFailedLedger pins the ledger terminal of a withheld
+// buffered reply: request.failed on status, carrying text.
+func ccAssertNativeFailedLedger(t *testing.T, ev *eventpub.Event, status int, text string) {
+	t.Helper()
+	if ev == nil || ev.EventType != "request.failed" || ev.StatusCode != int64(status) || !strings.Contains(ev.Error, text) {
+		t.Fatalf("a withheld reply must close as request.failed on %d naming %q, got %+v", status, text, ev)
+	}
+}
+
+// ccAssertNativeUpstreamFailure pins the reply to an upstream 2xx body that
+// is not a decodable message: 502 api_error, not safe to retry, a message
+// naming the undecodable member, neither the policy-block wording nor any
+// upstream bytes, and a request.failed ledger terminal on the 502.
+func ccAssertNativeUpstreamFailure(t *testing.T, rec *httptest.ResponseRecorder, ev *eventpub.Event, member string, markers ...string) {
+	t.Helper()
+	body := rec.Body.String()
+	if rec.Code != http.StatusBadGateway || errorType(t, rec) != "api_error" || rec.Header().Get("X-Should-Retry") != "false" {
+		t.Fatalf("an undecodable upstream reply must answer 502 api_error, not safe to retry: %d %s", rec.Code, body)
+	}
+	const undecodable = "upstream response undecodable"
+	if !strings.Contains(body, undecodable+" ("+member+")") {
+		t.Fatalf("the reply must name the undecodable member %q: %s", member, body)
+	}
+	if strings.Contains(body, "organization policy") || strings.Contains(body, policyDenyErrorCode) {
+		t.Fatalf("an upstream decode failure must not read as a policy block: %s", body)
+	}
+	for _, marker := range markers {
+		if strings.Contains(body, marker) {
+			t.Fatalf("no upstream byte may ride the failure out (%q found): %s", marker, body)
+		}
+	}
+	ccAssertNativeFailedLedger(t, ev, http.StatusBadGateway, undecodable)
+}
+
 // TestMessagesNative_ToolPolicyJSONUndecodableFailsClosed pins the
-// buffered fail-closed rule: under an active policy a reply the gate
-// cannot decode is withheld with the policy-deny envelope and a
-// request.failed ledger terminal — never passed through, because no deny
-// row can be proven absent from bytes the policy never read.
+// buffered fail-closed rule and its error class: under an active policy a
+// reply the gate cannot decode is withheld — never passed through, because
+// no deny row can be proven absent from bytes the policy never read — and
+// it is answered as an UPSTREAM failure, because the organization's policy
+// never saw a message it could refuse.
 func TestMessagesNative_ToolPolicyJSONUndecodableFailsClosed(t *testing.T) {
 	terminal, _ := ccCaptureNativeLedger(t)
 	cases := []struct {
 		name    string
 		reply   string
+		member  string
 		markers []string
 	}{
-		{"truncated body carrying a denied tool", `{"id":"msg_u1","type":"message","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}`, []string{"toolu_1"}},
-		{"content is one object, not an array", `{"id":"msg_u2","type":"message","content":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}},"stop_reason":"tool_use"}`, []string{"toolu_1"}},
-		{"tool_use name is not a string", r3JSONReply(`{"type":"tool_use","id":"toolu_1","name":123,"input":{"cmd":"ls"}}`), []string{"toolu_1"}},
-		{"content member is not an object", r3JSONReply(`"just a string"`), []string{"just a string"}},
-		{"null body", `null`, nil},
+		{"truncated body carrying a denied tool", `{"id":"msg_u1","type":"message","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}`, "message envelope", []string{"toolu_1"}},
+		{"html from a broken proxy", `<html><body><h1>502 Bad Gateway</h1></body></html>`, "message envelope", []string{"Bad Gateway"}},
+		{"content is one object, not an array", `{"id":"msg_u2","type":"message","content":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}},"stop_reason":"tool_use"}`, "content", []string{"toolu_1"}},
+		{"tool_use name is not a string", r3JSONReply(`{"type":"tool_use","id":"toolu_1","name":123,"input":{"cmd":"ls"}}`), "content block", []string{"toolu_1"}},
+		{"content member is not an object", r3JSONReply(`"just a string"`), "content block", []string{"just a string"}},
+		{"null body", `null`, "message envelope", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec, logs := ccPostNativeJSON(t, tc.reply, denyTool("bash"))
-			ccAssertNativeWithheld(t, rec, terminal(), tc.markers...)
-			if lines := logs.lines(ccUndecodableMsg); len(lines) != 1 || lines[0].level != slog.LevelError {
-				t.Fatalf("exactly one Error must report the withheld undecodable reply, got %d line(s)", len(lines))
-			}
+			ccAssertNativeUpstreamFailure(t, rec, terminal(), tc.member, tc.markers...)
+			ccAssertUndecodableLogged(t, logs, tc.member)
 		})
 	}
 

@@ -814,14 +814,15 @@ func TestMessagesNative_ToolPolicySSESalvageTail(t *testing.T) {
 	}
 }
 
-// TestMessagesNative_ToolGateReaderCancelTailFailOpen pins D-15 at the
-// tail: the gate's context is the REQUEST context, so its death means the
-// client itself is gone — an allowed run still held then releases through
-// the shifted path (the chat SSE gate's canon) without exposing a raw
-// wire index when an earlier block was already removed. The idle
-// watchdog cancels a separate stream context and never reaches this
-// path: see TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed.
-func TestMessagesNative_ToolGateReaderCancelTailFailOpen(t *testing.T) {
+// TestMessagesNative_ToolGateReaderRequestCancelReleasesHeldRun pins the
+// release contract: a held allowed run releases ONLY when the REQUEST
+// context dies — that means the client itself is gone (D-15) — through
+// the shifted path, without exposing a raw wire index when an earlier
+// block was already removed. Every other end while the client still reads
+// (clean, cut, idle watchdog) discards the run fail-closed instead; the
+// watchdog cancels a separate stream context and never reaches this path
+// (see TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed).
+func TestMessagesNative_ToolGateReaderRequestCancelReleasesHeldRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	engine := toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)

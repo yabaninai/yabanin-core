@@ -12,7 +12,10 @@ package cli
 //     SSE surface's immediate comment delivery noted below. A removal
 //     the filter cannot re-encode withholds the whole reply (the caller
 //     answers with the policy-deny envelope): the original body still
-//     carries the removed block and is never released.
+//     carries the removed block and is never released. An upstream reply
+//     the gate cannot decode is withheld as an upstream failure (502): the
+//     policy never saw a message it could refuse, so it must not read as
+//     a policy block.
 //   - SSE surface (messagesNativeStream): a frame-level gate sits between
 //     the upstream body and the terminal-hold relay. A denied block's
 //     frames are suppressed whole (the client never sees one byte), the
@@ -65,7 +68,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -116,38 +118,50 @@ const nativeUndecodableMsg = "native tool policy gate could not decode the upstr
 // denies from a buffered native Messages reply. Byte identity is
 // preserved when nothing is removed (denials and dropped declarations
 // alike); the denied tool names are returned for logging (the per-tool
-// metric is the tracking surface). failed reports a reply the gate could
-// not verify or re-encode — an undecodable envelope, content array or
-// block, or a removal whose filtered reply could not be re-encoded: the
-// caller must withhold the response, because the original body may
-// carry a denied block the gate never read. A reply the gate cannot
-// decode is never passed through: no deny row can be proven absent from
-// bytes the policy never saw.
-func (gw *gateway) gateNativeToolUseJSON(ctx context.Context, orgID, subject string, body []byte) (out []byte, denied []string, failed bool) {
+// metric is the tracking surface). A non-nil error reports a reply the
+// caller must withhold, and its class is what the client is told: a
+// *nativeDecodeError is an upstream 2xx body the gate could not read (an
+// upstream failure); any other error is a removal whose filtered reply
+// could not be re-encoded (a policy refusal: the original body still
+// carries the block the policy refused). A reply the gate cannot decode
+// is never passed through: no deny row can be proven absent from bytes
+// the policy never saw.
+func (gw *gateway) gateNativeToolUseJSON(ctx context.Context, orgID, subject string, body []byte) (out []byte, denied []string, failed error) {
 	if gw.toolPolicies == nil || !gw.toolPolicies.HasResponseGates(ctx, orgID) {
-		return body, nil, false
+		return body, nil, nil
 	}
 	doc, blocks, err := nativeMessageBlocks(body)
 	if err != nil {
 		gw.logNativeUndecodable(ctx, orgID, err)
-		return nil, nil, true
+		return nil, nil, err
 	}
 	kept, denied, keptTools, err := gw.filterNativeBlocks(ctx, orgID, subject, blocks)
 	if err != nil {
 		gw.logNativeUndecodable(ctx, orgID, err)
-		return nil, denied, true
+		return nil, denied, err
 	}
 	if len(kept) == len(blocks) {
-		return body, denied, false // nothing removed: byte identity even under args-gate rows
+		return body, denied, nil // nothing removed: byte identity even under args-gate rows
 	}
 	out, rerr := nativeFilteredMessage(doc, kept, keptTools)
 	if rerr != nil {
 		logctx.From(ctx, gw.log).Error("native tool policy filter could not re-encode the gated reply; withholding it",
 			"org", orgID, "tools", toolNamesFromDenied(denied), "error", rerr)
-		return nil, denied, true
+		return nil, denied, rerr
 	}
-	return out, denied, false
+	return out, denied, nil
 }
+
+// nativeDecodeError names the message member the gate could not decode.
+// member is a fixed name safe for the client; err is the decoder's cause,
+// which may quote upstream bytes and stays in the gateway log.
+type nativeDecodeError struct {
+	member string
+	err    error
+}
+
+func (e *nativeDecodeError) Error() string { return e.member + ": " + e.err.Error() }
+func (e *nativeDecodeError) Unwrap() error { return e.err }
 
 // nativeFilteredMessage re-encodes the gated message: the surviving
 // blocks replace content and, with no tool_use left alive, a stranded
@@ -171,14 +185,14 @@ func nativeFilteredMessage(doc map[string]json.RawMessage, kept []json.RawMessag
 func nativeMessageBlocks(body []byte) (doc map[string]json.RawMessage, blocks []json.RawMessage, err error) {
 	doc = map[string]json.RawMessage{}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, nil, fmt.Errorf("message envelope: %w", err)
+		return nil, nil, &nativeDecodeError{member: "message envelope", err: err}
 	}
 	if doc == nil {
-		return nil, nil, errors.New("message envelope: not a JSON object")
+		return nil, nil, &nativeDecodeError{member: "message envelope", err: errors.New("not a JSON object")}
 	}
 	if raw := doc["content"]; len(raw) > 0 {
 		if err := json.Unmarshal(raw, &blocks); err != nil {
-			return nil, nil, fmt.Errorf("content: %w", err)
+			return nil, nil, &nativeDecodeError{member: "content", err: err}
 		}
 	}
 	return doc, blocks, nil
@@ -244,7 +258,7 @@ func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string
 func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string, raw json.RawMessage) (drop bool, name string, isTool bool, err error) {
 	var block nativeBlockHead
 	if err := json.Unmarshal(raw, &block); err != nil {
-		return false, "", false, fmt.Errorf("content block: %w", err)
+		return false, "", false, &nativeDecodeError{member: "content block", err: err}
 	}
 	if block.Type != "tool_use" {
 		return false, "", false, nil
