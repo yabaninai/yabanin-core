@@ -1,0 +1,372 @@
+package cli
+
+// CP-C02-02 final-gate regressions: the buffered JSON surface fails closed
+// on a reply it cannot decode, a held tool_use run never reaches the client
+// when the idle watchdog or the stream end resolves it, the SSE rewrites
+// keep parity with the JSON surface, and the gate's telemetry and buffers
+// stay bounded.
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
+)
+
+const (
+	ccUndecodableMsg = "native tool policy gate could not decode the upstream reply; withholding it"
+	ccR3StreamReq    = `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`
+)
+
+// r3HeldStart/r3HeldDelta are a bash tool_use run an unrelated deny row
+// leaves allowed: the gate holds it for the stop-time args guard.
+var (
+	r3HeldStart = ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`)
+	r3HeldDelta = ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"rm -rf /tmp/cc-r3\"}"}}`)
+)
+
+// r3JSONReply wraps content blocks in a native message with a tool_use finish.
+func r3JSONReply(blocks string) string {
+	return `{"id":"msg_r3","type":"message","role":"assistant","model":"claude-upstream","content":[` + blocks + `],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":4}}`
+}
+
+// r3StallingUpstream serves frames, then holds the request open until
+// stall passes or the gateway drops its connection: only the idle
+// watchdog can end the client stream.
+func r3StallingUpstream(t *testing.T, frames []string, stall time.Duration) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for _, f := range frames {
+			_, _ = io.WriteString(w, f)
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(stall):
+		}
+	}))
+}
+
+// ccAssertHeldRunFailedClosed pins a stream that ended inside a held
+// bash run: nothing of the run reaches the client, the stream carries
+// exactly one terminal (the relay's error, never a fabricated
+// message_stop), the ledger settles once on the partial usage, and the
+// discard is reported under reason.
+func ccAssertHeldRunFailedClosed(t *testing.T, body string, logs *ccLogCapture, reason nativeDiscardReason, totalDelta, reasonDelta float64) {
+	t.Helper()
+	for _, marker := range []string{"bash", "toolu_1", `"cmd"`, "input_json_delta"} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("the held run must not reach the client (%q found):\n%s", marker, body)
+		}
+	}
+	frames := ccNativeFrames(t, body)
+	if n := ccCountType(frames, "message_stop") + ccCountType(frames, "error"); n != 1 {
+		t.Fatalf("exactly one terminal expected, got %d:\n%s", n, body)
+	}
+	if ccCountType(frames, "error") != 1 {
+		t.Fatalf("the ended stream must close with the single error terminal:\n%s", body)
+	}
+	ccAssertDiscardReported(t, logs, "bash", reason, totalDelta, reasonDelta)
+}
+
+// TestMessagesNative_ToolPolicyJSONUndecodableFailsClosed pins the
+// buffered fail-closed rule: under an active policy a reply the gate
+// cannot decode is withheld with the policy-deny envelope and a
+// request.failed ledger terminal — never passed through, because no deny
+// row can be proven absent from bytes the policy never read.
+func TestMessagesNative_ToolPolicyJSONUndecodableFailsClosed(t *testing.T) {
+	terminal, _ := ccCaptureNativeLedger(t)
+	cases := []struct {
+		name    string
+		reply   string
+		markers []string
+	}{
+		{"truncated body carrying a denied tool", `{"id":"msg_u1","type":"message","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}}`, []string{"toolu_1"}},
+		{"content is one object, not an array", `{"id":"msg_u2","type":"message","content":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"ls"}},"stop_reason":"tool_use"}`, []string{"toolu_1"}},
+		{"tool_use name is not a string", r3JSONReply(`{"type":"tool_use","id":"toolu_1","name":123,"input":{"cmd":"ls"}}`), []string{"toolu_1"}},
+		{"content member is not an object", r3JSONReply(`"just a string"`), []string{"just a string"}},
+		{"null body", `null`, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, logs := ccPostNativeJSON(t, tc.reply, denyTool("bash"))
+			ccAssertNativeWithheld(t, rec, terminal(), tc.markers...)
+			if lines := logs.lines(ccUndecodableMsg); len(lines) != 1 || lines[0].level != slog.LevelError {
+				t.Fatalf("exactly one Error must report the withheld undecodable reply, got %d line(s)", len(lines))
+			}
+		})
+	}
+
+	t.Run("message without content passes", func(t *testing.T) {
+		const reply = `{"id":"msg_u3","type":"message","content":[],"stop_reason":"end_turn"}`
+		rec, logs := ccPostNativeJSON(t, reply, denyTool("bash"))
+		if rec.Code != http.StatusOK || rec.Body.String() != reply {
+			t.Fatalf("a decodable message without blocks keeps byte identity: %d %s", rec.Code, rec.Body.String())
+		}
+		if n := len(logs.lines(ccUndecodableMsg)); n != 0 {
+			t.Fatalf("a decodable reply must not report a withheld reply: %d line(s)", n)
+		}
+		if ev := terminal(); ev == nil || ev.EventType != "request.completed" {
+			t.Fatalf("a decodable reply completes normally in the ledger, got %+v", ev)
+		}
+	})
+
+	t.Run("org without gates keeps the passthrough", func(t *testing.T) {
+		rec, _ := ccPostNativeJSON(t, `{"id":"msg_u4","type":"message","content":[{"type":"text"`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("without policy gates the gate never inspects the reply: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed pins the
+// idle-watchdog path: the watchdog cancels the upstream read while the
+// client is still attached, so a tool_use run held for the args guard
+// must be discarded fail-closed — never released unguarded, truncated or
+// as the bare "{ }" start placeholder — and the discard must be reported.
+func TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed(t *testing.T) {
+	cases := []struct {
+		name string
+		held []string
+	}{
+		{"partial input held", []string{r3HeldStart, r3HeldDelta}},
+		{"only the start placeholder held", []string{r3HeldStart}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := r3StallingUpstream(t, append([]string{ccMsgStartFrame}, tc.held...), 2*time.Second)
+			defer server.Close()
+			gw, logs := ccFineGrainedGateway(t, server.URL)
+			gw.streamIdleTimeout = 80 * time.Millisecond
+			before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardTerminalInRun)
+			terminal, events := ccCaptureNativeLedger(t)
+
+			started := time.Now()
+			body := ccSSEBody(t, gw, ccR3StreamReq)
+			if took := time.Since(started); took > time.Second {
+				t.Fatalf("the idle watchdog did not cut the stalled upstream (took %v):\n%s", took, body)
+			}
+			ccAssertHeldRunFailedClosed(t, body, logs, nativeDiscardTerminalInRun,
+				ccDiscardCount()-before, ccDiscardValue(nativeDiscardTerminalInRun)-beforeReason)
+			ccAssertNativeLedger(t, terminal(), events(), 5, 0)
+		})
+	}
+}
+
+// TestMessagesNative_ToolPolicySSEStreamEndInsideHeldRunReported pins the
+// EOF telemetry: a stream that ends inside a held run (clean end or cut)
+// discards the run fail-closed AND reports it — a dropped tool call is
+// never silent.
+func TestMessagesNative_ToolPolicySSEStreamEndInsideHeldRunReported(t *testing.T) {
+	stream := ccMsgStartFrame + r3HeldStart + r3HeldDelta
+	cases := []struct {
+		name   string
+		chunks []string
+	}{
+		{"clean end", []string{stream}},
+		{"cut inside the next line", []string{stream + "event: content_block_stop\nda"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := ccRawSSEUpstream(t, tc.chunks)
+			defer server.Close()
+			gw, logs := ccFineGrainedGateway(t, server.URL)
+			before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardTerminalInRun)
+			terminal, events := ccCaptureNativeLedger(t)
+
+			body := ccSSEBody(t, gw, ccR3StreamReq)
+
+			ccAssertHeldRunFailedClosed(t, body, logs, nativeDiscardTerminalInRun,
+				ccDiscardCount()-before, ccDiscardValue(nativeDiscardTerminalInRun)-beforeReason)
+			ccAssertNativeLedger(t, terminal(), events(), 5, 0)
+		})
+	}
+}
+
+// TestMessagesNative_ToolPolicySSEHoldCapTerminalParity pins the terminal
+// parity when a bounded-hold cap discards a run inside the full relay:
+// exactly one finish and one message_stop, the end_turn repair, the
+// original usage billed once, and one reported discard under the cap.
+func TestMessagesNative_ToolPolicySSEHoldCapTerminalParity(t *testing.T) {
+	big := strings.Repeat("a", 5<<20) // two of these cross the 8 MiB args cap
+	ccCalcDelta := ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"`+big+`"}}`)
+	server := ccNativeSSEUpstream(t, []string{
+		ccMsgStartFrame,
+		ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_2","name":"calculator","input":{}}}`),
+		ccCalcDelta, ccCalcDelta,
+		ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`),
+		ccDeltaFrame, ccStopFrame,
+	})
+	defer server.Close()
+	gw, logs := ccFineGrainedGateway(t, server.URL)
+	before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardArgsBytes)
+	terminal, events := ccCaptureNativeLedger(t)
+
+	body := ccSSEBody(t, gw, ccR3StreamReq)
+
+	for _, marker := range []string{"calculator", "input_json_delta"} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("a run over the args cap must release nothing (%q found):\n%s", marker, body)
+		}
+	}
+	frames := ccNativeFrames(t, body)
+	ccAssertSSESingleFinish(t, frames)
+	ccAssertSSEStopReason(t, frames, "end_turn")
+	ccAssertNativeLedger(t, terminal(), events(), 5, 2)
+	ccAssertDiscardReported(t, logs, "calculator", nativeDiscardArgsBytes,
+		ccDiscardCount()-before, ccDiscardValue(nativeDiscardArgsBytes)-beforeReason)
+}
+
+// TestMessagesNative_ToolPolicySSEEventTypeMismatchDenied pins the
+// dispatch parity: a frame whose event line says "ping" but whose payload
+// type names a block-protocol event is gated as what its payload declares
+// — a client dispatching on the payload type would execute it — so a
+// denied tool_use cannot ride a mismatched event line past the decision.
+func TestMessagesNative_ToolPolicySSEEventTypeMismatchDenied(t *testing.T) {
+	mislabelled := []string{
+		"event: ping\ndata: " + strings.TrimPrefix(ccBashStartFrame, "event: content_block_start\ndata: "),
+		"event: ping\ndata: " + strings.TrimPrefix(ccBashDeltaFrame, "event: content_block_delta\ndata: "),
+		"event: ping\ndata: " + strings.TrimPrefix(ccBashStopFrame, "event: content_block_stop\ndata: "),
+	}
+	server := ccNativeSSEUpstream(t, append([]string{ccMsgStartFrame}, append(mislabelled, ccDeltaFrame, ccStopFrame)...))
+	defer server.Close()
+	gw, _ := ccFineGrainedGateway(t, server.URL)
+	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+
+	body := ccSSEBody(t, gw, ccR3StreamReq)
+
+	for _, marker := range []string{"bash", "toolu_1", `"cmd"`, "input_json_delta"} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("a denied tool_use must not ride a mismatched event line past the gate (%q found):\n%s", marker, body)
+		}
+	}
+	if !strings.Contains(body, `"stop_reason":"end_turn"`) {
+		t.Fatalf("an all-denied finish must rewrite to end_turn:\n%s", body)
+	}
+}
+
+// TestMessagesNative_ToolPolicySSEUnreadableToolUseStartDropped pins the
+// unreadable declaration rule: a content_block_start whose typed decode
+// fails while its payload declares a tool_use is an ambiguous executable
+// declaration — it drops with its trailing frames, exactly like the JSON
+// surface withholds a block it cannot read.
+func TestMessagesNative_ToolPolicySSEUnreadableToolUseStartDropped(t *testing.T) {
+	engine := toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	badStart := ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":123,"input":{"cmd":"ls"}}}`)
+	g := newNativeToolGateReader(context.Background(), strings.NewReader(
+		ccMsgStartFrame+badStart+
+			ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}`)+
+			ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`)+
+			ccDeltaFrame+ccStopFrame), engine, "org-1", "*")
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	for _, marker := range []string{"toolu_1", `"cmd"`, "input_json_delta"} {
+		if strings.Contains(string(out), marker) {
+			t.Fatalf("an unreadable tool_use declaration must drop with its run (%q found):\n%s", marker, out)
+		}
+	}
+	if !strings.Contains(string(out), `"stop_reason":"end_turn"`) {
+		t.Fatalf("a dropped declaration must repair the finish:\n%s", out)
+	}
+}
+
+// TestMessagesNative_ToolGateReaderIndexShiftTracksRemovalPoint pins index
+// continuity after a removal that is not the first block: only frames
+// whose raw index sits ABOVE the removed block shift down; a frame below
+// the removal point keeps its index instead of colliding with the block
+// that already owns the shifted value.
+func TestMessagesNative_ToolGateReaderIndexShiftTracksRemovalPoint(t *testing.T) {
+	engine := toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	late := ccFrame("vendor_ping", `{"type":"vendor_ping","index":4,"note":"LATE-MARKER"}`)
+	g := newNativeToolGateReader(context.Background(), strings.NewReader(
+		ccMsgStartFrame+
+			ccFrame("content_block_start", `{"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}`)+
+			ccFrame("content_block_start", `{"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`)+
+			late+ccDeltaFrame+ccStopFrame), engine, "org-1", "*")
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if strings.Contains(string(out), "bash") || strings.Contains(string(out), "toolu_1") {
+		t.Fatalf("the denied run must deliver nothing:\n%s", out)
+	}
+	if !strings.Contains(string(out), `"index":3,"content_block":{"type":"text"`) {
+		t.Fatalf("the text block emitted before the removal keeps its raw index 3:\n%s", out)
+	}
+	if !strings.Contains(string(out), `"index":4,"note":"LATE-MARKER"`) {
+		t.Fatalf("a frame below the removal point (raw 5) must keep its index 4:\n%s", out)
+	}
+}
+
+// TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs pins the
+// linear cost of the frame decode: one frame may carry up to the 8 MiB
+// frame bound in tiny data lines, and joining them by repeated string
+// concatenation reallocated per line — quadratic total copying on
+// attacker-sized input.
+func TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs(t *testing.T) {
+	const lines = 60000
+	frame := strings.Repeat("data: x\n", lines) + "\n"
+	ev, hasData := parseNativeSSEFrame([]byte(frame))
+	if !hasData || ev.Data != strings.Repeat("x\n", lines-1)+"x" {
+		t.Fatalf("the joined payload must keep every data line")
+	}
+	allocs := testing.AllocsPerRun(3, func() {
+		parseNativeSSEFrame([]byte(frame))
+	})
+	if allocs > 200 {
+		t.Fatalf("joining %d data lines must take bounded allocations, took %v", lines, allocs)
+	}
+}
+
+// TestMessagesNative_ToolGateReaderQuarantineBounded pins the bounded
+// quarantine: an upstream that keeps declaring denied tool_use runs
+// without ever stopping them must not grow the gate's quarantine without
+// limit. Past the cap the gate ends the stream fail-closed and reports
+// it; nothing of the denied runs or the post-cap stream is delivered.
+func TestMessagesNative_ToolGateReaderQuarantineBounded(t *testing.T) {
+	log, logs := ccLogger()
+	engine := toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	var stream strings.Builder
+	stream.WriteString(ccMsgStartFrame)
+	for i := 0; i < 5; i++ {
+		stream.WriteString(ccFrame("content_block_start", `{"type":"content_block_start","index":`+strconv.Itoa(i)+
+			`,"content_block":{"type":"tool_use","id":"toolu_`+strconv.Itoa(i)+`","name":"bash","input":{}}}`))
+	}
+	stream.WriteString(ccDeltaFrame)
+	stream.WriteString(ccStopFrame)
+	g := newNativeToolGateReader(context.Background(), strings.NewReader(stream.String()), engine, "org-1", "*")
+	g.log = log
+	g.quarantineMax = 2
+	beforeReason := ccDiscardValue(nativeDiscardFrameCount)
+
+	out, err := io.ReadAll(g)
+
+	if err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("a denial past the quarantine cap must end the stream fail-closed, err=%v", err)
+	}
+	if strings.Contains(string(out), "bash") || strings.Contains(string(out), "message_stop") {
+		t.Fatalf("nothing of the denied runs or the post-cap stream may deliver:\n%s", out)
+	}
+	if len(g.pendingDeny) != 2 {
+		t.Fatalf("the quarantine must hold at most its cap, got %d entries", len(g.pendingDeny))
+	}
+	warns := logs.lines("native tool gate ended the stream: deny quarantine full")
+	if len(warns) != 1 || warns[0].level != slog.LevelWarn {
+		t.Fatalf("exactly one Warn must report the quarantine cap, got %d line(s)", len(warns))
+	}
+	if d := ccDiscardValue(nativeDiscardFrameCount) - beforeReason; d != 1 {
+		t.Fatalf("the quarantine cap must count exactly once under the frame-count cap, got %v", d)
+	}
+}

@@ -129,9 +129,10 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 	limited, deniedNative, gateFailed := gw.gateNativeToolUseJSON(rctx, admitted.OrgID, agentSubject(r), limited)
 	nativeDeniedWarn(l, admitted.OrgID, deniedNative)
 	if gateFailed {
-		// The filter removed a block but could not re-encode the reply: the
-		// original body still carries that block, so the response fails
-		// closed — the policy-deny envelope, never the body.
+		// The gate could not decode the reply, or removed a block it
+		// could not re-encode: the original body may still carry a denied
+		// block the policy never read, so the response fails closed —
+		// the policy-deny envelope, never the body.
 		gw.withholdNativePolicyReply(w, rctx, l, admitted, usage, upstreamURL, started, resp)
 		return
 	}
@@ -152,8 +153,9 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 }
 
 // withholdNativePolicyReply answers a buffered native reply that
-// organization policy blocked — the post-upstream denial, or a tool-gate
-// removal the filter could not re-encode. The consumed usage is recorded
+// organization policy blocked — the post-upstream denial, a tool-gate
+// reply the filter could not decode, or a removal it could not
+// re-encode. The consumed usage is recorded
 // as a failed request (the tokens were produced) and the client gets the
 // policy-deny envelope: never a body carrying a denied block, never a
 // payable success.
@@ -203,8 +205,13 @@ func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, 
 	// relay consumes — denied tool_use blocks are suppressed whole, indices
 	// stay contiguous, and a stranded stop_reason is repaired. Activation
 	// is lazy: without deny policies the frames pass byte-identically.
+	// The gate reads under the REQUEST context: only the client's
+	// departure fails it open (D-15). The idle watchdog cancels
+	// streamCtx above, and that cancel must reach the gate as an ordinary
+	// upstream end — a run still held for the args guard then discards,
+	// never releases unguarded to the client the watchdog just cut off.
 	if gw.toolPolicies != nil {
-		gate := newNativeToolGateReader(streamCtx, body, gw.toolPolicies, admitted.OrgID, agentSubject(r))
+		gate := newNativeToolGateReader(rctx, body, gw.toolPolicies, admitted.OrgID, agentSubject(r))
 		gate.log = l // request-scoped: a discarded tool call must correlate with its ledger event
 		body = gate
 	}

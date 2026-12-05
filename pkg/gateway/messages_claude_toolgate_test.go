@@ -815,10 +815,12 @@ func TestMessagesNative_ToolPolicySSESalvageTail(t *testing.T) {
 }
 
 // TestMessagesNative_ToolGateReaderCancelTailFailOpen pins D-15 at the
-// tail: an idle-watchdog or client-side cancellation mid-hold releases
-// the held ALLOWED run through the shifted path — the surface fails open
-// (the chat SSE gate's canon) without exposing a raw wire index when an
-// earlier block was already removed.
+// tail: the gate's context is the REQUEST context, so its death means the
+// client itself is gone — an allowed run still held then releases through
+// the shifted path (the chat SSE gate's canon) without exposing a raw
+// wire index when an earlier block was already removed. The idle
+// watchdog cancels a separate stream context and never reaches this
+// path: see TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed.
 func TestMessagesNative_ToolGateReaderCancelTailFailOpen(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -835,7 +837,7 @@ func TestMessagesNative_ToolGateReaderCancelTailFailOpen(t *testing.T) {
 		t.Fatalf("the denied run must deliver nothing:\n%s", first)
 	}
 
-	cancel() // the idle-watchdog path: the client is still attached
+	cancel() // the request context dies: the client is gone
 	close(src)
 	out, err := io.ReadAll(g)
 	if err != nil {

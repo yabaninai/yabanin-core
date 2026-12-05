@@ -44,10 +44,12 @@ package cli
 // timing).
 // Failure modes mirror the chat canon: malformed or interleaved frames
 // inside an unresolved run DISCARD the run fail-closed (never released
-// unchecked, never converted into an allowed call), a truncated stream
-// discards the unresolved run, and a cancelled context fails open (D-15)
-// — held allowed frames release through the shifted path (a release after
-// earlier removals stays renumbered), decided denials stay dropped.
+// unchecked, never converted into an allowed call), and a stream that
+// ends inside an unresolved run — truncated, idle-watchdog cut, clean —
+// discards it the same way. Only a dead REQUEST context fails open
+// (D-15: the client is gone) — held allowed frames release through the
+// shifted path (a release after earlier removals stays renumbered),
+// decided denials stay dropped.
 // Every discard is reported: it warns with the request logger and counts
 // on the silent-failure map (place nativeDiscardPlace, reason = the cap
 // or protocol class) — a dropped call is a tool invocation the client
@@ -63,9 +65,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
+	"sort"
 	"strconv"
 
 	"github.com/reireirei/yabanin/pkg/apiformat"
@@ -104,29 +108,42 @@ const (
 // never ride a filter bug back out.
 var nativeJSONMarshal = json.Marshal
 
+// nativeUndecodableMsg is the gate's Error line for an upstream reply it
+// could not decode under an active policy.
+const nativeUndecodableMsg = "native tool policy gate could not decode the upstream reply; withholding it"
+
 // gateNativeToolUseJSON strips tool_use content blocks the org policy
 // denies from a buffered native Messages reply. Byte identity is
 // preserved when nothing is removed (denials and dropped declarations
 // alike); the denied tool names are returned for logging (the per-tool
-// metric is the tracking surface). failed reports a removal whose
-// filtered reply could not be re-encoded: the caller must withhold the
-// response, because the original body still carries the removed block.
+// metric is the tracking surface). failed reports a reply the gate could
+// not verify or re-encode — an undecodable envelope, content array or
+// block, or a removal whose filtered reply could not be re-encoded: the
+// caller must withhold the response, because the original body may
+// carry a denied block the gate never read. A reply the gate cannot
+// decode is never passed through: no deny row can be proven absent from
+// bytes the policy never saw.
 func (gw *gateway) gateNativeToolUseJSON(ctx context.Context, orgID, subject string, body []byte) (out []byte, denied []string, failed bool) {
 	if gw.toolPolicies == nil || !gw.toolPolicies.HasResponseGates(ctx, orgID) {
 		return body, nil, false
 	}
-	doc, blocks, ok := nativeMessageBlocks(body)
-	if !ok {
-		return body, nil, false
+	doc, blocks, err := nativeMessageBlocks(body)
+	if err != nil {
+		gw.logNativeUndecodable(ctx, orgID, err)
+		return nil, nil, true
 	}
-	kept, denied, keptTools := gw.filterNativeBlocks(ctx, orgID, subject, blocks)
+	kept, denied, keptTools, err := gw.filterNativeBlocks(ctx, orgID, subject, blocks)
+	if err != nil {
+		gw.logNativeUndecodable(ctx, orgID, err)
+		return nil, denied, true
+	}
 	if len(kept) == len(blocks) {
 		return body, denied, false // nothing removed: byte identity even under args-gate rows
 	}
-	out, err := nativeFilteredMessage(doc, kept, keptTools)
-	if err != nil {
+	out, rerr := nativeFilteredMessage(doc, kept, keptTools)
+	if rerr != nil {
 		logctx.From(ctx, gw.log).Error("native tool policy filter could not re-encode the gated reply; withholding it",
-			"org", orgID, "tools", toolNamesFromDenied(denied), "error", err)
+			"org", orgID, "tools", toolNamesFromDenied(denied), "error", rerr)
 		return nil, denied, true
 	}
 	return out, denied, false
@@ -148,17 +165,29 @@ func nativeFilteredMessage(doc map[string]json.RawMessage, kept []json.RawMessag
 }
 
 // nativeMessageBlocks decodes the raw message envelope and its content
-// block array. ok=false means the body is not a shaped native message —
-// the gate passes it through untouched.
-func nativeMessageBlocks(body []byte) (doc map[string]json.RawMessage, blocks []json.RawMessage, ok bool) {
+// block array. An error means the body is not a message the gate can
+// read: not a JSON object, or a content member that is not an array. A
+// missing or null content carries no block and decodes cleanly.
+func nativeMessageBlocks(body []byte) (doc map[string]json.RawMessage, blocks []json.RawMessage, err error) {
 	doc = map[string]json.RawMessage{}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, nil, false // not a message body — pass through untouched
+		return nil, nil, fmt.Errorf("message envelope: %w", err)
 	}
-	if err := json.Unmarshal(doc["content"], &blocks); err != nil || len(blocks) == 0 {
-		return nil, nil, false
+	if doc == nil {
+		return nil, nil, errors.New("message envelope: not a JSON object")
 	}
-	return doc, blocks, true
+	if raw := doc["content"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &blocks); err != nil {
+			return nil, nil, fmt.Errorf("content: %w", err)
+		}
+	}
+	return doc, blocks, nil
+}
+
+// logNativeUndecodable reports a reply the gate withheld unread: the
+// policy could not be applied to it, so it never reaches the client.
+func (gw *gateway) logNativeUndecodable(ctx context.Context, orgID string, err error) {
+	logctx.From(ctx, gw.log).Error(nativeUndecodableMsg, "org", orgID, "error", err)
 }
 
 // nativeStripToolFinish repairs a stranded finish: with every declared
@@ -183,11 +212,15 @@ func nativeDeniedWarn(l *slog.Logger, orgID string, denied []string) {
 // filterNativeBlocks applies the policy to every content block: denied
 // tool_use blocks drop (counted per tool), everything else passes. keptTools
 // reports whether a tool_use block survived — the stop_reason rewrite must
-// not strand a loop that still has a live call.
-func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string, blocks []json.RawMessage) (kept []json.RawMessage, denied []string, keptTools bool) {
+// not strand a loop that still has a live call. An error names a block the
+// gate could not read: the caller withholds the whole reply.
+func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string, blocks []json.RawMessage) (kept []json.RawMessage, denied []string, keptTools bool, err error) {
 	kept = make([]json.RawMessage, 0, len(blocks))
 	for _, raw := range blocks {
-		drop, name, isTool := gw.nativeBlockAllowed(ctx, orgID, subject, raw)
+		drop, name, isTool, err := gw.nativeBlockAllowed(ctx, orgID, subject, raw)
+		if err != nil {
+			return nil, denied, false, err
+		}
 		if drop {
 			if name != "" {
 				denied = append(denied, name)
@@ -198,36 +231,38 @@ func (gw *gateway) filterNativeBlocks(ctx context.Context, orgID, subject string
 		kept = append(kept, raw)
 		keptTools = keptTools || isTool
 	}
-	return kept, denied, keptTools
+	return kept, denied, keptTools, nil
 }
 
 // nativeBlockAllowed runs the decision for one content block. Non-tool_use
-// members and members that do not parse pass; a nameless tool_use is an
-// ambiguous executable declaration and fails closed (chat filterToolCall
-// parity); a named tool_use faces the deny decision and the declared-args
-// guard under the same server="*" addressing as the chat surface.
-func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string, raw json.RawMessage) (drop bool, name string, isTool bool) {
+// members pass; a nameless tool_use is an ambiguous executable declaration
+// and fails closed (chat filterToolCall parity); a named tool_use faces
+// the deny decision and the declared-args guard under the same
+// server="*" addressing as the chat surface. A block that does not decode
+// is an error, never a pass: a tool_use whose name or input the gate
+// cannot read cannot be proven allowed.
+func (gw *gateway) nativeBlockAllowed(ctx context.Context, orgID, subject string, raw json.RawMessage) (drop bool, name string, isTool bool, err error) {
 	var block nativeBlockHead
-	if json.Unmarshal(raw, &block) != nil {
-		return false, "", false
+	if err := json.Unmarshal(raw, &block); err != nil {
+		return false, "", false, fmt.Errorf("content block: %w", err)
 	}
 	if block.Type != "tool_use" {
-		return false, "", false
+		return false, "", false, nil
 	}
 	if block.Name == "" {
-		return true, "", true
+		return true, "", true, nil
 	}
 	if d := gw.toolPolicies.Decide(ctx, orgID, subject, block.Name); d.Action == toolpolicy.ActionDeny {
-		return true, block.Name, true
+		return true, block.Name, true, nil
 	}
 	args := block.Input
 	if len(args) == 0 {
 		args = emptyNativeInput
 	}
 	if rep := gw.toolPolicies.GuardDeclaredArgs(ctx, orgID, subject, block.Name, args); rep.Denied {
-		return true, block.Name, true
+		return true, block.Name, true, nil
 	}
-	return false, block.Name, true
+	return false, block.Name, true, nil
 }
 
 // nativeBlockHead is the policy-visible shape of one content block.
@@ -282,24 +317,41 @@ type nativeToolGateReader struct {
 	// request logger so a dropped tool call correlates with its ledger
 	// event.
 	log *slog.Logger
-	// ctx is the request context: a client disconnect or the stream
-	// ceiling must stop any hold (D-15) — the surface fails open, as the
-	// chat SSE gate pins it.
+	// ctx is the REQUEST context (the client's lifetime): only its death —
+	// the client is gone — fails the surface open (D-15), as the chat SSE
+	// gate pins it. The idle watchdog cancels a separate stream context,
+	// so its cancel reaches the gate as an ordinary upstream end and an
+	// unresolved run discards fail-closed instead of releasing unguarded
+	// into a stream the client is still reading.
 	ctx    context.Context
 	out    []byte // gated frames awaiting Read
 	eofErr error  // set once the upstream ended (latched)
+	// stopErr latches a gate-initiated fail-closed stream end (a bounded
+	// gate structure tripped): the next pull ends the stream with it.
+	stopErr error
 
 	active bool // response gates confirmed for this org: frames are routed
-	shift  int  // removed content indices (everything after shifts down)
-	hold   *nativeToolRun
+	// removedIdx lists the raw wire indices of every removed tool_use
+	// block, ascending: a frame's visible index is its raw index minus the
+	// removals BELOW it, so only blocks after a removal point shift.
+	removedIdx []int
+	hold       *nativeToolRun
 	// pendingDeny quarantines the wire indices of decided-deny runs until
 	// their content_block_stop arrives (or the response protocol ends):
 	// their deltas and stops swallow without buffering, and a re-declared
-	// index cannot resurrect a decided denial.
-	pendingDeny map[int]bool
-	removedCnt  int // tool_use blocks removed (denied or discarded)
-	keptCnt     int // tool_use blocks that survived
+	// index cannot resurrect a decided denial. An upstream that never
+	// stops the runs it declares would grow it without limit, so it holds
+	// at most quarantineMax live indices; a denial past the cap ends the
+	// stream fail-closed.
+	pendingDeny   map[int]bool
+	quarantineMax int
+	removedCnt    int // tool_use blocks removed (denied or discarded)
+	keptCnt       int // tool_use blocks that survived
 }
+
+// errNativeQuarantineFull ends the gate's stream when the deny quarantine
+// is full: an untrackable denial's trailing frames must not stream.
+var errNativeQuarantineFull = errors.New("native tool gate: deny quarantine full")
 
 // newNativeToolGateReader wraps src for the native stream relay. Discards
 // log to the default logger until the relay installs its request logger.
@@ -307,6 +359,8 @@ func newNativeToolGateReader(ctx context.Context, src io.Reader, engine *toolpol
 	return &nativeToolGateReader{
 		src:    apiformat.NewSSELineReader(bufio.NewReader(src), apiformat.SSEStreamLineLimit),
 		engine: engine, orgID: orgID, subject: subject, ctx: ctx, log: slog.Default(),
+
+		quarantineMax: nativeHoldMaxFrames,
 	}
 }
 
@@ -331,11 +385,12 @@ func (g *nativeToolGateReader) Read(p []byte) (int, error) {
 }
 
 // pull reads and routes one upstream frame, or ends the stream: a clean
-// end or a cut propagates the reader's error to the relay (which owns the
-// torn-tail and terminal synthesis), after the gate settles its hold and
-// tail. A nil frame with a nil error is a comment line that already
-// forwarded itself — pull returns without routing so Read can flush the
-// fresh bytes instead of blocking on the next upstream line.
+// end, a cut, or a latched gate stop propagates the error to the relay
+// (which owns the torn-tail and terminal synthesis), after the gate
+// settles its hold and tail. A nil frame with a nil error is a comment
+// line that already forwarded itself — pull returns without routing so
+// Read can flush the fresh bytes instead of blocking on the next
+// upstream line.
 func (g *nativeToolGateReader) pull() error {
 	frame, err := g.nextFrame()
 	if err == nil {
@@ -343,36 +398,56 @@ func (g *nativeToolGateReader) pull() error {
 			return nil // comment yielded: Read flushes g.out now
 		}
 		g.route(frame)
-		return nil
+		frame = nil // a latched gate stop ends at a frame boundary: nothing trails it
+		err = g.stopErr
 	}
-	g.endStream(frame, err)
+	if err != nil {
+		g.endStream(frame, err)
+	}
 	return err
 }
 
-// endStream settles the gate at an upstream end. A boundary-aligned cut
-// (empty trailing partial) may still salvage the held frame — the relay's
-// salvage rule, mirrored so a denial decided at the stream's last instant
-// still holds (the relay would have dispatched that frame un-gated). Then
-// a cancelled context fails open (D-15): an allowed run's frames release
-// through the shifted path (a release after earlier removals stays
-// renumbered), decided denials stay dropped. A clean end inside an
-// unresolved run discards it fail-closed and delivers nothing held; the
-// trailing partial forwards raw in every other case (the relay owns
-// torn-tail withholding and terminal synthesis).
+// endStream settles the gate at an upstream end: the tail salvage runs
+// first, then the open hold resolves per settleEnd.
 func (g *nativeToolGateReader) endStream(trailing []byte, err error) {
-	if err != nil && !errors.Is(err, apiformat.ErrSSELineLimit) &&
-		len(trailing) == 0 && g.frames.Salvageable() {
+	if g.salvagesTail(trailing, err) {
 		g.route(append(g.frames.Take(), '\r', '\n'))
 	}
+	g.settleEnd(trailing)
+}
+
+// salvagesTail reports whether an upstream end may still route the held
+// frame: a boundary-aligned cut (empty trailing partial, not an oversized
+// line) whose buffered lines are a decodable event missing only its
+// separator — the relay's salvage rule, mirrored so a denial decided at
+// the stream's last instant still holds (the relay would have dispatched
+// that frame un-gated).
+func (g *nativeToolGateReader) salvagesTail(trailing []byte, err error) bool {
+	return err != nil && !errors.Is(err, apiformat.ErrSSELineLimit) && len(trailing) == 0 && g.frames.Salvageable()
+}
+
+// settleEnd resolves the open hold at an upstream end and forwards the
+// trailing partial. A dead request context fails open (D-15, the client
+// is gone): an allowed run's frames release through the shifted path and
+// decided denials still drop. With the client attached — a clean end, a
+// cut, the idle watchdog — an unresolved run DISCARDS fail-closed and
+// reports it: its input was never guardable, and a released start frame
+// would hand the client the wire's empty "{ }" input placeholder or a
+// truncated document as if it were the model's call. The trailing
+// partial forwards raw only when nothing was held (the relay owns
+// torn-tail withholding and terminal synthesis).
+func (g *nativeToolGateReader) settleEnd(trailing []byte) {
 	if g.ctx.Err() != nil {
 		if g.hold != nil {
 			g.releaseRun(g.hold) // D-15: held allowed frames release, index-mapped
 		}
 		g.hold = nil
 		g.pendingDeny = nil
+		g.forward(trailing)
+		return
 	}
 	if g.hold != nil {
-		g.hold = nil // unresolved run at a clean end: fail-closed, release nothing
+		g.discardHold(nativeDiscardTerminalInRun) // the stream ended before the block stopped
 		return
 	}
 	g.forward(trailing)
@@ -434,7 +509,39 @@ func (g *nativeToolGateReader) route(frame []byte) {
 		}
 		g.active = true
 	}
-	g.gateFrame(frame, nativeEventName(ev), []byte(ev.Data))
+	g.gateFrame(frame, nativeRoutedName(ev), []byte(ev.Data))
+}
+
+// nativeProtocolEvents are the event names the gate routes by name.
+var nativeProtocolEvents = map[string]bool{
+	"content_block_start": true, "content_block_delta": true, "content_block_stop": true,
+	"message_delta": true, "message_stop": true, "error": true,
+}
+
+// nativeRoutedName resolves the name a frame is gated under: the
+// payload's type member when it names a protocol event, else the event
+// field with the payload type fallback (nativeEventName). A frame whose
+// event line and payload type disagree is gated by the MORE executable
+// reading — a client dispatching on the payload type would execute a
+// tool_use the event line calls a ping, so the denial must see it.
+func nativeRoutedName(ev apiformat.SSEEvent) string {
+	payloadType := nativePayloadType([]byte(ev.Data))
+	if nativeProtocolEvents[payloadType] {
+		return payloadType
+	}
+	return nativeEventName(ev)
+}
+
+// nativePayloadType reads a payload's top-level type member; "" when the
+// payload does not decode or the member is not a string.
+func nativePayloadType(payload []byte) string {
+	var doc struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(payload, &doc) != nil {
+		return ""
+	}
+	return doc.Type
 }
 
 // countDeliveredStart keeps call accounting truthful for frames that
@@ -481,18 +588,65 @@ func (g *nativeToolGateReader) gateFrame(frame []byte, name string, payload []by
 // discard, so it swallows with the run it broke: its own decode failed,
 // so neither its index nor its payload is trustworthy, and surfacing it
 // headless (index-mapped or not) could only desynchronize the client's
-// block sequence. Only a violation with nothing held forwards, the way
-// the relay would have delivered it.
+// block sequence. A frame that still declares a tool_use drops the same
+// way (JSON-surface parity: a block the gate cannot read is never
+// proven allowed). Only a violation with nothing held and nothing
+// executable forwards, the way the relay would have delivered it.
 func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 	if g.quarantinedJunk(payload) {
 		return
 	}
 	held := g.hold != nil // captured before the discard drops the hold; the raw index itself is signed, so it cannot double as an open-flag
 	g.discardHold(nativeDiscardMalformed)
-	if held {
+	if held || g.dropUnreadableToolUse(payload) {
 		return // the triggering frame swallows whole with the run it broke
 	}
 	g.emitShifted(frame, payload)
+}
+
+// dropUnreadableToolUse fails closed on an undecodable frame whose
+// payload still declares a tool_use (the activation scan, decoded string
+// values): the frame drops as a nameless-or-named refusal, and a
+// recoverable index enters the quarantine so the declaration's trailing
+// deltas and stops swallow too.
+func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
+	if !declaresNativeToolUse(payload) {
+		return false
+	}
+	idx, hasIdx := nativePayloadIndex(payload)
+	name := nativeUnreadableName(payload)
+	g.log.Warn("native tool gate dropped an unreadable tool_use declaration",
+		"org", g.orgID, "tool", name, "index", idx)
+	g.removeRun(idx, name)
+	if hasIdx {
+		g.quarantine(idx)
+	}
+	return true
+}
+
+// nativePayloadIndex reads a payload's top-level index member tolerantly
+// (see nativeIntMember); ok=false when it is absent or not an integer.
+func nativePayloadIndex(payload []byte) (int, bool) {
+	members, ok := nativeMembers(payload)
+	if !ok {
+		return 0, false
+	}
+	return nativeIntMember(members["index"])
+}
+
+// nativeUnreadableName reads a tool_use declaration's name leniently:
+// the typed block decode failed, but a string name still identifies the
+// refused tool for the log and the per-tool metric.
+func nativeUnreadableName(payload []byte) string {
+	var doc struct {
+		ContentBlock struct {
+			Name string `json:"name"`
+		} `json:"content_block"`
+	}
+	if json.Unmarshal(payload, &doc) != nil {
+		return ""
+	}
+	return doc.ContentBlock.Name
 }
 
 // quarantinedJunk reports whether an unparseable block-protocol frame
@@ -744,20 +898,64 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 }
 
 // denyRun drops a tool_use block at wire index rawIdx: the removal counts
-// immediately (everything after shifts down), the index enters the deny
-// quarantine (its trailing deltas and stop swallow), and a named denial
+// immediately (blocks after it shift down), the index enters the deny
+// quarantine (its trailing deltas and stops swallow), and a named denial
 // counts per tool. Nameless declarations fail closed without a metric
 // label (chat parity).
 func (g *nativeToolGateReader) denyRun(rawIdx int, name string) {
-	g.shift++
+	g.removeRun(rawIdx, name)
+	g.quarantine(rawIdx)
+}
+
+// removeRun records one removed tool_use block and counts a named
+// denial per tool.
+func (g *nativeToolGateReader) removeRun(rawIdx int, name string) {
 	g.removedCnt++
-	if g.pendingDeny == nil {
-		g.pendingDeny = make(map[int]bool)
-	}
-	g.pendingDeny[rawIdx] = true
+	g.noteRemovedIndex(rawIdx)
 	if name != "" {
 		metrics.ToolPolicyDeniedTotal.WithLabelValues(g.orgID, name).Inc()
 	}
+}
+
+// noteRemovedIndex keeps the removed wire indices ascending (a
+// host-ordered upstream may remove out of order): the visible index of a
+// later frame counts the removals below it by binary search.
+func (g *nativeToolGateReader) noteRemovedIndex(rawIdx int) {
+	at := sort.SearchInts(g.removedIdx, rawIdx)
+	g.removedIdx = append(g.removedIdx, 0)
+	copy(g.removedIdx[at+1:], g.removedIdx[at:])
+	g.removedIdx[at] = rawIdx
+}
+
+// quarantine enters a decided-deny run's wire index, bounded: once
+// quarantineMax live indices are held, a new one cannot be tracked, so
+// its trailing frames could not be swallowed — the gate latches a
+// fail-closed stream end instead of forwarding them. Counted with the
+// bounded-hold frame-count cap (the same per-frame tracking bound).
+func (g *nativeToolGateReader) quarantine(rawIdx int) {
+	if g.pendingDeny == nil {
+		g.pendingDeny = make(map[int]bool)
+	}
+	if g.pendingDeny[rawIdx] {
+		return
+	}
+	if len(g.pendingDeny) >= g.quarantineMax {
+		g.endUntrackable()
+		return
+	}
+	g.pendingDeny[rawIdx] = true
+}
+
+// endUntrackable latches the fail-closed stream end for an untrackable
+// denial; it reports once per stream.
+func (g *nativeToolGateReader) endUntrackable() {
+	if g.stopErr != nil {
+		return
+	}
+	g.stopErr = errNativeQuarantineFull
+	g.log.Warn("native tool gate ended the stream: deny quarantine full",
+		"org", g.orgID, "quarantined", len(g.pendingDeny), "cap", g.quarantineMax)
+	metrics.SilentFailure(nativeDiscardPlace, string(nativeDiscardFrameCount))
 }
 
 // nativeDiscardReason names why an open allowed run was discarded
@@ -801,11 +999,11 @@ func (g *nativeToolGateReader) discardHold(reason nativeDiscardReason) {
 	metrics.SilentFailure(nativeDiscardPlace, string(reason))
 }
 
-// emitShifted forwards a frame, renumbering its content_block index when
-// removals happened before it. Unmodified frames pass byte-identically.
+// emitShifted forwards a frame, renumbering its content_block index past
+// earlier removals. Unmodified frames pass byte-identically.
 func (g *nativeToolGateReader) emitShifted(frame []byte, payload []byte) {
-	if g.shift > 0 {
-		if out, ok := rewriteNativeIndex(frame, payload, g.shift); ok {
+	if len(g.removedIdx) > 0 {
+		if out, ok := rewriteNativeIndex(frame, payload, g.removedIdx); ok {
 			g.forward(out)
 			return
 		}
@@ -819,18 +1017,21 @@ func (g *nativeToolGateReader) forward(frame []byte) { g.out = append(g.out, fra
 // view the relay's parser would produce: the event field and the data
 // lines joined with LF. Record splitting and content stripping share the
 // package's terminator rules, so LF, CRLF and lone-CR frames decode
-// identically.
+// identically. The joined payload grows by amortized append: a frame may
+// carry the whole frame bound in tiny data lines, and a per-line string
+// concatenation would copy the accumulated payload again for each.
 func parseNativeSSEFrame(frame []byte) (apiformat.SSEEvent, bool) {
 	var ev apiformat.SSEEvent
+	var data []byte
 	hasData := false
 	for _, line := range apiformat.SSERecordLines(frame) {
 		content := apiformat.SSELineContent(line)
 		if payload, ok := bytes.CutPrefix(content, []byte("data:")); ok {
 			payload = bytes.TrimPrefix(payload, []byte(" "))
 			if hasData {
-				ev.Data += "\n"
+				data = append(data, '\n')
 			}
-			ev.Data += string(payload)
+			data = append(data, payload...)
 			hasData = true
 			continue
 		}
@@ -838,6 +1039,7 @@ func parseNativeSSEFrame(frame []byte) (apiformat.SSEEvent, bool) {
 			ev.Event = string(bytes.TrimSpace(name))
 		}
 	}
+	ev.Data = string(data)
 	return ev, hasData
 }
 
@@ -875,15 +1077,19 @@ func nativeIntMember(raw json.RawMessage) (int, bool) {
 // shifted visible stream, splicing the re-encoded members into the
 // original frame's data line (the rewrite is semantic: member ORDER may
 // normalize, but member VALUES stay raw — numbers never lose precision).
-// Frames without an index (or with one that predates the removals) pass
-// unchanged.
-func rewriteNativeIndex(frame []byte, payload []byte, shift int) ([]byte, bool) {
+// Frames without an index, or with none above a removal, pass unchanged:
+// the visible index is the raw index minus the removals BELOW it.
+func rewriteNativeIndex(frame []byte, payload []byte, removed []int) ([]byte, bool) {
 	members, ok := nativeMembers(payload)
 	if !ok {
 		return frame, false
 	}
 	idx, ok := nativeIntMember(members["index"])
-	if !ok || idx < shift {
+	if !ok {
+		return frame, false
+	}
+	shift := sort.SearchInts(removed, idx)
+	if shift == 0 {
 		return frame, false
 	}
 	members["index"] = json.RawMessage(strconv.Itoa(idx - shift))
