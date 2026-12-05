@@ -27,7 +27,10 @@ var ccFoldedReplies = []struct{ name, reply, member string }{
 	{"both members folded", `{"id":"msg_1","type":"message","role":"assistant","Content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"FOLD-CMD"}}],"Stop_Reason":"tool_use"}`, "content"},
 	{"non-array under Content", `{"id":"msg_1","type":"message","role":"assistant","Content":{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"FOLD-CMD"}},"stop_reason":"tool_use"}`, "content"},
 	{"null under Content", `{"id":"msg_1","type":"message","role":"assistant","Content":null,"stop_reason":"tool_use"}`, "content"},
-	{"content under two spellings", `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"FOLD-CMD"}}],"Content":[],"stop_reason":"tool_use"}`, "message envelope"},
+	// A control, not a pin of the fold check: nativeAmbiguous refuses the
+	// two spellings before the fold check runs, so the reply is withheld
+	// here without that check as well.
+	{"content under two spellings, ambiguous before the fold check", `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"bash","input":{"cmd":"FOLD-CMD"}}],"Content":[],"stop_reason":"tool_use"}`, "message envelope"},
 }
 
 // ccFoldedServed are buffered replies a fold leaves decidable: the denial
@@ -40,9 +43,7 @@ var ccFoldedServed = []struct{ name, reply string }{
 // TestMessagesNative_ToolPolicyJSONFoldedMemberWithheld pins the buffered
 // surface: a reply whose content or stop_reason rides one case-folded
 // spelling is withheld as undecodable (502, no retry), never served as a
-// reply that carried no block. A folded member that decides nothing, or a
-// fold confined to block keys the tagged decode decides anyway, leaves the
-// reply served with the denial stripped (the controls).
+// reply that carried no block.
 func TestMessagesNative_ToolPolicyJSONFoldedMemberWithheld(t *testing.T) {
 	for _, tc := range ccFoldedReplies {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +55,13 @@ func TestMessagesNative_ToolPolicyJSONFoldedMemberWithheld(t *testing.T) {
 			}
 		})
 	}
+}
 
+// TestMessagesNative_ToolPolicyJSONFoldedServed are the controls of the
+// withheld test: a folded member that decides nothing, or a fold confined
+// to block keys the tagged decode decides anyway, leaves the reply served
+// with the denial stripped.
+func TestMessagesNative_ToolPolicyJSONFoldedServed(t *testing.T) {
 	for _, tc := range ccFoldedServed {
 		t.Run(tc.name, func(t *testing.T) {
 			rec, _ := ccPostNativeJSON(t, tc.reply, denyTool("bash"))
