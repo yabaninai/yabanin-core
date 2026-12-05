@@ -191,11 +191,12 @@ func TestMessagesNative_ToolPolicySSEFoldedDeclarationRefused(t *testing.T) {
 
 // TestMessagesNative_ToolPolicySSEUnreadTailClosesStream pins the scan's
 // whole-record rule through the full relay: a record whose legal prefix
-// is followed by illegal bytes ends the stream on the ping, unknown,
-// finish and terminal routes, and the relay closes with one error
-// terminal.
+// is followed by illegal bytes, or that carries a decoded "tool_use"
+// string ahead of an invalid literal, ends the stream on the ping,
+// unknown, finish and terminal routes, and the relay closes with one
+// error terminal.
 func TestMessagesNative_ToolPolicySSEUnreadTailClosesStream(t *testing.T) {
-	for _, tc := range ccHostileTailFrames[:4] {
+	for _, tc := range ccHostileTailFrames {
 		t.Run(tc.name, func(t *testing.T) {
 			server := ccNativeSSEUpstream(t, []string{ccMsgStartFrame, ccBashStartFrame, ccBashStopFrame, ccFrame(tc.event, tc.payload), ccStopFrame})
 			defer server.Close()
