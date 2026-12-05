@@ -347,7 +347,8 @@ type nativeToolGateReader struct {
 	active bool // response gates confirmed for this org: frames are routed
 	// removedIdx lists the raw wire indices of every removed tool_use
 	// block, ascending: a frame's visible index is its raw index minus the
-	// removals BELOW it, so only blocks after a removal point shift.
+	// removals BELOW it, so only blocks after a removal point shift. It
+	// holds at most quarantineMax indices (noteRemovedIndex).
 	removedIdx []int
 	hold       *nativeToolRun
 	// pendingDeny quarantines the wire indices of decided-deny runs until
@@ -356,16 +357,18 @@ type nativeToolGateReader struct {
 	// index cannot resurrect a decided denial. An upstream that never
 	// stops the runs it declares would grow it without limit, so it holds
 	// at most quarantineMax live indices; a denial past the cap ends the
-	// stream fail-closed.
+	// stream fail-closed. quarantineMax is the shared per-stream tracking
+	// bound of the quarantine and of removedIdx.
 	pendingDeny   map[int]bool
 	quarantineMax int
 	removedCnt    int // tool_use blocks removed (denied or discarded)
 	keptCnt       int // tool_use blocks that survived
 }
 
-// errNativeQuarantineFull ends the gate's stream when the deny quarantine
-// is full: an untrackable denial's trailing frames must not stream.
-var errNativeQuarantineFull = errors.New("native tool gate: deny quarantine full")
+// errNativeUntrackable ends the gate's stream once it can no longer track
+// what it must withhold or renumber: nothing of the response may stream
+// past that point.
+var errNativeUntrackable = errors.New("native tool gate: ended the stream fail-closed")
 
 // newNativeToolGateReader wraps src for the native stream relay. Discards
 // log to the default logger until the relay installs its request logger.
@@ -602,18 +605,22 @@ func (g *nativeToolGateReader) gateFrame(frame []byte, name string, payload []by
 // discard, so it swallows with the run it broke: its own decode failed,
 // so neither its index nor its payload is trustworthy, and surfacing it
 // headless (index-mapped or not) could only desynchronize the client's
-// block sequence. A frame that still declares a tool_use drops the same
-// way (JSON-surface parity: a block the gate cannot read is never
-// proven allowed). Only a violation with nothing held and nothing
-// executable forwards, the way the relay would have delivered it.
+// block sequence. A frame that still declares a tool_use is refused on
+// its own, held or not (JSON-surface parity: a block the gate cannot
+// read is never proven allowed), so its trailing frames swallow too.
+// Only a violation with nothing held and nothing executable forwards,
+// the way the relay would have delivered it.
 func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 	if g.quarantinedJunk(payload) {
 		return
 	}
 	held := g.hold != nil // captured before the discard drops the hold; the raw index itself is signed, so it cannot double as an open-flag
 	g.discardHold(nativeDiscardMalformed)
-	if held || g.dropUnreadableToolUse(payload) {
+	if g.dropUnreadableToolUse(payload) {
 		return // the triggering frame swallows whole with the run it broke
+	}
+	if held {
+		return
 	}
 	g.emitShifted(frame, payload)
 }
@@ -621,20 +628,26 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 // dropUnreadableToolUse fails closed on an undecodable frame whose
 // payload still declares a tool_use (the activation scan, decoded string
 // values): the frame drops as a nameless-or-named refusal, and a
-// recoverable index enters the quarantine so the declaration's trailing
-// deltas and stops swallow too.
+// readable index enters the quarantine so the declaration's trailing
+// deltas and stops swallow too. An index the gate cannot read cannot be
+// quarantined and nothing could tell that declaration's trailing frames
+// from another block's, so the stream ends instead of letting them
+// surface as orphans.
 func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 	if !declaresNativeToolUse(payload) {
 		return false
 	}
-	idx, hasIdx := nativePayloadIndex(payload)
+	idx, readable := nativePayloadIndex(payload)
 	name := nativeUnreadableName(payload)
 	g.log.Warn("native tool gate dropped an unreadable tool_use declaration",
-		"org", g.orgID, "tool", name, "index", idx)
-	g.removeRun(idx, name)
-	if hasIdx {
-		g.quarantine(idx)
+		"org", g.orgID, "tool", name, "index", idx, "index_readable", readable)
+	g.countDenied(name)
+	if !readable {
+		g.latchStreamEnd(nativeEndUnreadableIndex, "tool", name)
+		return true
 	}
+	g.removeRun(idx)
+	g.quarantine(idx)
 	return true
 }
 
@@ -911,30 +924,46 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 	g.forward(frame)
 }
 
-// denyRun drops a tool_use block at wire index rawIdx: the removal counts
-// immediately (blocks after it shift down), the index enters the deny
-// quarantine (its trailing deltas and stops swallow), and a named denial
+// denyRun drops a tool_use block at wire index rawIdx: the index enters
+// the deny quarantine (its trailing deltas and stops swallow), the removal
+// counts immediately (blocks after it shift down), and a named denial
 // counts per tool. Nameless declarations fail closed without a metric
-// label (chat parity).
+// label (chat parity). The quarantine is consulted first: an upstream
+// that never stops the runs it denies fills both structures in step and
+// reports the live quarantine.
 func (g *nativeToolGateReader) denyRun(rawIdx int, name string) {
-	g.removeRun(rawIdx, name)
+	g.countDenied(name)
 	g.quarantine(rawIdx)
+	g.removeRun(rawIdx)
 }
 
-// removeRun records one removed tool_use block and counts a named
-// denial per tool.
-func (g *nativeToolGateReader) removeRun(rawIdx int, name string) {
+// removeRun records one removed tool_use block: it shifts the indices of
+// later frames and counts toward the stranded-finish rewrite.
+func (g *nativeToolGateReader) removeRun(rawIdx int) {
 	g.removedCnt++
 	g.noteRemovedIndex(rawIdx)
-	if name != "" {
-		metrics.ToolPolicyDeniedTotal.WithLabelValues(g.orgID, name).Inc()
+}
+
+// countDenied counts a named refusal per tool; a nameless declaration
+// carries no metric label (chat parity).
+func (g *nativeToolGateReader) countDenied(name string) {
+	if name == "" {
+		return
 	}
+	metrics.ToolPolicyDeniedTotal.WithLabelValues(g.orgID, name).Inc()
 }
 
 // noteRemovedIndex keeps the removed wire indices ascending (a
 // host-ordered upstream may remove out of order): the visible index of a
-// later frame counts the removals below it by binary search.
+// later frame counts the removals below it by binary search. The ledger
+// holds at most quarantineMax indices: past it a removal goes unrecorded,
+// so the frames it should have shifted cannot be renumbered and the
+// stream ends instead.
 func (g *nativeToolGateReader) noteRemovedIndex(rawIdx int) {
+	if len(g.removedIdx) >= g.quarantineMax {
+		g.latchStreamEnd(nativeEndRemovedIndexCap, "removed", len(g.removedIdx), "cap", g.quarantineMax)
+		return
+	}
 	at := sort.SearchInts(g.removedIdx, rawIdx)
 	g.removedIdx = append(g.removedIdx, 0)
 	copy(g.removedIdx[at+1:], g.removedIdx[at:])
@@ -944,8 +973,7 @@ func (g *nativeToolGateReader) noteRemovedIndex(rawIdx int) {
 // quarantine enters a decided-deny run's wire index, bounded: once
 // quarantineMax live indices are held, a new one cannot be tracked, so
 // its trailing frames could not be swallowed — the gate latches a
-// fail-closed stream end instead of forwarding them. Counted with the
-// bounded-hold frame-count cap (the same per-frame tracking bound).
+// fail-closed stream end instead of forwarding them.
 func (g *nativeToolGateReader) quarantine(rawIdx int) {
 	if g.pendingDeny == nil {
 		g.pendingDeny = make(map[int]bool)
@@ -954,22 +982,34 @@ func (g *nativeToolGateReader) quarantine(rawIdx int) {
 		return
 	}
 	if len(g.pendingDeny) >= g.quarantineMax {
-		g.endUntrackable()
+		g.latchStreamEnd(nativeEndQuarantineFull, "quarantined", len(g.pendingDeny), "cap", g.quarantineMax)
 		return
 	}
 	g.pendingDeny[rawIdx] = true
 }
 
-// endUntrackable latches the fail-closed stream end for an untrackable
-// denial; it reports once per stream.
-func (g *nativeToolGateReader) endUntrackable() {
+// nativeStreamEndPlace is the silent-failure place of a gate-initiated
+// stream end; its reasons are registered in pkg/metrics.
+const nativeStreamEndPlace = "native_toolgate_stream_end"
+
+// Stream-end reasons: what the gate ran out of. The values are the
+// silent-failure reason labels, so one stream end reads the same in its
+// Warn line and on /metrics.
+const (
+	nativeEndQuarantineFull  = "deny_quarantine_full"
+	nativeEndRemovedIndexCap = "removed_index_cap"
+	nativeEndUnreadableIndex = "unreadable_tool_use_index"
+)
+
+// latchStreamEnd latches the fail-closed stream end and reports it once
+// per stream.
+func (g *nativeToolGateReader) latchStreamEnd(reason string, attrs ...any) {
 	if g.stopErr != nil {
 		return
 	}
-	g.stopErr = errNativeQuarantineFull
-	g.log.Warn("native tool gate ended the stream: deny quarantine full",
-		"org", g.orgID, "quarantined", len(g.pendingDeny), "cap", g.quarantineMax)
-	metrics.SilentFailure(nativeDiscardPlace, string(nativeDiscardFrameCount))
+	g.stopErr = errNativeUntrackable
+	g.log.Warn("native tool gate ended the stream fail-closed", append([]any{"org", g.orgID, "reason", reason}, attrs...)...)
+	metrics.SilentFailure(nativeStreamEndPlace, reason)
 }
 
 // nativeDiscardReason names why an open allowed run was discarded

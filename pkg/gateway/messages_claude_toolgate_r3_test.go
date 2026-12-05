@@ -398,7 +398,8 @@ func TestMessagesNative_ToolGateReaderQuarantineBounded(t *testing.T) {
 	g := newNativeToolGateReader(context.Background(), strings.NewReader(stream.String()), engine, "org-1", "*")
 	g.log = log
 	g.quarantineMax = 2
-	beforeReason := ccDiscardValue(nativeDiscardFrameCount)
+	const reason = "deny_quarantine_full"
+	beforeReason, beforeFrameCap := ccStreamEndValue(reason), ccDiscardValue(nativeDiscardFrameCount)
 
 	out, err := io.ReadAll(g)
 
@@ -411,11 +412,8 @@ func TestMessagesNative_ToolGateReaderQuarantineBounded(t *testing.T) {
 	if len(g.pendingDeny) != 2 {
 		t.Fatalf("the quarantine must hold at most its cap, got %d entries", len(g.pendingDeny))
 	}
-	warns := logs.lines("native tool gate ended the stream: deny quarantine full")
-	if len(warns) != 1 || warns[0].level != slog.LevelWarn {
-		t.Fatalf("exactly one Warn must report the quarantine cap, got %d line(s)", len(warns))
-	}
-	if d := ccDiscardValue(nativeDiscardFrameCount) - beforeReason; d != 1 {
-		t.Fatalf("the quarantine cap must count exactly once under the frame-count cap, got %v", d)
+	ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-beforeReason)
+	if d := ccDiscardValue(nativeDiscardFrameCount) - beforeFrameCap; d != 0 {
+		t.Fatalf("a full quarantine discards no held run and must not count under the frame-count cap, got %v", d)
 	}
 }
