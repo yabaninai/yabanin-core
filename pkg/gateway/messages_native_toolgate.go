@@ -53,10 +53,9 @@ package cli
 // (D-15: the client is gone) — held allowed frames release through the
 // shifted path (a release after earlier removals stays renumbered),
 // decided denials stay dropped. A frame whose payload the scan cannot
-// read through is never forwarded by the block-protocol violation path
-// or by passthroughFrame: the first swallows it with a held run it
-// broke or under a live deny quarantine, every other case ends the
-// stream.
+// read through is never forwarded, whatever event line carries it: a
+// block-protocol frame swallows with a held run it broke or under a
+// live deny quarantine, and every other case ends the stream.
 // Every discard is reported: it warns with the request logger and counts
 // on the silent-failure map (place nativeDiscardPlace, reason = the cap
 // or protocol class) — a dropped call is a tool invocation the client
@@ -683,8 +682,8 @@ func (g *nativeToolGateReader) dropUnreadableToolUse(payload []byte) bool {
 // through, and reports whether it did. The gate never saw what such a
 // payload carries past its error, while a lenient client decoder — one
 // that accepts a leading byte order mark, nesting past Go's depth limit
-// or a NaN literal — may still decode a tool_use declaration from it: a
-// frame on this path is ended, not forwarded. An empty payload is exempt:
+// or a NaN literal — may still decode a tool_use declaration from it:
+// such a frame is ended, not forwarded. An empty payload is exempt:
 // it scans as unread only because it holds no token, and a payload the
 // scan read through hides nothing — the walk saw every value.
 func (g *nativeToolGateReader) unreadFrameEnds(payload []byte) bool {
@@ -759,9 +758,15 @@ func (g *nativeToolGateReader) passthroughFrame(frame []byte, payload []byte) {
 // (message_stop, error): an unresolved run resolves fail-closed. The deny
 // quarantine stays in place — it is bounded, lives with the stream and is
 // freed when the stream ends — so no frame of a decided-deny run can
-// surface after this one.
+// surface after this one. A payload the scan could not read through ends
+// the stream instead of being forwarded (unreadFrameEnds): an
+// undecodable payload is classified by its event line alone, so a hidden
+// declaration must not ride a terminal line through.
 func (g *nativeToolGateReader) endProtocolFrame(frame []byte, payload []byte) {
 	g.discardHold(nativeDiscardTerminalInRun)
+	if g.unreadFrameEnds(payload) {
+		return
+	}
 	g.emitShifted(frame, payload)
 }
 
@@ -954,7 +959,9 @@ func (g *nativeToolGateReader) releaseRun(run *nativeToolRun) {
 // every declared call was removed (denied or discarded) would strand the
 // consumer's tool loop, so it normalizes to "end_turn" (the JSON surface
 // pins the same contract). A survivor anywhere in the stream keeps the
-// loop alive.
+// loop alive. A finish frame whose payload the scan could not read
+// through ends the stream instead of being forwarded (unreadFrameEnds);
+// one the scan read through still forwards unchanged.
 func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 	var doc struct {
 		Delta struct {
@@ -962,6 +969,9 @@ func (g *nativeToolGateReader) messageDelta(frame []byte, payload []byte) {
 		} `json:"delta"`
 	}
 	if json.Unmarshal(payload, &doc) != nil {
+		if g.unreadFrameEnds(payload) {
+			return
+		}
 		g.forward(frame)
 		return
 	}

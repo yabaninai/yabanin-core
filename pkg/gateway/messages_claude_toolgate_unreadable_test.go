@@ -264,6 +264,24 @@ func TestMessagesNative_ToolGateReaderUnreadablePayloadRidesNoEventLine(t *testi
 	})
 }
 
+// ccAssertUnreadableRelayEnded pins the client-visible result of a
+// stream the gate ended at an unreadable declaration, read through the
+// full relay: no byte of the declaration reaches the client, the stream
+// before it is delivered, and the relay closes the stream with its
+// single error terminal.
+func ccAssertUnreadableRelayEnded(t *testing.T, body string) {
+	t.Helper()
+	for _, marker := range []string{"bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta"} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("a denied tool_use declaration the gate cannot read must not reach the client (%q found):\n%s", marker, body)
+		}
+	}
+	frames := ccNativeFrames(t, body)
+	if ccCountType(frames, "message_start") != 1 || ccCountType(frames, "error") != 1 || ccCountType(frames, "message_stop") != 0 {
+		t.Fatalf("the stream before the declaration and one error terminal expected, got:\n%s", body)
+	}
+}
+
 // TestMessagesNative_ToolPolicySSEUnreadablePayloadClosesStream pins the
 // same rule through the full relay: no byte of the declaration reaches
 // the client, the stream before it is delivered, and the relay closes
@@ -288,17 +306,124 @@ func TestMessagesNative_ToolPolicySSEUnreadablePayloadClosesStream(t *testing.T)
 			gw := nativeMessagesGateway(t, server.URL)
 			gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
 
-			body := ccSSEBody(t, gw, ccStreamRequest)
+			ccAssertUnreadableRelayEnded(t, ccSSEBody(t, gw, ccStreamRequest))
+		})
+	}
+}
 
-			for _, marker := range []string{"bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta"} {
-				if strings.Contains(body, marker) {
-					t.Fatalf("a denied tool_use declaration the gate cannot read must not reach the client (%q found):\n%s", marker, body)
-				}
-			}
-			frames := ccNativeFrames(t, body)
-			if ccCountType(frames, "message_start") != 1 || ccCountType(frames, "error") != 1 || ccCountType(frames, "message_stop") != 0 {
-				t.Fatalf("the stream before the declaration and one error terminal expected, got:\n%s", body)
-			}
+// ccAssertUnreadableEndsOnEvent runs the unreadable bash declaration
+// through the full relay under event — the declaration rides that event
+// line — for every unreadable payload, and pins that the stream ends at
+// the frame: the client receives the gateway's error terminal and
+// nothing of the declaration.
+func ccAssertUnreadableEndsOnEvent(t *testing.T, event string) {
+	t.Helper()
+	for _, p := range ccUnreadBashStarts() {
+		t.Run(p.name, func(t *testing.T) {
+			server := ccNativeSSEUpstream(t, []string{ccUnreadBashStream(ccFrame(event, p.payload))})
+			defer server.Close()
+			gw := nativeMessagesGateway(t, server.URL)
+			gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+
+			ccAssertUnreadableRelayEnded(t, ccSSEBody(t, gw, ccStreamRequest))
+		})
+	}
+}
+
+// TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnMessageDelta pins
+// the unreadable-payload rule through the full relay for the finish event
+// line: an undecodable payload there forwards verbatim in the relay's
+// view (no stop_reason to rewrite), so the gate must end the stream
+// before the frame and the client must see the error terminal instead.
+func TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnMessageDelta(t *testing.T) {
+	ccAssertUnreadableEndsOnEvent(t, "message_delta")
+}
+
+// TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnMessageStop pins
+// the same rule for the message_stop event line: the upstream terminal
+// is withheld with the declaration it carries, and the client sees the
+// gateway's error terminal, never that message_stop.
+func TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnMessageStop(t *testing.T) {
+	ccAssertUnreadableEndsOnEvent(t, "message_stop")
+}
+
+// TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnError pins the
+// same rule for the error event line: the upstream error frame is
+// withheld with the declaration it carries, and the client sees the
+// gateway's single error terminal.
+func TestMessagesNative_ToolPolicySSEUnreadablePayloadEndsOnError(t *testing.T) {
+	ccAssertUnreadableEndsOnEvent(t, "error")
+}
+
+// ccUnreadableEndEvents are the event lines that route an undecodable
+// payload where no run state can swallow it: the finish, the terminal
+// and the upstream error line.
+var ccUnreadableEndEvents = []string{"message_delta", "message_stop", "error"}
+
+// TestMessagesNative_ToolGateReaderUnreadablePayloadEndsOnEndEvent pins
+// the unreadable-payload rule on the end-shaped event lines, at the
+// reader: the finish forwards a frame its typed decode cannot read and
+// the terminal lines forward unconditionally, so with nothing held the
+// unreadable declaration ends the stream there too and the end is
+// reported. The stream up to that frame is delivered.
+func TestMessagesNative_ToolGateReaderUnreadablePayloadEndsOnEndEvent(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	for _, event := range ccUnreadableEndEvents {
+		for _, p := range ccUnreadBashStarts() {
+			t.Run(event+"/"+p.name, func(t *testing.T) {
+				g, logs := ccGateWithLog(ccUnreadBashStream(ccFrame(event, p.payload)), denyTool("bash"))
+				before := ccStreamEndValue(reason)
+
+				out, err := io.ReadAll(g)
+
+				ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta", "message_stop")
+				ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-before)
+			})
+		}
+	}
+}
+
+// TestMessagesNative_ToolGateReaderUnreadableEndEventDropsHeldRun pins
+// that a held allowed run does not spare the stream on an end-shaped
+// event line: unlike a content block event the frame is not swallowed
+// with the run it breaks, so the stream ends, the held run discards and
+// reports once as ended inside the run, and nothing of either call is
+// delivered.
+func TestMessagesNative_ToolGateReaderUnreadableEndEventDropsHeldRun(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	payload := ccUnreadBashStarts()[0].payload
+	for _, event := range ccUnreadableEndEvents {
+		t.Run(event, func(t *testing.T) {
+			g, logs := ccGateWithLog(ccMsgStartFrame+ccCalcStartFrame+ccFrame(event, payload)+ccCalcStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+			before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardTerminalInRun)
+			beforeEnd := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "calculator", "input_json_delta", "message_stop")
+			ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-beforeEnd)
+			ccAssertDiscardReported(t, logs, "calculator", nativeDiscardTerminalInRun,
+				ccDiscardCount()-before, ccDiscardValue(nativeDiscardTerminalInRun)-beforeReason)
+		})
+	}
+}
+
+// TestMessagesNative_ToolGateReaderUnreadableEndEventUnderLiveQuarantine
+// pins that a live deny quarantine does not swallow the frame on an
+// end-shaped event line either: the stream ends and the end is reported,
+// unlike on a content block event where the quarantine takes the frame.
+func TestMessagesNative_ToolGateReaderUnreadableEndEventUnderLiveQuarantine(t *testing.T) {
+	const reason = "unreadable_tool_use_index"
+	payload := ccUnreadBashStarts()[0].payload
+	for _, event := range ccUnreadableEndEvents {
+		t.Run(event, func(t *testing.T) {
+			g, logs := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccFrame(event, payload)+ccBashStopFrame+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+			before := ccStreamEndValue(reason)
+
+			out, err := io.ReadAll(g)
+
+			ccAssertStreamEnded(t, out, err, "bash", "toolu_1", "UNREAD-BYPASS", "input_json_delta", "message_stop")
+			ccAssertStreamEndReported(t, logs, reason, ccStreamEndValue(reason)-before)
 		})
 	}
 }
