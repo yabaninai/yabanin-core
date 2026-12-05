@@ -918,17 +918,26 @@ func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 }
 
 // startInputDenied runs the declared-args guard over a start frame's
-// complete input member. A non-empty, non-"{}" input is a complete
-// argument document the model may rely on — guarding it closes the gap
-// where a denial-hiding payload rides the start frame and no deltas ever
-// arrive. Empty and empty-object inputs defer to the stop-time
-// accumulation.
+// complete input member. A non-empty input that is not the empty
+// placeholder is a complete argument document the model may rely on —
+// guarding it closes the gap where a denial-hiding payload rides the
+// start frame and no deltas ever arrive. An absent input and the empty
+// placeholder defer to the stop-time accumulation.
 func (g *nativeToolGateReader) startInputDenied(block *nativeBlockHead) bool {
-	if len(block.Input) == 0 || bytes.Equal(bytes.TrimSpace(block.Input), emptyNativeInput) {
+	if len(block.Input) == 0 || nativeEmptyObject(block.Input) {
 		return false
 	}
 	rep := g.engine.GuardDeclaredArgs(g.ctx, g.orgID, g.subject, block.Name, block.Input)
 	return rep.Denied
+}
+
+// nativeEmptyObject reports whether a declared input is the wire's empty
+// argument placeholder: a JSON object without members, however its
+// interior whitespace is spelled (`{}`, `{ }`). Such an input carries no
+// argument a schema could require, so it is never a complete document.
+func nativeEmptyObject(raw []byte) bool {
+	members, ok := nativeObjectMembers(raw)
+	return ok && len(members) == 0
 }
 
 // nativeBlockDelta is the parsed content_block_delta payload. Index is a
