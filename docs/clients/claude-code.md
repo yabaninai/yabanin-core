@@ -90,7 +90,9 @@ gateway key above and the gateway authenticates upstream with the org key.
   policies strip denied calls on the translated route, and native Anthropic
   mode strips denied `tool_use` blocks from the reply (buffered and
   streaming) while keeping the surviving call indices contiguous and
-  rewriting a stranded `tool_use` finish to `end_turn`.
+  rewriting a stranded `tool_use` finish to `end_turn`. On the stream both
+  rewrites read their member by the exact key (`index`, `stop_reason`): one
+  spelled only under a case fold is not renumbered or rewritten.
 - On the streaming route the gate holds an allowed `tool_use` block until
   its `content_block_stop` and checks the complete input against
   declared-args rules, so a call that check denies never reaches the
@@ -113,7 +115,9 @@ gateway key above and the gateway authenticates upstream with the org key.
   frame arrives inside the block, or when the held input crosses its bounds
   (8 MiB of arguments, 16 MiB of frames). Each drop is logged and counted
   under `gateway_silent_failures_total` (place `native_toolgate_hold`), and
-  the finish rewrites to `end_turn` when no other call survived.
+  the finish rewrites to `end_turn` when no other call survived and its
+  `stop_reason` carries the exact spelling; one spelled only under a case
+  fold is not rewritten.
 - The gate ends a stream when it can no longer tell which frames to withhold
   or renumber: more than 262 144 denied blocks left unclosed, as many removed
   blocks, a `tool_use` declaration whose `index` it cannot read, or a frame
