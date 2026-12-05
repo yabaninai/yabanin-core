@@ -1294,11 +1294,12 @@ func (g *nativeToolGateReader) forward(frame []byte) { g.out = append(g.out, fra
 
 // parseNativeSSEFrame splits one complete frame into the apiformat.SSEEvent
 // view the relay's parser produces: the event field and the data lines
-// joined with LF. Record splitting and content stripping share the
-// package's terminator rules, so LF, CRLF and lone-CR frames decode
-// identically, and a field value loses exactly one leading space like
-// the relay's parser strips it — never more. An event name the relay
-// would not match ("message_stop " with a trailing space) must not match
+// joined with LF, each line read through the relay's own field rule
+// (apiformat.SSEField) — a bare `event` line clears the explicit name
+// and a bare `data` line is an empty data line. Record splitting and
+// content stripping share the package's terminator rules, so LF, CRLF
+// and lone-CR frames decode identically, and an event name the relay
+// would not match ("message_stop " with a trailing space) does not match
 // here either: the relay keeps draining that stream, so the gate must
 // not treat the frame as its end. The joined payload grows by amortized
 // append: a frame may carry the whole frame bound in tiny data lines,
@@ -1309,18 +1310,16 @@ func parseNativeSSEFrame(frame []byte) (apiformat.SSEEvent, bool) {
 	var data []byte
 	hasData := false
 	for _, line := range apiformat.SSERecordLines(frame) {
-		content := apiformat.SSELineContent(line)
-		if payload, ok := bytes.CutPrefix(content, []byte("data:")); ok {
-			payload = bytes.TrimPrefix(payload, []byte(" "))
+		name, value := apiformat.SSEField(apiformat.SSELineContent(line))
+		switch string(name) {
+		case "event":
+			ev.Event = string(value)
+		case "data":
 			if hasData {
 				data = append(data, '\n')
 			}
-			data = append(data, payload...)
+			data = append(data, value...)
 			hasData = true
-			continue
-		}
-		if name, ok := bytes.CutPrefix(content, []byte("event:")); ok {
-			ev.Event = string(bytes.TrimPrefix(name, []byte(" ")))
 		}
 	}
 	ev.Data = string(data)
@@ -1525,11 +1524,19 @@ func rewriteNativeStopReason(frame []byte, payload []byte) ([]byte, bool) {
 	return spliceNativeDataLine(frame, members)
 }
 
+// nativeDataLine reports whether an SSE record line is a data field by
+// the parser's rule (apiformat.SSEField): its name is "data", so a bare
+// "data" line is one.
+func nativeDataLine(content []byte) bool {
+	name, _ := apiformat.SSEField(content)
+	return string(name) == "data"
+}
+
 // spliceNativeDataLine replaces a frame's data-line run with a single
-// data line carrying the re-encoded members, preserving every other
-// record line byte-verbatim — event/id/retry/comment lines, their
-// terminators, CR-vs-LF style. A frame without a data line passes
-// unchanged.
+// data line carrying the re-encoded members — every data field folds
+// into it, a bare `data` line included — preserving every other record
+// line byte-verbatim: event/id/retry/comment lines, their terminators,
+// CR-vs-LF style. A frame without a data line passes unchanged.
 func spliceNativeDataLine(frame []byte, members map[string]json.RawMessage) ([]byte, bool) {
 	enc, err := json.Marshal(members)
 	if err != nil {
@@ -1539,7 +1546,7 @@ func spliceNativeDataLine(frame []byte, members map[string]json.RawMessage) ([]b
 	spliced := false
 	for _, line := range apiformat.SSERecordLines(frame) {
 		content := apiformat.SSELineContent(line)
-		if !bytes.HasPrefix(content, []byte("data:")) {
+		if !nativeDataLine(content) {
 			out = append(out, line...)
 			continue
 		}

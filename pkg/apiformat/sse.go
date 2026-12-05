@@ -173,7 +173,7 @@ func (p *SSEParser) Feed(b []byte) []SSEEvent {
 	}
 	var out []SSEEvent
 	for _, line := range p.split.Feed(b) {
-		if ev, ok := p.pushLine(string(sseLineContent(line))); ok {
+		if ev, ok := p.pushLine(sseLineContent(line)); ok {
 			out = append(out, ev)
 		}
 	}
@@ -185,12 +185,12 @@ func (p *SSEParser) Flush() []SSEEvent {
 	var out []SSEEvent
 	lines, partial := p.split.Flush()
 	for _, line := range lines {
-		if ev, ok := p.pushLine(string(sseLineContent(line))); ok {
+		if ev, ok := p.pushLine(sseLineContent(line)); ok {
 			out = append(out, ev)
 		}
 	}
 	if len(partial) > 0 {
-		if ev, ok := p.pushLine(string(sseLineContent(partial))); ok {
+		if ev, ok := p.pushLine(sseLineContent(partial)); ok {
 			out = append(out, ev)
 		}
 	}
@@ -205,6 +205,22 @@ func ParseSSE(all []byte) []SSEEvent {
 	var p SSEParser
 	out := p.Feed(all)
 	return append(out, p.Flush()...)
+}
+
+// SSEField splits one field line (terminator stripped) into its name and
+// value under the event parser's grammar: the name runs to the first
+// colon, a line without one has an empty value, and exactly one leading
+// space after the colon is removed — never more. It is the one field
+// rule for every SSE consumer: the streaming parser and frame-level
+// readers both go through it, so a bare "event" or "data" line reads the
+// same everywhere.
+func SSEField(line []byte) (name, value []byte) {
+	var ok bool
+	name, value, ok = bytes.Cut(line, []byte(":"))
+	if !ok {
+		return name, nil
+	}
+	return name, bytes.TrimPrefix(value, []byte(" "))
 }
 
 // WriteSSEEvent writes "event: X\ndata: Y\n\n". Data containing newlines is
@@ -234,28 +250,25 @@ func WriteSSEEvent(w io.Writer, event string, data []byte) error {
 	return err
 }
 
-func (p *SSEParser) pushLine(line string) (SSEEvent, bool) {
-	if line == "" {
+// pushLine applies one field line (terminator stripped) to the event
+// under construction through SSEField.
+func (p *SSEParser) pushLine(line []byte) (SSEEvent, bool) {
+	if len(line) == 0 {
 		if !p.pending {
 			return SSEEvent{}, false
 		}
 		return p.take(), true
 	}
-	if strings.HasPrefix(line, ":") {
+	if line[0] == ':' {
 		return SSEEvent{}, false
 	}
-	name, value, ok := strings.Cut(line, ":")
-	if !ok {
-		value = ""
-	} else if strings.HasPrefix(value, " ") {
-		value = value[1:]
-	}
-	switch name {
+	name, value := SSEField(line)
+	switch string(name) {
 	case "event":
-		p.event = value
+		p.event = string(value)
 		p.pending = true
 	case "data":
-		p.data = append(p.data, value)
+		p.data = append(p.data, string(value))
 		p.pending = true
 	default:
 		// id and retry are ignored; they do not start an event by themselves.
