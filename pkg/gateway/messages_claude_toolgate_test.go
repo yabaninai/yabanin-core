@@ -1153,17 +1153,20 @@ func TestMessagesNative_ToolPolicySSEPingMidDeny(t *testing.T) {
 }
 
 // TestMessagesNative_ToolPolicySSEStartInputGuard pins the start-frame
-// args guard: a tool_use declared with a complete input member and NO
-// deltas faces GuardDeclaredArgs at the declaration itself — the payload
-// rides the start frame, so guarding only the delta accumulation would
-// release it unchecked.
+// args guard: a tool_use declared with a complete input member faces
+// GuardDeclaredArgs at the declaration itself, so the payload rides the
+// start frame and cannot wait for the delta accumulation. The deltas
+// that follow are benign: were the guard deferred to the stop, the
+// benign accumulation would release the denied start document.
 func TestMessagesNative_ToolPolicySSEStartInputGuard(t *testing.T) {
-	server := ccNativeSSEUpstream(t, []string{
+	frames := []string{
 		ccMsgStartFrame,
 		ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"calculator","input":{"expr":"SECRET-TOKEN-9"}}}`),
+		ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"expr\":\"2+2\"}"}}`),
 		ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`),
 		ccDeltaFrame, ccStopFrame,
-	})
+	}
+	server := ccNativeSSEUpstream(t, frames)
 	defer server.Close()
 
 	gw := nativeMessagesGateway(t, server.URL)
@@ -1175,10 +1178,37 @@ func TestMessagesNative_ToolPolicySSEStartInputGuard(t *testing.T) {
 	if strings.Contains(body, "calculator") || strings.Contains(body, "SECRET-TOKEN") || strings.Contains(body, "input_json_delta") {
 		t.Fatalf("a guarded start input must drop the run:\n%s", body)
 	}
-	frames := ccNativeFrames(t, body)
-	ccAssertSSESingleFinish(t, frames)
-	if reason := ccStopReasonFromDelta(t, frames); reason != "end_turn" {
+	parsed := ccNativeFrames(t, body)
+	ccAssertSSESingleFinish(t, parsed)
+	if reason := ccStopReasonFromDelta(t, parsed); reason != "end_turn" {
 		t.Fatalf("an all-denied finish must rewrite to end_turn, got %q", reason)
+	}
+
+	// The denial is decided at the start, not at the stop: a stream cut
+	// before any stop still counts it under the args-guard bucket.
+	before := ccDeniedValue(nativeLabelArgsGuard)
+	g, _ := ccGateWithLog(frames[0]+frames[1]+frames[2], sseArgsDenyRow("calculator", "SECRET-TOKEN"))
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if d := ccDeniedValue(nativeLabelArgsGuard) - before; d != 1 {
+		t.Fatalf("the start guard must deny before any stop, counted %v under %q", d, nativeLabelArgsGuard)
+	}
+	for _, marker := range []string{"calculator", "SECRET-TOKEN"} {
+		if strings.Contains(string(out), marker) {
+			t.Fatalf("the denied start document must not surface (%q found):\n%s", marker, out)
+		}
+	}
+
+	// Control: the same run under no args rule delivers.
+	g, _ = ccGateWithLog(strings.Join(frames[:4], ""), denyTool("bash"))
+	out, err = io.ReadAll(g)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(string(out), "calculator") || !strings.Contains(string(out), `\"expr\":\"2+2\"`) {
+		t.Fatalf("a run with no args rule must deliver whole:\n%s", out)
 	}
 }
 
