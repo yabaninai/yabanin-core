@@ -164,12 +164,19 @@ func TestMessagesNative_UnknownFieldsForwarded(t *testing.T) {
 	defer server.Close()
 
 	gw := nativeMessagesGateway(t, server.URL)
-	body := `{"model":"claude-3-5-sonnet","max_tokens":8,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"enabled","budget_tokens":1024},"x_vendor_field":{"keep":true}}`
+	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	body := `{"model":"claude-3-5-sonnet","max_tokens":8,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"enabled","budget_tokens":1024},"x_vendor_field":{"keep":true,"big":9007199254740993}}`
 	rec := postMessages(t, gw, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
 	}
-	for _, field := range []string{"thinking", "x_vendor_field"} {
+	if string(gotUpstream) == body || !strings.Contains(string(gotUpstream), `"model":"claude-upstream"`) {
+		t.Fatalf("the request is re-encoded with the routed model, not forwarded byte for byte\nclient %s\nupstream %s", body, gotUpstream)
+	}
+	if !strings.Contains(string(gotUpstream), `"big":9007199254740993`) {
+		t.Fatalf("a large integer must survive the re-encode exactly: %s", gotUpstream)
+	}
+	for _, field := range []string{"thinking", "x_vendor_field", "system"} {
 		want := ccJSONField(t, []byte(body), field)
 		if have := ccJSONField(t, gotUpstream, field); !reflect.DeepEqual(want, have) {
 			t.Fatalf("%s must reach the upstream intact: client %s upstream %s", field, want, have)

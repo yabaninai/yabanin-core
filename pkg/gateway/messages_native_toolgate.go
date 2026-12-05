@@ -382,6 +382,10 @@ type nativeToolGateReader struct {
 	// quarantine and of removedIdx.
 	pendingDeny   map[int]bool
 	quarantineMax int
+	// holdMaxFrames is the frame-count ceiling of one held run: the
+	// constructor sets the package cap, and a test lowers it to reach the
+	// count edge with a small fixture.
+	holdMaxFrames int
 	removedCnt    int // tool_use blocks removed (denied or discarded)
 	keptCnt       int // tool_use blocks that survived
 }
@@ -399,6 +403,7 @@ func newNativeToolGateReader(ctx context.Context, src io.Reader, engine *toolpol
 		engine: engine, orgID: orgID, subject: subject, ctx: ctx, log: slog.Default(),
 
 		quarantineMax: nativeHoldMaxFrames,
+		holdMaxFrames: nativeHoldMaxFrames,
 	}
 }
 
@@ -1005,7 +1010,7 @@ func (g *nativeToolGateReader) holdAccepts(argsNext, frameNext int) (bool, nativ
 	switch {
 	case run.args.Len()+argsNext > nativeHoldMaxArgsBytes:
 		return false, nativeDiscardArgsBytes
-	case len(run.frames)+1 > nativeHoldMaxFrames:
+	case len(run.frames)+1 > g.holdMaxFrames:
 		return false, nativeDiscardFrameCount
 	case run.framesLen+frameNext > nativeHoldMaxFramesBytes:
 		return false, nativeDiscardFrameBytes

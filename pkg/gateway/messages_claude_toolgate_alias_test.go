@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reireirei/yabanin/pkg/metrics"
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
 // ccHostileTailFrames are records the scan must not vouch for, each on a
@@ -196,4 +198,41 @@ func TestMessagesNative_ToolPolicyJSONAliasedMemberWithheld(t *testing.T) {
 			t.Fatalf("a single-spelling denied call must be stripped from a served reply, got %d %s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+// TestMessagesNative_ToolPolicySSEAliasedMemberRefused pins the alias rule
+// through the full relay: no byte of a start whose decision-bearing
+// members carry two spellings reaches the client, nor of a delta whose two
+// index spellings straddle a decided denial, and each stream completes
+// with the all-denied finish repair.
+func TestMessagesNative_ToolPolicySSEAliasedMemberRefused(t *testing.T) {
+	streams := []struct{ name, stream, marker string }{
+		{"delta index straddling the denial", ccMsgStartFrame + ccBashStartFrame +
+			ccFrame("content_block_delta", `{"type":"content_block_delta","index":1,"INDEX":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ALIAS-LEAK\"}"}}`) +
+			ccBashStopFrame + ccDeltaFrame + ccStopFrame, "ALIAS-LEAK"},
+	}
+	for _, tc := range ccAliasedStartBlocks {
+		streams = append(streams, struct{ name, stream, marker string }{tc.name, ccMsgStartFrame +
+			ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":`+tc.block+`}`) +
+			ccFrame("content_block_delta", ccAliasDelta(0, "ALIAS-MARKER")) + ccToolStop(0) + ccDeltaFrame + ccStopFrame, "ALIAS-MARKER"})
+	}
+	for _, tc := range streams {
+		t.Run(tc.name, func(t *testing.T) {
+			server := ccNativeSSEUpstream(t, []string{tc.stream})
+			defer server.Close()
+			gw := nativeMessagesGateway(t, server.URL)
+			gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+
+			body := ccSSEBody(t, gw, ccStreamRequest)
+
+			for _, marker := range []string{"bash", "toolu_1", tc.marker} {
+				if strings.Contains(body, marker) {
+					t.Fatalf("a member spelled twice must not reach the client (%q found):\n%s", marker, body)
+				}
+			}
+			frames := ccNativeFrames(t, body)
+			ccAssertSSESingleFinish(t, frames)
+			ccAssertSSEStopReason(t, frames, "end_turn")
+		})
+	}
 }

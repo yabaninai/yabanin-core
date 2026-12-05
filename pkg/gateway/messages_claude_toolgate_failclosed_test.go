@@ -178,6 +178,38 @@ func TestMessagesNative_ToolPolicyJSONUndecodableFailsClosed(t *testing.T) {
 	})
 }
 
+// TestMessagesNative_ToolPolicyJSONContentMemberShapes pins the content
+// member's shapes under one active gate: a missing or null content carries
+// no block and passes byte-identically with 200, while a content that is
+// one object is not a message the gate can read and is answered 502 with
+// the Anthropic error envelope naming the member.
+func TestMessagesNative_ToolPolicyJSONContentMemberShapes(t *testing.T) {
+	const head, tail = `{"id":"msg_c1","type":"message","role":"assistant","model":"claude-upstream",`, `"stop_reason":"end_turn"}`
+	const undecodable = `{"type":"error","error":{"type":"api_error","message":"upstream response undecodable (content)"}}`
+	cases := []struct {
+		name, content string
+		status        int
+		want          string
+	}{
+		{"missing content passes", ``, http.StatusOK, ""},
+		{"null content passes", `"content":null,`, http.StatusOK, ""},
+		{"object content is undecodable", `"content":{},`, http.StatusBadGateway, undecodable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := head + tc.content + tail
+			want := tc.want
+			if want == "" {
+				want = reply
+			}
+			rec, _ := ccPostNativeJSON(t, reply, denyTool("bash"))
+			if rec.Code != tc.status || rec.Body.String() != want {
+				t.Fatalf("want %d %q, got %d %q", tc.status, want, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 // TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed pins the
 // idle-watchdog path: the watchdog cancels the upstream read while the
 // client is still attached, so a tool_use run held for the args guard

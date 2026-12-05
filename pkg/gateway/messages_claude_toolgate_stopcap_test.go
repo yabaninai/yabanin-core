@@ -64,3 +64,41 @@ func TestMessagesNative_ToolGateReaderStopFrameHonorsFrameByteCap(t *testing.T) 
 		ccAssertDiscardReported(t, logs, "calculator", nativeDiscardFrameBytes, ccDiscardCount()-before, ccDiscardValue(nativeDiscardFrameBytes)-beforeReason)
 	})
 }
+
+// TestMessagesNative_ToolGateReaderStopFrameHonorsFrameCount pins the
+// frame-count cap at the stop seam, with the ceiling lowered so a small
+// fixture reaches it: the stop is one of the run's frames, so a run of
+// exactly the ceiling delivers whole and one frame past it discards under
+// the count cap.
+func TestMessagesNative_ToolGateReaderStopFrameHonorsFrameCount(t *testing.T) {
+	start := ccToolStart(0, "calculator", "toolu_2", "{}")
+	delta := ccFrame("content_block_delta", ccAliasDelta(0, "COUNT-MARK"))
+	stop := ccToolStop(0)
+
+	t.Run("stop lands on the ceiling delivers", func(t *testing.T) {
+		g, logs := ccGateWithLog(ccMsgStartFrame+start+delta+stop+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		g.holdMaxFrames = 3
+		before := ccDiscardCount()
+
+		out, err := io.ReadAll(g)
+
+		if err != nil || !strings.Contains(string(out), "COUNT-MARK") || g.removedCnt != 0 {
+			t.Fatalf("a run of exactly the ceiling must deliver whole, err=%v removed=%d", err, g.removedCnt)
+		}
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+	})
+
+	t.Run("stop crosses the ceiling discards", func(t *testing.T) {
+		g, logs := ccGateWithLog(ccMsgStartFrame+start+delta+stop+ccDeltaFrame+ccStopFrame, denyTool("bash"))
+		g.holdMaxFrames = 2
+		before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardFrameCount)
+
+		out, err := io.ReadAll(g)
+
+		ccAssertRunSwallowed(t, out, err, "COUNT-MARK", "toolu_2")
+		if g.removedCnt != 1 {
+			t.Fatalf("the over-bound run must count as one removed run, got %d", g.removedCnt)
+		}
+		ccAssertDiscardReported(t, logs, "calculator", nativeDiscardFrameCount, ccDiscardCount()-before, ccDiscardValue(nativeDiscardFrameCount)-beforeReason)
+	})
+}

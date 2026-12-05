@@ -494,71 +494,99 @@ func TestMessagesNative_ToolPolicySSENoDenyByteIdentity(t *testing.T) {
 
 // TestMessagesNative_ToolPolicySSEMalformedMidRun pins the fail-closed
 // malformed contract: a frame that does not parse inside an open tool_use
-// run DISCARDS the run (never releases unchecked, never converts into an
-// allowed call), while a later allowed block still streams with its index
-// shifted to the contiguous position.
+// run DISCARDS the run under its own reason (never releases unchecked,
+// never converts into an allowed call), while a later allowed block still
+// streams with its index shifted to the contiguous position. The deny row
+// names neither tool, so both runs are allowed and held.
 func TestMessagesNative_ToolPolicySSEMalformedMidRun(t *testing.T) {
-	server := ccNativeSSEUpstream(t, []string{
-		ccMsgStartFrame, ccTextStartFrame, ccTextDeltaFrame, ccTextStopFrame,
-		ccBashStartFrame, ccBashDeltaFrame,
-		ccFrame("content_block_stop", `{broken`),
-		ccCalcStartFrame, ccCalcDeltaFrame,
-		ccFrame("content_block_stop", `{"type":"content_block_stop","index":2}`),
-		ccDeltaFrame, ccStopFrame,
+	head := ccMsgStartFrame + ccTextStartFrame + ccTextDeltaFrame + ccTextStopFrame + ccBashStartFrame + ccBashDeltaFrame
+	tail := ccCalcStartFrame + ccCalcDeltaFrame + ccCalcStopFrame + ccDeltaFrame + ccStopFrame
+
+	t.Run("malformed stop discards the held run", func(t *testing.T) {
+		server := ccNativeSSEUpstream(t, []string{head + ccFrame("content_block_stop", `{broken`) + tail})
+		defer server.Close()
+		gw, logs := ccFineGrainedGateway(t, server.URL)
+		before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardMalformed)
+
+		body := ccSSEBody(t, gw, ccStreamRequest)
+
+		for _, marker := range []string{"bash", "toolu_1", `"cmd"`} {
+			if strings.Contains(body, marker) {
+				t.Fatalf("a discarded run must release nothing (%q found):\n%s", marker, body)
+			}
+		}
+		frames := ccNativeFrames(t, body)
+		if got := ccBlockByName(t, frames, "calculator")["index"]; got != float64(1) {
+			t.Fatalf("the post-discard calculator must shift to the contiguous index 1, got %v", got)
+		}
+		ccAssertSSEStopReason(t, frames, "tool_use")
+		ccAssertSSESingleFinish(t, frames)
+		ccAssertDiscardReported(t, logs, "bash", nativeDiscardMalformed,
+			ccDiscardCount()-before, ccDiscardValue(nativeDiscardMalformed)-beforeReason)
 	})
-	defer server.Close()
 
-	gw := nativeMessagesGateway(t, server.URL)
-	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	t.Run("valid stop delivers the held run", func(t *testing.T) {
+		server := ccNativeSSEUpstream(t, []string{head + ccBashStopFrame + tail})
+		defer server.Close()
+		gw, logs := ccFineGrainedGateway(t, server.URL)
+		before := ccDiscardCount()
 
-	body := ccSSEBody(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`)
-	if strings.Contains(body, "bash") || strings.Contains(body, "toolu_1") {
-		t.Fatalf("a discarded run must release nothing:\n%s", body)
-	}
-	frames := ccNativeFrames(t, body)
-	calc := ccBlockByName(t, frames, "calculator")
-	if calc["index"] != float64(1) {
-		t.Fatalf("the post-discard calculator must shift to the contiguous index 1, got %v", calc["index"])
-	}
-	if reason := ccStopReasonFromDelta(t, frames); reason != "tool_use" {
-		t.Fatalf("the surviving calculator keeps tool_use, got %q", reason)
-	}
-	ccAssertSSESingleFinish(t, frames)
+		body := ccSSEBody(t, gw, ccStreamRequest)
+
+		if !strings.Contains(body, `"name":"bash"`) || !strings.Contains(body, `\"cmd\":\"ls\"`) {
+			t.Fatalf("a run that stops cleanly must deliver whole:\n%s", body)
+		}
+		if got := ccBlockByName(t, ccNativeFrames(t, body), "calculator")["index"]; got != float64(2) {
+			t.Fatalf("nothing was removed before the calculator, so it keeps its wire index 2, got %v", got)
+		}
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
+	})
 }
 
 // TestMessagesNative_ToolPolicySSETruncatedMidRun pins the truncation
-// contract: an upstream cut inside an open tool_use run discards the run
-// fail-closed (no partial arguments ever stream), the relay still closes
-// the client stream with its single synthesized terminal, and the ledger
-// bills the partial usage exactly once (native D1 cut canon).
+// contract: an upstream cut inside an open, ALLOWED tool_use run discards
+// the run fail-closed under its own reason (no partial arguments ever
+// stream), the relay still closes the client stream with its single
+// synthesized terminal, and the ledger bills the partial usage exactly
+// once (native D1 cut canon). The same run delivers when it stops.
 func TestMessagesNative_ToolPolicySSETruncatedMidRun(t *testing.T) {
-	server := ccNativeSSEUpstream(t, []string{
-		ccMsgStartFrame, ccBashStartFrame, ccBashDeltaFrame,
+	held := ccMsgStartFrame + ccBashStartFrame + ccBashDeltaFrame
+	cases := []struct {
+		name   string
+		frames string
+	}{
+		{"cut after the last whole frame", held},
+		{"cut inside the next line", held + "event: content_block_stop\nda"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := ccRawSSEUpstream(t, []string{tc.frames})
+			defer server.Close()
+			gw, logs := ccFineGrainedGateway(t, server.URL)
+			before, beforeReason := ccDiscardCount(), ccDiscardValue(nativeDiscardTerminalInRun)
+			terminal, events := ccCaptureNativeLedger(t)
+
+			body := ccSSEBody(t, gw, ccStreamRequest)
+
+			ccAssertHeldRunFailedClosed(t, body, logs, nativeDiscardTerminalInRun,
+				ccDiscardCount()-before, ccDiscardValue(nativeDiscardTerminalInRun)-beforeReason)
+			ccAssertNativeLedger(t, terminal(), events(), 5, 0)
+		})
+	}
+
+	t.Run("clean stop delivers the held run", func(t *testing.T) {
+		server := ccNativeSSEUpstream(t, []string{ccMsgStartFrame, ccBashStartFrame, ccBashDeltaFrame, ccBashStopFrame})
+		defer server.Close()
+		gw, logs := ccFineGrainedGateway(t, server.URL)
+		before := ccDiscardCount()
+
+		body := ccSSEBody(t, gw, ccStreamRequest)
+
+		if !strings.Contains(body, `"name":"bash"`) || !strings.Contains(body, `\"cmd\":\"ls\"`) {
+			t.Fatalf("a run that stops cleanly must deliver whole:\n%s", body)
+		}
+		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
 	})
-	defer server.Close()
-
-	gw := nativeMessagesGateway(t, server.URL)
-	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
-
-	terminal, events := ccCaptureNativeLedger(t)
-	body := ccSSEBody(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`)
-	if strings.Contains(body, "bash") || strings.Contains(body, "toolu_1") || strings.Contains(body, `"cmd"`) {
-		t.Fatalf("a truncated run must release nothing:\n%s", body)
-	}
-	frames := ccNativeFrames(t, body)
-	if n := ccCountType(frames, "message_stop") + ccCountType(frames, "error"); n != 1 {
-		t.Fatalf("exactly one synthesized terminal expected, got %d:\n%s", n, body)
-	}
-	ev := terminal()
-	if ev == nil || ev.EventType != "request.completed" {
-		t.Fatalf("a cut bills per the D1 canon, got %+v", ev)
-	}
-	if ev.TokensIn != 5 {
-		t.Fatalf("partial usage in=%d", ev.TokensIn)
-	}
-	if events() != 1 {
-		t.Fatalf("exactly one messages event expected, got %d", events())
-	}
 }
 
 // TestMessagesNative_ToolPolicySSEUnknownEvent pins the unknown-compatible
@@ -782,36 +810,66 @@ func TestMessagesNative_ToolPolicySSECRTerminators(t *testing.T) {
 }
 
 // TestMessagesNative_ToolPolicySSESalvageTail pins the tail parity: an
-// upstream cut that lands exactly after a denied start frame's data line
-// (complete event, missing only its separator) routes through the gate
-// like the relay's own salvage would — the denied run delivers nothing
-// and the relay closes with its single synthesized terminal.
+// upstream cut that lands exactly after a complete data line (an event
+// missing only its separator) routes through the gate like the relay's
+// own salvage would. A denied start counts as a denial and delivers
+// nothing; an allowed frame behind an earlier removal is renumbered, so
+// the gate routed it rather than dropping the tail.
 func TestMessagesNative_ToolPolicySSESalvageTail(t *testing.T) {
-	server := ccRawSSEUpstream(t, []string{
-		ccMsgStartFrame,
-		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}` + "\n",
+	denied := `event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}` + "\n"
+	textStart := `event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}` + "\n"
+
+	t.Run("relay closes with one synthesized terminal", func(t *testing.T) {
+		server := ccRawSSEUpstream(t, []string{ccMsgStartFrame, denied})
+		defer server.Close()
+		gw := nativeMessagesGateway(t, server.URL)
+		gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+
+		terminal, events := ccCaptureNativeLedger(t)
+		body := ccSSEBody(t, gw, ccStreamRequest)
+
+		if strings.Contains(body, "bash") || strings.Contains(body, "toolu_1") {
+			t.Fatalf("a salvaged denied frame must deliver nothing:\n%s", body)
+		}
+		frames := ccNativeFrames(t, body)
+		if n := ccCountType(frames, "message_stop") + ccCountType(frames, "error"); n != 1 {
+			t.Fatalf("exactly one synthesized terminal expected, got %d:\n%s", n, body)
+		}
+		ev := terminal()
+		if ev == nil || ev.EventType != "request.completed" || ev.TokensIn != 5 {
+			t.Fatalf("the cut bills the partial usage once, got %+v", ev)
+		}
+		if events() != 1 {
+			t.Fatalf("exactly one messages event expected, got %d", events())
+		}
 	})
-	defer server.Close()
 
-	gw := nativeMessagesGateway(t, server.URL)
-	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	t.Run("denial counted", func(t *testing.T) {
+		before := ccDeniedValue("bash")
+		g, _ := ccGateWithLog(ccMsgStartFrame+denied, denyTool("bash"))
 
-	terminal, events := ccCaptureNativeLedger(t)
-	body := ccSSEBody(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`)
-	if strings.Contains(body, "bash") || strings.Contains(body, "toolu_1") {
-		t.Fatalf("a salvaged denied frame must deliver nothing:\n%s", body)
-	}
-	frames := ccNativeFrames(t, body)
-	if n := ccCountType(frames, "message_stop") + ccCountType(frames, "error"); n != 1 {
-		t.Fatalf("exactly one synthesized terminal expected, got %d:\n%s", n, body)
-	}
-	ev := terminal()
-	if ev == nil || ev.EventType != "request.completed" || ev.TokensIn != 5 {
-		t.Fatalf("the cut bills the partial usage once, got %+v", ev)
-	}
-	if events() != 1 {
-		t.Fatalf("exactly one messages event expected, got %d", events())
-	}
+		out, err := io.ReadAll(g)
+
+		if err != nil || strings.Contains(string(out), "toolu_1") {
+			t.Fatalf("a salvaged denied frame must deliver nothing, err=%v:\n%s", err, out)
+		}
+		if d := ccDeniedValue("bash") - before; d != 1 {
+			t.Fatalf("the salvaged frame must count as one denial, got %v", d)
+		}
+	})
+
+	t.Run("allowed tail is routed", func(t *testing.T) {
+		g, _ := ccGateWithLog(ccMsgStartFrame+ccBashStartFrame+ccBashStopFrame+textStart, denyTool("bash"))
+
+		out, err := io.ReadAll(g)
+
+		if err != nil || !strings.Contains(string(out), `"type":"text"`) || !strings.Contains(string(out), `"index":1`) {
+			t.Fatalf("the salvaged frame must be routed and renumbered, err=%v:\n%s", err, out)
+		}
+		if strings.Contains(string(out), `"index":2`) {
+			t.Fatalf("a raw forward would keep the wire index 2:\n%s", out)
+		}
+	})
 }
 
 // TestMessagesNative_ToolGateReaderRequestCancelReleasesHeldRun pins the
@@ -1153,20 +1211,19 @@ func TestMessagesNative_ToolPolicySSEPingMidDeny(t *testing.T) {
 }
 
 // TestMessagesNative_ToolPolicySSEStartInputGuard pins the start-frame
-// args guard: a tool_use declared with a complete input member faces
-// GuardDeclaredArgs at the declaration itself, so the payload rides the
-// start frame and cannot wait for the delta accumulation. The deltas
-// that follow are benign: were the guard deferred to the stop, the
-// benign accumulation would release the denied start document.
+// args guard through the relay: a tool_use declared with a complete input
+// member faces GuardDeclaredArgs at the declaration itself, so the denied
+// document never rides the start frame. The deltas that follow are
+// benign: were the guard deferred to the stop, the benign accumulation
+// would release the denied start document.
 func TestMessagesNative_ToolPolicySSEStartInputGuard(t *testing.T) {
-	frames := []string{
+	server := ccNativeSSEUpstream(t, []string{
 		ccMsgStartFrame,
 		ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"calculator","input":{"expr":"SECRET-TOKEN-9"}}}`),
 		ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"expr\":\"2+2\"}"}}`),
 		ccFrame("content_block_stop", `{"type":"content_block_stop","index":0}`),
 		ccDeltaFrame, ccStopFrame,
-	}
-	server := ccNativeSSEUpstream(t, frames)
+	})
 	defer server.Close()
 
 	gw := nativeMessagesGateway(t, server.URL)
@@ -1174,20 +1231,25 @@ func TestMessagesNative_ToolPolicySSEStartInputGuard(t *testing.T) {
 		sseArgsDenyRow("calculator", "SECRET-TOKEN"),
 	}}, time.Minute)
 
-	body := ccSSEBody(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"stream":true}`)
+	body := ccSSEBody(t, gw, ccStreamRequest)
 	if strings.Contains(body, "calculator") || strings.Contains(body, "SECRET-TOKEN") || strings.Contains(body, "input_json_delta") {
 		t.Fatalf("a guarded start input must drop the run:\n%s", body)
 	}
 	parsed := ccNativeFrames(t, body)
 	ccAssertSSESingleFinish(t, parsed)
-	if reason := ccStopReasonFromDelta(t, parsed); reason != "end_turn" {
-		t.Fatalf("an all-denied finish must rewrite to end_turn, got %q", reason)
-	}
+	ccAssertSSEStopReason(t, parsed, "end_turn")
+}
 
-	// The denial is decided at the start, not at the stop: a stream cut
-	// before any stop still counts it under the args-guard bucket.
+// TestMessagesNative_ToolGateReaderStartInputGuardRefusesBeforeStop pins
+// when the start-frame guard decides: at the declaration, not at the stop.
+// A stream cut before any stop still counts the refusal under the
+// args-guard bucket, and the same run under no args rule delivers whole.
+func TestMessagesNative_ToolGateReaderStartInputGuardRefusesBeforeStop(t *testing.T) {
+	start := ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"calculator","input":{"expr":"SECRET-TOKEN-9"}}}`)
+	delta := ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"expr\":\"2+2\"}"}}`)
+
 	before := ccDeniedValue(nativeLabelArgsGuard)
-	g, _ := ccGateWithLog(frames[0]+frames[1]+frames[2], sseArgsDenyRow("calculator", "SECRET-TOKEN"))
+	g, _ := ccGateWithLog(ccMsgStartFrame+start+delta, sseArgsDenyRow("calculator", "SECRET-TOKEN"))
 	out, err := io.ReadAll(g)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -1201,8 +1263,7 @@ func TestMessagesNative_ToolPolicySSEStartInputGuard(t *testing.T) {
 		}
 	}
 
-	// Control: the same run under no args rule delivers.
-	g, _ = ccGateWithLog(strings.Join(frames[:4], ""), denyTool("bash"))
+	g, _ = ccGateWithLog(ccMsgStartFrame+start+delta+ccToolStop(0), denyTool("bash"))
 	out, err = io.ReadAll(g)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -1458,7 +1519,7 @@ func TestMessagesNative_ToolGateReaderHoldCaps(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				g := &nativeToolGateReader{hold: tc.run}
+				g := &nativeToolGateReader{hold: tc.run, holdMaxFrames: nativeHoldMaxFrames}
 				if ok, trip := g.holdAccepts(tc.argsNext, tc.frameNext); ok != tc.wantOK || trip != tc.wantTrip {
 					t.Fatalf("holdAccepts(args+%d, frame+%d) = (%v, %q), want (%v, %q)",
 						tc.argsNext, tc.frameNext, ok, trip, tc.wantOK, tc.wantTrip)

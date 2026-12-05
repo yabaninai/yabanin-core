@@ -171,26 +171,54 @@ func TestMessagesNative_ToolGateReaderHeldRunSurvivesNonTerminalFrame(t *testing
 	}
 }
 
+// ccRouteDeniedOrg is the organization the route fixtures admit: a denial
+// counted through the full relay lands under it.
+const ccRouteDeniedOrg = "org-test"
+
+// ccRouteDeniedValue reads the per-tool denial counter as the full relay
+// counts it (the route fixtures' organization).
+func ccRouteDeniedValue(tool string) float64 {
+	return testutil.ToFloat64(metrics.ToolPolicyDeniedTotal.WithLabelValues(ccRouteDeniedOrg, tool))
+}
+
 // TestMessagesNative_ToolPolicySSERealTerminalDeliversNothingAfter is
 // the control for the non-terminal frames: after a real message_stop the
-// relay ends the stream, so a denied run's later frames never deliver.
+// relay ends the stream, so neither a denied run's later delta nor a ping
+// that is deliverable on its own reaches the client. The same ping placed
+// after a frame the relay keeps draining past does reach it.
 func TestMessagesNative_ToolPolicySSERealTerminalDeliversNothingAfter(t *testing.T) {
 	run := ccDeniedBashRun("0", "AFTER-TERMINAL")
-	server := ccNativeSSEUpstream(t, []string{ccMsgStartFrame, run[0], ccStopFrame, run[1]})
-	defer server.Close()
-	gw := nativeMessagesGateway(t, server.URL)
-	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	ping := ccFrame("ping", `{"type":"ping","note":"AFTER-TERMINAL"}`)
+	post := func(end string) string {
+		server := ccNativeSSEUpstream(t, []string{ccMsgStartFrame, run[0], end, run[1], ping})
+		defer server.Close()
+		gw := nativeMessagesGateway(t, server.URL)
+		gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+		return ccSSEBody(t, gw, ccStreamRequest)
+	}
 
-	body := ccSSEBody(t, gw, ccStreamRequest)
+	t.Run("real message_stop", func(t *testing.T) {
+		before := ccRouteDeniedValue("bash")
+		body := post(ccStopFrame)
 
-	for _, marker := range []string{"bash", "toolu_1", "input_json_delta", "AFTER-TERMINAL"} {
-		if strings.Contains(body, marker) {
-			t.Fatalf("nothing after a real terminal may reach the client (%q found):\n%s", marker, body)
+		for _, marker := range []string{"bash", "toolu_1", "input_json_delta", "AFTER-TERMINAL"} {
+			if strings.Contains(body, marker) {
+				t.Fatalf("nothing after a real terminal may reach the client (%q found):\n%s", marker, body)
+			}
 		}
-	}
-	if n := ccCountType(ccNativeFrames(t, body), "message_stop"); n != 1 {
-		t.Fatalf("exactly one message_stop expected, got %d:\n%s", n, body)
-	}
+		if n := ccCountType(ccNativeFrames(t, body), "message_stop"); n != 1 {
+			t.Fatalf("exactly one message_stop expected, got %d:\n%s", n, body)
+		}
+		if d := ccRouteDeniedValue("bash") - before; d != 1 {
+			t.Fatalf("the declared denial counts once, got %v", d)
+		}
+	})
+
+	t.Run("frame the relay drains past", func(t *testing.T) {
+		if body := post(ccNonTerminalFrames()[0].frame); !strings.Contains(body, ping) {
+			t.Fatalf("without a real terminal ahead of it the same ping must deliver:\n%s", body)
+		}
+	})
 }
 
 // TestMessagesNative_ToolGateReaderRedeclaredDenialStaysSwallowed is the
