@@ -61,20 +61,70 @@ func byteOffset(text string, line, column int) int {
 	return start + len(string([]rune(last)[:column-1]))
 }
 
+// isBlank reports whether c is a space or a tab.
+func isBlank(c byte) bool {
+	return c == ' ' || c == '\t'
+}
+
+// plainScalarEndsAt reports whether the character at index i of line ends
+// the plain scalar it belongs to: a flow indicator does, and so does a ':'
+// followed by a blank or the end of the line (`x: y`); `x:` glued to text
+// (`3:4`) does not.
+func plainScalarEndsAt(line string, i int) bool {
+	if strings.ContainsRune(",[]{}", rune(line[i])) {
+		return true
+	}
+	return line[i] == ':' && (i+1 == len(line) || isBlank(line[i+1]))
+}
+
+// betweenTokensAfter reports whether the scanner is between tokens once the
+// character at index i of line is read: it was between tokens or the
+// character ends a plain scalar, and the character is a blank or a flow
+// indicator rather than the start of a plain scalar.
+func betweenTokensAfter(between bool, line string, i int) bool {
+	if !between && !plainScalarEndsAt(line, i) {
+		return false
+	}
+	return isBlank(line[i]) || strings.ContainsRune(",[]{}?:", rune(line[i]))
+}
+
+// skipQuoted returns the index just past the quoted scalar that opens at
+// index i of line. Inside a double-quoted scalar a backslash escapes the
+// next character; inside a single-quoted scalar two quotes stand for one. A
+// scalar left open on the line runs to the end of the line.
+func skipQuoted(line string, i int) int {
+	quote := line[i]
+	for i++; i < len(line); i++ {
+		switch {
+		case quote == '"' && line[i] == '\\':
+			i++
+		case line[i] == quote:
+			if quote == '\'' && i+1 < len(line) && line[i+1] == quote {
+				i++
+				continue
+			}
+			return i + 1
+		}
+	}
+	return len(line)
+}
+
 // commentStart returns the index of the '#' that opens a comment in line, or
-// -1 when line has none. A '#' inside a quoted scalar does not open one.
+// -1 when line has none, reading line as the scanner does. A '#' opens a
+// comment where a token starts or after a blank, so `?#` and `,#` are
+// comments as well. A quote opens a quoted scalar only where a token starts:
+// inside a plain scalar (`it's`, `say "hi`) it is plain text, and nothing
+// inside a quoted scalar opens a comment.
 func commentStart(line string) int {
-	var quote byte
+	between := true // whether the character at i starts a token
 	for i := 0; i < len(line); i++ {
 		switch c := line[i]; {
-		case c == '\\' && quote == '"':
-			i++
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quote == 0 && c == '#' && (i == 0 || strings.ContainsRune(" \t", rune(line[i-1]))):
+		case c == '#' && (between || isBlank(line[i-1])):
 			return i
+		case between && (c == '\'' || c == '"'):
+			i = skipQuoted(line, i) - 1
+		default:
+			between = betweenTokensAfter(between, line, i)
 		}
 	}
 	return -1
@@ -100,8 +150,10 @@ func precededByKeyIndicator(text string, node *yaml.Node) bool {
 	return false
 }
 
-// isPlainScalar reports whether node is an untagged plain scalar, the only
-// spelling a comma can cut.
+// isPlainScalar reports whether node is an untagged plain scalar: a value
+// written without quotes, which a comma inside it cuts. A tagged plain scalar
+// (`!!str x`) is cut by a comma as well but is not recognized here, so an
+// entry after it is reported without a name.
 func isPlainScalar(node *yaml.Node) bool {
 	return node.Kind == yaml.ScalarNode && node.Style == 0
 }
@@ -182,7 +234,7 @@ func keylessEntries(node *yaml.Node, path, text string) []keylessEntry {
 
 // flowMappingKeylessEntries lists the keyless entries of one flow mapping.
 // An entry is tied to the nearest earlier entry that has a value only when
-// that value is a plain scalar, the spelling a comma can cut; otherwise it is
+// that value is an untagged plain scalar, which a comma cuts; otherwise it is
 // reported on its own.
 func flowMappingKeylessEntries(mapping *yaml.Node, path, text string) []keylessEntry {
 	var out []keylessEntry
@@ -275,12 +327,24 @@ func TestKeylessEntries(t *testing.T) {
 			snippet: "a: {? # why\n metadata, b: present}",
 		},
 		{
+			name:    "a comment glued to the explicit key indicator produces no finding",
+			snippet: "a: {?# why\n metadata, b: present}",
+		},
+		{
+			name:    "a quote inside a plain scalar does not hide the explicit key indicator",
+			snippet: "a: {b: it's, ? # why\n metadata}",
+		},
+		{
 			name:    "an alias used as a key with no value produces no finding",
 			snippet: "a: &none 1\nb: {c: *none, *none: }",
 		},
 		{
 			name:    "an alias key with a comment in place of its value produces no finding",
 			snippet: "a: &field metadata\nb: {status: ok, *field: # null until configured\n}",
+		},
+		{
+			name:    "an alias key with its colon at the end of the line produces no finding",
+			snippet: "a: &field metadata\nb: {status: ok, *field:\n}",
 		},
 		{
 			name:    "unquoted description is cut at every comma",
@@ -303,6 +367,34 @@ func TestKeylessEntries(t *testing.T) {
 			snippet: "a: {b: 1, # ok?\n c}",
 			want: []keylessEntry{
 				{Line: 2, Path: ".a", Key: "b", Cut: "1", Stray: "c"},
+			},
+		},
+		{
+			name:    "a comment glued to the comma does not hide a bare entry",
+			snippet: "a: {b: 1,# ok?\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Key: "b", Cut: "1", Stray: "c"},
+			},
+		},
+		{
+			name:    "a quote inside a plain scalar does not hide the comment before a bare entry",
+			snippet: "a: {b: it's, # ok?\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Key: "b", Cut: "it's", Stray: "c"},
+			},
+		},
+		{
+			name:    "a double quote inside a plain scalar does not hide the comment before a bare entry",
+			snippet: "a: {b: say \"hi, # ok?\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Key: "b", Cut: `say "hi`, Stray: "c"},
+			},
+		},
+		{
+			name:    "a quoted scalar holding a question mark and a hash is not a comment",
+			snippet: "a: {b: \"x? # y\",\n c}",
+			want: []keylessEntry{
+				{Line: 2, Path: ".a", Stray: "c"},
 			},
 		},
 		{
