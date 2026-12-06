@@ -1254,7 +1254,22 @@ paths:
       operationId: exportOrgRequests
       description: >
         Exports filtered request history from the hot request_logs store. Each line is one physical request_logs row addressed by its immutable row key: a repeated client request id (shared correlation, per-invocation billing) exports one line per invocation, each with that row's own usage; correlation-keyed tool-call facts attach only when the correlation names exactly one row. Payload fields require the same owner/grant/role matrix as request detail; original payload scope additionally requires effective original retention.
-        Grant refusal/replay contract : every denial that happens before the 200 stream starts (400/403/413/500/503) leaves a redeemed one-time payload grant unconsumed and returns no payload bytes — with one rare audited edge (C1) where a 403 answers after the consume already committed; see the 403 response. The atomic consume is the last step before the 200 commit and the grant is never restored. Once the 200 stream has begun, the attempt is final: any stream failure (X-Export-Error trailer) leaves the grant consumed even if only a partial prefix was delivered — partial data is never re-served and no automatic refund exists. The grant is single-use across BOTH redemption surfaces (this export and the request detail endpoint): replaying a consumed grant on either surface returns the same generic 403 as an unknown grant (no consume/no-consume oracle) — the detail endpoint follows this identical refusal/replay contract .
+        The route's session and organization-permission middleware runs before
+        handler checks. The handler then validates grant carriers and filters,
+        checks request-history policy and grant scope/retention, and performs a
+        read-only preflight before consuming a grant. The consume and mandatory
+        request_payload.grant_used audit insert are atomic in one transaction:
+        a failure before commit rolls both back. A failed consume returns the
+        generic grant-unavailable 403 after the earlier gates; if commit outcome
+        is ambiguous because of a timeout or lost transport, the HTTP status
+        cannot establish whether the grant was spent. A committed consume is
+        never restored. Once the 200 stream begins, the attempt is final: a
+        stream failure can leave a partial prefix and the grant stays consumed;
+        partial data is never re-served and no automatic refund exists. The
+        grant is single-use across BOTH redemption surfaces (this export and the
+        request detail endpoint); a replay of a committed grant gets the same
+        generic 403 as an unknown grant, after the earlier route and policy
+        gates, with no payload bytes.
       x-permission: org:requests.read
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -1268,12 +1283,25 @@ paths:
       responses:
         "200":
           description: >
-            JSONL stream. Once this response has been committed the attempt is final for a redeemed grant: a stream that ends abnormally delivers the partial JSONL prefix plus the X-Export-Error trailer and the grant stays consumed (no refund, no re-serve). Every decision, allowed or denied, is journalled.
+            JSON Lines stream. Once this response has been committed the attempt
+            is final for a redeemed grant: a stream that ends abnormally may
+            deliver a partial prefix and may set the X-Export-Error trailer; the
+            grant stays consumed (no refund, no re-serve). The trailer is
+            best-effort: timeout, proxy behavior, or connection loss can make it
+            absent, so its absence proves neither a complete export nor an
+            unspent grant. Every handler-level grant decision, allowed or
+            denied, is journalled.
+          content:
+            application/x-ndjson:
+              schema: { type: string, description: One JSON object per line; a streamed response may end with a partial final line }
           headers:
             X-Export-Error:
               description: >
-                Trailer (announced via the Trailer header) present only when the
-                stream ends abnormally after the 200 was committed. One of:
+                Best-effort trailer (announced via the Trailer header), set
+                when the handler detects an abnormal stream end after the 200
+                was committed. A timeout, proxy, or lost connection can prevent
+                the client from receiving it. Absence does not prove that the
+                export completed or that a grant remains unspent. One of:
                 row_limit (the store walk exceeded the 1000-row cap mid-stream),
                 byte_limit (emitted bytes exceeded the 10 MiB cap),
                 write_error (the client transport failed; usually undeliverable),
@@ -1292,21 +1320,26 @@ paths:
             expired, revoked, wrong-scope, bound to a different request or
             organization, already consumed, or the grant store is unavailable.
             Invalid and consumed grants are deliberately indistinguishable
-            (same generic body, no oracle). No denial here consumes the grant
-            and none returns payload bytes, with one rare audited edge (C1):
-            the atomic consume commits first and the mandatory
-            request_payload.grant_used audit insert runs afterwards — if that
-            insert fails, the store reports an error and this same generic
-            403 answers while the grant is already spent. Replay stays safe:
-            the spent token keeps answering this same generic 403 (no oracle,
-            no payload bytes), so redemption can only be retried with a fresh
-            grant. Every denial is journalled.
+            (same generic body, no oracle), and none returns payload bytes.
+            Grant consumption and the mandatory
+            request_payload.grant_used audit insert commit or roll back together
+            in one transaction. A definite rollback leaves the grant unspent;
+            a timeout or transport loss around commit can leave its outcome
+            ambiguous, so neither this 403 nor the absence of an HTTP 200 proves
+            the grant unspent. After earlier route and policy gates, a committed
+            replay answers the same generic 403 as an unknown grant, without
+            payload bytes. Every handler-level denial is journalled.
         "413":
           description: >
             Pre-stream row-cap rejection: the pre-flight count exceeds 1000
             rows. No JSONL response has begun and a payload grant is NOT
             consumed. The mid-stream byte cap is never a 413 — it ends the
             committed 200 stream with the X-Export-Error: byte_limit trailer.
+        "404":
+          description: >
+            For a grant redemption, the bound row is absent or no longer
+            matches the filters during read-only preflight. The grant is not
+            consumed and the handler journals the denial.
         "500":
           description: >
             Request store failure before the stream starts (the pre-flight
@@ -1389,7 +1422,9 @@ paths:
         Every response, the payload-bearing 200 and each denial alike,
         carries `Cache-Control: no-store`, because what this URL answers
         depends on the caller's grant and role and on the row's visibility
-        to that caller.
+        to that caller. Router middleware marks this exact detail route before
+        session, CSRF (for unsafe methods), and permission handlers can answer;
+        it does not apply to sibling routes such as list, stats, or export.
       x-permission: org:requests.read
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -1414,7 +1449,7 @@ paths:
           headers:
             Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "400":
-          description: "An unusable grant carrier (a blank payload_grant value or X-Request-Payload-Grant header with no usable grant beside it, a query that cannot be decoded, a grant presented twice, or a grant spelled otherwise than issued — never read as \"no grant\" and never shown to the store); an invalid grant scope; a malformed row_key selector (blank, repeated, non-positive/non-decimal); or a row_key that does not exactly name a payload grant's bound row. None of these consume the grant or are journalled as a redemption"
+          description: "An unusable grant carrier (a blank payload_grant value or X-Request-Payload-Grant header with no usable grant beside it, a query that cannot be decoded, a grant presented twice, or a grant spelled otherwise than issued — never read as \"no grant\" and never shown to the store); an invalid grant scope; a malformed row_key selector (blank, repeated, non-positive/non-decimal); or a row_key that does not exactly name a payload grant's bound row. These do not consume the grant. Carrier and selector syntax refusals are not journalled as redemption; a grant row_key mismatch is journalled as a denied grant decision."
           headers:
             Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "403":
@@ -1427,8 +1462,11 @@ paths:
             organization, already consumed, or the grant store is unavailable.
             Invalid and consumed grants are deliberately indistinguishable
             (same generic body, no oracle), and a failed consume never falls
-            back to a metadata-only read. No denial here consumes the grant
-            and none returns payload bytes. Every denial is journalled.
+            back to a metadata-only read. Definite failures before commit leave
+            the grant unspent; a lost commit acknowledgement can make the
+            outcome ambiguous, so this 403 does not prove the grant is unused.
+            No denial returns payload bytes. Every handler-level denial is
+            journalled.
           headers:
             Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "404":
@@ -1458,33 +1496,47 @@ paths:
       operationId: createRootRequestPayloadGrant
       x-permission: root
       description: >
-        Issues a single-use bearer grant bound to one (org, request, scope).
+        This POST is protected by admin session, CSRF validation, and
+        root-role middleware, in that order. Its JSON body supports `action:
+        issue` (or omitted/empty, the default), `action: list`, and
+        `action: revoke`. Listing returns the caller's grants; revoke requires
+        `payload_grant` and returns 204 on success. Issue creates a single-use
+        bearer grant bound to one (org, request, scope).
         The grant is redeemable on exactly ONE surface overall — the request
         export stream or the request detail endpoint; whichever redeems first
-        burns it for both. Redemption is fail-closed: any denial before the
-        response starts (400/403/413/500/503, including store errors and the
-        export row cap) leaves the grant unconsumed and journalled; a grant is
-        consumed only by the atomic consume immediately before a 200 response
-        is committed, and a consumed grant is never restored or refunded.
-        One rare audited edge (C1): the atomic consume commits before the
-        mandatory request_payload.grant_used audit insert, so a redeeming
-        call can answer a generic 403 with the grant already spent; replay
-        stays safe — the spent grant keeps answering the same generic 403 on
-        both surfaces and never discloses payload bytes. Every response
-        carries `Cache-Control: no-store`: the 201 body is the bearer token.
+        burns it for both. Redemption is fail-closed: handler-level grant
+        denials before consume (400/403/404/413/500/503, including store errors
+        and the export row cap) leave the grant unconsumed and are journalled; a
+        grant is
+        consumed only when the consume and mandatory
+        request_payload.grant_used audit insert commit together in one
+        transaction immediately before a 200 response is committed. A definite
+        rollback leaves the grant unspent. If commit acknowledgement is lost to
+        timeout or transport failure, the outcome is ambiguous: a non-200
+        response does not prove that the grant is unused. A committed grant is
+        never restored or refunded; a committed replay gets the generic 403 on
+        both redemption surfaces and never discloses payload bytes. Router
+        middleware marks this exact POST route `Cache-Control: no-store` before
+        session, CSRF, or root-role handlers can answer; the 201 body is the
+        bearer token.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [org_id, request_id, ttl_seconds]
               properties:
+                action: { type: string, enum: [issue, list, revoke], default: issue }
+                payload_grant: { type: string, description: Required for action revoke }
                 org_id: { type: string }
                 request_id: { type: string }
                 ttl_seconds: { type: integer, minimum: 1, maximum: 900 }
                 scope: { type: string, enum: [payload.read, payload.read_originals], default: payload.read }
       responses:
+        "200":
+          description: Grant metadata list for action list; the bearer token is not included.
+          headers:
+            Cache-Control: { description: "Always no-store", schema: { type: string, enum: [no-store] } }
         "201":
           description: >
             The issued grant, after durable audit: `grant_id`, `payload_grant`
@@ -1516,6 +1568,10 @@ paths:
           description: Grant store or durable audit unavailable
           headers:
             Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
+        "204":
+          description: Grant revoked (action revoke)
+          headers:
+            Cache-Control: { description: "Always no-store", schema: { type: string, enum: [no-store] } }
 
   # ── Lineage (org:lineage.read / org:lineage.verify) ───────────────────
   /api/lineage/{request_id}:
