@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Docs language gate: the public English documentation must not contain
-Cyrillic. Scans docs/**, README.md, SECURITY.md and CONTRIBUTING.md for the
-character class [А-Яа-яЁё] and exits 1 on any finding.
+Cyrillic. Scans Markdown and MDX under docs/, plus README.md, SECURITY.md and
+CONTRIBUTING.md, for the Unicode Cyrillic block (U+0400–U+04FF).
 
 Internal planning/work-record docs (docs/plans/**) follow the same rule as
 standards/, skills/ and AGENTS.md: they are internal, not translated, and are
-not scanned.
+not scanned for text. Symlinks anywhere under docs/ are errors.
 
 False positives are widened through the allowlist file
 (scripts/docs_lang_allowlist.txt), never by disabling the gate. Each line of
@@ -16,44 +16,89 @@ the allowlist exempts exactly one line of one file:
 Blank lines and #-comments are ignored. The checker prints the ready-to-paste
 entry for every finding.
 """
+import argparse
 import hashlib
 import re
+import stat
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ALLOWLIST = ROOT / "scripts" / "docs_lang_allowlist.txt"
+ALLOWLIST = Path("scripts/docs_lang_allowlist.txt")
 
-CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+CYRILLIC = re.compile(r"[\u0400-\u04ff]")
+ENTRY = re.compile(r"([^:\\\x00-\x1f\x7f]+):[0-9a-f]{16}")
 
-# Public surface under scan. docs/plans/** is internal (see module docstring);
-# every other *.md/*.mdx under docs/ plus the repo-root public docs are in.
-SCAN_FILES = [ROOT / "README.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md"]
-SCAN_DIRS = [ROOT / "docs"]
+SCAN_FILES = ("README.md", "SECURITY.md", "CONTRIBUTING.md")
 SCAN_SUFFIXES = (".md", ".mdx")
-EXCLUDED_PARTS = ("docs/plans/",)
 
 
-def scan_targets():
-    out = [f for f in SCAN_FILES if f.is_file()]
-    for d in SCAN_DIRS:
-        if not d.is_dir():
+def checked_mode(path):
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        raise ValueError(f"{path}: symlink not allowed")
+    return mode
+
+
+def docs_targets(docs):
+    pending = [docs]
+    excluded = docs / "plans"
+    while pending:
+        for path in pending.pop().iterdir():
+            mode = checked_mode(path)
+            if stat.S_ISDIR(mode):
+                pending.append(path)
+                continue
+            if excluded in path.parents or path.suffix not in SCAN_SUFFIXES:
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError(f"{path}: not a regular file")
+            yield path
+
+
+def scan_targets(root):
+    targets = []
+    for name in (*SCAN_FILES, "docs"):
+        path = root / name
+        try:
+            mode = checked_mode(path)
+        except FileNotFoundError:
             continue
-        out.extend(p for p in sorted(d.rglob("*"))
-                   if p.is_file() and p.suffix in SCAN_SUFFIXES)
-    unique = sorted(set(out))
-    return [f for f in unique
-            if not any(f.relative_to(ROOT).as_posix().startswith(p) for p in EXCLUDED_PARTS)]
+        if name == "docs":
+            targets.extend(docs_targets(path))
+        elif stat.S_ISREG(mode):
+            targets.append(path)
+        else:
+            raise ValueError(f"{path}: not a regular file")
+    if not targets:
+        raise ValueError("no scannable documentation files")
+    return sorted(targets)
 
 
-def load_allowlist():
+def valid_entry(line):
+    match = ENTRY.fullmatch(line)
+    if not match:
+        return False
+    return all(part not in ("", ".", "..") for part in match[1].split("/"))
+
+
+def load_allowlist(path):
+    try:
+        mode = checked_mode(path)
+    except FileNotFoundError:
+        return set()
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"{path}: allowlist is not a regular file")
     entries = set()
-    if not ALLOWLIST.is_file():
-        return entries
-    for raw in ALLOWLIST.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path}: unreadable: {exc}") from exc
+    for number, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
+        if not valid_entry(line):
+            raise ValueError(f"{path}:{number}: malformed allowlist entry")
         entries.add(line)
     return entries
 
@@ -63,24 +108,37 @@ def line_key(rel: str, content: str) -> str:
     return f"{rel}:{digest}"
 
 
-def main() -> int:
-    allow = load_allowlist()
-    errs = []
-    for f in scan_targets():
-        rel = f.relative_to(ROOT).as_posix()
-        try:
-            text = f.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            errs.append(f"{rel}: unreadable: {exc}")
+def file_findings(path, root, allow, allowlist_name):
+    rel = path.relative_to(root).as_posix()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        yield f"{rel}: unreadable: {exc}"
+        return
+    for i, content in enumerate(text.splitlines(), start=1):
+        if not CYRILLIC.search(content):
             continue
-        for i, content in enumerate(text.splitlines(), start=1):
-            if not CYRILLIC.search(content):
-                continue
-            key = line_key(rel, content)
-            if key in allow:
-                continue
-            errs.append(f"{rel}:{i}: cyrillic found: {content.strip()!r}\n"
-                        f"  allowlist entry (scripts/docs_lang_allowlist.txt): {key}")
+        key = line_key(rel, content)
+        if key not in allow:
+            yield (f"{rel}:{i}: cyrillic found: {content.strip()!r}\n"
+                   f"  allowlist entry ({allowlist_name}): {key}")
+
+
+def check_docs(root=ROOT, allowlist_path=None) -> int:
+    errs = []
+    try:
+        checked_mode(root)
+        allowlist_name = allowlist_path
+        if allowlist_path is None:
+            allowlist_name = ALLOWLIST.as_posix()
+            allowlist_path = root / ALLOWLIST
+            if allowlist_path.parent.is_symlink():
+                raise ValueError(f"{allowlist_path.parent}: symlink not allowed")
+        allow = load_allowlist(allowlist_path)
+        for path in scan_targets(root):
+            errs.extend(file_findings(path, root, allow, allowlist_name))
+    except (OSError, ValueError) as exc:
+        errs.append(str(exc))
     if errs:
         print(f"docs-lang: {len(errs)} finding(s)")
         for e in errs:
@@ -89,6 +147,12 @@ def main() -> int:
     print(f"docs-lang: OK ({len(allow)} allowlist entr"
           f"{'y' if len(allow) == 1 else 'ies'})")
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Check public docs for Cyrillic text.")
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
+    return check_docs(parser.parse_args().root)
 
 
 if __name__ == "__main__":
