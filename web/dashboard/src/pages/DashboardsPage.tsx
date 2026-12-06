@@ -19,6 +19,7 @@ import { ApiError } from '../api/transport'
 import { drillPanelPoint, loadPanels, panelDrillReady, type PanelPayload } from '../lib/boardPanels'
 import { useGlobalScope } from '../lib/globalScope'
 import { useAutoRefresh, useAutoRefreshInterval, useDocumentHidden } from '../lib/freshness'
+import { composeDrillYql } from '../lib/drillScope'
 import { listPinnedPanels, pinPanel, unpinPanel } from '../lib/pinnedPanels'
 
 const BOARD_IDS = ['agents', 'ci', 'issues', 'reliability', 'budgets'] as const
@@ -69,10 +70,7 @@ export function DashboardsPage() {
   // values, display units and the per-metric glossary tooltip.
   const { currency } = useOrgPresentation(org || undefined)
   const metricFmt = useMemo(() => ({ locale: uiLocale(), currency }), [currency])
-  // The global filter is one YQL string (removable chips in the
-  // FilterBar). It ANDs into every panel through resolveBoard: repo → every
-  // panel, issue → the issue-scoped panels (the existing per-panel
-  // distribution).
+  // The complete applied predicate scopes every visible panel.
   const [globalFilter, setGlobalFilter] = useState(() => initialFilter(initial))
   const [keys, setKeys] = useState<string[]>([])
   const [template, setTemplate] = useState('')
@@ -102,18 +100,18 @@ export function DashboardsPage() {
   // per-panel captions describe this, never the live draft.
   const [applied, setApplied] = useState<{ org: string; from: string; to: string; tz: string; board: string; globalFilter: string; filters: Map<string, string> } | null>(null)
 
-  // The simple-mode chips are canonical `label.<key> = value` clauses; read
-  // them back so resolveBoard keeps its per-panel distribution rules (the
-  // issue-trend panel stays hidden until an issue is selected).
+  // Issue trend requires a single issue selected as a simple equality.
   const boardScope = useMemo(
     () => simpleValues(globalFilter, BOARD_FIELDS.map(f => f.name)),
     [globalFilter],
   )
 
-  const panels = useMemo(
-    () => resolveBoard(board, keys, { team: '', repo: boardScope['label.git.repo'] ?? '', issue: boardScope['label.issue'] ?? '' }),
-    [board, keys, boardScope],
-  )
+  const panels = useMemo(() => resolveBoard(board, keys, { team: '', repo: '', issue: boardScope['label.issue'] ?? '' }).map(panel => {
+    const base = BOARDS[board].panels.find(p => p.id === panel.id)!.filter
+    const filter = globalFilter ? composeDrillYql(base, globalFilter) : base
+    return { ...panel, hidden: panel.hidden || filter === null, missing: panel.missing ?? (filter === null ? 'invalid_filter' : undefined),
+      query: { ...panel.query, filter: filter ?? '' }, slower: !!filter }
+  }), [board, keys, boardScope, globalFilter])
 
   useEffect(() => {
     const q = new URLSearchParams()
@@ -228,7 +226,6 @@ export function DashboardsPage() {
     if (!panelDrillReady(panel, data.get(panelId), { org, ...range, tz: gs.tz, filter: panel.query.filter })) return undefined
     const win = applied ?? { from: range.from, to: range.to, tz: gs.tz }
     return explorerHash(org, win.from, win.to, panel, {
-      extraFilter: globalFilter,
       tz: win.tz,
     })
   }

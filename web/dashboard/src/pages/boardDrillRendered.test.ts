@@ -47,12 +47,15 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import ${JSON.stringify(join(src, 'i18n/index.ts'))}
 import { DashboardsPage } from ${JSON.stringify(join(src, 'pages/DashboardsPage.tsx'))}
+import { AnalyticsExplorerPage } from ${JSON.stringify(join(src, 'pages/AnalyticsExplorerPage.tsx'))}
 import { useGlobalScope } from ${JSON.stringify(join(src, 'lib/globalScope.ts'))}
+window.__queries = []
 window.fetch = async input => {
   const url = new URL(String(input), location.origin)
   let body = []
   if (url.pathname.endsWith('/analytics/query')) {
     const q = url.searchParams
+    window.__queries.push({ page: location.hash.split('?')[0], query: url.searchParams.toString() })
     if (q.get('org_id') === 'org-b' || q.get('from') === '2026-09-02T00:00:00Z') { window.__pending = true; return new Promise(() => {}) }
     body = { query: { metrics: ['cost_usd'], group_by: ['agent'], granularity: 'none', from:q.get('from'), to:q.get('to'), tz:'', top:20, filter:q.get('filter') || '' },
       source:'raw', columns:[{name:'agent',type:'string'},{name:'cost_usd',type:'number'}], rows:[['agent-a', 3]], totals:{cost_usd:3},
@@ -63,8 +66,10 @@ window.fetch = async input => {
 }
 function App() {
   const scope = useGlobalScope()
+  const [hash, setHash] = React.useState(location.hash)
+  React.useEffect(() => { const update = () => setHash(location.hash); window.addEventListener('hashchange', update); return () => window.removeEventListener('hashchange', update) }, [])
   return <><button data-testid="switch-scope" onClick={() => scope.setOrg('org-b')}>switch</button>
-    <button data-testid="switch-window" onClick={() => scope.setRange('2026-09-02T00:00:00Z', '2026-09-08T00:00:00Z')}>window</button><DashboardsPage /></>
+    <button data-testid="switch-window" onClick={() => scope.setRange('2026-09-02T00:00:00Z', '2026-09-08T00:00:00Z')}>window</button>{hash.startsWith('#analytics?') ? <AnalyticsExplorerPage /> : <DashboardsPage />}</>
 }
 createRoot(document.getElementById('root')).render(<App />)
 `
@@ -181,10 +186,37 @@ test('mounted dashboard disables retained panel drills during same-filter organi
     const over = global.replace('a" OR', 'aa" OR')
     assert.equal(Buffer.byteLength(over), 2001)
     await page.goto(`${boardOrigin}?boundary=2${boardHash}${encodeURIComponent(over)}`)
-    await page.locator('.recharts-bar-rectangle path').first().waitFor()
+    await page.getByText(/invalid_filter/).first().waitFor()
+    assert.equal(await page.locator('.recharts-bar-rectangle path').count(), 0)
+    assert.equal(await page.evaluate(() => (window as unknown as { __queries: unknown[] }).__queries.length), 0)
     assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
     await page.goto(`${boardOrigin}?boundary=3${boardHash}${encodeURIComponent(global)}`)
     await page.locator('a[href^="#analytics?"]').first().waitFor()
+    for (const filter of ['label.git.repo = repo-a', 'label.git.repo = repo-a OR label.issue = issue-b']) {
+      await page.goto(`${boardOrigin}?parity=${encodeURIComponent(filter)}${boardHash}${encodeURIComponent(filter)}`)
+      const link = page.locator('a[href^="#analytics?"]').last()
+      await link.waitFor()
+      const captures = () => page.evaluate(() => (window as unknown as { __queries: { page: string; query: string }[] }).__queries)
+      const boardQueries = (await captures()).filter(q => q.page === '#dashboards').map(q => new URLSearchParams(q.query))
+      assert.ok(boardQueries.length >= 2)
+      assert.deepEqual(new Set(boardQueries.map(q => q.get('group_by'))), new Set(['team', 'agent']))
+      for (const q of boardQueries) assert.equal(q.get('filter'), filter)
+      if (filter.includes(' OR ')) {
+        await page.locator('.recharts-bar-rectangle path').first().click()
+        const point = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1])
+        assert.equal(point.get('query'), '(label.git.repo = repo-a OR label.issue = issue-b) and ((agent = agent-a AND created >= 2026-09-01T00:00:00Z) AND created < 2026-09-08T00:00:00Z)')
+        await page.goto(`${boardOrigin}?parity=return${boardHash}${encodeURIComponent(filter)}`)
+        await link.waitFor()
+      }
+      await link.click()
+      await page.waitForFunction(() => (window as unknown as { __queries: { page: string }[] }).__queries.some(q => q.page === '#analytics'))
+      const dest = (await captures()).find(q => q.page === '#analytics')!
+      assert.equal(new URLSearchParams(dest.query).get('filter'), filter)
+    }
+    await page.goto(`${boardOrigin}?unsupported=1${boardHash}${encodeURIComponent('team = team-a')}`)
+    await page.getByText(/invalid_filter/).first().waitFor()
+    assert.equal(await page.evaluate(() => (window as unknown as { __queries: unknown[] }).__queries.length), 0)
+    assert.equal(await page.locator('.recharts-bar-rectangle path, a[href^="#analytics?"]').count(), 0)
   } finally {
     await browser.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
