@@ -97,16 +97,7 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
   const issueClause = boardFilter.issue ? literalYqlClause('label.issue', boardFilter.issue) : ''
   if (repoClause) extra.push(repoClause)
   return board.panels.map(panel => {
-    let groupBy = [...panel.groupBy]
-    if (groupBy[0] === 'client' && !available('client', keys)) groupBy = ['agent']
-    if (groupBy.includes('repo') && !available('repo', keys)) {
-      groupBy = keys.has('git.repo') ? groupBy.map(g => g === 'repo' ? 'label:git.repo' : g) : groupBy
-    }
-    const missing = (panel.requires ?? []).find(dim => {
-      if (dim === 'client' && groupBy[0] === 'agent') return false
-      if (dim === 'repo' && groupBy.includes('label:git.repo')) return false
-      return !available(dim, keys)
-    })
+    const { groupBy, missing } = resolveDimensions(panel, keys)
     let filter = panel.filter
     if (panel.id === 'issue-trend' && boardFilter.issue) {
       filter = issueClause ?? ''
@@ -126,6 +117,20 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
       slower: merged !== '',
     }
   })
+}
+
+function resolveDimensions(panel: BoardPanelDef, keys: Set<string>): { groupBy: string[]; missing: string | undefined } {
+  let groupBy = [...panel.groupBy]
+  if (groupBy[0] === 'client' && !available('client', keys)) groupBy = ['agent']
+  if (groupBy.includes('repo') && keys.has('git.repo')) {
+    groupBy = groupBy.map(g => g === 'repo' ? 'label:git.repo' : g)
+  }
+  const missing = (panel.requires ?? []).find(dim => {
+    if (dim === 'client' && groupBy[0] === 'agent') return false
+    if (dim === 'repo' && groupBy.includes('label:git.repo')) return false
+    return !available(dim, keys)
+  })
+  return { groupBy, missing }
 }
 
 function invalidBoardFilter(id: string, repo: string | null, issue: string | null): string | undefined {
@@ -158,16 +163,10 @@ export function mergeYqlClauses(...parts: Array<string | undefined>): string {
 function splitConjunctions(input: string): string[] {
   const parts: string[] = []
   let start = 0
-  let quote = ''
-  for (let i = 0; i < input.length; i++) {
-    const c = input[i]
-    if (quote) { quote = c === quote ? '' : quote; continue }
-    if (c === '"' || c === "'") { quote = c; continue }
-    const separator = /^\s+and\s+/i.exec(input.slice(i))
-    if (!separator) continue
-    parts.push(input.slice(start, i))
-    i += separator[0].length - 1
-    start = i + 1
+  for (const token of input.matchAll(/"[^"]*"|'[^']*'|\s+and\s+/gi)) {
+    if (!/^\s/.test(token[0])) continue
+    parts.push(input.slice(start, token.index))
+    start = token.index + token[0].length
   }
   parts.push(input.slice(start))
   return parts

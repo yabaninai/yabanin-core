@@ -9,6 +9,7 @@ import { ApiError } from '../api/client'
 import type { AnalyticsResult } from './analyticsQuery.ts'
 import { pointDrillYql } from './analyticsQuery.ts'
 import { explorerLink } from './explorerLink.ts'
+import { parseYQL, YQL_MAX_LEN } from './queryLang.ts'
 import type { ResolvedPanel } from './boards.ts'
 
 export type PanelPayload = AnalyticsResult | ApiError
@@ -60,8 +61,10 @@ export function drillPanelPoint(
   return (click: { seriesKey: string; x: string }) => {
     if (!result || result instanceof ApiError) return
     const useTime = panel.query.chart !== 'bar' && result.columns.some(c => c.type === 'time')
-    const yql = pointDrillYql(result, click.seriesKey, click.x,
+    const point = pointDrillYql(result, click.seriesKey, click.x,
       { from: win.from, to: win.to, granularity: panel.query.granularity }, useTime)
+    if (point === null) return
+    const yql = boardDrillFilter(result.query?.filter, point)
     if (yql === null) return
     window.location.hash = explorerLink({
       org,
@@ -70,4 +73,13 @@ export function drillPanelPoint(
       yql,
     })
   }
+}
+
+function boardDrillFilter(filter: unknown, point: string): string | null {
+  if (filter === '') return point
+  if (typeof filter !== 'string') return null
+  const parsed = parseYQL(filter)
+  if (!parsed.ok || !parsed.root || parsed.order) return null
+  const query = `(${parsed.canonical}) and ${point}`
+  return new TextEncoder().encode(query).length <= YQL_MAX_LEN ? query : null
 }

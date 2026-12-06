@@ -73,13 +73,7 @@ export function TasksPage() {
 
   const groups = report?.groups ?? []
 
-  const appliedSummary = applied
-    ? t('tasks.appliedSummary', { org: applied.orgId, days: applied.days, group: t(`tasks.group_${applied.groupBy}`) })
-    : ''
-
-  const totalSavings = report
-    ? report.groups.reduce((sum, g) => sum + g.savings_usd, 0)
-    : 0
+  const appliedSummary = taskAppliedSummary(applied, t)
 
   // CSV export: one row per group, chargeback-ready (cost / counterfactual /
   // savings / cache hits / request count) for the applied window + group.
@@ -110,7 +104,7 @@ export function TasksPage() {
   // grouping (the grouping the shown rows were fetched with), not the live
   // selector mid-refetch.
   const drillGroupBy = applied?.groupBy ?? groupBy
-  const groupDrillField = drillGroupBy === 'agent' ? 'agent' : drillGroupBy === 'task' ? 'task' : null
+  const groupDrillField = taskDrillField(drillGroupBy)
 
   const columns: DataTableColumn<TaskAnalyticsReport['groups'][number]>[] = [
     {
@@ -196,39 +190,12 @@ export function TasksPage() {
         </div>
       </div>
 
-      {state === 'error' && <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: () => void load() }} />}
-      {state === 'not-loaded' && !orgId && <StateNotice state="not-loaded" message={t('tasks.notLoaded')} />}
-      {state === 'stale' && <StateNotice state="stale" message={t('tasks.refreshingPrevious')} />}
-      {state === 'empty' && <StateNotice state="empty" message={t('tasks.noData')} />}
+      <TaskStatus state={state} error={error} orgId={orgId} load={load} />
 
       {report && (state === 'ready' || state === 'stale') && (
         <>
           {/* KPI strip: total cost + total CTOR savings over the applied scope. */}
-          <MetricStrip
-            aria-label={t('tasks.title')}
-            metrics={[
-              {
-                label: t('tasks.totalCost'),
-                value: formatMoney(report.total_cost_usd, currency),
-                unit: currency,
-                state: 'ok',
-                source: appliedSummary,
-              },
-              {
-                label: t('tasks.totalSavings'),
-                value: formatMoney(totalSavings, currency),
-                unit: currency,
-                state: totalSavings >= 0 ? 'ok' : 'warning',
-                source: t('tasks.sourceSavings'),
-              },
-              {
-                label: t('tasks.groupsCount'),
-                value: String(groups.length),
-                state: 'ok',
-                source: t('tasks.sourceGroups', { group: t(`tasks.group_${groupBy}`) }),
-              },
-            ]}
-          />
+          <TaskMetrics report={report} currency={currency} groupBy={groupBy} appliedSummary={appliedSummary} />
 
           {/* Group table + CSV export (chargeback artifact) + table
               personalization (views, columns, density). */}
@@ -280,6 +247,38 @@ export function TasksPage() {
       )}
     </div>
   )
+}
+
+function TaskStatus({ state, error, orgId, load }: Pick<ReturnType<typeof useTaskReport>, 'state' | 'error' | 'load'> & { orgId: string }) {
+  const { t } = useTranslation()
+  return <>
+    {state === 'error' && <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: () => void load() }} />}
+    {state === 'not-loaded' && !orgId && <StateNotice state="not-loaded" message={t('tasks.notLoaded')} />}
+    {state === 'stale' && <StateNotice state="stale" message={t('tasks.refreshingPrevious')} />}
+    {state === 'empty' && <StateNotice state="empty" message={t('tasks.noData')} />}
+  </>
+}
+
+function taskDrillField(group: TaskGroupBy): 'agent' | 'task' | null {
+  if (group === 'agent' || group === 'task') return group
+  return null
+}
+
+function taskAppliedSummary(applied: ReturnType<typeof useTaskReport>['applied'], t: ReturnType<typeof useTranslation>['t']): string {
+  if (!applied) return ''
+  return t('tasks.appliedSummary', { org: applied.orgId, days: applied.days, group: t(`tasks.group_${applied.groupBy}`) })
+}
+
+function TaskMetrics({ report, currency, groupBy, appliedSummary }: {
+  report: TaskAnalyticsReport; currency: string; groupBy: TaskGroupBy; appliedSummary: string
+}) {
+  const { t } = useTranslation()
+  const savings = report.groups.reduce((sum, g) => sum + g.savings_usd, 0)
+  return <MetricStrip aria-label={t('tasks.title')} metrics={[
+    { label: t('tasks.totalCost'), value: formatMoney(report.total_cost_usd, currency), unit: currency, state: 'ok', source: appliedSummary },
+    { label: t('tasks.totalSavings'), value: formatMoney(savings, currency), unit: currency, state: savings >= 0 ? 'ok' : 'warning', source: t('tasks.sourceSavings') },
+    { label: t('tasks.groupsCount'), value: String(report.groups.length), state: 'ok', source: t('tasks.sourceGroups', { group: t(`tasks.group_${groupBy}`) }) },
+  ]} />
 }
 
 export default TasksPage

@@ -121,8 +121,7 @@ export function ToolCallsPage() {
         </label>
       </form>
 
-      {!org.trim() && !loaded && <StateNotice state="not-loaded" message={t('toolCalls.notLoaded')} />}
-      {loaded && failed && <StateNotice state="error" message={t('toolCalls.loadFailed')} />}
+      <ToolCallsStatus org={org} loaded={loaded} failed={failed} />
       {loaded && !failed && report && (
         <>
           <MetricStrip aria-label={t('toolCalls.title')} metrics={metrics} />
@@ -164,4 +163,12 @@ export function ToolCallsPage() {
       )}
     </div>
   )
+}
+
+function ToolCallsStatus({ org, loaded, failed }: { org: string; loaded: boolean; failed: boolean }) {
+  const { t } = useTranslation()
+  return <>
+    {!org.trim() && !loaded && <StateNotice state="not-loaded" message={t('toolCalls.notLoaded')} />}
+    {loaded && failed && <StateNotice state="error" message={t('toolCalls.loadFailed')} />}
+  </>
 }

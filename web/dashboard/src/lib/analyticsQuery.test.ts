@@ -210,7 +210,8 @@ describe('drill-down YQL', () => {
 
   it('suppresses the entire row or point drill for an unrepresentable dimension', () => {
     assert.equal(rowDrillYql(result, ['2026-09-02T00:00:00Z', 'PAY-1', `both ' and "`, 1], params), null)
-    assert.equal(pointDrillYql(result, `PAY-1 / both ' and " · cost_usd`, '2026-09-03T00:00:00Z', params, true), null)
+    const withRow = { ...result, rows: [['2026-09-03T00:00:00Z', 'PAY-1', `both ' and "`, 1]] }
+    assert.equal(pointDrillYql(withRow, `PAY-1 / both ' and " · cost_usd`, '2026-09-03T00:00:00Z', params, true), null)
     assert.equal(rowDrillYql(result, ['2026-09-02T00:00:00Z', 'PAY-1', 'say "hi"', 1], params),
       `label.issue = PAY-1 and model = 'say "hi"' and created >= 2026-09-02T00:00:00Z and created < 2026-09-03T00:00:00Z`)
   })
