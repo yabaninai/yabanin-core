@@ -28,6 +28,160 @@ func meterRegistryCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, o
 	return n
 }
 
+type dimensionalMeterSQLRow struct {
+	OrgID       string
+	Meter       string
+	Version     int
+	Unit        string
+	Description string
+	SourceKind  string
+	SourceRef   string
+	Boundary    string
+	CreatedAt   time.Time
+}
+
+func dimensionalMeterRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, meter string) []dimensionalMeterSQLRow {
+	t.Helper()
+	rows, err := pool.Query(ctx, `SELECT org_id::text, meter, version, unit, description,
+		source_kind, source_ref, boundary, created_at
+		FROM dimensional_meters WHERE org_id = $1::uuid AND meter = $2 ORDER BY version`, orgID, meter)
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var stored []dimensionalMeterSQLRow
+	for rows.Next() {
+		var row dimensionalMeterSQLRow
+		require.NoError(t, rows.Scan(&row.OrgID, &row.Meter, &row.Version, &row.Unit,
+			&row.Description, &row.SourceKind, &row.SourceRef, &row.Boundary, &row.CreatedAt))
+		stored = append(stored, row)
+	}
+	require.NoError(t, rows.Err())
+	return stored
+}
+
+func assertDimensionalMeterRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, meter string, expected []dimensionalMeterSQLRow) {
+	t.Helper()
+	got := dimensionalMeterRows(t, ctx, pool, orgID, meter)
+	require.Equal(t, expected, got, "raw SQL must observe every literal persisted field and creation time")
+	require.EqualValues(t, len(expected), meterRegistryCount(t, ctx, pool, orgID), "the org has exactly the expected number of registry versions")
+}
+
+func TestDimensionalMeters_RegistrySQLRowsAreAppendOnlyAndOrgScoped_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: requires the adminstore disposable database")
+	}
+	pool := openAdminTestPool(t)
+	store := New(pool, slog.New(slog.DiscardHandler), nil)
+	ctx := context.Background()
+	orgA, orgB := dimensionalTestOrgs(t, ctx, pool)
+	const meter = "usage.shared"
+	aFirst := DimensionalMeter{
+		Meter: meter, Unit: "events", Description: "literal org A original",
+		SourceKind: "telemetry", SourceRef: "node-a-counter", Boundary: dimensions.BoundaryMeasurement,
+	}
+	aSecond := DimensionalMeter{
+		Meter: meter, Unit: "kilo-events", Description: "literal org A revised",
+		SourceKind: "batch", SourceRef: "archive-a-rollup", Boundary: dimensions.BoundaryAllocation,
+	}
+	bFirst := DimensionalMeter{
+		Meter: meter, Unit: "EUR", Description: "literal org B independent",
+		SourceKind: "billing", SourceRef: "invoice-b-net", Boundary: dimensions.BoundaryMeasurement,
+	}
+
+	first, created, err := store.RegisterDimensionalMeter(ctx, orgA, aFirst)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, 1, first.Version)
+	aRows := []dimensionalMeterSQLRow{{
+		OrgID: orgA, Meter: meter, Version: 1, Unit: "events", Description: "literal org A original",
+		SourceKind: "telemetry", SourceRef: "node-a-counter", Boundary: "measurement",
+	}}
+	aRows[0].CreatedAt = dimensionalMeterRows(t, ctx, pool, orgA, meter)[0].CreatedAt
+	require.False(t, aRows[0].CreatedAt.IsZero(), "the persisted creation time is observed from the independent SQL path")
+	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
+	firstSnapshot := append([]dimensionalMeterSQLRow(nil), aRows...)
+
+	replay, created, err := store.RegisterDimensionalMeter(ctx, orgA, aFirst)
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, first, replay)
+	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
+	require.Equal(t, firstSnapshot, aRows, "replay must not alter the captured original row")
+
+	second, created, err := store.RegisterDimensionalMeter(ctx, orgA, aSecond)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, 2, second.Version)
+	aRows = append(aRows, dimensionalMeterSQLRow{
+		OrgID: orgA, Meter: meter, Version: 2, Unit: "kilo-events", Description: "literal org A revised",
+		SourceKind: "batch", SourceRef: "archive-a-rollup", Boundary: "allocation",
+	})
+	aRows[1].CreatedAt = dimensionalMeterRows(t, ctx, pool, orgA, meter)[1].CreatedAt
+	require.False(t, aRows[1].CreatedAt.IsZero())
+	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
+	require.Equal(t, firstSnapshot[0], aRows[0], "appending version 2 must leave all version-1 fields and creation time unchanged")
+
+	replay, created, err = store.RegisterDimensionalMeter(ctx, orgA, aSecond)
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, second, replay)
+	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
+	require.Equal(t, firstSnapshot[0], dimensionalMeterRows(t, ctx, pool, orgA, meter)[0], "replaying version 2 must not rewrite version 1")
+
+	bFirstStored, created, err := store.RegisterDimensionalMeter(ctx, orgB, bFirst)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, 1, bFirstStored.Version, "the same meter name starts at version 1 in a different org")
+	bRows := []dimensionalMeterSQLRow{{
+		OrgID: orgB, Meter: meter, Version: 1, Unit: "EUR", Description: "literal org B independent",
+		SourceKind: "billing", SourceRef: "invoice-b-net", Boundary: "measurement",
+	}}
+	bRows[0].CreatedAt = dimensionalMeterRows(t, ctx, pool, orgB, meter)[0].CreatedAt
+	require.False(t, bRows[0].CreatedAt.IsZero())
+	assertDimensionalMeterRows(t, ctx, pool, orgB, meter, bRows)
+	require.Equal(t, aRows, dimensionalMeterRows(t, ctx, pool, orgA, meter), "org B registration must not change org A rows")
+
+	bReplay, created, err := store.RegisterDimensionalMeter(ctx, orgB, bFirst)
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, bFirstStored, bReplay)
+	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
+	assertDimensionalMeterRows(t, ctx, pool, orgB, meter, bRows)
+
+	visibleA, err := store.ListDimensionalMeters(ctx, orgA)
+	require.NoError(t, err)
+	require.Len(t, visibleA, 2, "org A positive visibility control reads both stored versions")
+	require.Equal(t, []string{"events", "kilo-events"}, []string{visibleA[0].Unit, visibleA[1].Unit})
+	visibleB, err := store.ListDimensionalMeters(ctx, orgB)
+	require.NoError(t, err)
+	require.Len(t, visibleB, 1, "org B positive visibility control reads its conflicting definition")
+	require.Equal(t, "EUR", visibleB[0].Unit)
+
+	conn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "RESET ROLE")
+		_, _ = conn.Exec(context.Background(), "SELECT set_config('app.current_org', '', false)")
+		conn.Release()
+	}()
+	require.NoError(t, withYabaninAppRole(t, ctx, conn))
+	for _, scoped := range []struct {
+		orgID   string
+		foreign string
+		count   int64
+	}{{orgA, orgB, 2}, {orgB, orgA, 1}} {
+		_, err = conn.Exec(ctx, "SELECT set_config('app.current_org', $1, false)", scoped.orgID)
+		require.NoError(t, err)
+		var seen int64
+		require.NoError(t, conn.QueryRow(ctx,
+			`SELECT count(*) FROM dimensional_meters WHERE org_id = $1::uuid AND meter = $2`, scoped.orgID, meter).Scan(&seen))
+		require.Equal(t, scoped.count, seen, "application-role scoped positive visibility for org %s", scoped.orgID)
+		require.NoError(t, conn.QueryRow(ctx,
+			`SELECT count(*) FROM dimensional_meters WHERE org_id = $1::uuid AND meter = $2`, scoped.foreign, meter).Scan(&seen))
+		require.Zero(t, seen, "application role scoped to %s cannot see org %s", scoped.orgID, scoped.foreign)
+	}
+}
+
 // registerFrozenMeters registers the four frozen-fixture meters of one org.
 func registerFrozenMeters(t *testing.T, store *Store, orgID string) {
 	t.Helper()
