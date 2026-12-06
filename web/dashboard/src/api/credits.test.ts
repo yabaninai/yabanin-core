@@ -39,13 +39,21 @@ test('missing or malformed lists do not become healthy empty results', async () 
   await assert.rejects(fetchCreditTransactions('org'), /Invalid credit transaction/)
 })
 
+const dimensionalRow = {
+  event_id: 'e', component_id: 'c', request_id: 'req & 1', tenant_id: 'org-a',
+  meter: 'energy', unit: 'kWh', quantity: '9007199254740993.000001', precision: 'exact',
+  source_kind: 'sensor', source_ref: 'sensor-1', method: 'measured', factor_version: 'v1',
+  event_time: '2026-12-01T00:00:00Z', effective_time: '2026-12-01T00:00:00Z',
+  boundary: 'measurement', lifecycle: 'final',
+}
+
 test('dimensional read sends the selected scope and preserves decimal text', async () => {
   let actual = ''
   globalThis.fetch = async input => {
     actual = String(input)
-    return Response.json({ org_id: 'org-a', tenant_id: 'org-a', request_id: 'req & 1', components: [
-      { event_id: 'e', component_id: 'c', request_id: 'req & 1', meter: 'energy', unit: 'kWh', quantity: '9007199254740993.000001', precision: 'exact' },
-      { event_id: 'f', component_id: 'd', request_id: 'req & 1', meter: 'energy', unit: 'kWh', quantity: null, precision: 'unknown' },
+    const { quantity: _quantity, factor_version: _factor, ...unknown } = dimensionalRow
+    return Response.json({ org_id: 'org-a', tenant_id: 'org-a', request_id: 'req & 1', total: 2, components: [
+      dimensionalRow, { ...unknown, event_id: 'f', component_id: 'd', precision: 'unknown' },
     ] })
   }
   const page = await fetchDimensionalComponents('org-a', 'req & 1', 2)
@@ -58,16 +66,37 @@ test('dimensional read sends the selected scope and preserves decimal text', asy
   assert.equal(url.searchParams.get('page'), '2')
   assert.equal(page.tenant_id, 'org-a')
   assert.equal(page.components[0].quantity, '9007199254740993.000001')
-  assert.equal(page.components[1].quantity, null)
+  assert.equal(page.components[1].quantity, undefined)
 })
 
 test('dimensional denial and malformed numeric quantities are not empty success', async () => {
   globalThis.fetch = async () => new Response('', { status: 404 })
   await assert.rejects(fetchDimensionalComponents('org-b', '', 1), error => error instanceof ApiError && error.status === 404)
-  response({ org_id: 'org-a', tenant_id: 'org-a', components: [
-    { event_id: 'e', component_id: 'c', request_id: 'r', meter: 'energy', unit: 'kWh', quantity: 1, precision: 'exact' },
-  ] })
+  response({ org_id: 'org-a', tenant_id: 'org-a', total: 1, components: [{ ...dimensionalRow, quantity: 1 }] })
   await assert.rejects(fetchDimensionalComponents('org-a', '', 1), /Invalid dimensional component response/)
-  response({ org_id: 'org-a', tenant_id: 'org-a', components: [] })
+  response({ org_id: 'org-a', tenant_id: 'org-a', total: 0, components: [] })
   assert.deepEqual((await fetchDimensionalComponents('org-a', '', 1)).components, [])
+})
+
+test('dimensional responses reject mismatched envelope or row scope', async () => {
+  const page = { org_id: 'org-a', tenant_id: 'org-a', request_id: 'req & 1', total: 1, components: [dimensionalRow] }
+  for (const invalid of [
+    { ...page, org_id: 'org-b' },
+    { ...page, tenant_id: 'org-b' },
+    { ...page, request_id: 'other' },
+    { ...page, request_id: undefined },
+    { ...page, components: [{ ...dimensionalRow, tenant_id: 'org-b' }] },
+    { ...page, components: [{ ...dimensionalRow, tenant_id: undefined }] },
+    { ...page, components: [{ ...dimensionalRow, request_id: 'other' }] },
+    { ...page, components: [{ ...dimensionalRow, request_id: undefined }] },
+  ]) {
+    response(invalid)
+    await assert.rejects(fetchDimensionalComponents('org-a', 'req & 1', 1), /Invalid dimensional component response/)
+  }
+  response(page)
+  await assert.rejects(fetchDimensionalComponents('org-a', '', 1), /Invalid dimensional component response/)
+  response({ org_id: 'org-a', tenant_id: 'org-a', total: 1, components: [dimensionalRow] })
+  assert.equal((await fetchDimensionalComponents('org-a', '', 1)).components[0].request_id, 'req & 1')
+  response({ ...page, total: 0, components: [] })
+  assert.deepEqual((await fetchDimensionalComponents('org-a', 'req & 1', 1)).components, [])
 })

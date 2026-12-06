@@ -5,6 +5,7 @@ export interface DimensionalComponent {
   event_id: string
   component_id: string
   request_id: string
+  tenant_id: string
   meter: string
   unit: string
   quantity?: string | null
@@ -25,13 +26,22 @@ function validComponent(row: DimensionalComponent): boolean {
     (row.quantity == null || typeof row.quantity === 'string')
 }
 
+function inScope(row: DimensionalComponent, org: string, request: string): boolean {
+  return validComponent(row) && row.tenant_id === org && (!request || row.request_id === request)
+}
+
+function decodePage(result: DimensionalPage, org: string, request: string): DimensionalPage {
+  if (!result || result.org_id !== org || result.tenant_id !== org ||
+      result.request_id !== (request || undefined) ||
+      !Array.isArray(result.components) || !result.components.every(row => inScope(row, org, request))) {
+    throw new Error('Invalid dimensional component response')
+  }
+  return result
+}
+
 export async function fetchDimensionalComponents(org: string, request: string, page: number, opts?: RequestOptions): Promise<DimensionalPage> {
   const params = new URLSearchParams({ org_id: org, page: String(page), page_size: '50' })
   if (request) params.set('request_id', request)
   const result = await fetchJSON<DimensionalPage>(`/admin/dimensions/components?${params}`, opts)
-  if (!result || typeof result.org_id !== 'string' || typeof result.tenant_id !== 'string' || !Array.isArray(result.components)) {
-    throw new Error('Invalid dimensional component response')
-  }
-  if (!result.components.every(validComponent)) throw new Error('Invalid dimensional component response')
-  return result
+  return decodePage(result, org, request)
 }
