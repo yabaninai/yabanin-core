@@ -28,6 +28,32 @@ function App() { return <>
 createRoot(document.getElementById('root')).render(<App />)
 `
 
+const mountedPageHarness = `
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import ${JSON.stringify(join(src, 'i18n/index.ts'))}
+import { AnalyticsExplorerPage } from ${JSON.stringify(join(src, 'pages/AnalyticsExplorerPage.tsx'))}
+const result = {
+  query: { metrics: ['requests'], group_by: ['model'], granularity: 'none', from: '2026-09-01T00:00:00Z', to: '2026-09-08T00:00:00Z', tz: '', top: 20, filter: 'status >= 400' },
+  source: 'raw', columns: [{name:'model', type:'string'}, {name:'requests', type:'number'}],
+  rows: [['model-a', 3]], totals: {requests:3}, coverage: {unpriced_requests:0, unpriced_share:null, legacy_rows:0},
+  truncated: false, generated_at: '2026-09-08T00:00:00Z'
+}
+window.fetch = async (input) => {
+  const url = String(input)
+  let body = []
+  if (url.includes('/analytics/query?')) body = {
+    ...result,
+    query: { ...result.query, filter: new URLSearchParams(location.hash.split('?')[1]).get('f') === 'status >= 500' ? 'status >= 400' : result.query.filter }
+  }
+  else if (url.includes('/analytics/savings?')) body = { top_models_by_cost: [] }
+  else if (url.includes('/organizations?')) body = { data: [], pagination: {page:1,page_size:20,total:0,total_pages:0} }
+  else if (url.includes('/api/me')) body = { id:'user-a', is_root:true, permissions:[] }
+  return new Response(JSON.stringify(body), {status:200, headers:{'content-type':'application/json'}})
+}
+createRoot(document.getElementById('root')).render(<AnalyticsExplorerPage />)
+`
+
 test('rendered analytics row and point drills retain result filters and scope; stale filters fail closed', async () => {
   const esbuild = await import('esbuild')
   const bundle = await esbuild.build({ stdin: { contents: harness, resolveDir: src, loader: 'tsx' }, bundle: true, write: false, format: 'iife', platform: 'browser' })
@@ -57,6 +83,46 @@ test('rendered analytics row and point drills retain result filters and scope; s
     await page.goto(`${origin}/?mismatch=1`)
     assert.equal(await page.getByTestId('row').count(), 0)
     assert.equal(await page.getByTestId('point').count(), 0)
+  } finally {
+    await browser.close()
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
+  }
+})
+
+test('mounted Analytics Explorer wires row and point actions to applied result filters', async () => {
+  const esbuild = await import('esbuild')
+  const bundle = await esbuild.build({ stdin: { contents: mountedPageHarness, resolveDir: src, loader: 'tsx' }, bundle: true, write: false, format: 'iife', platform: 'browser' })
+  const server = createServer((req, res) => {
+    if (req.url?.startsWith('/bundle.js')) { res.setHeader('content-type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    res.setHeader('content-type', 'text/html')
+    res.end('<!doctype html><html><body><div id="root" style="width:1200px"></div><script src="/bundle.js"></script></body></html>')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const origin = `http://127.0.0.1:${address.port}`
+    const scope = '#analytics?org=org-a&from=2026-09-01T00%3A00%3A00Z&to=2026-09-08T00%3A00%3A00Z&m=requests&g=model&gran=none&chart=bar&f=status%20%3E%3D%20400'
+    await page.goto(`${origin}/${scope}`)
+    const rowLink = page.locator('a[href^="#requests-explorer?"]').first()
+    await rowLink.waitFor()
+    const rowQuery = new URLSearchParams((await rowLink.getAttribute('href'))!.split('?')[1])
+    assert.equal(rowQuery.get('org'), 'org-a')
+    assert.equal(rowQuery.get('from'), '2026-09-01T00:00:00Z')
+    assert.equal(rowQuery.get('to'), '2026-09-08T00:00:00Z')
+    assert.equal(rowQuery.get('query'), 'status >= 400 and model = model-a and created >= 2026-09-01T00:00:00Z and created < 2026-09-08T00:00:00Z')
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    const pointQuery = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1])
+    assert.equal(pointQuery.get('query'), rowQuery.get('query'))
+
+    await page.goto(`${origin}/?mismatch=1#analytics?org=org-a&from=2026-09-01T00%3A00%3A00Z&to=2026-09-08T00%3A00%3A00Z&m=requests&g=model&gran=none&chart=bar&f=status%20%3E%3D%20500`)
+    await page.locator('.recharts-bar-rectangle path').first().waitFor()
+    assert.equal(await page.locator('a[href^="#requests-explorer?"]').count(), 0)
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    assert.match(await page.evaluate(() => location.hash), /^#analytics\?/)
   } finally {
     await browser.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))

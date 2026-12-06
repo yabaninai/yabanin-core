@@ -201,7 +201,7 @@ export function TasksPage() {
               personalization (views, columns, density). */}
           <div className="card">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-lg font-semibold">{t('tasks.tableTitle', { group: t(`tasks.group_${groupBy}`) })}</h3>
+              <h3 className="text-lg font-semibold">{t('tasks.tableTitle', { group: taskGroupLabel(groupBy, t) })}</h3>
               <div className="flex flex-wrap items-center gap-2">
                 <SavedViewsMenu
                   menuId="tasks-views-menu"
@@ -239,8 +239,8 @@ export function TasksPage() {
               onSortChange={setSort}
               hiddenColumnIds={prefs.hiddenColumnIds}
               density={prefs.density}
-              caption={t('tasks.tableCaption', { group: t(`tasks.group_${groupBy}`) })}
-              scopeNote={t('tasks.scopeNote', { group: t(`tasks.group_${groupBy}`), days: applied?.days ?? days })}
+              caption={t('tasks.tableCaption', { group: taskGroupLabel(groupBy, t) })}
+              scopeNote={t('tasks.scopeNote', { group: taskGroupLabel(groupBy, t), days: applied?.days ?? days })}
             />
           </div>
         </>
@@ -264,9 +264,17 @@ function taskDrillField(group: TaskGroupBy): 'agent' | 'task' | null {
   return null
 }
 
+function taskGroupLabel(groupBy: TaskGroupBy, t: ReturnType<typeof useTranslation>['t']): string {
+  return groupBy === 'task'
+    ? t('tasks.group_task')
+    : groupBy === 'session'
+      ? t('tasks.group_session')
+      : t('tasks.group_agent')
+}
+
 function taskAppliedSummary(applied: ReturnType<typeof useTaskReport>['applied'], t: ReturnType<typeof useTranslation>['t']): string {
   if (!applied) return ''
-  return t('tasks.appliedSummary', { org: applied.orgId, days: applied.days, group: t(`tasks.group_${applied.groupBy}`) })
+  return t('tasks.appliedSummary', { org: applied.orgId, days: applied.days, group: taskGroupLabel(applied.groupBy, t) })
 }
 
 function TaskMetrics({ report, currency, groupBy, appliedSummary }: {
@@ -277,7 +285,7 @@ function TaskMetrics({ report, currency, groupBy, appliedSummary }: {
   return <MetricStrip aria-label={t('tasks.title')} metrics={[
     { label: t('tasks.totalCost'), value: formatMoney(report.total_cost_usd, currency), unit: currency, state: 'ok', source: appliedSummary },
     { label: t('tasks.totalSavings'), value: formatMoney(savings, currency), unit: currency, state: savings >= 0 ? 'ok' : 'warning', source: t('tasks.sourceSavings') },
-    { label: t('tasks.groupsCount'), value: String(report.groups.length), state: 'ok', source: t('tasks.sourceGroups', { group: t(`tasks.group_${groupBy}`) }) },
+    { label: t('tasks.groupsCount'), value: String(report.groups.length), state: 'ok', source: t('tasks.sourceGroups', { group: taskGroupLabel(groupBy, t) }) },
   ]} />
 }
 
