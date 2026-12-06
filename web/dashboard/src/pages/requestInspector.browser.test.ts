@@ -478,7 +478,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     const notice = exchange.getByRole('alert')
     await expect(notice).toHaveText(RETENTION_COPY)
     await expect(exchange).not.toContainText('API error')
-    // The failed redemption does not consume the grant on that attempt.
+    // The grant went only into the redemption header; one attempt, no retry.
     assert.equal(sentHeader, token)
     assert.deepEqual(calls, [META_READ, GRANT_ISSUE, SCOPED_READ])
     await expect(exchange.locator('dl')).toHaveCount(0)
