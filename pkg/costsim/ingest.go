@@ -322,7 +322,13 @@ func csvReader(scanner *bufio.Scanner, first string) *csv.Reader {
 	return reader
 }
 
-func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner) error {
+func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner) (result error) {
+	// Scan can return a line while retaining a read error, including at the cap.
+	defer func() {
+		if err := scanner.Err(); err != nil {
+			result = fmt.Errorf("read csv input: %w", err)
+		}
+	}()
 	first, err := nextNonBlank(ctx, scanner)
 	if err != nil {
 		return fmt.Errorf("read csv header: %w", err)
@@ -429,6 +435,9 @@ func (l *lineReader) Read(p []byte) (int, error) {
 				return 0, err
 			}
 			return 0, io.EOF
+		}
+		if err := l.s.Err(); err != nil {
+			return 0, err
 		}
 		l.pending = l.s.Text() + "\n"
 	}

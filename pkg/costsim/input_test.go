@@ -69,6 +69,50 @@ func TestIngestReaderPreservesDataAndReadError(t *testing.T) {
 	}
 }
 
+func TestCSVCapPreservesObservedReadError(t *testing.T) {
+	sentinel := errors.New("read failed with CSV data")
+	for _, format := range []string{"csv", "auto"} {
+		for _, ending := range []string{"gpt-4o,20", "gpt-4o,20\n"} {
+			t.Run(format+strconv.Quote(ending), func(t *testing.T) {
+				// The error occurs after sniffing, in the read that supplies row two.
+				input := io.MultiReader(strings.NewReader("model,prompt_tokens\ngpt-4o,10\n"),
+					&dataErrorReader{data: ending, err: sentinel})
+				rows, stats, err := IngestReader(t.Context(), input, "", IngestOptions{Format: format, MaxRecords: 2})
+				require.ErrorIs(t, err, sentinel)
+				require.Nil(t, rows)
+				require.Equal(t, IngestStats{}, stats)
+			})
+		}
+	}
+}
+
+func TestCSVCapDoesNotReadPastLimit(t *testing.T) {
+	for _, format := range []string{"csv", "auto"} {
+		t.Run(format, func(t *testing.T) {
+			input := io.MultiReader(strings.NewReader("model,prompt_tokens\ngpt-4o,10\ngpt-4o,20\n"),
+				iotest.ErrReader(errors.New("read past record cap")))
+			rows, stats, err := IngestReader(t.Context(), input, "", IngestOptions{Format: format, MaxRecords: 2})
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			require.Equal(t, 20, rows[1].PromptTokens)
+			require.True(t, stats.WasTruncated)
+		})
+	}
+}
+
+func TestCSVCapErrorInReadAhead(t *testing.T) {
+	sentinel := errors.New("read-ahead failed")
+	for _, format := range []string{"csv", "auto"} {
+		t.Run(format, func(t *testing.T) {
+			input := &dataErrorReader{data: "model,prompt_tokens\ngpt-4o,10\ngpt-4o,20\n", err: sentinel}
+			rows, stats, err := IngestReader(t.Context(), input, "", IngestOptions{Format: format, MaxRecords: 2})
+			require.ErrorIs(t, err, sentinel)
+			require.Nil(t, rows)
+			require.Equal(t, IngestStats{}, stats)
+		})
+	}
+}
+
 func TestDeclaredJSONLStopsAtRecordCap(t *testing.T) {
 	for _, tc := range []struct{ name, format string }{
 		{"requests.ndjson", "auto"},
