@@ -21,7 +21,9 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 TEST_PREFIX = unittest.TestLoader.testMethodPrefix
-CASE_BASES = ('TestCase', 'IsolatedAsyncioTestCase')
+CASE_BASES = {'unittest.TestCase', 'unittest.case.TestCase',
+              'unittest.IsolatedAsyncioTestCase',
+              'unittest.async_case.IsolatedAsyncioTestCase'}
 
 # (source, expected finding): shapes the unittest loader cannot collect.
 HIDDEN = (
@@ -49,8 +51,16 @@ DISCOVERED = (
      '\n\nclass T(Base):\n    def test_own(self):\n        pass\n', 3),
     ('from unittest import TestCase\n\n\nclass T(TestCase):\n'
      '    def test_ok(self):\n        pass\n', 1),
+    ('from unittest import TestCase as Base\nclass T(Base):\n'
+     '    def test_ok(self): pass\n', 1),
+    ('import unittest as ut\nclass T(ut.TestCase):\n'
+     '    def test_ok(self): pass\n', 1),
+    ('from unittest.case import TestCase as T\nclass Base(T): pass\n'
+     'class Child(Base):\n    def test_ok(self): pass\n', 1),
 )
 HELPERS_ONLY = 'def collected_ids(suite):\n    return []\n'
+LIVE = ('import unittest\nclass Live(unittest.TestCase):\n'
+        '    def test_live(self): pass\n')
 
 
 def gate_modules(tests_dir):
@@ -59,24 +69,67 @@ def gate_modules(tests_dir):
                   if path.is_file())
 
 
-def is_case_base(base):
-    """Whether a base spelling names one of unittest's test case classes."""
-    return base.rsplit('.', 1)[-1] in CASE_BASES
+def resolve_base(expr, bindings):
+    if isinstance(expr, ast.Name):
+        return bindings.get(expr.id)
+    if isinstance(expr, ast.Attribute):
+        owner = resolve_base(expr.value, bindings)
+        if isinstance(owner, str):
+            return f'{owner}.{expr.attr}'
+    return None
 
 
-def case_class_names(tree):
-    """Names of the module classes that derive from a test case base.
+def bind_import(node, bindings):
+    for alias in node.names:
+        if isinstance(node, ast.ImportFrom):
+            module = '.' * node.level + (node.module or '')
+            bindings[alias.asname or alias.name] = f'{module}.{alias.name}'
+        else:
+            root = alias.name.split('.')[0]
+            bindings[alias.asname or root] = alias.name if alias.asname else root
 
-    A base class is bound before its subclass is defined, so one pass in
-    definition order also resolves chains through local base classes.
-    """
+
+def bind_target(target, value, bindings):
+    if isinstance(target, ast.Name):
+        bindings[target.id] = value
+    elif isinstance(target, (ast.List, ast.Tuple)):
+        for item in target.elts:
+            bind_target(item, None, bindings)
+    elif isinstance(target, ast.Starred):
+        bind_target(target.value, None, bindings)
+
+
+def update_bindings(node, bindings):
+    match node:
+        case ast.Import() | ast.ImportFrom():
+            bind_import(node, bindings)
+        case ast.Assign():
+            value = resolve_base(node.value, bindings)
+            for target in node.targets:
+                bind_target(target, value, bindings)
+        case ast.AnnAssign() if node.value is not None:
+            bind_target(node.target, resolve_base(node.value, bindings), bindings)
+        case ast.Delete():
+            for target in node.targets:
+                bind_target(target, None, bindings)
+        case ast.AugAssign():
+            bind_target(node.target, None, bindings)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            bindings.pop(node.name, None)
+
+
+def case_class_nodes(tree):
+    """Resolve direct module classes against bindings at definition time."""
+    bindings = {}
     cases = set()
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
+            update_bindings(node, bindings)
             continue
-        bases = [ast.unparse(base) for base in node.bases]
-        if any(is_case_base(base) for base in bases) or cases.intersection(bases):
-            cases.add(node.name)
+        bases = {resolve_base(base, bindings) for base in node.bases}
+        if cases.intersection(bases) or CASE_BASES.intersection(bases):
+            cases.add(node)
+        bindings[node.name] = node
     return cases
 
 
@@ -99,14 +152,14 @@ def hidden_tests(source, filename='<source>'):
     tree = ast.parse(source, filename=filename)
     parents = {child: node for node in ast.walk(tree)
                for child in ast.iter_child_nodes(node)}
-    cases = case_class_names(tree)
+    cases = case_class_nodes(tree)
     findings = []
     for node in ast.walk(tree):
         if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.name.startswith(TEST_PREFIX)):
             continue
         parent = parents[node]
-        if not (isinstance(parent, ast.ClassDef) and parent.name in cases):
+        if parent not in cases:
             findings.append('line %d: %s sits %s'
                             % (node.lineno, node.name, enclosing(parent)))
     return findings
@@ -122,9 +175,20 @@ def hidden_tests_in(tests_dir):
     return findings
 
 
+def count_loaded_cases(test):
+    if isinstance(test, unittest.loader._FailedTest):
+        raise ValueError(f'failed to load {test.id()}')
+    if isinstance(test, unittest.suite.BaseTestSuite):
+        return sum(count_loaded_cases(item) for item in test)
+    return test.countTestCases()
+
+
 def discovered_cases(module):
-    """Number of test cases the unittest loader collects from a module."""
-    return unittest.TestLoader().loadTestsFromModule(module).countTestCases()
+    loader = unittest.TestLoader()
+    suite = loader.loadTestsFromModule(module)
+    if loader.errors:
+        raise ValueError('\n'.join(loader.errors))
+    return count_loaded_cases(suite)
 
 
 def case_counts(tests_dir):
@@ -179,6 +243,39 @@ class SourceViewControls(unittest.TestCase):
         self.assertEqual(hidden_tests(source),
                          ['line 6: test_conditional sits inside an if statement'])
 
+    def assert_mixed_module(self, suffix, finding):
+        source = LIVE + suffix
+        self.assertEqual(discovered_cases(module_from_source(source, 'control')), 1)
+        self.assertEqual(hidden_tests(source), [finding])
+
+    def test_nested_plain_class_shares_live_class_name(self):
+        self.assert_mixed_module('class Container:\n    class Live:\n'
+                                 '        def test_lost(self): pass\n',
+                                 'line 6: test_lost sits in non-TestCase class Live')
+
+    def test_plain_base_named_testcase_is_not_unittest(self):
+        self.assert_mixed_module('class TestCase: pass\nclass Plain(TestCase):\n'
+                                 '    def test_lost(self): pass\n',
+                                 'line 6: test_lost sits in non-TestCase class Plain')
+
+    def test_later_subclass_uses_redefined_local_base(self):
+        self.assert_mixed_module('class Base(unittest.TestCase): pass\n'
+                                 'class Base: pass\nclass Plain(Base):\n'
+                                 '    def test_lost(self): pass\n',
+                                 'line 7: test_lost sits in non-TestCase class Plain')
+
+    def test_reassignment_shadows_each_import_alias(self):
+        for setup, base in (
+            ('from unittest import TestCase as Base\nBase = object', 'Base'),
+            ('from unittest.case import TestCase as T\nT = object', 'T'),
+            ('import unittest as ut\nut = type("Fake", (), {"TestCase": object})',
+             'ut.TestCase'),
+        ):
+            with self.subTest(base=base):
+                self.assert_mixed_module(f'{setup}\nclass Plain({base}):\n'
+                                         '    def test_lost(self): pass\n',
+                                         'line 7: test_lost sits in non-TestCase class Plain')
+
 
 class LoaderViewControls(unittest.TestCase):
     """In-memory modules against the loader view."""
@@ -200,6 +297,20 @@ class LoaderViewControls(unittest.TestCase):
             module_from_source(HELPERS_ONLY, 'control'))}
         self.assertEqual(counts, {'helpers_only': 0})
         self.assertEqual(modules_without_tests(counts), ['helpers_only'])
+
+    def test_broken_load_tests_is_an_error_not_a_case(self):
+        module = module_from_source(LIVE + 'def load_tests(loader, suite, pattern):\n'
+                                    '    raise RuntimeError("broken hook")\n', 'control')
+        with self.assertRaisesRegex(ValueError, 'RuntimeError: broken hook'):
+            discovered_cases(module)
+
+    def test_hook_cannot_return_another_loaders_error_as_a_case(self):
+        module = module_from_source(LIVE + 'def load_tests(loader, suite, pattern):\n'
+                                    '    other = unittest.TestLoader()\n'
+                                    '    suite.addTest(other.loadTestsFromName("unittest.missing_case"))\n'
+                                    '    return suite\n', 'control')
+        with self.assertRaisesRegex(ValueError, 'failed to load .*missing_case'):
+            discovered_cases(module)
 
 
 class DirectoryControls(unittest.TestCase):
