@@ -25,6 +25,7 @@ type mountedDimensionalSQLRow struct {
 	FactorVersion, EventUnix, EffectiveUnix                  string
 	Boundary, AllocationBasis, Precision, Lifecycle          string
 	CorrectsComponentID                                      string
+	CorrectsEventID                                          pgtype.Text
 	Quantity, BoundsLower, BoundsUpper                       pgtype.Text
 	EventNanos, EffectiveNanos                               int32
 	CoverageMeters                                           []string
@@ -37,6 +38,7 @@ func mountedDimensionalRows(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		meter, unit, quantity_text, bounds_lower_text, bounds_upper_text, source_kind, source_ref, method,
 		formula, factor_version, event_time_unix::text, event_time_nanos, effective_time_unix::text,
 		effective_time_nanos, boundary, allocation_basis, precision_kind, lifecycle, corrects_component_id,
+		corrects_event_id,
 		coverage_meters, created_at FROM dimensional_components WHERE org_id=$1::uuid
 		ORDER BY tenant_id, event_id, component_id`, orgID)
 	require.NoError(t, err)
@@ -49,7 +51,7 @@ func mountedDimensionalRows(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 			&row.Meter, &row.Unit, &row.Quantity, &row.BoundsLower, &row.BoundsUpper, &row.SourceKind, &row.SourceRef,
 			&row.Method, &row.Formula, &row.FactorVersion, &row.EventUnix, &row.EventNanos, &row.EffectiveUnix,
 			&row.EffectiveNanos, &row.Boundary, &row.AllocationBasis, &row.Precision, &row.Lifecycle,
-			&row.CorrectsComponentID, &row.CoverageMeters, &row.CreatedAt)
+			&row.CorrectsComponentID, &row.CorrectsEventID, &row.CoverageMeters, &row.CreatedAt)
 		require.NoError(t, err)
 		result = append(result, row)
 	}
@@ -142,7 +144,8 @@ func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 		SourceKind: "gateway", SourceRef: "cm-http-real-store", Method: "provider-report",
 		FactorVersion: "tariff-fixed-1", EventUnix: "1795515330", EventNanos: 123456789,
 		EffectiveUnix: "1795515330", EffectiveNanos: 123456789, Boundary: "measurement",
-		Precision: "exact", Lifecycle: "provisional", CoverageMeters: []string{}, CreatedAt: createdAt,
+		Precision: "exact", Lifecycle: "provisional", CorrectsEventID: pgtype.Text{},
+		CoverageMeters: []string{}, CreatedAt: createdAt,
 	}, accepted, "the complete persisted component row must match the independent literal oracle")
 
 	readPath := "/api/admin/dimensions/components?org_id=" + org.ID + "&tenant_id=" + org.ID + "&request_id=mounted-request"
