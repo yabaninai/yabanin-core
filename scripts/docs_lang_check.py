@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Docs language gate: the public English documentation must not contain
-Cyrillic. Scans Markdown and MDX under docs/, plus README.md, SECURITY.md and
-CONTRIBUTING.md, for the Unicode Cyrillic block (U+0400–U+04FF).
+Cyrillic. Scans Markdown and MDX under docs/ (case-insensitive suffixes), plus
+README.md, SECURITY.md and CONTRIBUTING.md. Rejects all code points in the six
+Unicode 17.0 Cyrillic blocks, plus Cyrillic phonetic letters and combining
+half marks outside those blocks.
 
 Internal planning/work-record docs (docs/plans/**) follow the same rule as
 standards/, skills/ and AGENTS.md: they are internal, not translated, and are
@@ -26,7 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = Path("scripts/docs_lang_allowlist.txt")
 
-CYRILLIC = re.compile(r"[\u0400-\u04ff]")
+CYRILLIC = re.compile(
+    r"[\u0400-\u04ff\u0500-\u052f\u2de0-\u2dff\ua640-\ua69f"
+    r"\u1c80-\u1c8f\U0001e030-\U0001e08f\u1d2b\u1d78\ufe2e-\ufe2f]"
+)
 ENTRY = re.compile(r"([^:\\\x00-\x1f\x7f]+):[0-9a-f]{16}")
 
 SCAN_FILES = ("README.md", "SECURITY.md", "CONTRIBUTING.md")
@@ -49,7 +54,7 @@ def docs_targets(docs):
             if stat.S_ISDIR(mode):
                 pending.append(path)
                 continue
-            if excluded in path.parents or path.suffix not in SCAN_SUFFIXES:
+            if excluded in path.parents or path.suffix.lower() not in SCAN_SUFFIXES:
                 continue
             if not stat.S_ISREG(mode):
                 raise ValueError(f"{path}: not a regular file")
@@ -132,8 +137,8 @@ def check_docs(root=ROOT, allowlist_path=None) -> int:
         if allowlist_path is None:
             allowlist_name = ALLOWLIST.as_posix()
             allowlist_path = root / ALLOWLIST
-            if allowlist_path.parent.is_symlink():
-                raise ValueError(f"{allowlist_path.parent}: symlink not allowed")
+        if allowlist_path.parent.is_symlink():
+            raise ValueError(f"{allowlist_path.parent}: symlink not allowed")
         allow = load_allowlist(allowlist_path)
         for path in scan_targets(root):
             errs.extend(file_findings(path, root, allow, allowlist_name))

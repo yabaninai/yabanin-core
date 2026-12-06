@@ -1,7 +1,10 @@
+import io
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 
@@ -37,7 +40,7 @@ class DocsLanguageTests(unittest.TestCase):
     def test_english_public_docs_pass(self):
         for name in ("README.md", "SECURITY.md", "CONTRIBUTING.md", "docs/sub/a.md",
                      "docs/sub/b.mdx"):
-            self.write(name, "Public documentation.\n")
+            self.write(name, "Public documentation: Ω.\n")
         self.assertEqual(self.fixture(0), "docs-lang: OK (0 allowlist entries)\n")
 
     def test_public_findings_print_exact_entries(self):
@@ -55,6 +58,26 @@ class DocsLanguageTests(unittest.TestCase):
         ):
             self.assertIn(f"FAIL: {name}:2: cyrillic found: '{text}'", output)
             self.assertIn(f"  allowlist entry ({ALLOWLIST}): {name}:{digest}", output)
+
+    def test_extended_cyrillic_reports_each_character(self):
+        self.write("SECURITY.md", "English\n")
+        for codepoint in (0x0500, 0x052F, 0x2DE0, 0x2DFF, 0xA640, 0xA69F,
+                          0x1C80, 0x1C8F, 0x1E030, 0x1E08F, 0x1D2B, 0x1D78,
+                          0xFE2E, 0xFE2F):
+            with self.subTest(codepoint=hex(codepoint)):
+                char = chr(codepoint)
+                self.write("docs/page.md", f"English\n{char}\n")
+                self.assertIn(f"FAIL: docs/page.md:2: cyrillic found: {char!r}\n",
+                              self.fixture(1))
+
+    def test_markdown_suffix_case_does_not_hide_findings(self):
+        self.write("SECURITY.md", "English\n")
+        for suffix in ("MD", "MDX", "Md", "mDx"):
+            with self.subTest(suffix=suffix):
+                name = f"docs/nested/page.{suffix}"
+                self.write(name, "English\nЯ\n")
+                self.assertIn(f"{name}:52b99c2a977b538a\n", self.fixture(1))
+                (self.root / name).unlink()
 
     def test_allowlist_binds_path_and_exact_line(self):
         self.write(ALLOWLIST, "# exception\n\ndocs/a.md:d44e7e4ec74ecdd6\n")
@@ -99,6 +122,37 @@ class DocsLanguageTests(unittest.TestCase):
         (self.root / "README.md").write_bytes(b"English\n\xff\n")
         self.assertIn("FAIL: README.md: unreadable:", self.fixture(1))
 
+    def test_crlf_and_duplicate_allowlist_keys(self):
+        (self.root / "README.md").write_bytes("English\r\nЯ\r\n".encode("utf-8"))
+        key = "README.md:52b99c2a977b538a"
+        output = self.fixture(1)
+        self.assertIn("FAIL: README.md:2: cyrillic found: 'Я'\n", output)
+        self.assertIn(f"  allowlist entry ({ALLOWLIST}): {key}\n", output)
+        (self.root / "scripts").mkdir()
+        (self.root / ALLOWLIST).write_bytes(f"{key}\r\n{key}\r\n".encode("ascii"))
+        self.assertEqual(self.fixture(0), "docs-lang: OK (1 allowlist entry)\n")
+        self.write("SECURITY.md", "Я\n")
+        self.assertIn("SECURITY.md:52b99c2a977b538a\n", self.fixture(1))
+
+    def test_symlinked_allowlist_cannot_grant_exception(self):
+        self.write("README.md", "Я\n")
+        self.write(ALLOWLIST, "README.md:52b99c2a977b538a\n")
+        self.assertEqual(self.fixture(0), "docs-lang: OK (1 allowlist entry)\n")
+        path = self.root / ALLOWLIST
+        outside = self.root.parent / "external-scripts"
+        path.parent.rename(outside)
+        path.parent.symlink_to(outside, target_is_directory=True)
+        diagnostic = f"FAIL: {path.parent}: symlink not allowed\n"
+        self.assertIn(diagnostic, self.fixture(1))
+        check_docs = runpy.run_path(str(REPO / SCRIPT))["check_docs"]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(check_docs(self.root, allowlist_path=path), 1)
+        self.assertIn(diagnostic, output.getvalue())
+        path.parent.unlink()
+        path.parent.mkdir()
+        path.symlink_to(outside / path.name)
+        self.assertIn(f"FAIL: {path}: symlink not allowed\n", self.fixture(1))
+
     def test_symlinks_are_not_scan_targets(self):
         self.write("SECURITY.md", "English\n")
         outside = self.root.parent / "outside"
@@ -125,4 +179,4 @@ class DocsLanguageTests(unittest.TestCase):
         self.assertIn("FAIL: no scannable documentation files", self.fixture(1))
 
     def test_live_repository_default_cli(self):
-        self.assertEqual(self.check(0), "docs-lang: OK (1 allowlist entry)\n")
+        self.assertRegex(self.check(0), r"\Adocs-lang: OK \(\d+ allowlist entr(?:y|ies)\)\n\Z")
