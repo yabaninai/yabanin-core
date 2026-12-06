@@ -126,14 +126,14 @@ func sniffedFormat(ctx context.Context, probe io.Reader, prefix *bytes.Buffer) (
 		if header.InputOffset() > int64(len(first)+1) {
 			return sniffedCSV, nil // a complete multiline header, not a stray JSONL line
 		}
-		return sniffAfterHeader(ctx, s)
+		return sniffAfterHeader(ctx, s, prefix)
 	}
 	// A failed quoted header may have consumed several lines; include them
 	// and any scanner read-ahead before continuing the bounded probe.
 	return sniffJSONLines(ctx, inputScanner(io.MultiReader(bytes.NewReader(prefix.Bytes()), probe)))
 }
 
-func sniffAfterHeader(ctx context.Context, s *bufio.Scanner) (sniffedKind, error) {
+func sniffAfterHeader(ctx context.Context, s *bufio.Scanner, prefix *bytes.Buffer) (sniffedKind, error) {
 	line, err := nextNonBlank(ctx, s)
 	if errors.Is(err, io.EOF) {
 		return sniffedCSV, nil
@@ -141,10 +141,32 @@ func sniffAfterHeader(ctx context.Context, s *bufio.Scanner) (sniffedKind, error
 	text := strings.TrimSpace(line)
 	// An empty object is also a valid unquoted CSV field. A JSON member's
 	// quoted key, in contrast, cannot occur in a brace-leading CSV field.
-	if strings.HasPrefix(text, "{") && strings.Contains(text, `"`) && json.Valid([]byte(text)) {
+	if isJSONLObject(text) {
 		return sniffedJSONL, nil
 	}
-	return sniffedCSV, err
+	if strings.HasPrefix(text, "{") {
+		for range sniffLookahead {
+			line, err = nextNonBlank(ctx, s)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return sniffedNone, err
+			}
+			if isJSONLObject(strings.TrimSpace(line)) {
+				return sniffedJSONL, nil
+			}
+		}
+	}
+	return sniffedCSV, nil
+}
+
+func isJSONLObject(line string) bool {
+	if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"`) || !json.Valid([]byte(line)) {
+		return false
+	}
+	var object map[string]json.RawMessage
+	return json.Unmarshal([]byte(line), &object) == nil && len(object) > 0
 }
 
 func sniffJSONLines(ctx context.Context, s *bufio.Scanner) (sniffedKind, error) {

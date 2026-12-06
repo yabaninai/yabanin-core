@@ -120,11 +120,13 @@ The supported shapes:
 - **CSV** — header-driven; column names are matched to fields.
 - **This gateway's format** — the JSONL/CSV emitted by Yabanin's own logger.
 
-Malformed JSONL lines and unparseable CSV values are counted and skipped;
-invalid CSV syntax (such as an unclosed quote) stops ingestion. The command
-fails if no valid rows remain. A symlinked input is followed and reported as such in data quality. When token counts are absent they are estimated
-from text length at a fixed 4 chars/token, and the report discloses the share of
-rows whose counts were estimated.
+Malformed JSONL lines are counted and skipped. CSV rows with invalid integer
+fields are counted and skipped; invalid timestamp and temperature values are
+ignored, leaving those fields unset. Invalid CSV syntax (such as an unclosed
+quote) stops ingestion. The command fails if no valid rows remain. A symlinked
+input is followed and reported as such in data quality. When token counts are
+absent they are estimated from text length at a fixed 4 chars/token, and the
+report discloses the share of rows whose counts were estimated.
 
 ## The six sections
 

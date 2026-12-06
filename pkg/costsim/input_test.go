@@ -150,6 +150,30 @@ func TestSniff_EveryTransportReadsTheSameBytes(t *testing.T) {
 	}
 }
 
+func TestSniff_MalformedBraceLineBeforeJSONL(t *testing.T) {
+	const jsonl = "{annotation},model,notes\n{\"bad\":\n{\"model\":\"gpt-4o\"}\n"
+	for _, tr := range sniffUndeclared {
+		recs, stats, err := tr.ingest(t, jsonl, IngestOptions{})
+		require.NoError(t, err, tr.name)
+		require.Len(t, recs, 1, tr.name)
+		require.Equal(t, "gpt-4o", recs[0].Model, tr.name)
+		require.Equal(t, 2, stats.ParseErrorCount, tr.name)
+		require.Equal(t, 1, stats.Parsed, tr.name)
+	}
+
+	// A malformed brace-leading CSV data field without a later JSON object is
+	// still parsed as CSV, not reclassified by its first character.
+	const csvInput = "{annotation},model,prompt,tokens_in\n{literal},gpt-4o,brace,10\n"
+	for _, tr := range sniffUndeclared {
+		recs, stats, err := tr.ingest(t, csvInput, IngestOptions{})
+		require.NoError(t, err, tr.name)
+		require.Len(t, recs, 1, tr.name)
+		require.Equal(t, "gpt-4o", recs[0].Model, tr.name)
+		require.Equal(t, 10, recs[0].PromptTokens, tr.name)
+		require.Zero(t, stats.ParseErrorCount, tr.name)
+	}
+}
+
 // assertSniffedAccounting checks the ingestion result against the hand count:
 // the prompt tokens in input order, the skipped lines, no raw prompt text and
 // the whole-file provider on every record.
