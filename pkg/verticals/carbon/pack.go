@@ -2,8 +2,10 @@ package carbon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -15,7 +17,7 @@ const (
 	ID          = "carbon_brsr"
 	RegionName  = policy.Region("GLOBAL")
 	PackName    = "Carbon Emissions Tracking"
-	Description = "BRSR/CSRD carbon-aware routing: tracks gCO2e per request, enforces org-level budgets, and prefers low-carbon models when budgets are exceeded."
+	Description = "Carbon emission estimates and model-selection helpers: estimates gCO2e per request from an in-memory factor library and prefers lower-carbon models when estimated usage would exceed an in-memory budget. Estimates only — not a verified emissions inventory and not a compliance capability."
 )
 
 // ResidencyRule mirrors policy.ResidencyRule.
@@ -245,7 +247,37 @@ func (p *Pack) preferLowCarbon(currentModel string) string {
 	return best
 }
 
-// Report implements verticals.Vertical — generates a BRSR/CSRD carbon report.
+// reportEnvelope is the fixed field set of Report. Encoding it as JSON keeps
+// the echoed caller strings inside their own members, so they can neither
+// add nor reshape top-level fields (docs/verticals/carbon.md).
+type reportEnvelope struct {
+	Vertical   string      `json:"vertical"`
+	OrgID      string      `json:"org_id"`
+	From       string      `json:"from"`
+	Until      string      `json:"until"`
+	TotalGrams reportGrams `json:"total_gco2e_grams"`
+	Status     string      `json:"status"`
+	Data       string      `json:"data"`
+}
+
+// reportGrams is the report total. The report publishes it as a fixed
+// four-decimal number; a plain JSON float would widen it to every decimal
+// place the in-memory estimate happens to carry.
+type reportGrams float64
+
+// MarshalJSON writes the four-decimal form and refuses a nonfinite total
+// instead of emitting an invalid JSON token.
+func (g reportGrams) MarshalJSON() ([]byte, error) {
+	if math.IsNaN(float64(g)) || math.IsInf(float64(g), 0) {
+		return nil, fmt.Errorf("carbon report total is not finite: %v", float64(g))
+	}
+	return []byte(strconv.FormatFloat(float64(g), 'f', 4, 64)), nil
+}
+
+// Report implements verticals.Vertical — returns the current in-memory carbon
+// estimate totals, not an audited, date-filtered request history: the date
+// arguments are echoed and never select usage, and no field is a compliance
+// claim (docs/verticals/carbon.md).
 func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -258,10 +290,15 @@ func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode 
 		}
 	}
 
-	return []byte(fmt.Sprintf(
-		`{"vertical":"carbon","org_id":"%s","from":"%s","until":"%s","total_gco2e_grams":%.4f,"budget_limit_grams":%.2f,"compliance":"brsr_csrd"}`,
-		orgID, from, until, totalGrams, 1000.0,
-	)), nil
+	return json.Marshal(reportEnvelope{
+		Vertical:   "carbon",
+		OrgID:      orgID,
+		From:       from,
+		Until:      until,
+		TotalGrams: reportGrams(totalGrams),
+		Status:     "experimental",
+		Data:       "in_memory_estimates",
+	})
 }
 
 // Ensure Pack implements verticals.Vertical at compile time.

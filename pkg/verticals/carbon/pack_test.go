@@ -2,9 +2,15 @@ package carbon
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
@@ -134,5 +140,153 @@ func TestCarbonPreferLowCarbon(t *testing.T) {
 		if factor.GramsPer1M >= 35.0 { // should be < 70% of 50 = 35
 			t.Errorf("best model %s has %.2fg, expected < 35g", best, factor.GramsPer1M)
 		}
+	}
+}
+
+// TestCarbonDescription_NoComplianceOrEnforcementClaim pins the pack copy to
+// the documented library status (docs/verticals/carbon.md).
+func TestCarbonDescription_NoComplianceOrEnforcementClaim(t *testing.T) {
+	lower := strings.ToLower(Description)
+	for _, banned := range []string{"brsr", "csrd", "enforc"} {
+		if strings.Contains(lower, banned) {
+			t.Errorf("pack description must not mention %q: %q", banned, Description)
+		}
+	}
+	if !strings.Contains(lower, "estimat") {
+		t.Errorf("pack description must state estimates: %q", Description)
+	}
+	if !strings.Contains(lower, "in-memory") {
+		t.Errorf("pack description must state the in-memory library: %q", Description)
+	}
+	if !strings.Contains(lower, "not a verified emissions inventory") {
+		t.Errorf("pack description must deny being a verified emissions inventory: %q", Description)
+	}
+}
+
+// decodeReport parses a report and fails unless it carries exactly the
+// permitted fields, so no compliance or budget member can reappear.
+func decodeReport(t *testing.T, report []byte) map[string]any {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(report, &fields); err != nil {
+		t.Fatalf("report does not round-trip as JSON: %v\nreport: %s", err, report)
+	}
+	want := []string{"data", "from", "org_id", "status", "total_gco2e_grams", "until", "vertical"}
+	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
+		t.Fatalf("report fields = %v, want exactly %v", got, want)
+	}
+	return fields
+}
+
+// TestCarbonReport_EncodedEnvelopeRoundTrip decodes the report with a
+// standard JSON parser: the caller's labels stay values, never syntax.
+func TestCarbonReport_EncodedEnvelopeRoundTrip(t *testing.T) {
+	p := New()
+	// Hand-summed usage: 12.5 + 7.25 = 19.75 grams.
+	p.budgets["org-a"] = Budget{LimitGrams: 1000, UsedGrams: 12.5}
+	p.budgets["org-b"] = Budget{LimitGrams: 1000, UsedGrams: 7.25}
+
+	cases := []struct {
+		name      string
+		orgID     string
+		from      string
+		until     string
+		wantTotal float64
+	}{
+		{"aggregate caller sums every stored budget", "all", "2026-01-01", "2026-12-31", 19.75},
+		{"empty caller id sums every stored budget", "", "2026-01-01", "2026-12-31", 19.75},
+		// A named org is echoed; only the aggregate callers sum the budgets.
+		{"quoted labels", `research "west"`, `2026 "Q1"\start`, `2026 "Q4"/end`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := p.Report(context.Background(), tc.orgID, tc.from, tc.until, "saas")
+			if err != nil {
+				t.Fatalf("report error: %v", err)
+			}
+			fields := decodeReport(t, report)
+			for key, want := range map[string]any{
+				"vertical": "carbon", "org_id": tc.orgID, "from": tc.from, "until": tc.until,
+				"total_gco2e_grams": tc.wantTotal, "status": "experimental", "data": "in_memory_estimates",
+			} {
+				if fields[key] != want {
+					t.Errorf("%s = %#v, want %#v", key, fields[key], want)
+				}
+			}
+		})
+	}
+}
+
+// TestCarbonReport_TotalKeepsFourDecimals pins the precision the report
+// publishes: the total is always exactly four decimal places, whatever
+// width the in-memory float carries.
+func TestCarbonReport_TotalKeepsFourDecimals(t *testing.T) {
+	cases := []struct {
+		name  string
+		usage float64
+		want  string
+	}{
+		{"six decimal places", 0.123456, "0.1235"},
+		// 1/32 is exactly representable, a true halfway case that
+		// four-decimal rounding resolves to even.
+		{"exact halfway case", 0.03125, "0.0312"},
+		{"trailing zeros kept", 19.75, "19.7500"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New()
+			p.budgets["org-fine"] = Budget{LimitGrams: 1000, UsedGrams: tc.usage}
+
+			report, err := p.Report(context.Background(), "all", "2026-01-01", "2026-01-31", "saas")
+			if err != nil {
+				t.Fatalf("report error: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(report, &fields); err != nil {
+				t.Fatalf("report does not round-trip as JSON: %v\nreport: %s", err, report)
+			}
+			if got := string(fields["total_gco2e_grams"]); got != tc.want {
+				t.Errorf("total_gco2e_grams = %s, want the four-decimal number %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCarbonReport_RefusesNonFiniteTotal pins that a nonfinite computed
+// total is an error with no report, rather than an invalid JSON token, and
+// that the rejected call leaves the budgets untouched.
+func TestCarbonReport_RefusesNonFiniteTotal(t *testing.T) {
+	cases := []struct {
+		name    string
+		budgets map[string]Budget
+	}{
+		{"NaN usage", map[string]Budget{"org-bad": {LimitGrams: 1000, UsedGrams: math.NaN()}}},
+		{"positive infinite usage", map[string]Budget{"org-bad": {LimitGrams: 1000, UsedGrams: math.Inf(1)}}},
+		{"negative infinite usage", map[string]Budget{"org-bad": {LimitGrams: 1000, UsedGrams: math.Inf(-1)}}},
+		// Each addend is finite; only their sum overflows.
+		{"finite addends whose sum overflows", map[string]Budget{
+			"org-a": {LimitGrams: 1000, UsedGrams: math.MaxFloat64},
+			"org-b": {LimitGrams: 1000, UsedGrams: math.MaxFloat64},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New()
+			maps.Copy(p.budgets, tc.budgets)
+			before := maps.Clone(p.budgets)
+
+			report, err := p.Report(context.Background(), "all", "2026-01-01", "2026-01-31", "saas")
+			if err == nil {
+				t.Fatalf("budgets %v produced the report %s, want an error", tc.budgets, report)
+			}
+			if report != nil {
+				t.Errorf("rejected report = %s, want nil", report)
+			}
+			// NaN never compares equal to itself, so the unchanged check must
+			// equate NaN with NaN or the NaN case would always look changed.
+			if !cmp.Equal(before, p.budgets, cmpopts.EquateNaNs()) {
+				t.Errorf("rejected report changed the budgets: %s", cmp.Diff(before, p.budgets, cmpopts.EquateNaNs()))
+			}
+		})
 	}
 }
