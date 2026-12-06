@@ -174,6 +174,13 @@ func TestSniff_MalformedBraceLineBeforeJSONL(t *testing.T) {
 	}
 }
 
+func TestSniff_ErrorImmediatelyAfterHeader(t *testing.T) {
+	want := errors.New("post-header read failed")
+	r := iotest.OneByteReader(io.MultiReader(strings.NewReader("model,notes\n"), iotest.ErrReader(want)))
+	_, _, err := IngestReader(t.Context(), r, "", IngestOptions{})
+	require.ErrorIs(t, err, want)
+}
+
 // assertSniffedAccounting checks the ingestion result against the hand count:
 // the prompt tokens in input order, the skipped lines, no raw prompt text and
 // the whole-file provider on every record.

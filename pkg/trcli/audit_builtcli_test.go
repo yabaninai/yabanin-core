@@ -361,8 +361,9 @@ func TestAuditBuiltBinary_SameBytesEveryTransport(t *testing.T) {
 func TestAuditBuiltBinary_RecordCapOnOpenPipe(t *testing.T) {
 	dir := buildAuditBinary(t)
 	for name, input := range map[string]string{
-		"JSONL": `{"model":"gpt-4o"}` + "\n",
-		"CSV": "model,tokens_in\ngpt-4o,10\n",
+		"JSONL":     `{"model":"gpt-4o"}` + "\n",
+		"CSV":       "model,tokens_in\ngpt-4o,10\n",
+		"brace CSV": "{annotation},model,tokens_in\n{literal},gpt-4o,10\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, w, err := os.Pipe()
@@ -382,6 +383,27 @@ func TestAuditBuiltBinary_RecordCapOnOpenPipe(t *testing.T) {
 			require.NoError(t, json.Unmarshal(out, &rep))
 			require.Equal(t, 1, rep.S5.Parsed)
 			require.Zero(t, rep.S5.Skipped)
+		})
+	}
+}
+
+func TestAuditBuiltBinary_AmbiguousHeaderControls(t *testing.T) {
+	dir := buildAuditBinary(t)
+	for name, tc := range map[string]struct {
+		input           string
+		parsed, skipped int
+	}{
+		"malformed JSONL":                    {"{annotation},model,notes\n{\"bad\":\n{\"model\":\"gpt-4o\"}\n", 1, 2},
+		"brace CSV":                          {"{annotation},model,notes\n{literal},gpt-4o,note\n", 1, 0},
+		"ambiguous empty object chooses CSV": {"model,notes\n{},note\n", 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, stderr, err := runAuditScenario(t, dir, auditStdinExact, tc.input, nil)
+			require.NoError(t, err, "%s", stderr)
+			var rep audit.AuditReport
+			require.NoError(t, json.Unmarshal([]byte(out), &rep))
+			require.Equal(t, tc.parsed, rep.S5.Parsed)
+			require.Equal(t, tc.skipped, rep.S5.Skipped)
 		})
 	}
 }

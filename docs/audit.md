@@ -103,9 +103,12 @@ Leading whitespace-only lines do not count as records or as a CSV header.
   quoted field spanning lines. Only the first 64 KiB are available to recognize
   a quoted header; use a `.csv` extension to avoid this limit.
 - A single-line header can also be a stray line in a JSONL export. If the next
-  nonblank line is a complete JSON object with at least one member, it selects
-  JSONL and the header-like line counts as skipped. Otherwise the header selects
-  CSV; braces in a CSV field do not by themselves switch the parser.
+  nonblank line starts with `{` followed by optional whitespace and `"`, it
+  selects JSONL, even if malformed; the header-like line counts as skipped.
+  Otherwise it selects CSV, without reading further rows for detection. A brace
+  alone, including `{}`, is ambiguous and selects CSV. Some JSONL and CSV
+  prefixes are indistinguishable: use a `.jsonl` or `.csv` file extension to
+  declare the intended parser instead of relying on detection.
 - Without a recognized header, a leading `{` on any of the first 64 nonblank
   lines in the sniff window selects JSONL. This is a prefix signal, not JSON
   validation: malformed nonblank lines count as skipped. Without that signal,
