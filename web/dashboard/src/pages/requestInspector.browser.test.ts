@@ -31,7 +31,40 @@ const GRANT_ISSUE = 'POST /api/root/payload-grants'
 const GRANT_URL = '**/api/root/payload-grants'
 const SCOPED_READ = 'GET /api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17'
 const SCOPED_URL = '**/api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17'
-const TOKEN = 'a3f1e2d3c4b5a6978'.repeat(4)
+const TOKEN = 'a3f1e2d3c4b5a697'.repeat(4)
+const decision = (policy: string, org = 'A') => ({
+  id: policy, org_id: org, request_id: 'r1', policy_id: policy, policy_version: 3,
+  mode: 'enforce', verdict: 'deny', findings: [], findings_valid: true,
+  duration_ms: 1, created_at: '2026-12-02T10:00:00Z',
+})
+const decisionPage = (rows: object[]) => ({ data: rows, pagination: { total: rows.length, total_pages: 1, page: 1 } })
+function barrier() {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, release }
+}
+async function observeResponseBodies(page: Page) {
+  await page.addInitScript(() => {
+    const bodies: string[] = []
+    Object.assign(window, { inspectorBodies: bodies })
+    const text = Response.prototype.text
+    const json = Response.prototype.json
+    Response.prototype.text = async function () {
+      const value = await text.call(this)
+      bodies.push(value)
+      return value
+    }
+    Response.prototype.json = async function () {
+      const value: unknown = await json.call(this)
+      bodies.push(JSON.stringify(value))
+      return value
+    }
+  })
+}
+async function settleBody(page: Page, canary: string) {
+  await page.waitForFunction(value => (window as unknown as { inspectorBodies: string[] }).inspectorBodies.some(body => body.includes(value)), canary)
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+}
 let browser: Browser
 let script: string
 
@@ -111,7 +144,10 @@ async function disclose(page: Page, row: object): Promise<string[]> {
   await prepareInspector(page, true)
   await allowCsrf(page)
   await page.route(GRANT_URL, route => route.fulfill(grantIssued(TOKEN)))
-  await page.route(SCOPED_URL, route => route.fulfill({ json: row }))
+  await page.route(SCOPED_URL, route => {
+    assert.equal(route.request().headers()['x-request-payload-grant'], TOKEN)
+    return route.fulfill({ json: row })
+  })
   await openInspector(page)
   await page.getByTestId('request-exchange').getByRole('button').click()
   return calls
@@ -133,7 +169,7 @@ const bareRow = {
 // Each refusal as the admin API answers it, over a row with no processed snapshot.
 const REFUSALS = [
   { name: 'shared request id (409)', issue: { status: 409, json: { error: AMBIGUOUS } }, copy: AMBIGUOUS_COPY, reads: [META_READ, GRANT_ISSUE] },
-  { name: 'disabled retention (403)', issue: grantIssued('fixture-grant'), copy: RETENTION_COPY, reads: [META_READ, GRANT_ISSUE, SCOPED_READ] },
+  { name: 'disabled retention (403)', issue: grantIssued(TOKEN), copy: RETENTION_COPY, reads: [META_READ, GRANT_ISSUE, SCOPED_READ] },
 ]
 
 describe('request inspector in real Chromium over a mocked admin API', () => {
@@ -142,6 +178,163 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     browser = await chromium.launch()
   })
   after(async () => { await browser?.close() })
+
+  test('late sibling and organization decisions and details cannot replace the current selection', { timeout: 15000 }, async t => {
+    const page = await browser.newPage()
+    const first = barrier(), second = barrier(), firstSeen = barrier(), secondSeen = barrier()
+    const firstDetail = barrier(), secondDetail = barrier(), firstDetailSeen = barrier(), secondDetailSeen = barrier()
+    t.after(async () => { first.release(); second.release(); firstDetail.release(); secondDetail.release(); await page.close() })
+    await observeResponseBodies(page)
+    await prepareInspector(page, true)
+    const calls: string[] = []
+    page.on('request', request => {
+      const u = new URL(request.url())
+      if (u.pathname.endsWith('/requests/r1') || u.pathname.endsWith('/policy-decisions')) {
+        calls.push(`${request.method()} ${u.pathname}${u.search}`)
+      }
+    })
+    let aDecisions = 0
+    await page.route('**/api/organizations/A/policy-decisions?*', async route => {
+      const n = ++aDecisions
+      if (n === 1) { firstSeen.release(); await first.promise }
+      if (n === 3) { secondSeen.release(); await second.promise }
+      const policy = ['old-sibling-decision', 'current-sibling-decision', 'old-org-decision'][n - 1]
+      await route.fulfill({ json: decisionPage([decision(policy)]) })
+    })
+    await page.route('**/api/organizations/B/policy-decisions?*', route => route.fulfill({
+      json: decisionPage([decision('current-org-decision', 'B')]),
+    }))
+    await page.route('**/api/organizations/A/requests/r1?row_key=17', async route => {
+      firstDetailSeen.release(); await firstDetail.promise
+      await route.fulfill({ json: { ...detail, model_used: 'old-sibling-model' } })
+    })
+    await page.route('**/api/organizations/A/requests/r1?row_key=18', async route => {
+      await route.fulfill({ json: { ...detail, model_used: 'current-sibling-model' } })
+    })
+    await page.route('**/api/organizations/A/requests/r1?row_key=19', async route => {
+      secondDetailSeen.release(); await secondDetail.promise
+      await route.fulfill({ json: { ...detail, model_used: 'old-org-model' } })
+    })
+    await page.route('**/api/organizations/B/requests/r1?row_key=19', route => route.fulfill({
+      json: { ...detail, org_id: 'B', model_used: 'current-org-model' },
+    }))
+    await openInspector(page)
+    await Promise.all([firstSeen.promise, firstDetailSeen.promise])
+    await expect(page.getByTestId('inspector-decisions-loading')).toBeVisible()
+    await page.evaluate(() => { location.hash = '#requests-explorer?org=A&inspect=request:r1&row_key=18' })
+    const drawer = page.getByRole('dialog')
+    const preview = page.getByTestId('inspector-policy-decisions')
+    await expect(drawer).toContainText('current-sibling-model')
+    await expect(preview).toContainText('current-sibling-decision @v3')
+    first.release(); firstDetail.release()
+    await Promise.all([settleBody(page, 'old-sibling-decision'), settleBody(page, 'old-sibling-model')])
+    await expect(drawer).toContainText('current-sibling-model')
+    await expect(preview).toContainText('current-sibling-decision @v3')
+    await expect(drawer).not.toContainText('old-sibling-model')
+    await expect(preview).not.toContainText('old-sibling-decision')
+    await page.evaluate(() => { location.hash = '#requests-explorer?org=A&inspect=request:r1&row_key=19' })
+    await Promise.all([secondSeen.promise, secondDetailSeen.promise])
+    await expect(page.getByTestId('inspector-decisions-loading')).toBeVisible()
+    await expect(drawer).not.toContainText('current-sibling-model')
+    await page.evaluate(() => { location.hash = '#requests-explorer?org=B&inspect=request:r1&row_key=19' })
+    await expect(drawer).toContainText('current-org-model')
+    await expect(preview).toContainText('current-org-decision @v3')
+    second.release(); secondDetail.release()
+    await Promise.all([settleBody(page, 'old-org-decision'), settleBody(page, 'old-org-model')])
+    await expect(drawer).toContainText('current-org-model')
+    await expect(preview).toContainText('current-org-decision @v3')
+    await expect(drawer).not.toContainText('old-org-model')
+    await expect(preview).not.toContainText('old-org-decision')
+    assert.deepEqual(calls.filter(c => c.includes('/requests/r1')), [
+      META_READ, 'GET /api/organizations/A/requests/r1?row_key=18',
+      'GET /api/organizations/A/requests/r1?row_key=19', 'GET /api/organizations/B/requests/r1?row_key=19',
+    ])
+    const decisionQuery = '?page=1&page_size=50&entity=decisions&request_id=r1'
+    assert.deepEqual(calls.filter(c => c.includes('/policy-decisions?')), [
+      ...Array(3).fill(`GET /api/organizations/A/policy-decisions${decisionQuery}`),
+      `GET /api/organizations/B/policy-decisions${decisionQuery}`,
+    ])
+  })
+
+  test('missing detail still shows correlated decisions, failure and retry with bounded preview', { timeout: 15000 }, async t => {
+    const page = await browser.newPage()
+    const retry = barrier(), retrySeen = barrier()
+    t.after(async () => { retry.release(); await page.close() })
+    await page.route(`${origin}/`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Inspector</title>' }))
+    await page.route('**/api/**', route => route.fulfill({ status: 418, json: { error: 'unexpected route' } }))
+    await page.route('**/api/me', route => route.fulfill({ json: { id: 'tester', is_root: true } }))
+    const detailCalls = recordPayloadCalls(page)
+    await page.route('**/api/organizations/A/requests/r1?row_key=17', route => route.fulfill({ status: 404, json: {} }))
+    const calls: string[] = []
+    await page.route('**/api/organizations/A/policy-decisions?*', async route => {
+      const u = new URL(route.request().url())
+      calls.push(`${route.request().method()} ${u.pathname}${u.search}`)
+      if (calls.length === 1) { await route.fulfill({ status: 503, json: {} }); return }
+      retrySeen.release(); await retry.promise
+      const rows = [decision('applied'), { ...decision('shadow'), mode: 'shadow', verdict: 'allow', findings_valid: false },
+        decision('third'), decision('fourth'), decision('fifth'), decision('hidden-sixth')]
+      await route.fulfill({ json: decisionPage(rows) })
+    })
+    await openInspector(page)
+    const drawer = page.getByRole('dialog')
+    const preview = page.getByTestId('inspector-policy-decisions')
+    await expect(drawer).toContainText('Request not found in the log')
+    await expect(preview).toContainText('These evaluations match the request ID, not a specific request-log row.')
+    await expect(preview).toContainText('Failed to load the policy decisions for this request.')
+    await preview.getByRole('button', { name: 'Retry' }).click()
+    await retrySeen.promise
+    await expect(page.getByTestId('inspector-decisions-loading')).toBeVisible()
+    await expect(preview).not.toContainText('applied @v3')
+    retry.release()
+    await expect(preview.getByTestId('inspector-decision-row')).toHaveCount(5)
+    await expect(preview).toContainText('applied @v3')
+    await expect(preview).toContainText('Applied action: deny')
+    await expect(preview).toContainText('Shadow finding (would-have, not applied): allow')
+    await expect(preview).toContainText('Detector detail unreadable (legacy record) — the verdict above still stands.')
+    await expect(preview).toContainText('More evaluations exist in the decision log.')
+    await expect(preview).not.toContainText('hidden-sixth')
+    await expect(preview.getByTestId('inspector-decisions-open-log')).toHaveAttribute('href', '#policy-decisions?org=A&request=r1')
+    assert.deepEqual(calls, Array(2).fill('GET /api/organizations/A/policy-decisions?page=1&page_size=50&entity=decisions&request_id=r1'))
+    assert.deepEqual(detailCalls, [META_READ])
+    await expect(drawer).toContainText('Request not found in the log')
+    await expect(drawer).not.toContainText('served answer')
+    await expect(drawer.getByTestId('request-exchange')).toHaveCount(0)
+  })
+
+  test('clicking a physical sibling binds the detail and raw record, and privacy removes it', { timeout: 15000 }, async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await prepareInspector(page, true)
+    const rows = [
+      { ...detail, row_key: '17', model_used: 'list-first', cost_usd: 0 },
+      { ...detail, row_key: '18', model_used: 'list-second', cost_usd: 0 },
+    ]
+    await page.route('**/api/organizations/A/requests?*', route => route.fulfill({ json: decisionPage(rows) }))
+    const calls = recordPayloadCalls(page)
+    await page.route('**/api/organizations/A/requests/r1?row_key=18', route => route.fulfill({
+      json: { ...detail, model_used: 'selected-physical-model', response: { marker: 'selected-raw-marker' } },
+    }))
+    await page.goto(`${origin}/#requests-explorer?org=A`)
+    await page.addScriptTag({ content: script })
+    await page.getByRole('row').filter({ hasText: 'list-second' }).click()
+    const drawer = page.getByRole('dialog')
+    await expect(drawer).toContainText('selected-physical-model')
+    await expect(drawer).not.toContainText('list-first')
+    await expect(page).toHaveURL(/row_key=18/)
+    const raw = drawer.locator('details').filter({ hasText: 'Raw record JSON' })
+    await raw.locator('summary').click()
+    await expect(raw.locator('pre')).toBeVisible()
+    await expect(raw.locator('pre')).toContainText('selected-raw-marker')
+    assert.deepEqual(calls, ['GET /api/organizations/A/requests/r1?row_key=18'])
+    await expect(drawer.getByTestId('request-exchange')).toBeVisible()
+    await page.getByRole('checkbox', { name: /privacy/i }).check()
+    await expect(raw).toHaveCount(0)
+    await expect(drawer).not.toContainText('selected-raw-marker')
+    await expect(drawer.getByTestId('request-exchange')).toHaveCount(0)
+    const actualModel = drawer.locator('dt', { hasText: 'Model (actual)' }).locator('xpath=..')
+    await expect(actualModel).toContainText('selected-physical-model')
+    await expect(actualModel).not.toContainText('list-first')
+  })
 
   test('root disclosure reads the selected row only after a grant, and close discards it', async t => {
     const page = await browser.newPage()
@@ -154,7 +347,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await page.route('**/api/root/payload-grants', route => {
       log.push(route.request().method())
       grantBody = route.request().postDataJSON()
-      return route.fulfill({ json: { payload_grant: 'fixture-grant' } })
+      return route.fulfill(grantIssued(TOKEN))
     })
     await page.route('**/api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17', route => {
       log.push(route.request().method())
@@ -177,7 +370,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await expect(exchange.locator('dl')).toHaveCount(0)
     assert.deepEqual(log, ['POST', 'GET'])
     assert.deepEqual(grantBody, { org_id: 'A', request_id: 'r1', scope: 'payload.read_originals', ttl_seconds: 60 })
-    assert.equal(grantHeader, 'fixture-grant')
+    assert.equal(grantHeader, TOKEN)
     await page.getByRole('checkbox', { name: /privacy/i }).check()
     await expect(exchange).toHaveCount(0)
   })
@@ -191,9 +384,12 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     }))
     await allowCsrf(page)
     await page.route(GRANT_URL, route => route.fulfill(grantIssued(TOKEN)))
-    await page.route(SCOPED_URL, route => route.fulfill({ contentType: 'application/json',
-      body: `${JSON.stringify(detail).slice(0, -1)},"upstream_request":[18446744073709551615,-9223372036854775808],"upstream_response":{"id":18446744073709551615}}`,
-    }))
+    await page.route(SCOPED_URL, route => {
+      assert.equal(route.request().headers()['x-request-payload-grant'], TOKEN)
+      return route.fulfill({ contentType: 'application/json',
+        body: `${JSON.stringify(detail).slice(0, -1)},"upstream_request":[18446744073709551615,-9223372036854775808],"upstream_response":{"id":18446744073709551615}}`,
+      })
+    })
     await openInspector(page)
     const dialog = page.getByRole('dialog')
     await expect(dialog).toContainText('18446744073709551615')
@@ -266,7 +462,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     t.after(() => page.close())
     await prepareInspector(page, true)
     const calls = recordPayloadCalls(page)
-    const token = `fixture-${'0f1e2d3c4b5a6978'.repeat(3)}`
+    const token = TOKEN
     const consoleText: string[] = []
     page.on('console', message => consoleText.push(message.text()))
     await allowCsrf(page)
@@ -282,7 +478,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     const notice = exchange.getByRole('alert')
     await expect(notice).toHaveText(RETENTION_COPY)
     await expect(exchange).not.toContainText('API error')
-    // The grant went only into the redemption header; one attempt, no retry.
+    // The failed redemption does not consume the grant on that attempt.
     assert.equal(sentHeader, token)
     assert.deepEqual(calls, [META_READ, GRANT_ISSUE, SCOPED_READ])
     await expect(exchange.locator('dl')).toHaveCount(0)
@@ -308,6 +504,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
       await allowCsrf(page)
       await page.route('**/api/root/payload-grants', route => route.fulfill(refusal.issue))
       await page.route('**/api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17', route => {
+        assert.equal(route.request().headers()['x-request-payload-grant'], TOKEN)
         return route.fulfill({ status: 403, json: { error: RETENTION_DISABLED } })
       })
       await openInspector(page)
@@ -339,9 +536,10 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     let carriers = 1
     await page.route('**/api/root/payload-grants', route => {
       if (carriers > 1) return route.fulfill({ status: 409, json: { error: AMBIGUOUS } })
-      return route.fulfill(grantIssued('fixture-grant'))
+      return route.fulfill(grantIssued(TOKEN))
     })
     await page.route('**/api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17', route => {
+      assert.equal(route.request().headers()['x-request-payload-grant'], TOKEN)
       return route.fulfill({ json: { ...detail, upstream_request: original, upstream_response: 'raw response' } })
     })
     await openInspector(page)
