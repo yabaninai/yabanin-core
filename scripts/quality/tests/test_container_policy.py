@@ -37,6 +37,39 @@ class PolicyFixture(unittest.TestCase):
 
 
 class DockerfileTests(PolicyFixture):
+    def test_signed_uid_not_group_determines_root(self):
+        self.assertEqual(self.docker("FROM scratch\nUSER +001:0"), [])
+        for user in ("+0", "-0:0", "+000:app", "-000"):
+            with self.subTest(user=user):
+                self.assertEqual(self.docker("FROM scratch\nUSER " + user),
+                                 [f"{self.root}/Dockerfile: no non-root USER declared"])
+
+    def test_numeric_copy_source_is_not_a_base_stage(self):
+        builder = "FROM lib:3 AS builder\nUSER 1001\n"
+        self.assertEqual(self.docker(builder + "FROM builder\nCOPY --from=0 /a /b"), [])
+        self.assertEqual(self.docker(builder + "FROM 0"), [f"{self.root}/Dockerfile:3 image not pinned (0)",
+                                                           f"{self.root}/Dockerfile: no non-root USER declared"])
+        self.assertEqual(self.docker(builder + "FROM builder\nCOPY --from=2 /a /b"),
+                         [f"{self.root}/Dockerfile:4 image not pinned (2)"])
+        with self.assertRaisesRegex(ValueError, "^invalid FROM instruction$"):
+            self.docker("FROM scratch AS 0\nUSER app\nFROM 0")
+
+    def test_heredoc_operator_must_be_unquoted(self):
+        base = "FROM scratch\nUSER app\n"
+        self.assertEqual(self.docker(base + '''RUN printf '%s' 'left<<right' "<<EOF"'''), [])
+        with self.assertRaisesRegex(ValueError, "^unsupported Dockerfile heredoc$"):
+            self.docker(base + "RUN cat <<'EOF'\nbody\nEOF")
+
+    def test_directives_stop_at_first_comment_blank_or_instruction(self):
+        for prefix in ("FROM scratch\n", "# ordinary comment\n", "\n"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.docker(prefix + "# escape=`\n# syntax=custom/frontend\nFROM scratch\nUSER app"), [])
+        self.assertEqual(self.docker("# syntax=docker/dockerfile:1\n# escape=\\\nFROM scratch\nUSER app"), [])
+        with self.assertRaisesRegex(ValueError, "^line 2: unsupported Dockerfile escape directive$"):
+            self.docker("# syntax=docker/dockerfile:1\n# escape=`\nFROM scratch\nUSER app")
+        with self.assertRaisesRegex(ValueError, "^line 1: unsupported Dockerfile syntax directive$"):
+            self.docker("# syntax=custom/frontend\nFROM scratch\nUSER app")
+
     def test_stage_inheritance_and_literal_image_pins(self):
         text = (f"FROM --platform=linux/amd64 registry:5000/lib@{DIGEST} AS base\n"
                 "uSeR\t1001:0\nfrom base AS runtime\n"
@@ -91,6 +124,44 @@ class DockerfileTests(PolicyFixture):
 
 
 class ComposeTests(PolicyFixture):
+    def test_build_exception_requires_usable_declaration(self):
+        template = ("services:\n  consumer: {image: local:latest}\n"
+                    "  producer:\n    image: local:latest\n    build: ")
+        for build in (".", "'null'", "{context: ., args: {N: 1}}", "{dockerfile: Dockerfile.dev}"):
+            with self.subTest(build=build):
+                self.assertEqual(self.compose(template + build), [])
+        for build in ("NULL", "Null", "~", "", "'  '", "false", "123", "[]", "{}", "{context: []}",
+                      "{context: NULL}", "{context: true}", "{dockerfile: []}", "{context: ., args: 1}", "{typo: .}"):
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, "^expected build context or mapping$"):
+                self.compose(template + build)
+
+    def test_build_only_is_distinct_from_explicit_null_image(self):
+        self.assertEqual(self.compose("services: {app: {build: .}}"), [])
+        with self.assertRaisesRegex(ValueError, "^expected image string$"):
+            self.compose("services: {app: {build: ., image: null}}")
+
+    def test_literal_port_defaults_in_both_syntaxes(self):
+        service = "services:\n  app:\n    image: lib:1\n    ports:\n      - "
+        for pattern in ("'%s:80'", "{target: 80, published: '%s'}"):
+            for value in ("${HOST_PORT:-8080}", "${HOST_PORT-8080}"):
+                with self.subTest(pattern=pattern, value=value):
+                    self.assertEqual(self.compose(service + pattern % value), [])
+            for value in ("${HOST_PORT:-0}", "${HOST_PORT-0}", "${HOST_PORT-}", "$${HOST_PORT:-8080}", "${HOST_PORT}"):
+                with self.subTest(pattern=pattern, value=value):
+                    self.assertEqual(self.compose(service + pattern % value),
+                                     [f"{self.root}/docker-compose.yml:services.app.ports "
+                                      "port published without an explicit host bind"])
+
+    def test_literal_dollar_does_not_start_an_interpolation(self):
+        service = "services:\n  app:\n    image: lib:1\n    environment:\n      API_KEY: "
+        for value in ("$abcdefghijklmnop", "${DEPLOY_KEY:?required}", "$$abcdefghijklmno"):
+            with self.subTest(value=value):
+                self.assertEqual(self.compose(service + value), [])
+        for value in ("$$abcdefghijklmnop", "${DEPLOY_KEY:-$$abcdefghijklmnop}", "$${abcdefghijklmnop}"):
+            with self.subTest(value=value):
+                self.assertEqual(self.compose(service + value),
+                                 [f"{self.root}/docker-compose.yml:services.app.environment inline secret-shaped value"])
+
     def test_local_outputs_in_either_order_and_header_retags(self):
         text = ("# policy-local-images: other, mirror\nservices:\n"
                 "    first: {image: 'one:latest', build: .}\n"
@@ -160,6 +231,36 @@ class ComposeTests(PolicyFixture):
 
 
 class PolicyCliTests(PolicyFixture):
+    def test_links_are_rejected_even_with_a_regular_artifact(self):
+        good = self.write("scan/Dockerfile", "FROM scratch\nUSER app")
+        root = good.parent
+        self.assertEqual(self.cli("--root", root), (0, PASS, ""))
+        path = root / "Dockerfile.other"
+        path.symlink_to("../outside")
+        for content in ("FROM scratch\nUSER app", "FROM lib:latest\nUSER root"):
+            self.write("outside", content)
+            with self.subTest(content=content):
+                self.assertEqual(self.cli("--root", root), (2, "", f"scanner error: {path}: input is a symlink\n"))
+        path.unlink()
+        self.write("sibling/Dockerfile", "FROM lib:latest\nUSER root")
+        (root / "other").symlink_to("../sibling", target_is_directory=True)
+        self.assertEqual(self.cli("--root", root), (2, "", f"scanner error: {root}: directory is a symlink: other\n"))
+        alias = root / "other"
+        self.assertEqual(self.cli("--root", alias), (2, "", f"scanner error: {alias}: scan root traverses a symlink\n"))
+
+    def test_include_and_extends_cannot_hide_unscanned_service_fields(self):
+        self.write("other.yml", "services: {base: {image: lib:latest, ports: [80]}}")
+        safe = "services: {app: {image: lib:1}}"
+        path = self.write("docker-compose.yml", "x-template: {extends: base, include: other.yml}\n" + safe)
+        self.assertEqual(self.cli("--root", self.root), (0, PASS, ""))
+        for text, error in (("include: [other.yml]\n" + safe, "unsupported Compose include"),
+                            ("services: {app: {image: lib:1, extends: {file: other.yml, service: base}}}",
+                             "unsupported Compose extends"),
+                            ("services: {app: {extends: base}, base: {image: lib:1}}", "unsupported Compose extends")):
+            self.write("docker-compose.yml", text)
+            with self.subTest(text=text):
+                self.assertEqual(self.cli("--root", self.root), (2, "", f"scanner error: {path}: {error}\n"))
+
     def test_default_root_real_artifacts(self):
         self.assertEqual(self.cli(), (0, PASS, ""))
 
@@ -199,7 +300,7 @@ class PolicyCliTests(PolicyFixture):
         path = self.root / "Dockerfile"
         missing = self.root / "missing"
         path.symlink_to(missing)
-        self.assertEqual(self.cli("--root", self.root), (2, "", f"scanner error: {path}: input is not a regular file\n"))
+        self.assertEqual(self.cli("--root", self.root), (2, "", f"scanner error: {path}: input is a symlink\n"))
         self.assertEqual(self.cli("--root", missing),
                          (2, "", f"scanner error: {missing}: [Errno 2] No such file or directory: '{missing}'\n"))
 
