@@ -22,6 +22,7 @@ import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import { formatDate, uiLocale } from '../i18n/format'
 import { YQL_FIELDS, type YqlFieldMeta } from '../lib/queryLang'
 import { ANALYTICS_QUESTIONS, type AnalyticsQuestion } from '../lib/boards'
+import { analyticsResultDrillYql } from '../lib/analyticsDrill'
 import { summarizeQuery, summarySlug } from '../lib/analyticsSummary'
 import { readGlobalScope, useGlobalScope } from '../lib/globalScope'
 import { explorerLink } from '../lib/explorerLink'
@@ -569,7 +570,7 @@ export function AnalyticsExplorerPage() {
   // explorer reproduces this screen's exact cut.
   const drillPoint = (click: { seriesKey: string; x: string }) => {
     if (!result) return
-    openRequests(pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart))
+    openRequests(analyticsResultDrillYql(result, params.filter, pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart)))
   }
   function openRequests(yql: string | null) {
     if (yql === null) return
@@ -767,10 +768,10 @@ export function AnalyticsExplorerPage() {
               hiddenColumnIds={prefs.hiddenColumnIds}
               density={prefs.density}
               caption={summary}
-              onRowClick={row => openRequests(rowDrillYql(result!, row.cells, params))}
-              renderActions={row => rowDrillYql(result!, row.cells, params) === null ? null : (
+              onRowClick={row => openRequests(analyticsResultDrillYql(result!, params.filter, rowDrillYql(result!, row.cells, params)))}
+              renderActions={row => analyticsResultDrillYql(result!, params.filter, rowDrillYql(result!, row.cells, params)) === null ? null : (
                 <a
-                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: rowDrillYql(result!, row.cells, params) ?? undefined })}
+                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: analyticsResultDrillYql(result!, params.filter, rowDrillYql(result!, row.cells, params)) ?? undefined })}
                   onClick={e => e.stopPropagation()}
                   aria-label={t('analytics.openRequests')}
                   className="inline-flex min-h-[44px] items-center px-1 text-[color:var(--astra-action)] hover:text-[color:var(--astra-action-hover)]"
