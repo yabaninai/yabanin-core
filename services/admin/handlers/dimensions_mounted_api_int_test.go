@@ -175,8 +175,12 @@ func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 	invalid = strings.Replace(invalid, `"usage.cost"`, `"unregistered.meter"`, 1)
 	w = do(http.MethodPost, obsPath, invalid)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), `"unregistered.meter"`)
-	require.Contains(t, w.Body.String(), "not registered in this organization", "422 must identify the registry refusal cause")
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &refusal))
+	require.Contains(t, refusal.Error, `meter "unregistered.meter" (unit "USD")`)
+	require.Contains(t, refusal.Error, "not registered in this organization", "422 must identify the registry refusal cause")
 	afterRefusal := mountedDimensionalRows(t, ctx, pool, org.ID)
 	require.Equal(t, acceptedRows, afterRefusal,
 		"the rejected delivery must leave the complete organization row set and every persisted field unchanged")
