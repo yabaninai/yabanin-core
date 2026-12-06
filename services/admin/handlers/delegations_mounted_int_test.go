@@ -43,6 +43,13 @@ func mountedGrantRows(t *testing.T, pool *pgxpool.Pool, org string) map[string]m
 	return result
 }
 
+func requireMountedGrantDecision(t *testing.T, store *adminstore.Store, orgID, subjectID string, at time.Time, want bool, reason string) {
+	t.Helper()
+	allowed, err := store.EvaluatePrincipalDelegation(context.Background(), orgID, "agent", subjectID, adminstore.PermRequestsRead, at)
+	require.NoError(t, err)
+	require.Equal(t, want, allowed, reason)
+}
+
 func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	pool := testdb.Postgres(t)
 	h, store := dbRBACRouter(t, pool)
@@ -62,9 +69,29 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	require.NoError(t, err)
 	otherKey, err := store.CreateAgentKey(ctx, "grant-other-hash-"+run, "grant subject", other.ID)
 	require.NoError(t, err)
+	var otherGrantor string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT user_id::text FROM admin_org_memberships WHERE org_id=$1::uuid`, other.ID).Scan(&otherGrantor))
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM principal_delegations WHERE org_id = ANY($1::uuid[])`, []string{org.ID, other.ID})
 	})
+	foreignGrant, err := store.CreatePrincipalDelegation(ctx, adminstore.PrincipalDelegationCreateParams{
+		OrgID: other.ID, GrantorType: adminstore.PrincipalDelegationGrantorAdmin, GrantorID: otherGrantor,
+		SubjectType: adminstore.PrincipalDelegationSubjectAgent, SubjectID: otherKey.ID,
+		Permissions: []string{string(adminstore.PermRequestsRead)}, TTL: time.Hour,
+	}, time.Now().UTC())
+	require.NoError(t, err)
+	foreignBefore := mountedGrantRows(t, pool, other.ID)
+	require.Len(t, foreignBefore, 1)
+	foreignRow, ok := foreignBefore[foreignGrant.ID]
+	require.True(t, ok)
+	require.Equal(t, other.ID, foreignRow.Org)
+	require.Equal(t, "admin", foreignRow.GrantorType)
+	require.Equal(t, otherGrantor, foreignRow.GrantorID)
+	require.Equal(t, "agent", foreignRow.SubjectType)
+	require.Equal(t, otherKey.ID, foreignRow.SubjectID)
+	require.Equal(t, []string{"requests.read"}, foreignRow.Permissions)
+	require.Nil(t, foreignRow.Revoked)
+	require.WithinDuration(t, foreignGrant.CreatedAt.Add(time.Hour), foreignRow.Expires, time.Second)
 
 	do := func(path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -85,11 +112,12 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 			fmt.Sprintf(`{"org_id":%q,"permissions":["requests.read"],"ttl_seconds":3600}`, orgID))
 	}
 	require.Empty(t, mountedGrantRows(t, pool, org.ID))
-	require.Empty(t, mountedGrantRows(t, pool, other.ID))
+	require.Equal(t, foreignBefore, mountedGrantRows(t, pool, other.ID))
+	requireMountedGrantDecision(t, store, org.ID, key.ID, time.Now().UTC(), false, "key alone has no local grant before first issue")
 	ids := make([]string, 0, 2)
+	var evaluationTime time.Time
 	for i := 0; i < 2; i++ {
 		preIssue := mountedGrantRows(t, pool, org.ID)
-		foreignPreIssue := mountedGrantRows(t, pool, other.ID)
 		w := issue(org.ID, key.ID)
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 		var response struct {
@@ -103,8 +131,16 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 		require.Contains(t, postIssue, response.ID)
 		delete(postIssue, response.ID)
 		require.Equal(t, preIssue, postIssue)
-		require.Equal(t, foreignPreIssue, mountedGrantRows(t, pool, other.ID))
+		require.Equal(t, foreignBefore, mountedGrantRows(t, pool, other.ID))
 		ids = append(ids, response.ID)
+		if i == 0 {
+			// SQL treats expires_at > now as live; use one fixed instant after creation for all later reads.
+			evaluationTime = time.Now().UTC()
+			requireMountedGrantDecision(t, store, org.ID, key.ID, evaluationTime, true, "the first local grant allows the key before a duplicate exists")
+			allowed, evalErr := store.EvaluatePrincipalDelegation(ctx, other.ID, "agent", key.ID, adminstore.PermRequestsRead, evaluationTime)
+			require.NoError(t, evalErr)
+			require.False(t, allowed, "a foreign-org grant for another key does not authorize this subject")
+		}
 	}
 	require.NotEqual(t, ids[0], ids[1])
 	before := mountedGrantRows(t, pool, org.ID)
@@ -122,7 +158,6 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 		require.WithinDuration(t, row.Created.Add(time.Hour), row.Expires, time.Second)
 		require.True(t, row.Expires.After(time.Now()))
 	}
-	foreignBefore := mountedGrantRows(t, pool, other.ID)
 	w := issue(other.ID, otherKey.ID)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	require.Equal(t, before, mountedGrantRows(t, pool, org.ID))
@@ -137,10 +172,8 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	revoked.Revoked = nil
 	require.Equal(t, before[ids[0]], revoked)
 	require.Equal(t, foreignBefore, mountedGrantRows(t, pool, other.ID))
-	allowed, err := store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsRead, time.Now().UTC())
-	require.NoError(t, err)
-	require.True(t, allowed, "the overlapping live grant still authorizes requests.read")
-	allowed, err = store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsPayloads, time.Now().UTC())
+	requireMountedGrantDecision(t, store, org.ID, key.ID, evaluationTime, true, "the overlapping live grant still authorizes requests.read")
+	allowed, err := store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsPayloads, evaluationTime)
 	require.NoError(t, err)
 	require.False(t, allowed, "metadata grants do not authorize payloads")
 	allowed, err = store.EvaluatePrincipalDelegation(ctx, other.ID, "agent", key.ID, adminstore.PermRequestsRead, time.Now().UTC())
@@ -156,13 +189,13 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	last.Revoked = nil
 	require.Equal(t, after[ids[1]], last)
 	require.Equal(t, foreignBefore, mountedGrantRows(t, pool, other.ID))
-	allowed, err = store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsRead, time.Now().UTC())
-	require.NoError(t, err)
-	require.False(t, allowed, "the final revocation denies requests.read")
-	allowed, err = store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsPayloads, time.Now().UTC())
+	requireMountedGrantDecision(t, store, org.ID, key.ID, evaluationTime, false, "the final revocation denies requests.read")
+	allowed, err = store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsPayloads, evaluationTime)
 	require.NoError(t, err)
 	require.False(t, allowed, "revocation cannot grant payload access")
-	allowed, err = store.EvaluatePrincipalDelegation(ctx, other.ID, "agent", key.ID, adminstore.PermRequestsRead, time.Now().UTC())
+	allowed, err = store.EvaluatePrincipalDelegation(ctx, other.ID, "agent", key.ID, adminstore.PermRequestsRead, evaluationTime)
 	require.NoError(t, err)
-	require.False(t, allowed, "foreign organization remains denied")
+	require.False(t, allowed, "foreign organization remains denied for the local subject")
+	requireMountedGrantDecision(t, store, org.ID, key.ID, evaluationTime, false, "key-only store read remains denied after last local revoke")
+	require.Equal(t, foreignBefore, mountedGrantRows(t, pool, other.ID))
 }
