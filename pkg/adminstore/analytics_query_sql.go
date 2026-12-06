@@ -95,7 +95,7 @@ func buildAnalyticsSQL(q *AnalyticsQuery) (analyticsBuilt, error) {
 	if analyticsSource(q) != "raw" {
 		return buildRollupSQL(q)
 	}
-	args := []any{q.OrgID, q.From, q.To, q.Granularity, q.TZ.String()}
+	args := []any{q.OrgID, dbTimeGrid(q.From), dbTimeGrid(q.To), q.Granularity, q.TZ.String()}
 	dims := make([]string, len(q.GroupBy))
 	for i, name := range q.GroupBy {
 		expr, next, ok := analyticsDim(name, args)
