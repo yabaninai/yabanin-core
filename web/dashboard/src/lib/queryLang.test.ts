@@ -6,13 +6,20 @@
 // disagree, the Go parser is the authority — fix this mirror.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { composeDrillYql, sameDrillScope } from './drillScope.ts'
+import { composeBoardYql, composeDrillYql, sameDrillScope } from './drillScope.ts'
 import {
   appendClause, clauseToString, fieldMeta, flattenAnd, opsForField, orderToString,
   parseYQL, quoteYqlValue, removeLeaf,
 } from './queryLang.ts'
 
 describe('scoped drill composition', () => {
+  it('refuses relative time terms, not text literals, on boards', () => {
+    for (const term of ['created >= now', 'created_at >= "-24h"', 'not (model = a or created < -7d)']) {
+      assert.equal(composeBoardYql('', term), null, term)
+    }
+    assert.equal(composeBoardYql('', 'model = "-24h" or label.issue = now'), 'model = -24h OR label.issue = now')
+    assert.equal(composeBoardYql('', 'created >= 2026-09-01T00:00:00Z'), 'created >= 2026-09-01T00:00:00Z')
+  })
   it('groups disjunctions before adding constraints and rejects unsupported queries', () => {
     assert.equal(composeDrillYql('status >= 400 or model = other', 'model = target'), '(status >= 400 OR model = other) and (model = target)')
     assert.equal(composeDrillYql('team = a', 'model = target'), null)
@@ -218,6 +225,11 @@ describe('canonical round-trips', () => {
 })
 
 describe('label filters', () => {
+  it('enforces the server 63-byte label key limit', () => {
+    assert.ok(parseYQL(`label.${'a'.repeat(63)} = x`).ok)
+    assert.equal(parseYQL(`label.${'a'.repeat(64)} = x`).ok, false)
+    assert.equal(composeBoardYql('', `label.${'a'.repeat(64)} = x`), null)
+  })
   it('parses label.<key> and refuses order and bad keys', () => {
     const ok = parseYQL('label.issue = "PAY-1"')
     assert.ok(ok.ok)

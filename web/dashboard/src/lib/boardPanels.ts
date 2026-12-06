@@ -9,7 +9,7 @@ import { ApiError } from '../api/client'
 import type { AnalyticsResult } from './analyticsQuery.ts'
 import { pointDrillYql } from './analyticsQuery.ts'
 import { explorerLink } from './explorerLink.ts'
-import { composeDrillYql, sameDrillScope, type DrillScope } from './drillScope.ts'
+import { composeBoardYql, sameDrillScope, type DrillScope } from './drillScope.ts'
 import type { ResolvedPanel } from './boards.ts'
 
 export type PanelPayload = AnalyticsResult | ApiError
@@ -79,7 +79,7 @@ export function drillPanelPoint(
     const point = pointDrillYql(result, click.seriesKey, click.x,
       { from: win.from, to: win.to, granularity: panel.query.granularity }, useTime)
     if (point === null) return
-    const yql = composeDrillYql(result.query?.filter, point)
+    const yql = composeBoardYql(result.query?.filter, point)
     if (yql === null) return
     window.location.hash = explorerLink({
       org,

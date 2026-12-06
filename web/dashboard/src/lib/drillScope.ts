@@ -1,4 +1,4 @@
-import { parseYQL, YQL_MAX_LEN } from './queryLang.ts'
+import { parseYQL, YQL_MAX_LEN, type YqlNode } from './queryLang.ts'
 
 export interface DrillScope {
   org: string
@@ -29,4 +29,18 @@ export function composeDrillYql(filter: unknown, constraints: string | null): st
 function predicate(query: string): string | null {
   const parsed = parseYQL(query)
   return parsed.ok && parsed.root && !parsed.order ? parsed.canonical : null
+}
+
+function hasRelativeTime(node: YqlNode): boolean {
+  if (node.kind === 'binary') return hasRelativeTime(node.left) || hasRelativeTime(node.right)
+  if (node.kind === 'not') return hasRelativeTime(node.child)
+  return node.field === 'created' && node.values.some(value => /^(now|-\d+[smhdw])$/i.test(value))
+}
+
+// Relative timestamps are resolved by the server at each request, not at the board window.
+export function composeBoardYql(filter: unknown, constraints: string | null): string | null {
+  const query = composeDrillYql(filter, constraints)
+  if (query === null) return null
+  const parsed = parseYQL(query)
+  return parsed.ok && parsed.root && !hasRelativeTime(parsed.root) ? query : null
 }

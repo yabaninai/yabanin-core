@@ -5,7 +5,7 @@ import {
   type Granularity,
 } from './analyticsQuery.ts'
 import { literalYqlClause } from './queryLang.ts'
-import { composeDrillYql } from './drillScope.ts'
+import { composeBoardYql } from './drillScope.ts'
 
 export const BUILTIN_DIMS = new Set([
   'model', 'model_requested', 'endpoint', 'team', 'agent', 'task', 'status_class', 'cache',
@@ -183,7 +183,7 @@ export interface ExplorerHashOptions {
 export function explorerHash(org: string, from: string, to: string, panel: ResolvedPanel, opts: ExplorerHashOptions = {}): string | undefined {
   const base = panel.query.filter
   const extra = opts.extraFilter ?? ''
-  const filter = extra && extra !== base ? composeDrillYql(base, extra) : composeDrillYql('', base || extra)
+  const filter = extra && extra !== base ? composeBoardYql(base, extra) : composeBoardYql('', base || extra)
   if (filter === null && (base || extra)) return undefined
   const params: AnalyticsParams = {
     org, from, to,

@@ -60,7 +60,12 @@ window.fetch = async input => {
     body = { query: { metrics: ['cost_usd'], group_by: ['agent'], granularity: 'none', from:q.get('from'), to:q.get('to'), tz:'', top:20, filter:q.get('filter') || '' },
       source:'raw', columns:[{name:'agent',type:'string'},{name:'cost_usd',type:'number'}], rows:[['agent-a', 3]], totals:{cost_usd:3},
       coverage:{unpriced_requests:0,unpriced_share:null,legacy_rows:0}, truncated:false, generated_at:'2026-09-08T00:00:00Z' }
-  } else if (url.pathname.includes('/organizations/')) body = { id:'org-a', issue_url_template:'' }
+    if (q.get('granularity') === 'day' && !q.get('group_by')) {
+      body.columns = [{name:'bucket',type:'time'}, {name:'cost_usd',type:'number'}]
+      body.rows = [['2026-09-03T00:00:00Z', 3], ['2026-09-04T00:00:00Z', 4]]
+    }
+  } else if (url.pathname.endsWith('/analytics/label-keys')) body = [{key:'ci.system'}]
+  else if (url.pathname.includes('/organizations/')) body = { id:'org-a', issue_url_template:'' }
   else if (url.pathname.endsWith('/me')) body = { id:'root', is_root:true, permissions:[] }
   return new Response(JSON.stringify(body), {status:200,headers:{'content-type':'application/json'}})
 }
@@ -217,6 +222,35 @@ test('mounted dashboard disables retained panel drills during same-filter organi
     await page.getByText(/invalid_filter/).first().waitFor()
     assert.equal(await page.evaluate(() => (window as unknown as { __queries: unknown[] }).__queries.length), 0)
     assert.equal(await page.locator('.recharts-bar-rectangle path, a[href^="#analytics?"]').count(), 0)
+    for (const filter of [`label.${'a'.repeat(64)} = x`, 'created >= -24h', 'created_at < "now"']) {
+      await page.goto(`${boardOrigin}?refuse=${encodeURIComponent(filter)}${boardHash}${encodeURIComponent(filter)}`)
+      await page.getByText(/invalid_filter/).first().waitFor()
+      assert.equal(await page.evaluate(() => (window as unknown as { __queries: unknown[] }).__queries.length), 0)
+      assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
+    }
+    for (const filter of [`label.${'a'.repeat(63)} = x`, 'model = "-24h"', 'created >= 2026-09-01T00:00:00Z']) {
+      await page.goto(`${boardOrigin}?valid=${encodeURIComponent(filter)}${boardHash}${encodeURIComponent(filter)}`)
+      await page.locator('a[href^="#analytics?"]').first().waitFor()
+      assert.ok((await page.evaluate(() => (window as unknown as { __queries: unknown[] }).__queries.length)) > 0)
+    }
+    const ciFilter = 'label.git.repo = repo-a OR label.issue = issue-b'
+    const ciHash = boardHash.replace('board=budgets', 'board=ci') + encodeURIComponent(ciFilter)
+    const ciRequest = '(label.ci.system is not empty) and (label.git.repo = repo-a OR label.issue = issue-b)'
+    const ciExpected = 'label.ci.system is not empty AND (label.git.repo = repo-a OR label.issue = issue-b)'
+    await page.goto(`${boardOrigin}?ci=1${ciHash}`)
+    const ciLink = page.locator('a[href^="#analytics?"]').first()
+    await ciLink.waitFor()
+    assert.equal(new URLSearchParams((await ciLink.getAttribute('href'))!.split('?')[1]).get('f'), ciExpected)
+    const ciQueries = await page.evaluate(() => (window as unknown as { __queries: { query: string }[] }).__queries)
+    assert.ok(ciQueries.some(q => new URLSearchParams(q.query).get('filter') === ciRequest))
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    const ciPoint = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1])
+    assert.equal(ciPoint.get('query'), `(${ciExpected}) and (created >= 2026-09-03T00:00:00Z AND created < 2026-09-04T00:00:00Z)`)
+    await page.goto(`${boardOrigin}?ci=return${ciHash}`)
+    await ciLink.click()
+    await page.waitForFunction(() => (window as unknown as { __queries: { page: string }[] }).__queries.some(q => q.page === '#analytics'))
+    const ciDestination = await page.evaluate(() => (window as unknown as { __queries: { page: string; query: string }[] }).__queries.find(q => q.page === '#analytics')!)
+    assert.equal(new URLSearchParams(ciDestination.query).get('filter'), ciExpected)
   } finally {
     await browser.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))

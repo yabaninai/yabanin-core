@@ -1,9 +1,7 @@
-// YQL (Yabanin Query Language) — the client mirror of pkg/adminstore/yql.go.
-// The server is the authority; this module exists purely for UX: instant
-// validation (no round-trip), removable chips, an add-filter builder and a
-// canonical serializer whose output the server re-parses identically.
+// YQL client-side parsing supports filter UX; pkg/adminstore/yql.go is authoritative.
+// Client validation is not a guarantee that the server accepts every expression.
 //
-// Grammar (kept in lockstep with the Go parser — divergence is a bug):
+// Supported grammar:
 //
 //   query   := orExpr ["order" "by" field [("asc"|"desc")]]
 //   orExpr  := andExpr ("or" andExpr)*
@@ -66,7 +64,7 @@ function labelField(raw: string): YqlFieldMeta | null {
   const lower = raw.toLowerCase()
   if (!lower.startsWith('label.')) return null
   const key = lower.slice('label.'.length)
-  if (!LABEL_KEY.test(key)) return null
+  if (key.length > 63 || !LABEL_KEY.test(key)) return null
   return { name: `label.${key}`, kind: 'text', nullable: true, orderable: false, aliases: [] }
 }
 

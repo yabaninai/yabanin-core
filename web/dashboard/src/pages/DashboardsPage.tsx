@@ -19,7 +19,7 @@ import { ApiError } from '../api/transport'
 import { drillPanelPoint, loadPanels, panelDrillReady, type PanelPayload } from '../lib/boardPanels'
 import { useGlobalScope } from '../lib/globalScope'
 import { useAutoRefresh, useAutoRefreshInterval, useDocumentHidden } from '../lib/freshness'
-import { composeDrillYql } from '../lib/drillScope'
+import { composeBoardYql } from '../lib/drillScope'
 import { listPinnedPanels, pinPanel, unpinPanel } from '../lib/pinnedPanels'
 
 const BOARD_IDS = ['agents', 'ci', 'issues', 'reliability', 'budgets'] as const
@@ -108,7 +108,7 @@ export function DashboardsPage() {
 
   const panels = useMemo(() => resolveBoard(board, keys, { team: '', repo: '', issue: boardScope['label.issue'] ?? '' }).map(panel => {
     const base = BOARDS[board].panels.find(p => p.id === panel.id)!.filter
-    const filter = globalFilter ? composeDrillYql(base, globalFilter) : base
+    const filter = globalFilter ? composeBoardYql(base, globalFilter) : base
     return { ...panel, hidden: panel.hidden || filter === null, missing: panel.missing ?? (filter === null ? 'invalid_filter' : undefined),
       query: { ...panel.query, filter: filter ?? '' }, slower: !!filter }
   }), [board, keys, boardScope, globalFilter])
