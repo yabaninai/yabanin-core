@@ -86,10 +86,31 @@ const sniffPrefixBytes = 64 * 1024
 // Without a model header, look for a leading brace on at most this many nonblank lines.
 const sniffLookahead = 64
 
+type sniffReader struct {
+	r   io.Reader
+	err error
+}
+
+func (r *sniffReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.r.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
 func (b *ingestBatch) readSniffed(ctx context.Context, r io.Reader, parse func(string) (Record, error)) error {
 	var prefix bytes.Buffer
-	probe := io.TeeReader(io.LimitReader(r, sniffPrefixBytes), &prefix)
+	source := &sniffReader{r: r}
+	probe := io.TeeReader(io.LimitReader(source, sniffPrefixBytes), &prefix)
 	kind, err := sniffedFormat(ctx, probe, &prefix)
+	// Scanner may retain a data-plus-error read while its buffered lines are replayed.
+	if source.err != nil {
+		return fmt.Errorf("read input: %w", source.err)
+	}
 	if err != nil {
 		return fmt.Errorf("read input: %w", err)
 	}

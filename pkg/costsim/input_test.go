@@ -31,6 +31,44 @@ const (
 
 var sniffRows = []string{sniffRowAlpha, sniffRowBeta, sniffRowRepeat, sniffRowBare1, sniffRowBare2}
 
+type dataErrorReader struct {
+	data string
+	err  error
+}
+
+func (r *dataErrorReader) Read(p []byte) (int, error) {
+	if r.data == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if r.data != "" {
+		return n, nil
+	}
+	return n, r.err
+}
+
+func TestIngestReaderPreservesDataAndReadError(t *testing.T) {
+	sentinel := errors.New("input failed after data")
+	for _, tc := range []struct{ name, input, format string }{
+		{"detected jsonl", sniffRowAlpha + "\n", "auto"},
+		{"detected jsonl no newline", sniffRowAlpha, "auto"},
+		{"declared jsonl", sniffRowAlpha + "\n", "jsonl"},
+		{"detected csv", "model,prompt_tokens\ngpt-4o,10\n", "auto"},
+		{"declared csv", "model,prompt_tokens\ngpt-4o,10\n", "csv"},
+		{"detected malformed prefix", "garbage\n" + sniffRowAlpha + "\n", "auto"},
+		{"detected multiline header", "model,\"other\ncolumn\"\ngpt-4o,x\n", "auto"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &dataErrorReader{data: tc.input, err: sentinel}
+			recs, stats, err := IngestReader(t.Context(), r, "", IngestOptions{Format: tc.format})
+			require.ErrorIs(t, err, sentinel)
+			require.Nil(t, recs)
+			require.Equal(t, IngestStats{}, stats)
+		})
+	}
+}
+
 func TestDeclaredJSONLStopsAtRecordCap(t *testing.T) {
 	for _, tc := range []struct{ name, format string }{
 		{"requests.ndjson", "auto"},
