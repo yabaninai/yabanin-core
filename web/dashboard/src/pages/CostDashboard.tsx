@@ -247,7 +247,7 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
       header: t('cost.model'),
       type: 'text',
       mono: true,
-      render: m => (
+      render: m => drillClause('model', m.model_name) ? (
         <a
           href={explorerLink({ org, from, to, yql: drillClause('model', m.model_name) ?? undefined })}
           title={t('analytics.drillHint')}
@@ -255,7 +255,7 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
         >
           {m.model_name}
         </a>
-      ),
+      ) : m.model_name,
     },
     { key: 'total_cost', header: t('cost.cost'), type: 'money', unit: 'USD', align: 'right', render: m => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(m.total_cost, currency)}</span> },
     { key: 'request_count', header: t('cost.requests'), type: 'number', unit: 'count', align: 'right', render: m => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{m.request_count}</span> },
@@ -288,5 +288,4 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
     />
   )
 }
-
 

@@ -42,7 +42,7 @@ import { useScopedRead } from '../hooks/useScopedRead'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { currentHashQuery } from '../lib/inspectUrl'
 import { explorerLink } from '../lib/explorerLink'
-import { parseYQL, quoteYqlValue } from '../lib/queryLang'
+import { literalYqlClause } from '../lib/queryLang'
 import { missingTargetNames } from '../lib/routingTopology'
 import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
@@ -246,9 +246,7 @@ function NotRecorded() {
 }
 
 function literalModelQuery(model: string): string | null {
-  const parsed = parseYQL(`model = ${quoteYqlValue(model)}`)
-  if (!model.trim() || !parsed.ok || parsed.root?.kind !== 'clause' || parsed.root.values[0] !== model) return null
-  return parsed.canonical
+  return model.trim() ? literalYqlClause('model', model) : null
 }
 
 function requestsHref(filter: DrillFilter, org: string, scope: ScopeWindow): string | null {

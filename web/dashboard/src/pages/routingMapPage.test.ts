@@ -760,6 +760,24 @@ test('configured model links preserve scope and literal filters for list and sta
   }
 })
 
+test('routing model links enforce the server 2000-byte YQL boundary', async () => {
+  const atLimit = 'é'.repeat(995)
+  const overLimit = `${atLimit}a`
+  const body = { org_id: 'orgA', aliases: [], rules: [], warnings: [], models: [atLimit, overLimit].map(model_name => ({
+    model_name, display_name: model_name, tier: 'standard', provider: 'p', enabled: true, failover_models: [], tier_pool: [],
+  })) }
+  const { page, errors } = await openPage('#routing-map?org=orgA&period=24h', { 'map:orgA': { status: 200, body } })
+  try {
+    const link = page.getByTestId(`routing-requests-${atLimit}`).first()
+    await link.waitFor()
+    const query = new URLSearchParams((await link.getAttribute('href'))!.split('?')[1]).get('query')
+    assert.equal(query, `model = "${atLimit}"`)
+    assert.equal(Buffer.byteLength(query!), 2000)
+    assert.equal(await page.getByTestId(`routing-requests-${overLimit}`).count(), 0)
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
 test('a custom start/end window is stated as not applied: the panel shows the window actually read, and so does the drill-down', async () => {
   const custom = { from: '2026-11-01T00:00:00Z', to: '2026-11-08T00:00:00Z' }
   const { page, errors } = await openPage(`#routing-map?org=orgA&from=${custom.from}&to=${custom.to}&locale=en`)

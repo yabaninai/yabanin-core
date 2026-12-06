@@ -117,7 +117,7 @@ export function TasksPage() {
       key: 'group',
       header: t('tasks.colGroup'),
       mono: true,
-      render: g => (
+      render: g => groupDrillField && !drillClause(groupDrillField, g.group) ? g.group : (
         <a
           href={explorerLink({
             org: applied?.orgId || orgId,

@@ -60,12 +60,14 @@ export function drillPanelPoint(
   return (click: { seriesKey: string; x: string }) => {
     if (!result || result instanceof ApiError) return
     const useTime = panel.query.chart !== 'bar' && result.columns.some(c => c.type === 'time')
+    const yql = pointDrillYql(result, click.seriesKey, click.x,
+      { from: win.from, to: win.to, granularity: panel.query.granularity }, useTime)
+    if (yql === null) return
     window.location.hash = explorerLink({
       org,
       from: win.from,
       to: win.to,
-      yql: pointDrillYql(result, click.seriesKey, click.x,
-        { from: win.from, to: win.to, granularity: panel.query.granularity }, useTime),
+      yql,
     })
   }
 }

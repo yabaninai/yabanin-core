@@ -43,6 +43,8 @@ test('drillClause: entity clauses, quoting and muted buckets', () => {
   // Values with spaces/quotes are YQL-quoted, never raw.
   assert.equal(drillClause('tool', 'get weather'), 'tool = "get weather"')
   assert.equal(drillClause('model', 'say "hi"'), `model = 'say "hi"'`)
+  assert.equal(drillClause('model', `both ' and "`), null)
+  assert.equal(drillClause('model', "it's fine"), `model = "it's fine"`)
   // "No value" buckets are honest labels, not filters.
   assert.equal(drillClause('model', '(none)'), null)
   assert.equal(drillClause('task', '(untagged)'), null)

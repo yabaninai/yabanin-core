@@ -114,7 +114,7 @@ function ConsumersPanel({ org, from, to, currency }: { org: string; from: string
       // field, no `team` field; muted buckets never invent a filter.
       render: r => {
         const label = r.name || t('overview.unattributed')
-        if (!r.drillable || !canRequests) return label
+        if (!r.drillable || !canRequests || !drillClause('agent', r.id)) return label
         return (
           <a
             href={explorerLink({ org, from, to, yql: drillClause('agent', r.id) ?? undefined })}
@@ -206,7 +206,7 @@ function ToolBucketsPanel({ rows, org, from, to, currency }: {
       header: t('overview.tool'),
       format: 'code',
       render: r => {
-        if (!canRequests) return r.tool
+        if (!canRequests || !drillClause('model', r.tool)) return r.tool
         return (
           <a
             href={explorerLink({ org, from, to, yql: drillClause('model', r.tool) ?? undefined })}

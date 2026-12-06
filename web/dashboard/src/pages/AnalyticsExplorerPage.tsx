@@ -548,7 +548,8 @@ export function AnalyticsExplorerPage() {
     if (!result) return
     openRequests(pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart))
   }
-  function openRequests(yql: string) {
+  function openRequests(yql: string | null) {
+    if (yql === null) return
     window.location.hash = explorerLink({ org: params.org, from: params.from, to: params.to, yql })
   }
 
@@ -741,9 +742,9 @@ export function AnalyticsExplorerPage() {
               density={prefs.density}
               caption={summary}
               onRowClick={row => openRequests(rowDrillYql(result!, row.cells, params))}
-              renderActions={row => (
+              renderActions={row => rowDrillYql(result!, row.cells, params) === null ? null : (
                 <a
-                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: rowDrillYql(result!, row.cells, params) })}
+                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: rowDrillYql(result!, row.cells, params) ?? undefined })}
                   onClick={e => e.stopPropagation()}
                   aria-label={t('analytics.openRequests')}
                   className="inline-flex min-h-[44px] items-center px-1 text-[color:var(--astra-action)] hover:text-[color:var(--astra-action-hover)]"

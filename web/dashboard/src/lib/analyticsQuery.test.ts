@@ -208,6 +208,13 @@ describe('drill-down YQL', () => {
     assert.equal(yql, 'model = "openai gpt-4" and created >= 2026-09-02T00:00:00Z and created < 2026-09-03T00:00:00Z')
   })
 
+  it('suppresses the entire row or point drill for an unrepresentable dimension', () => {
+    assert.equal(rowDrillYql(result, ['2026-09-02T00:00:00Z', 'PAY-1', `both ' and "`, 1], params), null)
+    assert.equal(pointDrillYql(result, `PAY-1 / both ' and " · cost_usd`, '2026-09-03T00:00:00Z', params, true), null)
+    assert.equal(rowDrillYql(result, ['2026-09-02T00:00:00Z', 'PAY-1', 'say "hi"', 1], params),
+      `label.issue = PAY-1 and model = 'say "hi"' and created >= 2026-09-02T00:00:00Z and created < 2026-09-03T00:00:00Z`)
+  })
+
   it('falls back to the whole applied period for non-time rows', () => {
     const yql = rowDrillYql(result, [null, 'PAY-2', 'gpt-x', 1], params)
     assert.match(yql, /created >= 2026-09-01T00:00:00Z and created < 2026-09-08T00:00:00Z/)

@@ -403,6 +403,13 @@ export function quoteYqlValue(raw: string): string {
   return raw.includes('"') && !raw.includes("'") ? `'${raw}'` : `"${raw}"`
 }
 
+/** Build a literal clause only when it round-trips and fits the server byte limit. */
+export function literalYqlClause(field: string, value: string): string | null {
+  const parsed = parseYQL(`${field} = ${quoteYqlValue(value)}`)
+  if (!parsed.ok || parsed.root?.kind !== 'clause' || parsed.root.values[0] !== value) return null
+  return new TextEncoder().encode(parsed.canonical).length <= YQL_MAX_LEN ? parsed.canonical : null
+}
+
 function clauseToString(cl: YqlClause): string {
   switch (cl.op) {
     case 'empty': return `${cl.field} is empty`
