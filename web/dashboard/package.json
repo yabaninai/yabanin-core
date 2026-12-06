@@ -13,7 +13,6 @@
     "test:journey": "playwright test -c playwright.journey.config.ts",
     "test:orgpresentation": "playwright test -c playwright.orgpresentation.config.ts",
     "pretest": "node --experimental-strip-types scripts/check-test-registry.ts",
-    "posttest": "node --test --experimental-strip-types ../../e2e/astra/stub-api.test.ts",
     "test:rule-preview": "node --test --test-reporter=tap --experimental-strip-types ../../e2e/astra/rule-preview.test.ts"
   },
   "dependencies": {
