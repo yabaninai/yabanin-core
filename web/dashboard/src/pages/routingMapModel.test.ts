@@ -44,7 +44,7 @@ test('a custom window is stated as not applied — its bounds are never passed o
 
 test('an edge drills into the explorer on the model recorded as used', () => {
   assert.deepEqual(edgeDrillParams(EDGE, recordedWindow(ROLLING, REPORT)), { model: 'used-1', ...REPORT })
-  assert.deepEqual(edgeDrillParams({ to: '  used-1 ' }, recordedWindow(ROLLING, REPORT)), { model: 'used-1', ...REPORT })
+  assert.deepEqual(edgeDrillParams({ to: '  used-1 ' }, recordedWindow(ROLLING, REPORT)), { model: '  used-1 ', ...REPORT })
 })
 
 test('under a custom window the drill-down carries the window actually read, not the unapplied bounds', () => {

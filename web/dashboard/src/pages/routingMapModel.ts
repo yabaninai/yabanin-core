@@ -41,8 +41,8 @@ export type DrillFilter = { model: string } | { model: string; from: string; to:
  * A blank model cannot safely link to a filtered list.
  */
 export function edgeDrillParams(edge: { to: string }, covered: RecordedWindow): DrillFilter | null {
-  const model = edge.to.trim()
-  if (model === '') return null
+  const model = edge.to
+  if (model.trim() === '') return null
   return { model, from: covered.from, to: covered.to }
 }
 

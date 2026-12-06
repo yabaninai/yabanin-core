@@ -152,6 +152,13 @@ describe('chip helpers', () => {
     assert.equal(clauseToString({ kind: 'clause', field: 'model', op: 'in', values: ['a', 'b'] }), 'model in (a, b)')
     assert.equal(quoteYqlValue('my model'), '"my model"')
     assert.equal(quoteYqlValue('gpt-4o'), 'gpt-4o')
+    for (const value of ['and', 'Or', '(none)', 'say "hi"', "it's fine"]) {
+      const first = parseYQL(`model = ${quoteYqlValue(value)}`)
+      assert.ok(first.ok && first.root?.kind === 'clause')
+      const second = parseYQL(first.canonical)
+      assert.ok(second.ok && second.root?.kind === 'clause')
+      assert.deepEqual(second.root.values, [value])
+    }
   })
 
   it('operator menus follow the field kind', () => {

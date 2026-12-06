@@ -398,8 +398,9 @@ class Parser {
 // Serializer (canonical form — the string sent to the server)
 
 export function quoteYqlValue(raw: string): string {
-  if (raw !== '' && WORD_RE.test(raw)) return raw
-  return `"${raw.replace(/"/g, "'")}"`
+  if (raw !== '' && WORD_RE.test(raw) && !KEYWORDS.has(raw.toLowerCase())) return raw
+  // YQL has no escape syntax; using the other delimiter preserves a quote.
+  return raw.includes('"') && !raw.includes("'") ? `'${raw}'` : `"${raw}"`
 }
 
 function clauseToString(cl: YqlClause): string {

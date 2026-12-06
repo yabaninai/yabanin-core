@@ -41,7 +41,8 @@ import { GlobalScopeBar } from '../components/GlobalScopeBar'
 import { useScopedRead } from '../hooks/useScopedRead'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { currentHashQuery } from '../lib/inspectUrl'
-import { drillClause, explorerLink } from '../lib/explorerLink'
+import { explorerLink } from '../lib/explorerLink'
+import { parseYQL, quoteYqlValue } from '../lib/queryLang'
 import { missingTargetNames } from '../lib/routingTopology'
 import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
@@ -244,19 +245,35 @@ function NotRecorded() {
   return <span className="text-[color:var(--astra-text-muted)]" aria-label={t('common.notRecorded')}>—</span>
 }
 
+function literalModelQuery(model: string): string | null {
+  const parsed = parseYQL(`model = ${quoteYqlValue(model)}`)
+  if (!model.trim() || !parsed.ok || parsed.root?.kind !== 'clause' || parsed.root.values[0] !== model) return null
+  return parsed.canonical
+}
+
+function requestsHref(filter: DrillFilter, org: string, scope: ScopeWindow): string | null {
+  const query = literalModelQuery(filter.model)
+  if (!query) return null
+  const window = 'from' in filter ? filter : scope.period === 'custom' ? scope : undefined
+  const params = new URLSearchParams(explorerLink({
+    org,
+    from: window?.from,
+    to: window?.to,
+    yql: query,
+  }).split('?')[1] ?? '')
+  if (!window) params.set('period', scope.period)
+  const locale = currentHashQuery().get('locale')
+  if (locale) params.set('locale', locale)
+  return `#requests-explorer?${params.toString()}`
+}
+
 /** A recorded-path link starts from its own scope, not the current page's filters. */
 function RequestsLink({ filter, org }: { filter: DrillFilter | null; org: string }) {
   const { t } = useTranslation()
+  const scope = useGlobalScope()
   if (filter === null) return <NotRecorded />
-  const params = new URLSearchParams(explorerLink({
-    org,
-    from: 'from' in filter ? filter.from : undefined,
-    to: 'to' in filter ? filter.to : undefined,
-    yql: drillClause('model', filter.model) ?? undefined,
-  }).split('?')[1] ?? '')
-  const locale = currentHashQuery().get('locale')
-  if (locale) params.set('locale', locale)
-  const href = `#requests-explorer?${params.toString()}`
+  const href = requestsHref(filter, org, scope)
+  if (!href) return <NotRecorded />
   return (
     <a
       href={href}

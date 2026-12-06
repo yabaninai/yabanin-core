@@ -713,6 +713,53 @@ test('recorded-row drill-down is independent of conflicting filters and retains 
   } finally { await page.close() }
 })
 
+async function assertExplorerCalls(page: Page, item: { query: string; from?: string; to?: string }) {
+  const listPrefix = '/api/organizations/orgA/requests?'
+  const statsPrefix = '/api/organizations/orgA/requests/stats?'
+  await apiCalled(page, listPrefix)
+  await apiCalled(page, statsPrefix)
+  const list = new URLSearchParams((await apiCalls(page, listPrefix))[0]!.split('?')[1])
+  const stats = new URLSearchParams((await apiCalls(page, statsPrefix))[0]!.split('?')[1])
+  assert.equal(list.get('query'), item.query)
+  assert.equal(stats.get('query'), item.query)
+  assert.deepEqual([...list.keys()].sort(), ['from', 'page', 'page_size', 'query', 'to'])
+  assert.deepEqual([...stats.keys()].sort(), ['from', 'query', 'to'])
+  assert.equal(stats.get('from'), list.get('from'))
+  assert.equal(stats.get('to'), list.get('to'))
+  if (item.from) { assert.equal(list.get('from'), item.from); assert.equal(list.get('to'), item.to) }
+  else assert.equal(Date.parse(list.get('to')!) - Date.parse(list.get('from')!), 24 * 60 * 60 * 1000)
+}
+
+test('configured model links preserve scope and literal filters for list and stats after reload', async () => {
+  const models = ['and', '(none)', 'say "hi"', `both ' and "`]
+  const body = { org_id: 'orgA', aliases: [], rules: [], warnings: [], models: models.map(model_name => ({
+    model_name, display_name: model_name, tier: 'standard', provider: 'p', enabled: true, failover_models: [], tier_pool: [],
+  })) }
+  const cases = [
+    { scope: 'from=2026-10-01T00%3A00%3A00Z&to=2026-10-02T00%3A00%3A00Z', from: '2026-10-01T00:00:00Z', to: '2026-10-02T00:00:00Z', model: 'and', query: 'model = "and"' },
+    { scope: 'from=2026-10-01T00%3A00%3A00Z&to=2026-10-02T00%3A00%3A00Z', from: '2026-10-01T00:00:00Z', to: '2026-10-02T00:00:00Z', model: '(none)', query: 'model = "(none)"' },
+    { scope: 'period=24h', model: 'say "hi"', query: `model = 'say "hi"'` },
+  ]
+  for (const item of cases) {
+    const { page, errors } = await openPage(`#routing-map?org=orgA&${item.scope}&query=task%20%3D%20stale&locale=en`, { 'map:orgA': { status: 200, body } })
+    try {
+      await page.getByTestId(`routing-requests-${item.model}`).first().waitFor()
+      assert.equal(await page.getByTestId(`routing-requests-both ' and "`).count(), 0, 'unrepresentable literal must not become an unfiltered link')
+      const link = page.getByTestId(`routing-requests-${item.model}`).first()
+      const href = new URLSearchParams((await link.getAttribute('href'))!.split('?')[1])
+      assert.equal(href.get('query'), item.query)
+      if (item.from) { assert.equal(href.get('from'), item.from); assert.equal(href.get('to'), item.to) }
+      else assert.equal(href.get('period'), '24h')
+      await link.click()
+      await assertExplorerCalls(page, item)
+      await page.reload()
+      await startHarness(page)
+      await assertExplorerCalls(page, item)
+      assert.deepEqual(errors, [])
+    } finally { await page.close() }
+  }
+})
+
 test('a custom start/end window is stated as not applied: the panel shows the window actually read, and so does the drill-down', async () => {
   const custom = { from: '2026-11-01T00:00:00Z', to: '2026-11-08T00:00:00Z' }
   const { page, errors } = await openPage(`#routing-map?org=orgA&from=${custom.from}&to=${custom.to}&locale=en`)
@@ -891,7 +938,7 @@ test('the snapshot lists the enabled overrides in evaluation order and renders t
       ["session starts 'agent-'", '10', 'orgA-target-high'],
       ['token < 100', '5', 'orgA-target'],
     ], 'the enabled overrides, highest priority first — the disabled rule is absent')
-    assert.deepEqual(f.snapshot.rows[0]?.slice(-1)[0]?.links, [{ org: 'orgA', query: 'model = orgA-target-high', locale: 'en' }])
+    assert.deepEqual(f.snapshot.rows[0]?.slice(-1)[0]?.links, [{ org: 'orgA', query: 'model = orgA-target-high', period: '7d', locale: 'en' }])
     assert.equal(await page.getByTestId('routing-graph-mode-recorded').isDisabled(), true, 'the recorded-paths graph mode stays a disabled placeholder')
     await page.evaluate(() => (globalThis as unknown as { __locale: (lng: string) => Promise<boolean> }).__locale('ja'))
     await page.waitForFunction((hint) => (document.querySelector('[data-testid="routing-snapshot-hint"]')?.textContent ?? '') === hint, ja.routingMap.snapshotHint)
