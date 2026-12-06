@@ -175,7 +175,7 @@ const REFUSALS = [
 describe('request inspector in real Chromium over a mocked admin API', () => {
   before(async () => {
     script = await bundleHarness()
-    browser = await chromium.launch()
+    browser = await chromium.launch({ chromiumSandbox: true })
   })
   after(async () => { await browser?.close() })
 
