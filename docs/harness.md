@@ -34,8 +34,10 @@ Backups under `~/.yabanin/harness` are mode `0600`.
 `harness.<tool>.session` in `~/.yabanin/config.json`. After that,
 `yb harness key --tool <tool>` mints a `ybs_` key whose labels are the
 profile's static labels, the git checkout of the helper's working directory,
-and `.yabanin.yml`. The key is cached under `~/.yabanin/sessions` (`0700`,
-files `0600`) until ten minutes before it expires. A mint failure prints the
+and `.yabanin.yml`. The helper attempts to cache the key under
+`~/.yabanin/sessions` (`0700`, files `0600`) until ten minutes before it
+expires; a successful mint can still be returned if writing the cache fails.
+A mint failure prints the
 parent key and a warning on stderr so the tool keeps working. `yb logout`
 deletes the session cache. If `yb ci finish` does not run, the key dies at
 its TTL.
@@ -77,8 +79,9 @@ resolved like this:
     key cached under an earlier `YABANIN_API_KEY` therefore stays in use
     after that variable changes; the current parent lookup says nothing
     about which credential minted it.
-  - *Mint.* Otherwise it mints one from the parent credential and caches
-    it (`pkg/trcli/session_harness.go:65-82`).
+  - *Mint.* Otherwise it mints one from the parent credential and attempts to
+    cache it. A cache-write error does not prevent returning the minted key
+    (`pkg/trcli/session_harness.go:65-82`, `pkg/trcli/session.go:231-236`).
   - *Fallback.* When the working directory, the label set, the cache path
     or the TTL cannot be resolved, or the mint fails, it returns the
     **parent credential** and prints a warning on stderr
