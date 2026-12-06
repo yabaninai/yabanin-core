@@ -392,6 +392,51 @@ test('CSRF dedup: a failed shared load is not cached — the next caller retries
   assert.equal(loads, 2)
 })
 
+// A mutation's caller signal is a lifetime: once it fired (the caller's
+// screen unmounted, its org switched) nothing may start for that caller —
+// neither the token load nor the request, on the first attempt or a replay.
+
+test('mutation: an already-aborted caller starts nothing — no token load, no request', async () => {
+  installFetch(async call => (call.url === csrfRoute ? csrfOk('tok') : jsonResponse(200, {})))
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    sendMutation('/api/things', { method: 'POST' }, { signal: controller.signal }),
+    (err: unknown) => err === controller.signal.reason,
+  )
+  assert.equal(calls.length, 0, 'neither the token load nor the mutation was requested')
+})
+
+test('mutation: an abort landing between the token await and the dispatch dispatches nothing (cached token)', async () => {
+  // The token is cached, so the await resolves without consulting the
+  // signal; the abort is queued ahead of that continuation.
+  await primeCsrfToken('cached')
+  installFetch(async () => jsonResponse(200, {}))
+  const controller = new AbortController()
+  queueMicrotask(() => controller.abort())
+  const pending = sendMutation('/api/things', { method: 'POST' }, { signal: controller.signal })
+  await assert.rejects(pending, (err: unknown) => err === controller.signal.reason)
+  assert.equal(calls.length, 0, 'the write was not dispatched for a caller that left meanwhile')
+})
+
+test('mutation: a CSRF rejection landing after the caller aborted is not replayed — no token reload, no second request', async () => {
+  const controller = new AbortController()
+  const rejection = deferred<void>()
+  installFetch(async call => {
+    if (call.url === csrfRoute) return csrfOk('t1')
+    // A late reply: the stub ignores the abort, like a response already in flight.
+    await rejection.promise
+    return { status: 403, ok: false, statusText: 'Forbidden', text: async () => 'forbidden' }
+  })
+  const pending = sendMutation('/api/things', { method: 'POST' }, { signal: controller.signal })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  controller.abort()
+  rejection.resolve()
+  await assert.rejects(pending, (err: unknown) => err === controller.signal.reason)
+  assert.equal(mutationCalls().length, 1, 'the rejected write was not replayed for a departed caller')
+  assert.equal(calls.filter(c => c.url === csrfRoute).length, 1, 'and no token was reloaded for the replay')
+})
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 

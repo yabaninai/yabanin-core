@@ -252,6 +252,8 @@ def classify_product_paths(paths):
             add(PROFILES["full"], path)
         elif path.startswith("web/dashboard/"):
             gates = ["dashboard", "design"]
+            if path == "web/dashboard/src/pages/rules/RuleFormDrawer.tsx":
+                add(["browser"], path)
             # Mirrors scripts/quality/complexity/ts/collect.mjs measured
             # extensions; manifests carry no function bodies.
             if path.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):

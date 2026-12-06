@@ -6,6 +6,8 @@ import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps } from './routing.ts'
+import { previewRoutingRule } from './rules.ts'
+import { resetCsrf } from './transport.ts'
 
 interface Call { url: string; init: RequestInit }
 type Handler = (call: Call) => { status: number; body: unknown }
@@ -32,6 +34,19 @@ function installFetch(handler: Handler): void {
 
 afterEach(() => {
   globalThis.fetch = realFetch
+  resetCsrf()
+})
+
+test('preview sends selected org through the scope header after a switch', async () => {
+  installFetch(({ url }) => ({ status: 200, body: url === '/auth/csrf' ? { csrf_token: 'token' } : {} }))
+  const body = { match_expr: 'model_requested == foo', target_model: 'bar', priority: 1, samples: [] }
+  await previewRoutingRule('org-a', body)
+  await previewRoutingRule('org-b', body)
+  const posts = calls.filter(call => call.url === '/api/rules/preview')
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts.map(call => new Headers(call.init.headers).get('X-Yabanin-Org-Id')), ['org-a', 'org-b'])
+  assert.equal(new Headers(posts[1]!.init.headers).get('X-CSRF-Token'), 'token')
+  assert.equal(JSON.parse(String(posts[1]!.init.body)).org_id, undefined)
 })
 
 test('getRoutingMap requests /api/routing/map with the encoded org_id', async () => {

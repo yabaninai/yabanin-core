@@ -22,6 +22,11 @@ class GateSelectionTests(unittest.TestCase):
         self.assertIn("ts-complexity", gates)
         self.assertIn("dashboard", gates)
 
+    def test_rule_editor_changes_select_browser_gate(self):
+        gates = quality.classify(["web/dashboard/src/pages/rules/RuleFormDrawer.tsx"])
+        self.assertIn("browser", gates)
+        self.assertIn("dashboard", gates)
+
     def test_dashboard_tsx_jsx_js_mjs_cjs_select_gate(self):
         for path in ("web/dashboard/src/pages/List.tsx", "web/dashboard/src/ui/Tag.jsx",
                      "web/dashboard/eslint.config.js", "web/dashboard/src/rollup.mjs",

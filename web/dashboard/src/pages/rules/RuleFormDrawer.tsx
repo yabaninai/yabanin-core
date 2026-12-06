@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { EXPR_FIELDS, validateMatchExpr } from '../../lib/matchExpr'
+import { EXPR_FIELDS, validateMatchExpr, type ExprIssue } from '../../lib/matchExpr'
 import { ApiError } from '../../api/transport'
 import {
   createRoutingRule, updateRoutingRule, previewRoutingRule,
@@ -51,6 +51,67 @@ const EMPTY_SAMPLE: RulePreviewSample = {
   model_requested: '', session_id: '', client_ip: '', user_agent: '',
 }
 
+function ExpressionFeedback({ issues }: { issues: ExprIssue[] }) {
+  const { t } = useTranslation()
+  return <div id="rf-expr-help" role="status" className="mt-1">
+    {issues.length === 0 ? (
+      <p className="text-[11px] text-[color:var(--astra-text-muted)]">{t('rules.builderEmpty')}</p>
+    ) : (
+      <ul className="flex flex-col gap-0.5">
+        {issues.map(i => (
+          <li key={i.message} className="text-[11px]" style={{ color: i.level === 'error' ? 'var(--astra-danger)' : 'var(--astra-warning)' }}>
+            <span aria-hidden="true">{i.level === 'error' ? '✕ ' : '△ '}</span>
+            {i.message}
+          </li>
+        ))}
+      </ul>
+    )}
+  </div>
+}
+
+function previewErrorDetails(err: unknown) {
+  return {
+    invalid: err instanceof ApiError && err.code === 'invalid_match_expression',
+    message: err instanceof Error ? err.message : String(err),
+  }
+}
+
+function PreviewVerdict({ result }: { result: RulePreviewResponse | null }) {
+  const { t } = useTranslation()
+  const r = result?.results[0]
+  if (!r) return null
+  const color = r.matched ? 'var(--astra-success)' : 'var(--astra-text-muted)'
+  const label = r.matched ? t('rules.previewMatchedTarget', { target: r.effective_model }) : t('rules.previewNoMatch')
+  return <div role="status" className="mt-2">
+    <p className="text-sm font-medium" style={{ color }}>
+      <span aria-hidden="true">{r.matched ? '● ' : '○ '}</span>{label}
+    </p>
+    {r.terms.length > 0 && <ul className="mt-1 flex flex-col gap-0.5 text-xs text-[color:var(--astra-text-muted)]">
+      {r.terms.map((term, i) => <li key={i} className="break-all font-mono">
+        <span aria-hidden="true" style={{ color: term.matched ? 'var(--astra-success)' : 'inherit' }}>{term.matched ? '✓' : '✗'}</span>{' '}
+        {term.field} {term.operator} {term.value} → {term.actual}
+      </li>)}
+    </ul>}
+  </div>
+}
+
+function PreviewError({ error }: { error: { invalid: boolean; message: string } | null }) {
+  const { t } = useTranslation()
+  if (!error) return null
+  return <p className="mt-2 text-sm font-medium" style={{ color: 'var(--astra-danger)' }} role="status">
+    <span aria-hidden="true">✕ </span>{error.invalid ? t('rules.previewInvalid') : error.message}
+  </p>
+}
+
+function previewRequestSample(sample: RulePreviewSample): RulePreviewSample {
+  return {
+    model_requested: sample.model_requested ?? '',
+    session_id: sample.session_id ?? '',
+    client_ip: sample.client_ip ?? '',
+    user_agent: sample.user_agent ?? '',
+  }
+}
+
 export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose, onSaved, onFieldEdit }: RuleFormDrawerProps) {
   const { t } = useTranslation()
   const [matchExpr, setMatchExpr] = useState('')
@@ -65,6 +126,14 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewResult, setPreviewResult] = useState<RulePreviewResponse | null>(null)
   const [previewError, setPreviewError] = useState<{ invalid: boolean; message: string } | null>(null)
+  const previewEpoch = useRef(0)
+
+  useLayoutEffect(() => {
+    setPreviewResult(null)
+    setPreviewError(null)
+    setPreviewBusy(false)
+    return () => { previewEpoch.current += 1 }
+  }, [open, orgId, editing])
 
   // Fresh form per open: create starts empty (or from the quality-screen draft),
   // edit starts from the loaded row.
@@ -92,7 +161,12 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
 
   // A stale verdict is worse than none — any edit to the draft or
   // the sample clears the last server answer.
-  const resetPreview = () => { setPreviewResult(null); setPreviewError(null) }
+  const resetPreview = () => {
+    previewEpoch.current += 1
+    setPreviewResult(null)
+    setPreviewError(null)
+    setPreviewBusy(false)
+  }
   const edit = (apply: () => void) => {
     apply()
     onFieldEdit?.()
@@ -126,26 +200,21 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   // machine-readable 400 the UI renders as "never matches".
   const runPreview = async () => {
     if (!matchExpr.trim() || previewBusy) return
-    setPreviewBusy(true)
     resetPreview()
+    const epoch = previewEpoch.current
+    setPreviewBusy(true)
     try {
-      const resp = await previewRoutingRule({
+      const resp = await previewRoutingRule(orgId, {
         match_expr: matchExpr.trim(),
         target_model: targetModel.trim(),
         priority,
-        samples: [{
-          model_requested: previewSample.model_requested ?? '',
-          session_id: previewSample.session_id ?? '',
-          client_ip: previewSample.client_ip ?? '',
-          user_agent: previewSample.user_agent ?? '',
-        }],
+        samples: [previewRequestSample(previewSample)],
       })
-      setPreviewResult(resp)
+      if (previewEpoch.current === epoch) setPreviewResult(resp)
     } catch (err: unknown) {
-      const invalid = err instanceof ApiError && err.code === 'invalid_match_expression'
-      setPreviewError({ invalid, message: err instanceof Error ? err.message : String(err) })
+      if (previewEpoch.current === epoch) setPreviewError(previewErrorDetails(err))
     } finally {
-      setPreviewBusy(false)
+      if (previewEpoch.current === epoch) setPreviewBusy(false)
     }
   }
 
@@ -176,20 +245,7 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
           className={`control min-w-0 max-w-full font-mono text-xs ${blocking ? 'border-[color:var(--astra-danger)]' : ''}`}
         />
         {/* Neutral guidance while the field is empty — no error. */}
-        <div id="rf-expr-help" role="status" className="mt-1">
-          {shown.length === 0 ? (
-            <p className="text-[11px] text-[color:var(--astra-text-muted)]">{t('rules.builderEmpty')}</p>
-          ) : (
-            <ul className="flex flex-col gap-0.5">
-              {shown.map(i => (
-                <li key={i.message} className="text-[11px]" style={{ color: i.level === 'error' ? 'var(--astra-danger)' : 'var(--astra-warning)' }}>
-                  <span aria-hidden="true">{i.level === 'error' ? '✕ ' : '△ '}</span>
-                  {i.message}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <ExpressionFeedback issues={shown} />
       </div>
 
       {/* Constructor: field / operator / value → one grammar-shaped clause. */}
@@ -293,39 +349,8 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
         >
           {previewBusy ? t('rules.previewRunning') : t('rules.previewRun')}
         </button>
-        {previewError && (
-          <p className="mt-2 text-sm font-medium" style={{ color: 'var(--astra-danger)' }} role="status">
-            <span aria-hidden="true">✕ </span>
-            {previewError.invalid ? t('rules.previewInvalid') : previewError.message}
-          </p>
-        )}
-        {previewResult && previewResult.results.length > 0 && (() => {
-          const r = previewResult.results[0]!
-          const color = r.matched ? 'var(--astra-success)' : 'var(--astra-text-muted)'
-          const label = r.matched
-            ? t('rules.previewMatchedTarget', { target: r.effective_model })
-            : t('rules.previewNoMatch')
-          return (
-            <div role="status" className="mt-2">
-              <p className="text-sm font-medium" style={{ color }}>
-                <span aria-hidden="true">{r.matched ? '● ' : '○ '}</span>
-                {label}
-              </p>
-              {r.terms.length > 0 && (
-                <ul className="mt-1 flex flex-col gap-0.5 text-xs text-[color:var(--astra-text-muted)]">
-                  {r.terms.map((term, i) => (
-                    <li key={i} className="break-all font-mono">
-                      <span aria-hidden="true" style={{ color: term.matched ? 'var(--astra-success)' : 'inherit' }}>
-                        {term.matched ? '✓' : '✗'}
-                      </span>{' '}
-                      {term.field} {term.operator} {term.value} → {term.actual}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )
-        })()}
+        <PreviewError error={previewError} />
+        <PreviewVerdict result={previewResult} />
       </section>
 
       <details>

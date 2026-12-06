@@ -42,6 +42,7 @@ const DYNAMIC_ALLOWLIST: Record<string, string> = {
   'pages/AnalyticsExplorerPage.tsx': 'metric/dim/gran/chartKind/group keys built from runtime column names; saved-question titleKey',
   'pages/DashboardsPage.tsx': 'board and panel titleKey fields from board definitions',
   'pages/GuardrailsPage.tsx': 'surface titleKey/descKey fields and the access-reason key from the SURFACES registry',
+  'pages/keys/AgentKeysPanel.tsx': 'delegation permission labelKey from DELEGATION_PERMISSION_OPTIONS and the delegation row state labelKey (the server\'s closed DelegatablePermissions / state vocabularies, pinned to pkg/adminstore by agentDelegationModel.test.ts) + the TTL unit labelKey from TTL_UNITS (the closed minutes/hours/days vocabulary)',
   'pages/LineagePage.tsx': 'evidence key passed through the evidenceText helper',
   'pages/McpCredentialsPage.tsx': 'validation problem keys composed from the buildHeadersPayload/buildOauthPayload problem value',
   'pages/OrgSettingsPage.tsx': 'settings tab labels from the TAB_LABEL_KEYS map',

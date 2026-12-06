@@ -22,6 +22,8 @@
 //   may have accepted them — the outcome is unknown). The only resend is the
 //   documented single replay when the server answered 403 "forbidden": the
 //   CSRF token was stale, the mutation itself was never accepted.
+// - A mutation whose caller signal is already aborted starts nothing — no
+//   token load and no request, on the first attempt and on the replay alike.
 
 export class ApiError extends Error {
   readonly status: number
@@ -253,17 +255,30 @@ export type MutationResult<T> =
   | { ok: true; status: number; body?: T }
   | { ok: false; status: number; error: ApiError }
 
-async function mutationAttempt<T>(
-  url: string, init: RequestInit, opts: RequestOptions | undefined, firstAttempt: boolean,
-): Promise<MutationResult<T>> {
-  const token = await ensureCsrf(opts?.signal)
+// The mutation's request headers without the CSRF token, which the attempt
+// sets last so no caller can override it.
+function mutationHeaders(init: RequestInit, opts: RequestOptions | undefined): Headers {
   const headers = new Headers(init.headers)
   for (const [name, value] of Object.entries(opts?.headers ?? {})) {
     headers.set(name, value)
   }
+  return headers
+}
+
+async function mutationAttempt<T>(
+  url: string, init: RequestInit, opts: RequestOptions | undefined, firstAttempt: boolean,
+): Promise<MutationResult<T>> {
+  const signal = opts?.signal
+  // A caller that already went away (its screen unmounted, its org switched)
+  // loads no token. This also guards the replay after a late CSRF rejection.
+  signal?.throwIfAborted()
+  const headers = mutationHeaders(init, opts)
   // Set last: callers cannot override the CSRF header.
-  headers.set('X-CSRF-Token', token)
-  const scope = createScope(opts?.signal, mutationTimeout(opts))
+  headers.set('X-CSRF-Token', await ensureCsrf(signal))
+  // The token load may have taken a while, or the token was cached and the
+  // signal was never consulted: nothing is dispatched for a departed caller.
+  signal?.throwIfAborted()
+  const scope = createScope(signal, mutationTimeout(opts))
   try {
     const res = await fetch(url, { ...init, credentials: 'include', headers, signal: scope.signal })
     // First attempt only: a replayed 401 is reported as a plain error like

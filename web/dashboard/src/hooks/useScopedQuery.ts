@@ -23,7 +23,10 @@ import { isCurrentScope, type AsyncScope } from '../lib/asyncScope'
 //     refresh semantics: a failed refresh keeps the last good data and
 //     raises the honest `refreshStale` marker instead of blanking the screen;
 //   * finally guard: loading/refreshing clear only when the completing load
-//     is still the current one.
+//     is still the current one;
+//   * start guard: a `load` captured under a superseded scope, or called
+//     after unmount, starts nothing. A completion of the previous org must
+//     not abort the current org's load through the refresh it captured.
 
 export type ScreenState = 'not-loaded' | 'loading' | 'empty' | 'stale' | 'ready' | 'error'
 
@@ -71,7 +74,11 @@ export interface ScopedQueryApi<T> {
   asOf: number | null
   /** The key the shown data was fetched under (applied vs draft scope). */
   appliedKey: string | null
-  /** Start a load; {refresh:true} keeps the last good data on failure. */
+  /** Start a load; {refresh:true} keeps the last good data on failure.
+   *  A call from a closure that outlived its org (a switch, even A→B→A), or
+   *  after unmount, is ignored. Scope is the org only: a closure from before
+   *  a same-org page/filter change loads with its old parameters, so refresh
+   *  on return through a closure that is still live. */
   load: (opts?: { refresh?: boolean }) => void
 }
 
@@ -95,19 +102,28 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
     lastOrg.current = org
     orgEpoch.current += 1
   }
-  // Latest-scope mirrors for the completion guards (a completion may arrive
-  // after a re-render replaced the closures).
-  const orgRef = useRef(org)
-  orgRef.current = org
+  // The scope of the render in progress. `load` closes over the scope it was
+  // created under and compares it with this live mirror, so a closure that
+  // outlived a switch (even a return to the same org: the epoch moved on)
+  // can tell. A completion may likewise arrive after a re-render replaced
+  // the closures.
+  const epoch = orgEpoch.current
+  const liveScope = useRef<AsyncScope>({ org, epoch })
+  liveScope.current = { org, epoch }
+  const mounted = useRef(false)
 
   const seq = useRef(0)
   const inFlight = useRef<AbortController | null>(null)
 
   const load = useCallback((opts?: { refresh?: boolean }) => {
-    if (!enabled) return
+    // A load that is not this screen's to start: the read is disabled, the
+    // hook unmounted, or the closure outlived its scope. The last case must
+    // not even abort the load that IS current.
+    if (!enabled || !mounted.current) return
+    const seen: AsyncScope = { org, epoch }
+    if (!isCurrentScope(seen, liveScope.current)) return
     const isRefresh = opts?.refresh === true
     const run = ++seq.current
-    const seen: AsyncScope = { org, epoch: orgEpoch.current }
     inFlight.current?.abort()
     const ac = new AbortController()
     inFlight.current = ac
@@ -120,11 +136,20 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
     // (asyncScope: this load captured the current generation; a superseded
     // completion is discarded below).
     if (!isRefresh) { setError(''); setRefreshStale(false) }
+    // Superseded: a newer load replaced this one, or its scope switched.
+    const superseded = (): boolean => seq.current !== run || !isCurrentScope(seen, liveScope.current)
+    // An aborted fetch (ApiError status 0 — unmount or a newer load) is
+    // silence, not an error; a failed refresh keeps the last good data and
+    // raises the honest stale marker instead.
+    const applyFailure = (e: unknown): void => {
+      if (e instanceof ApiError && e.status === 0) return
+      if (isRefresh) setRefreshStale(true)
+      else setError(e instanceof Error ? e.message : String(e))
+    }
     void (async () => {
       try {
         const result = await fetcher(ac.signal)
-        if (seq.current !== run) return // a newer load replaced this one
-        if (!isCurrentScope(seen, { org: orgRef.current, epoch: orgEpoch.current })) return
+        if (superseded()) return
         setData(result)
         setAppliedKey(key)
         setAsOf(Date.now())
@@ -133,23 +158,25 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
         // connection clears the earlier load error together with the data.
         setError('')
       } catch (e: unknown) {
-        if (seq.current !== run) return
-        if (e instanceof ApiError && e.status === 0) return // aborted (unmount/newer load)
-        if (isRefresh) setRefreshStale(true)
-        else setError(e instanceof Error ? e.message : String(e))
+        if (superseded()) return
+        applyFailure(e)
       } finally {
         if (seq.current === run) { setLoading(false); setRefreshing(false) }
       }
     })()
-  }, [enabled, key, org, fetcher])
+  }, [enabled, key, org, fetcher, epoch])
 
   // Auto-load on mount and whenever the committed scope changes
   // (the fetcher/key identity carries the scope). The cleanup aborts the
   // in-flight load: the fetch rejects with ApiError(0), which the load path
-  // already drops.
+  // already drops — and no load starts on an unmounted hook.
   useEffect(() => {
+    mounted.current = true
     load()
-    return () => { inFlight.current?.abort() }
+    return () => {
+      mounted.current = false
+      inFlight.current?.abort()
+    }
   }, [load])
 
   return { data, loading, refreshing, refreshStale, error, asOf, appliedKey, load }
