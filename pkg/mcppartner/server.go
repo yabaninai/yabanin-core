@@ -54,7 +54,7 @@ func NewMCPHandlerWithDelegation(client *GatewayClient, dep *DelegationOptions) 
 			Type: "object",
 			Properties: map[string]any{
 				"org_id": map[string]string{"type": "string"},
-				"days":   map[string]any{"type": "number", "default": 7},
+				"days":   map[string]any{"type": "integer", "minimum": 1, "maximum": 366, "default": 7},
 			},
 			Required: []string{"org_id"},
 		},
