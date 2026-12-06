@@ -9,8 +9,8 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import shlex
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -28,9 +28,12 @@ POLICY_LOCAL = re.compile(r"^#\s*policy-local-images:\s*(.+)$")
 DOCKER_OPS = frozenset("ADD ARG CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL "
                        "MAINTAINER ONBUILD RUN SHELL STOPSIGNAL USER VOLUME WORKDIR".split())
 DIRECTIVE = re.compile(r"\s*#\s*(escape|syntax|check)\s*=\s*(\S.*)", re.I)
-SHELL_FRAGMENT = re.compile(r'''\\.|'[^']*'|"(?:\\.|[^"\\])*"|(<<)''')
-VARIABLE = re.compile(r"\$\$|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*"
-                      r"(?::?([-+?])([^{}]*))?\}")
+SHELL_FRAGMENT = re.compile(r'''\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\(\(|[()]|<<''')
+ENV_PART = re.compile(r'''(?P<space>\s+)|'(?P<single>[^']*)'|"(?P<double>(?:\\.|[^"\\])*)"'''
+                      r'''|\\(?P<escape>.)|(?P<plain>[^\s'"\\]+)''')
+VARIABLE_TOKEN = r"\$\{(?P<name>[a-zA-Z_]\w*)(?:(?P<op>:?[-+?])|(?=\}))|\$\{|\$[a-zA-Z_]\w*|\}"
+COMPOSE_VARIABLE = re.compile(r"\$\$|" + VARIABLE_TOKEN + r"|[^$}]+|\$", re.ASCII)
+DOCKER_VARIABLE = re.compile(r'\\(?P<escaped>[$"\\])|' + VARIABLE_TOKEN + r'|[^$}\\]+|.', re.ASCII)
 
 
 def relpath(path: Path) -> str:
@@ -41,25 +44,46 @@ def relpath(path: Path) -> str:
         return str(path)
 
 
-def variable_literal(match):
-    # Consume $$ as a single token, without re-interpreting its literal dollar.
-    if match[0] == "$$":
+def interpolation_text(tokens, literal_ops, depth=0):
+    parts = []
+    for token in tokens:
+        if token[0] == "}" and depth:
+            return "".join(parts)
+        if token["name"]:
+            operand = interpolation_text(tokens, literal_ops, depth + 1)
+            op = (token["op"] or "").lstrip(":")
+            parts.append(operand if op in literal_ops else "?")
+        elif token.lastgroup == "escaped":
+            parts.append(token["escaped"])
+        else:
+            parts.append(unbraced_text(token[0]))
+    if depth:
+        raise ValueError("unterminated variable interpolation")
+    return "".join(parts)
+
+
+def unbraced_text(text):
+    if text == "${":
+        raise ValueError("invalid variable interpolation")
+    if text == "$$":
         return "$"
-    if match[1] in ("-", "+"):
-        return source_value(match[2])
-    # An unresolved value is neither a literal credential nor a known port.
-    return "?"
+    if text.startswith("$") and len(text) > 1:
+        return "?"
+    return text
 
 
-def source_value(value):
-    return VARIABLE.sub(variable_literal, value) if isinstance(value, str) else value
+def source_value(value, literal_ops=("-", "+"), tokenizer=COMPOSE_VARIABLE):
+    return interpolation_text(tokenizer.finditer(value), literal_ops)
 
 
 def secret_assignment(key, value):
-    if not SECRET_KEY.search(key):
-        return False
     # A variable name isn't a credential; a literal interpolation default can be.
-    return bool(SECRET_LITERAL.search(source_value(value)))
+    return SECRET_KEY.search(key) and SECRET_LITERAL.search(source_value(value))
+
+
+def docker_secret(key, value):
+    # A literal $name in a credential field is assigned verbatim, even if short.
+    return SECRET_KEY.search(key) and (SECRET_LITERAL.search(value) or re.fullmatch(r"\$[a-zA-Z_]\w*", value, re.ASCII))
 
 
 def unpinned(image):
@@ -126,8 +150,33 @@ def nonroot(args):
     return user.lower() != "root" and not re.fullmatch(r"[+-]?0+", user)
 
 
+def env_fragment(part):
+    text = part[part.lastgroup]
+    if part.lastgroup in ("double", "plain"):
+        return source_value(text, tokenizer=DOCKER_VARIABLE)
+    return text
+
+
+def env_words(args):
+    parts = []
+    pos = 0
+    while pos < len(args):
+        part = ENV_PART.match(args, pos)
+        if not part:
+            raise ValueError("invalid ENV quoting")
+        if part.lastgroup == "space":
+            if parts:
+                yield "".join(parts)
+                parts.clear()
+        else:
+            parts.append(env_fragment(part))
+        pos = part.end()
+    if parts:
+        yield "".join(parts)
+
+
 def env_pairs(args):
-    words = shlex.split(args)
+    words = list(env_words(args))
     if not words:
         raise ValueError("empty ENV instruction")
     if "=" not in words[0]:
@@ -139,12 +188,29 @@ def env_pairs(args):
     return [word.split("=", 1) for word in words]
 
 
+def has_heredoc(args):
+    arithmetic_depth = 0
+    for match in SHELL_FRAGMENT.finditer(args):
+        token = match[0]
+        if token == "$((":
+            arithmetic_depth += 2
+        elif arithmetic_depth and token == "(":
+            arithmetic_depth += 1
+        elif arithmetic_depth and token == ")":
+            arithmetic_depth -= 1
+        elif token == "<<" and not arithmetic_depth:
+            return True
+    if arithmetic_depth:
+        raise ValueError("unterminated arithmetic expansion")
+    return False
+
+
 def image_sources(op, args):
     if op == "FROM":
         return [base_stage(args)[0]]
     if op not in ("COPY", "RUN", "ADD"):
         return []
-    if any(fragment[1] for fragment in SHELL_FRAGMENT.finditer(args)):
+    if has_heredoc(args):
         raise ValueError("unsupported Dockerfile heredoc")
     sources = []
     for option in args.split():
@@ -168,7 +234,7 @@ def check_dockerfile(path: Path):
     index = -1
     alias = None
     user = False
-    for n, op, args in instructions(path.read_text(encoding="utf-8")):
+    for n, op, args in instructions(path.read_text(encoding="utf-8-sig")):
         if index < 0 and op not in ("ARG", "FROM"):
             raise ValueError(f"{op} before FROM")
         issues.extend(docker_line_issues(n, op, args, stages, index, path_label))
@@ -194,22 +260,34 @@ def docker_line_issues(n, op, args, stages, index, path):
     for source in image_sources(op, args):
         if not local_source(op, source, stages, index) and unpinned(source):
             issues.append(f"{path}:{n} image not pinned ({source})")
-    if op == "ENV" and any(secret_assignment(k, v) for k, v in env_pairs(args)):
+    if op == "ENV" and any(docker_secret(k, v) for k, v in env_pairs(args)):
         issues.append(f"{path}:{n} ENV carries an inline secret-shaped value")
     return issues
 
 
-class PlainNumberOrBool(str):
-    """Preserve scalar spelling for ports and environment, not string-only fields."""
+@dataclass(frozen=True)
+class TypedScalar:
+    """Retain a non-string scalar's source spelling without granting it string type."""
+
+    text: str
 
 
 class ComposeLoader(yaml.BaseLoader):
 
+    def resolve(self, kind, value, implicit):
+        tag = super().resolve(kind, value, implicit)
+        if kind is yaml.ScalarNode and implicit[0]:
+            if tag.endswith((":int", ":float")) and ":" in value:
+                return self.DEFAULT_SCALAR_TAG  # Compose does not use YAML 1.1 sexagesimal numbers.
+            if tag.endswith(":bool") and value.lower() not in ("true", "false"):
+                return self.DEFAULT_SCALAR_TAG
+        return tag
+
     def construct_object(self, node, deep=False):
         if node.tag == "tag:yaml.org,2002:null":
             return None
-        if node.tag == "compose:plain-scalar":
-            return PlainNumberOrBool(self.construct_scalar(node))
+        if node.tag in TYPED_SCALAR_TAGS or node.tag == "compose:number":
+            return TypedScalar(self.construct_scalar(node))
         if node.tag not in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"):
             raise ValueError("unsupported YAML tag")
         return super().construct_object(node, deep)
@@ -223,9 +301,16 @@ class ComposeLoader(yaml.BaseLoader):
         return result
 
 
-ComposeLoader.add_implicit_resolver("tag:yaml.org,2002:null", re.compile(r"^(?:null|Null|NULL|~|)$"), None)
-ComposeLoader.add_implicit_resolver("compose:plain-scalar", re.compile(
-    r"^(?:true|false|[-+]?(?:0x[0-9a-f]+|0o[0-7]+|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?))$", re.I), None)
+TYPED_SCALAR_TAGS = {f"tag:yaml.org,2002:{name}" for name in ("int", "float", "bool", "timestamp")}
+ComposeLoader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in rules if tag in TYPED_SCALAR_TAGS or tag.endswith(":null")]
+    for first, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+# Go YAML also recognizes explicit octal, decimal exponents, and uppercase base prefixes.
+ComposeLoader.add_implicit_resolver("compose:number", re.compile(
+    r"^[-+]?(?:0o_?[0-7](?:_?[0-7])*|0x_?[0-9a-f](?:_?[0-9a-f])*|0b_?[01](?:_?[01])*|"
+    r"(?:\d(?:_?\d)*(?:\.\d*)?|\.\d+)(?:e[-+]?\d(?:_?\d)*)?)$", re.I),
+    list("-+0123456789."))
 
 
 def compose_services(text):
@@ -260,7 +345,7 @@ def local_images(text, services):
 
 
 def nonempty_string(value):
-    return type(value) is str and bool(value.strip())
+    return isinstance(value, str) and bool(value.strip())
 
 
 def build_args(args):
@@ -273,7 +358,10 @@ def valid_build(build):
     if not isinstance(build, dict):
         return nonempty_string(build)
     # Other build options need separate validation before granting an exemption.
-    if not build or build.keys() - {"context", "dockerfile", "target", "args"}:
+    sources = {"context", "dockerfile", "dockerfile_inline"}
+    if not sources.intersection(build) or build.keys() - sources - {"target", "args"}:
+        return False
+    if {"dockerfile", "dockerfile_inline"} <= build.keys():
         return False
     if not all(nonempty_string(build[k]) for k in build.keys() - {"args"}):
         return False
@@ -297,6 +385,10 @@ def build_output(service):
     return None
 
 
+def scalar_text(value):
+    return value.text if isinstance(value, TypedScalar) else value
+
+
 def environment_pairs(environment):
     if isinstance(environment, list):
         if not all(isinstance(v, str) for v in environment):
@@ -304,7 +396,7 @@ def environment_pairs(environment):
         return [(v.partition("=")[0], v.partition("=")[2]) for v in environment]
     if isinstance(environment, dict) and all(isinstance(k, str) and not isinstance(v, (dict, list))
                                              for k, v in environment.items()):
-        return [(k, str(v)) for k, v in environment.items()]
+        return [(k, str(scalar_text(v))) for k, v in environment.items()]
     raise ValueError("expected environment mapping or list")
 
 
@@ -317,15 +409,21 @@ def port_number(value):
     return len(numbers) <= 2 and 0 < int(numbers[0]) <= int(numbers[-1]) <= 65535
 
 
+def port_text(value):
+    value = scalar_text(value)
+    # An alternate operand is not a fallback: an unset variable can publish nothing.
+    return source_value(value, ("-",)) if isinstance(value, str) else None
+
+
 def published(port):
     if isinstance(port, dict):
-        if not port_number(source_value(port.get("target"))):
+        if not port_number(port_text(port.get("target"))):
             raise ValueError("port mapping requires target")
-        return port_number(source_value(port.get("published")))
-    if not isinstance(port, str):
+        return port_number(port_text(port.get("published")))
+    normalized = port_text(port)
+    if normalized is None:
         raise ValueError("expected port string or mapping")
     # A colon inside a variable default or IPv6 address is not a port separator.
-    normalized = source_value(port)
     parts = normalized.split("/", 1)[0].rsplit(":", 2)
     return len(parts) >= 2 and port_number(parts[-2]) and port_number(parts[-1])
 

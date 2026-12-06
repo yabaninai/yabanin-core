@@ -37,6 +37,33 @@ class PolicyFixture(unittest.TestCase):
 
 
 class DockerfileTests(PolicyFixture):
+    def test_arithmetic_shift_does_not_hide_a_following_heredoc(self):
+        base = "FROM alpine:3.20\nUSER app\n"
+        for expr in ("$((1<<2))", "$(((1 + 2) << $((2<<1))))"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.docker(base + "RUN echo " + expr), [])
+        for marker in ("<<EOF", "<<-EOF", "<<'EOF'", '<<"EOF"'):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "^unsupported Dockerfile heredoc$"):
+                self.docker(base + "RUN echo $((1<<2)); cat " + marker + "\nfixture\nEOF")
+
+    def test_env_literal_dollars_retain_their_quote_context(self):
+        base = "FROM scratch\nUSER app\nENV "
+        for assignment in ('API_KEY="$supersecret123"', "API_KEY=$fixtureDeploymentToken",
+                           '''API_KEY="'$fixtureDeploymentToken'"''', "LABEL='$fixtureDeploymentToken'"):
+            with self.subTest(assignment=assignment):
+                self.assertEqual(self.docker(base + assignment), [])
+        for assignment in ("API_KEY='$supersecret123'", "API_KEY '$fixtureDeploymentToken'",
+                           '''NOTE="it's synthetic" API_KEY='$fixtureDeploymentToken' ''',
+                           r'API_KEY="\$fixtureDeploymentToken"'):
+            with self.subTest(assignment=assignment):
+                self.assertEqual(self.docker(base + assignment),
+                                 [f"{self.root}/Dockerfile:3 ENV carries an inline secret-shaped value"])
+
+    def test_bom_before_first_instruction_preserves_diagnostics(self):
+        self.assertEqual(self.docker("\ufeffFROM scratch\nUSER app"), [])
+        self.assertEqual(self.docker("\ufeffFROM image:latest\nUSER app"),
+                         [f"{self.root}/Dockerfile:1 image not pinned (image:latest)"])
+
     def test_signed_uid_not_group_determines_root(self):
         self.assertEqual(self.docker("FROM scratch\nUSER +001:0"), [])
         for user in ("+0", "-0:0", "+000:app", "-000"):
@@ -124,6 +151,38 @@ class DockerfileTests(PolicyFixture):
 
 
 class ComposeTests(PolicyFixture):
+    def test_nested_default_and_alternate_published_ports(self):
+        service = "services:\n  app:\n    image: web:2\n    ports:\n      - "
+        for form in ("'127.0.0.1:%s:81'", "{host_ip: 127.0.0.1, target: 81, published: '%s'}"):
+            with self.subTest(form=form):
+                self.assertEqual(self.compose(service + form % "${PORT:-${BACKUP:-7272}}"), [])
+            for expression in ("${PORT:+7272}", "${PORT+7272}", "${PORT:-${BACKUP:+7272}}", "${PORT:-${BACKUP:-0}}"):
+                with self.subTest(form=form, expression=expression):
+                    self.assertEqual(self.compose(service + form % expression),
+                                     [f"{self.root}/docker-compose.yml:services.app.ports "
+                                      "port published without an explicit host bind"])
+
+    def test_nested_credentials_distinguish_names_from_literal_operands(self):
+        service = "services:\n  app:\n    image: web:2\n    environment:\n      API_KEY: "
+        self.assertEqual(self.compose(service + "${DEPLOYMENT_PRIMARY:-${DEPLOYMENT_BACKUP:+$DEPLOYMENT_TOKEN}}"), [])
+        self.assertEqual(self.compose(service + "${DEPLOYMENT_PRIMARY:-${DEPLOYMENT_BACKUP:+abcdefghijklmnop}}"),
+                         [f"{self.root}/docker-compose.yml:services.app.environment inline secret-shaped value"])
+        with self.assertRaisesRegex(ValueError, "^unterminated variable interpolation$"):
+            self.compose(service + "${DEPLOYMENT_PRIMARY:-${DEPLOYMENT_BACKUP}")
+
+    def test_typed_yaml_scalars_cannot_establish_build_provenance(self):
+        service = "services:\n  app:\n    image: sample:latest\n    build: "
+        for form in ("%s", "{context: %s}", "{dockerfile_inline: %s}"):
+            with self.subTest(form=form):
+                self.assertEqual(self.compose(service + form % '"0b10"'), [])
+            for value in ("0b10", "1_000", "123", "1.25", ".inf", "2e3", "2026-12-06", "true", "[src]", "null"):
+                with self.subTest(form=form, value=value), self.assertRaisesRegex(ValueError, "^expected build context or mapping$"):
+                    self.compose(service + form % value)
+        self.assertEqual(self.compose(service + "{dockerfile_inline: 'FROM scratch'}"), [])
+        for build in ("{dockerfile_inline: 'FROM scratch', dockerfile: Dockerfile}", "{args: {N: 1}}"):
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, "^expected build context or mapping$"):
+                self.compose(service + build)
+
     def test_build_exception_requires_usable_declaration(self):
         template = ("services:\n  consumer: {image: local:latest}\n"
                     "  producer:\n    image: local:latest\n    build: ")
@@ -231,6 +290,14 @@ class ComposeTests(PolicyFixture):
 
 
 class PolicyCliTests(PolicyFixture):
+    def test_port_and_env_findings_do_not_disclose_the_literal(self):
+        docker = self.write("Dockerfile", "\ufeffFROM scratch\nUSER app\nRUN echo $((1<<2))\nENV TOKEN='$fixtureCredential'")
+        compose = self.write("docker-compose.yml", "services:\n  app:\n    image: web:1\n"
+                             "    ports: ['127.0.0.1:${PORT:+7272}:81']")
+        self.assertEqual(self.cli("--root", self.root), (1, "container/config policy: 2 issue(s)\n"
+                         f"  {docker}:4 ENV carries an inline secret-shaped value\n"
+                         f"  {compose}:services.app.ports port published without an explicit host bind\n", ""))
+
     def test_links_are_rejected_even_with_a_regular_artifact(self):
         good = self.write("scan/Dockerfile", "FROM scratch\nUSER app")
         root = good.parent
