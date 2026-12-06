@@ -286,6 +286,11 @@ const apiCalled = (page: Page, prefix: string) =>
 const apiCalls = (page: Page, prefix: string) =>
   page.evaluate((prefix) => (globalThis as unknown as { __api: string[] }).__api.filter(call => call.startsWith(prefix)), prefix)
 
+const startHarness = async (page: Page) => {
+  await page.addScriptTag({ path: join(cacheDir, 'harness.js') })
+  await page.evaluate(() => (globalThis as unknown as { __start: () => void }).__start())
+}
+
 /** Resolves once the page text contains every marker. */
 const bodyHas = (page: Page, markers: string[]) =>
   page.waitForFunction((want) => want.every(marker => (document.body.textContent ?? '').includes(marker)), markers)
@@ -660,8 +665,8 @@ test('a preset is shown as the rolling window the server reports; its drill-down
     const bounds = { from: await instant(page, BOUNDS.from), to: await instant(page, BOUNDS.to) }
     assert.equal(f.actual.window, fill(en.routingMap.actualWindowRolling, bounds), 'the window is stated as the rolling one the server reports')
     assert.deepEqual(f.actual.rows[0]?.slice(-1)[0]?.links,
-      [{ org: 'orgA', locale: 'en', model: 'orgA-mini', from: BOUNDS.from, to: BOUNDS.to }],
-      'the link pins the reported bounds and drops the live preset')
+      [{ org: 'orgA', locale: 'en', from: BOUNDS.from, to: BOUNDS.to, query: 'model = orgA-mini' }],
+      'the link carries only the reported bounds and recorded model, dropping the live preset')
     assert.equal(f.actual.hint, en.routingMap.actualHint)
     assert.match(f.actual.hint, /second-precision bounds and inclusive end are approximate/)
     assert.match(f.actual.hint, /model recorded as used/)
@@ -671,7 +676,39 @@ test('a preset is shown as the rolling window the server reports; its drill-down
     const list = new URLSearchParams((await apiCalls(page, '/api/organizations/orgA/requests?'))[0]!.split('?')[1] ?? '')
     assert.equal(list.get('from'), BOUNDS.from, 'the explorer requests the reported lower bound, not now minus the preset')
     assert.equal(list.get('to'), BOUNDS.to, 'the explorer requests the reported upper bound, not its own clock')
-    assert.match(list.get('query') ?? '', /orgA-mini/, 'filtered to the recorded used model')
+    assert.equal(list.get('query'), 'model = orgA-mini', 'filtered only to the recorded used model')
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
+test('recorded-row drill-down is independent of conflicting filters and retains its model after reload', async () => {
+  const fragment = '#routing-map?org=orgA&period=7d&locale=en&from=2026-10-01T00%3A00%3A00Z&to=2026-10-02T00%3A00%3A00Z&query=task+%3D+inherited-task&task=inherited-task&model=inherited-model'
+  const { page, errors } = await openPage(fragment)
+  try {
+    await settledSection(page, 'routing-actual')
+    const link = page.locator('[data-testid="routing-actual"] a[data-testid="routing-requests-orgA-mini"]').first()
+    const href = await link.getAttribute('href')
+    assert.ok(href)
+    const params = new URLSearchParams(href.split('?')[1])
+    assert.deepEqual([...params.entries()].sort(), [
+      ['from', BOUNDS.from], ['locale', 'en'], ['org', 'orgA'],
+      ['query', 'model = orgA-mini'], ['to', BOUNDS.to],
+    ].sort(), 'the link carries only its org, locale, reported bounds and recorded model')
+
+    await link.click()
+    const requestPrefix = '/api/organizations/orgA/requests?'
+    await apiCalled(page, requestPrefix)
+    const firstRequest = new URLSearchParams((await apiCalls(page, requestPrefix))[0]!.split('?')[1])
+    assert.deepEqual([...firstRequest.entries()].sort(), [
+      ['from', BOUNDS.from], ['page', '1'], ['page_size', '25'],
+      ['query', 'model = orgA-mini'], ['to', BOUNDS.to],
+    ].sort(), 'the Explorer sends precisely the pinned window and model, without inherited task/model filters')
+
+    await page.reload()
+    await startHarness(page)
+    await apiCalled(page, requestPrefix)
+    const reloadedRequest = new URLSearchParams((await apiCalls(page, requestPrefix))[0]!.split('?')[1])
+    assert.deepEqual([...reloadedRequest.entries()].sort(), [...firstRequest.entries()].sort(), 'reload replays the same model and bounds')
     assert.deepEqual(errors, [])
   } finally { await page.close() }
 })
@@ -694,7 +731,7 @@ test('a custom start/end window is stated as not applied: the panel shows the wi
     assert.equal(f.actual.window, fill(en.routingMap.actualWindowCustom, values), 'the custom bounds are stated as not applied, next to the window actually read')
     assert.equal(f.actual.coverage, fill(en.routingMap.actualCoverage, { attributed: '105', total: '130', unattributed: '25', share: '80.8%' }))
     assert.ok(!f.actual.hint.includes('shared window'), 'the hint no longer passes the selected window off as the one logged')
-    assert.deepEqual(f.actual.rows[0]?.slice(-1)[0]?.links, [{ org: 'orgA', from: BOUNDS.from, to: BOUNDS.to, locale: 'en', model: 'orgA-mini' }],
+    assert.deepEqual(f.actual.rows[0]?.slice(-1)[0]?.links, [{ org: 'orgA', from: BOUNDS.from, to: BOUNDS.to, query: 'model = orgA-mini', locale: 'en' }],
       'the explorer opens on the window the row was read from, not the unapplied custom bounds')
     assert.deepEqual(errors, [])
   } finally { await page.close() }
@@ -749,7 +786,7 @@ test('an edge without a serving model shows the not-recorded mark and offers no 
     assert.equal(f.actual.rows.length, 3, 'a blank serving model keeps its row')
     const [served, ...unserved] = f.actual.rows
     assert.deepEqual(served?.slice(0, 2).map(c => c.text), ['req-1', 'used-1'])
-    assert.deepEqual(served?.slice(-1)[0]?.links, [{ org: 'orgA', from: BOUNDS.from, to: BOUNDS.to, locale: 'en', model: 'used-1' }])
+    assert.deepEqual(served?.slice(-1)[0]?.links, [{ org: 'orgA', from: BOUNDS.from, to: BOUNDS.to, query: 'model = used-1', locale: 'en' }])
     for (const [row, requested] of [[unserved[0], 'req-1'], [unserved[1], 'req-2']] as const) {
       assert.deepEqual(row?.slice(0, 2).map(c => c.text), [requested, '—'])
       assert.deepEqual(row?.[1]?.marks, [en.common.notRecorded], 'the used cell says explicitly that none was recorded')
@@ -854,7 +891,7 @@ test('the snapshot lists the enabled overrides in evaluation order and renders t
       ["session starts 'agent-'", '10', 'orgA-target-high'],
       ['token < 100', '5', 'orgA-target'],
     ], 'the enabled overrides, highest priority first — the disabled rule is absent')
-    assert.deepEqual(f.snapshot.rows[0]?.slice(-1)[0]?.links, [{ org: 'orgA', period: '7d', locale: 'en', model: 'orgA-target-high' }])
+    assert.deepEqual(f.snapshot.rows[0]?.slice(-1)[0]?.links, [{ org: 'orgA', query: 'model = orgA-target-high', locale: 'en' }])
     assert.equal(await page.getByTestId('routing-graph-mode-recorded').isDisabled(), true, 'the recorded-paths graph mode stays a disabled placeholder')
     await page.evaluate(() => (globalThis as unknown as { __locale: (lng: string) => Promise<boolean> }).__locale('ja'))
     await page.waitForFunction((hint) => (document.querySelector('[data-testid="routing-snapshot-hint"]')?.textContent ?? '') === hint, ja.routingMap.snapshotHint)

@@ -16,9 +16,8 @@
 //   - the routing snapshot (/routing/snapshot): the enabled overrides in
 //     evaluation order plus the capture time — a point-in-time read of the
 //     stored configuration, not a live evaluation of any request.
-// Every model row and health-model row drills into the request explorer
-// with the model filter prefilled (#requests-explorer?…&model=…, UI-contract
-// #9) — the same drill-down the request explorer itself accepts.
+// Every model row and health-model row drills into the request explorer with
+// a standalone model clause and only the relevant org/window scope.
 //
 // Scope safety: every read on this page goes through useScopedRead, whose
 // state is bound to the scope key it was read under. Switching the org or
@@ -41,7 +40,8 @@ import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import { GlobalScopeBar } from '../components/GlobalScopeBar'
 import { useScopedRead } from '../hooks/useScopedRead'
 import { useGlobalScope } from '../hooks/useGlobalScope'
-import { currentHashQuery, relatedListHref } from '../lib/inspectUrl'
+import { currentHashQuery } from '../lib/inspectUrl'
+import { drillClause, explorerLink } from '../lib/explorerLink'
 import { missingTargetNames } from '../lib/routingTopology'
 import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
@@ -136,16 +136,16 @@ export function RoutingMapPage() {
                   below carry the same payload — the graph is the visual
                   alternative, not a second data source. */}
               <RoutingGraphSection map={mapData} />
-              <ChainsSection map={mapData} warningsFor={warningsFor} />
-              <AliasesSection map={mapData} warningsFor={warningsFor} />
-              <RulesSection map={mapData} warningsFor={warningsFor} />
+              <ChainsSection map={mapData} warningsFor={warningsFor} org={org} />
+              <AliasesSection map={mapData} warningsFor={warningsFor} org={org} />
+              <RulesSection map={mapData} warningsFor={warningsFor} org={org} />
             </>
           )}
 
           {health.view.phase === 'failed' && <StateNotice state="error" message={t('routingMap.healthFailed')} />}
           {health.view.phase === 'loading' && <StateNotice state="loading" />}
           {health.view.phase === 'ready' && healthData && (
-            <HealthSection health={healthData} modelRows={modelRows} />
+            <HealthSection health={healthData} modelRows={modelRows} org={org} />
           )}
 
           {/* Recorded traffic and the point-in-time snapshot sit below the
@@ -244,23 +244,22 @@ function NotRecorded() {
   return <span className="text-[color:var(--astra-text-muted)]" aria-label={t('common.notRecorded')}>—</span>
 }
 
-/**
- * Explorer drill-down (UI-contract #9): the current hash query (org,
- * period, locale) is carried and the filter params are prefilled on the
- * explorer. A filter that pins its own window drops the scope's live
- * preset: the explorer reads the pinned bounds, and a carried preset would
- * misdescribe them. A null filter — nothing recorded to filter on —
- * renders the not-recorded mark instead of a link that would open the
- * explorer unfiltered.
- */
-function RequestsLink({ filter }: { filter: DrillFilter | null }) {
+/** A recorded-path link starts from its own scope, not the current page's filters. */
+function RequestsLink({ filter, org }: { filter: DrillFilter | null; org: string }) {
   const { t } = useTranslation()
   if (filter === null) return <NotRecorded />
-  const query = currentHashQuery()
-  if ('from' in filter) query.delete('period')
+  const params = new URLSearchParams(explorerLink({
+    org,
+    from: 'from' in filter ? filter.from : undefined,
+    to: 'to' in filter ? filter.to : undefined,
+    yql: drillClause('model', filter.model) ?? undefined,
+  }).split('?')[1] ?? '')
+  const locale = currentHashQuery().get('locale')
+  if (locale) params.set('locale', locale)
+  const href = `#requests-explorer?${params.toString()}`
   return (
     <a
-      href={relatedListHref('requests-explorer', query, filter)}
+      href={href}
       className="underline decoration-dotted underline-offset-2"
       data-testid={`routing-requests-${filter.model ?? ''}`}
     >
@@ -269,9 +268,10 @@ function RequestsLink({ filter }: { filter: DrillFilter | null }) {
   )
 }
 
-function ChainsSection({ map, warningsFor }: {
+function ChainsSection({ map, warningsFor, org }: {
   map: RoutingMap
   warningsFor: (scope: string, source: string) => RoutingMapWarning[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -310,7 +310,7 @@ function ChainsSection({ map, warningsFor }: {
         onPageChange={setPage}
         caption={t('routingMap.chainsTitle')}
         empty={t('routingMap.emptyChains')}
-        renderActions={m => <RequestsLink filter={{ model: m.model_name }} />}
+        renderActions={m => <RequestsLink filter={{ model: m.model_name }} org={org} />}
       />
     </section>
   )
@@ -318,9 +318,10 @@ function ChainsSection({ map, warningsFor }: {
 
 // ===== Aliases and routing rules =====
 
-function AliasesSection({ map, warningsFor }: {
+function AliasesSection({ map, warningsFor, org }: {
   map: RoutingMap
   warningsFor: (scope: string, source: string) => RoutingMapWarning[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -344,15 +345,16 @@ function AliasesSection({ map, warningsFor }: {
         onPageChange={setPage}
         caption={t('routingMap.aliasesTitle')}
         empty={t('routingMap.emptyAliases')}
-        renderActions={a => <RequestsLink filter={{ model: a.target_model }} />}
+        renderActions={a => <RequestsLink filter={{ model: a.target_model }} org={org} />}
       />
     </section>
   )
 }
 
-function RulesSection({ map, warningsFor }: {
+function RulesSection({ map, warningsFor, org }: {
   map: RoutingMap
   warningsFor: (scope: string, source: string) => RoutingMapWarning[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -382,7 +384,7 @@ function RulesSection({ map, warningsFor }: {
         onPageChange={setPage}
         caption={t('routingMap.rulesTitle')}
         empty={t('routingMap.emptyRules')}
-        renderActions={r => <RequestsLink filter={{ model: r.target_model }} />}
+        renderActions={r => <RequestsLink filter={{ model: r.target_model }} org={org} />}
       />
     </section>
   )
@@ -448,9 +450,10 @@ function LastErrorCell({ row }: { row: HealthModelRow }) {
   )
 }
 
-function HealthSection({ health, modelRows }: {
+function HealthSection({ health, modelRows, org }: {
   health: ProviderHealthReport
   modelRows: HealthModelRow[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [providerPage, setProviderPage] = useState(1)
@@ -503,7 +506,7 @@ function HealthSection({ health, modelRows }: {
         pageSize={50}
         onPageChange={setModelPage}
         caption={`${t('routingMap.healthTitle')} · ${t('routingMap.colModel')}`}
-        renderActions={r => <RequestsLink filter={{ model: r.model }} />}
+        renderActions={r => <RequestsLink filter={{ model: r.model }} org={org} />}
       />
     </section>
   )
@@ -615,7 +618,7 @@ function ActualPanel({ org, lookback, scope }: { org: string; lookback: string; 
       <h2 className="text-base font-semibold">{t('routingMap.actualTitle')}</h2>
       <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-hint">{t('routingMap.actualHint')}</p>
       <ReadStatus read={actual.view} failCopy={status => actualFailCopy(status, t)} onRetry={actual.retry} />
-      {actual.view.phase === 'ready' && actual.view.data && <ActualTable report={actual.view.data} scope={scope} />}
+      {actual.view.phase === 'ready' && actual.view.data && <ActualTable report={actual.view.data} scope={scope} org={org} />}
     </section>
   )
 }
@@ -646,7 +649,7 @@ function UsedModelCell({ used }: { used: string }) {
  * and the coverage sentence — the UI never re-derives shares or totals.
  * An edge without a recorded used model keeps its row but offers no drill-down.
  */
-function ActualTable({ report, scope }: { report: RoutingActualReport; scope: ScopeWindow }) {
+function ActualTable({ report, scope, org }: { report: RoutingActualReport; scope: ScopeWindow; org: string }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
   const covered = recordedWindow(scope, report)
@@ -668,7 +671,7 @@ function ActualTable({ report, scope }: { report: RoutingActualReport; scope: Sc
         onPageChange={setPage}
         caption={t('routingMap.actualTitle')}
         empty={t('routingMap.emptyActual')}
-        renderActions={e => <RequestsLink filter={edgeDrillParams(e, covered)} />}
+        renderActions={e => <RequestsLink filter={edgeDrillParams(e, covered)} org={org} />}
       />
       <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-coverage">
         {t('routingMap.actualCoverage', {
@@ -707,13 +710,13 @@ function SnapshotPanel({ org }: { org: string }) {
       <h2 className="text-base font-semibold">{t('routingMap.snapshotTitle')}</h2>
       <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-snapshot-hint">{t('routingMap.snapshotHint')}</p>
       <ReadStatus read={snapshot.view} failCopy={status => snapshotFailCopy(status, t)} onRetry={snapshot.retry} />
-      {snapshot.view.phase === 'ready' && snapshot.view.data && <SnapshotTable snap={snapshot.view.data} />}
+      {snapshot.view.phase === 'ready' && snapshot.view.data && <SnapshotTable snap={snapshot.view.data} org={org} />}
     </section>
   )
 }
 
 /** The overrides enabled at capture time, in evaluation order (the API already sorted them). */
-function SnapshotTable({ snap }: { snap: RoutingSnapshotReport }) {
+function SnapshotTable({ snap, org }: { snap: RoutingSnapshotReport; org: string }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
   const columns: DataTableColumn<RoutingActiveOverride>[] = [
@@ -735,7 +738,7 @@ function SnapshotTable({ snap }: { snap: RoutingSnapshotReport }) {
         onPageChange={setPage}
         caption={t('routingMap.snapshotTitle')}
         empty={t('routingMap.emptySnapshot')}
-        renderActions={o => <RequestsLink filter={{ model: o.target_model }} />}
+        renderActions={o => <RequestsLink filter={{ model: o.target_model }} org={org} />}
       />
     </>
   )
