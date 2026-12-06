@@ -96,7 +96,9 @@ func TestDimensionalMeters_RegistrySQLRowsAreAppendOnlyAndOrgScoped_Integration(
 		OrgID: orgA, Meter: meter, Version: 1, Unit: "events", Description: "literal org A original",
 		SourceKind: "telemetry", SourceRef: "node-a-counter", Boundary: "measurement",
 	}}
-	aRows[0].CreatedAt = dimensionalMeterRows(t, ctx, pool, orgA, meter)[0].CreatedAt
+	aStored := dimensionalMeterRows(t, ctx, pool, orgA, meter)
+	require.Len(t, aStored, 1, "the first registration persisted exactly one raw SQL row")
+	aRows[0].CreatedAt = aStored[0].CreatedAt
 	require.False(t, aRows[0].CreatedAt.IsZero(), "the persisted creation time is observed from the independent SQL path")
 	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
 	firstSnapshot := append([]dimensionalMeterSQLRow(nil), aRows...)
@@ -116,7 +118,9 @@ func TestDimensionalMeters_RegistrySQLRowsAreAppendOnlyAndOrgScoped_Integration(
 		OrgID: orgA, Meter: meter, Version: 2, Unit: "kilo-events", Description: "literal org A revised",
 		SourceKind: "batch", SourceRef: "archive-a-rollup", Boundary: "allocation",
 	})
-	aRows[1].CreatedAt = dimensionalMeterRows(t, ctx, pool, orgA, meter)[1].CreatedAt
+	aStored = dimensionalMeterRows(t, ctx, pool, orgA, meter)
+	require.Len(t, aStored, 2, "the changed definition appended exactly one raw SQL row")
+	aRows[1].CreatedAt = aStored[1].CreatedAt
 	require.False(t, aRows[1].CreatedAt.IsZero())
 	assertDimensionalMeterRows(t, ctx, pool, orgA, meter, aRows)
 	require.Equal(t, firstSnapshot[0], aRows[0], "appending version 2 must leave all version-1 fields and creation time unchanged")
@@ -136,7 +140,9 @@ func TestDimensionalMeters_RegistrySQLRowsAreAppendOnlyAndOrgScoped_Integration(
 		OrgID: orgB, Meter: meter, Version: 1, Unit: "EUR", Description: "literal org B independent",
 		SourceKind: "billing", SourceRef: "invoice-b-net", Boundary: "measurement",
 	}}
-	bRows[0].CreatedAt = dimensionalMeterRows(t, ctx, pool, orgB, meter)[0].CreatedAt
+	bStored := dimensionalMeterRows(t, ctx, pool, orgB, meter)
+	require.Len(t, bStored, 1, "org B registration persisted one independent raw SQL row")
+	bRows[0].CreatedAt = bStored[0].CreatedAt
 	require.False(t, bRows[0].CreatedAt.IsZero())
 	assertDimensionalMeterRows(t, ctx, pool, orgB, meter, bRows)
 	require.Equal(t, aRows, dimensionalMeterRows(t, ctx, pool, orgA, meter), "org B registration must not change org A rows")
