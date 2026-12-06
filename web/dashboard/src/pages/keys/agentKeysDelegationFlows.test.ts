@@ -1291,6 +1291,7 @@ test('a successful key revoke pauses every row mutation until its held list refr
     await confirmTyped(page, 'root-etl')
     await waitForCalls(page, LIST_A, 'GET', 2)
     assert.equal((await store(page)).keys['org-43'].find(k => k.id === 'ak-root')?.active, false, 'the revoke was accepted before the list reply')
+    assert.equal(await keyState(page, 'root-etl'), '● Active', 'the held reply cannot update the last verified row')
     assert.equal(await menuItemDisabled(page, 'root-etl', 'Edit limit'), true, 'budget mutation waits for key verification')
     assert.equal(await menuItemDisabled(page, 'root-etl', 'Remove'), true, 'budget removal waits for key verification')
     assert.equal(await menuItemDisabled(page, 'root-etl', 'Delegate child key'), true, 'delegation waits for key verification')
@@ -1298,8 +1299,9 @@ test('a successful key revoke pauses every row mutation until its held list refr
     assert.equal(mutations(await callsOf(page), REVOKE_KEY_URL).length, 1, 'the held refresh has not caused another mutation')
 
     await release(page, 'keys:org-43')
-    await row(page, 'root-etl').getByText('Revoked', { exact: true }).waitFor()
+    await row(page, 'root-etl').getByText(/^○ Revoked$/).waitFor()
     assert.equal(await keyState(page, 'root-etl'), '○ Revoked')
+    assert.equal(await menuItemDisabled(page, 'root-b-etl', 'Delegate child key'), false, 'verification lifts the pause for another active row')
     assert.equal(mutations(await callsOf(page), REVOKE_KEY_URL).length, 1, 'the verified revoked row never restamps')
   })
 })
