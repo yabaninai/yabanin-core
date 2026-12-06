@@ -41,8 +41,8 @@ static labels, the git checkout of the helper's working directory, and
 effort and does not prevent returning the new key. If minting fails, the parent
 key is printed to stdout and a warning to stderr so the tool keeps working.
 `yb logout` attempts to remove the local session cache; it does not revoke a
-session key at the gateway. If `yb ci finish` does not run, the key remains
-valid until its TTL.
+session key at the gateway. A key can be revoked before its TTL; a cached key
+is not checked for revocation by the helper before it is returned.
 
 Claude Code caches the helper for five minutes
 (`CLAUDE_CODE_API_KEY_HELPER_TTL_MS`). Codex refreshes on
@@ -73,14 +73,16 @@ resolved like this:
   (`pkg/trcli/session_harness.go:40-43`).
 - **session mode** does not always mint, and has three ends.
   - *Cache hit.* It returns a cached `ybs_` key when one exists for the
-    tool, gateway and label set and more than ten minutes remain before it
-    expires (`pkg/trcli/session_harness.go:62-64`,
+    tool, exact resolved gateway string and label set and more than ten
+    minutes remain before it expires (`pkg/trcli/session_harness.go:62-64`,
     `pkg/trcli/session.go:26`, `:216-229`). The cache is keyed by tool,
-    gateway and labels, never by the parent (`pkg/trcli/session.go:207-214`),
+    raw gateway string and encoded labels, never by the parent
+    (`pkg/trcli/session.go:207-214`),
     and a cached entry records no parent (`pkg/trcli/session.go:200-205`). A
     key cached under an earlier `YABANIN_API_KEY` therefore stays in use
     after that variable changes; the current parent lookup says nothing
-    about which credential minted it.
+    about which credential minted it. A locally eligible cached key may have
+    been revoked at the gateway before expiry.
   - *Mint.* Otherwise it mints one from the parent credential and attempts to
     cache it. A cache-write error does not prevent returning the minted key
     (`pkg/trcli/session_harness.go:65-82`, `pkg/trcli/session.go:231-236`).
@@ -262,9 +264,9 @@ mint fails, with the parent fallback only behind an explicit flag.
 - **Success example.** Session mode, mint endpoint unreachable: `yb harness
   key --tool codex` exits non-zero and prints nothing on stdout; the parent
   credential appears in no output.
-- **Failure case 1.** A cached `ybs_` key exists for the same tool, normalized
-  gateway and intact label set, with expiry more than ten minutes away: it is
-  returned and no mint request is made; the recipient count stays zero
+- **Failure case 1.** A cached `ybs_` key exists for the same tool, exact
+  resolved gateway string and encoded label set, with expiry more than ten
+  minutes away: it is returned and no mint request is made; the recipient count stays zero
   (`pkg/trcli/session_harness.go:62-64`, `pkg/trcli/session.go:207-229`).
 - **Failure case 2.** The parent key cannot mint (403
   `session_mint_not_allowed`, `pkg/gateway/sessionkeys_api.go:78-82`): the
