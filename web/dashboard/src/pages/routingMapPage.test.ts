@@ -614,6 +614,23 @@ test('the recorded rows and the coverage sentence show the server figures litera
   } finally { await page.close() }
 })
 
+test('a recorded used model is not described as proof of service for a failed event', async () => {
+  const body = {
+    org_id: 'orgA', period: '7d', ...BOUNDS,
+    edges: [{ from: 'requested-failed', to: 'logged-used', requests: 1, share: 1 }],
+    coverage: { total_requests: 1, attributed_requests: 1, unattributed_requests: 0, share: 1 },
+  }
+  const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'actual:orgA': { status: 200, body } })
+  try {
+    await settledSection(page, 'routing-actual')
+    const f = await facts(page)
+    assert.deepEqual(texts(f.actual.rows).map(row => row.slice(0, 4)), [['requested-failed', 'logged-used', '1', '100%']])
+    assert.match(f.actual.hint, /model recorded as used/)
+    assert.doesNotMatch(f.actual.hint, /model that served/)
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
 test('the coverage sentence groups its counts the way the table columns do', async () => {
   // 1,050 of 1,300: a raw interpolation would read "1050 of 1300" beside a column that says "1,050".
   const body = {
@@ -646,13 +663,15 @@ test('a preset is shown as the rolling window the server reports; its drill-down
       [{ org: 'orgA', locale: 'en', model: 'orgA-mini', from: BOUNDS.from, to: BOUNDS.to }],
       'the link pins the reported bounds and drops the live preset')
     assert.equal(f.actual.hint, en.routingMap.actualHint)
-    // Follow it: the explorer's own list request reads exactly the window the row was counted in.
+    assert.match(f.actual.hint, /second-precision bounds and inclusive end are approximate/)
+    assert.match(f.actual.hint, /model recorded as used/)
+    // Follow it: the explorer receives the reported bounds, not its own clock.
     await page.locator('[data-testid="routing-actual"] a[data-testid="routing-requests-orgA-mini"]').first().click()
     await apiCalled(page, '/api/organizations/orgA/requests?')
     const list = new URLSearchParams((await apiCalls(page, '/api/organizations/orgA/requests?'))[0]!.split('?')[1] ?? '')
     assert.equal(list.get('from'), BOUNDS.from, 'the explorer requests the reported lower bound, not now minus the preset')
     assert.equal(list.get('to'), BOUNDS.to, 'the explorer requests the reported upper bound, not its own clock')
-    assert.match(list.get('query') ?? '', /orgA-mini/, 'filtered to the serving model of the clicked row')
+    assert.match(list.get('query') ?? '', /orgA-mini/, 'filtered to the recorded used model')
     assert.deepEqual(errors, [])
   } finally { await page.close() }
 })

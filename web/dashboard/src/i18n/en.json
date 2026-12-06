@@ -814,7 +814,7 @@
     "emptyHealth": "No provider traffic in this period.",
     "sparkAria": "Requests by model: {{breakdown}}",
     "actualTitle": "Recorded request paths",
-    "actualHint": "The requested → used model paths the gateway recorded: the model each request asked for, the model that served it, how often, and each path’s share of attributed traffic.",
+    "actualHint": "The gateway's recorded requested → used model paths: the requested model and the model recorded as used, their counts and share of attributed traffic. Request links filter by used model, not the full path; their second-precision bounds and inclusive end are approximate, so boundary results may differ.",
     "actualWindowRolling": "Rolling window ending when the data was loaded: {{from}} → {{to}}.",
     "actualWindowCustom": "The custom window {{customFrom}} → {{customTo}} is not applied here: recorded paths are read as a rolling window of whole hours, ending when the data was loaded — {{from}} → {{to}}.",
     "actualFailed": "Failed to load the recorded request paths.",

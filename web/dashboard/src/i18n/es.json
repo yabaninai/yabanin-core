@@ -819,7 +819,7 @@
     "emptyHealth": "Sin tráfico de proveedores en este período.",
     "sparkAria": "Solicitudes por modelo: {{breakdown}}",
     "actualTitle": "Rutas de solicitudes registradas",
-    "actualHint": "Las rutas de modelo solicitado → usado que la puerta de enlace registró: el modelo que pidió cada solicitud, el modelo que la atendió, cuántas veces y la proporción de cada ruta en el tráfico atribuido.",
+    "actualHint": "Rutas de modelos solicitado → usado registradas por la puerta de enlace: el modelo solicitado y el registrado como usado, sus recuentos y proporción del tráfico atribuido. Los enlaces filtran por modelo usado, no por ruta completa; sus límites en segundos y final inclusivo son aproximados, por lo que los resultados en los límites pueden diferir.",
     "actualWindowRolling": "Ventana móvil que termina cuando se cargaron los datos: {{from}} → {{to}}.",
     "actualWindowCustom": "La ventana personalizada {{customFrom}} → {{customTo}} no se aplica aquí: las rutas registradas se leen como una ventana móvil de horas completas que termina cuando se cargaron los datos — {{from}} → {{to}}.",
     "actualFailed": "No se pudieron cargar las rutas de solicitudes registradas.",

@@ -819,7 +819,7 @@
     "emptyHealth": "Sem tráfego de provedores neste período.",
     "sparkAria": "Solicitações por modelo: {{breakdown}}",
     "actualTitle": "Caminhos de solicitações registrados",
-    "actualHint": "Os caminhos de modelo solicitado → usado que o gateway registrou: o modelo que cada solicitação pediu, o modelo que a atendeu, com que frequência e a fatia de cada caminho no tráfego atribuído.",
+    "actualHint": "Caminhos de modelos solicitado → usado registrados pelo gateway: o modelo solicitado e o registrado como usado, suas contagens e parcela do tráfego atribuído. Os links filtram pelo modelo usado, não pelo caminho completo; seus limites em segundos e fim inclusivo são aproximados, portanto os resultados nas bordas podem diferir.",
     "actualWindowRolling": "Janela móvel, terminando quando os dados foram carregados: {{from}} → {{to}}.",
     "actualWindowCustom": "A janela personalizada {{customFrom}} → {{customTo}} não é aplicada aqui: os caminhos registrados são lidos como uma janela móvel de horas cheias, terminando quando os dados foram carregados — {{from}} → {{to}}.",
     "actualFailed": "Falha ao carregar os caminhos de solicitações registrados.",

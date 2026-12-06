@@ -620,7 +620,7 @@ function ActualPanel({ org, lookback, scope }: { org: string; lookback: string; 
   )
 }
 
-/** Which window the rows cover: the bounds the server reports, never the selected ones. */
+/** The server-reported window, rather than the selected bounds. */
 function WindowStatement({ covered }: { covered: RecordedWindow }) {
   const { t } = useTranslation()
   const bounds = { from: formatDateTime(covered.from), to: formatDateTime(covered.to) }
@@ -634,7 +634,7 @@ function WindowStatement({ covered }: { covered: RecordedWindow }) {
   return <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-window">{text}</p>
 }
 
-/** A serving model, or the explicit not-recorded mark when the log has none. */
+/** A recorded used model, or the explicit not-recorded mark when the log has none. */
 function UsedModelCell({ used }: { used: string }) {
   if (used.trim() !== '') return <>{used}</>
   return <NotRecorded />
@@ -644,7 +644,7 @@ function UsedModelCell({ used }: { used: string }) {
  * The recorded-paths table. Every number is the API's own: counts, the
  * share column (a fraction of attributed traffic, formatted as a percent),
  * and the coverage sentence — the UI never re-derives shares or totals.
- * An edge without a serving model keeps its row but offers no drill-down.
+ * An edge without a recorded used model keeps its row but offers no drill-down.
  */
 function ActualTable({ report, scope }: { report: RoutingActualReport; scope: ScopeWindow }) {
   const { t } = useTranslation()

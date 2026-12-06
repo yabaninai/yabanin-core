@@ -31,6 +31,7 @@ export type Primitive =
   | 'ratio'
   | 'number'
   | 'timestamp'
+  | 'optional-instant'
   | 'optional-string'
   | 'nullable-string'
 
@@ -45,6 +46,7 @@ type PrimitiveOf = {
   ratio: number
   number: number
   timestamp: string
+  'optional-instant': string | undefined
   'optional-string': string | undefined
   'nullable-string': string | null | undefined
 }
@@ -91,7 +93,7 @@ function isFiniteNumber(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
+const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/
 
 /**
  * RFC3339 in UTC — the form Go emits for these fields. The round trip
@@ -104,6 +106,14 @@ function isTimestamp(value: unknown): boolean {
   return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value.slice(0, 19))
 }
 
+function isInstant(value: unknown): boolean {
+  if (!isString(value)) return false
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match || !isTimestamp(`${match[1]}Z`)) return false
+  const zone = match[2]!
+  return zone === 'Z' || (Number(zone.slice(1, 3)) < 24 && Number(zone.slice(4, 6)) < 60)
+}
+
 const isKind: Record<Primitive, (value: unknown) => boolean> = {
   string: isString,
   boolean: isBoolean,
@@ -112,6 +122,7 @@ const isKind: Record<Primitive, (value: unknown) => boolean> = {
   ratio: isRatio,
   number: isFiniteNumber,
   timestamp: isTimestamp,
+  'optional-instant': value => value === undefined || isInstant(value),
   'optional-string': value => value === undefined || isString(value),
   'nullable-string': value => value === undefined || value === null || isString(value),
 }

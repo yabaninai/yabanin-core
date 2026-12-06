@@ -21,12 +21,12 @@
 //  - /routing/actual: the recorded requested→used paths over a LOOKBACK
 //    window (the `period` vocabulary, default 24h). The read takes a length
 //    ending at the server's now, never start/end bounds; `from`/`to` in the
-//    response are the bounds the server actually read. Gated by
+//    response are truncated to seconds and approximate the bounds read. Gated by
 //    analytics.read (the request_logs family, same as provider health).
 //    Edge `share` is a fraction of the window's ATTRIBUTED traffic; coverage
 //    counts the whole non-shadow window (share = attributed / total), so an
 //    empty requested model is counted as unattributed, never dropped. A
-//    serving model (`to`) may be blank — those rows are edges without one.
+//    recorded used model (`to`) may be blank — those rows are edges without one.
 //    Edges serialize as `[]` (honest empty), never null.
 //  - /routing/snapshot: the routing map plus the ACTIVE override projection
 //    (enabled rules, priority DESC — evaluation order) at one `captured_at`;
@@ -114,7 +114,7 @@ export async function getRoutingMap(orgId: string, opts?: RequestOptions): Promi
 export interface RoutingActualEdge {
   /** model_requested — what the caller asked for. */
   from: string
-  /** model_used — what actually served (after aliases, rules, fallback, failover); blank when the log has none. */
+  /** model_used as recorded in the log; it does not establish a successful response. */
   to: string
   requests: number
   /** Fraction of the window's ATTRIBUTED requests on this edge (0..1). */
@@ -159,7 +159,13 @@ export async function getRoutingActual(orgId: string, period: string, opts?: Req
     `/routing/actual?org_id=${encodeURIComponent(orgId)}&period=${encodeURIComponent(period)}`,
     opts,
   )
-  return scopedTo(orgId, parseEnvelope(ACTUAL_REPORT, payload, 'routing/actual'))
+  return orderedWindow(scopedTo(orgId, parseEnvelope(ACTUAL_REPORT, payload, 'routing/actual')), 'routing/actual')
+}
+
+function orderedWindow<T extends { from: string; to: string }>(report: T, path: string): T {
+  const normalize = (value: string) => value.replace(/(?:\.(\d+))?Z$/, (_, fraction: string | undefined) => `.${(fraction ?? '').padEnd(9, '0')}Z`)
+  if (normalize(report.from) > normalize(report.to)) throw new EnvelopeError(`${path}.to`, 'an end not before the start', report.to)
+  return report
 }
 
 // ===== Routing snapshot (/routing/snapshot) =====
@@ -231,8 +237,7 @@ export interface ProviderHealthReport {
 // and error_rate their safeRate quotient (0..1); p50_ms/p95_ms are
 // interpolated percentiles — whole or fractional floats. last_error_at is
 // the scanned Go time.Time, marshaled as RFC3339Nano exactly as scanned:
-// sub-second and not normalized to UTC, so it is a plain string, never the
-// `timestamp` kind.
+// sub-second and not normalized to UTC.
 const PROVIDER_HEALTH = {
   org_id: 'string',
   period: 'string',
@@ -242,7 +247,7 @@ const PROVIDER_HEALTH = {
     provider: 'string', requests: 'count', errors: 'count', error_rate: 'ratio',
     models: [{
       model: 'string', requests: 'count', errors: 'count', error_rate: 'ratio', p50_ms: 'number', p95_ms: 'number',
-      last_error: 'optional-string', last_error_at: 'optional-string',
+      last_error: 'optional-string', last_error_at: 'optional-instant',
     }],
   }],
 } as const satisfies Schema
@@ -252,7 +257,7 @@ export async function getProviderHealth(orgId: string, period: string, opts?: Re
     `/providers/health?org_id=${encodeURIComponent(orgId)}&period=${encodeURIComponent(period)}`,
     opts,
   )
-  return scopedTo(orgId, parseEnvelope(PROVIDER_HEALTH, payload, 'providers/health'))
+  return orderedWindow(scopedTo(orgId, parseEnvelope(PROVIDER_HEALTH, payload, 'providers/health')), 'providers/health')
 }
 
 // ===== Pure helpers (unit-tested in ./routing.test.ts) =====

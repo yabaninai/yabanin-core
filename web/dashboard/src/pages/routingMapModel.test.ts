@@ -6,6 +6,19 @@ import { fileURLToPath } from 'node:url'
 import { requestExplorerWindow } from './requestExplorerWindow.ts'
 import { edgeDrillParams, edgeRowId, recordedWindow } from './routingMapModel.ts'
 
+test('second-precision links can differ from the aggregate at both boundaries', () => {
+  const actualFrom = Date.parse('2026-12-04T09:00:00.400Z')
+  const actualTo = Date.parse('2026-12-04T10:00:00.400Z')
+  const linkedFrom = Date.parse('2026-12-04T09:00:00Z')
+  const linkedTo = Date.parse('2026-12-04T10:00:00Z')
+  const lower = Date.parse('2026-12-04T09:00:00.200Z')
+  const upper = Date.parse('2026-12-04T10:00:00.200Z')
+  assert.equal(lower >= actualFrom && lower < actualTo, false)
+  assert.equal(lower >= linkedFrom && lower <= linkedTo, true)
+  assert.equal(upper >= actualFrom && upper < actualTo, true)
+  assert.equal(upper >= linkedFrom && upper <= linkedTo, false)
+})
+
 // The recorded-paths endpoint is read by lookback length, never by the
 // selected start/end bounds; these pin what the screen must say about the
 // window it shows, and that an edge drills into exactly that window.
@@ -29,7 +42,7 @@ test('a custom window is stated as not applied — its bounds are never passed o
   })
 })
 
-test('an edge drills into the explorer on the model that served it', () => {
+test('an edge drills into the explorer on the model recorded as used', () => {
   assert.deepEqual(edgeDrillParams(EDGE, recordedWindow(ROLLING, REPORT)), { model: 'used-1', ...REPORT })
   assert.deepEqual(edgeDrillParams({ to: '  used-1 ' }, recordedWindow(ROLLING, REPORT)), { model: 'used-1', ...REPORT })
 })

@@ -809,7 +809,7 @@
     "emptyHealth": "Tidak ada lalu lintas penyedia pada periode ini.",
     "sparkAria": "Permintaan per model: {{breakdown}}",
     "actualTitle": "Jalur permintaan tercatat",
-    "actualHint": "Jalur model diminta → terpakai yang dicatat gateway: model yang diminta setiap permintaan, model yang melayaninya, seberapa sering, dan pangsa tiap jalur dari trafik teratribusi.",
+    "actualHint": "Jalur model diminta → terpakai yang dicatat gateway: model yang diminta dan yang dicatat sebagai terpakai, jumlah dan pangsanya dalam trafik teratribusi. Tautan memfilter model terpakai, bukan seluruh jalur; batas berpresisi detik dan akhir inklusif bersifat perkiraan, sehingga hasil di batas dapat berbeda.",
     "actualWindowRolling": "Jendela bergulir yang berakhir saat data dimuat: {{from}} → {{to}}.",
     "actualWindowCustom": "Jendela kustom {{customFrom}} → {{customTo}} tidak diterapkan di sini: jalur tercatat dibaca sebagai jendela bergulir berupa jam penuh yang berakhir saat data dimuat — {{from}} → {{to}}.",
     "actualFailed": "Gagal memuat jalur permintaan tercatat.",

@@ -265,6 +265,32 @@ test('a matching envelope is returned as typed data, an unlisted future field in
   assert.deepEqual(await getRoutingActual('org 1', '7d'), future)
 })
 
+test('wire windows reject reversed bounds including sub-millisecond reversals', async () => {
+  for (const [body, read, path] of [
+    [ACTUAL, () => getRoutingActual('org 1', '7d'), 'routing/actual.to'],
+    [HEALTH, () => getProviderHealth('org 1', '7d'), 'providers/health.to'],
+  ] as const) {
+    for (const [from, to] of [[TO, FROM], ['2026-11-30T00:00:00.000000002Z', '2026-11-30T00:00:00.000000001Z']]) {
+      globalThis.fetch = (async () => new Response(JSON.stringify({ ...body, from, to }))) as typeof fetch
+      await assert.rejects(read(), isEnvelopeErrorAt(path))
+    }
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ...body, from: TO, to: TO }))) as typeof fetch
+    assert.equal((await read()).to, TO)
+  }
+})
+
+test('health error time rejects malformed wire dates while accepting valid offset instants', async () => {
+  const field = 'providers.0.models.0.last_error_at'
+  for (const at of ['12/31/2026', '2026-02-30T01:00:00+03:00', '2026-11-29T08:00:00+24:00', '2026-11-29T08:00:00+03:60']) {
+    globalThis.fetch = (async () => new Response(JSON.stringify(withPath(HEALTH, field, at)))) as typeof fetch
+    await assert.rejects(getProviderHealth('org 1', '7d'), isEnvelopeErrorAt('providers/health.providers[0].models[0].last_error_at'))
+  }
+  for (const at of ['2026-11-29T08:00:00.123456789+03:00', '2026-11-29T08:00:00Z']) {
+    globalThis.fetch = (async () => new Response(JSON.stringify(withPath(HEALTH, field, at)))) as typeof fetch
+    assert.equal((await getProviderHealth('org 1', '7d')).providers[0]?.models[0]?.last_error_at, at)
+  }
+})
+
 test('known optional fields pass through in every form the server sends — omitted, null, a string', async () => {
   for (const value of [undefined, null, 'm1', '']) {
     installFetch(() => ({ status: 200, body: withPath(MAP, 'models.0.fallback_model', value) }))
