@@ -41,13 +41,11 @@ import { GlobalScopeBar } from '../components/GlobalScopeBar'
 import { useScopedRead } from '../hooks/useScopedRead'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { currentHashQuery } from '../lib/inspectUrl'
-import { explorerLink } from '../lib/explorerLink'
-import { literalYqlClause } from '../lib/queryLang'
 import { missingTargetNames } from '../lib/routingTopology'
 import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
 import { formatDateTime, formatNumber, uiLocale } from '../i18n/format'
-import { edgeDrillParams, edgeRowId, recordedWindow, type DrillFilter, type RecordedWindow, type ScopeWindow } from './routingMapModel'
+import { edgeDrillParams, edgeRowId, recordedWindow, requestsHref, type DrillFilter, type RecordedWindow, type ScopeWindow } from './routingMapModel'
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -245,32 +243,12 @@ function NotRecorded() {
   return <span className="text-[color:var(--astra-text-muted)]" aria-label={t('common.notRecorded')}>—</span>
 }
 
-function literalModelQuery(model: string): string | null {
-  return model.trim() ? literalYqlClause('model', model) : null
-}
-
-function requestsHref(filter: DrillFilter, org: string, scope: ScopeWindow): string | null {
-  const query = literalModelQuery(filter.model)
-  if (!query) return null
-  const window = 'from' in filter ? filter : scope.period === 'custom' ? scope : undefined
-  const params = new URLSearchParams(explorerLink({
-    org,
-    from: window?.from,
-    to: window?.to,
-    yql: query,
-  }).split('?')[1] ?? '')
-  if (!window) params.set('period', scope.period)
-  const locale = currentHashQuery().get('locale')
-  if (locale) params.set('locale', locale)
-  return `#requests-explorer?${params.toString()}`
-}
-
 /** A recorded-path link starts from its own scope, not the current page's filters. */
 function RequestsLink({ filter, org }: { filter: DrillFilter | null; org: string }) {
   const { t } = useTranslation()
   const scope = useGlobalScope()
   if (filter === null) return <NotRecorded />
-  const href = requestsHref(filter, org, scope)
+  const href = requestsHref(filter, org, scope, currentHashQuery().get('locale'))
   if (!href) return <NotRecorded />
   return (
     <a

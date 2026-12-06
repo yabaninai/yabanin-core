@@ -778,6 +778,29 @@ test('routing model links enforce the server 2000-byte YQL boundary', async () =
   } finally { await page.close() }
 })
 
+test('graph inspector links use literal model filters and reject unrepresentable names', async () => {
+  const models = ['say "hi"', `both ' and "`]
+  const body = { org_id: 'orgA', aliases: [], rules: [], warnings: [], models: models.map(model_name => ({
+    model_name, display_name: model_name, tier: 'standard', provider: 'p', enabled: true, failover_models: [], tier_pool: [],
+  })) }
+  const { page, errors } = await openPage('#routing-map?org=orgA&period=24h&query=task%20%3D%20stale&locale=en', { 'map:orgA': { status: 200, body } })
+  try {
+    const graph = page.getByTestId('routing-graph')
+    await graph.getByRole('button', { name: /say "hi"/ }).click()
+    const href = await page.getByTestId('routing-graph-inspector').getByRole('link').getAttribute('href')
+    const params = new URLSearchParams(href!.split('?')[1])
+    assert.equal(params.get('query'), `model = 'say "hi"'`)
+    assert.equal(params.get('org'), 'orgA')
+    assert.equal(params.get('period'), '24h')
+    assert.equal(params.has('model'), false)
+    await graph.getByRole('button', { name: /both ' and "/ }).click()
+    assert.equal(await page.getByTestId('routing-graph-inspector').getByRole('link').count(), 0)
+    await graph.getByTestId('routing-graph-node-provider-p').click()
+    assert.equal(await page.getByTestId('routing-graph-inspector').getByRole('link').count(), 0)
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
 test('a custom start/end window is stated as not applied: the panel shows the window actually read, and so does the drill-down', async () => {
   const custom = { from: '2026-11-01T00:00:00Z', to: '2026-11-08T00:00:00Z' }
   const { page, errors } = await openPage(`#routing-map?org=orgA&from=${custom.from}&to=${custom.to}&locale=en`)

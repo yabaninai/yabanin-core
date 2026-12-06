@@ -3,6 +3,8 @@
 // and which explorer filter a recorded edge can drill down to.
 
 import type { PeriodPreset } from '../lib/analyticsQuery'
+import { explorerLink } from '../lib/explorerLink.ts'
+import { literalYqlClause } from '../lib/queryLang.ts'
 
 export interface ScopeWindow {
   period: PeriodPreset
@@ -34,6 +36,16 @@ export function recordedWindow(scope: ScopeWindow, report: { from: string; to: s
 
 /** Explorer filter using the reported, second-precision bounds. */
 export type DrillFilter = { model: string } | { model: string; from: string; to: string }
+
+export function requestsHref(filter: DrillFilter, org: string, scope: ScopeWindow, locale: string | null): string | null {
+  const query = filter.model.trim() ? literalYqlClause('model', filter.model) : null
+  if (!query) return null
+  const window = 'from' in filter ? filter : scope.period === 'custom' ? scope : undefined
+  const params = new URLSearchParams(explorerLink({ org, from: window?.from, to: window?.to, yql: query }).split('?')[1] ?? '')
+  if (!window) params.set('period', scope.period)
+  if (locale) params.set('locale', locale)
+  return `#requests-explorer?${params.toString()}`
+}
 
 /**
  * Explorer filters by recorded used model and reported bounds. Truncation and

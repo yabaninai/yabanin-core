@@ -28,7 +28,9 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RoutingMap } from '../../api/routing'
-import { currentHashQuery, relatedListHref } from '../../lib/inspectUrl'
+import { currentHashQuery } from '../../lib/inspectUrl'
+import { useGlobalScope } from '../../hooks/useGlobalScope'
+import { requestsHref } from '../../pages/routingMapModel'
 import { edgeEndpoints, isBackEdge, nearestNode, type NavDir, type NodeBox } from '../../lib/routingGraph'
 import {
   buildTopology, focusTopology, layoutTopology, selectionPath, mountTopology,
@@ -673,13 +675,15 @@ function GroupCounts({ group, t }: { group: GroupSummary; t: T }) {
 }
 
 /** The requests-explorer deep link for a real entry (a group has no single model to list). */
-function OpenRequestsLink({ node, t }: { node: TopoNode; t: T }) {
+function OpenRequestsLink({ node, org, t }: { node: TopoNode; org: string; t: T }) {
+  const scope = useGlobalScope()
+  const model = node.model?.model_name ?? node.alias?.target_model ?? node.rule?.target_model ?? node.label
+  const href = requestsHref({ model }, org, scope, currentHashQuery().get('locale'))
+  if (!href) return null
   return (
     <p className="mt-3">
       <a className="underline decoration-dotted underline-offset-2" data-testid={`routing-graph-requests-${safeId(node.id)}`}
-        href={relatedListHref('requests-explorer', currentHashQuery(), {
-          model: node.model?.model_name ?? node.alias?.target_model ?? node.rule?.target_model ?? node.label,
-        })}>
+        href={href}>
         {t('routingMap.openRequests')}
       </a>
     </p>
@@ -725,7 +729,7 @@ function NodeInspector({ map, view, node, labelOf, onClear }: {
 
       <Flows node={node} view={view} labelOf={labelOf} />
 
-      {node.kind !== 'group' && <OpenRequestsLink node={node} t={t} />}
+      {node.kind !== 'group' && node.kind !== 'provider' && <OpenRequestsLink node={node} org={map.org_id} t={t} />}
     </aside>
   )
 }
