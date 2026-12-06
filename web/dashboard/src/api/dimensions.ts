@@ -16,7 +16,28 @@ export interface DimensionalPage {
   org_id: string
   tenant_id: string
   request_id?: string
+  total: number
   components: DimensionalComponent[]
+}
+
+function canonicalOrgId(org: string): string {
+  let value = org
+  if (/^urn:uuid:/i.test(value)) value = value.slice(9)
+  else if (value.startsWith('{') || value.endsWith('}')) {
+    if (!/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i.test(value)) {
+      throw new Error('Invalid dimensional component organization')
+    }
+    value = value.slice(1, -1)
+  }
+  const uuid = value.replace(/-/g, '')
+  if (!/^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(value)) {
+    throw new Error('Invalid dimensional component organization')
+  }
+  return `${uuid.slice(0, 8)}-${uuid.slice(8, 12)}-${uuid.slice(12, 16)}-${uuid.slice(16, 20)}-${uuid.slice(20)}`.toLowerCase()
+}
+
+export function hasNextDimensionalPage(total: number, page: number): boolean {
+  return Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(page) && page > 0 && page < 1_000_000 && page * 50 < total
 }
 
 function validComponent(row: DimensionalComponent): boolean {
@@ -31,9 +52,11 @@ function inScope(row: DimensionalComponent, org: string, request: string): boole
 }
 
 function decodePage(result: DimensionalPage, org: string, request: string): DimensionalPage {
-  if (!result || result.org_id !== org || result.tenant_id !== org ||
+  const canonicalOrg = canonicalOrgId(org)
+  if (!result || result.org_id !== canonicalOrg || result.tenant_id !== canonicalOrg ||
+      !Number.isSafeInteger(result.total) || result.total < 0 ||
       result.request_id !== (request || undefined) ||
-      !Array.isArray(result.components) || !result.components.every(row => inScope(row, org, request))) {
+      !Array.isArray(result.components) || !result.components.every(row => inScope(row, canonicalOrg, request))) {
     throw new Error('Invalid dimensional component response')
   }
   return result

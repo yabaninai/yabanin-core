@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { fetchDimensionalComponents } from '../api/dimensions'
+import { fetchDimensionalComponents, hasNextDimensionalPage } from '../api/dimensions'
 import { ApiError } from '../api/transport'
 import { StateNotice } from '../components/astra/StateNotice'
 import { useScopedQuery } from '../hooks/useScopedQuery'
@@ -37,7 +37,7 @@ export function DimensionalComponents({ orgId }: { orgId: string }) {
     {q.error && <StateNotice state="error" message={q.error} action={{ label: t('common.retry'), onClick: () => q.load() }} />}
     {data && <>
       <p>{t('dimensional.scope', { org: data.org_id, tenant: data.tenant_id, request: data.request_id || t('dimensional.allRequests') })}</p>
-      {data.components.length === 0 ? <StateNotice state="empty" message={t('dimensional.empty')} /> : <>
+      {data.components.length === 0 ? <StateNotice state="empty" message={data.total === 0 ? t('dimensional.empty') : t('dimensional.emptyPage', { total: data.total })} /> : <>
         <p>{t('dimensional.page', { page })}</p>
         <div className="overflow-x-auto"><table className="w-full text-sm">
           <caption className="sr-only">{t('dimensional.title')}</caption>
@@ -49,7 +49,7 @@ export function DimensionalComponents({ orgId }: { orgId: string }) {
       </>}
       <div className="flex gap-3">
         <button type="button" className="btn-secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>{t('dimensional.previous')}</button>
-        <button type="button" className="btn-secondary" disabled={data.components.length < 50 || page >= 1000000} onClick={() => setPage(page + 1)}>{t('dimensional.next')}</button>
+        <button type="button" className="btn-secondary" disabled={!hasNextDimensionalPage(data.total, page)} onClick={() => setPage(page + 1)}>{t('dimensional.next')}</button>
       </div>
     </>}
   </section>

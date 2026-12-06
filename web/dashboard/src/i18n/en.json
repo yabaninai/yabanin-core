@@ -9,6 +9,7 @@
     "scope": "Organization: {{org}} · Tenant: {{tenant}} · Request: {{request}}",
     "allRequests": "All requests",
     "empty": "No observations in this tenant and request scope.",
+    "emptyPage": "This page has no observations, but {{total}} exist in this scope. The page may be out of range or have changed.",
     "page": "Page {{page}} · Up to 50 observations, newest first. Pages can change when new observations arrive.",
     "previous": "Previous page",
     "next": "Next page",
