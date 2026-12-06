@@ -12,10 +12,50 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
+
+type mountedDimensionalSQLRow struct {
+	OrgID, TenantID, EventID, ComponentID, RequestID, TaskID string
+	Meter, Unit, SourceKind, SourceRef, Method, Formula      string
+	FactorVersion, EventUnix, EffectiveUnix                  string
+	Boundary, AllocationBasis, Precision, Lifecycle          string
+	CorrectsComponentID                                      string
+	Quantity, BoundsLower, BoundsUpper                       pgtype.Text
+	EventNanos, EffectiveNanos                               int32
+	CoverageMeters                                           []string
+	CreatedAt                                                time.Time
+}
+
+func mountedDimensionalRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID string) []mountedDimensionalSQLRow {
+	t.Helper()
+	rows, err := pool.Query(ctx, `SELECT org_id::text, tenant_id, event_id, component_id, request_id, task_id,
+		meter, unit, quantity_text, bounds_lower_text, bounds_upper_text, source_kind, source_ref, method,
+		formula, factor_version, event_time_unix::text, event_time_nanos, effective_time_unix::text,
+		effective_time_nanos, boundary, allocation_basis, precision_kind, lifecycle, corrects_component_id,
+		coverage_meters, created_at FROM dimensional_components WHERE org_id=$1::uuid
+		ORDER BY tenant_id, event_id, component_id`, orgID)
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var result []mountedDimensionalSQLRow
+	for rows.Next() {
+		var row mountedDimensionalSQLRow
+		err := rows.Scan(&row.OrgID, &row.TenantID, &row.EventID, &row.ComponentID, &row.RequestID, &row.TaskID,
+			&row.Meter, &row.Unit, &row.Quantity, &row.BoundsLower, &row.BoundsUpper, &row.SourceKind, &row.SourceRef,
+			&row.Method, &row.Formula, &row.FactorVersion, &row.EventUnix, &row.EventNanos, &row.EffectiveUnix,
+			&row.EffectiveNanos, &row.Boundary, &row.AllocationBasis, &row.Precision, &row.Lifecycle,
+			&row.CorrectsComponentID, &row.CoverageMeters, &row.CreatedAt)
+		require.NoError(t, err)
+		result = append(result, row)
+	}
+	require.NoError(t, rows.Err())
+	return result
+}
 
 func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 	pool := testdb.Postgres(t)
@@ -27,6 +67,8 @@ func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, org.ID) })
 	cookie := dbSweepIdentity(t, pool, store, run, org.ID, string(adminstore.RoleOperator))
+	baseline := mountedDimensionalRows(t, ctx, pool, org.ID)
+	require.Empty(t, baseline, "the run-specific organization must have no preexisting dimensional rows")
 
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -88,16 +130,20 @@ func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 	w = do(http.MethodPost, obsPath, observation)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.JSONEq(t, `{"received":1,"stored":1,"deduplicated":0}`, w.Body.String())
-	var rowCount int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM dimensional_components
-		WHERE org_id=$1::uuid AND tenant_id=$2 AND event_id='mounted-event' AND component_id='mounted-cost'`, org.ID, org.ID).Scan(&rowCount))
-	require.Equal(t, 1, rowCount, "accepted HTTP delivery must persist exactly the named row")
-	var persistedUnit, persistedQuantity, persistedSource, persistedMethod, persistedFactor string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT unit, quantity_text, source_ref, method, factor_version
-		FROM dimensional_components WHERE org_id=$1::uuid AND tenant_id=$2 AND event_id='mounted-event' AND component_id='mounted-cost'`, org.ID, org.ID).
-		Scan(&persistedUnit, &persistedQuantity, &persistedSource, &persistedMethod, &persistedFactor))
-	require.Equal(t, []string{"USD", "0.02", "cm-http-real-store", "provider-report", "tariff-fixed-1"},
-		[]string{persistedUnit, persistedQuantity, persistedSource, persistedMethod, persistedFactor})
+	acceptedRows := mountedDimensionalRows(t, ctx, pool, org.ID)
+	require.Len(t, acceptedRows, 1, "all rows for the run-specific organization must contain only the accepted observation")
+	accepted := acceptedRows[0]
+	createdAt := accepted.CreatedAt
+	require.NotZero(t, createdAt, "the persisted row must retain its database creation time")
+	require.Equal(t, mountedDimensionalSQLRow{
+		OrgID: org.ID, TenantID: org.ID, EventID: "mounted-event", ComponentID: "mounted-cost",
+		RequestID: "mounted-request", Meter: "usage.cost", Unit: "USD",
+		Quantity:   pgtype.Text{String: "0.02", Valid: true},
+		SourceKind: "gateway", SourceRef: "cm-http-real-store", Method: "provider-report",
+		FactorVersion: "tariff-fixed-1", EventUnix: "1795515330", EventNanos: 123456789,
+		EffectiveUnix: "1795515330", EffectiveNanos: 123456789, Boundary: "measurement",
+		Precision: "exact", Lifecycle: "provisional", CoverageMeters: []string{}, CreatedAt: createdAt,
+	}, accepted, "the complete persisted component row must match the independent literal oracle")
 
 	readPath := "/api/admin/dimensions/components?org_id=" + org.ID + "&tenant_id=" + org.ID + "&request_id=mounted-request"
 	w = do(http.MethodGet, readPath, "")
@@ -129,7 +175,9 @@ func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 	invalid = strings.Replace(invalid, `"usage.cost"`, `"unregistered.meter"`, 1)
 	w = do(http.MethodPost, obsPath, invalid)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM dimensional_components
-		WHERE org_id=$1::uuid AND tenant_id=$2 AND event_id='unregistered-event'`, org.ID, org.ID).Scan(&rowCount))
-	require.Zero(t, rowCount, "rejected unregistered-meter delivery must persist nothing")
+	require.Contains(t, w.Body.String(), `"unregistered.meter"`)
+	require.Contains(t, w.Body.String(), "not registered in this organization", "422 must identify the registry refusal cause")
+	afterRefusal := mountedDimensionalRows(t, ctx, pool, org.ID)
+	require.Equal(t, acceptedRows, afterRefusal,
+		"the rejected delivery must leave the complete organization row set and every persisted field unchanged")
 }
