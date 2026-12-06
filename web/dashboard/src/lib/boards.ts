@@ -4,6 +4,7 @@ import {
   type ChartKind,
   type Granularity,
 } from './analyticsQuery.ts'
+import { literalYqlClause } from './queryLang.ts'
 
 export const BUILTIN_DIMS = new Set([
   'model', 'model_requested', 'endpoint', 'team', 'agent', 'task', 'status_class', 'cache',
@@ -92,7 +93,9 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
   const keys = new Set(labelKeys)
   const extra: string[] = []
   if (boardFilter.team) extra.push(`team = ${quote(boardFilter.team)}`)
-  if (boardFilter.repo) extra.push(`label.git.repo = ${quote(boardFilter.repo)}`)
+  const repoClause = boardFilter.repo ? literalYqlClause('label.git.repo', boardFilter.repo) : ''
+  const issueClause = boardFilter.issue ? literalYqlClause('label.issue', boardFilter.issue) : ''
+  if (repoClause) extra.push(repoClause)
   return board.panels.map(panel => {
     let groupBy = [...panel.groupBy]
     if (groupBy[0] === 'client' && !available('client', keys)) groupBy = ['agent']
@@ -106,7 +109,7 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
     })
     let filter = panel.filter
     if (panel.id === 'issue-trend' && boardFilter.issue) {
-      filter = `label.issue = ${quote(boardFilter.issue)}`
+      filter = issueClause ?? ''
     }
     if (panel.id === 'issue-trend' && !boardFilter.issue) {
       return { id: panel.id, titleKey: panel.titleKey, hidden: true, missing: 'label:issue', query: { metrics: panel.metrics, groupBy, granularity: panel.granularity, filter, top: panel.top, chart: panel.chart }, note: panel.note, slower: false }
@@ -116,13 +119,19 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
     return {
       id: panel.id,
       titleKey: panel.titleKey,
-      hidden: Boolean(missing),
-      missing,
+      hidden: Boolean(missing ?? invalidBoardFilter(panel.id, repoClause, issueClause)),
+      missing: missing ?? invalidBoardFilter(panel.id, repoClause, issueClause),
       query: { metrics: panel.metrics, groupBy, granularity: panel.granularity, filter: merged, top: panel.top, chart: panel.chart },
       note: panel.note,
       slower: merged !== '',
     }
   })
+}
+
+function invalidBoardFilter(id: string, repo: string | null, issue: string | null): string | undefined {
+  if (repo === null) return 'label:git.repo'
+  if (id === 'issue-trend' && issue === null) return 'label:issue'
+  return undefined
 }
 
 // AUX-07: the board's global filter (the simple-mode FilterBar on
@@ -136,7 +145,7 @@ export function mergeYqlClauses(...parts: Array<string | undefined>): string {
   const out: string[] = []
   const seen = new Set<string>()
   for (const part of parts) {
-    for (const clause of (part ?? '').split(/\s+and\s+/)) {
+    for (const clause of splitConjunctions(part ?? '')) {
       const c = clause.trim()
       if (!c || seen.has(c)) continue
       seen.add(c)
@@ -144,6 +153,24 @@ export function mergeYqlClauses(...parts: Array<string | undefined>): string {
     }
   }
   return out.join(' and ')
+}
+
+function splitConjunctions(input: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  let quote = ''
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i]
+    if (quote) { quote = c === quote ? '' : quote; continue }
+    if (c === '"' || c === "'") { quote = c; continue }
+    const separator = /^\s+and\s+/i.exec(input.slice(i))
+    if (!separator) continue
+    parts.push(input.slice(start, i))
+    i += separator[0].length - 1
+    start = i + 1
+  }
+  parts.push(input.slice(start))
+  return parts
 }
 
 export interface ExplorerHashOptions {

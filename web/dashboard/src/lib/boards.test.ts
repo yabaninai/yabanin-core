@@ -26,6 +26,16 @@ describe('boards', () => {
     assert.equal(panel.slower, true)
   })
 
+  it('preserves literal board filters and hides unrepresentable values', () => {
+    const [panel] = resolveBoard('issues', keys, { team: '', repo: 'a "quoted" repo', issue: '' })
+    assert.equal(panel.query.filter, `label.git.repo = 'a "quoted" repo'`)
+    const trend = resolveBoard('issues', keys, { team: '', repo: '', issue: "it's here" }).find(p => p.id === 'issue-trend')!
+    assert.equal(trend.query.filter, `label.issue = "it's here"`)
+    assert.ok(resolveBoard('issues', keys, { team: '', repo: `both ' and "`, issue: '' }).every(p => p.hidden))
+    assert.ok(resolveBoard('issues', keys, { team: '', repo: '', issue: `both ' and "` }).find(p => p.id === 'issue-trend')?.hidden)
+    assert.equal(mergeYqlClauses('label.issue = "red and blue"', 'label.issue = "red and blue"'), 'label.issue = "red and blue"')
+  })
+
   it('builds an explorer link and an issue url', () => {
     const [panel] = resolveBoard('budgets', [], { team: '', repo: '', issue: '' })
     const hash = explorerHash('org-1', '2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z', panel)

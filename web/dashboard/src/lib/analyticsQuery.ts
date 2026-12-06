@@ -536,9 +536,8 @@ export function pointDrillYql(
   useTime: boolean,
 ): string | null {
   const dimNames = result.columns.filter(c => c.type !== 'time' && c.type !== 'number').map(c => c.name)
-  const stripped = seriesKey.startsWith('cmp:') ? seriesKey.slice(4) : seriesKey
-  const sep = stripped.lastIndexOf(' · ')
-  const values = sep >= 0 ? stripped.slice(0, sep).split(' / ') : []
+  const values = pointDimensions(result, seriesKey, x, useTime)
+  if (!values) return null
   const clauses: Array<string | null | undefined> = []
   dimNames.forEach((name, i) => {
     const clause = dimDrillClause(name, values[i] ?? '')
@@ -551,4 +550,27 @@ export function pointDrillYql(
     if (x && end) { from = x; to = end }
   }
   return drillQuery(clauses, from, to)
+}
+
+// A display key is not reversible: dimension values may contain its separators.
+// Only drill when the displayed point identifies one distinct source tuple.
+function pointDimensions(result: AnalyticsResult, seriesKey: string, x: string, useTime: boolean): string[] | null {
+  if (seriesKey.startsWith('cmp:')) return null
+  const key = seriesKey
+  const dimIndexes = result.columns.flatMap((c, i) => c.type !== 'time' && c.type !== 'number' ? [i] : [])
+  const timeIndex = result.columns.findIndex(c => c.type === 'time')
+  const metrics = result.columns.filter(c => c.type === 'number').map(c => c.name)
+  const matches = new Map<string, string[]>()
+  for (const row of result.rows) {
+    const values = dimIndexes.map(i => String(row[i] ?? ''))
+    const dim = values.filter(Boolean).join(' / ')
+    if (!matchesChartPoint(row, timeIndex, useTime, x, dim)) continue
+    if (!metrics.some(metric => (dim ? `${dim} · ${metric}` : metric) === key)) continue
+    matches.set(JSON.stringify(values), values)
+  }
+  return matches.size === 1 ? [...matches.values()][0] : null
+}
+
+function matchesChartPoint(row: Array<string | number | null>, timeIndex: number, useTime: boolean, x: string, dim: string): boolean {
+  return (useTime ? String(row[timeIndex] ?? '') : (dim || 'all')) === x
 }
