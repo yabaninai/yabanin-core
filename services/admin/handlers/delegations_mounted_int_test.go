@@ -69,8 +69,10 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	require.NoError(t, err)
 	otherKey, err := store.CreateAgentKey(ctx, "grant-other-hash-"+run, "grant subject", other.ID)
 	require.NoError(t, err)
-	var otherGrantor string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT user_id::text FROM admin_org_memberships WHERE org_id=$1::uuid`, other.ID).Scan(&otherGrantor))
+	_ = dbSweepIdentity(t, pool, store, run+"-foreign", other.ID, string(adminstore.RoleOrgAdmin))
+	var otherGrantor, otherRole string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT user_id::text, role FROM admin_org_memberships WHERE org_id=$1::uuid`, other.ID).Scan(&otherGrantor, &otherRole))
+	require.Equal(t, string(adminstore.RoleOrgAdmin), otherRole)
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM principal_delegations WHERE org_id = ANY($1::uuid[])`, []string{org.ID, other.ID})
 	})
@@ -195,9 +197,7 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	allowed, err = store.EvaluatePrincipalDelegation(ctx, org.ID, "agent", key.ID, adminstore.PermRequestsPayloads, evaluationTime)
 	require.NoError(t, err)
 	require.False(t, allowed, "revocation cannot grant payload access")
-	allowed, err = store.EvaluatePrincipalDelegation(ctx, other.ID, "agent", key.ID, adminstore.PermRequestsRead, evaluationTime)
-	require.NoError(t, err)
-	require.False(t, allowed, "foreign organization remains denied for the local subject")
-	requireMountedGrantDecision(t, store, org.ID, key.ID, evaluationTime, false, "key-only store read remains denied after last local revoke")
+	requireMountedGrantDecision(t, store, other.ID, otherKey.ID, evaluationTime, true, "the independent foreign grant remains live after the local final revoke")
+	requireMountedGrantDecision(t, store, org.ID, otherKey.ID, evaluationTime, false, "the foreign key is denied in the local organization")
 	require.Equal(t, foreignBefore, mountedGrantRows(t, pool, other.ID))
 }
