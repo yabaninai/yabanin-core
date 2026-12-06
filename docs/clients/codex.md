@@ -145,12 +145,14 @@ The reply:
   Streaming terminal states for the cases where the gateway writes a frame of
   its own.
 
-Both native JSON and SSE can return gateway dispatch or upstream-read errors
-while the response headers remain uncommitted (`pkg/gateway/paid_route_common.go:218-252`,
-`pkg/gateway/responses_native.go:103-196`). On the streaming path, this includes
-errors before SSE begins. After SSE headers are committed, a later error cannot
-add or change a header; a provider pass-through header copied before that
-commit is separate (`pkg/gateway/responses_native.go:172-180`, `:540-549`).
+Native JSON buffers the upstream result, so dispatch and body-read errors can
+be returned as gateway errors before response headers are written. Native SSE
+can likewise return gateway dispatch/response-setup errors before committing
+SSE headers (`pkg/gateway/paid_route_common.go:218-252`,
+`pkg/gateway/responses_native.go:103-196`). Once SSE headers are committed, a
+later upstream-body read or relay error cannot add or change a response
+header; a provider pass-through header copied before that commit is separate
+(`pkg/gateway/responses_native.go:172-180`, `:540-549`).
 
 No header announces these request changes. A client that needs proof of what
 the provider received must observe the provider leg, not the gateway.
