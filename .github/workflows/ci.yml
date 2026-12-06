@@ -15,8 +15,13 @@ env:
   CGO_ENABLED: 1
 
 jobs:
+  # A pull request opened by dependabot[bot] runs only policies, lint and
+  # docs-lang unless it carries the `full-ci` label (see the quality
+  # README). The conditions below key on the pull request author, not the
+  # triggering actor, so a maintainer's push or re-run does not bypass it.
   ci:
     name: CI
+    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     env:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -164,6 +169,7 @@ jobs:
 
   helm:
     name: Helm validation
+    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     steps:
       - name: Checkout
@@ -190,6 +196,7 @@ jobs:
 
   docs-site:
     name: Docs site build (I5)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     defaults:
       run:
@@ -221,6 +228,7 @@ jobs:
 
   dashboard:
     name: Dashboard build (I5)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     defaults:
       run:
@@ -241,6 +249,7 @@ jobs:
 
   python-sdk:
     name: Python SDK tests (I5)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     defaults:
       run:
@@ -262,6 +271,7 @@ jobs:
 
   node-sdk:
     name: Node SDK tests (I5)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     defaults:
       run:
@@ -286,7 +296,7 @@ jobs:
   # Use the same source-bound checks locally and on pull requests.
   quality-changed:
     name: Quality (changed gates)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     timeout-minutes: 90
     steps:
@@ -401,7 +411,7 @@ jobs:
   # (testcontainers Postgres), one leaf per ownership boundary.
   integration:
     name: Integration tests (blocking)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && (github.event.pull_request.user.login != 'dependabot[bot]' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: [self-hosted, core-quality]
     timeout-minutes: 60
     # Strict env parsing — a malformed numeric env value fails the
