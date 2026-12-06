@@ -198,29 +198,26 @@ describe('CORE-TRACE-03 review fixes (IMP-TRACE03 review 2026-11-02)', () => {
       'the requests roll-up keeps the direct link (server guarantees a non-empty id there)')
   })
 
-  it('F3: the drawer retry rides the same generation guard as the effect — a late retry response is a no-op', () => {
-    // The fetch block's guard must be a shared generation ref, not the
-    // effect-only closure flag: the retry button calls the callback OUTSIDE
-    // the effect, so a closure flag was never invalidated by cleanup and a
-    // late retry response could land rows/state from a previous scope after
-    // an org switch or close/reopen (AC «смена org не показывает stale
-    // данные» hole the review named). The pin is structural by harness
-    // necessity — every invocation must take a token from ONE shared
-    // counter, and BOTH settle branches must compare it.
-    const block = explorerSource.match(/const genInspectDecisions = useRef\(0\)[\s\S]*?useEffect\(\(\) => loadInspectDecisions\(\)/)
-    assert.ok(block, 'the drawer decisions fetch block carries its generation ref')
-    assert.ok(block[0].includes('const g = ++genInspectDecisions.current'),
-      'every fetch (effect body or retry click) takes a fresh generation token')
-    assert.match(block[0], /\.then\(res => \{ if \(genInspectDecisions\.current === g\) \{ setInspectDecisions\(res\.rows\); setInspectDecisionsState\('ready'\) \} \}\)/,
-      'a superseded retry success cannot land rows from the old scope')
-    assert.match(block[0], /\.catch\(\(\) => \{ if \(genInspectDecisions\.current === g\) setInspectDecisionsState\('failed'\) \}\)/,
-      'a superseded retry failure cannot clobber the newer scope\'s state')
-    assert.ok(!block[0].includes('let cancelled'),
-      'the closure flag is gone — it never guarded the unregistered retry closure')
-    assert.ok(block[0].includes('++genInspectDecisions.current; setInspectDecisions(null)'),
-      'the idle branch (close / empty scope) also invalidates anything in flight')
-    assert.match(explorerSource, /data-testid="inspector-decisions-failed"[\s\S]*?onClick=\{loadInspectDecisions\}/,
-      'the retry button re-enters the SAME guarded callback — no second, unguarded fetch path')
+  it('F3: correlation decisions are separately mounted for each complete selection', () => {
+    assert.match(explorerSource, /drawerSupplement=\{<CorrelationDecisions key=\{inspectSelection\}/)
+    assert.match(explorerSource, /relatedListHref\('policy-decisions', currentHashQuery\(\), \{ org, request: inspectId \}\)/)
+    const preview = readFileSync(join(here, 'CorrelationDecisions.tsx'), 'utf8')
+    assert.match(preview, /correlationDecisionsScope/)
+    assert.match(preview, /decisionActual/)
+    assert.match(preview, /decisionShadow/)
+    assert.match(preview, /current\.dispose\(\)/)
+    assert.match(preview, /loader\.current\?\.load\(\)/)
+    assert.match(preview, /inspector-decisions-empty/)
+    assert.match(preview, /inspector-decisions-failed/)
+    assert.match(preview, /inspector-decisions-loading/)
+    assert.match(preview, /rows\.slice\(0, 5\)/)
+    const inspector = readFileSync(join(srcDir, 'components', 'astra', 'RequestInspector.tsx'), 'utf8')
+    assert.match(inspector, /\{loading \? \([\s\S]*?\)\}\s*\{drawerSupplement\}/)
+    for (const locale of ['en', 'es', 'pt-BR', 'ar', 'hi', 'id', 'ja', 'ko']) {
+      const messages = JSON.parse(readFileSync(join(srcDir, 'i18n', `${locale}.json`), 'utf8'))
+      assert.ok(messages.explorer.correlationDecisionsHeading)
+      assert.ok(messages.explorer.correlationDecisionsScope)
+    }
   })
 
   it('F4: a scope change flips loading in the same tick — the debounce window cannot render a false empty', () => {

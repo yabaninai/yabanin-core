@@ -1263,7 +1263,7 @@ paths:
         - { name: q, in: query, schema: { type: string } }
         - { name: query, in: query, description: YQL request filter, schema: { type: string } }
         - { name: request_id, in: query, description: Required when redeeming a request-bound payload grant, schema: { type: string } }
-        - { name: payload_grant, in: query, description: Single-use bearer grant; alternatively send X-Request-Payload-Grant, schema: { type: string } }
+        - { name: payload_grant, in: query, description: 'Single-use bearer grant, spelled exactly as issued (64 lowercase hex characters) in this pair or in the X-Request-Payload-Grant header, never in both; a blank carrier, an undecodable query, a repeated or misspelled grant is a 400 that reaches no store and consumes nothing', schema: { type: string } }
         - { name: scope, in: query, description: Grant scope; originals require effective retention, schema: { type: string, enum: [payload.read, payload.read_originals] } }
       responses:
         "200":
@@ -1277,9 +1277,12 @@ paths:
                 row_limit (the store walk exceeded the 1000-row cap mid-stream),
                 byte_limit (emitted bytes exceeded the 10 MiB cap),
                 write_error (the client transport failed; usually undeliverable),
-                store_error (the store walk failed mid-stream).
-              schema: { type: string, enum: [row_limit, byte_limit, write_error, store_error] }
-        "400": { description: "Invalid filter, missing request_id for a payload grant, or invalid grant scope; a payload grant is not consumed" }
+                store_error (the store walk failed mid-stream, or a row
+                could not be encoded in its documented wire shape),
+                retention_disabled (original retention was disabled at the
+                export snapshot).
+              schema: { type: string, enum: [row_limit, byte_limit, write_error, store_error, retention_disabled] }
+        "400": { description: "Invalid filter, an unusable payload grant carrier (blank, in an undecodable query, repeated, or spelled otherwise than issued — never read as \"no grant\" and never shown to the store), missing request_id for a payload grant, or invalid grant scope; a payload grant is not consumed" }
         "403":
           description: >
             Fail-closed denial, one of: request history access denied (content
@@ -1355,18 +1358,19 @@ paths:
         usability (a bearer grant is a root self-grant: a non-root caller,
         deny-own-history policy, or missing grant capability is a loud 403,
         never a silent degrade to a metadata read), the original-retention
-        gate for payload.read_originals (403/503), and the row read that
-        decides 404/500 (a discarded pre-consume read). Each of these denials
-        leaves the grant unconsumed and returns no payload bytes. The atomic
-        consume is the last step before the 200 commit and the grant is never
-        restored; every failed consume (invalid, expired, revoked,
-        wrong-scope, bound to a different request or organization, already
-        consumed, or grant store unavailable) answers the same generic 403
-        with zero payload bytes — the pre-consume read is discarded, so
-        invalid and replayed grants are deliberately indistinguishable (no
-        consume/no-consume oracle). Once the 200 has begun the attempt is
-        final: this is a single JSON document with no trailer, so a failure
-        after the consume can only truncate the body — the token stays
+        gate for payload.read_originals (403/503), the row read that decides
+        404/500 (a discarded pre-consume read), and the encoding of the whole
+        document (a 500 for a row outside the documented wire shape). Each of
+        these denials leaves the grant unconsumed and returns no payload
+        bytes. The atomic consume is the last step before the 200 commit and
+        the grant is never restored; every failed consume (invalid, expired,
+        revoked, wrong-scope, bound to a different request or organization,
+        already consumed, or grant store unavailable) answers the same
+        generic 403 with zero payload bytes — the pre-consume read is
+        discarded, so invalid and replayed grants are deliberately
+        indistinguishable (no consume/no-consume oracle). Once the 200 has
+        begun the attempt is final: the document is already encoded and has
+        no trailer, so only a failed write can cut it short — the token stays
         consumed, nothing is re-served, and no automatic refund exists. The
         grant is single-use across BOTH redemption surfaces (this detail
         endpoint and the request export stream): whichever redeems first
@@ -1374,20 +1378,45 @@ paths:
         unknown grant. Every grant-relevant decision, allowed or denied, is
         journalled (identifiers and content flags only — never the token and
         never payload content).
+        A grant carrier sent empty (a blank `payload_grant` value or a blank
+        `X-Request-Payload-Grant` header with no usable grant in the other
+        carrier), a query that cannot be decoded, a grant presented in both
+        carriers or more than once, or a grant in any other spelling than the
+        issued one (another length or case, whitespace, a percent-encoded
+        name or value) is one of those 400s and is never read as "no grant":
+        the ordinary metadata-only read must not answer it, the store is
+        never asked for it, and the journal records no redemption of it.
+        Every response, the payload-bearing 200 and each denial alike,
+        carries `Cache-Control: no-store`, because what this URL answers
+        depends on the caller's grant and role and on the row's visibility
+        to that caller.
       x-permission: org:requests.read
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: request_id, in: path, required: true, schema: { type: string } }
         - { name: row_key, in: query, description: "Physical row selector — the list row's row_key as a decimal string; must name a row of the path org AND correlation (else 404). Blank, repeated or non-positive values are a 400; under a payload grant it must exactly match the grant's bound row (else a pre-consume 400)", schema: { type: string } }
-        - { name: payload_grant, in: query, description: Single-use request-bound bearer grant; alternatively send X-Request-Payload-Grant, schema: { type: string } }
+        - { name: payload_grant, in: query, description: 'Single-use request-bound bearer grant, spelled exactly as issued (64 lowercase hex characters) in this pair or in the X-Request-Payload-Grant header, never in both; a blank carrier, an undecodable query, a repeated or misspelled grant is a 400 that reaches no store and consumes nothing', schema: { type: string } }
         - { name: scope, in: query, description: Grant scope; payload.read_originals requires effective original retention, schema: { type: string, enum: [payload.read, payload.read_originals] } }
       responses:
         "200":
           description: >
-            Request detail. For a redeemed grant the 200 commit is final: an
-            encode/write failure after the consume can only truncate the body
-            and the grant stays consumed (no refund, no re-serve).
-        "400": { description: "Invalid grant scope; a malformed row_key selector (blank, repeated, non-positive/non-decimal); or a row_key that does not exactly name a payload grant's bound row. None of these consume the grant" }
+            Request detail, one JSON object. Every required field is present
+            in every answer: `created_at` is a JSON string, `tool_calls` and
+            `tool_call_invocations` are arrays (empty or not), and the stored
+            samples `response`, `upstream_request` and `upstream_response`
+            are the JSON values the row holds — an object, a string (a
+            truncated or non-JSON sample), or a scalar — omitted when the row
+            holds none (a denied `response` is JSON null). The document is
+            encoded before a grant is consumed: a row outside this shape is
+            the 500 below, with the grant unconsumed. For a redeemed grant
+            the 200 commit is final: a failed write can only truncate the
+            body and the grant stays consumed (no refund, no re-serve).
+          headers:
+            Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
+        "400":
+          description: "An unusable grant carrier (a blank payload_grant value or X-Request-Payload-Grant header with no usable grant beside it, a query that cannot be decoded, a grant presented twice, or a grant spelled otherwise than issued — never read as \"no grant\" and never shown to the store); an invalid grant scope; a malformed row_key selector (blank, repeated, non-positive/non-decimal); or a row_key that does not exactly name a payload grant's bound row. None of these consume the grant or are journalled as a redemption"
+          headers:
+            Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "403":
           description: >
             Fail-closed denial, one of: the payload grant cannot be used
@@ -1400,18 +1429,29 @@ paths:
             (same generic body, no oracle), and a failed consume never falls
             back to a metadata-only read. No denial here consumes the grant
             and none returns payload bytes. Every denial is journalled.
+          headers:
+            Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "404":
           description: >
             The row is missing or not visible to the caller (cross-org
             requests are indistinguishable — no existence oracle). Decided by
             a pre-consume read: a payload grant is NOT consumed and may be
             redeemed once a visible target exists.
+          headers:
+            Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "500":
           description: >
-            Request store failure on the pre-consume row read. A payload
+            Request store failure on the pre-consume row read, or a row
+            outside the documented wire shape (a `created_at` that is not a
+            JSON string, a stored sample that is not whole JSON). A payload
             grant is NOT consumed — the redemption may be retried once the
             store recovers.
-        "503": { description: Original retention setting unavailable (payload.read_originals); a payload grant is not consumed }
+          headers:
+            Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
+        "503":
+          description: Original retention setting unavailable (payload.read_originals); a payload grant is not consumed
+          headers:
+            Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
   /api/root/payload-grants:
     post:
       summary: Issue an audited, one-use request payload grant
@@ -1430,7 +1470,8 @@ paths:
         mandatory request_payload.grant_used audit insert, so a redeeming
         call can answer a generic 403 with the grant already spent; replay
         stays safe — the spent grant keeps answering the same generic 403 on
-        both surfaces and never discloses payload bytes.
+        both surfaces and never discloses payload bytes. Every response
+        carries `Cache-Control: no-store`: the 201 body is the bearer token.
       requestBody:
         required: true
         content:
@@ -1444,10 +1485,37 @@ paths:
                 ttl_seconds: { type: integer, minimum: 1, maximum: 900 }
                 scope: { type: string, enum: [payload.read, payload.read_originals], default: payload.read }
       responses:
-        "201": { description: Single-use bearer grant issued after durable audit }
-        "400": { description: Invalid grant request }
-        "403": { description: Root access required }
-        "503": { description: Grant store or durable audit unavailable }
+        "201":
+          description: >
+            The issued grant, after durable audit: `grant_id`, `payload_grant`
+            (the opaque single-use bearer token: 64 lowercase hex
+            characters, to be sent back verbatim), `org_id`, `request_id`
+            and `expires_at`.
+          headers:
+            Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
+        "400":
+          description: Invalid grant request
+          headers:
+            Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
+        "403":
+          description: Root access required
+          headers:
+            Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
+        "404":
+          description: No stored request row matches the org_id and request_id pair; no grant is issued.
+          headers:
+            Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
+        "409":
+          description: >
+            More than one stored row shares this request_id (per-invocation
+            billing), so a grant cannot name one physical row; issuance
+            refuses fail-closed and no grant is issued.
+          headers:
+            Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
+        "503":
+          description: Grant store or durable audit unavailable
+          headers:
+            Cache-Control: { description: "Always no-store; the 201 body is the bearer token", schema: { type: string, enum: [no-store] } }
 
   # ── Lineage (org:lineage.read / org:lineage.verify) ───────────────────
   /api/lineage/{request_id}:

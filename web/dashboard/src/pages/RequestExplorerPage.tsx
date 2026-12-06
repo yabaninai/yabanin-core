@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useHashParam, useHashParamValues } from '../hooks/useHashParam'
 import { useInspectParam } from '../hooks/useInspectParam'
+import { usePermissions } from '../hooks/usePermissions'
+import { RequestExchange } from './RequestExchange'
+import { CorrelationDecisions } from './CorrelationDecisions'
+import { requestBodyText } from './requestBodyText'
+import { selectedDrawerDetail } from './requestInspectorSelection'
+import { answerStatusText } from './answerStatusText'
 import { useRequestLabelKeys } from '../hooks/useRequestLabelKeys'
 import {
-  getLineage, getRequestDetail, isRequestListStats, listRequests, listPolicyDecisions, requestStats, fetchSavingsReport,
-  type LineageAttestation, type PolicyDecision, type RequestDetail, type RequestListStats, type RequestRow,
+  getRequestDetail, isRequestListStats, listRequests, requestStats, fetchSavingsReport,
+  type RequestDetail, type RequestListStats, type RequestRow,
 } from '../api/client'
 import { currentHashQuery, INSPECT_ROW_PARAM, relatedListHref, selectedRequestRowId } from '../lib/inspectUrl'
 import {
@@ -80,13 +86,6 @@ function toRFC3339(local: string): string {
 /** ISO Z timestamp -> datetime-local value (UTC inputs, minute precision). */
 function toLocalInput(iso: string): string {
   return iso ? iso.slice(0, 16) : ''
-}
-
-const EXPLORER_EVIDENCE_KEYS: Record<string, string> = {
-  endpoint_pinned: 'explorer.evidenceEndpointPinned',
-  header_observed: 'explorer.evidenceHeaderObserved',
-  provider_attested: 'explorer.evidenceProviderAttested',
-  provider_declared: 'explorer.evidenceProviderDeclared',
 }
 
 // Request-log detail fields for the inspector. The stored response
@@ -173,12 +172,13 @@ function journeyUpstreamNode(
 function journeyResponseNode(
   t: (k: string, opts?: Record<string, unknown>) => string,
   j: ReturnType<typeof buildRequestJourney>,
+  privacy: boolean,
 ): React.ReactNode {
   return (
     <>
       <span style={{ fontFamily: 'var(--astra-font-code)' }}>{j.response.statusCode}</span>
       {j.response.error.presence === 'recorded'
-        ? <span className="break-all" style={{ fontFamily: 'var(--astra-font-code)' }}>{j.response.error.value}</span>
+        ? <span className="break-all" style={{ fontFamily: 'var(--astra-font-code)' }}>{privacy ? '•••' : j.response.error.value}</span>
         : (j.response.statusCode >= 400
             ? <span className="text-xs text-[color:var(--astra-text-muted)]">{t('explorer.journeyNoErrorDetail')}</span>
             : null)}
@@ -202,6 +202,7 @@ function journeyResponseNode(
 function routeTimelineNode(
   t: (k: string, opts?: Record<string, unknown>) => string,
   d: RequestDetail,
+  privacy: boolean,
 ): React.ReactNode {
   const j = buildRequestJourney(d)
   const stageIndex = (n: number) => (
@@ -245,7 +246,7 @@ function routeTimelineNode(
         <li className="flex flex-wrap items-center gap-2" data-testid="journey-response">
           {stageIndex(4)}
           <span className="text-[color:var(--astra-text-muted)]">{t('explorer.journeyStageResponse')}:</span>
-          {journeyResponseNode(t, j)}
+          {journeyResponseNode(t, j, privacy)}
         </li>
       </ol>
       <p className="text-xs text-[color:var(--astra-text-muted)]">{t('explorer.journeyPerAttemptNote')}</p>
@@ -276,26 +277,29 @@ function sortedLabelEntries(labels: Record<string, string> | undefined): Array<[
   return Object.entries(labels).sort(([a], [b]) => a.localeCompare(b))
 }
 
-function labelValueNode(key: string, value: string): React.ReactNode {
-  if (key === 'ci.pipeline_url' && value.startsWith('https://')) {
-    return (
-      <a href={value} className="break-all underline" rel="noreferrer">
-        {value}
-      </a>
-    )
-  }
-  return value
-}
+type DetailField = { label: string; value: React.ReactNode; mono?: boolean }
+type AddLabel = (key: string, value: string) => void
 
 function buildDetailFields(
-  t: (k: string) => string,
+  t: ExplorerTranslate,
   d: RequestDetail | null,
   privacy: boolean,
-  onAddLabel?: (key: string, value: string) => void,
-): Array<{ label: string; value: React.ReactNode; mono?: boolean }> {
+  onAddLabel?: AddLabel,
+): DetailField[] {
   if (!d) return []
-  const fields: Array<{ label: string; value: React.ReactNode; mono?: boolean }> = []
-  const add = (label: string, value: string, mono = true) => {
+  return [
+    ...metadataFields(t, d, privacy),
+    ...labelFields(t, d, onAddLabel),
+    ...toolCallFields(t, d, privacy),
+    ...answerFields(t, d.response_view, privacy),
+    responseField(t, d, privacy),
+    ...upstreamFields(t, d, privacy),
+  ]
+}
+
+function metadataFields(t: ExplorerTranslate, d: RequestDetail, privacy: boolean): DetailField[] {
+  const fields: DetailField[] = []
+  const add = (label: string, value?: string, mono = true) => {
     if (value) fields.push({ label: t(label), value, mono })
   }
   // The recorded error is a first-class on-call fact; privacy mode masks it
@@ -309,85 +313,74 @@ function buildDetailFields(
       mono: false,
     })
   }
-  if (d.prompt_hash) add('explorer.detailPromptHash', d.prompt_hash)
-  if (d.tier_used) add('explorer.detailTier', d.tier_used, false)
-  if (d.classifier_class) add('explorer.detailClassifier', d.classifier_class, false)
-  // The route/attempt facts (routing decision, cache, TTFT, attempts,
-  // retries) render in the dedicated trail block above — see routeTimeline.
-  if (d.task_id) add('explorer.detailTask', d.task_id)
-  if (d.agent_id) add('explorer.detailAgent', d.agent_id)
+  add('explorer.detailPromptHash', d.prompt_hash)
+  add('explorer.detailTier', d.tier_used, false)
+  add('explorer.detailClassifier', d.classifier_class, false)
+  add('explorer.detailTask', d.task_id)
+  add('explorer.detailAgent', d.agent_id)
+  return fields
+}
+
+function labelFields(t: ExplorerTranslate, d: RequestDetail, onAddLabel?: AddLabel): DetailField[] {
   const labelEntries = sortedLabelEntries(d.labels)
-  if (labelEntries.length > 0) {
-    fields.push({
-      label: t('explorer.labels'),
-      mono: false,
-      value: (
-        <span className="flex flex-col gap-1">
-          {labelEntries.map(([key, value]) => (
-            <span key={key} className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onAddLabel?.(key, value)}
-                className="inline-flex min-h-[44px] items-center rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] px-2 text-start text-xs text-[color:var(--astra-ink)] hover:bg-[color:var(--astra-surface-muted)]"
-              >
-                <span style={{ fontFamily: 'var(--astra-font-code)' }}>{key}={value}</span>
-              </button>
-              {key === 'ci.pipeline_url' && value.startsWith('https://') ? labelValueNode(key, value) : null}
-            </span>
-          ))}
-        </span>
-      ),
-    })
+  if (!labelEntries.length) return []
+  return [{
+    label: t('explorer.labels'),
+    mono: false,
+    value: (
+      <span className="flex flex-col gap-1">
+        {labelEntries.map(([key, value]) => (
+          <span key={key} className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onAddLabel?.(key, value)}
+              className="inline-flex min-h-[44px] items-center rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] px-2 text-start text-xs text-[color:var(--astra-ink)] hover:bg-[color:var(--astra-surface-muted)]"
+            >
+              <span style={{ fontFamily: 'var(--astra-font-code)' }}>{key}={value}</span>
+            </button>
+            {key === 'ci.pipeline_url' && value.startsWith('https://') ? <a href={value} className="break-all underline" rel="noreferrer">{value}</a> : null}
+          </span>
+        ))}
+      </span>
+    ),
+  }]
+}
+
+// Prefer recorded per-occurrence calls, then the processed envelope. Only legacy
+// rows need arguments recovered from the (possibly truncated) stored sample.
+function detailToolCalls(d: RequestDetail): ExtractedToolCall[] {
+  if (d.tool_call_invocations?.length) {
+    return d.tool_call_invocations.map(inv => ({
+      id: inv.call_id ?? undefined,
+      name: inv.tool_name,
+      arguments: inv.arguments ?? '',
+    }))
   }
-  // The tool/function calls the model requested in this response. Sources,
-  // by authority:
-  //   - d.tool_call_invocations — per-occurrence calls with reassembled
-  //     arguments, recorded by loggerd from the PRE-truncation sample
-  //     (0014 table). The full truth where it exists;
-  //   - d.response_view.tool_calls — the processed-response
-  //     envelope's calls, merged by index from the actual served response
-  //     (survives when no original sample was retained);
-  //   - d.tool_calls — recorded distinct names (older table, same
-  //     pre-truncation guarantee, no arguments); the stored sample enriches
-  //     them with ids/arguments when it survived the 4000-char cap;
-  //   - the stored sample alone — the only source for legacy rows.
-  // Privacy mode masks the whole section (names and arguments are response
-  // content). A truncated sample with nothing recorded shows the honest
-  // "cut off" note instead of silent absence.
-  const invocations = privacy ? [] : (d.tool_call_invocations ?? [])
-  const envelopeCalls: ExtractedToolCall[] = privacy
-    ? []
-    : (d.response_view?.tool_calls ?? []).map(tc => ({
-        id: tc.id,
-        name: tc.name ?? '',
-        arguments: tc.arguments ?? '',
-      }))
-  const recordedNames = privacy ? [] : (d.tool_calls ?? []).map(tc => tc.tool_name).filter(Boolean)
-  const parsedCalls = privacy ? [] : extractToolCalls(d.upstream_response)
-  const sampleTruncated = !privacy && typeof d.upstream_response === 'string' && d.upstream_response.includes('[truncated]')
-  const toolCalls: ExtractedToolCall[] = invocations.length > 0
-    ? invocations.map(inv => ({
-        id: inv.call_id ?? undefined,
-        name: inv.tool_name,
-        arguments: inv.arguments ?? '',
-      }))
-    : envelopeCalls.length > 0
-    ? envelopeCalls
-    : recordedNames.length > 0
-    ? recordedNames.map(name => {
-        // Arguments may be absent (truncated sample) — rendered as '—'
-        // below, never fabricated. Same-name calls merge their argument
-        // blobs (the table stores distinct names only).
-        const withArgs = parsedCalls.filter(p => p.name === name)
-        return {
-          id: withArgs.find(p => p.id)?.id,
-          name,
-          arguments: withArgs.map(p => p.arguments).filter(Boolean).join('\n'),
-        }
-      })
-    : parsedCalls
+  if (d.response_view?.tool_calls?.length) {
+    return d.response_view.tool_calls.map(tc => ({
+      id: tc.id,
+      name: tc.name ?? '',
+      arguments: tc.arguments ?? '',
+    }))
+  }
+  const recordedNames = (d.tool_calls ?? []).map(tc => tc.tool_name).filter(Boolean)
+  const parsedCalls = extractToolCalls(d.upstream_response)
+  if (!recordedNames.length) return parsedCalls
+  return recordedNames.map(name => {
+    const withArgs = parsedCalls.filter(p => p.name === name)
+    return {
+      id: withArgs.find(p => p.id)?.id,
+      name,
+      arguments: withArgs.map(p => p.arguments).filter(Boolean).join('\n'),
+    }
+  })
+}
+
+function toolCallFields(t: ExplorerTranslate, d: RequestDetail, privacy: boolean): DetailField[] {
+  if (privacy) return []
+  const toolCalls = detailToolCalls(d)
   if (toolCalls.length > 0) {
-    fields.push({
+    return [{
       label: t('explorer.detailToolCalls'),
       mono: false,
       value: (
@@ -403,81 +396,58 @@ function buildDetailFields(
           ))}
         </ol>
       ),
-    })
-  } else if (sampleTruncated) {
-    // Nothing parsed and nothing recorded, but the sample admits it was cut:
-    // absence of evidence is NOT evidence of absence — say so.
-    fields.push({
+    }]
+  }
+  if (typeof d.upstream_response === 'string' && d.upstream_response.includes('[truncated]')) {
+    return [{
       label: t('explorer.detailToolCalls'),
       mono: false,
       value: <span className="text-[color:var(--astra-text-muted)]">{t('explorer.detailToolCallsTruncated')}</span>,
-    })
+    }]
   }
-  // The model answer — the processed, client-facing response the
-  // gateway actually served (post policy/routing), with an explicit
-  // completeness status. Reason tokens are shown as-is: technical tokens,
-  // language-neutral like the routing decision above. Content and reasoning
-  // are response content — privacy mode masks them, the status stays
-  // (it is metadata).
-  const rv = d.response_view
-  if (rv) {
-    const statusText = rv.status === 'partial'
-      ? `${t('explorer.detailAnswerPartial')}${rv.reason ? ` · ${rv.reason}` : ''}`
-      : t('explorer.detailAnswerComplete')
-    fields.push({
-      label: t('explorer.detailAnswer'),
-      mono: false,
-      value: (
-        <div className="flex flex-col gap-2">
-          <span className="text-xs text-[color:var(--astra-text-muted)]">
-            {statusText}
-            {rv.truncated ? ` · ${t('explorer.detailAnswerTruncated')}` : ''}
-          </span>
-          {privacy
-            ? <span className="text-[color:var(--astra-text-muted)]">•••</span>
-            : (
-              <>
-                {rv.content
-                  ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{rv.content}</pre>
-                  : null}
-                {rv.reasoning_content
-                  ? <details>
-                      <summary className="cursor-pointer text-xs text-[color:var(--astra-text-muted)]">{t('explorer.detailAnswerReasoning')}</summary>
-                      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{rv.reasoning_content}</pre>
-                    </details>
-                  : null}
-              </>
-            )}
-        </div>
-      ),
-    })
-  }
-  // The stored response snapshot — the "raw" the user asked for. In privacy
-  // mode the snapshot is masked (it is response content).
-  fields.push({
+  return []
+}
+
+function answerFields(t: ExplorerTranslate, rv: RequestDetail['response_view'], privacy: boolean): DetailField[] {
+  if (!rv) return []
+  return [{
+    label: t('explorer.detailAnswer'),
+    mono: false,
+    value: (
+      <div className="flex flex-col gap-2">
+        <span className="text-xs text-[color:var(--astra-text-muted)]">{answerStatusText(t, rv)}</span>
+        {privacy
+          ? <span className="text-[color:var(--astra-text-muted)]">•••</span>
+          : <>
+              {rv.content ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{rv.content}</pre> : null}
+              {rv.reasoning_content ? <details>
+                <summary className="cursor-pointer text-xs text-[color:var(--astra-text-muted)]">{t('explorer.detailAnswerReasoning')}</summary>
+                <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{rv.reasoning_content}</pre>
+              </details> : null}
+            </>}
+      </div>
+    ),
+  }]
+}
+
+function responseField(t: ExplorerTranslate, d: RequestDetail, privacy: boolean): DetailField {
+  const snapshot = requestBodyText(d.response)
+  return {
     label: t('explorer.detailResponse'),
     mono: true,
     value: privacy
       ? <span className="text-[color:var(--astra-text-muted)]">•••</span>
-      : d.response && d.response !== null && d.response !== 'null'
-        ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{
-            // Long snapshots are stored truncated; such rows arrive as JSON
-            // strings (not objects) — render them as text, never as "null".
-            typeof d.response === 'string' ? d.response : JSON.stringify(d.response, null, 2)
-          }</pre>
+      : snapshot !== undefined
+        ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{snapshot}</pre>
         : <span className="text-[color:var(--astra-text-muted)]">{t('explorer.detailNoResponse')}</span>,
-  })
-  fields.push({
-    label: t('explorer.detailBodyNote'),
-    value: t('explorer.detailBodyNoteText'),
-    mono: false,
-  })
-  // What ACTUALLY went to the model (post model-override / effort injection)
-  // and what the model answered. When the sent model differs from the
-  // client's, the block is prefixed with a visible marker — the routing
-  // trail above explains why (user finding 2026-09-15).
-  if (d.upstream_request && d.upstream_request !== 'null') {
-    const sentText = typeof d.upstream_request === 'string' ? d.upstream_request : JSON.stringify(d.upstream_request, null, 2)
+  }
+}
+
+function upstreamFields(t: ExplorerTranslate, d: RequestDetail, privacy: boolean): DetailField[] {
+  if (privacy) return []
+  const fields: DetailField[] = []
+  const sentText = requestBodyText(d.upstream_request)
+  if (sentText !== undefined) {
     const changedModel = extractJSONModel(d.response) !== extractJSONModel(d.upstream_request)
     fields.push({
       label: changedModel ? t('explorer.detailSentChanged') : t('explorer.detailSent'),
@@ -485,8 +455,8 @@ function buildDetailFields(
       value: <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[length:var(--astra-radius-control)] bg-[color:var(--astra-surface-muted)] p-3 text-xs">{(changedModel ? '⚠ ' : '') + sentText}</pre>,
     })
   }
-  if (d.upstream_response && d.upstream_response !== 'null') {
-    const respText = typeof d.upstream_response === 'string' ? d.upstream_response : JSON.stringify(d.upstream_response, null, 2)
+  const respText = requestBodyText(d.upstream_response)
+  if (respText !== undefined) {
     fields.push({
       label: t('explorer.detailModelResponse'),
       mono: true,
@@ -627,108 +597,33 @@ function explorerTableSort(yqlParse: ReturnType<typeof parseYQL>): SortState | n
     : null
 }
 
-type DecisionLoad = 'idle' | 'loading' | 'ready' | 'failed'
-
-function renderInspectorDecisions(t: ExplorerTranslate, inspectDecisionsState: DecisionLoad,
-  inspectDecisions: PolicyDecision[] | null, loadInspectDecisions: () => void, decisionsLink: string) {
-  return (
-    <section aria-label={t('explorer.policyDecisionsHeading')} className="flex flex-col gap-2" data-testid="inspector-policy-decisions">
-      <h4 className="text-xs font-medium uppercase tracking-wide text-[color:var(--astra-text-muted)]">{t('explorer.policyDecisionsHeading')}</h4>
-      {inspectDecisionsState === 'loading' && (
-        <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="inspector-decisions-loading">{t('states.loading')}</p>
-      )}
-      {inspectDecisionsState === 'failed' && (
-        <div className="flex flex-wrap items-center gap-2" data-testid="inspector-decisions-failed">
-          <p className="text-sm text-[color:var(--astra-warning)]">{t('explorer.decisionsLoadFailed')}</p>
-          <button type="button" onClick={loadInspectDecisions}
-            className="text-sm text-[color:var(--astra-accent)] underline underline-offset-2">
-            {t('common.retry')}
-          </button>
-        </div>
-      )}
-      {inspectDecisionsState === 'ready' && (inspectDecisions !== null && inspectDecisions.length > 0 ? (
-        <>
-          <ul className="flex flex-col gap-2 text-sm">
-            {inspectDecisions.slice(0, 5).map(d => (
-              <li key={d.id}
-                className="flex flex-col gap-1 rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule)] px-3 py-2"
-                data-testid="inspector-decision-row">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[color:var(--astra-ink)]" style={{ fontFamily: 'var(--astra-font-code)' }}>
-                    {d.policy_id}{d.policy_version > 0 ? ` @v${d.policy_version}` : ''}
-                  </span>
-                  <span className="rounded-full border border-[color:var(--astra-rule-strong)] px-2 text-xs uppercase tracking-wide text-[color:var(--astra-text-muted)]">{d.mode}</span>
-                  <span className="text-xs text-[color:var(--astra-text-muted)]">{d.created_at}</span>
-                </div>
-                <p className="text-[color:var(--astra-ink)]" data-testid="inspector-decision-verdict">
-                  {d.mode === 'enforce'
-                    ? t('explorer.decisionActual', { verdict: d.verdict })
-                    : t('explorer.decisionShadow', { verdict: d.verdict })}
-                </p>
-                {!d.findings_valid && (
-                  <p className="text-xs text-[color:var(--astra-warning)]">{t('explorer.decisionsFindingsInvalid')}</p>
-                )}
-                {d.findings.length > 0 && (
-                  <ul className="flex flex-col gap-0.5 text-xs text-[color:var(--astra-text-muted)]">
-                    {d.findings.map((f, i) => (
-                      <li key={`${d.id}-${i}`}>{f.step ? `${f.step}: ${f.category}` : f.category}</li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            ))}
-          </ul>
-          {inspectDecisions.length > 5 && (
-            <p className="text-xs text-[color:var(--astra-text-muted)]">{t('explorer.decisionsMore')}</p>
-          )}
-          <a className="w-fit text-sm text-[color:var(--astra-accent)] underline underline-offset-2"
-            href={decisionsLink} data-testid="inspector-decisions-open-log">
-            {t('explorer.decisionsOpenLog')}
-          </a>
-        </>
-      ) : (
-        <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="inspector-decisions-empty">{t('explorer.decisionsEmpty')}</p>
-      ))}
-    </section>
-  )
-}
-
 type ExplorerTranslate = (key: string, options?: Record<string, unknown>) => string
-
-function lineageEvidence(t: ExplorerTranslate, record: LineageAttestation | null) {
-  if (!record) return undefined
-  const value = typeof record.region_evidence === 'string' ? record.region_evidence : ''
-  return { tier: value || 'provider_declared', explanation: t(EXPLORER_EVIDENCE_KEYS[value] || 'explorer.noLineageRecord') }
-}
 
 function storedString(lineage: unknown, fallback?: string) {
   return typeof lineage === 'string' ? lineage : fallback || undefined
 }
 
-function inspectorRecord(t: ExplorerTranslate, id: string, loading: boolean, lineage: LineageAttestation | null,
-  detail: RequestDetail | null, privacy: boolean) {
+function inspectorRecord(id: string, loading: boolean, detail: RequestDetail | null, privacy: boolean) {
   if (loading || !id) return null
   return {
     id,
-    model: storedString(lineage?.model_used, detail?.model_used),
-    regionClaim: storedString(lineage?.inference_region, detail?.home_region),
+    model: storedString(detail?.model_used),
+    regionClaim: storedString(detail?.home_region),
     // Requests predating lineage tracing still have a timestamp in the request log.
-    timing: storedString(lineage?.timestamp || undefined, detail?.created_at),
-    evidence: lineageEvidence(t, lineage),
-    raw: privacy ? undefined : lineage ?? detail ?? undefined,
+    timing: storedString(detail?.created_at),
+    raw: privacy ? undefined : detail ?? undefined,
   }
 }
 
 function inspectorTimeline(t: ExplorerTranslate, inspectorLoading: boolean, inspectDetail: RequestDetail | null,
-  inspectorDecisionsNode: React.ReactNode) {
+  privacy: boolean) {
   return (
     <>
       {!inspectorLoading && !inspectDetail && (
         <StateNotice state="warning" title={t('explorer.detailRequestUnknownTitle')}
           message={t('explorer.detailRequestUnknown')} />
       )}
-      {inspectorDecisionsNode}
-      {inspectDetail ? routeTimelineNode(t, inspectDetail) : null}
+      {inspectDetail ? routeTimelineNode(t, inspectDetail, privacy) : null}
     </>
   )
 }
@@ -748,6 +643,18 @@ function RequestListStatus({ error, loaded, loading, onRetry }: {
   )
 }
 
+// Offered only once the loaded detail IS the selected row (identity, not
+// just selection) to a root operator outside privacy mode; the key remounts
+// the control for another row, which discloses what it was showing.
+function exchangeFields(t: ExplorerTranslate, detail: RequestDetail | null, privacy: boolean,
+  isRoot: boolean | undefined, org: string, id: string, rowKeys: string[]): DetailField[] {
+  if (privacy || !isRoot || detail?.request_id !== id || detail.org_id !== org) return []
+  return [{
+    label: t('explorer.detailBodyNote'),
+    value: <RequestExchange key={JSON.stringify([org, id, rowKeys])} org={org} id={id} rowKeys={rowKeys} />,
+  }]
+}
+
 export function RequestExplorerPage() {
   const { t, i18n } = useTranslation()
   // The org scope is the shared GlobalScope (hash ?org=, remembered
@@ -756,6 +663,7 @@ export function RequestExplorerPage() {
   // is a shareable link and survives reload/back-forward.
   const gs = useGlobalScope()
   const org = gs.org.trim()
+  const { isRoot } = usePermissions()
   // links (?model= / ?task= from Models/Tasks screens) are folded into it as
   // clauses once at mount and their params are then dropped from the hash,
   // so a reload can never resurrect a removed chip.
@@ -852,17 +760,9 @@ export function RequestExplorerPage() {
   // successful detail stays shown for a URL the server would reject. The
   // values hook re-renders on any list change (absent/blank/duplicates).
   const [inspectRowKeys, setInspectRowKey] = useHashParamValues(INSPECT_ROW_PARAM)
-  const [inspectRecord, setInspectRecord] = useState<LineageAttestation | null>(null)
-  const [inspectDetail, setInspectDetail] = useState<RequestDetail | null>(null)
-  const [inspectorLoading, setInspectorLoading] = useState(false)
-  // The policy decisions attached to the inspected request —
-  // a separate record from the request log (the log answers "what happened",
-  // the decision log answers "what the policy made of it"). Tri-state so the
-  // drawer never renders a bare nothing while the fetch is in flight or
-  // broken; keyed to [inspectId, org] with a cancelled guard like the other
-  // drawer fetches, so a stale response can never land in a reopened drawer.
-  const [inspectDecisions, setInspectDecisions] = useState<PolicyDecision[] | null>(null)
-  const [inspectDecisionsState, setInspectDecisionsState] = useState<DecisionLoad>('idle')
+  const [detailResult, setDetailResult] = useState<{ selection: string; detail: RequestDetail | null } | null>(null)
+  const inspectSelection = JSON.stringify([org, inspectId, inspectRowKeys])
+  const { detail: visibleInspectDetail, loading: inspectorLoading } = selectedDrawerDetail(inspectSelection, detailResult)
   const gen = useRef(0)
   // Per-table column visibility + density (compact is the
   // default; seeded once for operators without stored prefs).
@@ -1032,9 +932,7 @@ export function RequestExplorerPage() {
     onRefresh: () => { void refresh() },
   })
 
-  // The drawer's data: lineage (signature/region evidence) and the
-  // request-log detail (stored response snapshot + prompt_hash) are
-  // independent; fetch both and let either resolve. The effect (not a click
+  // The effect (not a click
   // handler) is what makes the ?inspect=request:<id> deep link work. The
   // detail read forwards the URL's row_key values VERBATIM: one value
   // selects the physical row of a possibly-shared correlation, while a
@@ -1043,53 +941,20 @@ export function RequestExplorerPage() {
   // duplicates to the first sibling and never silently falls back to the
   // ambiguous correlation read.
   useEffect(() => {
-    if (!inspectId) return
+    if (!inspectId) { setDetailResult(null); return }
     let cancelled = false
-    setInspectRecord(null)
-    setInspectDetail(null)
-    setInspectorLoading(true)
+    setDetailResult(null)
     const rowKeys = inspectRowKeys.length > 0 ? inspectRowKeys : undefined
-    const lineage = getLineage(inspectId)
-      .then(rec => ({ ok: true as const, rec }))
-      .catch(() => ({ ok: false as const, rec: null }))
     const detail = org
       ? getRequestDetail(org, inspectId, undefined, rowKeys)
-        .then(rec => ({ ok: true as const, rec }))
-        .catch(() => ({ ok: false as const, rec: null }))
-      : Promise.resolve({ ok: false as const, rec: null })
-    void Promise.all([lineage, detail]).then(([l, d]) => {
+        .catch(() => null)
+      : Promise.resolve(null)
+    void detail.then(rec => {
       if (cancelled) return
-      setInspectRecord(l.ok ? { ...(l.rec as LineageAttestation), request_id: inspectId } : null)
-      setInspectDetail(d.ok ? (d.rec as RequestDetail) : null)
-      setInspectorLoading(false)
+      setDetailResult({ selection: inspectSelection, detail: rec })
     })
     return () => { cancelled = true }
-  }, [inspectId, org, inspectRowKeys])
-
-  // Fetch the decision-log rows for this request. First page
-  // only — the drawer shows the freshest evaluations plus a link into the
-  // full log; it must not re-implement the log's pagination. The callback
-  // form lets the section's retry affordance re-run the same scoped fetch.
-  // The guard is a GENERATION ref, not a closure
-  // flag — the retry button invokes this callback outside the effect, so
-  // its closure was never registered for cleanup and a late retry response
-  // could land after an org switch, a close/reopen or a newer fetch and
-  // set rows/state from the previous scope. Every invocation takes a fresh
-  // token and both settle branches compare it, so a superseded response —
-  // effect- or retry-originated — is a no-op; the idle branch (close /
-  // empty scope) bumps the token too, invalidating anything in flight.
-  const genInspectDecisions = useRef(0)
-  const loadInspectDecisions = useCallback(() => {
-    if (!inspectId || !org) { ++genInspectDecisions.current; setInspectDecisions(null); setInspectDecisionsState('idle'); return }
-    const g = ++genInspectDecisions.current
-    setInspectDecisions(null)
-    setInspectDecisionsState('loading')
-    listPolicyDecisions(org, 1, { requestId: inspectId })
-      .then(res => { if (genInspectDecisions.current === g) { setInspectDecisions(res.rows); setInspectDecisionsState('ready') } })
-      .catch(() => { if (genInspectDecisions.current === g) setInspectDecisionsState('failed') })
-  }, [inspectId, org])
-
-  useEffect(() => loadInspectDecisions(), [loadInspectDecisions])
+  }, [inspectId, org, inspectRowKeys, inspectSelection])
 
   // Opens the inspector on one physical row: the correlation id plus, when
   // the row exposes one, its row_key — a click on a shared correlation must
@@ -1104,10 +969,7 @@ export function RequestExplorerPage() {
   const closeInspector = () => {
     setInspectParam(null)
     setInspectRowKey('')
-    setInspectRecord(null)
-    setInspectDetail(null)
-    setInspectDecisions(null)
-    setInspectDecisionsState('idle')
+    setDetailResult(null)
   }
 
   const selectedRowId = selectedRequestRowId(inspectId, inspectRowKeys, rows)
@@ -1299,15 +1161,8 @@ export function RequestExplorerPage() {
     ]
   })()
 
-  // The drawer's decision-log section. Rendered inside the
-  // inspector body (routeTimeline slot) so it shows for EVERY inspected
-  // request — including requests whose request-log row is gone, where this
-  // section plus the unknown-request diagnosis is the only evidence the
-  // operator gets. Enforce and shadow render differently on purpose: an
-  // enforce row names the applied action, a shadow row names what WOULD
-  // have happened and never reads as an applied verdict.
+  // The decisions link and preview use correlation identity, not physical row identity.
   const decisionsLink = relatedListHref('policy-decisions', currentHashQuery(), { org, request: inspectId })
-  const inspectorDecisionsNode = renderInspectorDecisions(t, inspectDecisionsState, inspectDecisions, loadInspectDecisions, decisionsLink)
 
   return (
     // Density budget: ≥15 rows at 1440×900. One compact band carries the
@@ -1454,10 +1309,14 @@ export function RequestExplorerPage() {
         <RequestInspector
           variant="drawer"
           loading={inspectorLoading}
-          record={inspectorRecord(t, inspectId, inspectorLoading, inspectRecord, inspectDetail, privacy)}
-          fields={buildDetailFields(t, inspectDetail, privacy, (key, value) => addLabelClause(key, value))}
-          costProvenance={costProvenanceNode(t, inspectDetail)}
-          routeTimeline={inspectorTimeline(t, inspectorLoading, inspectDetail, inspectorDecisionsNode)}
+          record={inspectorRecord(inspectId, inspectorLoading, visibleInspectDetail, privacy)}
+          fields={[
+            ...exchangeFields(t, visibleInspectDetail, privacy, isRoot, org, inspectId, inspectRowKeys),
+            ...buildDetailFields(t, visibleInspectDetail, privacy, (key, value) => addLabelClause(key, value)),
+          ]}
+          costProvenance={costProvenanceNode(t, visibleInspectDetail)}
+          routeTimeline={inspectorTimeline(t, inspectorLoading, visibleInspectDetail, privacy)}
+          drawerSupplement={<CorrelationDecisions key={inspectSelection} org={org} requestId={inspectId} decisionsLink={decisionsLink} />}
           links={[
             { label: t('explorer.viewLineage'), href: `#lineage?req=${encodeURIComponent(inspectId)}` },
             { label: t('explorer.decisionsOpenLog'), href: decisionsLink },

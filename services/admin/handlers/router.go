@@ -667,6 +667,11 @@ func (h *AdminHandlers) SetRateLimitRedis(rdb adminauth.Scripter) {
 func (h *AdminHandlers) SetupRouter() http.Handler {
 	r := chi.NewRouter()
 
+	// Every answer of the payload-disclosure routes stays out of caches,
+	// the denials of the process middleware and the session, CSRF and
+	// permission gates included: it is marked before anything can answer.
+	r.Use(payloadDisclosureNoStore(r))
+
 	// Per-request timeout — applied globally (30s default; wire via config struct when available)
 	r.Use(httpmw.Timeout(30 * time.Second))
 

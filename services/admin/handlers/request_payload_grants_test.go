@@ -197,6 +197,82 @@ func TestRootPayloadGrantListAndRevoke(t *testing.T) {
 	assert.False(t, store.ConsumeRequestPayloadGrant(issued.Token, "org-1", "req-1", "admin-root", time.Now().UTC()))
 }
 
+// revokeSpyStore counts how often a revocation reaches the store.
+type revokeSpyStore struct {
+	*mockStore
+	asked int
+}
+
+func (s *revokeSpyStore) RevokeRequestPayloadGrant(token, rootID string) error {
+	s.asked++
+	return s.mockStore.RevokeRequestPayloadGrant(token, rootID)
+}
+
+// A revocation names its grant under the same single rule as a redemption:
+// a spelling no grant can carry is a 400 before the store is asked, and it
+// leaves the real grant alone.
+func TestRootPayloadGrantRevokeRefusesAnotherSpellingBeforeTheStore(t *testing.T) {
+	store := &revokeSpyStore{mockStore: newMockStore()}
+	h := New(store, "", "", nil)
+	t.Cleanup(h.Stop)
+	const url = "/api/root/payload-grants"
+	token := issueExportGrant(t, h, disclosureIssueBody)
+	revoke := func(spelled string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]string{"action": "revoke", "payload_grant": spelled})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		h.apiRootRequestPayloadGrant()(rec, rootPayloadRequest(http.MethodPost, url, string(body)))
+		return rec
+	}
+
+	for _, spelled := range []string{"not-a-grant", strings.ToUpper(token), " " + token, token + "0", token[:63]} {
+		rec := revoke(spelled)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "invalid payload_grant: the grant is not spelled as issued")
+	}
+	assert.Zero(t, store.asked, "no refused spelling may reach the store")
+	assert.True(t, grantAlive(store.mockStore, token), "a refused spelling must not revoke the grant")
+
+	assert.Equal(t, http.StatusNoContent, revoke(token).Code)
+	assert.Equal(t, 1, store.asked)
+	assert.False(t, grantAlive(store.mockStore, token), "the issued spelling revokes it")
+}
+
+// The issued answer carries the bearer token; no cache may store any
+// response of the grant endpoint.
+func TestRootPayloadGrantResponsesAreNeverStored(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{name: "issue", body: disclosureIssueBody, status: http.StatusCreated},
+		{name: "list", body: `{"action":"list"}`, status: http.StatusOK},
+		{name: "invalid action", body: `{"action":"nope"}`, status: http.StatusBadRequest},
+		{name: "unknown scope", body: `{"ttl_seconds":60,"org_id":"org-1","request_id":"req-1","scope":"payload.write"}`, status: http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			newTestAdminH(newMockStore()).apiRootRequestPayloadGrant()(
+				rec, rootPayloadRequest(http.MethodPost, "/api/root/payload-grants", tc.body))
+
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		})
+	}
+
+	t.Run("non-root caller", func(t *testing.T) {
+		ctx := context.WithValue(context.Background(), adminauth.ContextKeyUserID{}, "human-owner")
+		rec := httptest.NewRecorder()
+		newTestAdminH(newMockStore()).apiRootRequestPayloadGrant()(
+			rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/root/payload-grants", strings.NewReader(disclosureIssueBody)))
+
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	})
+}
+
 func TestAgentKeyDoesNotInheritHumanHistory(t *testing.T) {
 	store := newMockStore()
 	h := newTestAdminH(store)

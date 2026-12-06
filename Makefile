@@ -228,7 +228,7 @@ quality-prune: ## Prune old artifacts/quality runs (helper not in public export)
 quality-fast quality-static quality-security quality-security-code quality-security-runtime quality-security-release quality-tests quality-web quality-sdk quality-full quality-eval quality-integration quality-self quality-self-selector quality-licenses quality-plan quality-go-complexity quality-ts-complexity: ## Quality gate profile via scripts/quality (see make quality-help)
 	@python3 scripts/quality/quality.py run $(patsubst quality-%,%,$@) --jobs "$(QUALITY_JOBS)"
 
-.PHONY: _quality-self _quality-self-selector _quality-fast _quality-static _quality-go-complexity _quality-ts-complexity _quality-security _quality-tests _quality-dashboard _quality-site _quality-design _quality-browser _quality-journey _quality-orgpresentation _quality-node-sdk _quality-python-sdk _quality-bridge _quality-routing _quality-guards _quality-integration _quality-docs _quality-go-sdk _quality-nested-go _quality-int-modules _quality-secrets _quality-commit-secrets _quality-history-secrets _quality-image-scan _quality-deps _quality-licenses _quality-policy _quality-package _quality-alerts _quality-dr _quality-package
+.PHONY: _quality-self _quality-self-selector _quality-fast _quality-static _quality-go-complexity _quality-ts-complexity _quality-security _quality-tests _quality-dashboard _quality-dashboard-browser _quality-site _quality-design _quality-browser _quality-journey _quality-orgpresentation _quality-node-sdk _quality-python-sdk _quality-bridge _quality-routing _quality-guards _quality-integration _quality-docs _quality-go-sdk _quality-nested-go _quality-int-modules _quality-secrets _quality-commit-secrets _quality-history-secrets _quality-image-scan _quality-deps _quality-licenses _quality-policy _quality-package _quality-alerts _quality-dr _quality-package
 _quality-self:
 	bash -n scripts/quality/run.sh scripts/quality/changed.sh scripts/ci/run-with-report.sh scripts/security/govulncheck-classify.sh
 	python3 scripts/quality/quality.py self-tests self
@@ -314,6 +314,16 @@ _quality-dashboard:
 	npm --prefix web/dashboard run build
 	node scripts/quality/rules-parity.mjs
 	bash scripts/quality/browser-build.sh stamp-dashboard
+
+# Dashboard component suites in real Chromium: the registered npm command
+# test:browser. Kept out of `npm test` (the unit list must run without a
+# browser runtime), so this gate is mandatory when selected — a browser that
+# cannot launch, or a self-skipped or todo test, fails it, never a silent
+# pass. Selected by the quality changed-run for every change under
+# web/dashboard/src and web/dashboard/package.json
+# (scripts/quality/quality.py classify).
+_quality-dashboard-browser:
+	bash scripts/quality/dashboard-browser.sh
 
 _quality-site:
 	npm --prefix web/site run typecheck

@@ -3,8 +3,12 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -41,16 +45,24 @@ func selectedRequestRowKey(w http.ResponseWriter, r *http.Request) (int64, bool)
 // Grant redemption follows the export refusal/replay contract (FIX-08 option
 // (a+), owner-confirmed 2026-10-24): every non-disclosing precheck (scope,
 // grant usability, retention, content verdict) runs before the one-time
-// consume; the row read that decides 404/500 is a discarded pre-consume read,
-// so a missing row or a store failure denies with the grant still redeemable;
-// the atomic consume is the last step before the payload write; any failure
-// after the 200 write begins is final (token stays consumed, never refunded).
-// A grant redemption discloses exactly the one physical row the grant is
-// bound to (peek + read by immutable row key): a correlation several rows
-// may share (0028) can never widen or retarget the disclosure, and a legacy
-// pre-binding grant denies generically without burning.
+// consume; the row read that decides 404/500 and the encoding of the whole
+// document are discarded pre-consume steps, so a missing row, a store failure
+// or a row outside its wire shape denies with the grant still redeemable; the
+// atomic consume is the last step before the document is written; any
+// failure after the 200 write begins is final (token stays consumed, never
+// refunded). A grant redemption discloses exactly the one physical row the
+// grant is bound to (peek + read by immutable row key): a correlation several
+// rows may share (0028) can never widen or retarget the disclosure, and a
+// legacy pre-binding grant denies generically without burning. Every answer,
+// the payload-bearing 200 and each denial alike, carries Cache-Control: no-store.
 func (h *AdminHandlers) apiOrgRequestDetail() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Set before any answer, not only on the 200: the row may carry
+		// payload (grant-audited, role or own history), and what this URL
+		// answers depends on the caller's grant, role and visibility, so a
+		// cache holding a 404 or a grant denial would answer a later
+		// legitimate read.
+		w.Header().Set("Cache-Control", "no-store")
 		if !h.requireStore(w, r) {
 			return
 		}
@@ -69,10 +81,20 @@ func (h *AdminHandlers) apiOrgRequestDetail() http.HandlerFunc {
 			return
 		}
 		token := requestPayloadGrantToken(r)
-		access := h.requestDetailAccess(r, orgID, requestID, userID, grant, originalsGrant)
+		access, verdictAllowed := h.requestDetailAccess(r, orgID, requestID, userID, grant, originalsGrant)
+		if token != "" && !verdictAllowed {
+			auditRequestDetailDecision(h, r, orgID, requestID, grantScope, false, 0, "content_denied")
+			writeJSON(w, http.StatusForbidden, apiError{Error: "request content access denied"})
+			return
+		}
 		// ---- Phase: pre-consume target resolution and row read (the discarded read) ----
 		ctx := adminstore.WithRequestPayloadAccess(r.Context(), access)
 		d, rowKey, ok := h.readRequestDetailRow(ctx, w, r, orgID, requestID, userID, token, grantScope, selectedKey)
+		if !ok {
+			return
+		}
+		// ---- Phase: encode (the whole document, still before the consume) ----
+		document, ok := h.encodeRequestDetail(w, r, d, orgID, requestID, token, grantScope)
 		if !ok {
 			return
 		}
@@ -80,20 +102,58 @@ func (h *AdminHandlers) apiOrgRequestDetail() http.HandlerFunc {
 		if token != "" && !h.consumeRequestDetailGrant(w, r, orgID, requestID, userID, token, rowKey, grantScope) {
 			return
 		}
-		// ---- Phase: disclosure (the 200 commits; later failures are final) ----
-		// writeJSON writes the status header before it encodes, so once this
-		// runs the attempt is final: an encode/write failure after a
-		// successful consume leaves the token consumed (never refunded, never
-		// re-served; a replay gets the same generic 403 as an unknown grant).
-		writeJSON(w, http.StatusOK, d)
-		if token != "" {
-			auditRequestDetailDecision(h, r, orgID, requestID, grantScope, true, 1, "completed")
-		}
+		// ---- Phase: disclosure (the 200 commits; a failed write is final) ----
+		// The document was encoded before the consume, so nothing between the
+		// 200 and its bytes can fail but the write itself: once the status is
+		// sent the attempt is final (a client that disconnects mid-body leaves
+		// the token consumed, never refunded, never re-served; a replay gets
+		// the same generic 403 as an unknown grant).
+		h.writeRequestDetail(w, r, document, orgID, requestID, token, grantScope)
 	}
 }
 
+func (h *AdminHandlers) writeRequestDetail(w http.ResponseWriter, r *http.Request, document []byte, orgID, requestID, token, grantScope string) {
+	writeErr := writeJSONDocument(w, http.StatusOK, document)
+	if token == "" {
+		return
+	}
+	outcome, rows := "completed", 1
+	if writeErr != nil {
+		outcome, rows = "write_failed", 0
+	}
+	auditRequestDetailDecision(h, r, orgID, requestID, grantScope, true, rows, outcome)
+}
+
+// encodeRequestDetail encodes the whole document while nothing is consumed.
+// ok is false once the refusal is written: a row the API cannot encode in its
+// documented shape (adminstore.ErrRequestDetailWire) is a 500 — journalled for
+// a redemption — and the grant stays redeemable.
+func (h *AdminHandlers) encodeRequestDetail(w http.ResponseWriter, r *http.Request, d *adminstore.RequestDetail, orgID, requestID, token, grantScope string) ([]byte, bool) {
+	document, err := json.Marshal(d)
+	if err == nil {
+		return document, true
+	}
+	if token != "" {
+		auditRequestDetailDecision(h, r, orgID, requestID, grantScope, false, 0, "store_error")
+	}
+	h.respondError(w, r, err, http.StatusInternalServerError)
+	return nil, false
+}
+
+// writeJSONDocument writes a JSON document that was encoded before the
+// status was committed.
+func writeJSONDocument(w http.ResponseWriter, status int, document []byte) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	n, err := w.Write(document)
+	if err == nil && n != len(document) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
 // requestDetailAccess builds the store visibility predicate for the authenticated subject.
-func (h *AdminHandlers) requestDetailAccess(r *http.Request, orgID, requestID, userID string, grant, originalsGrant bool) adminstore.RequestPayloadAccess {
+func (h *AdminHandlers) requestDetailAccess(r *http.Request, orgID, requestID, userID string, grant, originalsGrant bool) (adminstore.RequestPayloadAccess, bool) {
 	subject, _ := adminstore.RequestPayloadSubjectFromContext(r.Context())
 	access := adminstore.RequestPayloadAccess{SubjectType: subject.Type, AgentID: subject.AgentID, APIKeyID: subject.APIKeyID}
 	if subject.Type != "" && subject.Type != adminstore.RequestPayloadHuman {
@@ -106,7 +166,7 @@ func (h *AdminHandlers) requestDetailAccess(r *http.Request, orgID, requestID, u
 			access.Grant = grant
 			access.DenyOwnHistory = true
 		}
-		return access
+		return access, verdict.Allowed
 	}
 
 	verdict := h.authorizeRequestContent(r, orgID, requestID, grant, false)
@@ -120,28 +180,140 @@ func (h *AdminHandlers) requestDetailAccess(r *http.Request, orgID, requestID, u
 	access.Grant = verdict.Allowed && (grant || roleGrant)
 	access.Originals = verdict.Allowed && originalsGrant
 	access.DenyOwnHistory = adminstore.RequestPayloadDenyOwnHistoryFromContext(r.Context())
-	return access
+	return access, verdict.Allowed
+}
+
+// writePayloadGrantRefusal answers the 400 for a grant payloadGrantRefusal
+// names. It reports whether it answered: the caller must then stop, before
+// any read, consume or stream.
+func writePayloadGrantRefusal(w http.ResponseWriter, r *http.Request) bool {
+	reason := payloadGrantRefusal(r)
+	if reason == "" {
+		return false
+	}
+	writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid payload_grant: " + reason})
+	return true
+}
+
+const (
+	payloadGrantQueryKey = "payload_grant"
+	payloadGrantHeader   = "X-Request-Payload-Grant"
+)
+
+// grantCarrier is how one request presents its payload grant, read once
+// from both carriers.
+type grantCarrier struct {
+	token   string // the one grant presented; "" when none is
+	refusal string // why the grant cannot be redeemed; "" when it can, or when none is presented
+}
+
+// grantCarriers is what a request carries, read before anything is judged.
+type grantCarriers struct {
+	queryErr error
+	rawQuery string
+	header   []string // X-Request-Payload-Grant values, blank included
+	pairs    []string // decoded payload_grant values, blank included
+}
+
+// readGrantCarrier reads the grant a request presents. One rule decides what
+// is redeemable, before any store lookup, consume or journal entry: a query
+// net/url cannot decode (a bad escape, a stray ";"), more than one presented
+// grant, a blank carrier with no usable grant beside it, and any spelling
+// but the issued one are all refused.
+func readGrantCarrier(r *http.Request) grantCarrier {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	carriers := grantCarriers{queryErr: err, rawQuery: r.URL.RawQuery,
+		header: r.Header.Values(payloadGrantHeader), pairs: values[payloadGrantQueryKey]}
+	presented := carriers.presented()
+	carrier := grantCarrier{refusal: carriers.refusal(presented)}
+	if len(presented) > 0 {
+		carrier.token = presented[0]
+	}
+	return carrier
+}
+
+// payloadGrantRefusal names why the grant a request presents must not be
+// redeemed, or "" when none is presented or it is spelled as issued.
+func payloadGrantRefusal(r *http.Request) string {
+	return readGrantCarrier(r).refusal
+}
+
+// presented lists the grants the carriers hold, a blank one aside.
+func (c grantCarriers) presented() []string {
+	return append(nonBlankGrants(c.header), nonBlankGrants(c.pairs)...)
+}
+
+// refusal names the first rule the presented grants break.
+func (c grantCarriers) refusal(presented []string) string {
+	switch {
+	case c.queryErr != nil:
+		// net/url answers the pairs it could decode and reports a dropped
+		// one only here: read as absent, that pair would be an un-audited
+		// read, or a redemption under a silently defaulted parameter.
+		return "the query cannot be decoded"
+	case len(c.pairs) > 1 || len(presented) > 1:
+		return "exactly one grant may be presented"
+	case len(presented) == 0 && (len(c.header) > 0 || len(c.pairs) > 0):
+		return "a non-empty grant is required"
+	case len(presented) == 0:
+		return ""
+	}
+	return spellingRefusal(presented[0], c.rawQuery, len(nonBlankGrants(c.header)) == 0)
+}
+
+// spellingRefusal refuses every spelling but the issued one. fromQuery is
+// the query carrier: there the grant must also be the literal pair, since
+// a percent-encoded name, or a value that only becomes the grant through
+// %XX or "+", is a second spelling of the same grant.
+func spellingRefusal(token, rawQuery string, fromQuery bool) string {
+	if !adminstore.ValidRequestPayloadGrantToken(token) || (fromQuery && !literalGrantPair(rawQuery, token)) {
+		return "the grant is not spelled as issued"
+	}
+	return ""
+}
+
+// nonBlankGrants keeps the values that hold a grant: a blank carrier is
+// "no grant from this carrier" and never the grant itself.
+func nonBlankGrants(values []string) []string {
+	var kept []string
+	for _, value := range values {
+		if value != "" {
+			kept = append(kept, value)
+		}
+	}
+	return kept
+}
+
+// literalGrantPair reports whether the raw query carries the grant as the
+// literal pair payload_grant=<grant>.
+func literalGrantPair(rawQuery, token string) bool {
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if key, value, _ := strings.Cut(pair, "="); key == payloadGrantQueryKey && value == token {
+			return true
+		}
+	}
+	return false
 }
 
 // authorizeRequestDetailGrant runs the non-disclosing grant prechecks (scope
 // validation, grant usability, retention gate) so a 400/403/503 denies with
-// the grant still redeemable and journalled as a denial. It returns the
-// resolved scope and the grant/originals flags; ok=false once a denial is
-// written. A bearer grant is a root self-grant: a caller without the grant
+// the grant still redeemable; only the 403/503 denials are journalled. It
+// returns the resolved scope and the grant/originals flags; ok=false once a
+// denial is written. An empty or malformed grant carrier is one of those
+// 400s. A bearer grant is a root self-grant: a caller without the grant
 // capability or under an explicit policy deny must neither use nor burn it —
 // fail closed loudly (the export contract) instead of silently degrading to
-// a metadata read. Retention gates originals fail-closed BEFORE the consume:
-// a lookup error never opens originals and never burns the token.
+// a metadata read. Retention gates originals fail-closed BEFORE the
+// consume: a lookup error never opens originals and never burns the token.
 func (h *AdminHandlers) authorizeRequestDetailGrant(w http.ResponseWriter, r *http.Request, orgID, requestID string) (grantScope string, grant, originalsGrant, ok bool) {
+	if writePayloadGrantRefusal(w, r) {
+		return "", false, false, false
+	}
 	if requestPayloadGrantToken(r) == "" {
 		return "", false, false, true
 	}
-	grantScope = r.URL.Query().Get("scope")
-	if grantScope == "" {
-		grantScope = adminstore.RequestPayloadScopeRead
-	}
-	if grantScope != adminstore.RequestPayloadScopeRead && grantScope != adminstore.RequestPayloadScopeOriginals {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid payload scope"})
+	grantScope, ok = exportGrantScope(w, r)
+	if !ok {
 		return "", false, false, false
 	}
 	_, hasGrantStore := h.store.(requestPayloadGrantStore)
@@ -234,17 +406,42 @@ func (h *AdminHandlers) readRequestDetailRow(ctx context.Context, w http.Respons
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "row_key does not match the row the payload grant is bound to"})
 		return nil, 0, false
 	}
-	d, err := h.store.GetRequestDetailRow(ctx, orgID, rowKey)
+	d, err := h.readBoundDetail(ctx, orgID, rowKey, grantScope)
 	if err != nil {
+		if errors.Is(err, adminstore.ErrOriginalRetentionDisabled) {
+			auditRequestDetailDecision(h, r, orgID, requestID, grantScope, false, 0, "original_retention_disabled")
+			writeJSON(w, http.StatusForbidden, apiError{Error: "original payload retention is disabled"})
+			return nil, 0, false
+		}
 		h.respondRequestDetailReadError(w, r, err, orgID, requestID, token, grantScope)
 		return nil, 0, false
 	}
 	return d, rowKey, true
 }
 
+var errDetailSnapshotUnavailable = errors.New("original retention snapshot is unavailable")
+
+func (h *AdminHandlers) readBoundDetail(ctx context.Context, orgID string, rowKey int64, scope string) (*adminstore.RequestDetail, error) {
+	if scope != adminstore.RequestPayloadScopeOriginals {
+		return h.store.GetRequestDetailRow(ctx, orgID, rowKey)
+	}
+	snapshot, ok := h.store.(interface {
+		GetRequestDetailOriginalsRow(context.Context, string, int64) (*adminstore.RequestDetail, error)
+	})
+	if !ok {
+		return nil, errDetailSnapshotUnavailable
+	}
+	return snapshot.GetRequestDetailOriginalsRow(ctx, orgID, rowKey)
+}
+
 // respondRequestDetailReadError maps a failed pre-consume read to 404/500
 // and journals the denial for grant redemptions.
 func (h *AdminHandlers) respondRequestDetailReadError(w http.ResponseWriter, r *http.Request, err error, orgID, requestID, token, grantScope string) {
+	if errors.Is(err, errDetailSnapshotUnavailable) || errors.Is(err, adminstore.ErrDetailRetentionUnavailable) {
+		auditRequestDetailDecision(h, r, orgID, requestID, grantScope, false, 0, "retention_unavailable")
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "original retention snapshot is unavailable"})
+		return
+	}
 	if token != "" {
 		reason := "store_error"
 		if adminstore.IsNotFound(err) {

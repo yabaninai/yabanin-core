@@ -33,11 +33,12 @@ PROFILES = {
                          "deps", "licenses", "policy", "tests", "int-modules",
                          "integration", "package", "image-scan"],
     "tests": ["self", "tests"],
-    # browser and journey are web-profile leaves, deliberately NOT part of
-    # `full`: the acceptance evidence (full) does not depend on the browser
-    # runtime, while web-profile runs and changed-file runs that touch
-    # e2e/** / e2e-journey/** get the gates.
-    "web": ["dashboard", "site", "design", "browser", "journey", "orgpresentation"],
+    # browser, journey and orgpresentation are web-profile leaves, deliberately
+    # NOT part of `full`: the acceptance evidence (full) does not depend on the
+    # browser runtime, while web-profile runs and changed-file runs that touch
+    # e2e/** / e2e-journey/** get the gates. dashboard-browser (the dashboard
+    # component suites in Chromium) is such a leaf for the same reason.
+    "web": ["dashboard", "dashboard-browser", "site", "design", "browser", "journey", "orgpresentation"],
     "sdk": ["node-sdk", "python-sdk", "bridge", "go-sdk"],
     "docs": ["docs"],
     # Private planning data does not change the product. Keep its validator
@@ -144,6 +145,10 @@ def _selects_selector_suite(path):
 def classify(paths):
     reasons = classify_product_paths(paths)
     for path in paths:
+        if path in ("scripts/quality/tap_report.py", "scripts/quality/dashboard-browser.sh",
+                    "scripts/quality/dashboard_browser_runner.py", "scripts/quality/tests/test_tap_report.py",
+                    "scripts/quality/tests/test_dashboard_browser_gate.py"):
+            reasons.setdefault("dashboard-browser", []).append(path)
         if _selects_selector_suite(path):
             reasons.setdefault("self-selector", []).append(path)
         if path.endswith('.go') or Path(path).name in ('go.mod', 'go.sum'):
@@ -252,6 +257,11 @@ def classify_product_paths(paths):
             add(PROFILES["full"], path)
         elif path.startswith("web/dashboard/"):
             gates = ["dashboard", "design"]
+            # The Chromium component suites (npm run test:browser) mount real
+            # dashboard sources, so every source change runs them. The unit
+            # `npm test` list stays browser-free; see the README.
+            if path.startswith("web/dashboard/src/") or path == "web/dashboard/package.json":
+                gates.append("dashboard-browser")
             # Mirrors scripts/quality/complexity/ts/collect.mjs measured
             # extensions; manifests carry no function bodies.
             if path.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):

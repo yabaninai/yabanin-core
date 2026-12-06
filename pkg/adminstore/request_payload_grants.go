@@ -63,6 +63,20 @@ type requestPayloadGrantCacheEntry struct {
 	consumed  bool
 }
 
+// requestPayloadGrantTokenBytes is the random material a grant token
+// spells: issuance mints it as lowercase hex, and no other spelling of a
+// token names a stored grant.
+const requestPayloadGrantTokenBytes = 32
+
+// ValidRequestPayloadGrantToken reports whether token is spelled exactly as
+// issuance mints every grant: the lowercase hex of its random material. Any
+// other spelling can match no grant, so a consumer refuses it before it
+// reaches the store, a consume or the journal.
+func ValidRequestPayloadGrantToken(token string) bool {
+	decoded, err := hex.DecodeString(token)
+	return err == nil && len(decoded) == requestPayloadGrantTokenBytes && hex.EncodeToString(decoded) == token
+}
+
 // CreateRequestPayloadGrant stores the grant before returning its bearer token.
 // The database is authoritative; no process-local grant can authorize a read.
 func (s *Store) CreateRequestPayloadGrant(orgID, requestID, rootID string, ttl time.Duration, now time.Time) (RequestPayloadGrant, error) {
@@ -157,7 +171,7 @@ func (s *Store) CreateRequestPayloadGrantScope(orgID, requestID, rootID, scope s
 	if s == nil || s.db == nil {
 		return RequestPayloadGrant{}, ErrRequestPayloadGrantUnavailable
 	}
-	var raw [48]byte
+	var raw [16 + requestPayloadGrantTokenBytes]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return RequestPayloadGrant{}, fmt.Errorf("generate payload grant: %w", err)
 	}
