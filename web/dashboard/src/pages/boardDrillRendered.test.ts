@@ -170,6 +170,21 @@ test('mounted dashboard disables retained panel drills during same-filter organi
     assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
     await page.locator('.recharts-bar-rectangle path').first().click()
     assert.match(await page.evaluate(() => location.hash), /^#dashboards\?/)
+    const global = `label.issue = "${'é'.repeat(982)}a" OR label.issue = z`
+    assert.equal(Buffer.byteLength(global), 2000)
+    const boardHash = `#dashboards?board=budgets&org=org-a&from=${encodeURIComponent(winFrom)}&to=${encodeURIComponent(winTo)}&f=`
+    const boardOrigin = `http://127.0.0.1:${address.port}/`
+    await page.goto(`${boardOrigin}?boundary=1${boardHash}${encodeURIComponent(global)}`)
+    const analytics = page.locator('a[href^="#analytics?"]').first()
+    await analytics.waitFor()
+    assert.equal(new URLSearchParams((await analytics.getAttribute('href'))!.split('?')[1]).get('f'), global)
+    const over = global.replace('a" OR', 'aa" OR')
+    assert.equal(Buffer.byteLength(over), 2001)
+    await page.goto(`${boardOrigin}?boundary=2${boardHash}${encodeURIComponent(over)}`)
+    await page.locator('.recharts-bar-rectangle path').first().waitFor()
+    assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
+    await page.goto(`${boardOrigin}?boundary=3${boardHash}${encodeURIComponent(global)}`)
+    await page.locator('a[href^="#analytics?"]').first().waitFor()
   } finally {
     await browser.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))

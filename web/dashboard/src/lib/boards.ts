@@ -5,6 +5,7 @@ import {
   type Granularity,
 } from './analyticsQuery.ts'
 import { literalYqlClause } from './queryLang.ts'
+import { composeDrillYql } from './drillScope.ts'
 
 export const BUILTIN_DIMS = new Set([
   'model', 'model_requested', 'endpoint', 'team', 'agent', 'task', 'status_class', 'cache',
@@ -179,7 +180,11 @@ export interface ExplorerHashOptions {
   tz?: string
 }
 
-export function explorerHash(org: string, from: string, to: string, panel: ResolvedPanel, opts: ExplorerHashOptions = {}): string {
+export function explorerHash(org: string, from: string, to: string, panel: ResolvedPanel, opts: ExplorerHashOptions = {}): string | undefined {
+  const base = panel.query.filter
+  const extra = opts.extraFilter ?? ''
+  const filter = extra && extra !== base ? composeDrillYql(base, extra) : composeDrillYql('', base || extra)
+  if (filter === null && (base || extra)) return undefined
   const params: AnalyticsParams = {
     org, from, to,
     // The explorer link pins the board's exact window (AUX-07 "переход в
@@ -188,7 +193,7 @@ export function explorerHash(org: string, from: string, to: string, panel: Resol
     metrics: panel.query.metrics,
     groupBy: panel.query.groupBy,
     granularity: panel.query.granularity,
-    filter: mergeYqlClauses(panel.query.filter, opts.extraFilter),
+    filter: filter ?? '',
     top: panel.query.top,
     compare: false,
     chart: panel.query.chart,

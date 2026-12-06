@@ -55,10 +55,11 @@ window.fetch = async (input) => {
 }
 function App() {
   const scope = useGlobalScope()
+  window.__scope = { from: scope.from, to: scope.to }
   return <><button data-testid="switch-scope" onClick={() => scope.setOrg('org-b')}>switch</button>
     <button data-testid="switch-window" onClick={() => scope.setRange('2026-09-02T00:00:00Z', '2026-09-08T00:00:00Z')}>window</button><AnalyticsExplorerPage /></>
 }
-createRoot(document.getElementById('root')).render(<App />)
+setTimeout(() => createRoot(document.getElementById('root')).render(<App />), location.search.includes('preset') ? 1200 : 0)
 `
 
 test('rendered analytics row and point drills retain result filters and scope; stale filters fail closed', async () => {
@@ -112,6 +113,13 @@ test('mounted Analytics Explorer wires row and point actions to applied result f
   try {
     const page = await browser.newPage()
     const origin = `http://127.0.0.1:${address.port}`
+    await page.goto(`${origin}/?preset=1#analytics?org=org-a&period=7d&m=requests&g=model&gran=none&chart=bar`)
+    const presetLink = page.locator('a[href^="#requests-explorer?"]').first()
+    await presetLink.waitFor()
+    const presetQuery = new URLSearchParams((await presetLink.getAttribute('href'))!.split('?')[1])
+    const presetScope = await page.evaluate(() => (window as unknown as { __scope: { from: string; to: string } }).__scope)
+    assert.equal(presetQuery.get('from'), presetScope.from)
+    assert.equal(presetQuery.get('to'), presetScope.to)
     const scope = '#analytics?org=org-a&from=2026-09-01T00%3A00%3A00Z&to=2026-09-08T00%3A00%3A00Z&m=requests&g=model&gran=none&chart=bar&f=status%20%3E%3D%20400'
     await page.goto(`${origin}/${scope}`)
     const rowLink = page.locator('a[href^="#requests-explorer?"]').first()

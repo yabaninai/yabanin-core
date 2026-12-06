@@ -25,7 +25,7 @@ import { ANALYTICS_QUESTIONS, type AnalyticsQuestion } from '../lib/boards'
 import { analyticsResultDrillYql } from '../lib/analyticsDrill'
 import { sameDrillScope } from '../lib/drillScope'
 import { summarizeQuery, summarySlug } from '../lib/analyticsSummary'
-import { readGlobalScope, useGlobalScope } from '../lib/globalScope'
+import { readGlobalScope, scopeKey, useGlobalScope, type GlobalScopeState } from '../lib/globalScope'
 import { explorerLink } from '../lib/explorerLink'
 import {
   METRICS, METRIC_GROUPS, STANDARD_DIMS, chartRows, formatMetricValue, formatPercentRatio,
@@ -38,21 +38,16 @@ import {
 const GRANS: Granularity[] = ['none', 'hour', 'day', 'week', 'month']
 const METRIC_LIMIT = 6
 
-function readLocation(): { params: AnalyticsParams; extra: Array<[string, string]> } {
+function readLocation(scope: GlobalScopeState): { params: AnalyticsParams; extra: Array<[string, string]> } {
   const q = window.location.hash.split('?')[1] ?? ''
-  const src = new URLSearchParams(q)
   const out = parseAnalyticsHash(q)
-  // The GlobalScope store is the org/tz owner (hash first, memory
-  // fallback). When the arriving link carries no explicit period (neither
-  // ?period= nor pinned borders), the remembered preset applies.
-  const gs = readGlobalScope()
+  const incoming = readGlobalScope()
+  const gs = scopeKey(incoming) === scopeKey(scope) ? scope : incoming
   out.params.org = gs.org
   out.params.tz = gs.tz
-  if (!src.get('period') && !(src.get('from') && src.get('to'))) {
-    out.params.period = gs.period
-    out.params.from = gs.from
-    out.params.to = gs.to
-  }
+  out.params.period = gs.period
+  out.params.from = gs.from
+  out.params.to = gs.to
   return out
 }
 
@@ -112,7 +107,7 @@ function resultDisplayState(result: AnalyticsResult | null, error: ApiError | nu
 }
 
 function scopeSignature(scope: ReturnType<typeof useGlobalScope>): string {
-  return `${scope.org}\u0000${scope.tz}\u0000${scope.period}\u0000${scope.period === 'custom' ? `${scope.from}\u0000${scope.to}` : ''}`
+  return `${scope.org}\u0000${scope.tz}\u0000${scope.period}\u0000${scope.from}\u0000${scope.to}`
 }
 
 function AnalyticsCsvLink({ params }: { params: AnalyticsParams }) {
@@ -150,14 +145,14 @@ function comparisonSeries(chart: ReturnType<typeof chartRows>, data: ChartPoint[
 
 export function AnalyticsExplorerPage() {
   const { t } = useTranslation()
-  const initial = readLocation()
+  const gs = useGlobalScope()
+  const initial = readLocation(gs)
   const [params, setParams] = useState<AnalyticsParams>(initial.params)
   // collapsible side panel (open by default — it is the page's editor).
   const [configOpen, setConfigOpen] = useState(true)
   // Org/period/tz are owned by the GlobalScope store; the shared bar
   // writes through it and this page follows (the preset select below shows
   // the store's applied period — hand-edited borders read as 'custom').
-  const gs = useGlobalScope()
   const scopeSig = scopeSignature(gs)
   const prevScopeSig = useRef(scopeSig)
   useEffect(() => {

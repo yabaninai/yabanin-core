@@ -221,7 +221,7 @@ export function DashboardsPage() {
 
   // "Open in Analytics" reproduces the board's cut — the applied
   // window (never the live draft) and the global filter ride along
-  // (clause-level merge, no duplicates), the applied tz with them.
+  // and the applied tz with them.
   const panelExplorerHref = (panelId: string) => {
     const panel = panels.find(p => p.id === panelId)!
     if (!applied || applied.board !== board || applied.globalFilter !== globalFilter) return undefined

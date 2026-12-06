@@ -39,6 +39,7 @@ describe('boards', () => {
   it('builds an explorer link and an issue url', () => {
     const [panel] = resolveBoard('budgets', [], { team: '', repo: '', issue: '' })
     const hash = explorerHash('org-1', '2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z', panel)
+    assert.ok(hash)
     assert.match(hash, /^#analytics\?/)
     assert.match(hash, /org=org-1/)
     assert.equal(issueURL('https://tracker.example/{issue}', 'PAY 1'), 'https://tracker.example/PAY%201')
@@ -47,7 +48,7 @@ describe('boards', () => {
 
   // AUX-07: "Open in Analytics" carries the board's global filter (and the
   // applied tz) so the explorer reproduces the board's cut.
-  it('merges the global filter into the explorer link without duplicating clauses', () => {
+  it('groups the global filter in the explorer link', () => {
     assert.equal(mergeYqlClauses('a = 1', 'b = 2'), 'a = 1 and b = 2')
     assert.equal(mergeYqlClauses('a = 1  and  b = 2', 'b = 2'), 'a = 1 and b = 2')
     assert.equal(mergeYqlClauses('', undefined), '')
@@ -55,10 +56,22 @@ describe('boards', () => {
     assert.match(panel.query.filter, /label\.git\.repo = acme\/web/)
     const hash = explorerHash('org-1', '2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z', panel,
       { extraFilter: 'label.git.repo = acme/web and label.issue = PAY-1', tz: 'Europe/Vienna' })
+    assert.ok(hash)
     const filter = new URLSearchParams(hash.split('?')[1]).get('f') ?? ''
-    assert.equal(filter.split(' and ').filter(c => c === 'label.git.repo = acme/web').length, 1)
-    assert.ok(filter.includes('label.issue = PAY-1'))
+    assert.equal(filter, '(label.git.repo = acme/web) and (label.git.repo = acme/web AND label.issue = PAY-1)')
     assert.equal(new URLSearchParams(hash.split('?')[1]).get('tz'), 'Europe/Vienna')
+  })
+
+  it('checks the final grouped UTF-8 filter at the 2000 byte boundary', () => {
+    const [panel] = resolveBoard('budgets', [], { team: '', repo: 'repo-a', issue: '' })
+    const global = `label.issue = "${'é'.repeat(966)}a" or label.issue = z`
+    const expected = `(label.git.repo = repo-a) and (label.issue = "${'é'.repeat(966)}a" OR label.issue = z)`
+    assert.equal(Buffer.byteLength(expected), 2000)
+    const hash = explorerHash('org-1', '2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z', panel, { extraFilter: global })
+    assert.ok(hash)
+    assert.equal(new URLSearchParams(hash.split('?')[1]).get('f'), expected)
+    assert.equal(Buffer.byteLength(expected.replace('a" OR', 'aa" OR')), 2001)
+    assert.equal(explorerHash('org-1', '2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z', panel, { extraFilter: global.replace('a" or', 'aa" or') }), undefined)
   })
 
   it('forecasts the month and summarizes hygiene and pipelines', () => {
