@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
-"""NEXT-16 container/config policy leaf.
-
-Deterministic in-house checks (no external tool): Dockerfiles and compose
-files must not use :latest, must not inline secrets into ENV, runtime images
-declare a non-root USER, and published ports are explicit.
-"""
+"""Check container image pins, runtime USER, inline credentials and published ports."""
 from __future__ import annotations
 
+import argparse
+import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent.parent
+try:
+    import yaml
+except ImportError:
+    if __name__ != "__main__":
+        raise
+    print("scanner error: PyYAML is required", file=sys.stderr)
+    sys.exit(2)
+
+ROOT = Path(__file__).resolve().parents[2]
+SECRET_KEY = re.compile(r"(?:api[_-]?key|secret|password|token|private[_-]?key)$", re.I)
+SECRET_LITERAL = re.compile(r"[A-Za-z0-9_./-]{16,}")
+POLICY_LOCAL = re.compile(r"^#\s*policy-local-images:\s*(.+)$")
+DOCKER_OPS = frozenset("ADD ARG CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL "
+                       "MAINTAINER ONBUILD RUN SHELL STOPSIGNAL USER VOLUME WORKDIR".split())
+
 
 def relpath(path: Path) -> str:
     """Repo-relative display path; fixture paths outside the repo stay absolute."""
@@ -21,126 +33,284 @@ def relpath(path: Path) -> str:
         return str(path)
 
 
-SECRET_ENV = re.compile(r"(?i)(api[_-]?key|secret|password|token|private[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9_\-/.]{16,}")
-# ${VAR} substitutions are not inline secrets (values come from the env).
-SECRET_ENV_SUBST = re.compile(r"\$\{[^}]*\}")
-# Third-party images must be pinned. Locally BUILT images (compose services
-# with a build: context producing image: <name>:latest) are build outputs,
-# not unpinned dependencies — collected per compose file and allowlisted.
-# A compose file may also declare locally retagged images (artifacts of
-# another stand, applied via `docker tag`) with a directive comment:
-#   # policy-local-images: name1 name2
-# Declared names are treated the same as build outputs; everything else
-# still requires a concrete tag/digest.
-LATEST = re.compile(r":\S*latest$|:latest\b")
-POLICY_LOCAL = re.compile(r"^#\s*policy-local-images:\s*(.+)$")
-PORT_ONLY = re.compile(r"^\s*-?\s*\"?\d{2,5}(?:/tcp)?\"?\s*$")
+def secret_assignment(key, value):
+    if not SECRET_KEY.search(key):
+        return False
+    # A variable name isn't a credential; a literal interpolation default can be.
+    literal = re.sub(r"\$\{\w+(?::?\?[^}]*)?\}|\$\w+", "", value)
+    literal = re.sub(r"\$\{\w+:?[-+]([^}]*)\}", r"\1", literal)
+    return bool(SECRET_LITERAL.search(literal))
+
+
+def unpinned(image):
+    name, _, digest = image.partition("@")
+    _, colon, tag = name.rsplit("/", 1)[-1].partition(":")
+    if tag == "latest":
+        return True
+    if "@" in image:
+        return not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)
+    return not colon or not re.fullmatch(r"[\w][\w.-]{0,127}", tag, re.ASCII)
+
+
+def instructions(text):
+    pending = ""
+    start = None
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            if re.match(r"^\s*#\s*escape\s*=\s*`", line, re.I):
+                raise ValueError(f"line {n}: unsupported Dockerfile escape directive")
+            continue
+        if start is None:
+            start = n
+        if line.endswith("\\"):
+            pending += line[:-1]
+            continue
+        words = (pending + line).split(None, 1)
+        if len(words) != 2 or words[0].upper() not in DOCKER_OPS:
+            raise ValueError(f"line {start}: invalid Dockerfile instruction")
+        yield start, words[0].upper(), words[1]
+        pending, start = "", None
+    if start is not None:
+        raise ValueError(f"line {start}: unfinished Dockerfile continuation")
+
+
+def base_stage(args):
+    words = args.split(" #", 1)[0].split()
+    if words and words[0].startswith("--platform="):
+        words.pop(0)
+    if len(words) == 1:
+        return words[0], None
+    if len(words) == 3 and words[1].upper() == "AS":
+        return words[0], words[2].lower()
+    raise ValueError("invalid FROM instruction")
+
+
+def nonroot(args):
+    if not re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", args):
+        return False
+    user = args.partition(":")[0]
+    return user.lower() != "root" and not re.fullmatch("0+", user)
+
+
+def env_pairs(args):
+    words = shlex.split(args)
+    if not words:
+        raise ValueError("empty ENV instruction")
+    if "=" not in words[0]:
+        if len(words) < 2:
+            raise ValueError("missing ENV value")
+        return [(words[0], " ".join(words[1:]))]
+    if any("=" not in word for word in words):
+        raise ValueError("invalid ENV assignment")
+    return [word.split("=", 1) for word in words]
+
+
+def image_sources(op, args):
+    if op == "FROM":
+        return [base_stage(args)[0]]
+    if op not in ("COPY", "RUN", "ADD"):
+        return []
+    if "<<" in args:
+        raise ValueError("unsupported Dockerfile heredoc")
+    sources = []
+    for option in args.split():
+        if not option.startswith("--"):
+            break
+        sources.extend(re.findall(r"(?:^--from=|^--mount=from=|,from=)([^,]+)", option, re.I))
+    return sources
 
 
 def check_dockerfile(path: Path):
     issues = []
-    text = path.read_text(errors="replace")
-    has_user = False
-    for n, line in enumerate(text.splitlines(), 1):
-        s = line.strip()
-        # Comments are not image references or ENV lines (the file header may
-        # legitimately discuss tagging policy).
-        if s.startswith("#"):
-            continue
-        if LATEST.search(s):
-            issues.append(f"{relpath(path)}:{n} uses a :latest tag")
-        if SECRET_ENV.search(s):
-            issues.append(f"{relpath(path)}:{n} ENV carries an inline secret-shaped value")
-        if s.upper().startswith("USER ") and s.split()[1] != "root":
-            has_user = True
-    if not has_user:
-        issues.append(f"{relpath(path)}: no non-root USER declared")
+    path_label = relpath(path)
+    stages = {"scratch": False}
+    index = -1
+    alias = None
+    user = False
+    for n, op, args in instructions(path.read_text(encoding="utf-8")):
+        if index < 0 and op not in ("ARG", "FROM"):
+            raise ValueError(f"{op} before FROM")
+        issues.extend(docker_line_issues(n, op, args, stages, path_label))
+        if op == "FROM":
+            image, alias = base_stage(args)
+            user = stages.get(image.lower(), False)
+            index += 1
+        elif op == "USER":
+            user = nonroot(args)
+        if alias:
+            stages[alias] = user
+        if index >= 0:
+            stages[str(index)] = user
+    if index < 0:
+        raise ValueError("missing FROM instruction")
+    if not user:
+        issues.append(f"{path_label}: no non-root USER declared")
     return issues
 
 
-def _service_blocks(text: str):
-    """Minimal compose parsing: {service: {"build": bool, "image": name}}.
+def docker_line_issues(n, op, args, stages, path):
+    issues = []
+    if op == "ONBUILD":
+        raise ValueError("unsupported ONBUILD instruction")
+    for source in image_sources(op, args):
+        if source.lower() not in stages and unpinned(source):
+            issues.append(f"{path}:{n} image not pinned ({source})")
+    if op == "ENV" and any(secret_assignment(k, v) for k, v in env_pairs(args)):
+        issues.append(f"{path}:{n} ENV carries an inline secret-shaped value")
+    return issues
 
-    Order-independent within a service block (image: may precede or follow
-    build:) — the previous single-pass scanner only detected build outputs
-    when image: came AFTER build:, flagging locally built :latest images as
-    unpinned third-party ones (a latent false positive its test never ran
-    against, because the fixture uses the natural build-first order).
-    """
-    blocks: dict = {}
-    cur = None
-    for raw in text.splitlines():
-        s = raw.strip()
-        if not s or s.startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        if indent == 2:
-            m = re.match(r"^([\w.-]+):\s*$", s)
-            if m and not s.startswith("-"):
-                cur = m.group(1)
-                blocks.setdefault(cur, {"build": False, "image": None})
-                continue
-            cur = None
-            continue
-        if cur is None:
-            continue
-        if s.startswith("build:"):
-            blocks[cur]["build"] = True
-        im = re.match(r"^image:\s*(\S+)", s)
-        if im:
-            name = im.group(1)
-            blocks[cur]["image"] = name[: -len(":latest")] if name.endswith(":latest") else name
-    return blocks
+
+class ComposeLoader(yaml.BaseLoader):
+    # Keep port strings literal (YAML 1.1 otherwise reads 10:20 as 620).
+    def construct_object(self, node, deep=False):
+        if node.tag not in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"):
+            raise ValueError("unsupported YAML tag")
+        return super().construct_object(node, deep)
+
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise ValueError("duplicate YAML key")
+        if "<<" in result:
+            raise ValueError("unsupported YAML merge key")
+        return result
+
+
+def compose_services(text):
+    try:
+        document = yaml.load(text, Loader=ComposeLoader)
+    except yaml.YAMLError as exc:
+        # Parser messages can quote source lines containing credentials.
+        raise ValueError("invalid or multi-document Compose YAML") from exc
+    services = document.get("services") if isinstance(document, dict) else None
+    if not isinstance(services, dict) or not services:
+        raise ValueError("expected nonempty services mapping")
+    return services
+
+
+def local_images(text, services):
+    # Only header comments are directives, never lines inside a YAML scalar.
+    # Example: # policy-local-images: mirror/app, mirror/worker
+    local = set()
+    for line in text.splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            break
+        directive = POLICY_LOCAL.fullmatch(line.strip())
+        if directive:
+            local.update(n + ":latest" for n in re.findall(r"[^,\s]+", directive[1]))
+    for service in services.values():
+        image = build_output(service)
+        if image:
+            local.add(image)
+    return local
+
+
+def build_output(service):
+    if not isinstance(service, dict):
+        raise ValueError("expected service mapping")
+    image = service.get("image")
+    if "image" in service and (not isinstance(image, str) or not image.strip()):
+        raise ValueError("expected image string")
+    if "build" in service:
+        build = service["build"]
+        if not isinstance(build, (str, dict)) or build in ("", "null", "~"):
+            raise ValueError("expected build context or mapping")
+        return image
+    if not image:
+        raise ValueError("service requires image or build")
+    return None
+
+
+def environment_pairs(environment):
+    if isinstance(environment, list):
+        if not all(isinstance(v, str) for v in environment):
+            raise ValueError("expected environment assignments")
+        return [(v.partition("=")[0], v.partition("=")[2]) for v in environment]
+    if isinstance(environment, dict) and all(isinstance(v, str) for v in environment.values()):
+        return environment.items()
+    raise ValueError("expected environment mapping or list")
+
+
+def port_number(value):
+    if not isinstance(value, str):
+        return False
+    numbers = value.split("-")
+    if not all(re.fullmatch(r"[0-9]{1,5}", n) for n in numbers):
+        return False
+    return len(numbers) <= 2 and 0 < int(numbers[0]) <= int(numbers[-1]) <= 65535
+
+
+def published(port):
+    if isinstance(port, dict):
+        if not port_number(port.get("target")):
+            raise ValueError("port mapping requires target")
+        return port_number(port.get("published"))
+    if not isinstance(port, str):
+        raise ValueError("expected port string or mapping")
+    # A colon inside a variable default or IPv6 address is not a port separator.
+    normalized = re.sub(r"\$\{[^}]+\}|\$\w+", "1", port)
+    parts = normalized.split("/", 1)[0].rsplit(":", 2)
+    return len(parts) >= 2 and port_number(parts[-2]) and port_number(parts[-1])
 
 
 def check_compose(path: Path):
+    text = path.read_text(encoding="utf-8")
+    services = compose_services(text)
+    local = local_images(text, services)
     issues = []
-    text = path.read_text(errors="replace")
-    # Locally built images: any service with build: + image: name:latest.
-    local = set()
-    for cfg in _service_blocks(text).values():
-        if cfg["build"] and cfg["image"]:
-            local.add(cfg["image"])
-    for s in text.splitlines():
-        s = s.strip()
-        m_local = POLICY_LOCAL.match(s)
-        if m_local:
-            for name in re.split(r"[\s,]+", m_local.group(1)):
-                if name:
-                    local.add(name)
-    for n, line in enumerate(text.splitlines(), 1):
-        s = line.strip()
-        # Comments are not image references (headers document the retag
-        # policy); secret scanning keeps its own inline-secret skip.
-        if not s.startswith("#") and LATEST.search(s):
-            name = s.split("image:")[1].strip() if "image:" in s else s
-            base = name.split(":latest")[0]
-            if base not in local:
-                issues.append(f"{relpath(path)}:{n} third-party image not pinned ({name})")
-        if SECRET_ENV.search(s) and "example" not in s and not s.startswith("#") and not SECRET_ENV_SUBST.search(s):
-            issues.append(f"{relpath(path)}:{n} inline secret-shaped value")
-        if PORT_ONLY.match(s):
-            issues.append(f"{relpath(path)}:{n} port published without an explicit host bind")
+    for name, service in services.items():
+        where = f"{relpath(path)}:services.{name}"
+        image = service.get("image")
+        if image and image not in local and unpinned(image):
+            issues.append(f"{where}.image third-party image not pinned ({image})")
+        for key, value in environment_pairs(service.get("environment", {})):
+            if secret_assignment(key, value):
+                issues.append(f"{where}.environment inline secret-shaped value")
+        ports = service.get("ports", [])
+        if not isinstance(ports, list):
+            raise ValueError("expected ports list")
+        for port in ports:
+            if not published(port):
+                issues.append(f"{where}.ports port published without an explicit host bind")
     return issues
 
 
+def walk_error(error):
+    raise error
+
+
+def inputs(root):
+    for directory, dirs, files in os.walk(root, onerror=walk_error):
+        dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+        for filename in sorted(files + dirs):
+            path = Path(directory, filename)
+            if filename.startswith("Dockerfile") and "build" not in path.relative_to(root).parts[:-1]:
+                yield path, check_dockerfile
+            elif filename.startswith("docker-compose") and path.suffix in (".yml", ".yaml"):
+                yield path, check_compose
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    root = parser.parse_args().root
     issues = []
+    path = root
     try:
-        for df in ROOT.rglob("Dockerfile*"):
-            if "node_modules" in str(df) or "/build/" in str(df):
-                continue
-            issues += check_dockerfile(df)
-        for cf in list(ROOT.rglob("docker-compose*.yml")) + list(ROOT.rglob("docker-compose*.yaml")):
-            if "node_modules" in str(cf):
-                continue
-            issues += check_compose(cf)
-    except OSError as exc:
-        print(f"scanner error: {exc}", file=sys.stderr)
+        artifacts = list(inputs(root))
+        if not artifacts:
+            raise ValueError("no Dockerfile or Compose inputs found")
+        for path, check in artifacts:
+            if not path.is_file():
+                raise ValueError("input is not a regular file")
+            issues.extend(check(path))
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"scanner error: {relpath(path)}: {exc}", file=sys.stderr)
         return 2
     print(f"container/config policy: {len(issues)} issue(s)")
-    for i in issues:
-        print(f"  {i}")
+    for issue in issues:
+        print(f"  {issue}")
     return 1 if issues else 0
 
 
