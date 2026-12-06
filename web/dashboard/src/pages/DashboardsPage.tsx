@@ -16,7 +16,7 @@ import {
 } from '../lib/boards'
 import type { AnalyticsResult } from '../lib/analyticsQuery'
 import { ApiError } from '../api/transport'
-import { drillPanelPoint, loadPanels, type PanelPayload } from '../lib/boardPanels'
+import { drillPanelPoint, loadPanels, panelDrillReady, type PanelPayload } from '../lib/boardPanels'
 import { useGlobalScope } from '../lib/globalScope'
 import { useAutoRefresh, useAutoRefreshInterval, useDocumentHidden } from '../lib/freshness'
 import { listPinnedPanels, pinPanel, unpinPanel } from '../lib/pinnedPanels'
@@ -47,6 +47,13 @@ function initialFilter(q: URLSearchParams): string {
   if (q.get('repo')) clauses.push(`label.git.repo = ${quoteYqlValue(q.get('repo') as string)}`)
   if (q.get('issue')) clauses.push(`label.issue = ${quoteYqlValue(q.get('issue') as string)}`)
   return clauses.join(' and ')
+}
+
+function boardEvidence(results: AnalyticsResult[]): 'raw' | 'rollup' | 'sample' | null {
+  if (results.length === 0) return null
+  if (results.some(r => r.truncated)) return 'sample'
+  if (results.some(r => r.source === 'rollup')) return 'rollup'
+  return 'raw'
 }
 
 export function DashboardsPage() {
@@ -93,7 +100,7 @@ export function DashboardsPage() {
   const range = useMemo(() => ({ from: gs.from, to: gs.to }), [gs.from, gs.to])
   // The applied scope the SHOWN numbers were fetched with — the
   // per-panel captions describe this, never the live draft.
-  const [applied, setApplied] = useState<{ org: string; from: string; to: string; tz: string; filters: Map<string, string> } | null>(null)
+  const [applied, setApplied] = useState<{ org: string; from: string; to: string; tz: string; board: string; globalFilter: string; filters: Map<string, string> } | null>(null)
 
   // The simple-mode chips are canonical `label.<key> = value` clauses; read
   // them back so resolveBoard keeps its per-panel distribution rules (the
@@ -155,6 +162,8 @@ export function DashboardsPage() {
       from: range.from,
       to: range.to,
       tz: gs.tz,
+      board,
+      globalFilter,
       filters: new Map(runPanels.map(p => [p.id, p.query.filter])),
     })
     if (mode === 'replace') {
@@ -181,8 +190,8 @@ export function DashboardsPage() {
         setRefreshStale(true)
       }
     }
-    if (boardGen.current === g) setLoading(false)
-  }, [org, range.from, range.to, gs.tz, panels])
+    setLoading(false)
+  }, [org, range.from, range.to, gs.tz, panels, board, globalFilter])
 
   useEffect(() => {
     void runBoard('replace')
@@ -208,25 +217,25 @@ export function DashboardsPage() {
     .filter(p => !p.hidden)
     .map(p => data.get(p.id))
     .filter((r): r is AnalyticsResult => r != null && !(r instanceof ApiError))
-  const evidenceTier: 'raw' | 'rollup' | 'sample' | null = visibleResults.length === 0
-    ? null
-    : visibleResults.some(r => r.truncated)
-      ? 'sample'
-      : visibleResults.some(r => r.source === 'rollup')
-        ? 'rollup'
-        : 'raw'
+  const evidenceTier = boardEvidence(visibleResults)
 
   // "Open in Analytics" reproduces the board's cut — the applied
   // window (never the live draft) and the global filter ride along
   // (clause-level merge, no duplicates), the applied tz with them.
   const panelExplorerHref = (panelId: string) => {
+    const panel = panels.find(p => p.id === panelId)!
+    if (!applied || applied.board !== board || applied.globalFilter !== globalFilter) return undefined
+    if (!panelDrillReady(panel, data.get(panelId), { org, ...range, filter: panel.query.filter })) return undefined
     const win = applied ?? { from: range.from, to: range.to, tz: gs.tz }
-    return explorerHash(org, win.from, win.to, panels.find(p => p.id === panelId)!, {
+    return explorerHash(org, win.from, win.to, panel, {
       extraFilter: globalFilter,
       tz: win.tz,
     })
   }
-  const panelWin = applied ?? { from: range.from, to: range.to, tz: gs.tz }
+  const panelPointClick = (panel: typeof panels[number], payload: PanelPayload | undefined) => {
+    if (!applied || applied.board !== board || applied.globalFilter !== globalFilter) return () => {}
+    return drillPanelPoint(panel, payload, org, range)
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -309,7 +318,7 @@ export function DashboardsPage() {
               issueTemplate={template}
               pinned={pins.includes(`${board}/${panel.id}`)}
               onTogglePin={() => togglePin(`${board}/${panel.id}`)}
-              onPointClick={drillPanelPoint(panel, payload, org, panelWin)}
+              onPointClick={panelPointClick(panel, payload)}
             />
           )
         })}

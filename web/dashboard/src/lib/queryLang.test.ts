@@ -6,10 +6,31 @@
 // disagree, the Go parser is the authority — fix this mirror.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { composeDrillYql, sameDrillScope } from './drillScope.ts'
 import {
   appendClause, clauseToString, fieldMeta, flattenAnd, opsForField, orderToString,
   parseYQL, quoteYqlValue, removeLeaf,
 } from './queryLang.ts'
+
+describe('scoped drill composition', () => {
+  it('groups disjunctions before adding constraints and rejects unsupported queries', () => {
+    assert.equal(composeDrillYql('status >= 400 or model = other', 'model = target'), '(status >= 400 OR model = other) and (model = target)')
+    assert.equal(composeDrillYql('team = a', 'model = target'), null)
+    assert.equal(composeDrillYql('model = a order by created', 'model = target'), null)
+    assert.equal(composeDrillYql('', 'team = a'), null)
+    assert.equal(composeDrillYql(null, 'model = target'), null)
+  })
+  it('checks the combined UTF-8 byte length, not just individual strings', () => {
+    assert.ok(composeDrillYql(`label.issue = "${'é'.repeat(900)}"`, 'model = target'))
+    assert.equal(composeDrillYql(`label.issue = "${'é'.repeat(990)}"`, 'model = target'), null)
+  })
+  it('requires every scope coordinate to match', () => {
+    const scope = { org: 'a', from: 'start', to: 'end', filter: 'model = x' }
+    assert.equal(sameDrillScope(scope, { ...scope }), true)
+    for (const key of ['org', 'from', 'to', 'filter'] as const) assert.equal(sameDrillScope(scope, { ...scope, [key]: 'different' }), false)
+    assert.equal(sameDrillScope(null, scope), false)
+  })
+})
 
 describe('parseYQL — valid queries', () => {
   it('simple equality and == normalization', () => {

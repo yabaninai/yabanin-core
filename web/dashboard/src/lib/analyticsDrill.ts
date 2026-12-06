@@ -1,5 +1,5 @@
-import { mergeYqlClauses } from './boards.ts'
 import type { AnalyticsResult } from './analyticsQuery.ts'
+import { composeDrillYql } from './drillScope.ts'
 
 export function analyticsResultDrillYql(
   result: AnalyticsResult,
@@ -7,5 +7,5 @@ export function analyticsResultDrillYql(
   constraints: string | null,
 ): string | null {
   if (result.query.filter !== appliedFilter || constraints === null) return null
-  return mergeYqlClauses(result.query.filter, constraints)
+  return composeDrillYql(result.query.filter, constraints)
 }

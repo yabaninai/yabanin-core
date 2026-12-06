@@ -5,7 +5,7 @@ import { BoardPanelCard } from './BoardPanelCard'
 import { useOrgPresentation } from '../../i18n/useOrgPresentation'
 import { uiLocale } from '../../i18n/format'
 import { explorerHash, resolveBoard, type ResolvedPanel } from '../../lib/boards'
-import { drillPanelPoint, loadPanels, type PanelPayload } from '../../lib/boardPanels'
+import { drillPanelPoint, loadPanels, panelDrillReady, type PanelPayload } from '../../lib/boardPanels'
 import { listPinnedPanels, unpinPanel } from '../../lib/pinnedPanels'
 
 // The Overview side of "pin any panel". Pinned panels re-render for
@@ -105,12 +105,12 @@ export function PinnedPanels({ org, from, to, tz }: PinnedPanelsProps) {
             panel={panel}
             result={data.get(panel.id)}
             applied={applied ? { ...win, filter: panel.query.filter } : undefined}
-            explorerHref={explorerHash(org, win.from, win.to, panel, { tz })}
+            explorerHref={panelDrillReady(panel, data.get(panel.id), { org, from, to, filter: panel.query.filter }) ? explorerHash(org, from, to, panel, { tz }) : undefined}
             metricFmt={metricFmt}
             issueTemplate={template}
             pinned
             onTogglePin={() => remove(pin)}
-            onPointClick={drillPanelPoint(panel, data.get(panel.id), org, win)}
+            onPointClick={drillPanelPoint(panel, data.get(panel.id), org, { from, to })}
           />
         ))}
       </div>

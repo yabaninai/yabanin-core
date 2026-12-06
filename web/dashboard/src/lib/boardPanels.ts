@@ -9,10 +9,23 @@ import { ApiError } from '../api/client'
 import type { AnalyticsResult } from './analyticsQuery.ts'
 import { pointDrillYql } from './analyticsQuery.ts'
 import { explorerLink } from './explorerLink.ts'
-import { parseYQL, YQL_MAX_LEN } from './queryLang.ts'
+import { composeDrillYql, sameDrillScope, type DrillScope } from './drillScope.ts'
 import type { ResolvedPanel } from './boards.ts'
 
 export type PanelPayload = AnalyticsResult | ApiError
+
+const panelScopes = new WeakMap<AnalyticsResult, { scope: DrillScope; query: string }>()
+
+export function bindPanelResult(result: AnalyticsResult, scope: DrillScope, panel: ResolvedPanel): void {
+  panelScopes.set(result, { scope: { ...scope }, query: JSON.stringify(panel.query) })
+}
+
+export function panelDrillReady(panel: ResolvedPanel, result: PanelPayload | undefined, scope: DrillScope): boolean {
+  if (!result || result instanceof ApiError) return false
+  const binding = panelScopes.get(result)
+  return !!binding && sameDrillScope(binding.scope, scope) && binding.query === JSON.stringify(panel.query)
+    && result.query?.filter === binding.scope.filter
+}
 
 export async function loadPanels(
   org: string, from: string, to: string, tz: string,
@@ -38,6 +51,7 @@ export async function loadPanels(
           chart: panel.query.chart,
           tz,
         }, { signal })
+        bindPanelResult(res, { org, from, to, filter: panel.query.filter }, panel)
         out.set(panel.id, res)
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
@@ -59,12 +73,13 @@ export function drillPanelPoint(
   org: string, win: { from: string; to: string },
 ) {
   return (click: { seriesKey: string; x: string }) => {
+    if (!panelDrillReady(panel, result, { org, ...win, filter: panel.query.filter })) return
     if (!result || result instanceof ApiError) return
     const useTime = panel.query.chart !== 'bar' && result.columns.some(c => c.type === 'time')
     const point = pointDrillYql(result, click.seriesKey, click.x,
       { from: win.from, to: win.to, granularity: panel.query.granularity }, useTime)
     if (point === null) return
-    const yql = boardDrillFilter(result.query?.filter, point)
+    const yql = composeDrillYql(result.query?.filter, point)
     if (yql === null) return
     window.location.hash = explorerLink({
       org,
@@ -73,13 +88,4 @@ export function drillPanelPoint(
       yql,
     })
   }
-}
-
-function boardDrillFilter(filter: unknown, point: string): string | null {
-  if (filter === '') return point
-  if (typeof filter !== 'string') return null
-  const parsed = parseYQL(filter)
-  if (!parsed.ok || !parsed.root || parsed.order) return null
-  const query = `(${parsed.canonical}) and ${point}`
-  return new TextEncoder().encode(query).length <= YQL_MAX_LEN ? query : null
 }

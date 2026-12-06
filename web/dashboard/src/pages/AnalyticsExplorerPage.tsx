@@ -23,6 +23,7 @@ import { formatDate, uiLocale } from '../i18n/format'
 import { YQL_FIELDS, type YqlFieldMeta } from '../lib/queryLang'
 import { ANALYTICS_QUESTIONS, type AnalyticsQuestion } from '../lib/boards'
 import { analyticsResultDrillYql } from '../lib/analyticsDrill'
+import { sameDrillScope } from '../lib/drillScope'
 import { summarizeQuery, summarySlug } from '../lib/analyticsSummary'
 import { readGlobalScope, useGlobalScope } from '../lib/globalScope'
 import { explorerLink } from '../lib/explorerLink'
@@ -181,6 +182,7 @@ export function AnalyticsExplorerPage() {
   const [dimQuery, setDimQuery] = useState('')
   const [metricQuery, setMetricQuery] = useState('')
   const [result, setResult] = useState<AnalyticsResult | null>(null)
+  const [resultRequestKey, setResultRequestKey] = useState('')
   // With compare on, the page fetches the same query for the previous
   // window (existing endpoint, no contract change) to draw the dashed previous
   // line and the table's Δ columns. Totals deltas come from result.compare.
@@ -254,7 +256,9 @@ export function AnalyticsExplorerPage() {
     setError(null)
     fetchAnalyticsQuery(params, { signal: ctrl.signal })
       .then(res => {
+        if (ctrl.signal.aborted) return
         setResult(res)
+        setResultRequestKey(paramsKey)
         if (prevQueryKey.current !== paramsKey) {
           prevQueryKey.current = paramsKey
           setPage(1)
@@ -570,7 +574,12 @@ export function AnalyticsExplorerPage() {
   // explorer reproduces this screen's exact cut.
   const drillPoint = (click: { seriesKey: string; x: string }) => {
     if (!result) return
-    openRequests(analyticsResultDrillYql(result, params.filter, pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart)))
+    openRequests(resultDrill(pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart)))
+  }
+  function resultDrill(constraints: string | null): string | null {
+    if (!result || resultRequestKey !== paramsKey) return null
+    if (!sameDrillScope(params, { org: gs.org, from: gs.from, to: gs.to, filter: params.filter })) return null
+    return analyticsResultDrillYql(result, params.filter, constraints)
   }
   function openRequests(yql: string | null) {
     if (yql === null) return
@@ -768,10 +777,10 @@ export function AnalyticsExplorerPage() {
               hiddenColumnIds={prefs.hiddenColumnIds}
               density={prefs.density}
               caption={summary}
-              onRowClick={row => openRequests(analyticsResultDrillYql(result!, params.filter, rowDrillYql(result!, row.cells, params)))}
-              renderActions={row => analyticsResultDrillYql(result!, params.filter, rowDrillYql(result!, row.cells, params)) === null ? null : (
+              onRowClick={row => openRequests(resultDrill(rowDrillYql(result!, row.cells, params)))}
+              renderActions={row => resultDrill(rowDrillYql(result!, row.cells, params)) === null ? null : (
                 <a
-                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: analyticsResultDrillYql(result!, params.filter, rowDrillYql(result!, row.cells, params)) ?? undefined })}
+                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: resultDrill(rowDrillYql(result!, row.cells, params)) ?? undefined })}
                   onClick={e => e.stopPropagation()}
                   aria-label={t('analytics.openRequests')}
                   className="inline-flex min-h-[44px] items-center px-1 text-[color:var(--astra-action)] hover:text-[color:var(--astra-action-hover)]"

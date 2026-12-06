@@ -5,12 +5,14 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const src = join(dirname(fileURLToPath(import.meta.url)), '..')
+const winFrom = '2026-09-01T00:00:00Z'
+const winTo = '2026-09-08T00:00:00Z'
 const harness = `
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import ${JSON.stringify(join(src, 'i18n/index.ts'))}
 import { BoardPanelCard } from ${JSON.stringify(join(src, 'components/astra/BoardPanelCard.tsx'))}
-import { drillPanelPoint } from ${JSON.stringify(join(src, 'lib/boardPanels.ts'))}
+import { bindPanelResult, drillPanelPoint, panelDrillReady } from ${JSON.stringify(join(src, 'lib/boardPanels.ts'))}
 import { resolveBoard, explorerHash } from ${JSON.stringify(join(src, 'lib/boards.ts'))}
 const win = { from: '2026-09-01T00:00:00Z', to: '2026-09-08T00:00:00Z' }
 const resolved = resolveBoard('reliability', ['git.repo'], { team: '', repo: 'a "quoted" repo', issue: '' })[0]
@@ -25,10 +27,46 @@ if (new URLSearchParams(location.search).has('bad')) result.rows[0][1] = \`both 
 if (new URLSearchParams(location.search).has('unsupported')) result.query.filter = 'team = team-a'
 if (new URLSearchParams(location.search).has('overflow')) result.query.filter = 'label.git.repo = ' + 'a'.repeat(1950)
 if (new URLSearchParams(location.search).has('unfiltered')) result.query.filter = ''
+if (new URLSearchParams(location.search).has('or')) result.query.filter = 'status >= 400 or model = other'
+if (new URLSearchParams(location.search).has('unsupported') || new URLSearchParams(location.search).has('overflow') || new URLSearchParams(location.search).has('unfiltered') || new URLSearchParams(location.search).has('or')) panel.query.filter = result.query.filter
 if (new URLSearchParams(location.search).has('missing')) delete result.query.filter
-createRoot(document.getElementById('root')).render(<BoardPanelCard panel={panel} result={result}
-  explorerHref={explorerHash('org-a', win.from, win.to, panel, { extraFilter: resolved.query.filter })} metricFmt={{locale:'en', currency:'USD'}}
-  onPointClick={drillPanelPoint(panel, result, 'org-a', win)} />)
+bindPanelResult(result, { org: 'org-a', ...win, filter: panel.query.filter }, panel)
+function App() {
+  const [scope, setScope] = React.useState({ org: 'org-a', ...win })
+  const ready = panelDrillReady(panel, result, { ...scope, filter: panel.query.filter })
+  return <><button data-testid="switch" onClick={() => setScope({ org: 'org-b', ...win })}>switch</button>
+  <BoardPanelCard panel={panel} result={result}
+    explorerHref={ready ? explorerHash(scope.org, win.from, win.to, panel, { extraFilter: resolved.query.filter }) : undefined} metricFmt={{locale:'en', currency:'USD'}}
+    onPointClick={drillPanelPoint(panel, result, scope.org, win)} /></>
+}
+createRoot(document.getElementById('root')).render(<App />)
+`
+
+const mountedBoard = `
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import ${JSON.stringify(join(src, 'i18n/index.ts'))}
+import { DashboardsPage } from ${JSON.stringify(join(src, 'pages/DashboardsPage.tsx'))}
+import { useGlobalScope } from ${JSON.stringify(join(src, 'lib/globalScope.ts'))}
+window.fetch = async input => {
+  const url = new URL(String(input), location.origin)
+  let body = []
+  if (url.pathname.endsWith('/analytics/query')) {
+    const q = url.searchParams
+    if (q.get('org_id') === 'org-b' || q.get('from') === '2026-09-02T00:00:00Z') { window.__pending = true; return new Promise(() => {}) }
+    body = { query: { metrics: ['cost_usd'], group_by: ['agent'], granularity: 'none', from:q.get('from'), to:q.get('to'), tz:'', top:20, filter:q.get('filter') || '' },
+      source:'raw', columns:[{name:'agent',type:'string'},{name:'cost_usd',type:'number'}], rows:[['agent-a', 3]], totals:{cost_usd:3},
+      coverage:{unpriced_requests:0,unpriced_share:null,legacy_rows:0}, truncated:false, generated_at:'2026-09-08T00:00:00Z' }
+  } else if (url.pathname.includes('/organizations/')) body = { id:'org-a', issue_url_template:'' }
+  else if (url.pathname.endsWith('/me')) body = { id:'root', is_root:true, permissions:[] }
+  return new Response(JSON.stringify(body), {status:200,headers:{'content-type':'application/json'}})
+}
+function App() {
+  const scope = useGlobalScope()
+  return <><button data-testid="switch-scope" onClick={() => scope.setOrg('org-b')}>switch</button>
+    <button data-testid="switch-window" onClick={() => scope.setRange('2026-09-02T00:00:00Z', '2026-09-08T00:00:00Z')}>window</button><DashboardsPage /></>
+}
+createRoot(document.getElementById('root')).render(<App />)
 `
 
 test('rendered board bar preserves its source tuple and refuses collisions', async () => {
@@ -54,7 +92,9 @@ test('rendered board bar preserves its source tuple and refuses collisions', asy
     const hash = await page.evaluate(() => location.hash)
     const query = new URLSearchParams(hash.split('?')[1])
     assert.equal(query.get('org'), 'org-a')
-    assert.equal(query.get('query'), `(label.git.repo = 'a "quoted" repo') and label.issue = "PAY / 1" and model = gpt and created >= 2026-09-01T00:00:00Z and created < 2026-09-08T00:00:00Z`)
+    assert.equal(query.get('query'), `(label.git.repo = 'a "quoted" repo') and (((label.issue = "PAY / 1" AND model = gpt) AND created >= 2026-09-01T00:00:00Z) AND created < 2026-09-08T00:00:00Z)`)
+    assert.equal(query.get('from'), winFrom)
+    assert.equal(query.get('to'), winTo)
     await page.goto(`${origin}/?collision=1`)
     await page.locator('.recharts-bar-rectangle path').first().click()
     assert.equal(await page.evaluate(() => location.hash), '')
@@ -73,6 +113,63 @@ test('rendered board bar preserves its source tuple and refuses collisions', asy
     await page.goto(`${origin}/?unfiltered=1`)
     await page.locator('.recharts-bar-rectangle path').first().click()
     assert.match(await page.evaluate(() => location.hash), /^#requests-explorer\?/)
+    await page.goto(`${origin}/?or=1`)
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    const orQuery = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1])
+    assert.equal(orQuery.get('org'), 'org-a')
+    assert.equal(orQuery.get('from'), winFrom)
+    assert.equal(orQuery.get('to'), winTo)
+    assert.equal(orQuery.get('query'), '(status >= 400 OR model = other) and (((label.issue = "PAY / 1" AND model = gpt) AND created >= 2026-09-01T00:00:00Z) AND created < 2026-09-08T00:00:00Z)')
+    await page.goto(origin)
+    await page.getByTestId('switch').click()
+    assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    assert.equal(await page.evaluate(() => location.hash), '')
+  } finally {
+    await browser.close()
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
+  }
+})
+
+test('mounted dashboard disables retained panel drills during same-filter organization switch', async () => {
+  const esbuild = await import('esbuild')
+  const bundle = await esbuild.build({ stdin: { contents: mountedBoard, resolveDir: src, loader: 'tsx' }, bundle: true, write: false, format: 'iife', platform: 'browser' })
+  const server = createServer((req, res) => {
+    if (req.url?.startsWith('/bundle.js')) { res.setHeader('content-type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    res.setHeader('content-type', 'text/html')
+    res.end('<!doctype html><html><body><div id="root" style="width:1200px"></div><script src="/bundle.js"></script></body></html>')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const scope = '#dashboards?board=budgets&org=org-a&from=2026-09-01T00%3A00%3A00Z&to=2026-09-08T00%3A00%3A00Z&f=label.git.repo%20%3D%20repo-a'
+    await page.goto(`http://127.0.0.1:${address.port}/${scope}`)
+    const chart = page.locator('.recharts-bar-rectangle path').first()
+    await chart.waitFor()
+    await chart.click()
+    const query = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1])
+    assert.equal(query.get('org'), 'org-a')
+    assert.equal(query.get('from'), winFrom)
+    assert.equal(query.get('to'), winTo)
+    assert.equal(query.get('query'), '(label.git.repo = repo-a) and ((agent = agent-a AND created >= 2026-09-01T00:00:00Z) AND created < 2026-09-08T00:00:00Z)')
+    await page.goto(`http://127.0.0.1:${address.port}/?switch=1${scope}`)
+    await page.locator('.recharts-bar-rectangle path').first().waitFor()
+    await page.getByTestId('switch-scope').click()
+    await page.waitForFunction(() => (window as unknown as { __pending?: boolean }).__pending === true)
+    assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    assert.match(await page.evaluate(() => location.hash), /^#dashboards\?/)
+    await page.goto(`http://127.0.0.1:${address.port}/?window=1${scope}`)
+    await page.locator('.recharts-bar-rectangle path').first().waitFor()
+    await page.getByTestId('switch-window').click()
+    await page.waitForFunction(() => (window as unknown as { __pending?: boolean }).__pending === true)
+    assert.equal(await page.locator('a[href^="#analytics?"]').count(), 0)
+    await page.locator('.recharts-bar-rectangle path').first().click()
+    assert.match(await page.evaluate(() => location.hash), /^#dashboards\?/)
   } finally {
     await browser.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
