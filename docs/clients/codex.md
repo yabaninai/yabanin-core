@@ -145,6 +145,13 @@ The reply:
   Streaming terminal states for the cases where the gateway writes a frame of
   its own.
 
+Both native JSON and SSE can return gateway dispatch or upstream-read errors
+while the response headers remain uncommitted (`pkg/gateway/paid_route_common.go:218-252`,
+`pkg/gateway/responses_native.go:103-196`). On the streaming path, this includes
+errors before SSE begins. After SSE headers are committed, a later error cannot
+add or change a header; a provider pass-through header copied before that
+commit is separate (`pkg/gateway/responses_native.go:172-180`, `:540-549`).
+
 No header announces these request changes. A client that needs proof of what
 the provider received must observe the provider leg, not the gateway.
 
@@ -316,40 +323,47 @@ exactly one terminal event — `response.completed` or `response.incomplete`
 on success, `response.failed` on failure. This is not unconditional: a
 native stream that ends cleanly before the provider sent a terminal carries
 none when its facts commit, and a client that disconnects can miss the
-frame. How the terminal is produced differs by route. What the client saw and what the ledger settled
-are two facts; they do not always agree.
+frame. How the terminal is produced differs by route. The client-visible
+terminal and the handler's selected outcome are separate facts; neither alone
+proves consumer delivery or billing.
 
-**Reading the ledger columns.** Every ledger cell below names the finisher
-the handler selects and the termination it passes. Neither reaches the
-consumer unconditionally. The analytics event is published only when the
-terminal facts commit; on a commit failure it is withheld
-(`pkg/gateway/events.go:540-547`). The `termination` stamp is written on the
-event only when a reservation exists and the termination is valid
-(`pkg/gateway/reservation_gate.go:254-263`), and the gate does not reserve
-at all when the organization's reservations mode is `off`
-(`pkg/gateway/reservation_gate.go:57-59`, `:233-236`).
+**Reading the handler-outcome columns.** Each **Handler outcome** cell names
+the finisher selected and the termination passed to it; it is not a claim that
+an event was published, delivered to the consumer, or charged. For an admitted
+invocation, terminal facts commit before the asynchronous publication attempt
+(`pkg/gateway/invocation.go:313-365,464-484,521-531`). A facts-commit failure
+withholds that attempt (`pkg/gateway/events.go:540-547`). Legacy or
+non-admitted paths need not have invocation facts. Publication is asynchronous:
+an attempt does not prove consumer delivery or a debit. The reservation gate
+stamps a valid termination only when a reservation exists; reservations mode
+`off` makes no reservation (`pkg/gateway/reservation_gate.go:57-59,
+233-236,254-263`).
 
-**Native route.** The terminal is the provider's own event, relayed as sent.
-The gateway appends nothing after it when the facts commit, and stops
-pulling at the first delivered terminal, ignoring trailing bytes (`pkg/gateway/responses_native.go:410-445`,
-`pkg/gateway/responses_native.go:475-483`). When the request was admitted
-with a live durable store, the provider's success terminal is held back until
-its terminal facts commit (`pkg/gateway/messages_native.go:256-270`,
-`pkg/gateway/messages_native.go:302-317`).
+**Native route.** Tail recovery, terminal parsing and the live request context
+are considered before classifying a native drain failure: a recoverable final
+frame is parsed first, and a terminal accepted by the relay stops further
+reads (`pkg/gateway/responses_native.go:364-381,410-445,449-463,475-500`). A successful
+provider terminal may be held until admitted invocation facts commit; an
+already delivered `response.failed` is not followed by another terminal if
+that commit fails (`pkg/gateway/messages_native.go:256-270,302-317,329-354`,
+`pkg/gateway/responses_native.go:209-233,267-277`).
 
-| Ending | The client gets | The ledger settles | Source |
+| Ending | The client gets | Handler outcome | Source |
 | --- | --- | --- | --- |
-| Provider terminal delivered, then the stream ends | the provider's terminal; nothing appended when the facts commit | `request.completed`, or `request.failed` when the delivered terminal was `response.failed` | `pkg/gateway/responses_native.go:209-217`, `:267-277`, `:427-441` |
-| Clean EOF without any terminal delivered | no terminal when the facts commit; when they do not, one appended `response.failed`, code `accounting_commit_failed` | `request.completed` when the facts commit; otherwise the event is withheld | `pkg/gateway/responses_native.go:209-233`, `pkg/gateway/responses_native.go:456-458` |
-| Client disconnects mid-stream | nothing is guaranteed; writes stop at the first failure and only buffered bytes are drained | `request.completed`, termination `client_cancel`, the usage read so far; a delivered `response.failed` keeps `request.failed` | `pkg/gateway/responses_native.go:364-381`, `pkg/gateway/responses_native.go:410-416`, `pkg/gateway/completions_endpoint.go:454-459` |
-| Read failure or idle timeout before any terminal | one appended `response.failed`, code `server_error` (best-effort); a torn partial line is withheld, a complete final event missing its separator is closed and forwarded | `request.failed`; termination `idle_timeout` or `upstream_error` | `pkg/gateway/responses_native.go:242-261`, `pkg/gateway/responses_native.go:282-284`, `pkg/gateway/responses_native.go:447-463` |
-| Transport error after a delivered terminal | the transport error itself appends nothing. If the delivered terminal was `response.failed`, a facts-commit failure is log-only and appends no second frame; successful provider terminals are held until facts commit on the admitted durable-store path | follows the delivered terminal; an uncommitted failure event is withheld | `pkg/gateway/responses_native.go:209-216`, `:267-277`; `pkg/gateway/messages_native.go:261-270`, `:302-317`, `:329-354` |
+| Provider terminal accepted by relay, then stream ends | the provider terminal if delivered; an admitted success terminal can be held and replaced by `accounting_commit_failed` if facts fail | selects `request.completed`, or `request.failed` for a provider `response.failed`; publication is conditional | `pkg/gateway/responses_native.go:209-233,267-277,427-441`; `pkg/gateway/messages_native.go:256-270,302-317,329-354` |
+| Clean EOF without any terminal delivered | no terminal on the ordinary completion path; if admitted invocation facts fail, one appended `response.failed`, code `accounting_commit_failed` | selects `request.completed`; fact commit and any publication attempt are conditional | `pkg/gateway/responses_native.go:209-233`, `pkg/gateway/responses_native.go:456-458` |
+| Client disconnect before a terminal is accepted by the relay | nothing is guaranteed; writes stop at the first failure and only buffered bytes are drained | in the traced live-context branch, selects `request.completed`, termination `client_cancel`, with usage read so far; a provider `response.failed` terminal keeps its own failed outcome | `pkg/gateway/responses_native.go:364-381,410-416`, `pkg/gateway/completions_endpoint.go:454-459` |
+| Read failure or idle timeout after tail recovery and terminal/context checks, with no terminal accepted | one appended `response.failed`, code `server_error` (best-effort); a torn partial line is withheld, a complete final event missing its separator is closed and forwarded | selects `request.failed`; valid live-context cancellation takes precedence, otherwise termination is `idle_timeout` or `upstream_error` | `pkg/gateway/responses_native.go:242-261,282-284,447-463`; `pkg/gateway/completions_endpoint.go:454-459` |
+| Transport error after a terminal was accepted by the relay | a later transport error does not replace that terminal; if it was `response.failed`, a facts-commit failure adds no second frame. A successful provider terminal held on the admitted durable-store path is replaced, not followed, if facts fail | follows the accepted terminal; publication remains conditional | `pkg/gateway/responses_native.go:209-216`, `:217-233`, `:267-277`; `pkg/gateway/messages_native.go:261-270`, `:302-317`, `:329-354` |
 | Terminal-facts commit fails after a provider success terminal | the held success terminal is dropped and one `response.failed`, code `accounting_commit_failed`, closes the stream | event withheld from the consumer | `pkg/gateway/responses_native.go:217-231`, `pkg/gateway/messages_native.go:329-349` |
 
-**Translated route, JSON.** The Responses body is composed from `choices[0]`
-after the chat handler finishes (`pkg/apiformat/chat_to_responses.go:15-157`,
-`pkg/apiformat/responses_stream.go:486-504`). It settles `request.completed`;
-when the terminal facts cannot be committed the client gets a 500
+**Translated route, JSON.** After a successful chat handler result, the
+handler selects the `request.completed` finisher before converting
+`choices[0]` into a Responses body
+(`pkg/gateway/chat.go:1532-1546`,
+`pkg/apiformat/chat_to_responses.go:15-157`,
+`pkg/apiformat/responses_stream.go:486-504`). Conversion is not a new
+finisher decision. When admitted terminal facts cannot be committed, the client gets a 500
 `accounting_commit_failed` envelope instead of the body
 (`pkg/gateway/chat.go:1532-1546`).
 
@@ -405,51 +419,50 @@ only for an admitted request with a live durable store
 the terminator is not held, the terminal reaches the client as soon as
 `[DONE]` does, before the commit.
 
-| Ending | The client gets | The ledger settles | Source |
+| Ending | The client gets | Handler outcome | Source |
 | --- | --- | --- | --- |
-| Chat `[DONE]` with a finish reason | `response.completed` or `response.incomplete`, after the facts commit when the terminator is held | `request.completed` | `pkg/apiformat/responses_stream.go:252-255`, `:329-363`, `pkg/gateway/stream.go:1663-1672` |
-| Upstream EOF without its terminal, OpenAI-style stream handler: it returns an error and writes no `[DONE]` | Ordinarily `response.failed`, `api_error`, "stream interrupted", when no earlier in-band terminal or prefix-policy abort has already ended the Responses stream | ordinarily selects `request.failed`, termination `upstream_error`; event publication and termination stamping remain conditional as above | `pkg/provider/stream.go:79-99`, `:148-167`, `:314-335`; `pkg/gateway/stream.go:315-328`, `:1553-1572`, `:1630-1638`; `pkg/gateway/stream_policy.go:264-293`, `:356-386` |
-| Upstream EOF without its terminal, Anthropic or Bedrock stream handler: both write `[DONE]` themselves and also return an error | Ordinarily, if no earlier terminal or prefix-policy abort intervenes: when held, `[DONE]` is dropped and `response.failed`, `api_error`, "stream interrupted" is written; when not held, `[DONE]` becomes the success terminal (`response.completed`, or `response.incomplete` after a `length` finish reason) and no failure frame follows | selects `request.failed`, termination `upstream_error`, in both cases; publication/stamping are conditional as above | `pkg/provider/stream.go:595-604`, `pkg/provider/bedrock_stream.go:100-110`, `pkg/gateway/stream.go:1158-1160`, `:1561-1570`, `:2039-2050`; `pkg/gateway/stream_policy.go:264-293`, `:356-386` |
-| Upstream EOF without a `finishReason`, Vertex stream handler: it writes `[DONE]` and reports success | On successful finishing, with no prefix-policy abort: `response.completed` with no finish reason. A held terminator is replaced by `response.failed`, code `accounting_commit_failed`, if facts commit fails | ordinarily selects `request.completed`; commit failure withholds the event; a prefix abort can preempt this path | `pkg/provider/vertex_stream.go:75-84`, `pkg/apiformat/responses_stream.go:352-359`, `pkg/gateway/stream.go:315-328`, `:1158-1165`, `:1657-1672`, `pkg/gateway/stream_policy.go:264-293`, `:356-386` |
-| Read failure before the terminator | Ordinarily `response.failed`, `api_error`, "stream interrupted"; an earlier in-band terminal or prefix-policy abort can already have ended the Responses stream | selects `request.failed`, termination `upstream_error`; publication/stamping are conditional as above | `pkg/gateway/stream.go:1553-1572`, `:1630-1638`; `pkg/apiformat/responses_stream.go:235-265`, `:398-407`; `pkg/gateway/stream_policy.go:264-293`, `:356-386` |
-| Idle timeout | `response.failed`, `api_error`, "upstream stream idle timeout" | `request.failed`, termination `idle_timeout` | `pkg/gateway/stream.go:1565-1566`, `:1630-1633` |
-| Client disconnects mid-stream | nothing is guaranteed; the error frame is best-effort | `request.failed`, termination `client_cancel` | `pkg/gateway/stream.go:2161-2177`, `:1634-1636`, `pkg/gateway/responses_cancel_test.go:180-185` |
-| Read failure after `[DONE]` reached the client | no second frame | `request.failed` ("stream drain failed: …") | `pkg/gateway/stream.go:1563-1570`, `pkg/gateway/n03p1t06_joint_scenario_test.go:595-631` |
-| Read failure while `[DONE]` is still held | the held terminator is dropped and `response.failed`, `api_error`, is written | `request.failed` | `pkg/gateway/stream.go:1561-1570` |
-| Facts commit fails after a clean drain | terminator held: it is dropped and `response.failed`, code `accounting_commit_failed`, is written. Terminator not held: the completion was already emitted and the error frame is discarded | event withheld from the consumer | `pkg/gateway/stream.go:1663-1671`, `pkg/apiformat/responses_stream.go:244-247`, `:261-265` |
-| Prefix policy deny | `response.failed`, code `policy_aborted` | `request.failed`, termination `policy_denied` | `pkg/gateway/stream_policy.go:264-293`, `pkg/gateway/stream.go:1038-1116` |
-| Connection-phase refusal that wrote a non-200 status first: request never sent, unsupported feature, unknown outcome, or a policy denial whose status is at least 400 | no Responses event. The chat handler's SSE error frame leaves as written: a non-200 response with `Content-Type: application/json` whose body is `data: {"error":…}` then `data: [DONE]` | no analytics event; the reservation is settled locally | `pkg/gateway/stream.go:621-680`, `pkg/apiformat/responses_stream.go:85-95`, `:506-547` |
-| Generic connection-phase exhaustion: every fallback attempt failed, the last error is none of the four typed refusals in the row above, and not every candidate's circuit is open | 200 `text/event-stream`: `response.created`, `response.in_progress`, then one `response.failed` carrying the chat error frame's `type` as `code` | the `request.failed` finisher, termination `upstream_error`, no usage | `pkg/gateway/stream.go:685-756`, `:531-536`, `pkg/apiformat/responses_stream.go:103-121`, `:261-265` |
-| Breaker refusal, at admission or at connection phase when every candidate's circuit is open | the same 200 `text/event-stream` shape with one `response.failed`, code `service_unavailable_error` | no analytics event; the reservation is settled locally | `pkg/gateway/stream.go:579-585`, `:682-692`, `:531-536`, `pkg/apiformat/responses_stream.go:103-121`, `:261-265` |
+| Chat `[DONE]` with a finish reason | Ordinarily `response.completed` or `response.incomplete`; if held for an admitted request, it is emitted only after finalization. If not held, it can reach the client before finalization | selects `request.completed`; facts commit and publication are conditional | `pkg/apiformat/responses_stream.go:252-255`, `:329-363`, `pkg/gateway/stream.go:1153-1160,1663-1672` |
+| Upstream EOF without its terminal, OpenAI-style handler (returns error, writes no `[DONE]`) | Ordinarily `response.failed`, `api_error`, "stream interrupted", only if no prefix abort or earlier in-band failure terminal already ended the Responses writer | ordinarily selects `request.failed`, termination `upstream_error`; publication/stamping conditional as above | `pkg/provider/stream.go:79-99`, `:148-167`, `:314-335`; `pkg/gateway/stream.go:315-328`, `:1553-1572`, `:1630-1638`; `pkg/gateway/stream_policy.go:264-293`, `:356-386` |
+| Upstream EOF without its terminal, Anthropic or Bedrock handler (writes `[DONE]` and returns error) | Ordinarily, absent prefix abort or an earlier terminal: if `[DONE]` is held, it is dropped and `response.failed`, `api_error`, "stream interrupted" is written; if not held, it can become `response.completed` or `response.incomplete` and no later failure frame replaces it | ordinarily selects `request.failed`, termination `upstream_error`; publication/stamping conditional as above | `pkg/provider/stream.go:595-604`, `pkg/provider/bedrock_stream.go:100-110`, `pkg/gateway/stream.go:1158-1160,1561-1570,2039-2050`; `pkg/gateway/stream_policy.go:264-293`, `:356-386` |
+| Upstream EOF without a `finishReason`, Vertex handler (writes `[DONE]`, reports success) | Absent prefix abort, ordinary success is `response.completed`; if held, failed finalization replaces it with `response.failed`, code `accounting_commit_failed` | ordinarily selects `request.completed`; prefix abort can preempt it, and publication/stamping remain conditional | `pkg/provider/vertex_stream.go:75-84`, `pkg/apiformat/responses_stream.go:352-359`, `pkg/gateway/stream.go:315-328,1158-1165,1657-1672`, `pkg/gateway/stream_policy.go:264-293,356-386` |
+| Read failure before a terminal | Ordinarily `response.failed`, `api_error`, "stream interrupted", unless a prefix abort or earlier in-band failure terminal has already ended the Responses writer | ordinarily selects `request.failed`, termination `upstream_error`; publication/stamping conditional as above | `pkg/gateway/stream.go:1553-1572,1630-1638`; `pkg/apiformat/responses_stream.go:235-265,398-407`; `pkg/gateway/stream_policy.go:264-293,356-386` |
+| Idle timeout before client cancellation | Ordinarily `response.failed`, `api_error`, "upstream stream idle timeout" | drain failure selects `request.failed`, termination `idle_timeout` before considering client cancellation; event publication/stamp remain conditional | `pkg/gateway/stream.go:1565-1566,1630-1638` |
+| Client disconnect before idle timeout | No final frame is guaranteed; an error frame is best-effort | in the traced drain-error branch, selects `request.failed`, termination `client_cancel`; publication/stamp remain conditional | `pkg/gateway/stream.go:2161-2177,1630-1638`, `pkg/gateway/responses_cancel_test.go:180-185` |
+| Read failure after `[DONE]` reached the client | No second frame replaces the delivered terminal | selects `request.failed` ("stream drain failed: …"); publication/stamp remain conditional | `pkg/gateway/stream.go:1563-1570,1630-1638`, `pkg/gateway/n03p1t06_joint_scenario_test.go:595-631` |
+| Read failure while `[DONE]` is held | The held terminator is dropped and `response.failed`, `api_error`, is written, unless an earlier terminal or prefix abort already ended the response | selects `request.failed`; publication/stamp remain conditional | `pkg/gateway/stream.go:1561-1570`, `pkg/gateway/stream_policy.go:264-293,356-386` |
+| Facts commit fails after a clean drain | If held, the terminator is dropped and `response.failed`, code `accounting_commit_failed`, is written. If not held, the completion was already emitted and is not replaced | admitted invocation facts do not commit, so no publication attempt | `pkg/gateway/stream.go:1663-1671`, `pkg/apiformat/responses_stream.go:244-247,261-265` |
+| Prefix policy deny | If the abort is emitted, `response.failed`, code `policy_aborted`, ends the stream before ordinary EOF/finalization handling | selects `request.failed`, termination `policy_denied`; publication and termination stamp are conditional | `pkg/gateway/stream_policy.go:264-293`, `pkg/gateway/stream.go:1038-1116`, `pkg/gateway/events.go:523-547`, `pkg/gateway/reservation_gate.go:254-263` |
+| Connection-phase refusal that wrote a non-200 status first: request never sent, unsupported feature, unknown outcome, or a policy denial whose status is at least 400 | no Responses event. The chat handler's SSE error frame leaves as written: a non-200 response with `Content-Type: application/json` whose body is `data: {"error":…}` then `data: [DONE]` | no analytics finisher/publication; any reservation is handled locally | `pkg/gateway/stream.go:621-680`, `pkg/apiformat/responses_stream.go:85-95,506-547` |
+| Generic connection-phase exhaustion: every fallback attempt failed, the last error is none of the four typed refusals in the row above, and not every candidate's circuit is open | 200 `text/event-stream`: `response.created`, `response.in_progress`, then one `response.failed` carrying the chat error frame's `type` as `code` | selects `request.failed`, termination `upstream_error`, no usage; publication and stamp remain conditional | `pkg/gateway/stream.go:685-756,531-536`; `pkg/apiformat/responses_stream.go:103-121,261-265` |
+| Breaker refusal, at admission or at connection phase when every candidate's circuit is open | the same 200 `text/event-stream` shape with one `response.failed`, code `service_unavailable_error` | no analytics finisher/publication; any reservation is handled locally | `pkg/gateway/stream.go:579-585,682-692,531-536`; `pkg/apiformat/responses_stream.go:103-121,261-265` |
 
-The three connection-phase rows and the three upstream-EOF rows are a
-source trace: the fixtures reviewed for this page do not assert those
-shapes on `/v1/responses`. The unknown-outcome branch of the first
+The connection-phase and upstream-EOF rows are source traces: the fixtures
+reviewed for this page do not assert those shapes on `/v1/responses`. The unknown-outcome branch of the first
 connection-phase row (`pkg/gateway/stream.go:657-665`) is the streaming twin
 of the JSON paragraph above.
 
 Two consequences follow. A disconnected client need not receive any final
-frame on either route (`pkg/gateway/responses_cancel_test.go:104-106`,
-`pkg/gateway/responses_cancel_test.go:186-188`). And on the translated route
-the wire can show a completion for a request that settles `request.failed`
-or whose settlement could not be committed. A terminal that reached the
-client is final on the wire; it is not a statement about the ledger.
+frame on either route (`pkg/gateway/responses_cancel_test.go:104-106,
+186-188`). On the translated route an ordinary, unheld `[DONE]` can reach the
+client before finalization; later failure does not replace that terminal. A
+terminal on the wire is not evidence that admitted facts committed, that an
+asynchronous publication reached the consumer, or that a debit occurred.
 
 ## Cancellation and billing
 
-A client hangup (SIGINT) is honest: the CLI exits and the gateway tears the
-upstream relay down. In the traced pre-terminal cancel paths, the handler
-selects the route-specific finisher described below. Whether that finisher's
-event is published and stamped follows the rules under
-Reading the ledger columns. The real-binary cancel scenario is pinned to
+A client hangup (SIGINT) exits the CLI; in the traced pre-terminal cancel
+paths the gateway tears down the upstream relay and selects the route-specific
+finisher described below. Whether that finisher's
+event publication and stamping follow the conditions under
+Reading the handler-outcome columns. The real-binary cancel scenario is pinned to
 0.167.0 on the translated route
 (`pkg/gateway/responses_codex_real_test.go:760-919`); the native-route
 finisher is covered by gateway fixtures only.
 
 | | Native stream | Translated stream |
 | --- | --- | --- |
-| Finisher selected in the traced pre-terminal cancel path | `request.completed` unless a provider `response.failed` terminal was delivered, which retains `request.failed` | `request.failed` when the translated cancel ends in the traced drain-error path |
-| Termination passed in that path | `client_cancel` when the request context is already cancelled | `client_cancel` when the request context is cancelled and the idle reader has not fired |
+| Handler outcome in the traced pre-terminal cancel path | selects `request.completed` unless a provider `response.failed` terminal was accepted, which selects `request.failed` | selects `request.failed` when the translated cancel ends in the traced drain-error path |
+| Termination passed in that path | `client_cancel` when the live request context is cancelled | `client_cancel` only when the context is cancelled before idle timeout; otherwise idle timeout, then `upstream_error` |
 | Usage | the usage read off the relayed frames | the usage read before the cut |
 | Asserted by the fixture | event type, endpoint `responses`, 7 input and 0 output tokens, the classifier's return value and the cut wire | event type, endpoint `responses`, the classifier's return value and the cut wire; usage is not asserted |
 | Fixture | `pkg/gateway/responses_cancel_test.go:87-106` | `pkg/gateway/responses_cancel_test.go:173-188` |
@@ -457,7 +470,8 @@ finisher is covered by gateway fixtures only.
 
 This table describes a native pre-terminal cancel that reaches the completion
 finisher and a translated cancel that ends in a drain error; it does not
-generalize to every client hangup. The translated real-binary fixture holds
+generalize to every client hangup. An earlier terminal, prefix abort, or idle
+timeout can select another branch before client-cancel handling. The translated real-binary fixture holds
 the upstream open to avoid racing its own end
 (`pkg/gateway/responses_codex_real_test.go:760-770`, `:846-876`, `:883-917`).
 The fixtures do not establish a durable settlement or a bill. Neither reads
@@ -467,16 +481,13 @@ a context classifier directly, and on the translated route that classifier,
 (`drainFailureTermination`, `pkg/gateway/stream.go:1630-1638`). No fixture
 reviewed asserts what the consumer charges for either cancel.
 
-**"No charge" is not guaranteed.** Billing is decided by the log consumer,
-and the event class chooses the consumer handler
-(`services/loggerd/consumer/stream.go:719-721`). The rules below are those
-of the `request.failed` handler, which reads the event's termination and
-usage (`services/loggerd/consumer/stream.go:862-921`). They apply to the
-translated cancel, which selects the `request.failed` finisher. The native
-cancel selects the `request.completed` finisher and is covered by the last
-bullet. These rules
-are read from the consumer source; no fixture reviewed executes the
-consumer for a cancel:
+**Billing depends on the event actually consumed.** The consumer dispatches
+by event class (`services/loggerd/consumer/stream.go:719-721`). The following
+rules describe only a delivered `request.failed` event handled by
+`handleRequestFailedProfile`, which reads its termination and usage
+(`services/loggerd/consumer/stream.go:862-921`); the cancel fixtures do not
+execute that consumer. A gateway publication attempt alone does not prove
+delivery. The rules also describe intents, not completed debits:
 
 - A failed request whose termination is `upstream_error` and whose usage is
   known is absorbed by the platform: no charge intent in any mode
@@ -487,20 +498,22 @@ consumer for a cancel:
   intents when the organization's reservations mode is `enforce`; `shadow`
   only counts what would be billed; `off` bills nothing
   (`services/loggerd/consumer/stream.go:932-960`). The intents are
-  `settlement_jobs` rows, one per charged scope, committed with the request
+  `settlement_jobs` intent rows, one per charged scope, committed with the request
   log row (`services/loggerd/consumer/stream.go:81-92`,
   `services/loggerd/consumer/stream.go:1007-1023`,
   `services/loggerd/consumer/stream.go:1043-1091`).
-- A native cancel selects the `request.completed` finisher and is accounted
-  with its observed usage and computed cost like any completed request
-  (`pkg/gateway/responses_native.go:560-569`). With no observed usage there
-  is nothing to price.
+- A traced native pre-terminal cancel selects the `request.completed`
+  finisher with its observed usage (`pkg/gateway/responses_native.go:558-576`).
+  Its consumer billing result is not established by the cited cancel fixture
+  or by the `request.failed` rules above.
 
-So a cancelled or idle-timed-out translated stream with priced partial usage
-can be billed in enforce mode. The same holds for a native idle timeout,
-which also selects the `request.failed` finisher. The gateway's event class names the
-rule the consumer applies; only a ledger observation shows what was
-charged, and the settlement proposal below names that oracle.
+Thus, if the consumer receives a `request.failed` event with known, positively
+priced partial usage and a non-`upstream_error` termination, the failed-handler
+rules allow charge intents in enforce mode. This includes the traced translated
+cancel classification when its event is delivered; a native idle timeout is
+covered only to the extent it selects and publishes that same event class.
+Only a durable consumer/ledger observation establishes what was charged; an
+intent or publication attempt is not a debit.
 
 ## Model discovery
 

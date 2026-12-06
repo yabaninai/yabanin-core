@@ -32,15 +32,17 @@ Backups under `~/.yabanin/harness` are mode `0600`.
 
 `yb harness connect <tool> --session [--session-ttl 8h]` stores
 `harness.<tool>.session` in `~/.yabanin/config.json`. After that,
-`yb harness key --tool <tool>` mints a `ybs_` key whose labels are the
-profile's static labels, the git checkout of the helper's working directory,
-and `.yabanin.yml`. The helper attempts to cache the key under
-`~/.yabanin/sessions` (`0700`, files `0600`) until ten minutes before it
-expires; a successful mint can still be returned if writing the cache fails.
-A mint failure prints the
-parent key and a warning on stderr so the tool keeps working. `yb logout`
-deletes the session cache. If `yb ci finish` does not run, the key dies at
-its TTL.
+`yb harness key --tool <tool>` first resolves the parent credential. In session
+mode it returns a matching cached `ybs_` key only when more than ten minutes
+remain before expiry; otherwise it mints a new key. Labels are the profile's
+static labels, the git checkout of the helper's working directory, and
+`.yabanin.yml`. The helper attempts to cache a newly minted key under
+`~/.yabanin/sessions` (directory `0700`, files `0600`); cache writing is best
+effort and does not prevent returning the new key. If minting fails, the parent
+key is printed to stdout and a warning to stderr so the tool keeps working.
+`yb logout` attempts to remove the local session cache; it does not revoke a
+session key at the gateway. If `yb ci finish` does not run, the key remains
+valid until its TTL.
 
 Claude Code caches the helper for five minutes
 (`CLAUDE_CODE_API_KEY_HELPER_TTL_MS`). Codex refreshes on
@@ -102,11 +104,13 @@ session key helper resolves its own target and never consults the flag:
 the session cache with it (`pkg/trcli/session_harness.go:58`). So the tool is
 configured with the flag-first value while a session key, when one is
 minted, is minted against the helper's value. Two raw strings that differ
-do not prove two destinations: the tool's `base_url` is normalized by
-`withV1` (`pkg/clientconfig/codex.go:18-24`,
-`pkg/clientconfig/render.go:10-16`) and the mint URL by `sessionBase`
-(`pkg/trcli/session.go:54-58`), so `https://gw.example` and
-`https://gw.example/v1/` name the same gateway in both roles.
+do not prove two destinations for the rendered Codex configuration and mint:
+the tool's `base_url` is normalized by `withV1`
+(`pkg/clientconfig/codex.go:18-24`, `pkg/clientconfig/render.go:10-16`)
+and the mint URL by `sessionBase` (`pkg/trcli/session.go:54-58`), so
+`https://gw.example` and `https://gw.example/v1/` name the same gateway in
+both roles. This does not describe the separate connect probes, which append
+endpoint paths to the trimmed base (`pkg/trcli/harness.go:436-441,481-494`).
 
 Before any command applies or changes a tool's key mode, it must present:
 
@@ -170,15 +174,14 @@ counts are attribution evidence for the key, not billing-owner identity: run
 the checks in a labelled, isolated organization over a bounded window, and
 keep a separate billing-owner oracle.
 
-A mode change goes through the same journal, lock, plan/diff, confirmation and
-rollback machinery as `connect` and `disconnect`; there is no second launcher
-or state file. The migration is recorded in the tool's harness
-transaction alongside its file changes, so `disconnect` reverts both the files and the
-mode. The mode command's `--dry-run` prints the four presentation facts and
-the planned config and journal changes, and writes nothing. It is a
-different flag from the existing `connect --dry-run`, which prints the
-planned file diff and warnings but still contacts the gateway (see the
-table above).
+**Proposed, not shipped:** a mode change would use the same journal, lock,
+plan/diff, confirmation and rollback machinery as `connect` and `disconnect`;
+the mode would be recorded alongside file changes so disconnect could revert
+both. The proposed mode command's `--dry-run` would print the four presentation
+facts and planned config/journal changes without writing. This differs from the
+existing `connect --dry-run`, which prints the planned file diff and warnings
+but still contacts the gateway (see the table above). No mode journal
+transaction or mode command currently exists.
 
 Command names are proposed until source review:
 
@@ -221,13 +224,14 @@ example, two failure cases and an independent oracle.
 - **Success example.** From a recorded prior mode and config,
   `connect codex --session`, then `disconnect codex`:
   `~/.codex/config.toml` is byte-identical to its pre-connect content, the
-  journal shows the transaction `rolled_back`, and `config.json` no longer
-  carries `harness.codex.session`.
+  journal shows the transaction `rolled_back`, and `config.json` is byte-
+  identical to its recorded prior state, with `harness.codex.session` unset
+  before the test.
 - **Failure case 1.** A file edited by hand between plan and apply: `Apply`
-  refuses with "file changed since planning", records nothing and restores
-  any earlier file of the same plan best effort — a failed restore is
-  ignored (`pkg/harness/engine.go:119-123`,
-  `pkg/harness/engine.go:145-160`, `:200-213`).
+  refuses with "file changed since planning" and commits no journal
+  transaction. If a conflict occurs on a later file, backups from earlier
+  files can remain; restoration is best effort and a failed restore is ignored
+  (`pkg/harness/engine.go:119-142,179-213`).
 - **Failure case 2.** A file edited by hand outside every managed block
   before rollback: only the managed blocks are removed, the hand edit
   survives, and the file reports `unapplied`
@@ -258,9 +262,10 @@ mint fails, with the parent fallback only behind an explicit flag.
 - **Success example.** Session mode, mint endpoint unreachable: `yb harness
   key --tool codex` exits non-zero and prints nothing on stdout; the parent
   credential appears in no output.
-- **Failure case 1.** An unexpired cached `ybs_` key exists: it is returned
-  and no mint request is made; the recipient count stays zero
-  (`pkg/trcli/session_harness.go:62-64`).
+- **Failure case 1.** A cached `ybs_` key exists for the same tool, normalized
+  gateway and intact label set, with expiry more than ten minutes away: it is
+  returned and no mint request is made; the recipient count stays zero
+  (`pkg/trcli/session_harness.go:62-64`, `pkg/trcli/session.go:207-229`).
 - **Failure case 2.** The parent key cannot mint (403
   `session_mint_not_allowed`, `pkg/gateway/sessionkeys_api.go:78-82`): the
   helper fails closed and never prints the parent credential.
