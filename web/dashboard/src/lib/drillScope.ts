@@ -5,10 +5,11 @@ export interface DrillScope {
   from: string
   to: string
   filter: string
+  tz?: string
 }
 
 export function sameDrillScope(a: DrillScope | null, b: DrillScope): boolean {
-  return a !== null && a.org === b.org && a.from === b.from && a.to === b.to && a.filter === b.filter
+  return a !== null && a.org === b.org && a.from === b.from && a.to === b.to && a.filter === b.filter && a.tz === b.tz
 }
 
 export function composeDrillYql(filter: unknown, constraints: string | null): string | null {

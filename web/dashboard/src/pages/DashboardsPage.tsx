@@ -225,7 +225,7 @@ export function DashboardsPage() {
   const panelExplorerHref = (panelId: string) => {
     const panel = panels.find(p => p.id === panelId)!
     if (!applied || applied.board !== board || applied.globalFilter !== globalFilter) return undefined
-    if (!panelDrillReady(panel, data.get(panelId), { org, ...range, filter: panel.query.filter })) return undefined
+    if (!panelDrillReady(panel, data.get(panelId), { org, ...range, tz: gs.tz, filter: panel.query.filter })) return undefined
     const win = applied ?? { from: range.from, to: range.to, tz: gs.tz }
     return explorerHash(org, win.from, win.to, panel, {
       extraFilter: globalFilter,
@@ -234,7 +234,7 @@ export function DashboardsPage() {
   }
   const panelPointClick = (panel: typeof panels[number], payload: PanelPayload | undefined) => {
     if (!applied || applied.board !== board || applied.globalFilter !== globalFilter) return () => {}
-    return drillPanelPoint(panel, payload, org, range)
+    return drillPanelPoint(panel, payload, org, { ...range, tz: gs.tz })
   }
 
   return (

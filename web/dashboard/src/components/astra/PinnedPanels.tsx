@@ -105,12 +105,12 @@ export function PinnedPanels({ org, from, to, tz }: PinnedPanelsProps) {
             panel={panel}
             result={data.get(panel.id)}
             applied={applied ? { ...win, filter: panel.query.filter } : undefined}
-            explorerHref={panelDrillReady(panel, data.get(panel.id), { org, from, to, filter: panel.query.filter }) ? explorerHash(org, from, to, panel, { tz }) : undefined}
+            explorerHref={panelDrillReady(panel, data.get(panel.id), { org, from, to, tz, filter: panel.query.filter }) ? explorerHash(org, from, to, panel, { tz }) : undefined}
             metricFmt={metricFmt}
             issueTemplate={template}
             pinned
             onTogglePin={() => remove(pin)}
-            onPointClick={drillPanelPoint(panel, data.get(panel.id), org, { from, to })}
+            onPointClick={drillPanelPoint(panel, data.get(panel.id), org, { from, to, tz })}
           />
         ))}
       </div>

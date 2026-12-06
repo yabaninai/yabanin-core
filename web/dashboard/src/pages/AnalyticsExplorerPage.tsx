@@ -578,7 +578,7 @@ export function AnalyticsExplorerPage() {
   }
   function resultDrill(constraints: string | null): string | null {
     if (!result || resultRequestKey !== paramsKey) return null
-    if (!sameDrillScope(params, { org: gs.org, from: gs.from, to: gs.to, filter: params.filter })) return null
+    if (!sameDrillScope(params, { org: gs.org, from: gs.from, to: gs.to, tz: gs.tz, filter: params.filter })) return null
     return analyticsResultDrillYql(result, params.filter, constraints)
   }
   function openRequests(yql: string | null) {

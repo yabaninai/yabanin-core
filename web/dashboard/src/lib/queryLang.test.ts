@@ -28,6 +28,7 @@ describe('scoped drill composition', () => {
     const scope = { org: 'a', from: 'start', to: 'end', filter: 'model = x' }
     assert.equal(sameDrillScope(scope, { ...scope }), true)
     for (const key of ['org', 'from', 'to', 'filter'] as const) assert.equal(sameDrillScope(scope, { ...scope, [key]: 'different' }), false)
+    assert.equal(sameDrillScope({ ...scope, tz: 'UTC' }, { ...scope, tz: 'Europe/Paris' }), false)
     assert.equal(sameDrillScope(null, scope), false)
   })
 })

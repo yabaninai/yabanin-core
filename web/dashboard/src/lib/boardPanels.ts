@@ -51,7 +51,7 @@ export async function loadPanels(
           chart: panel.query.chart,
           tz,
         }, { signal })
-        bindPanelResult(res, { org, from, to, filter: panel.query.filter }, panel)
+        bindPanelResult(res, { org, from, to, tz, filter: panel.query.filter }, panel)
         out.set(panel.id, res)
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
@@ -70,7 +70,7 @@ export async function loadPanels(
 // that would call this does not render, so this is a belt-and-braces guard).
 export function drillPanelPoint(
   panel: ResolvedPanel, result: PanelPayload | undefined,
-  org: string, win: { from: string; to: string },
+  org: string, win: { from: string; to: string; tz?: string },
 ) {
   return (click: { seriesKey: string; x: string }) => {
     if (!panelDrillReady(panel, result, { org, ...win, filter: panel.query.filter })) return
