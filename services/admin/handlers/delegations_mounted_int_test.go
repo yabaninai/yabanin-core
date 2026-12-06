@@ -92,6 +92,8 @@ func TestMountedPrincipalGrantLifecycleRealPostgres(t *testing.T) {
 	require.Equal(t, []string{"requests.read"}, foreignRow.Permissions)
 	require.Nil(t, foreignRow.Revoked)
 	require.WithinDuration(t, foreignGrant.CreatedAt.Add(time.Hour), foreignRow.Expires, time.Second)
+	require.True(t, foreignRow.Expires.After(time.Now()))
+	requireMountedGrantDecision(t, store, other.ID, otherKey.ID, time.Now().UTC(), true, "the seeded foreign key has a live grant in its organization")
 
 	do := func(path, body string) *httptest.ResponseRecorder {
 		t.Helper()
