@@ -323,11 +323,13 @@ The gateway keeps no response state on any path.
 A streamed response that reaches a connected client normally ends with
 exactly one terminal event — `response.completed` or `response.incomplete`
 on success, `response.failed` on failure. This is not unconditional: a
-native stream that ends cleanly before the provider sent a terminal carries
-none when its facts commit, and a client that disconnects can miss the
-frame. How the terminal is produced differs by route. The client-visible
-terminal and the handler's selected outcome are separate facts; neither alone
-proves consumer delivery or billing.
+native stream that ends cleanly with no terminal accepted by the relay after
+tail recovery carries none when its facts commit, and a client that disconnects
+can miss the frame. A terminal accepted by the relay may still be held until
+admitted invocation facts commit, then released to the client. How the terminal
+is produced differs by route. Relay acceptance, client delivery and the
+handler's selected outcome are separate facts; none alone proves consumer
+delivery or billing.
 
 **Reading the handler-outcome columns.** Each **Handler outcome** cell names
 the finisher selected and the termination passed to it; it is not a claim that
@@ -354,7 +356,7 @@ that commit fails (`pkg/gateway/messages_native.go:256-270,302-317,329-354`,
 | Ending | The client gets | Handler outcome | Source |
 | --- | --- | --- | --- |
 | Provider terminal accepted by relay, then stream ends | the provider terminal if delivered; an admitted success terminal can be held and replaced by `accounting_commit_failed` if facts fail | selects `request.completed`, or `request.failed` for a provider `response.failed`; publication is conditional | `pkg/gateway/responses_native.go:209-233,267-277,427-441`; `pkg/gateway/messages_native.go:256-270,302-317,329-354` |
-| Clean EOF without any terminal delivered | no terminal on the ordinary completion path; if admitted invocation facts fail, one appended `response.failed`, code `accounting_commit_failed` | selects `request.completed`; fact commit and any publication attempt are conditional | `pkg/gateway/responses_native.go:209-233`, `pkg/gateway/responses_native.go:456-458` |
+| Clean EOF with no terminal accepted by the relay after tail recovery | no terminal on the ordinary completion path; if admitted invocation facts fail, one appended `response.failed`, code `accounting_commit_failed`. A salvaged complete terminal accepted into the admitted hold is released after facts commit | selects `request.completed`; fact commit and any publication attempt are conditional | `pkg/gateway/responses_native.go:209-233`, `pkg/gateway/responses_native.go:453-458` |
 | Client disconnect with no terminal accepted after tail recovery | nothing is guaranteed; writes stop at the first failure and only buffered bytes are drained | if the request context is cancelled, selects `request.completed`, termination `client_cancel`, with usage read so far; an accepted provider `response.failed` instead selects failure | `pkg/gateway/responses_native.go:209-216,364-381,410-416`, `pkg/gateway/completions_endpoint.go:454-459` |
 | Read failure or idle timeout with no terminal accepted and request context still live | one appended `response.failed`, code `server_error` (best-effort); a torn partial line is withheld, a complete final event missing its separator is closed and forwarded | selects `request.failed`; termination is `idle_timeout` if the watchdog fired, otherwise `upstream_error` | `pkg/gateway/responses_native.go:209-216,242-261,282-284,447-463` |
 | Transport error after a terminal was accepted by the relay | a later transport error does not replace that terminal; if it was `response.failed`, a facts-commit failure adds no second frame. A successful provider terminal held on the admitted durable-store path is replaced, not followed, if facts fail | follows the accepted terminal; publication remains conditional | `pkg/gateway/responses_native.go:209-216`, `:217-233`, `:267-277`; `pkg/gateway/messages_native.go:261-270`, `:302-317`, `:329-354` |
@@ -707,7 +709,7 @@ source cannot settle the point; the evidence that would is named with it.
 | Request translation | `ResponsesToChat` (`pkg/apiformat/responses_to_chat.go:14-117`), `addDropped` (ten call sites, eight token forms, `pkg/apiformat/responses_to_chat.go:789-799`) | The silent request losses above, bound to `translateInputItem`, `translateMessageItem`, `userContent`, `textOf`, `assistantText`, `toolOutputText`, `applyTextFormat`, `applyUser`, `normalizeSystems` (`pkg/apiformat/responses_to_chat.go:284-343`, `:345-393`, `:415-469`, `:531-561`, `:579-611`, `:714-787`). Which are acceptable for a full-fidelity claim is an owner decision; no proposal below. |
 | Response recomposition | `ChatToResponses` (`pkg/apiformat/chat_to_responses.go:15-157`), `ResponsesStreamWriter` (`pkg/apiformat/responses_stream.go:244-363`) | `content_filter` maps to `incomplete` in JSON and to `completed` in SSE (`pkg/apiformat/chat_to_responses.go:46-55`, `pkg/apiformat/responses_stream.go:352-359`). Which is intended is undetermined; the Responses stream contract for `content_filter` would settle it. No proposal below. |
 | Translated JSON headers | `finishJSONLocked` (`pkg/apiformat/responses_stream.go:486-504`) | Headers the chat handler sets (`X-Yabanin-Model-Fallback`, `X-Residency-*`, `X-Cache`) are not forwarded on the JSON path, while the SSE path forwards them (`pkg/apiformat/responses_stream.go:173-180`). Read from source; no fixture was found that asserts it on this path. No proposal below; an owner decision. |
-| Native stream terminal | `responsesNativeStream` (`pkg/gateway/responses_native.go:160-234`), `relayResponsesSSE` (`pkg/gateway/responses_native.go:475-483`) | On clean EOF without a terminal, no terminal is appended when facts commit; `accounting_commit_failed` is appended if completion facts fail. Proposal below. |
+| Native stream terminal | `responsesNativeStream` (`pkg/gateway/responses_native.go:160-234`), `relayResponsesSSE` (`pkg/gateway/responses_native.go:475-483`) | On clean EOF with no terminal accepted by the relay after tail recovery, no terminal is appended when facts commit; `accounting_commit_failed` is appended if completion facts fail. A salvaged complete terminal accepted into the admitted hold is released after facts commit. Proposal below. |
 | Disconnect and settlement | `finishDrainFailure` (`pkg/gateway/stream.go:1527-1551`), `drainFailureTermination` (`pkg/gateway/stream.go:1630-1638`), `finishResponsesNative` (`pkg/gateway/responses_native.go:558-623`), consumer `handleRequestFailedProfile` (`services/loggerd/consumer/stream.go:862-910`) | Route-dependent finisher and mode-dependent charge. Proposal below. |
 | Policy on the native stream | `responsesNativeStream` (`pkg/gateway/responses_native.go:160-234`) | No post-upstream masking or denial. Whether native streams should carry it, and how without buffering the whole reply, is undetermined; an owner decision. No proposal below takes it up. |
 | Real-binary acceptance | `requirePinnedCodex` (`pkg/gateway/responses_codex_real_test.go:207-235`) | Native route and paid upstream are unverified with a real binary; no 0.167.0 wire capture is committed. Proposal below. |
@@ -716,10 +718,13 @@ source cannot settle the point; the evidence that would is named with it.
 
 **Bound.** `responsesNativeStream` (`pkg/gateway/responses_native.go:209-233`)
 and `finishRead` (`pkg/gateway/responses_native.go:449-463`). A clean EOF
-returns `(nil, true)` and, with no delivered terminal, selects the
-`request.completed` finisher: when the facts commit, nothing is appended; if
-completion facts fail, an `accounting_commit_failed` frame is appended. A
-read failure before any terminal is not this case; it already gets a
+returns `(nil, true)` and, with no terminal accepted by the relay after tail
+recovery, selects the `request.completed` finisher: when the facts commit,
+nothing is appended; if completion facts fail, an `accounting_commit_failed`
+frame is appended. Tail recovery can close and accept a complete final event
+missing only its separator; on an admitted request, an accepted terminal may
+be held and released to the client after facts commit. A read failure before
+any terminal is not this case; it already gets a
 synthesized `response.failed` (see the native table). Two fixtures pin the
 wire. `TestResponsesNative_CleanEOFTornTailClosesFrame` drives the full
 native handler with `response.created` and one delta line, then a clean EOF,
@@ -738,9 +743,9 @@ here as expected to change under it: the handler-level test must change, and
 the relay unit changes only if the synthesized error is raised inside the
 relay.
 
-**Proposal.** When a native stream ends cleanly with no terminal delivered
-to the client, append exactly one gateway-composed `response.failed` and settle
-`request.failed`, reusing the drain-failure path
+**Proposal.** When a native stream ends cleanly with no terminal accepted by
+the relay after tail recovery, append exactly one gateway-composed
+`response.failed` and settle `request.failed`, reusing the drain-failure path
 (`finishResponsesStreamDrainFailure`,
 `pkg/gateway/responses_native.go:242-261`) and frame writer
 (`writeResponsesStreamFailedCode`,
@@ -763,9 +768,10 @@ to the client, append exactly one gateway-composed `response.failed` and settle
   (`pkg/gateway/responses_native.go:217-231`). A rig that cannot make the
   commit fail reports this case as not run, never as passed.
 - **Independent oracle.** The wire, read by a separate HTTP client process
-  that counts `event: response.completed`, `response.incomplete` and
-  `response.failed` lines; and the durable record for the run, read through
-  a scoped read-only query. The consumer's request-log projection sets
+  that counts terminal names from an SSE `event` field when present, otherwise
+  from the JSON data object's `type` member (`response.completed`,
+  `response.incomplete` or `response.failed`); and the durable record for the
+  run, read through a scoped read-only query. The consumer's request-log projection sets
   neither the event type nor the termination
   (`services/loggerd/consumer/event_mapper.go:635-695`); both are in the
   committed terminal event, `request_terminal_facts.event`, keyed by
