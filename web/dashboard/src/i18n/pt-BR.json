@@ -1,4 +1,5 @@
 {
+  "dimensional": {"title":"Observações dimensionais","description":"Observações armazenadas, não um custo calculado nem uma reconciliação. Os filtros de provedor e dias de custo não se aplicam a esta consulta.","requestFilter":"ID da solicitação (opcional)","apply":"Aplicar filtro","loading":"Carregando observações…","denied":"As observações não estão disponíveis para esta organização ou você não tem acesso.","scope":"Organização: {{org}} · Inquilino: {{tenant}} · Solicitação: {{request}}","allRequests":"Todas as solicitações","empty":"Nenhuma observação neste escopo.","page":"Página {{page}} · Até 50 observações, mais recentes primeiro. As páginas podem mudar quando novas observações chegam.","previous":"Página anterior","next":"Próxima página","request":"Solicitação","meter":"Medidor","value":"Valor","unit":"Unidade","precision":"Precisão"},
   "session": {
     "expiredTitle": "Sessão expirada",
     "expiredMessage": "Sua sessão de administrador expirou ou você não está autenticado. Entre novamente para continuar.",

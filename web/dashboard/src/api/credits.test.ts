@@ -1,6 +1,8 @@
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fetchCreditTransactions, fetchLowBalanceOrgs } from './credits.ts'
+import { fetchDimensionalComponents } from './dimensions.ts'
+import { ApiError } from './transport.ts'
 
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
@@ -35,4 +37,37 @@ test('missing or malformed lists do not become healthy empty results', async () 
   }
   response({ org_id: 'org', count: 1, txns: null })
   await assert.rejects(fetchCreditTransactions('org'), /Invalid credit transaction/)
+})
+
+test('dimensional read sends the selected scope and preserves decimal text', async () => {
+  let actual = ''
+  globalThis.fetch = async input => {
+    actual = String(input)
+    return Response.json({ org_id: 'org-a', tenant_id: 'org-a', request_id: 'req & 1', components: [
+      { event_id: 'e', component_id: 'c', request_id: 'req & 1', meter: 'energy', unit: 'kWh', quantity: '9007199254740993.000001', precision: 'exact' },
+      { event_id: 'f', component_id: 'd', request_id: 'req & 1', meter: 'energy', unit: 'kWh', quantity: null, precision: 'unknown' },
+    ] })
+  }
+  const page = await fetchDimensionalComponents('org-a', 'req & 1', 2)
+  const url = new URL(actual, 'https://example.test')
+  assert.equal(url.pathname, '/api/admin/dimensions/components')
+  assert.equal(url.searchParams.get('org_id'), 'org-a')
+  assert.equal(url.searchParams.get('request_id'), 'req & 1')
+  assert.equal(url.searchParams.has('tenant_id'), false)
+  assert.equal(url.searchParams.get('page_size'), '50')
+  assert.equal(url.searchParams.get('page'), '2')
+  assert.equal(page.tenant_id, 'org-a')
+  assert.equal(page.components[0].quantity, '9007199254740993.000001')
+  assert.equal(page.components[1].quantity, null)
+})
+
+test('dimensional denial and malformed numeric quantities are not empty success', async () => {
+  globalThis.fetch = async () => new Response('', { status: 404 })
+  await assert.rejects(fetchDimensionalComponents('org-b', '', 1), error => error instanceof ApiError && error.status === 404)
+  response({ org_id: 'org-a', tenant_id: 'org-a', components: [
+    { event_id: 'e', component_id: 'c', request_id: 'r', meter: 'energy', unit: 'kWh', quantity: 1, precision: 'exact' },
+  ] })
+  await assert.rejects(fetchDimensionalComponents('org-a', '', 1), /Invalid dimensional component response/)
+  response({ org_id: 'org-a', tenant_id: 'org-a', components: [] })
+  assert.deepEqual((await fetchDimensionalComponents('org-a', '', 1)).components, [])
 })

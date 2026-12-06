@@ -1,4 +1,5 @@
 {
+  "dimensional": {"title":"Pengamatan dimensional","description":"Pengamatan tersimpan, bukan biaya terhitung atau rekonsiliasi. Filter penyedia dan hari biaya tidak berlaku untuk pembacaan ini.","requestFilter":"ID permintaan (opsional)","apply":"Terapkan filter","loading":"Memuat pengamatan…","denied":"Pengamatan tidak tersedia untuk organisasi ini atau Anda tidak memiliki akses.","scope":"Organisasi: {{org}} · Tenant: {{tenant}} · Permintaan: {{request}}","allRequests":"Semua permintaan","empty":"Tidak ada pengamatan dalam cakupan ini.","page":"Halaman {{page}} · Maksimal 50 pengamatan, terbaru dahulu. Halaman dapat berubah saat pengamatan baru tiba.","previous":"Halaman sebelumnya","next":"Halaman berikutnya","request":"Permintaan","meter":"Meter","value":"Nilai","unit":"Unit","precision":"Presisi"},
   "session": {
     "expiredTitle": "Sesi berakhir",
     "expiredMessage": "Sesi admin Anda telah berakhir atau Anda belum masuk. Masuk kembali untuk melanjutkan.",

@@ -1,4 +1,23 @@
 {
+  "dimensional": {
+    "title": "Dimensional observations",
+    "description": "Stored observations, not a priced cost or a reconciliation. The cost provider and days filters do not apply to this read.",
+    "requestFilter": "Request ID (optional)",
+    "apply": "Apply request filter",
+    "loading": "Loading observations for the selected scope…",
+    "denied": "Observations are unavailable for this organization or you do not have access.",
+    "scope": "Organization: {{org}} · Tenant: {{tenant}} · Request: {{request}}",
+    "allRequests": "All requests",
+    "empty": "No observations in this tenant and request scope.",
+    "page": "Page {{page}} · Up to 50 observations, newest first. Pages can change when new observations arrive.",
+    "previous": "Previous page",
+    "next": "Next page",
+    "request": "Request",
+    "meter": "Meter",
+    "value": "Value",
+    "unit": "Unit",
+    "precision": "Precision"
+  },
   "session": {
     "expiredTitle": "Session expired",
     "expiredMessage": "Your admin session has ended, or you are not signed in. Sign in again to continue where you were.",

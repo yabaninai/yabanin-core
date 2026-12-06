@@ -14,6 +14,7 @@ import { formatMoney } from '../i18n/format'
 import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import type { MetricState } from '../components/astra/MetricStrip'
 import { useCostReport, type CostReport } from './hooks/useCostReport'
+import { DimensionalComponents } from './DimensionalComponents'
 
 // Pricing-coverage handling on the Cost screen: the shared derivation
 // (incomplete coverage ≠ ok semantics) lives in lib/pricingCoverage — an
@@ -71,6 +72,8 @@ export default function CostDashboard() {
         onChange={setScope}
         fields={['org', 'provider']}
       />
+
+      {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
 
       {/* Days filter — a change refetches automatically (the load
           callback identity depends on the window; no Load button). The scope
@@ -288,5 +291,4 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
     />
   )
 }
-
 

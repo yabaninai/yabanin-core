@@ -1,4 +1,5 @@
 {
+  "dimensional": {"title":"차원별 관측값","description":"저장된 관측값이며 가격이 계산된 비용이나 대사 결과가 아닙니다. 비용 공급자 및 일수 필터는 이 조회에 적용되지 않습니다.","requestFilter":"요청 ID (선택)","apply":"필터 적용","loading":"관측값 불러오는 중…","denied":"이 조직의 관측값을 사용할 수 없거나 접근 권한이 없습니다.","scope":"조직: {{org}} · 테넌트: {{tenant}} · 요청: {{request}}","allRequests":"모든 요청","empty":"이 범위에 관측값이 없습니다.","page":"{{page}}페이지 · 최신순으로 최대 50개를 표시합니다. 새 관측값이 들어오면 페이지가 바뀔 수 있습니다.","previous":"이전 페이지","next":"다음 페이지","request":"요청","meter":"미터","value":"값","unit":"단위","precision":"정밀도"},
   "session": {
     "expiredTitle": "세션이 만료되었습니다",
     "expiredMessage": "관리자 세션이 종료되었거나 로그인되어 있지 않습니다. 계속하려면 다시 로그인하세요.",
