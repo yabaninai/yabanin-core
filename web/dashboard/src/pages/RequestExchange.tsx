@@ -5,20 +5,15 @@ import { requestBodyText } from './requestBodyText'
 import { exchangeFailure, type ExchangeDenial, type ExchangeFailure } from './requestExchangeDenial.ts'
 import { answerStatusText } from './answerStatusText'
 
-// The last user turn of a chat-shaped body is "the question". Anything
-// else is shown as stored: pretty-printed JSON, or the raw text when it
-// does not parse.
+// Never substitute an earlier user turn when the final one is not text.
 function question(raw: unknown): string | undefined {
-  if (raw == null) return undefined
   let body: unknown = raw
   if (typeof raw === 'string') {
-    try { body = JSON.parse(raw) } catch { return raw }
+    try { body = JSON.parse(raw) } catch { return requestBodyText(raw) }
   }
-  if (body && typeof body === 'object' && 'messages' in body && Array.isArray(body.messages)) {
-    const msg = [...body.messages].reverse().find(m => m?.role === 'user')
-    if (typeof msg?.content === 'string') return msg.content
-  }
-  return typeof raw === 'string' ? raw : JSON.stringify(body, null, 2)
+  if (!body || typeof body !== 'object' || !('messages' in body) || !Array.isArray(body.messages)) return requestBodyText(raw)
+  const msg = [...body.messages].reverse().find(m => m?.role === 'user')
+  return typeof msg?.content === 'string' ? msg.content : requestBodyText(raw)
 }
 
 // Parent keys this component to the exact selected row; closing the drawer,

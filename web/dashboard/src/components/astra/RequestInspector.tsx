@@ -264,25 +264,7 @@ function InspectorBody({
       {record.evidence && (
         <EvidenceLabel tier={record.evidence.tier} explanation={record.evidence.explanation} signature={record.signature} />
       )}
-      {verify && (
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <button
-            type="button"
-            onClick={verify.onVerify}
-            disabled={!verify.onVerify || verify.verifying}
-            className="btn-secondary"
-          >
-            {verify.verifying ? t('inspector.verifying') : t('inspector.verifySignature')}
-          </button>
-          {verify.status !== 'unverified' && (
-            <span className={verify.status === 'valid' ? 'text-[color:var(--astra-success)]' : 'text-[color:var(--astra-danger)]'}>
-              {verify.status === 'valid'
-                ? t('inspector.signatureValidDetail')
-                : t('inspector.verificationFailedDetail')}
-            </span>
-          )}
-        </div>
-      )}
+      {verify && <SignatureVerification verify={verify} />}
       {record.raw !== undefined && (
         <details>
           <summary className="cursor-pointer text-sm font-medium text-[color:var(--astra-ink)]">{t('inspector.rawRecordJson')}</summary>
@@ -302,4 +284,25 @@ function InspectorBody({
       )}
     </div>
   )
+}
+
+function SignatureVerification({ verify }: { verify: NonNullable<RequestInspectorProps['verify']> }) {
+  const { t } = useTranslation()
+  return <div className="flex flex-wrap items-center gap-3 text-sm">
+    <button
+      type="button"
+      onClick={verify.onVerify}
+      disabled={!verify.onVerify || verify.verifying}
+      className="btn-secondary"
+    >
+      {verify.verifying ? t('inspector.verifying') : t('inspector.verifySignature')}
+    </button>
+    {verify.status !== 'unverified' && (
+      <span className={verify.status === 'valid' ? 'text-[color:var(--astra-success)]' : 'text-[color:var(--astra-danger)]'}>
+        {verify.status === 'valid'
+          ? t('inspector.signatureValidDetail')
+          : t('inspector.verificationFailedDetail')}
+      </span>
+    )}
+  </div>
 }

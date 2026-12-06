@@ -76,11 +76,16 @@ const harness = `
   import { createRoot } from 'react-dom/client'
   import { ChunkErrorBoundary } from '../components/ChunkErrorBoundary'
   import { RequestExplorerPage } from './RequestExplorerPage'
+  import { RequestInspector } from '../components/astra/RequestInspector'
   import '../i18n/index'
   const BrokenPage = lazy(() => Promise.reject(new Error('stale chunk')))
-  createRoot(document.body.appendChild(document.createElement('main'))).render(
-    location.hash === '#stale' ? <ChunkErrorBoundary><Suspense><BrokenPage /></Suspense></ChunkErrorBoundary> : <RequestExplorerPage />
-  )`
+  const root = createRoot(document.body.appendChild(document.createElement('main')))
+  if (location.hash === '#signature') {
+    window.renderSignature = (status, verifying, enabled) => root.render(
+      <RequestInspector record={{ id: 'signature-row' }} verify={{ status, verifying, onVerify: enabled ? () => { window.verifyCalls++ } : undefined }} />)
+    window.verifyCalls = 0
+    window.renderSignature('unverified', false, false)
+  } else root.render(location.hash === '#stale' ? <ChunkErrorBoundary><Suspense><BrokenPage /></Suspense></ChunkErrorBoundary> : <RequestExplorerPage />)`
 
 async function bundleHarness(): Promise<string> {
   const entryId = fileURLToPath(new URL('./requestInspector.harness.tsx', import.meta.url))
@@ -178,6 +183,32 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     browser = await chromium.launch({ chromiumSandbox: true })
   })
   after(async () => { await browser?.close() })
+
+  test('signature action preserves disabled, pending and result states', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await page.route(`${origin}/`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Inspector</title>' }))
+    await page.goto(`${origin}/#signature`)
+    await page.addScriptTag({ content: script })
+    const button = page.getByRole('button', { name: 'Verify signature' })
+    await expect(button).toBeDisabled()
+    await expect(page.getByText(/Signature verified|Verification failed/)).toHaveCount(0)
+    const render = (status: string, verifying: boolean, enabled: boolean) => page.evaluate(args => {
+      (window as unknown as { renderSignature: (...args: [string, boolean, boolean]) => void }).renderSignature(...args)
+    }, [status, verifying, enabled] as [string, boolean, boolean])
+    await render('unverified', false, true)
+    await expect(button).toBeEnabled()
+    await button.click()
+    assert.equal(await page.evaluate(() => (window as unknown as { verifyCalls: number }).verifyCalls), 1)
+    await render('unverified', true, true)
+    await expect(page.getByRole('button', { name: 'Verifying…' })).toBeDisabled()
+    await expect(page.getByText(/Signature verified|Verification failed/)).toHaveCount(0)
+    await render('valid', false, true)
+    await expect(page.getByText('Signature verified — the recorded claim is intact (this does not prove physical inference location).')).toBeVisible()
+    await render('invalid', false, true)
+    await expect(page.getByText('Verification failed — do not trust this attestation.')).toBeVisible()
+    await expect(page.getByText(/Signature verified/)).toHaveCount(0)
+  })
 
   test('late sibling and organization decisions and details cannot replace the current selection', { timeout: 15000 }, async t => {
     const page = await browser.newPage()
@@ -392,8 +423,9 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     })
     await openInspector(page)
     const dialog = page.getByRole('dialog')
-    await expect(dialog).toContainText('18446744073709551615')
-    await expect(dialog).not.toContainText('18446744073709552000')
+    const raw = dialog.locator('details').filter({ hasText: 'Raw record JSON' }).locator('pre')
+    await expect(raw).toContainText('18446744073709551615')
+    await expect(raw).not.toContainText('18446744073709552000')
     const exchange = page.getByTestId('request-exchange')
     await exchange.getByRole('button').click()
     await expect(exchange.getByTestId('upstream-request-body')).toHaveText('[18446744073709551615,-9223372036854775808]')
@@ -401,6 +433,32 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await exchange.getByRole('button', { name: 'Close' }).click()
     await expect(exchange.locator('dl')).toHaveCount(0)
     assert.deepEqual(await page.evaluate(() => [localStorage, sessionStorage].map(s => JSON.stringify(s)).filter(s => s.includes('18446744073709551615'))), [])
+  })
+
+  test('question uses the final user turn or the exact captured fallback', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const cases = [
+      { raw: '{"messages":[{"role":"user","content":"old"},{"role":"assistant","content":"answer"},{"role":"user","content":"final"}]}', expected: 'final' },
+      { raw: '{"messages":[{"role":"user","content":"stale"},{"role":"user","content":[{"type":"image"}]}]}', expected: '{"messages":[{"role":"user","content":"stale"},{"role":"user","content":[{"type":"image"}]}]}' },
+      { raw: '{"n":18446744073709551615', expected: '{"n":18446744073709551615' },
+      { raw: '{ "n": 18446744073709551615 }', expected: '{ "n": 18446744073709551615 }' },
+      { raw: '', expected: '—' },
+    ]
+    await prepareInspector(page, true)
+    await allowCsrf(page)
+    await page.route(GRANT_URL, route => route.fulfill(grantIssued(TOKEN)))
+    let raw = ''
+    await page.route(SCOPED_URL, route => route.fulfill({ json: { ...detail, upstream_request: raw } }))
+    await openInspector(page)
+    const exchange = page.getByTestId('request-exchange')
+    for (const entry of cases) {
+      raw = entry.raw
+      await exchange.getByRole('button').click()
+      await expect(exchange.locator('dd').nth(1)).toHaveText(entry.expected)
+      await expect(exchange.getByTestId('upstream-request-body')).toHaveText(entry.raw)
+      await exchange.getByRole('button', { name: 'Close' }).click()
+    }
   })
 
   test('detail fields prefer recorded invocations and privacy hides content but keeps answer status', async t => {
