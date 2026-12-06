@@ -208,6 +208,31 @@ func (s *Store) ListDimensionalMeters(ctx context.Context, orgID string) ([]Dime
 	return meters, nil
 }
 
+// Both page and count must see the same snapshot, including for empty pages.
+func (s *Store) withDimensionalReadSnapshot(ctx context.Context, orgID string, fn func(auditTx) error) error {
+	if s.db == nil {
+		return fmt.Errorf("database not available")
+	}
+	tx, err := s.db.BeginAuditTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin dimensional read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
+		return fmt.Errorf("set dimensional read isolation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_org', $1, true)", orgID); err != nil {
+		return fmt.Errorf("set dimensional read org: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit dimensional read tx: %w", err)
+	}
+	return nil
+}
+
 // DimensionalIngestResult reports what one observation delivery did:
 // received rows, fresh admissions and replays the identity arbiter
 // deduplicated. A conflicting replay fails the whole delivery and returns
@@ -371,7 +396,7 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 	q.PageFilter = NewPageFilter(q.Page, q.PageSize)
 	var components []dimensions.Component
 	var total int64
-	err := s.withPolicyTx(ctx, orgID, func(tx auditTx) error {
+	err := s.withDimensionalReadSnapshot(ctx, orgID, func(tx auditTx) error {
 		where, args := dimensionalWindowWhere(orgID, q)
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`+where, args...).Scan(&total); err != nil {
 			return fmt.Errorf("count dimensional components: %w", err)
