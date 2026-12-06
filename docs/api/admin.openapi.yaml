@@ -1289,8 +1289,8 @@ paths:
             grant stays consumed (no refund, no re-serve). The trailer is
             best-effort: timeout, proxy behavior, or connection loss can make it
             absent, so its absence proves neither a complete export nor an
-            unspent grant. Every handler-level grant decision, allowed or
-            denied, is journalled.
+            unspent grant. The handler records export decisions through the
+            shared audit path; early input errors may have no decision record.
           content:
             application/x-ndjson:
               schema: { type: string, description: One JSON object per line; a streamed response may end with a partial final line }
@@ -1303,7 +1303,7 @@ paths:
                 the client from receiving it. Absence does not prove that the
                 export completed or that a grant remains unspent. One of:
                 row_limit (the store walk exceeded the 1000-row cap mid-stream),
-                byte_limit (emitted bytes exceeded the 10 MiB cap),
+                byte_limit (the next encoded line would exceed the 10 MiB cap),
                 write_error (the client transport failed; usually undeliverable),
                 store_error (the store walk failed mid-stream, or a row
                 could not be encoded in its documented wire shape),
@@ -1328,13 +1328,14 @@ paths:
             ambiguous, so neither this 403 nor the absence of an HTTP 200 proves
             the grant unspent. After earlier route and policy gates, a committed
             replay answers the same generic 403 as an unknown grant, without
-            payload bytes. Every handler-level denial is journalled.
+            payload bytes. Decisions reaching the export audit path are
+            recorded through the shared journal path.
         "413":
           description: >
             Pre-stream row-cap rejection: the pre-flight count exceeds 1000
             rows. No JSONL response has begun and a payload grant is NOT
             consumed. The mid-stream byte cap is never a 413 — it ends the
-            committed 200 stream with the X-Export-Error: byte_limit trailer.
+            committed 200 stream, with a best-effort X-Export-Error: byte_limit trailer.
         "404":
           description: >
             For a grant redemption, the bound row is absent or no longer
@@ -1408,9 +1409,9 @@ paths:
         grant is single-use across BOTH redemption surfaces (this detail
         endpoint and the request export stream): whichever redeems first
         burns it for both, and a replay gets the same generic 403 as an
-        unknown grant. Every grant-relevant decision, allowed or denied, is
-        journalled (identifiers and content flags only — never the token and
-        never payload content).
+        unknown grant after earlier route and policy gates. Decisions reaching
+        the detail audit path use identifiers and content flags, never the
+        token or payload content; early input errors may have no decision record.
         A grant carrier sent empty (a blank `payload_grant` value or a blank
         `X-Request-Payload-Grant` header with no usable grant in the other
         carrier), a query that cannot be decoded, a grant presented in both
@@ -1465,8 +1466,8 @@ paths:
             back to a metadata-only read. Definite failures before commit leave
             the grant unspent; a lost commit acknowledgement can make the
             outcome ambiguous, so this 403 does not prove the grant is unused.
-            No denial returns payload bytes. Every handler-level denial is
-            journalled.
+            No denial returns payload bytes. Decisions reaching the detail
+            audit path are recorded through the shared journal path.
           headers:
             Cache-Control: { description: "Always no-store; no cache may store any answer of this endpoint", schema: { type: string, enum: [no-store] } }
         "404":
@@ -1504,18 +1505,22 @@ paths:
         bearer grant bound to one (org, request, scope).
         The grant is redeemable on exactly ONE surface overall — the request
         export stream or the request detail endpoint; whichever redeems first
-        burns it for both. Redemption is fail-closed: handler-level grant
-        denials before consume (400/403/404/413/500/503, including store errors
-        and the export row cap) leave the grant unconsumed and are journalled; a
-        grant is
-        consumed only when the consume and mandatory
+        burns it for both. Redemption is fail-closed: denials before consume
+        leave the grant unconsumed. Early input errors, including malformed
+        carriers, filters, scope or row selectors, may have no grant decision
+        record; a bound row_key mismatch reaches the detail denial audit path.
+        These decision records use the shared journal path, distinct from the
+        mandatory transactional grant_used audit. A grant is consumed only when
+        the consume and mandatory
         request_payload.grant_used audit insert commit together in one
         transaction immediately before a 200 response is committed. A definite
         rollback leaves the grant unspent. If commit acknowledgement is lost to
         timeout or transport failure, the outcome is ambiguous: a non-200
         response does not prove that the grant is unused. A committed grant is
-        never restored or refunded; a committed replay gets the generic 403 on
-        both redemption surfaces and never discloses payload bytes. Router
+        never restored or refunded; a committed replay that reaches grant
+        lookup gets the generic 403 on both redemption surfaces and never
+        discloses payload bytes. Earlier route, input and policy gates may
+        answer first. Router
         middleware marks this exact POST route `Cache-Control: no-store` before
         session, CSRF, or root-role handlers can answer; the 201 body is the
         bearer token.
@@ -1525,13 +1530,32 @@ paths:
           application/json:
             schema:
               type: object
+              description: >
+                Known fields are decoded before action dispatch; list and revoke
+                ignore unrelated field values after decoding. JSON null for a
+                field decodes to its zero value. Unknown fields are ignored.
               properties:
-                action: { type: string, enum: [issue, list, revoke], default: issue }
-                payload_grant: { type: string, description: Required for action revoke }
-                org_id: { type: string }
-                request_id: { type: string }
-                ttl_seconds: { type: integer, minimum: 1, maximum: 900 }
-                scope: { type: string, enum: [payload.read, payload.read_originals], default: payload.read }
+                action: { type: string, nullable: true, description: Omitted, null or empty defaults to issue }
+                payload_grant: { type: string, nullable: true }
+                org_id: { type: string, nullable: true }
+                request_id: { type: string, nullable: true }
+                ttl_seconds: { type: integer, nullable: true }
+                scope: { type: string, nullable: true }
+              oneOf:
+                - required: [org_id, request_id, ttl_seconds]
+                  properties:
+                    action: { type: string, nullable: true, enum: [null, '', issue] }
+                    org_id: { type: string, minLength: 1 }
+                    request_id: { type: string, minLength: 1 }
+                    ttl_seconds: { type: integer, minimum: 1, maximum: 900 }
+                    scope: { type: string, nullable: true, enum: [null, '', payload.read, payload.read_originals], default: payload.read }
+                - required: [action]
+                  properties:
+                    action: { type: string, enum: [list] }
+                - required: [action, payload_grant]
+                  properties:
+                    action: { type: string, enum: [revoke] }
+                    payload_grant: { type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$' }
       responses:
         "200":
           description: Grant metadata list for action list; the bearer token is not included.
