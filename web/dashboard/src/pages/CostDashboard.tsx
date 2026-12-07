@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useGlobalScope } from '../hooks/useGlobalScope'
 import { BarChart, LineChart } from '../components/LazyCharts'
-import { ScopeBar } from '../components/ScopeBar'
+import { readScopeFromURL, ScopeBar } from '../components/ScopeBar'
 import { ChartCard } from '../components/astra/ChartCard'
 import { PageHeader } from '../components/astra/PageHeader'
 import { MetricStrip } from '../components/astra/MetricStrip'
@@ -43,14 +44,14 @@ function costPricingCoverage(
 
 export default function CostDashboard() {
   const { t } = useTranslation()
-  // Scope (org + provider) from the shared ScopeBar; URL-synced.
-  const [scope, setScope] = useState<{ orgId: string; provider: string }>({ orgId: '', provider: '' })
+  const globalScope = useGlobalScope()
+  const [provider, setProvider] = useState(() => readScopeFromURL().provider)
   const [days, setDays] = useState(30)
-  const orgId = scope.orgId
+  const orgId = globalScope.org
   const { currency, timezone } = useOrgPresentation(orgId || undefined)
   // The scoped read lifecycle (generation/abort/applied guards,
   // screen states) lives in useScopedQuery via the domain hook.
-  const { report, loading, error, state, load } = useCostReport(orgId, scope.provider, days)
+  const { report, loading, error, state, load } = useCostReport(orgId, provider, days)
 
 
   return (
@@ -66,10 +67,10 @@ export default function CostDashboard() {
           org_id + provider (+ days from the window select below;
           cost_handlers.go CostAnalyticsHandler). */}
       <ScopeBar
-        orgId={scope.orgId}
-        provider={scope.provider}
+        orgId={orgId}
+        provider={provider}
         loading={loading}
-        onChange={setScope}
+        onChange={next => { globalScope.setOrg(next.orgId); setProvider(next.provider) }}
         fields={['org', 'provider']}
       />
 
@@ -138,7 +139,7 @@ export default function CostDashboard() {
                   : t('cost.sourceRequestsScope', {
                     requests: report.request_count,
                     org: orgId,
-                    provider: scope.provider || t('overview.allProviders'),
+                    provider: provider || t('overview.allProviders'),
                   }),
               },
               {
@@ -291,4 +292,3 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
     />
   )
 }
-

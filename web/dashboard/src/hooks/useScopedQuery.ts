@@ -67,6 +67,8 @@ export interface ScopedQueryApi<T> {
   refreshStale: boolean
   /** The last screen-replacing failure message ('' when none). */
   error: string
+  /** The applied-scope identity for the last screen-replacing failure. */
+  errorKey: string | null
   /** Epoch ms of the last SUCCESSFUL load (freshness clock). */
   asOf: number | null
   /** The key the shown data was fetched under (applied vs draft scope). */
@@ -83,6 +85,7 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
   const [refreshing, setRefreshing] = useState(false)
   const [refreshStale, setRefreshStale] = useState(false)
   const [error, setError] = useState('')
+  const [errorKey, setErrorKey] = useState<string | null>(null)
   const [asOf, setAsOf] = useState<number | null>(null)
   const [appliedKey, setAppliedKey] = useState<string | null>(null)
 
@@ -119,7 +122,7 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
     // last good data — it sets the honest stale marker instead
     // (asyncScope: this load captured the current generation; a superseded
     // completion is discarded below).
-    if (!isRefresh) { setError(''); setRefreshStale(false) }
+    if (!isRefresh) { setError(''); setErrorKey(null); setRefreshStale(false) }
     void (async () => {
       try {
         const result = await fetcher(ac.signal)
@@ -132,11 +135,15 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
         // A SUCCESSFUL refresh is also the recovery path — a revived
         // connection clears the earlier load error together with the data.
         setError('')
+        setErrorKey(null)
       } catch (e: unknown) {
         if (seq.current !== run) return
         if (e instanceof ApiError && e.status === 0) return // aborted (unmount/newer load)
         if (isRefresh) setRefreshStale(true)
-        else setError(e instanceof Error ? e.message : String(e))
+        else {
+          setError(e instanceof Error ? e.message : String(e))
+          setErrorKey(key)
+        }
       } finally {
         if (seq.current === run) { setLoading(false); setRefreshing(false) }
       }
@@ -152,5 +159,5 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
     return () => { inFlight.current?.abort() }
   }, [load])
 
-  return { data, loading, refreshing, refreshStale, error, asOf, appliedKey, load }
+  return { data, loading, refreshing, refreshStale, error, errorKey, asOf, appliedKey, load }
 }
