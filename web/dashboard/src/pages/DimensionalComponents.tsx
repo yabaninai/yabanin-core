@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { fetchDimensionalComponents, hasNextDimensionalPage } from '../api/dimensions'
+import { fetchDimensionalComponents, hasNextDimensionalPage, type DimensionalPage } from '../api/dimensions'
 import { ApiError } from '../api/transport'
 import { StateNotice } from '../components/astra/StateNotice'
 import { useScopedQuery } from '../hooks/useScopedQuery'
@@ -35,22 +35,32 @@ export function DimensionalComponents({ orgId }: { orgId: string }) {
     </form>
     {q.loading && <StateNotice state="loading" message={t('dimensional.loading')} />}
     {q.error && <StateNotice state="error" message={q.error} action={{ label: t('common.retry'), onClick: () => q.load() }} />}
-    {data && <>
-      <p>{t('dimensional.scope', { org: data.org_id, tenant: data.tenant_id, request: data.request_id || t('dimensional.allRequests') })}</p>
-      {data.components.length === 0 ? <StateNotice state="empty" message={data.total === 0 ? t('dimensional.empty') : t('dimensional.emptyPage', { total: data.total })} /> : <>
-        <p>{t('dimensional.page', { page })}</p>
-        <div className="overflow-x-auto"><table className="w-full text-sm">
-          <caption className="sr-only">{t('dimensional.title')}</caption>
-          <thead><tr><th scope="col">{t('dimensional.request')}</th><th scope="col">{t('dimensional.meter')}</th><th scope="col">{t('dimensional.value')}</th><th scope="col">{t('dimensional.unit')}</th><th scope="col">{t('dimensional.precision')}</th></tr></thead>
-          <tbody>{data.components.map(row => <tr key={JSON.stringify([row.event_id, row.component_id])}>
-            <td>{row.request_id}</td><td>{row.meter}</td><td>{row.quantity ?? t('common.unknown')}</td><td>{row.unit}</td><td>{row.precision}</td>
-          </tr>)}</tbody>
-        </table></div>
-      </>}
-      <div className="flex gap-3">
-        <button type="button" className="btn-secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>{t('dimensional.previous')}</button>
-        <button type="button" className="btn-secondary" disabled={!hasNextDimensionalPage(data.total, page)} onClick={() => setPage(page + 1)}>{t('dimensional.next')}</button>
-      </div>
-    </>}
+    {data && <DimensionalComponentsResult data={data} page={page} onPageChange={setPage} />}
   </section>
+}
+
+export function DimensionalComponentsResult({ data, page, onPageChange }: {
+  data: DimensionalPage
+  page: number
+  onPageChange: (page: number) => void
+}) {
+  const { t } = useTranslation()
+
+  return <>
+    <p>{t('dimensional.scope', { org: data.org_id, tenant: data.tenant_id, request: data.request_id || t('dimensional.allRequests') })}</p>
+    {data.components.length === 0 ? <StateNotice state="empty" message={data.total === 0 ? t('dimensional.empty') : t('dimensional.emptyPage', { total: data.total })} /> : <>
+      <p>{t('dimensional.page', { page })}</p>
+      <div className="overflow-x-auto"><table className="w-full text-sm">
+        <caption className="sr-only">{t('dimensional.title')}</caption>
+        <thead><tr><th scope="col">{t('dimensional.request')}</th><th scope="col">{t('dimensional.meter')}</th><th scope="col">{t('dimensional.value')}</th><th scope="col">{t('dimensional.unit')}</th><th scope="col">{t('dimensional.precision')}</th></tr></thead>
+        <tbody>{data.components.map(row => <tr key={JSON.stringify([row.event_id, row.component_id])}>
+          <td>{row.request_id}</td><td>{row.meter}</td><td>{row.quantity ?? t('common.unknown')}</td><td>{row.unit}</td><td>{row.precision}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </>}
+    <div className="flex gap-3">
+      <button type="button" className="btn-secondary" disabled={page === 1} onClick={() => onPageChange(page - 1)}>{t('dimensional.previous')}</button>
+      <button type="button" className="btn-secondary" disabled={!hasNextDimensionalPage(data.total, page)} onClick={() => onPageChange(page + 1)}>{t('dimensional.next')}</button>
+    </div>
+  </>
 }

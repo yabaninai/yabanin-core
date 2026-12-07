@@ -1,8 +1,65 @@
-import { afterEach, test } from 'node:test'
+import { afterEach, before, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createInstance } from 'i18next'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
+import type { ComponentType } from 'react'
 import { fetchCreditTransactions, fetchLowBalanceOrgs } from './credits.ts'
-import { fetchDimensionalComponents, hasNextDimensionalPage } from './dimensions.ts'
+import { fetchDimensionalComponents, hasNextDimensionalPage, type DimensionalPage } from './dimensions.ts'
 import { ApiError } from './transport.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const dashboardRoot = join(here, '..', '..')
+const dashboardRequire = createRequire(join(dashboardRoot, 'package.json'))
+let DimensionalComponentsResult: ComponentType<{
+  data: DimensionalPage
+  page: number
+  onPageChange: (page: number) => void
+}>
+
+before(async () => {
+  const esbuild = dashboardRequire('esbuild')
+  const result = await esbuild.build({
+    entryPoints: [join(here, '..', 'pages', 'DimensionalComponents.tsx')],
+    bundle: true,
+    packages: 'external',
+    format: 'esm',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+    logLevel: 'silent',
+  })
+  const dependencies = ['react', 'react-dom/server', 'react/jsx-runtime', 'react-i18next', 'i18next']
+  const moduleURLs = new Map(dependencies.map(dependency => [dependency, import.meta.resolve(dependency)]))
+  const code = result.outputFiles[0].text.replace(/from (["'])([^"']+)\1/g, (statement, _quote: string, dependency: string) => {
+    const url = moduleURLs.get(dependency)
+    return url ? `from ${JSON.stringify(url)}` : statement
+  })
+  const bundleURL = `data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`
+  ;({ DimensionalComponentsResult } = await import(bundleURL))
+})
+
+const renderI18n = createInstance()
+await renderI18n.use(initReactI18next).init({
+  lng: 'en',
+  resources: { en: { translation: {
+    dimensional: {
+      title: 'Dimensional observations', allRequests: 'All requests',
+      scope: 'Organization: {{org}} · Tenant: {{tenant}} · Request: {{request}}',
+      empty: 'No observations in this scope.',
+      emptyPage: 'This page has no observations, but {{total}} exist in this scope.',
+      page: 'Page {{page}}', request: 'Request', meter: 'Meter', value: 'Value', unit: 'Unit', precision: 'Precision',
+      previous: 'Previous page', next: 'Next page',
+    },
+    states: { noData: 'No data' },
+  } } },
+  interpolation: { escapeValue: false },
+  react: { useSuspense: false },
+})
 
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
@@ -93,6 +150,37 @@ test('dimensional pagination follows the snapshot total, including empty out-of-
   assert.equal(outOfRange.total, 51)
   assert.deepEqual(outOfRange.components, [])
   assert.equal(hasNextDimensionalPage(outOfRange.total, 3), false)
+})
+
+function renderDimensionalResult(total: number, page: number, components = [dimensionalRow]) {
+  const data = { org_id: dimensionalOrg, tenant_id: dimensionalOrg, total, components }
+  return renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data, page, onPageChange: () => {} }),
+  ))
+}
+
+test('rendered dimensional pagination distinguishes 50 from 51 and empty-page from scope-empty', () => {
+  const atFifty = renderDimensionalResult(50, 1)
+  assert.match(atFifty, /<button[^>]*disabled="">Previous page<\/button>/)
+  assert.match(atFifty, /<button[^>]*disabled="">Next page<\/button>/)
+
+  const atFiftyOne = renderDimensionalResult(51, 1)
+  assert.match(atFiftyOne, /<button[^>]*disabled="">Previous page<\/button>/)
+  assert.match(atFiftyOne, /<button[^>]*>Next page<\/button>/)
+  assert.doesNotMatch(atFiftyOne, /<button[^>]*disabled="">Next page<\/button>/)
+
+  const emptyLaterPage = renderDimensionalResult(51, 2, [])
+  assert.match(emptyLaterPage, /This page has no observations, but 51 exist in this scope\./)
+  assert.doesNotMatch(emptyLaterPage, /No observations in this scope\./)
+  assert.match(emptyLaterPage, /<button type="button" class="btn-secondary">Previous page<\/button>/)
+  assert.doesNotMatch(emptyLaterPage, /<button type="button" class="btn-secondary" disabled="">Previous page<\/button>/)
+  assert.match(emptyLaterPage, /<button[^>]*disabled="">Next page<\/button>/)
+
+  const emptyScope = renderDimensionalResult(0, 1, [])
+  assert.match(emptyScope, /No observations in this scope\./)
+  assert.doesNotMatch(emptyScope, /This page has no observations/)
+  assert.match(emptyScope, /<button[^>]*disabled="">Previous page<\/button>/)
+  assert.match(emptyScope, /<button[^>]*disabled="">Next page<\/button>/)
 })
 
 test('dimensional response accepts UUID spelling variants only for the selected organization', async () => {
