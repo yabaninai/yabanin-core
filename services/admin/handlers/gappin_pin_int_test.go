@@ -77,9 +77,10 @@ func gapPinSeedReal(t *testing.T) gapPinReal {
 	// not own it, so every payload disclosure below travels through the grant.
 	_, err := pool.Exec(ctx, `INSERT INTO request_logs
 		(org_id, home_region, model_requested, model_used, status_code, duration_ms,
-		 tokens_in, tokens_out, request_id, user_id, response, upstream_request, upstream_response, created_at)
+		 tokens_in, tokens_out, request_id, user_id, response, upstream_url, upstream_request, upstream_response, created_at)
 		VALUES ($1::uuid, 'sg', 'gpt-4o-mini', 'gpt-4o-mini', 200, 5, 1, 1, $2, $3::uuid,
 		 '{"choices":[{"message":{"content":"payload-secret"}}]}',
+		 'https://originals-canary.example.test/v1',
 		 '{"messages":[{"content":"original-secret"}]}',
 		 '{"id":"up-original"}', now())`,
 		g.orgID, g.reqID, g.ownerID)
@@ -211,7 +212,7 @@ func TestGapPinOriginalsDetailGrantRetentionAndConsumeOnRealStore(t *testing.T) 
 	}
 	require.NoError(t, json.Unmarshal(disclosed.Body.Bytes(), &body))
 	require.JSONEq(t, `{"choices":[{"message":{"content":"payload-secret"}}]}`, string(body.Response))
-	require.Equal(t, "https://canary.example/v1", body.UpstreamURL)
+	require.Equal(t, "https://originals-canary.example.test/v1", body.UpstreamURL)
 	require.JSONEq(t, `{"messages":[{"content":"original-secret"}]}`, string(body.UpstreamRequest))
 	require.JSONEq(t, `{"id":"up-original"}`, string(body.UpstreamResponse))
 
@@ -227,8 +228,20 @@ func TestGapPinOriginalsDetailGrantRetentionAndConsumeOnRealStore(t *testing.T) 
 
 	replay := detail()
 	require.Equal(t, http.StatusForbidden, replay.Code, replay.Body.String())
+	require.Equal(t, "{\"error\":\"request payload grant is invalid or unavailable\"}\n", replay.Body.String(),
+		"a replay must receive the exact generic denial")
 	require.NotContains(t, replay.Body.String(), "payload-secret")
 	require.NotContains(t, replay.Body.String(), "original-secret")
+	require.NotContains(t, replay.Body.String(), "up-original")
+	require.NotContains(t, replay.Body.String(), "originals-canary.example.test")
+	require.NoError(t, g.pool.QueryRow(ctx,
+		`SELECT count(*) FROM request_payload_grants WHERE token_hash=$1 AND consumed_at IS NOT NULL`,
+		hash[:]).Scan(&consumed))
+	require.Equal(t, 1, consumed, "replay must not alter durable grant consumption")
+	require.NoError(t, g.pool.QueryRow(ctx,
+		`SELECT count(*) FROM admin_audit_logs WHERE action='request_payload.grant_used' AND resource=$1`,
+		"request:"+g.reqID).Scan(&uses))
+	require.Equal(t, 1, uses, "replay must not append another durable use audit")
 }
 
 // GAP-A2: concurrent redemption ×2 of ONE durable grant on the REAL database.
