@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ---------------------------------------------------------------------------
@@ -74,12 +76,15 @@ func (s *Store) UpdateOrgSpendAlertSettings(ctx context.Context, orgID string, t
 	if s.db == nil {
 		return fmt.Errorf("database not available")
 	}
-	_, err := s.db.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`UPDATE organizations SET spend_alert_threshold_usd = $2, spend_alert_webhook_url = $3 WHERE id = $1`,
 		orgID, threshold, webhookURL,
 	)
 	if err != nil {
 		return fmt.Errorf("update org spend alert settings: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("organization not found: %s: %w: %w", orgID, ErrNotFound, pgx.ErrNoRows)
 	}
 	return nil
 }

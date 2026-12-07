@@ -2134,12 +2134,33 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses: { "200": { description: Settings } }
     patch:
-      summary: Update the org spend alert settings
+      summary: Replace both org spend alert settings
       operationId: updateOrgSpendAlertSettings
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Settings updated } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [threshold_usd, webhook_url]
+              properties:
+                threshold_usd:
+                  type: number
+                  nullable: true
+                  minimum: 0.005
+                  maximum: 9999999999.99
+                  description: Null disables alerts. Values from 0.005 through the maximum are rounded to cents using PostgreSQL numeric rounding; smaller values that round to zero and values above the maximum are rejected.
+                webhook_url:
+                  type: string
+                  nullable: true
+                  description: Null clears the webhook URL.
+      responses:
+        "200": { description: Settings updated }
+        "400": { description: Missing or invalid threshold_usd or webhook_url }
+        "404": { description: Organization not found }
   /api/organizations/{id}/tool-calls:
     get:
       summary: Tool-call aggregate report for the org

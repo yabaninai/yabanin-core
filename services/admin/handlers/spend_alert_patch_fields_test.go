@@ -1,0 +1,93 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/stretchr/testify/require"
+)
+
+type spendAlertPatchStore struct {
+	StoreInterface
+	updateErr error
+	calls     int
+	threshold *float64
+	webhook   *string
+}
+
+func (s *spendAlertPatchStore) UpdateOrgSpendAlertSettings(_ context.Context, _ string, threshold *float64, webhook *string) error {
+	s.calls++
+	s.threshold = threshold
+	s.webhook = webhook
+	return s.updateErr
+}
+
+func (s *spendAlertPatchStore) InsertAuditLog(context.Context, string, string, string, string, string, string, string) error {
+	return nil
+}
+
+func TestUpdateOrgSpendAlertSettingsPatchFields(t *testing.T) {
+	tests := []struct {
+		name          string
+		body          string
+		storeErr      error
+		wantStatus    int
+		wantCalls     int
+		wantThreshold *float64
+		wantWebhook   *string
+		wantError     string
+	}{
+		{name: "threshold missing", body: `{"webhook_url":"https://example.test/hook"}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd", wantCalls: 0},
+		{name: "webhook missing", body: `{"threshold_usd":5}`, wantStatus: http.StatusBadRequest, wantError: "webhook_url", wantCalls: 0},
+		{name: "threshold null and webhook cleared", body: `{"threshold_usd":null,"webhook_url":null}`, wantStatus: http.StatusOK, wantCalls: 1},
+		{name: "set full pair", body: `{"threshold_usd":5,"webhook_url":"https://example.test/hook"}`, wantStatus: http.StatusOK, wantCalls: 1, wantThreshold: floatPointer(5), wantWebhook: stringPointer("https://example.test/hook")},
+		{name: "below half cent rounds to zero and is refused", body: `{"threshold_usd":0.004,"webhook_url":null}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd must be at least 0.005 and no greater than 9999999999.99, or null to disable", wantCalls: 0},
+		{name: "just below half cent is refused", body: `{"threshold_usd":0.004999999999999999,"webhook_url":null}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd", wantCalls: 0},
+		{name: "half cent rounds away from zero", body: `{"threshold_usd":0.005,"webhook_url":null}`, wantStatus: http.StatusOK, wantCalls: 1, wantThreshold: floatPointer(0.01)},
+		{name: "just below cent half rounds down", body: `{"threshold_usd":0.014999999999999999,"webhook_url":null}`, wantStatus: http.StatusOK, wantCalls: 1, wantThreshold: floatPointer(0.01)},
+		{name: "maximum precision boundary", body: `{"threshold_usd":9999999999.99,"webhook_url":null}`, wantStatus: http.StatusOK, wantCalls: 1, wantThreshold: floatPointer(9999999999.99)},
+		{name: "valid just below maximum rounds to maximum", body: `{"threshold_usd":9999999999.986,"webhook_url":null}`, wantStatus: http.StatusOK, wantCalls: 1, wantThreshold: floatPointer(9999999999.99)},
+		{name: "just above maximum rejected before rounding", body: `{"threshold_usd":9999999999.995,"webhook_url":null}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd", wantCalls: 0},
+		{name: "above database limit", body: `{"threshold_usd":1e12,"webhook_url":"https://example.test/hook"}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd", wantCalls: 0},
+		{name: "unreasonable exponent rejected", body: `{"threshold_usd":1e999999999999999999,"webhook_url":null}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd", wantCalls: 0},
+		{name: "non-positive", body: `{"threshold_usd":0,"webhook_url":null}`, wantStatus: http.StatusBadRequest, wantError: "threshold_usd", wantCalls: 0},
+		{name: "wrong webhook type", body: `{"threshold_usd":5,"webhook_url":5}`, wantStatus: http.StatusBadRequest, wantError: "webhook_url", wantCalls: 0},
+		{name: "wrapped pgx no rows", body: `{"threshold_usd":5,"webhook_url":null}`, storeErr: errors.Join(errors.New("update failed"), pgx.ErrNoRows), wantStatus: http.StatusNotFound, wantCalls: 1},
+		{name: "wrapped store not found", body: `{"threshold_usd":5,"webhook_url":null}`, storeErr: errors.Join(errors.New("update failed"), adminstore.ErrNotFound), wantStatus: http.StatusNotFound, wantCalls: 1},
+		{name: "other store failure", body: `{"threshold_usd":5,"webhook_url":null}`, storeErr: errors.New("database unavailable"), wantStatus: http.StatusInternalServerError, wantCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &spendAlertPatchStore{updateErr: tt.storeErr}
+			h := &AdminHandlers{store: store}
+			req := httptest.NewRequest(http.MethodPatch, "/api/organizations/org-1/spend-alert", strings.NewReader(tt.body))
+			routeCtx := chi.NewRouteContext()
+			routeCtx.URLParams.Add("id", "org-1")
+			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx))
+			rw := httptest.NewRecorder()
+
+			h.UpdateOrgSpendAlertSettings()(rw, req)
+
+			require.Equal(t, tt.wantStatus, rw.Code)
+			require.Equal(t, tt.wantCalls, store.calls)
+			if tt.wantError != "" {
+				require.Contains(t, rw.Body.String(), tt.wantError)
+			}
+			if tt.wantStatus == http.StatusOK {
+				require.Equal(t, tt.wantThreshold, store.threshold)
+				require.Equal(t, tt.wantWebhook, store.webhook)
+			}
+		})
+	}
+}
+
+func floatPointer(value float64) *float64 { return &value }
+
+func stringPointer(value string) *string { return &value }
