@@ -11,13 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminstore"
-	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/reireirei/yabanin/services/admin/handlers"
 	"github.com/stretchr/testify/require"
 )
 
 func TestModelChainSelfTarget_AuthenticatedHTTPAndSQLState_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := modelChainJobPool(t)
 	run := fmt.Sprintf("%d", time.Now().UnixNano())
 	store := newR067IntStore(t, pool, nil)
 	env := newR067IntRouter(t, store, handlers.OrgCredentialHandlerOptions{}, nil)
