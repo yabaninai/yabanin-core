@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reireirei/yabanin/pkg/auditlog"
@@ -139,6 +140,24 @@ func spendAlertWebhookChanged(before, after *string) bool {
 	return *before != *after
 }
 
+// Check the complete reason before truncation, so a URL cannot be cut in two.
+func spendAlertAuditReason(reason string, before, after *string) string {
+	reason = strings.TrimSpace(reason)
+	for _, url := range []*string{before, after} {
+		if url != nil && *url != "" && strings.Contains(reason, *url) {
+			return "[REDACTED]"
+		}
+	}
+	for offset, count := 0, 0; offset < len(reason); count++ {
+		if count == 512 {
+			return reason[:offset]
+		}
+		_, size := utf8.DecodeRuneInString(reason[offset:])
+		offset += size
+	}
+	return reason
+}
+
 func appendSpendAlertAudit(ctx context.Context, tx auditTx, rec AuditLogEntryRecord, before, after OrgSpendAlertSettings) error {
 	beforeJSON, err := spendAlertAuditSnapshot(before)
 	if err != nil {
@@ -148,11 +167,7 @@ func appendSpendAlertAudit(ctx context.Context, tx auditTx, rec AuditLogEntryRec
 	if err != nil {
 		return err
 	}
-	for _, url := range []*string{before.WebhookURL, after.WebhookURL} {
-		if url != nil && *url != "" {
-			rec.Reason = strings.ReplaceAll(rec.Reason, *url, "[REDACTED]")
-		}
-	}
+	rec.Reason = spendAlertAuditReason(rec.Reason, before.WebhookURL, after.WebhookURL)
 	rec.Details += fmt.Sprintf(" webhook_changed=%t", spendAlertWebhookChanged(before.WebhookURL, after.WebhookURL))
 	return auditlog.AppendInTx(ctx, pgxAppendTx{tx}, auditlog.Entry{
 		ID: rec.ID, Action: rec.Action, Resource: rec.Resource, Details: rec.Details,

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,6 +51,39 @@ func TestSpendAlertAuditRecordUsesHeaderAndActor(t *testing.T) {
 	require.Equal(t, "operator@example.test", store.record.AdminName)
 	require.Equal(t, "maintenance", store.record.Reason)
 	require.Empty(t, h.auditLogBuffer)
+}
+
+func TestPreviousSessionTelemetryOmitsMutationReason(t *testing.T) {
+	h := &AdminHandlers{logger: slog.New(slog.DiscardHandler)}
+	req := httptest.NewRequest(http.MethodPatch, "/", nil)
+	req.Header.Set("X-Audit-Reason", "ordinary maintenance")
+	h.auditPreviousSessionSecret(req, &adminauth.AdminSession{UserID: "operator-id", Email: "operator@example.test", IsRoot: true})
+	require.Len(t, h.auditLogBuffer, 1)
+	event := h.auditLogBuffer[0]
+	require.Equal(t, "admin_session_previous_secret", event.Action)
+	require.Equal(t, "session", event.Resource)
+	require.Equal(t, "session validated with previous signing secret", event.Details)
+	require.Equal(t, "operator-id", event.AdminID)
+	require.Equal(t, "operator@example.test", event.AdminName)
+	require.NotEmpty(t, event.ID)
+	require.False(t, event.Timestamp.IsZero())
+	require.Empty(t, event.Reason)
+	require.Equal(t, "ordinary maintenance", req.Header.Get("X-Audit-Reason"))
+}
+
+func TestSpendAlertForwardsCompleteReasonToTransaction(t *testing.T) {
+	store := &spendAlertPatchStore{}
+	h := &AdminHandlers{store: store}
+	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
+	reason := strings.Repeat("a", 512) + " ordinary trailing text"
+	req.Header.Set("X-Audit-Reason", "  "+reason+"  ")
+	route := chi.NewRouteContext()
+	route.URLParams.Add("id", "org-1")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
+	rw := httptest.NewRecorder()
+	h.UpdateOrgSpendAlertSettings()(rw, req)
+	require.Equal(t, http.StatusOK, rw.Code)
+	require.Equal(t, reason, store.record.Reason)
 }
 
 func TestSpendAlertRefusesStoreWithoutTransactionalAudit(t *testing.T) {

@@ -25,7 +25,23 @@ func TestSpendAlertReasonDoesNotPersistWebhook(t *testing.T) {
 	store := newForTest(db, newTestLogger(), nil)
 	rec := AuditLogEntryRecord{ID: "event-2", Action: "update", Resource: "org_spend_alert_settings", Reason: "remove " + url}
 	require.NoError(t, store.UpdateOrgSpendAlertSettingsAudited(context.Background(), "org-1", nil, nil, rec))
-	require.Equal(t, "remove [REDACTED]", tx.insertArgs[12])
+	require.Equal(t, "[REDACTED]", tx.insertArgs[12])
+}
+
+func TestSpendAlertReasonRedactsBeforeCap(t *testing.T) {
+	old, replacement := "sample-route", "sample-route-longer"
+	tests := []struct{ name, reason, want string }{
+		{"ordinary", "  planned maintenance  ", "planned maintenance"},
+		{"overlapping", "replace sample-route-longer", "[REDACTED]"},
+		{"crosses cap", strings.Repeat("a", 509) + replacement, "[REDACTED]"},
+		{"after cap", strings.Repeat("a", 520) + old, "[REDACTED]"},
+		{"unicode cap", strings.Repeat("界", 513), strings.Repeat("界", 512)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, spendAlertAuditReason(tc.reason, &old, &replacement))
+		})
+	}
 }
 
 func (r spendAlertTestRow) Scan(dst ...any) error {

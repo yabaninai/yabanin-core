@@ -64,7 +64,7 @@ func (h *AdminHandlers) UpdateOrgSpendAlertSettings() http.HandlerFunc {
 			ID: generateID(), Action: "update", Resource: "org_spend_alert_settings",
 			Details: "org=" + orgID, AdminID: adminIDFromContext(r), AdminName: adminNameFromContext(r),
 			IPAddress: clientip.Extract(r.RemoteAddr, r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Real-IP"), h.trustedProxies),
-			CreatedAt: time.Now().UTC(), Reason: auditReason(r),
+			CreatedAt: time.Now().UTC(), Reason: strings.TrimSpace(r.Header.Get(auditReasonHeader)),
 		}
 		if err := store.UpdateOrgSpendAlertSettingsAudited(r.Context(), orgID, threshold, webhookURL, record); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, adminstore.ErrNotFound) {
