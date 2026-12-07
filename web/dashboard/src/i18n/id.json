@@ -1006,7 +1006,7 @@
     "decisionShadow": "Temuan bayangan (tidak diterapkan): {{verdict}}",
     "decisionsFindingsInvalid": "Detail detektor tidak dapat dibaca (rekaman lama) — vonis di atas tetap berlaku.",
     "decisionsMore": "Lebih banyak evaluasi ada di log keputusan.",
-    "detailRequestUnknownTitle": "Permintaan tidak ditemukan di log",
+    "detailRequestUnknownTitle": "Tidak ada baris yang terlihat cocok dengan pilihan ini",
     "detailRequestUnknown": "Tidak ada baris log permintaan yang cocok dengan id ini di organisasi ini: sebelum log ada, dihapus karena retensi, atau id salah. Keputusan kebijakan di bawah adalah catatan terpisah dan mungkin masih menyimpan bukti.",
     "detailRequestFailedTitle": "Detail permintaan tidak tersedia",
     "detailRequestFailed": "Pemilihan permintaan ditolak atau detailnya tidak dapat dimuat. Keputusan kebijakan di bawah adalah catatan terpisah dan mungkin masih tersedia.",

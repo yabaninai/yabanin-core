@@ -26,6 +26,9 @@ const RETENTION_DISABLED = 'original payload retention is disabled'
 const AMBIGUOUS_COPY = 'The stored upstream request and response were not disclosed: this request id is shared by more than one stored row, so no single row can be disclosed. Any processed response already visible in the inspector is unaffected.'
 const RETENTION_COPY = 'The stored upstream request and response were not disclosed: original payload retention is disabled for this organization. Any processed response already visible in the inspector is unaffected.'
 const FAILED_COPY = 'Failed to load'
+const MISSING_ROW_TITLE = 'No visible row matches this selection'
+const DETAIL_UNAVAILABLE_TITLE = 'Request details unavailable'
+const DETAIL_UNAVAILABLE_COPY = 'The request selection was rejected or its details could not be loaded. Policy decisions below are a separate record and may still be available.'
 const META_READ = 'GET /api/organizations/A/requests/r1?row_key=17'
 const GRANT_ISSUE = 'POST /api/root/payload-grants'
 const GRANT_URL = '**/api/root/payload-grants'
@@ -309,7 +312,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await openInspector(page)
     const drawer = page.getByRole('dialog')
     const preview = page.getByTestId('inspector-policy-decisions')
-    await expect(drawer).toContainText('Request not found in the log')
+    await expect(drawer).toContainText(MISSING_ROW_TITLE)
     await expect(preview).toContainText('These evaluations match the request ID, not a specific request-log row.')
     await expect(preview).toContainText('Failed to load the policy decisions for this request.')
     await preview.getByRole('button', { name: 'Retry' }).click()
@@ -327,7 +330,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await expect(preview.getByTestId('inspector-decisions-open-log')).toHaveAttribute('href', '#policy-decisions?org=A&request=r1')
     assert.deepEqual(calls, Array(2).fill('GET /api/organizations/A/policy-decisions?page=1&page_size=50&entity=decisions&request_id=r1'))
     assert.deepEqual(detailCalls, [META_READ])
-    await expect(drawer).toContainText('Request not found in the log')
+    await expect(drawer).toContainText(MISSING_ROW_TITLE)
     await expect(drawer).not.toContainText('served answer')
     await expect(drawer.getByTestId('request-exchange')).toHaveCount(0)
   })
@@ -654,9 +657,7 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     })
   }
 
-  // The inspector renders typed fields directly: a 200 body that is not the
-  // row in its documented shape is the drawer's unknown-request notice, never
-  // a render that throws or a fact the server did not record.
+  // A malformed success is unavailable, not evidence that the selected row is missing.
   const OUTSIDE_THE_SHAPE = [
     { name: 'a null timestamp', row: { ...detail, created_at: null } },
     { name: 'a missing timestamp', row: { ...bareRow, created_at: undefined } },
@@ -666,18 +667,26 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     { name: 'a scalar body', row: 'row' },
   ]
   for (const outside of OUTSIDE_THE_SHAPE) {
-    test(`a detail answer outside its documented shape (${outside.name}) is the unknown-request notice, never a render`, async t => {
+    test(`a detail answer outside its documented shape (${outside.name}) is unavailable, never missing`, async t => {
       const page = await browser.newPage()
       t.after(() => page.close())
       const pageErrors: string[] = []
       page.on('pageerror', error => pageErrors.push(String(error)))
       await prepareInspector(page, true, outside.row)
+      await page.route('**/api/organizations/A/policy-decisions?*', route => route.fulfill({
+        json: decisionPage([decision('malformed-detail-independent-decision')]),
+      }))
       await openInspector(page)
       const drawer = page.getByRole('dialog')
-      await expect(drawer).toContainText('Request not found in the log')
+      await expect(drawer).toContainText(DETAIL_UNAVAILABLE_TITLE)
+      await expect(drawer).toContainText(DETAIL_UNAVAILABLE_COPY)
+      await expect(drawer).not.toContainText(MISSING_ROW_TITLE)
       await expect(drawer).not.toContainText('recorded-call')
       await expect(drawer).not.toContainText('served answer')
       await expect(drawer.getByTestId('request-exchange')).toHaveCount(0)
+      const preview = page.getByTestId('inspector-policy-decisions')
+      await expect(preview).toContainText('malformed-detail-independent-decision @v3')
+      await expect(preview.getByTestId('inspector-decision-row')).toHaveCount(1)
       assert.deepEqual(pageErrors, [], 'a malformed answer must not throw inside the page')
     })
   }

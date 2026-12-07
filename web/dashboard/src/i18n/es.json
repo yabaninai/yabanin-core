@@ -1018,7 +1018,7 @@
     "decisionShadow": "Hallazgo en sombra (no aplicado): {{verdict}}",
     "decisionsFindingsInvalid": "Detalle del detector ilegible (registro heredado) — el veredicto anterior sigue siendo válido.",
     "decisionsMore": "Existen más evaluaciones en el registro de decisiones.",
-    "detailRequestUnknownTitle": "Solicitud no encontrada en el registro",
+    "detailRequestUnknownTitle": "Ninguna fila visible coincide con esta selección",
     "detailRequestUnknown": "Ninguna fila del registro de solicitudes coincide con este id en esta organización: es anterior al registro, fue purgada por retención o el id es incorrecto. Las decisiones de política de abajo son un registro separado y aún pueden contener evidencia.",
     "detailRequestFailedTitle": "Detalles de la solicitud no disponibles",
     "detailRequestFailed": "La selección de la solicitud fue rechazada o no se pudieron cargar sus detalles. Las decisiones de política de abajo son un registro separado y aún pueden estar disponibles.",

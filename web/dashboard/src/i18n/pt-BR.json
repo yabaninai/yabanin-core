@@ -1018,7 +1018,7 @@
     "decisionShadow": "Descoberta em shadow (não aplicada): {{verdict}}",
     "decisionsFindingsInvalid": "Detalhe do detector ilegível (registro legado) — o veredito acima permanece válido.",
     "decisionsMore": "Existem mais avaliações no log de decisões.",
-    "detailRequestUnknownTitle": "Solicitação não encontrada no log",
+    "detailRequestUnknownTitle": "Nenhuma linha visível corresponde a esta seleção",
     "detailRequestUnknown": "Nenhuma linha do log de solicitações corresponde a este id nesta organização: é anterior ao log, foi removida pela retenção ou o id está errado. As decisões de política abaixo são um registro separado e podem ainda conter evidências.",
     "detailRequestFailedTitle": "Detalhes da solicitação indisponíveis",
     "detailRequestFailed": "A seleção da solicitação foi rejeitada ou não foi possível carregar os detalhes. As decisões de política abaixo são um registro separado e ainda podem estar disponíveis.",

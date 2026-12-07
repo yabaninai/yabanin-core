@@ -1006,7 +1006,7 @@
     "decisionShadow": "シャドウ検出（適用は未実施）: {{verdict}}",
     "decisionsFindingsInvalid": "検出詳細を読み取れません（旧形式のレコード）— 上の判定自体は有効です。",
     "decisionsMore": "判定ログにはさらに評価が存在します。",
-    "detailRequestUnknownTitle": "リクエストがログに見つかりません",
+    "detailRequestUnknownTitle": "この選択に一致する表示可能な行がありません",
     "detailRequestUnknown": "この組織のリクエストログにこのIDの行はありません: ログ導入前、保持期間切れで削除済み、またはIDが誤っています。下のポリシー判定は別の記録であり、証拠が残っている場合があります。",
     "detailRequestFailedTitle": "リクエスト詳細を表示できません",
     "detailRequestFailed": "リクエストの選択が拒否されたか、詳細を読み込めませんでした。下のポリシー判定は別の記録で、引き続き利用できる場合があります。",

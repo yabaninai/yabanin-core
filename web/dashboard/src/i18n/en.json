@@ -1012,7 +1012,7 @@
     "decisionShadow": "Shadow finding (would-have, not applied): {{verdict}}",
     "decisionsFindingsInvalid": "Detector detail unreadable (legacy record) — the verdict above still stands.",
     "decisionsMore": "More evaluations exist in the decision log.",
-    "detailRequestUnknownTitle": "Request not found in the log",
+    "detailRequestUnknownTitle": "No visible row matches this selection",
     "detailRequestUnknown": "No request-log row matches this id in this organization: it predates the log, was purged by retention, or the id is wrong. The policy decisions below are a separate record and may still hold evidence.",
     "detailRequestFailedTitle": "Request details unavailable",
     "detailRequestFailed": "The request selection was rejected or its details could not be loaded. Policy decisions below are a separate record and may still be available.",
