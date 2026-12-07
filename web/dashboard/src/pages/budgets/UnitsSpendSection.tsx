@@ -82,20 +82,42 @@ export async function loadSpendForDisplay(
 
 export function SpendPricing({ rollup }: { rollup: UnitSpendRollup }) {
   const { t } = useTranslation()
+  const { coverage_status: status } = rollup.pricing
+  const hasCoverageError = 'coverage_error' in rollup.pricing &&
+    typeof rollup.pricing.coverage_error === 'string' && rollup.pricing.coverage_error.length > 0
+  const noticeState = status === 'partial' ? 'partial' : status === 'empty' ? 'empty' : 'warning'
   return (
-    <p className="overflow-wrap-anywhere text-xs text-[color:var(--astra-text-muted)]" data-testid="units-spend-pricing">
-      {rollup.pricing.pricing_catalog
-        ? t('budgets.unitsSpend.pricingCatalog', {
-          asOf: rollup.pricing.pricing_as_of,
-          version: rollup.pricing.pricing_catalog.version,
-        })
-        : t('budgets.unitsSpend.pricingAsOf', { asOf: rollup.pricing.pricing_as_of })}
-      {rollup.pricing.pricing_catalog && (
-        <span className="ms-2 whitespace-nowrap">
-          <IdChip value={rollup.pricing.pricing_catalog.digest} />
-        </span>
+    <>
+      {status === 'complete' ? (
+        <p role="status" className="text-sm text-[color:var(--astra-text-muted)]" data-testid="units-spend-pricing-coverage">
+          {t('budgets.unitsSpend.pricingCoverageComplete')}
+        </p>
+      ) : (
+        <StateNotice
+          state={noticeState}
+          message={t(`budgets.unitsSpend.pricingCoverage_${status}`)}
+        />
       )}
-    </p>
+      {hasCoverageError && (
+        <StateNotice
+          state="warning"
+          message={t('budgets.unitsSpend.pricingCoverageUnavailable')}
+        />
+      )}
+      <p className="overflow-wrap-anywhere text-xs text-[color:var(--astra-text-muted)]" data-testid="units-spend-pricing">
+        {rollup.pricing.pricing_catalog
+          ? t('budgets.unitsSpend.pricingCatalog', {
+            asOf: rollup.pricing.pricing_as_of,
+            version: rollup.pricing.pricing_catalog.version,
+          })
+          : t('budgets.unitsSpend.pricingAsOf', { asOf: rollup.pricing.pricing_as_of })}
+        {rollup.pricing.pricing_catalog && (
+          <span className="ms-2 whitespace-nowrap">
+            <IdChip value={rollup.pricing.pricing_catalog.digest} />
+          </span>
+        )}
+      </p>
+    </>
   )
 }
 
@@ -135,20 +157,7 @@ export function SpendResults({ rollup }: { rollup: UnitSpendRollup }) {
   const { t } = useTranslation()
   const describedLines = labelSpendLines(rollup.lines)
   const amountText = (line: UnitSpendLine) => formatUnitAmount(line.amount, uiLocale()) ?? t('budgets.unitsSpend.unknownAmount')
-  const metrics: Metric[] = describedLines.map(({ line, labelKey }) => ({
-    label: labelKey ? t(labelKey) : line.unit,
-    value: amountText(line),
-    unit: line.unit === 'gCO2e' ? 'gCO₂e' : line.unit,
-    source: isEmptyPricingWhatIf(rollup, line, labelKey)
-      ? t('budgets.unitsSpend.emptyWhatIf')
-      : line.unit === 'gCO2e'
-        ? t('budgets.unitsSpend.carbonSource')
-        : FIDELITY_KEYS[line.fidelity] ? t(FIDELITY_KEYS[line.fidelity]) : line.fidelity,
-    coverage: line.note,
-    state: line.amount === null || !Number.isFinite(line.amount) || line.fidelity === 'unknown'
-      ? 'unknown'
-      : line.fidelity !== 'exact' || line.unit === 'gCO2e' ? 'warning' : 'ok',
-  }))
+  const metrics: Metric[] = describedLines.map((item) => metricForSpendLine(rollup, item, amountText(item.line), t))
 
   const renderLine = ({ line, labelKey, id }: typeof describedLines[number]) => {
     const familyKey = FAMILY_KEYS[line.family]
@@ -210,6 +219,29 @@ export function SpendResults({ rollup }: { rollup: UnitSpendRollup }) {
       )}
     </>
   )
+}
+
+function metricForSpendLine(
+  rollup: UnitSpendRollup,
+  { line, labelKey }: ReturnType<typeof labelSpendLines>[number],
+  value: string,
+  t: (key: string) => string,
+): Metric {
+  const fidelityKey = FIDELITY_KEYS[line.fidelity]
+  let source = fidelityKey ? t(fidelityKey) : line.fidelity
+  if (line.unit === 'gCO2e') source = t('budgets.unitsSpend.carbonSource')
+  if (isEmptyPricingWhatIf(rollup, line, labelKey)) source = t('budgets.unitsSpend.emptyWhatIf')
+  let state: Metric['state'] = 'ok'
+  if (line.amount === null || !Number.isFinite(line.amount) || line.fidelity === 'unknown') state = 'unknown'
+  else if (line.fidelity !== 'exact' || line.unit === 'gCO2e') state = 'warning'
+  return {
+    label: labelKey ? t(labelKey) : line.unit,
+    value,
+    unit: line.unit === 'gCO2e' ? 'gCO₂e' : line.unit,
+    source,
+    coverage: line.note,
+    state,
+  }
 }
 
 function UnitsSpendSection({ org }: { org: string }) {

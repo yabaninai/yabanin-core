@@ -1,9 +1,5 @@
-// UnitsSpendSection source pins (node --test, no DOM — same convention as
-// capsStatusSection.test.ts). The behaviors that must not regress:
-// read-only rollup, unknown amount as unknown, the SERVED window (never the
-// draft), coverage gaps surfaced only when reported, credits_scale verbatim,
-// distinct failure states, org-scope guard, and the BudgetsPage gate
-// mirroring the server's analytics.read gate.
+// Rendered spend-section regressions preserve values, provenance, and scoped pricing notices.
+// Read-only API use, window scope, error states, and localization stay intact.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -249,7 +245,7 @@ test('empty pricing zero renders beside what-if summary and table, with actual a
     module, exports: module.exports, require: createRequire(import.meta.url), console,
     fetch: globalThis.fetch, Headers, AbortController, URLSearchParams, setTimeout, clearTimeout,
   })
-  const fixture = (coverage_status: 'empty' | 'partial', whatIfFidelity: 'exact' | 'simulated'): UnitSpendRollup => ({
+  const fixture = (coverage_status: 'complete' | 'empty' | 'partial' | 'unknown', whatIfFidelity: 'exact' | 'simulated'): UnitSpendRollup => ({
     org_id: 'org-test', window: { from: '2026-10-01T00:00:00Z', to: '2026-10-02T00:00:00Z' }, requests: 9,
     lines: [
       { amount: 0, unit: 'USD', family: 'money', fidelity: 'exact', provenance: 'internal:request_logs' },
@@ -259,7 +255,7 @@ test('empty pricing zero renders beside what-if summary and table, with actual a
       { amount: null, unit: 'gCO2e', family: 'impact', fidelity: 'unknown', provenance: 'carbon' },
     ],
     pricing: {
-      pricing_as_of: '2026-10-02T00:00:00Z', coverage_status, unpriced_share: coverage_status === 'empty' ? 0 : 0.25,
+      pricing_as_of: '2026-10-02T00:00:00Z', coverage_status, unpriced_share: coverage_status === 'unknown' ? null : 0,
       pricing_catalog: { version: 'current-catalog', generated_at: '2026-10-02T00:00:00Z', digest: 'sha256:catalog' },
     },
     credits_scale: '1 credit = 0.01 USD (wallet cents)', unknown_usage_rows: 0, unmodeled_carbon_rows: 0, legacy_cost_rows: 0,
@@ -267,6 +263,7 @@ test('empty pricing zero renders beside what-if summary and table, with actual a
   const rendered = module.exports.renderSpend(fixture('empty', 'exact'))
   assert.match(rendered, /9 requests/)
   assert.match(rendered, /current-catalog/)
+  assert.match(rendered, /The pricing report is empty for this window, so coverage for recorded spend was not assessed/)
   const convention = 'No requests in the pricing report; this zero is a convention, not a stored result.'
   assert.equal(rendered.split(convention).length - 1, 2, 'message appears in the what-if summary and its table row')
   const actualSummary = rendered.slice(rendered.indexOf('Recorded cost'), rendered.indexOf('What-if cost'))
@@ -283,6 +280,23 @@ test('empty pricing zero renders beside what-if summary and table, with actual a
   const simulatedZero = module.exports.renderSpend(fixture('partial', 'simulated'))
   assert.doesNotMatch(simulatedZero, /No requests in the pricing report/)
   assert.match(simulatedZero, />Simulated</)
+
+  const completeAtZero = module.exports.renderSpend(fixture('complete', 'exact'))
+  const unknownCoverage = module.exports.renderSpend(fixture('unknown', 'exact'))
+  const partialCoverage = fixture('partial', 'exact')
+  partialCoverage.pricing = { ...partialCoverage.pricing, coverage_error: 'unpriced model list query failed' } as typeof partialCoverage.pricing
+  const partialAtZero = module.exports.renderSpend(partialCoverage)
+  assert.match(completeAtZero, /Pricing covers all requests/)
+  assert.match(unknownCoverage, /Pricing coverage is unavailable/)
+  assert.match(partialAtZero, /Pricing coverage is partial/)
+  const renderedAmounts = (html: string) => [...html.matchAll(/<span class="font-medium">([^<]+)<\/span>/g)].map(match => match[1])
+  assert.deepEqual(renderedAmounts(partialAtZero), renderedAmounts(completeAtZero), 'coverage changes must not change displayed amounts')
+
+  const coverageErrorAtZero = fixture('partial', 'exact')
+  coverageErrorAtZero.pricing = { ...coverageErrorAtZero.pricing, coverage_error: 'private diagnostic detail' } as typeof coverageErrorAtZero.pricing
+  const erroredCoverage = module.exports.renderSpend(coverageErrorAtZero)
+  assert.match(erroredCoverage, /pricing coverage check could not be completed/)
+  assert.doesNotMatch(erroredCoverage, /private diagnostic detail/)
 })
 
 test('tiny costs and carbon values remain nonzero, while missing values stay unknown', () => {
