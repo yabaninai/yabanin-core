@@ -32,9 +32,8 @@ func TestModelChainSelfTarget_AuthenticatedHTTPAndSQLState_Integration(t *testin
 	} {
 		t.Run("POST rejects self "+tc.field, func(t *testing.T) {
 			w := credRequest(t, env.router, http.MethodPost, "/api/models", root, tc.body)
-			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-			require.Contains(t, w.Body.String(), "chain_cycle")
-			require.Contains(t, w.Body.String(), tc.field)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.JSONEq(t, fmt.Sprintf(`{"error":"chain_cycle: %s"}`, tc.field), w.Body.String())
 			name := fmt.Sprintf("chain-post-%s-%s", map[string]string{"fallback_model": "fallback", "failover_models": "failover"}[tc.field], run)
 			require.Zero(t, modelChainRowCount(t, pool, name), "rejected POST must not create a registry row")
 		})
@@ -57,9 +56,8 @@ func TestModelChainSelfTarget_AuthenticatedHTTPAndSQLState_Integration(t *testin
 			before := readModelChainState(t, pool, name)
 
 			w := credRequest(t, env.router, http.MethodPut, "/api/models/"+name, root, tc.body)
-			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-			require.Contains(t, w.Body.String(), "chain_cycle")
-			require.Contains(t, w.Body.String(), tc.field)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.JSONEq(t, fmt.Sprintf(`{"error":"chain_cycle: %s"}`, tc.field), w.Body.String())
 			require.Equal(t, before, readModelChainState(t, pool, name), "rejected PUT must preserve the exact row")
 		})
 	}
