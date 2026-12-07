@@ -70,6 +70,13 @@ def seed_functions(functions):
     return [fn for fn in marked if fn['seed']] if marked else list(functions)
 
 
+def seed_debt_report(profile, functions, tags):
+    """Report uncovered untouched baseline functions without changing verdict."""
+    failures = results.seed_coverage_report(profile, functions)
+    return {'build_tags': tags, 'status': 'non_blocking_legacy_debt',
+            'failing_functions': failures}
+
+
 def fuzz(root, package, functions, tags, out, deadline, override=None,
          max_fuzz_seconds=None):
     names = fuzz_targets(root, package, tags, out, deadline)
@@ -256,37 +263,69 @@ def active_functions(root, package, functions, tags, out, deadline):
 
 
 def run_package(root, package, functions, config, out, gremlins, override=None):
-    result = {}
+    debt = scope.LEGACY_DEBT.get(package, [])
+    debt_report = []
     qualified = package in set(config['mutation_qualified_packages'])
     seconds = budget(config)
+    result = {}
     for kind in ('unit', 'fuzz', 'mutation'):
-        deadline = time.monotonic() + seconds[kind]
-        if kind == 'unit':
-            # The unit phase resumes the remainder banked at the end of
-            # this package's own baseline verification; other packages'
-            # verification and execution cannot spend it.
-            deadline = conservative.resume_unit_deadline(package, seconds[kind])
-        covered = set()
-        for index, tags in enumerate(config['build_tags']):
-            target = out / kind / str(index)
-            target.mkdir(parents=True)
-            mode_deadline = time.monotonic() + remaining(deadline) / (len(config['build_tags']) - index)
-            selected = active_functions(root, package, functions, tags, target, mode_deadline)
-            covered.update(fn['file'] for fn in selected)
-            # Legacy doubles and wrappers assume the original positional
-            # shape; the extra argument travels only when an override is
-            # actually active.
-            if override is None:
-                result[kind + ':' + tags] = run_mode(kind, root, package, selected, tags,
-                                                     target, mode_deadline, gremlins,
-                                                     qualified)
-            else:
-                result[kind + ':' + tags] = run_mode(kind, root, package, selected, tags,
-                                                     target, mode_deadline, gremlins,
-                                                     qualified, override)
-        if {fn['file'] for fn in functions} - covered:
-            raise ValueError('Changed critical files are absent from all configured build modes')
+        kind_results, kind_debt = run_package_kind(
+            root, package, functions, config, out, gremlins, qualified,
+            seconds[kind], kind, override, debt)
+        result.update(kind_results)
+        debt_report.extend(kind_debt)
+    if debt_report:
+        result['seed_debt'] = {'status': 'non_blocking_legacy_debt',
+                               'functions': debt, 'failures': debt_report}
+    elif debt and not any(key.startswith('fuzz:') for key in result):
+        result['seed_debt'] = {'status': 'not_applicable_no_fuzz_profile',
+                               'functions': debt, 'failures': []}
+    elif debt:
+        result['seed_debt'] = {'status': 'no_uncovered_legacy_debt',
+                               'functions': debt, 'failures': []}
     return result
+
+
+def run_package_kind(root, package, functions, config, out, gremlins,
+                     qualified, seconds, kind, override, debt):
+    """Run one gate kind across build modes and collect legacy seed evidence."""
+    deadline = time.monotonic() + seconds
+    if kind == 'unit':
+        deadline = conservative.resume_unit_deadline(package, seconds)
+    output, debt_report, covered = {}, [], set()
+    for index, tags in enumerate(config['build_tags']):
+        target = out / kind / str(index)
+        target.mkdir(parents=True)
+        mode_deadline = time.monotonic() + remaining(deadline) / (
+            len(config['build_tags']) - index)
+        selected = active_functions(root, package, functions, tags, target,
+                                    mode_deadline)
+        covered.update(fn['file'] for fn in selected)
+        output[kind + ':' + tags] = run_selected_mode(
+            kind, root, package, selected, tags, target, mode_deadline,
+            gremlins, qualified, override)
+        profile = target / 'fuzz-seeds.cover'
+        if kind == 'fuzz' and profile.exists():
+            debt_report.append(report_mode_debt(target, profile, debt, tags, package))
+    if {fn['file'] for fn in functions} - covered:
+        raise ValueError('Changed critical files are absent from all configured build modes')
+    return output, debt_report
+
+
+def run_selected_mode(kind, root, package, selected, tags, target, deadline,
+                      gremlins, qualified, override):
+    """Keep legacy call shape for strict mode and thread explicit overrides."""
+    args = (kind, root, package, selected, tags, target, deadline, gremlins,
+            qualified)
+    return run_mode(*args) if override is None else run_mode(*args, override)
+
+
+def report_mode_debt(target, profile, debt, tags, package):
+    """Report only legacy functions compiled in this fuzz build mode."""
+    data = json.loads((target / 'package.json').read_text())
+    names = data.get('GoFiles', []) + data.get('CgoFiles', [])
+    active = {str(Path(package) / name) for name in names}
+    return seed_debt_report(profile, [fn for fn in debt if fn['file'] in active], tags)
 
 
 def unit_mode(root, package, tags, out, deadline):
