@@ -173,6 +173,8 @@ export function writeGlobalScope(scope: GlobalScopeState): void {
 // --- store -----------------------------------------------------------------
 
 let state: GlobalScopeState = readGlobalScope()
+let orgRevision = 0
+export function globalOrgRevision(): number { return orgRevision }
 const listeners = new Set<() => void>()
 let hashListenerBound = false
 
@@ -181,6 +183,7 @@ function emit(): void {
 }
 
 function setState(next: GlobalScopeState): void {
+  if (next.org !== state.org) orgRevision += 1
   state = next
   snapshot = makeSnapshot(next)
   emit()

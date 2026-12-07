@@ -49,6 +49,8 @@ export interface ScopeBarProps extends Scope {
   onApply?: () => void
   /** Summary of what is currently applied, e.g. "org acme · UTC". */
   appliedSummary?: string
+  /** The caller already owns URL adoption and supplies the committed scope. */
+  controlledInitialScope?: boolean
 }
 
 // The scope query rides in the HASH fragment (e.g. #overview?org=acme) because
@@ -76,12 +78,12 @@ export function readScopeFromURL(): Scope {
   }
 }
 
-function writeScopeToURL(scope: Scope) {
+function writeScopeToURL(scope: Scope, preserveEmptyOrg = false) {
   try {
     const url = new URL(window.location.href)
     const base = url.hash.split('?')[0]
     const q = new URLSearchParams(hashQuery())
-    if (scope.orgId) q.set('org', scope.orgId); else q.delete('org')
+    if (scope.orgId || preserveEmptyOrg) q.set('org', scope.orgId); else q.delete('org')
     if (scope.provider) q.set('provider', scope.provider); else q.delete('provider')
     const qs = q.toString()
     url.hash = qs ? `${base}?${qs}` : base
@@ -114,6 +116,7 @@ export function ScopeBar({
   fields,
   onApply,
   appliedSummary,
+  controlledInitialScope = false,
 }: ScopeBarProps) {
   const { t } = useTranslation()
   // A field left out of `fields` is not rendered AND is inert — the
@@ -132,6 +135,7 @@ export function ScopeBar({
   // Cross-tab continuity: when the arriving URL has no org, fall back to the
   // last committed org (deep links with an explicit ?org= always win).
   useEffect(() => {
+    if (controlledInitialScope) return
     const fromURL = readScopeFromURL()
     if (!fromURL.orgId) fromURL.orgId = readLastOrg()
     if (!showProvider) fromURL.provider = ''
@@ -167,9 +171,9 @@ export function ScopeBar({
   // tabs can adopt it when their own URL carries none. Hidden fields are not
   // advertised as filters: their params are stripped.
   useEffect(() => {
-    writeScopeToURL({ orgId, provider: showProvider ? provider : '' })
+    writeScopeToURL({ orgId, provider: showProvider ? provider : '' }, controlledInitialScope)
     rememberOrg(orgId)
-  }, [orgId, provider, showProvider])
+  }, [orgId, provider, showProvider, controlledInitialScope])
 
   const apply = () => {
     onChange({ orgId: draftOrg.trim(), provider: showProvider ? draftProvider.trim() : '' })

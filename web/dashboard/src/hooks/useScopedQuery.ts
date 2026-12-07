@@ -123,6 +123,15 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
     // (asyncScope: this load captured the current generation; a superseded
     // completion is discarded below).
     if (!isRefresh) { setError(''); setErrorKey(null); setRefreshStale(false) }
+    const handleFailure = (e: unknown) => {
+      if (seq.current !== run) return
+      if (e instanceof ApiError && e.status === 0) return
+      if (isRefresh) setRefreshStale(true)
+      else {
+        setError(e instanceof Error ? e.message : String(e))
+        setErrorKey(key)
+      }
+    }
     void (async () => {
       try {
         const result = await fetcher(ac.signal)
@@ -137,13 +146,7 @@ export function useScopedQuery<T>(options: UseScopedQueryOptions<T>): ScopedQuer
         setError('')
         setErrorKey(null)
       } catch (e: unknown) {
-        if (seq.current !== run) return
-        if (e instanceof ApiError && e.status === 0) return // aborted (unmount/newer load)
-        if (isRefresh) setRefreshStale(true)
-        else {
-          setError(e instanceof Error ? e.message : String(e))
-          setErrorKey(key)
-        }
+        handleFailure(e)
       } finally {
         if (seq.current === run) { setLoading(false); setRefreshing(false) }
       }

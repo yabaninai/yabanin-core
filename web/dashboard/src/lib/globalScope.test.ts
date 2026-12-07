@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, parseMemoryScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
+  GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, globalOrgRevision, parseMemoryScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
 } from './globalScope.ts'
 import { presetRange, type PeriodPreset } from './analyticsQuery.ts'
 
@@ -71,8 +71,11 @@ describe('automatic org fallback during navigation', () => {
       assert.equal(remembered.get('yabanin.orgScope.v1'), 'remembered-a')
 
       globalThis.window.location.hash = '#requests-explorer'
+      const originalRevision = globalOrgRevision()
       assert.equal(applyOrgFallback(''), false)
+      assert.equal(globalOrgRevision(), originalRevision)
       assert.equal(applyOrgFallback('org-b'), true, 'bare empty scope still accepts the fallback')
+      assert.equal(globalOrgRevision(), originalRevision + 1, 'revision changes synchronously with the store')
       assert.match(writes[0]!, /#requests-explorer\?org=org-b&period=7d$/)
       assert.equal(remembered.get('yabanin.orgScope.v1'), 'org-b')
       const count = writes.length
