@@ -43,6 +43,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -183,14 +184,20 @@ func decodeRatesPackBody(w http.ResponseWriter, r *http.Request) (*ratesPackBody
 // 30 days ending now (UTC).
 func (h *AdminHandlers) UnitsSpend() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if !h.requireStore(w, r) {
 			return
 		}
-		orgID := r.URL.Query().Get("org_id")
+		query, queryErr := url.ParseQuery(r.URL.RawQuery)
+		orgID := query.Get("org_id")
 		if !h.requireOrgRead(w, r, orgID, adminstore.PermAnalyticsRead) {
 			return
 		}
-		from, to, err := parseSpendWindow(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+		if queryErr != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "malformed query string"})
+			return
+		}
+		from, to, err := parseSpendWindow(query.Get("from"), query.Get("to"))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
 			return
@@ -219,23 +226,134 @@ func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
 	to := time.Now().UTC()
 	from := to.Add(-30 * 24 * time.Hour)
 	if toRaw != "" {
-		parsed, err := time.Parse(time.RFC3339, toRaw)
+		parsed, err := parseSpendTimestamp("to", toRaw)
 		if err != nil {
-			return from, to, fmt.Errorf("to must be an RFC3339 timestamp")
+			return from, to, err
 		}
 		to = parsed.UTC()
 	}
 	if fromRaw != "" {
-		parsed, err := time.Parse(time.RFC3339, fromRaw)
+		parsed, err := parseSpendTimestamp("from", fromRaw)
 		if err != nil {
-			return from, to, fmt.Errorf("from must be an RFC3339 timestamp")
+			return from, to, err
 		}
 		from = parsed.UTC()
 	}
 	if from.After(to) {
 		return from, to, fmt.Errorf("from must not be after to")
 	}
+	fromRFC3339, toRFC3339 := spendBoundRFC3339(from), spendBoundRFC3339(to)
+	if !fromRFC3339 || !toRFC3339 {
+		return from, to, fmt.Errorf("from and to must resolve to UTC years 0000 through 9999")
+	}
 	return from, to, nil
+}
+
+func parseSpendTimestamp(bound, raw string) (time.Time, error) {
+	if spendWindowFractionExceedsNanoseconds(raw) {
+		return time.Time{}, fmt.Errorf("%s must have at most 9 fractional second digits", bound)
+	}
+	if !spendWindowRFC3339Syntax(raw) {
+		return time.Time{}, fmt.Errorf("%s must be an RFC3339 timestamp", bound)
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s must be an RFC3339 timestamp", bound)
+	}
+	return parsed, nil
+}
+
+func spendWindowFractionExceedsNanoseconds(raw string) bool {
+	if len(raw) <= 19 || raw[19] != '.' {
+		return false
+	}
+	for i, digits := 20, 0; i < len(raw) && raw[i] >= '0' && raw[i] <= '9'; i++ {
+		digits++
+		if digits > 9 {
+			return true
+		}
+	}
+	return false
+}
+
+func spendWindowRFC3339Syntax(raw string) bool {
+	if !spendWindowDateTimePrefix(raw) {
+		return false
+	}
+
+	i := 19
+	if i < len(raw) && raw[i] == '.' {
+		i++
+		fractionStart := i
+		for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
+			i++
+		}
+		if i == fractionStart || i-fractionStart > 9 {
+			return false
+		}
+	}
+	if raw[i:] == "Z" {
+		return true
+	}
+	return spendWindowOffset(raw[i:])
+}
+
+func spendWindowDateTimePrefix(raw string) bool {
+	if len(raw) < 20 {
+		return false
+	}
+	for _, p := range []struct {
+		index int
+		value byte
+	}{
+		{4, '-'}, {7, '-'}, {10, 'T'}, {13, ':'}, {16, ':'},
+	} {
+		if raw[p.index] != p.value {
+			return false
+		}
+	}
+	for _, field := range [][2]int{{0, 4}, {5, 7}, {8, 10}, {11, 13}, {14, 16}, {17, 19}} {
+		if !spendWindowDigits(raw, field[0], field[1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func spendWindowOffset(raw string) bool {
+	if len(raw) != 6 {
+		return false
+	}
+	if raw[0] != '+' && raw[0] != '-' {
+		return false
+	}
+	if raw[3] != ':' {
+		return false
+	}
+	if !spendWindowDigits(raw, 1, 3) || !spendWindowDigits(raw, 4, 6) {
+		return false
+	}
+	hour := int(raw[1]-'0')*10 + int(raw[2]-'0')
+	minute := int(raw[4]-'0')*10 + int(raw[5]-'0')
+	return hour <= 23 && minute <= 59
+}
+
+func spendWindowDigits(raw string, start, end int) bool {
+	for i := start; i < end; i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func spendBoundRFC3339(t time.Time) bool {
+	t = t.UTC()
+	if remainder := t.Nanosecond() % int(time.Microsecond); remainder != 0 {
+		t = t.Add(time.Duration(int(time.Microsecond) - remainder))
+	}
+	year := t.Year()
+	return year >= 0 && year <= 9999
 }
 
 // BudgetCaps handles GET /api/budgets?org_id= — the month-to-date cap

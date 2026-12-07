@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 
 import { ApiError } from '../../api/transport'
 import { getUnitSpendRollup, type UnitSpendLine, type UnitSpendRollup } from '../../api/currencies'
 import { IdChip } from '../../components/astra/IdChip'
 import { MetricStrip, type Metric } from '../../components/astra/MetricStrip'
 import { StateNotice } from '../../components/astra/StateNotice'
-import { formatDateTime, formatNumber, uiLocale } from '../../i18n/format'
-import { formatUnitAmount, labelSpendLines } from '../../lib/unitSpend'
+import { formatNumber, uiLocale } from '../../i18n/format'
+import { formatUnitAmount, isEmptyPricingWhatIf, labelSpendLines } from '../../lib/unitSpend'
 
 // Currencies UI slice 5 (brief 2026-11-02 §6.1): the units & spend rollup —
 // GET /api/units/spend, one line per measured unit (USD, credits, tokens,
@@ -50,6 +50,168 @@ function draftToRFC3339(value: string): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
+export function ServedSpendWindow({ rollup }: { rollup: UnitSpendRollup }) {
+  return (
+    <p className="text-xs text-[color:var(--astra-text-muted)]" data-testid="units-spend-window-served">
+      <Trans i18nKey="budgets.unitsSpend.window" values={{
+        range: `[${rollup.window.from}, ${rollup.window.to})`,
+        requests: formatNumber(rollup.requests),
+      }} components={{ range: <bdi dir="ltr" /> }} />
+    </p>
+  )
+}
+
+export function SpendLoadError({ error, retry }: { error: ApiError | null; retry: () => void }) {
+  const { t } = useTranslation()
+  if (!error) return null
+  if (error.status === 501) return <StateNotice state="empty" message={t('budgets.unitsSpend.notDeployed')} />
+  let message = error.message || t('budgets.unitsSpend.loadFailed')
+  if (error.status === 403) message = t('budgets.unitsSpend.forbidden')
+  if (error.status === 404) message = t('budgets.unitsSpend.orgInvisible')
+  if (error.status === 400) message = t('budgets.unitsSpend.invalidWindow', { detail: error.message })
+  return <StateNotice state="error" title={t('states.failedToLoad')} message={message} action={{ label: t('common.retry'), onClick: retry }} />
+}
+
+export async function loadSpendForDisplay(
+  org: string, applied: { from?: string; to?: string }, signal?: AbortSignal,
+): Promise<UnitSpendRollup> {
+  const rollup = await getUnitSpendRollup(org, applied.from || applied.to ? applied : undefined, { signal })
+  if (rollup.org_id !== org) throw new ApiError(502, 'Invalid units and spend response')
+  return rollup
+}
+
+export function SpendPricing({ rollup }: { rollup: UnitSpendRollup }) {
+  const { t } = useTranslation()
+  return (
+    <p className="overflow-wrap-anywhere text-xs text-[color:var(--astra-text-muted)]" data-testid="units-spend-pricing">
+      {rollup.pricing.pricing_catalog
+        ? t('budgets.unitsSpend.pricingCatalog', {
+          asOf: rollup.pricing.pricing_as_of,
+          version: rollup.pricing.pricing_catalog.version,
+        })
+        : t('budgets.unitsSpend.pricingAsOf', { asOf: rollup.pricing.pricing_as_of })}
+      {rollup.pricing.pricing_catalog && (
+        <span className="ms-2 whitespace-nowrap">
+          <IdChip value={rollup.pricing.pricing_catalog.digest} />
+        </span>
+      )}
+    </p>
+  )
+}
+
+export function SpendCoverage({ rollup }: { rollup: UnitSpendRollup }) {
+  const { t } = useTranslation()
+  const coverage = ([
+    ['budgets.unitsSpend.unknownUsageRows', rollup.unknown_usage_rows],
+    ['budgets.unitsSpend.unmodeledCarbonRows', rollup.unmodeled_carbon_rows],
+    ['budgets.unitsSpend.legacyCostRows', rollup.legacy_cost_rows],
+  ] as Array<[string, number]>).filter(([, n]) => n > 0)
+  if (coverage.length === 0) return null
+  return (
+    <StateNotice state="partial" details={
+      <ul className="list-disc ps-4">
+        {coverage.map(([key, count]) => <li key={key}>{t(key, { count })}</li>)}
+      </ul>
+    } />
+  )
+}
+
+function SpendSummary({ rollup, metrics }: { rollup: UnitSpendRollup; metrics: Metric[] }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {rollup.lines.length === 0 && <StateNotice state="empty" message={t('budgets.unitsSpend.empty')} />}
+      {rollup.lines.length > 0 && <MetricStrip metrics={metrics} aria-label={t('budgets.unitsSpend.summary')} />}
+      {rollup.lines.some(line => line.unit === 'gCO2e') && (
+        <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="units-spend-carbon-method">
+          {t('budgets.unitsSpend.carbonMethod')}
+        </p>
+      )}
+    </>
+  )
+}
+
+export function SpendResults({ rollup }: { rollup: UnitSpendRollup }) {
+  const { t } = useTranslation()
+  const describedLines = labelSpendLines(rollup.lines)
+  const amountText = (line: UnitSpendLine) => formatUnitAmount(line.amount, uiLocale()) ?? t('budgets.unitsSpend.unknownAmount')
+  const metrics: Metric[] = describedLines.map(({ line, labelKey }) => ({
+    label: labelKey ? t(labelKey) : line.unit,
+    value: amountText(line),
+    unit: line.unit === 'gCO2e' ? 'gCO₂e' : line.unit,
+    source: isEmptyPricingWhatIf(rollup, line, labelKey)
+      ? t('budgets.unitsSpend.emptyWhatIf')
+      : line.unit === 'gCO2e'
+        ? t('budgets.unitsSpend.carbonSource')
+        : FIDELITY_KEYS[line.fidelity] ? t(FIDELITY_KEYS[line.fidelity]) : line.fidelity,
+    coverage: line.note,
+    state: line.amount === null || !Number.isFinite(line.amount) || line.fidelity === 'unknown'
+      ? 'unknown'
+      : line.fidelity !== 'exact' || line.unit === 'gCO2e' ? 'warning' : 'ok',
+  }))
+
+  const renderLine = ({ line, labelKey, id }: typeof describedLines[number]) => {
+    const familyKey = FAMILY_KEYS[line.family]
+    const fidelityKey = FIDELITY_KEYS[line.fidelity]
+    return (
+      <tr key={id} data-testid={`spend-line-${line.unit}`}>
+        <th scope="row" className="py-2 pe-4 text-start align-top font-medium text-[color:var(--astra-ink)]">
+          {labelKey ? t(labelKey) : line.unit}
+          {line.note && (
+            <span className="block max-w-[34ch] text-xs font-normal text-[color:var(--astra-text-muted)]">{line.note}</span>
+          )}
+        </th>
+        <td className="py-2 pe-4 align-top" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          {line.amount === null ? (
+            <span className="text-[color:var(--astra-text-muted)]">{t('budgets.unitsSpend.unknownAmount')}</span>
+          ) : (
+            <>
+              <span className="font-medium">{amountText(line)}</span>{' '}
+              <span className="text-[color:var(--astra-text-muted)]">{line.unit}</span>
+            </>
+          )}
+        </td>
+        <td className="py-2 pe-4 align-top text-[color:var(--astra-text-muted)]">
+          {familyKey ? t(familyKey) : line.family}
+        </td>
+        <td className="py-2 pe-4 align-top text-[color:var(--astra-text-muted)]">
+          {isEmptyPricingWhatIf(rollup, line, labelKey)
+            ? t('budgets.unitsSpend.emptyWhatIf')
+            : fidelityKey ? t(fidelityKey) : line.fidelity}
+        </td>
+        <td className="py-2 align-top text-xs text-[color:var(--astra-text-muted)]">
+          {line.provenance ?? '—'}
+        </td>
+      </tr>
+    )
+  }
+
+  return (
+    <>
+      <SpendSummary rollup={rollup} metrics={metrics} />
+      {rollup.lines.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">{t('budgets.unitsSpend.caption')}</caption>
+            <thead>
+              <tr className="border-b border-[color:var(--astra-rule)] text-start text-xs uppercase tracking-wide text-[color:var(--astra-text-muted)]">
+                <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colUnit')}</th>
+                <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colAmount')}</th>
+                <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colFamily')}</th>
+                <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colFidelity')}</th>
+                <th scope="col" className="py-2 text-start">{t('budgets.unitsSpend.colProvenance')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[color:var(--astra-rule)]">
+              {describedLines.map(renderLine)}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
 function UnitsSpendSection({ org }: { org: string }) {
   const { t } = useTranslation()
   const [response, setResponse] = useState<{ scope: string; data: UnitSpendRollup } | null>(null)
@@ -73,9 +235,8 @@ function UnitsSpendSection({ org }: { org: string }) {
     setResponse(null)
     setFailure(null)
     try {
-      const r = await getUnitSpendRollup(org, applied.from || applied.to ? applied : undefined, { signal })
+      const r = await loadSpendForDisplay(org, applied, signal)
       if (signal?.aborted) return
-      if (r.org_id !== org) throw new ApiError(502, t('budgets.unitsSpend.scopeMismatch'))
       setResponse({ scope, data: r })
     } catch (e) {
       if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') return
@@ -103,61 +264,6 @@ function UnitsSpendSection({ org }: { org: string }) {
     from: draftToRFC3339(draftFrom),
     to: draftToRFC3339(draftTo),
   })
-
-  const describedLines = labelSpendLines(rollup?.lines ?? [])
-  const amountText = (line: UnitSpendLine) => formatUnitAmount(line.amount, uiLocale()) ?? t('budgets.unitsSpend.unknownAmount')
-  const metrics: Metric[] = describedLines.map(({ line, labelKey }) => ({
-    label: labelKey ? t(labelKey) : line.unit,
-    value: amountText(line),
-    unit: line.unit === 'gCO2e' ? 'gCO₂e' : line.unit,
-    source: line.unit === 'gCO2e'
-      ? t('budgets.unitsSpend.carbonSource')
-      : FIDELITY_KEYS[line.fidelity] ? t(FIDELITY_KEYS[line.fidelity]) : line.fidelity,
-    coverage: line.note,
-    state: line.amount === null || !Number.isFinite(line.amount) || line.fidelity === 'unknown'
-      ? 'unknown'
-      : line.fidelity !== 'exact' || line.unit === 'gCO2e' ? 'warning' : 'ok',
-  }))
-
-  const renderLine = ({ line, labelKey, id }: ReturnType<typeof labelSpendLines>[number]) => {
-    const familyKey = FAMILY_KEYS[line.family]
-    const fidelityKey = FIDELITY_KEYS[line.fidelity]
-    return (
-      <tr key={id} data-testid={`spend-line-${line.unit}`}>
-        <th scope="row" className="py-2 pe-4 text-start align-top font-medium text-[color:var(--astra-ink)]">
-          {labelKey ? t(labelKey) : line.unit}
-          {line.note && (
-            <span className="block max-w-[34ch] text-xs font-normal text-[color:var(--astra-text-muted)]">{line.note}</span>
-          )}
-        </th>
-        <td className="py-2 pe-4 align-top" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          {line.amount === null ? (
-            <span className="text-[color:var(--astra-text-muted)]">{t('budgets.unitsSpend.unknownAmount')}</span>
-          ) : (
-            <>
-              <span className="font-medium">{amountText(line)}</span>{' '}
-              <span className="text-[color:var(--astra-text-muted)]">{line.unit}</span>
-            </>
-          )}
-        </td>
-        <td className="py-2 pe-4 align-top text-[color:var(--astra-text-muted)]">
-          {familyKey ? t(familyKey) : line.family}
-        </td>
-        <td className="py-2 pe-4 align-top text-[color:var(--astra-text-muted)]">
-          {fidelityKey ? t(fidelityKey) : line.fidelity}
-        </td>
-        <td className="py-2 align-top text-xs text-[color:var(--astra-text-muted)]">
-          {line.provenance ?? '—'}
-        </td>
-      </tr>
-    )
-  }
-
-  const coverage: Array<[string, number]> = rollup ? ([
-    ['budgets.unitsSpend.unknownUsageRows', rollup.unknown_usage_rows],
-    ['budgets.unitsSpend.unmodeledCarbonRows', rollup.unmodeled_carbon_rows],
-    ['budgets.unitsSpend.legacyCostRows', rollup.legacy_cost_rows],
-  ] as Array<[string, number]>).filter(([, n]) => n > 0) : []
 
   return (
     <section aria-labelledby="units-spend-title" className="astra-panel flex flex-col gap-3 p-4" data-testid="units-spend-section">
@@ -195,93 +301,20 @@ function UnitsSpendSection({ org }: { org: string }) {
 
       {loading && !rollup && !error && <StateNotice state="loading" />}
 
-      {error?.status === 501 && (
-        <StateNotice state="empty" message={t('budgets.unitsSpend.notDeployed')} />
-      )}
-
-      {error && error.status !== 501 && (
-        <StateNotice
-          state="error"
-          title={t('states.failedToLoad')}
-          message={error.status === 403
-            ? t('budgets.unitsSpend.forbidden')
-            : error.status === 404
-              ? t('budgets.unitsSpend.orgInvisible')
-              : error.status === 400
-                ? t('budgets.unitsSpend.invalidWindow', { detail: error.message })
-                : error.message || t('budgets.unitsSpend.loadFailed')}
-          action={{ label: t('common.retry'), onClick: retry }}
-        />
-      )}
+      <SpendLoadError error={error} retry={retry} />
 
       {rollup && (
         <>
-          {rollup.lines.length === 0 && (
-            <StateNotice state="empty" message={t('budgets.unitsSpend.empty')} />
-          )}
-          {rollup.lines.length > 0 && <MetricStrip metrics={metrics} aria-label={t('budgets.unitsSpend.summary')} />}
-          {rollup.lines.some(line => line.unit === 'gCO2e') && (
-            <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="units-spend-carbon-method">
-              {t('budgets.unitsSpend.carbonMethod')}
-            </p>
-          )}
-          {rollup.lines.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <caption className="sr-only">{t('budgets.unitsSpend.caption')}</caption>
-                <thead>
-                  <tr className="border-b border-[color:var(--astra-rule)] text-start text-xs uppercase tracking-wide text-[color:var(--astra-text-muted)]">
-                    <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colUnit')}</th>
-                    <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colAmount')}</th>
-                    <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colFamily')}</th>
-                    <th scope="col" className="py-2 pe-4 text-start">{t('budgets.unitsSpend.colFidelity')}</th>
-                    <th scope="col" className="py-2 text-start">{t('budgets.unitsSpend.colProvenance')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[color:var(--astra-rule)]">
-                  {describedLines.map(renderLine)}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <SpendResults rollup={rollup} />
 
           {/* The SERVED window and request count — response truth, not the draft. */}
-          <p className="text-xs text-[color:var(--astra-text-muted)]" data-testid="units-spend-window-served">
-            {t('budgets.unitsSpend.window', {
-              from: formatDateTime(rollup.window.from, undefined),
-              to: formatDateTime(rollup.window.to, undefined),
-              requests: formatNumber(rollup.requests),
-            })}
-          </p>
+          <ServedSpendWindow rollup={rollup} />
 
           {/* Partial data: coverage gaps only when the server reports them. */}
-          {coverage.length > 0 && (
-            <StateNotice
-              state="partial"
-              details={
-                <ul className="list-disc ps-4">
-                  {coverage.map(([key, count]) => (
-                    <li key={key}>{t(key, { count })}</li>
-                  ))}
-                </ul>
-              }
-            />
-          )}
+          <SpendCoverage rollup={rollup} />
 
           {/* Pricing citation: the audit anchor for every priced line. */}
-          <p className="overflow-wrap-anywhere text-xs text-[color:var(--astra-text-muted)]" data-testid="units-spend-pricing">
-            {rollup.pricing.pricing_catalog
-              ? t('budgets.unitsSpend.pricingCatalog', {
-                asOf: rollup.pricing.pricing_as_of,
-                version: rollup.pricing.pricing_catalog.version,
-              })
-              : t('budgets.unitsSpend.pricingAsOf', { asOf: rollup.pricing.pricing_as_of })}
-            {rollup.pricing.pricing_catalog && (
-              <span className="ms-2 whitespace-nowrap">
-                <IdChip value={rollup.pricing.pricing_catalog.digest} />
-              </span>
-            )}
-          </p>
+          <SpendPricing rollup={rollup} />
 
           {/* credits_scale: verbatim server caption — the unit story for every
               money number on this page. Never re-derived client-side. */}

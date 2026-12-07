@@ -47,6 +47,7 @@ var (
 	currenciesLastFrom, currenciesLastTo time.Time
 	currenciesLastCarbon                 *float64
 	currenciesLastLimit                  int
+	currenciesSpendCalls                 int
 )
 
 func resetCurrenciesState() {
@@ -57,9 +58,11 @@ func resetCurrenciesState() {
 	currenciesLastFrom, currenciesLastTo = time.Time{}, time.Time{}
 	currenciesLastCarbon = nil
 	currenciesLastLimit = 0
+	currenciesSpendCalls = 0
 }
 
 func (m *mockStore) GetUnitSpendRollup(_ context.Context, orgID string, from, to time.Time) (*adminstore.UnitSpendRollup, error) {
+	currenciesSpendCalls++
 	currenciesLastFrom, currenciesLastTo = from, to
 	if currenciesErrMode != nil {
 		return nil, currenciesErrMode
@@ -189,10 +192,28 @@ func TestCurrenciesUnitsSpend_RightsMatrixAndWindow(t *testing.T) {
 		assert.Equal(t, from.UTC(), currenciesLastFrom)
 		assert.True(t, currenciesLastTo.Equal(time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)), "got %s", currenciesLastTo)
 
-		for _, q := range []string{"from=not-a-time", "to=also-bad", "from=2026-11-01T00:00:00Z&to=2026-10-01T00:00:00Z"} {
+		for _, q := range []string{
+			"from=not-a-time",
+			"to=also-bad",
+			"from=2026-11-01T00:00:00Z&to=2026-10-01T00:00:00Z",
+			"from=2026-10-01T00:00:00.0000009Z&to=2026-10-01T00:00:00.0000001Z",
+			"from=0000-01-01T00:00:00%2B01:00",
+			"from=0001-01-01T00:00:00Z&to=9999-12-31T23:59:59.999999999Z",
+			"from=9999-12-31T23:59:59.999999999Z&to=9999-12-31T23:59:59%2D01:00",
+			"from=0000-01-01T00:00:00%2B02:00&to=0000-01-01T00:00:00%2B01:00",
+		} {
+			lastFrom, lastTo := currenciesLastFrom, currenciesLastTo
 			rec = currenciesRequest(t, r, "root-op", true, http.MethodGet, "/api/units/spend?org_id=org-2&"+q, "")
 			require.Equal(t, http.StatusBadRequest, rec.Code, "q=%s body=%s", q, rec.Body.String())
+			assert.Equal(t, lastFrom, currenciesLastFrom, "invalid bounds must not reach the store (q=%s)", q)
+			assert.Equal(t, lastTo, currenciesLastTo, "invalid bounds must not reach the store (q=%s)", q)
 		}
+
+		rec = currenciesRequest(t, r, "root-op", true, http.MethodGet,
+			"/api/units/spend?org_id=org-2&from=0000-01-01T00:00:00Z&to=9999-12-31T23:59:59Z", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), currenciesLastFrom)
+		assert.Equal(t, time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), currenciesLastTo)
 	})
 
 	t.Run("missing org_id is 400 before identity checks", func(t *testing.T) {
@@ -209,6 +230,155 @@ func TestCurrenciesUnitsSpend_RightsMatrixAndWindow(t *testing.T) {
 		rec = currenciesRequest(t, r, "root-op", true, http.MethodGet, "/api/units/spend?org_id=org-2", "")
 		require.Equal(t, http.StatusInternalServerError, rec.Code)
 	})
+}
+
+func TestCurrenciesUnitsSpendRawQueryHandling(t *testing.T) {
+	_, _, r := currenciesFixture(t)
+
+	rec := currenciesRequest(t, r, "u-partner", false, http.MethodGet,
+		"/api/units/spend?org_id=org-1&from=%ZZ", "")
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	require.Zero(t, currenciesSpendCalls, "scope denial must happen before query errors can expose data")
+
+	rec = currenciesRequest(t, r, "root-op", true, http.MethodGet,
+		"/api/units/spend?org_id=org-2&from=%ZZ", "")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Zero(t, currenciesSpendCalls, "malformed raw query must not reach the store")
+
+	for _, target := range []string{
+		"/api/units/spend?org_id=org-2",
+		"/api/units/spend?org_id=org-2&from=&to=",
+	} {
+		resetCurrenciesState()
+		rec = currenciesRequest(t, r, "root-op", true, http.MethodGet, target, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, 1, currenciesSpendCalls)
+		assert.WithinDuration(t, currenciesLastTo, currenciesLastFrom.Add(30*24*time.Hour), time.Second)
+	}
+
+	resetCurrenciesState()
+	rec = currenciesRequest(t, r, "root-op", true, http.MethodGet,
+		"/api/units/spend?org_id=org-2&from=2026-10-01T00:00:00Z&to=2026-10-31T00:00:00Z", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, currenciesSpendCalls)
+	assert.Equal(t, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), currenciesLastFrom)
+	assert.Equal(t, time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC), currenciesLastTo)
+}
+
+type spendDurableHandlerStore struct {
+	*mockStore
+	durable *adminstore.Store
+}
+
+func (s *spendDurableHandlerStore) GetUnitSpendRollup(ctx context.Context, org string, from, to time.Time) (*adminstore.UnitSpendRollup, error) {
+	return s.durable.GetUnitSpendRollup(ctx, org, from, to)
+}
+
+func TestCurrenciesUnitsSpendFractionalEchoPostgres(t *testing.T) {
+	pool := testdb.Postgres(t)
+	durable := adminstore.New(pool, slog.Default(), nil)
+	org, err := durable.CreateOrganization(t.Context(), "Fractional window", fmt.Sprintf("fractional-window-%d", time.Now().UnixNano()))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, query := range []string{"DELETE FROM org_credits WHERE org_id = $1", "DELETE FROM organizations WHERE id = $1"} {
+			result, cleanupErr := pool.Exec(ctx, query, org.ID)
+			if cleanupErr != nil {
+				t.Errorf("cleanup %s: %v", query, cleanupErr)
+			} else if result.RowsAffected() != 1 {
+				t.Errorf("cleanup %s: deleted %d, want 1", query, result.RowsAffected())
+			}
+		}
+		var remaining int
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM organizations WHERE id = $1::uuid) + (SELECT count(*) FROM org_credits WHERE org_id = $2)`, org.ID, org.ID).Scan(&remaining); err != nil {
+			t.Errorf("observe fractional fixture cleanup: %v", err)
+		} else if remaining != 0 {
+			t.Errorf("observe fractional fixture cleanup: %d rows remain", remaining)
+		}
+	})
+	h := newTestAdminHStore(&spendDurableHandlerStore{mockStore: newMockStore(), durable: durable})
+	t.Cleanup(h.Stop)
+	r := chi.NewRouter()
+	h.mountCurrenciesRoutes(r)
+	rec := currenciesRequest(t, r, "root-op", true, http.MethodGet,
+		"/api/units/spend?org_id="+org.ID+"&from=2026-06-01T02:00:00.123456001%2B02:00&to=2026-06-01T00:00:01.999999999Z", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got adminstore.UnitSpendRollup
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, adminstore.SpendWindow{From: "2026-06-01T00:00:00.123457Z", To: "2026-06-01T00:00:02Z"}, got.Window)
+}
+
+func TestCurrenciesUnitsSpend_RejectsFractionalPrecisionLoss(t *testing.T) {
+	_, _, r := currenciesFixture(t)
+
+	for _, tc := range []struct {
+		name      string
+		query     string
+		wantError string
+	}{
+		{"from exceeds nanosecond precision", "from=2026-06-01T00:00:00.1234560001Z&to=2026-06-01T00:00:01Z", "at most 9 fractional second digits"},
+		{"offset bound exceeds nanosecond precision", "from=2026-06-01T02:00:00.1234560001%2B02:00&to=2026-06-01T00:00:01Z", "at most 9 fractional second digits"},
+		{"to exceeds nanosecond precision", "from=2026-06-01T00:00:00Z&to=2026-06-01T00:00:01.1234560001Z", "at most 9 fractional second digits"},
+		{"comma long fractional seconds with reversed bounds", "from=2026-06-01T00:00:00,1234567891Z&to=2026-06-01T00:00:00,1234567890Z", "RFC3339 timestamp"},
+		{"one-digit hour is not RFC3339", "from=2026-06-01T0:00:00Z&to=2026-06-01T00:00:01Z", "RFC3339 timestamp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCurrenciesState()
+			rec := currenciesRequest(t, r, "root-op", true, http.MethodGet,
+				"/api/units/spend?org_id=org-2&"+tc.query, "")
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), tc.wantError)
+			assert.Equal(t, time.Time{}, currenciesLastFrom, "invalid bounds must not reach the store")
+			assert.Equal(t, time.Time{}, currenciesLastTo, "invalid bounds must not reach the store")
+		})
+	}
+
+	t.Run("nine fractional digits with offsets and equal instants remain supported", func(t *testing.T) {
+		resetCurrenciesState()
+		rec := currenciesRequest(t, r, "root-op", true, http.MethodGet,
+			"/api/units/spend?org_id=org-2&from=2026-06-01T02:00:00.123456789%2B02:00&to=2026-06-01T00:00:00.123456789Z", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		want := time.Date(2026, 6, 1, 0, 0, 0, 123456789, time.UTC)
+		assert.Equal(t, want, currenciesLastFrom)
+		assert.Equal(t, want, currenciesLastTo)
+	})
+
+	t.Run("raw reversed bounds remain invalid even when both ceil to the same microsecond", func(t *testing.T) {
+		resetCurrenciesState()
+		rec := currenciesRequest(t, r, "root-op", true, http.MethodGet,
+			"/api/units/spend?org_id=org-2&from=2026-06-01T00:00:00.123456001Z&to=2026-06-01T00:00:00.123456000Z", "")
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Equal(t, time.Time{}, currenciesLastFrom, "reversed raw bounds must not reach the store")
+		assert.Equal(t, time.Time{}, currenciesLastTo, "reversed raw bounds must not reach the store")
+	})
+}
+
+func TestCurrenciesUnitsSpend_OffsetBoundsAndNoStore(t *testing.T) {
+	_, _, r := currenciesFixture(t)
+
+	for _, q := range []string{
+		"from=2026-06-01T00:00:00%2B24:00&to=2026-06-01T01:00:00Z",
+		"from=2026-06-01T00:00:00%2B00:60&to=2026-06-01T01:00:00Z",
+		"from=2026-06-01T00:00:00-24:00&to=2026-06-01T01:00:00Z",
+		"from=2026-06-01T00:00:00-00:60&to=2026-06-01T01:00:00Z",
+	} {
+		resetCurrenciesState()
+		rec := currenciesRequest(t, r, "root-op", true, http.MethodGet,
+			"/api/units/spend?org_id=org-2&"+q, "")
+		require.Equal(t, http.StatusBadRequest, rec.Code, "q=%s body=%s", q, rec.Body.String())
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		assert.Equal(t, time.Time{}, currenciesLastFrom, "invalid offset must not reach the store")
+		assert.Equal(t, time.Time{}, currenciesLastTo, "invalid offset must not reach the store")
+	}
+
+	resetCurrenciesState()
+	rec := currenciesRequest(t, r, "root-op", true, http.MethodGet,
+		"/api/units/spend?org_id=org-2&from=2026-06-01T23:59:00%2B23:59&to=2026-06-01T00:01:00-23:59", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), currenciesLastFrom)
+	assert.Equal(t, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC), currenciesLastTo)
 }
 
 // ---- budgets ----

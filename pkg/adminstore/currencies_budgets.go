@@ -22,6 +22,7 @@ package adminstore
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -130,11 +131,33 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 
 	// Carbon monthly grams — usage measured via carbon_factors; the limit
 	// comes from the caller. Unknown on either side → status unknown.
-	grams, gramsUnv, unmodeled, unverified, usageRows, err := s.carbonWindowAggregates(ctx, orgID, monthStart, monthEnd)
+	carbonCap, err := s.carbonBudgetCap(ctx, orgID, monthStart, monthEnd, carbonLimitGrams)
 	if err != nil {
-		return nil, fmt.Errorf("budget caps: carbon: %w", err)
+		return nil, err
 	}
-	carbonLine := carbonSpendLine(grams, gramsUnv, unmodeled, unverified, usageRows)
+	out.Caps = append(out.Caps, carbonCap)
+
+	floorCap, err := s.creditsFloorCap(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	out.Caps = append(out.Caps, floorCap)
+
+	for i, cap := range out.Caps {
+		if err := cap.Used.Validate(); err != nil {
+			return nil, fmt.Errorf("budget caps: cap %d: %w", i, err)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) carbonBudgetCap(ctx context.Context, orgID string, monthStart, monthEnd time.Time, carbonLimitGrams *float64) (BudgetCapLine, error) {
+	carbon, err := s.carbonWindowAggregates(ctx, orgID, monthStart, monthEnd)
+	if err != nil {
+		return BudgetCapLine{}, fmt.Errorf("budget caps: carbon: %w", err)
+	}
+	carbonLine := carbonSpendLine(carbon)
+	carbonLimitGrams = finiteCarbonLimit(carbonLimitGrams)
 	carbonCap := BudgetCapLine{
 		ID:    CapIDCarbonMonthly,
 		Used:  carbonLine.Measure,
@@ -144,7 +167,13 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 	case carbonLimitGrams == nil:
 		carbonCap.Status = CapStatusUnknown
 		carbonCap.Note = "no carbon budget configured"
+		if carbonLine.Note != "" {
+			carbonCap.Note += "; " + carbonLine.Note
+		}
 	case carbonLine.Amount == nil:
+		carbonCap.Status = CapStatusUnknown
+		carbonCap.Note = carbonLine.Note
+	case carbon.unmodeledRows > 0 || carbon.missingUsageRows > 0:
 		carbonCap.Status = CapStatusUnknown
 		carbonCap.Note = carbonLine.Note
 	default:
@@ -153,13 +182,21 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 			carbonCap.Note = carbonLine.Note
 		}
 	}
-	out.Caps = append(out.Caps, carbonCap)
+	return carbonCap, nil
+}
 
-	// Credits floor — inverted comparison: OVER is balance at/below the
-	// effective floor, NEAR is any overdraft above the floor.
+func finiteCarbonLimit(limit *float64) *float64 {
+	if limit != nil && (math.IsNaN(*limit) || math.IsInf(*limit, 0)) {
+		return nil
+	}
+	return limit
+}
+
+// creditsFloorCap compares the balance against the effective floor.
+func (s *Store) creditsFloorCap(ctx context.Context, orgID string) (BudgetCapLine, error) {
 	settings, err := s.GetOrgBudgetSettings(ctx, orgID)
 	if err != nil {
-		return nil, fmt.Errorf("budget caps: %w", err)
+		return BudgetCapLine{}, fmt.Errorf("budget caps: %w", err)
 	}
 	effectiveFloor := defaultGraceFloorCents
 	floorSource := "platform default floor"
@@ -169,7 +206,7 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 	}
 	balanceCents, _, hasWallet, err := s.walletBalance(ctx, orgID)
 	if err != nil {
-		return nil, fmt.Errorf("budget caps: %w", err)
+		return BudgetCapLine{}, fmt.Errorf("budget caps: %w", err)
 	}
 	floorUSD := float64(effectiveFloor) / 100
 	floorCap := BudgetCapLine{
@@ -182,7 +219,7 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 	if hasWallet {
 		m, err := KnownMeasure(UnitCredits, float64(balanceCents), FidelityExact, ProvenanceCreditsLedger)
 		if err != nil {
-			return nil, fmt.Errorf("budget caps: credits measure: %w", err)
+			return BudgetCapLine{}, fmt.Errorf("budget caps: credits measure: %w", err)
 		}
 		floorCap.Used = m
 		floorCap.Note = floorSource
@@ -195,13 +232,5 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 			floorCap.Status = CapStatusOK
 		}
 	}
-	out.Caps = append(out.Caps, floorCap)
-
-	// Builder contract: same refusal as the spend rollup.
-	for i, cap := range out.Caps {
-		if err := cap.Used.Validate(); err != nil {
-			return nil, fmt.Errorf("budget caps: cap %d: %w", i, err)
-		}
-	}
-	return out, nil
+	return floorCap, nil
 }
