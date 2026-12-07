@@ -24,6 +24,7 @@ package handlers
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -156,6 +157,78 @@ func TestGapPinAgentDetailContractOnRealStore(t *testing.T) {
 		base+"?payload_grant="+grant.Token)
 	require.NotContains(t, rec.Body.String(), "payload-secret",
 		"a consumed grant must never re-open the payload")
+}
+
+func TestGapPinOriginalsDetailGrantRetentionAndConsumeOnRealStore(t *testing.T) {
+	g := gapPinSeedReal(t)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_, _ = g.pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE resource=$1`, "organization:"+g.orgID)
+	})
+	off := false
+	require.NoError(t, g.store.UpdateOrgOriginalRetention(ctx, g.orgID, &off))
+	grant, err := g.store.CreateRequestPayloadGrantScope(g.orgID, g.reqID, g.rootID,
+		adminstore.RequestPayloadScopeOriginals, time.Minute, time.Now().UTC())
+	require.NoError(t, err)
+	target := "/api/organizations/" + g.orgID + "/requests/" + g.reqID +
+		"?scope=payload.read_originals&payload_grant=" + grant.Token
+	detail := func() *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		wrapWithParams(g.h.apiOrgRequestDetail(), "/api/organizations/{id}/requests/{request_id}")(
+			rec, gapPinRootRequest(g.rootID, http.MethodGet, target))
+		return rec
+	}
+
+	denied := detail()
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	require.Equal(t, "no-store", denied.Header().Get("Cache-Control"))
+	require.NotContains(t, denied.Body.String(), "payload-secret")
+	require.NotContains(t, denied.Body.String(), "original-secret")
+	require.NotContains(t, denied.Body.String(), "up-original")
+	hash := sha256.Sum256([]byte(grant.Token))
+	var consumed int
+	require.NoError(t, g.pool.QueryRow(ctx,
+		`SELECT count(*) FROM request_payload_grants WHERE token_hash=$1 AND consumed_at IS NOT NULL`,
+		hash[:]).Scan(&consumed))
+	require.Zero(t, consumed, "retention denial must leave the durable grant unconsumed")
+	var denials int
+	require.NoError(t, g.pool.QueryRow(ctx,
+		`SELECT count(*) FROM admin_audit_logs WHERE action='request_detail.denied' AND resource=$1 AND details LIKE '%"outcome":"original_retention_disabled"%'`,
+		"organization:"+g.orgID).Scan(&denials))
+	require.Equal(t, 1, denials, "the real handler must durably record the retention denial")
+
+	on := true
+	require.NoError(t, g.store.UpdateOrgOriginalRetention(ctx, g.orgID, &on))
+	disclosed := detail()
+	require.Equal(t, http.StatusOK, disclosed.Code, disclosed.Body.String())
+	require.Equal(t, "no-store", disclosed.Header().Get("Cache-Control"))
+	var body struct {
+		Response         json.RawMessage `json:"response"`
+		UpstreamURL      string          `json:"upstream_url"`
+		UpstreamRequest  json.RawMessage `json:"upstream_request"`
+		UpstreamResponse json.RawMessage `json:"upstream_response"`
+	}
+	require.NoError(t, json.Unmarshal(disclosed.Body.Bytes(), &body))
+	require.JSONEq(t, `{"choices":[{"message":{"content":"payload-secret"}}]}`, string(body.Response))
+	require.Equal(t, "https://canary.example/v1", body.UpstreamURL)
+	require.JSONEq(t, `{"messages":[{"content":"original-secret"}]}`, string(body.UpstreamRequest))
+	require.JSONEq(t, `{"id":"up-original"}`, string(body.UpstreamResponse))
+
+	require.NoError(t, g.pool.QueryRow(ctx,
+		`SELECT count(*) FROM request_payload_grants WHERE token_hash=$1 AND consumed_at IS NOT NULL`,
+		hash[:]).Scan(&consumed))
+	require.Equal(t, 1, consumed, "successful detail disclosure must consume exactly one durable grant")
+	var uses int
+	require.NoError(t, g.pool.QueryRow(ctx,
+		`SELECT count(*) FROM admin_audit_logs WHERE action='request_payload.grant_used' AND resource=$1`,
+		"request:"+g.reqID).Scan(&uses))
+	require.Equal(t, 1, uses, "the durable consume must have exactly one lifecycle audit row")
+
+	replay := detail()
+	require.Equal(t, http.StatusForbidden, replay.Code, replay.Body.String())
+	require.NotContains(t, replay.Body.String(), "payload-secret")
+	require.NotContains(t, replay.Body.String(), "original-secret")
 }
 
 // GAP-A2: concurrent redemption ×2 of ONE durable grant on the REAL database.
