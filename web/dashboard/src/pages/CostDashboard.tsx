@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { globalOrgRevision } from '../lib/globalScope'
-import { guardCostScopeChange } from '../lib/costScopeRevision'
 import { BarChart, LineChart } from '../components/LazyCharts'
 import { readScopeFromURL, ScopeBar } from '../components/ScopeBar'
 import { ChartCard } from '../components/astra/ChartCard'
@@ -18,6 +17,7 @@ import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import type { MetricState } from '../components/astra/MetricStrip'
 import { useCostReport, type CostReport } from './hooks/useCostReport'
 import { DimensionalComponents } from './DimensionalComponents'
+import { costScopeChange } from './costScopeChange'
 
 // Pricing-coverage handling on the Cost screen: the shared derivation
 // (incomplete coverage ≠ ok semantics) lives in lib/pricingCoverage — an
@@ -51,13 +51,10 @@ export default function CostDashboard() {
   const [days, setDays] = useState(30)
   const orgId = globalScope.org
   const revision = globalOrgRevision()
-  const onScopeChange = guardCostScopeChange(revision, globalOrgRevision, next => {
-    if (next.orgId !== orgId) globalScope.setOrg(next.orgId)
-    setProvider(next.provider)
-  })
   return <><CostScope key={JSON.stringify([revision, orgId, provider, days])}
     orgId={orgId} provider={provider} days={days} setDays={setDays}
-    onChange={onScopeChange} title={t('cost.title')} purpose={t('cost.purpose')} />
+    onChange={costScopeChange(revision, orgId, globalScope.setOrg, setProvider)}
+    title={t('cost.title')} purpose={t('cost.purpose')} />
     {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
   </>
 }

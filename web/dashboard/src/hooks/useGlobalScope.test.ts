@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { resolveScopeOrg, type ScopeOrgOption } from './useGlobalScope.ts'
+import { createElement } from 'react'
+import { renderToString } from 'react-dom/server'
+import { globalOrgRevision, useGlobalScope } from '../lib/globalScope.ts'
+import { costScopeChange } from '../pages/costScopeChange.ts'
 
 // hooks/useGlobalScope.ts). The store (lib/globalScope.ts) already folds the
 // remembered last org into `currentOrg`, so '' here means: no explicit ?org=
@@ -10,6 +16,56 @@ const ORG_A: ScopeOrgOption = { id: 'org-a', name: 'Alpha' }
 const ORG_B: ScopeOrgOption = { id: 'org-b', name: 'Beta' }
 const ROOT = { identityKnown: true, isRoot: true, memberships: [] as ScopeOrgOption[] }
 const IDENTITY_UNKNOWN = { identityKnown: false, isRoot: false, memberships: [] as ScopeOrgOption[] }
+
+it('rejects a stale Cost draft after same-org reselect and accepts a fresh change', () => {
+  if (process.env.YABANIN_COST_SCOPE_STORE_CHILD !== '1') {
+    const child = spawnSync(process.execPath, [
+      '--test', '--experimental-strip-types', fileURLToPath(import.meta.url),
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, YABANIN_COST_SCOPE_STORE_CHILD: '1' },
+    })
+    assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`)
+    return
+  }
+
+  let url = new URL('https://example.test/#cost?org=org-b&provider=current')
+  const writes: string[] = []
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  // @ts-expect-error minimal browser boundary for the real store
+  globalThis.window = {
+    get location() { return url },
+    history: { replaceState: (_a: unknown, _b: unknown, value: string) => {
+      url = new URL(value, url)
+      writes.push(url.href)
+    } },
+  }
+  try {
+    let scope!: ReturnType<typeof useGlobalScope>
+    function Capture() { scope = useGlobalScope(); return null }
+    renderToString(createElement(Capture))
+    scope.setOrg('org-b')
+    const providers: string[] = []
+    const oldBlur = costScopeChange(globalOrgRevision(), 'org-b', scope.setOrg, p => providers.push(p))
+    const beforeReselect = globalOrgRevision()
+    scope.setOrg('org-b')
+    assert.equal(globalOrgRevision(), beforeReselect + 1)
+    const selectedUrl = url.href
+    const selectedWrites = writes.length
+    oldBlur({ orgId: 'org-a', provider: 'old-draft' })
+    assert.equal(url.href, selectedUrl, 'stale blur must not restore the old org in the URL')
+    assert.equal(writes.length, selectedWrites)
+    assert.deepEqual(providers, [])
+
+    const freshBlur = costScopeChange(globalOrgRevision(), 'org-b', scope.setOrg, p => providers.push(p))
+    freshBlur({ orgId: 'org-a', provider: 'fresh' })
+    assert.equal(url.hash, '#cost?org=org-a&provider=current&period=7d')
+    assert.deepEqual(providers, ['fresh'])
+  } finally {
+    if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
 
 describe('shell scope auto-selection (IMP-31)', () => {
   it('a deep link with ?org= always wins — even against the identity', () => {
