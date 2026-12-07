@@ -144,7 +144,11 @@ func spendAlertWebhookChanged(before, after *string) bool {
 func spendAlertAuditReason(reason string, before, after *string) string {
 	reason = strings.TrimSpace(reason)
 	for _, url := range []*string{before, after} {
-		if url != nil && *url != "" && strings.Contains(reason, *url) {
+		if url == nil {
+			continue
+		}
+		trimmedURL := strings.TrimSpace(*url)
+		if (*url != "" && strings.Contains(reason, *url)) || (trimmedURL != "" && strings.Contains(reason, trimmedURL)) {
 			return "[REDACTED]"
 		}
 	}

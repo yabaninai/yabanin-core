@@ -42,6 +42,8 @@ func TestSpendAlertReasonRedactsBeforeCap(t *testing.T) {
 			require.Equal(t, tc.want, spendAlertAuditReason(tc.reason, &old, &replacement))
 		})
 	}
+	trimmedWebhook := "  sample-route \t"
+	require.Equal(t, "[REDACTED]", spendAlertAuditReason("notification to sample-route", &trimmedWebhook, nil))
 }
 
 func (r spendAlertTestRow) Scan(dst ...any) error {
