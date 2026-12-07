@@ -49,6 +49,9 @@ jobs:
         with:
           version: v3.16.4
 
+      - name: Verify installed Helm identity
+        run: python3 scripts/helm_version_pin_contract_test.py --verify-installed
+
       - name: Bootstrap quality prerequisites
         run: |
           npm ci --prefix web/dashboard --no-audit --no-fund

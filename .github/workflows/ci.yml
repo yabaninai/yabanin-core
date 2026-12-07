@@ -180,6 +180,9 @@ jobs:
         with:
           version: v3.16.4
 
+      - name: Verify installed Helm identity
+        run: python3 scripts/helm_version_pin_contract_test.py --verify-installed
+
       # I5: validate BOTH charts. The onprem chart is the air-gap/single-tenant
       # deploy path — it broke silently before because CI never rendered it.
       - name: Lint yabanin chart
@@ -332,6 +335,9 @@ jobs:
         uses: azure/setup-helm@v5
         with:
           version: v3.16.4
+
+      - name: Verify installed Helm identity
+        run: python3 scripts/helm_version_pin_contract_test.py --verify-installed
 
       - name: Bootstrap quality prerequisites
         run: |
