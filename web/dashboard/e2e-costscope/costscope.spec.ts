@@ -2,25 +2,10 @@
 // replies keep the test independent of a server while preserving actual UI
 // controls, React subscriptions, fetch lifecycle, KPIs, and drill-link output.
 import { expect, test, type Page, type Request, type Route } from '@playwright/test'
+import { bReadsFollowTrustedClick, costScope, isCostPath, type ScopeObservation } from './costscope-observation.ts'
 
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
-
-type ScopeObservation = {
-  order: number
-  kind: 'trusted-b-click' | 'fetch-start'
-  path?: string
-  org?: string | null
-  optionId?: string
-}
-
-function isCostPath(path: string) {
-  return path === '/api/analytics/cost' || /^\/api\/analytics\/[^/]*\/cost$/.test(path)
-}
-
-function costScope(path: string): string | null {
-  return path.match(/^\/api\/analytics\/([^/]*)\/cost$/)?.[1] || null
-}
 
 async function routeBasicFixture(route: Route, path: string) {
   if (path === '/api/me') {
@@ -52,14 +37,6 @@ function report(total: number, model: string) {
     pricing: { coverage_status: 'complete', unpriced_share: 0, unpriced_models: [] },
   }
 }
-
-test('cost scope observation includes omitted and empty organization paths', () => {
-  for (const path of ['/api/analytics/cost', '/api/analytics//cost']) {
-    expect(isCostPath(path)).toBe(true)
-    expect(costScope(path)).toBeNull()
-  }
-  expect(costScope(`/api/analytics/${B}/cost`)).toBe(B)
-})
 
 async function installFixtures(page: Page) {
   const bActivations: Route[][] = []
@@ -197,10 +174,7 @@ test('plain-query org deep link outranks remembered Cost org for analytics and d
   await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
   await expect.poll(() => fixture.dimensionOrgReads.includes(B)).toBe(true)
   const trace = await fixture.scopeTrace()
-  const bClick = trace.find(event => event.kind === 'trusted-b-click' && event.optionId === `org-switcher-option-${B}`)
-  expect(bClick).toBeDefined()
-  expect(trace.some(event => event.kind === 'fetch-start' && event.path === `/api/analytics/${B}/cost` && event.order > bClick!.order)).toBe(true)
-  expect(trace.some(event => event.kind === 'fetch-start' && event.path === '/api/admin/dimensions/components' && event.org === B && event.order > bClick!.order)).toBe(true)
+  expect(bReadsFollowTrustedClick(trace)).toBe(true)
   expect(fixture.costPaths).toContain(`/api/analytics/${B}/cost`)
   expect(fixture.costRequestScopes).toContain(B)
   expect(fixture.costRequestScopes).not.toContain('')
