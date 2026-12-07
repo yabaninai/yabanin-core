@@ -93,7 +93,10 @@ func spendAlertFixtureOwner(t *testing.T) (*pgxpool.Pool, string) {
 }
 
 func isolatedSpendAlertDSN(socket, user, password string) (string, error) {
-	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || user == "" || password == "" {
+	jobDir := filepath.Dir(socket)
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket ||
+		filepath.Base(socket) != "socket" || !strings.HasPrefix(filepath.Base(jobDir), "yabanin-spend-alert-") ||
+		filepath.Dir(jobDir) != os.TempDir() || user == "" || password == "" {
 		return "", errors.New("invalid isolated spend-alert stand configuration")
 	}
 	return (&url.URL{Scheme: "postgres", User: url.UserPassword(user, password),
@@ -107,13 +110,15 @@ func TestIsolatedSpendAlertDSNRequiresAbsoluteSocketAndIdentity(t *testing.T) {
 		{"", "job_user", "secret"},
 		{"relative/socket", "job_user", "secret"},
 		{"/tmp/../var/run/postgresql", "job_user", "secret"},
+		{"/var/run/postgresql", "job_user", "secret"},
 		{"/var/run/postgresql", "", "secret"},
-		{"/var/run/postgresql", "job_user", ""},
+		{"/tmp/yabanin-spend-alert-job/socket", "", "secret"},
+		{"/tmp/yabanin-spend-alert-job/socket", "job_user", ""},
 	} {
 		_, err := isolatedSpendAlertDSN(input[0], input[1], input[2])
 		require.Error(t, err)
 	}
-	dsn, err := isolatedSpendAlertDSN("/tmp/pg-job/socket", "job_user", "secret")
+	dsn, err := isolatedSpendAlertDSN("/tmp/yabanin-spend-alert-job/socket", "job_user", "secret")
 	require.NoError(t, err)
 	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
@@ -121,7 +126,7 @@ func TestIsolatedSpendAlertDSNRequiresAbsoluteSocketAndIdentity(t *testing.T) {
 	require.Equal(t, "job_user", parsed.User.Username())
 	require.Equal(t, "/postgres", parsed.Path)
 	query := parsed.Query()
-	require.Equal(t, "/tmp/pg-job/socket", query.Get("host"))
+	require.Equal(t, "/tmp/yabanin-spend-alert-job/socket", query.Get("host"))
 	require.Equal(t, "5432", query.Get("port"))
 	require.Equal(t, "disable", query.Get("sslmode"))
 	require.Empty(t, parsed.Host, "the connection must not carry a TCP hostname")

@@ -93,13 +93,18 @@ PostgreSQL 16 sibling over a job-owned Unix socket. Supply all three variables
 to the Go test process; partial configuration fails closed:
 
 ```text
-YABANIN_SPEND_ALERT_TEST_SOCKET=/absolute/job-owned/socket-directory
+YABANIN_SPEND_ALERT_TEST_SOCKET=/tmp/yabanin-spend-alert-<job-id>/socket
 YABANIN_SPEND_ALERT_TEST_USER=<job-only PostgreSQL login>
 YABANIN_SPEND_ALERT_TEST_PASSWORD=<job-only password>
 ```
 
-The login must be permitted to create and drop databases and run the production
-migration runner. The fixture connects only to that socket, verifies
+The socket directory must be named `socket` directly under a
+`/tmp/yabanin-spend-alert-<job-id>` directory; other endpoint paths are rejected
+so the explicit override cannot target a conventional customer or system socket.
+Create that job directory private to the operator and keep its socket mount
+exclusive to this run. The login must be permitted to create and drop databases
+and run the production migration runner. The fixture connects only to that
+socket, verifies
 `current_user = session_user` equals the configured login and verifies
 `inet_server_addr()` is NULL (Unix socket, not TCP). It does not read
 `YABANIN_PG_URI`, `PGHOST`, or other ambient connection settings. It creates a
