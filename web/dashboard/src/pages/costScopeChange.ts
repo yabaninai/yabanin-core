@@ -1,5 +1,5 @@
-import { globalOrgRevision } from '../lib/globalScope'
-import { guardCostScopeChange } from '../lib/costScopeRevision'
+import { globalOrgRevision } from '../lib/globalScope.ts'
+import { guardCostScopeChange } from '../lib/costScopeRevision.ts'
 
 type CostScope = { orgId: string; provider: string }
 
