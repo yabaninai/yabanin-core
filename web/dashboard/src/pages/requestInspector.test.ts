@@ -4,7 +4,8 @@ import { ApiError } from '../api/transport.ts'
 import { answerStatusText } from './answerStatusText.ts'
 import { exchangeFailure } from './requestExchangeDenial.ts'
 import { requestBodyText } from './requestBodyText.ts'
-import { selectedDrawerDetail } from './requestInspectorSelection.ts'
+import { detailFailure, selectedDrawerDetail } from './requestInspectorSelection.ts'
+import { capturedModel, modelChanged } from './requestModelComparison.ts'
 import { createDecisionPreviewLoader, type DecisionPreviewState } from './decisionPreviewLoader.ts'
 
 // Pure inspector helpers; the mounted controls run in Chromium through the dashboard-browser gate (requestInspector.browser.test.ts).
@@ -47,14 +48,31 @@ describe('request inspector helpers', () => {
     const selected = key('org-a', 'shared', ['12'])
     const detail = { row_key: '12', response: 'row-a-canary' }
     const result = { selection: selected, detail }
-    assert.deepEqual(selectedDrawerDetail(selected, result), { detail, loading: false })
+    assert.deepEqual(selectedDrawerDetail(selected, result), { detail, loading: false, failure: null })
     for (const other of [key('org-b', 'shared', ['12']), key('org-a', 'other', ['12']),
       key('org-a', 'shared', ['99']), key('org-a', 'shared', []),
       key('org-a', 'shared', ['']), key('org-a', 'shared', ['12', '99'])]) {
-      assert.deepEqual(selectedDrawerDetail(other, result), { detail: null, loading: true })
+      assert.deepEqual(selectedDrawerDetail(other, result), { detail: null, loading: true, failure: null })
     }
-    assert.deepEqual(selectedDrawerDetail(selected, null), { detail: null, loading: true })
-    assert.deepEqual(selectedDrawerDetail(selected, { selection: selected, detail: null }), { detail: null, loading: false })
+    assert.deepEqual(selectedDrawerDetail(selected, null), { detail: null, loading: true, failure: null })
+    assert.deepEqual(selectedDrawerDetail(selected, { selection: selected, detail: null, failure: 'failed' }),
+      { detail: null, loading: false, failure: 'failed' })
+  })
+  it('only a confirmed 404 means missing; rejected selectors and malformed reads are failures', () => {
+    assert.equal(detailFailure(new ApiError(404, 'not found')), 'not-found')
+    assert.equal(detailFailure(new ApiError(400, 'invalid row_key')), 'failed')
+    assert.equal(detailFailure(new ApiError(500, 'store failed')), 'failed')
+    assert.equal(detailFailure(new Error('request detail is missing or malformed')), 'failed')
+    assert.equal(detailFailure(new TypeError('Failed to fetch')), 'failed')
+  })
+  it('model warning requires known requested and captured upstream models and compares those values', () => {
+    assert.equal(capturedModel('{"model":"route-model"}'), 'route-model')
+    assert.equal(capturedModel('{"model":42}'), undefined)
+    assert.equal(modelChanged('requested-model', '{"model":"route-model"}'), true)
+    assert.equal(modelChanged('same-model', { model: 'same-model' }), false)
+    assert.equal(modelChanged('', '{"model":"route-model"}'), false)
+    assert.equal(modelChanged('requested-model', '{"model":42}'), false)
+    assert.equal(modelChanged('requested-model', '{truncated'), false)
   })
   it('snapshot text distinguishes an absent body from a verbatim truncated capture', () => {
     assert.equal(requestBodyText(undefined), undefined)

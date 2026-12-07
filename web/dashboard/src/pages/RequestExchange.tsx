@@ -4,6 +4,7 @@ import { revealExchange, type RequestDetail } from '../api/requests'
 import { requestBodyText } from './requestBodyText'
 import { exchangeFailure, type ExchangeDenial, type ExchangeFailure } from './requestExchangeDenial.ts'
 import { answerStatusText } from './answerStatusText'
+import { modelChanged } from './requestModelComparison'
 
 // Never substitute an earlier user turn when the final one is not text.
 function question(raw: unknown): string | undefined {
@@ -64,8 +65,9 @@ function DenialNotice({denial}: {denial: ExchangeDenial}) {
 function ExchangeDetails({data}: {data: RequestDetail}) {
   const { t } = useTranslation()
   const sent = requestBodyText(data.upstream_request)
+  const changedModel = modelChanged(data.model_requested, data.upstream_request)
   return <dl>
-    <dt>{t('explorer.detailBodyNote')} · {t('explorer.detailSent')}</dt>
+    <dt>{t('explorer.detailBodyNote')} · {t(changedModel ? 'explorer.detailSentChanged' : 'explorer.detailSent')}</dt>
     <dd>{sent !== undefined
       ? <pre data-testid="upstream-request-body" className="max-h-80 overflow-auto whitespace-pre-wrap break-all p-2 text-xs">{sent}</pre>
       : <span>{t('explorer.detailBodyNoteText')}</span>}</dd>

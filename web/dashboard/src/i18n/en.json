@@ -1014,6 +1014,8 @@
     "decisionsMore": "More evaluations exist in the decision log.",
     "detailRequestUnknownTitle": "Request not found in the log",
     "detailRequestUnknown": "No request-log row matches this id in this organization: it predates the log, was purged by retention, or the id is wrong. The policy decisions below are a separate record and may still hold evidence.",
+    "detailRequestFailedTitle": "Request details unavailable",
+    "detailRequestFailed": "The request selection was rejected or its details could not be loaded. Policy decisions below are a separate record and may still be available.",
     "decisionsOpenLog": "Open the decision log for this request"
   },
   "keys": {

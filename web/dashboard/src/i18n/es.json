@@ -1020,6 +1020,8 @@
     "decisionsMore": "Existen más evaluaciones en el registro de decisiones.",
     "detailRequestUnknownTitle": "Solicitud no encontrada en el registro",
     "detailRequestUnknown": "Ninguna fila del registro de solicitudes coincide con este id en esta organización: es anterior al registro, fue purgada por retención o el id es incorrecto. Las decisiones de política de abajo son un registro separado y aún pueden contener evidencia.",
+    "detailRequestFailedTitle": "Detalles de la solicitud no disponibles",
+    "detailRequestFailed": "La selección de la solicitud fue rechazada o no se pudieron cargar sus detalles. Las decisiones de política de abajo son un registro separado y aún pueden estar disponibles.",
     "decisionsOpenLog": "Abrir el registro de decisiones de esta solicitud"
   },
   "keys": {

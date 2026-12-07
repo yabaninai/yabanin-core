@@ -90,6 +90,11 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
       /getRequestDetail\(org, inspectId, undefined, rowKeys\)/,
       'the detail is fetched within the current org scope only, forwarding the URL selector values when present',
     )
+    assert.match(page, /failure === 'not-found'/, 'only classified 404s use the missing-row notice')
+    assert.match(page, /failure === 'failed'/, 'invalid selectors and other read failures use a distinct notice')
+    assert.match(page, /detailFailure\(error\)/, 'the raw transport error is classified before rendering')
+    assert.match(page, /drawerSupplement={<CorrelationDecisions key=\{inspectSelection\}/,
+      'the independent scoped decision preview stays mounted when request detail fails')
   })
 
   it('a malformed row selector is forwarded, never collapsed or silently retried', () => {
@@ -141,8 +146,13 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
     assert.doesNotMatch(page, /getLineage\(|listPolicyDecisions\(/)
   })
 
+  it('the model-change indicator compares the requested model with captured upstream request', () => {
+    assert.match(page, /modelChanged\(d\.model_requested, d\.upstream_request\)/)
+    assert.doesNotMatch(page, /extractJSONModel\(d\.response\)/)
+  })
+
   it('privacy mode masks recorded journey errors', () => {
     assert.match(page, /privacy \? '•••' : j\.response\.error\.value/)
-    assert.match(page, /inspectorTimeline\(t, inspectorLoading, visibleInspectDetail, privacy\)/)
+    assert.match(page, /inspectorTimeline\(t, inspectorLoading, visibleInspectDetail, privacy, inspectorFailure\)/)
   })
 })

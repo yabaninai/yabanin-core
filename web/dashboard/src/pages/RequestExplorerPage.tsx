@@ -6,7 +6,7 @@ import { usePermissions } from '../hooks/usePermissions'
 import { RequestExchange } from './RequestExchange'
 import { CorrelationDecisions } from './CorrelationDecisions'
 import { requestBodyText } from './requestBodyText'
-import { selectedDrawerDetail } from './requestInspectorSelection'
+import { detailFailure, selectedDrawerDetail, type DetailFailure } from './requestInspectorSelection'
 import { answerStatusText } from './answerStatusText'
 import { useRequestLabelKeys } from '../hooks/useRequestLabelKeys'
 import {
@@ -38,6 +38,7 @@ import { useAutoRefresh, useAutoRefreshInterval, useDocumentHidden } from '../li
 import { FreshnessControl } from '../components/astra/FreshnessControl'
 import { useTablePrefs } from '../hooks/useTablePrefs'
 import { buildRequestJourney, decisionText, type StoredDecision } from '../lib/requestJourney'
+import { modelChanged } from './requestModelComparison'
 
 // The request explorer's data surfaces:
 //   - GET /api/organizations/{id}/requests — one YQL filter system (quick
@@ -448,7 +449,7 @@ function upstreamFields(t: ExplorerTranslate, d: RequestDetail, privacy: boolean
   const fields: DetailField[] = []
   const sentText = requestBodyText(d.upstream_request)
   if (sentText !== undefined) {
-    const changedModel = extractJSONModel(d.response) !== extractJSONModel(d.upstream_request)
+    const changedModel = modelChanged(d.model_requested, d.upstream_request)
     fields.push({
       label: changedModel ? t('explorer.detailSentChanged') : t('explorer.detailSent'),
       mono: true,
@@ -464,23 +465,6 @@ function upstreamFields(t: ExplorerTranslate, d: RequestDetail, privacy: boolean
     })
   }
   return fields
-}
-
-// Best-effort "model" field extraction from a stored JSON payload string —
-// used only to flag in-flight model changes in the inspector labels.
-function extractJSONModel(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') {
-    if (raw && typeof raw === 'object' && 'model' in (raw as Record<string, unknown>)) {
-      return String((raw as Record<string, unknown>).model)
-    }
-    return undefined
-  }
-  try {
-    const v = JSON.parse(raw)
-    return v && typeof v === 'object' && 'model' in v ? String(v.model) : undefined
-  } catch {
-    return undefined
-  }
 }
 
 // The tool/function calls the model requested in this response. Sources:
@@ -616,12 +600,16 @@ function inspectorRecord(id: string, loading: boolean, detail: RequestDetail | n
 }
 
 function inspectorTimeline(t: ExplorerTranslate, inspectorLoading: boolean, inspectDetail: RequestDetail | null,
-  privacy: boolean) {
+  privacy: boolean, failure: DetailFailure | null) {
   return (
     <>
-      {!inspectorLoading && !inspectDetail && (
+      {!inspectorLoading && !inspectDetail && failure === 'not-found' && (
         <StateNotice state="warning" title={t('explorer.detailRequestUnknownTitle')}
           message={t('explorer.detailRequestUnknown')} />
+      )}
+      {!inspectorLoading && !inspectDetail && failure === 'failed' && (
+        <StateNotice state="error" title={t('explorer.detailRequestFailedTitle')}
+          message={t('explorer.detailRequestFailed')} />
       )}
       {inspectDetail ? routeTimelineNode(t, inspectDetail, privacy) : null}
     </>
@@ -760,9 +748,12 @@ export function RequestExplorerPage() {
   // successful detail stays shown for a URL the server would reject. The
   // values hook re-renders on any list change (absent/blank/duplicates).
   const [inspectRowKeys, setInspectRowKey] = useHashParamValues(INSPECT_ROW_PARAM)
-  const [detailResult, setDetailResult] = useState<{ selection: string; detail: RequestDetail | null } | null>(null)
+  const [detailResult, setDetailResult] = useState<{
+    selection: string; detail: RequestDetail | null; failure: DetailFailure | null
+  } | null>(null)
   const inspectSelection = JSON.stringify([org, inspectId, inspectRowKeys])
-  const { detail: visibleInspectDetail, loading: inspectorLoading } = selectedDrawerDetail(inspectSelection, detailResult)
+  const { detail: visibleInspectDetail, loading: inspectorLoading, failure: inspectorFailure } =
+    selectedDrawerDetail(inspectSelection, detailResult)
   const gen = useRef(0)
   // Per-table column visibility + density (compact is the
   // default; seeded once for operators without stored prefs).
@@ -947,11 +938,12 @@ export function RequestExplorerPage() {
     const rowKeys = inspectRowKeys.length > 0 ? inspectRowKeys : undefined
     const detail = org
       ? getRequestDetail(org, inspectId, undefined, rowKeys)
-        .catch(() => null)
-      : Promise.resolve(null)
-    void detail.then(rec => {
+        .then(rec => ({ detail: rec, failure: null as DetailFailure | null }))
+        .catch(error => ({ detail: null, failure: detailFailure(error) }))
+      : Promise.resolve({ detail: null, failure: 'failed' as DetailFailure })
+    void detail.then(result => {
       if (cancelled) return
-      setDetailResult({ selection: inspectSelection, detail: rec })
+      setDetailResult({ selection: inspectSelection, ...result })
     })
     return () => { cancelled = true }
   }, [inspectId, org, inspectRowKeys, inspectSelection])
@@ -1315,7 +1307,7 @@ export function RequestExplorerPage() {
             ...buildDetailFields(t, visibleInspectDetail, privacy, (key, value) => addLabelClause(key, value)),
           ]}
           costProvenance={costProvenanceNode(t, visibleInspectDetail)}
-          routeTimeline={inspectorTimeline(t, inspectorLoading, visibleInspectDetail, privacy)}
+          routeTimeline={inspectorTimeline(t, inspectorLoading, visibleInspectDetail, privacy, inspectorFailure)}
           drawerSupplement={<CorrelationDecisions key={inspectSelection} org={org} requestId={inspectId} decisionsLink={decisionsLink} />}
           links={[
             { label: t('explorer.viewLineage'), href: `#lineage?req=${encodeURIComponent(inspectId)}` },

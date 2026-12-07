@@ -1370,10 +1370,10 @@ paths:
       operationId: orgRequestDetail
       description: >
         Returns one request row with its stored response snapshot. Payload
-        fields require the same owner/grant/role matrix as the export;
+        fields follow the same owner/grant/role matrix as the export;
         original payload scope additionally requires effective original
-        retention. A request without a payload grant token is the everyday
-        metadata-only read and never consumes anything. The optional
+        retention. A request without a payload grant token follows the ordinary
+        owner/role-filtered read and never consumes a grant. The optional
         `row_key` selector (the decimal string the list endpoint exposes)
         addresses ONE physical row of the path correlation: several rows may
         legitimately share a request_id (per-invocation billing), and with
@@ -1419,7 +1419,7 @@ paths:
         carriers or more than once, or a grant in any other spelling than the
         issued one (another length or case, whitespace, a percent-encoded
         name or value) is one of those 400s and is never read as "no grant":
-        the ordinary metadata-only read must not answer it, the store is
+        the ordinary ungranted read must not answer it, the store is
         never asked for it, and the journal records no redemption of it.
         Every response, the payload-bearing 200 and each denial alike,
         carries `Cache-Control: no-store`, because what this URL answers

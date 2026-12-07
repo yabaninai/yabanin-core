@@ -1008,6 +1008,8 @@
     "decisionsMore": "판정 로그에 더 많은 평가가 있습니다.",
     "detailRequestUnknownTitle": "요청이 로그에 없습니다",
     "detailRequestUnknown": "이 조직의 요청 로그에 이 ID의 행이 없습니다: 로그 이전의 요청이거나 보존 기간이 지나 삭제되었거나 ID가 잘못되었습니다. 아래 정책 판정은 별도의 기록이며 여전히 증거를 가질 수 있습니다.",
+    "detailRequestFailedTitle": "요청 세부 정보를 사용할 수 없음",
+    "detailRequestFailed": "요청 선택이 거부되었거나 세부 정보를 불러오지 못했습니다. 아래 정책 판정은 별도의 기록이며 계속 사용할 수 있습니다.",
     "decisionsOpenLog": "이 요청의 판정 로그 열기"
   },
   "keys": {
