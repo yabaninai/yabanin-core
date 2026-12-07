@@ -96,9 +96,8 @@ acceptance case with Docker available:
 go test -count=1 ./services/admin/handlers -run '^TestSpendAlertPatchMountedPostgresAcceptance$'
 ```
 
-The small DSN unit test is Dockerless and checks that the explicit isolated
-connection mode has a fixed TCP endpoint. It does not prove that container
-provisioning, credentials, migrations, cleanup, or router acceptance succeeded.
+This focused command exercises the real handler and PostgreSQL-backed fixture;
+it does not establish that the broader suite or release checks passed.
 
 Gateway integration tests need a reachable Docker daemon and pull their
 PostgreSQL/Redis dependencies through testcontainers:
