@@ -103,8 +103,9 @@ rows remain separate even when both are zero or unknown.
 The report includes the pricing timestamp and, when available, catalog version
 and digest. Root administrators can inspect the reference catalog, preview a
 pricing-pack diff and promote an accepted pack through the Rates interface.
-Catalog identity and provenance help trace pricing; they do not guarantee that
-the prices are current or match a provider's final invoice.
+The citation describes a current file-pricer reference, not the source used to
+calculate historical request costs or necessarily the database rows used for
+coverage. It does not guarantee current prices or match a provider's final invoice.
 
 The bundled reference prices cover a limited set of models and may be outdated.
 Configure current prices before relying on cost totals. Coverage notices identify

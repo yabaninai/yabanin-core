@@ -187,24 +187,9 @@ func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, req
 		    JOIN models_registry r
 		      ON r.model_name = p.model AND r.provider = p.provider
 		)`
-	// A03: cite the ACTUAL price snapshot the report was computed against —
-	// the file-backed pricer's provenance (source, date, SHA256), not a
-	// generic "bundled table" label. CORE-REF-04: when the pricer serves the
-	// reference catalog, also carry the structured citation (version,
-	// generation date, digest) so surfaces render `catalog:<version>
-	// digest:<prefix>` without parsing the PricingAsOf line.
-	prov := pricing.DefaultFilePricer().Provenance()
-	meta := PricingMetadata{
-		PricingAsOf:    prov.Source + " " + prov.Date + " " + prov.SHA256,
-		UnpricedModels: []string{},
-	}
-	if info, ok := pricing.DefaultFilePricer().CatalogProvenance(); ok {
-		meta.PricingCatalog = &PricingCatalogInfo{
-			Version:     info.Version,
-			GeneratedAt: info.GeneratedAt,
-			Digest:      info.Digest,
-		}
-	}
+	// These fields cite one current file-pricer snapshot, not the source of
+	// historical request costs or necessarily the database coverage rows.
+	meta := pricingCitation(pricing.DefaultFilePricer)
 	if reqCount == 0 {
 		// Empty window: a distinct state, not "fully priced" and not an
 		// unknown-cost measurement. Share stays 0 by convention (no
@@ -217,9 +202,6 @@ func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, req
 	var unpricedReqs int
 	if err := db.QueryRow(ctx, `
 		SELECT COUNT(*) FROM request_logs WHERE `+pricingWhere, args...).Scan(&unpricedReqs); err != nil {
-		// Pricing context is advisory: on failure the report degrades to
-		// "unknown coverage" rather than failing the whole cost report —
-		// and never to share=0, which would read as fully priced.
 		meta.CoverageStatus = CoverageUnknown
 		meta.CoverageError = "coverage query failed"
 		return meta
@@ -269,6 +251,21 @@ func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, req
 	if err := rows.Err(); err != nil {
 		markListFailure("unpriced model list incomplete")
 		return meta
+	}
+	return meta
+}
+
+func pricingCitation(lookup func() *pricing.FilePricer) PricingMetadata {
+	filePricer := lookup()
+	prov := filePricer.Provenance()
+	meta := PricingMetadata{
+		PricingAsOf:    prov.Source + " " + prov.Date + " " + prov.SHA256,
+		UnpricedModels: []string{},
+	}
+	if info, ok := filePricer.CatalogProvenance(); ok {
+		meta.PricingCatalog = &PricingCatalogInfo{
+			Version: info.Version, GeneratedAt: info.GeneratedAt, Digest: info.Digest,
+		}
 	}
 	return meta
 }
