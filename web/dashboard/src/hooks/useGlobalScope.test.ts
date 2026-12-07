@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { resolveScopeOrg, type ScopeOrgOption } from './useGlobalScope.ts'
+import { orgParamInUrl, resolveScopeOrg, type ScopeOrgOption } from './useGlobalScope.ts'
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { globalOrgRevision, useGlobalScope } from '../lib/globalScope.ts'
@@ -16,6 +16,24 @@ const ORG_A: ScopeOrgOption = { id: 'org-a', name: 'Alpha' }
 const ORG_B: ScopeOrgOption = { id: 'org-b', name: 'Beta' }
 const ROOT = { identityKnown: true, isRoot: true, memberships: [] as ScopeOrgOption[] }
 const IDENTITY_UNKNOWN = { identityKnown: false, isRoot: false, memberships: [] as ScopeOrgOption[] }
+
+it('recognizes explicit empty and nonempty org in either URL query', () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  try {
+    for (const [url, expected] of [
+      ['https://example.test/?org=org-a#cost', true],
+      ['https://example.test/?org=#cost', true],
+      ['https://example.test/#cost?org=', true],
+      ['https://example.test/?other=org#cost', false],
+    ] as const) {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: new URL(url) } })
+      assert.equal(orgParamInUrl(), expected, url)
+    }
+  } finally {
+    if (prior) Object.defineProperty(globalThis, 'window', prior)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
 
 it('rejects a stale Cost draft after same-org reselect and accepts a fresh change', () => {
   if (process.env.YABANIN_COST_SCOPE_STORE_CHILD !== '1') {

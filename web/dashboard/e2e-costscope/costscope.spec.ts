@@ -80,15 +80,34 @@ async function installFixtures(page: Page) {
 
 test('plain-query org deep link outranks remembered Cost org for analytics and dimensions', async ({ page }) => {
   const fixture = await installFixtures(page)
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  let directoryRequested = false
+  await page.route('**/api/organizations?*', async route => {
+    directoryRequested = true
+    await hold
+    await route.fulfill({ json: { data: [{ id: B, name: 'Fixture B', currency: 'USD', timezone: 'UTC' }], total: 2, page: 1, page_size: 1 } })
+  })
   await page.addInitScript(([key, value]) => localStorage.setItem(key, value), ['yabanin.orgScope.v1', B])
   await page.goto(`/?org=${A}&provider=fixture-provider#cost`)
 
+  await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
+  await expect.poll(() => directoryRequested).toBe(true)
+  release()
+  await expect(page.getByRole('button', { name: 'Org switcher' })).toBeVisible()
+  await page.getByRole('button', { name: 'Org switcher' }).click()
+  await expect(page.getByRole('option', { name: 'Fixture B', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Org switcher' }).click()
   await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
   await expect.poll(() => fixture.dimensionOrgReads.length).toBeGreaterThan(0)
   expect(fixture.costPaths).toContain(`/api/analytics/${A}/cost`)
   expect(fixture.costPaths).not.toContain(`/api/analytics/${B}/cost`)
   expect(fixture.dimensionOrgReads).toContain(A)
   expect(fixture.dimensionOrgReads).not.toContain(B)
+  await chooseShellOrg(page, 'Fixture B')
+  await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
+  await expect.poll(() => fixture.dimensionOrgReads.includes(B)).toBe(true)
+  expect(fixture.costPaths).toContain(`/api/analytics/${B}/cost`)
 })
 
 async function chooseShellOrg(page: Page, name: string) {
