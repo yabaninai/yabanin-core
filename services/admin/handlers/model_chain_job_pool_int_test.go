@@ -8,18 +8,28 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
 
 const (
-	modelChainJobDatabaseEnv = "YABANIN_MODEL_CHAIN_TEST_DATABASE"
-	modelChainJobUserEnv     = "YABANIN_MODEL_CHAIN_TEST_USER"
-	modelChainJobPasswordEnv = "YABANIN_MODEL_CHAIN_TEST_PASSWORD"
-	modelChainJobMarkerEnv   = "YABANIN_MODEL_CHAIN_TEST_MARKER"
+	modelChainJobDatabaseEnv    = "YABANIN_MODEL_CHAIN_TEST_DATABASE"
+	modelChainJobUserEnv        = "YABANIN_MODEL_CHAIN_TEST_USER"
+	modelChainJobPasswordEnv    = "YABANIN_MODEL_CHAIN_TEST_PASSWORD"
+	modelChainJobMarkerEnv      = "YABANIN_MODEL_CHAIN_TEST_MARKER"
+	modelChainJobConnectTimeout = 5 * time.Second
+	modelChainJobQueryTimeout   = 5 * time.Second
+)
+
+const (
+	modelChainJobStatementTimeout = "5000ms"
+	modelChainJobLockTimeout      = "2000ms"
 )
 
 var modelChainJobIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]{0,62}$`)
@@ -71,7 +81,20 @@ func modelChainJobConfigFromValues(values map[string]string) (modelChainJobConfi
 	return config, true, nil
 }
 
-func modelChainJobPoolConfig(config modelChainJobConfig) (*pgxpool.Config, error) {
+func rejectAmbientModelChainJobPostgresSettings(environ []string) error {
+	for _, entry := range environ {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && strings.HasPrefix(name, "PG") {
+			return errors.New("ambient PostgreSQL settings are unsupported")
+		}
+	}
+	return nil
+}
+
+func modelChainJobPoolConfig(config modelChainJobConfig, environ []string) (*pgxpool.Config, error) {
+	if err := rejectAmbientModelChainJobPostgresSettings(environ); err != nil {
+		return nil, err
+	}
 	endpoint := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(config.user, config.password),
@@ -84,6 +107,29 @@ func modelChainJobPoolConfig(config modelChainJobConfig) (*pgxpool.Config, error
 	poolConfig, err := pgxpool.ParseConfig(endpoint.String())
 	if err != nil {
 		return nil, errors.New("invalid job PostgreSQL connection settings")
+	}
+	poolConfig.ConnConfig.ConnectTimeout = modelChainJobConnectTimeout
+	poolConfig.ConnConfig.Fallbacks = nil
+	poolConfig.ConnConfig.TLSConfig = nil
+	poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = modelChainJobStatementTimeout
+	poolConfig.ConnConfig.RuntimeParams["lock_timeout"] = modelChainJobLockTimeout
+	poolConfig.MaxConns = 2
+	poolConfig.MinConns = 0
+	poolConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		queryCtx, cancel := context.WithTimeout(ctx, modelChainJobQueryTimeout)
+		defer cancel()
+		var actual modelChainJobIdentity
+		err := conn.QueryRow(queryCtx, `
+			SELECT current_database(), current_user, session_user,
+			       current_setting('server_version_num')::int,
+			       current_setting('yabanin.fixture_marker', true),
+			       host(inet_server_addr())`).Scan(
+			&actual.database, &actual.user, &actual.sessionUser, &actual.serverVersionNum,
+			&actual.marker, &actual.serverAddress)
+		if err != nil || validateModelChainJobIdentity(config.identity(), actual) != nil {
+			return errors.New("job PostgreSQL fixture failed identity qualification")
+		}
+		return nil
 	}
 	return poolConfig, nil
 }
@@ -113,7 +159,7 @@ func modelChainJobPool(t *testing.T) *pgxpool.Pool {
 	if !configured {
 		return testdb.Postgres(t)
 	}
-	poolConfig, err := modelChainJobPoolConfig(config)
+	poolConfig, err := modelChainJobPoolConfig(config, os.Environ())
 	if err != nil {
 		t.Fatal("invalid job-owned PostgreSQL fixture configuration")
 	}
@@ -121,18 +167,14 @@ func modelChainJobPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("job-owned PostgreSQL fixture is unavailable")
 	}
-	var actual modelChainJobIdentity
-	err = pool.QueryRow(context.Background(), `
-		SELECT current_database(), current_user, session_user,
-		       current_setting('server_version_num')::int,
-		       current_setting('yabanin.fixture_marker', true),
-		       inet_server_addr()::text`).Scan(
-		&actual.database, &actual.user, &actual.sessionUser, &actual.serverVersionNum,
-		&actual.marker, &actual.serverAddress)
-	if err != nil || validateModelChainJobIdentity(config.identity(), actual) != nil {
+	acquireCtx, cancel := context.WithTimeout(context.Background(), modelChainJobQueryTimeout)
+	conn, err := pool.Acquire(acquireCtx)
+	cancel()
+	if err != nil {
 		pool.Close()
 		t.Fatal("job-owned PostgreSQL fixture failed identity qualification")
 	}
+	conn.Release()
 	t.Cleanup(pool.Close)
 	return pool
 }
@@ -167,13 +209,33 @@ func TestModelChainJobPoolConfigRejectsPartialAndUnsupportedSettings(t *testing.
 
 func TestModelChainJobPoolConfigUsesOnlyFixedLoopbackTCP(t *testing.T) {
 	config := modelChainJobConfig{database: "model_chain_job", user: "model_chain_user", password: "secret", marker: "random-marker"}
-	poolConfig, err := modelChainJobPoolConfig(config)
+	poolConfig, err := modelChainJobPoolConfig(config, nil)
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1", poolConfig.ConnConfig.Host)
 	require.Equal(t, uint16(5432), poolConfig.ConnConfig.Port)
 	require.Equal(t, config.database, poolConfig.ConnConfig.Database)
 	require.Equal(t, config.user, poolConfig.ConnConfig.User)
 	require.True(t, poolConfig.ConnConfig.Password == config.password)
+	require.Nil(t, poolConfig.ConnConfig.TLSConfig)
+	require.Empty(t, poolConfig.ConnConfig.Fallbacks)
+	require.Equal(t, modelChainJobConnectTimeout, poolConfig.ConnConfig.ConnectTimeout)
+	require.Equal(t, int32(2), poolConfig.MaxConns)
+	require.Equal(t, int32(0), poolConfig.MinConns)
+	require.Equal(t, modelChainJobStatementTimeout, poolConfig.ConnConfig.RuntimeParams["statement_timeout"])
+	require.Equal(t, modelChainJobLockTimeout, poolConfig.ConnConfig.RuntimeParams["lock_timeout"])
+}
+
+func TestModelChainJobPoolConfigRejectsAmbientPostgresRouting(t *testing.T) {
+	config := modelChainJobConfig{database: "model_chain_job", user: "model_chain_user", password: "secret", marker: "random-marker"}
+	for _, ambient := range []string{
+		"PGHOST=attacker.invalid",
+		"PGOPTIONS=-c statement_timeout=0",
+		"PGSERVICE=attacker",
+		"PGSERVICEFILE=/tmp/attacker-service.conf",
+	} {
+		_, err := modelChainJobPoolConfig(config, []string{ambient})
+		require.Error(t, err)
+	}
 }
 
 func TestModelChainJobPoolConfigRejectsMissingOrWrongIdentity(t *testing.T) {
