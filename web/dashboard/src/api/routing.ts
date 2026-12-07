@@ -4,11 +4,11 @@
 //  - Both endpoints are org-scoped reads; a foreign org or a membership
 //    without the permission is answered 404 by the handler (no existence
 //    leak), which callers surface as an honest error state.
-//  - `warnings` codes are stable machine identifiers (chain_target_missing |
-//    chain_target_disabled | chain_cycle | alias_target_missing |
-//    alias_target_disabled | rule_target_missing | rule_target_disabled);
-//    the UI keys its localized labels on the code and shows the server
-//    `message` verbatim as the detail line.
+//  - `warnings` codes are stable machine identifiers (ROUTING_WARNING_CODES
+//    below); the UI keys its localized labels on the code. A rule_overlap
+//    warning also carries a bounded `peer_count`, from which the UI
+//    localizes its detail; every other code shows the server `message`
+//    verbatim as the detail line.
 //  - Provider health aggregates carry error_rate as a fraction (0..1) and
 //    p50_ms/p95_ms in milliseconds; an empty window serializes as
 //    `providers: []` (honest empty), never null.
@@ -43,12 +43,32 @@ export interface RoutingMapRule {
   enabled: boolean
 }
 
+/** Every warning code the map emits today: the Warn* constants of
+ *  pkg/adminstore/routing_map.go. The set is closed for labeling — every
+ *  code has copy (lib/routingWarnings.ts) — and open for data: a code the
+ *  server adds later still arrives and is shown verbatim. */
+export const ROUTING_WARNING_CODES = [
+  'chain_target_missing',
+  'chain_target_disabled',
+  'chain_cycle',
+  'alias_target_missing',
+  'alias_target_disabled',
+  'rule_target_missing',
+  'rule_target_disabled',
+  'rule_overlap',
+] as const
+
+export type RoutingMapWarningCode = (typeof ROUTING_WARNING_CODES)[number]
+
 export interface RoutingMapWarning {
-  code: string
+  code: RoutingMapWarningCode | string
   scope: string
   source: string
   target?: string
   message: string
+  /** rule_overlap only: how many other enabled rules share the source
+   *  rule's match expression — a count, never a list of peer rules. */
+  peer_count?: number
 }
 
 export interface RoutingMap {

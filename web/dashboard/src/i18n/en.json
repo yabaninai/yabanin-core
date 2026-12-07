@@ -782,6 +782,8 @@
     "noWarnings": "No configuration warnings.",
     "warnCycle": "Cycle in chain",
     "warnTargetMissing": "Missing target",
+    "warnOverlap": "Overlapping rules",
+    "warnOverlapDetail": "Shares its match expression with other enabled rules ({{peers}} found). The engine evaluates rules highest-priority first and stops at the first match, so at most one of them routes any request.",
     "warnTargetDisabled": "Disabled target",
     "chainsTitle": "Failover chains",
     "chainsHint": "Each chain is the order the gateway tries: the model itself, then its fallback and failover models.",

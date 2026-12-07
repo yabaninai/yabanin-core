@@ -2854,6 +2854,216 @@ func TestUpdateRoutingRuleEnabled(t *testing.T) {
 	assert.False(t, rule.Enabled)
 }
 
+// A caller asserting the state it saw gets the toggle applied when that view
+// matches the stored state.
+func TestUpdateRoutingRuleEnabled_CAS_MatchApplies(t *testing.T) {
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	body := strings.NewReader(`{"enabled":false,"expected_enabled":true}`)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.False(t, rule.Enabled, "a matching precondition toggles the rule")
+}
+
+// A stale expected_enabled is answered with 409 + the rule's CURRENT state
+// and leaves the stored rule untouched: a stale view must never cancel a
+// newer decision (the audit rollback contract).
+func TestUpdateRoutingRuleEnabled_CAS_StaleConflict(t *testing.T) {
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	// The caller still believes enabled=false; the server holds true.
+	body := strings.NewReader(`{"enabled":false,"expected_enabled":false}`)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
+
+	assert.Equal(t, http.StatusConflict, w.Code)
+	var resp struct {
+		Error   string `json:"error"`
+		Current struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"current"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "conflict", resp.Error)
+	assert.Equal(t, "rule-1", resp.Current.ID)
+	assert.True(t, resp.Current.Enabled, "409 reports the stored state, not the caller's stale view")
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.True(t, rule.Enabled, "a failed CAS leaves no state change")
+}
+
+// A non-boolean expected_enabled is a 400 that names the field (a generic
+// "invalid request body" would hide which field broke) and changes no state.
+func TestUpdateRoutingRuleEnabled_ExpectedEnabledMustBeBoolean(t *testing.T) {
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	body := strings.NewReader(`{"enabled":false,"expected_enabled":"yes"}`)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "expected_enabled", "the 400 names the offending field")
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.True(t, rule.Enabled, "a rejected body leaves no state change")
+}
+
+// serveEnable PUTs body to the toggle of an ENABLED rule and returns the
+// status, the response body and the stored enabled bit.
+func serveEnable(t *testing.T, body string) (int, string, bool) {
+	t.Helper()
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", strings.NewReader(body))
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	return w.Code, w.Body.String(), rule.Enabled
+}
+
+type enableCase struct {
+	name       string
+	body       string
+	wantStatus int
+	// The stored bit after the request: false means the toggle was applied.
+	wantStored bool
+	// Substring the response must carry: the named member for a field
+	// error, the generic message for a framing error, ok for an applied
+	// toggle, conflict for a stale precondition.
+	wantBody string
+}
+
+// assertEnableCase checks one toggle body against its status, its effect on
+// the stored bit and the error class it reports.
+func assertEnableCase(t *testing.T, tc enableCase) {
+	t.Helper()
+	status, body, stored := serveEnable(t, tc.body)
+	assert.Equal(t, tc.wantStatus, status, "body %s", body)
+	assert.Contains(t, body, tc.wantBody)
+	assert.Equal(t, tc.wantStored, stored, "stored enabled bit after %s", tc.body)
+}
+
+// The toggle body is a plain typed JSON decode. Framing and enabled type
+// errors are a generic 400; unknown members are ignored; keys match
+// case-insensitively and after JSON unescaping; expected_enabled must be
+// absent, null or a boolean. A rejected body never moves the stored bit.
+func TestUpdateRoutingRuleEnabled_BodyDecode(t *testing.T) {
+	cases := []enableCase{
+		{name: "empty_body", body: ``, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "truncated", body: `{"enabled":false,"expected_enabled":`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "array_body", body: `[]`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "literal_body", body: `true`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "invalid_literal", body: `{"enabled":false,"expected_enabled":TRUE}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "enabled_must_be_boolean", body: `{"enabled":"false"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "unknown_member_ignored", body: `{"enabled":false,"reason":"cleanup"}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "nested_member_is_not_the_field", body: `{"enabled":false,"meta":{"expected_enabled":"yes"}}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "null_body_is_zero_request", body: `null`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "null_is_unconditional", body: `{"enabled":false,"expected_enabled":null}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "escaped_key_bad", body: `{"enabled":false,"\u0065xpected_enabled":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "escaped_key_matching", body: `{"enabled":false,"\u0065xpected_enabled":true}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "upper_keys", body: `{"ENABLED":false,"EXPECTED_ENABLED":true}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "upper_key_bad_is_named", body: `{"ENABLED":false,"EXPECTED_ENABLED":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled must be a boolean"},
+		{name: "number", body: `{"enabled":false,"expected_enabled":1}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "negative_number", body: `{"enabled":false,"expected_enabled":-1}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "big_number", body: `{"enabled":false,"expected_enabled":1e3000}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "string_bool", body: `{"enabled":false,"expected_enabled":"true"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "object", body: `{"enabled":false,"expected_enabled":{}}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "array", body: `{"enabled":false,"expected_enabled":[]}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertEnableCase(t, tc)
+		})
+	}
+}
+
+// A field error names the member and never echoes the decoder's own message
+// (which quotes body characters and Go type names).
+func TestUpdateRoutingRuleEnabled_FieldErrorIsNamed(t *testing.T) {
+	status, body, stored := serveEnable(t, `{"enabled":false,"expected_enabled":"yes"}`)
+
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, body, "expected_enabled must be a boolean")
+	assert.NotContains(t, body, "cannot unmarshal")
+	assert.True(t, stored, "a rejected body leaves no state change")
+}
+
+// A repeated member follows encoding/json: the last occurrence wins as long
+// as every occurrence is well-typed. The earliest malformed one is reported
+// wherever it appears — a later duplicate cannot drop it, and an earlier
+// valid one cannot rescue it.
+func TestUpdateRoutingRuleEnabled_RepeatedMemberLastWins(t *testing.T) {
+	cases := []enableCase{
+		{name: "bad_then_null_rejected", body: `{"enabled":false,"expected_enabled":"yes","EXPECTED_ENABLED":null}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled must be a boolean"},
+		{name: "bad_then_good_rejected", body: `{"enabled":false,"expected_enabled":"yes","expected_enabled":true}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled must be a boolean"},
+		{name: "null_then_bad", body: `{"enabled":false,"EXPECTED_ENABLED":null,"expected_enabled":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "good_then_bad", body: `{"enabled":false,"expected_enabled":true,"expected_enabled":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "true_then_null_is_unconditional", body: `{"enabled":false,"expected_enabled":true,"EXPECTED_ENABLED":null}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "null_then_false_is_stale", body: `{"enabled":false,"expected_enabled":null,"EXPECTED_ENABLED":false}`, wantStatus: http.StatusConflict, wantStored: true, wantBody: `"conflict"`},
+		{name: "enabled_false_last", body: `{"enabled":true,"enabled":false}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "enabled_true_last", body: `{"enabled":false,"enabled":true}`, wantStatus: http.StatusOK, wantStored: true, wantBody: `"ok"`},
+		// Only the first JSON value is read; the second cannot rescue the first.
+		{name: "trailing_value_ignored", body: `{"enabled":false,"expected_enabled":"yes"} {"expected_enabled":true}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertEnableCase(t, tc)
+		})
+	}
+}
+
+// A toggle of an unknown rule is a 404, never a silent no-op.
+func TestUpdateRoutingRuleEnabled_NotFound(t *testing.T) {
+	h := newTestAdminH(newMockStore())
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/missing/enable", strings.NewReader(`{"enabled":false}`))
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// The enable toggle is root-only END-TO-END. The requests carry a valid CSRF
+// double-submit pair so CSRFValidation passes and MustBeRoot is the gate
+// under test — a bare request would 403 at CSRF for every role.
+func TestRoutingRuleEnable_RootOnlyThroughRouter(t *testing.T) {
+	const secret = "test-secret-32-bytes-long-here!!" // #nosec G101 -- test-only HMAC key
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	router := New(store, secret, "", []string{}).SetupRouter()
+
+	send := func(isRoot bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPut,
+			"/api/rules/rule-1/enable", strings.NewReader(`{"enabled":false}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", "test-csrf")
+		req.AddCookie(makeSessionCookie(isRoot, secret))
+		req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: "test-csrf", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := send(false); w.Code != http.StatusForbidden {
+		t.Errorf("non-root toggle = %d, want 403 (body %s)", w.Code, w.Body.String())
+	}
+	// Read the state right after the denial: a 403 that also mutated the
+	// rule must fail here, before the allowed request rewrites the bit.
+	denied, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.True(t, denied.Enabled, "a denied toggle must leave the rule untouched")
+
+	if w := send(true); w.Code != http.StatusOK {
+		t.Errorf("root toggle = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	// The root request toggled the rule through the full stack.
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.False(t, rule.Enabled)
+}
+
 func TestDeleteRoutingRule_NotFound(t *testing.T) {
 	h := newTestAdminH(newMockStore())
 	w := serveHandlerWithParams(t, h.DeleteRoutingRule(), "/api/rules/{id}", "DELETE", "/api/rules/nonexistent", nil)

@@ -777,6 +777,8 @@
     "noWarnings": "Tidak ada peringatan konfigurasi.",
     "warnCycle": "Siklus dalam rantai",
     "warnTargetMissing": "Target tidak ada",
+    "warnOverlap": "Aturan tumpang tindih",
+    "warnOverlapDetail": "Berbagi ekspresi pencocokan dengan aturan aktif lain ({{peers}} ditemukan). Mesin aturan mengevaluasi aturan dengan prioritas tertinggi lebih dulu dan berhenti pada kecocokan pertama, sehingga maksimal satu aturan yang merutekan permintaan apa pun.",
     "warnTargetDisabled": "Target dinonaktifkan",
     "chainsTitle": "Rantai failover",
     "chainsHint": "Setiap rantai adalah urutan yang dicoba gateway: model itu sendiri, lalu fallback dan model failover-nya.",

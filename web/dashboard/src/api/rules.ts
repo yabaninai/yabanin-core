@@ -27,9 +27,20 @@ export async function updateRoutingRule(
   await postJSON(`/rules/${encodeURIComponent(id)}`, values, 'PUT', opts)
 }
 
-/** PUT /api/rules/{id}/enable — toggle a rule without touching its fields. */
-export async function setRoutingRuleEnabled(id: string, enabled: boolean, opts?: RequestOptions): Promise<void> {
-  await postJSON(`/rules/${encodeURIComponent(id)}/enable`, { enabled }, 'PUT', opts)
+/** PUT /api/rules/{id}/enable — toggle a rule without touching its fields.
+ *
+ * expectedEnabled asserts the state the caller saw: when that view is stale
+ * the server rejects with 409, carrying the rule's current state in the
+ * error body, instead of silently canceling a newer decision. Omitting it
+ * sends the unconditional request, as every earlier caller did. */
+export async function setRoutingRuleEnabled(
+  id: string,
+  enabled: boolean,
+  opts?: RequestOptions & { expectedEnabled?: boolean },
+): Promise<void> {
+  const body: Record<string, unknown> = { enabled }
+  if (opts?.expectedEnabled !== undefined) body.expected_enabled = opts.expectedEnabled
+  await postJSON(`/rules/${encodeURIComponent(id)}/enable`, body, 'PUT', opts)
 }
 
 /** DELETE /api/rules/{id}. */

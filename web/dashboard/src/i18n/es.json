@@ -787,6 +787,8 @@
     "noWarnings": "Sin avisos de configuración.",
     "warnCycle": "Ciclo en la cadena",
     "warnTargetMissing": "Destino inexistente",
+    "warnOverlap": "Reglas superpuestas",
+    "warnOverlapDetail": "Comparte su expresión de coincidencia con otras reglas habilitadas ({{peers}} en total). El motor de reglas evalúa las reglas empezando por la de mayor prioridad y se detiene en la primera coincidencia, por lo que como máximo una de ellas enruta cualquier solicitud.",
     "warnTargetDisabled": "Destino deshabilitado",
     "chainsTitle": "Cadenas de failover",
     "chainsHint": "Cada cadena es el orden en que prueba el gateway: el propio modelo, luego su fallback y los modelos de failover.",

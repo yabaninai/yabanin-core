@@ -85,6 +85,37 @@ test('buildRoutingGraph: server warnings attach to nodes and their edges', () =>
   assert.deepEqual(g.edges.find(e => e.kind === 'rule')?.warningCodes, ['rule_target_disabled'])
 })
 
+test('buildRoutingGraph: an overlap marks its rule only, even when a model is named after the peer rule', () => {
+  // Rule ids are UUIDs and model names are free text, so a live model can be
+  // named exactly like the peer rule of an overlap. Both rules route into
+  // that model, so real rule edges end at it — the overlap must ride none.
+  const source = 'ab0a416b-305f-4986-a726-8a9bc392cb62'
+  const peer = 'f6fe0f92-2ce0-4d50-89ff-f5a770235bc9'
+  const overlap: RoutingMap = {
+    org_id: 'o',
+    models: [{ model_name: peer, display_name: 'Peer', tier: 'easy', provider: 'p', enabled: true, fallback_model: null, failover_models: [], tier_pool: [] }],
+    aliases: [],
+    rules: [
+      { id: source, match_expr: 'model == "x"', target_model: peer, priority: 1, enabled: true },
+      { id: peer, match_expr: 'model == "x"', target_model: peer, priority: 2, enabled: true },
+    ],
+    // The wire shape of routing_map.go: the source rule and a peer count.
+    warnings: [
+      { code: 'rule_overlap', scope: 'rule', source, peer_count: 1, message: 'shares its match expression' },
+      { code: 'rule_overlap', scope: 'rule', source: peer, peer_count: 1, message: 'shares its match expression' },
+    ],
+  }
+  const g = buildRoutingGraph(overlap)
+  const byId = new Map(g.nodes.map(n => [n.id, n]))
+  assert.deepEqual(byId.get(`rule:${source}`)!.warningCodes, ['rule_overlap'])
+  assert.deepEqual(byId.get(`rule:${peer}`)!.warningCodes, ['rule_overlap'])
+  assert.deepEqual(byId.get(`model:${peer}`)!.warningCodes, [], 'the model named after the peer rule carries no warning')
+  const intoModel = g.edges.filter(e => e.to === `model:${peer}`)
+  assert.equal(intoModel.length, 2, 'both rules really route into that model')
+  assert.deepEqual(intoModel.map(e => e.warningCodes), [[], []], 'no edge carries the overlap')
+  assert.deepEqual(g.nodes.map(n => n.id).sort(), [`model:${peer}`, `rule:${source}`, `rule:${peer}`], 'no phantom is invented for a peer')
+})
+
 test('buildRoutingGraph: adjacency lists the chain owner on hop-2+ edges', () => {
   const g = buildRoutingGraph(MAP)
   const flows = g.adjacency.get('model:m-second') ?? []

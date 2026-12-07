@@ -1,8 +1,8 @@
 //   - failover chains as a table (model → fallback → failovers, the order
 //     the gateway assembles attempts), with the computed configuration
-//     warnings (cycle / missing / disabled target) both as a dedicated
-//     panel and as per-row chips — the API's warnings are the single
-//     source, the UI never re-derives them;
+//     warnings (cycle / missing / disabled target / overlapping rules)
+//     both as a dedicated panel and as per-row chips — the API's warnings
+//     are the single source, the UI never re-derives them;
 //   - aliases and routing rules with their target warnings;
 //   - provider health over the shared period: per-provider aggregates with
 //     a plain-SVG traffic sparkline (requests by model — no chart library)
@@ -27,28 +27,11 @@ import { GlobalScopeBar } from '../components/GlobalScopeBar'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { currentHashQuery, relatedListHref } from '../lib/inspectUrl'
 import { missingTargetNames } from '../lib/routingTopology'
+import { warningDetail, warningIdentity, warningLabel } from '../lib/routingWarnings'
 import { formatDateTime } from '../i18n/format'
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'failed'
 type T = ReturnType<typeof useTranslation>['t']
-
-/** Localized category for a stable warning code; unknown codes stay data. */
-function warnLabel(code: string, t: T): string {
-  switch (code) {
-    case 'chain_cycle':
-      return t('routingMap.warnCycle')
-    case 'chain_target_missing':
-    case 'alias_target_missing':
-    case 'rule_target_missing':
-      return t('routingMap.warnTargetMissing')
-    case 'chain_target_disabled':
-    case 'alias_target_disabled':
-    case 'rule_target_disabled':
-      return t('routingMap.warnTargetDisabled')
-    default:
-      return code
-  }
-}
 
 function scopeLabel(scope: string, t: T): string {
   switch (scope) {
@@ -213,12 +196,12 @@ function WarningsPanel({ warnings }: { warnings: RoutingMapWarning[] }) {
             data-testid="routing-warning"
             className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm"
           >
-            <span className="font-medium" style={{ color: 'var(--astra-warning)' }}>{warnLabel(w.code, t)}</span>
+            <span className="font-medium" style={{ color: 'var(--astra-warning)' }}>{warningLabel(w.code, t)}</span>
             <span className="text-[color:var(--astra-text-muted)]">{scopeLabel(w.scope, t)}</span>
             <span className="overflow-wrap-anywhere min-w-0" style={{ font: '13px/1.5 var(--astra-font-code)' }}>
-              {w.source}{w.target ? ` → ${w.target}` : ''}
+              {warningIdentity(w)}
             </span>
-            <span className="overflow-wrap-anywhere min-w-0 text-[color:var(--astra-text-muted)]">{w.message}</span>
+            <span className="overflow-wrap-anywhere min-w-0 text-[color:var(--astra-text-muted)]">{warningDetail(w, t)}</span>
           </li>
         ))}
       </ul>
@@ -234,12 +217,12 @@ function WarnChips({ warnings }: { warnings: RoutingMapWarning[] }) {
       {warnings.map((w, i) => (
         <span
           key={`${w.code}:${w.target ?? ''}:${i}`}
-          title={w.message}
+          title={warningDetail(w, t)}
           data-testid={`routing-warning-chip-${w.code}`}
           className="rounded border px-1.5 py-0.5 text-xs"
           style={{ color: 'var(--astra-warning)', borderColor: 'var(--astra-warning)' }}
         >
-          ▲ {warnLabel(w.code, t)}{w.target ? `: ${w.target}` : ''}
+          ▲ {warningLabel(w.code, t)}{w.target ? `: ${w.target}` : ''}
         </span>
       ))}
     </span>

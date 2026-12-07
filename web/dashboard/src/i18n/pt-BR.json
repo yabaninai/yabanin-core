@@ -787,6 +787,8 @@
     "noWarnings": "Sem avisos de configuração.",
     "warnCycle": "Ciclo na cadeia",
     "warnTargetMissing": "Destino inexistente",
+    "warnOverlap": "Regras sobrepostas",
+    "warnOverlapDetail": "Compartilha sua expressão de correspondência com outras regras habilitadas ({{peers}} no total). O motor de regras avalia as regras pela prioridade mais alta primeiro e para na primeira correspondência, então no máximo uma delas roteia qualquer solicitação.",
     "warnTargetDisabled": "Destino desativado",
     "chainsTitle": "Cadeias de failover",
     "chainsHint": "Cada cadeia é a ordem em que o gateway tenta: o próprio modelo, depois o fallback e os modelos de failover.",

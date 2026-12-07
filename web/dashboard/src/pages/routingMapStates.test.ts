@@ -23,10 +23,21 @@ import { describe, it } from 'node:test'
 //   - the graph is the topology visualizer: lanes alias → rule → model →
 //     provider, uniform edge width (width is never traffic), the olive
 //     selected path, icon+text status, motion only under
-//     prefers-reduced-motion: no-preference.
+//     prefers-reduced-motion: no-preference;
+//   - warnings are the server's codes, labeled, detailed and identified
+//     through lib/routingWarnings.ts alone (its rendering is executed in
+//     lib/routingWarnings.test.ts): the overlap detail is localized from
+//     its bounded peer count and an overlap row names no routing target.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = (...parts: string[]): string => readFileSync(join(here, ...parts), 'utf8')
+
+// Each warning-rendering view and the one import through which it must
+// reach the shared copy.
+const VIEWS = [
+  ['RoutingMapPage.tsx', src('RoutingMapPage.tsx'), "import { warningDetail, warningIdentity, warningLabel } from '../lib/routingWarnings'"],
+  ['RoutingGraph.tsx', src('..', 'components', 'astra', 'RoutingGraph.tsx'), "import { warningDetail, warningLabel } from '../../lib/routingWarnings'"],
+] as const
 
 describe('CV-01 routing map states (V01 rendering child)', () => {
   it('RoutingMapPage: failure branches on the status contract and always offers retry', () => {
@@ -69,6 +80,31 @@ describe('CV-01 routing map states (V01 rendering child)', () => {
     assert.match(page, /state="partial"[\s\S]*?message=\{t\('routingMap\.mapPartial'\)\}/,
       'a partial StateNotice, never a fake complete view')
     assert.match(page, /if \(names\.length === 0\) return null/, 'absent when the input is complete')
+  })
+
+  it('RoutingMapPage + RoutingGraph label warnings through the one shared mapping', () => {
+    // A private code → label map per view is how a server code goes
+    // unlabeled; the mapping lives in lib/routingWarnings.ts alone (its
+    // rendering is executed in lib/routingWarnings.test.ts).
+    for (const [name, text, importer] of VIEWS) {
+      assert.ok(text.includes(importer), `${name} uses the shared warning copy`)
+      assert.doesNotMatch(text, /function warnLabel|const warnLabel|WARN_KEY/, `${name} keeps no private code → label map`)
+    }
+  })
+
+  it('RoutingMapPage + RoutingGraph render the detail and the row identity through the shared helper', () => {
+    // A view rendering w.message itself would show English in every locale,
+    // and one joining `→ ${w.target}` itself could draw a peer rule as a
+    // routing target (the overlap row identity is executed in
+    // lib/routingWarnings.test.ts).
+    for (const [name, text] of VIEWS) {
+      assert.match(text, /\{warningDetail\(w, t\)\}/, `${name} renders the detail through the shared helper`)
+      assert.doesNotMatch(text, /\{w\.message\}/, `${name} never renders the raw server message itself`)
+      assert.doesNotMatch(text, /→ \$\{w\.target\}/, `${name} never joins source and target inline`)
+    }
+    const page = src('RoutingMapPage.tsx')
+    assert.match(page, /title=\{warningDetail\(w, t\)\}/, 'the chip tooltip is localized as well as the panel text')
+    assert.match(page, /\{warningIdentity\(w\)\}/, 'the panel row identity comes from the shared helper')
   })
 
   it('RoutingGraph: renders the topology model — lanes, uniform edges, olive path', () => {

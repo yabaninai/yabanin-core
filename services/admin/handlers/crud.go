@@ -1219,12 +1219,9 @@ func (h *AdminHandlers) UpdateRoutingRuleEnabled() http.HandlerFunc {
 			return
 		}
 		id := chi.URLParam(r, "id")
-		var req struct {
-			Enabled         bool  `json:"enabled"`
-			ExpectedEnabled *bool `json:"expected_enabled,omitempty"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.respondError(w, r, fmt.Errorf("invalid request body"), http.StatusBadRequest)
+		enabled, expectedEnabled, err := decodeEnableRequest(r)
+		if err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
 			return
 		}
 		// RT-06: resolve the rule's org for cache invalidation (also turns a
@@ -1237,37 +1234,77 @@ func (h *AdminHandlers) UpdateRoutingRuleEnabled() http.HandlerFunc {
 		// AUX-14b: capture the pre-toggle state BEFORE the store mutates the
 		// rule pointer.
 		before := map[string]any{"id": id, "enabled": rule.Enabled}
-		var current *bool
-		if req.ExpectedEnabled != nil {
-			cs := h.cas()
-			if cs == nil {
-				h.respondError(w, r, fmt.Errorf("preconditioned updates not supported"), http.StatusNotImplemented)
-				return
-			}
-			current, err = cs.UpdateRoutingRuleEnabledPreconditioned(r.Context(), id, req.Enabled, req.ExpectedEnabled)
-			if adminstore.IsNotFound(err) {
-				h.respondError(w, r, fmt.Errorf("routing rule not found"), http.StatusNotFound)
-				return
-			}
-			if err != nil {
-				if errors.Is(err, adminstore.ErrPreconditionFailed) {
-					writeConflict(w, map[string]any{"id": id, "enabled": derefBool(current)})
-					return
-				}
-				h.respondError(w, r, err, http.StatusInternalServerError)
-				return
-			}
-		} else if err = h.store.UpdateRoutingRuleEnabled(r.Context(), id, req.Enabled); err != nil {
-			h.respondError(w, r, err, http.StatusInternalServerError)
+		if !h.applyRuleEnabled(w, r, id, enabled, expectedEnabled) {
 			return
 		}
 		h.invalidateRuleCache(r, rule.OrgID)
 		// AUX-14b: the enable toggle is safely reversible — journal both
 		// states so the audit page can offer the inverse PUT.
-		after := map[string]any{"id": id, "enabled": req.Enabled}
-		h.auditLogActionDiff(r, "update", "routing_rule", "id="+id+",enabled="+fmt.Sprintf("%v", req.Enabled), before, after)
+		after := map[string]any{"id": id, "enabled": enabled}
+		h.auditLogActionDiff(r, "update", "routing_rule", "id="+id+",enabled="+fmt.Sprintf("%v", enabled), before, after)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
+}
+
+// enableRequest is the body of the rule toggle.
+type enableRequest struct {
+	Enabled         bool  `json:"enabled"`
+	ExpectedEnabled *bool `json:"expected_enabled"`
+}
+
+// decodeEnableRequest is a plain typed decode: unknown members are ignored,
+// keys match case-insensitively, and a repeated member's last occurrence wins
+// only when every occurrence is well-typed (the decoder reports the earliest
+// malformed one). A literal null body is the zero request, as it always was.
+// An absent or null expected_enabled means no precondition; anything but a
+// boolean is rejected naming the member, which a generic message would hide.
+func decodeEnableRequest(r *http.Request) (bool, *bool, error) {
+	var req enableRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var te *json.UnmarshalTypeError
+		// The decoder reports the key as written, so the match is folded.
+		if errors.As(err, &te) && strings.EqualFold(te.Field, "expected_enabled") {
+			return false, nil, fmt.Errorf("expected_enabled must be a boolean")
+		}
+		// Generic: the decoder's message echoes body characters and Go type names.
+		return false, nil, fmt.Errorf("invalid request body")
+	}
+	return req.Enabled, req.ExpectedEnabled, nil
+}
+
+// applyRuleEnabled performs the toggle — the plain update, or the
+// compare-and-set when the caller asserted an expected state — and
+// responds on every failure path (409 conflict envelope carrying the
+// rule's CURRENT state on a stale precondition, 404/500 on store errors,
+// 501 when the store is not a CASStore). ok=false means the response
+// is already written.
+func (h *AdminHandlers) applyRuleEnabled(w http.ResponseWriter, r *http.Request, id string, enabled bool, expected *bool) bool {
+	if expected == nil {
+		if err := h.store.UpdateRoutingRuleEnabled(r.Context(), id, enabled); err != nil {
+			h.respondError(w, r, err, http.StatusInternalServerError)
+			return false
+		}
+		return true
+	}
+	cs := h.cas()
+	if cs == nil {
+		h.respondError(w, r, fmt.Errorf("preconditioned updates not supported"), http.StatusNotImplemented)
+		return false
+	}
+	current, err := cs.UpdateRoutingRuleEnabledPreconditioned(r.Context(), id, enabled, expected)
+	if adminstore.IsNotFound(err) {
+		h.respondError(w, r, fmt.Errorf("routing rule not found"), http.StatusNotFound)
+		return false
+	}
+	if err != nil {
+		if errors.Is(err, adminstore.ErrPreconditionFailed) {
+			writeConflict(w, map[string]any{"id": id, "enabled": derefBool(current)})
+			return false
+		}
+		h.respondError(w, r, err, http.StatusInternalServerError)
+		return false
+	}
+	return true
 }
 
 // DeleteRoutingRule removes the routingrule record.

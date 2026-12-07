@@ -777,6 +777,8 @@
     "noWarnings": "구성 경고가 없습니다.",
     "warnCycle": "체인 순환",
     "warnTargetMissing": "대상 없음",
+    "warnOverlap": "겹치는 규칙",
+    "warnOverlapDetail": "다른 활성 규칙과 같은 일치 식을 공유합니다({{peers}}개 확인됨). 규칙 엔진은 우선순위가 높은 규칙부터 평가하고 첫 번째 일치에서 멈추므로, 요청을 라우팅하는 규칙은 최대 1개입니다.",
     "warnTargetDisabled": "비활성 대상",
     "chainsTitle": "페일오버 체인",
     "chainsHint": "각 체인은 게이트웨이가 시도하는 순서입니다: 모델 자체, 그다음 폴백 및 페일오버 모델.",
