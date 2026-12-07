@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,11 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminauth"
 	"github.com/reireirei/yabanin/pkg/adminstore"
@@ -34,33 +37,36 @@ func spendAlertFixtureDB(t *testing.T) *pgxpool.Pool {
 	identifier := pgx.Identifier{name}.Sanitize()
 	ctx := context.Background()
 	_, err = owner.Exec(ctx, "CREATE DATABASE "+identifier)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal("fixture database create failed")
+	}
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, cleanupErr := owner.Exec(cleanupCtx, "DROP DATABASE "+identifier)
 		if cleanupErr != nil {
-			t.Errorf("drop fixture database %s: %v", name, cleanupErr)
+			t.Error("fixture database drop failed")
 		}
 	})
 	dsn, err := url.Parse(baseDSN)
-	require.NoError(t, err)
-	require.True(t, dsn.Host != "" || dsn.Query().Get("host") != "", "fixture DSN must identify its database endpoint")
+	if err != nil {
+		t.Fatal("fixture database connection setup failed")
+	}
+	if dsn.Host == "" && dsn.Query().Get("host") == "" {
+		t.Fatal("fixture database endpoint setup failed")
+	}
 	dsn.Path = "/" + name
 	fixtureDSN := dsn.String()
 	pool, err := pgxpool.New(ctx, fixtureDSN)
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	var actual string
-	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&actual))
-	require.Equal(t, name, actual)
-	if marker != "" {
-		var actualMarker string
-		require.NoError(t, pool.QueryRow(ctx, "SELECT current_setting('yabanin.fixture_marker', true)").Scan(&actualMarker))
-		require.Equal(t, marker, actualMarker)
+	if err != nil {
+		t.Fatal("fixture database connect failed")
 	}
+	t.Cleanup(pool.Close)
+	verifySpendAlertFixtureDatabase(t, pool, ctx, name, marker)
 	_, err = migrate.Run(ctx, fixtureDSN, "sg")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal("fixture database migration failed")
+	}
 	return pool
 }
 
@@ -76,6 +82,44 @@ func spendAlertFixtureOwner(t *testing.T) (*pgxpool.Pool, string, string) {
 		owner := testdb.Postgres(t)
 		return owner, owner.Config().ConnString(), ""
 	}
+	return spendAlertIsolatedOwner(t, user, userSet, password, passwordSet, marker, markerSet)
+}
+
+func verifySpendAlertFixtureDatabase(t *testing.T, pool *pgxpool.Pool, ctx context.Context, name, marker string) {
+	t.Helper()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatal("fixture database connect failed")
+	}
+	var actual string
+	if err := pool.QueryRow(ctx, "SELECT current_database()").Scan(&actual); err != nil {
+		t.Fatal("fixture database identity query failed")
+	}
+	if actual != name {
+		t.Fatal("fixture database identity verification failed")
+	}
+	if marker != "" {
+		var actualMarker string
+		if err := pool.QueryRow(ctx, "SELECT current_setting('yabanin.fixture_marker', true)").Scan(&actualMarker); err != nil {
+			t.Fatal("fixture database marker query failed")
+		}
+		if actualMarker != marker {
+			t.Fatal("fixture database marker verification failed")
+		}
+	}
+}
+
+func spendAlertIsolatedOwner(t *testing.T, user string, userSet bool, password string, passwordSet bool, marker string, markerSet bool) (*pgxpool.Pool, string, string) {
+	t.Helper()
+	baseDSN := preflightSpendAlertIsolatedOwner(t, user, userSet, password, passwordSet, marker, markerSet)
+	pool := connectSpendAlertIsolatedOwner(t, user, password, marker, baseDSN)
+	return pool, baseDSN, marker
+}
+
+func preflightSpendAlertIsolatedOwner(t *testing.T, user string, userSet bool, password string, passwordSet bool, marker string, markerSet bool) string {
+	t.Helper()
+	if inheritedPostgresConfiguration() {
+		t.Fatal("isolated PostgreSQL stand refuses inherited PG* or service configuration")
+	}
 	if !userSet || !passwordSet || !markerSet || user == "" || password == "" || marker == "" {
 		t.Fatal("isolated spend-alert stand requires USER, PASSWORD, and MARKER")
 	}
@@ -88,22 +132,53 @@ func spendAlertFixtureOwner(t *testing.T) (*pgxpool.Pool, string, string) {
 		_ = wrongPasswordConn.Close(context.Background())
 		t.Fatal("isolated PostgreSQL stand accepted an incorrect password")
 	}
+	if !isPostgresInvalidPassword(wrongPasswordErr) {
+		t.Fatal("isolated PostgreSQL wrong-password preflight failed for an unexpected reason")
+	}
+	return baseDSN
+}
+
+func connectSpendAlertIsolatedOwner(t *testing.T, user, password, marker, baseDSN string) *pgxpool.Pool {
+	t.Helper()
 	pool, err := pgxpool.New(context.Background(), baseDSN)
 	if err != nil {
-		t.Fatal("could not connect to isolated PostgreSQL stand")
+		t.Fatal("isolated PostgreSQL stand connect failed")
 	}
 	t.Cleanup(pool.Close)
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Fatal("isolated PostgreSQL stand connect failed")
+	}
 	var currentUser, sessionUser, actualMarker string
-	var serverAddr *string
+	var serverAddr string
 	var scramVerifier bool
 	if err := pool.QueryRow(context.Background(),
-		"SELECT current_user, session_user, inet_server_addr()::text, current_setting('yabanin.fixture_marker', true), (SELECT rolpassword LIKE 'SCRAM-SHA-256$%' FROM pg_authid WHERE rolname = current_user)").Scan(&currentUser, &sessionUser, &serverAddr, &actualMarker, &scramVerifier); err != nil {
-		t.Fatal("could not verify isolated PostgreSQL stand identity")
+		"SELECT current_user, session_user, host(inet_server_addr()), current_setting('yabanin.fixture_marker', true), (SELECT rolpassword LIKE 'SCRAM-SHA-256$%' FROM pg_authid WHERE rolname = current_user)").Scan(&currentUser, &sessionUser, &serverAddr, &actualMarker, &scramVerifier); err != nil {
+		t.Fatal("isolated PostgreSQL stand identity query failed")
 	}
-	if currentUser != user || sessionUser != user || serverAddr == nil || *serverAddr != "127.0.0.1" || actualMarker != marker || !scramVerifier {
+	if currentUser != user || sessionUser != user || serverAddr != "127.0.0.1" || actualMarker != marker || !scramVerifier {
 		t.Fatal("isolated PostgreSQL stand identity verification failed")
 	}
-	return pool, baseDSN, marker
+	return pool
+}
+
+func inheritedPostgresConfiguration() bool {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "PG") {
+			return true
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return true
+	}
+	_, err = os.Stat(filepath.Join(home, ".pg_service.conf"))
+	return err == nil || !os.IsNotExist(err)
+}
+
+func isPostgresInvalidPassword(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "28P01"
 }
 
 func isolatedSpendAlertDSN(user, password, database, marker string) string {
@@ -123,6 +198,23 @@ func TestIsolatedSpendAlertDSNUsesFixedTCPEndpoint(t *testing.T) {
 	require.Equal(t, "127.0.0.1:5432", parsed.Host)
 	require.Equal(t, "disable", parsed.Query().Get("sslmode"))
 	require.Equal(t, "spend-alert-fixture-job-marker", parsed.Query().Get("application_name"))
+}
+
+func TestIsPostgresInvalidPassword(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "invalid password", err: fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "28P01"}), want: true},
+		{name: "other postgres error", err: &pgconn.PgError{Code: "28P02"}},
+		{name: "non-postgres error", err: fmt.Errorf("connection refused")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, isPostgresInvalidPassword(tt.err))
+		})
+	}
 }
 
 func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
