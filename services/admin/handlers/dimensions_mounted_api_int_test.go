@@ -188,3 +188,139 @@ func TestMountedDimensionalRegistryAndObservationAPI_RealStore(t *testing.T) {
 	require.Equal(t, acceptedRows, afterRefusal,
 		"the rejected delivery must leave the complete organization row set and every persisted field unchanged")
 }
+
+func TestMountedDimensionalComponentsCostPagination_RealStore(t *testing.T) {
+	pool := testdb.Postgres(t)
+	h, store := dbRBACRouter(t, pool)
+	router := h.SetupRouter()
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	org, err := store.CreateOrganization(ctx, "CM pagination "+run, "cm-pagination-"+run)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, org.ID) })
+	cookie := dbSweepIdentity(t, pool, store, run, org.ID, string(adminstore.RoleOperator))
+	require.Empty(t, mountedDimensionalRows(t, ctx, pool, org.ID), "the run-specific organization is the independent SQL baseline")
+
+	do := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(string(body)))
+		req.Host = "dbint.test"
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			const csrf = "cm-pagination-test-csrf"
+			req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: csrf, Secure: true})
+			req.Header.Set("X-CSRF-Token", csrf)
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	metersPath := "/api/admin/meters?org_id=" + org.ID
+	w := do(http.MethodPost, metersPath, []byte(`{"meter":"usage.cost","unit":"USD","description":"pagination fixture","source_kind":"gateway","source_ref":"cm-pagination","boundary":"measurement"}`))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	type observation struct {
+		ComponentID string `json:"component_id"`
+		EventID     string `json:"event_id"`
+		RequestID   string `json:"request_id"`
+		TenantID    string `json:"tenant_id,omitempty"`
+		Meter       string `json:"meter"`
+		Unit        string `json:"unit"`
+		Quantity    string `json:"quantity"`
+		SourceKind  string `json:"source_kind"`
+		SourceRef   string `json:"source_ref"`
+		Method      string `json:"method"`
+		Factor      string `json:"factor_version"`
+		EventTime   string `json:"event_time"`
+		Effective   string `json:"effective_time"`
+		Boundary    string `json:"boundary"`
+		Precision   string `json:"precision"`
+		Lifecycle   string `json:"lifecycle"`
+	}
+	postObservations := func(tenantID string, items []observation) {
+		t.Helper()
+		payload, err := json.Marshal(struct {
+			TenantID   string        `json:"tenant_id,omitempty"`
+			Components []observation `json:"components"`
+		}{TenantID: tenantID, Components: items})
+		require.NoError(t, err)
+		w := do(http.MethodPost, "/api/admin/dimensions/observations?org_id="+org.ID, payload)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	fixture := func(componentID, eventID, requestID, tenantID string) observation {
+		return observation{
+			ComponentID: componentID, EventID: eventID, RequestID: requestID, TenantID: tenantID,
+			Meter: "usage.cost", Unit: "USD", Quantity: "0.01", SourceKind: "gateway",
+			SourceRef: "cm-pagination", Method: "provider-report", Factor: "tariff-fixed-1",
+			EventTime: "2026-11-24T10:15:30.123456789Z", Effective: "2026-11-24T10:15:30.123456789Z",
+			Boundary: "measurement", Precision: "exact", Lifecycle: "provisional",
+		}
+	}
+	const requestID = "pagination-request"
+	pageRows := make([]observation, 51)
+	for i := range pageRows {
+		pageRows[i] = fixture(fmt.Sprintf("cost-%02d", i), fmt.Sprintf("event-%02d", 50-i), requestID, "")
+	}
+	postObservations("", pageRows)
+	postObservations("", []observation{fixture("other-request-component", "other-request-event", "other-request", "")})
+	otherTenant := "pagination-canary-" + run
+	postObservations(otherTenant, []observation{fixture("other-tenant-component", "other-tenant-event", requestID, "")})
+
+	sqlRows := mountedDimensionalRows(t, ctx, pool, org.ID)
+	require.Len(t, sqlRows, 53, "the independent SQL oracle sees all 51 in-scope rows plus both disjoint canaries")
+	wantSQL := make(map[string][2]string, len(sqlRows))
+	for _, row := range sqlRows {
+		wantSQL[row.ComponentID] = [2]string{row.TenantID, row.RequestID}
+	}
+	require.Len(t, wantSQL, 53, "the independent SQL baseline contains 53 distinct component identities")
+	for i := 0; i < 51; i++ {
+		require.Equal(t, [2]string{org.ID, requestID}, wantSQL[fmt.Sprintf("cost-%02d", i)])
+	}
+	require.Equal(t, [2]string{org.ID, "other-request"}, wantSQL["other-request-component"])
+	require.Equal(t, [2]string{otherTenant, requestID}, wantSQL["other-tenant-component"])
+
+	type componentResult struct {
+		ComponentID string `json:"component_id"`
+		EventID     string `json:"event_id"`
+		RequestID   string `json:"request_id"`
+		TenantID    string `json:"tenant_id"`
+	}
+	type pageResult struct {
+		OrgID      string            `json:"org_id"`
+		TenantID   string            `json:"tenant_id"`
+		RequestID  string            `json:"request_id"`
+		Total      int               `json:"total"`
+		Components []componentResult `json:"components"`
+	}
+	readPage := func(page int) pageResult {
+		t.Helper()
+		path := fmt.Sprintf("/api/admin/dimensions/components?org_id=%s&tenant_id=%s&request_id=%s&page=%d&page_size=50", org.ID, org.ID, requestID, page)
+		w := do(http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var result pageResult
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.Equal(t, org.ID, result.OrgID)
+		require.Equal(t, org.ID, result.TenantID)
+		require.Equal(t, requestID, result.RequestID)
+		return result
+	}
+
+	first := readPage(1)
+	require.Equal(t, 51, first.Total)
+	require.Len(t, first.Components, 50)
+	for i, row := range first.Components {
+		wantID := fmt.Sprintf("cost-%02d", i)
+		wantEventID := fmt.Sprintf("event-%02d", 50-i)
+		require.Equal(t, wantID, row.ComponentID, "equal-time rows follow SQL event_id DESC, then component_id DESC order")
+		require.Equal(t, wantEventID, row.EventID)
+		require.Equal(t, requestID, row.RequestID)
+		require.Equal(t, org.ID, row.TenantID)
+	}
+	second := readPage(2)
+	require.Equal(t, 51, second.Total)
+	require.Equal(t, []componentResult{{ComponentID: "cost-50", EventID: "event-00", RequestID: requestID, TenantID: org.ID}}, second.Components)
+	offEnd := readPage(3)
+	require.Equal(t, 51, offEnd.Total, "an off-end page preserves the scoped total")
+	require.Empty(t, offEnd.Components)
+}
