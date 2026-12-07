@@ -21,13 +21,12 @@ function report(total: number, model: string) {
 }
 
 async function installFixtures(page: Page) {
-  const held: Route[] = []
-  let holdNextB = false
+  const bActivations: Route[][] = []
   async function costResponse(route: Route, path: string) {
     const isB = path === `/api/analytics/${B}/cost`
-    if (isB && holdNextB) {
-      holdNextB = false
-      held.push(route)
+    const activation = bActivations.at(-1)
+    if (isB && activation) {
+      activation.push(route)
       return
     }
     await route.fulfill({ json: isB ? report(82.17, 'fixture-b-old') : report(41.23, 'fixture-a') })
@@ -54,53 +53,65 @@ async function installFixtures(page: Page) {
     }
   })
   return {
-    armB: () => { holdNextB = true },
-    held,
+    holdBActivation: () => {
+      const held: Route[] = []
+      bActivations.push(held)
+      return held
+    },
   }
 }
 
 async function chooseShellOrg(page: Page, name: string) {
   await page.getByRole('button', { name: 'Org switcher' }).click()
-  await page.getByRole('option', { name, exact: true }).click()
+  await page.getByRole('listbox', { name: 'Org switcher' }).getByRole('option', { name, exact: true }).click()
 }
 
 test('clear and reselect while an old B report is held never exposes prior KPIs or drill links', async ({ page }) => {
   const fixture = await installFixtures(page)
   await page.goto(`/#cost?org=${A}`)
   await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
+  const oldB = fixture.holdBActivation()
   await chooseShellOrg(page, 'Fixture B')
-  await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
-  await expect(page.getByRole('link', { name: 'fixture-b-old' })).toHaveAttribute('href', new RegExp(`org=${B}`))
-
-  fixture.armB()
+  await expect.poll(() => oldB.length, { timeout: 5_000 }).toBeGreaterThan(0)
+  await expect(page.getByLabel('Cost & Savings')).toHaveCount(0)
   await page.getByRole('button', { name: 'Reset scope' }).click()
   await expect(page.getByLabel('Cost & Savings')).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'fixture-b-old' })).toHaveCount(0)
 
+  const replacementB = fixture.holdBActivation()
   await chooseShellOrg(page, 'Fixture B')
-  await expect.poll(() => fixture.held.length, { timeout: 5_000 }).toBe(1)
-  // Keep the reactivated B read held while proving no old B report is visible.
+  await expect.poll(() => replacementB.length, { timeout: 5_000 }).toBeGreaterThan(0)
   await expect(page.getByLabel('Cost & Savings')).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'fixture-b-old' })).toHaveCount(0)
-  // Release the synthetic B response only after the blank/loading state was
-  // observed through the mounted page.
-  await fixture.held[0]!.fulfill({ json: report(999.99, 'fixture-b-current') })
+
+  await Promise.all(replacementB.map(route => route.fulfill({ json: report(999.99, 'fixture-b-current') })))
   await expect(page.getByLabel('Cost & Savings')).toContainText('$999.99')
   await expect(page.getByRole('link', { name: 'fixture-b-current' })).toHaveAttribute('href', new RegExp(`org=${B}`))
+
+  await Promise.all(oldB.map(route => route.fulfill({ json: report(82.17, 'fixture-b-old') })))
+  await expect(page.getByLabel('Cost & Savings')).toContainText('$999.99')
+  await expect(page.getByRole('link', { name: 'fixture-b-current' })).toHaveAttribute('href', new RegExp(`org=${B}`))
+  await expect(page.getByRole('link', { name: 'fixture-b-old' })).toHaveCount(0)
 })
 
 test('same shell selection cancels a queued Cost org draft and stale blur', async ({ page }) => {
-  await page.clock.install()
+  await page.clock.pauseAt(new Date('2026-12-07T12:00:00Z'))
   await installFixtures(page)
   await page.goto(`/#cost?org=${B}`)
   await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
   await page.getByLabel('Organization', { exact: true }).selectOption(A)
+  await expect(page.getByLabel('Organization', { exact: true })).toHaveValue(A)
   await chooseShellOrg(page, 'Fixture B')
   await page.clock.fastForward(400)
   await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
   await expect(page).toHaveURL(new RegExp(`org=${B}`))
-  await page.getByLabel('Provider', { exact: true }).fill('fixture-provider')
-  await page.getByLabel('Provider', { exact: true }).blur()
+  const provider = page.getByLabel('Provider', { exact: true })
+  const originalProvider = await provider.elementHandle()
+  expect(originalProvider).not.toBeNull()
+  await provider.fill('fixture-provider')
+  await originalProvider!.evaluate(element => {
+    if (!element.isConnected) throw new Error('the original provider input was replaced before blur')
+    ;(element as HTMLInputElement).blur()
+  })
   await page.clock.fastForward(400)
   await expect(page).toHaveURL(new RegExp(`org=${B}`))
   await expect(page).toHaveURL(/provider=fixture-provider/)
@@ -113,8 +124,15 @@ test('period changes preserve an explicitly cleared org', async ({ page }) => {
   await page.getByRole('button', { name: 'Reset scope' }).click()
   await expect(page).toHaveURL(/org=/)
   await page.getByRole('button', { name: 'Reporting window' }).click()
-  await page.locator('#period-preset-option-30d').click()
-  await expect(page).toHaveURL(/org=(?:&|$)/)
+  const periodListbox = page.getByRole('listbox', { name: 'Reporting window' })
+  await periodListbox.locator('#period-preset-option-30d').click()
+  await expect(page.getByRole('button', { name: 'Reporting window' })).toContainText('30 days')
+  await expect(page).toHaveURL(/(?:\?|&)period=30d(?:&|$)/)
+  await expect(page).toHaveURL(/(?:\?|&)org=(?:&|$)/)
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Reporting window' })).toContainText(/30 days/i)
+  await expect(page).toHaveURL(/(?:\?|&)period=30d(?:&|$)/)
+  await expect(page).toHaveURL(/(?:\?|&)org=(?:&|$)/)
 })
 
 test('priced provider and days changes retain dimensional filter and page', async ({ page }) => {
