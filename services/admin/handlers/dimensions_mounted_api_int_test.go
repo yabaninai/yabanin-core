@@ -374,24 +374,26 @@ func TestMountedDimensionalComponentsHalfOpenWindow_RealStore(t *testing.T) {
 		Lifecycle   string `json:"lifecycle"`
 	}
 	tenantID, requestID := "window-tenant-"+run, "window-request-"+run
-	fixture := func(componentID, eventID, request, eventTime string) observation {
+	fixture := func(componentID, eventID, request, eventTime, effectiveTime string) observation {
 		return observation{
 			ComponentID: componentID, EventID: eventID, RequestID: request,
 			Meter: "usage.cost", Unit: "USD", Quantity: "0.01", SourceKind: "gateway",
 			SourceRef: "cm-window", Method: "provider-report", Factor: "tariff-fixed-1",
-			EventTime: eventTime, Effective: eventTime, Boundary: "measurement",
+			EventTime: eventTime, Effective: effectiveTime, Boundary: "measurement",
 			Precision: "exact", Lifecycle: "provisional",
 		}
 	}
 	from := "2026-11-24T10:00:00.123456789Z"
 	to := "2026-11-24T10:00:02.123456789Z"
+	insideEffective := "2026-11-24T10:00:01.123456789Z"
 	selected := []observation{
-		fixture("window-from", "window-event-from", requestID, from),
-		fixture("window-middle", "window-event-middle", requestID, "2026-11-24T10:00:01.123456789Z"),
-		fixture("window-to", "window-event-to", requestID, to),
-		fixture("window-before", "window-event-before", requestID, "2026-11-24T10:00:00.123456788Z"),
-		fixture("window-after", "window-event-after", requestID, "2026-11-24T10:00:02.123456790Z"),
-		fixture("window-other-request", "window-event-other-request", "outside-request-"+run, from),
+		fixture("window-from", "window-event-from", requestID, from, from),
+		fixture("window-middle", "window-event-middle", requestID, "2026-11-24T10:00:01.123456789Z", "2026-11-24T10:00:03.123456789Z"),
+		fixture("window-to-minus-ns", "window-event-to-minus-ns", requestID, "2026-11-24T10:00:02.123456788Z", "2026-11-24T10:00:04.123456789Z"),
+		fixture("window-to", "window-event-to", requestID, to, insideEffective),
+		fixture("window-before", "window-event-before", requestID, "2026-11-24T10:00:00.123456788Z", "2026-11-24T10:00:00.123456788Z"),
+		fixture("window-after", "window-event-after", requestID, "2026-11-24T10:00:02.123456790Z", "2026-11-24T10:00:02.123456790Z"),
+		fixture("window-other-request", "window-event-other-request", "outside-request-"+run, from, from),
 	}
 	payload, err := json.Marshal(struct {
 		TenantID   string        `json:"tenant_id"`
@@ -405,29 +407,30 @@ func TestMountedDimensionalComponentsHalfOpenWindow_RealStore(t *testing.T) {
 		TenantID   string        `json:"tenant_id"`
 		Components []observation `json:"components"`
 	}{TenantID: foreignTenant, Components: []observation{
-		fixture("window-other-tenant", "window-event-other-tenant", requestID, from),
+		fixture("window-other-tenant", "window-event-other-tenant", requestID, from, from),
 	}})
 	require.NoError(t, err)
 	w = do(http.MethodPost, "/api/admin/dimensions/observations?org_id="+org.ID, payload)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	rows := mountedDimensionalRows(t, ctx, pool, org.ID)
-	require.Len(t, rows, 7, "the independent SQL oracle sees five time canaries and two scope canaries")
+	require.Len(t, rows, 8, "the independent SQL oracle sees six time canaries and two scope canaries")
 	got := make(map[string]mountedDimensionalSQLRow, len(rows))
 	for _, row := range rows {
 		got[row.ComponentID] = row
 	}
 	wantRows := map[string]struct {
-		tenant, request, event, seconds string
-		nanos                           int32
+		tenant, request, event, seconds, effectiveSeconds string
+		nanos, effectiveNanos                             int32
 	}{
-		"window-from":          {tenantID, requestID, "window-event-from", "1795514400", 123456789},
-		"window-middle":        {tenantID, requestID, "window-event-middle", "1795514401", 123456789},
-		"window-to":            {tenantID, requestID, "window-event-to", "1795514402", 123456789},
-		"window-before":        {tenantID, requestID, "window-event-before", "1795514400", 123456788},
-		"window-after":         {tenantID, requestID, "window-event-after", "1795514402", 123456790},
-		"window-other-request": {tenantID, "outside-request-" + run, "window-event-other-request", "1795514400", 123456789},
-		"window-other-tenant":  {foreignTenant, requestID, "window-event-other-tenant", "1795514400", 123456789},
+		"window-from":          {tenantID, requestID, "window-event-from", "1795514400", "1795514400", 123456789, 123456789},
+		"window-middle":        {tenantID, requestID, "window-event-middle", "1795514401", "1795514403", 123456789, 123456789},
+		"window-to-minus-ns":   {tenantID, requestID, "window-event-to-minus-ns", "1795514402", "1795514404", 123456788, 123456789},
+		"window-to":            {tenantID, requestID, "window-event-to", "1795514402", "1795514401", 123456789, 123456789},
+		"window-before":        {tenantID, requestID, "window-event-before", "1795514400", "1795514400", 123456788, 123456788},
+		"window-after":         {tenantID, requestID, "window-event-after", "1795514402", "1795514402", 123456790, 123456790},
+		"window-other-request": {tenantID, "outside-request-" + run, "window-event-other-request", "1795514400", "1795514400", 123456789, 123456789},
+		"window-other-tenant":  {foreignTenant, requestID, "window-event-other-tenant", "1795514400", "1795514400", 123456789, 123456789},
 	}
 	require.Len(t, got, len(wantRows))
 	for id, want := range wantRows {
@@ -438,6 +441,8 @@ func TestMountedDimensionalComponentsHalfOpenWindow_RealStore(t *testing.T) {
 		require.Equal(t, want.event, row.EventID)
 		require.Equal(t, want.seconds, row.EventUnix)
 		require.Equal(t, want.nanos, row.EventNanos)
+		require.Equal(t, want.effectiveSeconds, row.EffectiveUnix)
+		require.Equal(t, want.effectiveNanos, row.EffectiveNanos)
 	}
 
 	path := fmt.Sprintf("/api/admin/dimensions/components?org_id=%s&tenant_id=%s&request_id=%s&from=%s&to=%s",
@@ -464,13 +469,14 @@ func TestMountedDimensionalComponentsHalfOpenWindow_RealStore(t *testing.T) {
 	require.Equal(t, requestID, result.RequestID)
 	require.Equal(t, from, result.From)
 	require.Equal(t, to, result.To)
-	require.Equal(t, 2, result.Total)
+	require.Equal(t, 3, result.Total)
 	require.Equal(t, []struct {
 		ComponentID string `json:"component_id"`
 		EventID     string `json:"event_id"`
 		RequestID   string `json:"request_id"`
 		TenantID    string `json:"tenant_id"`
 	}{
+		{"window-to-minus-ns", "window-event-to-minus-ns", requestID, tenantID},
 		{"window-middle", "window-event-middle", requestID, tenantID},
 		{"window-from", "window-event-from", requestID, tenantID},
 	}, result.Components, "from is inclusive, to is exclusive, and tenant/request canaries stay excluded")
