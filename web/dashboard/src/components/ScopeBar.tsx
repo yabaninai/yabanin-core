@@ -110,6 +110,10 @@ function visibleFields(fields?: ScopeField[]) {
   }
 }
 
+function optionalDraft(value: string, visible: boolean, onChange?: (value: string) => void): string | undefined {
+  return visible && onChange ? value : undefined
+}
+
 export function ScopeBar({
   orgId,
   provider,
@@ -223,8 +227,8 @@ export function ScopeBar({
           />
         </label>
       )}
-      <ExtraScopeFields environment={onEnvironmentChange ? draftEnvironment : undefined}
-        setEnvironment={setDraftEnvironment} timezone={showTz && onTimezoneChange ? draftTimezone : undefined}
+      <ExtraScopeFields environment={optionalDraft(draftEnvironment, true, onEnvironmentChange)}
+        setEnvironment={setDraftEnvironment} timezone={optionalDraft(draftTimezone, showTz, onTimezoneChange)}
         setTimezone={setDraftTimezone} period={showPeriod ? period : undefined}
         onPeriodChange={onPeriodChange} onApply={onApply} commit={commit} loading={loading} />
       <ScopeActions explicit={Boolean(onApply)} hasScope={Boolean(orgId || provider)} loading={loading}
