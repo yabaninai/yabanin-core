@@ -22,11 +22,18 @@ function report(total: number, model: string) {
 
 async function installFixtures(page: Page) {
   const bActivations: Route[][] = []
+  let failB = false
+  let failedBReads = 0
   async function costResponse(route: Route, path: string) {
     const isB = path === `/api/analytics/${B}/cost`
     const activation = bActivations.at(-1)
     if (isB && activation) {
       activation.push(route)
+      return
+    }
+    if (isB && failB) {
+      failedBReads += 1
+      await route.fulfill({ status: 503, json: { error: 'fixture B unavailable' } })
       return
     }
     await route.fulfill({ json: isB ? report(82.17, 'fixture-b-old') : report(41.23, 'fixture-a') })
@@ -55,6 +62,8 @@ async function installFixtures(page: Page) {
     }
   })
   return {
+    failBReads: () => { failB = true },
+    failedBReads: () => failedBReads,
     holdBActivation: () => {
       const held: Route[] = []
       bActivations.push(held)
@@ -85,24 +94,34 @@ test('reset and reselect B hides the previously displayed report until the new r
   await expect(page.getByRole('link', { name: 'fixture-b-current' })).toHaveAttribute('href', new RegExp(`org=${B}`))
 })
 
-test('shell clear cancels a pending B read before a new B read', async ({ page }) => {
+test('shell clear cancels an explicit pending B retry before a new B read', async ({ page }) => {
   const fixture = await installFixtures(page)
+  fixture.failBReads()
   const terminal = new Map<Request, 'finished' | 'failed'>()
   page.on('requestfinished', request => terminal.set(request, 'finished'))
   page.on('requestfailed', request => terminal.set(request, 'failed'))
   await page.goto(`/#cost?org=${A}`)
   await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
-  const oldB = fixture.holdBActivation()
   await chooseShellOrg(page, 'Fixture B')
-  await expect.poll(() => oldB.length, { timeout: 5_000 }).toBeGreaterThan(0)
-  await expect.poll(() => oldB.find(route => !terminal.has(route.request())) ?? null).not.toBeNull()
-  const pendingBRequest = oldB.find(route => !terminal.has(route.request()))!.request()
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  expect(fixture.failedBReads()).toBeGreaterThan(0)
+  const provider = await page.getByLabel('Provider', { exact: true }).elementHandle()
+  expect(provider).not.toBeNull()
+  const oldB = fixture.holdBActivation()
+  await retry.click()
+  await expect.poll(() => oldB.length, { timeout: 5_000 }).toBe(1)
+  await expect(retry).toHaveCount(0)
+  expect(await provider!.evaluate(element => element.isConnected)).toBe(true)
+  const pendingBRequest = oldB[0].request()
   expect(new URL(pendingBRequest.url()).pathname).toBe(`/api/analytics/${B}/cost`)
+  expect(terminal.has(pendingBRequest)).toBe(false)
   await expect(page.getByLabel('Cost & Savings')).toHaveCount(0)
   await chooseShellOrg(page, 'All organizations')
   await expect(page.getByLabel('Cost & Savings')).toHaveCount(0)
   await expect.poll(() => terminal.get(pendingBRequest)).toBe('failed')
   expect(pendingBRequest.failure()?.errorText).toMatch(/abort/i)
+  expect(oldB).toHaveLength(1)
 
   const replacementB = fixture.holdBActivation()
   await chooseShellOrg(page, 'Fixture B')
