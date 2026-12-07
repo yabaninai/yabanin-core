@@ -85,6 +85,57 @@ that every package avoids external services. Read a failing test's dependency
 requirements instead of treating an environmental failure as a pass. SDKs have
 separate modules and test commands; see the [SDK matrix](clients/sdk-versions.md).
 
+### Spend-alert mounted PostgreSQL acceptance fixture
+
+The real-router spend-alert acceptance test normally uses the unchanged shared
+`testdb.Postgres` disposable Docker stand. A job may instead provide a private
+PostgreSQL 16 sibling over a job-owned Unix socket. Supply all three variables
+to the Go test process; partial configuration fails closed:
+
+```text
+YABANIN_SPEND_ALERT_TEST_SOCKET=/absolute/job-owned/socket-directory
+YABANIN_SPEND_ALERT_TEST_USER=<job-only PostgreSQL login>
+YABANIN_SPEND_ALERT_TEST_PASSWORD=<job-only password>
+```
+
+The login must be permitted to create and drop databases and run the production
+migration runner. The fixture connects only to that socket, verifies
+`current_user = session_user` equals the configured login and verifies
+`inet_server_addr()` is NULL (Unix socket, not TCP). It does not read
+`YABANIN_PG_URI`, `PGHOST`, or other ambient connection settings. It creates a
+cryptographically random `spend_alert_<hex>` database, runs the normal `sg`
+migrations, executes the same real router and independent SQL/audit oracles,
+then drops only that exact database. Keep the endpoint and role exclusively
+owned by one test job; never point it at a customer or shared database.
+
+Operator setup: create a private temporary directory outside all worktrees;
+start a job-labeled `postgres:16` container with `--rm`, `--network none`, no
+published ports, no privileged mode, and no Docker socket mounted. Bind-mount
+only that directory as the PostgreSQL Unix-socket directory, set
+`unix_socket_directories` to its in-container mount path and socket permissions
+so the Go runner's mapped UID can connect. Provision the job-only login with
+`CREATEDB` (and no superuser or role-creation grants), and a secret generated
+for this invocation. The `postgres` maintenance database must exist. Keep the
+Go runner in the same host network namespace as the socket directory and mount
+that directory read/write into the runner. Pass credentials via a protected
+environment file or secret facility, not a command-line argument or Git file.
+Wait for readiness, execute the focused test, then remove the sibling container
+and its private directory even on failure. Do not use this fixture mode with
+`docker-isolated-run` until its runner is arranged to share the job-owned socket
+mount; the wrapper's default network-none behavior alone does not create that
+shared endpoint.
+
+Run the focused acceptance case with the three variables set in the runner
+environment:
+
+```bash
+go test -count=1 ./services/admin/handlers -run '^TestSpendAlertPatchMountedPostgresAcceptance$'
+```
+
+The small DSN unit test is Dockerless and checks malformed socket/identity
+inputs and the no-TCP DSN shape. It does not prove that container provisioning,
+credentials, migrations, cleanup, or router acceptance succeeded.
+
 Gateway integration tests need a reachable Docker daemon and pull their
 PostgreSQL/Redis dependencies through testcontainers:
 

@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +28,7 @@ import (
 
 func spendAlertFixtureDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	owner := testdb.Postgres(t)
+	owner, baseDSN := spendAlertFixtureOwner(t)
 	random := make([]byte, 16)
 	_, err := rand.Read(random)
 	require.NoError(t, err)
@@ -42,9 +45,9 @@ func spendAlertFixtureDB(t *testing.T) *pgxpool.Pool {
 			t.Errorf("drop fixture database %s: %v", name, cleanupErr)
 		}
 	})
-	dsn, err := url.Parse(owner.Config().ConnString())
+	dsn, err := url.Parse(baseDSN)
 	require.NoError(t, err)
-	require.NotEmpty(t, dsn.Host)
+	require.True(t, dsn.Host != "" || dsn.Query().Get("host") != "", "fixture DSN must identify its database endpoint")
 	dsn.Path = "/" + name
 	pool, err := pgxpool.New(ctx, dsn.String())
 	require.NoError(t, err)
@@ -55,6 +58,73 @@ func spendAlertFixtureDB(t *testing.T) *pgxpool.Pool {
 	_, err = migrate.Run(ctx, dsn.String(), "sg")
 	require.NoError(t, err)
 	return pool
+}
+
+// spendAlertFixtureOwner uses the ordinary per-binary Docker stand unless the
+// operator explicitly supplies the three isolated sibling-stand settings.
+// This fixture intentionally never consults ambient application DSNs.
+func spendAlertFixtureOwner(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	socket, socketSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_SOCKET")
+	user, userSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_USER")
+	password, passwordSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_PASSWORD")
+	if !socketSet && !userSet && !passwordSet {
+		owner := testdb.Postgres(t)
+		return owner, owner.Config().ConnString()
+	}
+	if !socketSet || !userSet || !passwordSet {
+		t.Fatalf("isolated spend-alert stand requires SOCKET, USER, and PASSWORD together")
+	}
+	// Construct only from the explicit Unix socket endpoint and credentials;
+	// no PG* variables or YABANIN_PG_URI can influence this connection.
+	baseDSN, err := isolatedSpendAlertDSN(socket, user, password)
+	require.NoError(t, err)
+	pool, err := pgxpool.New(context.Background(), baseDSN)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	var currentUser, sessionUser string
+	var serverAddr *string
+	require.NoError(t, pool.QueryRow(context.Background(),
+		"SELECT current_user, session_user, inet_server_addr()::text").Scan(&currentUser, &sessionUser, &serverAddr))
+	require.Equal(t, user, currentUser)
+	require.Equal(t, user, sessionUser)
+	require.Nil(t, serverAddr, "isolated stand must use its Unix socket, never TCP")
+	return pool, baseDSN
+}
+
+func isolatedSpendAlertDSN(socket, user, password string) (string, error) {
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || user == "" || password == "" {
+		return "", errors.New("invalid isolated spend-alert stand configuration")
+	}
+	return (&url.URL{Scheme: "postgres", User: url.UserPassword(user, password),
+		Path: "/postgres", RawQuery: url.Values{
+			"host": []string{socket}, "port": []string{"5432"}, "sslmode": []string{"disable"},
+		}.Encode()}).String(), nil
+}
+
+func TestIsolatedSpendAlertDSNRequiresAbsoluteSocketAndIdentity(t *testing.T) {
+	for _, input := range [][3]string{
+		{"", "job_user", "secret"},
+		{"relative/socket", "job_user", "secret"},
+		{"/tmp/../var/run/postgresql", "job_user", "secret"},
+		{"/var/run/postgresql", "", "secret"},
+		{"/var/run/postgresql", "job_user", ""},
+	} {
+		_, err := isolatedSpendAlertDSN(input[0], input[1], input[2])
+		require.Error(t, err)
+	}
+	dsn, err := isolatedSpendAlertDSN("/tmp/pg-job/socket", "job_user", "secret")
+	require.NoError(t, err)
+	parsed, err := url.Parse(dsn)
+	require.NoError(t, err)
+	require.Equal(t, "postgres", parsed.Scheme)
+	require.Equal(t, "job_user", parsed.User.Username())
+	require.Equal(t, "/postgres", parsed.Path)
+	query := parsed.Query()
+	require.Equal(t, "/tmp/pg-job/socket", query.Get("host"))
+	require.Equal(t, "5432", query.Get("port"))
+	require.Equal(t, "disable", query.Get("sslmode"))
+	require.Empty(t, parsed.Host, "the connection must not carry a TCP hostname")
 }
 
 func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
