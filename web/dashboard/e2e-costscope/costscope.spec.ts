@@ -6,6 +6,39 @@ import { expect, test, type Page, type Request, type Route } from '@playwright/t
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
 
+type ScopeObservation = {
+  order: number
+  kind: 'trusted-b-click' | 'fetch-start'
+  path?: string
+  org?: string | null
+  optionId?: string
+}
+
+function isCostPath(path: string) {
+  return path === '/api/analytics/cost' || /^\/api\/analytics\/[^/]*\/cost$/.test(path)
+}
+
+function costScope(path: string): string | null {
+  return path.match(/^\/api\/analytics\/([^/]*)\/cost$/)?.[1] || null
+}
+
+async function routeBasicFixture(route: Route, path: string) {
+  if (path === '/api/me') {
+    await route.fulfill({ json: { id: 'root-fixture', name: 'Root', is_root: true, organizations: [] } })
+  } else if (path === '/api/organizations') {
+    await route.fulfill({ json: { data: [
+      { id: A, name: 'Fixture A', currency: 'USD', timezone: 'UTC' },
+      { id: B, name: 'Fixture B', currency: 'USD', timezone: 'UTC' },
+    ], total: 2, page: 1, page_size: 50 } })
+  } else if (/^\/api\/organizations\/[^/]+$/.test(path)) {
+    const id = path.split('/').at(-1)
+    await route.fulfill({ json: { id, name: id === A ? 'Fixture A' : 'Fixture B', currency: 'USD', timezone: 'UTC' } })
+  } else {
+    return false
+  }
+  return true
+}
+
 function report(total: number, model: string) {
   return {
     total_cost_usd: total,
@@ -20,16 +53,51 @@ function report(total: number, model: string) {
   }
 }
 
+test('cost scope observation includes omitted and empty organization paths', () => {
+  for (const path of ['/api/analytics/cost', '/api/analytics//cost']) {
+    expect(isCostPath(path)).toBe(true)
+    expect(costScope(path)).toBeNull()
+  }
+  expect(costScope(`/api/analytics/${B}/cost`)).toBe(B)
+})
+
 async function installFixtures(page: Page) {
   const bActivations: Route[][] = []
   const costPaths: string[] = []
   const dimensionOrgReads: string[] = []
   const costRequestScopes: Array<string | null> = []
   const dimensionalRequestScopes: Array<string | null> = []
+  await page.addInitScript((bOrg) => {
+    const trace: ScopeObservation[] = []
+    let order = 0
+    const record = (observation: Omit<ScopeObservation, 'order'>) => {
+      trace.push({ ...observation, order: ++order })
+    }
+    ;(window as Window & { __costScopeTrace?: ScopeObservation[] }).__costScopeTrace = trace
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || !(event.target instanceof Element)) return
+      const option = event.target.closest('[role="option"]')
+      if (option?.id === `org-switcher-option-${bOrg}`) {
+        record({ kind: 'trusted-b-click', optionId: option.id })
+      }
+    }, true)
+    const originalFetch = window.fetch
+    window.fetch = function (input, init) {
+      const rawURL = input instanceof Request ? input.url : String(input)
+      const url = new URL(rawURL, location.href)
+      if (url.pathname === '/api/analytics/cost' || /^\/api\/analytics\/[^/]*\/cost$/.test(url.pathname)) {
+        const org = url.pathname.match(/^\/api\/analytics\/([^/]*)\/cost$/)?.[1] || null
+        record({ kind: 'fetch-start', path: url.pathname, org })
+      } else if (url.pathname === '/api/admin/dimensions/components') {
+        record({ kind: 'fetch-start', path: url.pathname, org: url.searchParams.get('org_id') })
+      }
+      return originalFetch.call(this, input, init)
+    }
+  }, B)
   page.on('request', request => {
     const url = new URL(request.url())
-    if (/^\/api\/analytics\/[^/]*\/cost$/.test(url.pathname)) {
-      costRequestScopes.push(url.pathname.match(/^\/api\/analytics\/([^/]*)\/cost$/)?.[1] ?? null)
+    if (isCostPath(url.pathname)) {
+      costRequestScopes.push(costScope(url.pathname))
     }
     if (url.pathname === '/api/admin/dimensions/components') {
       dimensionalRequestScopes.push(url.searchParams.get('org_id'))
@@ -51,36 +119,33 @@ async function installFixtures(page: Page) {
     }
     await route.fulfill({ json: isB ? report(82.17, 'fixture-b-old') : report(41.23, 'fixture-a') })
   }
-  await page.route('**/api/**', async route => {
-    const url = new URL(route.request().url())
-    const path = url.pathname
-    if (path === '/api/me') {
-      await route.fulfill({ json: { id: 'root-fixture', name: 'Root', is_root: true, organizations: [] } })
-    } else if (path === '/api/organizations') {
-      await route.fulfill({ json: { data: [
-        { id: A, name: 'Fixture A', currency: 'USD', timezone: 'UTC' },
-        { id: B, name: 'Fixture B', currency: 'USD', timezone: 'UTC' },
-      ], total: 2, page: 1, page_size: 50 } })
-    } else if (path === `/api/analytics/${A}/cost` || path === `/api/analytics/${B}/cost`) {
+  async function routeAnalyticsFixture(route: Route, path: string, url: URL) {
+    if (isCostPath(path)) {
       costPaths.push(path)
       await costResponse(route, path)
-    } else if (/^\/api\/organizations\/[^/]+$/.test(path)) {
-      const id = path.split('/').at(-1)
-      await route.fulfill({ json: { id, name: id === A ? 'Fixture A' : 'Fixture B', currency: 'USD', timezone: 'UTC' } })
     } else if (path === '/api/admin/dimensions/components') {
       const org = url.searchParams.get('org_id')
       dimensionOrgReads.push(org ?? '')
       const request = url.searchParams.get('request_id')
       await route.fulfill({ json: { org_id: org, tenant_id: org, ...(request ? { request_id: request } : {}), components: [], total: 0 } })
     } else {
-      await route.fulfill({ status: 200, json: {} })
+      return false
     }
+    return true
+  }
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (await routeBasicFixture(route, path)) return
+    if (await routeAnalyticsFixture(route, path, url)) return
+    await route.fulfill({ status: 200, json: {} })
   })
   return {
     costPaths,
     dimensionOrgReads,
     costRequestScopes,
     dimensionalRequestScopes,
+    scopeTrace: () => page.evaluate(() => (window as Window & { __costScopeTrace?: ScopeObservation[] }).__costScopeTrace ?? []),
     failBReads: () => { failB = true },
     failedBReads: () => failedBReads,
     holdBActivation: () => {
@@ -128,14 +193,14 @@ test('plain-query org deep link outranks remembered Cost org for analytics and d
   await page.getByRole('button', { name: 'Org switcher' }).click()
   await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
   await expect.poll(() => fixture.dimensionOrgReads.length).toBeGreaterThan(0)
-  await chooseShellOrg(page, 'Fixture B', () => {
-    expect(fixture.costRequestScopes).not.toContain(B)
-    expect(fixture.dimensionalRequestScopes).not.toContain(B)
-    expect(fixture.costRequestScopes).not.toContain('')
-    expect(fixture.costRequestScopes).not.toContain(null)
-  })
+  await chooseShellOrg(page, 'Fixture B')
   await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
   await expect.poll(() => fixture.dimensionOrgReads.includes(B)).toBe(true)
+  const trace = await fixture.scopeTrace()
+  const bClick = trace.find(event => event.kind === 'trusted-b-click' && event.optionId === `org-switcher-option-${B}`)
+  expect(bClick).toBeDefined()
+  expect(trace.some(event => event.kind === 'fetch-start' && event.path === `/api/analytics/${B}/cost` && event.order > bClick!.order)).toBe(true)
+  expect(trace.some(event => event.kind === 'fetch-start' && event.path === '/api/admin/dimensions/components' && event.org === B && event.order > bClick!.order)).toBe(true)
   expect(fixture.costPaths).toContain(`/api/analytics/${B}/cost`)
   expect(fixture.costRequestScopes).toContain(B)
   expect(fixture.costRequestScopes).not.toContain('')
@@ -145,11 +210,10 @@ test('plain-query org deep link outranks remembered Cost org for analytics and d
   expect(fixture.dimensionalRequestScopes).not.toContain(null)
 })
 
-async function chooseShellOrg(page: Page, name: string, beforeSelection?: () => void) {
+async function chooseShellOrg(page: Page, name: string) {
   await page.getByRole('button', { name: 'Org switcher' }).click()
   const option = page.getByRole('listbox', { name: 'Org switcher' }).getByRole('option', { name, exact: true })
   await expect(option).toBeVisible()
-  beforeSelection?.()
   await option.click()
 }
 
