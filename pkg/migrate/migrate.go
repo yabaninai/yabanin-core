@@ -121,12 +121,25 @@ func applyDirection(ctx context.Context, session *migrationSession, target *int)
 		return session.m.Down()
 	default:
 		var current int64
-		err := session.conn.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations").Scan(&current)
-		if err != nil || current <= int64(*target) {
+		var dirty bool
+		err := session.conn.QueryRowContext(ctx,
+			"SELECT COALESCE(MAX(version), 0), COALESCE(BOOL_OR(dirty), false) FROM public.schema_migrations").Scan(&current, &dirty)
+		if err != nil {
+			return err
+		}
+		noop, err := downNoopDecision(current, dirty, *target)
+		if err != nil || noop {
 			return err
 		}
 		return session.m.Migrate(uint(*target))
 	}
+}
+
+func downNoopDecision(current int64, dirty bool, target int) (bool, error) {
+	if dirty {
+		return false, migrate.ErrDirty{Version: int(current)}
+	}
+	return current <= int64(target), nil
 }
 
 // runMigrations extracts and applies the embedded migration set for the
