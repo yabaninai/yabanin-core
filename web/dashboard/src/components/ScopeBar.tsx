@@ -188,8 +188,6 @@ export function ScopeBar({
     if (onApply) onApply()
   }
 
-  const hasScope = Boolean(orgId || provider)
-
   // Commit-on-blur only when there is no explicit Apply button; with onApply,
   // blur must not silently apply (editable ≠ applied).
   const commit = onApply ? () => {} : apply
@@ -229,26 +227,8 @@ export function ScopeBar({
         setEnvironment={setDraftEnvironment} timezone={showTz && onTimezoneChange ? draftTimezone : undefined}
         setTimezone={setDraftTimezone} period={showPeriod ? period : undefined}
         onPeriodChange={onPeriodChange} onApply={onApply} commit={commit} loading={loading} />
-      {onApply && (
-        <button
-          type="button"
-          onClick={apply}
-          disabled={loading}
-          className="btn-primary"
-        >
-          {t('common.apply')}
-        </button>
-      )}
-      {hasScope && !onApply && (
-        <button
-          type="button"
-          onClick={() => { setDraftOrg(''); setDraftProvider(''); onChange({ orgId: '', provider: '' }) }}
-          disabled={loading}
-          className="btn-secondary"
-        >
-          {t('common.resetScope')}
-        </button>
-      )}
+      <ScopeActions explicit={Boolean(onApply)} hasScope={Boolean(orgId || provider)} loading={loading}
+        apply={apply} reset={() => { setDraftOrg(''); setDraftProvider(''); onChange({ orgId: '', provider: '' }) }} />
       {appliedSummary && (
         <p
           className="w-full text-[color:var(--astra-text-muted)]"
@@ -259,6 +239,15 @@ export function ScopeBar({
       )}
     </div>
   )
+}
+
+function ScopeActions({ explicit, hasScope, loading, apply, reset }: {
+  explicit: boolean; hasScope: boolean; loading: boolean; apply: () => void; reset: () => void
+}) {
+  const { t } = useTranslation()
+  if (explicit) return <button type="button" onClick={apply} disabled={loading} className="btn-primary">{t('common.apply')}</button>
+  if (!hasScope) return null
+  return <button type="button" onClick={reset} disabled={loading} className="btn-secondary">{t('common.resetScope')}</button>
 }
 
 function ExtraScopeFields({ environment, setEnvironment, timezone, setTimezone, period, onPeriodChange, onApply, commit, loading }: {
