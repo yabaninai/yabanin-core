@@ -2112,11 +2112,11 @@ class ConservativeScopeControls(unittest.TestCase):
         self.assertEqual(self.names(), {'Allowed', 'Neighbor', 'Guarded'})
         self.assertIn('build directives changed', self.reasons()['Allowed'][0])
 
-    def test_move_within_package_stays_unselected(self):
+    def test_move_within_package_selects_moved_function(self):
         text = (self.pkg / 'auth.go').read_text()
         (self.pkg / 'auth.go').write_text(text.replace('func Guarded(n int) bool { return n > 0 }\n', ''))
         (self.pkg / 'moved.go').write_text('package auth\n\nfunc Guarded(n int) bool { return n > 0 }\n')
-        self.assertFalse(self.selected())
+        self.assertEqual(self.names(), {'Guarded'})
 
     def test_duplicated_function_selected(self):
         (self.pkg / 'moved.go').write_text(

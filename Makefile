@@ -598,8 +598,18 @@ install-critical-tools:
 analyze-go-policy:
 	python3 scripts/quality/go_policy/policy.py --base "$(or $(QUALITY_BASE),HEAD)" --linter "$(GOLANGCI_BIN)" --output "artifacts/quality/go-policy-$$(date +%s%N)"
 
+CRITICAL_GO_SCOPE ?= changed
+export CRITICAL_GO_SCOPE
 analyze-critical-go:
-	python3 scripts/quality/go_policy/critical.py --base "$(or $(QUALITY_BASE),HEAD)" --gremlins "$(GREMLINS_BIN)" --output "artifacts/quality/critical-go-$$(date +%s%N)"
+	@case "$$CRITICAL_GO_SCOPE" in \
+		changed) \
+			if [ -z "$$QUALITY_BASE" ]; then \
+				echo 'analyze-critical-go requires QUALITY_BASE or CRITICAL_GO_SCOPE=full' >&2; exit 2; \
+			fi; set -- --base "$$QUALITY_BASE" ;; \
+		full) set -- --full ;; \
+		*) echo 'CRITICAL_GO_SCOPE must be changed or full' >&2; exit 2 ;; \
+	esac; \
+	python3 scripts/quality/go_policy/critical.py "$$@" --gremlins "$(GREMLINS_BIN)" --output "artifacts/quality/critical-go-$$(date +%s%N)"
 
 _quality-go-policy:
 	$(MAKE) analyze-go-policy
