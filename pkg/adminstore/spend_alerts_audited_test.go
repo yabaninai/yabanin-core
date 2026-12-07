@@ -94,9 +94,44 @@ func TestSpendAlertAuditedTransaction(t *testing.T) {
 			require.True(t, tx.rolledBack)
 			require.Equal(t, 1, tx.inserts)
 			require.Len(t, tx.insertArgs, 14)
-			require.JSONEq(t, `{"threshold_usd":7.77,"webhook_url":{"fingerprint":"sha256:4ab360d0042b4192"}}`, tx.insertArgs[10].(string))
-			require.JSONEq(t, `{"threshold_usd":1.01,"webhook_url":{"fingerprint":"sha256:b4ef16daacd21763"}}`, tx.insertArgs[11].(string))
+			require.JSONEq(t, `{"threshold_usd":7.77,"webhook_set":true}`, tx.insertArgs[10].(string))
+			require.JSONEq(t, `{"threshold_usd":1.01,"webhook_set":true}`, tx.insertArgs[11].(string))
+			require.Contains(t, tx.insertArgs[3], "webhook_changed=true")
 			require.Equal(t, "maintenance", tx.insertArgs[12])
+		})
+	}
+}
+
+func TestSpendAlertAuditWebhookPresenceAndChange(t *testing.T) {
+	one, same, other, empty := "https://fixture.invalid/one", "https://fixture.invalid/one", "https://fixture.invalid/other", ""
+	tests := []struct {
+		name                string
+		before, after       *string
+		beforeSet, afterSet string
+		details             string
+	}{
+		{"unset unchanged", nil, nil, `false`, `false`, "org=org-1 webhook_changed=false"},
+		{"same value", &one, &same, `true`, `true`, "org=org-1 webhook_changed=false"},
+		{"replacement", &one, &other, `true`, `true`, "org=org-1 webhook_changed=true"},
+		{"setup", nil, &one, `false`, `true`, "org=org-1 webhook_changed=true"},
+		{"clear", &one, nil, `true`, `false`, "org=org-1 webhook_changed=true"},
+		{"empty string is set", nil, &empty, `false`, `true`, "org=org-1 webhook_changed=true"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := &spendAlertTxFixture{before: spendAlertTestRow{webhook: tc.before}, after: spendAlertTestRow{webhook: tc.after}}
+			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+			rec := AuditLogEntryRecord{ID: "event", Action: "update", Resource: "org_spend_alert_settings", Details: "org=org-1", Reason: "maintenance"}
+			require.NoError(t, store.UpdateOrgSpendAlertSettingsAudited(context.Background(), "org-1", nil, tc.after, rec))
+			require.Equal(t, tc.details, tx.insertArgs[3])
+			require.JSONEq(t, `{"threshold_usd":null,"webhook_set":`+tc.beforeSet+`}`, tx.insertArgs[10].(string))
+			require.JSONEq(t, `{"threshold_usd":null,"webhook_set":`+tc.afterSet+`}`, tx.insertArgs[11].(string))
+			for _, index := range []int{3, 10, 11, 12} {
+				value := tx.insertArgs[index].(string)
+				require.NotContains(t, value, "fixture.invalid")
+				require.NotContains(t, value, "sha256:")
+				require.NotContains(t, value, "fingerprint")
+			}
 		})
 	}
 }

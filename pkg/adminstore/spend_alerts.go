@@ -2,8 +2,6 @@ package adminstore
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,13 +128,15 @@ func spendAlertRow(ctx context.Context, tx auditTx, query string, args ...any) (
 
 // A URL is a bearer capability, including its host; never store any part.
 func spendAlertAuditSnapshot(settings OrgSpendAlertSettings) (string, error) {
-	var fingerprint any
-	if settings.WebhookURL != nil {
-		sum := sha256.Sum256([]byte(*settings.WebhookURL))
-		fingerprint = map[string]string{"fingerprint": "sha256:" + hex.EncodeToString(sum[:8])}
-	}
-	data, err := json.Marshal(map[string]any{"threshold_usd": settings.ThresholdUSD, "webhook_url": fingerprint})
+	data, err := json.Marshal(map[string]any{"threshold_usd": settings.ThresholdUSD, "webhook_set": settings.WebhookURL != nil})
 	return string(data), err
+}
+
+func spendAlertWebhookChanged(before, after *string) bool {
+	if before == nil || after == nil {
+		return (before == nil) != (after == nil)
+	}
+	return *before != *after
 }
 
 func appendSpendAlertAudit(ctx context.Context, tx auditTx, rec AuditLogEntryRecord, before, after OrgSpendAlertSettings) error {
@@ -153,6 +153,7 @@ func appendSpendAlertAudit(ctx context.Context, tx auditTx, rec AuditLogEntryRec
 			rec.Reason = strings.ReplaceAll(rec.Reason, *url, "[REDACTED]")
 		}
 	}
+	rec.Details += fmt.Sprintf(" webhook_changed=%t", spendAlertWebhookChanged(before.WebhookURL, after.WebhookURL))
 	return auditlog.AppendInTx(ctx, pgxAppendTx{tx}, auditlog.Entry{
 		ID: rec.ID, Action: rec.Action, Resource: rec.Resource, Details: rec.Details,
 		AdminID: rec.AdminID, AdminName: rec.AdminName, IP: rec.IPAddress,

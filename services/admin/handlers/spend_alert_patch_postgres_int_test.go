@@ -140,9 +140,12 @@ func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
 		require.Equal(t, "org_spend_alert_settings", resource)
 		require.Equal(t, user.ID, actor)
 		require.Equal(t, "operator maintenance", reason)
-		require.JSONEq(t, `{"threshold_usd":7.77,"webhook_url":{"fingerprint":"sha256:4ab360d0042b4192"}}`, before)
+		require.Contains(t, details, "webhook_changed=true")
+		require.JSONEq(t, `{"threshold_usd":7.77,"webhook_set":true}`, before)
 		require.NotContains(t, details+reason+before+after+body, "fixture.invalid")
-		require.JSONEq(t, `{"threshold_usd":1.01,"webhook_url":{"fingerprint":"sha256:b4ef16daacd21763"}}`, after)
+		require.NotContains(t, details+reason+before+after+body, "sha256:")
+		require.NotContains(t, details+reason+before+after+body, "fingerprint")
+		require.JSONEq(t, `{"threshold_usd":1.01,"webhook_set":true}`, after)
 	}
 	require.NoError(t, rows.Err())
 	rows.Close()
@@ -195,4 +198,32 @@ func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, code, body)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM organizations WHERE id = $1`, missingOrg).Scan(&missingRows))
 	require.Zero(t, missingRows, "a missing organization must remain absent after the rejected PATCH")
+
+	cases := []struct {
+		name, body, before, after, changed string
+	}{
+		{"setup", `{"threshold_usd":3.25,"webhook_url":"https://fixture.invalid/one"}`, "false", "true", "true"},
+		{"same", `{"threshold_usd":3.25,"webhook_url":"https://fixture.invalid/one"}`, "true", "true", "false"},
+		{"replacement", `{"threshold_usd":3.25,"webhook_url":"https://fixture.invalid/other"}`, "true", "true", "true"},
+		{"clear", `{"threshold_usd":3.25,"webhook_url":null}`, "true", "false", "true"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var previous int64
+			require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq),0) FROM admin_audit_logs`).Scan(&previous))
+			status, response := request(org.ID, tc.body)
+			require.Equal(t, http.StatusOK, status, response)
+			var count int
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM admin_audit_logs WHERE seq > $1`, previous).Scan(&count))
+			require.Equal(t, 1, count)
+			var details, before, after string
+			require.NoError(t, pool.QueryRow(ctx, `SELECT details, before_snapshot, after_snapshot FROM admin_audit_logs WHERE seq > $1`, previous).Scan(&details, &before, &after))
+			require.Equal(t, "org="+org.ID+" webhook_changed="+tc.changed, details)
+			require.JSONEq(t, `{"threshold_usd":3.25,"webhook_set":`+tc.before+`}`, before)
+			require.JSONEq(t, `{"threshold_usd":3.25,"webhook_set":`+tc.after+`}`, after)
+			require.NotContains(t, details+before+after+response, "fixture.invalid")
+			require.NotContains(t, details+before+after+response, "sha256:")
+			require.NotContains(t, details+before+after+response, "fingerprint")
+		})
+	}
 }

@@ -2137,6 +2137,7 @@ paths:
       summary: Replace both org spend alert settings
       operationId: updateOrgSpendAlertSettings
       x-permission: root
+      description: The audit snapshots contain threshold_usd and webhook_set; audit details report webhook_changed without identifying the webhook.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: X-Audit-Reason, in: header, required: false, schema: { type: string }, description: Optional operator reason; trimmed and capped at 512 characters. }
