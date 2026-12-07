@@ -50,13 +50,15 @@ export default function CostDashboard() {
   const [days, setDays] = useState(30)
   const orgId = globalScope.org
   const revision = globalOrgRevision()
-  return <CostScope key={JSON.stringify([revision, orgId, provider, days])}
+  return <><CostScope key={JSON.stringify([revision, orgId, provider, days])}
     orgId={orgId} provider={provider} days={days} setDays={setDays}
     onChange={next => {
       if (globalOrgRevision() !== revision) return
-      globalScope.setOrg(next.orgId)
+      if (next.orgId !== orgId) globalScope.setOrg(next.orgId)
       setProvider(next.provider)
     }} title={t('cost.title')} purpose={t('cost.purpose')} />
+    {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
+  </>
 }
 
 function CostScope({ orgId, provider, days, setDays, onChange, title, purpose }: {
@@ -91,8 +93,6 @@ function CostScope({ orgId, provider, days, setDays, onChange, title, purpose }:
         controlledInitialScope
         fields={['org', 'provider']}
       />
-
-      {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
 
       {/* Days filter — a change refetches automatically (the load
           callback identity depends on the window; no Load button). The scope

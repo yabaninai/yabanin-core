@@ -78,12 +78,14 @@ export function readScopeFromURL(): Scope {
   }
 }
 
-function writeScopeToURL(scope: Scope, preserveEmptyOrg = false) {
+function writeScopeToURL(scope: Scope, providerOnly = false) {
   try {
     const url = new URL(window.location.href)
     const base = url.hash.split('?')[0]
     const q = new URLSearchParams(hashQuery())
-    if (scope.orgId || preserveEmptyOrg) q.set('org', scope.orgId); else q.delete('org')
+    if (!providerOnly) {
+      if (scope.orgId) q.set('org', scope.orgId); else q.delete('org')
+    }
     if (scope.provider) q.set('provider', scope.provider); else q.delete('provider')
     const qs = q.toString()
     url.hash = qs ? `${base}?${qs}` : base
@@ -182,7 +184,7 @@ export function ScopeBar({
   // advertised as filters: their params are stripped.
   useEffect(() => {
     writeScopeToURL({ orgId, provider: showProvider ? provider : '' }, controlledInitialScope)
-    rememberOrg(orgId)
+    if (!controlledInitialScope) rememberOrg(orgId)
   }, [orgId, provider, showProvider, controlledInitialScope])
 
   const apply = () => {

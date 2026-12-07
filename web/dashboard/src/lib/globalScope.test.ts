@@ -117,8 +117,13 @@ describe('writeGlobalScope URL sync (IMP-31)', () => {
         history: { replaceState: (_a: unknown, _b: unknown, url: string) => calls.push(url) },
       }
       writeGlobalScope({ org: '', period: '7d', from: '', to: '', tz: '' })
-      assert.match(calls[1]!, /^\/#analytics\?period=7d$/)
+      assert.match(calls[1]!, /^\/#analytics\?org=&period=7d$/)
       assert.equal(calls[1]!.includes('##'), false, 'never grows the # run')
+      globalThis.window.location.hash = '#cost?provider=example'
+      writeGlobalScope({ org: '', period: '30d', from: '', to: '', tz: '' })
+      assert.equal(calls[2], '/#cost?provider=example&period=30d', 'absent org stays absent')
+      writeGlobalScope({ org: '', period: '30d', from: '', to: '', tz: '' }, true)
+      assert.equal(calls[3], '/#cost?provider=example&org=&period=30d', 'explicit clear is persisted')
     } finally {
       // @ts-expect-error — test stub cleanup.
       delete globalThis.window

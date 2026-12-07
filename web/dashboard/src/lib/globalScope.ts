@@ -141,13 +141,17 @@ export function scopeKey(s: GlobalScopeState): string {
  * («#analytics» → «##analytics» → …) and a reload then resolves the page id
  * to the bare overview.
  */
-export function writeGlobalScope(scope: GlobalScopeState): void {
+function writeOrgQuery(q: URLSearchParams, org: string, explicit: boolean): void {
+  if (org || explicit || q.has('org')) q.set('org', org)
+}
+
+export function writeGlobalScope(scope: GlobalScopeState, explicitOrg = false): void {
   if (typeof window === 'undefined') return
   try {
     const hash = window.location.hash
     const path = hash.split('?')[0].replace(/^#+/, '')
     const q = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '')
-    if (scope.org) q.set('org', scope.org); else q.delete('org')
+    writeOrgQuery(q, scope.org, explicitOrg)
     if (scope.period === 'custom') {
       q.set('from', scope.from)
       q.set('to', scope.to)
@@ -231,7 +235,7 @@ export interface GlobalScopeApi extends GlobalScopeState {
   setTz: (tz: string) => void
 }
 
-function commit(patch: Partial<GlobalScopeState>): void {
+function commit(patch: Partial<GlobalScopeState>, explicitOrg = false): void {
   const next: GlobalScopeState = {
     ...state,
     ...patch,
@@ -242,7 +246,8 @@ function commit(patch: Partial<GlobalScopeState>): void {
     next.from = range.from
     next.to = range.to
   }
-  writeGlobalScope(next)
+  if (explicitOrg && next.org === state.org) orgRevision += 1
+  writeGlobalScope(next, explicitOrg)
   setState(next)
 }
 
@@ -266,7 +271,7 @@ function makeSnapshot(s: GlobalScopeState): GlobalScopeApi {
     from: s.from,
     to: s.to,
     tz: s.tz,
-    setOrg: org => commit({ org }),
+    setOrg: org => commit({ org }, true),
     setPeriod: period => commit({ period }),
     setRange: (from, to) => commit({ period: 'custom', from, to }),
     setTz: tz => commit({ tz }),
