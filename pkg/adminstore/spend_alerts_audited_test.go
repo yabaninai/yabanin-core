@@ -1,0 +1,123 @@
+package adminstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
+)
+
+type spendAlertTestRow struct {
+	threshold *float64
+	webhook   *string
+	err       error
+}
+
+func TestSpendAlertReasonDoesNotPersistWebhook(t *testing.T) {
+	url := "https://fixture.invalid/original"
+	tx := &spendAlertTxFixture{before: spendAlertTestRow{webhook: &url}, after: spendAlertTestRow{}}
+	db := &mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}
+	store := newForTest(db, newTestLogger(), nil)
+	rec := AuditLogEntryRecord{ID: "event-2", Action: "update", Resource: "org_spend_alert_settings", Reason: "remove " + url}
+	require.NoError(t, store.UpdateOrgSpendAlertSettingsAudited(context.Background(), "org-1", nil, nil, rec))
+	require.Equal(t, "remove [REDACTED]", tx.insertArgs[12])
+}
+
+func (r spendAlertTestRow) Scan(dst ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dst[0].(**float64) = r.threshold
+	*dst[1].(**string) = r.webhook
+	return nil
+}
+
+type spendAlertTxFixture struct {
+	before, after         spendAlertTestRow
+	failInsert            bool
+	commitErr             error
+	committed, rolledBack bool
+	insertArgs            []any
+	inserts               int
+}
+
+func (f *spendAlertTxFixture) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	if strings.Contains(query, "FOR UPDATE") {
+		return f.before
+	}
+	if strings.Contains(query, "UPDATE organizations") {
+		return f.after
+	}
+	return &mockPGXRow{err: sql.ErrNoRows}
+}
+
+func (f *spendAlertTxFixture) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("unexpected query")
+}
+
+func (f *spendAlertTxFixture) Exec(_ context.Context, query string, args ...any) (pgconn.CommandTag, error) {
+	if strings.Contains(query, "INSERT INTO admin_audit_logs") {
+		f.inserts++
+		f.insertArgs = args
+		if f.failInsert {
+			return pgconn.CommandTag{}, errors.New("journal refused")
+		}
+	}
+	return pgconn.NewCommandTag("OK"), nil
+}
+
+func (f *spendAlertTxFixture) Commit(context.Context) error   { f.committed = true; return f.commitErr }
+func (f *spendAlertTxFixture) Rollback(context.Context) error { f.rolledBack = true; return nil }
+
+func TestSpendAlertAuditedTransaction(t *testing.T) {
+	oldThreshold, newThreshold := 7.77, 1.01
+	oldURL, newURL := "https://fixture.invalid/original", "https://fixture.invalid/updated"
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "commit", true: "journal failure"}[fail], func(t *testing.T) {
+			tx := &spendAlertTxFixture{before: spendAlertTestRow{threshold: &oldThreshold, webhook: &oldURL}, after: spendAlertTestRow{threshold: &newThreshold, webhook: &newURL}, failInsert: fail}
+			db := &mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}
+			store := newForTest(db, newTestLogger(), nil)
+			rec := AuditLogEntryRecord{ID: "event-1", Action: "update", Resource: "org_spend_alert_settings", AdminID: "actor", Reason: "maintenance"}
+			err := store.UpdateOrgSpendAlertSettingsAudited(context.Background(), "org-1", &newThreshold, &newURL, rec)
+			if fail {
+				require.Error(t, err)
+				require.False(t, tx.committed)
+			} else {
+				require.NoError(t, err)
+				require.True(t, tx.committed)
+			}
+			require.True(t, tx.rolledBack)
+			require.Equal(t, 1, tx.inserts)
+			require.Len(t, tx.insertArgs, 14)
+			require.JSONEq(t, `{"threshold_usd":7.77,"webhook_url":{"fingerprint":"sha256:4ab360d0042b4192"}}`, tx.insertArgs[10].(string))
+			require.JSONEq(t, `{"threshold_usd":1.01,"webhook_url":{"fingerprint":"sha256:b4ef16daacd21763"}}`, tx.insertArgs[11].(string))
+			require.Equal(t, "maintenance", tx.insertArgs[12])
+		})
+	}
+}
+
+func TestSpendAlertAuditedMissingAndCommitFailure(t *testing.T) {
+	t.Run("missing organization", func(t *testing.T) {
+		tx := &spendAlertTxFixture{before: spendAlertTestRow{err: pgx.ErrNoRows}}
+		store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+		err := store.UpdateOrgSpendAlertSettingsAudited(context.Background(), "missing", nil, nil, AuditLogEntryRecord{})
+		require.ErrorIs(t, err, ErrNotFound)
+		require.True(t, tx.rolledBack)
+		require.False(t, tx.committed)
+		require.Zero(t, tx.inserts)
+	})
+	t.Run("commit failure", func(t *testing.T) {
+		failure := errors.New("commit failed")
+		tx := &spendAlertTxFixture{commitErr: failure}
+		store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+		err := store.UpdateOrgSpendAlertSettingsAudited(context.Background(), "org-1", nil, nil, AuditLogEntryRecord{ID: "event"})
+		require.ErrorIs(t, err, failure)
+		require.Equal(t, 1, tx.inserts)
+		require.True(t, tx.rolledBack)
+	})
+}

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,11 +10,17 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/pkg/clientip"
 )
+
+type spendAlertAuditedStore interface {
+	UpdateOrgSpendAlertSettingsAudited(context.Context, string, *float64, *string, adminstore.AuditLogEntryRecord) error
+}
 
 // GetOrgSpendAlertSettings handles GET /api/organizations/{id}/spend-alert.
 // Returns per-org spend alert threshold, webhook, last alert time, and today's spend.
@@ -48,17 +55,25 @@ func (h *AdminHandlers) UpdateOrgSpendAlertSettings() http.HandlerFunc {
 			return
 		}
 
-		if err := h.store.UpdateOrgSpendAlertSettings(r.Context(), orgID, threshold, webhookURL); err != nil {
+		store, ok := h.store.(spendAlertAuditedStore)
+		if !ok {
+			h.respondError(w, r, errors.New("spend alert journal unavailable"), http.StatusNotImplemented)
+			return
+		}
+		record := adminstore.AuditLogEntryRecord{
+			ID: generateID(), Action: "update", Resource: "org_spend_alert_settings",
+			Details: "org=" + orgID, AdminID: adminIDFromContext(r), AdminName: adminNameFromContext(r),
+			IPAddress: clientip.Extract(r.RemoteAddr, r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Real-IP"), h.trustedProxies),
+			CreatedAt: time.Now().UTC(), Reason: auditReason(r),
+		}
+		if err := store.UpdateOrgSpendAlertSettingsAudited(r.Context(), orgID, threshold, webhookURL, record); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, adminstore.ErrNotFound) {
 				h.respondError(w, r, fmt.Errorf("organization not found"), http.StatusNotFound)
 				return
 			}
-			h.respondError(w, r, fmt.Errorf("update spend alert settings: %w", err), http.StatusInternalServerError)
+			h.respondError(w, r, errors.New("update spend alert settings failed"), http.StatusInternalServerError)
 			return
 		}
-
-		h.auditLogActionWithCtx(r.Context(), r, "update", "org_spend_alert_settings",
-			fmt.Sprintf("id=%s threshold=%v webhook_set=%v", orgID, threshold, webhookURL != nil))
 
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}

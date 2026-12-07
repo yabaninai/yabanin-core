@@ -2139,6 +2139,7 @@ paths:
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Audit-Reason, in: header, required: false, schema: { type: string }, description: Optional operator reason; trimmed and capped at 512 characters. }
       requestBody:
         required: true
         content:
@@ -2161,6 +2162,8 @@ paths:
         "200": { description: Settings updated }
         "400": { description: Missing or invalid threshold_usd or webhook_url }
         "404": { description: Organization not found }
+        "500": { description: Update or audit journal failed; the update is not committed on a journal failure }
+        "501": { description: Transactional audit capability unavailable }
   /api/organizations/{id}/tool-calls:
     get:
       summary: Tool-call aggregate report for the org

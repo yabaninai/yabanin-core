@@ -92,6 +92,7 @@ func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
 			srv.URL+"/api/organizations/"+orgID+"/spend-alert", strings.NewReader(body))
 		require.NoError(t, requestErr)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Audit-Reason", "operator maintenance")
 		req.Header.Set("X-CSRF-Token", csrf)
 		req.AddCookie(session)
 		req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: csrf})
@@ -120,12 +121,46 @@ func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
 	}
 
 	_, _, initialVersion := readPersisted()
+	var lastSeq int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq),0) FROM admin_audit_logs`).Scan(&lastSeq))
 	code, body := request(org.ID, `{"threshold_usd":1.005,"webhook_url":"https://fixture.invalid/updated"}`)
 	require.Equal(t, http.StatusOK, code, body)
 	threshold, webhook, version := readPersisted()
 	require.NotEqual(t, initialVersion, version, "successful PATCH must change the row version")
 	require.Equal(t, "1.01", *threshold, "the independent PostgreSQL read must observe the half-cent rounded amount")
 	require.Equal(t, "https://fixture.invalid/updated", *webhook)
+	rows, err := pool.Query(ctx, `SELECT action, resource, details, admin_id, reason, before_snapshot, after_snapshot FROM admin_audit_logs WHERE seq > $1 ORDER BY seq`, lastSeq)
+	require.NoError(t, err)
+	var entries int
+	for rows.Next() {
+		var action, resource, details, actor, reason, before, after string
+		require.NoError(t, rows.Scan(&action, &resource, &details, &actor, &reason, &before, &after))
+		entries++
+		require.Equal(t, "update", action)
+		require.Equal(t, "org_spend_alert_settings", resource)
+		require.Equal(t, user.ID, actor)
+		require.Equal(t, "operator maintenance", reason)
+		require.JSONEq(t, `{"threshold_usd":7.77,"webhook_url":{"fingerprint":"sha256:4ab360d0042b4192"}}`, before)
+		require.NotContains(t, details+reason+before+after+body, "fixture.invalid")
+		require.JSONEq(t, `{"threshold_usd":1.01,"webhook_url":{"fingerprint":"sha256:b4ef16daacd21763"}}`, after)
+	}
+	require.NoError(t, rows.Err())
+	rows.Close()
+	require.Equal(t, 1, entries, "all route journal entries, not just the feature resource")
+
+	_, err = pool.Exec(ctx, `ALTER TABLE admin_audit_logs ADD CONSTRAINT spend_alert_test_refuse CHECK (resource <> 'org_spend_alert_settings') NOT VALID`)
+	require.NoError(t, err)
+	code, body = request(org.ID, `{"threshold_usd":4,"webhook_url":null}`)
+	require.Equal(t, http.StatusInternalServerError, code, body)
+	failedThreshold, failedWebhook, failedVersion := readPersisted()
+	require.Equal(t, threshold, failedThreshold)
+	require.Equal(t, webhook, failedWebhook)
+	require.Equal(t, version, failedVersion)
+	var countAfterFailure int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM admin_audit_logs WHERE seq > $1`, lastSeq).Scan(&countAfterFailure))
+	require.Equal(t, 1, countAfterFailure, "failed journal append must not add another event")
+	_, err = pool.Exec(ctx, `ALTER TABLE admin_audit_logs DROP CONSTRAINT spend_alert_test_refuse`)
+	require.NoError(t, err)
 
 	for _, invalidBody := range []string{
 		`{"webhook_url":null}`,

@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/reireirei/yabanin/pkg/adminauth"
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/stretchr/testify/require"
 )
@@ -20,13 +21,47 @@ type spendAlertPatchStore struct {
 	calls     int
 	threshold *float64
 	webhook   *string
+	record    adminstore.AuditLogEntryRecord
 }
 
-func (s *spendAlertPatchStore) UpdateOrgSpendAlertSettings(_ context.Context, _ string, threshold *float64, webhook *string) error {
+func (s *spendAlertPatchStore) UpdateOrgSpendAlertSettingsAudited(_ context.Context, _ string, threshold *float64, webhook *string, record adminstore.AuditLogEntryRecord) error {
 	s.calls++
 	s.threshold = threshold
 	s.webhook = webhook
+	s.record = record
 	return s.updateErr
+}
+
+func TestSpendAlertAuditRecordUsesHeaderAndActor(t *testing.T) {
+	store := &spendAlertPatchStore{}
+	h := &AdminHandlers{store: store}
+	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
+	req.Header.Set("X-Audit-Reason", "  maintenance  ")
+	ctx := context.WithValue(req.Context(), adminauth.ContextKeyUserID{}, "operator-id")
+	ctx = context.WithValue(ctx, adminauth.ContextKeyEmail{}, "operator@example.test")
+	route := chi.NewRouteContext()
+	route.URLParams.Add("id", "org-1")
+	req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, route))
+	rw := httptest.NewRecorder()
+	h.UpdateOrgSpendAlertSettings()(rw, req)
+	require.Equal(t, http.StatusOK, rw.Code)
+	require.Equal(t, 1, store.calls)
+	require.Equal(t, "operator-id", store.record.AdminID)
+	require.Equal(t, "operator@example.test", store.record.AdminName)
+	require.Equal(t, "maintenance", store.record.Reason)
+	require.Empty(t, h.auditLogBuffer)
+}
+
+func TestSpendAlertRefusesStoreWithoutTransactionalAudit(t *testing.T) {
+	h := &AdminHandlers{store: &struct{ StoreInterface }{}}
+	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
+	route := chi.NewRouteContext()
+	route.URLParams.Add("id", "org-1")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
+	rw := httptest.NewRecorder()
+	h.UpdateOrgSpendAlertSettings()(rw, req)
+	require.Equal(t, http.StatusNotImplemented, rw.Code)
+	require.Empty(t, h.auditLogBuffer)
 }
 
 func (s *spendAlertPatchStore) InsertAuditLog(context.Context, string, string, string, string, string, string, string) error {
