@@ -4,6 +4,7 @@ import {
   GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, globalOrgRevision, parseMemoryScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
 } from './globalScope.ts'
 import { presetRange, type PeriodPreset } from './analyticsQuery.ts'
+import { guardCostScopeChange } from './costScopeRevision.ts'
 
 describe('global scope (AUX-08)', () => {
   it('unified presets are the single period vocabulary with day counts', () => {
@@ -149,5 +150,30 @@ describe('subscribeGlobalScope (narrow subscription for hash-keyed consumers)', 
     } finally {
       stop()
     }
+  })
+})
+
+describe('Cost scope revision guard', () => {
+  it('rejects stale blur and queued drafts without consuming current debounced state', () => {
+    let revision = 4
+    let committed = { orgId: 'org-b', provider: 'current' }
+    let debounced = { orgId: 'org-b', provider: 'typing' }
+    const apply = (scope: { orgId: string; provider: string }) => {
+      committed = scope
+      debounced = scope
+    }
+    const oldCallback = guardCostScopeChange(revision, () => revision, apply)
+    const queuedCallback = () => oldCallback({ orgId: 'org-a', provider: 'queued-old' })
+
+    revision++
+    oldCallback({ orgId: 'org-a', provider: 'blur-old' })
+    queuedCallback()
+    assert.deepEqual(committed, { orgId: 'org-b', provider: 'current' })
+    assert.deepEqual(debounced, { orgId: 'org-b', provider: 'typing' })
+
+    const currentCallback = guardCostScopeChange(revision, () => revision, apply)
+    currentCallback({ orgId: 'org-b', provider: 'fresh' })
+    assert.deepEqual(committed, { orgId: 'org-b', provider: 'fresh' })
+    assert.deepEqual(debounced, { orgId: 'org-b', provider: 'fresh' })
   })
 })

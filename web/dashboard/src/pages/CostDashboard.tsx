@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useGlobalScope } from '../hooks/useGlobalScope'
 import { globalOrgRevision } from '../lib/globalScope'
+import { guardCostScopeChange } from '../lib/costScopeRevision'
 import { BarChart, LineChart } from '../components/LazyCharts'
 import { readScopeFromURL, ScopeBar } from '../components/ScopeBar'
 import { ChartCard } from '../components/astra/ChartCard'
@@ -50,13 +51,13 @@ export default function CostDashboard() {
   const [days, setDays] = useState(30)
   const orgId = globalScope.org
   const revision = globalOrgRevision()
+  const onScopeChange = guardCostScopeChange(revision, globalOrgRevision, next => {
+    if (next.orgId !== orgId) globalScope.setOrg(next.orgId)
+    setProvider(next.provider)
+  })
   return <><CostScope key={JSON.stringify([revision, orgId, provider, days])}
     orgId={orgId} provider={provider} days={days} setDays={setDays}
-    onChange={next => {
-      if (globalOrgRevision() !== revision) return
-      if (next.orgId !== orgId) globalScope.setOrg(next.orgId)
-      setProvider(next.provider)
-    }} title={t('cost.title')} purpose={t('cost.purpose')} />
+    onChange={onScopeChange} title={t('cost.title')} purpose={t('cost.purpose')} />
     {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
   </>
 }
