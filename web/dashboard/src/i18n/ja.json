@@ -1848,7 +1848,7 @@
       "counterfactualCost": "What-if cost",
       "emptyWhatIf": "価格レポートにリクエストはありません。このゼロは規約上の値であり、保存された結果ではありません。",
       "pricingCoverageComplete": "この期間のすべてのリクエストに価格が適用されています。",
-      "pricingCoverage_partial": "価格のカバレッジは部分的です。一部のリクエスト費用が実際より低く表示される可能性があります。",
+      "pricingCoverage_partial": "価格カバレッジの確認は未完了です。すべてのリクエストの価格カバレッジを評価できていません。",
       "pricingCoverage_empty": "この期間の価格レポートは空のため、記録された支出のカバレッジは評価されていません。",
       "pricingCoverage_unknown": "価格のカバレッジを確認できません。リクエスト費用が実際より低く表示される可能性があります。",
       "pricingCoverageUnavailable": "価格カバレッジの確認を完了できませんでした。カバレッジは利用不可として扱ってください。",

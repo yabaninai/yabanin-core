@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import { formatUnitAmount, isEmptyPricingWhatIf, labelSpendLines } from '../../lib/unitSpend.ts'
+import { getUnitSpendRollup } from '../../api/currencies.ts'
 import type { UnitSpendLine, UnitSpendRollup } from '../../api/currencies.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -224,7 +225,7 @@ test('empty pricing convention is localized beside only the what-if line, not st
   assert.equal(message, 'No requests in the pricing report; this zero is a convention, not a stored result.')
 })
 
-test('empty pricing zero renders beside what-if summary and table, with actual and simulated zero controls', async () => {
+test('wire-validated pricing status renders exclusive notices and independent summary/table amounts', async () => {
   const { build } = await import('esbuild')
   const result = await build({
     stdin: { contents: `
@@ -245,58 +246,83 @@ test('empty pricing zero renders beside what-if summary and table, with actual a
     module, exports: module.exports, require: createRequire(import.meta.url), console,
     fetch: globalThis.fetch, Headers, AbortController, URLSearchParams, setTimeout, clearTimeout,
   })
-  const fixture = (coverage_status: 'complete' | 'empty' | 'partial' | 'unknown', whatIfFidelity: 'exact' | 'simulated'): UnitSpendRollup => ({
+  const fixture = (coverage_status: 'complete' | 'partial' | 'unknown') => ({
     org_id: 'org-test', window: { from: '2026-10-01T00:00:00Z', to: '2026-10-02T00:00:00Z' }, requests: 9,
     lines: [
-      { amount: 0, unit: 'USD', family: 'money', fidelity: 'exact', provenance: 'internal:request_logs' },
-      { amount: 0, unit: 'USD', family: 'money', fidelity: whatIfFidelity, provenance: 'internal:request_logs' },
-      { amount: 0, unit: 'credits', family: 'money', fidelity: 'exact', provenance: 'ledger' },
-      { amount: 0, unit: 'tokens', family: 'resource', fidelity: 'exact', provenance: 'usage' },
+      { amount: 2.75, unit: 'USD', family: 'money', fidelity: 'exact', provenance: 'internal:request_logs' },
+      {
+        amount: coverage_status === 'unknown' ? null : 4.25,
+        unit: 'USD', family: 'money',
+        fidelity: coverage_status === 'unknown' ? 'unknown' : 'simulated', provenance: 'pricing:current-catalog',
+      },
+      { amount: 42, unit: 'credits', family: 'money', fidelity: 'exact', provenance: 'ledger' },
+      { amount: 1234, unit: 'tokens', family: 'resource', fidelity: 'exact', provenance: 'usage' },
       { amount: null, unit: 'gCO2e', family: 'impact', fidelity: 'unknown', provenance: 'carbon' },
     ],
     pricing: {
-      pricing_as_of: '2026-10-02T00:00:00Z', coverage_status, unpriced_share: coverage_status === 'unknown' ? null : 0,
+      pricing_as_of: '2026-10-02T00:00:00Z', coverage_status,
+      unpriced_share: coverage_status === 'unknown' ? null : 0,
+      ...(coverage_status === 'complete' ? {} : { coverage_error: 'pricing coverage query incomplete' }),
       pricing_catalog: { version: 'current-catalog', generated_at: '2026-10-02T00:00:00Z', digest: 'sha256:catalog' },
     },
     credits_scale: '1 credit = 0.01 USD (wallet cents)', unknown_usage_rows: 0, unmodeled_carbon_rows: 0, legacy_cost_rows: 0,
   })
-  const rendered = module.exports.renderSpend(fixture('empty', 'exact'))
-  assert.match(rendered, /9 requests/)
-  assert.match(rendered, /current-catalog/)
-  assert.match(rendered, /The pricing report is empty for this window, so coverage for recorded spend was not assessed/)
-  const convention = 'No requests in the pricing report; this zero is a convention, not a stored result.'
-  assert.equal(rendered.split(convention).length - 1, 2, 'message appears in the what-if summary and its table row')
-  const actualSummary = rendered.slice(rendered.indexOf('Recorded cost'), rendered.indexOf('What-if cost'))
-  const whatIfSummary = rendered.slice(rendered.indexOf('What-if cost'), rendered.indexOf('Credits spent'))
-  assert.doesNotMatch(actualSummary, /No requests in the pricing report/)
-  assert.match(actualSummary, />Exact</)
-  assert.match(whatIfSummary, new RegExp(convention))
-  const usdRows = [...rendered.matchAll(/<tr data-testid="spend-line-USD">([\s\S]*?)<\/tr>/g)].map(match => match[1])
-  assert.equal(usdRows.length, 2)
-  assert.match(usdRows[0], />Exact<\/td>/, 'stored zero retains its exact fidelity')
-  assert.doesNotMatch(usdRows[0], /No requests in the pricing report/)
-  assert.match(usdRows[1], new RegExp(convention))
+  const realFetch = globalThis.fetch
+  const validatedFixture = async (status: 'complete' | 'partial' | 'unknown') => {
+    const body = fixture(status)
+    globalThis.fetch = (async () => new Response(JSON.stringify(body), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch
+    try {
+      return await getUnitSpendRollup('org-test')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  }
+  const complete = await validatedFixture('complete')
+  const partial = await validatedFixture('partial')
+  const unknown = await validatedFixture('unknown')
+  const completeAtValue = module.exports.renderSpend(complete)
+  const partialAtValue = module.exports.renderSpend(partial)
+  const unknownAtValue = module.exports.renderSpend(unknown)
+  const completeNotice = 'Pricing covers all requests in this window.'
+  const partialNotice = 'The pricing coverage check is incomplete; not all requests could be assessed for price coverage.'
+  const unknownNotice = 'Pricing coverage is unavailable; request costs may be understated.'
+  for (const [html, notice, alternatives] of [
+    [completeAtValue, completeNotice, [partialNotice, unknownNotice]],
+    [partialAtValue, partialNotice, [completeNotice, unknownNotice]],
+    [unknownAtValue, unknownNotice, [completeNotice, partialNotice]],
+  ] as const) {
+    assert.equal(html.split(notice).length - 1, 1, `exactly one pricing status notice: ${notice}`)
+    for (const other of alternatives) assert.doesNotMatch(html, new RegExp(other.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  }
+  assert.doesNotMatch(partialAtValue, /understat/i)
+  assert.match(partialAtValue, /pricing coverage check could not be completed/i)
+  assert.doesNotMatch(partialAtValue, /pricing coverage query incomplete/, 'server diagnostics stay private')
 
-  const simulatedZero = module.exports.renderSpend(fixture('partial', 'simulated'))
-  assert.doesNotMatch(simulatedZero, /No requests in the pricing report/)
-  assert.match(simulatedZero, />Simulated</)
-
-  const completeAtZero = module.exports.renderSpend(fixture('complete', 'exact'))
-  const unknownCoverage = module.exports.renderSpend(fixture('unknown', 'exact'))
-  const partialCoverage = fixture('partial', 'exact')
-  partialCoverage.pricing = { ...partialCoverage.pricing, coverage_error: 'unpriced model list query failed' } as typeof partialCoverage.pricing
-  const partialAtZero = module.exports.renderSpend(partialCoverage)
-  assert.match(completeAtZero, /Pricing covers all requests/)
-  assert.match(unknownCoverage, /Pricing coverage is unavailable/)
-  assert.match(partialAtZero, /Pricing coverage is partial/)
-  const renderedAmounts = (html: string) => [...html.matchAll(/<span class="font-medium">([^<]+)<\/span>/g)].map(match => match[1])
-  assert.deepEqual(renderedAmounts(partialAtZero), renderedAmounts(completeAtZero), 'coverage changes must not change displayed amounts')
-
-  const coverageErrorAtZero = fixture('partial', 'exact')
-  coverageErrorAtZero.pricing = { ...coverageErrorAtZero.pricing, coverage_error: 'private diagnostic detail' } as typeof coverageErrorAtZero.pricing
-  const erroredCoverage = module.exports.renderSpend(coverageErrorAtZero)
-  assert.match(erroredCoverage, /pricing coverage check could not be completed/)
-  assert.doesNotMatch(erroredCoverage, /private diagnostic detail/)
+  for (const html of [completeAtValue, partialAtValue, unknownAtValue]) {
+    assert.match(html, /9 requests/)
+    assert.match(html, /current-catalog/)
+  }
+  const summary = (html: string) => {
+    const start = html.indexOf('role="group" aria-label="Cost, credits, tokens and environmental estimates"')
+    const end = html.indexOf('<table', start)
+    assert.ok(start >= 0 && end > start, 'summary and table must both render')
+    return html.slice(start, end)
+  }
+  const usdRows = (html: string) => [...html.matchAll(/<tr data-testid="spend-line-USD">([\s\S]*?)<\/tr>/g)].map(match => match[1])
+  for (const html of [completeAtValue, partialAtValue, unknownAtValue]) {
+    assert.match(summary(html), />2\.75</, 'recorded USD amount is independently present in summary')
+    const rows = usdRows(html)
+    assert.equal(rows.length, 2)
+    assert.match(rows[0], />2\.75</, 'recorded USD amount is independently present in table')
+  }
+  for (const html of [completeAtValue, partialAtValue]) {
+    assert.match(summary(html), />4\.25</, 'simulated USD amount is independently present in summary')
+    assert.match(usdRows(html)[1], />4\.25</, 'simulated USD amount is independently present in table')
+  }
+  assert.match(summary(unknownAtValue), />Unknown</, 'unknown USD amount remains unknown in summary')
+  assert.match(usdRows(unknownAtValue)[1], />Unknown</, 'unknown USD amount remains unknown in table')
 })
 
 test('tiny costs and carbon values remain nonzero, while missing values stay unknown', () => {

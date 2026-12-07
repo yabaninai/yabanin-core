@@ -1859,7 +1859,7 @@
       "counterfactualCost": "What-if cost",
       "emptyWhatIf": "No requests in the pricing report; this zero is a convention, not a stored result.",
       "pricingCoverageComplete": "Pricing covers all requests in this window.",
-      "pricingCoverage_partial": "Pricing coverage is partial; some request costs may be understated.",
+      "pricingCoverage_partial": "The pricing coverage check is incomplete; not all requests could be assessed for price coverage.",
       "pricingCoverage_empty": "The pricing report is empty for this window, so coverage for recorded spend was not assessed.",
       "pricingCoverage_unknown": "Pricing coverage is unavailable; request costs may be understated.",
       "pricingCoverageUnavailable": "The pricing coverage check could not be completed. Treat coverage as unavailable.",

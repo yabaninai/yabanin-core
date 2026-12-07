@@ -1868,7 +1868,7 @@
       "counterfactualCost": "What-if cost",
       "emptyWhatIf": "Não há solicitações no relatório de preços; este zero é uma convenção, não um resultado armazenado.",
       "pricingCoverageComplete": "Os preços cobrem todas as solicitações deste período.",
-      "pricingCoverage_partial": "A cobertura de preços é parcial; alguns custos podem estar abaixo do valor real.",
+      "pricingCoverage_partial": "A verificação da cobertura de preços está incompleta; não foi possível avaliar a cobertura de todos os pedidos.",
       "pricingCoverage_empty": "O relatório de preços está vazio neste período, então a cobertura dos gastos registrados não foi avaliada.",
       "pricingCoverage_unknown": "A cobertura de preços está indisponível; alguns custos podem estar abaixo do valor real.",
       "pricingCoverageUnavailable": "Não foi possível concluir a verificação da cobertura de preços. Considere a cobertura indisponível.",
