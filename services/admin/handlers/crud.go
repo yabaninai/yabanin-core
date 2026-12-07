@@ -157,6 +157,10 @@ func writePaginated(w http.ResponseWriter, f adminstore.PageFilter, items interf
 }
 
 func (h *AdminHandlers) respondError(w http.ResponseWriter, r *http.Request, err error, status int) {
+	var chainErr *adminstore.ChainValidationError
+	if errors.As(err, &chainErr) {
+		status = http.StatusBadRequest
+	}
 	if h.logger != nil {
 		h.logger.ErrorContext(r.Context(), "admin handler error", slog.String("error", err.Error()), slog.Int("status", status))
 	}

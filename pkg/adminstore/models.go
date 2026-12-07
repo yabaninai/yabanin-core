@@ -7,6 +7,32 @@ import (
 	"github.com/reireirei/yabanin/pkg/encryption"
 )
 
+const chainReasonCycle = "chain_cycle"
+
+// ChainValidationError identifies a rejected model-chain field.
+type ChainValidationError struct {
+	// Reason is the machine-readable rejection code.
+	Reason string
+	// Field names the rejected model input field.
+	Field string
+}
+
+func (e *ChainValidationError) Error() string {
+	return e.Reason + ": " + e.Field
+}
+
+func validateDirectSelfTarget(modelName string, fallback *string, failover []string) error {
+	if fallback != nil && *fallback != "" && *fallback == modelName {
+		return &ChainValidationError{Reason: chainReasonCycle, Field: "fallback_model"}
+	}
+	for _, target := range failover {
+		if target == modelName {
+			return &ChainValidationError{Reason: chainReasonCycle, Field: "failover_models"}
+		}
+	}
+	return nil
+}
+
 // prepareUpstreamKey returns the DB value for a provider API key.
 //
 // encryptor is an error — silent plaintext at rest is rejected. Dev/test
@@ -54,6 +80,9 @@ func (s *Store) CreateModel(ctx context.Context, modelName, displayName, tier st
 func (s *Store) CreateModelWithParams(ctx context.Context, p CreateModelParams) (*ModelRegistry, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
+	}
+	if err := validateDirectSelfTarget(p.ModelName, p.FallbackModel, p.FailoverModels); err != nil {
+		return nil, err
 	}
 
 	encryptedKey, err := s.prepareUpstreamKey(p.UpstreamAPIKey)
@@ -263,6 +292,16 @@ func (s *Store) UpdateModel(ctx context.Context, modelName, displayName string, 
 // UpdateModelWithParams performs a partial update on a model using the full
 // P3.3 parameter set. Nil fields are skipped; non-nil fields are applied.
 func (s *Store) UpdateModelWithParams(ctx context.Context, p UpdateModelParams) error {
+	if s.db == nil {
+		return fmt.Errorf("database not available")
+	}
+	if err := validateDirectSelfTarget(p.ModelName, p.FallbackModel, p.FailoverModels); err != nil {
+		return err
+	}
+	return s.updateModelWithParams(ctx, p)
+}
+
+func (s *Store) updateModelWithParams(ctx context.Context, p UpdateModelParams) error {
 	if s.db == nil {
 		return fmt.Errorf("database not available")
 	}
