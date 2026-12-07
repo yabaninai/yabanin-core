@@ -324,3 +324,154 @@ func TestMountedDimensionalComponentsCostPagination_RealStore(t *testing.T) {
 	require.Equal(t, 51, offEnd.Total, "an off-end page preserves the scoped total")
 	require.Empty(t, offEnd.Components)
 }
+
+func TestMountedDimensionalComponentsHalfOpenWindow_RealStore(t *testing.T) {
+	pool := testdb.Postgres(t)
+	h, store := dbRBACRouter(t, pool)
+	router := h.SetupRouter()
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	org, err := store.CreateOrganization(ctx, "CM window "+run, "cm-window-"+run)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, org.ID) })
+	cookie := dbSweepIdentity(t, pool, store, run, org.ID, string(adminstore.RoleOperator))
+	require.Empty(t, mountedDimensionalRows(t, ctx, pool, org.ID), "the run-specific organization is the independent SQL baseline")
+
+	do := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(string(body)))
+		req.Host = "dbint.test"
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			const csrf = "cm-window-test-csrf"
+			req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: csrf, Secure: true})
+			req.Header.Set("X-CSRF-Token", csrf)
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	w := do(http.MethodPost, "/api/admin/meters?org_id="+org.ID,
+		[]byte(`{"meter":"usage.cost","unit":"USD","description":"window fixture","source_kind":"gateway","source_ref":"cm-window","boundary":"measurement"}`))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	type observation struct {
+		ComponentID string `json:"component_id"`
+		EventID     string `json:"event_id"`
+		RequestID   string `json:"request_id"`
+		Meter       string `json:"meter"`
+		Unit        string `json:"unit"`
+		Quantity    string `json:"quantity"`
+		SourceKind  string `json:"source_kind"`
+		SourceRef   string `json:"source_ref"`
+		Method      string `json:"method"`
+		Factor      string `json:"factor_version"`
+		EventTime   string `json:"event_time"`
+		Effective   string `json:"effective_time"`
+		Boundary    string `json:"boundary"`
+		Precision   string `json:"precision"`
+		Lifecycle   string `json:"lifecycle"`
+	}
+	tenantID, requestID := "window-tenant-"+run, "window-request-"+run
+	fixture := func(componentID, eventID, request, eventTime string) observation {
+		return observation{
+			ComponentID: componentID, EventID: eventID, RequestID: request,
+			Meter: "usage.cost", Unit: "USD", Quantity: "0.01", SourceKind: "gateway",
+			SourceRef: "cm-window", Method: "provider-report", Factor: "tariff-fixed-1",
+			EventTime: eventTime, Effective: eventTime, Boundary: "measurement",
+			Precision: "exact", Lifecycle: "provisional",
+		}
+	}
+	from := "2026-11-24T10:00:00.123456789Z"
+	to := "2026-11-24T10:00:02.123456789Z"
+	selected := []observation{
+		fixture("window-from", "window-event-from", requestID, from),
+		fixture("window-middle", "window-event-middle", requestID, "2026-11-24T10:00:01.123456789Z"),
+		fixture("window-to", "window-event-to", requestID, to),
+		fixture("window-before", "window-event-before", requestID, "2026-11-24T10:00:00.123456788Z"),
+		fixture("window-after", "window-event-after", requestID, "2026-11-24T10:00:02.123456790Z"),
+		fixture("window-other-request", "window-event-other-request", "outside-request-"+run, from),
+	}
+	payload, err := json.Marshal(struct {
+		TenantID   string        `json:"tenant_id"`
+		Components []observation `json:"components"`
+	}{TenantID: tenantID, Components: selected})
+	require.NoError(t, err)
+	w = do(http.MethodPost, "/api/admin/dimensions/observations?org_id="+org.ID, payload)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	foreignTenant := "window-foreign-tenant-" + run
+	payload, err = json.Marshal(struct {
+		TenantID   string        `json:"tenant_id"`
+		Components []observation `json:"components"`
+	}{TenantID: foreignTenant, Components: []observation{
+		fixture("window-other-tenant", "window-event-other-tenant", requestID, from),
+	}})
+	require.NoError(t, err)
+	w = do(http.MethodPost, "/api/admin/dimensions/observations?org_id="+org.ID, payload)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	rows := mountedDimensionalRows(t, ctx, pool, org.ID)
+	require.Len(t, rows, 7, "the independent SQL oracle sees five time canaries and two scope canaries")
+	got := make(map[string]mountedDimensionalSQLRow, len(rows))
+	for _, row := range rows {
+		got[row.ComponentID] = row
+	}
+	wantRows := map[string]struct {
+		tenant, request, event, seconds string
+		nanos                           int32
+	}{
+		"window-from":          {tenantID, requestID, "window-event-from", "1795514400", 123456789},
+		"window-middle":        {tenantID, requestID, "window-event-middle", "1795514401", 123456789},
+		"window-to":            {tenantID, requestID, "window-event-to", "1795514402", 123456789},
+		"window-before":        {tenantID, requestID, "window-event-before", "1795514400", 123456788},
+		"window-after":         {tenantID, requestID, "window-event-after", "1795514402", 123456790},
+		"window-other-request": {tenantID, "outside-request-" + run, "window-event-other-request", "1795514400", 123456789},
+		"window-other-tenant":  {foreignTenant, requestID, "window-event-other-tenant", "1795514400", 123456789},
+	}
+	require.Len(t, got, len(wantRows))
+	for id, want := range wantRows {
+		row, ok := got[id]
+		require.True(t, ok, "independent SQL oracle is missing %s", id)
+		require.Equal(t, want.tenant, row.TenantID)
+		require.Equal(t, want.request, row.RequestID)
+		require.Equal(t, want.event, row.EventID)
+		require.Equal(t, want.seconds, row.EventUnix)
+		require.Equal(t, want.nanos, row.EventNanos)
+	}
+
+	path := fmt.Sprintf("/api/admin/dimensions/components?org_id=%s&tenant_id=%s&request_id=%s&from=%s&to=%s",
+		org.ID, tenantID, requestID, from, to)
+	w = do(http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var result struct {
+		OrgID      string `json:"org_id"`
+		TenantID   string `json:"tenant_id"`
+		RequestID  string `json:"request_id"`
+		From       string `json:"from"`
+		To         string `json:"to"`
+		Total      int    `json:"total"`
+		Components []struct {
+			ComponentID string `json:"component_id"`
+			EventID     string `json:"event_id"`
+			RequestID   string `json:"request_id"`
+			TenantID    string `json:"tenant_id"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Equal(t, org.ID, result.OrgID)
+	require.Equal(t, tenantID, result.TenantID)
+	require.Equal(t, requestID, result.RequestID)
+	require.Equal(t, from, result.From)
+	require.Equal(t, to, result.To)
+	require.Equal(t, 2, result.Total)
+	require.Equal(t, []struct {
+		ComponentID string `json:"component_id"`
+		EventID     string `json:"event_id"`
+		RequestID   string `json:"request_id"`
+		TenantID    string `json:"tenant_id"`
+	}{
+		{"window-middle", "window-event-middle", requestID, tenantID},
+		{"window-from", "window-event-from", requestID, tenantID},
+	}, result.Components, "from is inclusive, to is exclusive, and tenant/request canaries stay excluded")
+}
