@@ -99,6 +99,7 @@ function readHashQuery(): URLSearchParams {
  */
 export function readGlobalScope(now = new Date()): GlobalScopeState {
   const q = readHashQuery()
+  const search = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search)
   const mem = readMemory()
   const hashFrom = q.get('from') ?? ''
   const hashTo = q.get('to') ?? ''
@@ -117,7 +118,7 @@ export function readGlobalScope(now = new Date()): GlobalScopeState {
     ? { from: hashFrom, to: hashTo }
     : presetRange(period, now)
   return {
-    org: q.get('org') ?? readLastOrg(),
+    org: q.get('org') ?? search.get('org') ?? readLastOrg(),
     period,
     from: range.from,
     to: range.to,

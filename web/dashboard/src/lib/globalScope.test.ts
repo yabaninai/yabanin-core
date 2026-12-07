@@ -1,12 +1,44 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, globalOrgRevision, parseMemoryScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
+  GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, globalOrgRevision, parseMemoryScope, readGlobalScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
 } from './globalScope.ts'
 import { presetRange, type PeriodPreset } from './analyticsQuery.ts'
 import { guardCostScopeChange } from './costScopeRevision.ts'
 
 describe('global scope (AUX-08)', () => {
+  it('reads hash org, then plain query org, then memory while preserving explicit clears', () => {
+    const remembered = new Map<string, string>([
+      ['yabanin.orgScope.v1', 'org-b'],
+      ['yabanin.globalScope.v1', '{}'],
+    ])
+    // @ts-expect-error — minimal browser stub for the shared URL reader.
+    globalThis.window = { location: { search: '?org=org-a&provider=fixture', hash: '#cost?org=hash-org' } }
+    // @ts-expect-error — only the scope memory read is needed.
+    globalThis.localStorage = { getItem: (key: string) => remembered.get(key) ?? null }
+    try {
+      assert.equal(readGlobalScope().org, 'hash-org', 'hash org outranks plain query and memory')
+
+      globalThis.window.location.hash = '#cost'
+      assert.equal(readGlobalScope().org, 'org-a', 'plain query org outranks remembered org')
+
+      globalThis.window.location.hash = '#cost?org='
+      assert.equal(readGlobalScope().org, '', 'explicit empty hash org prevents replaying query or memory')
+
+      globalThis.window.location.search = '?org=&provider=fixture'
+      globalThis.window.location.hash = '#cost'
+      assert.equal(readGlobalScope().org, '', 'explicit empty plain query org prevents memory fallback')
+
+      globalThis.window.location.search = '?provider=fixture'
+      assert.equal(readGlobalScope().org, 'org-b', 'memory remains the fallback when URLs omit org')
+    } finally {
+      // @ts-expect-error — test stub cleanup.
+      delete globalThis.window
+      // @ts-expect-error — test stub cleanup.
+      delete globalThis.localStorage
+    }
+  })
+
   it('unified presets are the single period vocabulary with day counts', () => {
     assert.deepEqual(GLOBAL_PRESETS, ['24h', '7d', '30d', '90d'])
     assert.deepEqual(PRESET_DAYS, { '24h': 1, '7d': 7, '30d': 30, '90d': 90 })

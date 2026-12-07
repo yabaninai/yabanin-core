@@ -22,6 +22,8 @@ function report(total: number, model: string) {
 
 async function installFixtures(page: Page) {
   const bActivations: Route[][] = []
+  const costPaths: string[] = []
+  const dimensionOrgReads: string[] = []
   let failB = false
   let failedBReads = 0
   async function costResponse(route: Route, path: string) {
@@ -49,12 +51,14 @@ async function installFixtures(page: Page) {
         { id: B, name: 'Fixture B', currency: 'USD', timezone: 'UTC' },
       ], total: 2, page: 1, page_size: 50 } })
     } else if (path === `/api/analytics/${A}/cost` || path === `/api/analytics/${B}/cost`) {
+      costPaths.push(path)
       await costResponse(route, path)
     } else if (/^\/api\/organizations\/[^/]+$/.test(path)) {
       const id = path.split('/').at(-1)
       await route.fulfill({ json: { id, name: id === A ? 'Fixture A' : 'Fixture B', currency: 'USD', timezone: 'UTC' } })
     } else if (path === '/api/admin/dimensions/components') {
       const org = url.searchParams.get('org_id')
+      dimensionOrgReads.push(org ?? '')
       const request = url.searchParams.get('request_id')
       await route.fulfill({ json: { org_id: org, tenant_id: org, ...(request ? { request_id: request } : {}), components: [], total: 0 } })
     } else {
@@ -62,6 +66,8 @@ async function installFixtures(page: Page) {
     }
   })
   return {
+    costPaths,
+    dimensionOrgReads,
     failBReads: () => { failB = true },
     failedBReads: () => failedBReads,
     holdBActivation: () => {
@@ -71,6 +77,19 @@ async function installFixtures(page: Page) {
     },
   }
 }
+
+test('plain-query org deep link outranks remembered Cost org for analytics and dimensions', async ({ page }) => {
+  const fixture = await installFixtures(page)
+  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), ['yabanin.orgScope.v1', B])
+  await page.goto(`/?org=${A}&provider=fixture-provider#cost`)
+
+  await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
+  await expect.poll(() => fixture.dimensionOrgReads.length).toBeGreaterThan(0)
+  expect(fixture.costPaths).toContain(`/api/analytics/${A}/cost`)
+  expect(fixture.costPaths).not.toContain(`/api/analytics/${B}/cost`)
+  expect(fixture.dimensionOrgReads).toContain(A)
+  expect(fixture.dimensionOrgReads).not.toContain(B)
+})
 
 async function chooseShellOrg(page: Page, name: string) {
   await page.getByRole('button', { name: 'Org switcher' }).click()
