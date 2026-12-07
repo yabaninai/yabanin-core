@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +26,7 @@ import (
 
 func spendAlertFixtureDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	owner, baseDSN := spendAlertFixtureOwner(t)
+	owner, baseDSN, marker := spendAlertFixtureOwner(t)
 	random := make([]byte, 16)
 	_, err := rand.Read(random)
 	require.NoError(t, err)
@@ -49,87 +47,82 @@ func spendAlertFixtureDB(t *testing.T) *pgxpool.Pool {
 	require.NoError(t, err)
 	require.True(t, dsn.Host != "" || dsn.Query().Get("host") != "", "fixture DSN must identify its database endpoint")
 	dsn.Path = "/" + name
-	pool, err := pgxpool.New(ctx, dsn.String())
+	fixtureDSN := dsn.String()
+	pool, err := pgxpool.New(ctx, fixtureDSN)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	var actual string
 	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&actual))
 	require.Equal(t, name, actual)
-	_, err = migrate.Run(ctx, dsn.String(), "sg")
+	if marker != "" {
+		var actualMarker string
+		require.NoError(t, pool.QueryRow(ctx, "SELECT current_setting('yabanin.fixture_marker', true)").Scan(&actualMarker))
+		require.Equal(t, marker, actualMarker)
+	}
+	_, err = migrate.Run(ctx, fixtureDSN, "sg")
 	require.NoError(t, err)
 	return pool
 }
 
 // spendAlertFixtureOwner uses the ordinary per-binary Docker stand unless the
-// operator explicitly supplies the three isolated sibling-stand settings.
+// operator explicitly supplies the isolated stand credentials and marker.
 // This fixture intentionally never consults ambient application DSNs.
-func spendAlertFixtureOwner(t *testing.T) (*pgxpool.Pool, string) {
+func spendAlertFixtureOwner(t *testing.T) (*pgxpool.Pool, string, string) {
 	t.Helper()
-	socket, socketSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_SOCKET")
 	user, userSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_USER")
 	password, passwordSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_PASSWORD")
-	if !socketSet && !userSet && !passwordSet {
+	marker, markerSet := os.LookupEnv("YABANIN_SPEND_ALERT_TEST_MARKER")
+	if !userSet && !passwordSet && !markerSet {
 		owner := testdb.Postgres(t)
-		return owner, owner.Config().ConnString()
+		return owner, owner.Config().ConnString(), ""
 	}
-	if !socketSet || !userSet || !passwordSet {
-		t.Fatalf("isolated spend-alert stand requires SOCKET, USER, and PASSWORD together")
+	if !userSet || !passwordSet || !markerSet || user == "" || password == "" || marker == "" {
+		t.Fatal("isolated spend-alert stand requires USER, PASSWORD, and MARKER")
 	}
-	// Construct only from the explicit Unix socket endpoint and credentials;
-	// no PG* variables or YABANIN_PG_URI can influence this connection.
-	baseDSN, err := isolatedSpendAlertDSN(socket, user, password)
-	require.NoError(t, err)
+	// The endpoint is deliberately fixed; ambient PG*, service-file, passfile,
+	// and application DSN settings cannot select a different server.
+	baseDSN := isolatedSpendAlertDSN(user, password, "postgres", marker)
+	wrongPasswordDSN := isolatedSpendAlertDSN(user, password+"-wrong", "postgres", marker)
+	wrongPasswordConn, wrongPasswordErr := pgx.Connect(context.Background(), wrongPasswordDSN)
+	if wrongPasswordErr == nil {
+		_ = wrongPasswordConn.Close(context.Background())
+		t.Fatal("isolated PostgreSQL stand accepted an incorrect password")
+	}
 	pool, err := pgxpool.New(context.Background(), baseDSN)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal("could not connect to isolated PostgreSQL stand")
+	}
 	t.Cleanup(pool.Close)
-	var currentUser, sessionUser string
+	var currentUser, sessionUser, actualMarker string
 	var serverAddr *string
-	require.NoError(t, pool.QueryRow(context.Background(),
-		"SELECT current_user, session_user, inet_server_addr()::text").Scan(&currentUser, &sessionUser, &serverAddr))
-	require.Equal(t, user, currentUser)
-	require.Equal(t, user, sessionUser)
-	require.Nil(t, serverAddr, "isolated stand must use its Unix socket, never TCP")
-	return pool, baseDSN
+	var scramVerifier bool
+	if err := pool.QueryRow(context.Background(),
+		"SELECT current_user, session_user, inet_server_addr()::text, current_setting('yabanin.fixture_marker', true), (SELECT rolpassword LIKE 'SCRAM-SHA-256$%' FROM pg_authid WHERE rolname = current_user)").Scan(&currentUser, &sessionUser, &serverAddr, &actualMarker, &scramVerifier); err != nil {
+		t.Fatal("could not verify isolated PostgreSQL stand identity")
+	}
+	if currentUser != user || sessionUser != user || serverAddr == nil || *serverAddr != "127.0.0.1" || actualMarker != marker || !scramVerifier {
+		t.Fatal("isolated PostgreSQL stand identity verification failed")
+	}
+	return pool, baseDSN, marker
 }
 
-func isolatedSpendAlertDSN(socket, user, password string) (string, error) {
-	jobDir := filepath.Dir(socket)
-	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket ||
-		filepath.Base(socket) != "socket" || !strings.HasPrefix(filepath.Base(jobDir), "yabanin-spend-alert-") ||
-		filepath.Dir(jobDir) != os.TempDir() || user == "" || password == "" {
-		return "", errors.New("invalid isolated spend-alert stand configuration")
-	}
+func isolatedSpendAlertDSN(user, password, database, marker string) string {
 	return (&url.URL{Scheme: "postgres", User: url.UserPassword(user, password),
-		Path: "/postgres", RawQuery: url.Values{
-			"host": []string{socket}, "port": []string{"5432"}, "sslmode": []string{"disable"},
-		}.Encode()}).String(), nil
+		Host: "127.0.0.1:5432", Path: "/" + database, RawQuery: url.Values{
+			"sslmode": []string{"disable"}, "application_name": []string{"spend-alert-fixture-" + marker},
+		}.Encode()}).String()
 }
 
-func TestIsolatedSpendAlertDSNRequiresAbsoluteSocketAndIdentity(t *testing.T) {
-	for _, input := range [][3]string{
-		{"", "job_user", "secret"},
-		{"relative/socket", "job_user", "secret"},
-		{"/tmp/../var/run/postgresql", "job_user", "secret"},
-		{"/var/run/postgresql", "job_user", "secret"},
-		{"/var/run/postgresql", "", "secret"},
-		{"/tmp/yabanin-spend-alert-job/socket", "", "secret"},
-		{"/tmp/yabanin-spend-alert-job/socket", "job_user", ""},
-	} {
-		_, err := isolatedSpendAlertDSN(input[0], input[1], input[2])
-		require.Error(t, err)
-	}
-	dsn, err := isolatedSpendAlertDSN("/tmp/yabanin-spend-alert-job/socket", "job_user", "secret")
-	require.NoError(t, err)
+func TestIsolatedSpendAlertDSNUsesFixedTCPEndpoint(t *testing.T) {
+	dsn := isolatedSpendAlertDSN("job_user", "secret", "postgres", "job-marker")
 	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
 	require.Equal(t, "postgres", parsed.Scheme)
 	require.Equal(t, "job_user", parsed.User.Username())
 	require.Equal(t, "/postgres", parsed.Path)
-	query := parsed.Query()
-	require.Equal(t, "/tmp/yabanin-spend-alert-job/socket", query.Get("host"))
-	require.Equal(t, "5432", query.Get("port"))
-	require.Equal(t, "disable", query.Get("sslmode"))
-	require.Empty(t, parsed.Host, "the connection must not carry a TCP hostname")
+	require.Equal(t, "127.0.0.1:5432", parsed.Host)
+	require.Equal(t, "disable", parsed.Query().Get("sslmode"))
+	require.Equal(t, "spend-alert-fixture-job-marker", parsed.Query().Get("application_name"))
 }
 
 func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
@@ -206,6 +199,7 @@ func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
 	require.Equal(t, "https://fixture.invalid/updated", *webhook)
 	rows, err := pool.Query(ctx, `SELECT action, resource, details, admin_id, reason, before_snapshot, after_snapshot FROM admin_audit_logs WHERE seq > $1 ORDER BY seq`, lastSeq)
 	require.NoError(t, err)
+	defer rows.Close()
 	var entries int
 	for rows.Next() {
 		var action, resource, details, actor, reason, before, after string
