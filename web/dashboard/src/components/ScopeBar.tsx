@@ -219,49 +219,10 @@ export function ScopeBar({
           />
         </label>
       )}
-      {onEnvironmentChange && (
-        <label className={` min-w-0 max-w-full`}>
-          <span className={labelSpanCls}>{t('scope.environment')}</span>
-          <input
-            value={draftEnvironment}
-            onChange={e => setDraftEnvironment(e.target.value)}
-            onBlur={commit}
-            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-            placeholder={t('scope.production')}
-            disabled={loading}
-            className={`${inputCls} sm:w-36`}
-          />
-        </label>
-      )}
-      {showPeriod && onPeriodChange && period && (
-        <label className={` min-w-0 max-w-full`}>
-          <span className={labelSpanCls}>{t('scope.period')}</span>
-          <select
-            value={period.value}
-            onChange={e => { onPeriodChange(e.target.value); if (onApply) onApply() }}
-            disabled={loading}
-            className={`${inputCls} sm:w-44`}
-          >
-            {period.options.map(o => (
-              <option key={o.value} value={o.value}>{o.label}</option>
-            ))}
-          </select>
-        </label>
-      )}
-      {showTz && onTimezoneChange && (
-        <label className={` min-w-0 max-w-full`}>
-          <span className={labelSpanCls}>{t('scope.timezone')}</span>
-          <input
-            value={draftTimezone}
-            onChange={e => setDraftTimezone(e.target.value)}
-            onBlur={commit}
-            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-            placeholder={t('scope.utc')}
-            disabled={loading}
-            className={`${inputCls} sm:w-28`}
-          />
-        </label>
-      )}
+      <ExtraScopeFields environment={onEnvironmentChange ? draftEnvironment : undefined}
+        setEnvironment={setDraftEnvironment} timezone={showTz && onTimezoneChange ? draftTimezone : undefined}
+        setTimezone={setDraftTimezone} period={showPeriod ? period : undefined}
+        onPeriodChange={onPeriodChange} onApply={onApply} commit={commit} loading={loading} />
       {onApply && (
         <button
           type="button"
@@ -292,4 +253,34 @@ export function ScopeBar({
       )}
     </div>
   )
+}
+
+function ExtraScopeFields({ environment, setEnvironment, timezone, setTimezone, period, onPeriodChange, onApply, commit, loading }: {
+  environment?: string; setEnvironment: (value: string) => void
+  timezone?: string; setTimezone: (value: string) => void
+  period?: ScopePeriod; onPeriodChange?: (value: string) => void
+  onApply?: () => void; commit: () => void; loading: boolean
+}) {
+  const { t } = useTranslation()
+  return <>
+    {environment !== undefined && <label className=" min-w-0 max-w-full">
+      <span className={labelSpanCls}>{t('scope.environment')}</span>
+      <input value={environment} onChange={e => setEnvironment(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        placeholder={t('scope.production')} disabled={loading} className={`${inputCls} sm:w-36`} />
+    </label>}
+    {period && onPeriodChange && <label className=" min-w-0 max-w-full">
+      <span className={labelSpanCls}>{t('scope.period')}</span>
+      <select value={period.value} onChange={e => { onPeriodChange(e.target.value); if (onApply) onApply() }}
+        disabled={loading} className={`${inputCls} sm:w-44`}>
+        {period.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </label>}
+    {timezone !== undefined && <label className=" min-w-0 max-w-full">
+      <span className={labelSpanCls}>{t('scope.timezone')}</span>
+      <input value={timezone} onChange={e => setTimezone(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        placeholder={t('scope.utc')} disabled={loading} className={`${inputCls} sm:w-28`} />
+    </label>}
+  </>
 }
