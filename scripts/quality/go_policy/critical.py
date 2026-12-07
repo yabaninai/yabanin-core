@@ -73,8 +73,24 @@ def seed_functions(functions):
 def seed_debt_report(profile, functions, tags):
     """Report uncovered untouched baseline functions without changing verdict."""
     failures = results.seed_coverage_report(profile, functions)
+    unassessed = [fn for fn in failures if fn.get('profile_rows') == 0]
     return {'build_tags': tags, 'status': 'non_blocking_legacy_debt',
-            'failing_functions': failures}
+            'failing_functions': failures,
+            'unassessed_functions': [fn['function'] for fn in unassessed],
+            'applicable': bool(functions),
+            'usable_profile': bool(functions) and not unassessed}
+
+
+def seed_debt_status(debt, profiles):
+    """Only complete usable fuzz evidence can establish a clean debt result."""
+    profiles = [profile for profile in profiles if profile.get('applicable', True)]
+    if not profiles:
+        return 'not_applicable_no_fuzz_profile'
+    if any(not profile['usable_profile'] for profile in profiles):
+        return 'unassessed_legacy_debt'
+    if any(profile['failing_functions'] for profile in profiles):
+        return 'non_blocking_legacy_debt'
+    return 'no_uncovered_legacy_debt'
 
 
 def fuzz(root, package, functions, tags, out, deadline, override=None,
@@ -274,15 +290,13 @@ def run_package(root, package, functions, config, out, gremlins, override=None):
             seconds[kind], kind, override, debt)
         result.update(kind_results)
         debt_report.extend(kind_debt)
-    if debt_report:
-        result['seed_debt'] = {'status': 'non_blocking_legacy_debt',
-                               'functions': debt, 'failures': debt_report}
-    elif debt and not any(key.startswith('fuzz:') for key in result):
-        result['seed_debt'] = {'status': 'not_applicable_no_fuzz_profile',
-                               'functions': debt, 'failures': []}
-    elif debt:
-        result['seed_debt'] = {'status': 'no_uncovered_legacy_debt',
-                               'functions': debt, 'failures': []}
+    if debt:
+        status = seed_debt_status(debt, debt_report)
+        result['seed_debt'] = {'status': status, 'functions': debt,
+                               'failures': [profile for profile in debt_report
+                                            if profile['failing_functions']],
+                               'unassessed_modes': [profile['build_tags'] for profile in debt_report
+                                                    if not profile['usable_profile']]}
     return result
 
 
@@ -292,7 +306,7 @@ def run_package_kind(root, package, functions, config, out, gremlins,
     deadline = time.monotonic() + seconds
     if kind == 'unit':
         deadline = conservative.resume_unit_deadline(package, seconds)
-    output, debt_report, covered = {}, [], set()
+    output, debt_profiles, covered = {}, [], set()
     for index, tags in enumerate(config['build_tags']):
         target = out / kind / str(index)
         target.mkdir(parents=True)
@@ -304,12 +318,12 @@ def run_package_kind(root, package, functions, config, out, gremlins,
         output[kind + ':' + tags] = run_selected_mode(
             kind, root, package, selected, tags, target, mode_deadline,
             gremlins, qualified, override)
-        profile = target / 'fuzz-seeds.cover'
-        if kind == 'fuzz' and profile.exists():
-            debt_report.append(report_mode_debt(target, profile, debt, tags, package))
+        mode_debt = mode_debt_evidence(kind, output, target, debt, tags, package)
+        if mode_debt:
+            debt_profiles.append(mode_debt)
     if {fn['file'] for fn in functions} - covered:
         raise ValueError('Changed critical files are absent from all configured build modes')
-    return output, debt_report
+    return output, debt_profiles
 
 
 def run_selected_mode(kind, root, package, selected, tags, target, deadline,
@@ -326,6 +340,19 @@ def report_mode_debt(target, profile, debt, tags, package):
     names = data.get('GoFiles', []) + data.get('CgoFiles', [])
     active = {str(Path(package) / name) for name in names}
     return seed_debt_report(profile, [fn for fn in debt if fn['file'] in active], tags)
+
+
+def mode_debt_evidence(kind, output, target, debt, tags, package):
+    """Bind debt evidence to a usable per-mode seed profile or its absence."""
+    if kind != 'fuzz' or not debt:
+        return None
+    profile = target / 'fuzz-seeds.cover'
+    if profile.exists():
+        return report_mode_debt(target, profile, debt, tags, package)
+    skipped = output[kind + ':' + tags].get('status') == 'not_applicable'
+    return {'build_tags': tags, 'usable_profile': False,
+            'applicable': not skipped, 'failing_functions': [],
+            'unassessed_functions': [] if skipped else [fn['name'] for fn in debt]}
 
 
 def unit_mode(root, package, tags, out, deadline):
