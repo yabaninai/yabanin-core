@@ -55,6 +55,22 @@ func TestUpdateModelWithParams_RejectsDirectSelfTargetBeforeUpdate(t *testing.T)
 	assert.False(t, called, "invalid configuration must be rejected before UPDATE")
 }
 
+func TestUpdateModelWithParams_RejectsSelfTargetInFailoverBeforeUpdate(t *testing.T) {
+	called := false
+	s := newForTest(&mockDB{execFn: func(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
+		called = true
+		return pgconn.NewCommandTag("UPDATE 1"), nil
+	}}, newTestLogger(), nil)
+	err := s.UpdateModelWithParams(context.Background(), UpdateModelParams{
+		ModelName: "registry-name", FailoverModels: []string{"other-target", "registry-name"},
+	})
+	var validationErr *ChainValidationError
+	require.ErrorAs(t, err, &validationErr)
+	assert.Equal(t, "chain_cycle", validationErr.Reason)
+	assert.Equal(t, "failover_models", validationErr.Field)
+	assert.False(t, called, "invalid configuration must be rejected before UPDATE")
+}
+
 func TestModelChainValidation_PreservesNilAndValidValues(t *testing.T) {
 	assert.NoError(t, validateDirectSelfTarget("registry-name", nil, nil))
 	assert.NoError(t, validateDirectSelfTarget("registry-name", strPtr(""), []string{}))

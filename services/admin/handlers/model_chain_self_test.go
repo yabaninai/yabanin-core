@@ -14,8 +14,9 @@ import (
 
 type modelChainStore struct {
 	StoreInterface
-	create adminstore.CreateModelParams
-	update adminstore.UpdateModelParams
+	create  adminstore.CreateModelParams
+	update  adminstore.UpdateModelParams
+	updates int
 }
 
 func (s *modelChainStore) CreateModelWithParams(_ context.Context, p adminstore.CreateModelParams) (*adminstore.ModelRegistry, error) {
@@ -31,6 +32,7 @@ func (s *modelChainStore) UpdateModelWithParams(_ context.Context, p adminstore.
 	if field := directSelfTargetField(p.ModelName, p.FallbackModel, p.FailoverModels); field != "" {
 		return &adminstore.ChainValidationError{Reason: "chain_cycle", Field: field}
 	}
+	s.updates++
 	return nil
 }
 
@@ -81,6 +83,45 @@ func TestUpdateModel_DirectSelfTargetUsesRegistryModelName(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "fallback_model")
 	assert.Equal(t, "registry-name", store.update.ModelName)
 	assert.Equal(t, "uuid-123", *store.update.DisplayName)
+}
+
+func TestUpdateModel_FailoverSelfTargetIsRejectedBeforeMutation(t *testing.T) {
+	tests := []struct {
+		name        string
+		body        string
+		wantStatus  int
+		wantUpdates int
+		wantField   string
+	}{
+		{
+			name:       "self target in failover list",
+			body:       `{"display_name":"Changed","failover_models":["other-target","registry-name"]}`,
+			wantStatus: http.StatusBadRequest,
+			wantField:  "failover_models",
+		},
+		{
+			name:        "different failover target is accepted",
+			body:        `{"display_name":"Changed","failover_models":["other-target","next-target"]}`,
+			wantStatus:  http.StatusOK,
+			wantUpdates: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &modelChainStore{StoreInterface: newMockStore()}
+			h := newTestAdminHStore(store)
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/api/models/registry-name", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+
+			assert.Equal(t, tc.wantStatus, w.Code)
+			assert.Equal(t, tc.wantUpdates, store.updates, "only valid updates mutate the store")
+			if tc.wantField != "" {
+				assert.Contains(t, w.Body.String(), tc.wantField)
+				assert.Contains(t, w.Body.String(), "chain_cycle")
+			}
+		})
+	}
 }
 
 func TestUpdateModel_NullAndOmittedChainFieldsRemainUnchanged(t *testing.T) {
