@@ -102,6 +102,14 @@ const labelSpanCls = 'overflow-wrap-anywhere text-[color:var(--astra-text-muted)
 // (index.css) carries the porcelain chrome.
 const inputCls = 'control'
 
+function visibleFields(fields?: ScopeField[]) {
+  return {
+    provider: !fields || fields.includes('provider'),
+    period: !fields || fields.includes('period'),
+    tz: !fields || fields.includes('tz'),
+  }
+}
+
 export function ScopeBar({
   orgId,
   provider,
@@ -122,9 +130,7 @@ export function ScopeBar({
   // A field left out of `fields` is not rendered AND is inert — the
   // URL mirror drops its param and scope emissions carry "" for it. Showing a
   // control the server ignores would be a decorative filter.
-  const showProvider = fields ? fields.includes('provider') : true
-  const showPeriod = fields ? fields.includes('period') : true
-  const showTz = fields ? fields.includes('tz') : true
+  const { provider: showProvider, period: showPeriod, tz: showTz } = visibleFields(fields)
   // Local draft state so a partial type doesn't fire a refetch on every key.
   const [draftOrg, setDraftOrg] = useState(orgId)
   const [draftProvider, setDraftProvider] = useState(showProvider ? provider : '')
