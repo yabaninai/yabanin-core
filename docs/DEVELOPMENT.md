@@ -109,21 +109,27 @@ then drops only that exact database. Keep the endpoint and role exclusively
 owned by one test job; never point it at a customer or shared database.
 
 Operator setup: create a private temporary directory outside all worktrees;
-start a job-labeled `postgres:16` container with `--rm`, `--network none`, no
+start a job-labeled `pgvector/pgvector:pg16` container with `--rm`,
+`--network none`, no
 published ports, no privileged mode, and no Docker socket mounted. Bind-mount
 only that directory as the PostgreSQL Unix-socket directory, set
 `unix_socket_directories` to its in-container mount path and socket permissions
-so the Go runner's mapped UID can connect. Provision the job-only login with
-`CREATEDB` (and no superuser or role-creation grants), and a secret generated
-for this invocation. The `postgres` maintenance database must exist. Keep the
-Go runner in the same host network namespace as the socket directory and mount
-that directory read/write into the runner. Pass credentials via a protected
-environment file or secret facility, not a command-line argument or Git file.
-Wait for readiness, execute the focused test, then remove the sibling container
-and its private directory even on failure. Do not use this fixture mode with
-`docker-isolated-run` until its runner is arranged to share the job-owned socket
-mount; the wrapper's default network-none behavior alone does not create that
-shared endpoint.
+so the Go runner's mapped UID can connect. Because the product migrations create
+the `vector` extension, use the job-only migration login with the privileges
+required by the pinned PG16 image (including superuser if that image requires
+it); the entire cluster is disposable and isolated. Generate a secret for this
+invocation. The `postgres` maintenance database must exist. Keep the Go runner
+in the same host network namespace as the socket directory and mount that
+directory read/write into the runner. With `docker-isolated-run.sh`, pass
+`--mount "$SOCKET_DIR:$SOCKET_DIR" --network none` and
+`--env YABANIN_SPEND_ALERT_TEST_SOCKET --env YABANIN_SPEND_ALERT_TEST_USER
+--env YABANIN_SPEND_ALERT_TEST_PASSWORD` after exporting those values in the
+operator shell; the wrapper forwards inherited values without embedding the
+secret value in its argv. Never put credentials in `--env KEY=value`, command
+arguments, or Git. The wrapper does not need a Docker socket inside its Go
+container and does not request elevated privileges. Wait for readiness, execute
+the focused test, then remove the sibling container and its private directory
+even on failure.
 
 Run the focused acceptance case with the three variables set in the runner
 environment:
