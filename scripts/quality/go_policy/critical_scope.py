@@ -145,6 +145,7 @@ def select_targets(root, base, config, mode, selected, changes):
     if mode == CONSERVATIVE:
         critical_conservative.widen_cross_package(root, config, policy.HERE / 'units.go',
                                                   result)
+        refresh_legacy_debt(result)
         critical_conservative.verify_lost_baseline(root, base, config)
         # Bank every started package's remainder — no-rewrite packages and
         # cross-package consumers included — so no deadline keeps running
@@ -152,6 +153,15 @@ def select_targets(root, base, config, mode, selected, changes):
         # remainder in its unit phase instead of a fresh budget.
         critical_conservative.pause_started_unit_budgets()
     return result
+
+
+def refresh_legacy_debt(selected):
+    """Exclude every function widened into enforcement from the debt report."""
+    import critical_conservative
+    for package, rows in selected.items():
+        current = critical_conservative.RUNS[package][1]
+        if current is not None:
+            record_legacy_debt(package, current.functions(), rows)
 
 
 def select_package(root, baseline, package, config, mode, changes):
