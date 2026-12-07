@@ -24,6 +24,17 @@ async function installFixtures(page: Page) {
   const bActivations: Route[][] = []
   const costPaths: string[] = []
   const dimensionOrgReads: string[] = []
+  const costRequestScopes: Array<string | null> = []
+  const dimensionalRequestScopes: Array<string | null> = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/^\/api\/analytics\/[^/]*\/cost$/.test(url.pathname)) {
+      costRequestScopes.push(url.pathname.match(/^\/api\/analytics\/([^/]*)\/cost$/)?.[1] ?? null)
+    }
+    if (url.pathname === '/api/admin/dimensions/components') {
+      dimensionalRequestScopes.push(url.searchParams.get('org_id'))
+    }
+  })
   let failB = false
   let failedBReads = 0
   async function costResponse(route: Route, path: string) {
@@ -68,6 +79,8 @@ async function installFixtures(page: Page) {
   return {
     costPaths,
     dimensionOrgReads,
+    costRequestScopes,
+    dimensionalRequestScopes,
     failBReads: () => { failB = true },
     failedBReads: () => failedBReads,
     holdBActivation: () => {
@@ -104,18 +117,40 @@ test('plain-query org deep link outranks remembered Cost org for analytics and d
   expect(fixture.costPaths).not.toContain(`/api/analytics/${B}/cost`)
   expect(fixture.dimensionOrgReads).toContain(A)
   expect(fixture.dimensionOrgReads).not.toContain(B)
+  expect(fixture.costRequestScopes).toContain(A)
+  expect(fixture.costRequestScopes).not.toContain(B)
+  expect(fixture.costRequestScopes).not.toContain('')
+  expect(fixture.costRequestScopes).not.toContain(null)
+  expect(fixture.dimensionalRequestScopes).toContain(A)
+  expect(fixture.dimensionalRequestScopes).not.toContain(B)
+  expect(fixture.dimensionalRequestScopes).not.toContain('')
+  expect(fixture.dimensionalRequestScopes).not.toContain(null)
   await page.getByRole('button', { name: 'Org switcher' }).click()
   await expect(page.getByLabel('Cost & Savings')).toContainText('$41.23')
   await expect.poll(() => fixture.dimensionOrgReads.length).toBeGreaterThan(0)
-  await chooseShellOrg(page, 'Fixture B')
+  await chooseShellOrg(page, 'Fixture B', () => {
+    expect(fixture.costRequestScopes).not.toContain(B)
+    expect(fixture.dimensionalRequestScopes).not.toContain(B)
+    expect(fixture.costRequestScopes).not.toContain('')
+    expect(fixture.costRequestScopes).not.toContain(null)
+  })
   await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
   await expect.poll(() => fixture.dimensionOrgReads.includes(B)).toBe(true)
   expect(fixture.costPaths).toContain(`/api/analytics/${B}/cost`)
+  expect(fixture.costRequestScopes).toContain(B)
+  expect(fixture.costRequestScopes).not.toContain('')
+  expect(fixture.costRequestScopes).not.toContain(null)
+  expect(fixture.dimensionalRequestScopes).toContain(B)
+  expect(fixture.dimensionalRequestScopes).not.toContain('')
+  expect(fixture.dimensionalRequestScopes).not.toContain(null)
 })
 
-async function chooseShellOrg(page: Page, name: string) {
+async function chooseShellOrg(page: Page, name: string, beforeSelection?: () => void) {
   await page.getByRole('button', { name: 'Org switcher' }).click()
-  await page.getByRole('listbox', { name: 'Org switcher' }).getByRole('option', { name, exact: true }).click()
+  const option = page.getByRole('listbox', { name: 'Org switcher' }).getByRole('option', { name, exact: true })
+  await expect(option).toBeVisible()
+  beforeSelection?.()
+  await option.click()
 }
 
 test('reset and reselect B hides the previously displayed report until the new read completes', async ({ page }) => {
@@ -167,6 +202,10 @@ test('shell clear cancels an explicit pending B retry before a new B read', asyn
   expect(oldB).toHaveLength(1)
   expect(fixture.costPaths).toHaveLength(costReadsBeforeClear)
   expect(fixture.dimensionOrgReads).toHaveLength(dimensionReadsBeforeClear)
+  expect(fixture.costRequestScopes).not.toContain('')
+  expect(fixture.costRequestScopes).not.toContain(null)
+  expect(fixture.dimensionalRequestScopes).not.toContain('')
+  expect(fixture.dimensionalRequestScopes).not.toContain(null)
 
   const replacementB = fixture.holdBActivation()
   await chooseShellOrg(page, 'Fixture B')
@@ -177,6 +216,10 @@ test('shell clear cancels an explicit pending B retry before a new B read', asyn
   await Promise.all(replacementB.map(route => route.fulfill({ json: report(999.99, 'fixture-b-current') })))
   await expect(page.getByLabel('Cost & Savings')).toContainText('$999.99')
   await expect(page.getByRole('link', { name: 'fixture-b-current' })).toHaveAttribute('href', new RegExp(`org=${B}`))
+  expect(fixture.costRequestScopes).not.toContain('')
+  expect(fixture.costRequestScopes).not.toContain(null)
+  expect(fixture.dimensionalRequestScopes).not.toContain('')
+  expect(fixture.dimensionalRequestScopes).not.toContain(null)
 })
 
 test('same shell selection cancels a queued Cost org draft; fresh provider blur commits', async ({ page }) => {
@@ -205,7 +248,7 @@ test('same shell selection cancels a queued Cost org draft; fresh provider blur 
 })
 
 test('period changes preserve an explicitly cleared org', async ({ page }) => {
-  await installFixtures(page)
+  const fixture = await installFixtures(page)
   await page.goto(`/#cost?org=${B}`)
   await expect(page.getByLabel('Cost & Savings')).toContainText('$82.17')
   await page.getByRole('button', { name: 'Reset scope' }).click()
@@ -220,6 +263,10 @@ test('period changes preserve an explicitly cleared org', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Reporting window' })).toContainText(/30 days/i)
   await expect(page).toHaveURL(/(?:\?|&)period=30d(?:&|$)/)
   await expect(page).toHaveURL(/(?:\?|&)org=(?:&|$)/)
+  expect(fixture.costRequestScopes).not.toContain('')
+  expect(fixture.costRequestScopes).not.toContain(null)
+  expect(fixture.dimensionalRequestScopes).not.toContain('')
+  expect(fixture.dimensionalRequestScopes).not.toContain(null)
 })
 
 test('priced provider and days changes retain dimensional filter and page', async ({ page }) => {
