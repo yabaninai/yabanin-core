@@ -349,7 +349,9 @@ def mode_debt_evidence(kind, output, target, debt, tags, package):
     profile = target / 'fuzz-seeds.cover'
     if profile.exists():
         return report_mode_debt(target, profile, debt, tags, package)
-    skipped = output[kind + ':' + tags].get('status') == 'not_applicable'
+    mode_result = output[kind + ':' + tags]
+    skipped = (mode_result.get('status') == 'not_applicable'
+               and 'no fuzz targets' in mode_result.get('reason', ''))
     return {'build_tags': tags, 'usable_profile': False,
             'applicable': not skipped, 'failing_functions': [],
             'unassessed_functions': [] if skipped else [fn['name'] for fn in debt]}
