@@ -74,22 +74,47 @@ func TestMountedDimensionalRegistryScopes_RealStore(t *testing.T) {
 	}
 	const meterA = `{"meter":"usage.cost","unit":"USD","description":"registry A","source_kind":"gateway","source_ref":"registry-a","boundary":"measurement"}`
 	const meterB = `{"meter":"usage.cost","unit":"USD","description":"registry B","source_kind":"gateway","source_ref":"registry-b","boundary":"measurement"}`
+	const meterAAppend = `{"meter":"usage.cost","unit":"USD","description":"registry A revised","source_kind":"gateway","source_ref":"registry-a","boundary":"measurement"}`
 	const denied = `{"meter":"usage.denied","unit":"USD","description":"denied","source_kind":"gateway","source_ref":"denied","boundary":"measurement"}`
 	require.Empty(t, registryMountedRows(t, ctx, pool, a.ID))
 	require.Empty(t, registryMountedRows(t, ctx, pool, b.ID))
 	w := do(operatorA, http.MethodPost, a.ID, meterA)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.JSONEq(t, `{"meter":"usage.cost","unit":"USD","version":1,"description":"registry A","source_kind":"gateway","source_ref":"registry-a","boundary":"measurement"}`, w.Body.String())
+	firstBody := w.Body.String()
 	w = do(operatorB, http.MethodPost, b.ID, meterB)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.JSONEq(t, `{"meter":"usage.cost","unit":"USD","version":1,"description":"registry B","source_kind":"gateway","source_ref":"registry-b","boundary":"measurement"}`, w.Body.String())
 
+	firstRowsA := registryMountedRows(t, ctx, pool, a.ID)
+	firstRowsB := registryMountedRows(t, ctx, pool, b.ID)
+	require.Len(t, firstRowsA, 1)
+	require.Len(t, firstRowsB, 1)
+	require.Equal(t, []registryMountedRow{{a.ID, "usage.cost", "USD", "registry A", "gateway", "registry-a", "measurement", 1, firstRowsA[0].CreatedAt}}, firstRowsA)
+	require.Equal(t, []registryMountedRow{{b.ID, "usage.cost", "USD", "registry B", "gateway", "registry-b", "measurement", 1, firstRowsB[0].CreatedAt}}, firstRowsB)
+	require.NotZero(t, firstRowsA[0].CreatedAt)
+	require.NotZero(t, firstRowsB[0].CreatedAt)
+
+	w = do(operatorA, http.MethodPost, a.ID, meterA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, firstBody, w.Body.String(), "identical replay returns the complete original definition")
+	replayRowsA := registryMountedRows(t, ctx, pool, a.ID)
+	require.Equal(t, firstRowsA, replayRowsA, "identical replay leaves the exact SQL row and timestamp unchanged")
+
+	w = do(operatorA, http.MethodPost, a.ID, meterAAppend)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.JSONEq(t, `{"meter":"usage.cost","unit":"USD","version":2,"description":"registry A revised","source_kind":"gateway","source_ref":"registry-a","boundary":"measurement"}`, w.Body.String())
 	rowsA := registryMountedRows(t, ctx, pool, a.ID)
 	rowsB := registryMountedRows(t, ctx, pool, b.ID)
-	require.Len(t, rowsA, 1)
+	require.Len(t, rowsA, 2)
 	require.Len(t, rowsB, 1)
-	require.NotZero(t, rowsA[0].CreatedAt)
-	require.NotZero(t, rowsB[0].CreatedAt)
-	require.Equal(t, registryMountedRow{a.ID, "usage.cost", "USD", "registry A", "gateway", "registry-a", "measurement", 1, rowsA[0].CreatedAt}, rowsA[0])
-	require.Equal(t, registryMountedRow{b.ID, "usage.cost", "USD", "registry B", "gateway", "registry-b", "measurement", 1, rowsB[0].CreatedAt}, rowsB[0])
+	require.Equal(t, []registryMountedRow{
+		{a.ID, "usage.cost", "USD", "registry A", "gateway", "registry-a", "measurement", 1, firstRowsA[0].CreatedAt},
+		{a.ID, "usage.cost", "USD", "registry A revised", "gateway", "registry-a", "measurement", 2, rowsA[1].CreatedAt},
+	}, rowsA, "append preserves every field and timestamp of version one")
+	require.NotZero(t, rowsA[1].CreatedAt)
+	require.NotEqual(t, rowsA[0].CreatedAt, rowsA[1].CreatedAt, "each appended version has its own creation timestamp")
+	require.Equal(t, firstRowsB, rowsB, "appending in organization A does not change organization B")
 
 	for _, tc := range []struct {
 		cookie                      *http.Cookie
@@ -120,7 +145,13 @@ func TestMountedDimensionalRegistryScopes_RealStore(t *testing.T) {
 		method, org, body string
 	}{{readerA, http.MethodPost, a.ID, denied}, {operatorA, http.MethodPost, b.ID, denied}, {operatorA, http.MethodGet, b.ID, ""}} {
 		w = do(tc.cookie, tc.method, tc.org, tc.body)
-		require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+		if tc.cookie == readerA {
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			require.Equal(t, "{\"error\":\"insufficient permission for this organization\"}\n", w.Body.String())
+		} else {
+			require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+			require.Equal(t, "{\"error\":\"not found\"}\n", w.Body.String())
+		}
 	}
 	require.Equal(t, rowsA, registryMountedRows(t, ctx, pool, a.ID))
 	require.Equal(t, rowsB, registryMountedRows(t, ctx, pool, b.ID))
