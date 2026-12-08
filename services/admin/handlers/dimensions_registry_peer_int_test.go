@@ -141,15 +141,21 @@ func mountedRegistryPrivatePeer(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("private peer migration failed")
 	}
-	if result.Version <= 0 || result.Applied <= 0 {
+	if result.Version != 37 || result.Applied <= 0 {
 		t.Fatal("private peer migration returned no applied version")
 	}
 	verifyMountedPeer(t, ctx, pool, marker)
 	var version int64
-	if err = pool.QueryRow(ctx, "SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations").Scan(&version); err != nil || version != result.Version {
+	var rows int
+	var dirty bool
+	if err = pool.QueryRow(ctx, "SELECT count(*), COALESCE(MAX(version), 0), COALESCE(bool_or(dirty), true) FROM public.schema_migrations").Scan(&rows, &version, &dirty); err != nil || !mountedPeerCleanVersion(rows, version, dirty) {
 		t.Fatal("private peer post-migration version binding failed")
 	}
 	return pool
+}
+
+func mountedPeerCleanVersion(rows int, version int64, dirty bool) bool {
+	return rows == 1 && version == 37 && !dirty
 }
 
 func mountedPeerConfigSafe(config *pgx.ConnConfig) bool {
@@ -178,17 +184,24 @@ func verifyMountedPeer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ma
 	var scram bool
 	var version int
 	var searchPath string
+	var schema string
+	var explicitPath []string
+	var tempSchema uint32
 	err := pool.QueryRow(ctx, `SELECT current_database(), current_user, session_user, host(inet_server_addr()),
 		current_setting('yabanin.fixture_marker', true),
 		coalesce((SELECT rolpassword LIKE 'SCRAM-SHA-256$%' FROM pg_authid WHERE rolname=current_user), false),
 		current_setting('server_version_num')::int,
-		current_setting('search_path')`).Scan(&db, &user, &session, &addr, &actualMarker, &scram, &version, &searchPath)
-	if err != nil || db != "yabanin" || user != "postgres" || session != user || addr != "127.0.0.1" || actualMarker != marker || !scram || searchPath != "public" {
+		current_setting('search_path'), current_schema(), current_schemas(false), pg_my_temp_schema()`).Scan(&db, &user, &session, &addr, &actualMarker, &scram, &version, &searchPath, &schema, &explicitPath, &tempSchema)
+	if err != nil || db != "yabanin" || user != "postgres" || session != user || addr != "127.0.0.1" || actualMarker != marker || !scram || !mountedPeerSchemaSafe(searchPath, schema, explicitPath, tempSchema) {
 		t.Fatal("private peer identity check failed")
 	}
 	if !mountedPeerPG16(version) {
 		t.Fatal("private peer PostgreSQL version check failed")
 	}
+}
+
+func mountedPeerSchemaSafe(setting, schema string, path []string, tempSchema uint32) bool {
+	return setting == "public" && schema == "public" && len(path) == 1 && path[0] == "public" && tempSchema == 0
 }
 
 func mountedPeerPG16(version int) bool {
