@@ -142,6 +142,40 @@ components:
         lifecycle: {type: string, enum: [provisional, final, corrected]}
         corrects_component_id: {type: string}
         coverage_meters: {type: array, maxItems: 1000, items: {type: string}}
+    RoutingMapWarning:
+      type: object
+      required: [code, scope, source, message]
+      properties:
+        code:
+          type: string
+          enum: [chain_target_missing, chain_target_disabled, chain_cycle, alias_target_missing, alias_target_disabled, rule_target_missing, rule_target_disabled, rule_overlap]
+        scope: {type: string, enum: [model, alias, rule]}
+        source: {type: string}
+        target: {type: string, description: Model target for target warnings; omitted for rule_overlap}
+        message: {type: string}
+        peer_count:
+          type: integer
+          minimum: 1
+          description: For rule_overlap only, number of other enabled rules with the identical stored match expression. The warning has no target and does not identify a winner.
+    RoutingMap:
+      type: object
+      required: [org_id, models, aliases, rules, warnings]
+      properties:
+        org_id: {type: string}
+        models: {type: array, items: {type: object, additionalProperties: true}}
+        aliases: {type: array, items: {type: object, additionalProperties: true}}
+        rules: {type: array, items: {type: object, additionalProperties: true}}
+        warnings:
+          type: array
+          items: {$ref: '#/components/schemas/RoutingMapWarning'}
+    RoutingSnapshot:
+      type: object
+      required: [org_id, captured_at, map, active_overrides]
+      properties:
+        org_id: {type: string}
+        captured_at: {type: string, format: date-time}
+        map: {$ref: '#/components/schemas/RoutingMap'}
+        active_overrides: {type: array, items: {type: object, additionalProperties: true}}
     SecurityIncident:
       type: object
       required: [id, org_id, group_key, summary, severity, confidence, status, first_seen, last_seen, event_count, first_event_id, last_event_id, evidence]
@@ -2992,7 +3026,12 @@ paths:
       x-permission: session
       parameters:
         - { name: org_id, in: query, required: true, schema: { type: string } }
-      responses: { "200": { description: Routing map } }
+      responses:
+        "200":
+          description: Routing map. rule_overlap is advisory and appears in the warnings array for each enabled rule whose stored expression is byte-identical to another enabled rule's; peer_count is the number of other matches.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingMap'}
   /api/routing/actual:
     get:
       summary: Requested-to-used model paths recorded over the lookback window, with window coverage
@@ -3009,7 +3048,12 @@ paths:
       x-permission: session
       parameters:
         - { name: org_id, in: query, required: true, schema: { type: string } }
-      responses: { "200": { description: Routing snapshot with active overrides } }
+      responses:
+        "200":
+          description: Routing snapshot with active overrides; its map carries the same warnings as the routing-map endpoint.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingSnapshot'}
   /api/providers/health:
     get:
       summary: Org provider health rollup over the lookback window
