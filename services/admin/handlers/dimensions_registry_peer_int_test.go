@@ -106,28 +106,8 @@ func mountedRegistryPrivatePeer(t *testing.T) *pgxpool.Pool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	dsn := mountedPeerDSN(password)
-	wrongConfig, err := pgx.ParseConfig(mountedPeerDSN(password + "-deliberately-wrong"))
-	if err != nil || !mountedPeerConfigSafe(wrongConfig) {
-		t.Fatal("private peer wrong-password config is unsafe")
-	}
-	wrong, err := pgx.ConnectConfig(ctx, wrongConfig)
-	if wrong != nil {
-		_ = wrong.Close(ctx)
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "28P01" {
-		t.Fatal("private peer wrong-password control failed")
-	}
-	poolConfig, err := pgxpool.ParseConfig(dsn)
-	if err != nil || !mountedPeerConfigSafe(poolConfig.ConnConfig) {
-		t.Fatal("private peer pool config is unsafe")
-	}
-	// migrate.Run parses this same DSN into its own pgx pool for DDL connections.
-	migrationConfig, err := pgxpool.ParseConfig(dsn)
-	if err != nil || !mountedPeerConfigSafe(migrationConfig.ConnConfig) {
-		t.Fatal("private peer migration config is unsafe")
-	}
+	dsn, poolConfig := mountedPeerConnectionConfigs(t, password)
+	verifyMountedPeerRejectsWrongPassword(t, ctx, password)
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		t.Fatal("private peer pool setup failed")
@@ -152,6 +132,37 @@ func mountedRegistryPrivatePeer(t *testing.T) *pgxpool.Pool {
 		t.Fatal("private peer post-migration version binding failed")
 	}
 	return pool
+}
+
+func mountedPeerConnectionConfigs(t *testing.T, password string) (string, *pgxpool.Config) {
+	t.Helper()
+	dsn := mountedPeerDSN(password)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil || !mountedPeerConfigSafe(poolConfig.ConnConfig) {
+		t.Fatal("private peer pool config is unsafe")
+	}
+	// migrate.Run parses this same DSN into its own pgx pool for DDL connections.
+	migrationConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil || !mountedPeerConfigSafe(migrationConfig.ConnConfig) {
+		t.Fatal("private peer migration config is unsafe")
+	}
+	return dsn, poolConfig
+}
+
+func verifyMountedPeerRejectsWrongPassword(t *testing.T, ctx context.Context, password string) {
+	t.Helper()
+	wrongConfig, err := pgx.ParseConfig(mountedPeerDSN(password + "-deliberately-wrong"))
+	if err != nil || !mountedPeerConfigSafe(wrongConfig) {
+		t.Fatal("private peer wrong-password config is unsafe")
+	}
+	wrong, err := pgx.ConnectConfig(ctx, wrongConfig)
+	if wrong != nil {
+		_ = wrong.Close(ctx)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "28P01" {
+		t.Fatal("private peer wrong-password control failed")
+	}
 }
 
 func mountedPeerCleanVersion(rows int, version int64, dirty bool) bool {
