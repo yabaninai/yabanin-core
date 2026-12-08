@@ -205,6 +205,26 @@ func assertExpiredDefault(t *testing.T, m RefModel) {
 	}
 }
 
+func assertFallbackAndSiblingPrices(t *testing.T, label string, at time.Time, pricer *FilePricer, bad, fresh RefModel) {
+	t.Helper()
+	if p, ok := DefaultLookup(bad.Provider, bad.Model); !ok || p.InputPerM != 15 || p.OutputPerM != 75 {
+		t.Errorf("%s historical Opus fallback at %s: %+v %v", label, at, p, ok)
+	}
+	if p, ok := pricer.Lookup(fresh.Provider, fresh.Model); !ok || p.InputPerM != 0.14 || p.OutputPerM != 0.28 {
+		t.Errorf("%s fresh sibling at %s: %+v %v", label, at, p, ok)
+	}
+}
+
+func coldRegressionPricerAt(t *testing.T, pack []byte, at time.Time) *FilePricer {
+	t.Helper()
+	cold, err := serveCatalogFromPackAt(pack, at)
+	if err != nil {
+		t.Fatalf("cold initialization at %s: %v", at, err)
+	}
+	cold.now = func() time.Time { return at }
+	return cold
+}
+
 func TestExpiredUnprojectableDoesNotSuppressFallback(t *testing.T) {
 	bad := regressionActiveModel(t)
 	bad.Provider, bad.Model, bad.Aliases = "anthropic", "claude-3-opus-20240229", nil
@@ -215,9 +235,7 @@ func TestExpiredUnprojectableDoesNotSuppressFallback(t *testing.T) {
 	pack := sealRegressionPack(t, []RefModel{bad, fresh})
 	boundary := time.Date(2027, 12, 7, 0, 0, 0, 0, time.UTC)
 	before, after := boundary.Add(-time.Nanosecond), boundary.Add(time.Nanosecond)
-	if !after.After(boundary) || !boundary.After(before) {
-		t.Fatal("fixed instants do not straddle the catalog cutoff")
-	}
+	assertCatalogCutoffInstants(t, before, boundary, after)
 	warm, err := serveCatalogFromPackAt(pack, before)
 	if err != nil {
 		t.Fatal(err)
@@ -229,20 +247,18 @@ func TestExpiredUnprojectableDoesNotSuppressFallback(t *testing.T) {
 	SetDefaultPricer(staticPricer{})
 	for _, at := range []time.Time{before, after} {
 		now = at
-		cold, err := serveCatalogFromPackAt(pack, at)
-		if err != nil {
-			t.Fatalf("cold initialization at %s: %v", at, err)
-		}
-		cold.now = func() time.Time { return at }
+		cold := coldRegressionPricerAt(t, pack, at)
 		for label, pricer := range map[string]*FilePricer{"warm": warm, "cold": cold} {
 			SetDefaultFilePricer(pricer)
-			if p, ok := DefaultLookup(bad.Provider, bad.Model); !ok || p.InputPerM != 15 || p.OutputPerM != 75 {
-				t.Errorf("%s historical Opus fallback at %s: %+v %v", label, at, p, ok)
-			}
-			if p, ok := pricer.Lookup(fresh.Provider, fresh.Model); !ok || p.InputPerM != 0.14 || p.OutputPerM != 0.28 {
-				t.Errorf("%s fresh sibling at %s: %+v %v", label, at, p, ok)
-			}
+			assertFallbackAndSiblingPrices(t, label, at, pricer, bad, fresh)
 		}
+	}
+}
+
+func assertCatalogCutoffInstants(t *testing.T, before, boundary, after time.Time) {
+	t.Helper()
+	if !after.After(boundary) || !boundary.After(before) {
+		t.Fatal("fixed instants do not straddle the catalog cutoff")
 	}
 }
 
