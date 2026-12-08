@@ -83,6 +83,25 @@ For local workload scenarios without a running gateway, use the
 [offline spend audit](audit.md). Its routing and cache projections remain
 simulations, separate from recorded usage and invoice charges.
 
+## Public Go estimate-only reference
+
+`pkg/pricing.LookupEstimateRate` exposes a deterministic, embedded preview
+snapshot for `image`, `audio_second`, `character`, `request`, `gb_second`,
+`gCO2e`, and `tCO2e`. `CalculateEstimate` accepts whole-unit quantities and
+returns integer nanodollars with checked overflow. The carbon rate is stored per
+gram; the tonne rate is exactly the gram rate multiplied by 1,000,000. Returned
+rates identify themselves as `pre_release_placeholder` from
+`owner-authorized-placeholder-2026-12-07`; they are random illustrative values,
+not researched provider prices or verified carbon-credit offers.
+
+This Go API is explicitly estimate-only. It is isolated from token quote
+lookup, the default token and unit pricers, request costing, billing, wallet
+settlement, and ledger writes. Do not use these amounts for budgets, invoices,
+provider configuration, or claims about market value. Unknown units return no
+rate; a zero quantity is a valid zero estimate, while negative quantities and
+integer overflow are errors. The normal production cost and accounting paths
+remain unchanged.
+
 ## Multidimensional cost components (persistence + replay lineage)
 
 Preview3 adds storage for per-request dimensional cost components (USD
