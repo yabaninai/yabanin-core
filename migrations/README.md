@@ -8,11 +8,11 @@ beside an existing binary does not change its embedded migration set.
 
 ## Current schema and numbering
 
-- Current embedded head: **0036** (`dimensional_lineage`). A successful
-  migration to this release records `version = 36` and `dirty = false`.
-- Next available migration number: **0037**.
-- The shipped set contains **35 up/down pairs**: `0001` through `0022`, then
-  `0024` through `0036`. Version **0023 is permanently reserved and unused**;
+- Current embedded head: **0038** (`dimensional_csv_identity`). A successful
+  migration to this release records `version = 38` and `dirty = false`.
+- Next available migration number: **0039**.
+- The shipped set contains **37 up/down pairs**: `0001` through `0022`, then
+  `0024` through `0038`. Version **0023 is permanently reserved and unused**;
   do not create a replacement file for it or renumber later migrations.
 - Files use the format `NNNN_name.up.sql` and `NNNN_name.down.sql`, with a
   four-digit version and a lowercase descriptive name. Each version has exactly
@@ -51,10 +51,22 @@ The later additions include:
 | `0034` | Durable policy-decision identity: `invocation_id` on `policy_decisions` (legacy rows stay `''`, bound probes never match them) |
 | `0035` | Per-request dimensional cost-component storage (expand): org-scoped `dimensional_components` rows keyed by `(org_id, tenant_id, event_id, component_id)` with exact decimal text and (numeric true-second, integer fraction) instants — exact roundtrip and chronologically monotonic ordering for every contract-valid instant, wrap-corrected where bigint Unix seconds would alias (timestamptz would truncate sub-microsecond times); `request_logs` untouched |
 | `0036` | Lineage storage + lookup (expand): additive nullable `corrects_event_id` on `dimensional_components` — the resolved predecessor event bound at admission, backfilled only for single-candidate pair-compatible legacy references (ambiguous or pair-incompatible rows stay NULL and fail closed on replay) — plus non-unique btree `idx_dimensional_components_lineage` on `(org_id, tenant_id, component_id)` serving the CM-00-03 correction-lineage gate's candidate probes; deliberately non-unique so lineage ambiguity stays detectable |
+| `0037` | Dimensional meter/source registry (expand): org-scoped `dimensional_meters` rows keyed by `(org_id, meter, version)` carrying the unit, declared source and measurement boundary; FORCE RLS like `dimensional_components`; `dimensional_components` and `request_logs` untouched |
+| `0038` | CSV observation identity (expand): nullable `csv_external_id` on `dimensional_components`, CSV-only bounded identity fields, and a partial unique index over `(org_id, tenant_id, meter, source_kind, source_ref, csv_external_id)`; legacy/JSON rows remain NULL |
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL
 files for exact columns, constraints and policies.
+
+`0037` is a schema prerequisite only: it does not expose registry API or store
+operations. Its intended version-per-definition convention is not enforced as
+append-only by SQL; authorized writers must enforce it. The checks constrain
+version and boundary, not empty text, source validity, or unit semantics. RLS
+depends on `app.current_org` and does not constrain PostgreSQL superusers or
+roles with BYPASSRLS. Use a restricted role and explicit organization predicates.
+Dropping this table on rollback permanently loses its registry rows; retire any
+readers and writers and preserve a restorable backup before rollback. Existing
+dimensional component rows are not dropped by `0037` down.
 
 ## Before applying migrations
 
@@ -139,10 +151,10 @@ files. Verify the reported version and ledger state instead.
 
 | Starting state | Expected handling |
 | --- | --- |
-| Empty database, no migration ledger | Apply baseline `0001` and all subsequent shipped up migrations; finish at clean version 27. |
+| Empty database, no migration ledger | Apply baseline `0001` and all subsequent shipped up migrations; finish at clean version 38. |
 | Clean version 1 created from this consolidated baseline | Apply the shared incremental set; the baseline is not replayed. |
 | Clean earlier version from the same migration lineage | Review pending files and release compatibility, then apply later shipped up migrations. |
-| Clean version 27 from this migration lineage | Successful no-op. |
+| Clean version 38 from this migration lineage | Successful no-op. |
 | Dirty ledger | Up migration fails; investigate and resolve the failed operation before resuming. |
 | Recorded version absent from this binary's set, including 23 | Migration fails with a missing-version error; do not invent or renumber files to make it continue. |
 | Unknown or older consolidated history, even if its version number is familiar | Establish schema and history compatibility first; a matching integer alone is insufficient. |

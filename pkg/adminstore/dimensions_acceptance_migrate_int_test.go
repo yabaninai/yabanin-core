@@ -21,13 +21,14 @@ import (
 )
 
 func TestDimensionalAcceptance_MigrationCycleFreshStoreReadBack(t *testing.T) {
-	store, connStr := startStoreDB(t) // the real runner applied the full set: head 36
+	store, connStr := startStoreDB(t) // the real runner applied the full set: head 38
 	world := newMigrationAcceptanceWorld(t, store, connStr)
 	ctx := context.Background()
 
 	world.seedCycleMoney(t, ctx)
 	world.deliverAll(t)
 	world.requirePersistedExact(t, ctx)
+	world.requireCSVIdentityNull(t, ctx)
 	rowsBefore := world.bothOrgsRows(t, ctx)
 
 	cycleDownKeepsRowsAndMoney(t, world, connStr)
@@ -51,6 +52,15 @@ func newMigrationAcceptanceWorld(t *testing.T, store *Store, connStr string) *ac
 	world.orgA, world.orgB = dimensionalTestOrgs(t, context.Background(), world.pool)
 	world.alpha, world.alpha2, world.beta = acceptanceFixtures(t, world.ids)
 	return world
+}
+
+func (w *acceptanceWorld) requireCSVIdentityNull(t *testing.T, ctx context.Context) {
+	t.Helper()
+	var count int
+	require.NoError(t, w.pool.QueryRow(ctx,
+		`SELECT count(*) FROM dimensional_components WHERE org_id IN ($1::uuid, $2::uuid) AND csv_external_id IS NOT NULL`,
+		w.orgA, w.orgB).Scan(&count))
+	require.Zero(t, count, "legacy JSON/store observations must retain NULL CSV identity")
 }
 
 func acceptanceStandOver(t *testing.T, connStr string) *acceptanceStand {
@@ -116,14 +126,15 @@ func requireLineageColumnAbsent(t *testing.T, ctx context.Context, pool *pgxpool
 func cycleDownKeepsRowsAndMoney(t *testing.T, world *acceptanceWorld, connStr string) {
 	t.Helper()
 	ctx := context.Background()
-	rowsASansBinding := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id")
-	rowsBSansBinding := acceptanceRowsDigest(t, ctx, world.pool, world.orgB, "corrects_event_id")
+	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id"}
+	rowsAWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, columnsAbsentAtDownVersion)
+	rowsBWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgB, columnsAbsentAtDownVersion)
 
 	requireDowngradeTo(t, ctx, connStr, 35)
 	requireLineageColumnAbsent(t, ctx, world.pool)
-	require.Equal(t, rowsASansBinding, acceptanceRowsDigest(t, ctx, world.pool, world.orgA, "corrects_event_id"),
+	require.Equal(t, rowsAWithoutLaterColumns, acceptanceRowsDigest(t, ctx, world.pool, world.orgA, columnsAbsentAtDownVersion),
 		"org A rows survive the downgrade bit-for-bit")
-	require.Equal(t, rowsBSansBinding, acceptanceRowsDigest(t, ctx, world.pool, world.orgB, "corrects_event_id"),
+	require.Equal(t, rowsBWithoutLaterColumns, acceptanceRowsDigest(t, ctx, world.pool, world.orgB, columnsAbsentAtDownVersion),
 		"org B rows survive the downgrade bit-for-bit")
 	world.requireQuantities(t, ctx)
 	world.requireMoneyUnchanged(t, ctx)
@@ -133,8 +144,9 @@ func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWo
 	t.Helper()
 	ctx := context.Background()
 
-	requireUpgradeTo(t, ctx, connStr, 36)
+	requireUpgradeTo(t, ctx, connStr, 38)
 	requireLineageColumnPresent(t, ctx, world.pool)
+	world.requireCSVIdentityNull(t, ctx)
 	world.requireLineage(t, ctx)
 	require.Equal(t, rowsBefore, world.bothOrgsRows(t, ctx), "the whole cycle restores both orgs' rows bit-for-bit, bindings included")
 	world.requireMoneyUnchanged(t, ctx)
@@ -156,7 +168,8 @@ func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr 
 	// predecessor id leaves the reference ambiguous for the 0036 backfill.
 	requireDowngradeTo(t, ctx, connStr, 35)
 	acceptanceSeedRaw(t, ctx, world.pool, world.orgA, primary, "evt-1002b", world.ids.comp("cost.usd.chain"), "usage.cost", "USD", "0.11")
-	requireUpgradeTo(t, ctx, connStr, 36)
+	requireUpgradeTo(t, ctx, connStr, 38)
+	world.requireCSVIdentityNull(t, ctx)
 	require.Nil(t, world.boundEvent(t, ctx, world.orgA, primary, world.ids.comp("cost.usd.v2")), "an ambiguous reference is never guessed")
 	require.Equal(t, world.ids.event("1003"), world.mustBoundEvent(t, ctx, world.ids.comp("cost.usd.v3")))
 	world.requireMoneyUnchanged(t, ctx)

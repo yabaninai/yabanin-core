@@ -136,9 +136,9 @@ orphan or re-point an accepted correction, and a replay never re-resolves —
 while a row whose reference could not be resolved (ambiguous legacy data)
 refuses its exact replay fail-closed instead of guessing lineage.
 
-Limitation: persistence semantics only. Nothing writes these components
-yet — there is no gateway ingestion, no correction lineage application in
-reads (stored correction references are data, not applied analytics), no
-Units & spend surface change, and no analytics or budget use. The cards and
-tables above therefore do not include these components, and monetary
-request-log reads and writes are unchanged.
+Limitation: dimensional CSV import can persist bounded observation batches,
+but gateway ingestion is not available. Reads do not apply correction lineage
+(stored correction references are data, not applied analytics); there is no
+Units & spend surface change, analytics, or budget use. The cards and tables
+above therefore do not include these components, and monetary request-log
+reads and writes are unchanged.

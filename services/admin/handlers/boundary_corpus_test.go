@@ -230,7 +230,8 @@ func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 	// Union combine of the two additions: 297 + 2 = 299 (the union
 	// inventory plus the disjoint fleet reads), machine-counted on the
 	// merged golden.
-	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 299,
+	// +5 for the dimensional accounting routes: 299 + 5 = 304.
+	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 304,
 		"admin route inventory changed — update the golden/spec consciously, never silently")
 
 	// The T06 dashboard alias is served by the documented admin surface.

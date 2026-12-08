@@ -40,6 +40,108 @@ components:
       type: object
       properties:
         error: {type: string}
+    DimensionalMeter:
+      type: object
+      additionalProperties: false
+      description: >-
+        One version of a registered dimensional meter. version is read-only:
+        the append-only registry assigns it, and a request body that carries a
+        non-zero version is refused. A request body that carries a key that is
+        unknown or differs from a member only in case is refused as well.
+        unit, source_kind, source_ref and
+        boundary are stored as delivered and never converted. Observations
+        are checked against this declaration for the unit only; their own
+        source_kind, source_ref and boundary are stored as delivered.
+      required: [meter, unit, source_kind, source_ref, boundary]
+      properties:
+        meter: {type: string, description: "Stable meter name; an identifier is 1..128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace, is matched exactly by observations and is never trimmed"}
+        unit: {type: string, description: "Unit carried verbatim by observations of this meter; identifier rule as meter"}
+        version: {type: integer, minimum: 1, readOnly: true}
+        description: {type: string, description: "Free text of at most 1024 bytes of valid UTF-8 with no NUL character; the limit is counted in bytes, not characters", maxLength: 1024}
+        source_kind: {type: string, description: "Identifier rule as meter"}
+        source_ref: {type: string, description: "Identifier rule as meter"}
+        boundary: {type: string, enum: [measurement, allocation]}
+    DimensionalObservations:
+      type: object
+      additionalProperties: false
+      description: >-
+        One all-or-nothing delivery of 1 to 1000 components, at most 1 MiB
+        of JSON on the wire. The org is the server-selected storage scope.
+        tenant_id defaults to the org id and is stamped on every component,
+        which may repeat it but never name another tenant. A tenant is a
+        logical sub-namespace inside the organization, not a permission
+        boundary: a caller allowed to deliver for the organization may
+        deliver under any of its tenant labels (each is 1 to 128 bytes of
+        valid UTF-8 without control bytes). A tenant_id query parameter
+        never selects the tenant: when present, it must equal this one. The
+        body must be exactly one JSON object: unknown fields, repeated
+        keys, text that is not valid UTF-8 and anything after the object
+        are refused, at the top level and inside every component and its
+        bounds. An absent quantity is unknown and is never stored or
+        read as zero.
+      required: [components]
+      properties:
+        tenant_id: {type: string}
+        components:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/DimensionalComponent'}
+    DimensionalComponent:
+      type: object
+      additionalProperties: false
+      description: >-
+        One dimensional observation, stored and read back by value rather
+        than by wire bytes: tenant_id is the delivery tenant, decimal
+        quantities and bounds are kept as exact values and read back in
+        canonical decimal text (0.0200 reads 0.02), event_time and
+        effective_time are kept as instants and read back in UTC, and an
+        estimated observation may carry bounds without a point quantity.
+        An absent quantity is unknown (required to be absent when precision
+        is unknown) and an explicit zero is the string "0". event_time and
+        effective_time are accepted in one lossless spelling only, an
+        RFC 3339 date-time with an uppercase T, at most nine fraction
+        digits and Z or ±HH:MM whose hours are 00 to 23 and minutes 00 to
+        59; any other spelling, a tenth fraction digit included, is
+        refused rather than rounded to the stored nanosecond. Both instants
+        must keep a UTC year of 0000 to 9999, the range their JSON form
+        can carry. JSON string escapes are decoded before the timestamp is
+        interpreted, so an escaped character with the same decoded value is
+        equivalent. The zero instant 0001-01-01T00:00:00Z is refused for
+        both event_time and effective_time because Go's zero time means
+        unset to component validation; this is not a SQL sentinel.
+      required: [component_id, event_id, request_id, meter, unit, source_kind, source_ref, method, event_time, effective_time, boundary, precision, lifecycle]
+      properties:
+        component_id: {type: string}
+        event_id: {type: string}
+        request_id: {type: string}
+        task_id: {type: string}
+        tenant_id: {type: string}
+        meter: {type: string}
+        unit: {type: string}
+        quantity: {type: string, nullable: true, description: "Decimal text, read back in canonical form (0.0200 reads 0.02); absent or null means absent, never zero"}
+        bounds:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: "Null is equivalent to an absent bounds object. Each endpoint must be a decimal string; null endpoints are absent, and an incomplete pair is refused. The string \"0\" is an explicit zero bound."
+          required: [lower, upper]
+          properties:
+            lower: {type: string}
+            upper: {type: string}
+        source_kind: {type: string}
+        source_ref: {type: string}
+        method: {type: string}
+        formula: {type: string}
+        factor_version: {type: string}
+        event_time: {type: string, format: date-time, description: "RFC 3339 date-time with an uppercase T, at most nine fraction digits and Z or ±HH:MM (offset hours 00 to 23, minutes 00 to 59); any other spelling is refused, never rounded. JSON escapes are decoded first. 0001-01-01T00:00:00Z is refused because Go validation treats its zero time as unset, not as a SQL sentinel."}
+        effective_time: {type: string, format: date-time, description: "Same accepted spelling and Go zero-time refusal as event_time; JSON escapes are decoded first."}
+        boundary: {type: string, enum: [measurement, allocation]}
+        allocation_basis: {type: string}
+        precision: {type: string, enum: [exact, estimated, unknown]}
+        lifecycle: {type: string, enum: [provisional, final, corrected]}
+        corrects_component_id: {type: string}
+        coverage_meters: {type: array, maxItems: 1000, items: {type: string}}
     SecurityIncident:
       type: object
       required: [id, org_id, group_key, summary, severity, confidence, status, first_seen, last_seen, event_count, first_event_id, last_event_id, evidence]
@@ -2945,6 +3047,127 @@ paths:
         - { name: org_id, in: query, required: true, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer } }
       responses: { "200": { description: Credits ledger entries with the credits scale annotation } }
+  /api/admin/meters:
+    get:
+      summary: Dimensional meter registry of an org — every stored version with unit, source and measurement boundary verbatim; analytics.read member or root
+      operationId: listDimensionalMeters
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, description: "The organization's UUID, hyphenated, braced, urn:uuid:-prefixed or unhyphenated and in any letter case; any accepted spelling is reduced to its canonical lowercase form, and any other wrapper is refused as not a UUID", schema: { type: string } }
+      responses:
+        "200": { description: "The org's meter versions, ordered by meter then version, with org_id in canonical form" }
+        "400": { description: "org_id is missing or is not a UUID, or the query string is malformed" }
+        "401": { description: "Admin session is missing or invalid" }
+        "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
+    post:
+      summary: Register a dimensional meter version for an org; budgets.manage member or root. An exact repeat of the meter's latest version is an idempotent 200 that returns the stored row; any other definition, changed or older than the latest, is stored as version N+1 and answered 201
+      operationId: registerDimensionalMeter
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, description: "The organization's UUID, hyphenated, braced, urn:uuid:-prefixed or unhyphenated and in any letter case; any accepted spelling is reduced to its canonical lowercase form, and any other wrapper is refused as not a UUID", schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DimensionalMeter' }
+      responses:
+        "201": { description: "A new meter version was stored; the body carries the registry-assigned version" }
+        "200": { description: "The definition repeats the meter's latest version; the stored row is returned unchanged" }
+        "400": { description: "org_id is missing or is not a UUID, the query string is malformed, or the body is not exactly one strict JSON object: a value after the object, a repeated key, text that is not valid UTF-8, a lone surrogate escape, an unknown field or one that differs from a field name only in case, a non-zero version, an invalid meter, unit, source or boundary (an identifier with leading or trailing whitespace is invalid), or a description over 1024 bytes or containing a NUL character" }
+        "401": { description: "Admin session is missing or invalid" }
+        "403": { description: "CSRF token missing or wrong for the session" }
+        "404": { description: "Not found: the caller is not a member of the organization or lacks budgets.manage in it; the two are indistinguishable" }
+        "413": { description: "The body exceeds the 1 MiB wire limit" }
+  /api/admin/dimensions/import/csv:
+    post:
+      summary: Atomically import up to 1000 dimensional observations from CSV into an org tenant; budgets.manage member or root
+      operationId: importDimensionalObservationsCSV
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, description: "Supply the organization's UUID exactly once. Hyphenated, braced, urn:uuid:-prefixed and unhyphenated forms are accepted in any letter case and normalized to lowercase", schema: { type: string } }
+        - { name: tenant_id, in: query, description: "Optional tenant label inside the org; defaults to the org id when absent. When supplied it must appear once and be non-empty", schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema:
+              type: string
+              description: "UTF-8 CSV, at most 1 MiB, with this exact header and column order: external_id,request_id,meter,unit,quantity,source_kind,source_ref,method,formula,factor_version,event_time,effective_time,boundary,allocation_basis,precision,lifecycle. At most 1000 data rows."
+      responses:
+        "200":
+          description: "The entire batch was stored atomically; imported is the number of rows stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [imported]
+                properties:
+                  imported: { type: integer, minimum: 1, maximum: 1000 }
+        "400":
+          description: "Missing, repeated or malformed org_id, malformed query, invalid tenant_id, wrong Content-Type, input over 1 MiB, invalid CSV/header, empty batch, more than 1000 data rows, or an invalid data row. Only invalid-row errors include a bounded data-row number (one-based, excluding the header); no batch rows are stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
+                  row: { type: integer, minimum: 1, maximum: 1000 }
+        "401": { description: "Admin session is missing or invalid" }
+        "403": { description: "CSRF token missing or wrong for the session" }
+        "404": { description: "Not found: the caller is not a member of the organization or lacks budgets.manage in it; the two are indistinguishable" }
+        "409":
+          description: "A duplicate identity within the upload or a collision with a stored CSV identity in the selected scope. The response identifies the offending row by its bounded data-row number (one-based, excluding the header); no batch rows are stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, row]
+                properties:
+                  error: { type: string }
+                  row: { type: integer, minimum: 1, maximum: 1000 }
+        "500": { description: "Import failed for an unexpected or storage reason; details are not disclosed and no batch rows are stored" }
+        "501": { description: "The configured store does not support dimensional CSV import" }
+  /api/admin/dimensions/observations:
+    post:
+      summary: Ingest one all-or-nothing delivery of dimensional observations for an org; budgets.manage member or root. An exact replay of a stored identity deduplicates, unless it replays a correction row that predates recorded lineage, which is refused with 422 and stores nothing; units, factor versions, boundaries and exact, estimated or unknown status are stored verbatim and never converted
+      operationId: ingestDimensionalObservations
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, description: "The organization's UUID, hyphenated, braced, urn:uuid:-prefixed or unhyphenated and in any letter case; any accepted spelling is reduced to its canonical lowercase form, and any other wrapper is refused as not a UUID", schema: { type: string } }
+        - { name: tenant_id, in: query, description: "Never selects the tenant. When present it must equal the delivery tenant (the body tenant_id, or the org id when the body omits it); any other value, an empty one included, is refused with 400", schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DimensionalObservations' }
+      responses:
+        "200": { description: "The delivery was stored, deduplicated or both; received, stored and deduplicated counts" }
+        "400": { description: "org_id is missing or is not a UUID; the query string is malformed; the body is not exactly one strict JSON object (a value after the object, a repeated key, text that is not valid UTF-8, a lone surrogate escape); a JSON field that is unknown or differs from a field name only in case; a delivery of no or more than 1000 components; a component with more than 1000 coverage_meters; a tenant_id query parameter that differs from the delivery tenant; a component that fails the component contract; or an event_time or effective_time outside the years 0000 to 9999 in UTC or not spelled in the lossless form the DimensionalComponent schema documents" }
+        "401": { description: "Admin session is missing or invalid" }
+        "403": { description: "CSRF token missing or wrong for the session" }
+        "404": { description: "Not found: the caller is not a member of the organization or lacks budgets.manage in it; the two are indistinguishable" }
+        "409": { description: "A replay identity is already stored with a different payload; nothing was stored" }
+        "413": { description: "The body exceeds the 1 MiB wire limit" }
+        "422": { description: "A fresh observation names a meter that is not registered in the org or a unit its meter's latest version does not carry; a fresh correction's lineage does not resolve; or the delivery replays a correction row that predates recorded lineage. Nothing was stored. An exact replay of any other stored row is deduplicated without consulting the registry" }
+  /api/admin/dimensions/components:
+    get:
+      summary: Exact stored dimensional components of one tenant of an org, optionally one request, in the half-open [from, to) RFC3339 event-time window; analytics.read member or root
+      operationId: queryDimensionalComponents
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, description: "The organization's UUID, hyphenated, braced, urn:uuid:-prefixed or unhyphenated and in any letter case; any accepted spelling is reduced to its canonical lowercase form, and any other wrapper is refused as not a UUID", schema: { type: string } }
+        - { name: tenant_id, in: query, description: "Tenant label inside the org, a logical sub-namespace and not a permission boundary: any caller allowed to read the organization may read any of its tenants; defaults to the org id when absent or empty", schema: { type: string } }
+        - { name: request_id, in: query, schema: { type: string } }
+        - { name: from, in: query, description: "Window lower bound, inclusive; open when absent. When present it is given once, non-empty, an RFC3339 timestamp with an uppercase T, at most nine fraction digits and Z or ±HH:MM whose hours are 00 to 23 and minutes 00 to 59, not the zero instant 0001-01-01T00:00:00Z, and within a UTC year of 0000 to 9999; it must be before to when both are given and is echoed in UTC", schema: { type: string, format: date-time } }
+        - { name: to, in: query, description: "Window upper bound, exclusive; open when absent. Same accepted form as from; it must be after from when both are given and is echoed in UTC", schema: { type: string, format: date-time } }
+        - { name: page, in: query, description: "Page number from 1; missing, non-numeric or below 1 reads as 1, above 1000000 is refused with 400", schema: { type: integer, default: 1 } }
+        - { name: page_size, in: query, description: "Rows per page from 1 to 100; missing, non-numeric or below 1 reads as 50, above 100 reads as 100", schema: { type: integer, default: 50 } }
+      responses:
+        "200": { description: "The stored rows by value (canonical decimal text, UTC instants), newest event first, with the scope and the UTC window applied" }
+        "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); or page is above 1000000" }
+        "401": { description: "Admin session is missing or invalid" }
+        "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
   /api/rates/catalog:
     get:
       summary: Committed reference rates catalog citation (version, generated time, digest) with the inline catalog

@@ -629,7 +629,7 @@ func (s *Store) StoreDimensionalComponents(ctx context.Context, orgID string, co
 	}
 	return s.withPolicyTx(ctx, orgID, func(tx auditTx) error {
 		for i := range components {
-			if err := storeDimensionalComponent(ctx, tx, orgID, components[i]); err != nil {
+			if _, err := storeDimensionalComponent(ctx, tx, orgID, components[i]); err != nil {
 				return err
 			}
 		}
@@ -665,18 +665,20 @@ func (s *Store) StoreDimensionalComponents(ctx context.Context, orgID string, co
 //
 // The delivery-identity primary key itself is the concurrency arbiter:
 // skip-then-classify needs no retry loop and cannot double-count.
-func storeDimensionalComponent(ctx context.Context, tx auditTx, orgID string, c dimensions.Component) error {
+// The bool reports a fresh admission (true) versus a classified replay
+// (false), so a caller can meter a delivery without re-deriving it.
+func storeDimensionalComponent(ctx context.Context, tx auditTx, orgID string, c dimensions.Component) (bool, error) {
 	carrier := dimensionalCarrierFromComponent(c)
 	tag, err := tx.Exec(ctx, dimensionalInsertSQL, dimensionalInsertArgs(orgID, carrier)...)
 	if err != nil {
-		return fmt.Errorf("store dimensional component %q: %w", c.ComponentID, err)
+		return false, fmt.Errorf("store dimensional component %q: %w", c.ComponentID, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return classifyDimensionalReplay(ctx, tx, orgID, carrier)
+		return false, classifyDimensionalReplay(ctx, tx, orgID, carrier)
 	}
 	predEvent, err := resolveDimensionalCorrectionLineage(ctx, tx, orgID, c)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Bind by lifecycle, never by the resolved event: an empty predEvent on
 	// a corrected row is a refusal (DimensionalLineageBindError), not a
@@ -684,9 +686,9 @@ func storeDimensionalComponent(ctx context.Context, tx auditTx, orgID string, c 
 	// predecessor event_id, and committing such a correction unbound would
 	// turn its exact replay into the legacy fail-closed refusal.
 	if c.Lifecycle != dimensions.LifecycleCorrected {
-		return nil
+		return true, nil
 	}
-	return bindDimensionalCorrectionLineage(ctx, tx, orgID, c, predEvent)
+	return true, bindDimensionalCorrectionLineage(ctx, tx, orgID, c, predEvent)
 }
 
 // classifyDimensionalReplay classifies an identity skip by reading the

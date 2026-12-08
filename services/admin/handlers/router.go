@@ -710,6 +710,7 @@ func (h *AdminHandlers) SetupRouter() http.Handler {
 	h.mountOrgCapsRoutes(protected)           // W-CAPS org caps: GET/PUT /api/orgs/{id}/caps (gates in the handlers)
 	h.mountRoutingViews(protected)            // Provider health + routing map (org gates in the handlers)
 	h.mountCurrenciesRoutes(protected)        // units spend + budgets + credits ledger + rates catalog (gates in the handlers)
+	h.mountDimensions(protected)              // dimensional meter registry + observations + scoped components (gates in the handlers)
 	h.mountOrgs(protected)                    // members (+ developers when the portal is on)
 	h.mountSCIMAdmin(protected)               // SCIM token issue/list/revoke (org:members.manage)
 	h.mountOrgCredentials(protected)          // W-BYOK-API org provider credentials (org gates in the mount)
