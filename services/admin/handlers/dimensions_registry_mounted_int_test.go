@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminstore"
-	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,7 +41,7 @@ func registryMountedRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 }
 
 func TestMountedDimensionalRegistryScopes_RealStore(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := mountedRegistryPostgres(t)
 	h, store := dbRBACRouter(t, pool)
 	router := h.SetupRouter()
 	ctx := context.Background()
