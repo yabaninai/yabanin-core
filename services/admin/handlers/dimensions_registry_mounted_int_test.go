@@ -26,7 +26,7 @@ type registryMountedRow struct {
 func registryMountedRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string) []registryMountedRow {
 	t.Helper()
 	rows, err := pool.Query(ctx, `SELECT org_id::text, meter, unit, description, source_kind, source_ref, boundary, version, created_at
-		FROM dimensional_meters WHERE org_id=$1::uuid ORDER BY meter, version`, org)
+		FROM public.dimensional_meters WHERE org_id=$1::uuid ORDER BY meter, version`, org)
 	require.NoError(t, err)
 	defer rows.Close()
 	var result []registryMountedRow
