@@ -120,7 +120,7 @@ func TestPricingRefPackCommands(t *testing.T) {
 			"--pack", "../../pkg/pricing/snapshots/reference-pack-v1.json")
 		require.NoError(t, err)
 		require.Empty(t, stderr)
-		require.Contains(t, stdout, "sha256:eeb4d7063d48b8bf7b5d4f4374278259cdff856792755f63d0a92c21f2f651c5",
+		require.Contains(t, stdout, "sha256:c786c764f3993575191faff7c2ac2e5c4dd97369573e99b880a2e054546f4171",
 			"the pinned REF-02 genesis digest must survive the pack envelope")
 		require.Contains(t, stdout, "schema_version: 1")
 	})

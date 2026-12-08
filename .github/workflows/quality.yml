@@ -47,7 +47,10 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v5
         with:
-          version: v3.15.0
+          version: v3.16.4
+
+      - name: Verify installed Helm identity
+        run: python3 scripts/helm_version_pin_contract_test.py --verify-installed
 
       - name: Bootstrap quality prerequisites
         run: |

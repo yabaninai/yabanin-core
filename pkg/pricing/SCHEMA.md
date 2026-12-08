@@ -242,8 +242,11 @@ Since the defaults flip, the process default pricer
   structured citation (`FilePricer.CatalogProvenance`) that admin report
   payloads expose as `pricing_catalog` (`pkg/adminstore/savings.go`).
   Surfaces render the collapsed node `catalog:<version> digest:<prefix>`.
-- Time-dependent gates are evaluated once at load; the embedded pack bytes
-  stay deterministic. Historical quotes, usage, invoices and ledger entries
+- Effective windows and eligibility are evaluated at load; a held pricer
+  also refuses each catalog entry after its review deadline. Cold loads retain
+  refusal for expired entries that could previously serve, preventing historical
+  fallback for those identities. The embedded pack bytes stay deterministic.
+  Historical quotes, usage, invoices and ledger entries
   are never re-evaluated: their stored costs and provenance are immutable,
   and tenant overrides (`SetDefaultPricer`, `SetDefaultFilePricer`) keep
   precedence above the default.
@@ -255,6 +258,8 @@ Since the defaults flip, the process default pricer
   Anthropic identities in `lookupHistoricalPrimary`; removing third-party
   drafts never enables the old OpenAI table prices. An absent rate is unknown,
   not free. Explicit operator pricers and provider-alias precedence remain.
+- `pre_release_placeholder` dimensional rates are estimates only, not actual
+  charging rates; they do not extend the token prices used for actual charging.
 
 
 ## Data-plane boundaries

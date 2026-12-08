@@ -98,39 +98,41 @@ func ValidatePriceFile(pf PriceFile) error {
 		add("models list is empty")
 	}
 
-	seen := make(map[string]struct{}, len(pf.Models))
+	seen := make(map[priceKey]struct{}, len(pf.Models))
 	for i, m := range pf.Models {
-		where := fmt.Sprintf("models[%d]", i)
-		if strings.TrimSpace(m.Provider) == "" {
-			add("%s: provider is required", where)
-		}
-		if strings.TrimSpace(m.Model) == "" {
-			add("%s: model is required", where)
-			continue
-		}
-		key := m.Provider + ":" + m.Model
-		if _, dup := seen[key]; dup {
-			add("%s: duplicate entry for %s", where, key)
-		}
-		seen[key] = struct{}{}
-		for field, v := range map[string]float64{
-			"input":   m.Input,
-			"output":  m.Output,
-			"cache_w": m.CacheW,
-			"cache_r": m.CacheR,
-		} {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				add("%s.%s: not a finite number (%v)", where, field, v)
-			} else if v < 0 {
-				add("%s.%s: negative price %v", where, field, v)
-			}
-		}
+		problems = append(problems, validatePriceFileModel(i, m, seen)...)
 	}
 
 	if len(problems) > 0 {
 		return &PriceFileError{Problems: problems}
 	}
 	return nil
+}
+
+func validatePriceFileModel(i int, m PriceFileModel, seen map[priceKey]struct{}) []string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	where := fmt.Sprintf("models[%d]", i)
+	if strings.TrimSpace(m.Provider) == "" {
+		add("%s: provider is required", where)
+	}
+	if strings.TrimSpace(m.Model) == "" {
+		add("%s: model is required", where)
+		return problems
+	}
+	key := priceKey{provider: m.Provider, model: m.Model}
+	if _, dup := seen[key]; dup {
+		add("%s: duplicate entry for %s:%s", where, m.Provider, m.Model)
+	}
+	seen[key] = struct{}{}
+	for field, v := range map[string]float64{"input": m.Input, "output": m.Output, "cache_w": m.CacheW, "cache_r": m.CacheR} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			add("%s.%s: not a finite number (%v)", where, field, v)
+		} else if v < 0 {
+			add("%s.%s: negative price %v", where, field, v)
+		}
+	}
+	return problems
 }
 
 // ParsePriceFile reads and validates a price file from r. It returns the

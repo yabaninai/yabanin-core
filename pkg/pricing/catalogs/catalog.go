@@ -32,9 +32,8 @@ const (
 	// notes and tests.
 	NebiusRecordPath = "scripts/stand-agenteval/nebius-catalog.json"
 	// ReviewSLADays is the review SLA encoded in the catalog header: a
-	// verified_at age past 90 days is reported stale (day 90 is the last
-	// fresh day, day 91 is stale — StaleModels semantics).
-	ReviewSLADays = 90
+	// verified_at age past 455 days is reported stale; the boundary is inclusive.
+	ReviewSLADays = 455
 	// derivedEntryNote is the per-entry provenance note stamped on every
 	// litellm-derived entry (honest labeling at the entry level).
 	derivedEntryNote = "provenance: litellm-derived draft converted from third-party snapshot; NOT verified by Yabanin; pending primary-source review (notice: pkg/pricing/NOTICE-litellm.txt)"

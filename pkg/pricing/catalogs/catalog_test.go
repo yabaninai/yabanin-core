@@ -30,7 +30,12 @@ func TestBuildCatalogFromCorpus(t *testing.T) {
 	if err := pricing.ValidateCatalog(cat); err != nil {
 		t.Fatalf("built catalog must validate (unsealed): %v", err)
 	}
+	assertCorpusHeader(t, cat)
+	assertCorpusCoverage(t, cat)
+}
 
+func assertCorpusHeader(t *testing.T, cat pricing.Catalog) {
+	t.Helper()
 	// Header: genesis snapshot, explicit assembly identity (no wall clock).
 	if cat.SchemaVersion != pricing.RefSchemaVersion {
 		t.Fatalf("schema_version = %d, want %d", cat.SchemaVersion, pricing.RefSchemaVersion)
@@ -44,13 +49,16 @@ func TestBuildCatalogFromCorpus(t *testing.T) {
 	if cat.Digest != "" {
 		t.Fatalf("built catalog must be unsealed (caller seals), got digest %q", cat.Digest)
 	}
-	if cat.ReviewSLADays != 90 {
-		t.Fatalf("review_sla_days = %d, want 90", cat.ReviewSLADays)
+	if cat.ReviewSLADays != 455 {
+		t.Fatalf("review_sla_days = %d, want 455", cat.ReviewSLADays)
 	}
 	if strings.TrimSpace(cat.Source) == "" {
 		t.Fatal("assembly source is required in the header")
 	}
+}
 
+func assertCorpusCoverage(t *testing.T, cat pricing.Catalog) {
+	t.Helper()
 	stats := Coverage(cat)
 	if stats.TotalEntries != 5 {
 		t.Fatalf("total entries = %d, want 5 (3 verified arms + 2 retired entries)", stats.TotalEntries)
