@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -885,6 +886,18 @@ func (rt *PolicyRuntime) plansFor(e *orgPolicyEntry, q policyQuery) []policyPlan
 	return out
 }
 
+// enforcesPlans reports whether a policy attached to the query would act in
+// enforce mode on what it inspects. Shadow policies only report, and the
+// shadow runtime has already downgraded every compiled policy to shadow.
+func (rt *PolicyRuntime) enforcesPlans(e *orgPolicyEntry, q policyQuery) bool {
+	for _, pl := range rt.plansFor(e, q) {
+		if pl.compiled.Policy.Mode != pipeline.ModeShadow {
+			return true
+		}
+	}
+	return false
+}
+
 // streamPlans is the streaming-hook selector (OP-4 seam, stream_policy.go):
 // the org's plans attached to one streaming hook, in attachment-priority
 // order. The hook is part of the query; the caller passes a query whose hook
@@ -1457,6 +1470,66 @@ func pipelineMessages(body []byte) []pipeline.Message {
 	return req.Messages
 }
 
+// requestPolicyEntryOutcome returns the org's policy entry outcome, loading
+// and recording it once per request so streams and retries cannot trigger a
+// second store read.
+func requestPolicyEntryOutcome(r *http.Request, rt *PolicyRuntime, orgID string) policyEntryOutcome {
+	outcome, found := policyEntryOutcomeFromContext(r.Context(), rt, orgID)
+	if !found {
+		outcome = rt.entryWithOutcome(r.Context(), orgID)
+		rt.recordLoadOutcome(outcome)
+		*r = *r.WithContext(withPolicyEntryOutcome(r.Context(), rt, orgID, outcome))
+	}
+	return outcome
+}
+
+// refuseUnavailablePolicy answers the 503 an enforce-mode request owes while
+// the org has no usable policy snapshot: invalid configuration, or a cold
+// store under fail-closed. It reports whether it answered.
+func refuseUnavailablePolicy(w http.ResponseWriter, rt *PolicyRuntime, outcome policyEntryOutcome) bool {
+	var configErr *policyConfigError
+	if errors.As(outcome.loadErr, &configErr) && outcome.entry == nil && rt.mode == PolicyModeEnforce {
+		apierrors.WriteWithCode(w, http.StatusServiceUnavailable, apierrors.ErrorCodeServiceUnavailable,
+			"policy configuration unavailable", "policy_configuration_unavailable")
+		return true
+	}
+	if outcome.loadErr != nil && outcome.entry == nil && rt.mode == PolicyModeEnforce && rt.coldFailureMode == PolicyColdFailureFailClosed {
+		apierrors.WriteWithCode(w, http.StatusServiceUnavailable, apierrors.ErrorCodeServiceUnavailable,
+			"policy store temporarily unavailable", "policy_temporarily_unavailable")
+		return true
+	}
+	return false
+}
+
+// refuseAmbiguousProjection answers the 400 a policy that would enforce on
+// the message projection owes when the body spells one of its keys in a
+// folded form. The projection decoder folds such spellings onto one field,
+// so it can show the policy a benign value where a case-sensitive provider
+// reads the secret; the body is refused before the projection is built,
+// edited or not. Shadow only reports, so it never refuses. It reports
+// whether it answered.
+func refuseAmbiguousProjection(w http.ResponseWriter, rt *PolicyRuntime, outcome policyEntryOutcome, q policyQuery, body []byte) bool {
+	if !rt.enforcesPlans(outcome.entry, q) || !ambiguousProjection(body) {
+		return false
+	}
+	apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest,
+		"cannot apply message policy", policyDenyErrorCode)
+	return true
+}
+
+// refuseJudgeReentry answers the untrusted judge marker with 400
+// judge_reentry_unsupported, keeping the cold-enforce 503 ahead of it when
+// the authenticated org has no successful snapshot.
+func refuseJudgeReentry(w http.ResponseWriter, r *http.Request, rt *PolicyRuntime, orgID string) {
+	if rt != nil && rt.mode == PolicyModeEnforce && orgID != "" && !rt.hasSnapshot(orgID) {
+		if refuseUnavailablePolicy(w, rt, requestPolicyEntryOutcome(r, rt, orgID)) {
+			return
+		}
+	}
+	apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest,
+		"unsupported judge re-entry", "judge_reentry_unsupported")
+}
+
 // policyPreUpstream is the shared pre-upstream hook. It runs the pre_upstream
 // hook of every matching policy, answers the deny with the error envelope
 // (400 content_policy_violation) plus a request.invalid analytics event, and
@@ -1466,30 +1539,7 @@ func (gw *gateway) policyPreUpstream(w http.ResponseWriter, r *http.Request, end
 	rt := gw.policyRuntime
 	orgID := r.Header.Get("X-Org-Id")
 	if hasJudgeHeader(r) {
-		// is no successful snapshot for the authenticated org. Reuse any
-		// request-scoped result so streams and retries cannot trigger a second
-		// store read merely to choose this error.
-		if rt != nil && rt.mode == PolicyModeEnforce && orgID != "" && !rt.hasSnapshot(orgID) {
-			outcome, found := policyEntryOutcomeFromContext(r.Context(), rt, orgID)
-			if !found {
-				outcome = rt.entryWithOutcome(r.Context(), orgID)
-				rt.recordLoadOutcome(outcome)
-				*r = *r.WithContext(withPolicyEntryOutcome(r.Context(), rt, orgID, outcome))
-			}
-			var configErr *policyConfigError
-			if errors.As(outcome.loadErr, &configErr) && outcome.entry == nil {
-				apierrors.WriteWithCode(w, http.StatusServiceUnavailable, apierrors.ErrorCodeServiceUnavailable,
-					"policy configuration unavailable", "policy_configuration_unavailable")
-				return body, "", false
-			}
-			if outcome.loadErr != nil && outcome.entry == nil && rt.coldFailureMode == PolicyColdFailureFailClosed {
-				apierrors.WriteWithCode(w, http.StatusServiceUnavailable, apierrors.ErrorCodeServiceUnavailable,
-					"policy store temporarily unavailable", "policy_temporarily_unavailable")
-				return body, "", false
-			}
-		}
-		apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest,
-			"unsupported judge re-entry", "judge_reentry_unsupported")
+		refuseJudgeReentry(w, r, rt, orgID)
 		return body, "", false
 	}
 	if rt == nil || rt.mode == PolicyModeOff {
@@ -1498,28 +1548,19 @@ func (gw *gateway) policyPreUpstream(w http.ResponseWriter, r *http.Request, end
 	if orgID == "" {
 		return body, "", true
 	}
-	outcome, found := policyEntryOutcomeFromContext(r.Context(), rt, orgID)
-	if !found {
-		outcome = rt.entryWithOutcome(r.Context(), orgID)
-		rt.recordLoadOutcome(outcome)
-		*r = *r.WithContext(withPolicyEntryOutcome(r.Context(), rt, orgID, outcome))
-	}
-	var configErr *policyConfigError
-	if errors.As(outcome.loadErr, &configErr) && outcome.entry == nil && rt.mode == PolicyModeEnforce {
-		apierrors.WriteWithCode(w, http.StatusServiceUnavailable, apierrors.ErrorCodeServiceUnavailable,
-			"policy configuration unavailable", "policy_configuration_unavailable")
+	outcome := requestPolicyEntryOutcome(r, rt, orgID)
+	if refuseUnavailablePolicy(w, rt, outcome) {
 		return body, "", false
 	}
-	if outcome.loadErr != nil && outcome.entry == nil && rt.mode == PolicyModeEnforce && rt.coldFailureMode == PolicyColdFailureFailClosed {
-		apierrors.WriteWithCode(w, http.StatusServiceUnavailable, apierrors.ErrorCodeServiceUnavailable,
-			"policy store temporarily unavailable", "policy_temporarily_unavailable")
-		return body, "", false
+	q := policyQuery{endpoint: endpoint, hook: pipeline.HookPreUpstream, model: model, keyLabels: principalKeyLabels(r.Context())}
+	if refuseAmbiguousProjection(w, rt, outcome, q, body) {
+		return nil, "", false
 	}
 	meta := policyMetaWithTeam(r, orgID, model, providerName)
-	q := policyQuery{endpoint: endpoint, hook: pipeline.HookPreUpstream, model: model, keyLabels: principalKeyLabels(r.Context())}
 	// a recorded hint rides the request context to the routing call sites.
 	sink := &routehint.Sink{}
-	decisions, mutated, denied := rt.evaluateWithOutcome(routehint.WithSink(r.Context(), sink), orgID, q, policyRequestPayload(endpoint, body, meta))
+	original := policyRequestPayload(endpoint, body, meta)
+	decisions, mutated, denied := rt.evaluateWithOutcome(routehint.WithSink(r.Context(), sink), orgID, q, original)
 	payloadJSON := marshalPolicyDecisions(decisions)
 
 	if denied {
@@ -1531,13 +1572,265 @@ func (gw *gateway) policyPreUpstream(w http.ResponseWriter, r *http.Request, end
 			"request blocked by organization policy", policyDenyErrorCode)
 		return body, payloadJSON, false
 	}
-	if mutated != nil {
-		body = mutated.Body
+	patched, ok := patchedPolicyBody(w, body, original, mutated)
+	if !ok {
+		return nil, payloadJSON, false
 	}
+	body = patched
 	if hint := sink.Hint(); hint != "" {
 		*r = *r.WithContext(routehint.WithHint(r.Context(), hint))
 	}
 	return body, payloadJSON, true
+}
+
+// patchedPolicyBody carries the message strings a policy changed in the
+// projection into the wire body, answering the 400 content_policy_violation
+// when the body no longer shows what was edited. A run that changed nothing
+// leaves the body as it is. ok=false means the refusal was written.
+func patchedPolicyBody(w http.ResponseWriter, body []byte, original, edited *pipeline.Payload) ([]byte, bool) {
+	if edited == nil {
+		return body, true
+	}
+	patched, err := mergePolicyMessageContent(edited.Body, original.Messages, edited.Messages)
+	if err != nil {
+		apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest, "cannot apply message policy", policyDenyErrorCode)
+		return nil, false
+	}
+	return patched, true
+}
+
+// mergePolicyMessageContent carries the message strings a policy changed in
+// the projection into the wire body. Text mutators edit only the projection;
+// the changed strings are patched into the body a body mutator left, not
+// re-encoded over it, so tool calls, provider-specific fields and cache
+// hints survive. A body whose messages the policy left alone is returned as is.
+func mergePolicyMessageContent(body []byte, before, after []pipeline.Message) ([]byte, error) {
+	if slices.Equal(before, after) {
+		return body, nil
+	}
+	if len(after) != len(before) {
+		return nil, errors.New("inconsistent message policy projection")
+	}
+	doc, messages, err := policyWireMessages(body, len(before))
+	if err != nil {
+		return nil, err
+	}
+	for i, msg := range after {
+		if msg == before[i] {
+			continue
+		}
+		if messages[i], err = patchedPolicyMessage(messages[i], before[i], msg); err != nil {
+			return nil, err
+		}
+	}
+	doc["messages"], err = json.Marshal(messages)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(doc)
+}
+
+// policyWireMessages decodes the request object and the raw message array the
+// projection was decoded from.
+func policyWireMessages(body []byte, want int) (doc map[string]json.RawMessage, messages []json.RawMessage, err error) {
+	if json.Unmarshal(body, &doc) != nil || json.Unmarshal(doc["messages"], &messages) != nil || len(messages) != want {
+		return nil, nil, errors.New("inconsistent message policy projection")
+	}
+	if hasFoldedKey(doc, "messages") {
+		return nil, nil, errors.New("ambiguous message array")
+	}
+	return doc, messages, nil
+}
+
+// hasFoldedKey reports a second spelling of key. The projection decoder folds
+// such a key onto the same field, so forwarding both spellings would leave the
+// unpatched copy in the request.
+func hasFoldedKey(object map[string]json.RawMessage, key string) bool {
+	for name := range object {
+		if name != key && strings.EqualFold(name, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// ambiguousProjection reports whether body spells a key the message
+// projection decodes in a folded form: the message array itself, or the role
+// or content of a message in it. A body the projection decodes no messages
+// from is not ambiguous — detectors then scan the raw bytes, every spelling
+// included.
+func ambiguousProjection(body []byte) bool {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(body, &doc) != nil {
+		return false
+	}
+	if hasFoldedKey(doc, "messages") {
+		return true
+	}
+	var messages []json.RawMessage
+	if json.Unmarshal(doc["messages"], &messages) != nil {
+		return false
+	}
+	return slices.ContainsFunc(messages, foldedMessage)
+}
+
+// foldedMessage reports a message object carrying a folded role or content
+// key: a spelling the projection decoder folds onto the field it reads,
+// hiding whichever value a case-sensitive provider actually sees.
+func foldedMessage(raw json.RawMessage) bool {
+	var entry map[string]json.RawMessage
+	return json.Unmarshal(raw, &entry) == nil && (hasFoldedKey(entry, "content") || hasFoldedKey(entry, "role"))
+}
+
+// patchedPolicyMessage replaces the content of one raw message that still
+// shows the role and string content the policy edit was based on, as that
+// string or as the text block builtin/compress promotes it to.
+func patchedPolicyMessage(raw json.RawMessage, before, after pipeline.Message) (json.RawMessage, error) {
+	var entry map[string]json.RawMessage
+	if json.Unmarshal(raw, &entry) != nil || !wireMessageMatches(entry, before, after) {
+		return nil, errors.New("message no longer matches policy projection")
+	}
+	if hasFoldedKey(entry, "content") {
+		return nil, errors.New("ambiguous message content")
+	}
+	entry["content"] = patchedWireContent(entry["content"], after.Content)
+	return json.Marshal(entry)
+}
+
+// wireMessageMatches reports whether entry carries the exactly spelled role
+// and string content the policy saw; an edit never changes the role.
+func wireMessageMatches(entry map[string]json.RawMessage, before, after pipeline.Message) bool {
+	if after.Role != before.Role {
+		return false
+	}
+	var role string
+	if json.Unmarshal(entry["role"], &role) != nil || role != after.Role {
+		return false
+	}
+	return wireContentMatches(entry["content"], before.Content)
+}
+
+// wireContentMatches reports whether raw is the string want, or the text
+// block builtin/compress promotes it to: that step rewrites the body alone,
+// so a promoted message still carries the projection string, as block text.
+func wireContentMatches(raw json.RawMessage, want string) bool {
+	if content, ok := wireString(raw); ok {
+		return content == want
+	}
+	block, ok := compressTextBlock(raw)
+	if !ok {
+		return false
+	}
+	text, ok := wireString(block["text"])
+	return ok && text == want
+}
+
+// compressBlockKeys are the members, and the only members, of the text block
+// builtin/compress promotes a string content to.
+var compressBlockKeys = [...]string{"cache_control", "text", "type"}
+
+// compressTextBlock decodes the one text block builtin/compress promotes a
+// string content to. Any other array is refused: the merge cannot say where
+// the policy's string lives in it, or whether another spelling keeps the original.
+func compressTextBlock(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var blocks []json.RawMessage
+	if json.Unmarshal(raw, &blocks) != nil || len(blocks) != 1 {
+		return nil, false
+	}
+	block, ok := strictWireObject(blocks[0], compressBlockKeys[:])
+	if !ok || len(block) != len(compressBlockKeys) {
+		return nil, false
+	}
+	if !compressorCacheHintValid(block["cache_control"]) {
+		return nil, false
+	}
+	kind, ok := wireString(block["type"])
+	return block, ok && kind == "text"
+}
+
+func compressorCacheHintValid(raw json.RawMessage) bool {
+	hint, ok := strictWireObject(raw, []string{"type", "ttl"})
+	if !ok || (len(hint) != 1 && len(hint) != 2) {
+		return false
+	}
+	hintType, ok := wireString(hint["type"])
+	if !ok || hintType != "ephemeral" {
+		return false
+	}
+	if rawTTL, hasTTL := hint["ttl"]; hasTTL {
+		ttl, valid := wireString(rawTTL)
+		return valid && (ttl == "5m" || ttl == "1h")
+	}
+	return true
+}
+
+func strictWireObject(raw json.RawMessage, allowed []string) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, false
+	}
+	valid := make(map[string]struct{}, len(allowed))
+	for _, key := range allowed {
+		valid[key] = struct{}{}
+	}
+	object := make(map[string]json.RawMessage, len(allowed))
+	for dec.More() {
+		if !readStrictWireObjectEntry(dec, valid, object) {
+			return nil, false
+		}
+	}
+	token, err = dec.Token()
+	if err != nil || token != json.Delim('}') {
+		return nil, false
+	}
+	if _, err = dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return object, true
+}
+
+func readStrictWireObjectEntry(dec *json.Decoder, valid map[string]struct{}, object map[string]json.RawMessage) bool {
+	token, err := dec.Token()
+	key, isString := token.(string)
+	if err != nil || !isString {
+		return false
+	}
+	if _, ok := valid[key]; !ok {
+		return false
+	}
+	if _, duplicate := object[key]; duplicate {
+		return false
+	}
+	var value json.RawMessage
+	if dec.Decode(&value) != nil {
+		return false
+	}
+	object[key] = value
+	return true
+}
+
+// patchedWireContent rewrites a content wireMessageMatches accepted: to the
+// edited string, or to the same compress block with its text replaced, so the
+// cache hint survives the edit.
+func patchedWireContent(raw json.RawMessage, edited string) json.RawMessage {
+	text, _ := json.Marshal(edited) // a string is always encodable
+	block, ok := compressTextBlock(raw)
+	if !ok {
+		return text
+	}
+	block["text"] = text
+	patched, _ := json.Marshal([]map[string]json.RawMessage{block}) // decoded RawMessage is always encodable
+	return patched
+}
+
+// wireString decodes raw as a present JSON string.
+func wireString(raw json.RawMessage) (string, bool) {
+	var s *string
+	if json.Unmarshal(raw, &s) != nil || s == nil {
+		return "", false
+	}
+	return *s, true
 }
 
 // policyPostUpstream is the shared post-upstream hook over a non-streaming

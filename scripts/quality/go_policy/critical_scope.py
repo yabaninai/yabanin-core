@@ -12,6 +12,14 @@ import source
 MODE_ENV = 'CRITICAL_SCOPE_SELECTOR'
 LEGACY = 'legacy'
 CONSERVATIVE = 'conservative'
+LEGACY_DEBT = {}
+
+
+def record_legacy_debt(package, functions, selected):
+    """Keep untouched baseline functions visible as non-blocking debt."""
+    enforced = {(row['file'], row['name'], row['hash']) for row in selected}
+    LEGACY_DEBT[package] = [row for row in functions
+                            if (row['file'], row['name'], row['hash']) not in enforced]
 
 
 def selector_mode():
@@ -80,22 +88,40 @@ def changed_functions(root, baseline, package, helper):
     old = Counter(u['hash'] for units in previous.values() for u in units)
     force = declarations(current) != declarations(previous) or tests_changed(root, baseline, package, helper)
     rows = changed_rows(current, old, force)
+    record_legacy_debt(package, function_rows(current), rows)
     if force and not rows:
         raise ValueError('Critical declaration/test change needs explicit consumer coverage: ' + package)
     return rows
 
 
+def function_rows(units_by_file):
+    """Flatten named production units with their source paths."""
+    return [dict(unit, file=path) for path, units in units_by_file.items()
+            for unit in units if unit['name']]
+
+
 def targets(root, base, config):
+    LEGACY_DEBT.clear()
     mode = selector_mode()
+    selected, changes = selected_packages(root, base, config, mode)
+    if not selected:
+        return {}
+    return select_targets(root, base, config, mode, selected, changes)
+
+
+def selected_packages(root, base, config, mode):
+    """Resolve changed critical packages through the configured selector."""
     if mode == CONSERVATIVE:
         import critical_conservative
         selected = critical_conservative.packages(root, base, config['critical_paths'])
-        changes = source.changes(root, base)
+        return selected, source.changes(root, base)
+    return packages(root, base, config['critical_paths']), None
+
+
+def select_targets(root, base, config, mode, selected, changes):
+    if mode == CONSERVATIVE:
+        import critical_conservative
         critical_conservative.reset_selection()
-    else:
-        selected = packages(root, base, config['critical_paths'])
-    if not selected:
-        return {}
     if mode == CONSERVATIVE:
         # One absolute unit budget per selected package starts BEFORE the
         # shared baseline archive, so selection startup is charged; the
@@ -113,29 +139,13 @@ def targets(root, base, config):
             # bank each remainder while another package's selector work runs.
             critical_conservative.pause_started_unit_budgets()
         for package in selected:
-            if mode == CONSERVATIVE:
-                critical_conservative.resume_unit_deadline(
-                    package, critical_conservative.unit_budget(config))
-                try:
-                    if not package_files(root, package):
-                        continue
-                    rows = critical_conservative.changed_functions(
-                        root, baseline, package, policy.HERE / 'units.go',
-                        changes, config.get('build_tags'), config)
-                    if rows:
-                        result[package] = rows
-                finally:
-                    critical_conservative.pause_unit_budget(package)
-            else:
-                if not package_files(root, package):
-                    continue
-                rows = changed_functions(root, baseline, package,
-                                         policy.HERE / 'units.go')
-                if rows:
-                    result[package] = rows
+            rows = select_package(root, baseline, package, config, mode, changes)
+            if rows:
+                result[package] = rows
     if mode == CONSERVATIVE:
         critical_conservative.widen_cross_package(root, config, policy.HERE / 'units.go',
                                                   result)
+        refresh_legacy_debt(result)
         critical_conservative.verify_lost_baseline(root, base, config)
         # Bank every started package's remainder — no-rewrite packages and
         # cross-package consumers included — so no deadline keeps running
@@ -143,3 +153,34 @@ def targets(root, base, config):
         # remainder in its unit phase instead of a fresh budget.
         critical_conservative.pause_started_unit_budgets()
     return result
+
+
+def refresh_legacy_debt(selected):
+    """Exclude every function widened into enforcement from the debt report."""
+    import critical_conservative
+    for package, rows in selected.items():
+        current = critical_conservative.RUNS[package][1]
+        if current is not None:
+            record_legacy_debt(package, current.functions(), rows)
+
+
+def select_package(root, baseline, package, config, mode, changes):
+    """Select one package while preserving its shared verification budget."""
+    if not package_files(root, package):
+        return []
+    if mode != CONSERVATIVE:
+        return changed_functions(root, baseline, package,
+                                 policy.HERE / 'units.go')
+    import critical_conservative
+    critical_conservative.resume_unit_deadline(
+        package, critical_conservative.unit_budget(config))
+    try:
+        rows = critical_conservative.changed_functions(
+            root, baseline, package, policy.HERE / 'units.go',
+            changes, config.get('build_tags'), config)
+        current = critical_conservative.RUNS[package][1]
+        if current is not None:
+            record_legacy_debt(package, current.functions(), rows)
+        return rows
+    finally:
+        critical_conservative.pause_unit_budget(package)
