@@ -17,7 +17,8 @@ func TestDownNoopDecision(t *testing.T) {
 		wantDirty bool
 	}{
 		{name: "dirty at target refuses", current: 12, dirty: true, target: 12, wantDirty: true},
-		{name: "dirty below target refuses", current: 12, dirty: true, target: 11, wantDirty: true},
+		{name: "dirty below target refuses", current: 12, dirty: true, target: 13, wantDirty: true},
+		{name: "dirty above target refuses", current: 12, dirty: true, target: 11, wantDirty: true},
 		{name: "clean at target is no-op", current: 12, target: 12, wantNoop: true},
 		{name: "clean below target is no-op", current: 12, target: 13, wantNoop: true},
 		{name: "empty ledger is no-op", target: 12, wantNoop: true},

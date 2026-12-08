@@ -142,3 +142,18 @@ but gateway ingestion is not available. Reads do not apply correction lineage
 Units & spend surface change, analytics, or budget use. The cards and tables
 above therefore do not include these components, and monetary request-log
 reads and writes are unchanged.
+
+**After an uncertain CSV import:** a `500` or lost response does not establish
+whether the transaction committed. Do not infer success from a later `409`:
+the conflicting identity may have existed before this upload. The component
+API does not return `csv_external_id`. Ask an operator with authorized,
+read-only access to the selected organization to reconcile the original CSV
+against `public.dimensional_components` in one consistent read snapshot. For
+each row, match `org_id`, `tenant_id`, `meter`, `source_kind`, `source_ref` and
+`csv_external_id`, then compare the persisted observation fields (including
+quantity, event and effective times) to the intended values. Do not disable
+row security to perform this check. If all rows match, the intended records
+are present, not necessarily from this attempt. If none are present, verify
+the current registered units before retrying the batch. If only some match or
+any payload differs, resolve the discrepancy before retrying; do not delete
+or overwrite the existing observation to force the import through.
