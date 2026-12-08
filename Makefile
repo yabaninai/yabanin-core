@@ -1,5 +1,11 @@
 .PHONY: all lint-design docs-verify docs-lang docs-mdx lint-helm build gateway loggerd admin migrate unified audit-dist release-artifacts run-gateway run-loggerd run-admin run-mcp run-subscription-bridge dev-opencode opencode-remote-wire test test-short test-integration test-subscription-bridge lint analyze analyze-fast analyze-security analyze-tests install-analysis-tools security-tools-install security-db-update security-db-status security-start security-status security-stop security-scan security-runtime security-release quality-fast quality-static quality-security quality-security-code quality-security-runtime quality-security-release quality-tests quality-web quality-sdk quality-full quality-changed quality-go-complexity docker-build-all docker-up docker-down demo demo-down docker-clean migrate-up migrate-region tidy measure-savings train-classifier yb evaluate-routing evaluate-guards policies-reconcile policies-reconcile-apply spend-reconcile deploy release helm-install helm-upgrade helm-rollback profile backup licenses-report help clean bench bench-cache bench-cache-live pricing-refresh pricing-pack pricing-verify load-test-chat load-test-cache load-test-mixed helm-lint build-migrate licenses-image
 
+# Keep exported deploy input literal even when Make builds the environment for $(shell ...).
+REGION ?= sg
+ifneq ($(filter deploy helm-upgrade helm-install,$(MAKECMDGOALS)),)
+override REGION := $(value REGION)
+endif
+
 MODULE := github.com/reireirei/yabanin
 GO_SCOPE := python3 scripts/quality/go_scope.py
 
@@ -552,19 +558,31 @@ bench-stand-down: ## OP-23: force-remove the bench compose project (not in publi
 
 REGISTRY      ?= ghcr.io
 IMAGE_REPO    ?= $(shell grep '^MODULE' go.mod | sed 's/MODULE := //')
-REGION        ?= sg
 NAMESPACE     ?= yabanin
 VERSION       ?= latest
+# Shipped regions as <region>=<home-region label>. Keep equal to the chart's
+# values-<region>.yaml overlays; scripts/helm_deploy_region_contract_test.py
+# checks that they agree.
+override SHIPPED_REGIONS := sg=SG eu=DE in=IN
+override SHIPPED_REGION_NAMES := $(foreach entry,$(SHIPPED_REGIONS),$(word 1,$(subst =, ,$(entry))))
+# GNU Make normalizes leading whitespace in CLI assignments before Makefile evaluation;
+# environment-provided whitespace remains literal and is rejected.
+override SHIPPED_REGION_MATCH = $(and $(filter 1,$(words x$(value REGION)x)),$(filter $(SHIPPED_REGION_NAMES),$(value REGION)))
+override HOME_REGION = $(patsubst $(REGION)=%,%,$(filter $(REGION)=%,$(SHIPPED_REGIONS)))
 
-deploy: helm-upgrade ## Deploy via Helm (usage: make deploy REGION=sg NAMESPACE=yabanin-staging VERSION=v0.1.0)
+deploy: helm-upgrade ## Deploy via Helm (usage: make deploy REGION=<sg|eu|in> NAMESPACE=yabanin-staging VERSION=v0.1.0)
 	@echo "=== Deployed ${VERSION} to ${REGION}/${NAMESPACE} ==="
 
+# The chart has one image block: the migrate init container, gateway, admin
+# and mcp all read image.tag. --set-string keeps the tag literal; plain --set
+# drops a key whose value parses as null, rendering an untagged image.
 helm-install: ## helm upgrade --install yabanin (VERSION required)
+	$(if $(SHIPPED_REGION_MATCH),,$(error unknown REGION '$(value REGION)'; shipped regions: $(SHIPPED_REGION_NAMES)))
 	@if [ -z "$(VERSION)" ]; then echo "error: VERSION is required (e.g. make helm-install VERSION=v0.1.0)"; exit 1; fi
 	helm upgrade --install yabanin deploy/helm/yabanin/ \
-		--set gateway.image.tag=$(VERSION) \
-		--set loggerd.image.tag=$(VERSION) \
-		--set admin.image.tag=$(VERSION) \
+		--set-string image.tag=$(VERSION) \
+		--set-string gateway.region=$(REGION) \
+		--set-string gateway.home_region=$(HOME_REGION) \
 		--namespace $(NAMESPACE) \
 		--create-namespace \
 		--wait

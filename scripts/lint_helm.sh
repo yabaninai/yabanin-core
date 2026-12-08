@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 command -v helm >/dev/null 2>&1 || { echo "helm is required for this gate (see scripts/quality/README.md)"; exit 2; }
+command -v make >/dev/null 2>&1 || { echo "make is required for the deploy recipe contract"; exit 2; }
 
 fail=0
 for chart in deploy/helm/*/; do
@@ -30,4 +31,5 @@ python3 scripts/helm_migrate_pg_secret_contract_test.py || fail=1
 python3 scripts/helm_operator_sa_contract_test.py || fail=1
 python3 scripts/helm_serviceaccount_binding_test.py || fail=1
 python3 scripts/helm_migrate_command_contract_test.py || fail=1
+python3 scripts/helm_deploy_region_contract_test.py || fail=1
 exit $fail
