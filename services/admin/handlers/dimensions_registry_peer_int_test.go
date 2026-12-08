@@ -26,18 +26,36 @@ var mountedPeerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func mountedRegistryPostgres(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	mode := os.Getenv("YABANIN_CM_MOUNTED_PEER")
-	if mode == "" {
+	enabled, err := mountedPeerOptIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled {
 		return testdb.Postgres(t)
 	}
-	if mode != "1" || t.Name() != mountedPeerTest || testing.Short() {
+	if t.Name() != mountedPeerTest || testing.Short() {
 		t.Fatal("private peer requires the named non-short mounted test")
 	}
 	return mountedRegistryPrivatePeer(t)
 }
 
+func mountedPeerOptIn() (bool, error) {
+	mode, present := os.LookupEnv("YABANIN_CM_MOUNTED_PEER")
+	if !present {
+		return false, nil
+	}
+	if mode != "1" {
+		return false, errors.New("private peer opt-in must be exactly 1")
+	}
+	return true, nil
+}
+
 func mountedPeerDSN(password string) string {
-	u := url.URL{Scheme: "postgres", User: url.UserPassword("postgres", password), Host: "127.0.0.1:5432", Path: "/yabanin", RawQuery: "sslmode=disable"}
+	u := url.URL{Scheme: "postgres", User: url.UserPassword("postgres", password), Host: "127.0.0.1:5432", Path: "/yabanin", RawQuery: url.Values{
+		"sslmode":      []string{"disable"},
+		"require_auth": []string{"scram-sha-256"},
+		"search_path":  []string{"public"},
+	}.Encode()}
 	return u.String()
 }
 
@@ -55,8 +73,10 @@ func mountedPeerInputs() (string, string, error) {
 	if err != nil {
 		return "", "", errors.New("home unavailable")
 	}
-	if _, err = os.Stat(filepath.Join(home, ".pg_service.conf")); !os.IsNotExist(err) {
-		return "", "", errors.New("postgres service configuration forbidden")
+	for _, name := range []string{".pg_service.conf", ".pgpass"} {
+		if _, err = os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+			return "", "", errors.New("postgres home configuration forbidden")
+		}
 	}
 	password, err := mountedPeerPassword(os.Getenv("YABANIN_CM_PG_PASSWORD_FILE"))
 	return password, os.Getenv("YABANIN_CM_PG_MARKER"), err
@@ -87,7 +107,11 @@ func mountedRegistryPrivatePeer(t *testing.T) *pgxpool.Pool {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	dsn := mountedPeerDSN(password)
-	wrong, err := pgx.Connect(ctx, mountedPeerDSN(password+"-deliberately-wrong"))
+	wrongConfig, err := pgx.ParseConfig(mountedPeerDSN(password + "-deliberately-wrong"))
+	if err != nil || !mountedPeerConfigSafe(wrongConfig) {
+		t.Fatal("private peer wrong-password config is unsafe")
+	}
+	wrong, err := pgx.ConnectConfig(ctx, wrongConfig)
 	if wrong != nil {
 		_ = wrong.Close(ctx)
 	}
@@ -95,33 +119,75 @@ func mountedRegistryPrivatePeer(t *testing.T) *pgxpool.Pool {
 	if !errors.As(err, &pgErr) || pgErr.Code != "28P01" {
 		t.Fatal("private peer wrong-password control failed")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil || !mountedPeerConfigSafe(poolConfig.ConnConfig) {
+		t.Fatal("private peer pool config is unsafe")
+	}
+	// migrate.Run parses this same DSN into its own pgx pool for DDL connections.
+	migrationConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil || !mountedPeerConfigSafe(migrationConfig.ConnConfig) {
+		t.Fatal("private peer migration config is unsafe")
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		t.Fatal("private peer pool setup failed")
 	}
 	t.Cleanup(pool.Close)
 	verifyMountedPeer(t, ctx, pool, marker)
-	if _, err = migrate.Run(ctx, dsn, "sg"); err != nil {
+	if err = verifyMountedPeerPristine(t, ctx, pool); err != nil {
+		t.Fatal("private peer was not pristine before migration")
+	}
+	result, err := migrate.Run(ctx, dsn, "sg")
+	if err != nil {
 		t.Fatal("private peer migration failed")
 	}
+	if result.Version <= 0 || result.Applied <= 0 {
+		t.Fatal("private peer migration returned no applied version")
+	}
+	verifyMountedPeer(t, ctx, pool, marker)
+	var version int64
+	if err = pool.QueryRow(ctx, "SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations").Scan(&version); err != nil || version != result.Version {
+		t.Fatal("private peer post-migration version binding failed")
+	}
 	return pool
+}
+
+func mountedPeerConfigSafe(config *pgx.ConnConfig) bool {
+	return config != nil && config.RequireAuth == "scram-sha-256" && config.RuntimeParams["search_path"] == "public"
+}
+
+func verifyMountedPeerPristine(t *testing.T, ctx context.Context, pool *pgxpool.Pool) error {
+	t.Helper()
+	var userSchemas, publicObjects, ledger int
+	err := pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'),
+		(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'),
+		(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='schema_migrations')`).Scan(&userSchemas, &publicObjects, &ledger)
+	if err != nil {
+		return err
+	}
+	if userSchemas != 1 || publicObjects != 0 || ledger != 0 {
+		return errors.New("unexpected user schema, public object, or migration ledger")
+	}
+	return nil
 }
 
 func verifyMountedPeer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, marker string) {
 	t.Helper()
 	var db, user, session, addr, actualMarker string
 	var scram bool
-	var version, objects int
+	var version int
+	var searchPath string
 	err := pool.QueryRow(ctx, `SELECT current_database(), current_user, session_user, host(inet_server_addr()),
 		current_setting('yabanin.fixture_marker', true),
 		coalesce((SELECT rolpassword LIKE 'SCRAM-SHA-256$%' FROM pg_authid WHERE rolname=current_user), false),
 		current_setting('server_version_num')::int,
-		(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&db, &user, &session, &addr, &actualMarker, &scram, &version, &objects)
-	if err != nil || db != "yabanin" || user != "postgres" || session != user || addr != "127.0.0.1" || actualMarker != marker || !scram {
+		current_setting('search_path')`).Scan(&db, &user, &session, &addr, &actualMarker, &scram, &version, &searchPath)
+	if err != nil || db != "yabanin" || user != "postgres" || session != user || addr != "127.0.0.1" || actualMarker != marker || !scram || searchPath != "public" {
 		t.Fatal("private peer identity check failed")
 	}
-	if !mountedPeerPG16(version) || objects != 0 {
-		t.Fatal("private peer identity or empty database check failed")
+	if !mountedPeerPG16(version) {
+		t.Fatal("private peer PostgreSQL version check failed")
 	}
 }
 
@@ -130,6 +196,8 @@ func mountedPeerPG16(version int) bool {
 }
 
 func TestMountedPeerInputsRejectUnsafeInputs(t *testing.T) {
+	clearMountedPeerEnvironment(t)
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("YABANIN_CM_PG_CONTAINER_ID", strings.Repeat("a", 64))
 	t.Setenv("YABANIN_CM_PG_MARKER", strings.Repeat("b", 64))
 	path := filepath.Join(t.TempDir(), "password")
@@ -153,12 +221,31 @@ func TestMountedPeerInputsRejectUnsafeInputs(t *testing.T) {
 
 func TestMountedPeerDSNFixedEndpoint(t *testing.T) {
 	c, err := pgx.ParseConfig(mountedPeerDSN("synthetic"))
-	if err != nil || c.Host != "127.0.0.1" || c.Port != 5432 || c.Database != "yabanin" || c.User != "postgres" {
+	if err != nil || c.Host != "127.0.0.1" || c.Port != 5432 || c.Database != "yabanin" || c.User != "postgres" || !mountedPeerConfigSafe(c) {
 		t.Fatal("unexpected peer target")
 	}
 }
 
+func TestMountedPeerOptInFailsClosed(t *testing.T) {
+	t.Setenv("YABANIN_CM_MOUNTED_PEER", "")
+	if enabled, err := mountedPeerOptIn(); err == nil || enabled {
+		t.Fatal("present-empty private peer opt-in accepted")
+	}
+	if err := os.Unsetenv("YABANIN_CM_MOUNTED_PEER"); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, err := mountedPeerOptIn(); err != nil || enabled {
+		t.Fatal("absent private peer opt-in did not remain disabled")
+	}
+	t.Setenv("YABANIN_CM_MOUNTED_PEER", "1")
+	if enabled, err := mountedPeerOptIn(); err != nil || !enabled {
+		t.Fatal("exact private peer opt-in rejected")
+	}
+}
+
 func TestMountedPeerRejectsInvalidJobAndPasswordFile(t *testing.T) {
+	clearMountedPeerEnvironment(t)
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("YABANIN_CM_PG_CONTAINER_ID", strings.Repeat("a", 64))
 	t.Setenv("YABANIN_CM_PG_MARKER", strings.Repeat("b", 64))
 	path := filepath.Join(t.TempDir(), "password")
@@ -190,5 +277,21 @@ func TestMountedPeerRejectsInvalidJobAndPasswordFile(t *testing.T) {
 	}
 	if _, _, err := mountedPeerInputs(); err == nil {
 		t.Fatal("multiline password accepted")
+	}
+}
+
+func clearMountedPeerEnvironment(t *testing.T) {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "PG") {
+			value, present := os.LookupEnv(name)
+			if present {
+				if err := os.Unsetenv(name); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Setenv(name, value) })
+			}
+		}
 	}
 }
