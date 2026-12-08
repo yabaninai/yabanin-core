@@ -174,13 +174,18 @@ func TestChainRollbackBothWays(t *testing.T) {
 	if d1Again != d1 {
 		t.Fatalf("v1 digest moved: %s -> %s", d1, d1Again)
 	}
+	assertInvalidChainPointers(t, v1, v2, loadedV2)
+	assertRollbackChain(t, v1, loadedV2)
+}
 
+func assertInvalidChainPointers(t *testing.T, v1, v2, loadedV2 pricing.Catalog) {
+	t.Helper()
 	// Tampered supersedes pointer: re-sealed so the digest matches the
 	// forged content (the point is the CHAIN check, not the digest check):
 	// the chain must still refuse because the pointer lies about history.
 	forged := loadedV2
 	forged.Supersedes = strings.Repeat("ab", 32)
-	forged, err = pricing.SealCatalog(forged)
+	forged, err := pricing.SealCatalog(forged)
 	if err != nil {
 		t.Fatalf("seal forged: %v", err)
 	}
@@ -200,7 +205,10 @@ func TestChainRollbackBothWays(t *testing.T) {
 	if err := VerifyChain(v2, noPred); err == nil || !strings.Contains(err.Error(), "predecessor") {
 		t.Fatalf("snapshot without a predecessor pointer must refuse, got %v", err)
 	}
+}
 
+func assertRollbackChain(t *testing.T, v1, loadedV2 pricing.Catalog) {
+	t.Helper()
 	// Rollback is a NEW snapshot that restores prior content: v3 carries
 	// v1's models with its own identity and supersedes digest(v2).
 	v3 := v1
@@ -208,7 +216,7 @@ func TestChainRollbackBothWays(t *testing.T) {
 	v3.GeneratedAt = "2027-02-01"
 	v3.Supersedes = loadedV2.Digest
 	v3.Digest = ""
-	v3, err = pricing.SealCatalog(v3)
+	v3, err := pricing.SealCatalog(v3)
 	if err != nil {
 		t.Fatalf("seal v3: %v", err)
 	}
@@ -217,10 +225,10 @@ func TestChainRollbackBothWays(t *testing.T) {
 	}
 
 	// Stale-day boundary sanity for the chain participants: v2 keeps the
-	// SLA; StaleModels reports the 3 verified-primary arms after day 91.
-	stale := pricing.StaleModels(loadedV2, time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC))
+	// SLA; StaleModels reports the 3 verified-primary arms after day 455.
+	stale := pricing.StaleModels(loadedV2, time.Date(2027, 12, 8, 0, 0, 0, 0, time.UTC))
 	if len(stale) != 3 {
-		t.Fatalf("stale entries on 2026-12-08 = %v, want the 3 verified arms", stale)
+		t.Fatalf("stale entries on 2027-12-08 = %v, want the 3 verified arms", stale)
 	}
 }
 

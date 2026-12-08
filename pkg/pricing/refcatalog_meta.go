@@ -23,10 +23,7 @@ import (
 //     building a pricer — the planning input for the durable promotion's
 //     models_pricing materialization.
 //
-// refserve.go stays untouched: LoadBundledRefServe remains the canonical
-// entry point for the embedded pack, and this shim mirrors its body instead
-// of refactoring it. The lockstep is pinned by
-// TestServeCatalogFromPackMatchesBundledServe in refcatalog_meta_test.go.
+// Pack serving and projection reject empty projections, including for promotion.
 
 // BundledRefPackJSON returns a copy of the embedded committed reference pack
 // bytes. Callers may treat the result as read-only input: mutations of the
@@ -37,32 +34,22 @@ func BundledRefPackJSON() []byte {
 
 // ServeCatalogFromPack loads pack bytes, projects the serveable catalog
 // entries at process time, and wraps them in a FilePricer citing the catalog
-// label — the same gates and the same citation as LoadBundledRefServe. It is
+// label. Unlike the bundled default's expired-key refusal pricer, this rejects
+// an empty projection. It is
 // the supported way to seat a different pack as the process pricer
 // (SetDefaultFilePricer callers, e.g. the rates-catalog promotion handler).
 func ServeCatalogFromPack(packJSON []byte) (*FilePricer, error) {
+	return serveCatalogFromPackAt(packJSON, time.Now().UTC())
+}
+
+func serveCatalogFromPackAt(packJSON []byte, now time.Time) (*FilePricer, error) {
 	_, cat, err := LoadRefPack(packJSON)
 	if err != nil {
 		return nil, fmt.Errorf("reference pack: %w", err)
 	}
-	source, date, err := catalogServeSource(cat)
-	if err != nil {
-		return nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
-	}
-	pf, err := projectServeable(cat, time.Now().UTC())
-	if err != nil {
-		return nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
-	}
-	pf.Source = source
-	pf.Date = date
-	p, err := NewFilePricer(pf, "sha256:"+cat.Digest)
+	_, p, err := buildCatalogServe(cat, now)
 	if err != nil {
 		return nil, err
-	}
-	p.catalog = &RefCatalogInfo{
-		Version:     cat.Version,
-		GeneratedAt: cat.GeneratedAt,
-		Digest:      cat.Digest,
 	}
 	return p, nil
 }
@@ -75,19 +62,17 @@ func ServeCatalogFromPack(packJSON []byte) (*FilePricer, error) {
 // diverge from the prices a pack-seated pricer serves. Same load + gates as
 // ServeCatalogFromPack: invalid or unservable packs are errors.
 func ProjectionFromPack(packJSON []byte) (PriceFile, error) {
+	return projectionFromPackAt(packJSON, time.Now().UTC())
+}
+
+func projectionFromPackAt(packJSON []byte, now time.Time) (PriceFile, error) {
 	_, cat, err := LoadRefPack(packJSON)
 	if err != nil {
 		return PriceFile{}, fmt.Errorf("reference pack: %w", err)
 	}
-	source, date, err := catalogServeSource(cat)
+	pf, _, err := buildCatalogServe(cat, now)
 	if err != nil {
-		return PriceFile{}, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
+		return PriceFile{}, err
 	}
-	pf, err := projectServeable(cat, time.Now().UTC())
-	if err != nil {
-		return PriceFile{}, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
-	}
-	pf.Source = source
-	pf.Date = date
 	return pf, nil
 }

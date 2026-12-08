@@ -104,8 +104,9 @@ func (p *FilePricer) CatalogProvenance() (RefCatalogInfo, bool) {
 // LoadBundledRefServe loads the embedded reference pack, projects the
 // serveable entries at process time, and wraps them in a FilePricer that
 // cites the catalog label. Time-dependent gates (effective window, review
-// SLA) are evaluated once, at load — the embedded pack bytes themselves stay
-// deterministic.
+// SLA) are evaluated at load. Held entries expire individually. If all
+// projectable entries have expired, the pricer retains their refusal keys but
+// serves no catalog prices. Invalid or otherwise unservable packs return an error.
 func LoadBundledRefServe() (*FilePricer, error) {
 	return loadBundledRefServeAt(time.Now().UTC())
 }
@@ -119,26 +120,153 @@ func loadBundledRefServeAt(now time.Time) (*FilePricer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("embedded reference pack: %w", err)
 	}
+	_, p, err := buildCatalogServe(cat, now)
+	if err != nil {
+		return expiredBundledPricer(cat, now, err)
+	}
+	return p, err
+}
+
+// The default may retain expired-key refusals without accepting an empty
+// projection as a valid price file or promotion candidate.
+func expiredBundledPricer(cat Catalog, now time.Time, buildErr error) (*FilePricer, error) {
+	pf, err := projectServeable(cat, now)
+	if err != nil || len(pf.Models) != 0 {
+		return nil, buildErr
+	}
+	if _, _, err := catalogServeSource(cat); err != nil {
+		return nil, buildErr
+	}
+	expired := collectExpiredCatalogKeys(cat, now, nil)
+	if len(expired) == 0 {
+		return nil, buildErr
+	}
+	return &FilePricer{expiredKeys: expired}, nil
+}
+
+// buildCatalogServe is the single validated-snapshot/instant boundary used by
+// both serving constructors and promotion projection.
+func buildCatalogServe(cat Catalog, now time.Time) (PriceFile, *FilePricer, error) {
 	source, date, err := catalogServeSource(cat)
 	if err != nil {
-		return nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
+		return PriceFile{}, nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
 	}
 	pf, err := projectServeable(cat, now)
 	if err != nil {
-		return nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
+		return PriceFile{}, nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
 	}
 	pf.Source = source
 	pf.Date = date
 	p, err := NewFilePricer(pf, "sha256:"+cat.Digest)
 	if err != nil {
-		return nil, err
+		return PriceFile{}, nil, err
 	}
 	p.catalog = &RefCatalogInfo{
 		Version:     cat.Version,
 		GeneratedAt: cat.GeneratedAt,
 		Digest:      cat.Digest,
 	}
-	return p, nil
+	p.entryDeadlines, p.expiredKeys, err = catalogEntryDeadlines(cat, now)
+	if err != nil {
+		return PriceFile{}, nil, fmt.Errorf("reference catalog %s: %w", cat.Version, err)
+	}
+	p.now = time.Now
+	return pf, p, nil
+}
+
+type aliasDeadline struct {
+	key      priceKey
+	deadline time.Time
+}
+
+func catalogEntryDeadlines(cat Catalog, now time.Time) (map[priceKey]time.Time, map[priceKey]struct{}, error) {
+	if cat.ReviewSLADays <= 0 {
+		return nil, nil, nil
+	}
+	deadlines := make(map[priceKey]time.Time, len(cat.Models))
+	var aliases []aliasDeadline
+	for _, m := range cat.Models {
+		if !serveableRefEntry(m, cat, now) {
+			continue
+		}
+		v, err := parseRefTime(m.VerifiedAt)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s/%s: invalid verification deadline: %w", m.Provider, m.Model, err)
+		}
+		deadline := v.AddDate(0, 0, cat.ReviewSLADays)
+		deadlines[priceKey{provider: m.Provider, model: m.Model}] = deadline
+		aliases = appendAliasDeadlines(aliases, m, deadline)
+	}
+	for _, a := range aliases {
+		if _, claimed := deadlines[a.key]; !claimed {
+			deadlines[a.key] = a.deadline
+		}
+	}
+	expired := collectExpiredCatalogKeys(cat, now, deadlines)
+	return deadlines, expired, nil
+}
+
+func collectExpiredCatalogKeys(cat Catalog, now time.Time, served map[priceKey]time.Time) map[priceKey]struct{} {
+	expired := make(map[priceKey]struct{})
+	for _, m := range cat.Models {
+		if !entryReviewExpired(m, cat, now) {
+			continue
+		}
+		addExpiredKey(expired, served, priceKey{provider: m.Provider, model: m.Model})
+		for _, alias := range normalizeNotices(m.Aliases) {
+			addExpiredKey(expired, served, priceKey{provider: m.Provider, model: alias})
+		}
+	}
+	return expired
+}
+
+func addExpiredKey(expired map[priceKey]struct{}, served map[priceKey]time.Time, k priceKey) {
+	if _, isServed := served[k]; !isServed {
+		expired[k] = struct{}{}
+	}
+}
+
+func entryReviewExpired(m RefModel, cat Catalog, now time.Time) bool {
+	if m.Status != RefStatusActive || cat.ReviewSLADays <= 0 {
+		return false
+	}
+	v, err := parseRefTime(m.VerifiedAt)
+	if err != nil {
+		return false
+	}
+	deadline := v.AddDate(0, 0, cat.ReviewSLADays)
+	if !now.After(deadline) {
+		return false
+	}
+	// Test whether the entry could ever have served before its review deadline.
+	instant := deadline
+	if m.EffectiveTo != "" {
+		to, err := parseRefTime(m.EffectiveTo)
+		if err != nil {
+			return false
+		}
+		if !to.After(instant) {
+			instant = to.Add(-time.Nanosecond)
+		}
+	}
+	if !serveableRefEntry(m, cat, instant) {
+		return false
+	}
+	_, err = projectRefModel(m)
+	return err == nil
+}
+
+func appendAliasDeadlines(dst []aliasDeadline, m RefModel, deadline time.Time) []aliasDeadline {
+	for _, alias := range normalizeNotices(m.Aliases) {
+		if alias == m.Model {
+			continue
+		}
+		dst = append(dst, aliasDeadline{
+			key:      priceKey{provider: m.Provider, model: alias},
+			deadline: deadline,
+		})
+	}
+	return dst
 }
 
 // catalogServeSource validates the served catalog and renders its source

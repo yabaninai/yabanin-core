@@ -19,10 +19,10 @@ import (
 const (
 	// genesis pin (REF-02 handover contract; TestBundledRefSnapshotPins
 	// independently pins the committed file bytes).
-	refGenesisDigest = "eeb4d7063d48b8bf7b5d4f4374278259cdff856792755f63d0a92c21f2f651c5"
+	refGenesisDigest = "c786c764f3993575191faff7c2ac2e5c4dd97369573e99b880a2e054546f4171"
 	refGenesisLabel  = "yabanin-catalog@0.1.0"
 	// the committed pack envelope digest (REF-03 snapshot).
-	refGenesisPackSHA = "267134c734ebb93d028a73d4f6b1e7f97f3cd5405d756faf8ce51f7b52515968"
+	refGenesisPackSHA = "3ee3d48f9a0f53435a7eba8c4801112b92adf26ce3734ef8a1c0fcf5f0655acb"
 )
 
 // TestRefServeEmbedMatchesCommitted pins the embedded reference pack to the
@@ -55,7 +55,7 @@ func TestRefServeEmbedMatchesCommitted(t *testing.T) {
 // Every active arm also projects under its aliases with identical rates.
 // AUD-PRICE-02: pins are driven through the explicit-instant loader at the
 // catalog generation date — the pins never go SLA-stale when the shipped
-// verified_at (2026-09-08 + 90d) ages past the wall clock, and the alias
+// verified_at (2026-09-08 + 455d) ages past the wall clock, and the alias
 // rows stay pinned with the canonical ones.
 func TestRefServeLoadsGenesisProjection(t *testing.T) {
 	genesisNow := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)

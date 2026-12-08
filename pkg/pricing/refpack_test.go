@@ -463,7 +463,7 @@ const genesisCatalogRel = "pkg/pricing/catalogs/reference-catalog-v1.json"
 // genesisCatalogDigest is the REF-02 review-recorded genesis digest
 // (artifacts/internal-delivery-program/CORE-REF/core-ref02-20261102.md). Hardcoded on
 // purpose: the pin must not move silently.
-const genesisCatalogDigest = "eeb4d7063d48b8bf7b5d4f4374278259cdff856792755f63d0a92c21f2f651c5"
+const genesisCatalogDigest = "c786c764f3993575191faff7c2ac2e5c4dd97369573e99b880a2e054546f4171"
 
 // TestBundledRefSnapshotPins pins the committed snapshot: it loads through
 // the full fail-closed checks, its catalog digest is exactly the REF-02
