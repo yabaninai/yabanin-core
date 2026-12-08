@@ -342,6 +342,48 @@ DCO rows, RM/copy status rows, and untracked in-place drift - while a
 well-formed
 `approved=true` record is accepted (authenticity is human scope).
 
+## Image build inputs
+
+`scripts/quality/tests/test_release_image_inputs.py` guards two inputs of
+the published image. Each control reads its real source (`Dockerfile` for
+the shadow day, `.github/workflows/release.yml` for cosign) and keeps a
+known-red control against the source that preceded the fix, so
+reintroducing either defect fails.
+
+- `/etc/shadow`: `adduser` records the wall-clock build day as the
+  last-change day of the `yabanin` account, so a rebuild of one source on
+  another day produced a different layer. The runtime stage now derives that
+  day from `SOURCE_DATE_EPOCH` (integer days) and rewrites the file in
+  place, which keeps its Alpine mode and group. Only the third field of the
+  `yabanin` row changes: the locked `!` password field and every other row
+  stay byte-identical, and the build fails if the row is not locked. The
+  control validates the rewrite and guards against narrow, fixed source shapes,
+  then runs trusted equivalents against a sample Alpine shadow file across
+  floor-division boundaries and a zero epoch. It does not execute extracted
+  Dockerfile text. Each stage must declare `ARG SOURCE_DATE_EPOCH` before its
+  guard. The trusted guard checks that
+  a plain decimal value is accepted, while an empty, non-numeric or
+  zero-padded one fails with a message, because leading-zero or otherwise
+  non-canonical epoch padding can change the shell-arithmetic value or make
+  the arithmetic fail. The control always
+  runs under the host shell. When `busybox` is on the host `PATH`, the
+  trusted equivalents also run under a `PATH` holding only busybox applets, the
+  image's tool family. That binary is the host's, so its version can
+  differ from the image's. When `busybox` is absent that second run is
+  skipped and the suite reports one skip, so only the host shell result
+  is covered.
+- cosign: every job that runs a `cosign` subcommand first installs
+  `sigstore/cosign-installer` pinned to a full commit SHA in the same job.
+  `promote` installs it before the publish step, so a failed install stops
+  that matrix leg before its publish step. Other matrix legs may continue;
+  this does not guarantee that the overall job publishes nothing. The
+  control parses the actual workflow; an installer by tag, in another job or
+  placed after a `cosign` step does not count. It recognizes direct `docker
+  push` and `docker image push` commands; it is not a general shell interpreter.
+
+Neither control builds the image. Equal digests for two builds of one
+commit at different wall-clock times remain a release-time check.
+
 ## Retaining quickstart build receipts
 
 Use named local images built from the clean candidate with BuildKit provenance.
