@@ -6,14 +6,13 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// The payload-disclosure routes: the root grant issuance (the 201 body is a
-// bearer token) and the request detail read (the answer depends on the
-// caller's grant, role and visibility). Their handlers set no-store too, but
-// run last: a middleware denial answered without it could be served from a
-// cache to a later, legitimate read. The patterns are bound to the mounts by
-// TestPayloadDisclosureRoutesAreNeverStored.
+// Export streams and request-detail responses can contain protected payloads;
+// grant issuance returns a bearer token. Their handler headers run too late to
+// cover middleware refusals, so mark these matched routes before any response.
+// The export pattern is static and distinct from the {request_id} detail route.
 const (
 	payloadGrantRoute  = "/api/root/payload-grants"
+	requestExportRoute = "/api/organizations/{id}/requests/export"
 	requestDetailRoute = "/api/organizations/{id}/requests/{request_id}"
 )
 
@@ -26,7 +25,7 @@ func payloadDisclosureNoStore(router *chi.Mux) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch router.Find(chi.NewRouteContext(), r.Method, requestRoutePath(r)) {
-			case payloadGrantRoute, requestDetailRoute:
+			case payloadGrantRoute, requestExportRoute, requestDetailRoute:
 				w.Header().Set("Cache-Control", "no-store")
 			}
 			next.ServeHTTP(w, r)
