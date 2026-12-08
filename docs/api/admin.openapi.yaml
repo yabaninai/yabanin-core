@@ -3117,7 +3117,7 @@ paths:
         "403": { description: "CSRF token missing or wrong for the session" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks budgets.manage in it; the two are indistinguishable" }
         "409":
-          description: "A duplicate identity within the upload or a collision with a stored CSV identity in the selected scope. The response identifies the offending row by its bounded data-row number (one-based, excluding the header); no batch rows are stored"
+          description: "A duplicate identity within the upload or a collision with a stored CSV identity in the selected scope. Stored collisions are checked after validating the row against the current meter unit; a unit mismatch returns 400 even for a previously imported identity. The response identifies the offending row by its bounded data-row number (one-based, excluding the header); no batch rows are stored"
           content:
             application/json:
               schema:
@@ -3126,7 +3126,7 @@ paths:
                 properties:
                   error: { type: string }
                   row: { type: integer, minimum: 1, maximum: 1000 }
-        "500": { description: "Import failed for an unexpected or storage reason; details are not disclosed and no batch rows are stored" }
+        "500": { description: "Unexpected storage failure; details are not disclosed. If commit acknowledgement was lost, the outcome is unknown: either the entire batch was committed or none of it was. A partial batch is never committed. Reconcile the observations in the selected scope before retrying; a conflict alone does not confirm that the original payload was stored." }
         "501": { description: "The configured store does not support dimensional CSV import" }
   /api/admin/dimensions/observations:
     post:
