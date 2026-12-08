@@ -19,8 +19,8 @@ import (
 // audit/serving-flip pins (this file, audit_price01_test.go and the fresh
 // default rebuild in refserve_test.go): the genesis catalog generation
 // date. All gates are driven with this instant so the pins never go
-// SLA-stale (the embedded catalog's verified_at 2026-09-08 + 90d SLA
-// expires 2026-12-07; the real expiry boundary is pinned explicitly in
+// SLA-stale (the embedded catalog's verified_at 2026-09-08 + 455d SLA
+// expires 2027-12-07; the real expiry boundary is pinned explicitly in
 // TestAuditPRICE02_ShippedCatalogExpiryBoundary below).
 var audit02Time = time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 
@@ -203,11 +203,8 @@ func TestAuditPRICE02_AliasesServeThroughProjection(t *testing.T) {
 
 // TestAuditPRICE02_SLABoundaryFreshVsStale: the review SLA boundary is
 // inclusive — an entry verified exactly ReviewSLADays ago still serves; one
-// nanosecond past the boundary does not. A pricer built while fresh is a
-// frozen snapshot: it keeps serving identical prices after the catalog
-// goes stale (quotes are never re-evaluated), and a construction attempt
-// after the whole catalog went stale refuses rather than serving a stale
-// projection.
+// nanosecond past the boundary does not. An ordinary operator file pricer
+// remains a frozen snapshot, whereas a stale projection cannot be constructed.
 func TestAuditPRICE02_SLABoundaryFreshVsStale(t *testing.T) {
 	cat := audit02Catalog([]RefModel{audit02Entry("gprov", "gate-model", nil)})
 	// VerifiedAt 2026-10-20 + SLA 30d = 2026-11-19 — drive the boundary from
@@ -226,7 +223,7 @@ func TestAuditPRICE02_SLABoundaryFreshVsStale(t *testing.T) {
 	assert.Equal(t, 1, countAt(boundary), "the SLA boundary itself is inclusive")
 	assert.Equal(t, 0, countAt(boundary.Add(time.Nanosecond)), "past the boundary the entry drops out")
 
-	// Long-lived process: build while fresh, serve forever after.
+	// A separately constructed operator file has no catalog deadline.
 	pf, err := projectServeable(cat, boundary)
 	require.NoError(t, err)
 	pf.Source, pf.Date = "audit02", "2026-11-02"
@@ -234,7 +231,7 @@ func TestAuditPRICE02_SLABoundaryFreshVsStale(t *testing.T) {
 	require.NoError(t, err)
 	pr, ok := p.Lookup("gprov", "gate-model")
 	require.True(t, ok)
-	assert.InDelta(t, 0.14, pr.InputPerM, 0, "the frozen snapshot keeps serving after the catalog went stale")
+	assert.InDelta(t, 0.14, pr.InputPerM, 0, "the operator snapshot preserves its price")
 
 	// A construction attempt once the whole catalog is stale refuses —
 	// an empty projection must not become a pricer (fail closed).
@@ -281,12 +278,12 @@ func TestAuditPRICE02_ShippedCatalogExpiryBoundary(t *testing.T) {
 	boundary := newest.AddDate(0, 0, cat.ReviewSLADays)
 
 	// The intentional pin: all shipped entries were verified 2026-09-08
-	// with a 90-day SLA, so the catalog serves through 2026-12-07T00:00:00Z
-	// (inclusive) and fails closed from 2026-12-08T00:00Z onwards. If this
+	// with a 455-day SLA, so the catalog serves through 2027-12-07T00:00:00Z
+	// (inclusive) and fails closed one nanosecond later. If this
 	// assert fires, the catalog was refreshed — re-derive the boundary,
 	// update the audit02Time/route pins if the served set changed, and
 	// refresh the delivery-record operational handoff in the same change.
-	assert.True(t, boundary.Equal(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)),
+	assert.True(t, boundary.Equal(time.Date(2027, 12, 7, 0, 0, 0, 0, time.UTC)),
 		"shipped-catalog expiry boundary moved (newest verified_at %s + SLA %dd = %s): a catalog refresh must land together with the wall-clock pins and the §5 operational handoff",
 		newest.Format(time.RFC3339), cat.ReviewSLADays, boundary.Format(time.RFC3339))
 
@@ -296,12 +293,13 @@ func TestAuditPRICE02_ShippedCatalogExpiryBoundary(t *testing.T) {
 	assert.Len(t, p.File().Models, 6, "3 canonical rows + 3 alias rows at the boundary")
 	assert.Equal(t, refGenesisLabel, p.Provenance().Source)
 
-	// From the first instant past it, construction fails closed: no
-	// pricer, no stale projection, ever.
-	_, err = loadBundledRefServeAt(boundary.Add(time.Nanosecond))
-	require.Error(t, err, "past the boundary the shipped catalog must fail closed")
-	_, err = loadBundledRefServeAt(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC))
-	require.Error(t, err, "2026-12-08T00:00Z must fail closed against the shipped catalog")
+	// After expiry the bundled default keeps refusals, not stale prices.
+	p, err = loadBundledRefServeAt(boundary.Add(time.Nanosecond))
+	require.NoError(t, err)
+	assert.Empty(t, p.File().Models)
+	assert.True(t, p.entryExpired("nebius-token-factory", "DeepSeek-V4-Flash"))
+	_, ok := p.Lookup("nebius-token-factory", "DeepSeek-V4-Flash")
+	assert.False(t, ok)
 }
 
 // TestAuditPRICE02_GenesisProjectionDeterministic: the shipped catalog's

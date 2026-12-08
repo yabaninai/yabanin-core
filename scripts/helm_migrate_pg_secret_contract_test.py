@@ -11,8 +11,7 @@ P2 naming an operator-managed Secret (secrets.migration.existingSecret, with an
 P3 a key the chart-rendered Secret lacks, a malformed name or key (including
     the "." and ".."-prefixed keys Kubernetes refuses), and non-string values
     fail the render naming the offending value; the template guards also hold
-    in a schema-free copy of the chart (Core CI's Helm v3.15.0 has no
-    --skip-schema-validation flag).
+    in a schema-free copy of the chart, independently of schema validation.
 Controls: the pre-fix shape and each broken reference, placement or byte of a
    clean render must fail the intended assertion for its reason.
 
@@ -55,8 +54,7 @@ YAML_AMBIGUOUS = ("123", "null", "true", "0123")
 @contextlib.contextmanager
 def schema_free_chart():
     """A disposable copy of the chart without values.schema.json, for renders
-    that must meet only the template guards. Helm applies no value schema to it
-    on any version; Core CI's v3.15.0 has no --skip-schema-validation flag."""
+    that must meet only the template guards. Helm applies no value schema to it."""
     with tempfile.TemporaryDirectory() as directory:
         chart = Path(directory) / CHART.name
         shutil.copytree(CHART, chart)

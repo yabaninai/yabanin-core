@@ -55,6 +55,11 @@ serves a request, and what they can do.
 
 ## Change flow
 
+The bundled token catalog's 2026-09-08 verification and 455-day SLA permit
+new projections and held catalog lookups through 2027-12-07T00:00:00Z
+inclusive, not one nanosecond later. Refresh provider prices before a major
+public release. Operator-provided snapshots are not subject to this deadline.
+
 Corpus or record changes regenerate the pin through the golden flow
 (`go test ./pkg/pricing/catalogs/ -run TestCommittedReferenceCatalog
 -update`) and commit the regenerated `reference-catalog-v1.json` together

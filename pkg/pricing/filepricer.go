@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // FileProvenance is the provenance of a loaded price file: which source,
@@ -20,6 +21,11 @@ type FileProvenance struct {
 	ModelCnt int    `json:"model_count"`
 }
 
+type priceKey struct {
+	provider string
+	model    string
+}
+
 // FilePricer is a Pricer backed by a validated PriceFile snapshot. It is
 // immutable once built: Lookup never touches the network or disk, which is
 // what makes the provenance honest (the prices a report cites are exactly
@@ -27,10 +33,14 @@ type FileProvenance struct {
 type FilePricer struct {
 	file       PriceFile
 	provenance FileProvenance
-	byKey      map[string]Price
+	byKey      map[priceKey]Price
 	// catalog cites the served reference catalog (CORE-REF-04); nil for
 	// legacy snapshot-backed pricers.
-	catalog *RefCatalogInfo
+	catalog            *RefCatalogInfo
+	entryDeadlines     map[priceKey]time.Time
+	expiredKeys        map[priceKey]struct{}
+	catalogUnavailable bool
+	now                func() time.Time
 }
 
 // NewFilePricer builds a FilePricer from a validated price file and the SHA256
@@ -40,9 +50,9 @@ func NewFilePricer(pf PriceFile, sha256 string) (*FilePricer, error) {
 	if err := ValidatePriceFile(pf); err != nil {
 		return nil, err
 	}
-	byKey := make(map[string]Price, len(pf.Models))
+	byKey := make(map[priceKey]Price, len(pf.Models))
 	for _, m := range pf.Models {
-		byKey[m.Provider+":"+m.Model] = m.ToPrice()
+		byKey[priceKey{provider: m.Provider, model: m.Model}] = m.ToPrice()
 	}
 	return &FilePricer{
 		file: pf,
@@ -59,10 +69,32 @@ func NewFilePricer(pf PriceFile, sha256 string) (*FilePricer, error) {
 }
 
 // Lookup implements Pricer. Returns false when the model is unknown to this
-// snapshot (the caller treats that as "unknown", not "free").
+// snapshot or the entry's catalog review deadline has passed (unknown, not free).
 func (p *FilePricer) Lookup(provider, model string) (Price, bool) {
-	pr, ok := p.byKey[provider+":"+model]
+	if p.catalogUnavailable || p.entryExpired(provider, model) {
+		return Price{}, false
+	}
+	pr, ok := p.byKey[priceKey{provider: provider, model: model}]
 	return pr, ok
+}
+
+func (p *FilePricer) currentTime() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+func (p *FilePricer) entryExpired(provider, model string) bool {
+	if p == nil {
+		return false
+	}
+	k := priceKey{provider: provider, model: model}
+	if _, stale := p.expiredKeys[k]; stale {
+		return true
+	}
+	deadline, ok := p.entryDeadlines[k]
+	return ok && p.currentTime().After(deadline)
 }
 
 // Provenance returns the snapshot's provenance for embedding in reports.
@@ -172,7 +204,9 @@ var (
 
 // DefaultFilePricer returns the current file-backed pricer, initializing it
 // to the reference-catalog projection on first use (CORE-REF-04 serving
-// flip). LoadBundled is a compatibility alias for this primary-only projection.
+// flip). Held and cold-loaded projections refuse formerly projectable entries
+// after review expiry, even when no prices remain. A load failure retains only
+// the independently maintained historical fallback. LoadBundled is an alias.
 func DefaultFilePricer() *FilePricer {
 	defaultFilePricerMu.RLock()
 	p := defaultFilePricer
@@ -183,9 +217,8 @@ func DefaultFilePricer() *FilePricer {
 	defaultFilePricerOnce.Do(func() {
 		b, err := LoadBundledRefServe()
 		if err != nil {
-			// The reference pack is compiled into the binary; failure here is
-			// a build corruption. Surface it loudly via a sentinel pricer.
-			b = &FilePricer{}
+			// Refuse catalog prices; explicitly maintained historical fallback remains available.
+			b = &FilePricer{catalogUnavailable: true}
 		}
 		defaultFilePricerMu.Lock()
 		defaultFilePricer = b

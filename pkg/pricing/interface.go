@@ -63,6 +63,19 @@ func SetDefaultPricer(p Pricer) {
 
 type staticPricer struct{}
 
+func fileCatalogExpiredFor(file *FilePricer, provider, model string) bool {
+	if file == nil {
+		return false
+	}
+	if file.entryExpired(provider, model) {
+		return true
+	}
+	if c := CanonicalProvider(provider); c != provider {
+		return file.entryExpired(c, model)
+	}
+	return false
+}
+
 func (staticPricer) Lookup(provider, model string) (Price, bool) {
 	if file := DefaultFilePricer(); file != nil {
 		if p, ok := file.Lookup(provider, model); ok {
@@ -72,6 +85,9 @@ func (staticPricer) Lookup(provider, model string) (Price, bool) {
 			if p, ok := file.Lookup(c, model); ok {
 				return p, true
 			}
+		}
+		if fileCatalogExpiredFor(file, provider, model) {
+			return Price{}, false
 		}
 	}
 	return lookupHistoricalPrimary(provider, model)
@@ -104,13 +120,20 @@ func StaticPricer() Pricer {
 // canonical provider alias only after the exact name misses. Unknown prices
 // return false unless an explicitly maintained historical primary rate exists.
 func DefaultLookup(provider, model string) (Price, bool) {
-	if p, ok := loadDefaultPricer().Lookup(provider, model); ok {
+	pricer := loadDefaultPricer()
+	if _, ok := pricer.(staticPricer); ok {
+		return pricer.Lookup(provider, model)
+	}
+	if p, ok := pricer.Lookup(provider, model); ok {
 		return p, true
 	}
 	if c := CanonicalProvider(provider); c != provider {
-		if p, ok := loadDefaultPricer().Lookup(c, model); ok {
+		if p, ok := pricer.Lookup(c, model); ok {
 			return p, true
 		}
+	}
+	if file, ok := pricer.(*FilePricer); ok && fileCatalogExpiredFor(file, provider, model) {
+		return Price{}, false
 	}
 	// Preserve only previously available independently sourced historical rates.
 	return lookupHistoricalPrimary(provider, model)
