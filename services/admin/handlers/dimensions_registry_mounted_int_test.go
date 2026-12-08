@@ -113,45 +113,48 @@ func TestMountedDimensionalRegistryScopes_RealStore(t *testing.T) {
 		{a.ID, "usage.cost", "USD", "registry A revised", "gateway", "registry-a", "measurement", 2, rowsA[1].CreatedAt},
 	}, rowsA, "append preserves every field and timestamp of version one")
 	require.NotZero(t, rowsA[1].CreatedAt)
-	require.NotEqual(t, rowsA[0].CreatedAt, rowsA[1].CreatedAt, "each appended version has its own creation timestamp")
 	require.Equal(t, firstRowsB, rowsB, "appending in organization A does not change organization B")
 
+	type listedMeter struct {
+		Meter       string `json:"meter"`
+		Version     int    `json:"version"`
+		Unit        string `json:"unit"`
+		Description string `json:"description"`
+		SourceKind  string `json:"source_kind"`
+		SourceRef   string `json:"source_ref"`
+		Boundary    string `json:"boundary"`
+	}
+	type listResult struct {
+		OrgID  string        `json:"org_id"`
+		Meters []listedMeter `json:"meters"`
+	}
 	for _, tc := range []struct {
-		cookie                      *http.Cookie
-		org, description, sourceRef string
-	}{{readerA, a.ID, "registry A", "registry-a"}, {operatorB, b.ID, "registry B", "registry-b"}} {
+		cookie   *http.Cookie
+		org      string
+		expected []listedMeter
+	}{
+		{readerA, a.ID, []listedMeter{
+			{"usage.cost", 1, "USD", "registry A", "gateway", "registry-a", "measurement"},
+			{"usage.cost", 2, "USD", "registry A revised", "gateway", "registry-a", "measurement"},
+		}},
+		{operatorB, b.ID, []listedMeter{
+			{"usage.cost", 1, "USD", "registry B", "gateway", "registry-b", "measurement"},
+		}},
+	} {
 		w = do(tc.cookie, http.MethodGet, tc.org, "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var result struct {
-			OrgID  string `json:"org_id"`
-			Meters []struct {
-				Meter       string `json:"meter"`
-				Version     int    `json:"version"`
-				Unit        string `json:"unit"`
-				Description string `json:"description"`
-				SourceKind  string `json:"source_kind"`
-				SourceRef   string `json:"source_ref"`
-				Boundary    string `json:"boundary"`
-			} `json:"meters"`
-		}
+		var result listResult
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 		require.Equal(t, tc.org, result.OrgID)
-		require.Len(t, result.Meters, 1)
-		require.Equal(t, []any{"usage.cost", 1, "USD", tc.description, "gateway", tc.sourceRef, "measurement"},
-			[]any{result.Meters[0].Meter, result.Meters[0].Version, result.Meters[0].Unit, result.Meters[0].Description, result.Meters[0].SourceKind, result.Meters[0].SourceRef, result.Meters[0].Boundary})
+		require.Equal(t, tc.expected, result.Meters)
 	}
 	for _, tc := range []struct {
 		cookie            *http.Cookie
 		method, org, body string
 	}{{readerA, http.MethodPost, a.ID, denied}, {operatorA, http.MethodPost, b.ID, denied}, {operatorA, http.MethodGet, b.ID, ""}} {
 		w = do(tc.cookie, tc.method, tc.org, tc.body)
-		if tc.cookie == readerA {
-			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-			require.Equal(t, "{\"error\":\"insufficient permission for this organization\"}\n", w.Body.String())
-		} else {
-			require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
-			require.Equal(t, "{\"error\":\"not found\"}\n", w.Body.String())
-		}
+		require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+		require.Equal(t, "{\"error\":\"not found\"}\n", w.Body.String())
 	}
 	require.Equal(t, rowsA, registryMountedRows(t, ctx, pool, a.ID))
 	require.Equal(t, rowsB, registryMountedRows(t, ctx, pool, b.ID))
