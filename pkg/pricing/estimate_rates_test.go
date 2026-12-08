@@ -37,24 +37,39 @@ func assertEstimateUnitUnknown(t *testing.T, unit string) {
 	}
 }
 
-func TestEstimateCalculationBoundaries(t *testing.T) {
+func TestEstimateCalculationZeroQuantity(t *testing.T) {
 	zero, err := CalculateEstimate("image", 0)
 	if err != nil || zero.USDNano != 0 || zero.Quantity != 0 {
 		t.Fatalf("zero quantity = %+v, %v; want an explicit zero", zero, err)
 	}
+}
+
+func TestEstimateCalculationMaximumImageQuantity(t *testing.T) {
 	maxImageQuantity, err := CalculateEstimate("image", 192368973228)
 	if err != nil || maxImageQuantity.Currency != "USD" || maxImageQuantity.USDNano != 9223372036846834368 {
 		t.Fatalf("maximum image estimate = %+v, %v; want 9223372036846834368 USD nanodollars", maxImageQuantity, err)
 	}
+}
+
+func TestEstimateCalculationImageOverflowBoundary(t *testing.T) {
 	if _, err := CalculateEstimate("image", 192368973229); !errors.Is(err, ErrEstimateOverflow) {
 		t.Fatalf("next image quantity error = %v; want ErrEstimateOverflow", err)
 	}
+}
+
+func TestEstimateCalculationRejectsNegativeQuantity(t *testing.T) {
 	if _, err := CalculateEstimate("image", -1); !errors.Is(err, ErrInvalidEstimateQuantity) {
 		t.Fatalf("negative quantity error = %v", err)
 	}
+}
+
+func TestEstimateCalculationRejectsUnknownUnit(t *testing.T) {
 	if _, err := CalculateEstimate("unknown", 1); !errors.Is(err, ErrUnknownEstimateUnit) {
 		t.Fatalf("unknown unit error = %v", err)
 	}
+}
+
+func TestEstimateCalculationMaxInt64Overflow(t *testing.T) {
 	if _, err := CalculateEstimate("image", math.MaxInt64); !errors.Is(err, ErrEstimateOverflow) {
 		t.Fatalf("overflow error = %v", err)
 	}
