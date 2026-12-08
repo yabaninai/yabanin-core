@@ -120,9 +120,13 @@ func verifyMountedPeer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ma
 	if err != nil || db != "yabanin" || user != "postgres" || session != user || addr != "127.0.0.1" || actualMarker != marker || !scram {
 		t.Fatal("private peer identity check failed")
 	}
-	if version < 160000 || version >= 170000 || objects != 0 {
+	if !mountedPeerPG16(version) || objects != 0 {
 		t.Fatal("private peer identity or empty database check failed")
 	}
+}
+
+func mountedPeerPG16(version int) bool {
+	return version >= 160000 && version < 170000
 }
 
 func TestMountedPeerInputsRejectUnsafeInputs(t *testing.T) {
