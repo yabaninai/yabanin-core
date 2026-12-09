@@ -57,8 +57,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOFLAGS= GOWORK=off go build \
 # epoch). busybox touch -d @N parses the seconds-since-epoch form exactly.
 ARG SOURCE_DATE_EPOCH
 RUN case "${SOURCE_DATE_EPOCH:-}" in \
-        ''|*[!0-9]*) \
-            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
+        ''|*[!0-9]*|0[0-9]*) \
+            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp with no leading zero (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
             exit 1 ;; \
         esac
 # The payload ships as a tar installed by the final stage: a plain `COPY`
@@ -89,10 +89,12 @@ ARG APK_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 # fail the build instead of silently leaving wall-clock bytes in the OCI
 # layers. Always build with `--build-arg SOURCE_DATE_EPOCH=<integer>` (commit
 # time per plans/internal-delivery-program-2026-10-31/REPRODUCIBLE-BUILDS.md §2).
+# A leading zero is rejected too: the shell arithmetic below reads it as
+# octal, so the derived day would not be the one the decimal value names.
 ARG SOURCE_DATE_EPOCH
 RUN case "${SOURCE_DATE_EPOCH:-}" in \
-        ''|*[!0-9]*) \
-            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
+        ''|*[!0-9]*|0[0-9]*) \
+            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp with no leading zero (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
             exit 1 ;; \
         esac
 
@@ -135,8 +137,20 @@ RUN apk add --no-cache --logfile=no \
         -o -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o \
         -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
+# adduser records the wall-clock build day in the yabanin row of /etc/shadow,
+# so a rebuild on another day diverges. Derive that day from SOURCE_DATE_EPOCH;
+# only field 3 of that row changes (the locked `!` password stays). The
+# rewrite goes through cat in place to keep the file's Alpine mode and group.
+# Creating and removing the scratch file bumps /tmp to the wall clock, so the
+# mtime pass re-pins /tmp along with /etc and /home.
 RUN addgroup -S yabanin && adduser -S yabanin -G yabanin \
-    && find /etc /home \( -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o \
+    && awk -F: -v day="$((SOURCE_DATE_EPOCH / 86400))" \
+        'BEGIN { OFS = ":" } $1 == "yabanin" { $3 = day } { print }' \
+        /etc/shadow > /tmp/shadow.normalized \
+    && grep -q '^yabanin:!' /tmp/shadow.normalized \
+    && cat /tmp/shadow.normalized > /etc/shadow \
+    && rm /tmp/shadow.normalized \
+    && find /etc /home /tmp \( -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o \
         -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 WORKDIR /app

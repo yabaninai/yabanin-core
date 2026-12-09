@@ -443,6 +443,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Every cosign invocation in this job depends on this install, so it
+      # runs before the publish step: a failed install aborts while nothing
+      # is pushed, instead of leaving a published but unsigned image.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
       - name: Publish, then assert the published digest
         shell: bash
         run: |
