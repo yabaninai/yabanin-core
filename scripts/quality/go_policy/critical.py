@@ -126,19 +126,7 @@ def fuzz(root, package, functions, tags, out, deadline, override=None,
     profile = out / 'fuzz-seeds.cover'
     checked(go_args(tags) + ['-run=^(' + '|'.join(names) + ')$', '-coverprofile=' + str(profile),
                             './' + package], root, out / 'fuzz-seeds.log', deadline)
-    demand = seed_functions(functions)
-    try:
-        results.seed_coverage(profile, demand)
-    except ValueError as failure:
-        if override is None:
-            raise
-        record = preview2_seed_override_record(override, package, profile, demand,
-                                               str(failure))
-        source.write(out / 'fuzz-seed-override.json', record)
-        print('Critical Go seed-block override (Preview2, base ' + override['base'] + '): '
-              + package + ': ' + str(record['failing_functions']) + '/'
-              + str(record['seed_selected']) + ' seed-selected functions with '
-              + str(record['uncovered_blocks']) + ' uncovered blocks deferred to Preview3')
+    verify_seed_replay(profile, seed_functions(functions), package, out, override)
     executions = {}
     for index, name in enumerate(names):
         seconds = max(1, int((remaining(deadline) - 10) / (len(names) - index)))
@@ -177,6 +165,25 @@ def fuzz(root, package, functions, tags, out, deadline, override=None,
                 root, retry_log, deadline)
         executions[name] = results.fuzz_executions(retry_log)
     return executions
+
+
+def verify_seed_replay(profile, demand, package, out, override):
+    failures = results.seed_coverage_report(profile, demand)
+    if not failures:
+        return
+    failure = results.seed_coverage_error(failures[0])
+    if override is None:
+        evidence = out / 'fuzz-seed-gaps.json'
+        source.write(evidence, {'package': package, 'seed_selected': len(demand),
+                                'failing_functions': len(failures), 'functions': failures})
+        raise ValueError(f'{failure}; {len(failures)}/{len(demand)} functions '
+                         f'failed seed coverage; evidence: {evidence}')
+    record = preview2_seed_override_record(override, package, failures, len(demand), failure)
+    source.write(out / 'fuzz-seed-override.json', record)
+    print('Critical Go seed-block override (Preview2, base ' + override['base'] + '): '
+          + package + ': ' + str(record['failing_functions']) + '/'
+          + str(record['seed_selected']) + ' seed-selected functions with '
+          + str(record['uncovered_blocks']) + ' uncovered blocks deferred to Preview3')
 
 
 def mutation(root, package, functions, tags, out, deadline, gremlins):
@@ -234,12 +241,11 @@ def seed_override_binding(base):
     return {'base': base, 'activations': []}
 
 
-def preview2_seed_override_record(override, package, profile, demand, failure):
+def preview2_seed_override_record(override, package, failing, selected, failure):
     """Machine-readable evidence for one relaxed seed-block check."""
-    failing = results.seed_coverage_report(profile, demand)
     record = {'override': 'preview2-seed-block', 'base': override['base'],
               'package': package, 'default_verdict': failure,
-              'seed_selected': len(demand), 'failing_functions': len(failing),
+              'seed_selected': selected, 'failing_functions': len(failing),
               'uncovered_blocks': sum(fn['uncovered_blocks'] for fn in failing),
               'functions': failing,
               'deferred': 'Preview3 acceptance redesign; this handling is temporary'}

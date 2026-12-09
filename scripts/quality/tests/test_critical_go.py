@@ -486,6 +486,26 @@ class SeedBlockOverrideControls(unittest.TestCase):
         self.assertIn('Fuzz seeds do not cover every changed-function block',
                       str(caught.exception))
 
+    def test_strict_failure_reports_all_seed_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            profile = out / 'fuzz-seeds.cover'
+            profile.write_text('mode: set\n' + '\n'.join(self.profile_rows()) + '\n')
+            covered = dict(TARGET, name='Covered', start=12, end=13)
+            missing = dict(TARGET, name='Missing', start=20, end=21)
+            with self.assertRaisesRegex(ValueError, '2/3 functions failed seed coverage'):
+                critical.verify_seed_replay(profile, [TARGET, covered, missing], 'pkg/auth', out, None)
+            evidence = json.loads((out / 'fuzz-seed-gaps.json').read_text())
+            self.assertEqual(evidence['seed_selected'], 3)
+            self.assertEqual(evidence['failing_functions'], 2)
+            self.assertEqual(evidence['functions'], [
+                {'file': TARGET['file'], 'function': TARGET['name'],
+                 'uncovered_blocks': 1, 'blocks': ['15.1,16.2']},
+                {'file': TARGET['file'], 'function': 'Missing',
+                 'uncovered_blocks': 0, 'blocks': [], 'profile_rows': 0},
+            ])
+            self.assertFalse((out / 'fuzz-seed-override.json').exists())
+
     def test_unrelated_fuzz_failure_stays_red_under_override(self):
         override = {'base': '4e98', 'activations': []}
         with self.assertRaises(ValueError) as caught:
