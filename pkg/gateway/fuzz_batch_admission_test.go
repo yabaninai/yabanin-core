@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/reireirei/yabanin/pkg/batchstore"
+	"github.com/reireirei/yabanin/pkg/router"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,6 +72,46 @@ func FuzzBatchLineRecorder(f *testing.F) {
 		require.Equal(t, "batch-line", rec.Header().Get("X-Test"))
 		require.True(t, bytes.Equal(payload, rec.body.Bytes()), "Flush changed the recorded response body")
 	})
+}
+
+func FuzzBatchLineRunnerCancellation(f *testing.F) {
+	f.Add("hello", true)
+	f.Add("hello", false)
+	f.Fuzz(func(t *testing.T, content string, cancelled bool) {
+		gw, hits, _ := newAdmissionMatrixGateway(t)
+		gw.fair = router.NewFairAdmission(router.FairAdmissionConfig{Capacity: 1})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		batch := &batchstore.Batch{OrgID: "org-batch"}
+		if cancelled {
+			batch.ID, batch.APIKeyID = "batch_cancelled", "key-batch"
+			cancel()
+		}
+		line := batchstore.Line{RequestID: "req_batch_line", RequestBody: fuzzBatchChatBody(t, content)}
+		result := gw.batchLineRunner(ctx, batch, line)
+		if cancelled {
+			require.Equal(t, http.StatusInternalServerError, result.Status)
+			require.EqualError(t, result.Err, "chat pipeline produced no response")
+			require.Empty(t, result.Body)
+			require.Zero(t, hits.Load(), "a cancelled line must not reach the provider")
+			return
+		}
+		require.NoError(t, result.Err)
+		require.Equal(t, http.StatusOK, result.Status, string(result.Body))
+		require.Contains(t, string(result.Body), `"id":"cmpl"`)
+		require.Equal(t, int64(1), hits.Load())
+	})
+}
+
+func fuzzBatchChatBody(t *testing.T, content string) []byte {
+	t.Helper()
+	content = content[:min(len(content), 256)]
+	body, err := json.Marshal(map[string]any{
+		"model":    "m",
+		"messages": []map[string]string{{"role": "user", "content": content}},
+	})
+	require.NoError(t, err)
+	return body
 }
 
 func FuzzBatchObjectResponse(f *testing.F) {
