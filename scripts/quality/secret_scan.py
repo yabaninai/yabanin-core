@@ -13,6 +13,7 @@ ADR documents this choice). Scanner error != pass: any internal error exits
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import os
 import json
@@ -38,7 +39,7 @@ PATTERNS = [
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"), "Google API key"),
 ]
 # Deliberately allowlisted paths (fixtures/docs that TEACH the patterns).
-ALLOW_SUFFIXES = ("secret_scan.py",)
+ALLOW_EXACT_PATHS = ("scripts/quality/secret_scan.py",)
 ALLOW_PATH_PARTS = (
     "/.opencode/skills/",
     "/docs/strategy/qa/",
@@ -56,37 +57,79 @@ def shannon(s: str) -> float:
 
 
 def load_exceptions():
-    """Minimal YAML subset: entries of
-        - id: <rule-id>
-          path: <substring>
-          reason: ...
-          owner: ...
-          expires: YYYY-MM-DD
-    """
-    import datetime
-    out = []
+    """Load and validate the secret-scanner portion of the exception file."""
     if not EXCEPTIONS.exists():
         return [], []
+    entries = _parse_exceptions(EXCEPTIONS.read_text().splitlines())
+    entries = [entry for entry in entries
+               if entry.get("scanner", "") in ("", "secret_scan", "gitleaks")]
+    _validate_exceptions(entries)
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    live = [entry for entry in entries if entry["_expiry_date"] >= today]
+    expired = [entry for entry in entries if entry["_expiry_date"] < today]
+    return live, expired
+
+
+def _parse_exceptions(lines):
+    entries = []
     cur = None
-    for line in EXCEPTIONS.read_text().splitlines():
+    for line in lines:
         s = line.strip()
-        if s.startswith("- id:"):
+        if s == "-" or s.startswith("- "):
             if cur:
-                out.append(cur)
-            cur = {"id": s.split(":", 1)[1].strip()}
+                entries.append(cur)
+            cur = {}
+            s = s[1:].strip()
+            if ":" in s:
+                key, value = s.split(":", 1)
+                cur[key.strip()] = _unquote(value.strip())
         elif cur is not None and ":" in s and not s.startswith("#"):
             k, v = s.split(":", 1)
-            cur[k.strip()] = v.strip()
+            cur[k.strip()] = _unquote(v.strip())
     if cur:
-        out.append(cur)
-    # The YAML file is shared by independent scanners. Exceptions that name
-    # another scanner must not be interpreted as secret rules.
-    out = [entry for entry in out
-           if entry.get("scanner", "") in ("", "secret_scan", "gitleaks")]
-    today = datetime.date.today().isoformat()
-    live = [e for e in out if e.get("expires", "") >= today]
-    expired = [e for e in out if e.get("expires", "") < today]
-    return live, expired
+        entries.append(cur)
+    return entries
+
+
+def _validate_exceptions(entries):
+    for entry in entries:
+        if not entry.get("id", "").strip() or not entry.get("path", "").strip():
+            raise ValueError("secret-scan exception requires non-empty id and path")
+        raw = entry.get("expires", "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            raise ValueError(f"invalid secret-scan exception expiry: {raw!r}")
+        try:
+            entry["_expiry_date"] = datetime.date.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError(f"invalid secret-scan exception expiry: {raw!r}") from exc
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _normalized_path(path: str) -> str:
+    return path.replace("\\", "/").removeprefix("./")
+
+
+def _allowlisted_path(path: str) -> bool:
+    normalized = _normalized_path(path)
+    return (normalized in ALLOW_EXACT_PATHS or
+            any(part in "/" + normalized for part in ALLOW_PATH_PARTS))
+
+
+def _scan_added_line(path: str, line: str, lineno: int):
+    findings = scan_text(path, line, only_added_lines=False)
+    for finding in findings:
+        finding["line"] = lineno
+    return findings
+
+
+def _exception_matches(exception, finding) -> bool:
+    return (exception["id"] == finding["rule"] and
+            _normalized_path(exception["path"]) == _normalized_path(finding["path"]))
 
 
 def reviewed_fixture(path: str, content: bytes) -> bool:
@@ -101,9 +144,7 @@ def reviewed_fixture(path: str, content: bytes) -> bool:
 
 def scan_text(path: str, text: str, only_added_lines=False):
     findings = []
-    if any(part in "/" + path for part in ALLOW_PATH_PARTS):
-        return findings
-    if any(path.endswith(suf) for suf in ALLOW_SUFFIXES):
+    if _allowlisted_path(path):
         return findings
     for lineno, line in enumerate(text.splitlines(), 1):
         if only_added_lines and not line.startswith("+"):
@@ -122,53 +163,54 @@ def scan_text(path: str, text: str, only_added_lines=False):
     return findings
 
 
-def diff_mode(base=None):
-    """Scan additions in the working tree (staged+unstaged vs HEAD) plus
-    untracked files."""
+def _handle_patch_line(line, current_file, lineno, reviewed):
     findings = []
-    revision = "HEAD"
-    if base:
-        revision = subprocess.check_output(
-            ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"],
-            cwd=ROOT, text=True).strip()
+    if line.startswith("+++ b/"):
+        current_file = line[6:]
+        _mark_reviewed(current_file, reviewed)
+    elif _is_hunk_line(line, current_file):
+        match = re.search(r"\+(\d+)", line)
+        lineno = int(match.group(1)) if match else 0
+    elif _is_added_patch_line(line, current_file):
+        if current_file not in reviewed:
+            findings = _scan_added_line(current_file, line[1:], lineno)
+        lineno += 1
+    return findings, current_file, lineno
+
+
+def _mark_reviewed(path, reviewed):
+    file = ROOT / path
+    if file.is_file() and not file.is_symlink() and reviewed_fixture(path, file.read_bytes()):
+        reviewed.add(path)
+
+
+def _is_hunk_line(line, current_file):
+    return line.startswith("@@") and bool(current_file)
+
+
+def _is_added_patch_line(line, current_file):
+    return line.startswith("+") and not line.startswith("+++") and bool(current_file)
+
+
+def _scan_patch(diff):
+    findings = []
     reviewed = set()
-    try:
-        diff = subprocess.run(
-            ["git", "diff", revision, "--no-color", "-U0"],
-            cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    except subprocess.CalledProcessError as exc:
-        print(f"scanner error: git diff failed: {exc}", file=sys.stderr)
-        sys.exit(2)
     current_file = None
     lineno = 0
     for line in diff.splitlines():
-        if line.startswith("+++ b/"):
-            current_file = line[6:]
-            path = ROOT / current_file
-            if path.is_file() and not path.is_symlink() and reviewed_fixture(current_file, path.read_bytes()):
-                reviewed.add(current_file)
-        elif line.startswith("@@") and current_file:
-            m = re.search(r"\+(\d+)", line)
-            lineno = int(m.group(1)) if m else 0
-        elif line.startswith("+") and not line.startswith("+++") and current_file:
-            if current_file in reviewed:
-                lineno += 1
-                continue
-            for rid, rx, name in PATTERNS:
-                m = rx.search(line[1:])
-                if m:
-                    token = m.group(0)
-                    if rid == "nebius-token" and shannon(token) < 3.5:
-                        continue
-                    findings.append({"rule": rid, "name": name,
-                                     "path": current_file, "line": lineno})
-            lineno += 1
-    # Untracked files: whole file is an addition.
+        added, current_file, lineno = _handle_patch_line(
+            line, current_file, lineno, reviewed)
+        findings.extend(added)
+    return findings, reviewed
+
+
+def _scan_untracked(reviewed):
+    findings = []
     untracked = subprocess.run(
         ["git", "ls-files", "--others", "--exclude-standard"],
         cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
     for path in untracked:
-        if any(part in "/" + path for part in ALLOW_PATH_PARTS):
+        if _allowlisted_path(path):
             continue
         try:
             file = ROOT / path
@@ -177,6 +219,26 @@ def diff_mode(base=None):
             continue
         if file.is_symlink() or not reviewed_fixture(path, file.read_bytes()):
             findings.extend(scan_text(path, text))
+    return findings
+
+
+def diff_mode(base=None):
+    """Scan additions in the working tree (staged+unstaged vs HEAD) plus
+    untracked files."""
+    revision = "HEAD"
+    if base:
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"],
+            cwd=ROOT, text=True).strip()
+    try:
+        diff = subprocess.run(
+            ["git", "diff", revision, "--no-color", "-U0"],
+            cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    except subprocess.CalledProcessError as exc:
+        print(f"scanner error: git diff failed: {exc}", file=sys.stderr)
+        sys.exit(2)
+    findings, reviewed = _scan_patch(diff)
+    findings.extend(_scan_untracked(reviewed))
     return findings
 
 
@@ -223,6 +285,26 @@ def redacted(findings):
     return [f"  {f['rule']}: {f['path']}:{f['line']} ({f['name']})" for f in findings]
 
 
+def _findings_for_mode(args):
+    if args.mode == "range":
+        if not args.base:
+            raise ValueError("range mode requires --base")
+        head = args.head or "HEAD"
+        commits = subprocess.run(
+            ["git", "rev-list", "--reverse", f"{args.base}..{head}"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+        return scan_commits(commits)
+    if args.mode == "diff":
+        return diff_mode(args.base or os.environ.get("QUALITY_BASE"))
+    return history_mode()
+
+
+def _remove_excepted(findings, live):
+    return [finding for finding in findings
+            if not any(_exception_matches(exception, finding) for exception in live)]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("mode", nargs="?", choices=["diff", "history", "range"], default="diff")
@@ -231,27 +313,14 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     try:
-        if args.mode == "range":
-            if not args.base:
-                raise ValueError("range mode requires --base")
-            head = args.head or "HEAD"
-            commits = subprocess.run(
-                ["git", "rev-list", "--reverse", f"{args.base}..{head}"],
-                cwd=ROOT, capture_output=True, text=True, check=True,
-            ).stdout.splitlines()
-            findings = scan_commits(commits)
-        else:
-            findings = diff_mode(args.base or os.environ.get("QUALITY_BASE")) if args.mode == "diff" else history_mode()
+        findings = _findings_for_mode(args)
         live, expired = load_exceptions()
     except Exception as exc:  # noqa: BLE001 — scanner error must not pass
         print(f"scanner error: {exc}", file=sys.stderr)
         sys.exit(2)
     for e in expired:
         print(f"EXPIRED EXCEPTION: {e.get('id')} {e.get('path')} (expired {e.get('expires')})", file=sys.stderr)
-    # Exceptions mask matching rule+path-substring findings.
-    def excepted(f):
-        return any(e.get("id") == f["rule"] and e.get("path", "") in f["path"] for e in live)
-    real = [f for f in findings if not excepted(f)]
+    real = _remove_excepted(findings, live)
     if args.json:
         print(json.dumps({"mode": args.mode, "findings": real,
                           "exceptions_live": len(live), "exceptions_expired": len(expired)}, indent=2))
