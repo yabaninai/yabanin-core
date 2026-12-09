@@ -158,6 +158,83 @@ func TestRequestExportGrantIncludesPayloadAndIsOneUse(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, second.Code, second.Body.String())
 }
 
+// The export reads the same two carriers as the detail read: one that is
+// empty, or in a query net/url cannot decode, must not answer with the
+// ordinary export.
+// TOKEN stands for a real, usable grant.
+func TestExportPayloadGrantUnusableCarrierFailsClosed(t *testing.T) {
+	const target = "/api/organizations/org-1/requests/export?request_id=req-1"
+	cases := []struct {
+		name, query, want string
+		header            bool // an empty X-Request-Payload-Grant travels too
+	}{
+		{name: "empty query parameter", query: "&payload_grant=", want: "a non-empty grant is required"},
+		{name: "undecodable value", query: "&payload_grant=%ZZ", want: "the query cannot be decoded"},
+		{name: "usable grant behind a bad escape", query: "&payload_grant=TOKEN%ZZ", want: "the query cannot be decoded"},
+		{name: "semicolon inside the value", query: "&payload_grant=TOKEN;scope=payload.read", want: "the query cannot be decoded"},
+		{name: "empty header", header: true, want: "a non-empty grant is required"},
+		{name: "empty header beside an undecodable value", query: "&payload_grant=%ZZ", header: true, want: "the query cannot be decoded"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			h := New(store, "", "", nil)
+			t.Cleanup(h.Stop)
+			token := issueExportGrant(t, h, disclosureIssueBody)
+			req := rootPayloadRequest(http.MethodGet, target+strings.ReplaceAll(tc.query, "TOKEN", token), "")
+			if tc.header {
+				req.Header.Set("X-Request-Payload-Grant", "")
+			}
+			rec := httptest.NewRecorder()
+			wrapWithParams(h.apiOrgRequestExport(), "/api/organizations/{id}/requests/export")(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "invalid payload_grant: "+tc.want)
+			require.NotContains(t, rec.Body.String(), `"arguments"`, "a refused carrier must not stream payload bytes")
+			require.True(t, grantAlive(store, token), "a refused carrier must not burn any grant")
+		})
+	}
+
+	// The refusal is about the grant being unusable, not about the carrier:
+	// a usable grant in the other carrier still exports, consumed once.
+	t.Run("empty query parameter beside a usable header grant", func(t *testing.T) {
+		store := newMockStore()
+		h := New(store, "", "", nil)
+		t.Cleanup(h.Stop)
+		token := issueExportGrant(t, h, disclosureIssueBody)
+		req := rootPayloadRequest(http.MethodGet, target+"&payload_grant=", "")
+		req.Header.Set("X-Request-Payload-Grant", token)
+		rec := httptest.NewRecorder()
+		wrapWithParams(h.apiOrgRequestExport(), "/api/organizations/{id}/requests/export")(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"arguments"`)
+		require.False(t, grantAlive(store, token), "the disclosed export consumes the grant")
+	})
+}
+
+// The refusal is the routed behavior: a root session asking the production
+// router with a malformed carrier gets the 400, never the ordinary export.
+func TestExportPayloadGrantMalformedQueryIsRefusedByTheRouter(t *testing.T) {
+	h := New(newMockStore(), disclosureTestSessionKey, "", nil)
+	t.Cleanup(h.Stop)
+	router := h.SetupRouter()
+	const target = "/api/organizations/org-1/requests/export?request_id=req-1&payload_grant="
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, gateProbe(t, http.MethodGet, target+"%ZZ", "root", false))
+
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "invalid payload_grant: the query cannot be decoded")
+	require.NotContains(t, rec.Body.String(), `"arguments"`, "a refused carrier must not stream payload bytes")
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, gateProbe(t, http.MethodGet, target+issueExportGrant(t, h, disclosureIssueBody), "root", false))
+
+	require.Equal(t, http.StatusOK, rec.Code, "the same session and route export with a usable grant: %s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"arguments"`)
+}
+
 func TestOriginalPayloadGrantRequiresRetention(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {

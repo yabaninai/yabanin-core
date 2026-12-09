@@ -3,7 +3,10 @@ package adminstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // RequestToolCall is one tool/function call recorded for the request in the
@@ -183,6 +186,82 @@ type RequestDetail struct {
 	ResponseView *RequestResponseView `json:"response_view,omitempty"`
 }
 
+// ErrRequestDetailWire reports a row that cannot be served in the shape the
+// API documents; the message names the field.
+var ErrRequestDetailWire = errors.New("request detail is outside its wire shape")
+
+// MarshalJSON binds the wire contract of a detail row. Three columns are raw
+// JSON and would otherwise be copied byte for byte: created_at, which every
+// client reads as a string, must be one; a stored sample must be whole JSON
+// when present; and the two tool lists are never null. A row outside that
+// shape is an error, never a plausible-looking fact.
+func (d RequestDetail) MarshalJSON() ([]byte, error) {
+	wire := requestDetailWire(d)
+	if wire.ToolCalls == nil {
+		wire.ToolCalls = []RequestToolCall{}
+	}
+	if wire.ToolCallInvocations == nil {
+		wire.ToolCallInvocations = []RequestToolCallInvocation{}
+	}
+	if err := wire.check(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(wire)
+}
+
+// requestDetailWire is RequestDetail without its MarshalJSON.
+type requestDetailWire RequestDetail
+
+// rawSamples are the columns the API serves as the JSON value they hold.
+var rawSamples = []struct {
+	name string
+	at   func(d *requestDetailWire) json.RawMessage
+}{
+	{"response", func(d *requestDetailWire) json.RawMessage { return d.Response }},
+	{"upstream_request", func(d *requestDetailWire) json.RawMessage { return d.UpstreamRequest }},
+	{"upstream_response", func(d *requestDetailWire) json.RawMessage { return d.UpstreamResponse }},
+}
+
+// check reports the first field outside its documented shape: created_at a
+// JSON string (never missing, null or another scalar), a stored sample whole
+// JSON when present.
+func (d *requestDetailWire) check() error {
+	if kind := jsonKind(d.CreatedAt); kind != "string" {
+		return fmt.Errorf("%w: created_at is %s, not a JSON string", ErrRequestDetailWire, kind)
+	}
+	for _, sample := range rawSamples {
+		if raw := sample.at(d); len(raw) > 0 && !json.Valid(raw) {
+			return fmt.Errorf("%w: %s is not whole JSON", ErrRequestDetailWire, sample.name)
+		}
+	}
+	return nil
+}
+
+// jsonKind names the JSON value raw holds, or what is wrong with it.
+func jsonKind(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "missing"
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "not JSON"
+	}
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "a bool"
+	case float64:
+		return "a number"
+	case string:
+		return "string"
+	case []any:
+		return "an array"
+	default:
+		return "an object"
+	}
+}
+
 // GetRequestDetail returns the full request_logs row for an org, scoped by
 // org_id + request_id. A request belonging to a different org (or not found)
 // returns ErrNotFound so the handler maps it to 404 without leaking existence.
@@ -203,6 +282,36 @@ func (s *Store) GetRequestDetailRow(ctx context.Context, orgID string, rowKey in
 		return nil, fmt.Errorf("database not available")
 	}
 	return getRequestDetailOnKey(ctx, s.db, orgID, rowKey)
+}
+
+// ErrDetailRetentionUnavailable identifies a failed in-snapshot retention read.
+var ErrDetailRetentionUnavailable = errors.New("request detail retention unavailable")
+
+// GetRequestDetailOriginalsRow reads retention and the bound row in one snapshot.
+func (s *Store) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, rowKey int64) (*RequestDetail, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("request detail snapshot requires a database pool")
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin request detail snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setting, err := getOrgOriginalRetentionOn(ctx, tx, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDetailRetentionUnavailable, err)
+	}
+	if !setting.Effective {
+		return nil, ErrOriginalRetentionDisabled
+	}
+	detail, err := getRequestDetailOnKey(ctx, tx, orgID, rowKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit request detail snapshot: %w", err)
+	}
+	return detail, nil
 }
 
 // GetRequestDetailRowInCorrelation returns the full request_logs row

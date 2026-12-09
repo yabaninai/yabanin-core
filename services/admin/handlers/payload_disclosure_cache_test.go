@@ -16,7 +16,6 @@ import (
 
 const (
 	disclosureTestSessionKey = "test-secret-32-bytes-long-here!!"
-	disclosureIssueBody      = `{"ttl_seconds":60,"org_id":"org-1","request_id":"req-1"}`
 	disclosureGrantTarget    = "/api/root/payload-grants"
 	disclosureDetailTarget   = "/api/organizations/org-1/requests/req-1"
 )

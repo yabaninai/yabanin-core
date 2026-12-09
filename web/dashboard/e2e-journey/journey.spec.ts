@@ -126,7 +126,8 @@ const COPY = {
   answerAbsent: 'served answer not recorded (legacy row)',
   answerComplete: 'Complete',
   perAttemptNote: 'Per-attempt timing and outcomes are not recorded — only per-request totals.',
-  requestUnknownTitle: 'Request not found in the log',
+  requestUnavailableTitle: 'Request details unavailable',
+  requestMissingTitle: 'No visible row matches this selection',
 }
 
 /** Contract: null counter ⇒ "not recorded"; a real number renders verbatim. */
@@ -441,9 +442,13 @@ test('AC-STALE tenant switch clears the previous tenant journey from the drawer'
   // …and A's journey deep-linked under B's scope must be refused. A hash-only
   // goto is a same-document navigation (the app reads inspect at mount), so
   // reload once — exactly what a user opening a shared deep link gets.
+  const foreignRowRes = await p.context().request.get(
+    `/api/organizations/${orgB}/requests/${served.request_id}`,
+  )
+  expect(foreignRowRes.status(), 'a nonexistent correlation in an authorized org is a true 404').toBe(404)
   await p.goto(`/#requests-explorer?org=${orgB}&inspect=request:${served.request_id}`)
   await p.reload()
-  await expect(p.getByText(COPY.requestUnknownTitle, { exact: false })).toBeVisible({ timeout: 20_000 })
+  await expect(p.getByText(COPY.requestMissingTitle, { exact: true })).toBeVisible({ timeout: 20_000 })
   await expect(p.getByRole('heading', { name: COPY.journeyHeading, exact: true })).toHaveCount(0)
   await expect(p.locator('body')).not.toContainText(`Fallback attempts: ${served.oracle.attempt_count}`)
   await expect(p.locator('body')).not.toContainText(`${served.oracle.duration_ms} ms`)
@@ -512,7 +517,7 @@ test('AC-RACE delayed old-tenant list response after org switch produces no cros
 
 // ---------------------------------------------------------------------------
 // AC-IDOR — a deep link into another tenant's journey is refused and leaks
-// nothing (403/404 at the API, notice in the UI, no marker strings in DOM)
+// nothing (permission middleware returns 403, generic failure notice, no markers)
 // ---------------------------------------------------------------------------
 
 test('AC-IDOR unauthorized deep link to a foreign tenant is refused without leaks', async ({ page }) => {
@@ -521,12 +526,14 @@ test('AC-IDOR unauthorized deep link to a foreign tenant is refused without leak
   const orgB = fixture.orgs.b.id
   // API negative probes with the same credential: list and detail under B.
   const listRes = await p.context().request.get(`/api/organizations/${orgB}/requests`)
-  expect(listRes.status(), 'foreign list must be denied with 4xx').toBeGreaterThanOrEqual(400)
+  expect(listRes.status(), 'foreign list lacks requests.read').toBe(403)
   const detailRes = await p.context().request.get(`/api/organizations/${orgB}/requests/${tenantb.request_id}`)
-  expect(detailRes.status(), 'foreign detail must be denied with 4xx').toBeGreaterThanOrEqual(400)
-  // UI deep link straight into B's row: refused honestly, zero B facts.
+  expect(detailRes.status(), 'detail permission middleware denies before row lookup').toBe(403)
+  // UI deep link straight into B's row: generic failure, not a missing-row
+  // notice, and zero B facts.
   await p.goto(`/#requests-explorer?org=${orgB}&inspect=request:${tenantb.request_id}`)
-  await expect(p.getByText(COPY.requestUnknownTitle, { exact: false })).toBeVisible({ timeout: 20_000 })
+  await expect(p.getByText(COPY.requestUnavailableTitle, { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(p.getByText(COPY.requestMissingTitle, { exact: true })).toHaveCount(0)
   const bodyText = await p.locator('body').innerText()
   for (const marker of TENANT_B_MARKERS) {
     expect(bodyText, `cross-tenant marker must not render: ${marker}`).not.toContain(marker)

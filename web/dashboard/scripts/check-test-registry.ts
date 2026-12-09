@@ -6,20 +6,20 @@ const specPath = /^src\/(?:[\w.-]+\/)*[\w.-]+\.test\.tsx?$/
 
 // This is a literal registry, not a shell parser: node --test, optional known
 // flags, then space-separated unquoted spec paths. No expansion or selection.
-function parseTestScript(script: string): string[] {
-  if (/[^\w./= -]/.test(script)) throw new Error('scripts.test contains shell syntax or unsupported characters')
+function parseTestScript(script: string, name: string): string[] {
+  if (/[^\w./= -]/.test(script)) throw new Error(`scripts.${name} contains shell syntax or unsupported characters`)
   const [runner, mode, ...args] = script.split(/ +/)
-  if (runner !== 'node' || mode !== '--test') throw new Error('scripts.test must start with node --test')
+  if (runner !== 'node' || mode !== '--test') throw new Error(`scripts.${name} must start with node --test`)
 
   while (options.has(args[0])) args.shift()
-  if (!args.length) throw new Error('scripts.test needs at least one spec path')
-  args.forEach(validateSpecPath)
+  if (!args.length) throw new Error(`scripts.${name} needs at least one spec path`)
+  args.forEach((path) => validateSpecPath(path, name))
   return args
 }
 
-function validateSpecPath(path: string): void {
-  if (path.startsWith('-')) throw new Error(`Unsupported or misplaced scripts.test option: ${path}`)
-  if (!specPath.test(path) || posix.normalize(path) !== path) throw new Error(`Invalid scripts.test spec path: ${path}`)
+function validateSpecPath(path: string, name: string): void {
+  if (path.startsWith('-')) throw new Error(`Unsupported or misplaced scripts.${name} option: ${path}`)
+  if (!specPath.test(path) || posix.normalize(path) !== path) throw new Error(`Invalid scripts.${name} spec path: ${path}`)
 }
 
 // Walk real directories and regular files only; do not follow symlinks.
@@ -31,24 +31,34 @@ function discoverSpecs(dir: string): string[] {
   })
 }
 
-function checkRegistry(listed: string[], onDisk: Set<string>): void {
+function checkRegistry(listed: string[], lane: string, onDisk: Set<string>): Set<string> {
   const seen = new Set<string>()
   let previous = ''
   for (const path of listed) {
-    if (!onDisk.has(path)) throw new Error(`Not a regular spec file: ${path}`)
-    if (seen.has(path)) throw new Error(`Duplicate scripts.test path: ${path}`)
-    if (path < previous) throw new Error(`Unsorted scripts.test: ${path} must precede ${previous}`)
+    if (!onDisk.has(path)) throw new Error(lane === 'test' ? `Not a regular spec file: ${path}` : `Not a regular spec file in scripts.${lane}: ${path}`)
+    if (seen.has(path)) throw new Error(`Duplicate scripts.${lane} path: ${path}`)
+    if (path < previous) throw new Error(`Unsorted scripts.${lane}: ${path} must precede ${previous}`)
     seen.add(path)
     previous = path
   }
+  return seen
+}
+
+function checkLanes(unit: Set<string>, browser: Set<string>, onDisk: Set<string>): void {
+  for (const path of browser) {
+    if (unit.has(path)) throw new Error(`Spec appears in both scripts.test and scripts.test:browser: ${path}`)
+  }
   for (const path of onDisk) {
-    if (!seen.has(path)) throw new Error(`Spec missing from scripts.test: ${path}`)
+    if (!unit.has(path) && !browser.has(path)) throw new Error(`Spec missing from scripts.test: ${path}`)
   }
 }
 
 try {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
-  checkRegistry(parseTestScript(pkg.scripts.test), new Set(discoverSpecs('src')))
+  const onDisk = new Set(discoverSpecs('src'))
+  const unit = checkRegistry(parseTestScript(pkg.scripts.test, 'test'), 'test', onDisk)
+  const browser = checkRegistry(parseTestScript(pkg.scripts['test:browser'], 'test:browser'), 'test:browser', onDisk)
+  checkLanes(unit, browser, onDisk)
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)
   process.exitCode = 1

@@ -1769,6 +1769,10 @@ func (m *mockStore) listFixtureRows(f adminstore.RequestListFilters) ([]adminsto
 // GetRequestDetailRow serves the row-key pinned detail read (0031): the
 // fixture's bound row is (org-1, key 1); every other key does not exist. The
 // access-context contract of GetRequestDetail still applies via delegation.
+func (m *mockStore) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
+	return m.GetRequestDetailRow(ctx, orgID, rowKey)
+}
+
 func (m *mockStore) GetRequestDetailRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
 	if m.err != nil {
 		return nil, m.err
@@ -1846,23 +1850,14 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 	if requestID != "req-1" || orgID != "org-1" {
 		return nil, adminstore.ErrNotFound
 	}
-	if access, ok := adminstore.RequestPayloadAccessFromContext(ctx); ok {
-		if access.DenyOwnHistory && access.UserID == "subject-a" {
-			return nil, adminstore.ErrNotFound
-		}
-		// GAP-A1 (RV-1 audit): mirror the real store's detail contract for
-		// non-human subjects (pkg/adminstore/request_detail.go — a non-human
-		// subject owns nothing, so a row without a verified grant or org-wide
-		// metadata does not exist for it: 404, never a metadata-only 200).
-		human := access.SubjectType == "" || access.SubjectType == adminstore.RequestPayloadHuman
-		if !human && !access.Grant && !access.OrgWideMetadata {
-			return nil, adminstore.ErrNotFound
-		}
+	if access, ok := adminstore.RequestPayloadAccessFromContext(ctx); ok && mockDetailHidden(access) {
+		return nil, adminstore.ErrNotFound
 	}
 	detail := &adminstore.RequestDetail{
 		RequestID: "req-1", OrgID: orgID, ModelRequested: "gpt-4o-mini", ModelUsed: "gpt-4o-mini",
 		Method: "POST", StatusCode: 200, DurationMs: 42, TokensIn: 100, TokensOut: 50,
-		PromptHash: "sha256:abc", Response: json.RawMessage(`{"choices":[]}`),
+		CreatedAt: json.RawMessage(`"2026-11-12T10:00:00Z"`), PromptHash: "sha256:abc",
+		Response:         json.RawMessage(`{"choices":[]}`),
 		UpstreamRequest:  json.RawMessage(`{"messages":[{"content":"source"}]}`),
 		UpstreamResponse: json.RawMessage(`{"id":"upstream-response"}`),
 		TierUsed:         "easy", CostUSD: 0.002, HomeRegion: "us",
@@ -1875,6 +1870,25 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 			{Seq: 1, ToolName: "bash", Arguments: strPtr(`{"cmd":"git diff"}`)},
 		},
 	}
+	withholdMockPayload(detail, ctx)
+	return detail, nil
+}
+
+// mockDetailHidden mirrors the real store's post-load visibility boundary
+// for the fixture row (pkg/adminstore/request_detail.go).
+func mockDetailHidden(access adminstore.RequestPayloadAccess) bool {
+	if access.DenyOwnHistory && access.UserID == "subject-a" {
+		return true
+	}
+	// GAP-A1 (RV-1 audit): a non-human subject owns nothing, so a row
+	// without a verified grant or org-wide metadata does not exist for it:
+	// 404, never a metadata-only 200.
+	human := access.SubjectType == "" || access.SubjectType == adminstore.RequestPayloadHuman
+	return !human && !access.Grant && !access.OrgWideMetadata
+}
+
+// withholdMockPayload applies the caller's payload decision to the row.
+func withholdMockPayload(detail *adminstore.RequestDetail, ctx context.Context) {
 	if access, ok := adminstore.RequestPayloadAccessFromContext(ctx); ok && (access.DenyOwnHistory || (!access.Grant && access.UserID != "subject-a")) {
 		detail.Response = nil
 		detail.UpstreamRequest = nil
@@ -1889,7 +1903,6 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 		detail.UpstreamResponse = nil
 		detail.UpstreamURL = ""
 	}
-	return detail, nil
 }
 
 // strPtr is a test helper for nullable RequestDetail fields.
