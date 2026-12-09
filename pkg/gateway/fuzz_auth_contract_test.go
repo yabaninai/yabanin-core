@@ -835,6 +835,7 @@ func authcAssertInstalled(t *testing.T, c *jwksCache, want string) {
 // the primary does not match; boundary oracles: primary key accepted, an
 // unknown key rejected fail-closed with the exact body.
 func authcScenarioStrictFallback(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("strict", "sk-live-1", "sk-live-2"), nil)
 
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
@@ -867,6 +868,7 @@ func authcScenarioStrictFallback(t *testing.T) {
 // authcScenarioHeaderStatic: header mode accepts the static apiKey;
 // oracle: x-api-key is converted to Authorization then removed.
 func authcScenarioHeaderStatic(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "sk-live-1", ""), nil)
 
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
@@ -893,6 +895,7 @@ func authcScenarioHeaderStatic(t *testing.T) {
 // authcScenarioHeaderFallback: header mode accepts the fallback key when
 // the static key does not match.
 func authcScenarioHeaderFallback(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "sk-live-1", "sk-live-2"), nil)
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer sk-live-2")
@@ -908,6 +911,7 @@ func authcScenarioHeaderFallback(t *testing.T) {
 // and accepts the fallback key; oracle: unknown keys stay fail-closed 401
 // under the same unknown mode.
 func authcScenarioDefaultFallback(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("enterprise", "sk-live-1", "sk-live-2"), nil)
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer sk-live-2")
@@ -930,6 +934,7 @@ func authcScenarioDefaultFallback(t *testing.T) {
 // X-Agent-Id with the org; every other trusted header is gone; the
 // principal and its label source are exact.
 func authcScenarioAgentIdentity(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+authcAgentToken)
@@ -955,6 +960,7 @@ func authcScenarioAgentIdentity(t *testing.T) {
 // X-Org-Id and X-API-Key-Id exactly; key labels ride the locked "key"
 // source like production policy expects.
 func authcScenarioUserIdentity(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+authcUserToken)
@@ -977,6 +983,7 @@ func authcScenarioUserIdentity(t *testing.T) {
 // recipient identity (parent key, team, user, session key) from the
 // resolver — never from the client.
 func authcScenarioSessionIdentity(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+authcSessionToken)
@@ -1010,6 +1017,7 @@ func authcScenarioSessionIdentity(t *testing.T) {
 // static key) and in strict mode (valid static key) must 401 "org
 // resolution failed" and never reach the downstream handler.
 func authcScenarioResolveFail(t *testing.T) {
+	t.Helper()
 	headerMW := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcFailingResolver())
 	cap, rec := authcReq(t, headerMW, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+auth.PersonalKeyPrefix+"00000000000000000000000000000000")
@@ -1039,6 +1047,7 @@ func authcScenarioResolveFail(t *testing.T) {
 // request carries exactly its own identity and principal, and a third key
 // fails closed.
 func authcScenarioOrgIsolation(t *testing.T) {
+	t.Helper()
 	tokA := auth.PersonalKeyPrefix + "aaaa1111aaaa1111aaaa1111aaaa1111"
 	tokB := auth.PersonalKeyPrefix + "bbbb2222bbbb2222bbbb2222bbbb2222"
 	pool := &authcPool{fn: func(query string, args ...any) pgx.Row {
@@ -1089,11 +1098,12 @@ func authcScenarioOrgIsolation(t *testing.T) {
 // adapter with the exact recipient identity, an unknown key fails closed
 // before next.
 func authcScenarioGwAdapterFunc(t *testing.T) {
+	t.Helper()
 	gw := &gateway{}
 	gw.auth = newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcResolver())
 
 	cap, next := authcNext()
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("Authorization", "Bearer "+authcUserToken)
 	authcSpoof(req)
 	rec := httptest.NewRecorder()
@@ -1110,7 +1120,7 @@ func authcScenarioGwAdapterFunc(t *testing.T) {
 	authcAssertPrincipal(t, "adapter passthrough", cap, want, sources)
 
 	cap2, next2 := authcNext()
-	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 	req2.Header.Set("Authorization", "Bearer "+auth.PersonalKeyPrefix+"ffffffffffffffffffffffffffffffff")
 	rec2 := httptest.NewRecorder()
 	gw.authMiddlewareFunc(next2).ServeHTTP(rec2, req2)
@@ -1125,6 +1135,7 @@ func authcScenarioGwAdapterFunc(t *testing.T) {
 // not return while it is pending, and once released Close returns only after
 // the worker exited — the log is read then, with no settle delay.
 func authcScenarioLastUsedTracker(t *testing.T) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		store := authcNewExecStore()
 		tracker := auth.NewLastUsedTracker(context.Background(), store, 128, 1, time.Minute)
@@ -1222,6 +1233,7 @@ func authcCloseReturned(closed <-chan struct{}) bool {
 // after the canonical prefix misses; boundary oracle: a non-Bearer scheme
 // (Basic) never matches a static key and fails closed.
 func authcScenarioLowercaseBearer(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "sk-live-1", ""), nil)
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "bearer sk-live-1")
@@ -1246,6 +1258,7 @@ func authcScenarioLowercaseBearer(t *testing.T) {
 // authcScenarioDefaultStaticKey: the default (unknown) mode accepts the
 // primary static key with the same spoof hygiene as the named modes.
 func authcScenarioDefaultStaticKey(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("enterprise", "sk-live-1", "sk-live-2"), nil)
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer sk-live-1")
@@ -1263,6 +1276,7 @@ func authcScenarioDefaultStaticKey(t *testing.T) {
 // literals are pinned (not read from the production error package) so a
 // rename fails this contract instead of following it.
 func authcScenarioKeyExpiredCode(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("header", "", ""), authcExpiredResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+authcUserToken)
@@ -1295,6 +1309,7 @@ func authcScenarioKeyExpiredCode(t *testing.T) {
 // failure as fail-closed "org resolution failed" (the same wire contract
 // as header/strict), never reaching next.
 func authcScenarioDefaultResolveFail(t *testing.T) {
+	t.Helper()
 	mw := newTestAuthMiddleware(newGatewayConfig("enterprise", "", ""), authcFailingResolver())
 	cap, rec := authcReq(t, mw, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+authcUserToken)
@@ -1313,6 +1328,7 @@ func authcScenarioDefaultResolveFail(t *testing.T) {
 // succeeds), a compact token whose signature segment is not base64url
 // fails inside ParseSigned → 401 signature + metric emission.
 func authcScenarioJWTParseFailAfterKeys(t *testing.T) {
+	t.Helper()
 	k := mustRSAJWK(t, "k1")
 	srv := newJWKSServer(t, k)
 	a := newTestJWTAuth(t, srv, nil)
@@ -1330,7 +1346,8 @@ func authcScenarioJWTParseFailAfterKeys(t *testing.T) {
 
 	before := jwtErrors("signature")
 	_, err = a.Authenticate(context.Background(), tok)
-	ae, ok := err.(*jwtAuthError)
+	var ae *jwtAuthError
+	ok := errors.As(err, &ae)
 	if !ok {
 		t.Fatalf("want *jwtAuthError, got %v", err)
 	}
@@ -1345,24 +1362,27 @@ func authcScenarioJWTParseFailAfterKeys(t *testing.T) {
 // authcScenarioClaimsString: the empty-name contract plus trim/non-string/
 // missing exactness of claimsString.
 func authcScenarioClaimsString(t *testing.T) {
+	t.Helper()
 	if got := claimsString(nil, ""); got != "" {
 		t.Fatalf(`claimsString(nil, "") = %q, want ""`, got)
 	}
 	assert.Equal(t, "x", claimsString(map[string]any{"org": "  x  "}, "org"), "values must trim")
-	assert.Equal(t, "", claimsString(map[string]any{"n": 42}, "n"), "non-string claims read as empty")
-	assert.Equal(t, "", claimsString(map[string]any{}, "missing"), "missing claims read as empty")
+	assert.Empty(t, claimsString(map[string]any{"n": 42}, "n"), "non-string claims read as empty")
+	assert.Empty(t, claimsString(map[string]any{}, "missing"), "missing claims read as empty")
 }
 
 // authcScenarioJWKSUnknownKidFresh: an empty cache, a fresh fetch that
 // succeeds, and a kid the fetched set does not carry → exactly one fetch,
 // 401 unknown_kid.
 func authcScenarioJWKSUnknownKidFresh(t *testing.T) {
+	t.Helper()
 	k := mustRSAJWK(t, "k1")
 	srv := newJWKSServer(t, k)
 	a := newTestJWTAuth(t, srv, nil)
 
 	_, err := a.Authenticate(context.Background(), authcUnsignedToken(t, "ghost-9"))
-	ae, ok := err.(*jwtAuthError)
+	var ae *jwtAuthError
+	ok := errors.As(err, &ae)
 	if !ok {
 		t.Fatalf("want *jwtAuthError, got %v", err)
 	}
@@ -1378,6 +1398,7 @@ func authcScenarioJWKSUnknownKidFresh(t *testing.T) {
 // the bare TTL; a TTL whose jitter budget floors to zero does the same; a
 // positive budget adds the jitter term.
 func authcScenarioNextRefresh(t *testing.T) {
+	t.Helper()
 	c := newJWKSCache("https://authc.invalid/jwks", fuzzDiscardLogger())
 	t0 := time.Unix(1700000000, 0).UTC()
 
@@ -1409,6 +1430,7 @@ func authcScenarioNextRefresh(t *testing.T) {
 // fetchMu; that fetcher's inline fetch then fails and its post-failure peek
 // serves the rotated set instead of failing closed.
 func authcScenarioStaleRotationWindow(t *testing.T) {
+	t.Helper()
 	kx := mustRSAJWK(t, "kx")
 	synctest.Test(t, func(t *testing.T) {
 		gate := authcNewGate()
@@ -1435,6 +1457,7 @@ func authcScenarioStaleRotationWindow(t *testing.T) {
 // after release exactly one refresh happened and the distinct rotated
 // key is installed in place of the old one.
 func authcScenarioSingleFlight(t *testing.T) {
+	t.Helper()
 	kold, krot, kdup := mustRSAJWK(t, "kold"), mustRSAJWK(t, "krot"), mustRSAJWK(t, "kdup")
 	synctest.Test(t, func(t *testing.T) {
 		gate := authcNewGate()
@@ -1480,6 +1503,7 @@ func authcScenarioSingleFlight(t *testing.T) {
 // logger), keeps the stale set serving without any further fetch, and
 // resets the running flag.
 func authcScenarioBgRefreshFailure(t *testing.T) {
+	t.Helper()
 	kold := mustRSAJWK(t, "kold")
 	synctest.Test(t, func(t *testing.T) {
 		srv := authcNewScriptedJWKS(t,
@@ -1518,6 +1542,7 @@ func authcScenarioBgRefreshFailure(t *testing.T) {
 // conversion; expired and missing credentials fail closed at the fork
 // with the exact status, message and error-reason emission.
 func authcScenarioJWTMiddlewareOracles(t *testing.T) {
+	t.Helper()
 	k := mustRSAJWK(t, "kmw")
 	srv := newJWKSServer(t, k)
 	a := newTestJWTAuth(t, srv, nil)
@@ -1590,6 +1615,7 @@ func authcAssertJWTLabelSource(t *testing.T, cap *authcCapture, want labels.Set,
 // message; a disabled wiring builds a nil authenticator; an empty OrgClaim
 // defaults to org_id.
 func authcScenarioJWTErrorContract(t *testing.T) {
+	t.Helper()
 	e := jwtAuthErr(http.StatusServiceUnavailable, "jwks_unavailable", "authentication temporarily unavailable")
 	if got := e.Error(); got != "authentication temporarily unavailable" {
 		t.Fatalf("jwtAuthErr.Error() = %q", got)
@@ -1614,6 +1640,7 @@ func authcScenarioJWTErrorContract(t *testing.T) {
 // authcScenarioJWTHeaderForm: every malformed compact form fails closed
 // before any JWKS traffic; a well-formed header decodes exactly.
 func authcScenarioJWTHeaderForm(t *testing.T) {
+	t.Helper()
 	b64 := base64.RawURLEncoding.EncodeToString
 	notJSON := b64([]byte("not-json"))
 	noKid := b64([]byte(`{"alg":"RS256"}`))
@@ -1657,7 +1684,8 @@ func authcAssertBadHeaderForms(t *testing.T, toks ...string) {
 // exact status and reason.
 func authcAssertJWTError(t *testing.T, err error, wantStatus int, wantReason string) {
 	t.Helper()
-	ae, ok := err.(*jwtAuthError)
+	var ae *jwtAuthError
+	ok := errors.As(err, &ae)
 	if !ok {
 		t.Fatalf("want *jwtAuthError, got %v", err)
 	}
@@ -1669,12 +1697,14 @@ func authcAssertJWTError(t *testing.T, err error, wantStatus int, wantReason str
 // authcScenarioJWTAlgReject: only RS256/ES256 are allowed; anything else
 // (HS256, none) is rejected before any JWKS traffic.
 func authcScenarioJWTAlgReject(t *testing.T) {
+	t.Helper()
 	srv := newJWKSServer(t, mustRSAJWK(t, "k1"))
 	a := newTestJWTAuth(t, srv, nil)
 	for _, alg := range []string{"HS256", "none"} {
 		before := jwtErrors("alg")
 		_, err := a.Authenticate(context.Background(), authcAlgToken(t, alg, "k1"))
-		ae, ok := err.(*jwtAuthError)
+		var ae *jwtAuthError
+		ok := errors.As(err, &ae)
 		if !ok {
 			t.Fatalf("alg %s: want *jwtAuthError, got %v", alg, err)
 		}
@@ -1695,6 +1725,7 @@ func authcScenarioJWTAlgReject(t *testing.T) {
 // Authenticate maps it to 503 jwks_unavailable so clients retry instead of
 // re-sending secrets.
 func authcScenarioJWTJWKSUnavailable(t *testing.T) {
+	t.Helper()
 	srv := authcNewScriptedJWKS(t, authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}"})
 	a := NewJWTAuthenticator(JWTWiring{
 		JWKSURL:  authcJWKSURL,
@@ -1710,7 +1741,8 @@ func authcScenarioJWTJWKSUnavailable(t *testing.T) {
 
 	before := jwtErrors("jwks_unavailable")
 	_, err := a.Authenticate(context.Background(), authcUnsignedToken(t, "k1"))
-	ae, ok := err.(*jwtAuthError)
+	var ae *jwtAuthError
+	ok := errors.As(err, &ae)
 	if !ok {
 		t.Fatalf("want *jwtAuthError, got %v", err)
 	}
@@ -1730,6 +1762,7 @@ func authcScenarioJWTJWKSUnavailable(t *testing.T) {
 // right-alg wrong-material also fails — both fail closed as signature
 // errors.
 func authcScenarioJWTKeyAlgMismatch(t *testing.T) {
+	t.Helper()
 	served := mustESJWK(t, "kalg")
 	srv := newJWKSServer(t, served)
 	a := newTestJWTAuth(t, srv, nil)
@@ -1741,7 +1774,8 @@ func authcScenarioJWTKeyAlgMismatch(t *testing.T) {
 	for _, tok := range []string{rsaTok, esTok} {
 		before := jwtErrors("signature")
 		_, err := a.Authenticate(context.Background(), tok)
-		ae, ok := err.(*jwtAuthError)
+		var ae *jwtAuthError
+		ok := errors.As(err, &ae)
 		if !ok {
 			t.Fatalf("want *jwtAuthError, got %v", err)
 		}
@@ -1761,6 +1795,7 @@ func authcScenarioJWTKeyAlgMismatch(t *testing.T) {
 // with its exact reason (pinned as the wire/metric contract) and exactly
 // one metric emission.
 func authcScenarioJWTClaimsFailures(t *testing.T) {
+	t.Helper()
 	k := mustRSAJWK(t, "k1")
 	srv := newJWKSServer(t, k)
 	a := newTestJWTAuth(t, srv, nil)
@@ -1783,7 +1818,8 @@ func authcScenarioJWTClaimsFailures(t *testing.T) {
 		tc.mutate(claims)
 		before := jwtErrors(tc.reason)
 		_, err := a.Authenticate(context.Background(), signToken(t, k, claims))
-		ae, ok := err.(*jwtAuthError)
+		var ae *jwtAuthError
+		ok := errors.As(err, &ae)
 		if !ok {
 			t.Fatalf("%s: want *jwtAuthError, got %v", tc.name, err)
 		}
@@ -1803,6 +1839,7 @@ func authcScenarioJWTClaimsFailures(t *testing.T) {
 // decides (RSA→RS256, EC P-256→ES256, anything else never matches); an
 // enc-use key is rejected outright.
 func authcScenarioJWTKeyMatchesAlg(t *testing.T) {
+	t.Helper()
 	rsaNoAlg := mustRSAJWK(t, "kr").pub
 	rsaNoAlg.Algorithm = ""
 	esNoAlg := mustESJWK(t, "ke").pub
@@ -1826,6 +1863,7 @@ func authcScenarioJWTKeyMatchesAlg(t *testing.T) {
 // nothing usable remains (a malformed claim narrows nothing and fails
 // nothing).
 func authcScenarioJWTClaimsLabels(t *testing.T) {
+	t.Helper()
 	extra := map[string]any{
 		"blank": "   ",
 		"prod":  "  prod  ",
@@ -1851,6 +1889,7 @@ func authcScenarioJWTClaimsLabels(t *testing.T) {
 // peek runs under a clock pinned past max-stale, so it always misses, and
 // fetchMu is held until the rotation is in.
 func authcScenarioJWKSDoubleCheckHit(t *testing.T) {
+	t.Helper()
 	srv := newJWKSServer(t, mustRSAJWK(t, "krot")) // must never be fetched
 	c := newJWKSCache(srv.srv.URL, fuzzDiscardLogger())
 	c.jitter = func(int) int { return 0 }
@@ -1911,6 +1950,7 @@ func authcScenarioJWKSDoubleCheckHit(t *testing.T) {
 // plus a failing inline fetch, fails closed as unknown_kid (not
 // unavailable): the kid is genuinely unknown to the live set.
 func authcScenarioJWKSUnknownKidStale(t *testing.T) {
+	t.Helper()
 	live := mustRSAJWK(t, "klive")
 	srv := authcNewScriptedJWKS(t, authcJWKSOutcome{status: http.StatusInternalServerError, body: "{}"})
 	c := srv.cache()
@@ -1928,6 +1968,7 @@ func authcScenarioJWKSUnknownKidStale(t *testing.T) {
 // authcScenarioJWKSFetchErrors: every fetch failure mode, each with its
 // wrapped reason (refreshSync surfaces the raw error).
 func authcScenarioJWKSFetchErrors(t *testing.T) {
+	t.Helper()
 	ctx := context.Background()
 
 	// Invalid URL: the request build fails before any transport.
@@ -1994,6 +2035,7 @@ func authcAssertRefreshErr(t *testing.T, err error, want string) {
 // nothing more. After release exactly one fetch happened and the distinct
 // rotated key is installed in place of the old one.
 func authcScenarioScheduledRefresh(t *testing.T) {
+	t.Helper()
 	ksched, krot, kdup := mustRSAJWK(t, "ksched"), mustRSAJWK(t, "krot"), mustRSAJWK(t, "kdup")
 	synctest.Test(t, func(t *testing.T) {
 		gate := authcNewGate()

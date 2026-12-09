@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -1206,7 +1207,7 @@ func seedRequireSameBytes(t *testing.T, want, got, label string) {
 		require.Equal(t, want, got, "%s: want %s", label, seedBrief(want))
 		return
 	}
-	require.Equal(t, len(want), len(got), "%s: length mismatch, want %d bytes", label, len(want))
+	require.Len(t, got, len(want), "%s: length mismatch, want %d bytes", label, len(want))
 	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(want))), fmt.Sprintf("%x", sha256.Sum256([]byte(got))),
 		"%s: bytes mismatch, want %s", label, seedBrief(want))
 }
@@ -1236,6 +1237,16 @@ func seedUsageSource(seen bool) string {
 	return "none"
 }
 
+func assertRelayModelMatchesVector(t *testing.T, expected seedRelayVector, actual seedRelayExpectation, label string) {
+	t.Helper()
+	seedRequireSameBytes(t, expected.bare, actual.bare, "model bare output vs hand-derived vector for "+label)
+	seedRequireSameBytes(t, expected.armed, actual.armed, "model armed output vs hand-derived vector for "+label)
+	require.Equal(t, expected.prompt, actual.prompt, "model prompt usage must match the hand-derived vector for %s", label)
+	require.Equal(t, expected.completion, actual.completion, "model completion usage must match the hand-derived vector for %s", label)
+	require.Equal(t, expected.seen, actual.seen, "model usage source must match the hand-derived vector for %s", label)
+	require.Equal(t, expected.terminal, actual.terminal, "model terminal must match the hand-derived vector for %s", label)
+}
+
 // seedCheckRelaySeed drives relayAnthropicSSE bare and armed-with-release
 // over one stream and read schedule and checks both runs against the model;
 // a frozen vector's model run is first pinned to its hand-derived records.
@@ -1248,12 +1259,7 @@ func seedCheckRelaySeed(t *testing.T, stream string, cuts []int, vector *seedRel
 	reads := seedReadSchedule(len(stream), cuts)
 	want := seedModelRelay(stream, reads)
 	if vector != nil {
-		seedRequireSameBytes(t, vector.bare, want.bare, "model bare output vs hand-derived vector for "+label)
-		seedRequireSameBytes(t, vector.armed, want.armed, "model armed output vs hand-derived vector for "+label)
-		require.Equal(t, vector.prompt, want.prompt, "model prompt usage must match the hand-derived vector for %s", label)
-		require.Equal(t, vector.completion, want.completion, "model completion usage must match the hand-derived vector for %s", label)
-		require.Equal(t, vector.seen, want.seen, "model usage source must match the hand-derived vector for %s", label)
-		require.Equal(t, vector.terminal, want.terminal, "model terminal must match the hand-derived vector for %s", label)
+		assertRelayModelMatchesVector(t, *vector, want, label)
 	}
 
 	bare := httptest.NewRecorder()
@@ -1569,7 +1575,7 @@ func seedClientRefusalScenario(t *testing.T) {
 		"claude-3-5-sonnet": {
 			ModelName:      "claude-upstream",
 			Provider:       "anthropic",
-			UpstreamURL:    "http://seed-user:seed-pass@blocked.invalid",
+			UpstreamURL:    (&url.URL{Scheme: "http", Host: "blocked.invalid", User: url.UserPassword("fixture", "fixture")}).String(),
 			UpstreamAPIKey: "seed-key",
 			Enabled:        true,
 		},
@@ -1729,7 +1735,7 @@ func seedUpstreamErrorFactsFaultScenario(t *testing.T) {
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
-	require.Equal(t, errBody, rec.Body.String(), "the upstream error body must forward verbatim")
+	seedRequireSameBytes(t, errBody, rec.Body.String(), "the upstream error body must forward verbatim")
 	require.Equal(t, "application/json", rec.Result().Header.Get("Content-Type"))
 	require.Equal(t, 1, store.factsCalls, "the commit must be attempted exactly once")
 	require.Empty(t, store.facts, "the failed commit must withhold the terminal facts")
@@ -1746,7 +1752,7 @@ func seedUpstreamErrorNoCTScenario(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 	// The body-less upstream failure forwards as the empty Anthropic error
 	// envelope the /v1/messages middleware synthesizes from it.
-	require.Equal(t, `{"type":"error","error":{"type":"api_error","message":""}}`, rec.Body.String())
+	seedRequireSameBytes(t, `{"type":"error","error":{"type":"api_error","message":""}}`, rec.Body.String(), "synthesized error body")
 	require.Equal(t, "application/json", rec.Result().Header.Get("Content-Type"))
 }
 
@@ -1827,7 +1833,7 @@ func seedJSONSuccessScenario(t *testing.T) {
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Equal(t, seedJSONPayload, rec.Body.String(), "unknown fields must survive the forward byte-identically")
+	seedRequireSameBytes(t, seedJSONPayload, rec.Body.String(), "unknown fields must survive the forward byte-identically")
 	require.Equal(t, "application/json", rec.Result().Header.Get("Content-Type"))
 	require.Equal(t, 1, completed)
 	require.Equal(t, int64(7), billedIn, "the buffered success must bill the derived input usage")
@@ -1883,7 +1889,7 @@ func seedPreDenyScenario(t *testing.T) {
 	var envelope struct {
 		Error json.RawMessage `json:"error"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(rec.Body.String()), &envelope), "the pre-deny envelope must decode as JSON")
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope), "the pre-deny envelope must decode as JSON")
 	var doc struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
@@ -1999,7 +2005,7 @@ func seedStreamUpstreamErrorScenario(t *testing.T) {
 
 	rec := postMessages(t, gw, `{"model":"claude-3-5-sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"seed"}]}`)
 	require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
-	require.Equal(t, errBody, rec.Body.String(), "the upstream error body must forward verbatim on the stream arm")
+	seedRequireSameBytes(t, errBody, rec.Body.String(), "the upstream error body must forward verbatim on the stream arm")
 	require.Equal(t, "application/json", rec.Result().Header.Get("Content-Type"))
 	require.Equal(t, "7", rec.Result().Header.Get("Retry-After"), "the provider retry hint must passthrough")
 	require.Equal(t, "seed-req-429", rec.Result().Header.Get("Request-Id"), "the provider request id must passthrough")

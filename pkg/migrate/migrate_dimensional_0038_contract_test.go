@@ -41,6 +41,11 @@ func TestDimensionalCSVIdentityMigrationContract(t *testing.T) {
 	if strings.Contains(upSQL, "GRANT ") || strings.Contains(upSQL, "REVOKE ") {
 		t.Fatal("CSV identity migration must not broaden database grants")
 	}
+	assertDimensionalCSVIdentityRollback(t, downSQL)
+}
+
+func assertDimensionalCSVIdentityRollback(t *testing.T, downSQL string) {
+	t.Helper()
 	lock := strings.Index(downSQL, "LOCK TABLE public.dimensional_components IN ACCESS EXCLUSIVE MODE;")
 	rowSecurity := strings.Index(downSQL, "SET LOCAL row_security = off;")
 	guard := strings.Index(downSQL, "IF EXISTS (")

@@ -78,25 +78,21 @@ func ValidatePricingUpdateRates(p UpdatePricingParams) error {
 // reads a normalized spelling of that same decimal (see pricingDecimal),
 // never the literal as written, and passes no conversion error through: a
 // significand and an exponent that offset each other still yield the value
-// they denote. An omitted axis yields (nil, nil): create applies its zero
-// default, update leaves the axis alone. An explicit null is an error: an
-// unknown price must not be stored as a free one.
-func ParsePricingRate(field string, raw json.RawMessage) (*float64, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
+// they denote. Callers handle omitted axes separately. An explicit null
+// is an error: an unknown price must not be stored as a free one.
+func ParsePricingRate(field string, raw json.RawMessage) (float64, error) {
 	d, ok := parsePricingDecimal(string(raw))
 	if !ok {
-		return nil, fmt.Errorf("%s must be a number", field)
+		return 0, fmt.Errorf("%s must be a number", field)
 	}
 	if err := d.validate(field); err != nil {
-		return nil, err
+		return 0, err
 	}
 	value, err := d.float64()
 	if err != nil {
-		return nil, fmt.Errorf("%s must be a number", field)
+		return 0, fmt.Errorf("%s must be a number", field)
 	}
-	return &value, nil
+	return value, nil
 }
 
 // ValidatePricingRateText checks the exact decimal literal of one rate

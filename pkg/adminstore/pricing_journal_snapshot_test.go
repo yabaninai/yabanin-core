@@ -36,6 +36,13 @@ func decodeJournalSnapshot(t *testing.T, raw any) journalSnapshot {
 	return snap
 }
 
+func assertJournalRate(t *testing.T, want float64, raw any, msg ...any) {
+	t.Helper()
+	got, ok := raw.(float64)
+	require.True(t, ok, "journal rate must be a JSON number, got %T", raw)
+	assert.InDelta(t, want, got, 0, msg...)
+}
+
 // decodeSnapshotKey returns one member of a journal snapshot by name and
 // whether the writer emitted it at all: decoding into a struct field of
 // type any cannot tell an omitted member from an explicit null.
@@ -114,8 +121,8 @@ func TestUpdatePricingJournaled_NullToZeroCacheRateIsAJournaledChange(t *testing
 	afterSnap := decodeJournalSnapshot(t, audit[11])
 	assert.Nil(t, beforeSnap.CacheWritePerM, "before: the axis was unset")
 	assert.Nil(t, beforeSnap.CacheReadPerM)
-	assert.Equal(t, float64(0), afterSnap.CacheWritePerM, "after: an explicit zero price")
-	assert.Equal(t, float64(0), afterSnap.CacheReadPerM)
+	assertJournalRate(t, 0, afterSnap.CacheWritePerM, "after: an explicit zero price")
+	assertJournalRate(t, 0, afterSnap.CacheReadPerM)
 	for _, snapshot := range []any{audit[10], audit[11]} {
 		for _, axis := range []string{"cache_write_per_m", "cache_read_per_m"} {
 			_, present := decodeSnapshotKey(t, snapshot, axis)
@@ -159,7 +166,7 @@ func TestUpdatePricingJournaled_RepairsNonFiniteStoredPrice(t *testing.T) {
 				f.statement(t, "UPDATE models_pricing SET").args)
 			audit := f.statement(t, "INSERT INTO admin_audit_logs").args
 			assert.Equal(t, tc.want, decodeJournalSnapshot(t, audit[10]).InputPerM, "before names the exceptional value")
-			assert.Equal(t, float64(3), decodeJournalSnapshot(t, audit[11]).InputPerM, "after is the finite repair")
+			assertJournalRate(t, 3, decodeJournalSnapshot(t, audit[11]).InputPerM, "after is the finite repair")
 		})
 	}
 }
@@ -177,7 +184,7 @@ func TestDeletePricingJournaled_RemovesNonFiniteStoredPrice(t *testing.T) {
 			assert.True(t, f.tx.committed, "the delete commits with its journal row")
 			snap := decodeJournalSnapshot(t, f.statement(t, "INSERT INTO admin_audit_logs").args[10])
 			assert.Equal(t, tc.want, snap.OutputPerM, "the removed revision names its exceptional value")
-			assert.Equal(t, float64(2.5), snap.InputPerM)
+			assertJournalRate(t, 2.5, snap.InputPerM)
 		})
 	}
 }
@@ -258,6 +265,6 @@ func TestPricingSnapshot_BoundsTextColumns(t *testing.T) {
 	assert.Equal(t, strings.Repeat("€", 170), strings.TrimSuffix(beforeSnap.Model, marker), "cut back to the rune boundary")
 	assert.Equal(t, beforeSnap.Model, afterSnap.Model)
 	assert.Equal(t, "7", beforeSnap.ID)
-	assert.Equal(t, float64(2.5), beforeSnap.InputPerM, "the rates are never cut")
-	assert.Equal(t, float64(3), afterSnap.InputPerM)
+	assertJournalRate(t, 2.5, beforeSnap.InputPerM, "the rates are never cut")
+	assertJournalRate(t, 3, afterSnap.InputPerM)
 }

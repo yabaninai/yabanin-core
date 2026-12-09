@@ -9,6 +9,18 @@ import sys
 from tap_report import verdict
 
 
+SANDBOXED_SPEC = "src/pages/requestInspector.browser.test.ts"
+
+
+def spec_command(spec, path):
+    command = ["node", "--test", "--experimental-strip-types", str(path)]
+    # Ubuntu's Chrome profile permits user namespaces for Chromium's own
+    # sandbox. Keep the opt-in local to the spec that requires that sandbox.
+    if spec == SANDBOXED_SPEC and os.environ.get("QUALITY_CHROMIUM_APPARMOR") == "1":
+        return ["aa-exec", "-p", "chrome", "--", *command]
+    return command
+
+
 def registered_command(dashboard):
     package = json.loads((dashboard / "package.json").read_text(encoding="utf-8"))
     tokens = shlex.split(package["scripts"]["test:browser"])
@@ -29,7 +41,7 @@ def run(dashboard):
     for spec in specs:
         path = (dashboard / spec).resolve()
         env = dict(os.environ, NODE_OPTIONS="--test-reporter=tap")
-        proc = subprocess.run(["node", "--test", "--experimental-strip-types", str(path)],
+        proc = subprocess.run(spec_command(spec, path),
                               cwd=dashboard, env=env, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(proc.stdout)
         sys.stdout.buffer.flush()

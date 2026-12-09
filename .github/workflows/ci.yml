@@ -357,6 +357,9 @@ jobs:
       # exclusive by scheduler design, so 2 cannot oversubscribe the toolchain
       # or the Docker daemon VM.
       - name: Run changed-gates quality profile
+        env:
+          # core-quality runs Ubuntu with restricted unprivileged user namespaces.
+          QUALITY_CHROMIUM_APPARMOR: "1"
         # Preview2 stopgap (temporary; Preview3 must remove it together with
         # the seed-block override itself): the override binds only when this
         # run's exact task base is the recorded Preview2 base; any other

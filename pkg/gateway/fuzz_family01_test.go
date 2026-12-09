@@ -94,6 +94,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/router"
 	"github.com/reireirei/yabanin/pkg/testdb"
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
@@ -113,6 +114,8 @@ var fam01Registry = map[byte]func(*testing.T){
 	12: fam01Admit05, 13: fam01Admit06, 14: fam01Admit07,
 	15: fam01Admit08, 16: fam01Admit09,
 	17: fam01Hop04,
+	18: fam01NativeDecisionEdges,
+	19: fam01PolicyMergeEdges,
 }
 
 func FuzzGatewayFamily01(f *testing.F) {
@@ -121,6 +124,8 @@ func FuzzGatewayFamily01(f *testing.F) {
 	}
 	f.Add([]byte("custard-model-42"))
 	f.Add([]byte("custard-model-42\n"))
+	f.Add([]byte{18})
+	f.Add([]byte{19})
 	f.Fuzz(func(t *testing.T, seed []byte) {
 		if len(seed) == 1 {
 			if run, ok := fam01Registry[seed[0]]; ok {
@@ -130,6 +135,43 @@ func FuzzGatewayFamily01(f *testing.F) {
 		}
 		fam01Generated(t, seed)
 	})
+}
+
+func fam01PolicyMergeEdges(t *testing.T) {
+	t.Helper()
+	body := []byte(`{"messages":[{"role":"user","content":"before"},{"role":"user","content":"keep"}],"extra":123}`)
+	before := []pipeline.Message{{Role: "user", Content: "before"}, {Role: "user", Content: "keep"}}
+	after := []pipeline.Message{{Role: "user", Content: "after"}, before[1]}
+	unchanged, err := mergePolicyMessageContent(body, before, before)
+	require.NoError(t, err)
+	require.Equal(t, body, unchanged)
+	result, err := mergePolicyMessageContent(body, before, after)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"messages":[{"role":"user","content":"after"},{"role":"user","content":"keep"}],"extra":123}`, string(result))
+	_, err = mergePolicyMessageContent(body, before, after[:1])
+	require.ErrorContains(t, err, "inconsistent message policy projection")
+	_, err = mergePolicyMessageContent([]byte(`{"messages":[]}`), before, after)
+	require.ErrorContains(t, err, "inconsistent message policy projection")
+	after[0].Role = "assistant"
+	_, err = mergePolicyMessageContent(body, before, after)
+	require.ErrorContains(t, err, "message no longer matches policy projection")
+}
+
+func fam01NativeDecisionEdges(t *testing.T) {
+	t.Helper()
+	_, ok := strictWireObject(json.RawMessage(`{"type":"text"]`), []string{"type"})
+	require.False(t, ok, "a mismatched closing delimiter is not an object")
+	require.Empty(t, nativeFoldedMember([]byte(`[]`), "type"), "arrays have no named members")
+	_, ok = nativeStopReason(json.RawMessage(`42`))
+	require.False(t, ok, "a numeric stop reason is not a wire string")
+	require.Equal(t, nativeLabelUnreadable, nativeDecidedLabel(""), "a deny without a matched row uses the bounded fallback")
+	gw := &gateway{toolPolicies: toolpolicy.NewEngine(&memLoader{}, time.Minute)}
+	denied, name, label, tool, err := gw.nativeBlockAllowed(t.Context(), "org-1", "*", json.RawMessage(`{"type":"tool_use","name":"calculator"}`))
+	require.NoError(t, err)
+	require.True(t, tool, "an omitted input does not hide the declaration")
+	require.False(t, denied, "the allowed tool with default empty arguments has no arguments to deny")
+	require.Equal(t, "calculator", name)
+	require.Empty(t, label)
 }
 
 // --- shared fixtures -------------------------------------------------
@@ -1240,7 +1282,7 @@ func fam01Hop03(t *testing.T) {
 	for _, sb := range planH.Scopes {
 		heldBound += sb.Bound
 	}
-	require.Greater(t, int64(heldBound), int64(0), "the fixture must reserve a positive bound")
+	require.Positive(t, int64(heldBound), "the fixture must reserve a positive bound")
 	escrowBefore := priced.LocalEscrow()
 	_, err = hclient.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop3-h")), hreq)
 	require.Error(t, err)
@@ -1610,7 +1652,7 @@ func fam01Hop04(t *testing.T) {
 	require.Equal(t, llmjudge.Target{Model: "fam01-ref"}, lit)
 
 	// 16. Nil meta carries no team scope.
-	require.Equal(t, "", hopTeamScope(nil))
+	require.Empty(t, hopTeamScope(nil))
 
 	// 17. The releaseUndispatched defensive sentinel, exercised directly
 	// on a zero client: JudgeChat's never-dispatched path always carries
@@ -1642,7 +1684,7 @@ func fam01Hop04(t *testing.T) {
 	require.Equal(t, 1, fam01CountEvents(events18(), "request.completed", "fam01-hop4-prov"))
 	ev18 := fam01FindEventFor(events18(), "request.completed", "fam01-hop4-prov")
 	require.NotNil(t, ev18)
-	require.Equal(t, expected18.EstimatedCostUSD, ev18.EstimatedCostUSD,
+	require.InDelta(t, expected18.EstimatedCostUSD, ev18.EstimatedCostUSD, 0,
 		"the settled cost must be the openai-quoted value, not the unnamed zero")
 	require.Equal(t, string(budget.TerminationCompleted), ev18.Termination, "a settled success completes")
 	require.Empty(t, ev18.Error)

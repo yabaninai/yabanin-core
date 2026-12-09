@@ -6,6 +6,7 @@ package cli
 // itself could not read through.
 
 import (
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -40,6 +41,7 @@ func ccAssertDeniedStartGated(t *testing.T, out, err string) {
 // exact, and reports a payload it could not read through instead of
 // concluding that no declaration exists.
 func TestMessagesNative_ToolGateScanNativeToolUse(t *testing.T) {
+	t.Run("closing delimiter is not a declaration", assertClosingDelimiterNotToolUse)
 	deep := `{"pad":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `,"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash"}}`
 	cases := []struct {
 		name    string
@@ -67,6 +69,17 @@ func TestMessagesNative_ToolGateScanNativeToolUse(t *testing.T) {
 				t.Fatalf("decodedNativeToolUse = %v, want %v", got, tc.toolUse)
 			}
 		})
+	}
+}
+
+func assertClosingDelimiterNotToolUse(t *testing.T) {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(`[]`))
+	if _, err := dec.Token(); err != nil {
+		t.Fatal(err)
+	}
+	if found, unread := scanToolUseValue(dec); found || unread {
+		t.Fatalf("closing delimiter gave (tool_use %v, unread %v)", found, unread)
 	}
 }
 

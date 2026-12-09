@@ -820,28 +820,7 @@ func TestMessagesNative_ToolPolicySSESalvageTail(t *testing.T) {
 	textStart := `event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}` + "\n"
 
 	t.Run("relay closes with one synthesized terminal", func(t *testing.T) {
-		server := ccRawSSEUpstream(t, []string{ccMsgStartFrame, denied})
-		defer server.Close()
-		gw := nativeMessagesGateway(t, server.URL)
-		gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
-
-		terminal, events := ccCaptureNativeLedger(t)
-		body := ccSSEBody(t, gw, ccStreamRequest)
-
-		if strings.Contains(body, "bash") || strings.Contains(body, "toolu_1") {
-			t.Fatalf("a salvaged denied frame must deliver nothing:\n%s", body)
-		}
-		frames := ccNativeFrames(t, body)
-		if n := ccCountType(frames, "message_stop") + ccCountType(frames, "error"); n != 1 {
-			t.Fatalf("exactly one synthesized terminal expected, got %d:\n%s", n, body)
-		}
-		ev := terminal()
-		if ev == nil || ev.EventType != "request.completed" || ev.TokensIn != 5 {
-			t.Fatalf("the cut bills the partial usage once, got %+v", ev)
-		}
-		if events() != 1 {
-			t.Fatalf("exactly one messages event expected, got %d", events())
-		}
+		assertSalvagedTailTerminal(t, denied)
 	})
 
 	t.Run("denial counted", func(t *testing.T) {
@@ -870,6 +849,30 @@ func TestMessagesNative_ToolPolicySSESalvageTail(t *testing.T) {
 			t.Fatalf("a raw forward would keep the wire index 2:\n%s", out)
 		}
 	})
+}
+
+func assertSalvagedTailTerminal(t *testing.T, denied string) {
+	t.Helper()
+	server := ccRawSSEUpstream(t, []string{ccMsgStartFrame, denied})
+	defer server.Close()
+	gw := nativeMessagesGateway(t, server.URL)
+	gw.toolPolicies = toolpolicy.NewEngine(&memLoader{policies: []toolpolicy.Policy{denyTool("bash")}}, time.Minute)
+	terminal, events := ccCaptureNativeLedger(t)
+	body := ccSSEBody(t, gw, ccStreamRequest)
+	if strings.Contains(body, "bash") || strings.Contains(body, "toolu_1") {
+		t.Fatalf("a salvaged denied frame must deliver nothing:\n%s", body)
+	}
+	frames := ccNativeFrames(t, body)
+	if n := ccCountType(frames, "message_stop") + ccCountType(frames, "error"); n != 1 {
+		t.Fatalf("exactly one synthesized terminal expected, got %d:\n%s", n, body)
+	}
+	ev := terminal()
+	if ev == nil || ev.EventType != "request.completed" || ev.TokensIn != 5 {
+		t.Fatalf("the cut bills partial usage once, got %+v", ev)
+	}
+	if events() != 1 {
+		t.Fatalf("exactly one messages event expected, got %d", events())
+	}
 }
 
 // TestMessagesNative_ToolGateReaderRequestCancelReleasesHeldRun pins the

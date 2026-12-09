@@ -357,7 +357,7 @@ func TestCreatePricingJournaled_InsertsRowAndJournalInSameTx(t *testing.T) {
 	assert.Contains(t, audit[10].(string)+audit[11].(string), `"provider":"openai"`, "the snapshots identify the row")
 	assert.Contains(t, audit[10].(string)+audit[11].(string), `"model":"gpt-4o"`)
 	assert.Equal(t, "root-1", audit[4])
-	assert.Equal(t, "", audit[10], "create has no before side")
+	assert.Empty(t, audit[10], "create has no before side")
 	assert.Contains(t, audit[11], `"input_per_m":2.5`)
 	assert.Contains(t, audit[11], `"source":"manual"`)
 	assert.Equal(t, "price correction", audit[12])
@@ -426,7 +426,7 @@ func TestDeletePricingJournaled_DeletesReturningAndJournalsInSameTx(t *testing.T
 	assert.Contains(t, audit[10].(string)+audit[11].(string), `"model":"gpt-4o"`)
 	assert.Equal(t, "root-1", audit[4])
 	assert.Contains(t, audit[10], `"input_per_m":2.5`, "before snapshot is the deleted revision")
-	assert.Equal(t, "", audit[11], "delete has no after side")
+	assert.Empty(t, audit[11], "delete has no after side")
 	assert.Equal(t, "price correction", audit[12])
 }
 

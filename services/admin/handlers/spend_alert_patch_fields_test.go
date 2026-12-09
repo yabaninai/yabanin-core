@@ -36,7 +36,7 @@ func (s *spendAlertPatchStore) UpdateOrgSpendAlertSettingsAudited(_ context.Cont
 func TestSpendAlertAuditRecordUsesHeaderAndActor(t *testing.T) {
 	store := &spendAlertPatchStore{}
 	h := &AdminHandlers{store: store}
-	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
 	req.Header.Set("X-Audit-Reason", "  maintenance  ")
 	ctx := context.WithValue(req.Context(), adminauth.ContextKeyUserID{}, "operator-id")
 	ctx = context.WithValue(ctx, adminauth.ContextKeyEmail{}, "operator@example.test")
@@ -55,7 +55,7 @@ func TestSpendAlertAuditRecordUsesHeaderAndActor(t *testing.T) {
 
 func TestPreviousSessionTelemetryOmitsMutationReason(t *testing.T) {
 	h := &AdminHandlers{logger: slog.New(slog.DiscardHandler)}
-	req := httptest.NewRequest(http.MethodPatch, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/", nil)
 	req.Header.Set("X-Audit-Reason", "ordinary maintenance")
 	h.auditPreviousSessionSecret(req, &adminauth.AdminSession{UserID: "operator-id", Email: "operator@example.test", IsRoot: true})
 	require.Len(t, h.auditLogBuffer, 1)
@@ -74,7 +74,7 @@ func TestPreviousSessionTelemetryOmitsMutationReason(t *testing.T) {
 func TestSpendAlertForwardsCompleteReasonToTransaction(t *testing.T) {
 	store := &spendAlertPatchStore{}
 	h := &AdminHandlers{store: store}
-	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
 	reason := strings.Repeat("a", 512) + " ordinary trailing text"
 	req.Header.Set("X-Audit-Reason", "  "+reason+"  ")
 	route := chi.NewRouteContext()
@@ -88,7 +88,7 @@ func TestSpendAlertForwardsCompleteReasonToTransaction(t *testing.T) {
 
 func TestSpendAlertRefusesStoreWithoutTransactionalAudit(t *testing.T) {
 	h := &AdminHandlers{store: &struct{ StoreInterface }{}}
-	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/", strings.NewReader(`{"threshold_usd":5,"webhook_url":null}`))
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "org-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
@@ -136,7 +136,7 @@ func TestUpdateOrgSpendAlertSettingsPatchFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &spendAlertPatchStore{updateErr: tt.storeErr}
 			h := &AdminHandlers{store: store}
-			req := httptest.NewRequest(http.MethodPatch, "/api/organizations/org-1/spend-alert", strings.NewReader(tt.body))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/organizations/org-1/spend-alert", strings.NewReader(tt.body))
 			routeCtx := chi.NewRouteContext()
 			routeCtx.URLParams.Add("id", "org-1")
 			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx))

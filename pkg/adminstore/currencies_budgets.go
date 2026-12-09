@@ -168,13 +168,14 @@ func (s *Store) carbonBudgetCap(ctx context.Context, orgID string, monthStart, m
 		return BudgetCapLine{}, fmt.Errorf("budget caps: carbon: %w", err)
 	}
 	carbonLine := carbonSpendLine(carbon)
-	if carbonLimitGrams != nil && (math.IsNaN(*carbonLimitGrams) || math.IsInf(*carbonLimitGrams, 0)) {
+	if carbonLimitGrams != nil && !finiteCarbonLimit(*carbonLimitGrams) {
 		carbonLimitGrams = nil
 	}
 	carbonCap := BudgetCapLine{
 		ID:    CapIDCarbonMonthly,
 		Used:  carbonLine.Measure,
 		Limit: carbonLimitGrams,
+		Note:  carbonLine.Note,
 	}
 	switch {
 	case carbonLimitGrams == nil:
@@ -185,14 +186,14 @@ func (s *Store) carbonBudgetCap(ctx context.Context, orgID string, monthStart, m
 		}
 	case carbonLine.Amount == nil || carbon.unmodeledRows > 0 || carbon.missingUsageRows > 0:
 		carbonCap.Status = CapStatusUnknown
-		carbonCap.Note = carbonLine.Note
 	default:
 		carbonCap.Status = capStatus(*carbonLine.Amount, *carbonLimitGrams)
-		if carbonLine.Note != "" {
-			carbonCap.Note = carbonLine.Note
-		}
 	}
 	return carbonCap, nil
+}
+
+func finiteCarbonLimit(limit float64) bool {
+	return !math.IsNaN(limit) && !math.IsInf(limit, 0)
 }
 
 // creditsFloorCap is the credits floor line, an inverted comparison: OVER is

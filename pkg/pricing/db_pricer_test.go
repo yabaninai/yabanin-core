@@ -24,11 +24,11 @@ func TestDBPricer_CacheKeepsColonTuplesDistinct(t *testing.T) {
 	p.pool = &stubPricerDB{row: sw.row()}
 	first, ok := p.Lookup("provider:", "model")
 	require.True(t, ok)
-	require.Equal(t, 1.0, first.InputPerM)
+	require.InDelta(t, 1, first.InputPerM, 0)
 	sw.set(Price{InputPerM: 7, OutputPerM: 9})
 	second, ok := p.Lookup("provider", ":model")
 	require.True(t, ok)
-	require.Equal(t, 7.0, second.InputPerM)
+	require.InDelta(t, 7, second.InputPerM, 0)
 	warm, ok := p.Lookup("provider:", "model")
 	require.True(t, ok)
 	require.Equal(t, first, warm)

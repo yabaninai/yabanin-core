@@ -224,7 +224,7 @@ func ancillaryTruncationUpstream(t *testing.T) *ancillaryFault {
 // response, and no freed port is left for another process to reuse.
 func ancillaryDeadUpstream(t *testing.T) *ancillaryFault {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	fault := &ancillaryFault{url: "http://" + ln.Addr().String()}
@@ -462,7 +462,7 @@ func ancillaryCountRelay(t *testing.T, upstreamURL string, up *ancillaryUpstream
 	before := up.count()
 	rec := ancillaryPost(t, gw, "/v1/messages/count_tokens", body, nil)
 	require.Equal(t, http.StatusOK, rec.Code, "body %s", rec.Body.String())
-	require.Equal(t, ancillaryCountJSON, rec.Body.String())
+	seedRequireSameBytes(t, ancillaryCountJSON, rec.Body.String(), "count response must relay verbatim")
 	require.Empty(t, rec.Result().Header.Get("X-Yabanin-Estimated"))
 	require.Equal(t, "application/json", rec.Result().Header.Get("Content-Type"))
 	relay := ancillaryRelaySince(t, up, before)
@@ -727,7 +727,7 @@ func ancillaryMessagesNative(t *testing.T, upstreamURL string, up *ancillaryUpst
 	before := up.count()
 	rec := ancillaryPost(t, gw, "/v1/messages", body, nil)
 	require.Equal(t, http.StatusOK, rec.Code, "body %s", rec.Body.String())
-	require.Equal(t, ancillaryMessageJSON, rec.Body.String())
+	seedRequireSameBytes(t, ancillaryMessageJSON, rec.Body.String(), "messages response must relay verbatim")
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/messages", relay.path)
 	require.Equal(t, []string{"upstream-key"}, relay.apiKeys)
@@ -743,7 +743,7 @@ func ancillaryMessagesNativeUpstreamError(t *testing.T, upstreamURL string, up *
 	before := up.count()
 	rec := ancillaryPost(t, gw, "/v1/messages", body, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, "body %s", rec.Body.String())
-	require.Equal(t, ancillaryAnthropicErrorJSON, rec.Body.String())
+	seedRequireSameBytes(t, ancillaryAnthropicErrorJSON, rec.Body.String(), "upstream error must relay verbatim")
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/messages", relay.path)
 }
@@ -876,7 +876,7 @@ func ancillaryResponsesNative(t *testing.T, upstreamURL string, up *ancillaryUps
 	before := up.count()
 	rec := ancillaryPost(t, gw, "/v1/responses", body, nil)
 	require.Equal(t, http.StatusOK, rec.Code, "body %s", rec.Body.String())
-	require.Equal(t, ancillaryResponsesJSON, rec.Body.String())
+	seedRequireSameBytes(t, ancillaryResponsesJSON, rec.Body.String(), "responses response must relay verbatim")
 	relay := ancillaryRelaySince(t, up, before)
 	require.Equal(t, "/v1/responses", relay.path)
 }
@@ -969,12 +969,14 @@ func ancillaryEnvelopeFlushHold(t *testing.T, _ string, _ *ancillaryUpstream, q 
 	t.Helper()
 	body := ancillaryHoldBody(q)
 	spy := &ancillaryFlushSpy{ResponseRecorder: httptest.NewRecorder()}
+	var rawBytesDuringHold int
 	ancillaryServeEnvelope(t, spy, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(body))
 		w.(http.Flusher).Flush()
-		require.Empty(t, spy.Body.String(), "no raw byte may reach the underlying writer while the error is held")
+		rawBytesDuringHold = spy.Body.Len()
 	}, body)
+	require.Zero(t, rawBytesDuringHold, "no raw byte may reach the underlying writer while the error is held")
 	require.Equal(t, http.StatusBadRequest, spy.Code)
 	require.Contains(t, spy.Body.String(), `"type":"error"`)
 	require.Contains(t, spy.Body.String(), `"type":"invalid_request_error"`)

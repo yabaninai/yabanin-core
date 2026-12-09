@@ -414,7 +414,7 @@ test('AC-ZERO recorded zero counters render as explicit zeros', async ({ page })
 // AC-STALE — switching tenant clears the previous tenant's facts.
 // Negative scope: after the switch to org B, no PREVIOUS-tenant (org A)
 // marker (ORG_A_MARKERS) may render anywhere — the drawer must show the
-// refused deep link ("Request not found in the log") and zero org-A facts.
+// refused deep link (a missing-row notice) and zero org-A facts.
 // B's own row legitimately renders in B's scope (the switch itself is proven
 // by B's row at :431), so TENANT_B_MARKERS must NOT be banned here: that ban
 // is only valid in AC-IDOR, whose a_only user cannot access org B at all.
@@ -448,7 +448,8 @@ test('AC-STALE tenant switch clears the previous tenant journey from the drawer'
   expect(foreignRowRes.status(), 'a nonexistent correlation in an authorized org is a true 404').toBe(404)
   await p.goto(`/#requests-explorer?org=${orgB}&inspect=request:${served.request_id}`)
   await p.reload()
-  await expect(p.getByText(COPY.requestMissingTitle, { exact: true })).toBeVisible({ timeout: 20_000 })
+  const notices = p.getByRole('dialog').getByRole('status')
+  await expect(notices.filter({ hasText: COPY.requestMissingTitle })).toBeVisible({ timeout: 20_000 })
   await expect(p.getByRole('heading', { name: COPY.journeyHeading, exact: true })).toHaveCount(0)
   await expect(p.locator('body')).not.toContainText(`Fallback attempts: ${served.oracle.attempt_count}`)
   await expect(p.locator('body')).not.toContainText(`${served.oracle.duration_ms} ms`)
@@ -532,8 +533,9 @@ test('AC-IDOR unauthorized deep link to a foreign tenant is refused without leak
   // UI deep link straight into B's row: generic failure, not a missing-row
   // notice, and zero B facts.
   await p.goto(`/#requests-explorer?org=${orgB}&inspect=request:${tenantb.request_id}`)
-  await expect(p.getByText(COPY.requestUnavailableTitle, { exact: true })).toBeVisible({ timeout: 20_000 })
-  await expect(p.getByText(COPY.requestMissingTitle, { exact: true })).toHaveCount(0)
+  const notices = p.getByRole('dialog').getByRole('status')
+  await expect(notices.filter({ hasText: COPY.requestUnavailableTitle })).toBeVisible({ timeout: 20_000 })
+  await expect(notices.filter({ hasText: COPY.requestMissingTitle })).toHaveCount(0)
   const bodyText = await p.locator('body').innerText()
   for (const marker of TENANT_B_MARKERS) {
     expect(bodyText, `cross-tenant marker must not render: ${marker}`).not.toContain(marker)

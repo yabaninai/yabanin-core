@@ -282,7 +282,7 @@ func TestCostAnalyticsHandler_WindowBounds(t *testing.T) {
 	t.Run("window ends in UTC with the 7-day default", func(t *testing.T) {
 		rec := get(t, "")
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.True(t, spy.to.Location() == time.UTC, "the window end must be UTC, got %s", spy.to.Location())
+		assert.Same(t, spy.to.Location(), time.UTC, "the window end must be UTC, got %s", spy.to.Location())
 		assert.WithinDuration(t, time.Now().UTC(), spy.to, time.Minute)
 		assert.WithinDuration(t, spy.to.AddDate(0, 0, -7), spy.from, time.Minute)
 	})
@@ -369,14 +369,14 @@ func TestInternalCostReport_WindowPolicy(t *testing.T) {
 		machineFrom, machineTo := spy.from, spy.to
 		// A local-clock window keeps the Local pointer whatever the host
 		// zone is; only a UTC computation yields time.UTC itself.
-		assert.True(t, machineTo.Location() == time.UTC, "the window end must be UTC, got %s", machineTo.Location())
+		assert.Same(t, machineTo.Location(), time.UTC, "the window end must be UTC, got %s", machineTo.Location())
 
 		dash := &testAdminHandlers{AdminHandlers: New(spy, "", "", []string{}), store: spy.mockStore}
 		t.Cleanup(dash.Stop)
 		rec := serveHandlerWithParams(t, dash.CostAnalyticsHandler(),
 			"/api/analytics/{org_id}/cost", http.MethodGet, "/api/analytics/org-1/cost?days=9", nil)
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.True(t, spy.to.Location() == time.UTC)
+		assert.Same(t, spy.to.Location(), time.UTC)
 		assert.WithinDuration(t, spy.from, machineFrom, time.Minute, "the start must match the dashboard's")
 		assert.WithinDuration(t, spy.to, machineTo, time.Minute, "the end must match the dashboard's")
 	})

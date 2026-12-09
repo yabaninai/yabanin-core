@@ -20,6 +20,7 @@ package cli
 // audioRebuild seam and is covered by the "rebuildfail" mode.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/budget"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/resolver"
+	"github.com/stretchr/testify/require"
 )
 
 // fuzzAudioWirePart is the wire-level observation of one received multipart
@@ -93,7 +96,7 @@ func fuzzAudioReadWireForm(r *http.Request) *fuzzAudioWireForm {
 	form := &fuzzAudioWireForm{}
 	for {
 		p, err := mr.NextPart()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -195,68 +198,46 @@ func FuzzAudioTranscriptionsSeedScenarios(f *testing.F) {
 			fuzzAudioHappy(t, model)
 		case "langfields":
 			fuzzAudioLangFields(t, model)
-		case "usage":
-			fuzzAudioUsageBlock(t)
-		case "unit":
-			fuzzAudioUnitPricedDuration(t)
-		case "unitnodur":
-			fuzzAudioUnitPricedNoDuration(t)
-		case "unitwrong":
-			fuzzAudioUnitUnpricedModel(t)
-		case "noct":
-			fuzzAudioNoContentType(t)
-		case "admitdeny":
-			fuzzAudioAdmitDeny(t)
-		case "providerdeny":
-			fuzzAudioProviderDeny(t)
-		case "reservedeny":
-			fuzzAudioReserveDeny(t)
-		case "pooldeny":
-			fuzzAudioPoolDeny(t)
-		case "rebuildfail":
-			fuzzAudioRebuildFail(t)
-		case "confirmfail":
-			fuzzAudioConfirmFail(t)
-		case "transportfail":
-			fuzzAudioTransportFail(t)
-		case "factsfail":
-			fuzzAudioFactsFail(t)
-		case "paidcancel":
-			fuzzAudioPaidCancel(t)
-		case "oversize":
-			fuzzAudioOversize(t)
-		case "twofiles":
-			fuzzAudioTwoFiles(t)
-		case "badct":
-			fuzzAudioBadContentType(t)
-		case "nomodel":
-			fuzzAudioNoModel(t)
-		case "nofile":
-			fuzzAudioNoFile(t)
-		case "eofbody":
-			fuzzAudioEOFBody(t)
-		case "toomanyparts":
-			fuzzAudioTooManyParts(t)
-		case "reqcanceled":
-			fuzzAudioCanceledUpload(t)
-		case "afv":
-			fuzzAudioFieldValueDirect(t)
-		case "afp":
-			fuzzAudioFilePartDirect(t)
-		case "meta":
-			fuzzAudioFormMetadataDirect(t)
-		case "rebuilddirect":
-			fuzzAudioRebuildFormDirect(t)
-		case "bigfield":
-			fuzzAudioFieldTooLargeDirect(t)
-		case "bigfile":
-			fuzzAudioFileTooLargeDirect(t)
-		case "formtrunc":
-			fuzzAudioFormTruncated(t)
 		default:
-			t.Skipf("unknown mode %q", mode)
+			scenario, ok := fuzzAudioTranscriptionScenarios[mode]
+			if !ok {
+				t.Skipf("unknown mode %q", mode)
+			}
+			scenario(t)
 		}
 	})
+}
+
+var fuzzAudioTranscriptionScenarios = map[string]func(*testing.T){
+	"usage":         fuzzAudioUsageBlock,
+	"unit":          fuzzAudioUnitPricedDuration,
+	"unitnodur":     fuzzAudioUnitPricedNoDuration,
+	"unitwrong":     fuzzAudioUnitUnpricedModel,
+	"noct":          fuzzAudioNoContentType,
+	"admitdeny":     fuzzAudioAdmitDeny,
+	"providerdeny":  fuzzAudioProviderDeny,
+	"reservedeny":   fuzzAudioReserveDeny,
+	"pooldeny":      fuzzAudioPoolDeny,
+	"rebuildfail":   fuzzAudioRebuildFail,
+	"confirmfail":   fuzzAudioConfirmFail,
+	"transportfail": fuzzAudioTransportFail,
+	"factsfail":     fuzzAudioFactsFail,
+	"paidcancel":    fuzzAudioPaidCancel,
+	"oversize":      fuzzAudioOversize,
+	"twofiles":      fuzzAudioTwoFiles,
+	"badct":         fuzzAudioBadContentType,
+	"nomodel":       fuzzAudioNoModel,
+	"nofile":        fuzzAudioNoFile,
+	"eofbody":       fuzzAudioEOFBody,
+	"toomanyparts":  fuzzAudioTooManyParts,
+	"reqcanceled":   fuzzAudioCanceledUpload,
+	"afv":           fuzzAudioFieldValueDirect,
+	"afp":           fuzzAudioFilePartDirect,
+	"meta":          fuzzAudioFormMetadataDirect,
+	"rebuilddirect": fuzzAudioRebuildFormDirect,
+	"bigfield":      fuzzAudioFieldTooLargeDirect,
+	"bigfile":       fuzzAudioFileTooLargeDirect,
+	"formtrunc":     fuzzAudioFormTruncated,
 }
 
 // fuzzAudioHappy: the canonical served path — alias rewritten to the
@@ -268,6 +249,7 @@ func FuzzAudioTranscriptionsSeedScenarios(f *testing.F) {
 // partitioned explicitly: empty refused, oversize refused 413, alias
 // domain rewritten, fallback names forwarded unchanged.
 func fuzzAudioHappy(t *testing.T, model string) {
+	t.Helper()
 	wav := audioFixtureBytes(t, "hello.wav")
 	const upstreamCT = "application/json; charset=utf-8"
 	var hits atomic.Int64
@@ -275,40 +257,10 @@ func fuzzAudioHappy(t *testing.T, model string) {
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
 	read := unitEventCapture(gw)
 
-	if model == "" {
-		// Independent oracle: readTranscriptionRequest refuses an empty
-		// model name before admission or dispatch — 400, no upstream
-		// arrival, no completed event.
-		body, ct := buildAudioMultipart(t, map[string]string{"model": model, "prompt": "hello there"}, "file", "hello.wav", "audio/wav", wav)
-		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model is required") {
-			t.Fatalf("empty model: status %d body %s", rec.Code, rec.Body.String())
-		}
-		if hits.Load() != 0 {
-			t.Fatalf("empty model reached upstream %d times", hits.Load())
-		}
-		if ev := read(); ev != nil {
-			t.Fatalf("empty model emitted %+v", ev)
-		}
-		return
-	}
-
-	if len(model) > audioMaxFieldBytes {
-		// Size qualification: a model past the 10 MiB field cap is
-		// refused by the form reader before resolution — 413, zero
-		// arrivals, no event. Without this arm the identity oracle
-		// would claim a 200 for inputs production never serves.
-		body, ct := buildAudioMultipart(t, map[string]string{"model": model, "prompt": "hello there"}, "file", "hello.wav", "audio/wav", wav)
-		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
-		if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "request body too large") {
-			t.Fatalf("oversize model: status %d body %s", rec.Code, rec.Body.String())
-		}
-		if hits.Load() != 0 {
-			t.Fatalf("oversize model reached upstream %d times", hits.Load())
-		}
-		if ev := read(); ev != nil {
-			t.Fatalf("oversize model emitted %+v", ev)
-		}
+	body, ct := buildAudioMultipart(t, map[string]string{"model": model, "prompt": "hello there"}, "file", "hello.wav", "audio/wav", wav)
+	rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
+	if status, message := fuzzAudioModelRefusal(model); status != 0 {
+		assertFuzzAudioModelRefusal(t, rec, status, message, hits.Load(), read())
 		return
 	}
 
@@ -319,31 +271,24 @@ func fuzzAudioHappy(t *testing.T, model string) {
 	if model == "m" || model == "tts" {
 		wantModel = "whisper-1"
 	}
-	body, ct := buildAudioMultipart(t, map[string]string{"model": model, "prompt": "hello there"}, "file", "hello.wav", "audio/wav", wav)
-	rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
-	if rec.Code != http.StatusOK || rec.Body.String() != `{"text":"ok"}` {
-		t.Fatalf("status %d body %q", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Content-Type"); got != upstreamCT {
-		t.Fatalf("content type %q, want the upstream type forwarded verbatim (%s)", got, upstreamCT)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("upstream arrivals %d", hits.Load())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "body %q", rec.Body.String())
+	seedRequireSameBytes(t, `{"text":"ok"}`, rec.Body.String(), "upstream response must relay verbatim")
+	require.Equal(t, upstreamCT, rec.Header().Get("Content-Type"))
+	require.EqualValues(t, 1, hits.Load())
 	obs := <-wire
-	if obs.err != nil {
-		t.Fatalf("wire form parse: %v", obs.err)
-	}
+	require.NoError(t, obs.err, "wire form parse")
 	fp := obs.filePart()
 	if obs.field("model") != wantModel || obs.field("prompt") != "hello there" ||
 		fp == nil || !bytes.Equal(fp.data, wav) {
 		t.Fatalf("upstream saw model=%q prompt=%q file-match=%v",
 			obs.field("model"), obs.field("prompt"), fp != nil && bytes.Equal(fp.data, wav))
 	}
-	ev := read()
-	if ev == nil {
-		t.Fatal("no request.completed event")
-	}
+	assertFuzzAudioCompletion(t, read(), model, wantModel)
+}
+
+func assertFuzzAudioCompletion(t *testing.T, ev *eventpub.Event, model, wantModel string) {
+	t.Helper()
+	require.NotNil(t, ev, "no request.completed event")
 	// Termination is stamped by the reservation gate's attach step; the
 	// light test gateway runs reservations-off (nil admission -> nil gate),
 	// so the stamp is skipped here. The completed/cancel outcomes are
@@ -357,6 +302,28 @@ func fuzzAudioHappy(t *testing.T, model string) {
 	}
 }
 
+// Empty or oversized model names must fail before admission or dispatch.
+func fuzzAudioModelRefusal(model string) (int, string) {
+	switch {
+	case model == "":
+		return http.StatusBadRequest, "model is required"
+	case len(model) > audioMaxFieldBytes:
+		return http.StatusRequestEntityTooLarge, "request body too large"
+	default:
+		return 0, ""
+	}
+}
+
+func assertFuzzAudioModelRefusal(t *testing.T, rec *httptest.ResponseRecorder, status int, message string, hits int64, ev *eventpub.Event) {
+	t.Helper()
+	if rec.Code != status || !strings.Contains(rec.Body.String(), message) {
+		t.Fatalf("model refusal: status %d body %s, want %d with %q", rec.Code, rec.Body.String(), status, message)
+	}
+	if hits != 0 || ev != nil {
+		t.Fatalf("refused model reached upstream %d times and emitted %+v", hits, ev)
+	}
+}
+
 // fuzzAudioLangFields: every optional transcription field survives the
 // stream-parse/rebuild round trip verbatim; only the model value is
 // rewritten, following fuzzAudioHappy's explicit partition (empty name
@@ -364,6 +331,7 @@ func fuzzAudioHappy(t *testing.T, model string) {
 // refused 413, the alias domain rewritten to the registry name, other
 // in-limit non-empty names forwarded unchanged).
 func fuzzAudioLangFields(t *testing.T, model string) {
+	t.Helper()
 	var hits atomic.Int64
 	server, wire := fuzzAudioUpstream(t, "application/json", `{"text":"ok"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -374,38 +342,9 @@ func fuzzAudioLangFields(t *testing.T, model string) {
 	}
 	body, ct := fuzzAudioFormBody(t, fields)
 
-	if model == "" {
-		// Independent oracle: readTranscriptionRequest refuses an empty
-		// model name before admission or dispatch — 400, no upstream
-		// arrival, no completed event. The event capture mirrors happy:
-		// a refusal that emitted request.completed would fail here.
-		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model is required") {
-			t.Fatalf("empty model: status %d body %s", rec.Code, rec.Body.String())
-		}
-		if hits.Load() != 0 {
-			t.Fatalf("empty model reached upstream %d times", hits.Load())
-		}
-		if ev := read(); ev != nil {
-			t.Fatalf("empty model emitted %+v", ev)
-		}
-		return
-	}
-
-	if len(model) > audioMaxFieldBytes {
-		// Size qualification mirrors happy: past the 10 MiB field cap the
-		// form reader refuses before resolution — 413, zero arrivals, no
-		// event.
-		rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
-		if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "request body too large") {
-			t.Fatalf("oversize model: status %d body %s", rec.Code, rec.Body.String())
-		}
-		if hits.Load() != 0 {
-			t.Fatalf("oversize model reached upstream %d times", hits.Load())
-		}
-		if ev := read(); ev != nil {
-			t.Fatalf("oversize model emitted %+v", ev)
-		}
+	rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
+	if status, message := fuzzAudioModelRefusal(model); status != 0 {
+		assertFuzzAudioModelRefusal(t, rec, status, message, hits.Load(), read())
 		return
 	}
 
@@ -413,7 +352,6 @@ func fuzzAudioLangFields(t *testing.T, model string) {
 	if model == "m" || model == "tts" {
 		wantModel = "whisper-1"
 	}
-	rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
 	if rec.Code != http.StatusOK || hits.Load() != 1 {
 		t.Fatalf("status %d hits %d body %s", rec.Code, hits.Load(), rec.Body.String())
 	}
@@ -436,6 +374,7 @@ func fuzzAudioLangFields(t *testing.T, model string) {
 // source "provider"; the unit fallback must not fire even though the same
 // response carries a duration — the status stays honestly unknown_price.
 func fuzzAudioUsageBlock(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json",
 		`{"text":"hi","duration":7.5,"usage":{"prompt_tokens":11,"output_tokens":3}}`, &hits)
@@ -464,6 +403,7 @@ func fuzzAudioUsageBlock(t *testing.T) {
 // verbose_json duration settles at rate × seconds; usage source stays
 // "none" with zero tokens and the status lifts to priced.
 func fuzzAudioUnitPricedDuration(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{"text":"hi","duration":7.5,"language":"en"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -491,6 +431,7 @@ func fuzzAudioUnitPricedDuration(t *testing.T) {
 // response without a duration keeps the legacy settlement — the size-derived
 // reservation quantity is never reused for billing.
 func fuzzAudioUnitPricedNoDuration(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{"text":"hi"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -514,6 +455,7 @@ func fuzzAudioUnitPricedNoDuration(t *testing.T) {
 // fuzzAudioUnitUnpricedModel: a model the wired catalog does not price stays
 // zero-cost no_usage — the per-second fallback only fires on a catalog hit.
 func fuzzAudioUnitUnpricedModel(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{"text":"hi","duration":7.5}`, &hits)
 	info := audioTranscriptionModel(server.URL)
@@ -546,8 +488,9 @@ func fuzzAudioUnitUnpricedModel(t *testing.T) {
 // text/plain), so the header-less case needs a raw-TCP upstream that
 // answers with a hand-rolled CT-less response.
 func fuzzAudioNoContentType(t *testing.T) {
+	t.Helper()
 	const reply = `{"text":"noct"}`
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,46 +500,15 @@ func fuzzAudioNoContentType(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		var seen []byte
-		chunk := make([]byte, 4096)
-		for !bytes.Contains(seen, []byte("\r\n\r\n")) {
-			n, rerr := conn.Read(chunk)
-			if n > 0 {
-				seen = append(seen, chunk[:n]...)
-			}
-			if rerr != nil {
-				break
-			}
-		}
 		// Drain the full POST body before replying: replying while the
 		// request body is still unread lets the close surface as a TCP
 		// reset and fail this mode for transport reasons instead of the
 		// Content-Type policy under test.
-		split := bytes.Index(seen, []byte("\r\n\r\n"))
-		if split < 0 {
-			split = len(seen) - 4
-		}
-		if split < 0 {
-			split = 0
-		}
-		clen := 0
-		for _, line := range bytes.Split(seen[:split], []byte("\r\n")) {
-			kv := bytes.SplitN(line, []byte(":"), 2)
-			if len(kv) == 2 && bytes.Equal(bytes.TrimSpace(kv[0]), []byte("Content-Length")) {
-				if n, err := strconv.Atoi(string(bytes.TrimSpace(kv[1]))); err == nil {
-					clen = n
-				}
-			}
-		}
-		have := len(seen) - split - 4
-		for have < clen {
-			n, rerr := conn.Read(chunk)
-			have += n
-			if rerr != nil {
-				break
-			}
+		if err := drainFuzzAudioPost(conn); err != nil {
+			t.Errorf("read raw upstream POST: %v", err)
+			return
 		}
 		resp := "HTTP/1.1 200 OK\r\nContent-Length: " + strconv.Itoa(len(reply)) +
 			"\r\nConnection: close\r\n\r\n" + reply
@@ -613,10 +525,20 @@ func fuzzAudioNoContentType(t *testing.T) {
 	}
 }
 
+func drainFuzzAudioPost(conn net.Conn) error {
+	r, err := http.ReadRequest(bufio.NewReader(conn))
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, r.Body)
+	return errors.Join(err, r.Body.Close())
+}
+
 // fuzzAudioAdmitDeny: unknownModelPolicy=reject plus a fallback registry
 // entry refuses pre-dispatch with 404 model_not_found and zero upstream
 // arrivals.
 func fuzzAudioAdmitDeny(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{}`, &hits)
 	info := audioTranscriptionModel(server.URL)
@@ -640,6 +562,7 @@ func fuzzAudioAdmitDeny(t *testing.T) {
 // fuzzAudioProviderDeny: a provider outside the OpenAI-compatible set is
 // refused after admission, before any reservation side effect.
 func fuzzAudioProviderDeny(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{}`, &hits)
 	info := audioTranscriptionModel(server.URL)
@@ -662,6 +585,7 @@ func fuzzAudioProviderDeny(t *testing.T) {
 // fuzzAudioReserveDeny: a history-only deployment in reject mode with the
 // history leg down refuses the reservation with 503 history_unavailable.
 func fuzzAudioReserveDeny(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -685,9 +609,11 @@ func fuzzAudioReserveDeny(t *testing.T) {
 // fuzzAudioPoolDeny: an upstream URL the pool cannot validate (credentials
 // in the URL) fails client construction with 502 and zero upstream arrivals.
 func fuzzAudioPoolDeny(t *testing.T) {
+	t.Helper()
+	upstream := (&url.URL{Scheme: "http", Host: "127.0.0.1:1", User: url.UserPassword("fixture", "fixture")}).String()
 	info := resolver.ModelInfo{
 		ModelName: "whisper-1", Provider: "openai",
-		UpstreamURL: "http://user:pass@127.0.0.1:1", UpstreamAPIKey: "up", Enabled: true,
+		UpstreamURL: upstream, UpstreamAPIKey: "up", Enabled: true,
 	}
 	gw := newAudioGateway(t, info)
 	body, ct := fuzzAudioFormBody(t, map[string]string{"model": "m"})
@@ -704,6 +630,7 @@ func fuzzAudioPoolDeny(t *testing.T) {
 // failure the bytes.Buffer-backed writer cannot produce itself — the request
 // is refused 502 before any paid dispatch.
 func fuzzAudioRebuildFail(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -729,6 +656,7 @@ func fuzzAudioRebuildFail(t *testing.T) {
 // fuzzAudioConfirmFail: an unwritable durable start refuses the request with
 // the history_unavailable envelope and zero provider arrivals.
 func fuzzAudioConfirmFail(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -752,7 +680,8 @@ func fuzzAudioConfirmFail(t *testing.T) {
 // released without an event. The peer is a controlled local listener, so
 // the failure never depends on a foreign port happening to be closed.
 func fuzzAudioTransportFail(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,6 +720,7 @@ func fuzzAudioTransportFail(t *testing.T) {
 // the upstream body as a payable success — 500 accounting_commit_failed,
 // X-Should-Retry false, reply withheld.
 func fuzzAudioFactsFail(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{"text":"paid-and-settled"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -838,6 +768,7 @@ func (s *fuzzAudioCtxProbeStore) RecordTerminalFacts(ctx context.Context, rec te
 // context the store proves was live (the WithoutCancel funnel), and the
 // dead transport receives zero success bytes.
 func fuzzAudioPaidCancel(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	server, _ := fuzzAudioUpstream(t, "application/json", `{"text":"paid"}`, &hits)
 	gw := newAudioGateway(t, audioTranscriptionModel(server.URL))
@@ -893,6 +824,7 @@ func fuzzAudioPaidCancel(t *testing.T) {
 // oversized body never reaches the client. Gated: the 64 MiB payload exists
 // only under this exact mode token.
 func fuzzAudioOversize(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int64
 	big := strings.Repeat("a", int(audioResponseLimit)+1)
 	server, _ := fuzzAudioUpstream(t, "application/json", big, &hits)
@@ -920,6 +852,7 @@ func fuzzAudioOversize(t *testing.T) {
 // fuzzAudioTwoFiles: a second file part is a malformed transcription request
 // (400 multiple file parts) — only one binary part is supported.
 func fuzzAudioTwoFiles(t *testing.T) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if err := mw.WriteField("model", "m"); err != nil {
@@ -952,6 +885,7 @@ func fuzzAudioTwoFiles(t *testing.T) {
 
 // fuzzAudioBadContentType: a non-multipart body is refused up front.
 func fuzzAudioBadContentType(t *testing.T) {
+	t.Helper()
 	gw := newAudioGateway(t, audioTranscriptionModel("http://unused.invalid"))
 	rec := fuzzAudioPost(t, gw, t.Context(), []byte(`{"model":"m"}`), "application/json")
 	if rec.Code != http.StatusBadRequest || errorType(t, rec) != "invalid_request_error" {
@@ -965,6 +899,7 @@ func fuzzAudioBadContentType(t *testing.T) {
 // fuzzAudioNoModel: a form without the model field is a 400 before any
 // admission work.
 func fuzzAudioNoModel(t *testing.T) {
+	t.Helper()
 	gw := newAudioGateway(t, audioTranscriptionModel("http://unused.invalid"))
 	body, ct := fuzzAudioFormBody(t, map[string]string{"prompt": "no model"})
 	rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
@@ -976,6 +911,7 @@ func fuzzAudioNoModel(t *testing.T) {
 // fuzzAudioNoFile: a form without a file part is a 400 before any admission
 // work.
 func fuzzAudioNoFile(t *testing.T) {
+	t.Helper()
 	gw := newAudioGateway(t, audioTranscriptionModel("http://unused.invalid"))
 	body, ct := buildAudioMultipart(t, map[string]string{"model": "m"}, "file", "", "", nil)
 	rec := fuzzAudioPost(t, gw, t.Context(), body, ct)
@@ -987,6 +923,7 @@ func fuzzAudioNoFile(t *testing.T) {
 // fuzzAudioEOFBody: a multipart Content-Type over an empty body fails the
 // stream parse with the malformed-body 400 envelope.
 func fuzzAudioEOFBody(t *testing.T) {
+	t.Helper()
 	mw := multipart.NewWriter(io.Discard)
 	ct := mw.FormDataContentType()
 	gw := newAudioGateway(t, audioTranscriptionModel("http://unused.invalid"))
@@ -999,6 +936,7 @@ func fuzzAudioEOFBody(t *testing.T) {
 // fuzzAudioTooManyParts: one part past the 32-part cap fails the read with
 // the sentinel that maps to 413.
 func fuzzAudioTooManyParts(t *testing.T) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	for i := 0; i <= audioMaxMultipartParts; i++ {
@@ -1020,6 +958,7 @@ func fuzzAudioTooManyParts(t *testing.T) {
 // error returns silently (no envelope write racing conn teardown), the
 // recorder stays at its zero-value success with no bytes.
 func fuzzAudioCanceledUpload(t *testing.T) {
+	t.Helper()
 	body, ct := fuzzAudioFormBody(t, map[string]string{"model": "m"})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -1040,6 +979,7 @@ func fuzzAudioCanceledUpload(t *testing.T) {
 // both text matches: a lookup that dropped the !p.file guard would return
 // "binary-lookalike" and fail this oracle instead of silently passing.
 func fuzzAudioFieldValueDirect(t *testing.T) {
+	t.Helper()
 	parts := []audioFormPart{
 		{name: "model", value: "binary-lookalike", file: true, data: []byte("x")},
 		{name: "model", value: "first"},
@@ -1059,6 +999,7 @@ func fuzzAudioFieldValueDirect(t *testing.T) {
 
 // fuzzAudioFilePartDirect pins nil-when-no-file and first-file-wins.
 func fuzzAudioFilePartDirect(t *testing.T) {
+	t.Helper()
 	if audioFilePart(nil) != nil {
 		t.Fatal("nil parts must yield nil")
 	}
@@ -1078,6 +1019,7 @@ func fuzzAudioFilePartDirect(t *testing.T) {
 // fields verbatim, the file reduced to name/size/content-type, sorted JSON
 // keys, and never the audio bytes.
 func fuzzAudioFormMetadataDirect(t *testing.T) {
+	t.Helper()
 	wav := audioFixtureBytes(t, "hello.wav")
 	parts := []audioFormPart{
 		{name: "model", value: "m"},
@@ -1103,7 +1045,7 @@ func fuzzAudioParseMultipart(t *testing.T, body []byte, boundary string) []audio
 	var parts []audioFormPart
 	for {
 		p, err := mr.NextPart()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -1129,6 +1071,7 @@ func fuzzAudioParseMultipart(t *testing.T, body []byte, boundary string) []audio
 // model value replaced, sibling fields preserved, file bytes identical, and
 // the file part's Content-Type kept only when the client sent one.
 func fuzzAudioRebuildFormDirect(t *testing.T) {
+	t.Helper()
 	parts := []audioFormPart{
 		{name: "model", value: "alias"},
 		{name: "language", value: "en"},
@@ -1155,10 +1098,11 @@ func fuzzAudioRebuildFormDirect(t *testing.T) {
 			files = append(files, p)
 		}
 	}
-	if len(files) != 2 ||
-		files[0].filename != "a.wav" || string(files[0].data) != "wav-bytes" || files[0].contentType != "audio/wav" ||
-		files[1].filename != "b.bin" || !bytes.Equal(files[1].data, []byte{0x00, 0x01}) || files[1].contentType != "" {
-		t.Fatalf("rebuilt files %+v", files)
+	require.Len(t, files, 2)
+	for i, want := range parts[2:] {
+		require.Equal(t, want.filename, files[i].filename, "file %d name", i)
+		require.Equal(t, want.data, files[i].data, "file %d bytes", i)
+		require.Equal(t, want.contentType, files[i].contentType, "file %d content type", i)
 	}
 }
 
@@ -1166,6 +1110,7 @@ func fuzzAudioRebuildFormDirect(t *testing.T) {
 // the form read with the sentinel that maps to 413. Gated: the 10 MiB
 // payload exists only under this exact mode token.
 func fuzzAudioFieldTooLargeDirect(t *testing.T) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if err := mw.WriteField("prompt", strings.Repeat("a", audioMaxFieldBytes+1)); err != nil {
@@ -1183,6 +1128,7 @@ func fuzzAudioFieldTooLargeDirect(t *testing.T) {
 // cap fails the form read with the 413 sentinel. Gated: the 10 MiB payload
 // exists only under this exact mode token.
 func fuzzAudioFileTooLargeDirect(t *testing.T) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	h := textproto.MIMEHeader{}
@@ -1207,6 +1153,7 @@ func fuzzAudioFileTooLargeDirect(t *testing.T) {
 // parser: truncation inside file bytes (the part read fails) and a cut
 // closing delimiter (the next-part scan fails).
 func fuzzAudioFormTruncated(t *testing.T) {
+	t.Helper()
 	body, ct := fuzzAudioFormBody(t, map[string]string{"model": "m"})
 	boundary := strings.TrimPrefix(ct, "multipart/form-data; boundary=")
 
@@ -1221,7 +1168,8 @@ func fuzzAudioFormTruncated(t *testing.T) {
 	// Keep through the closing delimiter minus its final "--": the last part
 	// ends at an intermediate boundary, so the next-part scan walks off the
 	// end of the body.
-	if _, err := audioReadForm(multipart.NewReader(bytes.NewReader(body[:cut+2+len(boundary)]), boundary)); err == nil || err == io.EOF {
-		t.Fatalf("cut closing delimiter must fail the next-part scan, got %v", err)
-	}
+	got, err := audioReadForm(multipart.NewReader(bytes.NewReader(body[:cut+2+len(boundary)]), boundary))
+	require.ErrorContains(t, err, "NextPart: EOF", "cut closing delimiter must fail the next-part scan")
+	require.ErrorIs(t, err, io.EOF, "multipart wraps the EOF when the closing delimiter is truncated")
+	require.Nil(t, got, "no partial form may escape a failed scan")
 }

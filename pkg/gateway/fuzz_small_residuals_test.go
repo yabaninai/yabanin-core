@@ -150,9 +150,13 @@ func fuzzSmallResidualsIdleWatchdog(t *testing.T) {
 // fuzzSmallResidualsPGMsg frames one backend message (tag + BigEndian
 // int32 length covering itself + payload).
 func fuzzSmallResidualsPGMsg(tag byte, payload []byte) []byte {
+	n := uint64(len(payload)) + 4
+	if n > 1<<31-1 {
+		panic("PostgreSQL fixture payload exceeds the wire length limit")
+	}
 	buf := make([]byte, 5+len(payload))
 	buf[0] = tag
-	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)+4))
+	binary.BigEndian.PutUint32(buf[1:5], uint32(n))
 	copy(buf[5:], payload)
 	return buf
 }
@@ -161,7 +165,7 @@ func fuzzSmallResidualsPGMsg(tag byte, payload []byte) []byte {
 // columns (all text-typed; no DataRow ever follows — the ErrorResponse
 // precedes any Scan).
 func fuzzSmallResidualsPGRowDescription() []byte {
-	names := []string{"model_name", "display_name", "provider", "created_at"}
+	names := [...]string{"model_name", "display_name", "provider", "created_at"}
 	payload := make([]byte, 0, 4+16*len(names)+32)
 	var n [2]byte
 	binary.BigEndian.PutUint16(n[:], uint16(len(names)))
@@ -295,7 +299,7 @@ func (s *fuzzSmallResidualsPGServer) serve() {
 }
 
 func (s *fuzzSmallResidualsPGServer) handle(conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if !fuzzSmallResidualsPGStartup(conn) {
 		return
@@ -346,8 +350,8 @@ func (t *fuzzSmallResidualsWireTap) frames() string {
 	defer t.mu.Unlock()
 	var out []byte
 	for b := t.raw; len(b) >= 5; {
-		n := binary.BigEndian.Uint32(b[1:5])
-		if n < 4 || uint32(len(b)) < 1+n {
+		n := uint64(binary.BigEndian.Uint32(b[1:5]))
+		if n < 4 || uint64(len(b)) < 1+n {
 			break
 		}
 		out = append(out, b[0])
@@ -387,7 +391,7 @@ func fuzzSmallResidualsPGPool(ctx context.Context, redirect string) (*pgxpool.Po
 // shape, and the alias query never dispatched.
 func fuzzSmallResidualsRegistryMidQueryFailure(t *testing.T) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("loopback listen: %v", err)
 	}

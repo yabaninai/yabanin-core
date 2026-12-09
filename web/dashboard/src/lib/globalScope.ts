@@ -92,6 +92,25 @@ function readHashQuery(): URLSearchParams {
   return new URLSearchParams(window.location.hash.split('?')[1] ?? '')
 }
 
+function readScopeOrg(hash: URLSearchParams): string {
+  const search = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search)
+  return hash.get('org') ?? search.get('org') ?? readLastOrg()
+}
+
+function scopePreset(hashPeriod: string | null, remembered: string | undefined): Exclude<PeriodPreset, 'custom'> {
+  if (isPreset(hashPeriod)) return hashPeriod
+  if (isPreset(remembered)) return remembered
+  return DEFAULT_PRESET
+}
+
+function readScopeWindow(q: URLSearchParams, remembered: string | undefined, now: Date): Pick<GlobalScopeState, 'period' | 'from' | 'to'> {
+  const from = q.get('from') ?? ''
+  const to = q.get('to') ?? ''
+  if (from && to) return { period: 'custom', from, to }
+  const period = scopePreset(q.get('period'), remembered)
+  return { period, ...presetRange(period, now) }
+}
+
 /**
  * Scope for the CURRENT location: explicit hash params first (deep-link
  * priority), remembered preset/tz next, defaults last. `from`/`to` are always
@@ -99,29 +118,10 @@ function readHashQuery(): URLSearchParams {
  */
 export function readGlobalScope(now = new Date()): GlobalScopeState {
   const q = readHashQuery()
-  const search = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search)
   const mem = readMemory()
-  const hashFrom = q.get('from') ?? ''
-  const hashTo = q.get('to') ?? ''
-  const hashPeriod = q.get('period') ?? ''
-  let period: PeriodPreset
-  if (hashFrom && hashTo) {
-    period = 'custom'
-  } else if (isPreset(hashPeriod)) {
-    period = hashPeriod
-  } else if (isPreset(mem.preset)) {
-    period = mem.preset
-  } else {
-    period = DEFAULT_PRESET
-  }
-  const range = period === 'custom'
-    ? { from: hashFrom, to: hashTo }
-    : presetRange(period, now)
   return {
-    org: q.get('org') ?? search.get('org') ?? readLastOrg(),
-    period,
-    from: range.from,
-    to: range.to,
+    org: readScopeOrg(q),
+    ...readScopeWindow(q, mem.preset, now),
     tz: q.get('tz') ?? mem.tz ?? '',
   }
 }

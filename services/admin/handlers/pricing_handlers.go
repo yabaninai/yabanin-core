@@ -241,13 +241,14 @@ func (b pricingCreateBody) params() (adminstore.CreatePricingParams, error) {
 		{"cache_write_per_m", b.CacheWritePerM, &p.CacheWritePerM},
 		{"cache_read_per_m", b.CacheReadPerM, &p.CacheReadPerM},
 	} {
+		if len(a.raw) == 0 {
+			continue
+		}
 		v, err := adminstore.ParsePricingRate(a.field, a.raw)
 		if err != nil {
 			return p, err
 		}
-		if v != nil {
-			*a.dst = *v
-		}
+		*a.dst = v
 	}
 	return p, nil
 }
@@ -272,11 +273,14 @@ func (b pricingUpdateBody) params(id int64) (adminstore.UpdatePricingParams, err
 		{"cache_write_per_m", b.CacheWritePerM, &p.CacheWritePerM},
 		{"cache_read_per_m", b.CacheReadPerM, &p.CacheReadPerM},
 	} {
+		if len(a.raw) == 0 {
+			continue
+		}
 		v, err := adminstore.ParsePricingRate(a.field, a.raw)
 		if err != nil {
 			return p, err
 		}
-		*a.dst = v
+		*a.dst = &v
 	}
 	return p, nil
 }

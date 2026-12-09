@@ -107,8 +107,8 @@ var fuzzAudioSpeechPins = map[uint8]func(*testing.T, string){
 	26: fuzzAudioBodyErrorSentinels,
 }
 
-// fuzzAudioBodyErr is the scripted read failure for the body-reader pins.
-var fuzzAudioBodyErr = errors.New("fuzz: wire reset mid-body")
+// errFuzzAudioBody is the scripted read failure for the body-reader pins.
+var errFuzzAudioBody = errors.New("fuzz: wire reset mid-body")
 
 // fuzzAudioErrBody is a request body whose reads fail with a scripted error.
 type fuzzAudioErrBody struct{ err error }
@@ -222,7 +222,7 @@ func fuzzAudioSpeechBodyGone(t *testing.T, _ string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	req := fuzzAudioSpeechReq(t, ctx, fuzzAudioErrBody{err: fuzzAudioBodyErr}, "")
+	req := fuzzAudioSpeechReq(t, ctx, fuzzAudioErrBody{err: errFuzzAudioBody}, "")
 	rec := fuzzAudioServe(gw, req)
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 		t.Fatalf("N3 body-gone wrote status %d body %q", rec.Code, rec.Body.String())
@@ -256,7 +256,7 @@ func fuzzAudioSpeechMaxBytes(t *testing.T, _ string) {
 func fuzzAudioSpeechBodyError(t *testing.T, _ string) {
 	t.Helper()
 	gw := fuzzAudioRefusalGateway(t)
-	req := fuzzAudioSpeechReq(t, context.Background(), fuzzAudioErrBody{err: fuzzAudioBodyErr}, "")
+	req := fuzzAudioSpeechReq(t, context.Background(), fuzzAudioErrBody{err: errFuzzAudioBody}, "")
 	rec := fuzzAudioServe(gw, req)
 
 	if rec.Code != http.StatusBadRequest || errorType(t, rec) != apierrors.ErrorCodeInvalidRequest {
@@ -578,7 +578,7 @@ func fuzzAudioSpeechReadCanceled(t *testing.T, _ string) {
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{},
-		Body:       fuzzAudioErrBody{err: fuzzAudioBodyErr},
+		Body:       fuzzAudioErrBody{err: errFuzzAudioBody},
 	}
 	rec := httptest.NewRecorder()
 	audio, ok := readMediaResponse(rec, ctx, nil, resp, audioResponseLimit, "oversized")

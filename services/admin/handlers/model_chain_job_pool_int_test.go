@@ -137,11 +137,14 @@ func modelChainJobPoolConfig(config modelChainJobConfig, environ []string) (*pgx
 func validateModelChainJobIdentity(expected, actual modelChainJobIdentity) error {
 	if expected.database == "" || expected.user == "" || expected.marker == "" ||
 		actual.database != expected.database || actual.user != expected.user ||
-		actual.sessionUser != expected.user || actual.serverVersionNum < 160000 || actual.serverVersionNum >= 170000 ||
-		actual.marker != expected.marker || actual.serverAddress != "127.0.0.1" {
+		actual.sessionUser != expected.user || actual.marker != expected.marker || !isModelChainJobServer(actual) {
 		return errors.New("job PostgreSQL identity or server qualification mismatch")
 	}
 	return nil
+}
+
+func isModelChainJobServer(actual modelChainJobIdentity) bool {
+	return actual.serverAddress == "127.0.0.1" && actual.serverVersionNum >= 160000 && actual.serverVersionNum < 170000
 }
 
 func modelChainJobPool(t *testing.T) *pgxpool.Pool {

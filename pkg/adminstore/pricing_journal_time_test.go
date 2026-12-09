@@ -325,6 +325,7 @@ func TestPricingJournal_InstantRoundTripsInEveryZone(t *testing.T) {
 			for _, tc := range journalledInstants {
 				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
 					withProcessZone(t, zone.loc, func(t *testing.T) {
+						t.Helper()
 						values := pricingRowValues()
 						values[10], values[11] = tc.stored, tc.stored
 
@@ -417,6 +418,7 @@ func TestUpdatePricingJournaled_BoundaryDecisionIsZoneIndependent(t *testing.T) 
 			for _, tc := range cases {
 				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
 					withProcessZone(t, zone.loc, func(t *testing.T) {
+						t.Helper()
 						stored := pricingRowValues()
 						stored[11] = tc.stored
 						result := append([]any(nil), stored...)

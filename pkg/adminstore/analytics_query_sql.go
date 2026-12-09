@@ -96,21 +96,12 @@ func buildAnalyticsSQL(q *AnalyticsQuery) (analyticsBuilt, error) {
 		return buildRollupSQL(q)
 	}
 	args := []any{q.OrgID, dbTimeGrid(q.From), dbTimeGrid(q.To), q.Granularity, q.TZ.String()}
-	dims := make([]string, len(q.GroupBy))
-	for i, name := range q.GroupBy {
-		expr, next, ok := analyticsDim(name, args)
-		if !ok {
-			return analyticsBuilt{}, fmt.Errorf("unknown dimension %q", name)
-		}
-		dims[i] = expr
-		args = next
+	dims, args, err := analyticsDimensionSQL(q.GroupBy, args)
+	if err != nil {
+		return analyticsBuilt{}, err
 	}
 	where, args := analyticsWhere(q.Filter, args)
-	for i := 6; i <= len(args); i++ {
-		if !usesPlaceholder(where, i) {
-			where += fmt.Sprintf(" AND $%d::text IS NOT NULL", i)
-		}
-	}
+	where = bindAnalyticsPlaceholders(where, len(args))
 	metrics := make([]string, len(q.Metrics))
 	for i, name := range q.Metrics {
 		m, ok := analyticsMetrics[name]
@@ -126,32 +117,11 @@ func buildAnalyticsSQL(q *AnalyticsQuery) (analyticsBuilt, error) {
 		HasTime:    hasTime,
 		DimExprs:   dims,
 		Metrics:    metrics,
+		MainArgs:   append([]any{}, args...),
 	}
 	if len(dims) > 0 {
-		group := concatWS(dims)
-		out.TopSQL = "SELECT " + group + " AS g FROM request_logs rl WHERE " + where +
-			" GROUP BY 1 ORDER BY " + metrics[0] + " DESC NULLS LAST, 1 LIMIT " + fmt.Sprint(q.Top)
+		out.TopSQL, out.MainSQL = groupedAnalyticsSQL(out, where, q.Top)
 		out.TopArgs = append([]any{}, args...)
-		ph := fmt.Sprintf("$%d::text[]", len(args)+1)
-		selects := make([]string, 0, 1+len(dims)+len(metrics))
-		if hasTime {
-			selects = append(selects, analyticsTimeExpr+" AS t")
-		}
-		for _, d := range dims {
-			selects = append(selects, "CASE WHEN "+group+" = ANY("+ph+") THEN "+d+" ELSE '(other)' END")
-		}
-		selects = append(selects, metrics...)
-		groupBy := make([]string, 0, 1+len(dims))
-		for i := 1; i <= len(dims)+boolToInt(hasTime); i++ {
-			groupBy = append(groupBy, fmt.Sprint(i))
-		}
-		order := "1"
-		if hasTime || len(dims) > 0 {
-			order = "1, " + metrics[0] + " DESC"
-		}
-		out.MainSQL = "SELECT " + strings.Join(selects, ", ") + " FROM request_logs rl WHERE " + where +
-			" GROUP BY " + strings.Join(groupBy, ", ") + " ORDER BY " + order
-		out.MainArgs = append([]any{}, args...)
 		return out, nil
 	}
 	selects := make([]string, 0, 1+len(metrics))
@@ -163,8 +133,50 @@ func buildAnalyticsSQL(q *AnalyticsQuery) (analyticsBuilt, error) {
 	if hasTime {
 		out.MainSQL += " GROUP BY 1 ORDER BY 1"
 	}
-	out.MainArgs = append([]any{}, args...)
 	return out, nil
+}
+
+func bindAnalyticsPlaceholders(where string, argCount int) string {
+	for i := 6; i <= argCount; i++ {
+		if !usesPlaceholder(where, i) {
+			where += fmt.Sprintf(" AND $%d::text IS NOT NULL", i)
+		}
+	}
+	return where
+}
+
+func analyticsDimensionSQL(names []string, args []any) ([]string, []any, error) {
+	dims := make([]string, len(names))
+	for i, name := range names {
+		expr, next, ok := analyticsDim(name, args)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown dimension %q", name)
+		}
+		dims[i], args = expr, next
+	}
+	return dims, args, nil
+}
+
+func groupedAnalyticsSQL(out analyticsBuilt, where string, top int) (string, string) {
+	group := concatWS(out.DimExprs)
+	topSQL := "SELECT " + group + " AS g FROM request_logs rl WHERE " + where +
+		" GROUP BY 1 ORDER BY " + out.Metrics[0] + " DESC NULLS LAST, 1 LIMIT " + fmt.Sprint(top)
+	ph := fmt.Sprintf("$%d::text[]", len(out.MainArgs)+1)
+	selects := make([]string, 0, 1+len(out.DimExprs)+len(out.Metrics))
+	if out.HasTime {
+		selects = append(selects, analyticsTimeExpr+" AS t")
+	}
+	for _, d := range out.DimExprs {
+		selects = append(selects, "CASE WHEN "+group+" = ANY("+ph+") THEN "+d+" ELSE '(other)' END")
+	}
+	selects = append(selects, out.Metrics...)
+	groupBy := make([]string, 0, 1+len(out.DimExprs))
+	for i := 1; i <= len(out.DimExprs)+boolToInt(out.HasTime); i++ {
+		groupBy = append(groupBy, fmt.Sprint(i))
+	}
+	mainSQL := "SELECT " + strings.Join(selects, ", ") + " FROM request_logs rl WHERE " + where +
+		" GROUP BY " + strings.Join(groupBy, ", ") + " ORDER BY 1, " + out.Metrics[0] + " DESC"
+	return topSQL, mainSQL
 }
 
 func usesPlaceholder(sql string, n int) bool {

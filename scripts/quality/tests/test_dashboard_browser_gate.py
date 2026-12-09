@@ -16,9 +16,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/quality"))
+import dashboard_browser_runner
 SPEC = importlib.util.spec_from_file_location("quality", ROOT / "scripts/quality/quality.py")
 quality = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(quality)
@@ -145,6 +147,17 @@ class GateSelectionTests(unittest.TestCase):
 
 
 class RealNodeRunnerTests(unittest.TestCase):
+    def test_apparmor_opt_in_only_wraps_the_sandboxed_spec(self):
+        command = ["node", "--test", "--experimental-strip-types", "/fixture/spec.ts"]
+        path = Path(command[-1])
+        spec = dashboard_browser_runner.SANDBOXED_SPEC
+        with patch.dict(os.environ, {"QUALITY_CHROMIUM_APPARMOR": "0"}):
+            self.assertEqual(dashboard_browser_runner.spec_command(spec, path), command)
+        with patch.dict(os.environ, {"QUALITY_CHROMIUM_APPARMOR": "1"}):
+            self.assertEqual(dashboard_browser_runner.spec_command(spec, path),
+                             ["aa-exec", "-p", "chrome", "--", *command])
+            self.assertEqual(dashboard_browser_runner.spec_command("other.test.ts", path), command)
+
     def test_each_registered_spec_must_run_tests_including_nested_tests(self):
         with tempfile.TemporaryDirectory(prefix="browser-specs-") as temp:
             root = Path(temp)

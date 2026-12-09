@@ -2,6 +2,7 @@ package adminstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -90,7 +91,7 @@ func (f *spendIsolationFixture) insert(t *testing.T, ctx context.Context, ids *[
 	defer func() {
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if err := tx.Rollback(rollbackCtx); err != nil && err != pgx.ErrTxClosed {
+		if err := tx.Rollback(rollbackCtx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 			t.Errorf("rollback fixture insert: %v", err)
 		}
 	}()

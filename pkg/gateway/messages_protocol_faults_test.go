@@ -230,8 +230,8 @@ func pfAssertLedgerRows(t *testing.T, evs []*eventpub.Event, want []pfLedgerRow)
 	if len(evs) != len(want) {
 		t.Fatalf("ledger: %d rows, want %d (%+v)", len(evs), len(want), evs)
 	}
-	for i, ev := range evs {
-		w := want[i]
+	for i := 0; i < len(evs) && i < len(want); i++ {
+		ev, w := evs[i], want[i]
 		if ev.EventType != w.typ || ev.TokensIn != w.in || ev.TokensOut != w.out {
 			t.Fatalf("ledger row %d: %s in=%d out=%d, want %s in=%d out=%d", i+1, ev.EventType, ev.TokensIn, ev.TokensOut, w.typ, w.in, w.out)
 		}

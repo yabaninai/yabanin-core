@@ -54,10 +54,7 @@ func insertCSVDimensionalComponent(ctx context.Context, tx auditTx, orgID string
 	args = append(args, externalID)
 	tag, err := tx.Exec(ctx, dimensionalCSVInsertSQL, args...)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
-			pgErr.SchemaName == "public" && pgErr.TableName == "dimensional_components" &&
-			pgErr.ConstraintName == dimensionalCSVIdentityIndex {
+		if isDimensionalCSVIdentityConflict(err) {
 			return &DimensionalCSVIdentityConflictError{
 				TenantID: component.TenantID, Meter: component.Meter,
 				SourceKind: component.SourceKind, SourceRef: component.SourceRef,
@@ -70,4 +67,11 @@ func insertCSVDimensionalComponent(ctx context.Context, tx auditTx, orgID string
 		return fmt.Errorf("insert dimensional CSV component: expected one row inserted, got %d", tag.RowsAffected())
 	}
 	return nil
+}
+
+func isDimensionalCSVIdentityConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		pgErr.SchemaName == "public" && pgErr.TableName == "dimensional_components" &&
+		pgErr.ConstraintName == dimensionalCSVIdentityIndex
 }

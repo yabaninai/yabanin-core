@@ -386,9 +386,9 @@ func TestPricingWrites_CompensatingLiteralStoresOne(t *testing.T) {
 
 		require.Equal(t, http.StatusCreated, rec.Code)
 		require.NotNil(t, store.pricing[1])
-		assert.Equal(t, float64(1), store.pricing[1].InputPerM, "the row holds the exact rate the literal denotes")
+		assert.InDelta(t, 1, store.pricing[1].InputPerM, 0, "the row holds the exact rate the literal denotes")
 		require.Len(t, store.auditRecords, 1)
-		assert.Equal(t, float64(1), pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"))
+		assert.InDelta(t, 1, pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"), 0)
 	})
 	t.Run("update", func(t *testing.T) {
 		store := newMockStore()
@@ -400,9 +400,9 @@ func TestPricingWrites_CompensatingLiteralStoresOne(t *testing.T) {
 			[]byte(`{"input_per_m":`+other+`}`)))
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.Equal(t, float64(1), store.pricing[7].InputPerM, "the row holds the exact rate the literal denotes")
+		assert.InDelta(t, 1, store.pricing[7].InputPerM, 0, "the row holds the exact rate the literal denotes")
 		require.Len(t, store.auditRecords, 1)
-		assert.Equal(t, float64(1), pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"))
+		assert.InDelta(t, 1, pricingJournalAxis(t, store.auditRecords[0].After, "input_per_m"), 0)
 	})
 }
 

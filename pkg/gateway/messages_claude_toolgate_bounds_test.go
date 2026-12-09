@@ -180,12 +180,14 @@ func TestMessagesNative_ToolGateDeniedLabelDomain(t *testing.T) {
 		return out
 	}
 	overStream := func(t *testing.T, policy toolpolicy.Policy, frames string) {
+		t.Helper()
 		g, _ := ccGateWithLog(ccMsgStartFrame+frames+ccDeltaFrame+ccStopFrame, policy)
 		if _, err := io.ReadAll(g); err != nil {
 			t.Fatalf("read: %v", err)
 		}
 	}
 	overReply := func(t *testing.T, policy toolpolicy.Policy, blocks []json.RawMessage) {
+		t.Helper()
 		kept, _, _, err := gateWith(policy).filterNativeBlocks(context.Background(), org, "a", blocks)
 		if err != nil || len(kept) != 0 {
 			t.Fatalf("every block must be refused: kept %d, err %v", len(kept), err)
@@ -216,21 +218,27 @@ func TestMessagesNative_ToolGateDeniedLabelDomain(t *testing.T) {
 		refuse func(t *testing.T)
 	}{
 		{"unreadable declarations share one bucket", nativeLabelUnreadable, 3, func(t *testing.T) {
+			t.Helper()
 			overStream(t, denyTool("bash"), unreadable)
 		}},
 		{"wildcard deny row labels by its pattern, stream", "synthetic-*", 3, func(t *testing.T) {
+			t.Helper()
 			overStream(t, denyTool("synthetic-*"), wildcard)
 		}},
 		{"wildcard deny row labels by its pattern, buffered reply", "synthetic-*", 3, func(t *testing.T) {
+			t.Helper()
 			overReply(t, denyTool("synthetic-*"), blocks(names, `{}`))
 		}},
 		{"declared-args guard labels one bucket, stream", nativeLabelArgsGuard, 1, func(t *testing.T) {
+			t.Helper()
 			overStream(t, sseArgsDenyRow("calculator", "SECRET-TOKEN"), run(0, "calculator", `{"expr":"SECRET-TOKEN"}`))
 		}},
 		{"declared-args guard labels one bucket, buffered reply", nativeLabelArgsGuard, 1, func(t *testing.T) {
+			t.Helper()
 			overReply(t, sseArgsDenyRow("calculator", "SECRET-TOKEN"), blocks([]string{"calculator"}, `{"expr":"SECRET-TOKEN"}`))
 		}},
 		{"exact deny row control keeps the tool's own name", "bash", 1, func(t *testing.T) {
+			t.Helper()
 			overStream(t, denyTool("bash"), run(0, "bash", `{"cmd":"true"}`))
 		}},
 	}

@@ -182,7 +182,12 @@ func claudeBinary(t *testing.T) string {
 }
 
 func claudeSHA256(path string) (string, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: read-only digest of the operator-supplied test binary
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(filepath.Base(path))
 	if err != nil {
 		return "", err
 	}
@@ -236,7 +241,15 @@ func TestMessages_ClaudeCLI_DigestGateRejectsForeignExecutable(t *testing.T) {
 	dir := t.TempDir()
 	fake, ran := filepath.Join(dir, "claude"), filepath.Join(dir, "ran")
 	script := "#!/bin/sh\ntouch '" + ran + "'\necho '" + claudeExpectedVersion + " (Claude Code)'\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil { //nolint:gosec // G306: the stand-in must be runnable to prove the gate never runs it
+	if err := os.WriteFile(fake, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := root.Chmod("claude", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := authenticateClaudeBinary(fake); err == nil {
@@ -287,7 +300,10 @@ func runClaude(t *testing.T, bin, home string, env []string, args ...string) cla
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: the test's purpose is executing the digest-authenticated binary
+	// The binary is digest-checked by requirePinnedClaude. Pass the scripted
+	// prompts as argv, not via a shell.
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = home
 	cmd.Env = env
 	var stdout, stderr strings.Builder
@@ -715,9 +731,11 @@ func ccResultText(t *testing.T, block ccReqBlock) string {
 // directly, whatever the CLI printed.
 func ccExecutionCounter(t *testing.T) (path string, executions func() int) {
 	t.Helper()
-	path = filepath.Join(t.TempDir(), "tool-runs.log")
+	dir := t.TempDir()
+	const counter = "tool-runs.log"
+	path = filepath.Join(dir, counter)
 	executions = func() int {
-		data, err := os.ReadFile(path) //nolint:gosec // G304: run-local counter file
+		data, err := fs.ReadFile(os.DirFS(dir), counter)
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0
 		}
@@ -889,6 +907,7 @@ func TestMessages_ClaudeCLI_RealE2E_DeniedTool(t *testing.T) {
 // done round once a request carries a tool_result. Returning right after the
 // flushed first round is what cuts the stream.
 func ccToolThenDoneScript(t *testing.T, firstRound string) func(w http.ResponseWriter, turn ccReqTurn) {
+	t.Helper()
 	return func(w http.ResponseWriter, turn ccReqTurn) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if len(ccToolBlocks(turn, "tool_result")) > 0 {

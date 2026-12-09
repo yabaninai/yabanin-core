@@ -255,7 +255,8 @@ func TestSpendAlertPatchMountedPostgresAcceptance(t *testing.T) {
 		req.Header.Set("X-Audit-Reason", "operator maintenance")
 		req.Header.Set("X-CSRF-Token", csrf)
 		req.AddCookie(session)
-		req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: csrf})
+		// Copy the cookie's name and value into the outgoing Cookie header.
+		req.Header.Add("Cookie", "yabanin_csrf_token="+csrf)
 		response, requestErr := http.DefaultClient.Do(req)
 		if response != nil && response.Body != nil {
 			defer func() {

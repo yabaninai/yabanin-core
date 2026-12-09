@@ -203,9 +203,8 @@ func TestValidatePricingRateText_AgreesWithExactRational(t *testing.T) {
 				require.NoError(t, err)
 				v, err := ParsePricingRate("input_per_m", json.RawMessage(text))
 				require.NoError(t, err)
-				require.NotNil(t, v)
 				wantFloat, _ := want.Float64()
-				assert.Equal(t, wantFloat, *v, "the converted value is the float64 nearest the exact rational")
+				assert.InDelta(t, wantFloat, v, 0, "the converted value is the float64 nearest the exact rational")
 				return
 			}
 			require.Error(t, err)
@@ -215,40 +214,34 @@ func TestValidatePricingRateText_AgreesWithExactRational(t *testing.T) {
 }
 
 func TestParsePricingRate(t *testing.T) {
-	t.Run("omitted axis yields no value", func(t *testing.T) {
-		v, err := ParsePricingRate("input_per_m", nil)
-		require.NoError(t, err)
-		assert.Nil(t, v)
+	t.Run("missing literal is not a price", func(t *testing.T) {
+		_, err := ParsePricingRate("input_per_m", nil)
+		require.ErrorContains(t, err, "input_per_m must be a number")
 	})
 	t.Run("literal converts to its float value", func(t *testing.T) {
 		v, err := ParsePricingRate("output_per_m", json.RawMessage(`2.5e0`))
 		require.NoError(t, err)
-		require.NotNil(t, v)
-		assert.InDelta(t, 2.5, *v, 0)
+		assert.InDelta(t, 2.5, v, 0)
 	})
 	t.Run("column limit converts to itself", func(t *testing.T) {
 		v, err := ParsePricingRate("input_per_m", json.RawMessage(`9999.999999`))
 		require.NoError(t, err)
-		require.NotNil(t, v)
-		assert.Equal(t, float64(9999.999999), *v)
-		require.NoError(t, ValidatePricingRate("input_per_m", *v), "the converted value satisfies the float bounds")
+		assert.InDelta(t, 9999.999999, v, 0)
+		require.NoError(t, ValidatePricingRate("input_per_m", v), "the converted value satisfies the float bounds")
 	})
 	t.Run("a tiny exponent is converted exactly", func(t *testing.T) {
 		v, err := ParsePricingRate("input_per_m", json.RawMessage(`12345678e-23`))
 		require.NoError(t, err)
-		require.NotNil(t, v)
-		assert.Equal(t, 1.2345678e-16, *v)
+		assert.InDelta(t, 1.2345678e-16, v, 0)
 	})
 	t.Run("a value the column rounds to zero converts to zero", func(t *testing.T) {
 		v, err := ParsePricingRate("input_per_m", json.RawMessage(`1e-99999999999999999999`))
 		require.NoError(t, err)
-		require.NotNil(t, v)
-		assert.Zero(t, *v)
+		assert.Zero(t, v)
 	})
 	t.Run("explicit null is refused", func(t *testing.T) {
-		v, err := ParsePricingRate("cache_read_per_m", json.RawMessage(`null`))
+		_, err := ParsePricingRate("cache_read_per_m", json.RawMessage(`null`))
 		require.Error(t, err)
-		assert.Nil(t, v)
 		assert.Contains(t, err.Error(), "cache_read_per_m")
 	})
 	t.Run("quoted number is refused", func(t *testing.T) {
@@ -280,8 +273,7 @@ func TestParsePricingRate_CompensatingPowersOfTenKeepTheValue(t *testing.T) {
 			v, err := ParsePricingRate("input_per_m", json.RawMessage(literal))
 
 			require.NoError(t, err)
-			require.NotNil(t, v)
-			assert.Equal(t, float64(1), *v, "the stored value is the exact rate the literal denotes")
+			assert.InDelta(t, 1, v, 0, "the stored value is the exact rate the literal denotes")
 		})
 	}
 }

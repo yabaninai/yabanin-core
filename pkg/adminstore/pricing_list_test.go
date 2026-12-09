@@ -117,7 +117,7 @@ func TestListPricing_KeepsOrdinaryAndNullCacheRows(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
-	assert.Equal(t, 0.25, entries[0].CacheWritePerM)
+	assert.InDelta(t, 0.25, entries[0].CacheWritePerM, 0)
 	assert.True(t, entries[0].cacheWriteStored)
 	require.NotNil(t, entries[0].EffectiveTo)
 	assert.True(t, entries[0].EffectiveTo.Equal(end))

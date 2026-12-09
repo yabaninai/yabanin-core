@@ -6606,10 +6606,7 @@ class R2SelectorRepairControls(unittest.TestCase):
                                 'rewrite no longer executes Guarded')
         self.assertEqual(counts.get(allowed_line, 0), 0,
                          'rewrite still executes Allowed')
-        # Fixed gate, direct selection first: critical.py computes this
-        # selection before it creates any report, so the CLI leg below
-        # can never carry report fields — the raise itself and the CLI
-        # error text are the evidence.
+        # Verify the selection error directly as well as in the CLI report.
         saved = {}
         for key, value in (('GOWORK', 'off'), ('GOFLAGS', ''),
                            ('GOTOOLCHAIN', 'go1.27.4'),
@@ -6669,21 +6666,17 @@ class R2SelectorRepairControls(unittest.TestCase):
                       if report_path.exists() else {})
             return run, report
 
-        # Fixed production gate: the raise happens inside the early
-        # targets() computation, before critical.py creates or writes
-        # any report — rc=2 with the exact error text and NO report
-        # file. Absence is asserted explicitly: never an invented
-        # failed report, never a pass.
+        # Selection fails before package checks run; the report must
+        # retain the exact failure rather than record a pass or a run.
         run, report = run_gate(
             Path(critical_conservative.__file__).parent / 'critical.py',
             'r4-dyn-out-fixed')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestBothPaths no '
                       'longer exercises Allowed', run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-dyn-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestBothPaths no longer exercises Allowed', report['error'])
         # Original pair and isolated dynamic-set splice: the selref
         # obligation is dropped — green gate, independently uncovered
         # Allowed, the end-to-end silent-loss negative.
@@ -6911,10 +6904,9 @@ class R2SelectorRepairControls(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestBothPaths no '
                       'longer exercises Leaf', run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-f1-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestBothPaths no longer exercises Leaf', report['error'])
         for leg, units_text, conservative_text in (
                 ('original', original_units, original_conservative),
                 ('isolated', self.helper.read_text(),
@@ -7078,10 +7070,9 @@ class R2SelectorRepairControls(unittest.TestCase):
                       'longer exercises Allowed', run.stdout + run.stderr)
         self.assertIn('helperAllowed no longer exercises Allowed',
                       run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-f2-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestBothPaths no longer exercises Allowed', report['error'])
         for leg, units_text, conservative_text in (
                 ('original', original_units, original_conservative),
                 ('isolated', self.helper.read_text(),
@@ -7326,8 +7317,10 @@ class R2SelectorRepairControls(unittest.TestCase):
                              (leg, run.stdout + run.stderr))
             self.assertEqual(report['status'], 'not_applicable',
                              (leg, report))
-            self.assertNotIn('pkg/auth', report.get('packages') or {},
-                             (leg, report))
+            entry = report['packages']['pkg/auth']
+            self.assertEqual(entry['status'], 'not_applicable', (leg, entry))
+            self.assertEqual(entry['functions'], [], (leg, entry))
+            self.assertEqual(set(entry['checks']), {'seed_debt'}, (leg, entry))
 
         # Pointer alias: owner red two. Same expectations, receiver
         # peeled through the alias to its named element type.
@@ -7516,17 +7509,18 @@ class R2SelectorRepairControls(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestSteady no '
                       'longer exercises Allowed', run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-f3-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestSteady no longer exercises Allowed', report['error'])
         run, report = self.r4_run_gate(
             Path(critical_conservative.__file__).parent / 'critical.py',
             direct_module, direct_base, env, gremlins, 'r4-f3-out-direct')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestSteady no '
                       'longer exercises Allowed', run.stdout + run.stderr)
-        self.assertEqual(report, {})
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestSteady no longer exercises Allowed', report['error'])
         for leg, units_text, conservative_text in (
                 ('original', original_units, original_conservative),
                 ('isolated', self.helper.read_text(),

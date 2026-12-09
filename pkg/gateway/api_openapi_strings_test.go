@@ -18,6 +18,7 @@ package cli
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
@@ -437,7 +438,7 @@ const publicSpecStringFloor = 250
 // loadPublicSpecDocument parses docs/api/openapi.yaml into a node tree.
 func loadPublicSpecDocument(tb testing.TB) *yaml.Node {
 	tb.Helper()
-	raw, err := os.ReadFile(publicOpenAPISpec) // #nosec G304 -- compile-time spec constant
+	raw, err := fs.ReadFile(os.DirFS("../.."), "docs/api/openapi.yaml")
 	if err != nil {
 		tb.Fatalf("read public spec: %v", err)
 	}

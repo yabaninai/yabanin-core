@@ -1623,11 +1623,12 @@ func mergePolicyMessageContent(body []byte, before, after []pipeline.Message) ([
 			return nil, err
 		}
 	}
-	doc["messages"], err = json.Marshal(messages)
-	if err != nil {
-		return nil, err
+	merged := make(map[string]any, len(doc))
+	for key, value := range doc {
+		merged[key] = value
 	}
-	return json.Marshal(doc)
+	merged["messages"] = messages
+	return json.Marshal(merged)
 }
 
 // policyWireMessages decodes the request object and the raw message array the

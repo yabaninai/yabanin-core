@@ -68,27 +68,14 @@ func (a *AuthMiddleware) ServeHTTP(next http.Handler) http.Handler {
 		// AT-14: X-Session-Key-Id is set only from a resolved ybs_ key.
 		r.Header.Del("X-Session-Key-Id")
 
-		// Claude Code sends the key in x-api-key. Authorization wins when both
-		// are present. The client header is always removed so it is not forwarded.
-		if r.Header.Get("Authorization") == "" {
-			if key := r.Header.Get("x-api-key"); key != "" {
-				r.Header.Set("Authorization", "Bearer "+key)
-			}
-		}
-		r.Header.Del("x-api-key")
-
-		var resolved *auth.ResolveResult
-		authHeader := r.Header.Get("Authorization")
+		authHeader := canonicalAuthorization(r.Header)
 		if authHeader == "" {
 			apierrors.Write(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication,
 				"missing or invalid Authorization header")
 			return
 		}
 
-		token := strings.TrimPrefix(authHeader, "Bearer ")
-		if token == authHeader {
-			token = strings.TrimPrefix(authHeader, "bearer ")
-		}
+		token := bearerToken(authHeader)
 
 		// optional JWT path. Recognition is by FORM only (three base64url
 		// segments plus a kid JOSE header) and only while the JWT path is
@@ -102,79 +89,15 @@ func (a *AuthMiddleware) ServeHTTP(next http.Handler) http.Handler {
 			return
 		}
 
-		valid := false
-		switch a.mode {
-		case "strict":
-			if a.apiKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.apiKey)) == 1 {
-				valid = true
-			} else if a.fallbackKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.fallbackKey)) == 1 {
-				valid = true
-			}
-			if !valid {
-				apierrors.Write(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication,
-					"invalid API key")
-				return
-			}
-		case "header":
-			// header mode: static key is optional; allow resolver-only auth
-			if a.apiKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.apiKey)) == 1 {
-				valid = true
-			} else if a.fallbackKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.fallbackKey)) == 1 {
-				valid = true
-			}
-		default:
-			if a.apiKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.apiKey)) == 1 {
-				valid = true
-			} else if a.fallbackKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.fallbackKey)) == 1 {
-				valid = true
-			}
+		valid := a.matchesStaticKey(token)
+		if a.mode == "strict" && !valid {
+			apierrors.Write(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication, "invalid API key")
+			return
 		}
 
-		if a.resolver != nil && token != "" && r.Header.Get("X-Org-Id") == "" {
-			res, err := a.resolver.Resolve(r.Context(), token)
-			if err == nil && res != nil && res.OrgID != "" {
-				resolved = res
-				r.Header.Set("X-Org-Id", res.OrgID)
-				r.Header.Set("X-API-Key-Id", res.APIKeyID)
-				// resolve to their parent api key, so session traffic keeps
-				// the parent's last_used_at fresh too. Agent principals have
-				// no api_keys row and are skipped.
-				if res.APIKeyID != "" {
-					a.lastUsed.Touch(res.APIKeyID)
-				}
-				if res.TeamID != "" {
-					r.Header.Set("X-Team-Id", res.TeamID)
-				}
-				// G1/G2: propagate the agent principal so the gateway can
-				// enforce per-agent budgets and tag spend by agent.
-				if res.AgentID != "" {
-					r.Header.Set("X-Agent-Id", res.AgentID)
-				}
-				if res.UserID != "" {
-					r.Header.Set("X-User-Id", res.UserID)
-				}
-				if res.SessionKeyID != "" {
-					r.Header.Set("X-Session-Key-Id", res.SessionKeyID)
-				}
-			} else if err != nil {
-				// failure — 401 with stable code "key_expired".
-				if errors.Is(err, auth.ErrKeyExpired) {
-					apierrors.WriteWithCode(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication,
-						"API key has expired", apierrors.CodeKeyExpired)
-					return
-				}
-				switch a.mode {
-				case "header", "strict":
-					apierrors.Write(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication,
-						"org resolution failed")
-					return
-				default:
-					// Unknown mode — treat as strict (fail-closed).
-					apierrors.Write(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication,
-						"org resolution failed")
-					return
-				}
-			}
+		r, ok := a.resolveAPIKey(w, r, token)
+		if !ok {
+			return
 		}
 
 		if !valid && r.Header.Get("X-Org-Id") == "" {
@@ -183,29 +106,82 @@ func (a *AuthMiddleware) ServeHTTP(next http.Handler) http.Handler {
 			return
 		}
 
-		if resolved != nil {
-			sources := []labels.Source{{
-				Name: "key", Labels: resolved.Labels, Locked: resolved.LabelsLocked,
-			}}
-			if resolved.SessionKeyID != "" {
-				sources = append(sources, labels.Source{
-					Name: "session", Labels: resolved.SessionLabels, Locked: resolved.SessionLabelsLocked,
-				})
-			}
-			ctx := withPrincipalLabelSources(r.Context(), sources)
-			ctx = withPrincipal(ctx, principal{
-				APIKeyID:          resolved.APIKeyID,
-				AgentID:           resolved.AgentID,
-				CanMintSessions:   resolved.CanMintSessions,
-				CanReadUsage:      resolved.CanReadUsage,
-				SessionKeyID:      resolved.SessionKeyID,
-				SessionMaxTokens:  resolved.SessionMaxTokens,
-				SessionMaxCostUSD: resolved.SessionMaxCostUSD,
-				SessionExpiresAt:  resolved.SessionExpiresAt,
-				KeyExpiresAt:      resolved.KeyExpiresAt,
-			})
-			r = r.WithContext(ctx)
-		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Authorization takes precedence over Claude Code's x-api-key, which is
+// removed even when it is not used.
+func canonicalAuthorization(headers http.Header) string {
+	authHeader := headers.Get("Authorization")
+	if key := headers.Get("x-api-key"); authHeader == "" && key != "" {
+		authHeader = "Bearer " + key
+		headers.Set("Authorization", authHeader)
+	}
+	headers.Del("x-api-key")
+	return authHeader
+}
+
+func bearerToken(authHeader string) string {
+	if token, ok := strings.CutPrefix(authHeader, "Bearer "); ok {
+		return token
+	}
+	return strings.TrimPrefix(authHeader, "bearer ")
+}
+
+func (a *AuthMiddleware) matchesStaticKey(token string) bool {
+	return (a.apiKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.apiKey)) == 1) ||
+		(a.fallbackKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.fallbackKey)) == 1)
+}
+
+func (a *AuthMiddleware) resolveAPIKey(w http.ResponseWriter, r *http.Request, token string) (*http.Request, bool) {
+	if a.resolver == nil || token == "" || r.Header.Get("X-Org-Id") != "" {
+		return r, true
+	}
+	res, err := a.resolver.Resolve(r.Context(), token)
+	switch {
+	case errors.Is(err, auth.ErrKeyExpired):
+		apierrors.WriteWithCode(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication,
+			"API key has expired", apierrors.CodeKeyExpired)
+		return r, false
+	case err != nil:
+		apierrors.Write(w, http.StatusUnauthorized, apierrors.ErrorCodeAuthentication, "org resolution failed")
+		return r, false
+	case res == nil || res.OrgID == "":
+		return r, true
+	}
+	return a.withResolvedIdentity(r, res), true
+}
+
+func (a *AuthMiddleware) withResolvedIdentity(r *http.Request, res *auth.ResolveResult) *http.Request {
+	r.Header.Set("X-Org-Id", res.OrgID)
+	r.Header.Set("X-API-Key-Id", res.APIKeyID)
+	// Sessions keep the parent key fresh; agent principals have no api_keys row.
+	if res.APIKeyID != "" {
+		a.lastUsed.Touch(res.APIKeyID)
+	}
+	for _, identity := range []struct{ header, value string }{
+		{"X-Team-Id", res.TeamID}, {"X-Agent-Id", res.AgentID},
+		{"X-User-Id", res.UserID}, {"X-Session-Key-Id", res.SessionKeyID},
+	} {
+		if identity.value != "" {
+			r.Header.Set(identity.header, identity.value)
+		}
+	}
+	sources := []labels.Source{{Name: "key", Labels: res.Labels, Locked: res.LabelsLocked}}
+	if res.SessionKeyID != "" {
+		sources = append(sources, labels.Source{Name: "session", Labels: res.SessionLabels, Locked: res.SessionLabelsLocked})
+	}
+	ctx := withPrincipalLabelSources(r.Context(), sources)
+	return r.WithContext(withPrincipal(ctx, principal{
+		APIKeyID:          res.APIKeyID,
+		AgentID:           res.AgentID,
+		CanMintSessions:   res.CanMintSessions,
+		CanReadUsage:      res.CanReadUsage,
+		SessionKeyID:      res.SessionKeyID,
+		SessionMaxTokens:  res.SessionMaxTokens,
+		SessionMaxCostUSD: res.SessionMaxCostUSD,
+		SessionExpiresAt:  res.SessionExpiresAt,
+		KeyExpiresAt:      res.KeyExpiresAt,
+	}))
 }

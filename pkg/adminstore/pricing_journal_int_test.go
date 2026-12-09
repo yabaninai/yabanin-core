@@ -123,14 +123,14 @@ func TestStore_PricingJournaled_CreateProvenanceAndJournal_Integration(t *testin
 	assert.Equal(t, "qa-root@example.test", row.adminName)
 	assert.Equal(t, "203.0.113.7", row.ip)
 	assert.Equal(t, "quarterly correction", row.reason)
-	assert.Equal(t, "", row.before, "create has no before side")
+	assert.Empty(t, row.before, "create has no before side")
 	createdSnap := decodeJournalSnapshot(t, row.after)
 	assert.Equal(t, strconv.FormatInt(created.ID, 10), createdSnap.ID, "the snapshot names the exact row id")
 	assert.Equal(t, "qa", createdSnap.Provider)
 	assert.Equal(t, f.model, createdSnap.Model, "the snapshot, not details, identifies the row")
 	assert.InDelta(t, 9999.999999, createdSnap.InputPerM, 0)
 	assert.Equal(t, PricingSourceManual, createdSnap.Source)
-	assert.Equal(t, float64(0), createdSnap.CacheWritePerM, "an omitted create axis is stored as zero, not NULL")
+	assertJournalRate(t, 0, createdSnap.CacheWritePerM, "an omitted create axis is stored as zero, not NULL")
 	assert.Equal(t, 2, row.hashVersion, "a row with snapshots is hashed under the v2 payload")
 }
 
@@ -216,8 +216,8 @@ func TestStore_PricingJournaled_UpdateSeesConcurrentCorrection_Integration(t *te
 	assert.Equal(t, "4.000000", input, "the later writer's value is stored")
 	row := f.journal(t, auditID)
 	assert.Equal(t, PricingActionUpdate, row.action)
-	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.before).InputPerM, "journal: before is the committed correction")
-	assert.Equal(t, float64(4), decodeJournalSnapshot(t, row.after).InputPerM)
+	assertJournalRate(t, 3, decodeJournalSnapshot(t, row.before).InputPerM, "journal: before is the committed correction")
+	assertJournalRate(t, 4, decodeJournalSnapshot(t, row.after).InputPerM)
 	assert.Equal(t, "qa-second@example.test", row.adminName)
 }
 
@@ -239,8 +239,8 @@ func TestStore_PricingJournaled_DeleteSeesConcurrentCorrection_Integration(t *te
 	assert.Zero(t, count, "the row is gone")
 	row := f.journal(t, auditID)
 	assert.Equal(t, PricingActionDelete, row.action)
-	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.before).InputPerM, "journal: the delete records the value it actually deleted")
-	assert.Equal(t, "", row.after)
+	assertJournalRate(t, 3, decodeJournalSnapshot(t, row.before).InputPerM, "journal: the delete records the value it actually deleted")
+	assert.Empty(t, row.after)
 }
 
 // A journal row that cannot be written refuses the change: a colliding
@@ -276,8 +276,8 @@ func TestStore_PricingJournaled_JournalFailureRefusesChange_Integration(t *testi
 	input, _ = f.storedPrice(t, id)
 	assert.Equal(t, "3.000000", input)
 	row := f.journal(t, retry.ID)
-	assert.Equal(t, float64(2.5), decodeJournalSnapshot(t, row.before).InputPerM)
-	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.after).InputPerM)
+	assertJournalRate(t, 2.5, decodeJournalSnapshot(t, row.before).InputPerM)
+	assertJournalRate(t, 3, decodeJournalSnapshot(t, row.after).InputPerM)
 	assert.Equal(t, fmt.Sprintf("id=%d", id), row.details)
 }
 
@@ -361,7 +361,7 @@ func TestStore_PricingJournaled_NullCacheRates_Integration(t *testing.T) {
 	assert.Equal(t, id, removed.ID)
 	assert.False(t, removed.cacheWriteStored, "the removed row had no cache write price")
 	removedSnap := decodeJournalSnapshot(t, f.journal(t, f.prefix+"-delete").before)
-	assert.Equal(t, float64(2), removedSnap.InputPerM, "the NULL cache rates did not block the before snapshot")
+	assertJournalRate(t, 2, removedSnap.InputPerM, "the NULL cache rates did not block the before snapshot")
 	assert.Nil(t, removedSnap.CacheWritePerM, "the removed row's unset cache axes are journalled as null")
 	assert.Nil(t, removedSnap.CacheReadPerM)
 }
@@ -395,7 +395,7 @@ func TestStore_PricingJournaled_NullToZeroCacheRate_Integration(t *testing.T) {
 	assert.Equal(t, PricingActionUpdate, row.action)
 	beforeSnap, afterSnap := decodeJournalSnapshot(t, row.before), decodeJournalSnapshot(t, row.after)
 	assert.Nil(t, beforeSnap.CacheWritePerM)
-	assert.Equal(t, float64(0), afterSnap.CacheWritePerM)
+	assertJournalRate(t, 0, afterSnap.CacheWritePerM)
 	assert.Nil(t, afterSnap.CacheReadPerM, "the untouched axis stays unset")
 }
 
@@ -421,7 +421,7 @@ func TestStore_PricingJournaled_NonFiniteStoredPrice_Integration(t *testing.T) {
 	assert.Equal(t, "3.000000", input)
 	row := f.journal(t, repair.ID)
 	assert.Equal(t, "NaN", decodeJournalSnapshot(t, row.before).InputPerM)
-	assert.Equal(t, float64(3), decodeJournalSnapshot(t, row.after).InputPerM)
+	assertJournalRate(t, 3, decodeJournalSnapshot(t, row.after).InputPerM)
 
 	remove := f.audit("remove", "qa-root@example.test")
 	_, err = f.store.DeletePricingJournaled(f.ctx, id, remove)
@@ -443,7 +443,7 @@ func TestStore_PricingJournaled_NonFiniteStoredPrice_Integration(t *testing.T) {
 	staleRow := f.journal(t, removeStale.ID)
 	assert.Equal(t, PricingActionDelete, staleRow.action)
 	assert.Equal(t, "NaN", decodeJournalSnapshot(t, staleRow.before).InputPerM, "the snapshot names the removed NaN")
-	assert.Equal(t, "", staleRow.after)
+	assert.Empty(t, staleRow.after)
 }
 
 // A timestamptz outside the JSON calendar (a five-digit year, an open end)

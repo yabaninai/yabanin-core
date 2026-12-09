@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -3557,7 +3558,7 @@ func TestUpdateRoutingRuleEnabled_NotFound(t *testing.T) {
 // double-submit pair so CSRFValidation passes and MustBeRoot is the gate
 // under test — a bare request would 403 at CSRF for every role.
 func TestRoutingRuleEnable_RootOnlyThroughRouter(t *testing.T) {
-	const secret = "test-secret-32-bytes-long-here!!" // #nosec G101 -- test-only HMAC key
+	secret := rand.Text()
 	store := newMockStore()
 	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
 	router := New(store, secret, "", []string{}).SetupRouter()

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const dimensionalCSVTestHeader = "external_id,request_id,meter,unit,quantity,source_kind,source_ref,method,formula,factor_version,event_time,effective_time,boundary,allocation_basis,precision,lifecycle\n"
@@ -36,9 +38,8 @@ func TestDecodeDimensionalCSVMapsExactIngestValues(t *testing.T) {
 	if !row.EventTime.Equal(wantTime) || row.EventTime.Nanosecond() != wantTime.Nanosecond() {
 		t.Fatalf("event time = %s, want %s", row.EventTime.Format(time.RFC3339Nano), wantTime.Format(time.RFC3339Nano))
 	}
-	if row.Meter != "energy" || row.Unit != "Wh" || row.SourceKind != "telemetry" || row.SourceRef != "source-ref" {
-		t.Fatalf("provenance mapping = %+v", row)
-	}
+	require.Equal(t, [4]string{"energy", "Wh", "telemetry", "source-ref"},
+		[4]string{row.Meter, row.Unit, row.SourceKind, row.SourceRef}, "provenance mapping")
 }
 
 func TestDecodeDimensionalCSVDuplicateCompositeKeyAndNamespaceIsolation(t *testing.T) {
@@ -63,8 +64,8 @@ func TestDecodeDimensionalCSVDuplicateCompositeKeyAndNamespaceIsolation(t *testi
 			t.Errorf("row %d external ID = %q, want same", i+1, row.ExternalID)
 		}
 	}
-	if got[0].Meter != "energy" || got[0].SourceKind != "telemetry" || got[1].Meter != "energy" || got[1].SourceKind != "provider" || got[2].Meter != "water" || got[2].SourceKind != "telemetry" {
-		t.Fatalf("distinct meter/source identity was not preserved: %+v", got)
+	for i, want := range [][2]string{{"energy", "telemetry"}, {"energy", "provider"}, {"water", "telemetry"}} {
+		require.Equal(t, want, [2]string{got[i].Meter, got[i].SourceKind}, "distinct meter/source identity, row %d", i+1)
 	}
 }
 

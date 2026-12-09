@@ -235,6 +235,10 @@ func TestModelChainWrites_RealStore(t *testing.T) {
 			`INSERT INTO models_registry (model_name, display_name, tier, failover_models)
 			 VALUES ($1, 'Legacy', 'smart', ARRAY[NULL]::text[])`, legacy)
 		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := pool.Exec(context.Background(), `DELETE FROM models_registry WHERE model_name IN ($1, $2)`, l, legacy)
+			assert.NoError(t, err)
+		})
 		w := postModel(t, h, fmt.Sprintf(`{"model_name":%q,"display_name":"L","tier":"smart","fallback_model":%q}`, l, legacy))
 		assert.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 		row, ok := readModelChainRow(t, pool, l)

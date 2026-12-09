@@ -138,32 +138,79 @@ func ParseAnalyticsQuery(v url.Values, orgTZ string, now time.Time) (*AnalyticsQ
 	if orgID == "" {
 		return nil, aqErr("org_required", "org_id is required")
 	}
+	from, to, err := analyticsQueryRange(v)
+	if err != nil {
+		return nil, err
+	}
+	metrics, groupBy, err := analyticsQueryFields(v)
+	if err != nil {
+		return nil, err
+	}
+	gran, top, loc, err := analyticsQueryPresentation(v, orgTZ, to.Sub(from))
+	if err != nil {
+		return nil, err
+	}
+	filterText := strings.TrimSpace(v.Get("filter"))
+	var filter *RequestQuery
+	if filterText != "" {
+		filter, err = analyticsQueryFilter(filterText)
+		if err != nil {
+			return nil, err
+		}
+	}
+	q := &AnalyticsQuery{
+		OrgID: orgID, From: from, To: to, Metrics: metrics, GroupBy: groupBy,
+		Granularity: gran, Filter: filter, FilterText: filterText, Top: top, TZ: loc, Now: now,
+	}
+	if err := finalizeAnalyticsQuery(q, v); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+func analyticsQueryRange(v url.Values) (time.Time, time.Time, error) {
 	from, err := parseAnalyticsTime(strings.TrimSpace(v.Get("from")))
 	if err != nil {
-		return nil, aqErr("invalid_range", "from must be RFC3339 with at most nanosecond precision")
+		return time.Time{}, time.Time{}, aqErr("invalid_range", "from must be RFC3339 with at most nanosecond precision")
 	}
 	to, err := parseAnalyticsTime(strings.TrimSpace(v.Get("to")))
 	if err != nil {
-		return nil, aqErr("invalid_range", "to must be RFC3339 with at most nanosecond precision")
+		return time.Time{}, time.Time{}, aqErr("invalid_range", "to must be RFC3339 with at most nanosecond precision")
 	}
 	if !from.Before(to) {
-		return nil, aqErr("invalid_range", "from must be before to")
+		return time.Time{}, time.Time{}, aqErr("invalid_range", "from must be before to")
 	}
+	return from, to, nil
+}
+
+func analyticsQueryFields(v url.Values) ([]string, []string, error) {
 	metrics := splitCSV(v.Get("metrics"))
+	if err := validateAnalyticsMetrics(metrics); err != nil {
+		return nil, nil, err
+	}
+	groupBy, err := analyticsQueryDimensions(v.Get("group_by"))
+	return metrics, groupBy, err
+}
+
+func validateAnalyticsMetrics(metrics []string) error {
 	if len(metrics) < 1 || len(metrics) > 6 {
-		return nil, aqErr("invalid_metric", "metrics must list 1 to 6 names")
+		return aqErr("invalid_metric", "metrics must list 1 to 6 names")
 	}
 	seenM := map[string]bool{}
 	for _, m := range metrics {
 		if seenM[m] {
-			return nil, aqErr("invalid_metric", "duplicate metric "+m)
+			return aqErr("invalid_metric", "duplicate metric "+m)
 		}
 		seenM[m] = true
 		if _, ok := analyticsMetrics[m]; !ok {
-			return nil, aqErr("invalid_metric", "unknown metric "+m)
+			return aqErr("invalid_metric", "unknown metric "+m)
 		}
 	}
-	groupBy := splitCSV(v.Get("group_by"))
+	return nil
+}
+
+func analyticsQueryDimensions(raw string) ([]string, error) {
+	groupBy := splitCSV(raw)
 	if len(groupBy) > 2 {
 		return nil, aqErr("invalid_dimension", "group_by accepts at most 2 dimensions")
 	}
@@ -179,6 +226,13 @@ func ParseAnalyticsQuery(v url.Values, orgTZ string, now time.Time) (*AnalyticsQ
 		seenD[canon] = true
 		groupBy[i] = canon
 	}
+	if groupBy == nil {
+		groupBy = []string{}
+	}
+	return groupBy, nil
+}
+
+func analyticsQueryPresentation(v url.Values, orgTZ string, span time.Duration) (string, int, *time.Location, error) {
 	gran := strings.TrimSpace(v.Get("granularity"))
 	if gran == "" {
 		gran = "none"
@@ -186,19 +240,24 @@ func ParseAnalyticsQuery(v url.Values, orgTZ string, now time.Time) (*AnalyticsQ
 	switch gran {
 	case "none", "hour", "day", "week", "month":
 	default:
-		return nil, aqErr("invalid_granularity", "granularity must be none, hour, day, week or month")
+		return "", 0, nil, aqErr("invalid_granularity", "granularity must be none, hour, day, week or month")
 	}
-	if gran == "hour" && to.Sub(from) > 14*24*time.Hour {
-		return nil, aqErr("invalid_granularity", "hour granularity requires a range of at most 14 days")
+	if gran == "hour" && span > 14*24*time.Hour {
+		return "", 0, nil, aqErr("invalid_granularity", "hour granularity requires a range of at most 14 days")
 	}
 	top := 20
 	if raw := strings.TrimSpace(v.Get("top")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 100 {
-			return nil, aqErr("invalid_top", "top must be an integer from 1 to 100")
+			return "", 0, nil, aqErr("invalid_top", "top must be an integer from 1 to 100")
 		}
 		top = n
 	}
+	loc, err := analyticsQueryTimezone(v, orgTZ)
+	return gran, top, loc, err
+}
+
+func analyticsQueryTimezone(v url.Values, orgTZ string) (*time.Location, error) {
 	tzName := strings.TrimSpace(v.Get("tz"))
 	if tzName == "" {
 		tzName = strings.TrimSpace(orgTZ)
@@ -210,50 +269,47 @@ func ParseAnalyticsQuery(v url.Values, orgTZ string, now time.Time) (*AnalyticsQ
 	if err != nil {
 		return nil, aqErr("invalid_tz", "unknown timezone "+tzName)
 	}
-	var filter *RequestQuery
-	filterText := strings.TrimSpace(v.Get("filter"))
-	if filterText != "" {
-		rq, err := ParseYQL(filterText)
-		if err != nil {
-			pos := 0
-			var yerr *YQLError
-			if errors.As(err, &yerr) {
-				pos = yerr.Position()
-			}
-			return nil, &AnalyticsQueryError{Code: "invalid_filter", Msg: err.Error(), Pos: pos, HasPos: true}
-		}
-		filter = rq
+	return loc, nil
+}
+
+func analyticsQueryFilter(text string) (*RequestQuery, error) {
+	rq, err := ParseYQL(text)
+	if err == nil {
+		return rq, nil
 	}
+	pos := 0
+	var yerr *YQLError
+	if errors.As(err, &yerr) {
+		pos = yerr.Position()
+	}
+	return nil, &AnalyticsQueryError{Code: "invalid_filter", Msg: err.Error(), Pos: pos, HasPos: true}
+}
+
+func finalizeAnalyticsQuery(q *AnalyticsQuery, v url.Values) error {
 	limit := 93 * 24 * time.Hour
-	if analyticsSource(&AnalyticsQuery{Metrics: metrics, GroupBy: groupBy, Granularity: gran, FilterText: filterText}) != "raw" {
+	if analyticsSource(q) != "raw" {
 		limit = 400 * 24 * time.Hour
 	}
-	if to.Sub(from) > limit {
-		return nil, aqErr("range_too_large", "raw queries cover at most 93 days; use granularity=day and no filter to hit rollups")
+	if q.To.Sub(q.From) > limit {
+		return aqErr("range_too_large", "raw queries cover at most 93 days; use granularity=day and no filter to hit rollups")
 	}
 	format := strings.TrimSpace(v.Get("format"))
 	if format == "" {
 		format = "json"
 	}
 	if format != "json" && format != "csv" {
-		return nil, aqErr("invalid_range", "format must be json or csv")
+		return aqErr("invalid_range", "format must be json or csv")
 	}
 	cmp := strings.TrimSpace(v.Get("compare"))
 	if cmp != "" && cmp != "previous" {
-		return nil, aqErr("invalid_range", "compare must be previous")
+		return aqErr("invalid_range", "compare must be previous")
 	}
-	buckets := analyticsBuckets(from, to, gran, loc)
-	if buckets*(top+1) > analyticsPointLimit {
-		return nil, aqErr("too_many_points", "narrow the range, granularity or top")
+	buckets := analyticsBuckets(q.From, q.To, q.Granularity, q.TZ)
+	if buckets*(q.Top+1) > analyticsPointLimit {
+		return aqErr("too_many_points", "narrow the range, granularity or top")
 	}
-	if groupBy == nil {
-		groupBy = []string{}
-	}
-	return &AnalyticsQuery{
-		OrgID: orgID, From: from, To: to, Metrics: metrics, GroupBy: groupBy,
-		Granularity: gran, Filter: filter, FilterText: filterText, Top: top,
-		Compare: cmp == "previous", TZ: loc, Format: format, Now: now,
-	}, nil
+	q.Compare, q.Format = cmp == "previous", format
+	return nil
 }
 
 // Sub-nanosecond instants cannot be represented for previous-period arithmetic.
@@ -429,55 +485,58 @@ func (s *Store) RunAnalyticsQuery(ctx context.Context, q *AnalyticsQuery) (*Anal
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+timeout+"'"); err != nil {
+	if err := prepareAnalyticsTx(ctx, tx, timeout); err != nil {
 		return nil, mapAnalyticsTimeout(err)
 	}
-	if analyticsForceSleep {
-		if _, err := tx.Exec(ctx, "SELECT pg_sleep(1)"); err != nil {
-			return nil, mapAnalyticsTimeout(err)
-		}
+	result, err := readAnalyticsResult(ctx, tx, built, q)
+	if err != nil {
+		return nil, mapAnalyticsTimeout(err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapAnalyticsTimeout(err)
+	}
+	return result, nil
+}
+
+func prepareAnalyticsTx(ctx context.Context, tx pgx.Tx, timeout string) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+timeout+"'"); err != nil {
+		return err
+	}
+	if analyticsForceSleep {
+		_, err := tx.Exec(ctx, "SELECT pg_sleep(1)")
+		return err
+	}
+	return nil
+}
+
+func readAnalyticsResult(ctx context.Context, tx pgx.Tx, built analyticsBuilt, q *AnalyticsQuery) (*AnalyticsResult, error) {
 	var topKeys []string
 	if built.TopSQL != "" {
+		var err error
 		topKeys, err = scanTopKeys(ctx, tx, built.TopSQL, built.TopArgs)
 		if err != nil {
-			return nil, mapAnalyticsTimeout(err)
+			return nil, err
 		}
 		built.MainArgs = append(built.MainArgs, topKeys)
 	}
 	rows, err := scanAnalyticsRows(ctx, tx, built, q)
 	if err != nil {
-		return nil, mapAnalyticsTimeout(err)
+		return nil, err
 	}
 	totals, coverage, err := scanTotals(ctx, tx, built.TotalsSQL, built.TotalsArgs, q.Metrics)
 	if err != nil {
-		return nil, mapAnalyticsTimeout(err)
+		return nil, err
 	}
 	var compare *AnalyticsCompare
 	if q.Compare {
-		span := q.To.Sub(q.From)
-		prevFrom := q.From.Add(-span)
-		args := analyticsPreviousArgs(built.TotalsArgs, prevFrom, q.From)
-		prevTotals, _, err := scanTotals(ctx, tx, built.TotalsSQL, args, q.Metrics)
+		compare, err = readAnalyticsComparison(ctx, tx, built, q)
 		if err != nil {
-			return nil, mapAnalyticsTimeout(err)
-		}
-		compare = &AnalyticsCompare{
-			From:   prevFrom.In(q.TZ).Format(time.RFC3339Nano),
-			To:     q.From.In(q.TZ).Format(time.RFC3339Nano),
-			Totals: prevTotals,
+			return nil, err
 		}
 	}
 	names, err := loadDisplayNames(ctx, tx, q, rows)
 	if err != nil {
-		return nil, mapAnalyticsTimeout(err)
-	}
-	truncated := false
-	if len(q.GroupBy) > 0 && len(topKeys) == q.Top {
-		truncated = rowsHaveOther(rows, built.HasTime, len(q.GroupBy))
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, mapAnalyticsTimeout(err)
+		return nil, err
 	}
 	groupBy := q.GroupBy
 	if groupBy == nil {
@@ -491,7 +550,23 @@ func (s *Store) RunAnalyticsQuery(ctx context.Context, q *AnalyticsQuery) (*Anal
 		},
 		Source: analyticsPublicSource(q), Columns: analyticsColumns(q, built.HasTime), Rows: rows,
 		Totals: totals, Compare: compare, Coverage: coverage, DisplayNames: names,
-		Truncated: truncated, GeneratedAt: q.Now.UTC(),
+		Truncated: analyticsTruncated(q, built.HasTime, rows, topKeys), GeneratedAt: q.Now.UTC(),
+	}, nil
+}
+
+func analyticsTruncated(q *AnalyticsQuery, hasTime bool, rows [][]any, topKeys []string) bool {
+	return len(q.GroupBy) > 0 && len(topKeys) == q.Top && rowsHaveOther(rows, hasTime, len(q.GroupBy))
+}
+
+func readAnalyticsComparison(ctx context.Context, tx pgx.Tx, built analyticsBuilt, q *AnalyticsQuery) (*AnalyticsCompare, error) {
+	prevFrom := q.From.Add(-q.To.Sub(q.From))
+	args := analyticsPreviousArgs(built.TotalsArgs, prevFrom, q.From)
+	totals, _, err := scanTotals(ctx, tx, built.TotalsSQL, args, q.Metrics)
+	if err != nil {
+		return nil, err
+	}
+	return &AnalyticsCompare{
+		From: prevFrom.In(q.TZ).Format(time.RFC3339Nano), To: q.From.In(q.TZ).Format(time.RFC3339Nano), Totals: totals,
 	}, nil
 }
 

@@ -228,8 +228,9 @@ func TestGapPinOriginalsDetailGrantRetentionAndConsumeOnRealStore(t *testing.T) 
 
 	replay := detail()
 	require.Equal(t, http.StatusForbidden, replay.Code, replay.Body.String())
-	require.Equal(t, "{\"error\":\"request payload grant is invalid or unavailable\"}\n", replay.Body.String(),
-		"a replay must receive the exact generic denial")
+	if got := replay.Body.String(); got != "{\"error\":\"request payload grant is invalid or unavailable\"}\n" {
+		t.Fatalf("a replay must receive the exact generic denial, got %q", got)
+	}
 	require.NotContains(t, replay.Body.String(), "payload-secret")
 	require.NotContains(t, replay.Body.String(), "original-secret")
 	require.NotContains(t, replay.Body.String(), "up-original")
