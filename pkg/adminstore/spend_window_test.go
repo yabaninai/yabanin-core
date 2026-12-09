@@ -6,7 +6,6 @@ package adminstore
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"regexp"
 	"strings"
@@ -179,14 +178,14 @@ func TestUnitSpendRollup_HalfOpenWindow(t *testing.T) {
 	require.NotNil(t, rollup)
 
 	wantArgs := []interface{}{"org-1", from, to}
-	for name, marker := range map[string]string{
-		"tokens rollup": "SUM(l.tokens_in + l.tokens_out)",
-		"credits spend": "credit_transactions",
-		"carbon rollup": "carbon_factors",
+	for _, boundary := range []struct{ name, marker string }{
+		{"tokens rollup", "SUM(l.tokens_in + l.tokens_out)"},
+		{"credits spend", "credit_transactions"},
+		{"carbon rollup", "carbon_factors"},
 	} {
-		q, ok := findRow(w.rowCalls, marker)
-		require.True(t, ok, "the %s window query must ship", name)
-		requireHalfOpen(t, name, q, "created_at >= $2 AND created_at < $3", wantArgs)
+		q, ok := findRow(w.rowCalls, boundary.marker)
+		require.True(t, ok, "the %s window query must ship", boundary.name)
+		requireHalfOpen(t, boundary.name, q, "created_at >= $2 AND created_at < $3", wantArgs)
 	}
 	requireOneReadEach(t, w.requestLogReads(), "created_at >= $2 AND created_at < $3", wantArgs)
 }
@@ -284,7 +283,10 @@ func driverMicros(t *testing.T, at time.Time) int64 {
 	buf := make([]byte, 8)
 	_, err := plan.Encode(value, buf[:0])
 	require.NoError(t, err)
-	return int64(binary.BigEndian.Uint64(buf))
+	var micros int64
+	planScan := (pgtype.Int8Codec{}).PlanScan(nil, 0, pgtype.BinaryFormatCode, &micros)
+	require.NoError(t, planScan.Scan(buf, &micros))
+	return micros
 }
 
 // gridCase is one stored row and whether it must fall in a window whose

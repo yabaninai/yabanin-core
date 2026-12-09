@@ -16,7 +16,7 @@ import { createLocaleSwitcher, type LocaleSwitcher } from './switcher'
 // - `pseudo` is a QA-only pseudo-locale that wraps every string in «…» and
 //   stretches it by a fixed factor. It is used by the pseudo-localization gate
 //   (eslint i18next/no-literal-string on the screens, see eslint.config.js)
-//   and by Playwright specs. It is DERIVED from `en` only when a QA request
+//   and by browser acceptance tests. It is DERIVED from `en` only when a QA request
 //   selects it (?locale=pseudo) — it is never built or shipped for a normal
 //   load, and pseudo text must NEVER ship to a real locale.
 //

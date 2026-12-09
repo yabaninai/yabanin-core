@@ -29,7 +29,7 @@ func newSpendIsolationFixture(t *testing.T, pool *pgxpool.Pool) *spendIsolationF
 	t.Helper()
 	f := &spendIsolationFixture{pool: pool}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
 		defer cancel()
 		f.deleteIDs(t, ctx, "request_logs", f.logs)
 		f.deleteIDs(t, ctx, "credit_transactions", f.ledger)
@@ -88,7 +88,7 @@ func (f *spendIsolationFixture) insert(t *testing.T, ctx context.Context, ids *[
 	tx, err := f.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() {
-		rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := tx.Rollback(rollbackCtx); err != nil && err != pgx.ErrTxClosed {
 			t.Errorf("rollback fixture insert: %v", err)
@@ -118,7 +118,6 @@ func (f *spendIsolationFixture) cleanupCatalog(t *testing.T, query string, args 
 func TestCarbonEstimatedUsagePostgres(t *testing.T) {
 	pool := openAdminTestPool(t)
 	store := New(pool, slog.Default(), nil)
-	ctx := context.Background()
 	from := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name     string
@@ -133,6 +132,7 @@ func TestCarbonEstimatedUsagePostgres(t *testing.T) {
 		{"provider", []string{"provider"}, []int{1000000}, 4, FidelityExact},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
 			f := newSpendIsolationFixture(t, pool)
 			org := f.org(t, store, ctx)
 			model := "carbon-fidelity-" + org

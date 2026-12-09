@@ -895,7 +895,7 @@ func TestUpdateModelWithParams_MissingRowStillRunsCredentialChecks(t *testing.T)
 			err := c.s.UpdateModelWithParams(context.Background(), tc.update)
 			require.Error(t, err)
 			var cv *ChainValidationError
-			assert.False(t, errors.As(err, &cv), "the refusal is the credential error, not a chain rejection: %v", err)
+			assert.NotErrorAs(t, err, &cv, "the refusal is the credential error, not a chain rejection")
 			assert.Contains(t, err.Error(), tc.wantErr)
 			c.requireRefused(before)
 		})

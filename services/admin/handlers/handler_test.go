@@ -2254,19 +2254,19 @@ func (m *mockStore) ListPricing(_ context.Context, _ adminstore.ListPricingOptio
 // result the response could not carry rolls the edit back, provenance is
 // stamped with the store's own helpers, and the journal record carries both
 // snapshots.
-func (m *mockStore) CreatePricingJournaled(_ context.Context, p adminstore.CreatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
+func (m *mockStore) CreatePricingJournaled(ctx context.Context, p adminstore.CreatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
 	if err := m.journalDown(); err != nil {
 		return nil, err
 	}
 	adminstore.StampPricingCreate(&p, ev.AdminName)
-	entry, err := m.CreatePricing(context.Background(), p)
+	entry, err := m.CreatePricing(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	return entry, m.commitPricingAudit(adminstore.PricingActionCreate, ev, nil, entry)
 }
 
-func (m *mockStore) UpdatePricingJournaled(_ context.Context, p adminstore.UpdatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, *adminstore.PricingEntry, error) {
+func (m *mockStore) UpdatePricingJournaled(ctx context.Context, p adminstore.UpdatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, *adminstore.PricingEntry, error) {
 	if !p.HasEditableFields() {
 		return nil, nil, adminstore.ErrNoPricingFields
 	}
@@ -2280,7 +2280,7 @@ func (m *mockStore) UpdatePricingJournaled(_ context.Context, p adminstore.Updat
 	}
 	before := *cur
 	adminstore.StampPricingEdit(&p, cur.Source, ev.AdminName)
-	after, err := m.UpdatePricing(context.Background(), p)
+	after, err := m.UpdatePricing(ctx, p)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2291,7 +2291,7 @@ func (m *mockStore) UpdatePricingJournaled(_ context.Context, p adminstore.Updat
 	return &before, after, m.commitPricingAudit(adminstore.PricingActionUpdate, ev, &before, after)
 }
 
-func (m *mockStore) DeletePricingJournaled(_ context.Context, id int64, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
+func (m *mockStore) DeletePricingJournaled(ctx context.Context, id int64, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
 	if err := m.journalDown(); err != nil {
 		return nil, err
 	}
@@ -2300,7 +2300,7 @@ func (m *mockStore) DeletePricingJournaled(_ context.Context, id int64, ev admin
 		return nil, fmt.Errorf("pricing entry with id %d not found", id)
 	}
 	before := *cur
-	if err := m.DeletePricing(context.Background(), id); err != nil {
+	if err := m.DeletePricing(ctx, id); err != nil {
 		return nil, err
 	}
 	return &before, m.commitPricingAudit(adminstore.PricingActionDelete, ev, &before, nil)

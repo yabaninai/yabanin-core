@@ -99,8 +99,8 @@ func rollupLine(t *testing.T, rollup *UnitSpendRollup, unit string) float64 {
 	t.Helper()
 	for _, line := range rollup.Lines {
 		if line.Unit == unit {
-			require.NotNil(t, line.Measure.Amount, "%s line must be measured by the fixture", unit)
-			return *line.Measure.Amount
+			require.NotNil(t, line.Amount, "%s line must be measured by the fixture", unit)
+			return *line.Amount
 		}
 	}
 	t.Fatalf("rollup lines miss the %s unit", unit)
