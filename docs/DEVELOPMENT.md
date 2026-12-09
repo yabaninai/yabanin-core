@@ -85,6 +85,20 @@ that every package avoids external services. Read a failing test's dependency
 requirements instead of treating an environmental failure as a pass. SDKs have
 separate modules and test commands; see the [SDK matrix](clients/sdk-versions.md).
 
+### Spend-alert mounted PostgreSQL acceptance fixture
+
+The real-router spend-alert acceptance test normally uses the shared
+`testdb.Postgres` disposable Docker stand. This is the portable standalone path;
+the default testcontainers setup is unchanged. Run the real PostgreSQL-backed
+acceptance case with Docker available:
+
+```bash
+go test -count=1 ./services/admin/handlers -run '^TestSpendAlertPatchMountedPostgresAcceptance$'
+```
+
+This focused command exercises the real handler and PostgreSQL-backed fixture;
+it does not establish that the broader suite or release checks passed.
+
 Gateway integration tests need a reachable Docker daemon and pull their
 PostgreSQL/Redis dependencies through testcontainers:
 

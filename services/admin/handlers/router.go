@@ -426,13 +426,16 @@ func (h *AdminHandlers) SetReservationsGate(mode string) {
 
 func (h *AdminHandlers) sessionAuthMiddleware() func(http.Handler) http.Handler {
 	return adminauth.ChiAuthMiddlewareRotatingWithRevocation(h.sessionSecret, h.previousSessionSecret, h.sessionGraceStarted, h.sessionGrace, time.Now, func(r *http.Request, session *adminauth.AdminSession) {
-		h.logger.Warn("admin session validated with previous signing secret", "user_id", session.UserID)
-		ctx := context.WithValue(r.Context(), adminauth.ContextKeyUserID{}, session.UserID)
-		ctx = context.WithValue(ctx, adminauth.ContextKeyEmail{}, session.Email)
-		ctx = context.WithValue(ctx, adminauth.ContextKeyIsRoot{}, session.IsRoot)
-		auditedRequest := r.WithContext(ctx)
-		h.recordAudit(ctx, auditedRequest, "admin_session_previous_secret", "session", "session validated with previous signing secret", nil, nil)
+		h.auditPreviousSessionSecret(r, session)
 	}, h.adminSessionsInvalidatedAt, h.sessionRevocations, h.adminSessionRevalidate)
+}
+
+func (h *AdminHandlers) auditPreviousSessionSecret(r *http.Request, session *adminauth.AdminSession) {
+	h.logger.Warn("admin session validated with previous signing secret", "user_id", session.UserID)
+	ctx := context.WithValue(r.Context(), adminauth.ContextKeyUserID{}, session.UserID)
+	ctx = context.WithValue(ctx, adminauth.ContextKeyEmail{}, session.Email)
+	ctx = context.WithValue(ctx, adminauth.ContextKeyIsRoot{}, session.IsRoot)
+	h.recordAuditWithReason(ctx, r.WithContext(ctx), "admin_session_previous_secret", "session", "session validated with previous signing secret", nil, nil, "")
 }
 
 // adminLimiter is the contract both rate limiter implementations satisfy:
