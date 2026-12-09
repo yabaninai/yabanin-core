@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -53,6 +54,30 @@ func FuzzNativeToolGateBuffered(f *testing.F) {
 			return
 		}
 		require.JSONEq(t, `{"id":"msg_fixture","type":"message","stop_reason":"end_turn","content":[`+string(block)+`]}`, rec.Body.String())
+	})
+}
+
+func FuzzNativeToolGateMessageEnvelope(f *testing.F) {
+	f.Add(true, "fixture")
+	f.Add(false, "fixture")
+	f.Fuzz(func(t *testing.T, object bool, text string) {
+		// A null root is not a message. A message with null content is an
+		// object with no executable declarations and may pass unchanged.
+		reply := "null"
+		if object {
+			id, err := json.Marshal(text[:min(len(text), 256)])
+			require.NoError(t, err)
+			reply = `{"id":` + string(id) + `,"type":"message","content":null,"stop_reason":"end_turn"}`
+		}
+		rec, _ := ccPostNativeJSON(t, reply, denyTool("fixture-denied"))
+		if object {
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, reply, rec.Body.String())
+			return
+		}
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+		require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"upstream response undecodable (message envelope)"}}`, rec.Body.String())
 	})
 }
 
@@ -176,4 +201,34 @@ func nativeCutStreamFixture(cut uint8, head, run, stop string) (input, want stri
 	default:
 		return head + run + strings.SplitN(stop, "\n", 2)[0], head
 	}
+}
+
+// Cancellation releases a held allowed start through the shifted path, but
+// never releases a previously denied start (including when nothing is held).
+func FuzzNativeToolGateCancelAfterPing(f *testing.F) {
+	f.Add(false, "fixture")
+	f.Add(true, "fixture")
+	f.Fuzz(func(t *testing.T, holdAllowed bool, value string) {
+		args, err := json.Marshal(map[string]string{"value": value[:min(len(value), 256)]})
+		require.NoError(t, err)
+		ping := ccFrame("ping", `{"type":"ping"}`)
+		input := ccMsgStartFrame + ccToolStart(0, "fixture-denied", "denied-id", "{}")
+		if holdAllowed {
+			input += ccToolStart(1, "fixture-allowed", "allowed-id", string(args))
+		}
+		gate, _ := ccGateWithLog(input+ping, denyTool("fixture-denied"))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		gate.ctx = ctx
+		require.Equal(t, ccMsgStartFrame+ping, ccReadGateUntil(t, gate, ping))
+		cancel()
+		got, err := io.ReadAll(gate)
+		require.NoError(t, err)
+		if !holdAllowed {
+			require.Empty(t, got)
+			return
+		}
+		want := ccToolStart(0, "fixture-allowed", "allowed-id", string(args))
+		assertNativeToolStreamFrames(t, want, string(got))
+	})
 }
