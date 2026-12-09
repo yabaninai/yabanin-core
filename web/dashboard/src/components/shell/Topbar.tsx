@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown, Menu, Search, X } from 'lucide-react'
 import { OrgSwitcher } from './OrgSwitcher'
-import { UserMenu } from './UserMenu'
 import { PERIOD_PRESETS, type PeriodPreset } from '../../lib/analyticsQuery'
 import type { ShellScopeController } from '../../hooks/useGlobalScope'
+
+const UserMenu = lazy(() => import('./UserMenu').then(m => ({ default: m.UserMenu })))
 
 //   brand · OrgSwitcher · period preset · version-banner slot · ⌘K · user
 //   menu · (below lg) the navigation disclosure toggle.
@@ -83,7 +84,7 @@ export function Topbar({
             </kbd>
           </button>
 
-          <UserMenu scope={scope} onSignedOut={onSignedOut} />
+          <Suspense fallback={null}><UserMenu scope={scope} onSignedOut={onSignedOut} /></Suspense>
 
           <button
             ref={navToggleRef}

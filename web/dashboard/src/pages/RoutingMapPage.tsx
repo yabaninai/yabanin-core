@@ -6,31 +6,48 @@
 //   - aliases and routing rules with their target warnings;
 //   - provider health over the shared period: per-provider aggregates with
 //     a plain-SVG traffic sparkline (requests by model — no chart library)
-//     and the per-provider×model rows with p50/p95 and the last error.
-// Every model row and health-model row drills into the request explorer
-// with the model filter prefilled (#requests-explorer?…&model=…, UI-contract
-// #9) — the same drill-down the request explorer itself accepts.
+//     and the per-provider×model rows with p50/p95 and the last error;
+//   - recorded request paths (/routing/actual): the requested → used model
+//     edges a rolling lookback window logged, with counts and shares and
+//     the API's own coverage numbers — never re-derived client-side. The
+//     read takes a lookback length, not start/end bounds, so the panel
+//     states the bounds the server reports, and a row's drill-down opens
+//     the explorer pinned to those bounds;
+//   - the routing snapshot (/routing/snapshot): the enabled overrides in
+//     evaluation order plus the capture time — a point-in-time read of the
+//     stored configuration, not a live evaluation of any request.
+// Every model row and health-model row drills into the request explorer with
+// a standalone model clause and only the relevant org/window scope.
+//
+// Scope safety: every read on this page goes through useScopedRead, whose
+// state is bound to the scope key it was read under. Switching the org or
+// the window therefore never shows the previous scope's data — not while
+// the new read is in flight, not when it fails, and not from a late
+// response of a superseded read.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps,
+  getRoutingActual, getRoutingMap, getProviderHealth, getRoutingSnapshot, healthPeriodParam, chainSteps,
   type RoutingMap, type RoutingMapModel, type RoutingMapRule, type RoutingMapWarning,
+  type RoutingActualEdge, type RoutingActualReport, type RoutingActiveOverride, type RoutingSnapshotReport,
   type ProviderHealth, type ProviderHealthModel, type ProviderHealthReport,
 } from '../api/routing'
-import { ApiError } from '../api/transport'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice } from '../components/astra/StateNotice'
 import { RoutingGraphSection } from '../components/astra/RoutingGraph'
 import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import { GlobalScopeBar } from '../components/GlobalScopeBar'
+import { useScopedRead } from '../hooks/useScopedRead'
 import { useGlobalScope } from '../hooks/useGlobalScope'
-import { currentHashQuery, relatedListHref } from '../lib/inspectUrl'
+import { currentHashQuery } from '../lib/inspectUrl'
 import { missingTargetNames } from '../lib/routingTopology'
 import { warningDetail, warningIdentity, warningLabel } from '../lib/routingWarnings'
-import { formatDateTime } from '../i18n/format'
+import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
+import { formatPercentRatio } from '../lib/analyticsQuery'
+import { formatDateTime, formatNumber, uiLocale } from '../i18n/format'
+import { edgeDrillParams, edgeRowId, recordedWindow, requestsHref, type DrillFilter, type RecordedWindow, type ScopeWindow } from './routingMapModel'
 
-type LoadState = 'idle' | 'loading' | 'ready' | 'failed'
 type T = ReturnType<typeof useTranslation>['t']
 
 function scopeLabel(scope: string, t: T): string {
@@ -50,96 +67,39 @@ export function RoutingMapPage() {
   const { t } = useTranslation()
   const gs = useGlobalScope()
   const org = gs.org.trim()
-  // The health window is the shared GlobalScope period, expressed in the
-  // health API's `period` vocabulary — no second period control here.
-  const healthPeriod = healthPeriodParam(gs.period, gs.from, gs.to)
+  const scopeWindow: ScopeWindow = { period: gs.period, from: gs.from, to: gs.to }
+  // Health and recorded paths are read by lookback length, not by start/end
+  // bounds: a custom window lends only its span, and the server reports the
+  // bounds it actually read.
+  const lookback = healthPeriodParam(scopeWindow.period, scopeWindow.from, scopeWindow.to)
 
-  const [map, setMap] = useState<RoutingMap | null>(null)
-  const [mapState, setMapState] = useState<LoadState>('idle')
-  // Why the last map load failed (undefined status = network/unknown). The
-  // notice copy branches on it: session/permission, membership-vs-foreign-org
-  // (the API answers 404 for both), or a plain failure.
-  const [mapError, setMapError] = useState<{ status?: number; message: string } | null>(null)
-  // Bumping this re-runs the map effect (the notices' retry action).
-  const [mapTick, setMapTick] = useState(0)
-  const [health, setHealth] = useState<ProviderHealthReport | null>(null)
-  const [healthState, setHealthState] = useState<LoadState>('idle')
-  const mapGen = useRef(0)
-  const healthGen = useRef(0)
-
-  useEffect(() => {
-    if (!org) {
-      setMap(null)
-      setMapState('idle')
-      setMapError(null)
-      return
-    }
-    const g = ++mapGen.current
-    let live = true
-    setMapState('loading')
-    getRoutingMap(org)
-      .then(res => {
-        if (!live || mapGen.current !== g) return
-        setMap(res)
-        setMapState('ready')
-        setMapError(null)
-      })
-      .catch((err: unknown) => {
-        if (!live || mapGen.current !== g) return
-        // Honest failure: drop the stale map instead of painting old data
-        // as if it were current — the notice says what happened.
-        setMap(null)
-        setMapState('failed')
-        setMapError(err instanceof ApiError ? { status: err.status, message: err.message } : { message: String(err) })
-      })
-    return () => { live = false }
-  }, [org, mapTick])
-
-  useEffect(() => {
-    if (!org) {
-      setHealth(null)
-      setHealthState('idle')
-      return
-    }
-    const g = ++healthGen.current
-    let live = true
-    setHealthState('loading')
-    getProviderHealth(org, healthPeriod)
-      .then(res => {
-        if (!live || healthGen.current !== g) return
-        setHealth(res)
-        setHealthState('ready')
-      })
-      .catch(() => {
-        if (!live || healthGen.current !== g) return
-        setHealth(null)
-        setHealthState('failed')
-      })
-    return () => { live = false }
-  }, [org, healthPeriod])
+  const map = useScopedRead([org], signal => getRoutingMap(org, { signal }))
+  const health = useScopedRead([org, lookback], signal => getProviderHealth(org, lookback, { signal }))
+  const mapData = map.view.data
+  const healthData = health.view.data
 
   // Warnings grouped by `${scope}:${source}` — the row-level chip lookup.
   const warningsBySource = useMemo(() => {
     const idx = new Map<string, RoutingMapWarning[]>()
-    for (const w of map?.warnings ?? []) {
+    for (const w of mapData?.warnings ?? []) {
       const key = `${w.scope}:${w.source}`
       const list = idx.get(key)
       if (list) list.push(w)
       else idx.set(key, [w])
     }
     return idx
-  }, [map])
+  }, [mapData])
   const warningsFor = (scope: string, source: string): RoutingMapWarning[] =>
     warningsBySource.get(`${scope}:${source}`) ?? []
 
   const modelRows = useMemo(
-    () => (health?.providers ?? []).flatMap(p => p.models.map(m => ({ ...m, provider: p.provider }))),
-    [health],
+    () => (healthData?.providers ?? []).flatMap(p => p.models.map(m => ({ ...m, provider: p.provider }))),
+    [healthData],
   )
 
   // Configured-but-unregistered targets: the honest input behind the partial
   // notice (phantoms in the graph, missing rows in the tables).
-  const missingTargets = useMemo(() => (map === null ? [] : missingTargetNames(map)), [map])
+  const missingTargets = useMemo(() => (mapData === null ? [] : missingTargetNames(mapData)), [mapData])
 
   return (
     <div className="space-y-6">
@@ -148,28 +108,34 @@ export function RoutingMapPage() {
       {!org && <StateNotice state="not-loaded" message={t('routingMap.notLoaded')} />}
       {org && (
         <div className="space-y-6">
-          <MapStatusBlock mapState={mapState} map={map} mapError={mapError} onRetry={() => setMapTick(n => n + 1)} />
-          {map !== null && (mapState === 'ready' || mapState === 'loading') && (
+          <MapStatusBlock read={map.view} onRetry={map.retry} />
+          {mapData !== null && (map.view.phase === 'ready' || map.view.phase === 'loading') && (
             <>
               <MissingTargetsNotice names={missingTargets} />
-              <WarningsPanel warnings={map.warnings} />
-              {/* CV-01 (V01 rendering child): the configuration-topology
-                  visualizer (alias → rule → model → provider lanes, olive
-                  selected path). The tables below carry the same payload —
-                  the graph is the visual alternative, not a second data
-                  source. */}
-              <RoutingGraphSection map={map} />
-              <ChainsSection map={map} warningsFor={warningsFor} />
-              <AliasesSection map={map} warningsFor={warningsFor} />
-              <RulesSection map={map} warningsFor={warningsFor} />
+              <WarningsPanel warnings={mapData.warnings} />
+              {/* The configuration-topology visualizer (alias → rule →
+                  model → provider lanes, olive selected path). The tables
+                  below carry the same payload — the graph is the visual
+                  alternative, not a second data source. */}
+              <RoutingGraphSection map={mapData} />
+              <ChainsSection map={mapData} warningsFor={warningsFor} org={org} />
+              <AliasesSection map={mapData} warningsFor={warningsFor} org={org} />
+              <RulesSection map={mapData} warningsFor={warningsFor} org={org} />
             </>
           )}
 
-          {healthState === 'failed' && <StateNotice state="error" message={t('routingMap.healthFailed')} />}
-          {healthState === 'loading' && <StateNotice state="loading" />}
-          {healthState === 'ready' && health && (
-            <HealthSection health={health} modelRows={modelRows} />
+          {health.view.phase === 'failed' && <StateNotice state="error" message={t('routingMap.healthFailed')} />}
+          {health.view.phase === 'loading' && <StateNotice state="loading" />}
+          {health.view.phase === 'ready' && healthData && (
+            <HealthSection health={healthData} modelRows={modelRows} org={org} />
           )}
+
+          {/* Recorded traffic and the point-in-time snapshot sit below the
+              configuration views — the graph and tables above show what is
+              configured, these show what was logged and what was active
+              when the snapshot was captured. */}
+          <ActualPanel org={org} lookback={lookback} scope={scopeWindow} />
+          <SnapshotPanel org={org} />
         </div>
       )}
     </div>
@@ -254,28 +220,34 @@ function StatusChip({ enabled, t }: { enabled: boolean; t: T }) {
   )
 }
 
-function requestsHref(model: string): string {
-  // UI-contract #9: the current hash query (org, period, locale) is carried;
-  // the model filter is prefilled on the explorer.
-  return relatedListHref('requests-explorer', currentHashQuery(), { model })
+/** The explicit "nothing was recorded" mark; never an empty cell or an empty link. */
+function NotRecorded() {
+  const { t } = useTranslation()
+  return <span className="text-[color:var(--astra-text-muted)]" aria-label={t('common.notRecorded')}>—</span>
 }
 
-function RequestsLink({ model }: { model: string }) {
+/** A recorded-path link starts from its own scope, not the current page's filters. */
+function RequestsLink({ filter, org }: { filter: DrillFilter | null; org: string }) {
   const { t } = useTranslation()
+  const scope = useGlobalScope()
+  if (filter === null) return <NotRecorded />
+  const href = requestsHref(filter, org, scope, currentHashQuery().get('locale'))
+  if (!href) return <NotRecorded />
   return (
     <a
-      href={requestsHref(model)}
+      href={href}
       className="underline decoration-dotted underline-offset-2"
-      data-testid={`routing-requests-${model}`}
+      data-testid={`routing-requests-${filter.model ?? ''}`}
     >
       {t('routingMap.openRequests')}
     </a>
   )
 }
 
-function ChainsSection({ map, warningsFor }: {
+function ChainsSection({ map, warningsFor, org }: {
   map: RoutingMap
   warningsFor: (scope: string, source: string) => RoutingMapWarning[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -314,7 +286,7 @@ function ChainsSection({ map, warningsFor }: {
         onPageChange={setPage}
         caption={t('routingMap.chainsTitle')}
         empty={t('routingMap.emptyChains')}
-        renderActions={m => <RequestsLink model={m.model_name} />}
+        renderActions={m => <RequestsLink filter={{ model: m.model_name }} org={org} />}
       />
     </section>
   )
@@ -322,9 +294,10 @@ function ChainsSection({ map, warningsFor }: {
 
 // ===== Aliases and routing rules =====
 
-function AliasesSection({ map, warningsFor }: {
+function AliasesSection({ map, warningsFor, org }: {
   map: RoutingMap
   warningsFor: (scope: string, source: string) => RoutingMapWarning[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -348,15 +321,16 @@ function AliasesSection({ map, warningsFor }: {
         onPageChange={setPage}
         caption={t('routingMap.aliasesTitle')}
         empty={t('routingMap.emptyAliases')}
-        renderActions={a => <RequestsLink model={a.target_model} />}
+        renderActions={a => <RequestsLink filter={{ model: a.target_model }} org={org} />}
       />
     </section>
   )
 }
 
-function RulesSection({ map, warningsFor }: {
+function RulesSection({ map, warningsFor, org }: {
   map: RoutingMap
   warningsFor: (scope: string, source: string) => RoutingMapWarning[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -386,7 +360,7 @@ function RulesSection({ map, warningsFor }: {
         onPageChange={setPage}
         caption={t('routingMap.rulesTitle')}
         empty={t('routingMap.emptyRules')}
-        renderActions={r => <RequestsLink model={r.target_model} />}
+        renderActions={r => <RequestsLink filter={{ model: r.target_model }} org={org} />}
       />
     </section>
   )
@@ -452,16 +426,17 @@ function LastErrorCell({ row }: { row: HealthModelRow }) {
   )
 }
 
-function HealthSection({ health, modelRows }: {
+function HealthSection({ health, modelRows, org }: {
   health: ProviderHealthReport
   modelRows: HealthModelRow[]
+  org: string
 }) {
   const { t } = useTranslation()
   const [providerPage, setProviderPage] = useState(1)
   const [modelPage, setModelPage] = useState(1)
   if (health.providers.length === 0) {
     return (
-      <section className="space-y-2">
+      <section className="space-y-2" data-testid="routing-health">
         <h2 className="text-base font-semibold">{t('routingMap.healthTitle')}</h2>
         <StateNotice state="empty" message={t('routingMap.emptyHealth')} />
       </section>
@@ -488,7 +463,7 @@ function HealthSection({ health, modelRows }: {
     { key: 'last_error', header: t('routingMap.colLastError'), sortable: false, render: r => <LastErrorCell row={r} /> },
   ]
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" data-testid="routing-health">
       <h2 className="text-base font-semibold">{t('routingMap.healthTitle')}</h2>
       <DataTable
         columns={providerColumns}
@@ -507,7 +482,7 @@ function HealthSection({ health, modelRows }: {
         pageSize={50}
         onPageChange={setModelPage}
         caption={`${t('routingMap.healthTitle')} · ${t('routingMap.colModel')}`}
-        renderActions={r => <RequestsLink model={r.model} />}
+        renderActions={r => <RequestsLink filter={{ model: r.model }} org={org} />}
       />
     </section>
   )
@@ -526,12 +501,12 @@ function mapFailCopy(status: number | undefined, t: T): string {
  * member without routing permission — indistinguishable by design, so the
  * copy says both), plus the one useful next action: retry.
  */
-function MapStateNotices({ error, onRetry }: { error: { status?: number; message: string } | null; onRetry: () => void }) {
+function MapStateNotices({ failure, onRetry }: { failure: ReadFailure | null; onRetry: () => void }) {
   const { t } = useTranslation()
   return (
     <StateNotice
       state="error"
-      message={mapFailCopy(error?.status, t)}
+      message={mapFailCopy(failure?.status, t)}
       action={{ label: t('common.retry'), onClick: onRetry }}
     />
   )
@@ -560,24 +535,187 @@ function MissingTargetsNotice({ names }: { names: string[] }) {
 
 /**
  * Map-scope status notices, extracted so the page body stays flat: failed
- * copy (status-branched) or the loading/stale distinction — a refresh with
- * no data yet is "loading", a refresh over still-renderable data is
- * "stale" and keeps the graph visible below.
+ * copy (status-branched) or the loading/stale distinction — a same-org
+ * refresh with no data yet is "loading", a refresh over still-renderable
+ * data is "stale" and keeps the graph visible below. Another org's map is
+ * never the "previous" one: its read starts empty.
  */
-function MapStatusBlock({ mapState, map, mapError, onRetry }: {
-  mapState: LoadState
-  map: RoutingMap | null
-  mapError: { status?: number; message: string } | null
-  onRetry: () => void
-}) {
+function MapStatusBlock({ read, onRetry }: { read: ScopedRead<RoutingMap>; onRetry: () => void }) {
   const { t } = useTranslation()
-  if (mapState === 'failed') {
-    return <MapStateNotices error={mapError} onRetry={onRetry} />
-  }
-  if (mapState === 'loading') {
-    return map === null
+  if (read.phase === 'failed') return <MapStateNotices failure={read.failure} onRetry={onRetry} />
+  if (read.phase === 'loading') {
+    return read.data === null
       ? <StateNotice state="loading" />
       : <StateNotice state="stale" message={t('routingMap.mapStale')} />
   }
   return null
+}
+
+// ===== Recorded request paths (/routing/actual) =====
+
+/**
+ * The pending or failed notice of one scoped read. The copy branches on the
+ * status the API contract defines: 401 no session; 404 a foreign org or a
+ * member without the permission (deliberately indistinguishable); anything
+ * else — network, timeout, a wrong shape, another org's echo, a defensive
+ * 403 — a plain failure. The one useful next action is retry.
+ */
+function ReadStatus({ read, failCopy, onRetry }: {
+  read: ScopedRead<unknown>
+  failCopy: (status: number | undefined) => string
+  onRetry: () => void
+}) {
+  const { t } = useTranslation()
+  if (read.phase === 'failed') {
+    return (
+      <StateNotice
+        state="error"
+        message={failCopy(read.failure?.status)}
+        action={{ label: t('common.retry'), onClick: onRetry }}
+      />
+    )
+  }
+  if (read.phase === 'loading') return <StateNotice state="loading" />
+  return null
+}
+
+function actualFailCopy(status: number | undefined, t: T): string {
+  if (status === 401 || status === 403) return t('routingMap.actualSessionRequired')
+  if (status === 404) return t('routingMap.actualNoAccess')
+  return t('routingMap.actualFailed')
+}
+
+/** The recorded paths of one lookback window; no second period control. */
+function ActualPanel({ org, lookback, scope }: { org: string; lookback: string; scope: ScopeWindow }) {
+  const { t } = useTranslation()
+  const actual = useScopedRead([org, lookback], signal => getRoutingActual(org, lookback, { signal }))
+  return (
+    <section className="space-y-2" data-testid="routing-actual">
+      <h2 className="text-base font-semibold">{t('routingMap.actualTitle')}</h2>
+      <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-hint">{t('routingMap.actualHint')}</p>
+      <ReadStatus read={actual.view} failCopy={status => actualFailCopy(status, t)} onRetry={actual.retry} />
+      {actual.view.phase === 'ready' && actual.view.data && <ActualTable report={actual.view.data} scope={scope} org={org} />}
+    </section>
+  )
+}
+
+/** The server-reported window, rather than the selected bounds. */
+function WindowStatement({ covered }: { covered: RecordedWindow }) {
+  const { t } = useTranslation()
+  const bounds = { from: formatDateTime(covered.from), to: formatDateTime(covered.to) }
+  const text = covered.kind === 'custom-not-applied'
+    ? t('routingMap.actualWindowCustom', {
+        ...bounds,
+        customFrom: formatDateTime(covered.customFrom),
+        customTo: formatDateTime(covered.customTo),
+      })
+    : t('routingMap.actualWindowRolling', bounds)
+  return <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-window">{text}</p>
+}
+
+/** A recorded used model, or the explicit not-recorded mark when the log has none. */
+function UsedModelCell({ used }: { used: string }) {
+  if (used.trim() !== '') return <>{used}</>
+  return <NotRecorded />
+}
+
+/**
+ * The recorded-paths table. Every number is the API's own: counts, the
+ * share column (a fraction of attributed traffic, formatted as a percent),
+ * and the coverage sentence — the UI never re-derives shares or totals.
+ * An edge without a recorded used model keeps its row but offers no drill-down.
+ */
+function ActualTable({ report, scope, org }: { report: RoutingActualReport; scope: ScopeWindow; org: string }) {
+  const { t } = useTranslation()
+  const [page, setPage] = useState(1)
+  const covered = recordedWindow(scope, report)
+  const columns: DataTableColumn<RoutingActualEdge>[] = [
+    { key: 'from', header: t('routingMap.colRequested'), type: 'text', mono: true },
+    { key: 'to', header: t('routingMap.colUsed'), type: 'text', mono: true, render: e => <UsedModelCell used={e.to} /> },
+    { key: 'requests', header: t('routingMap.colRequests'), format: 'number', align: 'right' },
+    { key: 'share', header: t('routingMap.colShare'), format: 'percent', align: 'right' },
+  ]
+  return (
+    <>
+      <WindowStatement covered={covered} />
+      <DataTable
+        columns={columns}
+        rows={report.edges}
+        getRowId={edgeRowId}
+        page={page}
+        pageSize={50}
+        onPageChange={setPage}
+        caption={t('routingMap.actualTitle')}
+        empty={t('routingMap.emptyActual')}
+        renderActions={e => <RequestsLink filter={edgeDrillParams(e, covered)} org={org} />}
+      />
+      <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-actual-coverage">
+        {t('routingMap.actualCoverage', {
+          attributed: formatNumber(report.coverage.attributed_requests),
+          total: formatNumber(report.coverage.total_requests),
+          unattributed: formatNumber(report.coverage.unattributed_requests),
+          share: formatPercentRatio(report.coverage.share, uiLocale()),
+        })}
+      </p>
+    </>
+  )
+}
+
+// ===== Routing snapshot (/routing/snapshot) =====
+
+/** The 404 line names the routing permission: the snapshot is gated by routing.manage, like the map. */
+function snapshotFailCopy(status: number | undefined, t: T): string {
+  if (status === 401 || status === 403) return t('routingMap.snapshotSessionRequired')
+  if (status === 404) return t('routingMap.snapshotNoAccess')
+  return t('routingMap.snapshotFailed')
+}
+
+/**
+ * The overrides that were enabled when the snapshot was captured — a
+ * point-in-time read, not an evaluation of any request. Only the embedded
+ * map and the overrides are mutually consistent (one store read); the map
+ * sections above come from a separate read and may already differ. The
+ * embedded map is not rendered — it stays typed for a what-if simulation
+ * that needs the consistent copy.
+ */
+function SnapshotPanel({ org }: { org: string }) {
+  const { t } = useTranslation()
+  const snapshot = useScopedRead([org], signal => getRoutingSnapshot(org, { signal }))
+  return (
+    <section className="space-y-2" data-testid="routing-snapshot">
+      <h2 className="text-base font-semibold">{t('routingMap.snapshotTitle')}</h2>
+      <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-snapshot-hint">{t('routingMap.snapshotHint')}</p>
+      <ReadStatus read={snapshot.view} failCopy={status => snapshotFailCopy(status, t)} onRetry={snapshot.retry} />
+      {snapshot.view.phase === 'ready' && snapshot.view.data && <SnapshotTable snap={snapshot.view.data} org={org} />}
+    </section>
+  )
+}
+
+/** The overrides enabled at capture time, in evaluation order (the API already sorted them). */
+function SnapshotTable({ snap, org }: { snap: RoutingSnapshotReport; org: string }) {
+  const { t } = useTranslation()
+  const [page, setPage] = useState(1)
+  const columns: DataTableColumn<RoutingActiveOverride>[] = [
+    { key: 'match_expr', header: t('routingMap.colRule'), type: 'text', mono: true },
+    { key: 'priority', header: t('routingMap.colPriority'), type: 'number', align: 'right' },
+    { key: 'target_model', header: t('routingMap.colTarget'), type: 'text', mono: true },
+  ]
+  return (
+    <>
+      <p className="text-sm text-[color:var(--astra-text-muted)]" data-testid="routing-snapshot-captured">
+        {t('routingMap.snapshotCaptured', { time: formatDateTime(snap.captured_at) })}
+      </p>
+      <DataTable
+        columns={columns}
+        rows={snap.active_overrides}
+        getRowId={o => o.id}
+        page={page}
+        pageSize={50}
+        onPageChange={setPage}
+        caption={t('routingMap.snapshotTitle')}
+        empty={t('routingMap.emptySnapshot')}
+        renderActions={o => <RequestsLink filter={{ model: o.target_model }} org={org} />}
+      />
+    </>
+  )
 }
