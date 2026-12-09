@@ -8,7 +8,6 @@ import {
   KeySquare, Users, UserCog, Settings, Waypoints, Route, ThumbsUp, ScrollText, FileCode2, Blocks, Bot, FileEdit, PackageSearch, ReceiptText,
   Fingerprint, Radar, Workflow, Settings2 } from 'lucide-react'
 import { ChunkErrorBoundary } from './components/ChunkErrorBoundary'
-import { CommandPalette } from './components/astra/CommandPalette'
 import { usePermissions } from './hooks/usePermissions'
 import { useShellScope } from './hooks/useGlobalScope'
 import { Topbar } from './components/shell/Topbar'
@@ -21,6 +20,7 @@ import { getOrgOnboarding } from './api/onboarding'
 import { listOrganizations } from './api/orgs'
 import { readLastOrg } from './lib/orgScope'
 
+const CommandPalette = lazy(() => import('./components/astra/CommandPalette').then(m => ({ default: m.CommandPalette })))
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })))
 const ClassifierPage = lazy(() => import('./pages/ClassifierPage').then(m => ({ default: m.ClassifierPage })))
 const CachePage = lazy(() => import('./pages/CachePage').then(m => ({ default: m.CachePage })))
@@ -540,11 +540,11 @@ function AppShell() {
 
       {/* AUX-21: the ⌘K command palette (navigation-only commands). */}
       {paletteOpen && (
-        <CommandPalette
+        <Suspense fallback={null}><CommandPalette
           commands={commands}
           onRun={runCommand}
           onClose={() => setPaletteOpen(false)}
-        />
+        /></Suspense>
       )}
     </div>
   )
