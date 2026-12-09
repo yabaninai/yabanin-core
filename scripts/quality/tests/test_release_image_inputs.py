@@ -14,9 +14,8 @@ Both controls read the actual sources instead of a copy:
   and cosign step, and no step-level `if` on those steps that could run
   one after a failed install.
 
-Each has a known-red control, against the sources at ORIGINAL_COMMIT or
-against a mutation of the current ones, so a regression that reintroduces
-a defect fails instead of passing unexercised.
+Known-red controls remove the shadow rewrite or the installer from the
+current inputs in memory; neither requires a Git checkout.
 Missing shell tooling is never a pass: the host shell is required, and an
 absent busybox is reported as a skip. Nothing here builds the image:
 matching digests across rebuilds stay a release-time check.
@@ -39,10 +38,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ".github/workflows/release.yml"
 DOCKERFILE = "Dockerfile"
-
-# Sources before the fix: adduser left the build day in /etc/shadow, and the
-# promote job pushed and invoked cosign without installing it.
-ORIGINAL_COMMIT = "af1e8e6f8b08ee75752d3d4615c96194388b73e4"
 
 INSTALLER = re.compile(r"^sigstore/cosign-installer@([0-9a-f]{40})$")
 # Quoted text that cannot run a command: single quotes never expand, and
@@ -135,16 +130,6 @@ SIGN_STEP = "Sign the published digest"
 ATTEST_STEP = "Attach SBOM attestation"
 
 BOOL_TAG = "tag:yaml.org,2002:bool"
-
-
-def git_show(path):
-    proc = subprocess.run(
-        ["git", "-C", str(ROOT), "show", f"{ORIGINAL_COMMIT}:{path}"],
-        capture_output=True, text=True, timeout=60,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"cannot read original {path}: {proc.stderr.strip()}")
-    return proc.stdout
 
 
 def physical_lines(text):
@@ -633,14 +618,12 @@ class ShadowNormalizationControls(unittest.TestCase):
         ("", False), ("01", False), ("007", False), ("08", False), ("1x", False),
     )
     HEAD = None
-    BASE = None
     EPOCH = 1764300000
 
     @classmethod
     def setUpClass(cls):
         with (ROOT / DOCKERFILE).open(encoding="utf-8", newline="") as source:
             cls.HEAD = source.read()
-        cls.BASE = git_show(DOCKERFILE)
 
     def setUp(self):
         self.rewrite = shadow_rewrite(self.HEAD)
@@ -1014,11 +997,13 @@ class ShadowNormalizationControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "heredocs are unsupported"):
             guard_problems(mutant)
 
-    def test_base_dockerfile_left_the_build_day_in_place(self):
-        self.assertIn("adduser -S yabanin -G yabanin", self.BASE)
-        self.assertIn("adduser -S yabanin -G yabanin", self.HEAD)
-        with self.assertRaises(ValueError):
-            shadow_rewrite(self.BASE)
+    def test_account_creation_without_shadow_rewrite_is_rejected(self):
+        account = adduser_run(self.HEAD)
+        without = replaced(account, self.rewrite, "")
+        self.assertIn("adduser -S yabanin -G yabanin", without)
+        self.assertIn("&& find /etc /home /tmp", without)
+        with self.assertRaisesRegex(ValueError, "adduser RUN has an unsupported command chain"):
+            shadow_rewrite(without)
         # Without a rewrite, adduser's own row is what the image ships: a
         # wall-clock day that no epoch derives.
         self.assertNotEqual(BUILD_DAY, 1764300000 // 86400)
@@ -1097,12 +1082,6 @@ class CosignInstallerControls(unittest.TestCase):
 
     def test_every_publish_and_cosign_step_follows_a_pinned_installer(self):
         self.assertEqual(unprotected_release_steps((ROOT / WORKFLOW).read_text()), [])
-
-    def test_base_workflow_pushed_and_ran_cosign_without_an_installer(self):
-        self.assertEqual(
-            unprotected_release_steps(git_show(WORKFLOW)),
-            [("promote", name) for name in (PUBLISH_STEP, SIGN_STEP, ATTEST_STEP)],
-        )
 
     def test_installer_pin_matches_the_recorded_mapping(self):
         text = (ROOT / WORKFLOW).read_text()
@@ -1252,6 +1231,8 @@ class CosignInstallerControls(unittest.TestCase):
         publish, sign = (f"      - name: {name}\n" for name in (PUBLISH_STEP, SIGN_STEP))
         unsigned = [("promote", name) for name in (PUBLISH_STEP, SIGN_STEP, ATTEST_STEP)]
         without = replaced(text, block, "")
+        with self.subTest(case="installer removed"):
+            self.assertEqual(unprotected_release_steps(without), unsigned)
         # The key absent and the key as one literal false both count.
         forms = {
             "absent": block,

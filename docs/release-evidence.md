@@ -346,9 +346,9 @@ well-formed
 
 `scripts/quality/tests/test_release_image_inputs.py` guards two inputs of
 the published image. Each control reads its real source (`Dockerfile` for
-the shadow day, `.github/workflows/release.yml` for cosign) and keeps a
-known-red control against the source that preceded the fix, so
-reintroducing either defect fails.
+the shadow day, `.github/workflows/release.yml` for cosign). Negative controls
+remove the rewrite from the account-creation instruction or the installer
+from the promotion job in memory. The suite needs no Git history.
 
 - `/etc/shadow`: `adduser` records the wall-clock build day as the
   last-change day of the `yabanin` account, so a rebuild of one source on
