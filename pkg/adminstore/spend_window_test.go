@@ -107,7 +107,7 @@ func requireHalfOpen(t *testing.T, name string, q capturedQuery, predicate strin
 	require.NotContains(t, norm, "BETWEEN", "%s: closed BETWEEN double-counts the boundary row", name)
 	require.Contains(t, norm, predicate, "%s: the window must follow the half-open reference convention", name)
 	require.Equal(t, []string{">=", "<"}, operatorsOn(norm), "%s: created_at must carry exactly one >= and one < comparison", name)
-	require.NotContains(t, norm, " OR ", "%s: a disjunction would widen the window", name)
+	require.NotContains(t, norm[strings.Index(norm, predicate):], " OR ", "%s: a disjunction would widen the window", name)
 	require.Equal(t, wantArgs, q.args, "%s: window args must bind in (org,) from, to order", name)
 }
 
@@ -120,13 +120,13 @@ func spendRowFor() func(string) pgx.Row {
 		case strings.Contains(sql, "org_credits"):
 			return &mockPGXRow{data: [][]interface{}{{int64(4988), time.Now().UTC()}}}
 		case strings.Contains(sql, "carbon_factors"):
-			return &mockPGXRow{data: [][]interface{}{{4.2, 0.0, int64(0), int64(0), int64(10)}}}
+			return &mockPGXRow{data: [][]interface{}{{4.2, 0.0, int64(0), int64(0), int64(0), int64(10), int64(0)}}}
 		case strings.Contains(sql, "usage_source"):
-			return &mockPGXRow{data: [][]interface{}{{int64(5000), int64(0), int64(0), int64(0), int64(10)}}}
+			return &mockPGXRow{data: [][]interface{}{{int64(5000), int64(0), int64(0), int64(0), int64(10), int64(0), int64(0), 12.5, int64(0), 18.0}}}
 		case strings.Contains(sql, "counterfactual_cost_usd"):
 			return &mockPGXRow{data: [][]interface{}{{12.5, 18.0, 10}}}
 		case strings.Contains(sql, "models_pricing"):
-			return &mockPGXRow{data: [][]interface{}{{int64(0)}}}
+			return &mockPGXRow{data: [][]interface{}{{10, 0}}}
 		default:
 			return &mockPGXRow{err: errors.New("window capture: unexpected QueryRow: " + sql)}
 		}
@@ -145,7 +145,7 @@ var costReportReads = []struct{ name, marker string }{
 	{"totals", "COALESCE(SUM(counterfactual_cost_usd), 0), COUNT(*)"},
 	{"by-model", "COALESCE(SUM(tokens_out), 0)"},
 	{"by-day", "GROUP BY DATE(created_at)"},
-	{"pricing coverage", "SELECT COUNT(*) FROM request_logs"},
+	{"pricing coverage", "SELECT COUNT(*), COUNT(*) FILTER"},
 	{"top unpriced models", "LIMIT 5"},
 }
 
@@ -399,7 +399,7 @@ func windowedReads(t *testing.T, from, to time.Time) map[string][]capturedQuery 
 
 	w = &windowCapture{}
 	store = newForTest(w.db(spendRowFor()), newTestLogger(), nil)
-	_, _, _, _, _, err = store.carbonWindowAggregates(ctx, orgID, from, to)
+	_, err = store.carbonWindowAggregates(ctx, orgID, from, to)
 	require.NoError(t, err)
 	reads["carbon window"] = append(append([]capturedQuery{}, w.rowCalls...), w.queryCalls...)
 

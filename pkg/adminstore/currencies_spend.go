@@ -5,10 +5,11 @@ package adminstore
 // provenance (the design contract "Measure = amount × unit × fidelity ×
 // provenance"):
 //
-//	USD actual        — from the existing cost-analytics snapshot machinery
-//	                    (GetCostAnalytics), fidelity gated by its coverage
-//	                    metadata (A01/AF-07);
-//	USD counterfactual— the same window's what-if cost, fidelity simulated;
+//	USD actual        — stored request-log cost scalars; pricing coverage does
+//	                    not govern its amount or fidelity;
+//	USD counterfactual— stored what-if scalars for usable values under
+//	                    complete/partial coverage; empty coverage is conventionally
+//	                    zero and unknown coverage is null;
 //	credits           — wallet-currency spend from credit_transactions
 //	                    (1 credit = 0.01 USD, wallet cents);
 //	tokens            — usage-bearing rows, fidelity gated by usage_source;
@@ -25,14 +26,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// SpendWindow is the measured window, RFC 3339 in UTC with every fractional
-// digit the measured bounds carry: a client replays these fields verbatim,
-// and a bound rendered without them would re-read a different row set.
+// SpendWindow is the measured window (RFC 3339).
 type SpendWindow struct {
 	From string `json:"from"`
 	To   string `json:"to"`
@@ -69,42 +70,6 @@ type UnitSpendRollup struct {
 	LegacyCostRows int64 `json:"legacy_cost_rows"`
 }
 
-// spendProvenance renders the price-source citation for the USD lines: the
-// structured REF-04 catalog citation when present, the composed PricingAsOf
-// line otherwise.
-func spendProvenance(meta PricingMetadata) string {
-	if meta.PricingCatalog != nil {
-		return CatalogProvenanceLabel(meta.PricingCatalog.Version, meta.PricingCatalog.Digest)
-	}
-	if meta.PricingAsOf != "" {
-		return meta.PricingAsOf
-	}
-	return "unknown"
-}
-
-// usdFidelity maps cost-analytics coverage metadata onto the measure
-// vocabulary. An absent status is NOT proven coverage (AF-07) — it maps to
-// estimated, never exact. Returns (fidelity, provenance).
-func usdFidelity(meta PricingMetadata, legacyRows int64) (string, string) {
-	prov := spendProvenance(meta)
-	switch meta.CoverageStatus {
-	case CoverageUnknown:
-		return FidelityUnknown, prov
-	case CoverageEmpty:
-		return FidelityExact, prov // caller supplies the zero amount
-	case CoveragePartial:
-		return FidelityEstimated, prov
-	case CoverageComplete:
-		if legacyRows > 0 {
-			return FidelityEstimated, prov // legacy estimator rows are estimates
-		}
-		return FidelityExact, prov
-	default:
-		// Old reports without a status: measured but unproven (AF-07).
-		return FidelityEstimated, prov
-	}
-}
-
 // GetUnitSpendRollup builds the slice-1 per-unit rollup for one org window.
 func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to time.Time) (*UnitSpendRollup, error) {
 	if s.db == nil {
@@ -113,129 +78,60 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 	if orgID == "" {
 		return nil, fmt.Errorf("org id is required")
 	}
+	from, to = dbTimeGrid(from), dbTimeGrid(to)
+	window := SpendWindow{From: from.UTC().Format(time.RFC3339Nano), To: to.UTC().Format(time.RFC3339Nano)}
 
 	report, err := s.GetCostAnalytics(ctx, orgID, from, to, "")
 	if err != nil {
 		return nil, fmt.Errorf("unit spend: cost analytics: %w", err)
 	}
 
-	tokens, err := s.tokenWindow(ctx, orgID, from, to)
+	// Tokens + row accounting over the same window (shadow excluded, same
+	// predicate as the cost analytics). usage_source NULL reads as provider
+	// (historical rows); 'none' rows are the unknown-usage remainder.
+	usage, err := s.spendUsageAggregates(ctx, orgID, from, to)
 	if err != nil {
 		return nil, err
 	}
 
 	// Carbon: grams = factor(g per 1M tokens) × tokens / 1M over
 	// usage-bearing rows (shared with the budgets caps).
-	grams, gramsUnverified, unmodeledRows, unverifiedRows, usageRows, err := s.carbonWindowAggregates(ctx, orgID, from, to)
+	carbon, err := s.carbonWindowAggregates(ctx, orgID, from, to)
 	if err != nil {
 		return nil, err
 	}
 
-	creditLine, err := s.creditSpendLine(ctx, orgID, from, to)
+	creditsLine, err := s.creditsWindowSpendLine(ctx, orgID, from, to)
 	if err != nil {
 		return nil, err
 	}
 
 	rollup := &UnitSpendRollup{
-		OrgID: orgID,
-		Window: SpendWindow{
-			From: from.UTC().Format(time.RFC3339Nano),
-			To:   to.UTC().Format(time.RFC3339Nano),
-		},
-		Requests:            tokens.requests,
+		OrgID:               orgID,
+		Window:              window,
+		Requests:            usage.requests,
 		Pricing:             report.Pricing,
 		CreditsScale:        WalletUnitScale,
-		UnknownUsageRows:    tokens.unknownUsage,
-		UnmodeledCarbonRows: unmodeledRows,
-		LegacyCostRows:      tokens.legacy,
+		UnknownUsageRows:    usage.unknownRows,
+		UnmodeledCarbonRows: carbon.unmodeledRows,
+		LegacyCostRows:      usage.legacyRows,
 		Lines:               make([]UnitSpendLine, 0, 5),
 	}
-	rollup.Lines = append(rollup.Lines, usdLines(report, tokens.legacy)...)
-	rollup.Lines = append(rollup.Lines, creditLine)
 
-	tokenLine, err := tokenSpendLine(tokens)
+	rollup.Lines = append(rollup.Lines, usdSpendLines(report, usage)...)
+	rollup.Lines = append(rollup.Lines, creditsLine)
+	tokensLine, err := tokensSpendLine(usage)
 	if err != nil {
 		return nil, err
 	}
-	rollup.Lines = append(rollup.Lines, tokenLine)
-
-	// gCO2e — unknown ≠ 0: an unmodeled fleet is not a zero-emission fleet
-	// (fidelity mapping shared with the budgets caps).
-	rollup.Lines = append(rollup.Lines, carbonSpendLine(grams, gramsUnverified, unmodeledRows, unverifiedRows, usageRows))
-
-	// Builder contract: no measure leaves the store in a shape that breaks
-	// the vocabulary (this is where an unknown→0 collapse would be caught).
-	for i, line := range rollup.Lines {
-		if err := line.Validate(); err != nil {
-			return nil, fmt.Errorf("unit spend: line %d: %w", i, err)
-		}
+	rollup.Lines = append(rollup.Lines, tokensLine, carbonSpendLine(carbon))
+	if err := validateSpendLines(rollup.Lines); err != nil {
+		return nil, err
 	}
 	return rollup, nil
 }
 
-const tokenProvenance = "internal:request_logs"
-
-type tokenWindowTotals struct {
-	// provider and estimated are the summed tokens by usage_source.
-	provider, estimated int64
-	// unknownUsage counts rows whose usage was never recorded.
-	unknownUsage int64
-	// legacy counts rows priced by the pre-exact-accounting estimator.
-	legacy   int64
-	requests int64
-}
-
-func (w tokenWindowTotals) measured() int64 {
-	return w.provider + w.estimated
-}
-
-// tokenWindow reads the tokens + row accounting over the window (shadow
-// excluded, same predicate as the cost analytics). usage_source NULL reads as
-// provider (historical rows); 'none' rows are the unknown-usage remainder.
-func (s *Store) tokenWindow(ctx context.Context, orgID string, from, to time.Time) (tokenWindowTotals, error) {
-	from, to = dbTimeGrid(from), dbTimeGrid(to)
-	var out tokenWindowTotals
-	err := s.db.QueryRow(ctx, `
-		SELECT
-			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'provider'), 0),
-			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'estimated'), 0),
-			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') NOT IN ('provider', 'estimated')),
-			COUNT(*) FILTER (WHERE l.cost_status = 'legacy'),
-			COUNT(*)
-		FROM request_logs l
-		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
-		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
-		orgID, from, to).Scan(&out.provider, &out.estimated, &out.unknownUsage, &out.legacy, &out.requests)
-	if err != nil {
-		return tokenWindowTotals{}, fmt.Errorf("unit spend: tokens: %w", err)
-	}
-	return out, nil
-}
-
-// usdLines builds the USD actual and counterfactual lines. The empty/unknown
-// coverage branches stay explicit: an empty window is an exact zero, an
-// unmeasurable window is an unknown (never a zero).
-func usdLines(report *CostReport, legacyRows int64) []UnitSpendLine {
-	fid, prov := usdFidelity(report.Pricing, legacyRows)
-	switch report.Pricing.CoverageStatus {
-	case CoverageEmpty:
-		return []UnitSpendLine{mustLine(ZeroMeasure(UnitUSD, prov), ""), mustLine(ZeroMeasure(UnitUSD, prov), "")}
-	case CoverageUnknown:
-		return []UnitSpendLine{
-			{Measure: UnknownMeasure(UnitUSD, prov), Note: "coverage measurement unavailable or fully unpriced window"},
-			{Measure: UnknownMeasure(UnitUSD, prov), Note: "counterfactual undefined while coverage is unknown"},
-		}
-	default:
-		return []UnitSpendLine{buildUSDLine(fid, report.TotalCostUSD, prov), buildUSDLine(FidelitySimulated, report.CounterfactualCost, prov)}
-	}
-}
-
-// creditSpendLine reads the org's usage settlements in the window (wallet
-// cents) and maps them onto the credits line. Wallet presence gates it: no
-// wallet row means credits accounting is not configured for this org —
-// unknown, not zero.
-func (s *Store) creditSpendLine(ctx context.Context, orgID string, from, to time.Time) (UnitSpendLine, error) {
-	from, to = dbTimeGrid(from), dbTimeGrid(to)
+func (s *Store) creditsWindowSpendLine(ctx context.Context, orgID string, from, to time.Time) (UnitSpendLine, error) {
 	var spentCents, usageCount int64
 	err := s.db.QueryRow(ctx, `
 		SELECT COALESCE(SUM(-amount_cents) FILTER (WHERE type = 'usage'), 0),
@@ -250,10 +146,102 @@ func (s *Store) creditSpendLine(ctx context.Context, orgID string, from, to time
 	if err != nil {
 		return UnitSpendLine{}, err
 	}
+	return creditsSpendLine(hasWallet, usageCount, spentCents)
+}
+
+type spendUsage struct {
+	exactTokens, estimatedTokens, unknownRows, legacyRows, requests int64
+	estimatedRows, unknownCostRows, unknownCounterfactualRows       int64
+	knownCost, knownCounterfactual                                  float64
+}
+
+func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to time.Time) (spendUsage, error) {
+	var usage spendUsage
+	// Missing usage or an unknown actual can leave a placeholder zero baseline.
+	err := s.db.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'provider'), 0),
+			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'estimated'), 0),
+			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') NOT IN ('provider', 'estimated')),
+			COUNT(*) FILTER (WHERE l.cost_status = 'legacy'),
+			COUNT(*),
+			COUNT(*) FILTER (WHERE l.usage_source = 'estimated'),
+			COUNT(*) FILTER (WHERE l.cost_status IN ('unknown_price', 'no_usage') OR l.cost_in_usd IS NULL OR l.cost_in_usd::text IN ('NaN', 'Infinity', '-Infinity')),
+			COALESCE(SUM(l.cost_in_usd) FILTER (WHERE l.cost_status NOT IN ('unknown_price', 'no_usage') AND l.cost_in_usd IS NOT NULL AND l.cost_in_usd::text NOT IN ('NaN', 'Infinity', '-Infinity')), 0),
+			COUNT(*) FILTER (WHERE l.counterfactual_cost_usd IS NULL OR l.counterfactual_cost_usd::text IN ('NaN', 'Infinity', '-Infinity') OR ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)),
+			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0)
+		FROM request_logs l
+		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
+		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
+		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual)
+	if err != nil {
+		return usage, fmt.Errorf("unit spend: tokens: %w", err)
+	}
+	return usage, nil
+}
+
+func validateSpendLines(lines []UnitSpendLine) error {
+	for i, line := range lines {
+		if err := line.Validate(); err != nil {
+			return fmt.Errorf("unit spend: line %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func usdSpendLines(report *CostReport, usage spendUsage) []UnitSpendLine {
+	return []UnitSpendLine{actualUSDSpendLine(usage), counterfactualUSDSpendLine(report.Pricing.CoverageStatus, usage)}
+}
+
+func actualUSDSpendLine(usage spendUsage) UnitSpendLine {
+	actualProv := "internal:request_logs"
+	var usdLine UnitSpendLine
 	switch {
-	case !hasWallet:
+	case usage.requests == 0:
+		usdLine = mustLine(ZeroMeasure(UnitUSD, actualProv), "")
+	case usage.unknownCostRows == usage.requests:
+		usdLine = UnitSpendLine{Measure: UnknownMeasure(UnitUSD, actualProv), Note: "no recorded cost for requests in the window"}
+	default:
+		fidelity := FidelityExact
+		if usage.unknownCostRows > 0 || usage.legacyRows > 0 {
+			fidelity = FidelityEstimated
+		}
+		usdLine = buildUSDLine(fidelity, usage.knownCost, actualProv)
+		if usage.unknownCostRows > 0 && usdLine.Amount != nil {
+			usdLine.Note = fmt.Sprintf("%d rows without recorded cost excluded from the sum", usage.unknownCostRows)
+		}
+	}
+	return usdLine
+}
+
+func counterfactualUSDSpendLine(coverage string, usage spendUsage) UnitSpendLine {
+	const prov = "internal:request_logs"
+	switch coverage {
+	case CoverageEmpty:
+		return mustLine(ZeroMeasure(UnitUSD, prov), "")
+	case CoverageUnknown:
+		return UnitSpendLine{Measure: UnknownMeasure(UnitUSD, prov), Note: "counterfactual undefined while coverage is unknown"}
+	default:
+		return counterfactualSpendLine(usage, prov)
+	}
+}
+
+func counterfactualSpendLine(usage spendUsage, prov string) UnitSpendLine {
+	if usage.unknownCounterfactualRows == usage.requests {
+		return UnitSpendLine{Measure: UnknownMeasure(UnitUSD, prov), Note: "no recorded counterfactual for requests in the window"}
+	}
+	line := buildUSDLine(FidelitySimulated, usage.knownCounterfactual, prov)
+	if usage.unknownCounterfactualRows > 0 && line.Amount != nil {
+		line.Note = fmt.Sprintf("%d rows without recorded counterfactual excluded from the sum", usage.unknownCounterfactualRows)
+	}
+	return line
+}
+
+func creditsSpendLine(hasWallet bool, usageCount, spentCents int64) (UnitSpendLine, error) {
+	if !hasWallet {
 		return UnitSpendLine{Measure: UnknownMeasure(UnitCredits, ProvenanceCreditsLedger), Note: "no wallet for org"}, nil
-	case usageCount == 0:
+	}
+	if usageCount == 0 {
 		return mustLine(ZeroMeasure(UnitCredits, ProvenanceCreditsLedger), ""), nil
 	}
 	m, err := KnownMeasure(UnitCredits, float64(spentCents), FidelityExact, ProvenanceCreditsLedger)
@@ -263,41 +251,28 @@ func (s *Store) creditSpendLine(ctx context.Context, orgID string, from, to time
 	return UnitSpendLine{Measure: m}, nil
 }
 
-// tokenSpendLine maps the window's token accounting onto the measure
-// vocabulary: rows without recorded usage stay out of the sum and degrade
-// the mark, and a window that never recorded usage is unknown, not zero.
-func tokenSpendLine(w tokenWindowTotals) (UnitSpendLine, error) {
+func tokensSpendLine(usage spendUsage) (UnitSpendLine, error) {
+	tokProv := "internal:request_logs"
+	var amount int64
+	var fidelity, note string
 	switch {
-	case w.requests == 0:
-		return mustLine(ZeroMeasure(UnitTokens, tokenProvenance), ""), nil
-	case w.unknownUsage > 0 && w.measured() > 0:
-		line, err := measuredTokens(float64(w.measured()), FidelityEstimated)
-		if err != nil {
-			return UnitSpendLine{}, err
+	case usage.requests == 0:
+		return mustLine(ZeroMeasure(UnitTokens, tokProv), ""), nil
+	case usage.unknownRows == usage.requests:
+		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokProv), Note: "no usage recorded for any request in the window"}, nil
+	case usage.unknownRows > 0 || usage.estimatedRows > 0:
+		amount, fidelity = usage.exactTokens+usage.estimatedTokens, FidelityEstimated
+		if usage.unknownRows > 0 {
+			note = fmt.Sprintf("%d rows without recorded usage excluded from the sum", usage.unknownRows)
 		}
-		line.Note = fmt.Sprintf("%d rows without recorded usage excluded from the sum", w.unknownUsage)
-		return line, nil
-	case w.unknownUsage > 0:
-		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokenProvenance), Note: "no usage recorded for any request in the window"}, nil
-	case w.estimated > 0:
-		return measuredTokens(float64(w.measured()), FidelityEstimated)
-	case w.provider > 0:
-		return measuredTokens(float64(w.provider), FidelityExact)
 	default:
-		// Requests exist and usage was recorded, but every token count is
-		// zero — an honestly measured zero.
-		return mustLine(ZeroMeasure(UnitTokens, tokenProvenance), ""), nil
+		amount, fidelity = usage.exactTokens, FidelityExact
 	}
-}
-
-// measuredTokens wraps a summed token amount; a vocabulary refusal is a
-// build failure, never a silently dropped line.
-func measuredTokens(amount float64, fidelity string) (UnitSpendLine, error) {
-	m, err := KnownMeasure(UnitTokens, amount, fidelity, tokenProvenance)
+	m, err := KnownMeasure(UnitTokens, float64(amount), fidelity, tokProv)
 	if err != nil {
 		return UnitSpendLine{}, fmt.Errorf("unit spend: tokens measure: %w", err)
 	}
-	return UnitSpendLine{Measure: m}, nil
+	return UnitSpendLine{Measure: m, Note: note}, nil
 }
 
 // mustLine wraps a builder-known-good measure.
@@ -305,23 +280,28 @@ func mustLine(m Measure, note string) UnitSpendLine {
 	return UnitSpendLine{Measure: m, Note: note}
 }
 
-// carbonWindowAggregates measures the org's carbon over a window: grams =
-// factor(g per 1M tokens) × tokens / 1M over usage-bearing rows.
-// carbon_factors is keyed (model_name, provider); request_logs has no
-// provider column, so one deterministic factor per model name is joined
-// (verified preferred, then provider order).
-func (s *Store) carbonWindowAggregates(ctx context.Context, orgID string, from, to time.Time) (grams, gramsUnverified float64, unmodeledRows, unverifiedRows, usageRows int64, err error) {
+type carbonAggregates struct {
+	grams, gramsUnverified                                                         float64
+	unmodeledRows, unverifiedRows, estimatedInputRows, usageRows, missingUsageRows int64
+}
+
+// Request logs lack a provider; select one factor per model, preferring verified
+// factors and then provider order.
+func (s *Store) carbonWindowAggregates(ctx context.Context, orgID string, from, to time.Time) (carbonAggregates, error) {
+	var a carbonAggregates
 	if s.db == nil {
-		return 0, 0, 0, 0, 0, fmt.Errorf("database not available")
+		return a, fmt.Errorf("database not available")
 	}
 	from, to = dbTimeGrid(from), dbTimeGrid(to)
-	err = s.db.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		SELECT
-			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0), 0),
-			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE NOT cf.verified), 0),
-			COUNT(*) FILTER (WHERE cf.model_name IS NULL),
-			COUNT(*) FILTER (WHERE cf.model_name IS NOT NULL AND NOT cf.verified),
-			COUNT(*)
+			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')), 0),
+			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND NOT cf.verified), 0),
+			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND cf.model_name IS NULL),
+			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND cf.model_name IS NOT NULL AND NOT cf.verified),
+			COUNT(*) FILTER (WHERE cf.model_name IS NOT NULL AND l.usage_source = 'estimated'),
+			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')),
+			COUNT(*) FILTER (WHERE l.usage_source = 'none')
 		FROM request_logs l
 		LEFT JOIN (
 			SELECT DISTINCT ON (model_name) model_name, gco2e_per_1m, verified
@@ -329,46 +309,56 @@ func (s *Store) carbonWindowAggregates(ctx context.Context, orgID string, from, 
 			ORDER BY model_name, verified DESC, provider ASC
 		) cf ON cf.model_name = l.model_used
 		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
-		  AND COALESCE(l.ab_group, '') <> 'shadow'
-		  AND COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')`,
-		orgID, from, to).Scan(&grams, &gramsUnverified, &unmodeledRows, &unverifiedRows, &usageRows)
+		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
+		orgID, from, to).Scan(&a.grams, &a.gramsUnverified, &a.unmodeledRows, &a.unverifiedRows, &a.estimatedInputRows, &a.usageRows, &a.missingUsageRows)
 	if err != nil {
-		return 0, 0, 0, 0, 0, fmt.Errorf("carbon window: %w", err)
+		return a, fmt.Errorf("carbon window: %w", err)
 	}
-	return grams, gramsUnverified, unmodeledRows, unverifiedRows, usageRows, nil
+	return a, nil
 }
 
 // carbonSpendLine maps the carbon aggregates onto the measure vocabulary.
 // unknown ≠ 0: an unmodeled fleet is not a zero-emission fleet.
-func carbonSpendLine(grams, gramsUnverified float64, unmodeledRows, unverifiedRows, usageRows int64) UnitSpendLine {
-	modeledRows := usageRows - unmodeledRows
+func carbonSpendLine(a carbonAggregates) UnitSpendLine {
+	if math.IsNaN(a.grams) || math.IsInf(a.grams, 0) {
+		return UnitSpendLine{Measure: UnknownMeasure(UnitGCO2e, ProvenanceCarbonFactors), Note: "non-finite carbon aggregate"}
+	}
+	modeledRows := a.usageRows - a.unmodeledRows
 	switch {
-	case usageRows == 0:
+	case a.usageRows == 0 && a.missingUsageRows == 0:
 		return mustLine(ZeroMeasure(UnitGCO2e, ProvenanceCarbonFactors), "no usage-bearing requests in the window")
 	case modeledRows <= 0:
-		return UnitSpendLine{Measure: UnknownMeasure(UnitGCO2e, ProvenanceCarbonFactors), Note: "no carbon factor available for any model used in the window"}
-	case gramsUnverified > 0 || unmodeledRows > 0:
-		m, err := KnownMeasure(UnitGCO2e, grams, FidelityEstimated, ProvenanceCarbonFactors)
+		return UnitSpendLine{Measure: UnknownMeasure(UnitGCO2e, ProvenanceCarbonFactors), Note: carbonSpendLineNote(a)}
+	case a.unverifiedRows+a.estimatedInputRows+a.unmodeledRows+a.missingUsageRows > 0:
+		m, err := KnownMeasure(UnitGCO2e, a.grams, FidelityEstimated, ProvenanceCarbonFactors)
 		if err != nil {
 			return UnitSpendLine{Measure: UnknownMeasure(UnitGCO2e, ProvenanceCarbonFactors), Note: "measure build refused: " + err.Error()}
 		}
-		note := ""
-		switch {
-		case unmodeledRows > 0 && unverifiedRows > 0:
-			note = fmt.Sprintf("%d rows without a factor and %d rows with unverified factors excluded from the exact sum", unmodeledRows, unverifiedRows)
-		case unmodeledRows > 0:
-			note = fmt.Sprintf("%d rows without a carbon factor excluded from the sum", unmodeledRows)
-		default:
-			note = "includes rows priced with unverified factors"
-		}
-		return UnitSpendLine{Measure: m, Note: note}
+		return UnitSpendLine{Measure: m, Note: carbonSpendLineNote(a)}
 	default:
-		m, err := KnownMeasure(UnitGCO2e, grams, FidelityExact, ProvenanceCarbonFactors)
+		m, err := KnownMeasure(UnitGCO2e, a.grams, FidelityExact, ProvenanceCarbonFactors)
 		if err != nil {
 			return UnitSpendLine{Measure: UnknownMeasure(UnitGCO2e, ProvenanceCarbonFactors), Note: "measure build refused: " + err.Error()}
 		}
 		return UnitSpendLine{Measure: m}
 	}
+}
+
+func carbonSpendLineNote(a carbonAggregates) string {
+	var notes []string
+	if a.missingUsageRows > 0 {
+		notes = append(notes, fmt.Sprintf("%d rows without usage excluded from the sum", a.missingUsageRows))
+	}
+	if a.unmodeledRows > 0 {
+		notes = append(notes, fmt.Sprintf("%d rows without a carbon factor excluded from the sum", a.unmodeledRows))
+	}
+	if a.unverifiedRows > 0 {
+		notes = append(notes, fmt.Sprintf("%d modeled rows use unverified factors", a.unverifiedRows))
+	}
+	if a.estimatedInputRows > 0 {
+		notes = append(notes, fmt.Sprintf("%d modeled rows use estimated usage", a.estimatedInputRows))
+	}
+	return strings.Join(notes, "; ")
 }
 
 // walletBalance reads the org wallet's balance; hasWallet=false when the
@@ -398,6 +388,9 @@ func (s *Store) hasWalletRow(ctx context.Context, orgID string) (bool, error) {
 // buildUSDLine builds a USD line from an explicit fidelity. Kept as a helper
 // so the actual/counterfactual branches stay uniform at the call site.
 func buildUSDLine(fidelity string, amount float64, prov string) UnitSpendLine {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return UnitSpendLine{Measure: UnknownMeasure(UnitUSD, prov), Note: "non-finite USD aggregate"}
+	}
 	m, err := KnownMeasure(UnitUSD, amount, fidelity, prov)
 	if err != nil {
 		return UnitSpendLine{Measure: UnknownMeasure(UnitUSD, prov), Note: "measure build refused: " + err.Error()}

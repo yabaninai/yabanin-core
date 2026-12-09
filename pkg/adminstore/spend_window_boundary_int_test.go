@@ -201,11 +201,11 @@ func TestBudgetMonth_HalfOpen_Integration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), cents, "USD month spend must exclude the next month's rows")
 
-	grams, _, unmodeled, _, usageRows, err := store.carbonWindowAggregates(ctx, orgID, monthStart, nextMonth)
+	carbon, err := store.carbonWindowAggregates(ctx, orgID, monthStart, nextMonth)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), usageRows, "carbon month must exclude the next month's rows")
-	assert.Equal(t, int64(1), unmodeled, "the one in-month row has no factor")
-	assert.Zero(t, grams)
+	assert.Equal(t, int64(1), carbon.usageRows, "carbon month must exclude the next month's rows")
+	assert.Equal(t, int64(1), carbon.unmodeledRows, "the one in-month row has no factor")
+	assert.Zero(t, carbon.grams)
 
 	status, err := store.GetBudgetCapsStatus(ctx, orgID, nil)
 	require.NoError(t, err)

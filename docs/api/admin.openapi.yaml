@@ -3317,14 +3317,286 @@ paths:
       responses: { "200": { description: Provider health rows } }
   /api/units/spend:
     get:
-      summary: Per-unit spend rollup (credits plus USD) for an org over the RFC3339 window; analytics.read member or root
+      summary: Per-unit spend rollup for an organization over an RFC3339 window
+      description: >-
+        Requires an authenticated session and analytics.read on the organization;
+        a root operator may request any org_id. GET is exempt from CSRF validation.
+        When admin CORS is configured, a disallowed Origin returns before session
+        authentication and this handler, without writing a response body or status.
+        Empty or missing from/to values default independently from one captured
+        request-time UTC now: from is now minus 30 days and to is now. Supplied
+        bounds must use RFC3339 syntax with an uppercase T and Z (or numeric
+        offset). Ordering, the future-end check, and the 366-day limit compare
+        the exact supplied instants before microsecond rounding.
+        Effective bounds are rounded up to PostgreSQL
+        microseconds and queried half-open (created_at >= from, created_at < to);
+        equal effective bounds select an empty interval. UTC years 0000 through
+        9999 are supported. Echoed effective bounds have at most six fractional
+        digits and may differ from the supplied values. Requests and all three
+        row counters exclude shadow rows. The response always has five ordered
+        measure lines; amount null means unknown, not zero.
       operationId: getUnitsSpend
       x-permission: session
       parameters:
         - { name: org_id, in: query, required: true, schema: { type: string } }
-        - { name: from, in: query, schema: { type: string, format: date-time } }
-        - { name: to, in: query, schema: { type: string, format: date-time } }
-      responses: { "200": { description: Unit spend rows with the credits scale annotation } }
+        - name: from
+          in: query
+          required: false
+          allowEmptyValue: true
+          description: >-
+            RFC3339 start bound, inclusive after UTC conversion and ceiling to PostgreSQL
+            microseconds. Empty or missing defaults to the captured
+            request-time UTC now minus 30 days; reversed raw bounds are rejected
+            before this ceiling is applied.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: false
+          allowEmptyValue: true
+          description: >-
+            RFC3339 end bound, exclusive after UTC conversion and ceiling to PostgreSQL
+            microseconds. Empty or missing defaults to the same
+            captured request-time UTC now. Equal effective bounds are accepted.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: >-
+            Organization-scoped rollup. window contains the effective UTC
+            PostgreSQL-microsecond bounds used by the half-open reads.
+            When admin CORS is configured, a disallowed Origin is short-circuited
+            before authentication and the handler and returns an empty HTTP 200
+            with no response body.
+            requests counts non-shadow request-log rows. lines always contains
+            actual USD, counterfactual USD, credits, tokens, and gCO2e in that
+            order; amount is null when unknown. Actual USD, counterfactual USD,
+            tokens, and their row counters come from the same single request-log
+            aggregate read. Actual USD sums stored cost scalars with provenance
+            internal:request_logs; pricing coverage does not govern its amount or
+            fidelity. Rows with unknown_price/no_usage cost status, null cost, or
+            non-finite cost are excluded. If every request row lacks a usable
+            actual cost, actual USD is unknown; if some rows are unusable, a
+            known subtotal remains with estimated fidelity and an exclusion note.
+            Any legacy-cost row also makes an otherwise-exact actual USD amount
+            estimated, regardless of pricing coverage. A usable actual-cost zero
+            is retained as a known zero. Historical scalar fields are reported as
+            stored; the endpoint does not reprice old requests against the current
+            catalog or backfill their values. A historical counterfactual scalar
+            may be zero because a producer omitted the what-if value and persisted
+            the default; the stored scalar cannot distinguish that case from an
+            explicit or rounded zero.
+            Both USD lines carry internal:request_logs. For counterfactual USD,
+            that label does not prove the amount came from a stored scalar: empty
+            coverage yields exact zero by convention, and unknown coverage yields
+            null, regardless of the stored subtotal. Under complete or partial
+            coverage, a usable amount comes from stored scalars. The optional
+            pricing.pricing_catalog citation describes the current catalog, not
+            historical pricing.
+            unknown_usage_rows counts rows whose non-null usage_source is neither
+            provider nor estimated; null usage_source is coalesced to provider.
+            legacy_cost_rows counts rows with legacy cost status. requests,
+            unknown_usage_rows, and legacy_cost_rows share the request-log
+            aggregate with actual USD, counterfactual USD, and tokens.
+            unmodeled_carbon_rows counts usage-bearing rows without a matching
+            carbon factor and comes from the separate carbon aggregate.
+            The pricing report and its coverage metadata are separate from that
+            aggregate. A zero request count in that report means pricing coverage
+            is empty, unpriced_share is 0, and coverage queries are skipped; it
+            does not imply an empty actual/what-if/token aggregate, carbon read,
+            or credit-ledger read. Carbon is a separate aggregate; credits come
+            from the wallet ledger. Pricing coverage governs only the
+            counterfactual USD line, not actual USD or tokens. For complete or
+            partial coverage, counterfactual USD uses usable stored scalar values
+            with simulated fidelity; zero baselines ambiguous because
+            cost_status is unknown_price/no_usage or usage_source is none are
+            excluded. If every counterfactual value is unavailable or excluded,
+            the amount is null; otherwise the known subtotal is retained with an
+            exclusion note when needed. Empty pricing coverage yields exact-zero
+            counterfactual USD by convention, independent of the request-log
+            population and stored subtotal; unknown coverage yields null with
+            unknown fidelity, independent of any stored subtotal. The pricing
+            report, aggregate, carbon read, and ledger read
+            share effective bounds but are independent reads, not a common
+            database snapshot; their observed populations may differ under
+            concurrent changes. Equal effective bounds select an empty interval
+            across the reads: requests and row counters are zero, USD, token, and
+            gCO2e amounts are exact zero, and credits are exact zero with a wallet
+            or unknown without one. pricing is required; pricing_catalog,
+            unpriced_models, and coverage_error may be omitted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org_id, window, requests, lines, pricing, credits_scale, unknown_usage_rows, unmodeled_carbon_rows, legacy_cost_rows]
+                properties:
+                  org_id: { type: string }
+                  window:
+                    type: object
+                    required: [from, to]
+                    properties:
+                      from: { type: string, format: date-time, description: 'Effective inclusive UTC start, rounded up to PostgreSQL microsecond precision.' }
+                      to: { type: string, format: date-time, description: 'Effective exclusive UTC end, rounded up to PostgreSQL microsecond precision.' }
+                  requests:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Count of organization request-log rows in the effective half-open window, excluding shadow rows; not a distinct-request-ID count.
+                  lines:
+                    type: array
+                    minItems: 5
+                    maxItems: 5
+                    description: 'Always ordered actual USD, counterfactual USD, credits, tokens, and gCO2e. Both USD lines carry internal:request_logs. For counterfactual USD, that label does not prove the amount came from a stored scalar: empty coverage yields exact zero by convention, and unknown coverage yields null, regardless of the stored subtotal. Under complete or partial coverage, a usable amount comes from stored scalars. The optional pricing.pricing_catalog citation describes the current catalog, not historical pricing.'
+                    items:
+                      type: object
+                      required: [amount, unit, family, fidelity, provenance]
+                      properties:
+                        amount:
+                          type: number
+                          nullable: true
+                          format: double
+                          description: Null means unknown. Actual USD uses request-log cost scalars independently of pricing coverage and can be null when all actual costs are unusable; an actual-cost zero is retained as a known zero. Counterfactual USD is exact zero by convention for empty pricing coverage, independently of the request-log population or stored subtotal; it is null for unknown coverage, independently of any stored subtotal; and for complete/partial coverage it is a simulated subtotal from usable stored scalar values only when at least one remains, otherwise null. Both USD lines carry internal:request_logs; for counterfactual USD, that label does not prove the amount came from a stored scalar. For historical rows, a producer may have omitted the what-if value and persisted zero, so a stored counterfactual zero alone cannot establish that a baseline was supplied.
+                        unit: { type: string, enum: [USD, credits, tokens, gCO2e] }
+                        family: { type: string, enum: [money, resource, impact] }
+                        fidelity: { type: string, enum: [exact, estimated, simulated, unknown] }
+                        provenance: { type: string, description: 'Nonempty source label for the measure. Both USD lines carry internal:request_logs. For counterfactual USD, that label does not prove the amount came from a stored scalar: empty coverage yields exact zero by convention, and unknown coverage yields null, regardless of the stored subtotal. Under complete or partial coverage, a usable amount comes from stored scalars. The optional pricing.pricing_catalog citation describes the current catalog, not historical pricing.' }
+                        note: { type: string, description: Omitted when there is no explanatory note. }
+                  pricing:
+                    type: object
+                    required: [pricing_as_of, coverage_status, unpriced_share]
+                    description: >-
+                      Pricing coverage metadata for USD lines. For each report
+                      model, coverage is based on the presence of a current row in
+                      models_pricing (effective_to IS NULL): either its
+                      openai-compat default-provider row or a provider/model match
+                      through models_registry. It does not apply the serving
+                      pricer's full alias/canonical-provider resolution, cache, or
+                      fallback behavior; the file-backed pricer does not
+                      participate in coverage. pricing_as_of and the optional
+                      pricing_catalog are separate file-pricer provenance/citation,
+                      not evidence of database coverage or historical price source.
+                      Coverage does not establish which price source produced
+                      historical spend. If the earlier report request count is zero,
+                      coverage queries are skipped and status is empty with share 0.
+                      This empty state describes pricing only; other response
+                      measures come from separate reads. For a nonzero report
+                      count, a separate SQL statement returns both the eligible
+                      pricing-population count and its
+                      unpriced count. The unpriced share is measured only when
+                      that population count equals the earlier report request
+                      count; equal counts do not prove that concurrent changes left
+                      the same rows in both results. A failed coverage query or a
+                      count mismatch gives status unknown, a null share, and a
+                      coverage_error. A fully unpriced population is also unknown,
+                      but has a measured share of 1; measured shares are in [0, 1].
+                      unpriced_models comes from a later independent best-effort
+                      query, so it may reflect a different database state and does
+                      not establish a common snapshot with either count or the
+                      report totals. The list is ordered by request count descending
+                      and limited to five names; ties have no specified order.
+                      Any list query, scan, or iteration failure gives
+                      coverage_error and downgrades complete to partial without
+                      discarding a measured share; other statuses remain unchanged.
+                      A scan or iteration failure retains only names read before
+                      failure. The error identifies
+                      whether the coverage query failed, the population changed,
+                      the list query failed, a list scan failed, or the list was
+                      incomplete.
+                    properties:
+                      pricing_as_of: { type: string, description: File-pricer provenance label; separate from database coverage and not a historical pricing source. }
+                      pricing_catalog:
+                        type: object
+                        description: Optional structured file-pricer reference-catalog citation; omitted when unavailable, including legacy snapshot-backed reports. It does not participate in database coverage and is not a historical pricing source.
+                        required: [version, generated_at, digest]
+                        properties:
+                          version: { type: string }
+                          generated_at: { type: string }
+                          digest: { type: string }
+                      coverage_status: { type: string, enum: [complete, partial, unknown, empty], description: Measured pricing-coverage state. }
+                      unpriced_share: { type: number, nullable: true, format: double, minimum: 0, maximum: 1, description: Null means the share was not measured; a fully unpriced population has measured share 1. A measured share is bounded because the pricing counts are returned by one SQL statement and accepted only when the count matches the report request count. }
+                      unpriced_models:
+                        type: array
+                        items: { type: string }
+                        description: >-
+                          Omitted when unavailable or empty; names from an
+                          independent best-effort query, ordered by request count
+                          descending and limited to five. Tie order is unspecified.
+                          On scan or iteration failure, any returned names are the
+                          prefix read before failure; query failure returns no list.
+                          This list does not guarantee a common database snapshot
+                          with the pricing counts or report totals.
+                      coverage_error: { type: string, description: Omitted unless part of the coverage measurement failed or the best-effort model list failed. }
+                  credits_scale:
+                    type: string
+                    description: Wallet currency scale, supplied verbatim so clients need not infer it.
+                    example: 1 credit = 0.01 USD (wallet cents)
+                  unknown_usage_rows:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Non-shadow window rows whose non-null usage_source is neither provider nor estimated, excluded from the token sum; null usage_source is treated as provider.
+                  unmodeled_carbon_rows:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Non-shadow usage-bearing window rows with no matching carbon factor.
+                  legacy_cost_rows:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Non-shadow window rows with legacy cost status. Any such row downgrades an otherwise-exact actual USD amount to estimated, independently of pricing coverage.
+        "400":
+          description: Missing org_id, malformed query encoding or RFC3339 bound, raw start after raw end, end in the future, span over 366 days, or effective bound outside UTC years 0000 through 9999.
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
+        "401":
+          description: No valid authenticated admin session.
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
+        "404":
+          description: >-
+            A failed non-root membership lookup and insufficient analytics.read
+            both receive the same not-found response; root skips the membership
+            lookup. Separately, a store ErrNotFound maps here. For root, membership
+            is skipped and the PostgreSQL store does not check org existence: a
+            valid UUID with no matching data returns a 200 empty rollup, while
+            retained wallet or ledger data can affect the credits line.
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
+        "500":
+          description: >-
+            Handler/store errors return the JSON admin error envelope with a
+            generic server message. A panic recovered before response output may
+            instead return text/plain with a JSON-shaped internal-error line;
+            recovery does not replace an already-started or timed-out response.
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
+            text/plain:
+              schema: { type: string, example: '{"error":"internal server error"}' }
+        "501":
+          description: Configured store does not implement the units-spend rollup capability.
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string } } }
+        "429":
+          description: Global admin rate limiter rejected the request.
+          content:
+            application/json:
+              schema: { type: object, required: [error], properties: { error: { type: string, example: rate limit exceeded } } }
+        "504":
+          description: >-
+            The global 30-second request deadline expired before this handler
+            began its response. The body is text/plain; if a response has already
+            started, the timeout middleware does not replace it.
+          headers:
+            Retry-After:
+              description: Retry delay in seconds.
+              schema: { type: string, example: '1' }
+          content:
+            text/plain:
+              schema: { type: string, example: '{"error":"request timeout"}' }
   /api/budgets:
     get:
       summary: Budget caps status (grace floor, output cap, reservations mode) with optional carbon grams override; budgets.manage member or root

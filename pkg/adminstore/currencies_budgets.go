@@ -22,6 +22,7 @@ package adminstore
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -113,7 +114,7 @@ func (s *Store) GetBudgetCapsStatus(ctx context.Context, orgID string, carbonLim
 	if err != nil {
 		return nil, err
 	}
-	carbonCap, err := s.carbonMonthCap(ctx, orgID, monthStart, monthEnd, carbonLimitGrams)
+	carbonCap, err := s.carbonBudgetCap(ctx, orgID, monthStart, monthEnd, carbonLimitGrams)
 	if err != nil {
 		return nil, err
 	}
@@ -158,15 +159,18 @@ func (s *Store) usdBudgetCap(ctx context.Context, orgID string, monthStart, mont
 	}, nil
 }
 
-// carbonMonthCap is the carbon monthly line: usage measured via
+// carbonBudgetCap is the carbon monthly line: usage measured via
 // carbon_factors, the limit injected by the caller. Unknown on either side
 // → status unknown.
-func (s *Store) carbonMonthCap(ctx context.Context, orgID string, monthStart, monthEnd time.Time, carbonLimitGrams *float64) (BudgetCapLine, error) {
-	grams, gramsUnv, unmodeled, unverified, usageRows, err := s.carbonWindowAggregates(ctx, orgID, monthStart, monthEnd)
+func (s *Store) carbonBudgetCap(ctx context.Context, orgID string, monthStart, monthEnd time.Time, carbonLimitGrams *float64) (BudgetCapLine, error) {
+	carbon, err := s.carbonWindowAggregates(ctx, orgID, monthStart, monthEnd)
 	if err != nil {
 		return BudgetCapLine{}, fmt.Errorf("budget caps: carbon: %w", err)
 	}
-	carbonLine := carbonSpendLine(grams, gramsUnv, unmodeled, unverified, usageRows)
+	carbonLine := carbonSpendLine(carbon)
+	if carbonLimitGrams != nil && (math.IsNaN(*carbonLimitGrams) || math.IsInf(*carbonLimitGrams, 0)) {
+		carbonLimitGrams = nil
+	}
 	carbonCap := BudgetCapLine{
 		ID:    CapIDCarbonMonthly,
 		Used:  carbonLine.Measure,
@@ -176,7 +180,10 @@ func (s *Store) carbonMonthCap(ctx context.Context, orgID string, monthStart, mo
 	case carbonLimitGrams == nil:
 		carbonCap.Status = CapStatusUnknown
 		carbonCap.Note = "no carbon budget configured"
-	case carbonLine.Amount == nil:
+		if carbonLine.Note != "" {
+			carbonCap.Note += "; " + carbonLine.Note
+		}
+	case carbonLine.Amount == nil || carbon.unmodeledRows > 0 || carbon.missingUsageRows > 0:
 		carbonCap.Status = CapStatusUnknown
 		carbonCap.Note = carbonLine.Note
 	default:

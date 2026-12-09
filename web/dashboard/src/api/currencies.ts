@@ -45,8 +45,13 @@ export interface UnitSpendRollup {
   window: SpendWindow
   requests: number
   lines: UnitSpendLine[]
-  /** Provenance of the prices used to build this report (catalog citation). */
-  pricing: { pricing_as_of: string; pricing_catalog?: { version: string; generated_at: string; digest: string } }
+  /** Current pricing snapshot provenance/citation; historical USD line provenance is on each line. */
+  pricing: {
+    pricing_as_of: string
+    coverage_status: 'complete' | 'partial' | 'unknown' | 'empty'
+    unpriced_share: number | null
+    pricing_catalog?: { version: string; generated_at: string; digest: string }
+  }
   credits_scale: CreditsScale
   unknown_usage_rows: number
   unmodeled_carbon_rows: number
@@ -232,7 +237,162 @@ export async function getUnitSpendRollup(
   const params = new URLSearchParams({ org_id: orgId })
   if (window?.from) params.set('from', window.from)
   if (window?.to) params.set('to', window.to)
-  return fetchJSON<UnitSpendRollup>(`/units/spend?${params.toString()}`, opts)
+  const body: unknown = await fetchJSON<unknown>(`/units/spend?${params.toString()}`, opts)
+  return validateUnitSpendRollup(body, orgId)
+}
+
+const spendLines = [
+  ['USD', 'money'], ['USD', 'money'], ['credits', 'money'],
+  ['tokens', 'resource'], ['gCO2e', 'impact'],
+] as const
+const maxInt64 = Number(9_223_372_036_854_775_807n)
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isNonnegativeCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) &&
+    value >= 0 && value <= maxInt64
+}
+
+function isDateTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/)
+  if (!match) return false
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(0, 0, 0, 0)
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day &&
+    hour < 24 && minute < 60 && second < 60 && Number.isFinite(Date.parse(value))
+}
+
+function validPricing(value: unknown): boolean {
+  if (!isObject(value) || typeof value.pricing_as_of !== 'string') return false
+  return validCoverage(value) && validPricingExtras(value)
+}
+
+function validCoverage(value: Record<string, unknown>): boolean {
+  return isCoverageStatus(value.coverage_status) &&
+    validCoverageError(value) &&
+    validCoverageShare(value.coverage_status, value.unpriced_share, hasCoverageError(value))
+}
+
+function isCoverageStatus(value: unknown): value is 'complete' | 'partial' | 'unknown' | 'empty' {
+  return typeof value === 'string' && ['complete', 'partial', 'unknown', 'empty'].includes(value)
+}
+
+function validCoverageShare(status: 'complete' | 'partial' | 'unknown' | 'empty', share: unknown, hasError: boolean): boolean {
+  return validShareNumber(share) && validShareStatus(status, share, hasError)
+}
+
+function validShareNumber(share: unknown): boolean {
+  return share === null || (typeof share === 'number' && Number.isFinite(share) && share >= 0 && share <= 1)
+}
+
+function validShareStatus(status: 'complete' | 'partial' | 'unknown' | 'empty', share: unknown, hasError: boolean): boolean {
+  switch (status) {
+    case 'empty':
+    case 'complete': return validZeroShare(share, hasError)
+    case 'partial': return validPartialShare(share, hasError)
+    case 'unknown': return validUnknownShare(share, hasError)
+    default: return false
+  }
+}
+
+function validZeroShare(share: unknown, hasError: boolean): boolean {
+  return share === 0 && !hasError
+}
+
+function validPartialShare(share: unknown, hasError: boolean): boolean {
+  return typeof share === 'number' && share < 1 && (share > 0 || hasError)
+}
+
+function validUnknownShare(share: unknown, hasError: boolean): boolean {
+  return share === 1 || (share === null && hasError)
+}
+
+function validCoverageError(value: Record<string, unknown>): boolean {
+  if (value.coverage_error !== undefined && typeof value.coverage_error !== 'string') return false
+  return true
+}
+
+function hasCoverageError(value: Record<string, unknown>): boolean {
+  return typeof value.coverage_error === 'string' && value.coverage_error.length > 0
+}
+
+function validPricingExtras(value: Record<string, unknown>): boolean {
+  if (value.pricing_catalog !== undefined) {
+    const catalog = value.pricing_catalog
+    if (!isObject(catalog) || typeof catalog.version !== 'string' ||
+      typeof catalog.generated_at !== 'string' || typeof catalog.digest !== 'string') return false
+  }
+  if (value.unpriced_models !== undefined &&
+    (!Array.isArray(value.unpriced_models) || !value.unpriced_models.every(model => typeof model === 'string'))) return false
+  return true
+}
+
+function validSpendLine(value: unknown, index: number): boolean {
+  if (!isObject(value)) return false
+  const [unit, family] = spendLines[index]
+  return value.unit === unit && value.family === family &&
+    typeof value.provenance === 'string' && value.provenance.length > 0 && validSpendValue(value, index) &&
+    (value.note === undefined || typeof value.note === 'string')
+}
+
+function validSpendValue(value: Record<string, unknown>, index: number): boolean {
+  if (value.fidelity === 'unknown') return value.amount === null
+  if (typeof value.amount !== 'number' || !Number.isFinite(value.amount)) return false
+  if (index === 0) return value.fidelity === 'exact' || value.fidelity === 'estimated'
+  if (index === 1) {
+    return value.fidelity === 'simulated' || (value.fidelity === 'exact' && value.amount === 0)
+  }
+  return index === 2 ? value.fidelity === 'exact' : value.fidelity === 'exact' || value.fidelity === 'estimated'
+}
+
+function validSpendWindow(value: Record<string, unknown>): boolean {
+  if (!isDateTime(value.from) || !isDateTime(value.to)) return false
+  const start = Date.parse(value.from)
+  const end = Date.parse(value.to)
+  return start < end || (start === end && subMillisecond(value.from) <= subMillisecond(value.to))
+}
+
+function subMillisecond(value: string): number {
+  const fraction = value.match(/\.(\d+)(?=Z|[+-]\d{2}:\d{2}$)/)?.[1] ?? ''
+  return Number(fraction.slice(3).padEnd(3, '0'))
+}
+
+function validSpendCounts(value: Record<string, unknown>): boolean {
+  return isNonnegativeCount(value.requests) && isNonnegativeCount(value.unknown_usage_rows) &&
+    isNonnegativeCount(value.unmodeled_carbon_rows) && isNonnegativeCount(value.legacy_cost_rows)
+}
+
+function validSpendBody(value: unknown, orgId: string): value is Record<string, unknown> {
+  if (!isObject(value) || value.org_id !== orgId || !isObject(value.window)) return false
+  return validSpendWindow(value.window) && validSpendCounts(value) &&
+    validSpendLines(value.lines, value.pricing) &&
+    typeof value.credits_scale === 'string' && value.credits_scale.length > 0
+}
+
+function validSpendLines(lines: unknown, pricing: unknown): boolean {
+  if (!Array.isArray(lines) || lines.length !== spendLines.length ||
+    !lines.every(validSpendLine) || !isObject(pricing) || !validPricing(pricing)) return false
+  return validCounterfactual(lines[1], pricing.coverage_status)
+}
+
+function validCounterfactual(value: unknown, status: unknown): boolean {
+  if (!isObject(value)) return false
+  if (status === 'empty') return value.amount === 0 && value.fidelity === 'exact'
+  if (status === 'unknown') return value.amount === null && value.fidelity === 'unknown'
+  return (status === 'complete' || status === 'partial') &&
+    (value.fidelity === 'unknown' ? value.amount === null :
+      value.fidelity === 'simulated' && typeof value.amount === 'number' && Number.isFinite(value.amount))
+}
+
+function validateUnitSpendRollup(value: unknown, orgId: string): UnitSpendRollup {
+  if (!validSpendBody(value, orgId)) throw new ApiError(502, 'Invalid units and spend response')
+  return value as unknown as UnitSpendRollup
 }
 
 /**

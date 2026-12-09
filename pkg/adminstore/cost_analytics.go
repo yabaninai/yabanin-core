@@ -76,14 +76,11 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 		avgCost = totalCost / float64(reqCount)
 	}
 
-	// A partial cost report (missing by-model or by-day rows) would misstate
-	// the aggregates, so the breakdown readers below propagate every
-	// Query/Scan/rows.Err instead of swallowing it.
-	byModel, err := s.costByModel(ctx, whereClause, args...)
+	byModel, err := s.costByModel(ctx, whereClause, args)
 	if err != nil {
 		return nil, err
 	}
-	byDay, err := s.costByDay(ctx, whereClause, args...)
+	byDay, err := s.costByDay(ctx, whereClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +98,8 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 	}, nil
 }
 
-func (s *Store) costByModel(ctx context.Context, whereClause string, args ...interface{}) ([]ModelCostBreakdown, error) {
+// Breakdown readers discard partial results on query, scan or iteration errors.
+func (s *Store) costByModel(ctx context.Context, whereClause string, args []interface{}) ([]ModelCostBreakdown, error) {
 	var byModel []ModelCostBreakdown
 	rows, err := s.db.Query(ctx, `
 		SELECT model_used,
@@ -124,12 +122,11 @@ func (s *Store) costByModel(ctx context.Context, whereClause string, args ...int
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("cost analytics by-model rows: %w", err)
 	}
+
 	return byModel, nil
 }
 
-// costByDay buckets by DATE(created_at): the calendar day in the database
-// session time zone, not in any organization's time zone.
-func (s *Store) costByDay(ctx context.Context, whereClause string, args ...interface{}) ([]DailyCost, error) {
+func (s *Store) costByDay(ctx context.Context, whereClause string, args []interface{}) ([]DailyCost, error) {
 	var byDay []DailyCost
 	dayRows, err := s.db.Query(ctx, `
 		SELECT DATE(created_at),
@@ -153,6 +150,7 @@ func (s *Store) costByDay(ctx context.Context, whereClause string, args ...inter
 	if err := dayRows.Err(); err != nil {
 		return nil, fmt.Errorf("cost analytics by-day rows: %w", err)
 	}
+
 	return byDay, nil
 }
 
@@ -162,33 +160,25 @@ func (s *Store) costByDay(ctx context.Context, whereClause string, args ...inter
 // the registry default for legacy rows. Zero cost is not free: coverage
 // status + unpriced share + top unpriced models let surfaces say "unknown".
 //
-// AF-07 contract: coverage is measured against the price sources in effect
-// now (file pricer snapshot + models_pricing/models_registry); it never
-// claims that the whole window was priced as-of that snapshot. Provenance
-// (PricingAsOf) and failures (CoverageStatus/CoverageError) are reported
-// separately; a failed Query/Scan/rows.Err degrades to unknown/partial and
-// never serializes as an unmarked fully-priced report.
+// AF-07 contract: coverage measures current open models_pricing rows using the
+// report's registry-provider or openai-compat match. It does not use the file
+// pricer or reproduce serving alias/canonical resolution, cache, or fallback.
+// PricingAsOf/file-catalog citation is separate provenance, not historical
+// spend attribution. Failures (CoverageStatus/CoverageError) are reported
+// separately; query/scan/iteration errors never look like full coverage.
 func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, reqCount int, args ...interface{}) PricingMetadata {
-	// AF-14: the pricing predicate rewritten from the correlated
-	// NOT EXISTS (... provider IN (SELECT ... UNION ALL ...)) form to the
-	// equivalent uncorrelated NOT IN over the set of priced models —
-	// a model is priced iff some models_pricing row matches its registry
-	// provider or the 'openai-compat' default. Identical result set (the
-	// AF-07 contract is untouched: same coverage counts, same top list),
-	// but PostgreSQL can hash the catalog side once instead of re-resolving
-	// the registry per candidate row (measured, baseline EXPLAIN: the
-	// SubPlan re-scanned models_registry per row).
-	pricingWhere := whereClause + `
-		AND model_used NOT IN (
+	// Match current open DB rows directly; this is not serving-pricer resolution.
+	pricingPredicate := `model_used NOT IN (
 		    SELECT p.model FROM models_pricing p
-		    WHERE p.provider = 'openai-compat'
+		    WHERE p.provider = 'openai-compat' AND p.effective_to IS NULL
 		    UNION
 		    SELECT p.model FROM models_pricing p
 		    JOIN models_registry r
 		      ON r.model_name = p.model AND r.provider = p.provider
+		    WHERE p.effective_to IS NULL
 		)`
-	// These fields cite one current file-pricer snapshot, not the source of
-	// historical request costs or necessarily the database coverage rows.
+	// File-pricer provenance is an optional citation, separate from the DB
+	// rows used by the coverage predicate below.
 	meta := pricingCitation(pricing.DefaultFilePricer)
 	if reqCount == 0 {
 		// Empty window: a distinct state, not "fully priced" and not an
@@ -199,25 +189,25 @@ func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, req
 		meta.CoverageStatus = CoverageEmpty
 		return meta
 	}
-	var unpricedReqs int
+	var population, unpricedReqs int
 	if err := db.QueryRow(ctx, `
-		SELECT COUNT(*) FROM request_logs WHERE `+pricingWhere, args...).Scan(&unpricedReqs); err != nil {
+		SELECT COUNT(*), COUNT(*) FILTER (WHERE `+pricingPredicate+`)
+		FROM request_logs WHERE `+whereClause, args...).Scan(&population, &unpricedReqs); err != nil {
+		// Pricing context is advisory: on failure the report degrades to
+		// "unknown coverage" rather than failing the whole cost report —
+		// and never to share=0, which would read as fully priced.
 		meta.CoverageStatus = CoverageUnknown
 		meta.CoverageError = "coverage query failed"
 		return meta
 	}
-	share := float64(unpricedReqs) / float64(reqCount)
-	meta.UnpricedShare = &share
-	switch unpricedReqs {
-	case 0:
-		meta.CoverageStatus = CoverageComplete
-	case reqCount:
-		// 100% unpriced: the measurement succeeded, but the cost of the
-		// window is unknown (nothing in the price table).
+	if population != reqCount {
 		meta.CoverageStatus = CoverageUnknown
-	default:
-		meta.CoverageStatus = CoveragePartial
+		meta.CoverageError = "coverage population changed"
+		return meta
 	}
+	share := float64(unpricedReqs) / float64(population)
+	meta.UnpricedShare = &share
+	meta.CoverageStatus = pricingCoverageStatus(unpricedReqs, population)
 	// markListFailure: the share itself was measured, but the top-unpriced
 	// models list failed. Coverage information is incomplete — never leave
 	// the report looking like an unmarked success; a failed "complete"
@@ -230,7 +220,7 @@ func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, req
 	}
 	rows, err := db.Query(ctx, `
 		SELECT model_used, COUNT(*) AS n
-		FROM request_logs WHERE `+pricingWhere+`
+		FROM request_logs WHERE `+whereClause+` AND `+pricingPredicate+`
 		GROUP BY model_used
 		ORDER BY n DESC
 		LIMIT 5`, args...)
@@ -253,6 +243,16 @@ func buildPricingMetadata(db pgxdb, ctx context.Context, whereClause string, req
 		return meta
 	}
 	return meta
+}
+
+func pricingCoverageStatus(unpricedReqs, population int) string {
+	if unpricedReqs == 0 {
+		return CoverageComplete
+	}
+	if unpricedReqs == population {
+		return CoverageUnknown
+	}
+	return CoveragePartial
 }
 
 func pricingCitation(lookup func() *pricing.FilePricer) PricingMetadata {
@@ -299,12 +299,11 @@ func (s *Store) GetGlobalCostStats(ctx context.Context, from, to time.Time) (*Co
 		avgCost = totalCost / float64(reqCount)
 	}
 
-	// Breakdowns over the same rows (no org_id filter).
-	byModel, err := s.costByModel(ctx, whereClause, args...)
+	byModel, err := s.costByModel(ctx, whereClause, args)
 	if err != nil {
 		return nil, err
 	}
-	byDay, err := s.costByDay(ctx, whereClause, args...)
+	byDay, err := s.costByDay(ctx, whereClause, args)
 	if err != nil {
 		return nil, err
 	}

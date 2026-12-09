@@ -43,7 +43,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -183,14 +185,20 @@ func decodeRatesPackBody(w http.ResponseWriter, r *http.Request) (*ratesPackBody
 // 30 days ending now (UTC).
 func (h *AdminHandlers) UnitsSpend() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if !h.requireStore(w, r) {
 			return
 		}
-		orgID := r.URL.Query().Get("org_id")
+		query, queryErr := url.ParseQuery(r.URL.RawQuery)
+		orgID := query.Get("org_id")
 		if !h.requireOrgRead(w, r, orgID, adminstore.PermAnalyticsRead) {
 			return
 		}
-		from, to, err := parseSpendWindow(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+		if queryErr != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "malformed query string"})
+			return
+		}
+		from, to, err := parseSpendWindow(query.Get("from"), query.Get("to"))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
 			return
@@ -262,17 +270,31 @@ type windowBound struct {
 // parseWindowBound parses one RFC3339 window bound to UTC, keeping the
 // fractional digits time.Parse drops past the nanosecond.
 func parseWindowBound(name, raw string) (windowBound, error) {
+	if !spendTimestampSyntax.MatchString(raw) {
+		return windowBound{}, fmt.Errorf("%s must be an RFC3339 timestamp", name)
+	}
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
 		return windowBound{}, fmt.Errorf("%s must be an RFC3339 timestamp", name)
 	}
-	return windowBound{at: parsed.UTC(), tail: fractionTail(raw)}, nil
+	bound := windowBound{at: parsed.UTC(), tail: fractionTail(raw)}
+	storeAt := bound.storeBound()
+	gridCeiling := storeAt.Truncate(time.Microsecond)
+	if gridCeiling.Before(storeAt) {
+		gridCeiling = gridCeiling.Add(time.Microsecond)
+	}
+	if year := gridCeiling.Year(); year < 0 || year > 9999 {
+		return windowBound{}, fmt.Errorf("%s must resolve to UTC years 0000 through 9999", name)
+	}
+	return bound, nil
 }
+
+var spendTimestampSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // fractionTail returns the fractional digits past the ninth with trailing
 // zeros removed: the part of an RFC3339 fraction that time.Parse drops.
 func fractionTail(raw string) string {
-	dot := strings.IndexAny(raw, ",.")
+	dot := strings.IndexByte(raw, '.')
 	if dot < 0 {
 		return ""
 	}
