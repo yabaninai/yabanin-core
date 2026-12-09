@@ -528,7 +528,11 @@ def runs_cosign(step):
 
 
 def runs_publish(step):
-    """True when a step's own script pushes an image to a registry."""
+    """Recognize direct Docker pushes and build-push-action image exports."""
+    if step.get("uses", "").lower().startswith("docker/build-push-action@"):
+        inputs = {key.lower(): value for key, value in (step.get("with") or {}).items()}
+        # Exporters can publish independently of the push shorthand.
+        return "outputs" in inputs or str(inputs.get("push", False)).lower() != "false"
     return any(starts_command(line, PUBLISH_COMMAND) for line in script_lines(step))
 
 
@@ -1145,6 +1149,24 @@ class CosignInstallerControls(unittest.TestCase):
                                  [("job", "Check")])
         self.assertFalse(runs_publish({"run": 'echo "docker image push image"'}))
         self.assertFalse(runs_publish({"run": "# docker image push image"}))
+
+    def test_build_push_action_requires_installer_when_it_can_publish(self):
+        pinned = self.installer(self.SHA)
+        action = ("      - name: Build image\n"
+                  f"        uses: docker/build-push-action@{self.SHA}\n")
+        reported = [("job", "Build image")]
+        for inputs in ("push: true", "push: 'true'", "push: ${{ inputs.publish }}",
+                       "outputs: type=registry", "push: false\n          outputs: type=image,push=true"):
+            with self.subTest(inputs=inputs):
+                step = action + f"        with:\n          {inputs}\n"
+                self.assertEqual(unprotected_release_steps(self.workflow(step, pinned, self.SIGN)), reported)
+                self.assertEqual(unprotected_release_steps(self.workflow(pinned, step, self.SIGN)), [])
+                conditional = step + "        if: always()\n"
+                self.assertEqual(unprotected_release_steps(self.workflow(pinned, conditional, self.SIGN)), reported)
+        for settings in ("", "        with:\n          push: false\n          load: true\n",
+                         "        with:\n          push: 'false'\n"):
+            with self.subTest(settings=settings):
+                self.assertEqual(unprotected_release_steps(self.workflow(action + settings, pinned, self.SIGN)), [])
 
     def test_installer_failure_counts_only_for_an_absent_or_literal_false_key(self):
         # PyYAML reads `no` and `off` as False and `0` and `null` as its

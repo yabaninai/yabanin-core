@@ -379,7 +379,11 @@ from the promotion job in memory. The suite needs no Git history.
   this does not guarantee that the overall job publishes nothing. The
   control parses the actual workflow; an installer by tag, in another job or
   placed after a `cosign` step does not count. It recognizes direct `docker
-  push` and `docker image push` commands; it is not a general shell interpreter.
+  push` and `docker image push` commands. In signing jobs it also checks
+  `docker/build-push-action` steps when `push` may be enabled or `outputs`
+  is specified. It treats all explicit exporters as potential publishers
+  rather than evaluating expressions or parsing BuildKit options. It does
+  not interpret arbitrary shell scripts or other Actions.
 
 Neither control builds the image. Equal digests for two builds of one
 commit at different wall-clock times remain a release-time check.
