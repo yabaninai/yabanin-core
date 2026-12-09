@@ -1178,11 +1178,9 @@ def evidence_block(root):
             "absent_reason": "registry not present in this repository"}
 
 
-def critical_gate_args(profiles, base, revision):
+def critical_gate_args(profiles, revision):
     if "full" in profiles:
         return ["CRITICAL_GO_SCOPE=full"]
-    if not base:
-        raise ValueError("critical-go requires --base or QUALITY_BASE in differential runs")
     return ["CRITICAL_GO_SCOPE=changed", "QUALITY_BASE=" + revision]
 
 
@@ -1191,8 +1189,9 @@ def run(root, gates, profiles, timeout, base=None, reasons=None, jobs=1):
         # An empty gate set must never be reported as a successful run.
         raise ValueError("No gates selected for run")
     paths, revision = changed_paths(root, base)
-    critical_args = critical_gate_args(profiles, base, revision) if "critical-go" in gates else ()
     before = snapshot(root)
+    critical_base = before["commit"] if revision == "HEAD" else revision
+    critical_args = critical_gate_args(profiles, critical_base) if "critical-go" in gates else ()
     directory = new_run_directory(root)
     report = {"schema_version": 2, "evidence": evidence_block(root),
               "profiles": profiles, "started_at": timestamp(),
@@ -1275,13 +1274,16 @@ def rerun(root, prior_arg, timeout, jobs=1):
                          "resolve its policy findings with a fresh full run")
     directory = new_run_directory(root)
     gates = []
+    critical_args = critical_gate_args(prior.get("profiles", []), quality_base)
+    base_arg = f"QUALITY_BASE={quality_base}"
     for gate in prior_gates:
         if gate["name"] in rerun_names:
-            entry = gate_entry(gate["name"], directory)
+            entry = gate_entry(gate["name"], directory, critical_args)
             # Command-line assignments beat inherited MAKEFLAGS definitions,
             # so the recipe consumes quality_base even under a conflicting
             # ambient MAKEFLAGS; the child env pins it as well.
-            entry["command"].append(f"QUALITY_BASE={quality_base}")
+            if base_arg not in entry["command"]:
+                entry["command"].append(base_arg)
             gates.append(entry)
         else:
             carried = dict(gate)

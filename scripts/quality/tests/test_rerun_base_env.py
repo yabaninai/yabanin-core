@@ -267,7 +267,7 @@ class MakeflagsPrecedenceTests(unittest.TestCase):
     command line, because a conflicting ambient MAKEFLAGS definition would
     otherwise override the process environment (and the recorded base)."""
 
-    def test_command_line_assignment_beats_conflicting_makeflags(self):
+    def assert_command_line_scope(self, profile, scope):
         requires_make(self)
         tmp = Path(tempfile.mkdtemp(prefix="rerun-base-makeflags-"))
         self.addCleanup(lambda: subprocess.run(
@@ -275,7 +275,7 @@ class MakeflagsPrecedenceTests(unittest.TestCase):
         root, base = make_fixture(tmp)
         capture, env = boundary(tmp, gate_exit=1)
         with mock.patch.dict(os.environ, env), redirect_stdout(io.StringIO()):
-            self.assertEqual(quality.run(root, GATES, ["changed"], 60, base,
+            self.assertEqual(quality.run(root, GATES, [profile], 60, base,
                                          {}, jobs=1), 1)
         prior_manifest = newest_run(root) / "manifest.json"
         if capture.exists():
@@ -298,9 +298,10 @@ class MakeflagsPrecedenceTests(unittest.TestCase):
         by_name = {gate["name"]: gate for gate in manifest["gates"]}
         for name in ("critical-go", "python-sdk"):
             gate = by_name[name]
+            scope_args = [f"CRITICAL_GO_SCOPE={scope}"] if name == "critical-go" else []
             self.assertEqual(gate["command"],
                              ["make", "--no-print-directory",
-                              f"_quality-{name}", f"QUALITY_BASE={base}"],
+                              f"_quality-{name}", *scope_args, f"QUALITY_BASE={base}"],
                              "command line must pin the resolved base")
             log_text = (rerun_dir / gate["log"]).read_text()
             self.assertIn(f"recipe-base={base}", log_text,
@@ -310,6 +311,12 @@ class MakeflagsPrecedenceTests(unittest.TestCase):
             self.assertEqual(gate["quality_base"], base)
         self.assertEqual(by_name["docs"]["log_source"], "prior")
         self.assertTrue(verify(root, rerun_dir / "manifest.json"))
+
+    def test_command_line_assignment_beats_conflicting_makeflags(self):
+        self.assert_command_line_scope("changed", "changed")
+
+    def test_full_rerun_preserves_critical_scope(self):
+        self.assert_command_line_scope("full", "full")
 
 
 class FailClosedBaseValidationTests(unittest.TestCase):

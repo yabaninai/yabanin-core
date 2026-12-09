@@ -193,6 +193,7 @@ class FailClosedTests(unittest.TestCase):
 
     def test_rerun_carries_a_passed_selector_instead_of_repeating_it(self):
         prior = {"schema_version": 2, "status": "failed", "source": {"commit": "fixture"},
+                 "base": "HEAD",
                  "gates": [{"name": "self", "status": "passed", "exit_code": 0},
                            {"name": "self-selector", "status": "passed", "exit_code": 0},
                            {"name": "static", "status": "failed", "exit_code": 2}]}

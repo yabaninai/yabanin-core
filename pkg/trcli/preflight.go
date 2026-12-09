@@ -212,7 +212,7 @@ func buildPreflightChecks(p struct {
 			return "warn", "no browser cache at " + cache + " (browser gate will exit 77/skip)"
 		}
 		return "ok", cache
-	}, "npx playwright install chromium")
+	}, "npm --prefix web/dashboard exec playwright install chromium")
 
 	add("llama.cpp local model (:8081)", severityAdvisory, func() (string, string) {
 		if p.tcp("127.0.0.1:8081", 2*time.Second) {
@@ -385,7 +385,7 @@ func bootstrapSteps() []bootstrapStep {
 		{"site deps", "npm --prefix web/site ci"},
 		{"node sdk deps", "npm --prefix sdks/node ci"},
 		{"subscription-bridge deps", "npm --prefix services/subscription-bridge ci"},
-		{"playwright chromium", "npx playwright install chromium"},
+		{"playwright chromium", "npm --prefix web/dashboard exec playwright install chromium"},
 		{"analysis tools (golangci-lint -> GOBIN)", "make install-analysis-tools"},
 	}
 }
