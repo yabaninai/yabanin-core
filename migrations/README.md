@@ -127,8 +127,9 @@ psql "$YABANIN_PG_URI" -X -v ON_ERROR_STOP=1 \
 
 Alternatively, `./yabanin-migrate` uses the same embedded runner. The standalone
 command also accepts `YABANIN_PG_URI_FILE` when `YABANIN_PG_URI` is unset. Do not
-run both commands as separate deployment steps. Repeating an up migration at a
-clean current head is a successful no-op.
+run both commands as separate deployment steps. At a clean current head, neither
+command replays numbered migrations. Both still provision the beta metrics views;
+an error during that step makes the command fail.
 
 The ledger stores the current version and dirty flag; it is not an append-only
 history of all SQL files applied. The runner's logged `applied` value counts
@@ -142,7 +143,7 @@ files. Verify the reported version and ledger state instead.
 | Empty database, no migration ledger | Apply baseline `0001` and all subsequent shipped up migrations; finish at the current embedded head with a clean ledger. |
 | Clean version 1 created from this consolidated baseline | Apply the shared incremental set; the baseline is not replayed. |
 | Clean earlier version from the same migration lineage | Review pending files and release compatibility, then apply later shipped up migrations. |
-| Clean current embedded head from this migration lineage | Successful no-op. |
+| Clean current embedded head from this migration lineage | No numbered migrations are replayed; beta metrics view provisioning still runs. |
 | Dirty ledger | Up migration fails; investigate and resolve the failed operation before resuming. |
 | Recorded version absent from this binary's set, including 23 | Migration fails with a missing-version error; do not invent or renumber files to make it continue. |
 | Unknown or older consolidated history, even if its version number is familiar | Establish schema and history compatibility first; a matching integer alone is insufficient. |
