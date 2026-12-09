@@ -9,11 +9,10 @@ service:
   type: ClusterIP
   port: 8082
 
-# Per-region overrides: set region, home_region, regions map via env vars.
-env:
-  YABANIN_REGION: sg
-  YABANIN_HOME_REGION: SG
-  YABANIN_KMS_PROVIDER: local
+gateway:
+  region: sg
+  home_region: SG
+  kms_provider: local
 resources:
   limits:
     cpu: 2
