@@ -60,6 +60,9 @@ Yabanin already ships an **outbound MCP partner bridge**
   to Yabanin's own endpoints only — it never dials arbitrary user-supplied
   URLs.
 
+For `tr_spend_report`, omitting `days` requests seven days. An explicit value must
+be an integer from 1 through 366; any other value is rejected before the analytics request.
+
 ### 1.1 The bridge credential contract
 
 The bridge credential identifies the **bridge** — one machine caller of
