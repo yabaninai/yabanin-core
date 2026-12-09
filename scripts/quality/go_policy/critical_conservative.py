@@ -415,6 +415,15 @@ class Selection:
             self.lost_baseline.append((name, consumers))
 
 
+def scan_sides(root, baseline, package, helper, build_tags, config):
+    current = Side(unit_rows(root, go_files(root, package), helper, build_tags,
+                             package=package, config=config), root)
+    previous = Side(unit_rows(baseline, archived_files(baseline, package),
+                              helper, build_tags, package=package,
+                              config=config), baseline)
+    return current, previous
+
+
 def changed_functions(root, baseline, package, helper, changes, build_tags=None,
                       config=None):
     """Conservative counterpart of critical_scope.changed_functions.
@@ -425,16 +434,13 @@ def changed_functions(root, baseline, package, helper, changes, build_tags=None,
     """
     under = {p for p in changes if p == package or p.startswith(package + '/')}
     changed_files = {p for p in under if str(Path(p).parent) == package}
-    current = Side(unit_rows(root, go_files(root, package), helper, build_tags,
-                             package=package, config=config), root)
-    previous = Side(unit_rows(baseline, archived_files(baseline, package),
-                              helper, build_tags, package=package,
-                              config=config), baseline)
+    current, previous = scan_sides(root, baseline, package, helper, build_tags, config)
     selection = Selection(package)
     RUNS[package] = (selection, current, previous)
     guard_targets(previous, current, build_tags, package, selection)
     apply_testdata_changes(under, selection)
     production_changes(previous, current, changed_files, selection)
+    guard_production_modes(previous, current, build_tags, selection)
     test_changes(previous, current, changed_files, selection)
     return selection_result(selection, current, package)
 
@@ -532,6 +538,21 @@ def collect_targets(units, targets):
                 targets[prefix].add(name)
 
 
+def active_identities(side, index):
+    return Counter(method_identity(row) for row in side.functions()
+                   if applies(side, row['file'], index))
+
+
+def guard_production_modes(previous, current, build_tags, selection):
+    """A surviving relocation must not remove production coverage in any mode."""
+    for index, mode in enumerate(build_tags or []):
+        lost = active_identities(previous, index) - active_identities(current, index)
+        for row in selection.rows.values():
+            if method_identity(row) in lost and not applies(current, row['file'], index):
+                raise ValueError(f'Critical function excluded from build mode {mode!r}: '
+                                 f"{row['file']}:{reason_label(row)} (was compiled at base)")
+
+
 def apply_testdata_changes(changed_files, selection):
     for path in sorted(changed_files):
         parts = Path(path).parts
@@ -546,28 +567,28 @@ def apply_testdata_changes(changed_files, selection):
 
 def production_changes(previous, current, changed_files, selection):
     """Changed, new and removed production declarations."""
-    match_functions(previous, current, selection)
     file_changes(previous, current, changed_files, selection)
+    match_functions(previous, current, selection)
     removed_symbols(previous, current, selection)
 
 
-def match_functions(previous, current, selection):
-    """Identity-first changed-function matching.
+def function_binding(side, row):
+    path = row['file']
+    metadata = side.files[path]
+    return (path, row['name'], row['hash'], metadata.get('directives', ''),
+            tuple(metadata.get('matched', [])))
 
-    A surviving (name, body-hash) pair is an unchanged function wherever it
-    now lives. A surviving name over a different declaration is a changed
-    function even when its body matches another baseline body, so a
-    same-signature body swap selects both sides. An unseen name over a
-    known body is a rename or move across files.
-    """
+
+def match_functions(previous, current, selection):
+    """Only a same-file declaration with equivalent build eligibility is unchanged."""
     baseline = previous.functions()
-    by_identity = Counter((row['name'], row['hash']) for row in baseline)
+    by_identity = Counter(function_binding(previous, row) for row in baseline)
     bodies = defaultdict(list)
     for row in baseline:
         bodies[row['hash']].append(row['name'])
     names_before = {row['name'] for row in baseline}
     for row in current.functions():
-        if spend(by_identity, (row['name'], row['hash'])):
+        if spend(by_identity, function_binding(current, row)):
             continue
         if row['name'] in names_before:
             selection.add(row, 'changed function: ' + row['name'])

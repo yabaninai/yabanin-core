@@ -1119,7 +1119,7 @@ LIMITATIONS = ["Reports are local evidence, not signed attestations.",
                "Go tests may skip external-service cases; consult logs."]
 
 
-def gate_entry(gate, directory):
+def gate_entry(gate, directory, critical_args=()):
     """Manifest entry for one gate; run-scoped outputs (coverage file,
     browser traces) are isolated inside this run's evidence directory."""
     entry = {"name": gate, "status": "pending",
@@ -1138,6 +1138,8 @@ def gate_entry(gate, directory):
         # Same receipt isolation for the CV-03 stand (stand-summary.json,
         # playwright.out, barrier state) in the evidence dir.
         entry["command"] = ["env", "CV03_ORG_PRESENTATION_OUT=" + str(directory / "orgpresentation")] + entry["command"]
+    elif gate == "critical-go":
+        entry["command"].extend(critical_args)
     return entry
 
 
@@ -1164,11 +1166,20 @@ def evidence_block(root):
             "absent_reason": "registry not present in this repository"}
 
 
+def critical_gate_args(profiles, base, revision):
+    if "full" in profiles:
+        return ["CRITICAL_GO_SCOPE=full"]
+    if not base:
+        raise ValueError("critical-go requires --base or QUALITY_BASE in differential runs")
+    return ["CRITICAL_GO_SCOPE=changed", "QUALITY_BASE=" + revision]
+
+
 def run(root, gates, profiles, timeout, base=None, reasons=None, jobs=1):
     if not gates:
         # An empty gate set must never be reported as a successful run.
         raise ValueError("No gates selected for run")
     paths, revision = changed_paths(root, base)
+    critical_args = critical_gate_args(profiles, base, revision) if "critical-go" in gates else ()
     before = snapshot(root)
     directory = new_run_directory(root)
     report = {"schema_version": 2, "evidence": evidence_block(root),
@@ -1177,7 +1188,7 @@ def run(root, gates, profiles, timeout, base=None, reasons=None, jobs=1):
               "changed_paths": paths, "reasons": reasons or {},
               "environment": {"platform": platform.platform(), "python": platform.python_version()},
               "limitations": LIMITATIONS,
-              "gates": [gate_entry(gate, directory) for gate in gates]}
+              "gates": [gate_entry(gate, directory, critical_args) for gate in gates]}
     return execute_report(root, report, directory, before, timeout, jobs)
 
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded real fuzz and mutation gates for changed critical Go packages."""
+"""Bounded real fuzz and mutation gates for critical Go functions."""
 import argparse
 import json
 import os
@@ -93,7 +93,7 @@ def unassessed_debt_profile(profile):
             or not profile['usable_profile'])
 
 
-def seed_debt_status(debt, profiles):
+def seed_debt_status(profiles):
     """Only complete usable fuzz evidence can establish a clean debt result."""
     applicable = [profile for profile in profiles if profile.get('applicable', True)]
     if not applicable:
@@ -109,6 +109,8 @@ def seed_debt_status(debt, profiles):
 
 def not_applicable_debt_status(profiles):
     if not profiles:
+        return 'unassessed_legacy_debt'
+    if not any(profile.get('state') for profile in profiles):
         return 'not_applicable_no_fuzz_profile'
     if all(profile.get('state') == 'not_compiled_no_relevant_legacy_debt'
            for profile in profiles):
@@ -292,12 +294,22 @@ def check_version(gremlins, config):
     return text.strip()
 
 
-def active_functions(root, package, functions, tags, out, deadline):
+def active_files(root, package, tags, out, deadline):
     listing = out / 'package.json'
-    checked(['go', 'list', '-json', *(['-tags=' + tags] if tags else []), './' + package],
+    checked(['go', 'list', '-e', '-json', *(['-tags=' + tags] if tags else []), './' + package],
             root, listing, deadline)
     data = json.loads(listing.read_text())
-    files = {str(Path(package) / name) for name in data.get('GoFiles', []) + data.get('CgoFiles', [])}
+    files = data.get('GoFiles', []) + data.get('CgoFiles', [])
+    error = data.get('Error', {}).get('Err')
+    if error and (files or not error.startswith('build constraints exclude all Go files in ')):
+        raise ValueError(f'Cannot list critical package {package} in build mode {tags!r}: {error}')
+    if data.get('DepsErrors'):
+        raise ValueError(f"Cannot list critical package {package}: {data['DepsErrors'][0]['Err']}")
+    return {str(Path(package) / name) for name in files}
+
+
+def active_functions(root, package, functions, tags, out, deadline):
+    files = active_files(root, package, tags, out, deadline)
     return [fn for fn in functions if fn['file'] in files]
 
 
@@ -314,7 +326,7 @@ def run_package(root, package, functions, config, out, gremlins, override=None):
         result.update(kind_results)
         debt_report.extend(kind_debt)
     if debt:
-        status = seed_debt_status(debt, debt_report)
+        status = seed_debt_status(debt_report)
         failures = [profile for profile in debt_report
                     if profile['state'] == 'assessed' and profile['failing_functions']]
         unassessed = [profile['build_tags'] for profile in debt_report
@@ -442,24 +454,52 @@ def applicability_lines(report):
     return lines
 
 
-def run(args):
-    root, out = args.root.resolve(), args.output.resolve()
-    config = json.loads((HERE / 'critical.json').read_text())
-    validate_config(config)
-    base = source.git(root, 'rev-parse', '--verify', '--end-of-options', args.base + '^{commit}').decode().strip()
-    # Resolve the binding before any output directory is created: a
-    # mismatch fails before side effects, so a corrected retry with the
-    # same --output is not blocked by an orphaned directory.
-    override = seed_override_binding(base)
-    if out.exists():
-        raise ValueError('Use a fresh output directory; evidence must not be overwritten')
-    out.mkdir(parents=True)
-    before = source.snapshot(root)
+def resolve_run_scope(args, root):
+    if getattr(args, 'full', False):
+        if os.environ.get(SEED_OVERRIDE_ENV):
+            raise ValueError('Full critical audit does not allow the Preview2 seed-block override')
+        return None, None
+    if not args.base or not args.base.strip():
+        raise ValueError('Critical Go requires a nonempty --base or explicit --full')
+    base = source.git(root, 'rev-parse', '--verify', '--end-of-options',
+                      args.base + '^{commit}').decode().strip()
+    return base, seed_override_binding(base)
+
+
+def full_package_rows(root, package, paths, config, out):
+    seconds = budget(config)['unit']
+    deadline = conservative.resume_unit_deadline(package, seconds)
+    compiled = set()
+    for index, tags in enumerate(config['build_tags']):
+        target = out / str(index)
+        target.mkdir(parents=True)
+        compiled.update(active_files(root, package, tags, target, deadline))
+    rows = conservative.unit_rows(root, compiled.intersection(paths), HERE / 'units.go',
+                                  package=package, config=config)
+    conservative.pause_unit_budget(package)
+    return scope.function_rows({row['path']: row['units'] for row in rows})
+
+
+def full_targets(root, config, out):
+    scope.LEGACY_DEBT.clear()
+    conservative.reset_selection()
+    targets = {}
+    for index, package in enumerate(conservative.critical_packages(root, config['critical_paths'])):
+        paths = scope.package_files(root, package)
+        if not paths:
+            continue
+        functions = full_package_rows(root, package, paths, config, out / str(index))
+        if functions:
+            targets[package] = functions
+    return targets
+
+
+def select_audit_targets(root, base, config, out, report):
+    if base is None:
+        return full_targets(root, config, out / 'full-selection')
     mode = scope.selector_mode()
     targets = scope.targets(root, base, config)
-    report = {'base': base, 'source': before, 'config_sha256': source.digest(HERE / 'critical.json'),
-              'packages': {}, 'status': 'not_applicable' if not targets else 'running'}
-    if mode != scope.LEGACY:
+    if mode == scope.CONSERVATIVE:
         report['selector'] = {
             'mode': mode,
             'evidence': scope.selection_evidence(),
@@ -468,21 +508,57 @@ def run(args):
                 'where the package has fuzz targets; a selected critical function '
                 'in a fuzz-less package relies on the unit-suite gate'),
         }
+    for package, debt in scope.LEGACY_DEBT.items():
+        if debt:
+            status = 'pending' if package in targets else 'not_applicable'
+            report['packages'][package] = {'functions': targets.get(package, []), 'status': status,
+                                           'checks': {'seed_debt': {
+                                               'status': seed_debt_status([]), 'functions': debt,
+                                               'failures': [], 'unassessed_modes': config['build_tags']}}}
+    return targets
+
+
+def run_checks(root, targets, config, out, gremlins, report, override):
+    if not targets:
+        report['status'] = 'not_applicable'
+        return
+    for package, functions in targets.items():
+        report['packages'].setdefault(package, {'functions': functions, 'status': 'pending'})
+    source.write(out / 'report.json', report)
+    report['environment'] = source.environment(root, gremlins)
+    report['gremlins'] = check_version(gremlins, config)
+    execute_targets(root, targets, config, out, gremlins, report, override)
+    if source.environment(root, gremlins) != report['environment']:
+        raise ValueError('Tool environment changed during critical checks')
+    report['status'] = 'passed'
+    apply_seed_override_status(report, override)
+
+
+def print_report_notes(report):
+    for line in applicability_lines(report):
+        print('Critical Go applicability: ' + line)
+    if report.get('selector'):
+        print('Critical selector: ' + report['selector']['mode'])
+    if report.get('seed_block_override'):
+        print('Critical Go seed-block override active: temporary Preview2 handling; '
+              'Preview3 must land the acceptance redesign and remove this override')
+
+
+def run(args):
+    root, out = args.root.resolve(), args.output.resolve()
+    config = json.loads((HERE / 'critical.json').read_text())
+    validate_config(config)
+    base, override = resolve_run_scope(args, root)
+    if out.exists():
+        raise ValueError('Use a fresh output directory; evidence must not be overwritten')
+    out.mkdir(parents=True)
+    before = source.snapshot(root)
+    report = {'base': base, 'scope': 'full' if base is None else 'changed', 'source': before,
+              'config_sha256': source.digest(HERE / 'critical.json'), 'packages': {}, 'status': 'running'}
     source.write(out / 'report.json', report)
     try:
-        if targets:
-            report['environment'] = source.environment(root, args.gremlins)
-            report['gremlins'] = check_version(args.gremlins, config)
-            if override is None:
-                execute_targets(root, targets, config, out, args.gremlins, report)
-            else:
-                execute_targets(root, targets, config, out, args.gremlins, report,
-                                override)
-            if source.environment(root, args.gremlins) != report['environment']:
-                raise ValueError('Tool environment changed during critical checks')
-            apply_seed_override_status(report, override)
-            if report['status'] == 'running':
-                report['status'] = 'passed'
+        targets = select_audit_targets(root, base, config, out, report)
+        run_checks(root, targets, config, out, args.gremlins, report, override)
         if source.snapshot(root) != before:
             raise ValueError('Source changed while critical checks ran')
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -490,13 +566,7 @@ def run(args):
         raise
     finally:
         source.write(out / 'report.json', report)
-        for line in applicability_lines(report):
-            print('Critical Go applicability: ' + line)
-        if report.get('selector'):
-            print('Critical selector: ' + report['selector']['mode'])
-        if report.get('seed_block_override'):
-            print('Critical Go seed-block override active: temporary Preview2 handling; '
-                  'Preview3 must land the acceptance redesign and remove this override')
+        print_report_notes(report)
     print('Critical Go checks: ' + report['status'] + '; ' + str(out / 'report.json'))
     print('Report SHA256: ' + source.digest(out / 'report.json'))
     return 0
@@ -508,7 +578,8 @@ def execute_targets(root, targets, config, out, gremlins, report, override=None)
         source.copy_source(root, isolated)
         for index, (package, functions) in enumerate(targets.items()):
             target = out / str(index)
-            report['packages'][package] = {'functions': functions, 'status': 'running'}
+            entry = report['packages'].setdefault(package, {'functions': functions})
+            entry['status'] = 'running'
             source.write(out / 'report.json', report)
             try:
                 if override is None:
@@ -519,6 +590,9 @@ def execute_targets(root, targets, config, out, gremlins, report, override=None)
                                         gremlins, override)
                 report['packages'][package] = {'functions': functions, 'checks': value}
                 source.write(out / 'report.json', report)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                entry['status'] = 'failed'
+                raise
             finally:
                 corpus = isolated / package / 'testdata/fuzz'
                 if corpus.exists():
@@ -528,7 +602,9 @@ def execute_targets(root, targets, config, out, gremlins, report, override=None)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=HERE.parents[2])
-    parser.add_argument('--base', required=True)
+    audit = parser.add_mutually_exclusive_group(required=True)
+    audit.add_argument('--base', help='Compare against this Git commit')
+    audit.add_argument('--full', action='store_true', help='Audit all functions in configured build modes')
     parser.add_argument('--gremlins', required=True)
     parser.add_argument('--output', type=Path, required=True)
     try:

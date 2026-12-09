@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 
+import critical_conservative as conservative
 import policy
 import source
 
@@ -33,8 +34,7 @@ def selector_mode():
 
 def selection_evidence():
     """Binding evidence of the last conservative selection, for reports."""
-    import critical_conservative
-    return critical_conservative.EVIDENCE['packages']
+    return conservative.EVIDENCE['packages']
 
 
 def is_critical(path, patterns):
@@ -51,44 +51,24 @@ def package_files(root, package):
             p.endswith('.go') and not p.endswith('_test.go') and (root / p).is_file()]
 
 
-def test_contracts(root, paths, helper):
-    selected = [p for p in paths if p.endswith('_test.go') and (root / p).is_file()]
-    units = policy.unit_maps(root, selected, helper)
-    return Counter((u['name'], u['hash']) for rows in units.values() for u in rows)
+def test_contracts(side):
+    return Counter((u['name'], u['hash']) for path in side.tests
+                   for u in side.files[path]['units'])
 
 
-def tests_changed(root, baseline, package, helper):
-    current = [p for p in source.files(root) if str(Path(p).parent) == package]
-    previous = [p.relative_to(baseline).as_posix() for p in (baseline / package).glob('*_test.go')]
-    return test_contracts(root, current, helper) != test_contracts(baseline, previous, helper)
+def declarations(side):
+    return Counter(u['hash'] for path in side.production for u in side.declarations(path))
 
 
-def declarations(units):
-    return Counter(u['hash'] for rows in units.values() for u in rows if not u['name'])
-
-
-def changed_rows(current, old, all_functions):
-    rows = []
-    for path, units in current.items():
-        for unit in units:
-            known = old[unit['hash']] > 0
-            if unit['name'] and (all_functions or not known):
-                rows.append(dict(unit, file=path))
-            if known:
-                old[unit['hash']] -= 1
-    return rows
-
-
-def changed_functions(root, baseline, package, helper):
-    paths = package_files(root, package)
-    current = policy.unit_maps(root, paths, helper)
-    old_paths = [p.relative_to(baseline).as_posix() for p in (baseline / package).glob('*.go')
-                 if not p.name.endswith('_test.go')]
-    previous = policy.unit_maps(baseline, old_paths, helper)
-    old = Counter(u['hash'] for units in previous.values() for u in units)
-    force = declarations(current) != declarations(previous) or tests_changed(root, baseline, package, helper)
-    rows = changed_rows(current, old, force)
-    record_legacy_debt(package, function_rows(current), rows)
+def changed_functions(root, baseline, package, helper, config):
+    modes = config.get('build_tags')
+    current, previous = conservative.scan_sides(root, baseline, package, helper, modes, config)
+    selection = conservative.Selection(package)
+    conservative.match_functions(previous, current, selection)
+    conservative.guard_production_modes(previous, current, modes, selection)
+    force = declarations(current) != declarations(previous) or test_contracts(current) != test_contracts(previous)
+    rows = current.functions() if force else list(selection.rows.values())
+    record_legacy_debt(package, current.functions(), rows)
     if force and not rows:
         raise ValueError('Critical declaration/test change needs explicit consumer coverage: ' + package)
     return rows
@@ -102,6 +82,7 @@ def function_rows(units_by_file):
 
 def targets(root, base, config):
     LEGACY_DEBT.clear()
+    conservative.reset_selection()
     mode = selector_mode()
     selected, changes = selected_packages(root, base, config, mode)
     if not selected:
@@ -112,24 +93,19 @@ def targets(root, base, config):
 def selected_packages(root, base, config, mode):
     """Resolve changed critical packages through the configured selector."""
     if mode == CONSERVATIVE:
-        import critical_conservative
-        selected = critical_conservative.packages(root, base, config['critical_paths'])
+        selected = conservative.packages(root, base, config['critical_paths'])
         return selected, source.changes(root, base)
     return packages(root, base, config['critical_paths']), None
 
 
 def select_targets(root, base, config, mode, selected, changes):
     if mode == CONSERVATIVE:
-        import critical_conservative
-        critical_conservative.reset_selection()
-    if mode == CONSERVATIVE:
         # One absolute unit budget per selected package starts BEFORE the
         # shared baseline archive, so selection startup is charged; the
         # same deadline covers current/baseline scans, coverage
         # verification and, after banking, the package's unit phase.
         for package in selected:
-            critical_conservative.shared_deadline(
-                package, critical_conservative.unit_budget(config))
+            conservative.shared_deadline(package, conservative.unit_budget(config))
     result = {}
     with tempfile.TemporaryDirectory(prefix='yabanin-critical-base-') as tmp:
         baseline = Path(tmp)
@@ -137,29 +113,27 @@ def select_targets(root, base, config, mode, selected, changes):
         if mode == CONSERVATIVE:
             # Charge the one shared archive to every selected package, then
             # bank each remainder while another package's selector work runs.
-            critical_conservative.pause_started_unit_budgets()
+            conservative.pause_started_unit_budgets()
         for package in selected:
             rows = select_package(root, baseline, package, config, mode, changes)
             if rows:
                 result[package] = rows
     if mode == CONSERVATIVE:
-        critical_conservative.widen_cross_package(root, config, policy.HERE / 'units.go',
-                                                  result)
+        conservative.widen_cross_package(root, config, policy.HERE / 'units.go', result)
         refresh_legacy_debt(result)
-        critical_conservative.verify_lost_baseline(root, base, config)
+        conservative.verify_lost_baseline(root, base, config)
         # Bank every started package's remainder — no-rewrite packages and
         # cross-package consumers included — so no deadline keeps running
         # through other packages' execution; each package resumes its own
         # remainder in its unit phase instead of a fresh budget.
-        critical_conservative.pause_started_unit_budgets()
+        conservative.pause_started_unit_budgets()
     return result
 
 
 def refresh_legacy_debt(selected):
     """Exclude every function widened into enforcement from the debt report."""
-    import critical_conservative
     for package, rows in selected.items():
-        current = critical_conservative.RUNS[package][1]
+        current = conservative.RUNS[package][1]
         if current is not None:
             record_legacy_debt(package, current.functions(), rows)
 
@@ -168,19 +142,16 @@ def select_package(root, baseline, package, config, mode, changes):
     """Select one package while preserving its shared verification budget."""
     if not package_files(root, package):
         return []
-    if mode != CONSERVATIVE:
-        return changed_functions(root, baseline, package,
-                                 policy.HERE / 'units.go')
-    import critical_conservative
-    critical_conservative.resume_unit_deadline(
-        package, critical_conservative.unit_budget(config))
+    conservative.resume_unit_deadline(package, conservative.unit_budget(config))
     try:
-        rows = critical_conservative.changed_functions(
+        if mode == LEGACY:
+            return changed_functions(root, baseline, package, policy.HERE / 'units.go', config)
+        rows = conservative.changed_functions(
             root, baseline, package, policy.HERE / 'units.go',
             changes, config.get('build_tags'), config)
-        current = critical_conservative.RUNS[package][1]
+        current = conservative.RUNS[package][1]
         if current is not None:
             record_legacy_debt(package, current.functions(), rows)
         return rows
     finally:
-        critical_conservative.pause_unit_budget(package)
+        conservative.pause_unit_budget(package)
