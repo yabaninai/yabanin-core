@@ -1713,7 +1713,7 @@ def module_name(go_mod):
     return match.group(1) if match else None
 
 
-REPORT_KEYS = ('name', 'recv', 'start', 'end', 'hash', 'kind')
+REPORT_KEYS = ('name', 'recv', 'start', 'end', 'hash', 'kind', 'empty_body')
 
 
 def selection_result(selection, current, package):

@@ -129,6 +129,7 @@ versioned in `critical.json` (schema 2):
   build mode (detected via `go test -list=^Fuzz`). Where targets exist, the
   strict requirement is unchanged: seed inputs must cover every statement
   block of the selected functions and actual fuzz executions must complete.
+  An empty function body must still have an executed entry counter.
   A failed seed replay coverage check retains every uncovered block and any
   function with no profile rows in that mode's `fuzz-seed-gaps.json`.
   A package without fuzz targets in a mode reports

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,27 @@ func assertBatchAdmissionDenied(t *testing.T, rec *httptest.ResponseRecorder, st
 	require.Empty(t, org)
 	require.Equal(t, status, rec.Code)
 	require.JSONEq(t, body, rec.Body.String())
+}
+
+func FuzzBatchLineRecorder(f *testing.F) {
+	f.Add([]byte(`{"ok":true}`), false)
+	f.Add([]byte{}, true)
+	f.Fuzz(func(t *testing.T, payload []byte, explicitStatus bool) {
+		rec := newBatchLineRecorder()
+		rec.Header().Set("X-Test", "batch-line")
+		wantStatus := http.StatusOK
+		if explicitStatus {
+			wantStatus = http.StatusBadRequest
+			rec.WriteHeader(wantStatus)
+		}
+		n, err := rec.Write(payload)
+		require.NoError(t, err)
+		require.Equal(t, len(payload), n)
+		rec.Flush()
+		require.Equal(t, wantStatus, rec.code)
+		require.Equal(t, "batch-line", rec.Header().Get("X-Test"))
+		require.True(t, bytes.Equal(payload, rec.body.Bytes()), "Flush changed the recorded response body")
+	})
 }
 
 func FuzzBatchObjectResponse(f *testing.F) {

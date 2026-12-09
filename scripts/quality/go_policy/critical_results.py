@@ -140,12 +140,17 @@ def seed_coverage_error(failure):
 
 
 def seed_coverage_report(path, functions):
-    """Report functions with no statement blocks or an unexecuted block."""
+    """Require every statement block, or the entry counter of an empty body."""
     blocks = ProfileIndex(coverage_blocks(path, statements_only=True))
-    failing = []
+    failing, all_blocks = [], None
     for fn in functions:
-        in_range = [(count, spec) for _, line, count, spec in blocks.matched_rows(fn['file'])
-                    if fn['start'] <= line <= fn['end']]
+        in_range = seed_blocks_in_span(blocks, fn)
+        if not in_range and fn.get('empty_body'):
+            # Go instruments empty bodies with zero statements. They still
+            # need a witnessed entry; a missing row or an unhit entry fails.
+            if all_blocks is None:
+                all_blocks = ProfileIndex(coverage_blocks(path))
+            in_range = seed_blocks_in_span(all_blocks, fn)
         uncovered = sorted(spec for count, spec in in_range if count == 0)
         if not in_range or uncovered:
             entry = {'file': fn['file'], 'function': fn['name'],
@@ -154,6 +159,11 @@ def seed_coverage_report(path, functions):
                 entry['profile_rows'] = 0
             failing.append(entry)
     return failing
+
+
+def seed_blocks_in_span(profile, fn):
+    return [(count, spec) for _, line, count, spec in profile.matched_rows(fn['file'])
+            if fn['start'] <= line <= fn['end']]
 
 
 def fuzz_executions(log):

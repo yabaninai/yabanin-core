@@ -448,6 +448,22 @@ class SeedBlockOverrideControls(unittest.TestCase):
             self.assertEqual(failing[0]['uncovered_blocks'], 0)
             self.assertEqual(failing[0]['profile_rows'], 0)
 
+    def test_empty_body_requires_executed_zero_statement_counter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cover.out'
+            empty = dict(TARGET, empty_body=True)
+            row = 'mode: set\nexample.test/pkg/auth/check.go:12.1,12.1 0 '
+            path.write_text(row + '0\n')
+            self.assertEqual(results.seed_coverage_report(path, [empty]), [
+                {'file': TARGET['file'], 'function': TARGET['name'],
+                 'uncovered_blocks': 1, 'blocks': ['12.1,12.1']},
+            ])
+            path.write_text(row + '1\n')
+            results.seed_coverage(path, [empty])
+            self.assertEqual(results.seed_coverage_report(path, [TARGET])[0]['profile_rows'], 0)
+            path.write_text('mode: set\n')
+            self.assertEqual(results.seed_coverage_report(path, [empty])[0]['profile_rows'], 0)
+
     def test_binding_absent_or_mismatched_fails_closed(self):
         from unittest import mock
         with mock.patch.dict('os.environ', {}, clear=True):
