@@ -1,0 +1,179 @@
+package cli
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// FuzzNativeToolGateBuffered varies text independently of the tool declaration
+// and checks that the HTTP response either preserves that text or withholds the
+// entire reply. Malformed fixtures must not be returned as successful replies.
+func FuzzNativeToolGateBuffered(f *testing.F) {
+	cases := []struct {
+		content    string
+		member     string
+		byteStable bool
+	}{
+		{content: `"content":[%s,{"type":"tool_use","id":"denied-id","name":"fixture-denied","input":{}}]`},
+		{content: `"content":[%s,{"type":"tool_use","id":"nameless-id"}]`},
+		{content: `"content":[%s,{"type":"tool_use","id":"args-id","name":"fixture-guarded","input":{"value":"private-marker"}}]`},
+		{content: `"Content":[%s]`, member: "content"},
+		{content: `"content":[%s],"Content":[]`, member: "message envelope"},
+		{content: `"content":%s`, member: "content"},
+		{content: `"content":[%s,{"type":"tool_use","name":42}]`, member: "content block"},
+		{content: `"content":[%s,{"type":"tool_use","name":"fixture-denied","NAME":"other"}]`, member: "content block"},
+		{content: `"content":[%s,`, member: "message envelope"},
+		{content: `"content":[%s]`, byteStable: true},
+		{content: `"content":[%s,{"type":"tool_use","id":"allowed-id","name":"fixture-allowed"}]`, byteStable: true},
+	}
+	for i := range cases {
+		f.Add(uint8(i), "some text")
+	}
+	f.Fuzz(func(t *testing.T, scenario uint8, text string) {
+		text = strings.ToValidUTF8(text[:min(len(text), 256)], "\uFFFD")
+		block, err := json.Marshal(map[string]string{"type": "text", "text": text})
+		require.NoError(t, err)
+		fixture := cases[int(scenario)%len(cases)]
+		reply := `{"id":"msg_fixture","type":"message","stop_reason":"tool_use",` + strings.Replace(fixture.content, "%s", string(block), 1) + `}`
+		rec, _ := ccPostNativeJSON(t, reply, denyTool("fixture-denied"), sseArgsDenyRow("fixture-guarded", "private-marker"))
+		if fixture.member != "" {
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+			require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+			require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"upstream response undecodable (`+fixture.member+`)"}}`, rec.Body.String())
+			return
+		}
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		if fixture.byteStable {
+			require.Equal(t, reply, rec.Body.String(), "a reply with no removals must preserve its finish and bytes")
+			return
+		}
+		require.JSONEq(t, `{"id":"msg_fixture","type":"message","stop_reason":"end_turn","content":[`+string(block)+`]}`, rec.Body.String())
+	})
+}
+
+// FuzzNativeToolGateStream exercises policy decisions and exact index/finish
+// repair on the SSE wire. The generated text is in a separate visible block
+// that must survive all policy outcomes unchanged.
+func FuzzNativeToolGateStream(f *testing.F) {
+	const modes = 4
+	for i := range uint8(modes) {
+		f.Add(i, "visible")
+	}
+	f.Fuzz(func(t *testing.T, mode uint8, text string) {
+		textJSON, err := json.Marshal(text[:min(len(text), 256)])
+		require.NoError(t, err)
+		mode %= modes
+		input, want := fuzzNativeToolStream(mode, string(textJSON))
+		gate, _ := ccGateWithLog(input, denyTool("fixture-denied"), sseArgsDenyRow("fixture-guarded", "private-marker"))
+		got, err := io.ReadAll(gate)
+		require.NoError(t, err)
+		if mode == 2 {
+			require.Equal(t, want, string(got), "allowed stream must be byte-identical")
+			return
+		}
+		assertNativeToolStreamFrames(t, want, string(got))
+	})
+}
+
+func assertNativeToolStreamFrames(t *testing.T, want, got string) {
+	t.Helper()
+	wantFrames := strings.Split(want, "\n\n")
+	gotFrames := strings.Split(got, "\n\n")
+	require.Len(t, gotFrames, len(wantFrames))
+	for i, wantFrame := range wantFrames {
+		if wantFrame == "" {
+			require.Empty(t, gotFrames[i])
+			continue
+		}
+		wantEvent, wantData, _ := strings.Cut(wantFrame, "\ndata: ")
+		gotEvent, gotData, found := strings.Cut(gotFrames[i], "\ndata: ")
+		require.True(t, found, "frame %d must have data", i)
+		require.Equal(t, wantEvent, gotEvent, "frame %d event", i)
+		require.JSONEq(t, wantData, gotData, "frame %d payload", i)
+	}
+}
+
+func fuzzNativeToolStream(mode uint8, textJSON string) (input, want string) {
+	const textStart = `,"content_block":{"type":"text","text":`
+	const textFinish = `}}`
+	visible := func(index string) string {
+		return ccFrame("content_block_start", `{"type":"content_block_start","index":`+index+textStart+textJSON+textFinish) +
+			ccFrame("content_block_stop", `{"type":"content_block_stop","index":`+index+`}`)
+	}
+	tool := "fixture-denied"
+	if mode == 1 || mode == 2 {
+		tool = "fixture-guarded"
+	}
+	start := ccToolStart(0, tool, "toolu_fixture", "{}")
+	if mode == 3 {
+		start = ccFrame("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_fixture"}}`)
+	}
+	value := "private-marker"
+	if mode == 2 {
+		value = "allowed-value"
+	}
+	delta := ccFrame("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"value\":\"`+value+`\"}"}}`)
+	input = ccMsgStartFrame + start + delta + ccToolStop(0) + visible("1") + ccDeltaFrame + ccStopFrame
+	if mode == 2 {
+		return input, input
+	}
+	finish := ccFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`)
+	return input, ccMsgStartFrame + visible("0") + finish + ccStopFrame
+}
+
+func FuzzNativeToolGateRemarshalFailure(f *testing.F) {
+	f.Add("visible")
+	f.Fuzz(func(t *testing.T, text string) {
+		ccFailNativeRemarshal(t)
+		terminal, _ := ccCaptureNativeLedger(t)
+		block, err := json.Marshal(map[string]string{"type": "text", "text": text[:min(len(text), 256)]})
+		require.NoError(t, err)
+		reply := ccToolUseReply(string(block) + `,{"type":"tool_use","id":"denied-id","name":"fixture-denied","input":{}}`)
+		rec, logs := ccPostNativeJSON(t, reply, denyTool("fixture-denied"))
+		ccAssertNativeWithheld(t, rec, terminal(), "fixture-denied", "denied-id")
+		ccAssertRemarshalFailureLogged(t, logs, "fixture-denied")
+	})
+}
+
+// FuzzNativeToolGateCutStream permits a complete allowed run, even if EOF
+// arrived before the separator on its stop frame. A cut without that stop
+// must not release either the declaration or its arguments.
+func FuzzNativeToolGateCutStream(f *testing.F) {
+	f.Add(uint8(0), "fixture")
+	f.Add(uint8(1), "fixture")
+	f.Add(uint8(2), "fixture")
+	f.Fuzz(func(t *testing.T, cut uint8, value string) {
+		value = value[:min(len(value), 256)]
+		args, err := json.Marshal(map[string]string{"value": value})
+		require.NoError(t, err)
+		delta, err := json.Marshal(map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]string{"type": "input_json_delta", "partial_json": string(args)},
+		})
+		require.NoError(t, err)
+		const head = ": heartbeat\n" // SSE keepalive must pass through independently of the hold.
+		run := ccToolStart(0, "fixture-allowed", "toolu_cut", "{}") + ccFrame("content_block_delta", string(delta))
+		stop := ccToolStop(0)
+		input, want := nativeCutStreamFixture(cut, head, run, stop)
+		gate, _ := ccGateWithLog(input, denyTool("fixture-denied"))
+		got, err := io.ReadAll(gate)
+		require.NoError(t, err)
+		require.Equal(t, want, string(got))
+	})
+}
+
+func nativeCutStreamFixture(cut uint8, head, run, stop string) (input, want string) {
+	switch cut % 3 {
+	case 0:
+		return head + run, head
+	case 1:
+		return head + run + strings.TrimSuffix(stop, "\n"), head + run + strings.TrimSuffix(stop, "\n") + "\r\n"
+	default:
+		return head + run + strings.SplitN(stop, "\n", 2)[0], head
+	}
+}
