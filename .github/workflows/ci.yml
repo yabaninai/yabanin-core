@@ -352,6 +352,15 @@ jobs:
           python3 -m pip install --disable-pip-version-check -e "sdks/python[test]"
           make install-analysis-tools install-critical-tools security-tools-install security-db-update
 
+      - name: Provision the pinned Claude Code compatibility client
+        run: |
+          claude_dir="$(mktemp -d "${RUNNER_TEMP}/claude-code.XXXXXXXX")"
+          npm install --prefix "$claude_dir" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund \
+            @anthropic-ai/claude-code-linux-x64@2.1.331
+          claude_bin="$claude_dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          printf '%s  %s\n' '4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1' "$claude_bin" | sha256sum --check --strict
+          printf 'YB_CLAUDE_BIN=%s\n' "$claude_bin" >> "$GITHUB_ENV"
+
       # NEXT-14: QUALITY_JOBS=2 overlaps one light gate with the serialized
       # heavy Go lane on the 2-vCPU hosted runner; heavy and Docker gates stay
       # exclusive by scheduler design, so 2 cannot oversubscribe the toolchain
