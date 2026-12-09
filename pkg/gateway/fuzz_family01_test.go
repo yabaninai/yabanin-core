@@ -79,6 +79,7 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/adminauth"
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/pkg/auth"
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/config"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
@@ -116,6 +117,7 @@ var fam01Registry = map[byte]func(*testing.T){
 	17: fam01Hop04,
 	18: fam01NativeDecisionEdges,
 	19: fam01PolicyMergeEdges,
+	20: fam01UnresolvedCredential,
 }
 
 func FuzzGatewayFamily01(f *testing.F) {
@@ -126,6 +128,7 @@ func FuzzGatewayFamily01(f *testing.F) {
 	f.Add([]byte("custard-model-42\n"))
 	f.Add([]byte{18})
 	f.Add([]byte{19})
+	f.Add([]byte{20})
 	f.Fuzz(func(t *testing.T, seed []byte) {
 		if len(seed) == 1 {
 			if run, ok := fam01Registry[seed[0]]; ok {
@@ -135,6 +138,17 @@ func FuzzGatewayFamily01(f *testing.F) {
 		}
 		fam01Generated(t, seed)
 	})
+}
+
+func fam01UnresolvedCredential(t *testing.T) {
+	t.Helper()
+	// Whitespace reaches the resolver but produces neither an identity nor an error.
+	mw := NewAuthMiddleware(newGatewayConfig("header", "", ""), auth.NewResolver(nil, nil, 0, nil))
+	capture, rec := authcReq(t, mw, func(req *http.Request) {
+		req.Header.Set("Authorization", "Bearer \t")
+		authcSpoof(req)
+	})
+	authcAssertDeny(t, "unresolved credential", capture, rec, http.StatusUnauthorized, "invalid API key")
 }
 
 func fam01PolicyMergeEdges(t *testing.T) {

@@ -48,7 +48,8 @@ test('entries render through the Astra DataTable with an explicit empty answer',
 })
 
 test('App wires the route as anySession (server gate = any admin session)', () => {
-  assert.ok(appSource.includes("page === 'rates' && <RatesPage />"), 'route must render')
-  assert.ok(appSource.includes("access: { anySession: true }"), 'nav visibility must not be root-only — the server allows any admin session')
+  assert.match(appSource, /const pageComponents = \{[^}]*\brates:\s*RatesPage\b/, 'the rates route must map to RatesPage')
+  assert.match(appSource, /const CurrentPage = pageComponents\[page\][\s\S]*<CurrentPage\s*\/>/, 'App must render the registered component')
+  assert.match(appSource, /id: 'rates',[^\n]*access: \{ anySession: true \}/, 'the rates nav item must allow any admin session')
   assert.ok(appSource.includes('anySession?: boolean'), 'NavAccess documents the anySession gate')
 })
