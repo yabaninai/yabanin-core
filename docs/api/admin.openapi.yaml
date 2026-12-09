@@ -1672,7 +1672,7 @@ paths:
                 ignore unrelated field values after decoding. JSON null for a
                 field decodes to its zero value. Unknown fields are ignored.
               properties:
-                action: { type: string, nullable: true, description: Omitted, null or empty defaults to issue }
+                action: { type: string, nullable: true, description: "Omitted, null or empty defaults to issue" }
                 payload_grant: { type: string, nullable: true }
                 org_id: { type: string, nullable: true }
                 request_id: { type: string, nullable: true }

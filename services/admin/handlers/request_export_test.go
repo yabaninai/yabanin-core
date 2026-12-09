@@ -77,6 +77,11 @@ func (s *exportRetentionStore) GetRequestDetailRow(ctx context.Context, orgID st
 	return s.mockStore.GetRequestDetailRow(ctx, orgID, rowKey)
 }
 
+func (s *exportRetentionStore) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
+	s.access, _ = adminstore.RequestPayloadAccessFromContext(ctx)
+	return s.mockStore.GetRequestDetailOriginalsRow(ctx, orgID, rowKey)
+}
+
 // GetRequestDetailRowInCorrelation mirrors GetRequestDetail for the
 // inspector's correlation-scoped row-key read.
 func (s *exportRetentionStore) GetRequestDetailRowInCorrelation(ctx context.Context, orgID, requestID string, rowKey int64) (*adminstore.RequestDetail, error) {

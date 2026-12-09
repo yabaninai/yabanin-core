@@ -566,7 +566,7 @@ func (g *nativeToolGateReader) nextFrame() ([]byte, error) {
 				// The separator line itself is not buffered (see
 				// SSEFrameBuffer.Add): compose it verbatim so LF, CRLF
 				// and CR upstreams all stay byte-identical.
-				return append(g.frames.Take(), line...), nil
+				return closeNativeRecord(g.frames.Take(), line), nil
 			}
 			continue
 		}

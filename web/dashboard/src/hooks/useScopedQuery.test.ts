@@ -21,7 +21,7 @@ before(async () => {
   mkdirSync(cacheDir, { recursive: true })
   const esbuild = await import('esbuild')
   await esbuild.build({
-    entryPoints: [join(here, 'useScopedQuery.harness.tsx')],
+    entryPoints: [join(here, '../../test-fixtures/useScopedQuery.harness.tsx')],
     bundle: true,
     format: 'iife',
     outfile: join(cacheDir, 'harness.js'),

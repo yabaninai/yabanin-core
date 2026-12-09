@@ -38,7 +38,7 @@ package cli
 //     synthesized content_block_stop for the OPEN tool block plus the
 //     terminal error, never a message_stop; partial usage bills once; one
 //     upstream dispatch. With the tool gate active the held allowed run is
-//     released on cancel and its frames still deliver.
+//     discarded on cancel; no unchecked tool arguments reach the client.
 
 import (
 	"encoding/json"
@@ -581,7 +581,7 @@ func TestMessagesNative_FaultIdleTimeoutOpenTool(t *testing.T) {
 		pfAssertLedgerRows(t, snapshot(), []pfLedgerRow{{typ: "request.completed", in: 4, out: 0}})
 	})
 
-	t.Run("held allowed run released on cancel", func(t *testing.T) {
+	t.Run("incomplete held run discarded on cancel", func(t *testing.T) {
 		up := &ccUpstream{}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
@@ -606,8 +606,9 @@ func TestMessagesNative_FaultIdleTimeoutOpenTool(t *testing.T) {
 		if took := time.Since(start); took > 2*time.Second {
 			t.Fatalf("the watchdog must cut the stalled upstream quickly (took %v):\n%s", took, body)
 		}
-		if body != pfHeldCalcPrefix+pfSynthStop0+pfSynthErr {
-			t.Fatalf("the cancel-released run must deliver before the synthesized close, never a message_stop:\n%q", body)
+		startFrame, _, _ := strings.Cut(pfHeldCalcPrefix, "event: content_block_start")
+		if body != startFrame+pfSynthErr {
+			t.Fatalf("an interrupted held run must not deliver any tool frames:\n%q", body)
 		}
 		if len(up.bodiesSnapshot()) != 1 {
 			t.Fatalf("upstream saw %d requests, want exactly 1", len(up.bodiesSnapshot()))

@@ -617,8 +617,17 @@ func (rl *anthStreamRelay) deliverLine(line []byte) bool {
 	}
 	// Blank separator: the frame is complete — dispatch it whole,
 	// verbatim, separator included.
-	rl.writeFrame(append(rl.frames.Take(), line...))
+	rl.writeFrame(closeNativeRecord(rl.frames.Take(), line))
 	return rl.lifecycle.terminal()
+}
+
+// A comment forwarded ahead of a held frame can bring its lone CR next to a
+// separator LF. Together they terminate just the line, not the record.
+func closeNativeRecord(frame, separator []byte) []byte {
+	if len(frame) > 0 && frame[len(frame)-1] == '\r' && len(separator) == 1 && separator[0] == '\n' {
+		frame = append(frame, '\n')
+	}
+	return append(frame, separator...)
 }
 
 // settle applies the drain's end: the parser's pending event (a blob

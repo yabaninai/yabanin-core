@@ -450,8 +450,7 @@ func (f *SSEFrameBuffer) Salvageable() bool {
 		if len(content) == 0 || content[0] == ':' {
 			continue
 		}
-		if payload, ok := bytes.CutPrefix(content, []byte("data:")); ok {
-			payload = bytes.TrimPrefix(payload, []byte(" "))
+		if name, payload := SSEField(content); bytes.Equal(name, []byte("data")) {
 			if hasData {
 				data = append(data, '\n')
 			}

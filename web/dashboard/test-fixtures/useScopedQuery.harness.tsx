@@ -5,8 +5,8 @@
 
 import { createElement, useCallback } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { useScopedQuery } from './useScopedQuery.ts'
-import { fetchJSON } from '../api/http.ts'
+import { useScopedQuery } from '../src/hooks/useScopedQuery.ts'
+import { fetchJSON } from '../src/api/http.ts'
 
 type Load = (opts?: { refresh?: boolean }) => void
 type Call = { url: string; method: string }
