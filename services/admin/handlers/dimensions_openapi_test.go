@@ -50,7 +50,13 @@ func expectOperationTextIntact(t *testing.T, key string, opNode *yaml.Node) {
 	}
 	if responses := specChildNode(opNode, "responses"); responses != nil {
 		for i := 0; i+1 < len(responses.Content); i += 2 {
-			expectSpecObject(t, key+" "+responses.Content[i].Value, responses.Content[i+1], map[string]bool{"description": true})
+			status := responses.Content[i].Value
+			allowed := map[string]bool{"description": true}
+			if key == "POST /api/admin/dimensions/import/csv" {
+				// TestDimensionalCSVOpenAPIContract checks these JSON bodies against the wire schema.
+				allowed["content"] = status == "200" || status == "400" || status == "409"
+			}
+			expectSpecObject(t, key+" "+status, responses.Content[i+1], allowed)
 		}
 	}
 }
