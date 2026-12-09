@@ -177,7 +177,7 @@ func TestDimensionalCSVImportWireBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &dimensionalCSVHTTPStore{}
-			req := dimensionalCSVHTTPRequest(org, tc.body)
+			req := dimensionalCSVHTTPRequest(t.Context(), org, tc.body)
 			req = req.WithContext(WithOrgRole(req.Context(), org, adminstore.RoleOrgAdmin))
 			w := httptest.NewRecorder()
 			New(store, "session", "", nil).DimensionalCSVImport()(w, req)

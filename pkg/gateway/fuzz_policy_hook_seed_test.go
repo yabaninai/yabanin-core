@@ -112,7 +112,9 @@ func replayWarmJudgeRefusal(t *testing.T) {
 	warmBody, warmEvent, warmOK := gw.policyPreUpstream(warmW, warmR, "chat", "m", "openai", []byte(body))
 	require.True(t, warmOK)
 	require.Equal(t, http.StatusOK, warmW.Code)
-	require.Equal(t, body, string(warmBody))
+	if string(warmBody) != body {
+		t.Fatalf("warm hook changed request bytes: got %q, want %q", warmBody, body)
+	}
 	require.Empty(t, warmEvent)
 	require.EqualValues(t, 1, store.listCalls.Load())
 	w, r := policyRequest(body)
@@ -121,7 +123,9 @@ func replayWarmJudgeRefusal(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Equal(t, "judge_reentry_unsupported", hookReplayErrorCode(t, w.Body.String()))
-	require.Equal(t, body, string(got))
+	if string(got) != body {
+		t.Fatalf("judge refusal changed request bytes: got %q, want %q", got, body)
+	}
 	require.Empty(t, event)
 	require.EqualValues(t, 1, store.listCalls.Load())
 	require.Empty(t, events())
@@ -172,7 +176,9 @@ func replayRouteHint(t *testing.T) {
 	got, event, ok := gw.policyPreUpstream(w, r, "chat", "m", "openai", []byte(body))
 	require.True(t, ok, w.Body.String())
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, body, string(got))
+	if string(got) != body {
+		t.Fatalf("route hint changed request bytes: got %q, want %q", got, body)
+	}
 	require.Equal(t, "anthropic", routehint.HintFrom(r.Context()))
 	require.EqualValues(t, 1, store.listCalls.Load())
 	decisions := parseDecisions(t, event)

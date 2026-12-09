@@ -37,7 +37,7 @@ func TestDimensionalCSVImportMapsAndStoresOnlyAfterAuthorizedValidation(t *testi
 	const orgID = "550e8400-e29b-41d4-a716-446655440000"
 	store := &dimensionalCSVHTTPStore{}
 	h := New(store, "session", "", nil)
-	req := dimensionalCSVHTTPRequest(orgID, dimensionalCSVHTTPFixture)
+	req := dimensionalCSVHTTPRequest(t.Context(), orgID, dimensionalCSVHTTPFixture)
 	req = req.WithContext(WithOrgRole(req.Context(), orgID, adminstore.RoleOrgAdmin))
 	w := httptest.NewRecorder()
 	h.DimensionalCSVImport()(w, req)
@@ -98,7 +98,7 @@ func TestDimensionalCSVImportRejectsBeforeStoreAndBoundsFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &dimensionalCSVHTTPStore{}
 			h := New(store, "session", "", nil)
-			req := dimensionalCSVHTTPRequestWithQuery(orgID, tc.query, tc.body)
+			req := dimensionalCSVHTTPRequestWithQuery(t.Context(), orgID, tc.query, tc.body)
 			if tc.name != "wrong content type" {
 				req = req.WithContext(WithOrgRole(req.Context(), orgID, tc.role))
 			} else {
@@ -124,7 +124,7 @@ func TestDimensionalCSVImportRejectsDuplicateOrgIDBeforeReadingBody(t *testing.T
 		t.Run(query, func(t *testing.T) {
 			store := &dimensionalCSVHTTPStore{}
 			h := New(store, "session", "", nil)
-			req := httptest.NewRequest(http.MethodPost, "/api/admin/dimensions/import/csv?"+query+"&tenant_id=tenant-selected", strings.NewReader(dimensionalCSVHTTPFixture))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/admin/dimensions/import/csv?"+query+"&tenant_id=tenant-selected", strings.NewReader(dimensionalCSVHTTPFixture))
 			req.Header.Set("Content-Type", "text/csv; charset=utf-8")
 			body := &countingCSVBody{Reader: strings.NewReader(dimensionalCSVHTTPFixture)}
 			req.Body = body
@@ -164,7 +164,7 @@ func TestDimensionalCSVImportMapsTypedConflictAndHidesStoreCause(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &dimensionalCSVHTTPStore{err: tc.err}
 			h := New(store, "session", "", nil)
-			req := dimensionalCSVHTTPRequest(orgID, dimensionalCSVHTTPFixture)
+			req := dimensionalCSVHTTPRequest(t.Context(), orgID, dimensionalCSVHTTPFixture)
 			req = req.WithContext(WithOrgRole(req.Context(), orgID, adminstore.RoleOrgAdmin))
 			w := httptest.NewRecorder()
 			h.DimensionalCSVImport()(w, req)
@@ -196,7 +196,7 @@ func TestDimensionalCSVImportReturnsOnlyBoundedInputRowMetadata(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &dimensionalCSVHTTPStore{err: tc.err}
 			h := New(store, "session", "", nil)
-			req := dimensionalCSVHTTPRequest(orgID, tc.body)
+			req := dimensionalCSVHTTPRequest(t.Context(), orgID, tc.body)
 			req = req.WithContext(WithOrgRole(req.Context(), orgID, adminstore.RoleOrgAdmin))
 			w := httptest.NewRecorder()
 			h.DimensionalCSVImport()(w, req)
@@ -210,12 +210,12 @@ func TestDimensionalCSVImportReturnsOnlyBoundedInputRowMetadata(t *testing.T) {
 	}
 }
 
-func dimensionalCSVHTTPRequest(orgID, body string) *http.Request {
-	return dimensionalCSVHTTPRequestWithQuery(orgID, "tenant_id=tenant-selected", body)
+func dimensionalCSVHTTPRequest(ctx context.Context, orgID, body string) *http.Request {
+	return dimensionalCSVHTTPRequestWithQuery(ctx, orgID, "tenant_id=tenant-selected", body)
 }
 
-func dimensionalCSVHTTPRequestWithQuery(orgID, query, body string) *http.Request {
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/dimensions/import/csv?org_id="+orgID+"&"+query, strings.NewReader(body))
+func dimensionalCSVHTTPRequestWithQuery(ctx context.Context, orgID, query, body string) *http.Request {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/admin/dimensions/import/csv?org_id="+orgID+"&"+query, strings.NewReader(body))
 	req.Header.Set("Content-Type", "text/csv; charset=utf-8")
 	return req
 }

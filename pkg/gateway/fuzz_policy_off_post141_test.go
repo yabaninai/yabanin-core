@@ -19,7 +19,9 @@ func FuzzPolicyDisabledPassThrough(f *testing.F) {
 		w, r := policyRequest(body)
 		got, decisions, ok := testHookGateway(runtime).policyPreUpstream(w, r, "chat", "m", "openai", []byte(body))
 		require.True(t, ok)
-		require.Equal(t, body, string(got))
+		if string(got) != body {
+			t.Fatalf("disabled hook changed request bytes: got %q, want %q", got, body)
+		}
 		require.Empty(t, decisions)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Empty(t, w.Body.String())
