@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/reireirei/yabanin/pkg/batchstore"
 	"github.com/stretchr/testify/require"
@@ -46,4 +48,71 @@ func assertBatchAdmissionDenied(t *testing.T, rec *httptest.ResponseRecorder, st
 	require.Empty(t, org)
 	require.Equal(t, status, rec.Code)
 	require.JSONEq(t, body, rec.Body.String())
+}
+
+func FuzzBatchObjectResponse(f *testing.F) {
+	f.Add("", false)
+	f.Add(`{"owner":"test"}`, true)
+	f.Add("null", false)
+	f.Add(`{"incomplete":`, true)
+	f.Fuzz(func(t *testing.T, metadata string, completed bool) {
+		batch := batchResponseFixture(metadata, completed)
+		rec := httptest.NewRecorder()
+		writeBatchObject(rec, &batch)
+
+		if metadata != "" && !json.Valid([]byte(metadata)) {
+			require.Equal(t, http.StatusInternalServerError, rec.Code)
+			require.JSONEq(t, `{"error":{"type":"api_error","message":"batch serialization failed"}}`, rec.Body.String())
+			return
+		}
+		assertBatchObjectResponse(t, rec, metadata, completed)
+	})
+}
+
+func batchResponseFixture(metadata string, completed bool) batchstore.Batch {
+	batch := batchstore.Batch{
+		ID: "batch-1", Endpoint: "/v1/chat/completions", Status: "finalizing",
+		InputFileID: "input-1", OutputFileID: "output-1", ErrorFileID: "error-1",
+		TotalCount: 5, CompletedCount: 2, FailedCount: 1, LastError: "upstream timeout",
+		CreatedAt: time.Unix(10, 0), ExpiresAt: time.Unix(40, 0),
+		Metadata: json.RawMessage(metadata),
+	}
+	if completed {
+		batch.Status = "completed"
+		batch.CompletedAt = time.Unix(30, 0)
+	}
+	return batch
+}
+
+func assertBatchObjectResponse(t *testing.T, rec *httptest.ResponseRecorder, metadata string, completed bool) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &fields))
+	if completed {
+		require.Equal(t, `"completed"`, string(fields["status"]))
+		require.Equal(t, "30", string(fields["completed_at"]))
+	} else {
+		require.Equal(t, `"finalizing"`, string(fields["status"]))
+		require.NotContains(t, fields, "completed_at")
+	}
+	if metadata == "" {
+		require.NotContains(t, fields, "metadata")
+	} else {
+		encoded, err := json.Marshal(json.RawMessage(metadata))
+		require.NoError(t, err)
+		require.Equal(t, encoded, []byte(fields["metadata"]))
+	}
+	delete(fields, "status")
+	delete(fields, "completed_at")
+	delete(fields, "metadata")
+	remaining, err := json.Marshal(fields)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"id":"batch-1", "object":"batch", "endpoint":"/v1/chat/completions",
+		"input_file_id":"input-1", "output_file_id":"output-1", "error_file_id":"error-1",
+		"created_at":10, "expires_at":40, "last_error":"upstream timeout",
+		"request_counts":{"total":5,"completed":2,"failed":1}
+	}`, string(remaining))
 }
