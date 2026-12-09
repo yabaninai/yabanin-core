@@ -48,8 +48,8 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 		return nil, fmt.Errorf("database not available")
 	}
 
-	whereClause := "org_id = $1 AND created_at BETWEEN $2 AND $3 AND COALESCE(ab_group, '') <> 'shadow'"
-	args := []interface{}{orgID, from, to}
+	whereClause := "org_id = $1 AND created_at >= $2 AND created_at < $3 AND COALESCE(ab_group, '') <> 'shadow'"
+	args := []interface{}{orgID, dbTimeGrid(from), dbTimeGrid(to)}
 	if provider != "" {
 		args = append(args, provider)
 		whereClause += fmt.Sprintf(" AND model_used IN (SELECT model_name FROM models_registry WHERE provider = $%d)", len(args))
@@ -76,10 +76,32 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 		avgCost = totalCost / float64(reqCount)
 	}
 
-	// A02: all-or-error — a partial cost report (missing by-model or by-day
-	// rows) would misstate the aggregates, so every Query/Scan/rows.Err below
-	// is propagated instead of swallowed.
-	// By-model breakdown
+	// A partial cost report (missing by-model or by-day rows) would misstate
+	// the aggregates, so the breakdown readers below propagate every
+	// Query/Scan/rows.Err instead of swallowing it.
+	byModel, err := s.costByModel(ctx, whereClause, args...)
+	if err != nil {
+		return nil, err
+	}
+	byDay, err := s.costByDay(ctx, whereClause, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	return &CostReport{
+		TotalCostUSD:       totalCost,
+		CounterfactualCost: counterfactual,
+		SavingsUSD:         savings,
+		SavingsPercent:     savingsPct,
+		RequestCount:       reqCount,
+		AvgCostPerRequest:  avgCost,
+		ByModel:            byModel,
+		ByDay:              byDay,
+		Pricing:            buildPricingMetadata(s.db, ctx, whereClause, reqCount, args...),
+	}, nil
+}
+
+func (s *Store) costByModel(ctx context.Context, whereClause string, args ...interface{}) ([]ModelCostBreakdown, error) {
 	var byModel []ModelCostBreakdown
 	rows, err := s.db.Query(ctx, `
 		SELECT model_used,
@@ -102,8 +124,12 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("cost analytics by-model rows: %w", err)
 	}
+	return byModel, nil
+}
 
-	// By-day breakdown
+// costByDay buckets by DATE(created_at): the calendar day in the database
+// session time zone, not in any organization's time zone.
+func (s *Store) costByDay(ctx context.Context, whereClause string, args ...interface{}) ([]DailyCost, error) {
 	var byDay []DailyCost
 	dayRows, err := s.db.Query(ctx, `
 		SELECT DATE(created_at),
@@ -127,18 +153,7 @@ func (s *Store) GetCostAnalytics(ctx context.Context, orgID string, from, to tim
 	if err := dayRows.Err(); err != nil {
 		return nil, fmt.Errorf("cost analytics by-day rows: %w", err)
 	}
-
-	return &CostReport{
-		TotalCostUSD:       totalCost,
-		CounterfactualCost: counterfactual,
-		SavingsUSD:         savings,
-		SavingsPercent:     savingsPct,
-		RequestCount:       reqCount,
-		AvgCostPerRequest:  avgCost,
-		ByModel:            byModel,
-		ByDay:              byDay,
-		Pricing:            buildPricingMetadata(s.db, ctx, whereClause, reqCount, args...),
-	}, nil
+	return byDay, nil
 }
 
 // buildPricingMetadata computes the as-of / completeness context (A01) shared
@@ -264,8 +279,8 @@ func (s *Store) GetGlobalCostStats(ctx context.Context, from, to time.Time) (*Co
 		return nil, fmt.Errorf("database not available")
 	}
 
-	whereClause := "created_at BETWEEN $1 AND $2 AND COALESCE(ab_group, '') <> 'shadow'"
-	args := []interface{}{from, to}
+	whereClause := "created_at >= $1 AND created_at < $2 AND COALESCE(ab_group, '') <> 'shadow'"
+	args := []interface{}{dbTimeGrid(from), dbTimeGrid(to)}
 
 	var totalCost, counterfactual float64
 	var reqCount int
@@ -287,53 +302,14 @@ func (s *Store) GetGlobalCostStats(ctx context.Context, from, to time.Time) (*Co
 		avgCost = totalCost / float64(reqCount)
 	}
 
-	// By-model breakdown (no org_id filter)
-	var byModel []ModelCostBreakdown
-	rows, err := s.db.Query(ctx, `
-		SELECT model_used,
-		       COALESCE(SUM(cost_in_usd), 0), COUNT(*),
-		       COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0)
-		FROM request_logs WHERE `+whereClause+`
-		GROUP BY model_used
-		ORDER BY SUM(cost_in_usd) DESC`, args...)
+	// Breakdowns over the same rows (no org_id filter).
+	byModel, err := s.costByModel(ctx, whereClause, args...)
 	if err != nil {
-		return nil, fmt.Errorf("cost analytics by-model query: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var m ModelCostBreakdown
-		if err := rows.Scan(&m.ModelName, &m.TotalCost, &m.RequestCount, &m.TokensIn, &m.TokensOut); err != nil {
-			return nil, fmt.Errorf("cost analytics by-model scan: %w", err)
-		}
-		byModel = append(byModel, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("cost analytics by-model rows: %w", err)
-	}
-
-	// By-day breakdown (no org_id filter)
-	var byDay []DailyCost
-	dayRows, err := s.db.Query(ctx, `
-		SELECT DATE(created_at),
-		       COALESCE(SUM(cost_in_usd), 0), COUNT(*)
-		FROM request_logs WHERE `+whereClause+`
-		GROUP BY DATE(created_at)
-		ORDER BY DATE(created_at)`, args...)
+	byDay, err := s.costByDay(ctx, whereClause, args...)
 	if err != nil {
-		return nil, fmt.Errorf("cost analytics by-day query: %w", err)
-	}
-	defer dayRows.Close()
-	for dayRows.Next() {
-		var d DailyCost
-		var date time.Time
-		if err := dayRows.Scan(&date, &d.TotalCost, &d.RequestCount); err != nil {
-			return nil, fmt.Errorf("cost analytics by-day scan: %w", err)
-		}
-		d.Date = date.Format("2006-01-02")
-		byDay = append(byDay, d)
-	}
-	if err := dayRows.Err(); err != nil {
-		return nil, fmt.Errorf("cost analytics by-day rows: %w", err)
+		return nil, err
 	}
 
 	return &CostReport{

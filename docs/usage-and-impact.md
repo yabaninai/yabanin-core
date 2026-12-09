@@ -12,6 +12,38 @@ RFC3339 `from` and `to` bounds. Organization members need `analytics.read`;
 root administrators can also view it. Viewing usage does not grant permission
 to change budgets, credit balances or organization settings.
 
+The window is half-open, `[from, to)`: a request or ledger settlement counts
+when its timestamp is at or after `from` and strictly before `to`. A row
+landing exactly on `to` belongs to the next window, never to both, so two
+adjacent windows sum to the unsplit result for each additive quantity that is
+a number in both windows: the request count, tokens, credits spent, recorded
+cost, what-if cost and estimated CO₂e grams (the last only while both reads
+see the same factors). The request count is always a number. An amount can
+be unknown in one window — CO₂e without a factor, cost without pricing
+coverage, tokens without recorded usage — and an unknown amount is never a
+number to add; each window carries its own coverage notices.
+
+The same convention applies to the cost report behind the dashboard
+(`GET /api/analytics/{org_id}/cost`, which takes `days`, up to 366, instead
+of explicit bounds), to its service-key mirror `GET /internal/analytics/cost`
+with the same limit, and to the calendar-month budget view. There the USD and
+CO₂e caps measure the single month the response advertises, while the credits
+floor is a current-balance comparison: the wallet balance carries no date, so
+a top-up or settlement from an earlier month still moves it. Only
+`GET /api/units/spend` rejects a window longer than 366 days or ending in
+the future with 400; other read endpoints that accept `from` and `to` keep
+their own validation.
+
+Timestamps are stored to the microsecond. A bound with finer precision is
+rounded up to the next microsecond before the comparison, so it never drops
+rows that lie strictly before it. RFC3339 allows more than nine fractional
+digits; such a bound is valid, its digits count for the 366-day and future
+checks, and the response's `window` shows it rounded up to the next
+nanosecond, the first instant a timestamp can hold at or above it, which
+selects the same rows. Replaying the echoed `window` therefore reads the same
+rows, except for a request whose UTC year falls outside 0000–9999: it is
+echoed in a form the endpoint does not accept back.
+
 ## What each quantity means
 
 | Quantity | Source and interpretation |

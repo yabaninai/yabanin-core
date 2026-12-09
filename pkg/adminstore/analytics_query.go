@@ -138,13 +138,13 @@ func ParseAnalyticsQuery(v url.Values, orgTZ string, now time.Time) (*AnalyticsQ
 	if orgID == "" {
 		return nil, aqErr("org_required", "org_id is required")
 	}
-	from, err := time.Parse(time.RFC3339, strings.TrimSpace(v.Get("from")))
+	from, err := parseAnalyticsTime(strings.TrimSpace(v.Get("from")))
 	if err != nil {
-		return nil, aqErr("invalid_range", "from must be RFC3339")
+		return nil, aqErr("invalid_range", "from must be RFC3339 with at most nanosecond precision")
 	}
-	to, err := time.Parse(time.RFC3339, strings.TrimSpace(v.Get("to")))
+	to, err := parseAnalyticsTime(strings.TrimSpace(v.Get("to")))
 	if err != nil {
-		return nil, aqErr("invalid_range", "to must be RFC3339")
+		return nil, aqErr("invalid_range", "to must be RFC3339 with at most nanosecond precision")
 	}
 	if !from.Before(to) {
 		return nil, aqErr("invalid_range", "from must be before to")
@@ -254,6 +254,22 @@ func ParseAnalyticsQuery(v url.Values, orgTZ string, now time.Time) (*AnalyticsQ
 		Granularity: gran, Filter: filter, FilterText: filterText, Top: top,
 		Compare: cmp == "previous", TZ: loc, Format: format, Now: now,
 	}, nil
+}
+
+// Sub-nanosecond instants cannot be represented for previous-period arithmetic.
+func parseAnalyticsTime(raw string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if dot := strings.IndexAny(raw, ".,"); dot >= 0 {
+		fraction := strings.TrimLeftFunc(raw[dot+1:], func(r rune) bool { return r >= '0' && r <= '9' })
+		digits := raw[dot+1 : len(raw)-len(fraction)]
+		if len(digits) > 9 && strings.Trim(digits[9:], "0") != "" {
+			return time.Time{}, fmt.Errorf("timestamp precision exceeds nanoseconds")
+		}
+	}
+	return t, nil
 }
 
 func splitCSV(s string) []string {
@@ -441,16 +457,14 @@ func (s *Store) RunAnalyticsQuery(ctx context.Context, q *AnalyticsQuery) (*Anal
 	if q.Compare {
 		span := q.To.Sub(q.From)
 		prevFrom := q.From.Add(-span)
-		args := append([]any{}, built.TotalsArgs...)
-		args[1] = prevFrom
-		args[2] = q.From
+		args := analyticsPreviousArgs(built.TotalsArgs, prevFrom, q.From)
 		prevTotals, _, err := scanTotals(ctx, tx, built.TotalsSQL, args, q.Metrics)
 		if err != nil {
 			return nil, mapAnalyticsTimeout(err)
 		}
 		compare = &AnalyticsCompare{
-			From:   prevFrom.In(q.TZ).Format(time.RFC3339),
-			To:     q.From.In(q.TZ).Format(time.RFC3339),
+			From:   prevFrom.In(q.TZ).Format(time.RFC3339Nano),
+			To:     q.From.In(q.TZ).Format(time.RFC3339Nano),
 			Totals: prevTotals,
 		}
 	}
@@ -472,13 +486,19 @@ func (s *Store) RunAnalyticsQuery(ctx context.Context, q *AnalyticsQuery) (*Anal
 	return &AnalyticsResult{
 		Query: AnalyticsQueryEcho{
 			Metrics: q.Metrics, GroupBy: groupBy, Granularity: q.Granularity,
-			From: q.From.In(q.TZ).Format(time.RFC3339), To: q.To.In(q.TZ).Format(time.RFC3339),
+			From: q.From.In(q.TZ).Format(time.RFC3339Nano), To: q.To.In(q.TZ).Format(time.RFC3339Nano),
 			TZ: q.TZ.String(), Top: q.Top, Filter: q.FilterText,
 		},
 		Source: analyticsPublicSource(q), Columns: analyticsColumns(q, built.HasTime), Rows: rows,
 		Totals: totals, Compare: compare, Coverage: coverage, DisplayNames: names,
 		Truncated: truncated, GeneratedAt: q.Now.UTC(),
 	}, nil
+}
+
+func analyticsPreviousArgs(current []any, from, to time.Time) []any {
+	args := append([]any{}, current...)
+	args[1], args[2] = dbTimeGrid(from), dbTimeGrid(to)
+	return args
 }
 
 func analyticsColumns(q *AnalyticsQuery, hasTime bool) []AnalyticsColumn {
@@ -716,7 +736,7 @@ func (s *Store) ListLabelKeys(ctx context.Context, orgID string, from, to time.T
 	if s.pool == nil {
 		return nil, fmt.Errorf("database not available")
 	}
-	rows, err := s.pool.Query(ctx, labelKeysSQL, orgID, from, to)
+	rows, err := s.pool.Query(ctx, labelKeysSQL, orgID, dbTimeGrid(from), dbTimeGrid(to))
 	if err != nil {
 		return nil, mapAnalyticsTimeout(err)
 	}
