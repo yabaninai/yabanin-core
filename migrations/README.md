@@ -139,10 +139,10 @@ files. Verify the reported version and ledger state instead.
 
 | Starting state | Expected handling |
 | --- | --- |
-| Empty database, no migration ledger | Apply baseline `0001` and all subsequent shipped up migrations; finish at clean version 27. |
+| Empty database, no migration ledger | Apply baseline `0001` and all subsequent shipped up migrations; finish at the current embedded head with a clean ledger. |
 | Clean version 1 created from this consolidated baseline | Apply the shared incremental set; the baseline is not replayed. |
 | Clean earlier version from the same migration lineage | Review pending files and release compatibility, then apply later shipped up migrations. |
-| Clean version 27 from this migration lineage | Successful no-op. |
+| Clean current embedded head from this migration lineage | Successful no-op. |
 | Dirty ledger | Up migration fails; investigate and resolve the failed operation before resuming. |
 | Recorded version absent from this binary's set, including 23 | Migration fails with a missing-version error; do not invent or renumber files to make it continue. |
 | Unknown or older consolidated history, even if its version number is familiar | Establish schema and history compatibility first; a matching integer alone is insufficient. |
