@@ -30,7 +30,7 @@ package metrics_test
 //
 //  3. Closed-space enumeration — for the alerts whose messages interpolate
 //     closed-enum labels, EVERY reachable message is rendered and scanned:
-//     all 23 registered silent-failure (place, reason) pairs (each driven
+//     all 31 registered silent-failure (place, reason) pairs (each driven
 //     through the real closed registry — an unregistered pair panics, so
 //     removals are caught mechanically), both regionrouter ops, and all
 //     four pkg/budget ScopeKind constants.
@@ -366,8 +366,8 @@ func TestN13P04T05_RenderedMessagesNeverContainCanaryMaterial(t *testing.T) {
 // Test 3: the closed label spaces, fully enumerated.
 // ---------------------------------------------------------------------------
 
-// mirroredSilentFailurePairs mirrors pkg/metrics silentFailurePlaces (23
-// pairs over 8 places). Every mirrored pair is driven through the real
+// mirroredSilentFailurePairs mirrors pkg/metrics silentFailurePlaces (34
+// pairs over 10 places). Every mirrored pair is driven through the real
 // closed registry — an unregistered pair panics, so REMOVING a registry
 // entry turns this red mechanically. Adding a pair to the registry requires
 // extending this mirror in the same change (lockstep by review; the pair
@@ -396,70 +396,92 @@ var mirroredSilentFailurePairs = []struct{ place, reason string }{
 	{"a2a_audit_write", "log_failed"},
 	{"event_publish", "backlog_full"},
 	{"event_publish", "publish_failed"},
+	{"native_toolgate_hold", "cap_args_bytes"},
+	{"native_toolgate_hold", "cap_frame_count"},
+	{"native_toolgate_hold", "cap_frame_bytes"},
+	{"native_toolgate_hold", "malformed_frame"},
+	{"native_toolgate_hold", "overlapping_run"},
+	{"native_toolgate_hold", "delta_type_mismatch"},
+	{"native_toolgate_hold", "finish_inside_run"},
+	{"native_toolgate_hold", "terminal_inside_run"},
+	{"native_toolgate_stream_end", "deny_quarantine_full"},
+	{"native_toolgate_stream_end", "removed_index_cap"},
+	{"native_toolgate_stream_end", "unreadable_tool_use_index"},
+}
+
+// mustAlertRule loads one alert's rule, failing the test when the alert is
+// missing from the rules file.
+func mustAlertRule(t *testing.T, rf rulesFile, alert string) alertRule {
+	t.Helper()
+	rule, ok := rf.byAlert(alert)
+	if !ok {
+		t.Fatalf("%s not in rules file", alert)
+	}
+	return rule
+}
+
+// assertAnnotationsRenderClean renders every annotation of rule with labels
+// and scans each rendered message for canary or secret-shaped text.
+// subject names the enumerated member in a render failure.
+func assertAnnotationsRenderClean(t *testing.T, alert, subject string, rule alertRule, labels map[string]string) {
+	t.Helper()
+	for key, tmpl := range rule.Annotations {
+		out, err := renderAnnotation(tmpl, labels, 1)
+		if err != nil {
+			t.Fatalf("%s: %s: %s: render: %v", alert, subject, key, err)
+		}
+		assertMessageClean(t, alert, key, out)
+	}
+}
+
+// exposedSilentFailureSeries counts the gateway_silent_failures_total
+// series the default registry exposes right now.
+func exposedSilentFailureSeries(t *testing.T) int {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() == "gateway_silent_failures_total" {
+			return len(family.GetMetric())
+		}
+	}
+	return 0
 }
 
 func TestN13P04T05_ClosedLabelSpacesEnumerateClean(t *testing.T) {
 	rf := loadRules(t)
 
 	t.Run("silent failure place/reason registry", func(t *testing.T) {
-		rule, ok := rf.byAlert("SilentFailureObserved")
-		if !ok {
-			t.Fatal("SilentFailureObserved not in rules file")
-		}
-		if len(mirroredSilentFailurePairs) != 23 {
-			t.Errorf("mirror carries %d pairs, expected 23 — the registry and the mirror drifted", len(mirroredSilentFailurePairs))
+		const alert = "SilentFailureObserved"
+		rule := mustAlertRule(t, rf, alert)
+		if len(mirroredSilentFailurePairs) != 34 {
+			t.Errorf("mirror carries %d pairs, expected 34 — the registry and the mirror drifted", len(mirroredSilentFailurePairs))
 		}
 		for _, pair := range mirroredSilentFailurePairs {
 			// panics on an unregistered pair (closed registry contract)
 			metrics.SilentFailure(pair.place, pair.reason)
-			labels := map[string]string{"place": pair.place, "reason": pair.reason}
-			for key, tmpl := range rule.Annotations {
-				out, err := renderAnnotation(tmpl, labels, 1)
-				if err != nil {
-					t.Fatalf("%s %q: render: %v", pair.place, key, err)
-				}
-				assertMessageClean(t, "SilentFailureObserved", key, out)
-			}
+			assertAnnotationsRenderClean(t, alert, pair.place, rule, map[string]string{"place": pair.place, "reason": pair.reason})
 		}
 		// the whole enumerated space is exposed on /metrics
-		mfs, err := prometheus.DefaultGatherer.Gather()
-		if err != nil {
-			t.Fatalf("gather: %v", err)
-		}
-		series := 0
-		for _, mf := range mfs {
-			if mf.GetName() == "gateway_silent_failures_total" {
-				series = len(mf.GetMetric())
-			}
-		}
-		if series != len(mirroredSilentFailurePairs) {
+		if series := exposedSilentFailureSeries(t); series != len(mirroredSilentFailurePairs) {
 			t.Errorf("gateway_silent_failures_total exposes %d series after driving the mirror, want %d", series, len(mirroredSilentFailurePairs))
 		}
 	})
 
 	t.Run("regionrouter ops", func(t *testing.T) {
-		rule, ok := rf.byAlert("RegionCacheInvalidateFailed")
-		if !ok {
-			t.Fatal("RegionCacheInvalidateFailed not in rules file")
-		}
+		const alert = "RegionCacheInvalidateFailed"
+		rule := mustAlertRule(t, rf, alert)
 		for _, op := range []string{"set", "del"} {
 			metrics.RegionCacheInvalidateFailedTotal.WithLabelValues(op).Inc()
-			labels := map[string]string{"op": op}
-			for key, tmpl := range rule.Annotations {
-				out, err := renderAnnotation(tmpl, labels, 1)
-				if err != nil {
-					t.Fatalf("op %s %q: render: %v", op, key, err)
-				}
-				assertMessageClean(t, "RegionCacheInvalidateFailed", key, out)
-			}
+			assertAnnotationsRenderClean(t, alert, "op "+op, rule, map[string]string{"op": op})
 		}
 	})
 
 	t.Run("budget scope kinds", func(t *testing.T) {
-		rule, ok := rf.byAlert("BudgetScopeReserveDivergence")
-		if !ok {
-			t.Fatal("BudgetScopeReserveDivergence not in rules file")
-		}
+		const alert = "BudgetScopeReserveDivergence"
+		rule := mustAlertRule(t, rf, alert)
 		kinds := map[budget.ScopeKind]string{
 			budget.ScopeWallet:    "wallet",
 			budget.ScopeTeamMonth: "team_month",
@@ -470,14 +492,7 @@ func TestN13P04T05_ClosedLabelSpacesEnumerateClean(t *testing.T) {
 			if string(kind) != want {
 				t.Errorf("ScopeKind constant drifted: %q != %q", string(kind), want)
 			}
-			labels := map[string]string{"scope_kind": string(kind)}
-			for key, tmpl := range rule.Annotations {
-				out, err := renderAnnotation(tmpl, labels, 1)
-				if err != nil {
-					t.Fatalf("scope %s %q: render: %v", kind, key, err)
-				}
-				assertMessageClean(t, "BudgetScopeReserveDivergence", key, out)
-			}
+			assertAnnotationsRenderClean(t, alert, "scope "+string(kind), rule, map[string]string{"scope_kind": string(kind)})
 		}
 	})
 }

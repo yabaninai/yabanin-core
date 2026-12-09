@@ -116,14 +116,25 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 			rctx = withPolicyEvent(rctx, appendPolicyEvents(policyEventFrom(rctx), postEvent))
 		}
 		if denied {
-			if ferr := gw.finishNativeMessages(w, rctx, admitted, usage, upstreamURL, http.StatusBadRequest, started, resp, "request.failed", "response blocked by organization policy"); ferr != nil {
-				l.Error("terminal facts commit failed; event withheld from consumer", "error", ferr)
-			}
-			apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest,
-				"response blocked by organization policy", policyDenyErrorCode)
+			gw.withholdNativePolicyReply(w, rctx, l, admitted, usage, upstreamURL, started, resp)
 			return
 		}
 		limited = masked
+	}
+	// TOOL-02 native twin: strip tool_use blocks the org policy denies
+	// before the client (or the terminal facts) see them. Usage above was
+	// parsed from the ORIGINAL body — the tokens were consumed — so the
+	// accounting stays truthful regardless of what the gate removes.
+	var deniedNative []string
+	limited, deniedNative, gateErr := gw.gateNativeToolUseJSON(rctx, admitted.OrgID, agentSubject(r), limited)
+	nativeDeniedWarn(l, admitted.OrgID, deniedNative)
+	if gateErr != nil {
+		// The gate could not decode the reply, or removed a block it
+		// could not re-encode: the original body may still carry a denied
+		// block the policy never read, so the response fails closed —
+		// never the body.
+		gw.withholdNativeGatedReply(w, rctx, l, admitted, usage, upstreamURL, started, resp, gateErr)
+		return
 	}
 	if ferr := gw.finishNativeMessages(w, rctx, admitted, usage, upstreamURL, http.StatusOK, started, resp, "request.completed", ""); ferr != nil {
 		// Central binding: usage was dispatched but its durable record did
@@ -139,6 +150,53 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(limited)
+}
+
+// withholdNativeGatedReply answers a buffered native reply the tool gate
+// withheld, by the failure's class: a reply the policy refused keeps the
+// policy-deny envelope, while an upstream 2xx body that is not a
+// decodable message is an upstream failure — the organization's policy
+// never saw a message it could refuse, so it must not read as a policy
+// block.
+func (gw *gateway) withholdNativeGatedReply(w http.ResponseWriter, ctx context.Context, l *slog.Logger, admitted admitted, usage provider.Usage, upstreamURL string, started time.Time, resp *http.Response, cause error) {
+	var decodeErr *nativeDecodeError
+	if errors.As(cause, &decodeErr) {
+		gw.rejectNativeUndecodableReply(w, ctx, l, admitted, usage, upstreamURL, started, resp, decodeErr.member)
+		return
+	}
+	gw.withholdNativePolicyReply(w, ctx, l, admitted, usage, upstreamURL, started, resp)
+}
+
+// withholdNativePolicyReply answers a buffered native reply that
+// organization policy blocked — the post-upstream denial, or a tool-gate
+// removal the filter could not re-encode. The consumed usage is recorded
+// as a failed request (the tokens were produced) and the client gets the
+// policy-deny envelope: never a body carrying a denied block, never a
+// payable success.
+func (gw *gateway) withholdNativePolicyReply(w http.ResponseWriter, ctx context.Context, l *slog.Logger, admitted admitted, usage provider.Usage, upstreamURL string, started time.Time, resp *http.Response) {
+	const blocked = "response blocked by organization policy"
+	gw.recordNativeFailedReply(w, ctx, l, admitted, usage, upstreamURL, http.StatusBadRequest, started, resp, blocked)
+	apierrors.WriteWithCode(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest, blocked, policyDenyErrorCode)
+}
+
+// rejectNativeUndecodableReply answers an upstream 2xx reply that is not
+// a decodable message: an upstream failure (502), not safe to retry
+// because the paid output was already produced. The client learns which
+// member failed to decode and never an upstream byte; the decoder's cause
+// is in the gateway log.
+func (gw *gateway) rejectNativeUndecodableReply(w http.ResponseWriter, ctx context.Context, l *slog.Logger, admitted admitted, usage provider.Usage, upstreamURL string, started time.Time, resp *http.Response, member string) {
+	const undecodable = "upstream response undecodable"
+	gw.recordNativeFailedReply(w, ctx, l, admitted, usage, upstreamURL, http.StatusBadGateway, started, resp, undecodable)
+	writePaidBodyError(w, undecodable+" ("+member+")")
+}
+
+// recordNativeFailedReply closes a buffered reply the client must not see
+// as a failed request carrying the consumed usage. A commit failure is
+// logged loudly and never releases the body.
+func (gw *gateway) recordNativeFailedReply(w http.ResponseWriter, ctx context.Context, l *slog.Logger, admitted admitted, usage provider.Usage, upstreamURL string, status int, started time.Time, resp *http.Response, errText string) {
+	if ferr := gw.finishNativeMessages(w, ctx, admitted, usage, upstreamURL, status, started, resp, "request.failed", errText); ferr != nil {
+		l.Error("terminal facts commit failed; event withheld from consumer", "error", ferr)
+	}
 }
 
 func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, rctx context.Context, gate *reservationGate, admitted admitted, client *upstream.Client, upstreamBody []byte, apiKey, upstreamURL string, extra http.Header, started time.Time) {
@@ -172,6 +230,20 @@ func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, 
 		idle := newIdleReader(resp.Body, gw.streamIdleTimeout, cancelStream)
 		defer idle.Stop()
 		body = idle
+	}
+	// TOOL-02 native twin (SSE): the frame gate transforms the stream the
+	// relay consumes — denied tool_use blocks are suppressed whole, indices
+	// stay contiguous, and a stranded stop_reason is repaired. Activation
+	// is lazy: without deny policies the frames pass byte-identically.
+	// The gate reads under the REQUEST context: only the client's
+	// departure fails it open (D-15). The idle watchdog cancels
+	// streamCtx above, and that cancel must reach the gate as an ordinary
+	// upstream end — a run still held for the args guard then discards,
+	// never releases unguarded to the client the watchdog just cut off.
+	if gw.toolPolicies != nil {
+		gate := newNativeToolGateReader(rctx, body, gw.toolPolicies, admitted.OrgID, agentSubject(r))
+		gate.log = l // request-scoped: a discarded tool call must correlate with its ledger event
+		body = gate
 	}
 	// The success terminal is ordered after the terminal-facts commit
 	// (Preview2 central binding): the relay writes through the terminal
