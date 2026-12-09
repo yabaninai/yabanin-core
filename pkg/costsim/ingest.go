@@ -282,24 +282,70 @@ var knownCSVColumns = map[string]string{
 	"created_at":        "timestamp",
 }
 
-func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner, prefix string) error {
-	reader := csv.NewReader(&lineReader{s: scanner, pending: prefix})
-	reader.FieldsPerRecord = -1 // header-driven; allow variable column counts
-
-	header, err := reader.Read()
-	if err != nil {
-		return fmt.Errorf("read csv header: %w", err)
-	}
+// csvColumnIndex maps each canonical column key to its position in header.
+func csvColumnIndex(header []string) map[string]int {
 	colIndex := map[string]int{}
 	for i, name := range header {
 		if key, ok := knownCSVColumns[strings.ToLower(strings.TrimSpace(name))]; ok {
 			colIndex[key] = i
 		}
 	}
+	return colIndex
+}
+
+// hasModelColumn reports whether a CSV header names a recognized model column,
+// the least a CSV export must provide.
+func hasModelColumn(header []string) bool {
+	_, ok := csvColumnIndex(header)["model"]
+	return ok
+}
+
+func nextNonBlank(ctx context.Context, s *bufio.Scanner) (string, error) {
+	for s.Scan() {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		line := s.Text()
+		if strings.TrimSpace(line) != "" {
+			return line, nil
+		}
+	}
+	if err := s.Err(); err != nil {
+		return "", err
+	}
+	return "", io.EOF
+}
+
+func csvReader(scanner *bufio.Scanner, first string) *csv.Reader {
+	reader := csv.NewReader(&lineReader{s: scanner, pending: first + "\n"})
+	reader.FieldsPerRecord = -1 // header-driven; allow variable column counts
+	return reader
+}
+
+func (b *ingestBatch) readCSV(ctx context.Context, scanner *bufio.Scanner) (result error) {
+	// Scan can return a line while retaining a read error, including at the cap.
+	defer func() {
+		if err := scanner.Err(); err != nil {
+			result = fmt.Errorf("read csv input: %w", err)
+		}
+	}()
+	first, err := nextNonBlank(ctx, scanner)
+	if err != nil {
+		return fmt.Errorf("read csv header: %w", err)
+	}
+	reader := csvReader(scanner, first)
+	header, err := reader.Read()
+	if err != nil {
+		return fmt.Errorf("read csv header: %w", err)
+	}
+	colIndex := csvColumnIndex(header)
 	if _, ok := colIndex["model"]; !ok {
 		return fmt.Errorf("csv has no recognized model column (got %q)", header)
 	}
+	return b.readCSVRows(ctx, reader, colIndex)
+}
 
+func (b *ingestBatch) readCSVRows(ctx context.Context, reader *csv.Reader, colIndex map[string]int) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -374,9 +420,9 @@ func csvRowToRecord(row []string, idx map[string]int) (Record, error) {
 	return r, nil
 }
 
-// lineReader adapts a *bufio.Scanner to io.Reader so csv.NewReader can consume
-// the remaining lines after the manually-read header. pending replays the line
-// consumed by auto-format sniffing so the header is not lost.
+// lineReader adapts a *bufio.Scanner to io.Reader so csv.NewReader consumes
+// the same bounded lines as the JSONL reader. Each line gets its newline back,
+// so a quoted field spanning lines reaches the CSV reader whole.
 type lineReader struct {
 	s       *bufio.Scanner
 	pending string
@@ -389,6 +435,9 @@ func (l *lineReader) Read(p []byte) (int, error) {
 				return 0, err
 			}
 			return 0, io.EOF
+		}
+		if err := l.s.Err(); err != nil {
+			return 0, err
 		}
 		l.pending = l.s.Text() + "\n"
 	}
