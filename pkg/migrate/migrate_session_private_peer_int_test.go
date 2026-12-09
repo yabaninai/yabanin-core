@@ -227,8 +227,8 @@ func cmPrivateVerifyLedger(ctx context.Context, observer *pgxpool.Pool, database
 	if err != nil {
 		return err
 	}
-	if count != 1 || version != 37 || dirty {
-		return fmt.Errorf("independent ledger observation was not exactly clean version 37")
+	if count != 1 || version != 38 || dirty {
+		return fmt.Errorf("independent ledger observation was not exactly clean version 38")
 	}
 	return nil
 }
@@ -425,7 +425,7 @@ func TestCMFreshPrivatePeerMigrationSession(t *testing.T) {
 	require.NoError(t, cmPrivateRequirePristine(ctx, runObserver, runDB))
 	result, err := Run(ctx, fmt.Sprintf("postgres://postgres:%s@127.0.0.1:5432/%s?sslmode=disable&application_name=%s", config.password, runDB, config.marker), "eu")
 	require.NoError(t, err)
-	require.EqualValues(t, 37, result.Version)
+	require.EqualValues(t, 38, result.Version)
 	require.NoError(t, cmPrivateVerifyLedger(ctx, runObserver, runDB))
 	var viewCount int
 	require.NoError(t, runObserver.QueryRow(ctx, `SELECT COUNT(*) FROM pg_views WHERE schemaname='public' AND viewname = ANY($1)`, []string{"beta_dau_daily", "beta_requests_daily", "beta_onboarding_ttfq", "beta_provider_distribution", "beta_provider_errors", "beta_latency_daily", "beta_cache_hit_rate_daily"}).Scan(&viewCount))

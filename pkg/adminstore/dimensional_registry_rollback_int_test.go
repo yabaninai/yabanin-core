@@ -21,7 +21,10 @@ func TestDimensionalMeterRegistryRollback0037Only_Integration(t *testing.T) {
 	var version int64
 	require.NoError(t, oracle.QueryRow(ctx,
 		"SELECT max(version) FROM public.schema_migrations WHERE NOT dirty").Scan(&version))
-	require.EqualValues(t, 37, version, "fresh job-owned database starts at migration 0037")
+	require.EqualValues(t, 38, version, "fresh job-owned database starts at the CSV schema")
+	registry, err := migrate.Down(ctx, connStr, "sg", 37)
+	require.NoError(t, err)
+	require.EqualValues(t, 37, registry.Version)
 
 	orgID, _ := dimensionalTestOrgs(t, ctx, oracle)
 	meters, err := store.ListDimensionalMeters(ctx, orgID)
@@ -48,7 +51,11 @@ func TestDimensionalMeterRegistryRollback0037Only_Integration(t *testing.T) {
 
 	up, err := migrate.Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 37, up.Version)
+	require.EqualValues(t, 38, up.Version)
+	// Compare the full sentinel row at the same schema version on both legs.
+	registry, err = migrate.Down(ctx, connStr, "sg", 37)
+	require.NoError(t, err)
+	require.EqualValues(t, 37, registry.Version)
 	requireRelationPresent(t, ctx, oracle, "dimensional_meters")
 	require.EqualValues(t, 0, dimensionalRegistryCountSQL(t, ctx, oracle, orgID), "dropped registry rows do not return on upgrade")
 	meters, err = store.ListDimensionalMeters(ctx, orgID)

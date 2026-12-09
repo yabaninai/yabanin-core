@@ -121,7 +121,7 @@ func mountedRegistryPrivatePeer(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("private peer migration failed")
 	}
-	if result.Version != 37 || result.Applied <= 0 {
+	if result.Version != 38 || result.Applied <= 0 {
 		t.Fatal("private peer migration returned no applied version")
 	}
 	verifyMountedPeer(t, ctx, pool, marker)
@@ -166,7 +166,7 @@ func verifyMountedPeerRejectsWrongPassword(t *testing.T, ctx context.Context, pa
 }
 
 func mountedPeerCleanVersion(rows int, version int64, dirty bool) bool {
-	return rows == 1 && version == 37 && !dirty
+	return rows == 1 && version == 38 && !dirty
 }
 
 func mountedPeerConfigSafe(config *pgx.ConnConfig) bool {

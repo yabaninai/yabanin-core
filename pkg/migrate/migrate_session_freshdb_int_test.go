@@ -121,7 +121,7 @@ func TestMigrationSessionFreshTemplateDatabase(t *testing.T) {
 		`SELECT count(*), COALESCE(max(version), 0), COALESCE(bool_or(dirty), false) FROM public.schema_migrations`).
 		Scan(&count, &version, &dirty))
 	require.Equal(t, 1, count, "the independent ledger oracle must find exactly one version")
-	require.EqualValues(t, 37, version, "the independent ledger oracle must find version 37")
+	require.EqualValues(t, 38, version, "the independent ledger oracle must find version 38")
 	require.False(t, dirty, "the independently observed version must be clean")
 
 	var alternateLedger bool
