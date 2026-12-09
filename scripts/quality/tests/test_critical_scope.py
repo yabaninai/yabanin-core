@@ -5966,10 +5966,19 @@ class R2SelectorRepairControls(unittest.TestCase):
                                'ext01-gate-out-original')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertEqual(report['status'], 'failed')
+        gaps_path = self.root / 'ext01-gate-out-original/0/fuzz/0/fuzz-seed-gaps.json'
         self.assertEqual(
             report['error'],
             'Fuzz seeds do not cover every changed-function block: '
-            'pkg/auth/auth.go:Allowed')
+            'pkg/auth/auth.go:Allowed; 1/2 functions failed seed coverage; '
+            f'evidence: {gaps_path}')
+        gaps = json.loads(gaps_path.read_text())
+        self.assertEqual(gaps['package'], 'pkg/auth')
+        self.assertEqual(gaps['seed_selected'], 2)
+        self.assertEqual(gaps['failing_functions'], 1)
+        self.assertEqual([(fn['file'], fn['function'], fn['uncovered_blocks'])
+                          for fn in gaps['functions']],
+                         [('pkg/auth/auth.go', 'Allowed', 1)])
         entry = report['packages']['pkg/auth']
         self.assertEqual({(fn['name'], fn['seed'])
                           for fn in entry['functions']},
