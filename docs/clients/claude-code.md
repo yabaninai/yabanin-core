@@ -1,8 +1,37 @@
 # Claude Code
 
-Point Claude Code at the gateway Messages API. A live Claude Code binary has
-not been run against the gateway (`not verified` in the
-[compatibility matrix](../compatibility.md)).
+Point Claude Code at the gateway Messages API. The live Claude Code CLI is
+`not verified` in the [compatibility matrix](../compatibility.md): a real
+Claude Code binary e2e was observed on 2.1.331 (2026-12-01, npm
+`@anthropic-ai/claude-code`, executable SHA-256
+`4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1`)
+driving the gateway on a live port against a local mock upstream
+(`TestMessages_ClaudeCLI_RealE2E_*`, gated on `YB_CLAUDE_BIN`), and that
+run is partial evidence, not a verification — no accounting row was read
+back from a durable ledger, the client has no one-request buffered round
+trip, and it does not retry a truncated stream. What that run shows, and
+what it does not:
+
+- Streaming round trip: the scripted reply reaches the client in exactly
+  one upstream request.
+- Buffered reply: the 2.1.331 CLI never sends `stream:false` first. It
+  reaches that format only through its own non-streaming fallback, which
+  the test triggers with a scripted 404 on the streaming request (one
+  failed, zero-usage dispatch). A one-request buffered round trip is not
+  demonstrated.
+- Denied tool: with an org deny policy on `Bash`, the call is stripped,
+  the command never executes and the client ends on the surviving text.
+- Truncated stream after a closed tool block: the client records the cut
+  as an API error message (visible in its `stream-json` output; the plain
+  `-p` stdout shows only the final answer, modulo surrounding whitespace)
+  and does not retry the interrupted
+  request (its SDK retry counter stays at 0); it executes the delivered
+  tool once and continues with a new tool-result turn. A client retry is
+  not demonstrated.
+- Accounting: observed in-process as the gateway's emitted events and the
+  terminal facts handed to its invocation store, which is in-memory in the
+  test. No row is read back from a durable ledger, and no paid upstream
+  was run.
 
 Anthropic does not officially support Claude Code with non-Claude models.
 
@@ -142,7 +171,24 @@ gateway key above and the gateway authenticates upstream with the org key.
   pinned by gateway acceptance controls against a local mock upstream:
   the retry owner is the client — the gateway dispatches exactly one
   upstream request per client request and never re-dispatches on its own.
-- Fixture coverage is not a live Claude Code run.
+- Fixture coverage complements the real-binary controls: the real-binary
+  e2e runs only when `YB_CLAUDE_BIN` resolves to the documented executable
+  (other bytes fail the run; unset skips with an explicit not-run reason —
+  the package still exits 0, so require the named cases to pass, not just
+  a green `go test`). Every case asserts the CLI's final stdout after
+  trimming surrounding whitespace, and the typed upstream request bodies:
+  the literal `messages` and `max_tokens` members (the token limit an
+  integer), the model mapping, an explicit stream flag, the Bash tool
+  entry, and the user's prompt as the last text block of the first user
+  turn, on the streaming, fallback and buffered dispatches alike. A
+  known-red control (`_WireOracleRejectsBrokenRequest`) breaks each of
+  those two members between the client and the gateway and requires the
+  scripted upstream to refuse every such relay. The run-local execution
+  counter is asserted by the three tool cases (`_DeniedTool`,
+  `_TruncatedStreamFollowUp`, `_TruncatedStreamClientObservation`), the SDK
+  retry counter at the gateway edge only by the two truncated-stream cases,
+  and the in-process accounting events and invocation-store terminal facts
+  by every case except `_TruncatedStreamClientObservation`.
 
 ## Check
 

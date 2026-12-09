@@ -3,7 +3,8 @@
 Verified client and API surface for the Yabanin gateway. Statuses:
 `source-reviewed` (code inspected, no live test), `tested` (reproduced in
 the current version), `unsupported` (no route/support in the checked
-version), `not verified` (no test evidence either way).
+version), `not verified` (compatibility not established: no test evidence,
+or dated observations that do not amount to a verification).
 
 `tested` below means `pkg/gateway/compat_test.go` drove an `httptest` upstream
 with a synthetic fixture. It does not mean a live CLI was launched, unless
@@ -19,7 +20,7 @@ Setup sketches:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Codex-shaped client | `POST /v1/responses` | ✓ | custom tool call returned as `custom_tool_call` | OpenAI-compatible upstream, translation | fixture, 2026-09-30; mock-CLI e2e 2026-10-18 | tested | stateless surface: `previous_response_id` is unsupported (400) on both paths. Dropped fields (incl. `reasoning.effort`) are announced in `X-Yabanin-Unsupported` |
 | Claude Code-shaped client | `POST /v1/messages` | ✓ | `tool_use` / `tool_result` round-trip in the client format | OpenAI-compatible upstream, translation | fixture, 2026-09-30 | tested | translation drops `thinking`, hosted tools, and `cache_control` |
-| Claude Code-shaped client | `POST /v1/messages` | ✓ | native Messages format preserved (unmodeled request fields such as `cache_control` kept; `model` remapped to the upstream model and the body re-encoded, see [Claude Code](clients/claude-code.md#endpoint)); org deny policies strip denied `tool_use` on the buffered and streaming native reply (contiguous indices, stranded `tool_use` finish repaired) | `provider=anthropic` | fixture, 2026-09-30; native tool-gating fixtures 2026-11-24 (`TestMessagesNative_ToolPolicyEnforced`, `TestMessagesNative_ToolPolicyEnforcedSSE`) | tested | enforcement evidence is fixture-level; the live CLI row below stays `not verified` |
+| Claude Code-shaped client | `POST /v1/messages` | ✓ | native Messages format preserved (unmodeled request fields such as `cache_control` kept; `model` remapped to the upstream model and the body re-encoded, see [Claude Code](clients/claude-code.md#endpoint)); org deny policies strip denied `tool_use` on the buffered and streaming native reply (contiguous indices, stranded `tool_use` finish repaired) | `provider=anthropic` | fixture, 2026-09-30; native tool-gating fixtures 2026-11-24 (`TestMessagesNative_ToolPolicyEnforced`, `TestMessagesNative_ToolPolicyEnforcedSSE`) | tested | enforcement evidence is fixture-level plus the 2026-12-01 real-binary denied-tool run (row below) |
 | Claude Code-shaped client (consumer configuration matrix) | `POST /v1/messages` | ✓ | refusal paths only | old + new auth configurations (`strict` with `Authorization` Bearer or Claude Code `x-api-key`; legacy `header` mode with the static key unset resolves org keys), unknown-model policy (`fallback` substitutes + advertises `X-Yabanin-Model-Fallback`; `reject` → 404 Anthropic `not_found_error` naming the model), unsupported request shapes → 400 Anthropic `invalid_request_error`, no upstream call | fixture, 2026-11-01 (`TestMessages_ConsumerAuthGenerations`, `TestMessages_UnknownModelPolicyMatrix`, `TestMessages_UnsupportedRequestExplicitRefusal`) | tested | `header` mode still enforces the static key when one is configured; pure header-mode without a resolver and without a static key refuses every token (fail-closed) |
 | OpenCode-shaped client | `POST /v1/chat/completions` | ✓ | function tool call passed through | OpenAI-compatible upstream | fixture, 2026-09-30 | tested | content arrays are forwarded as chat content parts |
 | Cline-shaped client | `POST /v1/chat/completions` | ✓ | non-stream and streaming `tool_calls` (fragments merge by `index`) | OpenAI-compatible upstream | fixture, 2026-09-30; streaming 2026-10-12 | tested | streaming evidence is fixture-level (`cline_chat_stream`); the live CLI row below stays `not verified` |
@@ -29,7 +30,7 @@ Setup sketches:
 | OpenAI-compatible clients | `POST /v1/chat/completions` | ✓ | passthrough | any configured provider | 2026-09-17 | source-reviewed | client-side parity depends on each client's envelope parsing |
 | MCP tool invocation | `POST /api/mcp/invoke` | — | single tool call per request | external MCP servers (allow-listed) | 2026-09-17 | source-reviewed | agent keys (yag_) only; default OFF |
 | Codex CLI | `POST /v1/responses` | ✓ | — | live binary (codex-cli 0.166.0, config.toml `wire_api="responses"`) | real-binary e2e, 2026-11-03 (previous run: 0.162.1 on 2026-10-18) | tested | `codex exec` → gateway on a live port → mock chat upstream behind it; the CLI's final answer is asserted (`TestResponses_CodexCLI_RealE2E`), plus tools loop, capability-error and mid-stream-cancel scenarios (`TestResponses_CodexCLI_RealE2E_ToolsLoop` / `_UnsupportedToolCall` / `_ClientCancel`). No paid upstream; the mock stands in for the provider |
-| Claude Code CLI | `POST /v1/messages` | ✓ | — | live binary | — | not verified | fixture coverage is not a live CLI run |
+| Claude Code CLI | `POST /v1/messages` | ✓ | — | live binary (npm `@anthropic-ai/claude-code` 2.1.331, executable SHA-256 `4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1`) | real-binary e2e, 2026-12-01 (`TestMessages_ClaudeCLI_RealE2E_StreamAndNonStream` / `_DeniedTool` / `_TruncatedStreamFollowUp` / `_TruncatedStreamClientObservation`, plus the `_WireOracleRejectsBrokenRequest` known-red control) | not verified | Observed: `claude -p` → gateway on a live port → mock Anthropic upstream behind it; the CLI's final answer (stdout with surrounding whitespace trimmed) on the streaming round trip (one upstream request), on the buffered reply (reached only through the CLI's own `stream:false` non-streaming fallback after a scripted 404, so two dispatches: a one-request buffered round trip is not demonstrated), the denied-tool round (zero executions on a run-local counter), and the truncated-stream recovery (the client records the cut as an API error message in its `stream-json` output — plain `-p` prints only the final answer — does not retry the interrupted request, SDK retry counter 0, and continues with one executed tool action whose result rides a new tool-result turn; a client retry is not demonstrated). Not verified: accounting rows read back from a durable ledger (observed in-process with an in-memory store only). Gated on `YB_CLAUDE_BIN`, which must resolve to the executable with that digest. No paid upstream; the mock stands in for the provider |
 | OpenCode CLI | `POST /v1/chat/completions` | ✓ | — | live binary | — | not verified | fixture coverage is not a live CLI run |
 | Continue CLI | `POST /v1/completions` | — | — | live binary | — | not verified | fixture coverage is not a live CLI run |
 | Cline | `POST /v1/chat/completions` | — | — | live binary | — | not verified | fixture coverage is not a live CLI run |
@@ -169,7 +170,12 @@ construction** (`callout.NewGuardDetector`, pinned by
 
 ## Client verification limits
 
-The Codex CLI row records a real binary talking to a gateway backed by a
-mock provider. Other live-CLI rows remain `not verified` until a dated run
-is recorded. Synthetic fixtures, HTTP smoke scripts, and a running CLI do
-not by themselves establish compatibility with a live paid provider.
+The Codex CLI and Claude Code CLI rows record a real binary talking to a
+gateway backed by a mock provider. The Claude Code CLI row stays
+`not verified`: its accounting rows are not read back from a durable
+store, the 2.1.331 client has no one-request buffered round trip, and its
+recovery from a truncated stream is a new tool-result turn rather than a
+client retry. The dated run records what the binary did, not persistence.
+Other live-CLI rows remain `not verified` until a dated run is recorded.
+Synthetic fixtures, HTTP smoke scripts, and a running CLI do not by
+themselves establish compatibility with a live paid provider.
