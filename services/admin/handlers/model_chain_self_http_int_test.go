@@ -21,6 +21,13 @@ func TestModelChainSelfTarget_AuthenticatedHTTPAndSQLState_Integration(t *testin
 	store := newR067IntStore(t, pool, nil)
 	env := newR067IntRouter(t, store, handlers.OrgCredentialHandlerOptions{}, nil)
 	root := r067IntRoot(t, store, run)
+	fallback, failover := "distinct-fallback-"+run, "distinct-failover-"+run
+	for _, name := range []string{fallback, failover} {
+		_, err := store.CreateModelWithParams(t.Context(), adminstore.CreateModelParams{
+			ModelName: name, DisplayName: name, Tier: "standard",
+		})
+		require.NoError(t, err)
+	}
 
 	for _, tc := range []struct {
 		field string
@@ -32,8 +39,8 @@ func TestModelChainSelfTarget_AuthenticatedHTTPAndSQLState_Integration(t *testin
 		t.Run("POST rejects self "+tc.field, func(t *testing.T) {
 			w := credRequest(t, env.router, http.MethodPost, "/api/models", root, tc.body)
 			require.Equal(t, http.StatusBadRequest, w.Code)
-			require.JSONEq(t, fmt.Sprintf(`{"error":"chain_cycle: %s"}`, tc.field), w.Body.String())
 			name := fmt.Sprintf("chain-post-%s-%s", map[string]string{"fallback_model": "fallback", "failover_models": "failover"}[tc.field], run)
+			assertModelChainCycle(t, tc.field, name, w.Body.String())
 			require.Zero(t, modelChainRowCount(t, pool, name), "rejected POST must not create a registry row")
 		})
 	}
@@ -49,25 +56,23 @@ func TestModelChainSelfTarget_AuthenticatedHTTPAndSQLState_Integration(t *testin
 			name := fmt.Sprintf("chain-put-%s-%s", map[string]string{"fallback_model": "fallback", "failover_models": "failover"}[tc.field], run)
 			_, err := store.CreateModelWithParams(context.Background(), adminstore.CreateModelParams{
 				ModelName: name, DisplayName: "Original", Tier: "standard",
-				FallbackModel: modelChainStringPointer("seed-fallback"), FailoverModels: []string{"seed-failover"},
+				FallbackModel: &fallback, FailoverModels: []string{failover},
 			})
 			require.NoError(t, err)
 			before := readModelChainState(t, pool, name)
 
 			w := credRequest(t, env.router, http.MethodPut, "/api/models/"+name, root, tc.body)
 			require.Equal(t, http.StatusBadRequest, w.Code)
-			require.JSONEq(t, fmt.Sprintf(`{"error":"chain_cycle: %s"}`, tc.field), w.Body.String())
+			assertModelChainCycle(t, tc.field, name, w.Body.String())
 			require.Equal(t, before, readModelChainState(t, pool, name), "rejected PUT must preserve the exact row")
 		})
 	}
 
 	validName := "chain-valid-" + run
-	validFallback := "distinct-fallback-" + run
-	validFailover := "distinct-failover-" + run
 	w := credRequest(t, env.router, http.MethodPost, "/api/models", root,
-		fmt.Sprintf(`{"model_name":%q,"display_name":"Valid","tier":"standard","fallback_model":%q,"failover_models":[%q]}`, validName, validFallback, validFailover))
+		fmt.Sprintf(`{"model_name":%q,"display_name":"Valid","tier":"standard","fallback_model":%q,"failover_models":[%q]}`, validName, fallback, failover))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	require.Equal(t, modelChainState{displayName: "Valid", fallback: validFallback, failover: []string{validFailover}}, readModelChainState(t, pool, validName))
+	require.Equal(t, modelChainState{displayName: "Valid", fallback: fallback, failover: []string{failover}}, readModelChainState(t, pool, validName))
 }
 
 type modelChainState struct {
@@ -93,6 +98,7 @@ func modelChainRowCount(t *testing.T, pool *pgxpool.Pool, name string) int {
 	return count
 }
 
-func modelChainStringPointer(value string) *string {
-	return &value
+func assertModelChainCycle(t *testing.T, field, target, body string) {
+	t.Helper()
+	require.JSONEq(t, fmt.Sprintf(`{"error":"chain_cycle","reason":"chain_cycle","field":%q,"targets":[%q]}`, field, target), body)
 }

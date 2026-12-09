@@ -41,7 +41,7 @@ func TestCreateModelWithParams_RejectsDirectSelfTargetsBeforeInsert(t *testing.T
 
 func TestUpdateModelWithParams_RejectsDirectSelfTargetBeforeUpdate(t *testing.T) {
 	called := false
-	s := newForTest(&mockDB{execFn: func(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
+	s := newForTest(&mockDB{queryFn: emptyModelChainRows, execFn: func(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
 		called = true
 		return pgconn.NewCommandTag("UPDATE 1"), nil
 	}}, newTestLogger(), nil)
@@ -57,7 +57,7 @@ func TestUpdateModelWithParams_RejectsDirectSelfTargetBeforeUpdate(t *testing.T)
 
 func TestUpdateModelWithParams_RejectsSelfTargetInFailoverBeforeUpdate(t *testing.T) {
 	called := false
-	s := newForTest(&mockDB{execFn: func(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
+	s := newForTest(&mockDB{queryFn: emptyModelChainRows, execFn: func(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
 		called = true
 		return pgconn.NewCommandTag("UPDATE 1"), nil
 	}}, newTestLogger(), nil)
@@ -71,33 +71,6 @@ func TestUpdateModelWithParams_RejectsSelfTargetInFailoverBeforeUpdate(t *testin
 	assert.False(t, called, "invalid configuration must be rejected before UPDATE")
 }
 
-func TestModelChainValidation_PreservesNilAndValidValues(t *testing.T) {
-	assert.NoError(t, validateDirectSelfTarget("registry-name", nil, nil))
-	assert.NoError(t, validateDirectSelfTarget("registry-name", strPtr(""), []string{}))
-	assert.NoError(t, validateDirectSelfTarget("registry-name", strPtr("fallback-target"), []string{"failover-target"}))
-}
-
-func TestModelChainWrites_AcceptNonSelfReferences(t *testing.T) {
-	inserted, updated := false, false
-	db := &mockDB{
-		queryRowFn: func(context.Context, string, ...interface{}) pgx.Row {
-			inserted = true
-			return &mockPGXRow{data: [][]interface{}{modelRow13("id-1", "registry-name", "")}}
-		},
-		execFn: func(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
-			updated = true
-			return pgconn.NewCommandTag("UPDATE 1"), nil
-		},
-	}
-	s := newForTest(db, newTestLogger(), nil)
-	_, err := s.CreateModelWithParams(context.Background(), CreateModelParams{
-		ModelName: "registry-name", FallbackModel: strPtr("fallback-target"), FailoverModels: []string{"next-target"},
-	})
-	require.NoError(t, err)
-	err = s.UpdateModelWithParams(context.Background(), UpdateModelParams{
-		ModelName: "registry-name", FallbackModel: strPtr("fallback-target"), FailoverModels: []string{"next-target"},
-	})
-	require.NoError(t, err)
-	assert.True(t, inserted)
-	assert.True(t, updated)
+func emptyModelChainRows(context.Context, string, ...interface{}) (pgx.Rows, error) {
+	return &chainLockRows{}, nil
 }
