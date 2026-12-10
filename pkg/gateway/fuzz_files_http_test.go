@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,6 +127,89 @@ func FuzzFileUploadTruncatedPart(f *testing.F) {
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		require.Empty(t, entries, "an incomplete file part must not leave a spool file behind")
+	})
+}
+
+func FuzzFileUploadEnvelopeRejection(f *testing.F) {
+	cases := [...]struct {
+		fields    []string
+		limitBody bool
+		status    int
+		body      string
+	}{
+		{[]string{"unrecognized", "purpose"}, false, http.StatusBadRequest, `{"type":"invalid_request_error","message":"missing file part"}`},
+		{[]string{"file", "file", "purpose"}, false, http.StatusBadRequest, `{"type":"invalid_request_error","message":"multiple file parts"}`},
+		{[]string{"file", "purpose"}, true, http.StatusRequestEntityTooLarge, `{"type":"invalid_request_error","message":"file exceeds the maximum size of 100 MiB","code":"file_too_large"}`},
+	}
+	for scenario := range cases {
+		f.Add(uint8(scenario), []byte("file bytes"))
+	}
+	f.Fuzz(func(t *testing.T, scenario uint8, data []byte) {
+		fixture := cases[int(scenario)%len(cases)]
+		dir := t.TempDir()
+		previous := filesSpoolDir
+		filesSpoolDir = dir
+		t.Cleanup(func() { filesSpoolDir = previous })
+
+		body, contentType, capBytes := fileUploadEnvelope(t, fixture.fields, data[:min(len(data), 64)])
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/files", body)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("X-Org-Id", "org-fixture")
+		rec := httptest.NewRecorder()
+		if fixture.limitBody {
+			req.Body = http.MaxBytesReader(rec, req.Body, capBytes)
+		}
+		// These errors must be returned before there is any database access.
+		gw := &gateway{batchStore: new(batchstore.Store)}
+		batchTestRouter(gw).ServeHTTP(rec, req)
+		require.Equal(t, fixture.status, rec.Code)
+		require.JSONEq(t, `{"error":`+fixture.body+`}`, rec.Body.String())
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, "rejecting an envelope must discard all spooled bytes")
+	})
+}
+
+func fileUploadEnvelope(t *testing.T, fields []string, data []byte) (*bytes.Buffer, string, int64) {
+	t.Helper()
+	body := new(bytes.Buffer)
+	mw := multipart.NewWriter(body)
+	var capBytes int64
+	for _, field := range fields {
+		if field != "file" {
+			require.NoError(t, mw.WriteField(field, "batch"))
+			continue
+		}
+		part, err := mw.CreateFormFile("file", "input.jsonl")
+		require.NoError(t, err)
+		// Cut the capped request inside the file payload, not its headers.
+		capBytes = int64(body.Len() + 8)
+		_, err = fmt.Fprintf(part, "fixture file bytes %x", data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, mw.Close())
+	return body, mw.FormDataContentType(), capBytes
+}
+
+func FuzzFileStoreErrorWire(f *testing.F) {
+	cases := [...]struct {
+		cause  error
+		status int
+		body   string
+	}{
+		{batchstore.ErrNotFound, http.StatusNotFound, `{"type":"not_found_error","message":"file not found"}`},
+		{batchstore.ErrFileTooLarge, http.StatusRequestEntityTooLarge, `{"type":"invalid_request_error","message":"file exceeds the maximum size of 100 MiB","code":"file_too_large"}`},
+		{errors.New("internal store error"), http.StatusInternalServerError, `{"type":"api_error","message":"files store unavailable"}`},
+	}
+	for scenario := range cases {
+		f.Add(uint8(scenario), "private-store-detail")
+	}
+	f.Fuzz(func(t *testing.T, scenario uint8, detail string) {
+		fixture := cases[int(scenario)%len(cases)]
+		rec := httptest.NewRecorder()
+		writeFilesStoreError(rec, fmt.Errorf("store detail %q: %w", detail, fixture.cause))
+		require.Equal(t, fixture.status, rec.Code)
+		require.JSONEq(t, `{"error":`+fixture.body+`}`, rec.Body.String())
 	})
 }
 
