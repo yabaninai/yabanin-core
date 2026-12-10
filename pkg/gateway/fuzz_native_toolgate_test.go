@@ -347,6 +347,27 @@ func nativeTerminalTypeFrame(scenario uint8, marker string) (frame string, keep,
 	}
 }
 
+func FuzzNativeToolGateLogName(f *testing.F) {
+	f.Add("short")
+	f.Add(strings.Repeat("a", 64))
+	f.Add(strings.Repeat("a", 65))
+	f.Add(strings.Repeat("€", 22)) // The byte limit splits the final rune.
+	f.Fuzz(func(t *testing.T, name string) {
+		// Tool names have already been decoded from JSON when they reach the logger.
+		name = strings.ToValidUTF8(name[:min(len(name), 1024)], "�")
+		want := name
+		if len(name) > 64 {
+			for boundary := range name {
+				if boundary > 64 {
+					break
+				}
+				want = name[:boundary] + "..."
+			}
+		}
+		require.Equal(t, want, nativeNameLabel(name))
+	})
+}
+
 func nativeActivationFixture(scenario uint8, textJSON string) (payload string, tool, unread bool) {
 	// Prefix the generated string so it never doubles as a declaration.
 	const prefix = `{"padding":"text:`
