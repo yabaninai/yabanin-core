@@ -203,6 +203,87 @@ func nativeCutStreamFixture(cut uint8, head, run, stop string) (input, want stri
 	}
 }
 
+func FuzzNativeToolGateFoldedData(f *testing.F) {
+	f.Add(false, "visible")
+	f.Add(true, "visible")
+	f.Fuzz(func(t *testing.T, folded bool, text string) {
+		quoted, err := json.Marshal(text[:min(len(text), 256)])
+		require.NoError(t, err)
+		const event = "event: content_block_start\r\n"
+		const textBlock = `"content_block":{"type":"text","text":`
+		const metadata = "id: visible-frame\r\nretry: 3000\r\n"
+		body := `{"type":"content_block_start","index":1,` + textBlock + string(quoted) + `}}`
+		visible := event + metadata + "data: " + body + "\r\n\r\n"
+		if folded {
+			split := strings.Index(body, textBlock)
+			visible = event + "data: " + body[:split] + "\r\n" + metadata + "data: " + body[split:] + "\r\n\r\n"
+		}
+		gate, _ := ccGateWithLog(ccToolStart(0, "fixture-denied", "denied-id", "{}")+ccToolStop(0)+visible+ccDeltaFrame+ccStopFrame,
+			denyTool("fixture-denied"))
+		got, err := io.ReadAll(gate)
+		require.NoError(t, err)
+		assertNativeFoldedData(t, string(got), event, metadata, string(quoted), folded)
+	})
+}
+
+func assertNativeFoldedData(t *testing.T, output, event, metadata, textJSON string, folded bool) {
+	t.Helper()
+	record, tail, ok := strings.Cut(output, "\r\n\r\n")
+	require.True(t, ok, "the rewritten record must retain CRLF framing")
+	want := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":` + textJSON + `}}`
+	data, ok := strings.CutPrefix(record, event)
+	require.True(t, ok)
+	if folded {
+		// The gate folds both data fields at the position of the first one.
+		data, ok = strings.CutSuffix(data, "\r\n"+strings.TrimSuffix(metadata, "\r\n"))
+	} else {
+		data, ok = strings.CutPrefix(data, metadata)
+	}
+	require.True(t, ok, "the rewritten record must preserve its id and retry fields")
+	data, ok = strings.CutPrefix(data, "data: ")
+	require.True(t, ok)
+	require.JSONEq(t, want, data)
+	finish := ccFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`)
+	assertNativeToolStreamFrames(t, finish+ccStopFrame, tail)
+}
+
+func FuzzNativeToolGateActivationScan(f *testing.F) {
+	const fixtures = 6
+	for scenario := range uint8(fixtures) {
+		f.Add(scenario, "visible")
+	}
+	f.Fuzz(func(t *testing.T, scenario uint8, text string) {
+		quoted, err := json.Marshal(text[:min(len(text), 256)])
+		require.NoError(t, err)
+		payload, wantTool, wantUnread := nativeActivationFixture(scenario%fixtures, string(quoted))
+		tool, unread := scanNativeToolUse([]byte(payload))
+		require.Equal(t, wantTool, tool)
+		require.Equal(t, wantUnread, unread)
+		require.Equal(t, wantTool || wantUnread, declaresNativeToolUse([]byte(payload)))
+		require.Equal(t, wantTool, decodedNativeToolUse([]byte(payload)))
+	})
+}
+
+func nativeActivationFixture(scenario uint8, textJSON string) (payload string, tool, unread bool) {
+	// Prefix the generated string so it never doubles as a declaration.
+	const prefix = `{"padding":"text:`
+	base := prefix + textJSON[1:] + `,"count":1e400`
+	switch scenario {
+	case 0:
+		return base + `}`, false, false
+	case 1:
+		return base + `,"content_block":{"type":"tool_\u0075se"}}`, true, false
+	case 2:
+		return base + `,"blocks":[{"type":"tool_use"},!`, true, true
+	case 3:
+		return base + `,"blocks":[!`, false, true
+	case 4:
+		return `!` + base, false, true
+	default:
+		return base + `} {}`, false, true
+	}
+}
+
 // Cancellation releases a held allowed start through the shifted path, but
 // never releases a previously denied start (including when nothing is held).
 func FuzzNativeToolGateCancelAfterPing(f *testing.F) {
