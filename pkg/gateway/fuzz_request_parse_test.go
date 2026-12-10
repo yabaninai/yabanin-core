@@ -16,6 +16,7 @@ import (
 func FuzzPatchLastMessageContent(f *testing.F) {
 	cases := [...]struct {
 		last, want, failure string
+		body                string
 	}{
 		{last: ``, failure: "parse request body:"},
 		{last: `{"role":"user","content":"old"}`, want: `{"role":"user","content":%s}`},
@@ -28,6 +29,10 @@ func FuzzPatchLastMessageContent(f *testing.F) {
 		{last: `{"content":[{"type":"text"},null]}`, failure: "content part must be a JSON object"},
 		{last: `{"content":[{"type":7}]}`, failure: "parse content part type:"},
 		{last: `{"content":[7]}`, failure: "parse content parts:"},
+		{body: `{"model":"fixture"}`, failure: "request body has no messages array"},
+		{body: `{"messages":{}}`, failure: "parse messages array:"},
+		{body: `{"messages":[]}`, failure: "messages array is empty"},
+		{body: `{"messages":null}`, failure: "messages array is empty"},
 	}
 	for i := range cases {
 		f.Add(uint8(i), "new \"text\"\n")
@@ -36,7 +41,11 @@ func FuzzPatchLastMessageContent(f *testing.F) {
 		tc := cases[int(shape)%len(cases)]
 		const prefix = `{"extra":{"foo":17},"messages":[{"role":"system","content":"keep"},`
 		const suffix = `]}`
-		got, err := patchLastMessageContent([]byte(prefix+tc.last+suffix), replacement)
+		body := tc.body
+		if body == "" {
+			body = prefix + tc.last + suffix
+		}
+		got, err := patchLastMessageContent([]byte(body), replacement)
 		if tc.failure != "" {
 			require.ErrorContains(t, err, tc.failure)
 			require.Nil(t, got)
@@ -73,6 +82,32 @@ func FuzzClientRequestModes(f *testing.F) {
 		r.Header.Add("Cache-Control", tc.cache)
 		require.Equal(t, tc.wantRaw, isRawBody(r))
 		require.Equal(t, tc.noStore, clientNoStore(r))
+	})
+}
+
+func FuzzPromptExtraction(f *testing.F) {
+	f.Add(uint8(0), "prompt")
+	f.Add(uint8(1), "prompt")
+	f.Add(uint8(2), "prompt")
+	f.Fuzz(func(t *testing.T, shape uint8, prompt string) {
+		var messages []openai.ChatMessage
+		var wantUser, wantSystem string
+		switch shape % 3 {
+		case 0:
+		case 1:
+			messages = []openai.ChatMessage{{Role: "user", Content: prompt}}
+			wantUser = prompt
+		default:
+			messages = []openai.ChatMessage{
+				{Role: "user", Content: "earlier question"},
+				{Role: "SYSTEM", Content: "first instruction"},
+				{Role: "system", Content: "later instruction"},
+				{Role: "user", Content: prompt},
+			}
+			wantUser, wantSystem = prompt, "first instruction"
+		}
+		require.Equal(t, wantUser, extractUserPrompt(messages))
+		require.Equal(t, wantSystem, extractSystemMessage(messages))
 	})
 }
 

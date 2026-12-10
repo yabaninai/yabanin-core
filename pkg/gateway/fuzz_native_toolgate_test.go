@@ -264,6 +264,48 @@ func FuzzNativeToolGateActivationScan(f *testing.F) {
 	})
 }
 
+// A recoverable index lets the gate withhold the offending run while still
+// delivering a terminal. An untrackable index must stop the stream instead.
+func FuzzNativeToolGateMalformedIndex(f *testing.F) {
+	indices := [...]struct {
+		wire      string
+		canFinish bool
+	}{
+		{`"1"`, true},
+		{`1.0`, true},
+		{`1.5`, false},
+		{`1e19`, false},
+		{`"one"`, false},
+	}
+	for i := range indices {
+		f.Add(uint8(i), "fixture call", false)
+		f.Add(uint8(i), "fixture call", true)
+	}
+	f.Fuzz(func(t *testing.T, shape uint8, id string, held bool) {
+		index := indices[int(shape)%len(indices)]
+		idJSON, err := json.Marshal(id[:min(len(id), 256)])
+		require.NoError(t, err)
+		start := ccFrame("content_block_start", `{"type":"content_block_start","index":`+index.wire+
+			`,"content_block":{"type":"tool_use","name":"fixture-denied","id":`+string(idJSON)+`}}`)
+		delta := ccFrame("content_block_delta", `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`)
+		input := ccMsgStartFrame
+		if held {
+			input += ccToolStart(0, "fixture-allowed", "held-id", "{}")
+		}
+		gate, _ := ccGateWithLog(input+start+delta+ccToolStop(1)+ccDeltaFrame+ccStopFrame,
+			denyTool("fixture-denied"))
+		got, err := io.ReadAll(gate)
+		if !index.canFinish {
+			require.ErrorIs(t, err, errNativeUntrackable)
+			require.Equal(t, ccMsgStartFrame, string(got))
+			return
+		}
+		require.NoError(t, err)
+		finish := ccFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`)
+		assertNativeToolStreamFrames(t, ccMsgStartFrame+finish+ccStopFrame, string(got))
+	})
+}
+
 func nativeActivationFixture(scenario uint8, textJSON string) (payload string, tool, unread bool) {
 	// Prefix the generated string so it never doubles as a declaration.
 	const prefix = `{"padding":"text:`
