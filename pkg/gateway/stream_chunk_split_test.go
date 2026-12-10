@@ -329,16 +329,23 @@ func fuzzIdleFired(t *testing.T) {
 	t.Helper()
 
 	var cancels atomic.Int32
-	r := newIdleReader(fuzzStalledReader{}, time.Millisecond, func() { cancels.Add(1) })
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for !r.Fired() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	callback := make(chan struct{})
+	r := newIdleReader(fuzzStalledReader{}, time.Millisecond, func() {
+		if cancels.Add(1) == 1 {
+			close(callback)
+		}
+	})
+	defer r.Stop()
+	// Fired is set before onIdle runs; wait for the callback itself.
+	select {
+	case <-callback:
+	case <-time.After(time.Second):
+		t.Fatal("a stalled body must invoke onIdle")
 	}
 	require.True(t, r.Fired(), "a stalled body must fire its deadline")
 	require.Equal(t, int32(1), cancels.Load(), "onIdle must run exactly once")
 	time.Sleep(5 * time.Millisecond)
 	require.Equal(t, int32(1), cancels.Load(), "the deadline must stay single-shot after firing")
-	r.Stop()
 }
 
 // fuzzDrainIdleWatchdog: drain arms the watchdog exactly when the gateway
