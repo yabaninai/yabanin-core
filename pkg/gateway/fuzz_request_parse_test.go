@@ -3,12 +3,78 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
+
+func FuzzPatchLastMessageContent(f *testing.F) {
+	cases := [...]struct {
+		last, want, failure string
+	}{
+		{last: ``, failure: "parse request body:"},
+		{last: `{"role":"user","content":"old"}`, want: `{"role":"user","content":%s}`},
+		{last: `{"role":"user","content":[{"type":"image_url","id":7},{"type":"text","text":"old"}]}`, want: `{"role":"user","content":[{"type":"image_url","id":7},{"type":"text","text":%s}]}`},
+		{last: `{"content":[{"text":"old"}]}`, want: `{"content":[{"text":%s}]}`},
+		{last: `{"content":[{"type":"image_url"}]}`, want: `{"content":%s}`},
+		{last: `null`, failure: "message must be a JSON object"},
+		{last: `7`, failure: "parse message:"},
+		{last: `{"content":[null]}`, failure: "content part must be a JSON object"},
+		{last: `{"content":[{"type":"text"},null]}`, failure: "content part must be a JSON object"},
+		{last: `{"content":[{"type":7}]}`, failure: "parse content part type:"},
+		{last: `{"content":[7]}`, failure: "parse content parts:"},
+	}
+	for i := range cases {
+		f.Add(uint8(i), "new \"text\"\n")
+	}
+	f.Fuzz(func(t *testing.T, shape uint8, replacement string) {
+		tc := cases[int(shape)%len(cases)]
+		const prefix = `{"extra":{"foo":17},"messages":[{"role":"system","content":"keep"},`
+		const suffix = `]}`
+		got, err := patchLastMessageContent([]byte(prefix+tc.last+suffix), replacement)
+		if tc.failure != "" {
+			require.ErrorContains(t, err, tc.failure)
+			require.Nil(t, got)
+			return
+		}
+		require.NoError(t, err)
+		encoded, err := json.Marshal(replacement)
+		require.NoError(t, err)
+		want := strings.Replace(tc.want, "%s", string(encoded), 1)
+		require.JSONEq(t, prefix+want+suffix, string(got))
+	})
+}
+
+func FuzzClientRequestModes(f *testing.F) {
+	cases := [...]struct {
+		raw, media, cache string
+		wantRaw, noStore  bool
+	}{
+		{"", "", "x-no-store=1", false, false},
+		{"1", "application/json", "max-age=10, No-Store", true, true},
+		{"TRUE", "application/json", "public, NO-STORE=1", true, true},
+		{"0", "text/plain", "max-age=10", true, false},
+		{"0", "Application/JSON ; charset=utf-8", "public", false, false},
+	}
+	for i := range cases {
+		f.Add(uint8(i), uint16(60))
+	}
+	f.Fuzz(func(t *testing.T, shape uint8, age uint16) {
+		tc := cases[int(shape)%len(cases)]
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
+		r.Header.Set("X-Yabanin-Raw-Body", tc.raw)
+		r.Header.Set("Content-Type", tc.media)
+		r.Header.Add("Cache-Control", "s-maxage="+strconv.Itoa(int(age)))
+		r.Header.Add("Cache-Control", tc.cache)
+		require.Equal(t, tc.wantRaw, isRawBody(r))
+		require.Equal(t, tc.noStore, clientNoStore(r))
+	})
+}
 
 // Critical-go wave 3 facts: the request-body parser contract pins the raw-body
 // opt-in, the client no-store directive spellings, the cache write gate, the

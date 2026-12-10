@@ -235,6 +235,9 @@ func patchMessageContent(rawMsg, textEnc json.RawMessage) (json.RawMessage, erro
 	if err := json.Unmarshal(rawMsg, &msg); err != nil {
 		return nil, fmt.Errorf("parse message: %w", err)
 	}
+	if msg == nil {
+		return nil, errors.New("message must be a JSON object")
+	}
 	content := textEnc
 	if rawContent, ok := msg["content"]; ok && len(rawContent) > 0 && rawContent[0] == '[' {
 		patched, err := patchSingleTextPart(rawContent, textEnc)
@@ -265,6 +268,9 @@ func patchSingleTextPart(raw, textEnc json.RawMessage) (json.RawMessage, error) 
 	textIdx := -1
 	textParts := 0
 	for i, p := range parts {
+		if p == nil {
+			return nil, errors.New("content part must be a JSON object")
+		}
 		var typ string
 		if t, ok := p["type"]; ok {
 			if err := json.Unmarshal(t, &typ); err != nil {

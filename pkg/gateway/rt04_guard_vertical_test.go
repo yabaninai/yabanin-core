@@ -377,6 +377,34 @@ func TestRT04_MalformedBody_ExplicitError(t *testing.T) {
 	assert.Equal(t, 0, cap.count(), "malformed body must not be forwarded")
 }
 
+func TestRT04_VerticalPatchRejectsNullMessageObjects(t *testing.T) {
+	for _, tc := range []struct{ name, message, want string }{
+		{"last message", `null`, "invalid message role"},
+		{"content part", `{"role":"user","content":[null]}`, "failed to apply vertical transform to request body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cap := &rt04Capture{}
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cap.add(r.URL.Path)
+				w.WriteHeader(http.StatusBadGateway)
+			}))
+			t.Cleanup(up.Close)
+
+			reg := rt04Registry(t, &rt04MaskVertical{masking: true})
+			gw := rt04Gateway(up.URL, guardhooks.ModeRedact, reg)
+			body := `{"model":"gpt-4o-mini","messages":[` + tc.message + `]}`
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			r.Header.Set("X-Org-Id", "org-1")
+			w := httptest.NewRecorder()
+			gw.chatCompletions(w, r)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.want)
+			require.Zero(t, cap.count(), "malformed messages must not reach the upstream")
+		})
+	}
+}
+
 // TestRT04_VerticalTransformError_ExplicitError: a failing vertical transform
 // stops the request with 403 and does not forward.
 func TestRT04_VerticalTransformError_ExplicitError(t *testing.T) {
