@@ -27,23 +27,13 @@ var wireFormats = []struct {
 // in it reads back two seconds early.
 var localMeanTime = time.FixedZone("LMT", -(4*3600 + 56*60 + 2))
 
-// processZones are the zones a scan may land in.
-var processZones = []struct {
+// pricingScanZones are the locations used by the fixture's pgx codec.
+var pricingScanZones = []struct {
 	name string
 	loc  *time.Location
 }{
 	{"UTC", time.UTC},
 	{"local mean time", localMeanTime},
-}
-
-// withProcessZone runs fn with time.Local set to loc; pgx scans timestamptz
-// into the process zone.
-func withProcessZone(t *testing.T, loc *time.Location, fn func(t *testing.T)) {
-	t.Helper()
-	original := time.Local
-	time.Local = loc
-	t.Cleanup(func() { time.Local = original })
-	fn(t)
 }
 
 // storedTimesOutsideJSON are timestamptz values a JSON time cannot say, as
@@ -317,36 +307,33 @@ var journalledInstants = []struct {
 }
 
 // A stored instant is journalled in UTC and the text parses back to that
-// exact instant, whatever zone the process scans in; the wire entry carries
+// exact instant, whatever zone the codec scans in; the wire entry carries
 // the same UTC instant, so the response and the journal never disagree.
 func TestPricingJournal_InstantRoundTripsInEveryZone(t *testing.T) {
-	for _, zone := range processZones {
+	for _, zone := range pricingScanZones {
 		for _, format := range wireFormats {
 			for _, tc := range journalledInstants {
 				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
-					withProcessZone(t, zone.loc, func(t *testing.T) {
-						t.Helper()
-						values := pricingRowValues()
-						values[10], values[11] = tc.stored, tc.stored
+					values := pricingRowValues()
+					values[10], values[11] = tc.stored, tc.stored
 
-						entry, err := scanPricingRow(pgPricingRow{values: values, format: format.code})
+					entry, err := scanPricingRow(pgPricingRow{values: values, format: format.code, scanLocation: zone.loc})
 
+					require.NoError(t, err)
+					assert.True(t, entry.EffectiveFrom.Equal(tc.stored), "the wire entry holds the stored instant")
+					assert.Same(t, time.UTC, entry.EffectiveFrom.Location(), "the wire entry is in UTC")
+					require.NotNil(t, entry.EffectiveTo)
+					assert.True(t, entry.EffectiveTo.Equal(tc.stored))
+					assert.Same(t, time.UTC, entry.EffectiveTo.Location())
+					snapshot, err := pricingSnapshot(entry)
+					require.NoError(t, err)
+					for _, key := range []string{"effective_from", "effective_to"} {
+						text := snapshotText(t, snapshot, key)
+						assert.Equal(t, tc.journal, text)
+						back, err := time.Parse(time.RFC3339Nano, text)
 						require.NoError(t, err)
-						assert.True(t, entry.EffectiveFrom.Equal(tc.stored), "the wire entry holds the stored instant")
-						assert.Same(t, time.UTC, entry.EffectiveFrom.Location(), "the wire entry is in UTC")
-						require.NotNil(t, entry.EffectiveTo)
-						assert.True(t, entry.EffectiveTo.Equal(tc.stored))
-						assert.Same(t, time.UTC, entry.EffectiveTo.Location())
-						snapshot, err := pricingSnapshot(entry)
-						require.NoError(t, err)
-						for _, key := range []string{"effective_from", "effective_to"} {
-							text := snapshotText(t, snapshot, key)
-							assert.Equal(t, tc.journal, text)
-							back, err := time.Parse(time.RFC3339Nano, text)
-							require.NoError(t, err)
-							assert.True(t, back.Equal(tc.stored), "%s parses back to the stored instant", key)
-						}
-					})
+						assert.True(t, back.Equal(tc.stored), "%s parses back to the stored instant", key)
+					}
 				})
 			}
 		}
@@ -413,35 +400,32 @@ func TestUpdatePricingJournaled_BoundaryDecisionIsZoneIndependent(t *testing.T) 
 		{"first instant beyond the four-digit years", time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), true},
 		{"last instant of the four-digit years", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), false},
 	}
-	for _, zone := range processZones {
+	for _, zone := range pricingScanZones {
 		for _, format := range wireFormats {
 			for _, tc := range cases {
 				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
-					withProcessZone(t, zone.loc, func(t *testing.T) {
-						t.Helper()
-						stored := pricingRowValues()
-						stored[11] = tc.stored
-						result := append([]any(nil), stored...)
-						result[3] = 3.0
-						f := newJournalFixture(func(sql string) pgx.Row {
-							values := result
-							if strings.Contains(sql, "FOR UPDATE") {
-								values = stored
-							}
-							return pgPricingRow{values: values, format: format.code}
-						})
-
-						_, _, err := f.store.UpdatePricingJournaled(context.Background(),
-							UpdatePricingParams{ID: 7, InputPerM: ptr64(3)}, pricingAuditEvent())
-
-						if tc.refused {
-							require.ErrorIs(t, err, ErrPricingUnrepresentable)
-							assert.False(t, f.tx.committed, "the refused edit is not committed")
-							return
+					stored := pricingRowValues()
+					stored[11] = tc.stored
+					result := append([]any(nil), stored...)
+					result[3] = 3.0
+					f := newJournalFixture(func(sql string) pgx.Row {
+						values := result
+						if strings.Contains(sql, "FOR UPDATE") {
+							values = stored
 						}
-						require.NoError(t, err)
-						assert.True(t, f.tx.committed, "an encodable end date does not block the edit")
+						return pgPricingRow{values: values, format: format.code, scanLocation: zone.loc}
 					})
+
+					_, _, err := f.store.UpdatePricingJournaled(context.Background(),
+						UpdatePricingParams{ID: 7, InputPerM: ptr64(3)}, pricingAuditEvent())
+
+					if tc.refused {
+						require.ErrorIs(t, err, ErrPricingUnrepresentable)
+						assert.False(t, f.tx.committed, "the refused edit is not committed")
+						return
+					}
+					require.NoError(t, err)
+					assert.True(t, f.tx.committed, "an encodable end date does not block the edit")
 				})
 			}
 		}

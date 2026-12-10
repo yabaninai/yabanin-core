@@ -22,16 +22,17 @@ var pricingColumnOIDs = []uint32{
 // what pgx would for that column: a nil value is a SQL NULL, anything else
 // is put on the wire by pgx's own encoder in the requested format.
 type pgPricingRow struct {
-	values []any // one per pricing column; nil = NULL
-	format int16
-	err    error
+	values       []any // one per pricing column; nil = NULL
+	format       int16
+	scanLocation *time.Location
+	err          error
 }
 
 func (r pgPricingRow) Scan(dest ...any) error {
 	if r.err != nil {
 		return r.err
 	}
-	m := pgtype.NewMap()
+	m := pricingTypeMap(r.scanLocation)
 	for i, dst := range dest {
 		var src []byte
 		if r.values[i] != nil {
@@ -46,6 +47,17 @@ func (r pgPricingRow) Scan(dest ...any) error {
 		}
 	}
 	return nil
+}
+
+func pricingTypeMap(loc *time.Location) *pgtype.Map {
+	m := pgtype.NewMap()
+	if loc != nil {
+		m.RegisterType(&pgtype.Type{
+			Name: "timestamptz", OID: pgtype.TimestamptzOID,
+			Codec: &pgtype.TimestamptzCodec{ScanLocation: loc},
+		})
+	}
+	return m
 }
 
 // pricingRowValues is one stored row with both cache axes NULL, which the
@@ -98,4 +110,20 @@ func TestScanPricingRow_PresentValues(t *testing.T) {
 func TestScanPricingRow_PropagatesError(t *testing.T) {
 	_, err := scanPricingRow(pgPricingRow{err: pgx.ErrNoRows})
 	require.ErrorIs(t, err, pgx.ErrNoRows)
+}
+
+func TestPricingTypeMap_ScansInConfiguredZone(t *testing.T) {
+	stored := time.Date(1800, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, format := range wireFormats {
+		t.Run(format.name, func(t *testing.T) {
+			m := pricingTypeMap(localMeanTime)
+			data, err := m.Encode(pgtype.TimestamptzOID, format.code, stored, nil)
+			require.NoError(t, err)
+			var scanned pgtype.Timestamptz
+			require.NoError(t, m.Scan(pgtype.TimestamptzOID, format.code, data, &scanned))
+			require.True(t, scanned.Valid)
+			assert.Same(t, localMeanTime, scanned.Time.Location())
+			assert.True(t, stored.Equal(scanned.Time))
+		})
+	}
 }
