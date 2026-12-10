@@ -130,6 +130,73 @@ func FuzzFileUploadTruncatedPart(f *testing.F) {
 	})
 }
 
+func FuzzFileUploadMalformedNextPart(f *testing.F) {
+	f.Add([]byte("a complete file part"))
+	f.Fuzz(func(t *testing.T, payload []byte) {
+		dir := t.TempDir()
+		previous := filesSpoolDir
+		filesSpoolDir = dir
+		t.Cleanup(func() { filesSpoolDir = previous })
+
+		// The first part ends cleanly; only the next part's header is malformed.
+		body := fmt.Sprintf("--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"input.jsonl\"\r\n\r\n%x\r\n--fixture\r\ninvalid-header\r\n\r\nignored\r\n--fixture--\r\n",
+			payload[:min(len(payload), 64)])
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/files", strings.NewReader(body))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=fixture")
+		req.Header.Set("X-Org-Id", "org-fixture")
+		rec := httptest.NewRecorder()
+		gw := &gateway{batchStore: new(batchstore.Store)}
+		batchTestRouter(gw).ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		var response struct {
+			Error struct{ Type, Message string }
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.Equal(t, "invalid_request_error", response.Error.Type)
+		require.True(t, strings.HasPrefix(response.Error.Message, "malformed multipart body:"), response.Error.Message)
+		require.Empty(t, spoolDirList(t, dir), "malformed headers must discard the preceding completed spool")
+	})
+}
+
+func FuzzFileSpoolReadBack(f *testing.F) {
+	for mode := range uint8(3) {
+		f.Add(mode, []byte("spooled data\x00"))
+	}
+	f.Fuzz(func(t *testing.T, mode uint8, payload []byte) {
+		payload = payload[:min(len(payload), 1024)]
+		root, err := os.OpenRoot(t.TempDir())
+		require.NoError(t, err)
+		defer func() { require.NoError(t, root.Close()) }()
+		switch mode % 3 {
+		case 0:
+			file, err := root.Create("spool")
+			require.NoError(t, err)
+			defer func() { require.NoError(t, file.Close()) }()
+			_, err = file.Write(payload)
+			require.NoError(t, err)
+			got, err := (&filesSpool{file: file}).readBack()
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(payload, got), "read-back must start from the beginning")
+		case 1:
+			file, err := root.Create("spool")
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+			got, err := (&filesSpool{file: file}).readBack()
+			require.ErrorContains(t, err, "rewind upload spool:")
+			require.ErrorIs(t, err, os.ErrClosed)
+			require.Nil(t, got)
+		case 2:
+			// A write-only regular file allows Seek but rejects Read.
+			file, err := root.OpenFile("spool", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, file.Close()) }()
+			got, err := (&filesSpool{file: file}).readBack()
+			require.ErrorContains(t, err, "read upload spool:")
+			require.Nil(t, got)
+		}
+	})
+}
+
 func FuzzFileUploadEnvelopeRejection(f *testing.F) {
 	cases := [...]struct {
 		fields    []string
