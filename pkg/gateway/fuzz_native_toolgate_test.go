@@ -306,6 +306,47 @@ func FuzzNativeToolGateMalformedIndex(f *testing.F) {
 	})
 }
 
+func FuzzNativeToolGateTerminalType(f *testing.F) {
+	for scenario := range uint8(4) {
+		f.Add(scenario, "fixture")
+	}
+	f.Fuzz(func(t *testing.T, scenario uint8, marker string) {
+		quoted, err := json.Marshal(marker[:min(len(marker), 256)])
+		require.NoError(t, err)
+		frame, keep, unread := nativeTerminalTypeFrame(scenario, string(quoted))
+		// A pending allowed call must not escape when its terminal arrives
+		// with no stop for the call itself.
+		input := ccMsgStartFrame + ccToolStart(0, "fixture-allowed", "held-id", "{}")
+		gate, _ := ccGateWithLog(input+frame+ccStopFrame, denyTool("fixture-denied"))
+		got, err := io.ReadAll(gate)
+		if unread {
+			require.ErrorIs(t, err, errNativeUntrackable)
+			require.Equal(t, ccMsgStartFrame, string(got))
+			return
+		}
+		require.NoError(t, err)
+		want := ccMsgStartFrame
+		if keep {
+			want += frame
+		}
+		require.Equal(t, want+ccStopFrame, string(got))
+	})
+}
+
+func nativeTerminalTypeFrame(scenario uint8, marker string) (frame string, keep, unread bool) {
+	switch scenario % 4 {
+	case 0:
+		return ccFrame("message_stop", `{"type":"content_block_delta","Type":"message_stop","marker":`+marker+`}`), true, false
+	case 1:
+		return ccFrame("message_stop", `{"type":"message_stop","Type":"content_block_start","index":1,`+
+			`"content_block":{"type":"tool_use","name":"fixture-denied","id":`+marker+`}}`), false, false
+	case 2:
+		return ccFrame("message_stop", `{"type":"message_stop","marker":`+marker+`} !`), false, true
+	default:
+		return ccFrame("message_stop", `{"type":42,"marker":`+marker+`}`), true, false
+	}
+}
+
 func nativeActivationFixture(scenario uint8, textJSON string) (payload string, tool, unread bool) {
 	// Prefix the generated string so it never doubles as a declaration.
 	const prefix = `{"padding":"text:`
