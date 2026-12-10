@@ -118,6 +118,7 @@ var fam01Registry = map[byte]func(*testing.T){
 	18: fam01NativeDecisionEdges,
 	19: fam01PolicyMergeEdges,
 	20: fam01UnresolvedCredential,
+	21: fam01PromptSerializationErrors,
 }
 
 func FuzzGatewayFamily01(f *testing.F) {
@@ -129,6 +130,7 @@ func FuzzGatewayFamily01(f *testing.F) {
 	f.Add([]byte{18})
 	f.Add([]byte{19})
 	f.Add([]byte{20})
+	f.Add([]byte{21})
 	f.Fuzz(func(t *testing.T, seed []byte) {
 		if len(seed) == 1 {
 			if run, ok := fam01Registry[seed[0]]; ok {
@@ -138,6 +140,19 @@ func FuzzGatewayFamily01(f *testing.F) {
 		}
 		fam01Generated(t, seed)
 	})
+}
+
+func fam01PromptSerializationErrors(t *testing.T) {
+	t.Helper()
+	// The raw patch helpers must not return a partial document when a caller
+	// supplies an invalid replacement value.
+	replacement := json.RawMessage(`"unterminated`)
+	message, err := patchMessageContent(json.RawMessage(`{"content":"old"}`), replacement)
+	require.ErrorContains(t, err, "encode message:")
+	require.Nil(t, message)
+	parts, err := patchSingleTextPart(json.RawMessage(`[{"type":"text","text":"old"}]`), replacement)
+	require.ErrorContains(t, err, "encode content parts:")
+	require.Nil(t, parts)
 }
 
 func fam01UnresolvedCredential(t *testing.T) {
