@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/batchstore"
 	"github.com/stretchr/testify/require"
 )
@@ -97,4 +98,43 @@ func FuzzBatchStoreErrorWire(f *testing.F) {
 		require.Equal(t, test.status, rec.Code)
 		require.JSONEq(t, `{"error":`+test.body+`}`, rec.Body.String())
 	})
+}
+
+func FuzzBatchRoutesFailWhenStoreUnavailable(f *testing.F) {
+	const routes = 5
+	for route := range uint8(routes) {
+		f.Add(route, false, uint64(1))
+	}
+	f.Add(uint8(0), true, uint64(2))
+	f.Fuzz(func(t *testing.T, route uint8, explicitEndpoint bool, id uint64) {
+		endpoints := [routes]struct{ method, path string }{
+			{http.MethodPost, "/v1/batches"},
+			{http.MethodGet, "/v1/batches"},
+			{http.MethodGet, "/v1/batches/batch-1"},
+			{http.MethodPost, "/v1/batches/batch-1/cancel"},
+			{http.MethodGet, "/v1/batches/batch-1/results"},
+		}
+		gw := &gateway{batchStore: batchStoreWithClosedPool(t)}
+		body := fmt.Sprintf(`{"input_file_id":"file-%d"}`, id)
+		if explicitEndpoint {
+			body = fmt.Sprintf(`{"input_file_id":"file-%d","endpoint":"/v1/chat/completions"}`, id)
+		}
+		endpoint := endpoints[route%routes]
+		rec := callJSON(t, batchTestRouter(gw), endpoint.method, endpoint.path, "org-1", body)
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.JSONEq(t, `{"error":{"type":"api_error","message":"batch store unavailable"}}`, rec.Body.String())
+	})
+}
+
+func batchStoreWithClosedPool(t *testing.T) *batchstore.Store {
+	t.Helper()
+	config, err := pgxpool.ParseConfig("postgresql://fixture@127.0.0.1:1/fixture")
+	require.NoError(t, err)
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	require.NoError(t, err)
+	// A closed real pool fails acquisition immediately without a database.
+	pool.Close()
+	return batchstore.NewStore(pool, nil)
 }
