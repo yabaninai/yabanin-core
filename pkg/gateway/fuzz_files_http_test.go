@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/reireirei/yabanin/pkg/batchstore"
 	"github.com/stretchr/testify/require"
@@ -88,6 +91,61 @@ func FuzzFileUploadSpoolOnRejection(f *testing.F) {
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		require.Empty(t, entries, "a rejected upload must not leave a spool file behind")
+	})
+}
+
+func FuzzFileUploadTruncatedPart(f *testing.F) {
+	f.Add(false, []byte("incomplete file"))
+	f.Add(true, []byte("incomplete purpose"))
+	f.Fuzz(func(t *testing.T, purposePart bool, payload []byte) {
+		disposition := `name="file"; filename="input.jsonl"`
+		want := "unreadable file part"
+		if purposePart {
+			disposition = `name="purpose"`
+			want = "unreadable purpose field"
+		}
+		dir := t.TempDir()
+		previous := filesSpoolDir
+		filesSpoolDir = dir
+		t.Cleanup(func() { filesSpoolDir = previous })
+
+		// Hex keeps fuzzed bytes from introducing a delimiter. Keep purpose
+		// below the 256-byte read cap so the missing boundary is observed.
+		body := fmt.Sprintf("--fixture\r\nContent-Disposition: form-data; %s\r\n\r\n%x", disposition, payload[:min(len(payload), 64)])
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/files", strings.NewReader(body))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=fixture")
+		req.Header.Set("X-Org-Id", "org-fixture")
+		// Truncated uploads must be rejected before accessing the store.
+		gw := &gateway{batchStore: new(batchstore.Store)}
+		rec := httptest.NewRecorder()
+		batchTestRouter(gw).ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.JSONEq(t, fmt.Sprintf(`{"error":{"type":"invalid_request_error","message":%q}}`, want), rec.Body.String())
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, "an incomplete file part must not leave a spool file behind")
+	})
+}
+
+func FuzzFileObjectResponse(f *testing.F) {
+	f.Add(uint32(0), false)
+	f.Add(uint32(15), true)
+	f.Fuzz(func(t *testing.T, size uint32, invalid bool) {
+		rec := httptest.NewRecorder()
+		if invalid {
+			writeJSONOK(rec, json.RawMessage(`{"unfinished":`))
+			require.Equal(t, http.StatusInternalServerError, rec.Code)
+			require.JSONEq(t, `{"error":{"type":"api_error","message":"serialization failed"}}`, rec.Body.String())
+			return
+		}
+		writeFileObject(rec, &batchstore.File{
+			ID: "file-fixture", Bytes: int64(size), Filename: "input.jsonl", Purpose: "batch",
+			CreatedAt: time.Unix(10, 0), ExpiresAt: time.Unix(20, 0),
+		})
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+		require.JSONEq(t, fmt.Sprintf(`{"id":"file-fixture","object":"file","bytes":%d,
+			"created_at":10,"expires_at":20,"filename":"input.jsonl","purpose":"batch","status":"uploaded"}`, size), rec.Body.String())
 	})
 }
 
