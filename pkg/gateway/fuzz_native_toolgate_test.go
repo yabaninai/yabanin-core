@@ -105,6 +105,46 @@ func FuzzNativeToolGateStream(f *testing.F) {
 	})
 }
 
+// A run with no argument deltas must be checked against the start's input
+// (or an empty object if absent), and the stop still counts toward the hold limit.
+func FuzzNativeToolGateStartOnly(f *testing.F) {
+	const schema = `{"args":{"schema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}}}`
+	fixtures := [...]struct {
+		input  string
+		limit  int
+		passes bool
+	}{
+		{``, 2, false},
+		{`,"input":{ }`, 2, false},
+		{`,"input":{"value":%s}`, 2, true},
+		{`,"input":{"value":%s}`, 1, false},
+		{`,"input":{"other":%s}`, 2, false},
+	}
+	for i := range fixtures {
+		f.Add(uint8(i), "fixture")
+	}
+	f.Fuzz(func(t *testing.T, shape uint8, value string) {
+		fixture := fixtures[int(shape)%len(fixtures)]
+		encoded, err := json.Marshal(value[:min(len(value), 256)])
+		require.NoError(t, err)
+		input := strings.Replace(fixture.input, "%s", string(encoded), 1)
+		start := ccFrame("content_block_start", `{"type":"content_block_start","index":0,`+
+			`"content_block":{"type":"tool_use","name":"fixture-guarded","id":"toolu_fixture"`+input+`}}`)
+		run := start + ccToolStop(0)
+		wire := ccMsgStartFrame + run + ccDeltaFrame + ccStopFrame
+		gate, _ := ccGateWithLog(wire, rulesRow("start-input", "*", "fixture-guarded", schema))
+		gate.holdMaxFrames = fixture.limit
+		got, err := io.ReadAll(gate)
+		require.NoError(t, err)
+		if fixture.passes {
+			require.Equal(t, wire, string(got))
+			return
+		}
+		finish := ccFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`)
+		assertNativeToolStreamFrames(t, ccMsgStartFrame+finish+ccStopFrame, string(got))
+	})
+}
+
 func assertNativeToolStreamFrames(t *testing.T, want, got string) {
 	t.Helper()
 	wantFrames := strings.Split(want, "\n\n")
