@@ -119,8 +119,9 @@ def not_applicable_debt_status(profiles):
 
 
 def fuzz(root, package, functions, tags, out, deadline, override=None,
-         max_fuzz_seconds=None):
-    names = fuzz_targets(root, package, tags, out, deadline)
+         max_fuzz_seconds=None, *, names=None):
+    if names is None:
+        names = fuzz_targets(root, package, tags, out, deadline)
     if not names:
         raise ValueError('No fuzz target in critical package: ' + package)
     profile = out / 'fuzz-seeds.cover'
@@ -347,12 +348,15 @@ def run_package_kind(root, package, functions, config, out, gremlins,
                      qualified, seconds, kind, override, debt):
     """Run one gate kind across build modes and collect legacy seed evidence."""
     deadline = time.monotonic() + seconds
-    if kind == 'unit':
-        deadline = conservative.resume_unit_deadline(package, seconds)
+    if kind == 'fuzz':
+        deadline = conservative.resume_fuzz_deadline(package, seconds)
     output, debt_profiles, covered = {}, [], set()
     for index, tags in enumerate(config['build_tags']):
         target = out / kind / str(index)
         target.mkdir(parents=True)
+        if kind == 'unit':
+            # Discovery may have paused and rebased the package deadline.
+            deadline = conservative.resume_unit_deadline(package, seconds)
         mode_deadline = time.monotonic() + remaining(deadline) / (
             len(config['build_tags']) - index)
         selected = active_functions(root, package, functions, tags, target,
@@ -423,14 +427,28 @@ def missing_mode_debt_evidence(target, debt, tags, package, deadline,
 
 
 def unit_mode(root, package, tags, out, deadline):
-    # Compensating requirement where fuzz infrastructure does not exist: the
-    # package's own unit suite must pass. Never fabricated as fuzz coverage.
-    if fuzz_targets(root, package, tags, out, deadline):
+    # Where fuzz infrastructure is absent, the package's unit suite must pass.
+    names, deadline = discover_fuzz_for_unit(root, package, tags, out, deadline)
+    if names:
         return {'status': 'not_applicable',
                 'reason': 'skipped: fuzz-target package, fuzz kind owns execution (N/A)'}
     if not test_targets(root, package, tags, out, deadline):
         return {'status': 'not_applicable', 'reason': 'skipped: no unit tests in package (N/A)'}
     return unit_suite(root, package, tags, out, deadline)
+
+
+def discover_fuzz_for_unit(root, package, tags, out, deadline):
+    """Charge the fuzz listing to the fuzz budget, preserving this unit slice."""
+    unit_seconds = APPROVED_BUDGET['unit']
+    package_deadline = conservative.resume_unit_deadline(package, unit_seconds)
+    conservative.pause_unit_budget(package)
+    discovery = conservative.resume_fuzz_deadline(package, APPROVED_BUDGET['fuzz'])
+    try:
+        names = fuzz_targets(root, package, tags, out, discovery)
+    finally:
+        conservative.pause_fuzz_budget(package, discovery)
+        resumed = conservative.resume_unit_deadline(package, unit_seconds)
+    return names, resumed - (package_deadline - deadline)
 
 
 def run_mode(kind, root, package, functions, tags, out, deadline, gremlins, qualified,
@@ -440,11 +458,10 @@ def run_mode(kind, root, package, functions, tags, out, deadline, gremlins, qual
     if kind == 'unit':
         return unit_mode(root, package, tags, out, deadline)
     if kind == 'fuzz':
-        if not fuzz_targets(root, package, tags, out, deadline):
+        names = fuzz_targets(root, package, tags, out, deadline)
+        if not names:
             return {'status': 'not_applicable', 'reason': 'skipped: no fuzz targets (N/A)'}
-        if override is None:
-            return fuzz(root, package, functions, tags, out, deadline)
-        return fuzz(root, package, functions, tags, out, deadline, override)
+        return fuzz(root, package, functions, tags, out, deadline, override, names=names)
     if not qualified:
         return {'status': 'not_applicable',
                 'reason': 'skipped: no gremlins-qualified unit mode (N/A)'}
