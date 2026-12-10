@@ -56,8 +56,6 @@ DEADLINES = {}
 # package's own unit phase starts: other packages' work between the two
 # phases must not consume this package's budget.
 UNIT_REMAINDERS = {}
-# Fuzz discovery draws this budget even when requested by the unit phase.
-FUZZ_REMAINDERS = {}
 
 TEST_PREFIXES = ('Test', 'Fuzz', 'Benchmark', 'Example')
 
@@ -75,7 +73,6 @@ def reset_selection():
     RUNS.clear()
     DEADLINES.clear()
     UNIT_REMAINDERS.clear()
-    FUZZ_REMAINDERS.clear()
 
 
 def unit_rows(root, paths, helper, modes=None, package=None, config=None):
@@ -2341,14 +2338,6 @@ def resume_unit_deadline(package, seconds):
         DEADLINES[key] = time.monotonic() + UNIT_REMAINDERS.pop(key,
                                                                 float(seconds))
     return DEADLINES[key]
-
-
-def resume_fuzz_deadline(package, seconds):
-    return time.monotonic() + FUZZ_REMAINDERS.pop(package, seconds)
-
-
-def pause_fuzz_budget(package, deadline):
-    FUZZ_REMAINDERS[package] = max(0.0, deadline - time.monotonic())
 
 
 def run_until_deadline(argv, root, deadline):

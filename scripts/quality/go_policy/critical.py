@@ -200,6 +200,8 @@ def mutation(root, package, functions, tags, out, deadline, gremlins):
 
 BUDGET_KINDS = ('unit', 'fuzz', 'mutation')
 APPROVED_BUDGET = {'unit': 420, 'fuzz': 420, 'mutation': 300}
+# Fuzz discovery draws this budget even when requested by the unit phase.
+FUZZ_REMAINDERS = {}
 
 
 def budget(config):
@@ -321,6 +323,7 @@ def active_functions(root, package, functions, tags, out, deadline):
 
 
 def run_package(root, package, functions, config, out, gremlins, override=None):
+    FUZZ_REMAINDERS.pop(package, None)
     debt = scope.LEGACY_DEBT.get(package, [])
     debt_report = []
     qualified = package in set(config['mutation_qualified_packages'])
@@ -349,7 +352,7 @@ def run_package_kind(root, package, functions, config, out, gremlins,
     """Run one gate kind across build modes and collect legacy seed evidence."""
     deadline = time.monotonic() + seconds
     if kind == 'fuzz':
-        deadline = conservative.resume_fuzz_deadline(package, seconds)
+        deadline = resume_fuzz_deadline(package, seconds)
     output, debt_profiles, covered = {}, [], set()
     for index, tags in enumerate(config['build_tags']):
         target = out / kind / str(index)
@@ -442,13 +445,17 @@ def discover_fuzz_for_unit(root, package, tags, out, deadline):
     unit_seconds = APPROVED_BUDGET['unit']
     package_deadline = conservative.resume_unit_deadline(package, unit_seconds)
     conservative.pause_unit_budget(package)
-    discovery = conservative.resume_fuzz_deadline(package, APPROVED_BUDGET['fuzz'])
+    discovery = resume_fuzz_deadline(package, APPROVED_BUDGET['fuzz'])
     try:
         names = fuzz_targets(root, package, tags, out, discovery)
     finally:
-        conservative.pause_fuzz_budget(package, discovery)
+        FUZZ_REMAINDERS[package] = max(0.0, discovery - time.monotonic())
         resumed = conservative.resume_unit_deadline(package, unit_seconds)
     return names, resumed - (package_deadline - deadline)
+
+
+def resume_fuzz_deadline(package, seconds):
+    return time.monotonic() + FUZZ_REMAINDERS.pop(package, seconds)
 
 
 def run_mode(kind, root, package, functions, tags, out, deadline, gremlins, qualified,

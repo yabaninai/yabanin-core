@@ -73,7 +73,9 @@ class FuzzControls(unittest.TestCase):
 class FuzzDiscoveryBudgetControls(unittest.TestCase):
     def setUp(self):
         critical.conservative.reset_selection()
+        critical.FUZZ_REMAINDERS.clear()
         self.addCleanup(critical.conservative.reset_selection)
+        self.addCleanup(critical.FUZZ_REMAINDERS.clear)
 
     def test_discovery_spends_fuzz_budget_and_preserves_each_unit_mode_slice(self):
         clock = [100.0]
