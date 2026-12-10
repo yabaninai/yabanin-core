@@ -41,7 +41,7 @@ Re-check any time with:
 make analyze-security   # go mod verify + govulncheck ./...
 ```
 
-The current source assessment of `GO-2026-6909` is documented in the
-[SAML advisory review](docs/security/saml-advisory.md). It retains the raw
-reachable finding and binds the assessment to the exact reviewed dependency
-and advisory bytes. It does not change the historical preview scan record.
+The [SAML advisory review](docs/security/saml-advisory.md) records why the
+expired `GO-2026-6909` disposition is no longer needed. The gate retains the
+raw output and blocks any reachable finding. The historical preview scan record
+is unchanged.
