@@ -35,6 +35,43 @@ func FuzzPolicyStrictWireObject(f *testing.F) {
 	})
 }
 
+func FuzzPolicyStrictWireObjectRejectsMalformedInput(f *testing.F) {
+	for scenario := range uint8(4) {
+		f.Add(scenario, "text")
+	}
+	f.Fuzz(func(t *testing.T, scenario uint8, input string) {
+		encoded, err := json.Marshal(input[:min(len(input), 256)])
+		require.NoError(t, err)
+		value := string(encoded)
+		cases := [...]string{
+			`[` + value + `]`,
+			`{"type":` + value + `} {}`,
+			`{"type":` + value + `, true:"unexpected"}`,
+			`{"type":[` + value + `,]}`,
+		}
+		object, ok := strictWireObject(json.RawMessage(cases[int(scenario)%len(cases)]), []string{"type"})
+		require.False(t, ok)
+		require.Nil(t, object)
+	})
+}
+
+func FuzzPolicyCompressBlockRejectsInvalidHint(f *testing.F) {
+	f.Add(false, "text")
+	f.Add(true, "text")
+	f.Fuzz(func(t *testing.T, wrongType bool, input string) {
+		encoded, err := json.Marshal(input[:min(len(input), 256)])
+		require.NoError(t, err)
+		hint := `{}`
+		if wrongType {
+			hint = `{"type":"persistent"}`
+		}
+		block := `[{"type":"text","text":` + string(encoded) + `,"cache_control":` + hint + `}]`
+		got, ok := compressTextBlock(json.RawMessage(block))
+		require.False(t, ok)
+		require.Nil(t, got)
+	})
+}
+
 func TestPolicyWireHintValidation(t *testing.T) {
 	for _, raw := range []string{
 		`{"type":"ephemeral"}`, `{"type":"ephemeral","ttl":"5m"}`,
