@@ -1407,7 +1407,8 @@ def resolve_target_binding(unit, current, previous, state_vars):
     names = {row['name'] for row in current.functions()}
     if selrefs & names:
         dynamic = resolve_production(selrefs & names, selrefs & names, sides)
-        return 'indirect dispatch', tuple(current_consumers(effect | dynamic, current))
+        obligated = current_consumers(effect | dynamic, current)
+        return 'indirect dispatch', tuple(obligated)
     consumers = tuple(current_consumers(effect, current))
     return ('unresolved' if unresolved else 'resolved'), consumers
 
