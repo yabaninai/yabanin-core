@@ -99,6 +99,21 @@ type fuzzFailingReader struct{}
 
 func (fuzzFailingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 
+// fuzzAdmissionPostureFns lists one posture per selector value.
+var fuzzAdmissionPostureFns = [fuzzAdmissionPostures]func(t *testing.T, src *fuzzAdmissionSource, script *fakeRateScript, in fuzzAdmissionArgs){
+	fuzzAdmissionKeyLimits,
+	fuzzAdmissionBudget,
+	fuzzAdmissionSourceDown,
+	fuzzAdmissionRedisDown,
+	fuzzAdmissionKeyCaps,
+	fuzzAdmissionLimitsDown,
+	fuzzAdmissionBrokenBody,
+	fuzzAdmissionBadReply,
+	fuzzAdmissionShadow,
+	fuzzAdmissionPriority,
+	fuzzAdmissionDirect,
+}
+
 // FuzzRateLimitAdmissionWire replays the admission postures with fuzzed
 // identities, body, limit rows, window reply and priority.
 func FuzzRateLimitAdmissionWire(f *testing.F) {
@@ -113,30 +128,7 @@ func FuzzRateLimitAdmissionWire(f *testing.F) {
 		src := &fuzzAdmissionSource{priority: int(priority), caps: betaCaps(orgID)}
 		script := &fakeRateScript{}
 		in := fuzzAdmissionArgs{keyID: keyID, teamID: teamID, orgID: orgID, body: body, flags: flags, retryMs: retryMs, priority: priority}
-		switch sel % fuzzAdmissionPostures {
-		case 0:
-			fuzzAdmissionKeyLimits(t, src, script, in)
-		case 1:
-			fuzzAdmissionBudget(t, src, script, in)
-		case 2:
-			fuzzAdmissionSourceDown(t, src, script, in)
-		case 3:
-			fuzzAdmissionRedisDown(t, src, script, in)
-		case 4:
-			fuzzAdmissionKeyCaps(t, src, script, in)
-		case 5:
-			fuzzAdmissionLimitsDown(t, src, script, in)
-		case 6:
-			fuzzAdmissionBrokenBody(t, src, script, in)
-		case 7:
-			fuzzAdmissionBadReply(t, src, script, in)
-		case 8:
-			fuzzAdmissionShadow(t, src, script, in)
-		case 9:
-			fuzzAdmissionPriority(t, src, script, in)
-		default:
-			fuzzAdmissionDirect(t, src, script, in)
-		}
+		fuzzAdmissionPostureFns[sel%fuzzAdmissionPostures](t, src, script, in)
 	})
 }
 
@@ -202,6 +194,14 @@ func fuzzAdmissionDenied(t *testing.T, rec *httptest.ResponseRecorder, kind stri
 	}
 }
 
+// fuzzAdmissionDimension names the window the scripted reply reports.
+func fuzzAdmissionDimension(flags byte) string {
+	if flags&fuzzAdmissionRPMDim != 0 {
+		return "rpm"
+	}
+	return "tpm"
+}
+
 // fuzzAdmissionKeyLimits: the key and team rows ride one EVAL in key→team
 // order behind their scope ids; a denial answers 429 with the hint scaled by
 // the key's priority and names its own dimension; only a token window
@@ -212,10 +212,7 @@ func fuzzAdmissionKeyLimits(t *testing.T, src *fuzzAdmissionSource, script *fake
 	rl := fuzzAdmissionLimiter(script, src, "")
 	keyOn := in.flags&fuzzAdmissionKeyRPM != 0 && in.keyID != ""
 	teamOn := in.flags&fuzzAdmissionTeamTPM != 0 && in.teamID != ""
-	dimension := "tpm"
-	if in.flags&fuzzAdmissionRPMDim != 0 {
-		dimension = "rpm"
-	}
+	dimension := fuzzAdmissionDimension(in.flags)
 	if keyOn || teamOn {
 		script.results = []interface{}{admitResult(in.flags&fuzzAdmissionDeny == 0, 6, 7, 0, -1, 0, 0, int64(in.retryMs), dimension)}
 	}
@@ -225,6 +222,18 @@ func fuzzAdmissionKeyLimits(t *testing.T, src *fuzzAdmissionSource, script *fake
 		fuzzAdmissionPass(t, rec, probe, in, script)
 		return
 	}
+	fuzzAdmissionWindowOrder(t, script, in, keyOn, teamOn)
+	if in.flags&fuzzAdmissionDeny != 0 {
+		fuzzAdmissionWindowDenied(t, rec, probe, dimension, denied)
+		return
+	}
+	fuzzAdmissionWindowAdmitted(t, rec, probe, in, teamOn)
+}
+
+// fuzzAdmissionWindowOrder pins the one EVAL: every armed scope rides it in
+// key→team order behind its scope id, seven window keys per scope.
+func fuzzAdmissionWindowOrder(t *testing.T, script *fakeRateScript, in fuzzAdmissionArgs, keyOn, teamOn bool) {
+	t.Helper()
 	require.Len(t, script.calls, 1, "every scope rides one atomic window check")
 	scopes := 1
 	if keyOn && teamOn {
@@ -236,12 +245,22 @@ func fuzzAdmissionKeyLimits(t *testing.T, src *fuzzAdmissionSource, script *fake
 		first = "gwrl:rpm:" + adminstore.RateLimitScopeKey + ":" + in.keyID
 	}
 	assert.Equal(t, first, script.calls[0].keys[0])
-	if in.flags&fuzzAdmissionDeny != 0 {
-		fuzzAdmissionDenied(t, rec, dimension)
-		assert.False(t, probe.reached, "a denied request never reaches the handler")
-		assert.InDelta(t, denied+1, testutil.ToFloat64(keyRateLimitDeniedTotal.WithLabelValues(dimension)), 0.0001)
-		return
-	}
+}
+
+// fuzzAdmissionWindowDenied pins a denial: the handler is never reached and
+// the dimension's counter is charged exactly once.
+func fuzzAdmissionWindowDenied(t *testing.T, rec *httptest.ResponseRecorder, probe *fuzzAdmissionProbe, dimension string, denied float64) {
+	t.Helper()
+	fuzzAdmissionDenied(t, rec, dimension)
+	assert.False(t, probe.reached, "a denied request never reaches the handler")
+	assert.InDelta(t, denied+1, testutil.ToFloat64(keyRateLimitDeniedTotal.WithLabelValues(dimension)), 0.0001)
+}
+
+// fuzzAdmissionWindowAdmitted pins an admission: the buffered body is re-armed
+// unchanged behind the window's headers; only a token window attaches the
+// reconcile handle, charged with the body's token estimate.
+func fuzzAdmissionWindowAdmitted(t *testing.T, rec *httptest.ResponseRecorder, probe *fuzzAdmissionProbe, in fuzzAdmissionArgs, teamOn bool) {
+	t.Helper()
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.True(t, probe.reached)
 	assert.Equal(t, in.body, probe.body, "the buffered body is re-armed unchanged")
