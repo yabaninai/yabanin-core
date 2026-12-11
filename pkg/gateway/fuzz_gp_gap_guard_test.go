@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -11,6 +12,11 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/stretchr/testify/require"
 )
+
+// gpGapGuardKey is a synthetic OpenAI-shaped key the guard hooks classify as
+// a secret. It is assembled at run time so the source carries no key-shaped
+// literal.
+var gpGapGuardKey = "sk-" + strings.Repeat("A", 24)
 
 func fuzzGpGapGuards(f *fuzzSeedRegistrar) {
 	f.Helper()
@@ -21,7 +27,7 @@ func fuzzGpGapGuards(f *fuzzSeedRegistrar) {
 func gpGapGuardOff(t *testing.T, text string) {
 	t.Helper()
 	g := &mcpParamGuard{gw: &gateway{guardHooks: guardhooks.New(guardhooks.ModeOff)}}
-	body := []byte(`{"q":"` + text + ` sk-abcdefghijklmnop12345678"}`)
+	body := []byte(`{"q":"` + text + ` ` + gpGapGuardKey + `"}`)
 	out, deny, mode := g.Scan(t.Context(), body)
 	require.Equal(t, body, out)
 	require.Empty(t, deny)
@@ -58,7 +64,7 @@ func gpGapGuardRedacts(t *testing.T, _ string) {
 	t.Helper()
 	gpGapGuardIsolateMetrics(t)
 	gw := &gateway{guardHooks: guardhooks.New(guardhooks.ModeRedact), log: testLogger()}
-	body := []byte(`{"q":"key sk-abcdefghijklmnop12345678"}`)
+	body := []byte(`{"q":"key ` + gpGapGuardKey + `"}`)
 	want := `{"q":"key [REDACTED_SECRET]"}`
 	out, err := gw.applyEgressGuards(body)
 	require.NoError(t, err)
@@ -112,7 +118,7 @@ func gpGapGuardShadowAudit(t *testing.T, hook *guardhooks.Hook, message string) 
 	t.Helper()
 	var logs bytes.Buffer
 	gw := &gateway{guardHooks: hook, policyRuntime: &PolicyRuntime{mode: PolicyModeShadow}, log: slog.New(slog.NewTextHandler(&logs, nil))}
-	const inspected = "sk-abcdefghijklmnop12345678"
+	inspected := gpGapGuardKey
 	body := []byte(`{"q":"` + inspected + `"}`)
 	out, err := gw.applyEgressGuards(body)
 	require.NoError(t, err)
