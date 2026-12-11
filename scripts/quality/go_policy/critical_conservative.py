@@ -66,6 +66,12 @@ EVIDENCE = {'packages': {}}
 # widening extends earlier selections instead of dropping them.
 RUNS = {}
 
+# Per-selection memo of resolved test-target bindings, keyed by object
+# identity of (current, previous, unit, state vars). An entry keeps those
+# objects alive, so an identity is never reused under a live entry, and an
+# immutable Side snapshot never changes what a unit reaches.
+TARGET_BINDINGS = {}
+
 
 def reset_selection():
     """Clear per-run state before a new selection pass."""
@@ -73,6 +79,7 @@ def reset_selection():
     RUNS.clear()
     DEADLINES.clear()
     UNIT_REMAINDERS.clear()
+    TARGET_BINDINGS.clear()
 
 
 def unit_rows(root, paths, helper, modes=None, package=None, config=None):
@@ -1333,6 +1340,58 @@ def bind_target(unit, reason, current, state_vars, selection, previous=None,
     their consumers, so a steady body cannot keep its selection while
     silently dropping the coverage it used to carry.
     """
+    verdict, rows = target_binding(unit, current, previous, state_vars)
+    if verdict == 'global state':
+        selection.widen(reason + ' references global state')
+    elif verdict == 'indirect dispatch':
+        # Widening alone is not coverage: the indirect dispatch still
+        # owes the bodies its baseline spelling reached, so queue them
+        # for real verification before this widen returns.
+        selection.widen(reason + ' references indirect dispatch')
+        if rows:
+            selection.note_lost_baseline(unit['name'], rows)
+    else:
+        if verdict == 'unresolved':
+            # Widening is not coverage: obligated bindings still queue
+            # their known consumers so verify_lost_baseline proves that
+            # coverage.
+            selection.widen(reason + ' reaches unresolved production dispatch')
+        if rows:
+            for row in rows:
+                selection.add(row, reason)
+            if obligate:
+                selection.note_lost_baseline(unit['name'], rows)
+        else:
+            selection.widen(reason + ' has no bindable production consumer')
+
+
+def target_binding(unit, current, previous, state_vars):
+    """resolve_target_binding for one unit, resolved once per selection.
+
+    A changed helper rebinds every caller test, and that caller may be a
+    changed target of its own, so one unit is bound many times over. Its
+    verdict and rows depend on the snapshots only — never on the caller's
+    reason or obligation flag — so later bindings reuse the first result.
+    """
+    key = (id(current), id(previous), id(unit), id(state_vars))
+    bound = TARGET_BINDINGS.get(key)
+    if bound is None:
+        # The entry keeps its four keyed objects alive, so none of their
+        # identities can be reused while the entry exists.
+        bound = TARGET_BINDINGS[key] = (
+            current, previous, unit, state_vars,
+            resolve_target_binding(unit, current, previous, state_vars))
+    verdict, rows = bound[4]
+    # A fresh list: the selection keeps the rows it is handed.
+    return verdict, list(rows)
+
+
+def resolve_target_binding(unit, current, previous, state_vars):
+    """Verdict and production rows of one test unit, without selecting.
+
+    Returns ('global state', ()), ('indirect dispatch', obligated rows),
+    or 'unresolved'/'resolved' with the unit's consumer rows.
+    """
     refs, floors, selrefs = target_closure(unit, current)
     if previous is not None:
         other_refs, other_floors, other_selrefs = declaration_refs(refs, previous)
@@ -1344,31 +1403,13 @@ def bind_target(unit, reason, current, state_vars, selection, previous=None,
         resolve_production(refs, floors, sides), sides)
     spellings = {parse_key(ref)[1] for ref in refs | effect | raw}
     if state_vars & spellings:
-        selection.widen(reason + ' references global state')
-        return
+        return 'global state', ()
     names = {row['name'] for row in current.functions()}
     if selrefs & names:
-        selection.widen(reason + ' references indirect dispatch')
-        # Widening alone is not coverage: the indirect dispatch still
-        # owes the bodies its baseline spelling reached, so queue them
-        # for real verification before this widen returns.
         dynamic = resolve_production(selrefs & names, selrefs & names, sides)
-        obligated = current_consumers(effect | dynamic, current)
-        if obligated:
-            selection.note_lost_baseline(unit['name'], obligated)
-        return
-    if unresolved:
-        # Widening is not coverage: obligated bindings still queue their
-        # known consumers so verify_lost_baseline proves that coverage.
-        selection.widen(reason + ' reaches unresolved production dispatch')
-    consumers = current_consumers(effect, current)
-    if not consumers:
-        selection.widen(reason + ' has no bindable production consumer')
-        return
-    for row in consumers:
-        selection.add(row, reason)
-    if obligate:
-        selection.note_lost_baseline(unit['name'], consumers)
+        return 'indirect dispatch', tuple(current_consumers(effect | dynamic, current))
+    consumers = tuple(current_consumers(effect, current))
+    return ('unresolved' if unresolved else 'resolved'), consumers
 
 
 def closure_index(side):
