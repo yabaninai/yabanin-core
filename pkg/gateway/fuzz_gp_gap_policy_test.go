@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -8,7 +9,7 @@ import (
 
 func fuzzGpGapPolicy(f *fuzzSeedRegistrar) {
 	f.Helper()
-	gpGapDispatch(f, gpGapPolicyEditExtentAtEnd)
+	gpGapDispatch(f, gpGapPolicyEditExtentAtEnd, gpGapPolicyEventWithoutContext)
 }
 
 func gpGapPolicyEditExtentAtEnd(t *testing.T, _ string) {
@@ -18,4 +19,12 @@ func gpGapPolicyEditExtentAtEnd(t *testing.T, _ string) {
 	endOrig, endMut := editExtent("abc", "wxyz", len("abc"), 0, 8)
 	require.Equal(t, len("abc"), endOrig)
 	require.Equal(t, len("wxyz"), endMut)
+}
+
+// An absent context carries no stamped decision record: the reader answers
+// "none" instead of dereferencing it.
+func gpGapPolicyEventWithoutContext(t *testing.T, _ string) {
+	t.Helper()
+	var absent context.Context
+	require.Equal(t, "", policyEventFrom(absent))
 }
