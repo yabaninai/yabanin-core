@@ -196,7 +196,7 @@
     "distfiles/apk-tools-v2.14.13.tar.gz": "d7ff25a692a0c13df4a1421d0582634ccd64c8480da5eddbfb95dad617e67b3c",
     "distfiles/busybox-1.37.0.tar.bz2": "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4",
     "distfiles/ca-certificates-20261020.tar.bz2": "1048bc7f50fa42a6621bc2f8816173f89a0c0098f26dff072bc8fe40af714400",
-    "distfiles/go1.27.4.src.tar.gz": "73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099",
+    "distfiles/go1.27.5.src.tar.gz": "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779",
     "distfiles/libidn2-2.3.7.tar.gz": "4c21a791b610b9519b9d0e12b8097bf2f359b12f8dd92647611a929e6bfd7d64",
     "distfiles/libunistring-1.2.tar.xz": "632bd65ed74a881ca8a0309a1001c428bd1cbd5cd7ddbf8cedcd2e65f4dcdc44",
     "distfiles/musl-1.2.5.tar.gz": "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
@@ -280,52 +280,52 @@
     "notices/go/LICENSE": {
       "member": "go/LICENSE",
       "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/crypto/LICENSE": {
       "member": "go/src/vendor/golang.org/x/crypto/LICENSE",
       "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/crypto/PATENTS": {
       "member": "go/src/vendor/golang.org/x/crypto/PATENTS",
       "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/net/LICENSE": {
       "member": "go/src/vendor/golang.org/x/net/LICENSE",
       "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/net/PATENTS": {
       "member": "go/src/vendor/golang.org/x/net/PATENTS",
       "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/src/crypto/internal/boring/LICENSE": {
       "member": "go/src/crypto/internal/boring/LICENSE",
       "sha256": "56210f826b8f0fbac3160dfe55c97f4019eb6cdda3963b5a0eab8a8bdb62360e",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/sys/LICENSE": {
       "member": "go/src/vendor/golang.org/x/sys/LICENSE",
       "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/sys/PATENTS": {
       "member": "go/src/vendor/golang.org/x/sys/PATENTS",
       "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/text/LICENSE": {
       "member": "go/src/vendor/golang.org/x/text/LICENSE",
       "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/go/text/PATENTS": {
       "member": "go/src/vendor/golang.org/x/text/PATENTS",
       "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
-      "source": "distfiles/go1.27.4.src.tar.gz"
+      "source": "distfiles/go1.27.5.src.tar.gz"
     },
     "notices/libidn2/AUTHORS": {
       "member": "libidn2-2.3.7/AUTHORS",
@@ -767,7 +767,7 @@
     },
     "go": {
       "inputs": {
-        "distfiles/go1.27.4.src.tar.gz": "https://dl.google.com/go/go1.27.4.src.tar.gz"
+        "distfiles/go1.27.5.src.tar.gz": "https://dl.google.com/go/go1.27.5.src.tar.gz"
       },
       "notices": [
         "notices/go/LICENSE",
@@ -781,7 +781,7 @@
         "notices/go/text/LICENSE",
         "notices/go/text/PATENTS"
       ],
-      "version": "1.27.4"
+      "version": "1.27.5"
     },
     "libidn2": {
       "commit": "1cdcdd0eccbee1f60078417a7aaf83f92f6e6754",

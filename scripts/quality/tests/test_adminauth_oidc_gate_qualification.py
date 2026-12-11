@@ -59,7 +59,7 @@ PKGDIR = ROOT / 'pkg' / 'adminauth'
 
 ORIG_COMMIT = '371c50b9d4db90029f8975fecc0659a3d53960ed'
 DEADLINE_SECONDS = 300
-GO_TOOLCHAIN = 'go1.27.4'
+GO_TOOLCHAIN = 'go1.27.5'
 REPLACED_MODULE = 'github.com/coreos/go-oidc/v3'
 
 ORACLE = ('evicted retired kid now fails closed on the same long-lived '

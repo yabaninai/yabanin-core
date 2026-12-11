@@ -1,10 +1,10 @@
 module github.com/reireirei/yabanin
 
-go 1.27.4
+go 1.27.5
 
-// GO-2026-6809 (crypto/x509 distrust via loggerd S3 export) and
-// GO-2026-6859 / CVE-2026-97054 (net/http) are fixed in 1.27.4;
-// GOTOOLCHAIN=auto fetches this patch release.
+// GO-2026-7037, 7038, 7039, 7049, 7051 and 7052 (net/http, httputil,
+// mime/multipart, encoding/json) are fixed in 1.27.5; GOTOOLCHAIN=auto
+// fetches this patch release. GO-2026-7051/7052 also need x/net >= 0.64.0.
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.47.8
@@ -48,8 +48,8 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.1
 	go.starlark.net v0.0.0-20261021141710-4f4267fb140d
 	go.uber.org/automaxprocs v1.6.0
-	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0

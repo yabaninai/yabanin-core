@@ -1,11 +1,12 @@
 # Go multi-stage Dockerfile for yabanin services
 
 # The tag component documents the toolchain; the digest is the actual pin.
-# 1.27.4 carries stdlib fixes for GO-2026-6809 (crypto/x509 distrust,
-# CVE-2026-111943) and GO-2026-6859 (net/http, CVE-2026-97054), both
-# reachable via gateway/loggerd; go.mod declares go 1.27.4.
-ARG GO_VERSION=1.27.4
-FROM golang:${GO_VERSION}-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+# 1.27.5 carries the stdlib fixes for GO-2026-7037, 7038, 7039, 7049, 7051
+# and 7052 (net/http, httputil, mime/multipart, encoding/json); go.mod
+# declares go 1.27.5. alpine3.24 keeps the builder on the runtime's Alpine
+# line and apk pins; the plain -alpine tag moved to Alpine 3.25.
+ARG GO_VERSION=1.27.5
+FROM golang:${GO_VERSION}-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 
 # Release rebuilds override this with a frozen mirror containing the original
 # signed indices and every resolved APK, retained with a checksum manifest.

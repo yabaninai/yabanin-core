@@ -58,7 +58,7 @@ from syft_provision import (  # noqa: E402  (single source of pin truth)
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE_SCRIPT = ROOT / "scripts" / "release" / "release-artifacts.sh"
 BIN_NAME = "yabanin"
-GO_TOOLCHAIN = "go1.27.4"
+GO_TOOLCHAIN = "go1.27.5"
 # Release lane scanner pin (imported from syft_provision): the exact scanner
 # identity these controls require. Resolved via SYFT_BIN, then PATH, then the
 # bounded provisioning leaf (official pinned archive, reviewed exact SHA-256,
