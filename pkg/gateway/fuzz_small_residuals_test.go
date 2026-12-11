@@ -28,11 +28,11 @@ import (
 
 // FuzzSmallResiduals pins residual gateway behaviors hermetically.
 func FuzzSmallResiduals(f *testing.F) {
-	for sel := byte(0); sel <= 9; sel++ {
+	for sel := byte(0); sel <= 11; sel++ {
 		f.Add(sel, []byte("frozen-seed"))
 	}
 	f.Fuzz(func(t *testing.T, sel byte, body []byte) {
-		switch scenario := sel % 10; scenario {
+		switch scenario := sel % 12; scenario {
 		case 0:
 			fuzzSmallResidualsUpstreamFP(t)
 		case 1:
@@ -49,8 +49,94 @@ func FuzzSmallResiduals(f *testing.F) {
 			fuzzSmallResidualsRootArmFailOpen(t, body)
 		case 9:
 			fuzzSmallResidualsForeignToolError(t)
+		case 10:
+			fuzzSmallResidualsDrainReadiness(t)
+		case 11:
+			fuzzSmallResidualsScopeDefaults(t)
 		}
 	})
+}
+
+// fuzzStageShutdowner is a drain stage with a scripted Shutdown result.
+type fuzzStageShutdowner struct{ err error }
+
+func (s fuzzStageShutdowner) Shutdown(context.Context) error { return s.err }
+
+// fuzzSmallResidualsDrainReadiness pins the nil-safe readiness gate: a nil
+// gate ignores SetDraining and reports zero delay, and an invalid drain
+// delay knob is a startup error rather than a silent default.
+func fuzzSmallResidualsDrainReadiness(t *testing.T) {
+	t.Helper()
+	var gate *DrainReadiness
+	gate.SetDraining()
+	gate.WaitPropagation()
+	if gate.Draining() || !gate.Ready() || gate.PropagationDelay() != 0 {
+		t.Fatal("nil readiness gate must stay ready with zero propagation delay")
+	}
+	(&DrainReadiness{delay: time.Millisecond}).WaitPropagation()
+	drainStage("nil", nil, time.Millisecond, fuzzDiscardLogger())
+	drainStage("done", fuzzStageShutdowner{}, time.Millisecond, fuzzDiscardLogger())
+	drainStage("hung", fuzzStageShutdowner{err: context.DeadlineExceeded}, time.Millisecond, fuzzDiscardLogger())
+
+	t.Setenv("YABANIN_READINESS_DRAIN_DELAY", "not-a-duration")
+	if got, err := NewDrainReadiness(); err == nil || got != nil {
+		t.Fatalf("NewDrainReadiness with an invalid delay = (%v, %v), want (nil, error)", got, err)
+	}
+	t.Setenv("YABANIN_READINESS_DRAIN_DELAY", "3s")
+	ready, err := NewDrainReadiness()
+	if err != nil {
+		t.Fatalf("NewDrainReadiness: %v", err)
+	}
+	if ready.PropagationDelay() != 3*time.Second {
+		t.Fatalf("PropagationDelay = %s, want 3s", ready.PropagationDelay())
+	}
+	ready.SetDraining()
+	ready.SetDraining()
+	if ready.Ready() || !ready.Draining() {
+		t.Fatal("SetDraining must flip readiness to not-ready")
+	}
+}
+
+// fuzzSmallResidualsScopeDefaults pins scope defaults and the transport
+// classification shared by every dispatch: a non-positive token-budget ttl
+// falls back to 24h, each scope resolves its own cap, an unrecorded
+// invocation has the empty kind, and a client-visible transport break is
+// the admitted ambiguity class.
+func fuzzSmallResidualsScopeDefaults(t *testing.T) {
+	t.Helper()
+	for _, ttl := range []time.Duration{0, -time.Second} {
+		b := NewTokenBudget(11, 22, ttl)
+		if b.ttl != 24*time.Hour {
+			t.Fatalf("NewTokenBudget(ttl %s).ttl = %s, want the 24h default", ttl, b.ttl)
+		}
+		if got := b.capFor(TaskBudgetScope); got != 11 {
+			t.Fatalf("task cap = %d, want 11", got)
+		}
+		if got := b.capFor(SessionBudgetScope); got != 22 {
+			t.Fatalf("session cap = %d, want 22", got)
+		}
+		if len(b.table(TaskBudgetScope)) != 0 || len(b.table(SessionBudgetScope)) != 0 {
+			t.Fatal("a fresh token budget must start with empty scope tables")
+		}
+	}
+	if validInvocationKind("unrecorded-kind") {
+		t.Fatal("an unrecorded invocation kind must not be valid")
+	}
+	for _, kind := range []string{invocationKindChat, invocationKindStream, invocationKindJudge, invocationKindShadow} {
+		if !validInvocationKind(kind) {
+			t.Fatalf("dispatch kind %q must be valid", kind)
+		}
+	}
+	var identity invocationIdentity
+	if kind := identity.Kind(); kind != "" {
+		t.Fatalf("Kind before admission = %q, want empty", kind)
+	}
+	if !isTransportAmbiguity(io.ErrUnexpectedEOF) {
+		t.Fatal("an unexpected upstream EOF must be a transport ambiguity")
+	}
+	if isTransportAmbiguity(nil) {
+		t.Fatal("a nil error is not a transport ambiguity")
+	}
 }
 
 // fuzzSmallResidualsBadByte returns a lone continuation byte, invalid UTF-8
