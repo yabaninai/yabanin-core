@@ -26,5 +26,5 @@ func gpGapPolicyEditExtentAtEnd(t *testing.T, _ string) {
 func gpGapPolicyEventWithoutContext(t *testing.T, _ string) {
 	t.Helper()
 	var absent context.Context
-	require.Equal(t, "", policyEventFrom(absent))
+	require.Empty(t, policyEventFrom(absent))
 }
