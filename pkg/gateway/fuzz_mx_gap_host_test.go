@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzMxGapSeedPostures covers gateway labels, caching, events, and shutdown.
-func FuzzMxGapSeedPostures(f *testing.F) {
-	fuzzSeedTarget(f, fuzzMxGapLabels, fuzzMxGapEvents, fuzzMxGapCache, fuzzMxGapDrain)
-}
-
+// mxGapDispatch is the fuzz function of the fuzzMxGap* sets, which
+// FuzzGatewayInfrastructureSeedPostures hosts.
 func mxGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
 	for i := range postures {

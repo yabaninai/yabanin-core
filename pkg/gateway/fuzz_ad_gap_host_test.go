@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzAdGapSeedPostures checks gateway admission, upstream and credential contracts.
-func FuzzAdGapSeedPostures(f *testing.F) {
-	fuzzSeedTarget(f, fuzzAdGapUpstream, fuzzAdGapCredPool, fuzzAdGapRateLimit,
-		fuzzAdGapReservationDenials, fuzzAdGapReservation)
-}
-
+// adGapDispatch is the fuzz function of the fuzzAdGap* sets, which
+// FuzzGatewayPolicySeedPostures hosts.
 func adGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
 	for i := range postures {

@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzRiGapSeedPostures checks native response delivery and durable invocation outcomes.
-func FuzzRiGapSeedPostures(f *testing.F) {
-	fuzzSeedTarget(f, fuzzRiGapResponses, fuzzRiGapRelay, fuzzRiGapInvocation, fuzzRiGapDB)
-}
-
+// riGapDispatch is the fuzz function of the fuzzRiGap* sets, which
+// FuzzGatewayInfrastructureSeedPostures hosts.
 func riGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
 	var index byte

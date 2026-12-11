@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzSbGapSeedPostures checks gateway endpoint, policy and budget boundaries.
-func FuzzSbGapSeedPostures(f *testing.F) {
-	fuzzSeedTarget(f, fuzzSbGapBudgets, fuzzSbGapCandidates, fuzzSbGapEndpoints, fuzzSbGapStorage)
-}
-
+// sbGapDispatch is the fuzz function of the fuzzSbGap* sets, which
+// FuzzGatewayInfrastructureSeedPostures hosts.
 func sbGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
 	for i := range postures {

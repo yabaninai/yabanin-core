@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzMpGapSeedPostures checks native tool gating and streaming policy boundaries.
-func FuzzMpGapSeedPostures(f *testing.F) {
-	fuzzSeedTarget(f, fuzzMpGapNative, fuzzMpGapPolicy)
-}
-
+// mpGapDispatch is the fuzz function of the fuzzMpGap* sets, which
+// FuzzGatewayTrafficSeedPostures hosts.
 func mpGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
 	for i := range postures {

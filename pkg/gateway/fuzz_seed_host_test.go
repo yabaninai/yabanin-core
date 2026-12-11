@@ -2,12 +2,24 @@ package cli
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+// fuzzSeedBundle is the number of recorded postures one corpus entry carries.
+//
+// Before its first generated input, the fuzzing engine runs every corpus
+// entry of a target and spends tens of milliseconds on each whatever the
+// entry does, while a posture usually replays in about a millisecond: one
+// entry per posture would spend most of the target's window on that fixed
+// cost. An entry carries up to this many consecutive postures of one set
+// instead. The seed replay and the engine's baseline still execute every
+// posture with its recorded arguments.
+const fuzzSeedBundle = 32
 
 // fuzzSeedRegistrar records one seed set on behalf of a shared fuzz target.
 //
@@ -41,12 +53,12 @@ type fuzzSeedSet struct {
 	check reflect.Value
 }
 
-// fuzzSeedTarget hosts seed sets under one real fuzz target. Every seed of
-// every set joins the corpus as (set index, encoded arguments), and the fuzz
-// function hands each input to its set's own fuzz function with the decoded
-// arguments. An unknown set index wraps onto a recorded set and a short or
-// mutated input decodes to zero-padded values, so no fuzzed input is a
-// silent no-op.
+// fuzzSeedTarget hosts seed sets under one real fuzz target. The postures of
+// every set join the corpus as (set index, encoded arguments), up to
+// fuzzSeedBundle per entry, and the fuzz function hands each input to its
+// set's own fuzz function once per posture the input carries. An unknown set
+// index wraps onto a recorded set and a short or mutated input decodes to
+// zero-padded values, so no fuzzed input is a silent no-op.
 func fuzzSeedTarget(f *testing.F, sets ...func(*fuzzSeedRegistrar)) {
 	f.Helper()
 	recorded := make([]fuzzSeedSet, len(sets))
@@ -57,8 +69,8 @@ func fuzzSeedTarget(f *testing.F, sets ...func(*fuzzSeedRegistrar)) {
 			f.Fatalf("fuzz seed set %s: %s", fuzzSeedFunctionName(register), problem)
 		}
 		recorded[i] = fuzzSeedSet{name: fuzzSeedFunctionName(register), seeds: rec.seeds, check: reflect.ValueOf(rec.check)}
-		for _, args := range rec.seeds {
-			f.Add(uint16(i), fuzzSeedEncode(args))
+		for start := 0; start < len(rec.seeds); start += fuzzSeedBundle {
+			f.Add(uint16(i), fuzzSeedEncodeBundle(rec.seeds[start:min(start+fuzzSeedBundle, len(rec.seeds))]))
 		}
 	}
 	f.Fuzz(func(t *testing.T, set uint16, raw []byte) {
@@ -121,19 +133,38 @@ func fuzzSeedSeedProblem(signature reflect.Type, args []any) string {
 	return ""
 }
 
-// replay runs one input through the set's fuzz function inside a subtest
-// named after the set, so a failure names the contract that broke.
+// replay runs the postures one input carries through the set's fuzz
+// function, each inside a subtest named after the set and the posture's place
+// in the entry: a failure names the contract that broke, and a posture's
+// cleanups end with its own subtest rather than leaking into the next one. A
+// recorded entry decodes to exactly its postures; a short or mutated input
+// still runs a first posture and as many further ones as its bytes frame.
 func (s fuzzSeedSet) replay(t *testing.T, raw []byte) {
 	t.Helper()
-	t.Run(s.name, func(t *testing.T) {
-		args := []reflect.Value{reflect.ValueOf(t)}
-		for _, template := range s.seeds[0] {
-			var value any
-			raw, value = fuzzSeedDecode(raw, template)
-			args = append(args, reflect.ValueOf(value))
-		}
-		s.check.Call(args)
-	})
+	for place := 0; place < fuzzSeedBundle && (place == 0 || len(raw) > 0); place++ {
+		values, rest := fuzzSeedDecodeValues(raw, s.seeds[0])
+		t.Run(fmt.Sprintf("%s#%02d", s.name, place), func(t *testing.T) {
+			args := make([]reflect.Value, 0, len(values)+1)
+			args = append(args, reflect.ValueOf(t))
+			for _, value := range values {
+				args = append(args, reflect.ValueOf(value))
+			}
+			s.check.Call(args)
+		})
+		raw = rest
+	}
+}
+
+// fuzzSeedDecodeValues reads one posture's arguments, typed like the set's
+// first seed, from the front of raw and returns them with the remainder.
+func fuzzSeedDecodeValues(raw []byte, templates []any) ([]any, []byte) {
+	values := make([]any, 0, len(templates))
+	for _, template := range templates {
+		var value any
+		raw, value = fuzzSeedDecode(raw, template)
+		values = append(values, value)
+	}
+	return values, raw
 }
 
 // fuzzSeedCodec converts one fuzz argument between its Go value and bytes.
@@ -220,6 +251,16 @@ func fuzzSeedEncode(args []any) []byte {
 		value := fuzzSeedCodecs[reflect.TypeOf(arg)].encode(arg)
 		out = fuzzSeedAppend(out, uint64(len(value)), 4)
 		out = append(out, value...)
+	}
+	return out
+}
+
+// fuzzSeedEncodeBundle flattens the recorded postures of one corpus entry, in
+// order: the encoding of each posture's arguments one after another.
+func fuzzSeedEncodeBundle(postures [][]any) []byte {
+	var out []byte
+	for _, args := range postures {
+		out = append(out, fuzzSeedEncode(args)...)
 	}
 	return out
 }
