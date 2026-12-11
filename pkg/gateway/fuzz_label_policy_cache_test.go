@@ -13,10 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzLabelPolicyCacheRefresh(f *testing.F) {
+func fuzzSeedLabelPolicyCacheRefresh(f *fuzzSeedRegistrar) {
 	f.Add(uint64(1), true)
 	f.Add(uint64(2), false)
 	f.Fuzz(func(t *testing.T, orgNumber uint64, corruptRedis bool) {
+		t.Helper()
 		org := strconv.FormatUint(orgNumber, 10)
 		clock := time.Unix(100, 0)
 		now := func() time.Time { return clock }
@@ -58,7 +59,7 @@ func FuzzLabelPolicyCacheRefresh(f *testing.F) {
 	})
 }
 
-func FuzzLabelPolicyCacheFallback(f *testing.F) {
+func fuzzSeedLabelPolicyCacheFallback(f *fuzzSeedRegistrar) {
 	type scenario struct {
 		org   string
 		db    labelDB
@@ -83,6 +84,7 @@ func FuzzLabelPolicyCacheFallback(f *testing.F) {
 	}
 	f.Add(4, uint8(60), false)
 	f.Fuzz(func(t *testing.T, index int, elapsed uint8, logEnabled bool) {
+		t.Helper()
 		fixture := fixtures[uint(index)%uint(len(fixtures))]
 		clock := time.Unix(100, 0)
 		var log bytes.Buffer

@@ -7,10 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzPolicyDisabledPassThrough(f *testing.F) {
+func fuzzSeedPolicyDisabledPassThrough(f *fuzzSeedRegistrar) {
 	f.Add(false)
 	f.Add(true)
 	f.Fuzz(func(t *testing.T, configured bool) {
+		t.Helper()
 		const body = ` {"model":"m","messages":[{"role":"user","content":"hello"}]} `
 		var runtime *PolicyRuntime
 		if configured {

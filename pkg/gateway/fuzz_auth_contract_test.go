@@ -1,6 +1,6 @@
 package cli
 
-// FuzzAuthContract selects each auth scenario by a fixed seed token; unknown
+// fuzzSeedAuthContract selects each auth scenario by a fixed seed token; unknown
 // generated tokens skip, so the seed replay is the target's whole product.
 
 import (
@@ -113,11 +113,11 @@ var authcScenarios = map[string]func(*testing.T){
 	"jwt-scheduled-refresh":     authcScenarioScheduledRefresh,
 }
 
-// FuzzAuthContract replays the seed corpus; unknown fuzz-generated tokens
+// fuzzSeedAuthContract replays the seed corpus; unknown fuzz-generated tokens
 // skip immediately (bounded live fuzzing). The registry pre-check fails the
 // run on a mode token without a scenario, a scenario without a mode token,
 // or a mode token registered twice, so every seed always replays.
-func FuzzAuthContract(f *testing.F) {
+func fuzzSeedAuthContract(f *fuzzSeedRegistrar) {
 	seen := map[string]bool{}
 	for _, mode := range authcModes {
 		if _, ok := authcScenarios[mode]; !ok {
@@ -136,6 +136,7 @@ func FuzzAuthContract(f *testing.F) {
 		f.Add(mode)
 	}
 	f.Fuzz(func(t *testing.T, mode string) {
+		t.Helper()
 		run, ok := authcScenarios[mode]
 		if !ok {
 			t.Skipf("auth contract: unknown scenario token %q", mode)

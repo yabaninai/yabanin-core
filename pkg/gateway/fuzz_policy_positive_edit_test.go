@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzPolicyPositiveEditSeed(f *testing.F) {
+func fuzzSeedPolicyPositiveEditSeed(f *fuzzSeedRegistrar) {
 	f.Add(byte(0), "before", "after", "leave this")
 	f.Add(byte(1), "before", "after", "untouched")
 	f.Add(byte(2), "same", "ignored", "unchanged")
@@ -20,6 +20,7 @@ func FuzzPolicyPositiveEditSeed(f *testing.F) {
 	f.Add(byte(0), "same plain", "same plain", "plain untouched")
 	f.Add(byte(1), "same compressed", "same compressed", "compressed untouched")
 	f.Fuzz(func(t *testing.T, mode byte, original, edited, untouched string) {
+		t.Helper()
 		original = strings.ToValidUTF8(original, "\ufffd")
 		edited = strings.ToValidUTF8(edited, "\ufffd")
 		untouched = strings.ToValidUTF8(untouched, "\ufffd")

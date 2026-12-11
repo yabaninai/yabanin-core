@@ -10,14 +10,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 )
 
-// FuzzGuardAdmission pins hermetic guard and history-admission helpers: the
+// fuzzSeedGuardAdmission pins hermetic guard and history-admission helpers: the
 // failure posture, detector-failure classification, reason-list bounds and
 // the startup validation of the history probe.
-func FuzzGuardAdmission(f *testing.F) {
+func fuzzSeedGuardAdmission(f *fuzzSeedRegistrar) {
 	for sel := byte(0); sel <= 2; sel++ {
 		f.Add(sel)
 	}
 	f.Fuzz(func(t *testing.T, sel byte) {
+		t.Helper()
 		switch sel % 3 {
 		case 0:
 			fuzzGuardAdmissionFailurePosture(t)

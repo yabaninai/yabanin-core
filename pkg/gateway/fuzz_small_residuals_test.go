@@ -26,12 +26,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolexec"
 )
 
-// FuzzSmallResiduals pins residual gateway behaviors hermetically.
-func FuzzSmallResiduals(f *testing.F) {
+// fuzzSeedSmallResiduals pins residual gateway behaviors hermetically.
+func fuzzSeedSmallResiduals(f *fuzzSeedRegistrar) {
 	for sel := byte(0); sel <= 11; sel++ {
 		f.Add(sel, []byte("frozen-seed"))
 	}
-	f.Fuzz(func(t *testing.T, sel byte, body []byte) { fuzzSmallResidualsScenario(t, sel, body) })
+	f.Fuzz(func(t *testing.T, sel byte, body []byte) {
+		t.Helper()
+		fuzzSmallResidualsScenario(t, sel, body)
+	})
 }
 
 // fuzzSmallResidualsScenario dispatches one residual behavior by the

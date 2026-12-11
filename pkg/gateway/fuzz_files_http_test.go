@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzFileRoutesAdmission(f *testing.F) {
+func fuzzSeedFileRoutesAdmission(f *fuzzSeedRegistrar) {
 	const routes, modes = 5, 3
 	for route := range uint8(routes) {
 		for mode := range uint8(modes) {
@@ -28,6 +28,7 @@ func FuzzFileRoutesAdmission(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, route, mode uint8, id uint64) {
+		t.Helper()
 		file := fmt.Sprintf("/v1/files/file-%d", id)
 		endpoints := [routes]struct{ method, path string }{
 			{http.MethodPost, "/v1/files"},
@@ -63,7 +64,7 @@ func FuzzFileRoutesAdmission(f *testing.F) {
 	})
 }
 
-func FuzzFileUploadSpoolOnRejection(f *testing.F) {
+func fuzzSeedFileUploadSpoolOnRejection(f *fuzzSeedRegistrar) {
 	cases := [...]struct {
 		purpose          string
 		unavailableSpool bool
@@ -79,6 +80,7 @@ func FuzzFileUploadSpoolOnRejection(f *testing.F) {
 		f.Add(uint8(scenario), []byte("line data"))
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, payload []byte) {
+		t.Helper()
 		fixture := cases[int(scenario)%len(cases)]
 		dir := t.TempDir()
 		previous := filesSpoolDir
@@ -97,10 +99,11 @@ func FuzzFileUploadSpoolOnRejection(f *testing.F) {
 	})
 }
 
-func FuzzFileUploadTruncatedPart(f *testing.F) {
+func fuzzSeedFileUploadTruncatedPart(f *fuzzSeedRegistrar) {
 	f.Add(false, []byte("incomplete file"))
 	f.Add(true, []byte("incomplete purpose"))
 	f.Fuzz(func(t *testing.T, purposePart bool, payload []byte) {
+		t.Helper()
 		disposition := `name="file"; filename="input.jsonl"`
 		want := "unreadable file part"
 		if purposePart {
@@ -130,9 +133,10 @@ func FuzzFileUploadTruncatedPart(f *testing.F) {
 	})
 }
 
-func FuzzFileUploadMalformedNextPart(f *testing.F) {
+func fuzzSeedFileUploadMalformedNextPart(f *fuzzSeedRegistrar) {
 	f.Add([]byte("a complete file part"))
 	f.Fuzz(func(t *testing.T, payload []byte) {
+		t.Helper()
 		dir := t.TempDir()
 		previous := filesSpoolDir
 		filesSpoolDir = dir
@@ -158,11 +162,12 @@ func FuzzFileUploadMalformedNextPart(f *testing.F) {
 	})
 }
 
-func FuzzFileSpoolReadBack(f *testing.F) {
+func fuzzSeedFileSpoolReadBack(f *fuzzSeedRegistrar) {
 	for mode := range uint8(3) {
 		f.Add(mode, []byte("spooled data\x00"))
 	}
 	f.Fuzz(func(t *testing.T, mode uint8, payload []byte) {
+		t.Helper()
 		payload = payload[:min(len(payload), 1024)]
 		root, err := os.OpenRoot(t.TempDir())
 		require.NoError(t, err)
@@ -197,7 +202,7 @@ func FuzzFileSpoolReadBack(f *testing.F) {
 	})
 }
 
-func FuzzFileUploadEnvelopeRejection(f *testing.F) {
+func fuzzSeedFileUploadEnvelopeRejection(f *fuzzSeedRegistrar) {
 	cases := [...]struct {
 		fields    []string
 		limitBody bool
@@ -212,6 +217,7 @@ func FuzzFileUploadEnvelopeRejection(f *testing.F) {
 		f.Add(uint8(scenario), []byte("file bytes"))
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, data []byte) {
+		t.Helper()
 		fixture := cases[int(scenario)%len(cases)]
 		dir := t.TempDir()
 		previous := filesSpoolDir
@@ -258,7 +264,7 @@ func fileUploadEnvelope(t *testing.T, fields []string, data []byte) (*bytes.Buff
 	return body, mw.FormDataContentType(), capBytes
 }
 
-func FuzzFileStoreErrorWire(f *testing.F) {
+func fuzzSeedFileStoreErrorWire(f *fuzzSeedRegistrar) {
 	cases := [...]struct {
 		cause  error
 		status int
@@ -272,6 +278,7 @@ func FuzzFileStoreErrorWire(f *testing.F) {
 		f.Add(uint8(scenario), "private-store-detail")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, detail string) {
+		t.Helper()
 		fixture := cases[int(scenario)%len(cases)]
 		rec := httptest.NewRecorder()
 		writeFilesStoreError(rec, fmt.Errorf("store detail %q: %w", detail, fixture.cause))
@@ -280,10 +287,11 @@ func FuzzFileStoreErrorWire(f *testing.F) {
 	})
 }
 
-func FuzzFileObjectResponse(f *testing.F) {
+func fuzzSeedFileObjectResponse(f *fuzzSeedRegistrar) {
 	f.Add(uint32(0), false)
 	f.Add(uint32(15), true)
 	f.Fuzz(func(t *testing.T, size uint32, invalid bool) {
+		t.Helper()
 		rec := httptest.NewRecorder()
 		if invalid {
 			writeJSONOK(rec, json.RawMessage(`{"unfinished":`))
@@ -302,13 +310,14 @@ func FuzzFileObjectResponse(f *testing.F) {
 	})
 }
 
-func FuzzFileListLimit(f *testing.F) {
+func fuzzSeedFileListLimit(f *fuzzSeedRegistrar) {
 	f.Add(uint8(0), 0)
 	f.Add(uint8(1), 0)
 	for _, limit := range []int{-1, 1, 1000, 1001} {
 		f.Add(uint8(2), limit)
 	}
 	f.Fuzz(func(t *testing.T, mode uint8, limit int) {
+		t.Helper()
 		raw := ""
 		want := 100
 		switch mode % 3 {

@@ -13,14 +13,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/labels"
 )
 
-// FuzzAdmissionHelpers pins hermetic admission helpers: the session-budget
+// fuzzSeedAdmissionHelpers pins hermetic admission helpers: the session-budget
 // wire contract, label reconciliation, the readiness knob and the guard-pack
 // watcher identity.
-func FuzzAdmissionHelpers(f *testing.F) {
+func fuzzSeedAdmissionHelpers(f *fuzzSeedRegistrar) {
 	for sel := byte(0); sel <= 3; sel++ {
 		f.Add(sel)
 	}
 	f.Fuzz(func(t *testing.T, sel byte) {
+		t.Helper()
 		switch sel % 4 {
 		case 0:
 			fuzzAdmissionHelpersSessionBudget(t)

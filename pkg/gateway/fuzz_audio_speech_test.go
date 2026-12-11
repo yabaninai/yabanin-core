@@ -21,7 +21,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
-// FuzzAudioSpeechPipeline drives the /v1/audio/speech pipeline (critical-go
+// fuzzSeedAudioSpeechPipeline drives the /v1/audio/speech pipeline (critical-go
 // seed task): the fuzzed text rides the regular happy-path body (pick 0 and
 // unknown picks), while every input-independent contract of
 // audio_speech.go is pinned by a frozen seed case dispatched through
@@ -55,7 +55,7 @@ import (
 //	pick 24 — empty provider defaults to openai through the real pipeline,
 //	pick 25 — audioUsage parse arms (direct probe),
 //	pick 26 — writeAudioBodyError sentinel arms (direct probe).
-func FuzzAudioSpeechPipeline(f *testing.F) {
+func fuzzSeedAudioSpeechPipeline(f *fuzzSeedRegistrar) {
 	// Regular happy-path seeds: the fuzzed text must stay distinguishable
 	// on the wire and survive JSON escaping.
 	f.Add(uint8(0), "hello")
@@ -68,6 +68,7 @@ func FuzzAudioSpeechPipeline(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, pick uint8, in string) {
+		t.Helper()
 		if pin, ok := fuzzAudioSpeechPins[pick]; ok {
 			pin(t, in)
 			return

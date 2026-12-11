@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzPatchLastMessageContent(f *testing.F) {
+func fuzzSeedPatchLastMessageContent(f *fuzzSeedRegistrar) {
 	cases := [...]struct {
 		last, want, failure string
 		body                string
@@ -38,6 +38,7 @@ func FuzzPatchLastMessageContent(f *testing.F) {
 		f.Add(uint8(i), "new \"text\"\n")
 	}
 	f.Fuzz(func(t *testing.T, shape uint8, replacement string) {
+		t.Helper()
 		tc := cases[int(shape)%len(cases)]
 		const prefix = `{"extra":{"foo":17},"messages":[{"role":"system","content":"keep"},`
 		const suffix = `]}`
@@ -59,7 +60,7 @@ func FuzzPatchLastMessageContent(f *testing.F) {
 	})
 }
 
-func FuzzClientRequestModes(f *testing.F) {
+func fuzzSeedClientRequestModes(f *fuzzSeedRegistrar) {
 	cases := [...]struct {
 		raw, media, cache string
 		wantRaw, noStore  bool
@@ -74,6 +75,7 @@ func FuzzClientRequestModes(f *testing.F) {
 		f.Add(uint8(i), uint16(60))
 	}
 	f.Fuzz(func(t *testing.T, shape uint8, age uint16) {
+		t.Helper()
 		tc := cases[int(shape)%len(cases)]
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 		r.Header.Set("X-Yabanin-Raw-Body", tc.raw)
@@ -85,11 +87,12 @@ func FuzzClientRequestModes(f *testing.F) {
 	})
 }
 
-func FuzzPromptExtraction(f *testing.F) {
+func fuzzSeedPromptExtraction(f *fuzzSeedRegistrar) {
 	f.Add(uint8(0), "prompt")
 	f.Add(uint8(1), "prompt")
 	f.Add(uint8(2), "prompt")
 	f.Fuzz(func(t *testing.T, shape uint8, prompt string) {
+		t.Helper()
 		var messages []openai.ChatMessage
 		var wantUser, wantSystem string
 		switch shape % 3 {
@@ -345,6 +348,7 @@ func FuzzRequestParseContract(f *testing.F) {
 	f.Add([]byte(`{"model":"m"}`), "caf\xe9")
 	f.Add([]byte("{\"a\":\"\xff\xfe\",\"messages\":[{\"role\":\"u\"}]}"), "")
 	f.Fuzz(func(t *testing.T, body []byte, effort string) {
+		t.Helper()
 		require.Equal(t, expectedCacheGate(t, body), shouldCache(body))
 		requireMessageExtraction(t, body, extractChatMessages(body))
 		requireEffortInjection(t, body, effort, injectReasoningEffort(body, effort))

@@ -8,12 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzPolicyStrictWireObject(f *testing.F) {
+func fuzzSeedPolicyStrictWireObject(f *fuzzSeedRegistrar) {
 	for _, input := range []string{"", "badge-123", "\"} , \"type\":\"other", "\u0000"} {
 		f.Add(input, false)
 		f.Add(input, true)
 	}
 	f.Fuzz(func(t *testing.T, input string, duplicate bool) {
+		t.Helper()
 		encoded, err := json.Marshal(input)
 		require.NoError(t, err)
 		raw := `{"type":` + string(encoded)
@@ -35,11 +36,12 @@ func FuzzPolicyStrictWireObject(f *testing.F) {
 	})
 }
 
-func FuzzPolicyStrictWireObjectRejectsMalformedInput(f *testing.F) {
+func fuzzSeedPolicyStrictWireObjectRejectsMalformedInput(f *fuzzSeedRegistrar) {
 	for scenario := range uint8(4) {
 		f.Add(scenario, "text")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, input string) {
+		t.Helper()
 		encoded, err := json.Marshal(input[:min(len(input), 256)])
 		require.NoError(t, err)
 		value := string(encoded)
@@ -55,10 +57,11 @@ func FuzzPolicyStrictWireObjectRejectsMalformedInput(f *testing.F) {
 	})
 }
 
-func FuzzPolicyCompressBlockRejectsInvalidHint(f *testing.F) {
+func fuzzSeedPolicyCompressBlockRejectsInvalidHint(f *fuzzSeedRegistrar) {
 	f.Add(false, "text")
 	f.Add(true, "text")
 	f.Fuzz(func(t *testing.T, wrongType bool, input string) {
+		t.Helper()
 		encoded, err := json.Marshal(input[:min(len(input), 256)])
 		require.NoError(t, err)
 		hint := `{}`
@@ -122,11 +125,12 @@ func TestPolicyWireErrorSeedRefusals(t *testing.T) {
 	}
 }
 
-func FuzzPolicyProjectionShape(f *testing.F) {
+func fuzzSeedPolicyProjectionShape(f *fuzzSeedRegistrar) {
 	f.Add(byte(0))
 	f.Add(byte(1))
 	f.Add(byte(2))
 	f.Fuzz(func(t *testing.T, selector byte) {
+		t.Helper()
 		before := []pipeline.Message{{Role: "user", Content: "fixture"}}
 		after := []pipeline.Message{{Role: "user", Content: "masked"}}
 		want := "inconsistent message policy projection"
@@ -145,11 +149,12 @@ func FuzzPolicyProjectionShape(f *testing.F) {
 	})
 }
 
-func FuzzPolicyMutatedWireRefusal(f *testing.F) {
+func fuzzSeedPolicyMutatedWireRefusal(f *fuzzSeedRegistrar) {
 	for i := byte(0); i < 5; i++ {
 		f.Add(i)
 	}
 	f.Fuzz(func(t *testing.T, selector byte) {
+		t.Helper()
 		bodies := []string{
 			`{"messages":[]}`,
 			`not json`,

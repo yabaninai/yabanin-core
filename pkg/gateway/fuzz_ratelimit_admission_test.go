@@ -114,9 +114,9 @@ var fuzzAdmissionPostureFns = [fuzzAdmissionPostures]func(t *testing.T, src *fuz
 	fuzzAdmissionDirect,
 }
 
-// FuzzRateLimitAdmissionWire replays the admission postures with fuzzed
+// fuzzSeedRateLimitAdmissionWire replays the admission postures with fuzzed
 // identities, body, limit rows, window reply and priority.
-func FuzzRateLimitAdmissionWire(f *testing.F) {
+func fuzzSeedRateLimitAdmissionWire(f *fuzzSeedRegistrar) {
 	for sel := byte(0); sel < fuzzAdmissionPostures; sel++ {
 		f.Add(sel, "key-1", "team-1", "org-1", []byte(`{"model":"m"}`), byte(15), int32(30_000), int8(5))
 	}

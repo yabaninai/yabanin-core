@@ -14,11 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzBatchStoreAdmission(f *testing.F) {
+func fuzzSeedBatchStoreAdmission(f *fuzzSeedRegistrar) {
 	f.Add(false, "org-1")
 	f.Add(true, "")
 	f.Add(true, "org-1")
 	f.Fuzz(func(t *testing.T, configured bool, org string) {
+		t.Helper()
 		gw := &gateway{}
 		if configured {
 			gw.batchStore = new(batchstore.Store)
@@ -53,10 +54,11 @@ func assertBatchAdmissionDenied(t *testing.T, rec *httptest.ResponseRecorder, st
 	require.JSONEq(t, body, rec.Body.String())
 }
 
-func FuzzBatchLineRecorder(f *testing.F) {
+func fuzzSeedBatchLineRecorder(f *fuzzSeedRegistrar) {
 	f.Add([]byte(`{"ok":true}`), false)
 	f.Add([]byte{}, true)
 	f.Fuzz(func(t *testing.T, payload []byte, explicitStatus bool) {
+		t.Helper()
 		rec := newBatchLineRecorder()
 		rec.Header().Set("X-Test", "batch-line")
 		wantStatus := http.StatusOK
@@ -74,10 +76,11 @@ func FuzzBatchLineRecorder(f *testing.F) {
 	})
 }
 
-func FuzzBatchLineRunnerCancellation(f *testing.F) {
+func fuzzSeedBatchLineRunnerCancellation(f *fuzzSeedRegistrar) {
 	f.Add("hello", true)
 	f.Add("hello", false)
 	f.Fuzz(func(t *testing.T, content string, cancelled bool) {
+		t.Helper()
 		gw, hits, _ := newAdmissionMatrixGateway(t)
 		gw.fair = router.NewFairAdmission(router.FairAdmissionConfig{Capacity: 1})
 		ctx, cancel := context.WithCancel(t.Context())
@@ -114,12 +117,13 @@ func fuzzBatchChatBody(t *testing.T, content string) []byte {
 	return body
 }
 
-func FuzzBatchObjectResponse(f *testing.F) {
+func fuzzSeedBatchObjectResponse(f *fuzzSeedRegistrar) {
 	f.Add("", false)
 	f.Add(`{"owner":"test"}`, true)
 	f.Add("null", false)
 	f.Add(`{"incomplete":`, true)
 	f.Fuzz(func(t *testing.T, metadata string, completed bool) {
+		t.Helper()
 		batch := batchResponseFixture(metadata, completed)
 		rec := httptest.NewRecorder()
 		writeBatchObject(rec, &batch)

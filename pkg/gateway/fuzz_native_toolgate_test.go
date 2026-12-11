@@ -11,10 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// FuzzNativeToolGateBuffered varies text independently of the tool declaration
+// fuzzSeedNativeToolGateBuffered varies text independently of the tool declaration
 // and checks that the HTTP response either preserves that text or withholds the
 // entire reply. Malformed fixtures must not be returned as successful replies.
-func FuzzNativeToolGateBuffered(f *testing.F) {
+func fuzzSeedNativeToolGateBuffered(f *fuzzSeedRegistrar) {
 	cases := []struct {
 		content    string
 		member     string
@@ -36,6 +36,7 @@ func FuzzNativeToolGateBuffered(f *testing.F) {
 		f.Add(uint8(i), "some text")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, text string) {
+		t.Helper()
 		text = strings.ToValidUTF8(text[:min(len(text), 256)], "\uFFFD")
 		block, err := json.Marshal(map[string]string{"type": "text", "text": text})
 		require.NoError(t, err)
@@ -57,10 +58,11 @@ func FuzzNativeToolGateBuffered(f *testing.F) {
 	})
 }
 
-func FuzzNativeToolGateMessageEnvelope(f *testing.F) {
+func fuzzSeedNativeToolGateMessageEnvelope(f *fuzzSeedRegistrar) {
 	f.Add(true, "fixture")
 	f.Add(false, "fixture")
 	f.Fuzz(func(t *testing.T, object bool, text string) {
+		t.Helper()
 		// A null root is not a message. A message with null content is an
 		// object with no executable declarations and may pass unchanged.
 		reply := "null"
@@ -81,15 +83,16 @@ func FuzzNativeToolGateMessageEnvelope(f *testing.F) {
 	})
 }
 
-// FuzzNativeToolGateStream exercises policy decisions and exact index/finish
+// fuzzSeedNativeToolGateStream exercises policy decisions and exact index/finish
 // repair on the SSE wire. The generated text is in a separate visible block
 // that must survive all policy outcomes unchanged.
-func FuzzNativeToolGateStream(f *testing.F) {
+func fuzzSeedNativeToolGateStream(f *fuzzSeedRegistrar) {
 	const modes = 4
 	for i := range uint8(modes) {
 		f.Add(i, "visible")
 	}
 	f.Fuzz(func(t *testing.T, mode uint8, text string) {
+		t.Helper()
 		textJSON, err := json.Marshal(text[:min(len(text), 256)])
 		require.NoError(t, err)
 		mode %= modes
@@ -107,7 +110,7 @@ func FuzzNativeToolGateStream(f *testing.F) {
 
 // A run with no argument deltas must be checked against the start's input
 // (or an empty object if absent), and the stop still counts toward the hold limit.
-func FuzzNativeToolGateStartOnly(f *testing.F) {
+func fuzzSeedNativeToolGateStartOnly(f *fuzzSeedRegistrar) {
 	const schema = `{"args":{"schema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}}}`
 	fixtures := [...]struct {
 		input  string
@@ -124,6 +127,7 @@ func FuzzNativeToolGateStartOnly(f *testing.F) {
 		f.Add(uint8(i), "fixture")
 	}
 	f.Fuzz(func(t *testing.T, shape uint8, value string) {
+		t.Helper()
 		fixture := fixtures[int(shape)%len(fixtures)]
 		encoded, err := json.Marshal(value[:min(len(value), 256)])
 		require.NoError(t, err)
@@ -191,9 +195,10 @@ func fuzzNativeToolStream(mode uint8, textJSON string) (input, want string) {
 	return input, ccMsgStartFrame + visible("0") + finish + ccStopFrame
 }
 
-func FuzzNativeToolGateRemarshalFailure(f *testing.F) {
+func fuzzSeedNativeToolGateRemarshalFailure(f *fuzzSeedRegistrar) {
 	f.Add("visible")
 	f.Fuzz(func(t *testing.T, text string) {
+		t.Helper()
 		ccFailNativeRemarshal(t)
 		terminal, _ := ccCaptureNativeLedger(t)
 		block, err := json.Marshal(map[string]string{"type": "text", "text": text[:min(len(text), 256)]})
@@ -205,14 +210,15 @@ func FuzzNativeToolGateRemarshalFailure(f *testing.F) {
 	})
 }
 
-// FuzzNativeToolGateCutStream permits a complete allowed run, even if EOF
+// fuzzSeedNativeToolGateCutStream permits a complete allowed run, even if EOF
 // arrived before the separator on its stop frame. A cut without that stop
 // must not release either the declaration or its arguments.
-func FuzzNativeToolGateCutStream(f *testing.F) {
+func fuzzSeedNativeToolGateCutStream(f *fuzzSeedRegistrar) {
 	f.Add(uint8(0), "fixture")
 	f.Add(uint8(1), "fixture")
 	f.Add(uint8(2), "fixture")
 	f.Fuzz(func(t *testing.T, cut uint8, value string) {
+		t.Helper()
 		value = value[:min(len(value), 256)]
 		args, err := json.Marshal(map[string]string{"value": value})
 		require.NoError(t, err)
@@ -243,10 +249,11 @@ func nativeCutStreamFixture(cut uint8, head, run, stop string) (input, want stri
 	}
 }
 
-func FuzzNativeToolGateFoldedData(f *testing.F) {
+func fuzzSeedNativeToolGateFoldedData(f *fuzzSeedRegistrar) {
 	f.Add(false, "visible")
 	f.Add(true, "visible")
 	f.Fuzz(func(t *testing.T, folded bool, text string) {
+		t.Helper()
 		quoted, err := json.Marshal(text[:min(len(text), 256)])
 		require.NoError(t, err)
 		const event = "event: content_block_start\r\n"
@@ -287,12 +294,13 @@ func assertNativeFoldedData(t *testing.T, output, event, metadata, textJSON stri
 	assertNativeToolStreamFrames(t, finish+ccStopFrame, tail)
 }
 
-func FuzzNativeToolGateActivationScan(f *testing.F) {
+func fuzzSeedNativeToolGateActivationScan(f *fuzzSeedRegistrar) {
 	const fixtures = 6
 	for scenario := range uint8(fixtures) {
 		f.Add(scenario, "visible")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, text string) {
+		t.Helper()
 		quoted, err := json.Marshal(text[:min(len(text), 256)])
 		require.NoError(t, err)
 		payload, wantTool, wantUnread := nativeActivationFixture(scenario%fixtures, string(quoted))
@@ -306,7 +314,7 @@ func FuzzNativeToolGateActivationScan(f *testing.F) {
 
 // A recoverable index lets the gate withhold the offending run while still
 // delivering a terminal. An untrackable index must stop the stream instead.
-func FuzzNativeToolGateMalformedIndex(f *testing.F) {
+func fuzzSeedNativeToolGateMalformedIndex(f *fuzzSeedRegistrar) {
 	indices := [...]struct {
 		wire      string
 		canFinish bool
@@ -322,6 +330,7 @@ func FuzzNativeToolGateMalformedIndex(f *testing.F) {
 		f.Add(uint8(i), "fixture call", true)
 	}
 	f.Fuzz(func(t *testing.T, shape uint8, id string, held bool) {
+		t.Helper()
 		index := indices[int(shape)%len(indices)]
 		idJSON, err := json.Marshal(id[:min(len(id), 256)])
 		require.NoError(t, err)
@@ -346,11 +355,12 @@ func FuzzNativeToolGateMalformedIndex(f *testing.F) {
 	})
 }
 
-func FuzzNativeToolGateTerminalType(f *testing.F) {
+func fuzzSeedNativeToolGateTerminalType(f *fuzzSeedRegistrar) {
 	for scenario := range uint8(4) {
 		f.Add(scenario, "fixture")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, marker string) {
+		t.Helper()
 		quoted, err := json.Marshal(marker[:min(len(marker), 256)])
 		require.NoError(t, err)
 		frame, keep, unread := nativeTerminalTypeFrame(scenario, string(quoted))
@@ -387,12 +397,13 @@ func nativeTerminalTypeFrame(scenario uint8, marker string) (frame string, keep,
 	}
 }
 
-func FuzzNativeToolGateLogName(f *testing.F) {
+func fuzzSeedNativeToolGateLogName(f *fuzzSeedRegistrar) {
 	f.Add("short")
 	f.Add(strings.Repeat("a", 64))
 	f.Add(strings.Repeat("a", 65))
 	f.Add(strings.Repeat("€", 22)) // The byte limit splits the final rune.
 	f.Fuzz(func(t *testing.T, name string) {
+		t.Helper()
 		// Tool names have already been decoded from JSON when they reach the logger.
 		name = strings.ToValidUTF8(name[:min(len(name), 1024)], "�")
 		want := name
@@ -430,10 +441,11 @@ func nativeActivationFixture(scenario uint8, textJSON string) (payload string, t
 
 // Cancellation releases a held allowed start through the shifted path, but
 // never releases a previously denied start (including when nothing is held).
-func FuzzNativeToolGateCancelAfterPing(f *testing.F) {
+func fuzzSeedNativeToolGateCancelAfterPing(f *fuzzSeedRegistrar) {
 	f.Add(false, "fixture")
 	f.Add(true, "fixture")
 	f.Fuzz(func(t *testing.T, holdAllowed bool, value string) {
+		t.Helper()
 		args, err := json.Marshal(map[string]string{"value": value[:min(len(value), 256)]})
 		require.NoError(t, err)
 		ping := ccFrame("ping", `{"type":"ping"}`)

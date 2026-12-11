@@ -36,16 +36,17 @@ func (s *fuzzGuardPackProbeStore) ActiveGuardPackState(context.Context) (policys
 	return s.state, s.err
 }
 
-// FuzzGuardPackRuntimeProbe pins the watcher's last-known-good contract:
+// fuzzSeedGuardPackRuntimeProbe pins the watcher's last-known-good contract:
 // an unreadable row or a version that cannot be materialized keeps the
 // enforcing hook and the applied version untouched, the built-in chain is
 // adopted from an empty row, a row already enforced is not materialized
 // again, and Run keeps probing on its interval until the context ends.
-func FuzzGuardPackRuntimeProbe(f *testing.F) {
+func fuzzSeedGuardPackRuntimeProbe(f *fuzzSeedRegistrar) {
 	for scenario := range uint8(5) {
 		f.Add(scenario, []byte("durable row bytes"))
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, _ []byte) {
+		t.Helper()
 		fuzzGuardPackRuntimeProbe(t, scenario%5)
 	})
 }

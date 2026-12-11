@@ -55,14 +55,14 @@ func paidUnaryRoutes() [3]paidUnaryRoute {
 	}
 }
 
-// FuzzPaidUnaryRouteWire pins the three buffered OpenAI-compat unary routes
+// fuzzSeedPaidUnaryRouteWire pins the three buffered OpenAI-compat unary routes
 // (rerank, embeddings, moderations) end to end: only a request that passes
 // local validation reaches the upstream, the reply is relayed byte for byte
 // with its usage accounted, and every refusal (upstream rate limit, dead or
 // truncated upstream, unsupported provider, unwritten durable start,
 // uncommitted usage record, unreadable body, missing credential) is answered
 // with the gateway's own envelope.
-func FuzzPaidUnaryRouteWire(f *testing.F) {
+func fuzzSeedPaidUnaryRouteWire(f *fuzzSeedRegistrar) {
 	routes := paidUnaryRoutes()
 	for route := range routes {
 		for mode := range uint8(10) {
@@ -73,6 +73,7 @@ func FuzzPaidUnaryRouteWire(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, route, mode uint8, payload []byte) {
+		t.Helper()
 		fuzzPaidUnaryWire(t, routes[int(route)%len(routes)], mode, payload[:min(len(payload), 4096)])
 	})
 }

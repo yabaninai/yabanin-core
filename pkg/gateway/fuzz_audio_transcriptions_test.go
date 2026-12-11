@@ -173,7 +173,7 @@ func fuzzAudioModeSeeds() []string {
 	}
 }
 
-// FuzzAudioTranscriptionsSeedScenarios executes the seed corpus covering
+// fuzzSeedAudioTranscriptionsSeedScenarios executes the seed corpus covering
 // every statement-bearing block of audio_transcriptions.go. The model string
 // is a live fuzz input (it flows through resolution, the metadata projection
 // and the rebuild as an arbitrary alias); every other input is fixed per
@@ -182,7 +182,7 @@ func fuzzAudioModeSeeds() []string {
 // refusal, both registry aliases and a distinct in-limit fallback name, so
 // a regression that rewrites every non-empty name to whisper-1 fails on
 // seeds alone.
-func FuzzAudioTranscriptionsSeedScenarios(f *testing.F) {
+func fuzzSeedAudioTranscriptionsSeedScenarios(f *fuzzSeedRegistrar) {
 	for _, mode := range fuzzAudioModeSeeds() {
 		f.Add(mode, "m")
 	}
@@ -193,6 +193,7 @@ func FuzzAudioTranscriptionsSeedScenarios(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, mode, model string) {
+		t.Helper()
 		switch mode {
 		case "happy":
 			fuzzAudioHappy(t, model)

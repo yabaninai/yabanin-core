@@ -32,13 +32,14 @@ var policySeedCases = map[byte]func(*testing.T){
 	15: policySeedJudgeMarker, 16: policySeedRouteHint,
 }
 
-func FuzzGatewayPolicyPreUpstream(f *testing.F) {
+func fuzzSeedGatewayPolicyPreUpstream(f *fuzzSeedRegistrar) {
 	for i := byte(1); i <= 16; i++ {
 		f.Add([]byte{i})
 	}
 	f.Add([]byte("m"))
 	f.Add([]byte("unattached-model"))
 	f.Fuzz(func(t *testing.T, seed []byte) {
+		t.Helper()
 		if len(seed) == 1 {
 			if run, ok := policySeedCases[seed[0]]; ok {
 				t.Run(fmt.Sprintf("case-%02d", seed[0]), run)

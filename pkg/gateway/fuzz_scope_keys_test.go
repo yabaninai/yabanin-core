@@ -7,14 +7,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/labels"
 )
 
-// FuzzScopeKeys pins hermetic Redis key and trace-stamp contracts: the
+// fuzzSeedScopeKeys pins hermetic Redis key and trace-stamp contracts: the
 // rate-limit key namespaces are stable, and an oversized completeness stamp
 // is evicted oldest-last down to its truncated form.
-func FuzzScopeKeys(f *testing.F) {
+func fuzzSeedScopeKeys(f *fuzzSeedRegistrar) {
 	for sel := byte(0); sel <= 1; sel++ {
 		f.Add(sel)
 	}
 	f.Fuzz(func(t *testing.T, sel byte) {
+		t.Helper()
 		switch sel % 2 {
 		case 0:
 			fuzzScopeKeysRateLimit(t)

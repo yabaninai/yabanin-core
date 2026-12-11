@@ -1311,11 +1311,11 @@ func seedRunRelaySeed(t *testing.T, stream string) {
 	}
 }
 
-// FuzzNativeMessagesSeedRelay checks relayAnthropicSSE against the model
+// fuzzSeedNativeMessagesSeedRelay checks relayAnthropicSSE against the model
 // for arbitrary SSE streams — bare and armed — byte-exact in output, settled
 // usage counters and source, and one blank-dispatched terminal; frozen seeds
 // pin records/scenarios.
-func FuzzNativeMessagesSeedRelay(f *testing.F) {
+func fuzzSeedNativeMessagesSeedRelay(f *fuzzSeedRegistrar) {
 	added := map[string]bool{}
 	for _, vector := range seedRelayVectors() {
 		if !added[vector.stream] {
@@ -1328,6 +1328,7 @@ func FuzzNativeMessagesSeedRelay(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, blob []byte) {
+		t.Helper()
 		switch {
 		case len(blob) == 0 || blob[0] == seedScenarioRelay:
 			var stream []byte

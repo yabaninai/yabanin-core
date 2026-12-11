@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzPolicySnapshotRejectsInvalidRefresh(f *testing.F) {
+func fuzzSeedPolicySnapshotRejectsInvalidRefresh(f *fuzzSeedRegistrar) {
 	valid := denyWordYAML("candidate", "candidate-marker")
 	cases := [...]struct {
 		version int
@@ -29,6 +29,7 @@ func FuzzPolicySnapshotRejectsInvalidRefresh(f *testing.F) {
 		f.Add(uint8(i), "tenant")
 	}
 	f.Fuzz(func(t *testing.T, shape uint8, suffix string) {
+		t.Helper()
 		fixture := cases[int(shape)%len(cases)]
 		org := "org-" + hex.EncodeToString([]byte(suffix[:min(len(suffix), 64)]))
 		clock := time.Unix(1700, 0)
@@ -74,12 +75,13 @@ func fuzzPolicyLastGood(t *testing.T, org string, clock *time.Time) (*fakePolicy
 	return store, rt, first.entry
 }
 
-func FuzzPolicySnapshotVersionChurn(f *testing.F) {
+func fuzzSeedPolicySnapshotVersionChurn(f *fuzzSeedRegistrar) {
 	for bumps := range uint8(3) {
 		f.Add(bumps, false)
 		f.Add(bumps, true)
 	}
 	f.Fuzz(func(t *testing.T, bumps uint8, warm bool) {
+		t.Helper()
 		const org = "org-churn"
 		base := newFakePolicyStore()
 		base.add(org, adminstore.PolicyPipeline{ID: "candidate", Enabled: true, CurrentVersion: 1},
@@ -127,12 +129,13 @@ func FuzzPolicySnapshotVersionChurn(f *testing.F) {
 	})
 }
 
-func FuzzPolicySnapshotTTLWithDegradedVersionTracking(f *testing.F) {
+func fuzzSeedPolicySnapshotTTLWithDegradedVersionTracking(f *fuzzSeedRegistrar) {
 	for mode := range uint8(3) {
 		f.Add(mode, false)
 		f.Add(mode, true)
 	}
 	f.Fuzz(func(t *testing.T, mode uint8, expired bool) {
+		t.Helper()
 		const org = "org-ttl"
 		now := time.Unix(1700, 0)
 		store, rt, prior := fuzzPolicyLastGood(t, org, &now)

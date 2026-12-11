@@ -10,13 +10,14 @@ import (
 	"github.com/reireirei/yabanin/pkg/circuit"
 )
 
-// FuzzScopeWiring pins hermetic scope and pool helpers: which breaker an
+// fuzzSeedScopeWiring pins hermetic scope and pool helpers: which breaker an
 // attempt consults, and which credential may serve it.
-func FuzzScopeWiring(f *testing.F) {
+func fuzzSeedScopeWiring(f *fuzzSeedRegistrar) {
 	for sel := byte(0); sel <= 3; sel++ {
 		f.Add(sel)
 	}
 	f.Fuzz(func(t *testing.T, sel byte) {
+		t.Helper()
 		switch sel % 4 {
 		case 0:
 			fuzzScopeWiringResolvedScope(t)

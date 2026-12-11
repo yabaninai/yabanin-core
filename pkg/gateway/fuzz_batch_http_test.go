@@ -15,13 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzBatchRoutesRejectMissingScope(f *testing.F) {
+func fuzzSeedBatchRoutesRejectMissingScope(f *fuzzSeedRegistrar) {
 	const routes = 5
 	for route := range uint8(routes) {
 		f.Add(route, false, `{"input_file_id":"file-1"}`)
 		f.Add(route, true, "not JSON")
 	}
 	f.Fuzz(func(t *testing.T, route uint8, configured bool, body string) {
+		t.Helper()
 		endpoints := [routes]struct{ method, path string }{
 			{http.MethodPost, "/v1/batches"},
 			{http.MethodGet, "/v1/batches"},
@@ -48,11 +49,12 @@ func FuzzBatchRoutesRejectMissingScope(f *testing.F) {
 	})
 }
 
-func FuzzBatchCreateRejectsInvalidBody(f *testing.F) {
+func fuzzSeedBatchCreateRejectsInvalidBody(f *fuzzSeedRegistrar) {
 	f.Add(uint8(0), uint64(1))
 	f.Add(uint8(1), uint64(2))
 	f.Add(uint8(2), uint64(3))
 	f.Fuzz(func(t *testing.T, scenario uint8, id uint64) {
+		t.Helper()
 		gw := &gateway{batchStore: new(batchstore.Store)}
 		body, want := invalidBatchCreateBody(scenario, id)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/batches", body)
@@ -75,7 +77,7 @@ func invalidBatchCreateBody(scenario uint8, id uint64) (io.Reader, string) {
 	}
 }
 
-func FuzzBatchStoreErrorWire(f *testing.F) {
+func fuzzSeedBatchStoreErrorWire(f *fuzzSeedRegistrar) {
 	cases := [...]struct {
 		err    error
 		status int
@@ -92,6 +94,7 @@ func FuzzBatchStoreErrorWire(f *testing.F) {
 		f.Add(uint8(scenario), "private-store-detail")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, detail string) {
+		t.Helper()
 		test := cases[int(scenario)%len(cases)]
 		rec := httptest.NewRecorder()
 		writeBatchesStoreError(rec, fmt.Errorf("store detail %q: %w", detail, test.err), "file-1")
@@ -100,13 +103,14 @@ func FuzzBatchStoreErrorWire(f *testing.F) {
 	})
 }
 
-func FuzzBatchRoutesFailWhenStoreUnavailable(f *testing.F) {
+func fuzzSeedBatchRoutesFailWhenStoreUnavailable(f *fuzzSeedRegistrar) {
 	const routes = 5
 	for route := range uint8(routes) {
 		f.Add(route, false, uint64(1))
 	}
 	f.Add(uint8(0), true, uint64(2))
 	f.Fuzz(func(t *testing.T, route uint8, explicitEndpoint bool, id uint64) {
+		t.Helper()
 		endpoints := [routes]struct{ method, path string }{
 			{http.MethodPost, "/v1/batches"},
 			{http.MethodGet, "/v1/batches"},

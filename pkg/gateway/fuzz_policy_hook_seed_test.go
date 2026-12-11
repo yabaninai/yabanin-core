@@ -25,11 +25,12 @@ func hookReplayErrorCode(t *testing.T, body string) string {
 	return envelope.Error.Code
 }
 
-func FuzzPolicyHookSeedReplay(f *testing.F) {
+func fuzzSeedPolicyHookSeedReplay(f *fuzzSeedRegistrar) {
 	for seed := byte(1); seed <= 7; seed++ {
 		f.Add([]byte{seed})
 	}
 	f.Fuzz(func(t *testing.T, seed []byte) {
+		t.Helper()
 		if len(seed) != 1 {
 			t.Skip()
 		}

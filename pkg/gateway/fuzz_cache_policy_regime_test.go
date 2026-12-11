@@ -8,10 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzPolicySnapshotFingerprint(f *testing.F) {
+func fuzzSeedPolicySnapshotFingerprint(f *fuzzSeedRegistrar) {
 	f.Add(false, "j2")
 	f.Add(true, "j2")
 	f.Fuzz(func(t *testing.T, knownVersion bool, updatedJudgeVersion string) {
+		t.Helper()
 		first := policyPlan{policyID: "p1", version: 2, judgeVersion: "j1"}
 		second := policyPlan{policyID: "p2", version: 1}
 		snapshot := &orgPolicyEntry{version: 5, haveVer: knownVersion, plans: []policyPlan{second, first}}
@@ -27,11 +28,12 @@ func FuzzPolicySnapshotFingerprint(f *testing.F) {
 	})
 }
 
-func FuzzGatewayPolicyCacheRegime(f *testing.F) {
+func fuzzSeedGatewayPolicyCacheRegime(f *fuzzSeedRegistrar) {
 	for scenario := range uint8(6) {
 		f.Add(scenario, "org-fixture")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, orgSuffix string) {
+		t.Helper()
 		org := "org-" + orgSuffix[:min(len(orgSuffix), 128)]
 		gw, org, want := policyCacheRegimeFixture(t, scenario%6, org)
 		require.Equal(t, want, gw.policyCacheRegime(t.Context(), org))

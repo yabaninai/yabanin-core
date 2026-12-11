@@ -8,13 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzResolvePolicyMode(f *testing.F) {
+func fuzzSeedResolvePolicyMode(f *fuzzSeedRegistrar) {
 	f.Add("")
 	f.Add("oFf")
 	f.Add(" ShAdOw\t")
 	f.Add("ENFORCE")
 	f.Add("unexpected-mode")
 	f.Fuzz(func(t *testing.T, input string) {
+		t.Helper()
 		valid := map[string]PolicyMode{"off": PolicyModeOff, "shadow": PolicyModeShadow, "enforce": PolicyModeEnforce}
 		normalized := strings.TrimSpace(strings.ToLower(input))
 		want, known := valid[normalized]
@@ -33,12 +34,13 @@ func FuzzResolvePolicyMode(f *testing.F) {
 	})
 }
 
-func FuzzResolvePolicyColdFailureMode(f *testing.F) {
+func fuzzSeedResolvePolicyColdFailureMode(f *fuzzSeedRegistrar) {
 	f.Add("")
 	f.Add(" FaIl-OpEn\n")
 	f.Add("FAIL-CLOSED")
 	f.Add("not-a-mode")
 	f.Fuzz(func(t *testing.T, input string) {
+		t.Helper()
 		mode, note := ResolvePolicyColdFailureMode(input)
 		switch strings.TrimSpace(strings.ToLower(input)) {
 		case "fail-open":
@@ -54,7 +56,7 @@ func FuzzResolvePolicyColdFailureMode(f *testing.F) {
 	})
 }
 
-func FuzzPolicyRuntimeConstruction(f *testing.F) {
+func fuzzSeedPolicyRuntimeConstruction(f *fuzzSeedRegistrar) {
 	fixtures := [...]struct {
 		omitStore bool
 		mode      PolicyMode
@@ -71,6 +73,7 @@ func FuzzPolicyRuntimeConstruction(f *testing.F) {
 		f.Add(uint8(i), "example")
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, orgSuffix string) {
+		t.Helper()
 		fixture := fixtures[int(scenario)%len(fixtures)]
 		var store PolicyPipelineReader
 		if !fixture.omitStore {

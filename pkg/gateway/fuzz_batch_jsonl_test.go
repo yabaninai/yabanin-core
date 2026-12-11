@@ -9,11 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzBatchJSONL(f *testing.F) {
+func fuzzSeedBatchJSONL(f *fuzzSeedRegistrar) {
 	for scenario := range uint8(batchJSONLScenarioCount) {
 		f.Add(scenario, uint64(42), uint8(2))
 	}
 	f.Fuzz(func(t *testing.T, scenario uint8, id uint64, leadingBlanks uint8) {
+		t.Helper()
 		customID := fmt.Sprintf("job-%d", id)
 		body := fmt.Sprintf(`{"model":"m-%d","stream":false}`, id)
 		valid := fmt.Sprintf(`{"custom_id":"%s","method":"post","url":" /v1/CHAT/COMPLETIONS ","body":%s}`, customID, body)

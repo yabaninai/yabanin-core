@@ -314,9 +314,9 @@ func ancillaryPrefixedBody(q string) string {
 	return fmt.Sprintf(`{"type":"error","error":{"type":"rate_limit_error","message":%s}}`, q)
 }
 
-// FuzzMessagesAncillaryContract drives one ancillaryScenarios entry; unknown
+// fuzzSeedMessagesAncillaryContract drives one ancillaryScenarios entry; unknown
 // scenario strings drive the canonical fallback set.
-func FuzzMessagesAncillaryContract(f *testing.F) {
+func fuzzSeedMessagesAncillaryContract(f *fuzzSeedRegistrar) {
 	up := &ancillaryUpstream{}
 	server := httptest.NewServer(up.handler())
 	f.Cleanup(server.Close)
@@ -357,6 +357,7 @@ func FuzzMessagesAncillaryContract(f *testing.F) {
 	f.Add("unit-writers", []byte(""))
 
 	f.Fuzz(func(t *testing.T, scenario string, payload []byte) {
+		t.Helper()
 		blob := payload
 		if len(blob) > fuzzAncillaryBodyLimit {
 			blob = blob[:fuzzAncillaryBodyLimit]
