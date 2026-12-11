@@ -53,7 +53,6 @@ func fuzzScopeKeysTraceStamp(t *testing.T) {
 		t.Fatalf("label limit %d / reason bound %d leave no room for an oversized stamp", labels.MaxValueLen, traceStampMaxReasons)
 	}
 	unit := labels.MaxValueLen / 3
-	reason := func(c byte) string { return strings.Repeat(string(c), unit) }
 
 	single := traceCompletenessEnvelope{Reasons: []string{strings.Repeat("x", 3*unit)}}.marshalBounded()
 	if !strings.Contains(single, traceStampReasonsTruncatedCode) || strings.Contains(single, "xxxx") || len(single) > labels.MaxValueLen {
@@ -67,6 +66,15 @@ func fuzzScopeKeysTraceStamp(t *testing.T) {
 		t.Fatalf("reasonless stamp %q was rewritten, want it rendered unchanged", bare)
 	}
 
+	fuzzScopeKeysAssertCrowdedStamp(t, unit)
+}
+
+// fuzzScopeKeysAssertCrowdedStamp pins the eviction of a stamp holding more
+// reasons than the bound keeps: the oldest reason and the truncation marker
+// survive, the newest reasons are shed, and the result fits the label limit.
+func fuzzScopeKeysAssertCrowdedStamp(t *testing.T, unit int) {
+	t.Helper()
+	reason := func(c byte) string { return strings.Repeat(string(c), unit) }
 	crowded := traceCompletenessEnvelope{Reasons: []string{
 		reason('a'), reason('b'), reason('c'), reason('d'), reason('e'),
 	}}.marshalBounded()

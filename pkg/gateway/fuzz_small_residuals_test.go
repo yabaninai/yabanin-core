@@ -31,30 +31,45 @@ func FuzzSmallResiduals(f *testing.F) {
 	for sel := byte(0); sel <= 11; sel++ {
 		f.Add(sel, []byte("frozen-seed"))
 	}
-	f.Fuzz(func(t *testing.T, sel byte, body []byte) {
-		switch scenario := sel % 12; scenario {
-		case 0:
-			fuzzSmallResidualsUpstreamFP(t)
-		case 1:
-			fuzzSmallResidualsIdleWatchdog(t)
-		case 2:
-			fuzzSmallResidualsRegistryMidQueryFailure(t)
-		case 3:
-			fuzzSmallResidualsEffortRawPreservation(t, fuzzSmallResidualsBadByte(sel), body)
-		case 4, 5, 6:
-			fuzzSmallResidualsStreamUsageRawPreservation(t, scenario, fuzzSmallResidualsBadByte(sel), body)
-		case 7:
-			fuzzSmallResidualsAddArmFailOpen(t, body)
-		case 8:
-			fuzzSmallResidualsRootArmFailOpen(t, body)
-		case 9:
-			fuzzSmallResidualsForeignToolError(t)
-		case 10:
-			fuzzSmallResidualsDrainReadiness(t)
-		case 11:
-			fuzzSmallResidualsScopeDefaults(t)
-		}
-	})
+	f.Fuzz(func(t *testing.T, sel byte, body []byte) { fuzzSmallResidualsScenario(t, sel, body) })
+}
+
+// fuzzSmallResidualsScenario dispatches one residual behavior by the
+// selector modulo twelve; scenarios 3-8 also consume the fuzzed body.
+func fuzzSmallResidualsScenario(t *testing.T, sel byte, body []byte) {
+	t.Helper()
+	switch scenario := sel % 12; scenario {
+	case 0:
+		fuzzSmallResidualsUpstreamFP(t)
+	case 1:
+		fuzzSmallResidualsIdleWatchdog(t)
+	case 2:
+		fuzzSmallResidualsRegistryMidQueryFailure(t)
+	case 3:
+		fuzzSmallResidualsEffortRawPreservation(t, fuzzSmallResidualsBadByte(sel), body)
+	default:
+		fuzzSmallResidualsBodyScenario(t, sel, scenario, body)
+	}
+}
+
+// fuzzSmallResidualsBodyScenario runs the remaining scenarios (4-11); only
+// the stream-usage and fail-open cases read the fuzzed body.
+func fuzzSmallResidualsBodyScenario(t *testing.T, sel, scenario byte, body []byte) {
+	t.Helper()
+	switch scenario {
+	case 4, 5, 6:
+		fuzzSmallResidualsStreamUsageRawPreservation(t, scenario, fuzzSmallResidualsBadByte(sel), body)
+	case 7:
+		fuzzSmallResidualsAddArmFailOpen(t, body)
+	case 8:
+		fuzzSmallResidualsRootArmFailOpen(t, body)
+	case 9:
+		fuzzSmallResidualsForeignToolError(t)
+	case 10:
+		fuzzSmallResidualsDrainReadiness(t)
+	case 11:
+		fuzzSmallResidualsScopeDefaults(t)
+	}
 }
 
 // fuzzStageShutdowner is a drain stage with a scripted Shutdown result.
@@ -98,27 +113,12 @@ func fuzzSmallResidualsDrainReadiness(t *testing.T) {
 }
 
 // fuzzSmallResidualsScopeDefaults pins scope defaults and the transport
-// classification shared by every dispatch: a non-positive token-budget ttl
-// falls back to 24h, each scope resolves its own cap, an unrecorded
-// invocation has the empty kind, and a client-visible transport break is
-// the admitted ambiguity class.
+// classification shared by every dispatch: an unrecorded invocation has the
+// empty kind, each recorded kind is valid, and a client-visible transport
+// break is the admitted ambiguity class.
 func fuzzSmallResidualsScopeDefaults(t *testing.T) {
 	t.Helper()
-	for _, ttl := range []time.Duration{0, -time.Second} {
-		b := NewTokenBudget(11, 22, ttl)
-		if b.ttl != 24*time.Hour {
-			t.Fatalf("NewTokenBudget(ttl %s).ttl = %s, want the 24h default", ttl, b.ttl)
-		}
-		if got := b.capFor(TaskBudgetScope); got != 11 {
-			t.Fatalf("task cap = %d, want 11", got)
-		}
-		if got := b.capFor(SessionBudgetScope); got != 22 {
-			t.Fatalf("session cap = %d, want 22", got)
-		}
-		if len(b.table(TaskBudgetScope)) != 0 || len(b.table(SessionBudgetScope)) != 0 {
-			t.Fatal("a fresh token budget must start with empty scope tables")
-		}
-	}
+	fuzzSmallResidualsTokenBudgetDefaults(t)
 	if validInvocationKind("unrecorded-kind") {
 		t.Fatal("an unrecorded invocation kind must not be valid")
 	}
@@ -136,6 +136,28 @@ func fuzzSmallResidualsScopeDefaults(t *testing.T) {
 	}
 	if isTransportAmbiguity(nil) {
 		t.Fatal("a nil error is not a transport ambiguity")
+	}
+}
+
+// fuzzSmallResidualsTokenBudgetDefaults pins the token-budget scope
+// defaults: a non-positive ttl falls back to 24h, each scope resolves its
+// own cap, and both scope tables start empty.
+func fuzzSmallResidualsTokenBudgetDefaults(t *testing.T) {
+	t.Helper()
+	for _, ttl := range []time.Duration{0, -time.Second} {
+		b := NewTokenBudget(11, 22, ttl)
+		if b.ttl != 24*time.Hour {
+			t.Fatalf("NewTokenBudget(ttl %s).ttl = %s, want the 24h default", ttl, b.ttl)
+		}
+		if got := b.capFor(TaskBudgetScope); got != 11 {
+			t.Fatalf("task cap = %d, want 11", got)
+		}
+		if got := b.capFor(SessionBudgetScope); got != 22 {
+			t.Fatalf("session cap = %d, want 22", got)
+		}
+		if len(b.table(TaskBudgetScope)) != 0 || len(b.table(SessionBudgetScope)) != 0 {
+			t.Fatal("a fresh token budget must start with empty scope tables")
+		}
 	}
 }
 

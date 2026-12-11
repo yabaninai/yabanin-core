@@ -86,11 +86,18 @@ func fuzzScopeWiringAllOpen(t *testing.T) {
 	}
 }
 
-// fuzzScopeWiringCredRotation pins the credential attribution mask and the
-// quarantine clock: a deadline equal to now has already expired, the
-// earliest live deadline is the rotation time, and the empty endpoint is
-// never a pool snapshot key.
+// fuzzScopeWiringCredRotation pins the two halves of credential rotation:
+// the attribution mask and the quarantine clock.
 func fuzzScopeWiringCredRotation(t *testing.T) {
+	t.Helper()
+	fuzzScopeWiringCredRef(t)
+	fuzzScopeWiringQuarantineClock(t)
+}
+
+// fuzzScopeWiringCredRef pins the credential attribution mask: an empty
+// identity is no reference, the recorded id is cut to eight characters, and
+// the last four digits are appended only when recorded.
+func fuzzScopeWiringCredRef(t *testing.T) {
 	t.Helper()
 	attributed := orgCredentialUse{used: true}
 	for _, tc := range []struct{ id, last4, want string }{
@@ -110,7 +117,13 @@ func fuzzScopeWiringCredRotation(t *testing.T) {
 	if got := unattributed.ref(); got != "" {
 		t.Fatalf("ref() without an org credential = %q, want empty", got)
 	}
+}
 
+// fuzzScopeWiringQuarantineClock pins the quarantine clock: a deadline equal
+// to now has already expired, the earliest live deadline is the rotation
+// time, and the empty endpoint is never a pool snapshot key.
+func fuzzScopeWiringQuarantineClock(t *testing.T) {
+	t.Helper()
 	now := time.Date(2026, 12, 11, 7, 0, 0, 0, time.UTC)
 	var zero time.Time
 	past, future := now.Add(-time.Minute), now.Add(time.Minute)

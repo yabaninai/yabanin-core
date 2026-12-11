@@ -40,6 +40,15 @@ func FuzzAdmissionHelpers(f *testing.F) {
 // accumulate without duplicates.
 func fuzzAdmissionHelpersSessionBudget(t *testing.T) {
 	t.Helper()
+	fuzzAdmissionSessionIdentity(t)
+	fuzzAdmissionBudgetRefusal(t)
+}
+
+// fuzzAdmissionSessionIdentity pins the session identity surface: session
+// storage is reported only when wired, a context without a principal carries
+// no key or session identity, and the Redis key namespaces are stable.
+func fuzzAdmissionSessionIdentity(t *testing.T) {
+	t.Helper()
 	unwired := &gateway{}
 	if unwired.sessionRedisClient() != nil {
 		t.Fatal("a gateway without session storage must report no session client")
@@ -57,7 +66,13 @@ func fuzzAdmissionHelpersSessionBudget(t *testing.T) {
 	if got := sessionCostKey("s1"); got != "yb:skey:s1:ucost" {
 		t.Fatalf("sessionCostKey = %q, want yb:skey:s1:ucost", got)
 	}
+}
 
+// fuzzAdmissionBudgetRefusal pins the budget warning header (each warning
+// once, in first-seen order) and the budget refusal itself: a non-retryable
+// 429 carrying the session_budget_exceeded error.
+func fuzzAdmissionBudgetRefusal(t *testing.T) {
+	t.Helper()
 	var absent http.ResponseWriter
 	noteBudgetWarning(absent, "unpriced_requests")
 	w := httptest.NewRecorder()
@@ -137,21 +152,29 @@ func fuzzAdmissionHelpersReadinessKnob(t *testing.T) {
 		{"soon", `invalid YABANIN_READINESS_DRAIN_DELAY "soon"`},
 		{"-1s", "YABANIN_READINESS_DRAIN_DELAY must be between 0s and"},
 	} {
-		t.Setenv("YABANIN_READINESS_DRAIN_DELAY", tc.raw)
-		delay, err := ReadinessDrainDelay()
-		switch {
-		case tc.wantErr == "" && err != nil:
-			t.Fatalf("ReadinessDrainDelay(%q): %v", tc.raw, err)
-		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
-			t.Fatalf("ReadinessDrainDelay(%q) = (%s, %v), want an error naming the knob", tc.raw, delay, err)
-		}
-		if tc.wantErr != "" && delay != 0 {
-			t.Fatalf("ReadinessDrainDelay(%q) delay = %s, want 0 beside the error", tc.raw, delay)
-		}
+		fuzzAdmissionAssertReadinessKnob(t, tc.raw, tc.wantErr)
 	}
 	t.Setenv("YABANIN_READINESS_DRAIN_DELAY", "5s")
 	if delay, err := ReadinessDrainDelay(); err != nil || delay != 5*time.Second {
 		t.Fatalf("ReadinessDrainDelay(5s) = (%s, %v), want (5s, nil)", delay, err)
+	}
+}
+
+// fuzzAdmissionAssertReadinessKnob checks one knob row under its own
+// environment: an accepted value parses without error, and a refused one
+// reports zero delay beside an error naming the knob.
+func fuzzAdmissionAssertReadinessKnob(t *testing.T, raw, wantErr string) {
+	t.Helper()
+	t.Setenv("YABANIN_READINESS_DRAIN_DELAY", raw)
+	delay, err := ReadinessDrainDelay()
+	switch {
+	case wantErr == "" && err != nil:
+		t.Fatalf("ReadinessDrainDelay(%q): %v", raw, err)
+	case wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)):
+		t.Fatalf("ReadinessDrainDelay(%q) = (%s, %v), want an error naming the knob", raw, delay, err)
+	}
+	if wantErr != "" && delay != 0 {
+		t.Fatalf("ReadinessDrainDelay(%q) delay = %s, want 0 beside the error", raw, delay)
 	}
 }
 
