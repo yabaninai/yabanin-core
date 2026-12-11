@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// FuzzGpGapSeedPostures covers guard evaluation, durable packs, and shadow dispatch.
+// FuzzGpGapSeedPostures covers guard evaluation, durable packs, shadow dispatch,
+// and the policy pipeline's pure edit helpers.
 func FuzzGpGapSeedPostures(f *testing.F) {
 	f.Helper()
-	fuzzSeedTarget(f, fuzzGpGapDurable, fuzzGpGapGuards, fuzzGpGapShadow, fuzzGpGapShadowAdmin)
+	fuzzSeedTarget(f, fuzzGpGapDurable, fuzzGpGapGuards, fuzzGpGapShadow, fuzzGpGapShadowAdmin,
+		fuzzGpGapPolicy)
 }
 
 func gpGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
