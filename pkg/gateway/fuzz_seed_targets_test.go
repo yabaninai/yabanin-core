@@ -54,6 +54,7 @@ func FuzzChatSeedPostures(f *testing.F) {
 		fuzzSeedChatAdmission,
 		fuzzSeedChatPaidRoutes,
 		fuzzSeedChatReply,
+		fuzzSeedPaidRouteRefusals,
 	)
 }
 
