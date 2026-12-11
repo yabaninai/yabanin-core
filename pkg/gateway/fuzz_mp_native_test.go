@@ -18,7 +18,7 @@ func fuzzMpGapNative(f *fuzzSeedRegistrar) {
 		mpGapFinishInRun, mpGapOverlappingStart, mpGapOverlappingDelta, mpGapOverlappingStop,
 		mpGapMismatchedDelta, mpGapDuplicateRemoval, mpGapRedeclaration, mpGapQuarantineCap,
 		mpGapFrameCount, mpGapHoldBytes, mpGapFoldedFinish, mpGapBareDelta, mpGapClosingDelimiter,
-		mpGapFrameOverflow, mpGapNonObjectFinish, mpGapMetadataOnlyRecord)
+		mpGapFrameOverflow, mpGapNonObjectFinish, mpGapMetadataOnlyRecord, mpGapUnencodableMember)
 }
 
 func mpGapAmbiguousEnvelope(t *testing.T, text string) {
@@ -262,6 +262,15 @@ func mpGapMetadataOnlyRecord(t *testing.T, text string) {
 	t.Helper()
 	frame := "id: " + text + "\r\nretry: 500\r\n\r\n"
 	out, changed := spliceNativeDataLine([]byte(frame), map[string]json.RawMessage{})
+	require.False(t, changed)
+	require.Equal(t, frame, string(out))
+}
+
+func mpGapUnencodableMember(t *testing.T, text string) {
+	t.Helper()
+	// A member that cannot be encoded leaves the record byte-verbatim.
+	frame := "id: " + text + "\r\ndata: {\"type\":\"ping\"}\r\n\r\n"
+	out, changed := spliceNativeDataLine([]byte(frame), map[string]json.RawMessage{"k": json.RawMessage("{")})
 	require.False(t, changed)
 	require.Equal(t, frame, string(out))
 }
