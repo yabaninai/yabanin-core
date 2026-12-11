@@ -13,6 +13,19 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
+// lineageNewSigner, lineageHash and lineageSign are the signer, attestation
+// hash and signature calls behind package variables. The key cache hands over
+// a 64-byte key or an error, an attestation hashes to a non-empty digest and
+// Sign refuses only an uninitialised signer or an empty hash, so none of the
+// three failure exits of attachLineage can run after the steps before it;
+// tests substitute failures to prove an unsigned attestation is never
+// appended.
+var (
+	lineageNewSigner = lineage.NewSigner
+	lineageHash      = lineage.Attestation.Hash
+	lineageSign      = (*lineage.Signer).Sign
+)
+
 // attachLineage signs a per-request lineage attestation and appends it to the ledger.
 // It also stamps the event with jurisdictional fields for downstream observability.
 // Best-effort: failures are logged but never block the request path.
@@ -49,19 +62,19 @@ func (gw *gateway) attachLineage(ctx context.Context, orgID, reqID, finalModelNa
 		return
 	}
 
-	signer, signErr := lineage.NewSigner(keyID, ed25519.PrivateKey(privBytes))
+	signer, signErr := lineageNewSigner(keyID, ed25519.PrivateKey(privBytes))
 	if signErr != nil {
 		l.Warn("lineage signer creation failed", "error", signErr)
 		return
 	}
 
-	hash, hashErr := att.Hash()
+	hash, hashErr := lineageHash(att)
 	if hashErr != nil {
 		l.Warn("lineage hash computation failed", "error", hashErr)
 		return
 	}
 
-	_, sigB64, sigErr := signer.Sign(hash)
+	_, sigB64, sigErr := lineageSign(signer, hash)
 	if sigErr != nil {
 		l.Warn("lineage sign failed", "error", sigErr)
 		return

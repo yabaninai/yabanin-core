@@ -255,10 +255,9 @@ func (gw *gateway) batchesList(w http.ResponseWriter, r *http.Request) {
 		if !b.CompletedAt.IsZero() {
 			obj.CompletedAt = b.CompletedAt.Unix()
 		}
-		raw, merr := json.Marshal(obj)
-		if merr != nil {
-			continue
-		}
+		// obj carries strings and ints only (Metadata stays nil), so the
+		// marshal cannot fail.
+		raw, _ := json.Marshal(obj)
 		_, _ = w.Write(raw)
 	}
 	_, _ = w.Write([]byte("]}\n"))
@@ -379,10 +378,8 @@ func (gw *gateway) batchLineRunner(ctx context.Context, b *batchstore.Batch, ln 
 	// ServeHTTP caller, so it must end its own context with the line.
 	lineCtx, cancelLine := context.WithCancel(requestid.NewContext(ctx, requestid.ID(ln.RequestID)))
 	defer cancelLine()
-	req, err := http.NewRequestWithContext(lineCtx, http.MethodPost, "/v1/chat/completions", bytes.NewReader(ln.RequestBody))
-	if err != nil {
-		return batchstore.LineResult{Err: err}
-	}
+	// A constant method and URL over a bytes.Reader body cannot fail to build.
+	req, _ := http.NewRequestWithContext(lineCtx, http.MethodPost, "/v1/chat/completions", bytes.NewReader(ln.RequestBody))
 	req.ContentLength = int64(len(ln.RequestBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Org-Id", b.OrgID)

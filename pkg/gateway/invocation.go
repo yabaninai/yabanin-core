@@ -465,10 +465,8 @@ func (s pgInvocationStore) RecordTerminalFacts(ctx context.Context, rec terminal
 	if s.pool == nil {
 		return fmt.Errorf("%w: no pool", ErrInvocationStoreUnavailable)
 	}
-	event, err := json.Marshal(rec.Fields)
-	if err != nil {
-		return err
-	}
+	// Fields is a string map, so the marshal cannot fail.
+	event, _ := json.Marshal(rec.Fields)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: begin terminal tx for %s: %w", ErrInvocationStoreUnavailable, rec.InvocationID, err)

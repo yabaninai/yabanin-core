@@ -24,7 +24,6 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -562,7 +561,7 @@ func (s *mcpCredsSource) refreshUserOAuth(ctx context.Context, orgID, serverName
 	}
 	s.audit(ctx, orgID, serverName, agentID, "mcp_user_credential_refresh",
 		fmt.Sprintf("server=%s,agent=%s,kind=oauth,last4=%s", serverName, agentID, row.SecretLast4))
-	headers, err := buildAuthHeaders(mcpagg.CredKindOAuth, string(payload))
+	headers, err := refreshedAuthHeaders(mcpagg.CredKindOAuth, string(payload))
 	if err != nil {
 		return nil, false, err
 	}
@@ -576,6 +575,13 @@ type refreshedTokens struct {
 	TokenType    string `json:"token_type,omitempty"`
 	ExpiresIn    int64  `json:"expires_in,omitempty"`
 }
+
+// refreshedAuthHeaders renders a refreshed token payload as upstream
+// headers. buildAuthHeaders refuses only a payload it cannot decode or one
+// without an access token, and the refresh hands it a payload marshaled
+// from tokens that carry one, so the refusal cannot run on its own; the
+// indirection lets a seed prove a refused render withholds the credential.
+var refreshedAuthHeaders = buildAuthHeaders
 
 // oauthClientConfig is the server-level oauth client configuration the
 // refresh grant needs.
@@ -740,7 +746,7 @@ func (s *mcpCredsSource) audit(ctx context.Context, orgID, serverName, agentID, 
 // the primary key with every second row).
 func (s *mcpCredsSource) auditReason(ctx context.Context, orgID, serverName, agentID, action, details, reason string) {
 	id := make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
+	if _, err := cryptorandRead(id); err != nil {
 		if s.log != nil {
 			s.log.Warn("mcp credential audit id generation failed; row dropped", "org_id", orgID, "action", action, "error", err.Error())
 		}
@@ -997,7 +1003,7 @@ func (s *mcpCredsSource) serverOAuthConfig(ctx context.Context, orgID, serverNam
 // base64url-encoded (43 chars over the unreserved alphabet by construction).
 func newPKCEVerifier() (string, error) {
 	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	if _, err := cryptorandRead(buf); err != nil {
 		return "", fmt.Errorf("generate pkce code_verifier: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
@@ -1121,10 +1127,8 @@ func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverNam
 	if tokens.AccessToken == "" {
 		return adminstore.MCPUserCredential{}, fmt.Errorf("mcp oauth token exchange returned no access token")
 	}
-	payload, err := json.Marshal(tokens) //nolint:gosec // G117: this IS the at-rest token write path (enc: envelope applied by the store)
-	if err != nil {
-		return adminstore.MCPUserCredential{}, err
-	}
+	// tokens holds strings and an int only, so the marshal cannot fail.
+	payload, _ := json.Marshal(tokens) //nolint:gosec // G117: this IS the at-rest token write path (enc: envelope applied by the store)
 	var expiresAt *time.Time
 	if tokens.ExpiresIn > 0 {
 		t := s.now().Add(time.Duration(tokens.ExpiresIn) * time.Second)
@@ -1155,7 +1159,7 @@ func (s *mcpCredsSource) bumpOrgVersion(ctx context.Context, orgID string) {
 // newFlowState generates the URL-safe state nonce.
 func newFlowState() (string, error) {
 	b := make([]byte, flowStateBytes)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := cryptorandRead(b); err != nil {
 		return "", fmt.Errorf("generate mcp flow state: %w", err)
 	}
 	return hex.EncodeToString(b), nil

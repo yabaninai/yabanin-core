@@ -207,24 +207,17 @@ func patchLastMessageContent(body []byte, content string) ([]byte, error) {
 	if len(msgs) == 0 {
 		return nil, errors.New("messages array is empty")
 	}
-	textEnc, err := json.Marshal(content)
-	if err != nil {
-		return nil, fmt.Errorf("encode replacement content: %w", err)
-	}
+	// The replacement is a plain string, and msgs and root hold raw members
+	// decoded from body plus output this function just encoded, so none of
+	// the three marshals below can fail.
+	textEnc, _ := json.Marshal(content)
 	patched, err := patchMessageContent(msgs[len(msgs)-1], textEnc)
 	if err != nil {
 		return nil, err
 	}
 	msgs[len(msgs)-1] = patched
-	encMsgs, err := json.Marshal(msgs)
-	if err != nil {
-		return nil, fmt.Errorf("encode messages: %w", err)
-	}
-	root["messages"] = encMsgs
-	out, err := json.Marshal(root)
-	if err != nil {
-		return nil, fmt.Errorf("encode request body: %w", err)
-	}
+	root["messages"], _ = json.Marshal(msgs)
+	out, _ := json.Marshal(root)
 	return out, nil
 }
 

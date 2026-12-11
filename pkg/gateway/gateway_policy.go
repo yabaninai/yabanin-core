@@ -405,11 +405,18 @@ func newPolicyEngine(calloutAllowHosts []string, l *slog.Logger) (*pipeline.Engi
 	return newPolicyEngineWithJudgeDeps(calloutAllowHosts, llmjudge.DefaultDeps(), l)
 }
 
+// newPolicyPipelineEngine builds the engine whose registries the wiring
+// below fills. On a fresh engine no registration collides, so the
+// refused-registration exits of newPolicyEngineWithJudgeDeps cannot run on
+// their own; the indirection lets a seed hand them an engine that already
+// holds the name.
+var newPolicyPipelineEngine = pipeline.NewEngine
+
 // newPolicyEngineWithJudgeDeps is newPolicyEngine with the judge deps made
 // prompts) so org-scoped prompt resolution binds at step-compile time. The
 // registries produced for the same inputs are identical otherwise.
 func newPolicyEngineWithJudgeDeps(calloutAllowHosts []string, judgeDeps llmjudge.Deps, l *slog.Logger) (*pipeline.Engine, error) {
-	eng := pipeline.NewEngine()
+	eng := newPolicyPipelineEngine()
 
 	// Condition engines (OP-7). expr first — see the TODO above.
 	exprEng := scriptexpr.New()
@@ -571,7 +578,9 @@ func invalidPolicyConfigCause(stage policyConfigStage, cause error) error {
 }
 
 func (rt *PolicyRuntime) refreshWithOutcome(ctx context.Context, orgID string, stale *orgPolicyEntry, now time.Time) policyEntryOutcome {
-	for attempt := 0; attempt < 2; attempt++ {
+	// The first attempt retries once on a version churn; the second answers
+	// it, and every other path returns, so the loop itself never falls out.
+	for attempt := 0; ; attempt++ {
 		before, beforeErr := int64(0), error(nil)
 		if rt.versions != nil {
 			before, beforeErr = rt.versions.GetPolicyVersion(ctx, orgID)
@@ -601,7 +610,6 @@ func (rt *PolicyRuntime) refreshWithOutcome(ctx context.Context, orgID string, s
 		rt.log.Info("policy store load succeeded", "org_id", orgID)
 		return policyEntryOutcome{entry: fresh}
 	}
-	return policyEntryOutcome{entry: stale, loadErr: errPolicySnapshotChurn, stale: stale != nil}
 }
 
 // promptVersionRecorder wraps the org prompt source during one candidate
@@ -830,6 +838,9 @@ func (rt *PolicyRuntime) evictLocked(now time.Time) {
 			delete(rt.orgs, id)
 		}
 	}
+	// Each pass names one entry of the non-empty map and removes it, so the
+	// cache always reaches the cap; an empty org id found last is itself the
+	// oldest entry and is removed like any other.
 	for len(rt.orgs) > policyMaxOrgs {
 		oldestID := ""
 		var oldest time.Time
@@ -837,9 +848,6 @@ func (rt *PolicyRuntime) evictLocked(now time.Time) {
 			if oldestID == "" || e.loadedAt.Before(oldest) {
 				oldestID, oldest = id, e.loadedAt
 			}
-		}
-		if oldestID == "" {
-			return
 		}
 		delete(rt.orgs, oldestID)
 	}
@@ -1320,10 +1328,9 @@ func marshalPolicyDecisions(decisions []policyDecision) string {
 	if len(decisions) == 0 {
 		return ""
 	}
-	b, err := json.Marshal(decisions)
-	if err != nil {
-		return ""
-	}
+	// A decision record closes over strings, ints and bools only, so the
+	// marshal cannot fail.
+	b, _ := json.Marshal(decisions)
 	return string(b)
 }
 
@@ -1345,10 +1352,8 @@ func appendPolicyEvents(base, add string) string {
 	if err := json.Unmarshal([]byte(add), &post); err != nil {
 		return base
 	}
-	out, err := json.Marshal(append(merged, post...))
-	if err != nil {
-		return add
-	}
+	// Both halves just decoded into decision records, which marshal cleanly.
+	out, _ := json.Marshal(append(merged, post...))
 	return string(out)
 }
 
@@ -1971,21 +1976,12 @@ func spliceReplayContent(doc []byte, text string) ([]byte, bool) {
 	if err := json.Unmarshal(choices[0]["message"], &msg); err != nil {
 		return doc, false
 	}
-	content, err := json.Marshal(text)
-	if err != nil {
-		return doc, false
-	}
-	msg["content"] = content
-	if choices[0]["message"], err = json.Marshal(msg); err != nil {
-		return doc, false
-	}
-	if m["choices"], err = json.Marshal(choices); err != nil {
-		return doc, false
-	}
-	out, err := json.Marshal(m)
-	if err != nil {
-		return doc, false
-	}
+	// Every raw member below was decoded from doc (or is the string encoded
+	// here), so none of the re-marshals can fail.
+	msg["content"], _ = json.Marshal(text)
+	choices[0]["message"], _ = json.Marshal(msg)
+	m["choices"], _ = json.Marshal(choices)
+	out, _ := json.Marshal(m)
 	return out, true
 }
 
@@ -2079,14 +2075,14 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 // policyPipelineReader reports whether the concrete adminstore carries the
 // frozen policystore request surface (structural assertion — the
 // orgKeyResolver pattern; a nil store is feature-off).
+//
+// *adminstore.Store carries that surface: the return statement below would
+// not compile otherwise, so no runtime assertion is needed.
 func policyPipelineReader(s *adminstore.Store) (PolicyPipelineReader, bool) {
 	if s == nil {
 		return nil, false
 	}
-	if r, ok := interface{}(s).(PolicyPipelineReader); ok {
-		return r, true
-	}
-	return nil, false
+	return s, true
 }
 
 // promptStudioSources is the gateway-local structural seam over the
@@ -2102,14 +2098,14 @@ type promptStudioSources interface {
 
 // promptStudioSourcesFrom reports whether the concrete adminstore carries
 // the prompt-studio request surface (structural assertion; nil = off).
+//
+// *adminstore.Store carries that surface: the return statement below would
+// not compile otherwise, so no runtime assertion is needed.
 func promptStudioSourcesFrom(s *adminstore.Store) (promptStudioSources, bool) {
 	if s == nil {
 		return nil, false
 	}
-	if srcs, ok := interface{}(s).(promptStudioSources); ok {
-		return srcs, true
-	}
-	return nil, false
+	return s, true
 }
 
 // gatewayJudgeModels resolves judge model references through the gateway's

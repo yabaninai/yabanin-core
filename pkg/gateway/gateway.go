@@ -82,6 +82,34 @@ import (
 	"github.com/reireirei/yabanin/pkg/whitelist"
 )
 
+// cryptorandRead is crypto/rand.Read behind a package variable. That Read
+// never returns an error under the Go toolchain, so the fail-closed exits
+// guarding the gateway's random material cannot run on their own; tests
+// substitute a failing source to prove each exit still refuses.
+var cryptorandRead = cryptorand.Read
+
+// cacheEmbedderConfig reads the embedder settings for the cache wiring.
+// config.Gateway.Embedder derives ModelExplicit from the same variable as
+// Model, so the provenance gate's refusal of a default model cannot surface
+// through it; the indirection lets a seed prove that refusal stops startup.
+var cacheEmbedderConfig = config.Gateway.Embedder
+
+// newVerticalRegistry builds the compliance pack registry at startup. The
+// built-in packs are registered into a fresh registry one by one, so a
+// duplicate id cannot occur on its own; the indirection lets a seed show
+// what the wiring does when a registration is refused.
+var newVerticalRegistry = verticals.NewRegistry
+
+// osHostname is os.Hostname behind a package variable: the replica-id
+// fallback for a host the OS cannot name is otherwise unobservable.
+var osHostname = os.Hostname
+
+// newGatewayAdminListener builds the optional admin listener of
+// startGatewayServers. Both listeners read the same header-cap variable, so
+// the second cannot refuse what the first accepted; the indirection lets a
+// seed prove that refusal still fails startup.
+var newGatewayAdminListener = newGatewayAdminServer
+
 // RunGatewayServer starts the gateway HTTP server with graceful shutdown.
 // km is the per-region KMS provider for envelope encryption (nil = AES-GCM fallback).
 //
@@ -552,7 +580,7 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 				// a restart rotates them and clients re-initialize).
 				gw.mcpStore = mcpagg.NewStore(w.pool)
 				sessionSecret := make([]byte, 32)
-				if _, err := cryptorand.Read(sessionSecret); err != nil {
+				if _, err := cryptorandRead(sessionSecret); err != nil {
 					w.l.Error("mcp gateway: session key generation failed — native endpoint disabled", "error", err)
 				} else {
 					gw.mcpStreamable = mcpserver.New(mcpserver.Config{
@@ -744,27 +772,27 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 // additive pool surface (ListActiveOrgCredentials / ResolveKeyEntry /
 // QuarantineOrgCredential). A nil store is feature-off: resolveUpstreamKey
 // keeps the legacy newest-first ResolveKey path bit-for-bit.
+//
+// *adminstore.Store carries the pool surface: the return statement below
+// would not compile otherwise, so no runtime assertion is needed.
 func orgCredsPoolStore(s *adminstore.Store) (OrgCredsPoolStore, bool) {
 	if s == nil {
 		return nil, false
 	}
-	if cps, ok := interface{}(s).(OrgCredsPoolStore); ok {
-		return cps, true
-	}
-	return nil, false
+	return s, true
 }
 
 // orgKeyResolver reports whether the concrete adminstore carries the frozen
 // W-BYOK-DB request-path surface. A nil store (no database configured) is
 // feature-off, exactly like the other pool-gated facets.
+//
+// *adminstore.Store carries that surface: the return statement below would
+// not compile otherwise, so no runtime assertion is needed.
 func orgKeyResolver(s *adminstore.Store) (OrgKeyResolver, bool) {
 	if s == nil {
 		return nil, false
 	}
-	if ocs, ok := interface{}(s).(OrgKeyResolver); ok {
-		return ocs, true
-	}
-	return nil, false
+	return s, true
 }
 
 // buildGatewayAccounting wires the metering facet: the prepaid credits
@@ -988,7 +1016,7 @@ func wireCacheService(ctx context.Context, w *gatewayWiring, gw *gateway) error 
 		return nil
 	}
 
-	embCfg := w.cfg.Embedder()
+	embCfg := cacheEmbedderConfig(w.cfg)
 	// versioned model pack (YABANIN_ML_PACK_DIR) is verified on disk before
 	// anything is served from it — manifest provenance, weights presence and
 	// sha256 digests; the manifest is unsigned by decision (perimeter model)
@@ -1346,7 +1374,7 @@ func wireClassifier(ctx context.Context, w *gatewayWiring, gw *gateway) (*classi
 func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	if w.pool != nil {
 		// PC2: register vertical compliance packs.
-		vReg := verticals.NewRegistry()
+		vReg := newVerticalRegistry()
 
 		packs := []verticals.Vertical{
 			halalpack.New(),
@@ -1522,7 +1550,7 @@ func configureShadowDispatcher(w *gatewayWiring, gw *gateway) {
 // reservation store: hostname + pid + start nanos — unique per boot so a
 // crashed replica's allowances are never reused by the replacement.
 func reservationReplicaID() string {
-	host, err := os.Hostname()
+	host, err := osHostname()
 	if err != nil || host == "" {
 		host = "gateway"
 	}
@@ -1573,7 +1601,7 @@ func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway,
 		if idleTimeout == 0 {
 			idleTimeout = 60 * time.Second
 		}
-		adminSrv, err = newGatewayAdminServer(cfg.AdminListen, adminRouter, readTimeout, writeTimeout, idleTimeout)
+		adminSrv, err = newGatewayAdminListener(cfg.AdminListen, adminRouter, readTimeout, writeTimeout, idleTimeout)
 		if err != nil {
 			return err
 		}
@@ -1752,7 +1780,7 @@ type gatewayEgress struct {
 
 	// MCP-02: MCP aggregator proxy (nil when YABANIN_MCP_GATEWAY is not set
 	// or no DB pool — the /api/mcp/invoke route group is not mounted).
-	mcpProxy *mcpagg.Proxy
+	mcpProxy mcpProxy
 	// catalog reads through (same pool as the proxy; nil with the feature
 	// off).
 	mcpStore *mcpagg.Store
@@ -1922,6 +1950,16 @@ type gatewayObservability struct {
 // verifiable at the dependency boundary instead of only on the wire path.
 type a2aProxy interface {
 	Send(ctx context.Context, orgID string, id a2aagg.Identity, req a2aagg.SendRequest) (json.RawMessage, error)
+}
+
+// mcpProxy is the invoke boundary of mcpInvoke and the native MCP backend;
+// the production wiring is *mcpagg.Proxy. As with a2aProxy, the seam keeps
+// the handler's InvokeError mapping verifiable at the dependency boundary:
+// the proxy answers agent-only only for an empty agent identity, which
+// mcpInvoke rejects before the proxy is called.
+type mcpProxy interface {
+	Invoke(ctx context.Context, orgID string, id mcpagg.Identity, req mcpagg.InvokeRequest) (json.RawMessage, error)
+	ListServerTools(ctx context.Context, orgID string, id mcpagg.Identity, server string) ([]mcpagg.ToolDescriptor, error)
 }
 
 // gateway is the request-path service. Its dependencies are grouped into the

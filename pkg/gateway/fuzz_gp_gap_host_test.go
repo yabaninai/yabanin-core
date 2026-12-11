@@ -6,11 +6,13 @@ import (
 )
 
 // FuzzGpGapSeedPostures covers guard evaluation, durable packs, shadow dispatch,
-// and the policy pipeline's pure edit helpers.
+// the policy pipeline's pure edit helpers, and the fail-closed exits that only
+// a substituted dependency can reach.
 func FuzzGpGapSeedPostures(f *testing.F) {
 	f.Helper()
 	fuzzSeedTarget(f, fuzzGpGapDurable, fuzzGpGapGuards, fuzzGpGapShadow, fuzzGpGapShadowAdmin,
-		fuzzGpGapPolicy)
+		fuzzGpGapPolicy, fuzzGpGapSeamsEgress, fuzzGpGapSeamsGuard, fuzzGpGapSeamsRandom,
+		fuzzGpGapSeamsStream, fuzzGpGapSeamsPolicy)
 }
 
 func gpGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {

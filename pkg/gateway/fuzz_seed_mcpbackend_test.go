@@ -452,6 +452,7 @@ func (seedMcpBackendU *seedMcpBackendUpstream) RoundTrip(seedMcpBackendR *http.R
 
 type seedMcpBackendProxyFixture struct {
 	seedMcpBackendGateway   *gateway
+	seedMcpBackendProxy     *mcpagg.Proxy
 	seedMcpBackendDB        *seedMcpBackendRegistry
 	seedMcpBackendTransport *seedMcpBackendUpstream
 	seedMcpBackendAudit     []mcpagg.AuditEvent
@@ -474,9 +475,10 @@ func seedMcpBackendProxy(t *testing.T, seedMcpBackendStatus int, seedMcpBackendA
 	seedMcpBackendConfig := mcpagg.NewDefaultConfig()
 	seedMcpBackendConfig.HTTP = &http.Client{Transport: seedMcpBackendTransport}
 	seedMcpBackendStore := mcpagg.NewStore(seedMcpBackendDB)
+	seedMcpBackendX.seedMcpBackendProxy = mcpagg.NewProxy(seedMcpBackendStore, seedMcpBackendConfig, seedMcpBackendAllow, seedMcpBackendHook, seedMcpBackendX)
 	seedMcpBackendX.seedMcpBackendGateway = &gateway{
 		mcpStore: seedMcpBackendStore,
-		mcpProxy: mcpagg.NewProxy(seedMcpBackendStore, seedMcpBackendConfig, seedMcpBackendAllow, seedMcpBackendHook, seedMcpBackendX),
+		mcpProxy: seedMcpBackendX.seedMcpBackendProxy,
 		log:      slog.New(slog.NewTextHandler(&seedMcpBackendX.seedMcpBackendLogs, nil)),
 		mcpAgentName: func(_ context.Context, seedMcpBackendID string) string {
 			seedMcpBackendX.seedMcpBackendNames = append(seedMcpBackendX.seedMcpBackendNames, seedMcpBackendID)
@@ -661,7 +663,7 @@ func seedMcpBackendPrepareError(seedMcpBackendX *seedMcpBackendProxyFixture, see
 	case "guard URL":
 		seedMcpBackendX.seedMcpBackendDB.seedMcpBackendURL = "http://127.0.0.1/tools"
 	case "args":
-		seedMcpBackendX.seedMcpBackendGateway.mcpProxy.WithToolGuard(seedMcpBackendDenyArgs{})
+		seedMcpBackendX.seedMcpBackendProxy.WithToolGuard(seedMcpBackendDenyArgs{})
 	case "timeout":
 		seedMcpBackendX.seedMcpBackendTransport.seedMcpBackendErr = context.DeadlineExceeded
 	}
@@ -687,7 +689,7 @@ func seedMcpBackendInvokeAuth(t *testing.T, seedMcpBackendText string) {
 	seedMcpBackendArgs := seedMcpBackendArguments(t, seedMcpBackendText)
 	seedMcpBackendX := seedMcpBackendProxy(t, http.StatusUnauthorized, seedMcpBackendArgs, nil)
 	seedMcpBackendCred := &seedMcpBackendNoCredential{}
-	seedMcpBackendX.seedMcpBackendGateway.mcpProxy.WithCredsSource(seedMcpBackendCred)
+	seedMcpBackendX.seedMcpBackendProxy.WithCredsSource(seedMcpBackendCred)
 	seedMcpBackendW := httptest.NewRecorder()
 	seedMcpBackendX.seedMcpBackendGateway.mcpInvoke(seedMcpBackendW, seedMcpBackendInvokeRequest(t, seedMcpBackendArgs))
 	seedMcpBackendBody := seedMcpBackendHTTPError(t, seedMcpBackendW, http.StatusUnauthorized, "mcp_auth_required", "no usable credential")

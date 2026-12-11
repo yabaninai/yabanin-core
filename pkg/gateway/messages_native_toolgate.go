@@ -1543,13 +1543,12 @@ func nativeIntMember(raw json.RawMessage) (int, bool) {
 	return nativeExactInt(int64(f))
 }
 
-// nativeExactInt reports v as the platform int when it is exactly
-// representable there; see nativeIntMember.
+// nativeExactInt reports v as the platform int and whether that int converts
+// back to v exactly; see nativeIntMember. A value that does not round-trip is
+// not an index: callers read the int only when the flag is true.
 func nativeExactInt(v int64) (int, bool) {
-	if i := int(v); int64(i) == v {
-		return i, true
-	}
-	return 0, false
+	i := int(v)
+	return i, int64(i) == v
 }
 
 // rewriteNativeIndex renumbers a frame's top-level index member for the
@@ -1591,7 +1590,7 @@ func rewriteNativeStopReason(frame []byte, payload []byte) ([]byte, bool) {
 		return frame, false
 	}
 	delta["stop_reason"] = json.RawMessage(`"end_turn"`)
-	rewritten, err := json.Marshal(delta)
+	rewritten, err := nativeJSONMarshal(delta)
 	if err != nil {
 		return frame, false
 	}

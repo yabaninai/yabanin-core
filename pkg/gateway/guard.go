@@ -36,6 +36,18 @@ func (gw *gateway) guardHook() *guardhooks.Hook {
 	return gw.guardHooks
 }
 
+// guardApply and guardFailureOutcome are the two decisions of the enforce
+// paths below, behind package variables. guardhooks.Hook.Apply answers an
+// error only as ErrDenied (a failed detector denies, audits, or is swallowed
+// by its mode), and the callers reach FailureOutcome only outside the shadow
+// posture, where it always blocks: neither the foreign-error exits nor the
+// non-blocking exit can run through a real hook. Tests substitute a foreign
+// error and a non-blocking verdict to prove those exits.
+var (
+	guardApply          = (*guardhooks.Hook).Apply
+	guardFailureOutcome = guardhooks.FailureOutcome
+)
+
 // applyEgressGuards runs the pre-egress guard hooks over the request body that
 // is about to be forwarded upstream (card U1). It is a no-op when the hooks are
 // disabled (mode off) or unset.
@@ -70,9 +82,9 @@ func (gw *gateway) applyEgressGuards(body []byte) ([]byte, error) {
 		}
 		return body, nil
 	}
-	mutated, hits, applyErr := h.Apply(text)
+	mutated, hits, applyErr := guardApply(h, text)
 	if applyErr != nil && !errors.Is(applyErr, guardhooks.ErrDenied) {
-		verdict, blocked := guardhooks.FailureOutcome(gw.guardFailureMode(), applyErr)
+		verdict, blocked := guardFailureOutcome(gw.guardFailureMode(), applyErr)
 		gw.guardFailureAudit("egress", verdict)
 		if !blocked {
 			return body, nil
@@ -163,10 +175,10 @@ func (g *mcpParamGuard) Scan(_ context.Context, params []byte) ([]byte, string, 
 		}
 		return params, "", string(guardhooks.ModeLog)
 	}
-	mutated, hits, applyErr := h.Apply(text)
+	mutated, hits, applyErr := guardApply(h, text)
 	mode := string(h.Mode())
 	if applyErr != nil && !errors.Is(applyErr, guardhooks.ErrDenied) {
-		verdict, blocked := guardhooks.FailureOutcome(g.gw.guardFailureMode(), applyErr)
+		verdict, blocked := guardFailureOutcome(g.gw.guardFailureMode(), applyErr)
 		g.gw.guardFailureAudit("mcp_tool_params", verdict)
 		if blocked {
 			return params, "mcp tool params guard evaluation failed", mode
@@ -192,9 +204,7 @@ func (g *mcpParamGuard) Scan(_ context.Context, params []byte) ([]byte, string, 
 	if errors.Is(applyErr, guardhooks.ErrDenied) {
 		return params, "mcp tool params denied by guard hooks (" + string(h.Mode()) + ")", mode
 	}
-	if applyErr != nil {
-		return params, "mcp tool params guard evaluation failed", mode
-	}
+	// Any other evaluation error already returned above the detection loop.
 	if mutated != nil {
 		return mutated, "", mode
 	}

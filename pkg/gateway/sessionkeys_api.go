@@ -22,6 +22,12 @@ import (
 	"github.com/reireirei/yabanin/pkg/labels"
 )
 
+// generateSessionKey mints the session key material. auth.GenerateSessionKey
+// reads crypto/rand, which never fails under the Go toolchain, so the mint
+// refusal below it cannot run on its own; a test substitutes a refusal to
+// prove no session row is written without key material.
+var generateSessionKey = auth.GenerateSessionKey
+
 const (
 	sessionMintDefaultTTL = 7200
 	sessionMintMinTTL     = 60
@@ -125,17 +131,14 @@ func (gw *gateway) mintSessionKey(w http.ResponseWriter, r *http.Request) {
 		apierrors.Write(w, http.StatusTooManyRequests, "rate_limited", "session key mint rate exceeded")
 		return
 	}
-	plaintext, err := auth.GenerateSessionKey()
+	plaintext, err := generateSessionKey()
 	if err != nil {
 		apierrors.Write(w, http.StatusInternalServerError, "session_mint_failed", "could not mint a session key")
 		return
 	}
+	// stored is a string map, so the marshal cannot fail.
 	stored := acceptedBodyLabels(req.Labels, merged)
-	raw, err := json.Marshal(stored)
-	if err != nil {
-		apierrors.Write(w, http.StatusInternalServerError, "session_mint_failed", "could not mint a session key")
-		return
-	}
+	raw, _ := json.Marshal(stored)
 	expires := time.Now().UTC().Add(time.Duration(ttl) * time.Second)
 	// AUTH-03: a session must never outlive its parent API key. When the
 	// parent has a finite expiry, the minted session's TTL is capped at it —

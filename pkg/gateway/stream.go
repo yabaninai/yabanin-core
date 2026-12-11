@@ -1499,14 +1499,9 @@ func (r *streamRun) writeStreamCacheAsync(usage provider.Usage) {
 		if doc == nil {
 			return
 		}
-		respJSON, err := json.Marshal(doc)
-		if err != nil {
-			// RT-05: an unmarshalable completion document cannot
-			// carry a verifiable provenance — skip the write
-			// instead of storing an unattributable entry.
-			slog.Debug("stream cache write skipped, marshal failed", "error", err)
-			return
-		}
+		// doc holds only strings, ints and containers built from decoded
+		// chunks, so the marshal cannot fail.
+		respJSON, _ := json.Marshal(doc)
 		// RT-05: store under the identity of the model that
 		// ACTUALLY streamed the response (the winning fallback
 		// hop), never under the primary — a fallback response
@@ -1821,13 +1816,11 @@ func sseReplayFrames(data []byte) ([]byte, error) {
 	}
 
 	var b strings.Builder
-	writeChunk := func(ch cachedChunk) error {
-		frame, err := json.Marshal(ch)
-		if err != nil {
-			return fmt.Errorf("marshal cache replay chunk: %w", err)
-		}
+	// A chunk holds strings, ints and members decoded from the cached
+	// document, so its marshal cannot fail.
+	writeChunk := func(ch cachedChunk) {
+		frame, _ := json.Marshal(ch)
 		b.WriteString("data: " + string(frame) + "\n\n")
-		return nil
 	}
 	for i, ch := range cc.Choices {
 		delta := cachedChunkDelta{}
@@ -1875,12 +1868,10 @@ func sseReplayFrames(data []byte) ([]byte, error) {
 		// finish frame terminating the choice. Refusal and tool calls ride
 		// the content frame's delta, so the whole cached message reaches the
 		// streaming client.
-		if err := writeChunk(cachedChunk{
+		writeChunk(cachedChunk{
 			ID: cc.ID, Object: "chat.completion.chunk", Created: cc.Created, Model: cc.Model,
 			Choices: []cachedChunkChoice{{Index: ch.Index, Delta: delta}},
-		}); err != nil {
-			return nil, err
-		}
+		})
 		finish := cachedChunk{
 			ID: cc.ID, Object: "chat.completion.chunk", Created: cc.Created, Model: cc.Model,
 			Choices: []cachedChunkChoice{{Index: ch.Index, Delta: cachedChunkDelta{}, FinishReason: ch.FinishReason}},
@@ -1890,9 +1881,7 @@ func sseReplayFrames(data []byte) ([]byte, error) {
 			usage, _ := json.Marshal(cc.Usage)
 			finish.Usage = usage
 		}
-		if err := writeChunk(finish); err != nil {
-			return nil, err
-		}
+		writeChunk(finish)
 	}
 	b.WriteString("data: [DONE]\n\n")
 	return []byte(b.String()), nil

@@ -261,6 +261,13 @@ func (pw *sseStreamPolicyWriter) prefixTimerFired() {
 	pw.finishPrefix()
 }
 
+// newStreamChunkProcessor builds the carry map of a mutated prefix release.
+// deriveReplacements answers a non-empty map with non-empty patterns, the
+// only inputs the constructor refuses, so the refusal cannot run after the
+// length check below; the indirection lets a seed prove the stream is then
+// withheld instead of releasing the prefix as held.
+var newStreamChunkProcessor = streaming.NewChunkProcessor
+
 // finishPrefix fixes the prefix stage. A deny aborts the stream BEFORE any
 // buffered byte reaches the client: AbortFrame + terminal state + upstream
 // cancel (stop paying for generation the client will never see). Otherwise
@@ -284,31 +291,39 @@ func (pw *sseStreamPolicyWriter) finishPrefix() {
 		if out.Err != nil {
 			msg = "stream blocked by policy"
 		}
-		pw.state.markAborted(msg)
-		pw.done = true
-		pw.held = nil
-		_, _ = pw.w.Write(streaming.AbortFrame(msg))
-		pw.cancel()
+		pw.abortPrefix(msg)
 		return
 	}
 	if out.Text != buffered {
 		if repl := deriveReplacements(buffered, out.Text); len(repl) > 0 {
-			cp, err := streaming.NewChunkProcessor(repl)
+			cp, err := newStreamChunkProcessor(repl)
 			if err != nil {
+				// The held frames still carry the text the policy mutated;
+				// without the carry map they would go out as held, so the
+				// stream is withheld exactly like a prefix denial.
 				slog.Debug("stream chunk carry-map unavailable", "error", err)
-			} else {
-				pw.fp = streaming.NewFrameProcessor(cp)
+				pw.abortPrefix("stream blocked by policy")
+				return
 			}
+			pw.fp = streaming.NewFrameProcessor(cp)
 		}
 	}
 	held := pw.held
 	pw.held = nil
 	for _, hf := range held {
+		// emitFrame forwards only: nothing in it marks the stream done.
 		pw.emitFrame(hf)
-		if pw.done {
-			return
-		}
 	}
+}
+
+// abortPrefix withholds the held prefix: terminal state, one abort frame to
+// the client and upstream cancel, before any buffered byte is released.
+func (pw *sseStreamPolicyWriter) abortPrefix(msg string) {
+	pw.state.markAborted(msg)
+	pw.done = true
+	pw.held = nil
+	_, _ = pw.w.Write(streaming.AbortFrame(msg))
+	pw.cancel()
 }
 
 // emitFrame sends one client-bound event: the [DONE] terminator first
@@ -559,11 +574,10 @@ func deriveReplacements(orig, mut string) map[string]string {
 	if len(pairs) == 0 {
 		return nil
 	}
+	// Every pair starts at a difference, so its original is non-empty and
+	// differs from its replacement: the first pair per original wins.
 	m := make(map[string]string, len(pairs))
 	for _, pr := range pairs {
-		if pr[0] == "" || pr[0] == pr[1] {
-			continue
-		}
 		if _, dup := m[pr[0]]; !dup {
 			m[pr[0]] = pr[1]
 		}
