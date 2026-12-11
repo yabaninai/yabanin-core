@@ -7,7 +7,7 @@ import (
 
 // FuzzGwGapSeedPostures checks gateway feature wiring and its failure contracts.
 func FuzzGwGapSeedPostures(f *testing.F) {
-	fuzzSeedTarget(f, fuzzGwGapPacks, fuzzGwGapWiring, fuzzGwGapHTTP, fuzzGwGapStore)
+	fuzzSeedTarget(f, fuzzGwGapPacks, fuzzGwGapWiring, fuzzGwGapHTTP, fuzzGwGapStore, fuzzGwGapCache)
 }
 
 func gwGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
