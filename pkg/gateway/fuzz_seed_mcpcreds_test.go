@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -439,7 +440,7 @@ func seedMcpCredsStatusFailure(seedMcpCredsCase string, seedMcpCredsErr error) s
 			s.seedMcpCredsStatus = 400
 		}
 		_, seedMcpCredsRetry, err := s.seedMcpCredsUnauthorized(t, seedMcpCredsKind)
-		if seedMcpCredsErr == adminstore.ErrNotFound {
+		if errors.Is(seedMcpCredsErr, adminstore.ErrNotFound) {
 			require.NoError(t, err)
 		} else {
 			require.ErrorIs(t, err, seedMcpCredsErr)
