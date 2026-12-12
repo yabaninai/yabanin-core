@@ -202,27 +202,37 @@ func parsePricingDecimal(text string) (pricingDecimal, bool) {
 	}
 	lead := len(digits) - len(strings.TrimLeft(digits, "0"))
 	d.digits = strings.TrimRight(digits[lead:], "0")
-	d.point = len(intPart) - lead + exp
+	d.point = pricingPoint(len(intPart)-lead, exp)
 	return d, true
 }
 
-// pricingExponentLimit stands in for an exponent beyond any int. No
-// mantissa that fits in a request body offsets it, so the clamp changes
-// neither how the value compares against the column range nor its float64;
-// it also fits the 32-bit int of every build target.
+// pricingExponentLimit stands in for an exponent or decimal position beyond
+// any that matters: no mantissa that fits in a request body offsets it, so
+// the clamp changes neither how the value compares against the column
+// range nor its float64. Every clamped value is far outside the column in
+// its own direction, and the limit fits the 32-bit int of every build
+// target.
 const pricingExponentLimit = 1 << 30
 
+// pricingPoint is the decimal exponent of the first significant digit: the
+// significand's own position plus the written exponent. The sum is taken in
+// int64 and clamped before it becomes an int, so a position near a platform
+// limit can never wrap into the opposite direction and pass the ceiling
+// check as a tiny value.
+func pricingPoint(position, exp int) int {
+	sum := int64(position) + int64(exp)
+	return int(min(max(sum, -pricingExponentLimit), pricingExponentLimit))
+}
+
 // pricingExponent parses the exponent of a decimal literal (the e is
-// already removed).
+// already removed), clamped to pricingExponentLimit whether or not it fits
+// the platform int.
 func pricingExponent(s string) (int, bool) {
 	n, err := strconv.Atoi(s)
-	if errors.Is(err, strconv.ErrRange) {
-		return min(max(n, -pricingExponentLimit), pricingExponentLimit), true
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false
 	}
-	return n, true
+	return min(max(n, -pricingExponentLimit), pricingExponentLimit), true
 }
 
 func allDecimalDigits(s string) bool {

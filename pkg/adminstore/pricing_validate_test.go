@@ -146,6 +146,9 @@ func TestValidatePricingRateText(t *testing.T) {
 		{name: "exponent notation over the limit", text: "1e4", wantErr: "exceeds the numeric(10,6) column limit"},
 		{name: "huge value", text: "1e309", wantErr: "exceeds the numeric(10,6) column limit"},
 		{name: "absurd exponent", text: "1e99999999999999999999", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "exponent at the int64 limit", text: "1e9223372036854775807", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "exponent at the int64 limit with a two-digit mantissa", text: "10e9223372036854775807", wantErr: "exceeds the numeric(10,6) column limit"},
+		{name: "tiny value with an exponent at the int64 floor", text: "0.01e-9223372036854775808"},
 		{name: "null", text: "null", wantErr: "must be a number"},
 		{name: "quoted number", text: `"1"`, wantErr: "must be a number"},
 		{name: "boolean", text: "true", wantErr: "must be a number"},
@@ -236,6 +239,17 @@ func TestParsePricingRate(t *testing.T) {
 	})
 	t.Run("a value the column rounds to zero converts to zero", func(t *testing.T) {
 		v, err := ParsePricingRate("input_per_m", json.RawMessage(`1e-99999999999999999999`))
+		require.NoError(t, err)
+		assert.Zero(t, v)
+	})
+	t.Run("an exponent at the int64 limit is refused, never stored as zero", func(t *testing.T) {
+		for _, literal := range []string{"1e9223372036854775807", "10e9223372036854775807"} {
+			_, err := ParsePricingRate("input_per_m", json.RawMessage(literal))
+			require.ErrorContains(t, err, "input_per_m exceeds the numeric(10,6) column limit")
+		}
+	})
+	t.Run("a tiny value with an exponent at the int64 floor converts to zero", func(t *testing.T) {
+		v, err := ParsePricingRate("input_per_m", json.RawMessage(`0.01e-9223372036854775808`))
 		require.NoError(t, err)
 		assert.Zero(t, v)
 	})
