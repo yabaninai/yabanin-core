@@ -8,13 +8,19 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
@@ -31,29 +37,12 @@ func TestMigrationSessionFreshTemplateDatabase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	t.Cleanup(cancel)
 
-	container, err := testpostgres.Run(ctx, "pgvector/pgvector:pg16",
-		testpostgres.WithDatabase("migration_admin"),
-		testpostgres.WithUsername("postgres"),
-		testpostgres.WithPassword("postgres"),
-	)
-	require.NoError(t, err, "the fresh job-owned pinned PostgreSQL 16 stand must start")
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cleanupCancel()
-		if terminateErr := container.Terminate(cleanupCtx); terminateErr != nil {
-			t.Errorf("terminate job-owned PostgreSQL stand: %v", terminateErr)
-		}
-	})
-
-	host, err := container.Host(ctx)
-	require.NoError(t, err)
-	port, err := container.MappedPort(ctx, "5432")
-	require.NoError(t, err)
-	adminURI := fmt.Sprintf("postgres://postgres:postgres@%s:%s/migration_admin?sslmode=disable", host, port.Port())
+	adminURI := startFreshMigrationPeer(t, ctx)
 	admin, err := pgxpool.New(ctx, adminURI)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	waitForDBReady(t, ctx, admin)
+	rejectDefaultMigrationPassword(t, ctx, adminURI)
 
 	dbName := freshMigrationDatabaseName(t)
 	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE "%s" TEMPLATE template0`, dbName))
@@ -141,6 +130,59 @@ func TestMigrationSessionFreshTemplateDatabase(t *testing.T) {
 	require.NotEqual(t, before.backendPID, wrongPID)
 	require.Equal(t, "not-the-migration-region", wrongRegion)
 	require.NotEqual(t, migrationRegion, wrongRegion)
+}
+
+func startFreshMigrationPeer(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	var key [32]byte
+	_, err := rand.Read(key[:])
+	require.NoError(t, err)
+	password := hex.EncodeToString(key[:])
+	loopback := netip.MustParseAddr("127.0.0.1")
+	pgPort := network.MustParsePort("5432/tcp")
+	peer, err := testpostgres.Run(ctx, "pgvector/pgvector:pg16",
+		testpostgres.WithDatabase("migration_admin"),
+		testpostgres.WithUsername("postgres"),
+		testpostgres.WithPassword(password),
+		testcontainers.WithHostConfigModifier(func(cfg *container.HostConfig) {
+			cfg.PortBindings = network.PortMap{pgPort: {{HostIP: loopback, HostPort: "0"}}}
+		}),
+	)
+	require.NoError(t, err, "the fresh job-owned pinned PostgreSQL 16 stand must start")
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cleanupCancel()
+		if terminateErr := peer.Terminate(cleanupCtx); terminateErr != nil {
+			t.Errorf("terminate job-owned PostgreSQL stand: %v", terminateErr)
+		}
+	})
+
+	info, err := peer.Inspect(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, info.NetworkSettings)
+	ports := info.NetworkSettings.Ports
+	require.Len(t, ports, 1)
+	require.Len(t, ports[pgPort], 1)
+	binding := ports[pgPort][0]
+	require.Equal(t, loopback, binding.HostIP)
+	addr, err := netip.ParseAddrPort(loopback.String() + ":" + binding.HostPort)
+	require.NoError(t, err)
+	require.NotZero(t, addr.Port())
+	return fmt.Sprintf("postgres://postgres:%s@%s/migration_admin?sslmode=disable", password, addr)
+}
+
+func rejectDefaultMigrationPassword(t *testing.T, ctx context.Context, uri string) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(uri)
+	require.NoError(t, err)
+	cfg.Password = "postgres"
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if conn != nil {
+		require.NoError(t, conn.Close(ctx))
+	}
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "28P01", pgErr.Code)
 }
 
 func freshMigrationDatabaseName(t *testing.T) string {
