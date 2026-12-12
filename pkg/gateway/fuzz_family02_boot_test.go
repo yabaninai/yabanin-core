@@ -72,9 +72,8 @@ package cli
 //     seeded as real api_keys rows of a real org; JWT claims carry that org
 //     uuid because the org-scoped BYOK registry path needs a real uuid.
 //     Outage and negative-config postures stay pool-less.
-//   - readiness = ANY /healthz response (200 ok and 503 degraded both mean
-//     the listener is serving); failures to start are hard errors, never
-//     skips (per the family contract).
+//   - readiness requires a matching gateway health response, either
+//     200 ok or 503 degraded with Redis down. Startup failures are fatal.
 
 import (
 	"context"
@@ -123,20 +122,42 @@ func f02DeadRedis() *redis.Client {
 	})
 }
 
-// f02FreeAddr picks a free loopback address. The tiny close/rebind window is
-// acceptable: a lost race surfaces as a listen failure, which this family
-// treats as a hard error.
-func f02FreeAddr(t *testing.T) string {
+func f02ProbeListener(t *testing.T) net.Listener {
 	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("F02 boot: free-address probe failed: %v", err)
 	}
-	addr := ln.Addr().String()
+	return ln
+}
+
+func f02ReleaseProbe(t *testing.T, ln net.Listener) {
+	t.Helper()
 	if err := ln.Close(); err != nil {
 		t.Fatalf("F02 boot: free-address probe close failed: %v", err)
 	}
-	return addr
+}
+
+func f02FreeAddr(t *testing.T) string {
+	t.Helper()
+	ln := f02ProbeListener(t)
+	defer f02ReleaseProbe(t, ln)
+	return ln.Addr().String()
+}
+
+func f02ListenerConfig(t *testing.T, provider, key string, admin bool) config.Gateway {
+	t.Helper()
+	// Keep the public port bound until the kernel has chosen the admin port.
+	public := f02ProbeListener(t)
+	defer f02ReleaseProbe(t, public)
+	cfg := f02BootConfig(public.Addr().String(), provider, key)
+	if admin {
+		cfg.AdminListen = f02FreeAddr(t)
+		if cfg.AdminListen == cfg.ListenAddr {
+			t.Fatalf("F02 boot: both listeners allocated %s", cfg.ListenAddr)
+		}
+	}
+	return cfg
 }
 
 // f02Upstream is a recording OpenAI-compatible upstream: it counts requests,
@@ -335,9 +356,7 @@ func (bs *f02BootServer) stop() error {
 	return bs.stopErr
 }
 
-// f02BootGateway boots the real server and blocks until /healthz answers
-// (any status). A server exit before readiness is a hard failure — the
-// family contract has no skip path.
+// f02BootGateway boots the real server and checks the gateway health contract.
 func f02BootGateway(t *testing.T, cfg config.Gateway, rdb *redis.Client, jwtw JWTWiring, pool *pgxpool.Pool) *f02BootServer {
 	t.Helper()
 	f02BootEnv(t)
@@ -376,7 +395,10 @@ func f02BootGateway(t *testing.T, cfg config.Gateway, rdb *redis.Client, jwtw JW
 
 func f02WaitBootReadiness(t *testing.T, bs *f02BootServer, done <-chan error) {
 	t.Helper()
-	client := &http.Client{Timeout: 200 * time.Millisecond}
+	client := &http.Client{
+		Timeout:       200 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		f02CheckBootServerPending(t, done)
@@ -386,8 +408,12 @@ func f02WaitBootReadiness(t *testing.T, bs *f02BootServer, done <-chan error) {
 		}
 		resp, err := client.Do(req)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			body, readErr := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
+			if readErr != nil || !f02BootHealth(resp.StatusCode, resp.Header.Get("X-Yabanin-Build"), body) {
+				bs.cancel()
+				t.Fatalf("F02 boot: unexpected health response from %s: HTTP %d, read error %v", bs.baseURL, resp.StatusCode, readErr)
+			}
 			return
 		}
 		if time.Now().After(deadline) {
@@ -395,6 +421,42 @@ func f02WaitBootReadiness(t *testing.T, bs *f02BootServer, done <-chan error) {
 			t.Fatalf("F02 boot: %s never became ready: %v", bs.baseURL, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func f02BootHealth(code int, build string, body []byte) bool {
+	var m map[string]string
+	if build == "" || json.Unmarshal(body, &m) != nil || m["build"] != build {
+		return false
+	}
+	if code == http.StatusOK {
+		return m["status"] == "ok" && (m["redis"] == "up" || m["redis"] == "skipped")
+	}
+	return code == http.StatusServiceUnavailable && m["status"] == "degraded" && m["redis"] == "down"
+}
+
+func TestFamily02BootHealth(t *testing.T) {
+	const ok = `{"status":"ok","build":"dev","redis":"skipped"}`
+	const degraded = `{"status":"degraded","build":"dev","redis":"down"}`
+	for _, tc := range []struct {
+		code        int
+		build, body string
+		want        bool
+	}{
+		{200, "dev", ok, true},
+		{200, "dev", `{"status":"ok","build":"dev","redis":"up"}`, true},
+		{200, "dev", `{"status":"ok","build":"dev","redis":"down"}`, false},
+		{503, "dev", degraded, true},
+		{404, "dev", ok, false},
+		{200, "dev", degraded, false},
+		{503, "dev", ok, false},
+		{200, "dev", `{"status":"ok"}`, false},
+		{200, "other", ok, false},
+		{200, "", ok, false},
+	} {
+		if got := f02BootHealth(tc.code, tc.build, []byte(tc.body)); got != tc.want {
+			t.Errorf("health HTTP %d build %q body %s: got %t, want %t", tc.code, tc.build, tc.body, got, tc.want)
+		}
 	}
 }
 
@@ -512,9 +574,8 @@ func f02BootGenerated(t *testing.T, data []byte, token string, wiring JWTWiring,
 
 func f02GeneratedConfig(t *testing.T, p []byte, up *f02Upstream, adminOn, traceOn bool) config.Gateway {
 	t.Helper()
-	cfg := f02BootConfig(f02FreeAddr(t), up.srv.URL, f02GenStaticKey)
+	cfg := f02ListenerConfig(t, up.srv.URL, f02GenStaticKey, adminOn)
 	if adminOn {
-		cfg.AdminListen = f02FreeAddr(t)
 		cfg.MetricsEnabled = int(p[5])%2 == 1
 	}
 	if traceOn {
@@ -876,8 +937,7 @@ func f02CheckBootOccupiedListenPort(t *testing.T, run func(config.Gateway) error
 func fuzzF0222(t *testing.T, _ *f02BootDB) {
 	t.Helper()
 	up := f02UpstreamRecorder(t)
-	cfg := f02BootConfig(f02FreeAddr(t), up.srv.URL, "f02-admin-key")
-	cfg.AdminListen = f02FreeAddr(t)
+	cfg := f02ListenerConfig(t, up.srv.URL, "f02-admin-key", true)
 	cfg.MetricsEnabled = true
 	cfg.AllowedOrigins = []string{"https://boot.example"}
 	cfg.Shadow.Enabled = true
@@ -913,7 +973,7 @@ func f02CheckBootDebugVars(t *testing.T, admin string, cfg config.Gateway, up *f
 	if err := json.Unmarshal(body, &dbg); err != nil {
 		t.Fatalf("F02-22: /debug/vars body: %v", err)
 	}
-	if dbg["config"]["listen_addr"] != cfg.ListenAddr || dbg["config"]["provider"] != up.srv.URL {
+	if dbg["config"]["listen_addr"] != cfg.ListenAddr || dbg["config"]["admin_listen"] != cfg.AdminListen || dbg["config"]["provider"] != up.srv.URL {
 		t.Fatalf("F02-22: /debug/vars echo %+v", dbg["config"])
 	}
 	f02CheckBootDebugVarsDenied(t, admin)
