@@ -82,6 +82,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -90,6 +91,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -662,16 +664,23 @@ func f02CheckBootShutdown(t *testing.T, bs *f02BootServer) {
 // receipt, identity hygiene, and the zero-side-effect upstream oracle.
 func fuzzF0220(t *testing.T, db *f02BootDB) {
 	t.Helper()
+	// The set's one database outlives every posture and any posture may run
+	// after any other, so the exact admission and terminal-fact counts below
+	// hold only for a client request ID no earlier execution used.
+	requestID := fmt.Sprintf("f02-boot-req-42-%d", f02BootRequestSeq.Add(1))
 	up := f02UpstreamRecorder(t)
 	cfg := f02BootConfig(f02FreeAddr(t), up.srv.URL, f02BootStaticKey)
 	bs := f02BootGateway(t, cfg, f02DeadRedis(), JWTWiring{}, db.pool)
 	f02CheckBootHealthDegraded(t, bs)
-	f02CheckBootAuthorizedResponse(t, bs)
+	f02CheckBootAuthorizedResponse(t, bs, requestID)
 	f02CheckBootDeniedNoSideEffect(t, bs, up)
-	f02CheckBootOutboundRequest(t, up)
-	f02CheckBootAdmission(t, db)
-	f02CheckBootDuplicateCorrelation(t, bs, db, up)
+	f02CheckBootOutboundRequest(t, up, requestID)
+	f02CheckBootAdmission(t, db, requestID)
+	f02CheckBootDuplicateCorrelation(t, bs, db, up, requestID)
 }
+
+// f02BootRequestSeq numbers the client request ID of each F02-20 execution.
+var f02BootRequestSeq atomic.Uint64
 
 func f02CheckBootHealthDegraded(t *testing.T, bs *f02BootServer) {
 	t.Helper()
@@ -681,9 +690,9 @@ func f02CheckBootHealthDegraded(t *testing.T, bs *f02BootServer) {
 	}
 }
 
-func f02CheckBootAuthorizedResponse(t *testing.T, bs *f02BootServer) {
+func f02CheckBootAuthorizedResponse(t *testing.T, bs *f02BootServer, requestID string) {
 	t.Helper()
-	resp, body := f02Chat(t, bs.baseURL, "Bearer f02-boot-key", "f02-boot-req-42", "org-hacker")
+	resp, body := f02Chat(t, bs.baseURL, "Bearer f02-boot-key", requestID, "org-hacker")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("F02-20: authorized chat = %d body %s", resp.StatusCode, body)
 	}
@@ -691,8 +700,8 @@ func f02CheckBootAuthorizedResponse(t *testing.T, bs *f02BootServer) {
 		t.Fatalf("F02-20: response Content-Type %q", ct)
 	}
 	// The mounted gateway echoes the client request ID verbatim.
-	if got := resp.Header.Get("X-Request-ID"); got != "f02-boot-req-42" {
-		t.Fatalf("F02-20: response X-Request-ID %q, want verbatim f02-boot-req-42", got)
+	if got := resp.Header.Get("X-Request-ID"); got != requestID {
+		t.Fatalf("F02-20: response X-Request-ID %q, want verbatim %q", got, requestID)
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
@@ -711,11 +720,11 @@ func f02CheckBootDeniedNoSideEffect(t *testing.T, bs *f02BootServer, up *f02Upst
 	}
 }
 
-func f02CheckBootOutboundRequest(t *testing.T, up *f02Upstream) {
+func f02CheckBootOutboundRequest(t *testing.T, up *f02Upstream, requestID string) {
 	t.Helper()
 	h := up.lastHeader()
-	if got := h.Get("X-Request-ID"); got != "f02-boot-req-42" {
-		t.Fatalf("F02-20: upstream X-Request-ID %q, want exact f02-boot-req-42", got)
+	if got := h.Get("X-Request-ID"); got != requestID {
+		t.Fatalf("F02-20: upstream X-Request-ID %q, want exact %q", got, requestID)
 	}
 	if got := h.Get("X-Org-Id"); got == "org-hacker" {
 		t.Fatal("F02-20: spoofed X-Org-Id reached the upstream")
@@ -729,16 +738,16 @@ func f02CheckBootOutboundRequest(t *testing.T, up *f02Upstream) {
 	}
 }
 
-func f02CheckBootAdmission(t *testing.T, db *f02BootDB) {
+func f02CheckBootAdmission(t *testing.T, db *f02BootDB, requestID string) {
 	t.Helper()
 	// The admitted start and terminal facts bind to the same invocation/org.
 	var state, kind, org string
 	err := db.pool.QueryRow(t.Context(),
 		`SELECT state, kind, org_id FROM request_admissions WHERE client_request_id = $1`,
-		"f02-boot-req-42",
+		requestID,
 	).Scan(&state, &kind, &org)
 	if err != nil {
-		t.Fatalf("F02-20: admitted start missing for f02-boot-req-42: %v", err)
+		t.Fatalf("F02-20: admitted start missing for %s: %v", requestID, err)
 	}
 	if state != "admitted" || kind != "chat" || org != db.loginOrg {
 		t.Fatalf("F02-20: admission state=%s kind=%s org=%s, want admitted/chat/%s",
@@ -749,16 +758,16 @@ func f02CheckBootAdmission(t *testing.T, db *f02BootDB) {
 		`SELECT count(*) FROM request_terminal_facts f
 		  JOIN request_admissions a USING (invocation_id, org_id)
 		 WHERE a.client_request_id = $1`,
-		"f02-boot-req-42",
+		requestID,
 	).Scan(&facts); err != nil || facts != 1 {
 		t.Fatalf("F02-20: bound terminal facts = %d (err %v), want exactly 1", facts, err)
 	}
 }
 
-func f02CheckBootDuplicateCorrelation(t *testing.T, bs *f02BootServer, db *f02BootDB, up *f02Upstream) {
+func f02CheckBootDuplicateCorrelation(t *testing.T, bs *f02BootServer, db *f02BootDB, up *f02Upstream, requestID string) {
 	t.Helper()
 	// The client request ID correlates calls; it must not deduplicate them.
-	resp2, body2 := f02Chat(t, bs.baseURL, "Bearer f02-boot-key", "f02-boot-req-42", "org-hacker")
+	resp2, body2 := f02Chat(t, bs.baseURL, "Bearer f02-boot-key", requestID, "org-hacker")
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("F02-20: duplicate-correlation repeat = %d body %s", resp2.StatusCode, body2)
 	}
@@ -768,15 +777,15 @@ func f02CheckBootDuplicateCorrelation(t *testing.T, bs *f02BootServer, db *f02Bo
 	var adm2, facts2 int
 	if err := db.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM request_admissions WHERE client_request_id = $1`,
-		"f02-boot-req-42",
+		requestID,
 	).Scan(&adm2); err != nil || adm2 != 2 {
-		t.Fatalf("F02-20: repeat: admissions for f02-boot-req-42 = %d (err %v), want exactly 2", adm2, err)
+		t.Fatalf("F02-20: repeat: admissions for %s = %d (err %v), want exactly 2", requestID, adm2, err)
 	}
 	if err := db.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM request_terminal_facts f
 		  JOIN request_admissions a USING (invocation_id, org_id)
 		 WHERE a.client_request_id = $1`,
-		"f02-boot-req-42",
+		requestID,
 	).Scan(&facts2); err != nil || facts2 != 2 {
 		t.Fatalf("F02-20: repeat: bound terminal facts = %d (err %v), want exactly 2", facts2, err)
 	}
