@@ -61,6 +61,9 @@ func fuzzSSEToolGate(f *fuzzSeedRegistrar) {
 	f.Add([]byte{133, 0, 0, 0})                                      // nameless call with arguments → release guard
 	f.Add([]byte{137, 0, 0, 0})                                      // object arguments → identity refused
 	f.Add([]byte{193, 0, 0, 0x0C, 193, 0, 0, 0x40})                  // inactive: scalar then invalid-first-token payloads
+	// A denied name under an identity an earlier conflicting declaration
+	// already refused: suppressed, and never a second counted denial.
+	f.Add([]byte{0x00, 0x81, 0x30, 0x30, 0x20, 0x42, 0x30, 0x30, 0x20, 0x00, 0x30, 0x30, 0x20})
 	// Critical-go wave-2 frozen pins (SSE-19..SSE-24): the passthrough tail
 	// tracker, the stream identity shim, the SSE error frame, held-frame
 	// passthrough for unparseable payloads, and the streaming-policy state /
@@ -101,6 +104,7 @@ func sseGenName(b byte) string {
 // c[0] ∈ {0x00, 0x80}, so every new arm is clear for them and their emitted
 // stream is byte-identical to the pre-extension generator.
 func sseGenFrames(p []byte) (frames []string, sawDenied bool) {
+	addressed := map[[2]int]bool{} // call identities an earlier call frame reached
 	for i := 0; i+3 < len(p); i += 4 {
 		c := p[i : i+4]
 		if c[0]&3 == 3 { // non-data line: keepalive/comment passthrough
@@ -113,12 +117,15 @@ func sseGenFrames(p []byte) (frames []string, sawDenied bool) {
 		}
 		frame, denied, resolvable := sseGenCallFrame(c, sseGenName(c[0]))
 		frames = append(frames, frame)
+		identity := [2]int{int(c[1] % 2), int(c[2] % 3)}
+		first := !addressed[identity]
+		addressed[identity] = true
 		// sawDenied means "the gate must have counted a dropped denial".
-		// Ambiguous identities (fractional index, in-frame duplicate) are
-		// skipped by absorb before any name decision, so the gate suppresses
-		// their bytes without a counted denial; only resolvable denied calls
-		// carry the count expectation (TestSSEGenDeniedCountContract).
-		sawDenied = sawDenied || (denied && resolvable)
+		// Only a call frame first to address its identity carries it: on a
+		// reused identity the count depends on earlier name decisions, pinned
+		// with exact counts by TestSSEGenDeniedCountOnReusedIdentity. An
+		// ambiguous choice is skipped before any name decision, never counted.
+		sawDenied = sawDenied || (denied && resolvable && first)
 	}
 	if sseGenHasTerminalFrame(p) {
 		frames = append(frames, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n")
@@ -208,9 +215,10 @@ func choiceIndex(c []byte) string {
 // sseGenStreamOracle holds the independent invariants for generated streams:
 // the active gate must never release denied-tool bytes under ANY framing or
 // chunk split, and it must have counted the drop for every denied call the
-// oracle declares countable (identity-resolvable named calls; ambiguous
-// fractional/duplicate choices legitimately accumulate nowhere while their
-// bytes stay suppressed). Every released data line stays valid JSON except
+// oracle declares countable (an identity-resolvable named call that is first
+// to address its call identity; ambiguous choices and identities an earlier
+// frame already decided legitimately stay suppressed without a new count).
+// Every released data line stays valid JSON except
 // the generator's two genuinely non-JSON passthrough payloads, and the
 // inactive writer is a strict byte-identical passthrough.
 func sseGenStreamOracle(t *testing.T, out string, active, sawDenied bool, deniedCount int) {
@@ -941,6 +949,39 @@ func TestSSEGenDeniedCountContract(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("denied call not counted exactly once: %d", count)
+	}
+}
+
+// TestSSEGenDeniedCountOnReusedIdentity pins the deny accounting of a call
+// identity that more than one frame addresses, with hand-derived counts: a
+// denial is counted once per call and stays sticky, a rename to a denied
+// name is still decided, and an identity a conflicting declaration already
+// refused is not counted again when a denied name arrives under it.
+func TestSSEGenDeniedCountOnReusedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		want    int
+	}{
+		{"same denied call twice", []byte{0x80, 0, 0, 0, 0x80, 0, 0, 0}, 1},
+		{"allowed then denied under one call", []byte{0x81, 0, 0, 0, 0x00, 0, 0, 0}, 1},
+		{"denied after a conflicting declaration",
+			[]byte{0x00, 0x81, 0x30, 0x30, 0x20, 0x42, 0x30, 0x30, 0x20, 0x00, 0x30, 0x30, 0x20}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.payload
+			if len(p) > 0 && p[0] < 19 { // the leading byte fuzzSSEGenerated drops
+				p = p[1:]
+			}
+			stream, out, count, _ := sseGenDrive(t, p)
+			if !strings.Contains(stream, "secret_tool") {
+				t.Fatalf("stream did not declare the denied name: %q", stream)
+			}
+			sseGenStreamOracle(t, out, true, false, count)
+			if count != tc.want {
+				t.Fatalf("denied count %d, want %d (stream %q, out %q)", count, tc.want, stream, out)
+			}
+		})
 	}
 }
 
