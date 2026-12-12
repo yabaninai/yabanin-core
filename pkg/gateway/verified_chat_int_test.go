@@ -52,11 +52,15 @@ func chatTenant(t *testing.T, store *adminstore.Store) (string, string) {
 	org, err := store.CreateOrganization(ctx, "Chat test", "chat-"+uuid.NewString())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, org.ID) })
-	token := rand.Text()
-	_, err = store.CreateAPIKey(ctx, auth.HashKey(token), "chat-client", &org.ID, nil)
+	team, err := store.CreateTeam(ctx, org.ID, "Chat team", "team-"+uuid.NewString(), nil)
 	require.NoError(t, err)
-	_, err = testdb.Postgres(t).Exec(ctx, "UPDATE org_credits SET balance_cents=100000 WHERE org_id=$1", org.ID)
+	token, err := auth.GeneratePersonalKey()
 	require.NoError(t, err)
+	_, err = store.CreateAPIKey(ctx, auth.HashKey(token), "chat-client", &org.ID, &team.ID)
+	require.NoError(t, err)
+	tag, err := testdb.Postgres(t).Exec(ctx, "UPDATE org_credits SET balance_cents=100000 WHERE org_id=$1", org.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
 	return org.ID, token
 }
 
