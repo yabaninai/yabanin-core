@@ -5,9 +5,10 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download 2>/dev/null || true
 COPY *.go ./
+COPY cmd/ ./cmd/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -o mock-provider .
+    CGO_ENABLED=0 GOOS=linux go build -o mock-provider ./cmd/mock-provider
 
 # alpine:3.21 digest-pinned 2026-10-25 via `docker buildx imagetools inspect`
 FROM alpine:3.21.10@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
