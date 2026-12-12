@@ -1620,11 +1620,10 @@ func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway,
 			l.Error("listen failed", "error", err)
 			listenErr <- fmt.Errorf("gateway listen failed: %w", err)
 		} else if len(listenErr) == 0 {
-			// Server closed cleanly, signal success to any potential reader
-			select {
-			case listenErr <- nil:
-			default:
-			}
+			// Server closed cleanly, signal success to any potential reader.
+			// This goroutine is the channel's only sender, so with the buffer
+			// empty the send cannot block and has no default arm to take.
+			listenErr <- nil
 		}
 	}()
 

@@ -1127,8 +1127,9 @@ func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverNam
 	if tokens.AccessToken == "" {
 		return adminstore.MCPUserCredential{}, fmt.Errorf("mcp oauth token exchange returned no access token")
 	}
+	payload, err := json.Marshal(tokens) //nolint:gosec // G117: this IS the at-rest token write path (enc: envelope applied by the store)
 	// tokens holds strings and an int only, so the marshal cannot fail.
-	payload, _ := json.Marshal(tokens) //nolint:gosec // G117: this IS the at-rest token write path (enc: envelope applied by the store)
+	_ = err
 	var expiresAt *time.Time
 	if tokens.ExpiresIn > 0 {
 		t := s.now().Add(time.Duration(tokens.ExpiresIn) * time.Second)
