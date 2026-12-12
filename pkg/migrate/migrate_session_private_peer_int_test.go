@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -65,7 +66,21 @@ func cmReadPrivateStandConfig(getenv func(string) string) (cmPrivateStandConfig,
 	if err != nil {
 		return cmPrivateStandConfig{}, false, err
 	}
-	return cmPrivateStandConfig{password: password, marker: marker, peerID: peerID}, true, nil
+	app, err := cmPrivateApplicationName(marker)
+	if err != nil {
+		return cmPrivateStandConfig{}, false, err
+	}
+	return cmPrivateStandConfig{password: password, marker: app, peerID: peerID}, true, nil
+}
+
+// PostgreSQL truncates application_name at 63 bytes. Encode all 256 bits in
+// 43 URL-safe characters so the server can attest the exact session marker.
+func cmPrivateApplicationName(marker string) (string, error) {
+	b, err := hex.DecodeString(marker)
+	if err != nil || len(b) != 32 {
+		return "", errors.New("invalid private job marker")
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func cmRejectAmbientPGConfiguration() error {
@@ -233,6 +248,21 @@ func cmPrivateVerifyLedger(ctx context.Context, observer *pgxpool.Pool, database
 	return nil
 }
 
+func TestCMPrivateApplicationNamePreservesMarker(t *testing.T) {
+	prefix := strings.Repeat("f", 63)
+	first, err := cmPrivateApplicationName(prefix + "0")
+	require.NoError(t, err)
+	last, err := cmPrivateApplicationName(prefix + "f")
+	require.NoError(t, err)
+	require.Len(t, last, 43)
+	require.NotEqual(t, first, last)
+	data, err := base64.RawURLEncoding.DecodeString(last)
+	require.NoError(t, err)
+	require.Equal(t, prefix+"f", hex.EncodeToString(data))
+	_, err = cmPrivateApplicationName(prefix)
+	require.Error(t, err)
+}
+
 func TestCMFreshPrivatePeerMigrationSessionOptInGuards(t *testing.T) {
 	if _, opted, err := cmReadPrivateStandConfig(func(string) string { return "" }); err != nil || opted {
 		t.Fatalf("absent opt-in must remain inert: opted=%v err=%v", opted, err)
@@ -350,6 +380,7 @@ func TestCMFreshPrivatePeerMigrationSession(t *testing.T) {
 	defer wrongOwnerSQLDB.Close()
 	wrongOwnerDBConn, err := wrongOwnerSQLDB.Conn(ctx)
 	require.NoError(t, err)
+	defer func() { _ = wrongOwnerDBConn.Close() }()
 	require.Error(t, cmPrivateCheckIdentity(ctx, wrongOwnerDBConn, wrongOwnerDB, config.marker, "postgres", "eu", "public"), "a database owned by an unexpected role must be refused before migration")
 	require.NoError(t, wrongOwnerDBConn.Close())
 	wrongOwnerPool.Close()
@@ -361,6 +392,7 @@ func TestCMFreshPrivatePeerMigrationSession(t *testing.T) {
 	defer preflightDB.Close()
 	preflight, err := preflightDB.Conn(ctx)
 	require.NoError(t, err)
+	defer func() { _ = preflight.Close() }()
 	var owner string
 	require.NoError(t, observerDB.QueryRow(ctx, `SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=$1`, privateDB).Scan(&owner))
 	require.NoError(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, owner, "eu", "public"), "verify the fresh owner, region, schema, and backend before constructing the migration driver")
