@@ -29,7 +29,10 @@ package cli
 //     the declaration itself. Keepalive comment lines deliver
 //     immediately (relay parity), so a comment inside a held allowed run
 //     reaches the client before that run's later release — byte identity
-//     holds for the frame sequence, not for interleaved comments.
+//     holds for the frame sequence, not for interleaved comments. A
+//     block delta or stop named by the event line under a finish payload
+//     type is gated under both readings, and a byte order mark opening
+//     the stream is dropped first, as client decoders do.
 //
 // Frame decoding shares the relay's parser rules (apiformat: LF, CRLF and
 // lone-CR terminators; the event name falls back to the data payload's
@@ -391,6 +394,9 @@ type nativeToolGateReader struct {
 	// stopErr latches a gate-initiated fail-closed stream end (a bounded
 	// gate structure tripped): the next pull ends the stream with it.
 	stopErr error
+	// opened reports that the stream's first line was read: only that line
+	// can carry the byte order mark a client decoder drops (readLine).
+	opened bool
 
 	active bool // response gates confirmed for this org: frames are routed
 	// removedIdx lists the raw wire indices of every removed tool_use
@@ -402,12 +408,13 @@ type nativeToolGateReader struct {
 	// pendingDeny quarantines the wire indices of decided-deny runs until
 	// their content_block_stop arrives: their deltas and stops swallow
 	// without buffering, and a re-declared index cannot resurrect a
-	// decided denial. It is never cleared before the stream ends — an
-	// event the gate alone read as the response's end would otherwise
+	// decided denial. The map is never cleared before the stream ends —
+	// an event the gate alone read as the response's end would otherwise
 	// release a decided denial's later frames into a stream the relay is
 	// still delivering. An upstream that never stops the runs it declares
 	// would grow it without limit, so it holds at most quarantineMax live
-	// indices; a denial past the cap ends the stream fail-closed.
+	// indices; a denial past the cap ends the stream fail-closed. Past a
+	// stop the removal ledger (removedIdx) carries the swallow.
 	// quarantineMax is the shared per-stream tracking bound of the
 	// quarantine and of removedIdx.
 	pendingDeny   map[int]bool
@@ -545,7 +552,7 @@ func (g *nativeToolGateReader) clientGone() bool {
 // end (empty partial) from a cut mid-line.
 func (g *nativeToolGateReader) nextFrame() ([]byte, error) {
 	for {
-		line, err := g.src.ReadLine()
+		line, err := g.readLine()
 		if err == nil {
 			if apiformat.SSECommentLine(line) {
 				// Keepalive comments ride no event: forward and yield at
@@ -574,6 +581,22 @@ func (g *nativeToolGateReader) nextFrame() ([]byte, error) {
 	}
 }
 
+// nativeBOM is the optional UTF-8 byte order mark.
+var nativeBOM = []byte{0xEF, 0xBB, 0xBF}
+
+// readLine reads the next upstream line. The stream's first line loses a
+// leading byte order mark: client decoders drop one that opens the stream,
+// so left in place it would hide that record's first field from the gate
+// and the relay while the client still read it.
+func (g *nativeToolGateReader) readLine() ([]byte, error) {
+	line, err := g.src.ReadLine()
+	if !g.opened {
+		g.opened = true
+		line = bytes.TrimPrefix(line, nativeBOM)
+	}
+	return line, err
+}
+
 // route dispatches one frame. While inactive, every frame is scanned for
 // a tool_use declaration (decoded member values, so escaped spellings
 // cannot hide one); a declaration re-queries the org's response gates, so
@@ -582,25 +605,104 @@ func (g *nativeToolGateReader) nextFrame() ([]byte, error) {
 // verbatim.
 func (g *nativeToolGateReader) route(frame []byte) {
 	ev, hasData := parseNativeSSEFrame(frame)
-	if !g.active {
-		if !hasData || !declaresNativeToolUse([]byte(ev.Data)) || !g.applicable() {
-			g.forward(frame)
-			if hasData {
-				g.countDeliveredStart([]byte(ev.Data))
-			}
-			return
-		}
-		g.active = true
-	}
-	if nativeTypeAmbiguous([]byte(ev.Data)) {
-		if name := nativeEventName(ev); (name == "message_stop" || name == "error") && nativeReadsNoToolUseBlock([]byte(ev.Data)) {
-			g.endProtocolFrame(frame, []byte(ev.Data)) // the relay ends its drain at this line: the end forwards, an open run resolves fail-closed
-			return
-		}
-		g.protocolViolation(frame, []byte(ev.Data)) // two readings of the event: neither is gated under
+	if !g.active && !g.activate(frame, ev, hasData) {
 		return
 	}
-	g.gateFrame(frame, nativeRoutedName(ev), []byte(ev.Data))
+	if nativeTypeAmbiguous([]byte(ev.Data)) {
+		g.ambiguousType(frame, ev)
+		return
+	}
+	g.gateRouted(frame, ev)
+}
+
+// activate applies the inactive gate to one frame and reports whether the
+// gate must route it: a frame that declares no tool_use, or declares one
+// under an org with no response gates, forwards verbatim.
+func (g *nativeToolGateReader) activate(frame []byte, ev apiformat.SSEEvent, hasData bool) bool {
+	if !hasData || !declaresNativeToolUse([]byte(ev.Data)) || !g.applicable() {
+		g.forward(frame)
+		if hasData {
+			g.countDeliveredStart([]byte(ev.Data))
+		}
+		return false
+	}
+	g.active = true
+	return true
+}
+
+// ambiguousType handles a payload that spells its type member more than
+// once with differing values: two readings of the event, neither gated
+// under. On an end event the relay ends its drain at this line, so the end
+// forwards and an open run resolves fail-closed.
+func (g *nativeToolGateReader) ambiguousType(frame []byte, ev apiformat.SSEEvent) {
+	if name := nativeEventName(ev); (name == "message_stop" || name == "error") && nativeReadsNoToolUseBlock([]byte(ev.Data)) {
+		g.endProtocolFrame(frame, []byte(ev.Data))
+		return
+	}
+	g.protocolViolation(frame, []byte(ev.Data))
+}
+
+// nativeBlockLine names the block events whose event line is read as
+// carrying a run's frames by index: content_block_delta and
+// content_block_stop.
+var nativeBlockLine = map[string]bool{"content_block_delta": true, "content_block_stop": true}
+
+// gateRouted gates one frame under the name it is read as (nativeRoutedName).
+// A block delta or stop named by the event line under a payload type that
+// names the finish has two executable readings: a client dispatching on the
+// event line reads the block index and input, one dispatching on the
+// payload type reads the finish. Such a frame is gated under both readings
+// whenever a spelling of its index names a block; a finish that names
+// none keeps the finish path alone.
+func (g *nativeToolGateReader) gateRouted(frame []byte, ev apiformat.SSEEvent) {
+	payload := []byte(ev.Data)
+	line, name := nativeEventName(ev), nativeRoutedName(ev)
+	if line == name || !nativeBlockLine[line] || name != "message_delta" || !nativeNamesBlock(payload) {
+		g.gateFrame(frame, name, payload)
+		return
+	}
+	g.gateBothReadings(frame, line, name, payload)
+}
+
+// gateBothReadings gates a block delta or stop named by the event line
+// under the finish type. The block reading runs first, so a decided
+// denial's frame never rides the finish reading past the quarantine or the
+// removal ledger; the frame that reading releases then takes the finish
+// reading, the stranded-finish repair included.
+func (g *nativeToolGateReader) gateBothReadings(frame []byte, line, name string, payload []byte) {
+	before, held := len(g.out), g.hold
+	g.gateFrame(frame, line, payload)
+	if heldOwnFrame(held, payload) {
+		return // the frame joined the held run or resolved it: the run's release is the whole answer
+	}
+	released := g.takeReleased(before)
+	if released == nil {
+		return
+	}
+	reread, _ := parseNativeSSEFrame(released)
+	g.gateFrame(released, name, []byte(reread.Data))
+}
+
+// heldOwnFrame reports whether a frame is the run held before its block
+// reading as that run's own: its index, spelled once under any casing,
+// decodes to the run's. The block reading then buffered it into the run or
+// resolved the run at it, and re-reading everything that released as one
+// finish frame would end the stream over the run's own frames.
+func heldOwnFrame(held *nativeToolRun, payload []byte) bool {
+	idx, ok := nativeDecodedIndex(payload)
+	return held != nil && ok && held.rawIdx == idx
+}
+
+// takeReleased returns a copy of the bytes routed since before and removes
+// them from the output again, so another reading can gate them; nil when
+// nothing was released.
+func (g *nativeToolGateReader) takeReleased(before int) []byte {
+	if len(g.out) <= before {
+		return nil
+	}
+	released := append([]byte(nil), g.out[before:]...)
+	g.out = g.out[:before]
+	return released
 }
 
 // nativePayloadRoutedEvents are the protocol events the gate routes by
@@ -623,7 +725,9 @@ var nativePayloadRoutedEvents = map[string]bool{
 // events are the exception: they are classified exactly as the relay
 // classifies them (nativeEventName, the event field first), because only
 // those end the relay's drain. A frame the gate alone read as the end
-// would settle the gate for a stream the relay keeps delivering.
+// would settle the gate for a stream the relay keeps delivering. A block
+// delta or stop named by the event line under the finish type is gated
+// under both readings (gateRouted).
 func nativeRoutedName(ev apiformat.SSEEvent) string {
 	if name := nativeEventName(ev); name == "content_block_start" && declaresToolUseBlockStart([]byte(ev.Data)) {
 		return name // the event line names a tool_use block start: only the start path decides it
@@ -734,7 +838,21 @@ func (g *nativeToolGateReader) protocolViolation(frame []byte, payload []byte) {
 	if g.unreadFrameEnds(payload) {
 		return
 	}
+	if g.namesRemovedIndex(payload) {
+		return // a frame naming a removed run under any index spelling is that run's
+	}
 	g.emitShifted(frame, payload)
+}
+
+// namesRemovedIndex reports whether a spelling of a payload's index member
+// names a removed run; see indexRemoved.
+func (g *nativeToolGateReader) namesRemovedIndex(payload []byte) bool {
+	for _, value := range nativeIndexValues(payload) {
+		if idx, readable := nativeIntMember(value); readable && g.indexRemoved(idx) {
+			return true
+		}
+	}
+	return false
 }
 
 // dropUnreadableToolUse fails closed on an undecodable frame whose
@@ -833,6 +951,49 @@ func (g *nativeToolGateReader) unreadFrameEnds(payload []byte) bool {
 	}
 	g.latchStreamEnd(nativeEndUnreadableIndex, "tool", "")
 	return true
+}
+
+// nativeIndexValues lists the values of a payload's top-level index members
+// under every casing, in wire order: the tagged decode, and a key-folding
+// client behind it, address a block by a folded spelling exactly as by the
+// exact one, so the gate must not be blind to it.
+func nativeIndexValues(payload []byte) []json.RawMessage {
+	members, ok := nativeObjectMembers(payload)
+	if !ok {
+		return nil
+	}
+	var values []json.RawMessage
+	for _, m := range members {
+		if strings.EqualFold(m.key, "index") {
+			values = append(values, m.value)
+		}
+	}
+	return values
+}
+
+// nativeNamesBlock reports whether a spelling of a payload's index member
+// reads as a block index (nativeIntMember): some reading of the frame can
+// then address a block by it.
+func nativeNamesBlock(payload []byte) bool {
+	for _, value := range nativeIndexValues(payload) {
+		if _, readable := nativeIntMember(value); readable {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeDecodedIndex reads a payload's index the way the block paths do:
+// through the tagged decode, and only when the member is spelled once
+// (nativeDecodes). ok is false for an index that names no block.
+func nativeDecodedIndex(payload []byte) (int, bool) {
+	var doc struct {
+		Index *int `json:"index"`
+	}
+	if !nativeDecodes(payload, &doc, "index") || doc.Index == nil {
+		return 0, false
+	}
+	return *doc.Index, true
 }
 
 // nativePayloadIndex reads a payload's top-level index member tolerantly
@@ -949,7 +1110,10 @@ func (g *nativeToolGateReader) blockStart(frame []byte, payload []byte) {
 		g.discardHold(nativeDiscardOverlapping) // overlapping runs violate the protocol: fail closed
 	}
 	if doc.Block.Type != "tool_use" {
-		g.emitShifted(frame, payload)
+		// A block of another type on a removed index stays removed with it.
+		if !g.indexRemoved(*doc.Index) {
+			g.emitShifted(frame, payload)
+		}
 		return
 	}
 	if doc.Block.Name == "" {
@@ -1019,13 +1183,14 @@ func (g *nativeToolGateReader) blockDelta(frame []byte, payload []byte) {
 	if g.pendingDeny[*doc.Index] {
 		return // swallowed whole with its decided-deny run
 	}
-	if g.hold == nil {
-		g.emitShifted(frame, payload)
-		return
-	}
-	if *doc.Index != g.hold.rawIdx {
-		g.discardHold(nativeDiscardOverlapping) // overlapping runs violate the protocol: fail closed
-		g.emitShifted(frame, payload)           // another block's delta: its start was visible, quarantined, or not yet declared
+	if g.hold == nil || *doc.Index != g.hold.rawIdx {
+		// Another block's delta: its start was visible, quarantined, or not
+		// yet declared. A run held while it arrives is an overlapping run
+		// and discards fail-closed; a removed index stays swallowed.
+		g.discardHold(nativeDiscardOverlapping)
+		if !g.indexRemoved(*doc.Index) {
+			g.emitShifted(frame, payload)
+		}
 		return
 	}
 	if doc.Delta.Type != "input_json_delta" {
@@ -1064,7 +1229,8 @@ func (g *nativeToolGateReader) holdAccepts(argsNext, frameNext int) (bool, nativ
 // guard runs over the COMPLETE accumulation, a denial drops the run
 // (before the client ever saw a fragment), an allow releases the buffered
 // frames with their visible indices. A quarantined index's stop closes
-// its swallow. A stop naming no block is a protocol violation: it may
+// its quarantine entry; the removal ledger keeps that index's later frames
+// swallowed. A stop naming no block is a protocol violation: it may
 // not resolve a hold or close a quarantine at zero.
 func (g *nativeToolGateReader) blockStop(frame []byte, payload []byte) {
 	var doc struct {
@@ -1090,6 +1256,9 @@ func (g *nativeToolGateReader) blockStop(frame []byte, payload []byte) {
 	}
 	if g.hold != nil {
 		g.discardHold(nativeDiscardOverlapping) // a stop for another block leaves the open run unresolved: fail closed
+	}
+	if g.indexRemoved(*doc.Index) {
+		return // the removal ledger keeps a removed index swallowed once its quarantine entry closed
 	}
 	g.emitShifted(frame, payload)
 }
@@ -1177,7 +1346,9 @@ func (g *nativeToolGateReader) denyRun(rawIdx int, label string) {
 // later frames and counts toward the stranded-finish rewrite. A wire
 // index counts once — a frame that breaks a held run and declares a
 // tool_use at that same run's index refuses through both paths, and a
-// second removal would shift every later frame twice.
+// second removal would shift every later frame twice. The index then
+// stays removed for the rest of the stream: a valid stream never reuses
+// one, so its later deltas and stops are the removed run's own frames.
 func (g *nativeToolGateReader) removeRun(rawIdx int) {
 	if g.indexRemoved(rawIdx) {
 		return
