@@ -1,14 +1,13 @@
-package main
+// Package mockprovider serves deterministic chat responses for local tests.
+package mockprovider
 
 import (
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
-	"time"
+	"sync/atomic"
 )
 
 // ChatCompletionRequest matches OpenAI's /v1/chat/completions.
@@ -235,30 +234,29 @@ func writeStream(w http.ResponseWriter, response ChatCompletionResponse) error {
 	return control.Flush()
 }
 
-func main() {
-	port := os.Getenv("MOCK_PROVIDER_PORT")
-	if port == "" {
-		port = "8081"
-	}
-
-	portNumber, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || portNumber == 0 {
-		log.Fatal("MOCK_PROVIDER_PORT must be a port from 1 to 65535")
-	}
-
-	http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+// NewHandler creates a server-local counter so independent stands share no requests.
+func NewHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]string{"status": "ok"}); err != nil {
 			log.Printf("health response failed: %v", err)
 		}
 	})
 
-	http.HandleFunc("/v1/chat/completions", chatCompletions)
+	// Count only chat traffic, independently of gateway cache attribution and health probes.
+	var calls atomic.Uint64
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			calls.Add(1)
+		}
+		chatCompletions(w, r)
+	})
+	mux.HandleFunc("GET /chat-count", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := fmt.Fprintln(w, calls.Load()); err != nil {
+			log.Printf("counter response failed: %v", err)
+		}
+	})
 
-	addr := fmt.Sprintf(":%d", portNumber)
-	log.Printf("mock-provider listening on port %d", portNumber)
-	server := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatalf("server failed: %v", err)
-	}
+	return mux
 }

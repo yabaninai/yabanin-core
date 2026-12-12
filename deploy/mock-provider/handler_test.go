@@ -1,4 +1,4 @@
-package main
+package mockprovider
 
 import (
 	"encoding/json"
@@ -156,4 +156,34 @@ func TestStreamingHTTPResponse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatCountIsLocalAndExcludesProbes(t *testing.T) {
+	h := NewHandler()
+	request := func(handler http.Handler, method, path, body string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body)))
+		if w.Code != status {
+			t.Fatalf("%s %s returned %d, want %d", method, path, w.Code, status)
+		}
+		return w.Body.String()
+	}
+	count := func(handler http.Handler, want string) {
+		t.Helper()
+		if got := request(handler, "GET", "/chat-count", "", http.StatusOK); got != want {
+			t.Fatalf("chat count %q, want %q", got, want)
+		}
+	}
+	count(h, "0\n")
+	request(h, "GET", "/healthz", "", http.StatusOK)
+	request(h, "GET", "/v1/chat/completions", "", http.StatusMethodNotAllowed)
+	request(h, "POST", "/chat-count", "", http.StatusMethodNotAllowed)
+	count(h, "0\n")
+	request(h, "POST", "/v1/chat/completions", `{"model":"fixture","messages":[{"role":"user","content":"first"}]}`, http.StatusOK)
+	count(h, "1\n")
+	request(h, "POST", "/v1/chat/completions", `{"model":"fixture","stream":true,"messages":[{"role":"user","content":"second"}]}`, http.StatusOK)
+	count(h, "2\n")
+	count(NewHandler(), "0\n")
+	count(h, "2\n")
 }
