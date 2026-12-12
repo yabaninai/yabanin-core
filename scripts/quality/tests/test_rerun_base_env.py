@@ -657,5 +657,40 @@ class CommandConsistencyTests(ForgeVerificationMixin, unittest.TestCase):
             "fresh records stay unconstrained")
 
 
+class DifferentialEvidenceTests(unittest.TestCase):
+    """verify_evidence: a changed-scope requirement needs a critical-go
+    record that compared the tree with the required base; a full-scope audit
+    performs no lost-baseline-coverage comparison and cannot stand in."""
+
+    def verify_scope(self, command, required=("critical-go",), critical_base=_UNSET):
+        tmp = Path(tempfile.mkdtemp(prefix="differential-evidence-"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)], check=True))
+        manifest = forge_rerun_manifest(tmp, "HEAD", _MISSING, rerun=False, command=command)
+        with mock.patch.object(quality, "snapshot", return_value=dict(_SNAPSHOT)):
+            if critical_base is _UNSET:
+                return quality.verify_evidence(tmp, manifest, list(required))
+            return quality.verify_evidence(tmp, manifest, list(required), critical_base)
+
+    AUDIT = ["make", "--no-print-directory", "_quality-critical-go", "CRITICAL_GO_SCOPE=full"]
+
+    def differential(self, base):
+        return self.AUDIT[:-1] + ["CRITICAL_GO_SCOPE=changed", "QUALITY_BASE=" + base]
+
+    def test_differential_run_against_the_required_base_verifies(self):
+        self.assertTrue(self.verify_scope(self.differential(_FORGE_BASE), critical_base=_FORGE_BASE))
+
+    def test_full_scope_audit_is_not_a_differential_result(self):
+        self.assertFalse(self.verify_scope(self.AUDIT, critical_base=_FORGE_BASE))
+
+    def test_differential_run_against_another_base_is_rejected(self):
+        self.assertFalse(self.verify_scope(self.differential(_OTHER_BASE), critical_base=_FORGE_BASE))
+
+    def test_unresolvable_required_base_is_rejected(self):
+        self.assertFalse(self.verify_scope(self.differential(_FORGE_BASE), critical_base=""))
+
+    def test_requirement_naming_no_base_keeps_the_gate_name_rule(self):
+        self.assertTrue(self.verify_scope(self.AUDIT), "a requirement without a base is not a differential one")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

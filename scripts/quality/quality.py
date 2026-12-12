@@ -905,8 +905,13 @@ def evidence_chain(root, manifest):
         path = rerun_prior_path(root, report, path.parent)
 
 
-def verify_evidence(root, manifest, required):
+def verify_evidence(root, manifest, required, critical_base=None):
     """Validate a quality manifest as evidence for the required gates.
+
+    critical_base is the commit a changed-scope requirement must have been
+    compared with. Given, the effective critical-go record must have run the
+    differential against exactly that commit: a full-scope audit performs no
+    lost-baseline-coverage comparison, so it cannot stand in for one.
 
     QR-1: a manifest may extend a rerun chain (rerun_of links). The chain is
     valid when every link binds to the current source snapshot, every
@@ -952,6 +957,16 @@ def verify_evidence(root, manifest, required):
             return False
     if not set(required) <= names:
         return False
+    # The newest record is the effective one; a record carried from an
+    # earlier run is verified above to be a verbatim copy of what executed.
+    if critical_base is not None and "critical-go" in required:
+        command = links[0][2]["critical-go"].get("command")
+        if not isinstance(command, list) or "CRITICAL_GO_SCOPE=changed" not in command:
+            return False
+        pinned = [arg for arg in command
+                  if isinstance(arg, str) and arg.startswith("QUALITY_BASE=")]
+        if pinned != [f"QUALITY_BASE={critical_base}"]:
+            return False
     # A carried record must be a verbatim copy of the same gate's record in
     # the link it references, plus the log_source marker — inventing or
     # editing carried evidence is a tamper, not a carry.
@@ -1525,11 +1540,16 @@ def _run_evidence(parser, root, args):
     if args.base and args.require != "changed":
         parser.error("evidence --base requires --require changed")
     if args.require == "changed":
-        paths, _ = changed_paths(root, args.base)
+        paths, revision = changed_paths(root, args.base)
         required = list(classify(paths))
+        # The run binds critical-go to the resolved base (HEAD resolves to
+        # the commit it ran at). An unresolvable base matches no record.
+        head = git(root, "rev-parse", "HEAD").decode().strip()
+        critical_base = head if revision == "HEAD" else (base_commit(root, revision, head) or "")
     else:
         required = expand([args.require])
-    valid = verify_evidence(root, args.manifest, required)
+        critical_base = None
+    valid = verify_evidence(root, args.manifest, required, critical_base)
     print("Evidence matches current source and logs" if valid else "Evidence failed, stale or modified")
     return 0 if valid else 1
 
