@@ -617,7 +617,7 @@ func (s *mcpCredsSource) refreshUserOAuth(ctx context.Context, orgID, serverName
 		return nil, false, fmt.Errorf("store refreshed mcp oauth tokens: %w", err)
 	}
 	s.audit(ctx, orgID, serverName, agentID, "mcp_user_credential_refresh",
-		fmt.Sprintf("server=%s,agent=%s,kind=oauth,last4:%s", serverName, agentID, grant.secretLast4))
+		fmt.Sprintf("server=%s,agent=%s,kind=oauth,last4=%s", serverName, agentID, grant.secretLast4))
 	headers, err := refreshedAuthHeaders(mcpagg.CredKindOAuth, string(payload))
 	if err != nil {
 		return nil, false, err
