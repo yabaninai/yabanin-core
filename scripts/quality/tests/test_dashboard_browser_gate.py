@@ -124,10 +124,18 @@ class GateSelectionTests(unittest.TestCase):
                      "web/dashboard/vite.config.ts", "web/site/src/index.js"):
             self.assertNotIn(GATE, quality.classify([path]), path)
 
-    def test_gate_is_a_web_profile_leaf_never_part_of_full(self):
-        # The scheduled full profile runs on a runner without Chromium.
+    def test_gate_is_in_the_web_profile_and_the_scheduled_full_profile(self):
+        # The suites are registered only in test:browser, never in `npm test`,
+        # so the scheduled run of `full` is what keeps them in scheduled CI.
         self.assertIn(GATE, quality.expand(["web"]))
-        self.assertNotIn(GATE, quality.expand(["full"]))
+        self.assertIn(GATE, quality.expand(["full"]))
+
+    def test_fixture_a_suite_loads_from_outside_src_selects_gate(self):
+        # src/hooks/useScopedQuery.test.ts mounts this harness; a change to
+        # it alone must run the suite that loads it.
+        for path in ("web/dashboard/test-fixtures/useScopedQuery.harness.tsx",
+                     "web/dashboard/src/hooks/useScopedQuery.test.ts"):
+            self.assertIn(GATE, quality.classify([path]), path)
 
     def test_gate_runs_in_the_light_lane(self):
         self.assertNotIn(GATE, quality.HEAVY_GATES)
@@ -140,7 +148,9 @@ class GateSelectionTests(unittest.TestCase):
             gates = quality.classify([path])
             self.assertIn(GATE, gates, path)
             self.assertTrue(set(quality.PROFILES["full"]) <= gates.keys(), path)
-        self.assertNotIn(GATE, quality.classify(["scripts/quality/commands.py"]))
+        # The full profile carries the gate, so a quality-infrastructure
+        # change (the conservative full fallback) runs it too.
+        self.assertIn(GATE, quality.classify(["scripts/quality/commands.py"]))
         mixed = quality.classify([".github/workflows/ci.yml", "docs/api/admin.openapi.yaml",
                                   "web/dashboard/package.json", "scripts/quality/tap_report.py"])
         self.assertTrue(set(quality.PROFILES["full"]) | {GATE} <= mixed.keys())

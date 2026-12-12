@@ -37,7 +37,9 @@ PROFILES = {
     # NOT part of `full`: the acceptance evidence (full) does not depend on the
     # browser runtime, while web-profile runs and changed-file runs that touch
     # e2e/** / e2e-journey/** get the gates. dashboard-browser (the dashboard
-    # component suites in Chromium) is such a leaf for the same reason.
+    # component suites in Chromium) is part of `full` instead: those suites
+    # are registered only in test:browser, so the scheduled run of `full` is
+    # what keeps them in scheduled CI. Its workflow installs Chromium.
     "web": ["dashboard", "dashboard-browser", "site", "design", "browser", "journey", "orgpresentation"],
     "sdk": ["node-sdk", "python-sdk", "bridge", "go-sdk"],
     "docs": ["docs"],
@@ -49,7 +51,7 @@ PROFILES = {
     "integration": ["integration"],
     "int-modules": ["int-modules"],
     "full": ["self", "self-selector", "go-complexity", "ts-complexity", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards",
-             "dashboard", "site", "design", "node-sdk", "python-sdk", "bridge",
+             "dashboard", "dashboard-browser", "site", "design", "node-sdk", "python-sdk", "bridge",
              "go-sdk", "docs", "nested-go", "int-modules",
              "secrets", "deps", "licenses", "policy", "package", "alerts", "dr"],
 }
@@ -277,9 +279,10 @@ def classify_product_paths(paths):
             if path == "web/dashboard/src/pages/rules/RuleFormDrawer.tsx":
                 add(["browser"], path)
             # The Chromium component suites (npm run test:browser) mount real
-            # dashboard sources, so every source change runs them. The unit
+            # dashboard sources, so every source change runs them, as does a
+            # change to the fixtures a suite loads from outside src. The unit
             # `npm test` list stays browser-free; see the README.
-            if path.startswith("web/dashboard/src/") or path == "web/dashboard/package.json":
+            if path.startswith(("web/dashboard/src/", "web/dashboard/test-fixtures/")) or path == "web/dashboard/package.json":
                 gates.append("dashboard-browser")
             # Mirrors scripts/quality/complexity/ts/collect.mjs measured
             # extensions; manifests carry no function bodies.

@@ -4,7 +4,8 @@
 # Runs the suites registered in web/dashboard/package.json "test:browser":
 # node:test files that mount real dashboard components over the Playwright
 # library. They are kept out of `npm test`, which must stay runnable without
-# a browser runtime: the scheduled full profile runs it on such a runner.
+# a browser runtime; the `full` profile runs them through this gate, which
+# needs Chromium.
 #
 # The gate is MANDATORY when selected. A browser that cannot launch is a
 # failure naming the owner action, never a skip, and a test that skipped
