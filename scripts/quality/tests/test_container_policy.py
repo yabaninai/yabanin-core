@@ -172,16 +172,57 @@ class ComposeTests(PolicyFixture):
 
     def test_typed_yaml_scalars_cannot_establish_build_provenance(self):
         service = "services:\n  app:\n    image: sample:latest\n    build: "
+        values = ("0b10", "1_000", "123", "1.25", ".inf", "2e3", "2026-12-06", "true", "[src]", "null")
         for form in ("%s", "{context: %s}", "{dockerfile_inline: %s}"):
-            with self.subTest(form=form):
-                self.assertEqual(self.compose(service + form % '"0b10"'), [])
-            for value in ("0b10", "1_000", "123", "1.25", ".inf", "2e3", "2026-12-06", "true", "[src]", "null"):
+            for value in values:
                 with self.subTest(form=form, value=value), self.assertRaisesRegex(ValueError, "^expected build context or mapping$"):
                     self.compose(service + form % value)
-        self.assertEqual(self.compose(service + "{dockerfile_inline: 'FROM scratch'}"), [])
+        for form in ("%s", "{context: %s}"):
+            with self.subTest(form=form):
+                self.assertEqual(self.compose(service + form % '"0b10"'), [])
+        # A quoted inline Dockerfile is a usable declaration whose text is read as a Dockerfile.
+        with self.assertRaisesRegex(ValueError,
+                                    r"^services\.app\.build\.dockerfile_inline: line 1: invalid Dockerfile instruction$"):
+            self.compose(service + '{dockerfile_inline: "0b10"}')
+        self.assertEqual(self.compose(service + "{dockerfile_inline: 'FROM scratch'}"),
+                         [f"{self.root}/docker-compose.yml:services.app.build.dockerfile_inline: "
+                          "no non-root USER declared"])
         for build in ("{dockerfile_inline: 'FROM scratch', dockerfile: Dockerfile}", "{args: {N: 1}}"):
             with self.subTest(build=build), self.assertRaisesRegex(ValueError, "^expected build context or mapping$"):
                 self.compose(service + build)
+
+    def test_inline_dockerfile_takes_the_dockerfile_checks(self):
+        service = "services:\n  app:\n    image: sample:latest\n    build:\n      dockerfile_inline: |\n"
+        where = f"{self.root}/docker-compose.yml:services.app.build.dockerfile_inline"
+
+        def compose(inline):
+            return self.compose(service + "".join("        " + line + "\n" for line in inline))
+
+        self.assertEqual(compose(["FROM lib:1.2 AS builder", "USER 1001", "FROM scratch", "USER 1001",
+                                  "COPY --from=builder /a /b"]), [])
+        for inline, issue in ((["FROM lib:latest", "USER 1001"], f"{where}:1 image not pinned (lib:latest)"),
+                              (["FROM scratch", "COPY --from=helper:latest /a /b", "USER 1001"],
+                               f"{where}:2 image not pinned (helper:latest)"),
+                              (["FROM scratch", "USER 1001", "ENV API_KEY=abcdefghijklmnop"],
+                               f"{where}:3 ENV carries an inline secret-shaped value"),
+                              (["FROM scratch"], f"{where}: no non-root USER declared"),
+                              (["FROM scratch", "USER app", "USER root"], f"{where}: no non-root USER declared")):
+            with self.subTest(inline=inline):
+                self.assertEqual(compose(inline), [issue])
+
+    def test_inline_dockerfile_must_be_a_dockerfile_the_scanner_can_read(self):
+        service = "services:\n  app:\n    image: sample:latest\n    build: "
+        # A YAML double-quoted scalar carries the line breaks an inline Dockerfile is written with.
+        for inline, error in (('"ENV x=y"', "ENV before FROM"),
+                              ('"# empty"', "missing FROM instruction"),
+                              ('"FROM scratch\\nBAD xxx"', "line 2: invalid Dockerfile instruction"),
+                              ('"FROM scratch\\nRUN cat <<EOF"', "unsupported Dockerfile heredoc")):
+            with self.subTest(inline=inline), self.assertRaisesRegex(
+                    ValueError, "^services\\.app\\.build\\.dockerfile_inline: " + error + "$"):
+                self.compose(service + "{dockerfile_inline: " + inline + "}")
+        path = self.write("docker-compose.yml", service + '{dockerfile_inline: "# empty"}')
+        self.assertEqual(self.cli("--root", self.root),
+                         (2, "", f"scanner error: {path}: services.app.build.dockerfile_inline: missing FROM instruction\n"))
 
     def test_build_exception_requires_usable_declaration(self):
         template = ("services:\n  consumer: {image: local:latest}\n"
@@ -338,6 +379,26 @@ class PolicyCliTests(PolicyFixture):
         self.write("node_modules/foo/Dockerfile", "ignored")
         self.write("deploy/docker-compose.dev.yaml", "services: {app: {build: .}}")
         self.assertEqual(self.cli("--root", self.root), (0, PASS, ""))
+
+    def test_documented_root_venv_is_not_a_source_input(self):
+        self.write("Dockerfile", "FROM scratch\nUSER app")
+        venv = self.root / ".venv"
+        (venv / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+        # python -m venv links lib64 to lib where the platform has both.
+        (venv / "lib64").symlink_to("lib", target_is_directory=True)
+        (venv / "bin").mkdir()
+        (venv / "bin" / "python").symlink_to(sys.executable)
+        self.write(".venv/pyvenv.cfg", "home = /usr\n")
+        self.write(".venv/Dockerfile", "FROM lib:latest\nUSER root")
+        self.write(".venv/lib/python3.12/site-packages/docker-compose.yml", "services: {app: {image: lib:latest}}")
+        self.assertEqual(self.cli("--root", self.root), (0, PASS, ""))
+
+    def test_venv_exemption_is_the_documented_root_only(self):
+        self.write("Dockerfile", "FROM scratch\nUSER app")
+        nested = self.root / "tool" / ".venv"
+        (nested / "lib").mkdir(parents=True)
+        (nested / "lib64").symlink_to("lib", target_is_directory=True)
+        self.assertEqual(self.cli("--root", self.root), (2, "", f"scanner error: {self.root}: directory is a symlink: lib64\n"))
 
     def test_all_findings_and_file_local_exception(self):
         self.write("docker-compose.yml", "# policy-local-images: vendor\nservices: {app: {image: vendor:latest}}")

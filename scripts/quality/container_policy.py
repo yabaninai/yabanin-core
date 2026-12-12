@@ -227,17 +227,17 @@ def local_source(op, source, stages, index):
     return op != "FROM" and re.fullmatch(r"[0-9]+", source) and int(source) < index
 
 
-def check_dockerfile(path: Path):
+def dockerfile_issues(text, label):
+    """The Dockerfile checks for one Dockerfile's text, reported under label."""
     issues = []
-    path_label = relpath(path)
     stages = {"scratch": False}
     index = -1
     alias = None
     user = False
-    for n, op, args in instructions(path.read_text(encoding="utf-8-sig")):
+    for n, op, args in instructions(text):
         if index < 0 and op not in ("ARG", "FROM"):
             raise ValueError(f"{op} before FROM")
-        issues.extend(docker_line_issues(n, op, args, stages, index, path_label))
+        issues.extend(docker_line_issues(n, op, args, stages, index, label))
         if op == "FROM":
             image, alias = base_stage(args)
             user = stages.get(image.lower(), False)
@@ -249,8 +249,12 @@ def check_dockerfile(path: Path):
     if index < 0:
         raise ValueError("missing FROM instruction")
     if not user:
-        issues.append(f"{path_label}: no non-root USER declared")
+        issues.append(f"{label}: no non-root USER declared")
     return issues
+
+
+def check_dockerfile(path: Path):
+    return dockerfile_issues(path.read_text(encoding="utf-8-sig"), relpath(path))
 
 
 def docker_line_issues(n, op, args, stages, index, path):
@@ -385,6 +389,18 @@ def build_output(service):
     return None
 
 
+def inline_dockerfile_issues(service, name, where):
+    # Compose builds an inline Dockerfile like a file's: its pins, secrets and USER face the same checks.
+    build = service.get("build")
+    if not isinstance(build, dict) or "dockerfile_inline" not in build:
+        return []
+    label = f"{where}.build.dockerfile_inline"
+    try:
+        return dockerfile_issues(build["dockerfile_inline"], label)
+    except ValueError as exc:
+        raise ValueError(f"services.{name}.build.dockerfile_inline: {exc}") from exc
+
+
 def scalar_text(value):
     return value.text if isinstance(value, TypedScalar) else value
 
@@ -438,6 +454,7 @@ def check_compose(path: Path):
         image = service.get("image")
         if image and image not in local and unpinned(image):
             issues.append(f"{where}.image third-party image not pinned ({image})")
+        issues.extend(inline_dockerfile_issues(service, name, where))
         for key, value in environment_pairs(service.get("environment", {})):
             if secret_assignment(key, value):
                 issues.append(f"{where}.environment inline secret-shaped value")
@@ -458,7 +475,10 @@ def inputs(root):
     if any(p.is_symlink() for p in (root, *root.parents)):
         raise ValueError("scan root traverses a symlink")
     for directory, dirs, files in os.walk(root, onerror=walk_error):
-        dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+        # The README's Python environment lives at the scan root. It is an installed
+        # environment holding symlinked directories, never a source declaration.
+        skipped = ("node_modules", ".git", ".venv") if Path(directory) == root else ("node_modules", ".git")
+        dirs[:] = sorted(d for d in dirs if d not in skipped)
         for name in dirs:
             if Path(directory, name).is_symlink():
                 raise ValueError(f"directory is a symlink: {name}")
