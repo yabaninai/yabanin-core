@@ -32,6 +32,12 @@ const (
 )
 
 var (
+	errCMRegion = errors.New("private migration region mismatch")
+	errCMSchema = errors.New("private migration schema mismatch")
+	errCMOwner  = errors.New("private migration database owner or role identity mismatch")
+	errCMPeer   = errors.New("private migration peer identity mismatch")
+	errCMStale  = errors.New("fresh database already has a migration ledger")
+
 	cmPrivatePeerIDPattern   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	cmPrivateMarkerPattern   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	cmPrivatePasswordPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -150,12 +156,12 @@ func cmPrivateRandomName(t *testing.T) string {
 
 func cmPrivateCheckIdentity(ctx context.Context, conn *sql.Conn, database, marker, owner, wantRegion, wantSchema string) error {
 	var db, login, current, dbOwner, region, schema, app string
-	var serverAddr net.IP
+	var serverAddr string
 	var serverPort int
 	var version int
 	err := conn.QueryRowContext(ctx, `SELECT current_database(), session_user, current_user,
  pg_get_userbyid(d.datdba), current_setting('app.region', true), current_schema(),
- current_setting('application_name'), inet_server_addr(), inet_server_port(), current_setting('server_version_num')::int
+ current_setting('application_name'), host(inet_server_addr()), inet_server_port(), current_setting('server_version_num')::int
  FROM pg_database d WHERE d.datname=current_database()`).Scan(&db, &login, &current, &dbOwner, &region, &schema, &app, &serverAddr, &serverPort, &version)
 	if err != nil {
 		return err
@@ -174,21 +180,24 @@ func cmPrivateCheckIdentity(ctx context.Context, conn *sql.Conn, database, marke
 
 func cmCheckDatabaseIdentity(database, login, current, actualOwner, expectedDB, expectedOwner string) error {
 	if database != expectedDB || login != "postgres" || current != "postgres" || actualOwner != expectedOwner || expectedOwner != "postgres" {
-		return errors.New("private migration database owner or role identity mismatch")
+		return errCMOwner
 	}
 	return nil
 }
 
 func cmCheckRegionSchemaIdentity(region, schema, expectedRegion, expectedSchema string) error {
-	if region != "eu" || schema != "public" || expectedRegion != "eu" || expectedSchema != "public" {
-		return errors.New("private migration region or schema identity mismatch")
+	if region != "eu" || expectedRegion != "eu" {
+		return errCMRegion
+	}
+	if schema != "public" || expectedSchema != "public" {
+		return errCMSchema
 	}
 	return nil
 }
 
-func cmCheckPeerIdentity(app, marker string, address net.IP, port, version int) error {
-	if app != marker || address.String() != "127.0.0.1" || port != 5432 || version < 160000 || version >= 170000 {
-		return errors.New("private migration peer identity mismatch")
+func cmCheckPeerIdentity(app, marker, address string, port, version int) error {
+	if app != marker || address != "127.0.0.1" || port != 5432 || version < 160000 || version >= 170000 {
+		return errCMPeer
 	}
 	return nil
 }
@@ -207,7 +216,7 @@ func cmPrivateRequirePristine(ctx context.Context, observer *pgxpool.Pool, datab
 		return err
 	}
 	if exists {
-		return errors.New("fresh database already has a migration ledger")
+		return errCMStale
 	}
 	var owner string
 	if err := observer.QueryRow(ctx, `SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=$1`, database).Scan(&owner); err != nil {
@@ -362,7 +371,7 @@ func TestCMFreshPrivatePeerMigrationSession(t *testing.T) {
 	staleObserver := cmPrivatePool(t, ctx, staleDB, config.password, config.marker, "eu")
 	_, err = staleObserver.Exec(ctx, `CREATE TABLE public.schema_migrations (version bigint NOT NULL, dirty boolean NOT NULL)`)
 	require.NoError(t, err)
-	require.Error(t, cmPrivateRequirePristine(ctx, staleObserver, staleDB), "a pre-existing ledger must be refused before opening a migration driver")
+	require.ErrorIs(t, cmPrivateRequirePristine(ctx, staleObserver, staleDB), errCMStale)
 	staleObserver.Close()
 	wrongOwnerDB := cmPrivateRandomName(t)
 	ownerRole := "cm_owner_" + wrongOwnerDB[3:]
@@ -381,7 +390,7 @@ func TestCMFreshPrivatePeerMigrationSession(t *testing.T) {
 	wrongOwnerDBConn, err := wrongOwnerSQLDB.Conn(ctx)
 	require.NoError(t, err)
 	defer func() { _ = wrongOwnerDBConn.Close() }()
-	require.Error(t, cmPrivateCheckIdentity(ctx, wrongOwnerDBConn, wrongOwnerDB, config.marker, "postgres", "eu", "public"), "a database owned by an unexpected role must be refused before migration")
+	require.ErrorIs(t, cmPrivateCheckIdentity(ctx, wrongOwnerDBConn, wrongOwnerDB, config.marker, "postgres", "eu", "public"), errCMOwner)
 	require.NoError(t, wrongOwnerDBConn.Close())
 	wrongOwnerPool.Close()
 
@@ -398,16 +407,16 @@ func TestCMFreshPrivatePeerMigrationSession(t *testing.T) {
 	require.NoError(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, owner, "eu", "public"), "verify the fresh owner, region, schema, and backend before constructing the migration driver")
 	_, err = preflight.ExecContext(ctx, "SET search_path TO pg_catalog")
 	require.NoError(t, err)
-	require.Error(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, owner, "eu", "public"), "wrong schema must be refused before migration")
+	require.ErrorIs(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, owner, "eu", "public"), errCMSchema)
 	_, err = preflight.ExecContext(ctx, "SET search_path TO public")
 	require.NoError(t, err)
 	_, err = preflight.ExecContext(ctx, "SELECT set_config('app.region', 'us', false)")
 	require.NoError(t, err)
-	require.Error(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, owner, "eu", "public"), "wrong region must be refused before migration")
+	require.ErrorIs(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, owner, "eu", "public"), errCMRegion)
 	_, err = preflight.ExecContext(ctx, "SELECT set_config('app.region', 'eu', false)")
 	require.NoError(t, err)
-	require.Error(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, "wrong-marker", owner, "eu", "public"), "unexpected private job marker must be refused before migration")
-	require.Error(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, "other_owner", "eu", "public"), "wrong owner must be refused before migration")
+	require.ErrorIs(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, "wrong-marker", owner, "eu", "public"), errCMPeer)
+	require.ErrorIs(t, cmPrivateCheckIdentity(ctx, preflight, privateDB, config.marker, "other_owner", "eu", "public"), errCMOwner)
 	require.NoError(t, preflight.Close())
 	source, err := extractMigrationsToTemp()
 	require.NoError(t, err)
