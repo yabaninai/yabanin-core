@@ -1,6 +1,7 @@
 package trcli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	audit "github.com/reireirei/yabanin/pkg/costsim"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -79,45 +81,46 @@ func buildAuditBinary(t *testing.T) string {
 }
 
 // auditScenario enumerates the exact invocations these checks make against
-// the staged binary; auditCommand holds the matching literal argv for each.
+// the staged binary; auditCommands holds the matching argv for each.
 type auditScenario int
 
 const (
-	auditFixtureReport    auditScenario = iota // audit requests.jsonl -f json
-	auditMissingFile                           // audit does-not-exist.jsonl
-	auditEmptyStdin                            // audit -
-	auditBadCSV                                // audit bad.csv
-	auditSemanticRejected                      // audit requests.jsonl --cache-mode semantic
-	auditFileExact                             // audit requests.jsonl -f json --provider local-pricer --no-prompts
-	auditStdinExact                            // audit - -f json --provider local-pricer --no-prompts
+	auditFixtureReport auditScenario = iota
+	auditMissingFile
+	auditEmptyStdin
+	auditBadCSV
+	auditSemanticRejected
+	auditFileExact
+	auditStdinExact
+	auditNamelessExact
+	auditCSVExact
+	auditStdinOff
 )
 
-// auditCommand builds the command for a named scenario. Every argv below is
-// a compile-time literal: the executable is the fixed name of the binary
-// buildAuditBinary staged in dir, and the arguments enumerate - one visible
-// case each - the complete set of invocations these checks make. Nothing is
-// forwarded from callers.
+// auditCommands is the complete set of invocations, one compile-time literal
+// argv per scenario: the executable is the fixed name of the binary
+// buildAuditBinary stages in dir, and nothing is forwarded from callers.
+var auditCommands = map[auditScenario][]string{
+	auditFixtureReport:    {"audit", "requests.jsonl", "-f", "json"},
+	auditMissingFile:      {"audit", "does-not-exist.jsonl"},
+	auditEmptyStdin:       {"audit", "-"},
+	auditBadCSV:           {"audit", "bad.csv"},
+	auditSemanticRejected: {"audit", "requests.jsonl", "--cache-mode", "semantic"},
+	auditFileExact:        {"audit", "requests.jsonl", "-f", "json", "--provider", "local-pricer", "--no-prompts"},
+	auditStdinExact:       {"audit", "-", "-f", "json", "--provider", "local-pricer", "--no-prompts"},
+	auditNamelessExact:    {"audit", "requests", "-f", "json", "--provider", "local-pricer", "--no-prompts"},
+	auditCSVExact:         {"audit", "requests.csv", "-f", "json", "--provider", "local-pricer", "--no-prompts"},
+	auditStdinOff:         {"audit", "-", "-f", "json", "--provider", "local-pricer", "--no-prompts", "--cache-mode", "off"},
+}
+
+// auditCommand builds the command for a named scenario.
 func auditCommand(t *testing.T, dir string, scenario auditScenario) *exec.Cmd {
 	t.Helper()
-	var cmd *exec.Cmd
-	switch scenario {
-	case auditFixtureReport:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "requests.jsonl", "-f", "json")
-	case auditMissingFile:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "does-not-exist.jsonl")
-	case auditEmptyStdin:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "-")
-	case auditBadCSV:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "bad.csv")
-	case auditSemanticRejected:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "requests.jsonl", "--cache-mode", "semantic")
-	case auditFileExact:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "requests.jsonl", "-f", "json", "--provider", "local-pricer", "--no-prompts")
-	case auditStdinExact:
-		cmd = exec.CommandContext(t.Context(), auditTestBinaryName, "audit", "-", "-f", "json", "--provider", "local-pricer", "--no-prompts")
-	default:
+	argv, ok := auditCommands[scenario]
+	if !ok {
 		t.Fatalf("unhandled audit scenario %d", scenario)
 	}
+	cmd := exec.CommandContext(t.Context(), auditTestBinaryName, argv...)
 	cmd.Dir = dir
 	return cmd
 }
@@ -302,6 +305,154 @@ func mapKeys(m map[string]any) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// The same bytes through the real executable: a file name that declares the
+// format, a nameless file and stdin must render the same report, with the
+// hand-counted accounting and only the repeated row's own 12 + 7 tokens
+// avoided.
+func TestAuditBuiltBinary_SameBytesEveryTransport(t *testing.T) {
+	dir := buildAuditBinary(t)
+	for _, fx := range auditSniffFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "requests"+fx.ext), []byte(fx.input), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "requests"), []byte(fx.input), 0o600))
+
+			declaredScenario, declaredName := auditScenario(auditFileExact), "requests.jsonl"
+			if fx.ext == ".csv" {
+				declaredScenario, declaredName = auditCSVExact, "requests.csv"
+			}
+			var reports []map[string]any
+			for _, tc := range []struct {
+				scenario auditScenario
+				stdin    string
+				source   string
+			}{
+				{declaredScenario, "", declaredName},
+				{auditNamelessExact, "", "requests"},
+				{auditStdinExact, fx.input, "-"},
+			} {
+				out, stderr, err := runAuditScenario(t, dir, tc.scenario, tc.stdin, nil)
+				require.NoError(t, err, "%s: %s", tc.source, stderr)
+
+				// The typed Source names the input exactly as the operator
+				// typed it, checked before Source is dropped below.
+				var rep audit.AuditReport
+				require.NoError(t, json.Unmarshal([]byte(out), &rep), "report: %s", out)
+				require.Equal(t, tc.source, rep.Source)
+				assertAuditAccounting(t, tc.source, rep, fx)
+
+				got := decodeAuditJSON(t, out)
+				delete(got, "GeneratedAt")
+				reports = append(reports, got)
+			}
+			require.Equal(t, reports[0], reports[1], "nameless file")
+			require.Equal(t, reports[0], reports[2], "stdin")
+
+			offOut, stderr, err := runAuditScenario(t, dir, auditStdinOff, fx.input, nil)
+			require.NoError(t, err, "cache off: %s", stderr)
+			var off audit.AuditReport
+			require.NoError(t, json.Unmarshal([]byte(offOut), &off))
+			assertAuditCacheOff(t, "stdin cache off", off, fx.skipped)
+		})
+	}
+}
+
+func TestAuditBuiltBinary_RecordCapOnOpenPipe(t *testing.T) {
+	dir := buildAuditBinary(t)
+	for name, input := range map[string]string{
+		"JSONL":     `{"model":"gpt-4o"}` + "\n",
+		"CSV":       "model,tokens_in\ngpt-4o,10\n",
+		"brace CSV": "{annotation},model,tokens_in\n{literal},gpt-4o,10\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+			defer r.Close()
+			defer w.Close() // no EOF until after the child exits
+			_, err = w.WriteString(input)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, auditTestBinaryName, "audit", "-", "--max-records", "1", "-f", "json")
+			cmd.Dir, cmd.Stdin = dir, r
+			out, err := cmd.Output()
+			require.NoError(t, ctx.Err(), "waited for more input after one complete record")
+			require.NoError(t, err)
+			var rep audit.AuditReport
+			require.NoError(t, json.Unmarshal(out, &rep))
+			require.Equal(t, 1, rep.S5.Parsed)
+			require.Zero(t, rep.S5.Skipped)
+		})
+	}
+}
+
+func TestAuditBuiltBinary_AmbiguousHeaderControls(t *testing.T) {
+	dir := buildAuditBinary(t)
+	for name, tc := range map[string]struct {
+		input           string
+		parsed, skipped int
+	}{
+		"malformed JSONL":                    {"{annotation},model,notes\n{\"bad\":\n{\"model\":\"gpt-4o\"}\n", 1, 2},
+		"brace CSV":                          {"{annotation},model,notes\n{literal},gpt-4o,note\n", 1, 0},
+		"ambiguous empty object chooses CSV": {"model,notes\n{},note\n", 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, stderr, err := runAuditScenario(t, dir, auditStdinExact, tc.input, nil)
+			require.NoError(t, err, "%s", stderr)
+			var rep audit.AuditReport
+			require.NoError(t, json.Unmarshal([]byte(out), &rep))
+			require.Equal(t, tc.parsed, rep.S5.Parsed)
+			require.Equal(t, tc.skipped, rep.S5.Skipped)
+		})
+	}
+}
+
+// A rejected input exits nonzero with its message on stderr and nothing on
+// stdout: the executable must never render an empty report.
+func TestAuditBuiltBinary_InvalidInputRendersNoReport(t *testing.T) {
+	dir := buildAuditBinary(t)
+	for name, tc := range auditInvalidInputs {
+		t.Run(name, func(t *testing.T) {
+			stdout, stderr, err := runAuditScenario(t, dir, auditEmptyStdin, tc.stdin, nil)
+			require.Error(t, err, "invalid input must fail, not render a report")
+			assert.NotZero(t, execExitCode(err))
+			assert.Contains(t, stderr, tc.want)
+			assert.Empty(t, stdout, "a rejected input must render nothing on stdout")
+		})
+	}
+}
+
+// Equal-spend clusters must report the same largest cluster on every run of
+// the real executable; map order must not reach the finding or any section.
+func TestAuditBuiltBinary_LargestClusterFindingIsStable(t *testing.T) {
+	dir := buildAuditBinary(t)
+	var want map[string]any
+	for run := 0; run < 12; run++ {
+		out, stderr, err := runAuditScenario(t, dir, auditStdinExact, auditTieRows, nil)
+		require.NoError(t, err, "run %d: %s", run, stderr)
+
+		var rep audit.AuditReport
+		require.NoError(t, json.Unmarshal([]byte(out), &rep), "report: %s", out)
+		assert.Equal(t, 4, rep.S1.Requests, "run %d: requests", run)
+		assert.Equal(t, 4, rep.S1.UnpricedRequests, "run %d: every request unpriced", run)
+		assertLargestClusterFinding(t, rep)
+		assert.Equal(t, 6, rep.S3.TokensAvoided, "run %d: exact reuse avoids the repeated row's own 5 + 1", run)
+
+		got := decodeAuditJSON(t, out)
+		delete(got, "GeneratedAt")
+		if want == nil {
+			want = got
+		}
+		require.Equal(t, want, got, "run %d: equal-spend clusters must not follow map order", run)
+	}
+
+	offOut, stderr, err := runAuditScenario(t, dir, auditStdinOff, auditTieRows, nil)
+	require.NoError(t, err, "cache off: %s", stderr)
+	var off audit.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(offOut), &off))
+	assertAuditCacheOff(t, "cache off", off, 0)
+	assertLargestClusterFinding(t, off)
 }
 
 // execExitCode returns the process exit code, or -1 when the error is not an

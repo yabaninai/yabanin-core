@@ -1,5 +1,11 @@
 .PHONY: all lint-design docs-verify docs-lang docs-mdx lint-helm build gateway loggerd admin migrate unified audit-dist release-artifacts run-gateway run-loggerd run-admin run-mcp run-subscription-bridge dev-opencode opencode-remote-wire test test-short test-integration test-subscription-bridge lint analyze analyze-fast analyze-security analyze-tests install-analysis-tools security-tools-install security-db-update security-db-status security-start security-status security-stop security-scan security-runtime security-release quality-fast quality-static quality-security quality-security-code quality-security-runtime quality-security-release quality-tests quality-web quality-sdk quality-full quality-changed quality-go-complexity docker-build-all docker-up docker-down demo demo-down docker-clean migrate-up migrate-region tidy measure-savings train-classifier yb evaluate-routing evaluate-guards policies-reconcile policies-reconcile-apply spend-reconcile deploy release helm-install helm-upgrade helm-rollback profile backup licenses-report help clean bench bench-cache bench-cache-live pricing-refresh pricing-pack pricing-verify load-test-chat load-test-cache load-test-mixed helm-lint build-migrate licenses-image
 
+# Keep exported deploy input literal even when Make builds the environment for $(shell ...).
+REGION ?= sg
+ifneq ($(filter deploy helm-upgrade helm-install,$(MAKECMDGOALS)),)
+override REGION := $(value REGION)
+endif
+
 MODULE := github.com/reireirei/yabanin
 GO_SCOPE := python3 scripts/quality/go_scope.py
 
@@ -129,7 +135,7 @@ analyze-fast: install-analysis-tools ## Quick loop: format + vet + golangci-lint
 analyze-security: install-analysis-tools ## go mod verify + govulncheck
 	go mod verify
 	python3 scripts/security/local_security.py db-status --go-only
-	$(GO_SCOPE) python3 scripts/security/go_vulnerability_disposition.py --scanner "$(GOVULNCHECK_BIN)" --db "file://$(YABANIN_SECURITY_CACHE)/govuln"
+	$(GO_SCOPE) python3 scripts/security/go_vulnerability_scan.py --scanner "$(GOVULNCHECK_BIN)" --db "file://$(YABANIN_SECURITY_CACHE)/govuln"
 
 TRIVY_VERSION := 0.75.0
 GITLEAKS_VERSION := 8.30.1
@@ -228,7 +234,7 @@ quality-prune: ## Prune old artifacts/quality runs (helper not in public export)
 quality-fast quality-static quality-security quality-security-code quality-security-runtime quality-security-release quality-tests quality-web quality-sdk quality-full quality-eval quality-integration quality-self quality-self-selector quality-licenses quality-plan quality-go-complexity quality-ts-complexity: ## Quality gate profile via scripts/quality (see make quality-help)
 	@python3 scripts/quality/quality.py run $(patsubst quality-%,%,$@) --jobs "$(QUALITY_JOBS)"
 
-.PHONY: _quality-self _quality-self-selector _quality-fast _quality-static _quality-go-complexity _quality-ts-complexity _quality-security _quality-tests _quality-dashboard _quality-site _quality-design _quality-browser _quality-journey _quality-orgpresentation _quality-node-sdk _quality-python-sdk _quality-bridge _quality-routing _quality-guards _quality-integration _quality-docs _quality-go-sdk _quality-nested-go _quality-int-modules _quality-secrets _quality-commit-secrets _quality-history-secrets _quality-image-scan _quality-deps _quality-licenses _quality-policy _quality-package _quality-alerts _quality-dr _quality-package
+.PHONY: _quality-self _quality-self-selector _quality-fast _quality-static _quality-go-complexity _quality-ts-complexity _quality-security _quality-tests _quality-dashboard _quality-dashboard-browser _quality-site _quality-design _quality-browser _quality-journey _quality-orgpresentation _quality-node-sdk _quality-python-sdk _quality-bridge _quality-routing _quality-guards _quality-integration _quality-docs _quality-go-sdk _quality-nested-go _quality-int-modules _quality-secrets _quality-commit-secrets _quality-history-secrets _quality-image-scan _quality-deps _quality-licenses _quality-policy _quality-package _quality-alerts _quality-dr _quality-package
 _quality-self:
 	bash -n scripts/quality/run.sh scripts/quality/changed.sh scripts/ci/run-with-report.sh scripts/security/govulncheck-classify.sh
 	python3 scripts/quality/quality.py self-tests self
@@ -314,6 +320,16 @@ _quality-dashboard:
 	npm --prefix web/dashboard run build
 	node scripts/quality/rules-parity.mjs
 	bash scripts/quality/browser-build.sh stamp-dashboard
+
+# Dashboard component suites in real Chromium: the registered npm command
+# test:browser. Kept out of `npm test` (the unit list must run without a
+# browser runtime), so this gate is mandatory when selected — a browser that
+# cannot launch, or a self-skipped or todo test, fails it, never a silent
+# pass. Selected by the quality changed-run for every change under
+# web/dashboard/src, web/dashboard/test-fixtures and web/dashboard/package.json
+# (scripts/quality/quality.py classify), and by the full profile.
+_quality-dashboard-browser:
+	bash scripts/quality/dashboard-browser.sh
 
 _quality-site:
 	npm --prefix web/site run typecheck
@@ -552,19 +568,31 @@ bench-stand-down: ## OP-23: force-remove the bench compose project (not in publi
 
 REGISTRY      ?= ghcr.io
 IMAGE_REPO    ?= $(shell grep '^MODULE' go.mod | sed 's/MODULE := //')
-REGION        ?= sg
 NAMESPACE     ?= yabanin
 VERSION       ?= latest
+# Shipped regions as <region>=<home-region label>. Keep equal to the chart's
+# values-<region>.yaml overlays; scripts/helm_deploy_region_contract_test.py
+# checks that they agree.
+override SHIPPED_REGIONS := sg=SG eu=DE in=IN
+override SHIPPED_REGION_NAMES := $(foreach entry,$(SHIPPED_REGIONS),$(word 1,$(subst =, ,$(entry))))
+# GNU Make normalizes leading whitespace in CLI assignments before Makefile evaluation;
+# environment-provided whitespace remains literal and is rejected.
+override SHIPPED_REGION_MATCH = $(and $(filter 1,$(words x$(value REGION)x)),$(filter $(SHIPPED_REGION_NAMES),$(value REGION)))
+override HOME_REGION = $(patsubst $(REGION)=%,%,$(filter $(REGION)=%,$(SHIPPED_REGIONS)))
 
-deploy: helm-upgrade ## Deploy via Helm (usage: make deploy REGION=sg NAMESPACE=yabanin-staging VERSION=v0.1.0)
+deploy: helm-upgrade ## Deploy via Helm (usage: make deploy REGION=<sg|eu|in> NAMESPACE=yabanin-staging VERSION=v0.1.0)
 	@echo "=== Deployed ${VERSION} to ${REGION}/${NAMESPACE} ==="
 
+# The chart has one image block: the migrate init container, gateway, admin
+# and mcp all read image.tag. --set-string keeps the tag literal; plain --set
+# drops a key whose value parses as null, rendering an untagged image.
 helm-install: ## helm upgrade --install yabanin (VERSION required)
+	$(if $(SHIPPED_REGION_MATCH),,$(error unknown REGION '$(value REGION)'; shipped regions: $(SHIPPED_REGION_NAMES)))
 	@if [ -z "$(VERSION)" ]; then echo "error: VERSION is required (e.g. make helm-install VERSION=v0.1.0)"; exit 1; fi
 	helm upgrade --install yabanin deploy/helm/yabanin/ \
-		--set gateway.image.tag=$(VERSION) \
-		--set loggerd.image.tag=$(VERSION) \
-		--set admin.image.tag=$(VERSION) \
+		--set-string image.tag=$(VERSION) \
+		--set-string gateway.region=$(REGION) \
+		--set-string gateway.home_region=$(HOME_REGION) \
 		--namespace $(NAMESPACE) \
 		--create-namespace \
 		--wait
@@ -598,8 +626,18 @@ install-critical-tools:
 analyze-go-policy:
 	python3 scripts/quality/go_policy/policy.py --base "$(or $(QUALITY_BASE),HEAD)" --linter "$(GOLANGCI_BIN)" --output "artifacts/quality/go-policy-$$(date +%s%N)"
 
+CRITICAL_GO_SCOPE ?= changed
+export CRITICAL_GO_SCOPE
 analyze-critical-go:
-	python3 scripts/quality/go_policy/critical.py --base "$(or $(QUALITY_BASE),HEAD)" --gremlins "$(GREMLINS_BIN)" --output "artifacts/quality/critical-go-$$(date +%s%N)"
+	@case "$$CRITICAL_GO_SCOPE" in \
+		changed) \
+			if [ -z "$$QUALITY_BASE" ]; then \
+				echo 'analyze-critical-go requires QUALITY_BASE or CRITICAL_GO_SCOPE=full' >&2; exit 2; \
+			fi; set -- --base "$$QUALITY_BASE" ;; \
+		full) set -- --full ;; \
+		*) echo 'CRITICAL_GO_SCOPE must be changed or full' >&2; exit 2 ;; \
+	esac; \
+	python3 scripts/quality/go_policy/critical.py "$$@" --gremlins "$(GREMLINS_BIN)" --output "artifacts/quality/critical-go-$$(date +%s%N)"
 
 _quality-go-policy:
 	$(MAKE) analyze-go-policy

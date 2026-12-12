@@ -101,7 +101,7 @@ function ConsumersPanel({ org, from, to, currency }: { org: string; from: string
   const perms = usePermissions(org || undefined)
   const canAnalytics = perms.can('analytics.read')
   const canRequests = perms.can('requests.read')
-  const { board, loading, refreshStale, error, load } = useOverviewConsumers(org, from, to, org !== '' && canAnalytics)
+  const view = useOverviewConsumers(org, from, to, org !== '' && canAnalytics)
 
   if (!perms.loading && !canAnalytics) return null
 
@@ -114,7 +114,7 @@ function ConsumersPanel({ org, from, to, currency }: { org: string; from: string
       // field, no `team` field; muted buckets never invent a filter.
       render: r => {
         const label = r.name || t('overview.unattributed')
-        if (!r.drillable || !canRequests) return label
+        if (!r.drillable || !canRequests || !drillClause('agent', r.id)) return label
         return (
           <a
             href={explorerLink({ org, from, to, yql: drillClause('agent', r.id) ?? undefined })}
@@ -155,38 +155,30 @@ function ConsumersPanel({ org, from, to, currency }: { org: string; from: string
       </div>
       <p className="mb-3 text-xs text-[color:var(--astra-text-muted)]">{t('overview.consumersAbout')}</p>
 
-      {perms.loading ? (
-        <StateNotice state="loading" />
-      ) : org === '' ? (
-        <StateNotice state="empty" message={t('overview.consumersNeedOrg')} />
-      ) : error ? (
-        <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: () => void load() }} />
-      ) : loading ? (
-        <StateNotice state="loading" />
-      ) : !board || board.rows.length === 0 ? (
-        <StateNotice state="empty" message={t('overview.consumersEmpty')} />
-      ) : (
-        <>
-          {(refreshStale || board.failures > 0) && (
-            <StateNotice
-              state={refreshStale ? 'stale' : 'partial'}
-              message={refreshStale ? undefined : t('overview.consumersPartial')}
-            />
-          )}
-          <DataTable
-            columns={columns}
-            rows={board.rows}
-            getRowId={r => `${r.kind}:${r.id}`}
-            caption={t('overview.consumersTitle')}
-            page={1}
-            pageSize={board.rows.length}
-            onPageChange={() => {}}
-            pagination="external"
-            defaultSort={{ key: 'costUsd', dir: 'desc' }}
-          />
-        </>
-      )}
+      <ConsumersResults view={view} org={org} permissionsLoading={perms.loading} columns={columns} />
     </section>
+  )
+}
+
+function ConsumersResults({ view, org, permissionsLoading, columns }: {
+  view: ReturnType<typeof useOverviewConsumers>; org: string; permissionsLoading: boolean; columns: DataTableColumn<ConsumerRow>[]
+}) {
+  const { t } = useTranslation()
+  const { board, loading, refreshStale, error, load } = view
+  if (permissionsLoading) return <StateNotice state="loading" />
+  if (org === '') return <StateNotice state="empty" message={t('overview.consumersNeedOrg')} />
+  if (error) return <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: () => void load() }} />
+  if (loading) return <StateNotice state="loading" />
+  if (!board || board.rows.length === 0) return <StateNotice state="empty" message={t('overview.consumersEmpty')} />
+  return (
+    <>
+      {(refreshStale || board.failures > 0) && (
+        <StateNotice state={refreshStale ? 'stale' : 'partial'} message={refreshStale ? undefined : t('overview.consumersPartial')} />
+      )}
+      <DataTable columns={columns} rows={board.rows} getRowId={r => `${r.kind}:${r.id}`}
+        caption={t('overview.consumersTitle')} page={1} pageSize={board.rows.length} onPageChange={() => {}}
+        pagination="external" defaultSort={{ key: 'costUsd', dir: 'desc' }} />
+    </>
   )
 }
 
@@ -206,7 +198,7 @@ function ToolBucketsPanel({ rows, org, from, to, currency }: {
       header: t('overview.tool'),
       format: 'code',
       render: r => {
-        if (!canRequests) return r.tool
+        if (!canRequests || !drillClause('model', r.tool)) return r.tool
         return (
           <a
             href={explorerLink({ org, from, to, yql: drillClause('model', r.tool) ?? undefined })}

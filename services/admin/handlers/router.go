@@ -426,13 +426,16 @@ func (h *AdminHandlers) SetReservationsGate(mode string) {
 
 func (h *AdminHandlers) sessionAuthMiddleware() func(http.Handler) http.Handler {
 	return adminauth.ChiAuthMiddlewareRotatingWithRevocation(h.sessionSecret, h.previousSessionSecret, h.sessionGraceStarted, h.sessionGrace, time.Now, func(r *http.Request, session *adminauth.AdminSession) {
-		h.logger.Warn("admin session validated with previous signing secret", "user_id", session.UserID)
-		ctx := context.WithValue(r.Context(), adminauth.ContextKeyUserID{}, session.UserID)
-		ctx = context.WithValue(ctx, adminauth.ContextKeyEmail{}, session.Email)
-		ctx = context.WithValue(ctx, adminauth.ContextKeyIsRoot{}, session.IsRoot)
-		auditedRequest := r.WithContext(ctx)
-		h.recordAudit(ctx, auditedRequest, "admin_session_previous_secret", "session", "session validated with previous signing secret", nil, nil)
+		h.auditPreviousSessionSecret(r, session)
 	}, h.adminSessionsInvalidatedAt, h.sessionRevocations, h.adminSessionRevalidate)
+}
+
+func (h *AdminHandlers) auditPreviousSessionSecret(r *http.Request, session *adminauth.AdminSession) {
+	h.logger.Warn("admin session validated with previous signing secret", "user_id", session.UserID)
+	ctx := context.WithValue(r.Context(), adminauth.ContextKeyUserID{}, session.UserID)
+	ctx = context.WithValue(ctx, adminauth.ContextKeyEmail{}, session.Email)
+	ctx = context.WithValue(ctx, adminauth.ContextKeyIsRoot{}, session.IsRoot)
+	h.recordAuditWithReason(ctx, r.WithContext(ctx), "admin_session_previous_secret", "session", "session validated with previous signing secret", nil, nil, "")
 }
 
 // adminLimiter is the contract both rate limiter implementations satisfy:
@@ -667,6 +670,11 @@ func (h *AdminHandlers) SetRateLimitRedis(rdb adminauth.Scripter) {
 func (h *AdminHandlers) SetupRouter() http.Handler {
 	r := chi.NewRouter()
 
+	// Every answer of the payload-disclosure routes stays out of caches,
+	// the denials of the process middleware and the session, CSRF and
+	// permission gates included: it is marked before anything can answer.
+	r.Use(payloadDisclosureNoStore(r))
+
 	// Per-request timeout — applied globally (30s default; wire via config struct when available)
 	r.Use(httpmw.Timeout(30 * time.Second))
 
@@ -710,6 +718,7 @@ func (h *AdminHandlers) SetupRouter() http.Handler {
 	h.mountOrgCapsRoutes(protected)           // W-CAPS org caps: GET/PUT /api/orgs/{id}/caps (gates in the handlers)
 	h.mountRoutingViews(protected)            // Provider health + routing map (org gates in the handlers)
 	h.mountCurrenciesRoutes(protected)        // units spend + budgets + credits ledger + rates catalog (gates in the handlers)
+	h.mountDimensions(protected)              // dimensional meter registry + observations + scoped components (gates in the handlers)
 	h.mountOrgs(protected)                    // members (+ developers when the portal is on)
 	h.mountSCIMAdmin(protected)               // SCIM token issue/list/revoke (org:members.manage)
 	h.mountOrgCredentials(protected)          // W-BYOK-API org provider credentials (org gates in the mount)

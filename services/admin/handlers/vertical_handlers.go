@@ -25,16 +25,27 @@ func NewVerticalHandlers(store StoreInterface, logger LoggerAdapter) *VerticalHa
 	return &VerticalHandlers{store: store, logger: logger}
 }
 
+// routeOrgID reads the organization a mount bound: {orgID} on the published
+// routes, or the {id} spelling that predates them. The legacy flag lets
+// Enable keep the acknowledgement that {id} mounts have always received.
+func routeOrgID(r *http.Request) (string, bool) {
+	if orgID := chi.URLParam(r, "orgID"); orgID != "" {
+		return orgID, false
+	}
+	orgID := chi.URLParam(r, "id")
+	return orgID, orgID != ""
+}
+
 // List returns enabled verticals for an org.
 func (vh *VerticalHandlers) List(w http.ResponseWriter, r *http.Request) {
-	orgID := chi.URLParam(r, "id")
+	orgID, _ := routeOrgID(r)
 	if orgID == "" {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "org_id required"})
 		return
 	}
 
-	// In production this queries org_verticals table.
-	// For now return empty list (DB query wired via StoreInterface).
+	// No assignment is persisted for any vertical, so the enabled list is
+	// always empty.
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"org_id":    orgID,
@@ -42,9 +53,12 @@ func (vh *VerticalHandlers) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Enable enables a vertical for an org.
+// Enable answers an enable request for an org. Carbon answers with its
+// experimental status. Every other allowlisted name is refused on the
+// published route, which binds the org as {orgID}; a mount that binds it
+// as {id} predates that route and keeps its acknowledgement.
 func (vh *VerticalHandlers) Enable(w http.ResponseWriter, r *http.Request) {
-	orgID := chi.URLParam(r, "id")
+	orgID, legacy := routeOrgID(r)
 	vertical := chi.URLParam(r, "vertical")
 	if orgID == "" || vertical == "" {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "org_id and vertical required"})
@@ -69,14 +83,34 @@ func (vh *VerticalHandlers) Enable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// In production this INSERTs into org_verticals table.
-	w.Header().Set("Content-Type", "application/json")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"org_id":   orgID,
-		"vertical": vertical,
-		"enabled":  true,
-		"config":   body.Config,
-	})
+	// The carbon pack is a library preset with in-memory state and no
+	// persisted org assignment, so the response must not read as durable
+	// activation (docs/verticals/carbon.md).
+	if vertical == "carbon" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"org_id":    orgID,
+			"vertical":  vertical,
+			"status":    "experimental",
+			"enabled":   false,
+			"persisted": false,
+			"message":   "experimental preset: carbon estimates use in-memory factors and budgets; no organization assignment is persisted",
+			"config":    body.Config,
+		})
+		return
+	}
+
+	if legacy {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"org_id":   orgID,
+			"vertical": vertical,
+			"enabled":  true,
+			"config":   body.Config,
+		})
+		return
+	}
+	// Nothing stores an assignment for the other verticals, so answering
+	// enabled would report an activation that did not happen.
+	writeJSON(w, http.StatusBadRequest, apiError{Error: fmt.Sprintf("vertical %q is not available for activation", vertical)})
 }
 
 // Disable disables a vertical for an org.
@@ -111,7 +145,7 @@ func (vh *VerticalHandlers) ListMarketplace(w http.ResponseWriter, r *http.Reque
 			{
 				"id":          "carbon_brsr",
 				"name":        "Carbon Emissions Tracking",
-				"description": "BRSR/CSRD carbon-aware routing and budget enforcement.",
+				"description": "Carbon emission estimates and model-selection helpers from an in-memory library. Estimates only — not a verified emissions inventory and not a compliance capability.",
 				"region":      "GLOBAL",
 			},
 			{

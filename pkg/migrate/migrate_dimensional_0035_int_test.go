@@ -6,7 +6,7 @@ package migrate
 // (Docker/testcontainers, same gate as TestRun_UpDownUpCycle):
 //   - the up applies cleanly on a fresh install and creates the table with
 //     its FORCE RLS posture and closed-set CHECKs (the install runs through
-//     the later 0036 lineage migration and lands at the 0036 head),
+//     later dimensional migrations and lands at the 0038 head),
 //   - the down (to 0034) is the structural reverse: it removes the 0036
 //     lineage structure (binding column and lookup index) on the way and
 //     drops the table,
@@ -55,10 +55,10 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 	t.Cleanup(func() { waitPool.Close() })
 	waitForDBReady(t, ctx, waitPool)
 
-	// Fresh install: the full set including 0036 applies.
+	// Fresh install: the full set including 0038 applies.
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 36, up1.Version, "the fresh install must land at the 0036 head")
+	require.EqualValues(t, 38, up1.Version, "the fresh install must land at the 0038 head")
 	requireTableExists(t, connStr, "dimensional_components")
 
 	// Seed: one dimensional row and one monetary request_logs row (with an
@@ -86,11 +86,11 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 		 WHERE rl.request_id = 'req-cycle'`).Scan(&moneyRowAfterDown))
 	require.Equal(t, moneyRow, moneyRowAfterDown, "request_logs must survive the 0035 down unchanged")
 
-	// Re-upgrade to the 0036 head: the table is back (empty), the money row
+	// Re-upgrade to the 0038 head: the table is back (empty), the money row
 	// is still bit-for-bit identical — created_at/updated_at untouched.
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 36, up2.Version)
+	require.EqualValues(t, 38, up2.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 	var dimCount int64
 	require.NoError(t, p.QueryRow(ctx,

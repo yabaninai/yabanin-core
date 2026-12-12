@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded real fuzz and mutation gates for changed critical Go packages."""
+"""Bounded real fuzz and mutation gates for critical Go functions."""
 import argparse
 import json
 import os
@@ -70,27 +70,64 @@ def seed_functions(functions):
     return [fn for fn in marked if fn['seed']] if marked else list(functions)
 
 
+def seed_debt_report(profile, functions, tags):
+    """Report uncovered untouched baseline functions without changing verdict."""
+    if not functions:
+        return {'build_tags': tags, 'state': 'not_compiled_no_relevant_legacy_debt',
+                'status': 'not_applicable', 'failing_functions': [],
+                'unassessed_functions': [], 'applicable': False,
+                'usable_profile': False}
+    failures = results.seed_coverage_report(profile, functions)
+    unassessed = [fn for fn in failures if fn.get('profile_rows') == 0]
+    state = 'applicable_missing_profile_or_rows' if unassessed else 'assessed'
+    return {'build_tags': tags, 'state': state,
+            'status': 'unassessed_legacy_debt' if unassessed else 'non_blocking_legacy_debt',
+            'failing_functions': failures,
+            'unassessed_functions': [fn['function'] for fn in unassessed],
+            'applicable': bool(functions),
+            'usable_profile': bool(functions) and not unassessed}
+
+
+def unassessed_debt_profile(profile):
+    return (profile.get('state') == 'applicable_missing_profile_or_rows'
+            or not profile['usable_profile'])
+
+
+def seed_debt_status(profiles):
+    """Only complete usable fuzz evidence can establish a clean debt result."""
+    applicable = [profile for profile in profiles if profile.get('applicable', True)]
+    if not applicable:
+        return not_applicable_debt_status(profiles)
+    if any(unassessed_debt_profile(profile) for profile in applicable):
+        return 'unassessed_legacy_debt'
+    if any(profile['failing_functions'] for profile in applicable):
+        return 'non_blocking_legacy_debt'
+    if any(profile.get('state') == 'no_fuzz_targets' for profile in profiles):
+        return 'mixed_assessed_and_no_fuzz_targets'
+    return 'no_uncovered_legacy_debt'
+
+
+def not_applicable_debt_status(profiles):
+    if not profiles:
+        return 'unassessed_legacy_debt'
+    if not any(profile.get('state') for profile in profiles):
+        return 'not_applicable_no_fuzz_profile'
+    if all(profile.get('state') == 'not_compiled_no_relevant_legacy_debt'
+           for profile in profiles):
+        return 'not_applicable_no_legacy_debt'
+    return 'not_applicable_no_fuzz_targets'
+
+
 def fuzz(root, package, functions, tags, out, deadline, override=None,
-         max_fuzz_seconds=None):
-    names = fuzz_targets(root, package, tags, out, deadline)
+         max_fuzz_seconds=None, *, names=None):
+    if names is None:
+        names = fuzz_targets(root, package, tags, out, deadline)
     if not names:
         raise ValueError('No fuzz target in critical package: ' + package)
     profile = out / 'fuzz-seeds.cover'
     checked(go_args(tags) + ['-run=^(' + '|'.join(names) + ')$', '-coverprofile=' + str(profile),
                             './' + package], root, out / 'fuzz-seeds.log', deadline)
-    demand = seed_functions(functions)
-    try:
-        results.seed_coverage(profile, demand)
-    except ValueError as failure:
-        if override is None:
-            raise
-        record = preview2_seed_override_record(override, package, profile, demand,
-                                               str(failure))
-        source.write(out / 'fuzz-seed-override.json', record)
-        print('Critical Go seed-block override (Preview2, base ' + override['base'] + '): '
-              + package + ': ' + str(record['failing_functions']) + '/'
-              + str(record['seed_selected']) + ' seed-selected functions with '
-              + str(record['uncovered_blocks']) + ' uncovered blocks deferred to Preview3')
+    verify_seed_replay(profile, seed_functions(functions), package, out, override)
     executions = {}
     for index, name in enumerate(names):
         seconds = max(1, int((remaining(deadline) - 10) / (len(names) - index)))
@@ -131,6 +168,25 @@ def fuzz(root, package, functions, tags, out, deadline, override=None,
     return executions
 
 
+def verify_seed_replay(profile, demand, package, out, override):
+    failures = results.seed_coverage_report(profile, demand)
+    if not failures:
+        return
+    failure = results.seed_coverage_error(failures[0])
+    if override is None:
+        evidence = out / 'fuzz-seed-gaps.json'
+        source.write(evidence, {'package': package, 'seed_selected': len(demand),
+                                'failing_functions': len(failures), 'functions': failures})
+        raise ValueError(f'{failure}; {len(failures)}/{len(demand)} functions '
+                         f'failed seed coverage; evidence: {evidence}')
+    record = preview2_seed_override_record(override, package, failures, len(demand), failure)
+    source.write(out / 'fuzz-seed-override.json', record)
+    print('Critical Go seed-block override (Preview2, base ' + override['base'] + '): '
+          + package + ': ' + str(record['failing_functions']) + '/'
+          + str(record['seed_selected']) + ' seed-selected functions with '
+          + str(record['uncovered_blocks']) + ' uncovered blocks deferred to Preview3')
+
+
 def mutation(root, package, functions, tags, out, deadline, gremlins):
     report = out / 'mutations.json'
     argv = [gremlins, 'unleash', str(root / package), '--workers=1',
@@ -144,6 +200,8 @@ def mutation(root, package, functions, tags, out, deadline, gremlins):
 
 BUDGET_KINDS = ('unit', 'fuzz', 'mutation')
 APPROVED_BUDGET = {'unit': 420, 'fuzz': 420, 'mutation': 300}
+# Fuzz discovery draws this budget even when requested by the unit phase.
+FUZZ_REMAINDERS = {}
 
 
 def budget(config):
@@ -186,12 +244,11 @@ def seed_override_binding(base):
     return {'base': base, 'activations': []}
 
 
-def preview2_seed_override_record(override, package, profile, demand, failure):
+def preview2_seed_override_record(override, package, failing, selected, failure):
     """Machine-readable evidence for one relaxed seed-block check."""
-    failing = results.seed_coverage_report(profile, demand)
     record = {'override': 'preview2-seed-block', 'base': override['base'],
               'package': package, 'default_verdict': failure,
-              'seed_selected': len(demand), 'failing_functions': len(failing),
+              'seed_selected': selected, 'failing_functions': len(failing),
               'uncovered_blocks': sum(fn['uncovered_blocks'] for fn in failing),
               'functions': failing,
               'deferred': 'Preview3 acceptance redesign; this handling is temporary'}
@@ -246,58 +303,159 @@ def check_version(gremlins, config):
     return text.strip()
 
 
-def active_functions(root, package, functions, tags, out, deadline):
+def active_files(root, package, tags, out, deadline):
     listing = out / 'package.json'
-    checked(['go', 'list', '-json', *(['-tags=' + tags] if tags else []), './' + package],
+    checked(['go', 'list', '-e', '-json', *(['-tags=' + tags] if tags else []), './' + package],
             root, listing, deadline)
     data = json.loads(listing.read_text())
-    files = {str(Path(package) / name) for name in data.get('GoFiles', []) + data.get('CgoFiles', [])}
+    files = data.get('GoFiles', []) + data.get('CgoFiles', [])
+    error = data.get('Error', {}).get('Err')
+    if error and (files or not error.startswith('build constraints exclude all Go files in ')):
+        raise ValueError(f'Cannot list critical package {package} in build mode {tags!r}: {error}')
+    if data.get('DepsErrors'):
+        raise ValueError(f"Cannot list critical package {package}: {data['DepsErrors'][0]['Err']}")
+    return {str(Path(package) / name) for name in files}
+
+
+def active_functions(root, package, functions, tags, out, deadline):
+    files = active_files(root, package, tags, out, deadline)
     return [fn for fn in functions if fn['file'] in files]
 
 
 def run_package(root, package, functions, config, out, gremlins, override=None):
-    result = {}
+    FUZZ_REMAINDERS.pop(package, None)
+    debt = scope.LEGACY_DEBT.get(package, [])
+    debt_report = []
     qualified = package in set(config['mutation_qualified_packages'])
     seconds = budget(config)
+    result = {}
     for kind in ('unit', 'fuzz', 'mutation'):
-        deadline = time.monotonic() + seconds[kind]
-        if kind == 'unit':
-            # The unit phase resumes the remainder banked at the end of
-            # this package's own baseline verification; other packages'
-            # verification and execution cannot spend it.
-            deadline = conservative.resume_unit_deadline(package, seconds[kind])
-        covered = set()
-        for index, tags in enumerate(config['build_tags']):
-            target = out / kind / str(index)
-            target.mkdir(parents=True)
-            mode_deadline = time.monotonic() + remaining(deadline) / (len(config['build_tags']) - index)
-            selected = active_functions(root, package, functions, tags, target, mode_deadline)
-            covered.update(fn['file'] for fn in selected)
-            # Legacy doubles and wrappers assume the original positional
-            # shape; the extra argument travels only when an override is
-            # actually active.
-            if override is None:
-                result[kind + ':' + tags] = run_mode(kind, root, package, selected, tags,
-                                                     target, mode_deadline, gremlins,
-                                                     qualified)
-            else:
-                result[kind + ':' + tags] = run_mode(kind, root, package, selected, tags,
-                                                     target, mode_deadline, gremlins,
-                                                     qualified, override)
-        if {fn['file'] for fn in functions} - covered:
-            raise ValueError('Changed critical files are absent from all configured build modes')
+        kind_results, kind_debt = run_package_kind(
+            root, package, functions, config, out, gremlins, qualified,
+            seconds[kind], kind, override, debt)
+        result.update(kind_results)
+        debt_report.extend(kind_debt)
+    if debt:
+        status = seed_debt_status(debt_report)
+        failures = [profile for profile in debt_report
+                    if profile['state'] == 'assessed' and profile['failing_functions']]
+        unassessed = [profile['build_tags'] for profile in debt_report
+                      if profile['state'] == 'applicable_missing_profile_or_rows']
+        result['seed_debt'] = {'status': status, 'functions': debt,
+                               'failures': failures, 'modes': debt_report,
+                               'unassessed_modes': unassessed}
     return result
 
 
+def run_package_kind(root, package, functions, config, out, gremlins,
+                     qualified, seconds, kind, override, debt):
+    """Run one gate kind across build modes and collect legacy seed evidence."""
+    deadline = time.monotonic() + seconds
+    if kind == 'fuzz':
+        deadline = resume_fuzz_deadline(package, seconds)
+    output, debt_profiles, covered = {}, [], set()
+    for index, tags in enumerate(config['build_tags']):
+        target = out / kind / str(index)
+        target.mkdir(parents=True)
+        if kind == 'unit':
+            # Discovery may have paused and rebased the package deadline.
+            deadline = conservative.resume_unit_deadline(package, seconds)
+        mode_deadline = time.monotonic() + remaining(deadline) / (
+            len(config['build_tags']) - index)
+        selected = active_functions(root, package, functions, tags, target,
+                                    mode_deadline)
+        covered.update(fn['file'] for fn in selected)
+        output[kind + ':' + tags] = run_selected_mode(
+            kind, root, package, selected, tags, target, mode_deadline,
+            gremlins, qualified, override)
+        mode_debt = mode_debt_evidence(kind, target, debt, tags, package,
+                                       mode_deadline, root)
+        if mode_debt:
+            debt_profiles.append(mode_debt)
+    if {fn['file'] for fn in functions} - covered:
+        raise ValueError('Changed critical files are absent from all configured build modes')
+    return output, debt_profiles
+
+
+def run_selected_mode(kind, root, package, selected, tags, target, deadline,
+                      gremlins, qualified, override):
+    """Keep legacy call shape for strict mode and thread explicit overrides."""
+    args = (kind, root, package, selected, tags, target, deadline, gremlins,
+            qualified)
+    return run_mode(*args) if override is None else run_mode(*args, override)
+
+
+def report_mode_debt(target, profile, debt, tags, package):
+    """Report only legacy functions compiled in this fuzz build mode."""
+    data = json.loads((target / 'package.json').read_text())
+    names = data.get('GoFiles', []) + data.get('CgoFiles', [])
+    active = {str(Path(package) / name) for name in names}
+    return seed_debt_report(profile, [fn for fn in debt if fn['file'] in active], tags)
+
+
+def mode_debt_evidence(kind, target, debt, tags, package, deadline, root):
+    """Bind debt evidence to a usable per-mode seed profile or its absence."""
+    if kind != 'fuzz' or not debt:
+        return None
+    profile = target / 'fuzz-seeds.cover'
+    relevant = report_mode_debt(target, profile, debt, tags, package) if profile.exists() else None
+    if not relevant:
+        relevant = missing_mode_debt_evidence(target, debt, tags, package,
+                                              deadline, root, profile)
+    data = json.loads((target / 'package.json').read_text())
+    active = {str(Path(package) / name)
+              for name in data.get('GoFiles', []) + data.get('CgoFiles', [])}
+    relevant['compiled_functions'] = [fn for fn in debt if fn['file'] in active]
+    relevant['excluded_functions'] = [fn for fn in debt if fn['file'] not in active]
+    return relevant
+
+
+def missing_mode_debt_evidence(target, debt, tags, package, deadline,
+                               root, profile):
+    data = json.loads((target / 'package.json').read_text())
+    names = data.get('GoFiles', []) + data.get('CgoFiles', [])
+    active = {str(Path(package) / name) for name in names}
+    active_debt = [fn for fn in debt if fn['file'] in active]
+    if not active_debt:
+        return seed_debt_report(profile, [], tags)
+    if not fuzz_targets(root, package, tags, target, deadline):
+        return {'build_tags': tags, 'state': 'no_fuzz_targets',
+                'status': 'not_applicable', 'usable_profile': False,
+                'applicable': False, 'failing_functions': [],
+                'unassessed_functions': []}
+    return {'build_tags': tags, 'state': 'applicable_missing_profile_or_rows',
+            'status': 'unassessed_legacy_debt', 'usable_profile': False,
+            'applicable': bool(active_debt), 'failing_functions': [],
+            'unassessed_functions': [fn['name'] for fn in active_debt]}
+
+
 def unit_mode(root, package, tags, out, deadline):
-    # Compensating requirement where fuzz infrastructure does not exist: the
-    # package's own unit suite must pass. Never fabricated as fuzz coverage.
-    if fuzz_targets(root, package, tags, out, deadline):
+    # Where fuzz infrastructure is absent, the package's unit suite must pass.
+    names, deadline = discover_fuzz_for_unit(root, package, tags, out, deadline)
+    if names:
         return {'status': 'not_applicable',
                 'reason': 'skipped: fuzz-target package, fuzz kind owns execution (N/A)'}
     if not test_targets(root, package, tags, out, deadline):
         return {'status': 'not_applicable', 'reason': 'skipped: no unit tests in package (N/A)'}
     return unit_suite(root, package, tags, out, deadline)
+
+
+def discover_fuzz_for_unit(root, package, tags, out, deadline):
+    """Charge the fuzz listing to the fuzz budget, preserving this unit slice."""
+    unit_seconds = APPROVED_BUDGET['unit']
+    package_deadline = conservative.resume_unit_deadline(package, unit_seconds)
+    conservative.pause_unit_budget(package)
+    discovery = resume_fuzz_deadline(package, APPROVED_BUDGET['fuzz'])
+    try:
+        names = fuzz_targets(root, package, tags, out, discovery)
+    finally:
+        FUZZ_REMAINDERS[package] = max(0.0, discovery - time.monotonic())
+        resumed = conservative.resume_unit_deadline(package, unit_seconds)
+    return names, resumed - (package_deadline - deadline)
+
+
+def resume_fuzz_deadline(package, seconds):
+    return time.monotonic() + FUZZ_REMAINDERS.pop(package, seconds)
 
 
 def run_mode(kind, root, package, functions, tags, out, deadline, gremlins, qualified,
@@ -307,11 +465,10 @@ def run_mode(kind, root, package, functions, tags, out, deadline, gremlins, qual
     if kind == 'unit':
         return unit_mode(root, package, tags, out, deadline)
     if kind == 'fuzz':
-        if not fuzz_targets(root, package, tags, out, deadline):
+        names = fuzz_targets(root, package, tags, out, deadline)
+        if not names:
             return {'status': 'not_applicable', 'reason': 'skipped: no fuzz targets (N/A)'}
-        if override is None:
-            return fuzz(root, package, functions, tags, out, deadline)
-        return fuzz(root, package, functions, tags, out, deadline, override)
+        return fuzz(root, package, functions, tags, out, deadline, override, names=names)
     if not qualified:
         return {'status': 'not_applicable',
                 'reason': 'skipped: no gremlins-qualified unit mode (N/A)'}
@@ -327,24 +484,52 @@ def applicability_lines(report):
     return lines
 
 
-def run(args):
-    root, out = args.root.resolve(), args.output.resolve()
-    config = json.loads((HERE / 'critical.json').read_text())
-    validate_config(config)
-    base = source.git(root, 'rev-parse', '--verify', '--end-of-options', args.base + '^{commit}').decode().strip()
-    # Resolve the binding before any output directory is created: a
-    # mismatch fails before side effects, so a corrected retry with the
-    # same --output is not blocked by an orphaned directory.
-    override = seed_override_binding(base)
-    if out.exists():
-        raise ValueError('Use a fresh output directory; evidence must not be overwritten')
-    out.mkdir(parents=True)
-    before = source.snapshot(root)
+def resolve_run_scope(args, root):
+    if getattr(args, 'full', False):
+        if os.environ.get(SEED_OVERRIDE_ENV):
+            raise ValueError('Full critical audit does not allow the Preview2 seed-block override')
+        return None, None
+    if not args.base or not args.base.strip():
+        raise ValueError('Critical Go requires a nonempty --base or explicit --full')
+    base = source.git(root, 'rev-parse', '--verify', '--end-of-options',
+                      args.base + '^{commit}').decode().strip()
+    return base, seed_override_binding(base)
+
+
+def full_package_rows(root, package, paths, config, out):
+    seconds = budget(config)['unit']
+    deadline = conservative.resume_unit_deadline(package, seconds)
+    compiled = set()
+    for index, tags in enumerate(config['build_tags']):
+        target = out / str(index)
+        target.mkdir(parents=True)
+        compiled.update(active_files(root, package, tags, target, deadline))
+    rows = conservative.unit_rows(root, compiled.intersection(paths), HERE / 'units.go',
+                                  package=package, config=config)
+    conservative.pause_unit_budget(package)
+    return scope.function_rows({row['path']: row['units'] for row in rows})
+
+
+def full_targets(root, config, out):
+    scope.LEGACY_DEBT.clear()
+    conservative.reset_selection()
+    targets = {}
+    for index, package in enumerate(conservative.critical_packages(root, config['critical_paths'])):
+        paths = scope.package_files(root, package)
+        if not paths:
+            continue
+        functions = full_package_rows(root, package, paths, config, out / str(index))
+        if functions:
+            targets[package] = functions
+    return targets
+
+
+def select_audit_targets(root, base, config, out, report):
+    if base is None:
+        return full_targets(root, config, out / 'full-selection')
     mode = scope.selector_mode()
     targets = scope.targets(root, base, config)
-    report = {'base': base, 'source': before, 'config_sha256': source.digest(HERE / 'critical.json'),
-              'packages': {}, 'status': 'not_applicable' if not targets else 'running'}
-    if mode != scope.LEGACY:
+    if mode == scope.CONSERVATIVE:
         report['selector'] = {
             'mode': mode,
             'evidence': scope.selection_evidence(),
@@ -353,21 +538,57 @@ def run(args):
                 'where the package has fuzz targets; a selected critical function '
                 'in a fuzz-less package relies on the unit-suite gate'),
         }
+    for package, debt in scope.LEGACY_DEBT.items():
+        if debt:
+            status = 'pending' if package in targets else 'not_applicable'
+            report['packages'][package] = {'functions': targets.get(package, []), 'status': status,
+                                           'checks': {'seed_debt': {
+                                               'status': seed_debt_status([]), 'functions': debt,
+                                               'failures': [], 'unassessed_modes': config['build_tags']}}}
+    return targets
+
+
+def run_checks(root, targets, config, out, gremlins, report, override):
+    if not targets:
+        report['status'] = 'not_applicable'
+        return
+    for package, functions in targets.items():
+        report['packages'].setdefault(package, {'functions': functions, 'status': 'pending'})
+    source.write(out / 'report.json', report)
+    report['environment'] = source.environment(root, gremlins)
+    report['gremlins'] = check_version(gremlins, config)
+    execute_targets(root, targets, config, out, gremlins, report, override)
+    if source.environment(root, gremlins) != report['environment']:
+        raise ValueError('Tool environment changed during critical checks')
+    report['status'] = 'passed'
+    apply_seed_override_status(report, override)
+
+
+def print_report_notes(report):
+    for line in applicability_lines(report):
+        print('Critical Go applicability: ' + line)
+    if report.get('selector'):
+        print('Critical selector: ' + report['selector']['mode'])
+    if report.get('seed_block_override'):
+        print('Critical Go seed-block override active: temporary Preview2 handling; '
+              'Preview3 must land the acceptance redesign and remove this override')
+
+
+def run(args):
+    root, out = args.root.resolve(), args.output.resolve()
+    config = json.loads((HERE / 'critical.json').read_text())
+    validate_config(config)
+    base, override = resolve_run_scope(args, root)
+    if out.exists():
+        raise ValueError('Use a fresh output directory; evidence must not be overwritten')
+    out.mkdir(parents=True)
+    before = source.snapshot(root)
+    report = {'base': base, 'scope': 'full' if base is None else 'changed', 'source': before,
+              'config_sha256': source.digest(HERE / 'critical.json'), 'packages': {}, 'status': 'running'}
     source.write(out / 'report.json', report)
     try:
-        if targets:
-            report['environment'] = source.environment(root, args.gremlins)
-            report['gremlins'] = check_version(args.gremlins, config)
-            if override is None:
-                execute_targets(root, targets, config, out, args.gremlins, report)
-            else:
-                execute_targets(root, targets, config, out, args.gremlins, report,
-                                override)
-            if source.environment(root, args.gremlins) != report['environment']:
-                raise ValueError('Tool environment changed during critical checks')
-            apply_seed_override_status(report, override)
-            if report['status'] == 'running':
-                report['status'] = 'passed'
+        targets = select_audit_targets(root, base, config, out, report)
+        run_checks(root, targets, config, out, args.gremlins, report, override)
         if source.snapshot(root) != before:
             raise ValueError('Source changed while critical checks ran')
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -375,13 +596,7 @@ def run(args):
         raise
     finally:
         source.write(out / 'report.json', report)
-        for line in applicability_lines(report):
-            print('Critical Go applicability: ' + line)
-        if report.get('selector'):
-            print('Critical selector: ' + report['selector']['mode'])
-        if report.get('seed_block_override'):
-            print('Critical Go seed-block override active: temporary Preview2 handling; '
-                  'Preview3 must land the acceptance redesign and remove this override')
+        print_report_notes(report)
     print('Critical Go checks: ' + report['status'] + '; ' + str(out / 'report.json'))
     print('Report SHA256: ' + source.digest(out / 'report.json'))
     return 0
@@ -393,7 +608,8 @@ def execute_targets(root, targets, config, out, gremlins, report, override=None)
         source.copy_source(root, isolated)
         for index, (package, functions) in enumerate(targets.items()):
             target = out / str(index)
-            report['packages'][package] = {'functions': functions, 'status': 'running'}
+            entry = report['packages'].setdefault(package, {'functions': functions})
+            entry['status'] = 'running'
             source.write(out / 'report.json', report)
             try:
                 if override is None:
@@ -404,6 +620,9 @@ def execute_targets(root, targets, config, out, gremlins, report, override=None)
                                         gremlins, override)
                 report['packages'][package] = {'functions': functions, 'checks': value}
                 source.write(out / 'report.json', report)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                entry['status'] = 'failed'
+                raise
             finally:
                 corpus = isolated / package / 'testdata/fuzz'
                 if corpus.exists():
@@ -413,7 +632,9 @@ def execute_targets(root, targets, config, out, gremlins, report, override=None)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=HERE.parents[2])
-    parser.add_argument('--base', required=True)
+    audit = parser.add_mutually_exclusive_group(required=True)
+    audit.add_argument('--base', help='Compare against this Git commit')
+    audit.add_argument('--full', action='store_true', help='Audit all functions in configured build modes')
     parser.add_argument('--gremlins', required=True)
     parser.add_argument('--output', type=Path, required=True)
     try:

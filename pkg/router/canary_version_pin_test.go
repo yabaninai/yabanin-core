@@ -356,13 +356,20 @@ func TestSelectModelForSession_RollbackPromoteRaceNoSilentMix(t *testing.T) {
 	tr, loader, versions, pins, _ := pinTestRouter([]CanaryRollout{
 		{RolloutID: "r1", Name: "race", Version: 3, BaseModel: "base-model", CanaryModel: "canary-model", Percent: 50},
 	})
-	session := canarySessionFor(t, 50, true, "race-pin-")
+	session := canarySessionFor(t, 40, true, "race-pin-")
+	baseSession := canarySessionFor(t, 50, false, "race-base-")
+	base, baseDec, err := tr.SelectModelForSession(context.Background(), classifier.ClassMedium, "org-1", "", baseSession)
+	require.NoError(t, err)
+	requireNoSilentMix(t, base, baseDec, "base-model", "canary-model")
+	require.Equal(t, CanaryDecisionArmBase, baseDec.Arm)
+	require.Equal(t, CanaryPinNew, baseDec.Pin)
 
 	sel, dec, err := tr.SelectModelForSession(context.Background(), classifier.ClassMedium, "org-1", "", session)
 	require.NoError(t, err)
 	requireNoSilentMix(t, sel, dec, "base-model", "canary-model")
 	require.Equal(t, "canary-model", sel.Name)
 	require.Equal(t, 3, dec.Version)
+	require.Equal(t, 2, pins.Len())
 
 	// Rollback and promote race: the operator rolls back (v3 gone) while a
 	// promote activates v4 — observed in one order here, the reverse order
@@ -377,6 +384,7 @@ func TestSelectModelForSession_RollbackPromoteRaceNoSilentMix(t *testing.T) {
 
 	loader.rollouts = []CanaryRollout{{RolloutID: "r1", Name: "race", Version: 4, BaseModel: "base-model", CanaryModel: "canary-model-v2", Percent: 40}}
 	versions.version = 5
+	require.Equal(t, 1, pins.Len(), "publishing v4 does not recreate the released session pin")
 	sel, dec, err = tr.SelectModelForSession(context.Background(), classifier.ClassMedium, "org-1", "", session)
 	require.NoError(t, err)
 	requireNoSilentMix(t, sel, dec, "base-model", "canary-model-v2")
@@ -386,7 +394,15 @@ func TestSelectModelForSession_RollbackPromoteRaceNoSilentMix(t *testing.T) {
 	assert.Equal(t, CanaryPinNew, dec.Pin)
 	assert.Equal(t, 4, dec.Version)
 	assert.Equal(t, 40, dec.Percent, "the percent comes from the active v4 rollout, not the released v3 pin")
-	assert.Equal(t, 1, pins.Len(), "exactly the fresh pin is held now")
+	require.Equal(t, "canary-model-v2", sel.Name)
+	base, baseDec, err = tr.SelectModelForSession(context.Background(), classifier.ClassMedium, "org-1", "", baseSession)
+	require.NoError(t, err)
+	requireNoSilentMix(t, base, baseDec, "base-model", "canary-model-v2")
+	require.Equal(t, CanaryDecisionArmBase, baseDec.Arm)
+	require.Equal(t, CanaryPinHeld, baseDec.Pin)
+	require.Equal(t, 3, baseDec.PinnedVersion)
+	require.Equal(t, 4, baseDec.ActiveVersion)
+	assert.Equal(t, 2, pins.Len())
 }
 
 func TestSelectModelForSession_PinReboundOnRolloutSwitch(t *testing.T) {
@@ -566,7 +582,10 @@ func TestSelectModelForSession_ConcurrentRollbackPromote_NoSilentMix(t *testing.
 	}}
 	tr := NewTierRouter(models, nil) // nil rdb: the weighted pick takes the deterministic fallback (race-free)
 	pins := NewCanaryVersionPins(time.Hour, 10000)
-	tr.WithCanaryRollouts(NewCanaryRolloutCache(loader, versions, time.Hour, nil))
+	cache := NewCanaryRolloutCache(loader, versions, time.Hour, nil)
+	pins.now = func() time.Time { return time.Unix(1700000000, 0) }
+	cache.now = pins.now
+	tr.WithCanaryRollouts(cache)
 	tr.WithCanaryVersionPins(pins)
 
 	canarySess := canarySessionFor(t, 50, true, "storm-c-")
@@ -609,35 +628,44 @@ func TestSelectModelForSession_ConcurrentRollbackPromote_NoSilentMix(t *testing.
 		defer wg.Done()
 		for i := 0; i < iterations; i++ {
 			loader.set(nil)
-			versions.set(int64(10 + 2*i))
+			versions.set(int64(10 + 3*i))
 			loader.set(v2)
-			versions.set(int64(11 + 2*i))
+			versions.set(int64(11 + 3*i))
 			loader.set(v1)
-			versions.set(int64(12 + 2*i))
+			versions.set(int64(12 + 3*i))
 		}
 	}()
 
 	wg.Wait()
 	close(results)
 
-	seen := map[string]int{}
+	observations := 0
 	for o := range results {
 		requireNoSilentMix(t, o.sel, o.dec, "base-model", "canary-model")
-		seen[o.dec.Pin]++
-		if o.dec.Pin == CanaryPinReleased {
-			assert.NotEqual(t, "canary-model", o.sel.Name)
+		observations++
+		if !o.dec.Active() {
+			assert.Equal(t, "base-model", o.sel.Name)
 		}
 	}
-	assert.Positive(t, seen[CanaryPinNone]+seen[CanaryPinNew]+seen[CanaryPinHeld]+seen[CanaryPinExpired]+seen[CanaryPinRebound]+seen[CanaryPinReleased],
-		"the storm must have produced decisions")
-	assert.Equal(t, 2, pins.Len(), "both sessions match the rollout's base model: two pins")
+	require.Equal(t, resolvers*iterations*2, observations)
 
-	// Settled state: snapshot back on v1 — a fresh resolution is coherent.
+	// A session last resolved during rollback has no pin until it resolves again.
 	loader.set(v1)
-	versions.set(99)
-	sel, dec, err := tr.SelectModelForSession(context.Background(), classifier.ClassMedium, "org-1", "", canarySess)
-	require.NoError(t, err)
-	requireNoSilentMix(t, sel, dec, "base-model", "canary-model")
+	versions.set(10 + 3*iterations)
+	for _, want := range []struct{ session, arm, model string }{
+		{canarySess, CanaryDecisionArmCanary, "canary-model"},
+		{baseSess, CanaryDecisionArmBase, "base-model"},
+	} {
+		sel, dec, err := tr.SelectModelForSession(context.Background(), classifier.ClassMedium, "org-1", "", want.session)
+		require.NoError(t, err)
+		requireNoSilentMix(t, sel, dec, "base-model", "canary-model")
+		require.Equal(t, want.model, sel.Name)
+		require.Equal(t, want.arm, dec.Arm)
+		require.Equal(t, 1, dec.ActiveVersion)
+		require.Contains(t, []string{CanaryPinNew, CanaryPinHeld}, dec.Pin)
+		require.Contains(t, []int{1, 2}, dec.PinnedVersion)
+	}
+	assert.Equal(t, 2, pins.Len())
 }
 
 // --- decision rendering ----------------------------------------------------------

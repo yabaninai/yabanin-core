@@ -208,13 +208,22 @@ describe('drill-down YQL', () => {
     assert.equal(yql, 'model = "openai gpt-4" and created >= 2026-09-02T00:00:00Z and created < 2026-09-03T00:00:00Z')
   })
 
+  it('suppresses the entire row or point drill for an unrepresentable dimension', () => {
+    assert.equal(rowDrillYql(result, ['2026-09-02T00:00:00Z', 'PAY-1', `both ' and "`, 1], params), null)
+    const withRow = { ...result, rows: [['2026-09-03T00:00:00Z', 'PAY-1', `both ' and "`, 1]] }
+    assert.equal(pointDrillYql(withRow, `PAY-1 / both ' and " · cost_usd`, '2026-09-03T00:00:00Z', params, true), null)
+    assert.equal(rowDrillYql(result, ['2026-09-02T00:00:00Z', 'PAY-1', 'say "hi"', 1], params),
+      `label.issue = PAY-1 and model = 'say "hi"' and created >= 2026-09-02T00:00:00Z and created < 2026-09-03T00:00:00Z`)
+  })
+
   it('falls back to the whole applied period for non-time rows', () => {
     const yql = rowDrillYql(result, [null, 'PAY-2', 'gpt-x', 1], params)
     assert.match(yql, /created >= 2026-09-01T00:00:00Z and created < 2026-09-08T00:00:00Z/)
   })
 
   it('maps chart series keys through the result columns for point clicks', () => {
-    const yql = pointDrillYql(result, 'PAY-1 · cost_usd', '2026-09-03T00:00:00Z', params, true)
+    const withRows = { ...result, rows: [['2026-09-03T00:00:00Z', 'PAY-1', '', 1]] }
+    const yql = pointDrillYql(withRows, 'PAY-1 · cost_usd', '2026-09-03T00:00:00Z', params, true)
     assert.equal(yql, 'label.issue = PAY-1 and created >= 2026-09-03T00:00:00Z and created < 2026-09-04T00:00:00Z')
   })
 
@@ -227,14 +236,26 @@ describe('drill-down YQL', () => {
         { name: 'endpoint', type: 'string' },
         { name: 'cost_usd', type: 'number', unit: 'usd' },
       ],
+      rows: [['2026-09-03T00:00:00Z', 'team-a', 'ep-1', 1]],
     }
-    const yql = pointDrillYql(teamResult, 'team-a / ep-1 · cost_usd', 'team-a', params, false)
+    const yql = pointDrillYql(teamResult, 'team-a / ep-1 · cost_usd', 'team-a / ep-1', params, false)
     // team and endpoint have no request-side YQL field — time scope only.
     assert.equal(yql, 'created >= 2026-09-01T00:00:00Z and created < 2026-09-08T00:00:00Z')
   })
 
   it('expands month buckets by calendar month', () => {
-    const yql = pointDrillYql(result, 'cost_usd', '2026-09-15T00:00:00Z', { ...params, granularity: 'month' }, true)
+    const withRows = { ...result, rows: [['2026-09-15T00:00:00Z', '', '', 1]] }
+    const yql = pointDrillYql(withRows, 'cost_usd', '2026-09-15T00:00:00Z', { ...params, granularity: 'month' }, true)
     assert.match(yql, /created >= 2026-09-15T00:00:00Z and created < 2026-10-15T00:00:00Z/)
+  })
+
+  it('uses source tuples rather than splitting ambiguous chart labels', () => {
+    const t = '2026-09-03T00:00:00Z'
+    const one = { ...result, rows: [[t, 'PAY / 1', 'gpt', 1]] }
+    assert.equal(pointDrillYql(one, 'PAY / 1 / gpt · cost_usd', t, params, true),
+      'label.issue = "PAY / 1" and model = gpt and created >= 2026-09-03T00:00:00Z and created < 2026-09-04T00:00:00Z')
+    const collision = { ...one, rows: [...one.rows, [t, 'PAY', '1 / gpt', 2]] }
+    assert.equal(pointDrillYql(collision, 'PAY / 1 / gpt · cost_usd', t, params, true), null)
+    assert.equal(pointDrillYql(one, 'cmp:PAY / 1 / gpt · cost_usd', t, params, true), null)
   })
 })

@@ -36,6 +36,28 @@ including pytest and respx; the install command above supplies them.
 Use an isolated worktree and avoid concurrent heavy checks on the same Docker
 daemon or Go caches.
 
+The dashboard component suites run in the Playwright-managed Chromium
+(`npx --prefix web/dashboard playwright install chromium`): `npm --prefix
+web/dashboard run test:browser`, or `python3 scripts/quality/quality.py run
+dashboard-browser` for the gate with its evidence manifest. The changed-file
+selection runs them for every change under `web/dashboard/src`, for
+`web/dashboard/package.json`, for a suite fixture under
+`web/dashboard/test-fixtures`, and for the gate's runner, parser and tests;
+the `full` profile runs them on every scheduled run.
+They are separate from `npm test`, which must
+keep running without a browser; a browser that cannot launch, or a test that
+skipped itself or is marked todo, fails the gate instead of passing silently.
+The gate runs each spec registered in `test:browser` separately, pins the TAP
+reporter, and verifies its captured report (`scripts/quality/tap_report.py`): an
+explicit plan met by exactly its passing results, no failed, cancelled,
+skipped, todo or bailed-out point, and a summary that agrees with the results.
+A report that is missing, unreadable, truncated, mangled or of another
+reporter's shape fails the gate by name: a zero exit status is not evidence
+of a run on its own. Node's empty-file placeholder is rejected for each spec.
+Empty suites are rejected even beside passing tests. Every result must carry one
+diagnostic with exactly one test or suite type, and nested results need their own plan.
+The shape is node 22's (the CI pin).
+
 ## Select and execute
 
 Capture the task's original base before editing. Include it after committing,

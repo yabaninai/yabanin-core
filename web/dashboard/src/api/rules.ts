@@ -27,9 +27,20 @@ export async function updateRoutingRule(
   await postJSON(`/rules/${encodeURIComponent(id)}`, values, 'PUT', opts)
 }
 
-/** PUT /api/rules/{id}/enable — toggle a rule without touching its fields. */
-export async function setRoutingRuleEnabled(id: string, enabled: boolean, opts?: RequestOptions): Promise<void> {
-  await postJSON(`/rules/${encodeURIComponent(id)}/enable`, { enabled }, 'PUT', opts)
+/** PUT /api/rules/{id}/enable — toggle a rule without touching its fields.
+ *
+ * expectedEnabled asserts the state the caller saw: when that view is stale
+ * the server rejects with 409, carrying the rule's current state in the
+ * error body, instead of silently canceling a newer decision. Omitting it
+ * sends the unconditional request, as every earlier caller did. */
+export async function setRoutingRuleEnabled(
+  id: string,
+  enabled: boolean,
+  opts?: RequestOptions & { expectedEnabled?: boolean },
+): Promise<void> {
+  const body: Record<string, unknown> = { enabled }
+  if (opts?.expectedEnabled !== undefined) body.expected_enabled = opts.expectedEnabled
+  await postJSON(`/rules/${encodeURIComponent(id)}/enable`, body, 'PUT', opts)
 }
 
 /** DELETE /api/rules/{id}. */
@@ -40,8 +51,8 @@ export async function deleteRoutingRule(id: string, opts?: RequestOptions): Prom
 // ===== Server-side rules preview (POST /api/rules/preview) =====
 //
 // The server is the single arbiter: the candidate is compiled and evaluated
-// by the same evaluator.Snapshot the gateway uses. org scope is the session's
-// trusted scope header — it is deliberately NOT part of the request body.
+// by the same evaluator.Snapshot the gateway uses. The root-only handler
+// resolves scope from the authorized context or the requested scope header.
 
 export interface RulePreviewSample {
   model_requested?: string
@@ -86,6 +97,6 @@ export interface RulePreviewRequest {
 /** Evaluate a draft rule against sample requests. Errors are typed
  *  ApiErrors — the server answers 400 {reason: "invalid_match_expression"}
  *  for an expression that would never match, so the UI can say so honestly. */
-export async function previewRoutingRule(body: RulePreviewRequest, opts?: RequestOptions): Promise<RulePreviewResponse> {
-  return postJSON('/rules/preview', body, 'POST', opts)
+export async function previewRoutingRule(orgId: string, body: RulePreviewRequest, opts?: RequestOptions): Promise<RulePreviewResponse> {
+  return postJSON('/rules/preview', body, 'POST', { ...opts, headers: { ...opts?.headers, 'X-Yabanin-Org-Id': orgId } })
 }

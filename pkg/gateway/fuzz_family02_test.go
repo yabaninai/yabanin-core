@@ -82,7 +82,7 @@ package cli
 //	F02-19..23 BOOT         real-server lifecycle / authorized / negative /
 //	                        admin-surface / JWT boots live in
 //	                        fuzz_family02_boot_test.go
-//	                        (FuzzFamily02BootLifecycle); binding notes there.
+//	                        (fuzzFamily02BootLifecycle); binding notes there.
 //
 // Generated-input behavior (else branch of the dispatch): JWT space
 // (org × signer × mutation) and session space (op × principal × id) drive
@@ -521,9 +521,9 @@ func f02callExpect(t *testing.T, r chi.Router, method, path, body string, p prin
 	return rec
 }
 
-// --- fuzz target ------------------------------------------------------------------
+// --- fuzz seed set ----------------------------------------------------------------
 
-func FuzzFamily02AuthSessionKeys(f *testing.F) {
+func fuzzFamily02AuthSessionKeys(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 18; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -532,8 +532,12 @@ func FuzzFamily02AuthSessionKeys(f *testing.F) {
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
 	f.Add([]byte{0x40, 0x01, 0x00, 0x01, 0x03, 0x00})
 	f.Add([]byte{0x80, 0x00, 0x01, 0x02, 0x00, 0x01})
-	fixture := f02GenFixture(f)
+	// A crash input of an earlier fuzzing run, kept under testdata/fuzz
+	// before the seeds moved onto the shared target.
+	f.Add([]byte("00011"))
+	fixture := f02GenFixture(f.F)
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) == 1 && data[0] >= 1 && data[0] <= 18 {
 			fuzzF02Cases[int(data[0])](t)
 			return
@@ -1389,9 +1393,41 @@ func fuzzF0209(t *testing.T) {
 	f02ScenarioMintInsertTenant(t, db)
 	f02ScenarioMintInsertExpiry(t, db, body.Key, before, after)
 	f02ScenarioMintRateCounter(t, kv)
+	f02ScenarioMintParentCap(t)
 
 	// The secret must never reach the logs.
 	f02expectLogAbsent(t, "F02-09", &logs, "ybs_")
+}
+
+// f02ScenarioMintParentCap asserts AUTH-03: a parent key expiring before the
+// requested TTL caps the session expiry, in the response and in the stored
+// row. The parent outlives the mint, so nothing else may refuse it.
+func f02ScenarioMintParentCap(t *testing.T) {
+	t.Helper()
+	db := f02DB()
+	parentExpiry := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second)
+	gw := f02SessionGW(db, &memSessionKV{}, nil)
+
+	rec := httptest.NewRecorder()
+	gw.mintSessionKey(rec, mintReq(t, principal{APIKeyID: "parent-1", CanMintSessions: true, KeyExpiresAt: parentExpiry}, `{}`))
+	f02expectStatus(t, "F02-09", rec, http.StatusCreated)
+
+	var out f02MintBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("F02-09: capped body %s: %v", rec.Body.String(), err)
+	}
+	expires, err := time.Parse(time.RFC3339, out.ExpiresAt)
+	if err != nil || !expires.Equal(parentExpiry) {
+		t.Fatalf("F02-09: capped session expires %q, want the parent expiry %s",
+			out.ExpiresAt, parentExpiry.Format(time.RFC3339))
+	}
+	ins := db.f02Find("row", "INSERT INTO session_keys")
+	if len(ins) != 1 {
+		t.Fatalf("F02-09: capped INSERT statements %d", len(ins))
+	}
+	if stored, ok := ins[0].args[8].(time.Time); !ok || !stored.Equal(parentExpiry) {
+		t.Fatalf("F02-09: capped INSERT expires arg %+v, want %s", ins[0].args[8], parentExpiry.Format(time.RFC3339))
+	}
 }
 
 // F02-10 mint denials and validation failures (fail closed).

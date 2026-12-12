@@ -15,13 +15,14 @@ import (
 
 // A provider error carries no billable usage, even if its body contains a
 // usage field. A provider's explicit retry refusal must survive both routes.
-func FuzzNativeProviderError(f *testing.F) {
+func fuzzNativeProviderError(f *fuzzSeedRegistrar) {
 	for _, messages := range []bool{false, true} {
 		f.Add(messages, true, true, uint8(0), "busy", uint16(31))
 		f.Add(messages, false, true, uint8(1), "capacity", uint16(19))
 		f.Add(messages, false, false, uint8(2), "unavailable", uint16(7))
 	}
 	f.Fuzz(func(t *testing.T, messages, stream, noRetry bool, statusIndex uint8, detail string, tokens uint16) {
+		t.Helper()
 		if len(detail) > 512 {
 			detail = detail[:512]
 		}

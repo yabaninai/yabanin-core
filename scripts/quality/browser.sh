@@ -1,32 +1,27 @@
 #!/usr/bin/env bash
 # browser.sh — NEXT-06 trusted browser gate runner.
 #
-# The gate does NOT install browser dependencies (npm ci / npx playwright
-# install); those are installed separately by the owner. When the browser
-# runtime is absent, the gate SKIPs explicitly (exit 77) with a reason — it
-# never reports a silent pass, and it never falls back to a weaker check.
-#
-# Exit codes: 0 = all specs passed; 77 = skipped (browser runtime absent);
-# any other non-zero = one or more specs failed (the gate caught a regression).
+# Dependencies and browser runtime must be installed separately. This required
+# gate fails closed when they are absent.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-# 1) @playwright/test must be resolvable from the workspace node_modules.
-if ! node -e "require.resolve('@playwright/test')" >/dev/null 2>&1; then
-  echo "SKIP browser gate: @playwright/test is not installed (owner: npm ci at repo root). No silent pass."
-  exit 77
+# 1) Browser dependencies are owned by the dashboard npm project.
+if ! (cd web/dashboard && node -e "require.resolve('@playwright/test')") >/dev/null 2>&1; then
+  echo "FAIL browser gate: @playwright/test is not installed (npm ci --prefix web/dashboard)."
+  exit 1
 fi
 
 # 2) The chromium binary managed by Playwright must be present.
-if ! node -e '
+if ! (cd web/dashboard && node -e '
   const { chromium } = require("@playwright/test");
   const fs = require("fs");
   let p;
   try { p = chromium.executablePath(); } catch { process.exit(1); }
   process.exit(fs.existsSync(p) ? 0 : 1);
-' >/dev/null 2>&1; then
-  echo "SKIP browser gate: chromium browser binary is not installed (owner: npx playwright install chromium). No silent pass."
-  exit 77
+' ) >/dev/null 2>&1; then
+  echo "FAIL browser gate: chromium is not installed (web/dashboard: npm exec playwright install chromium)."
+  exit 1
 fi
 
 # Artifacts (traces/screenshots/report) go to the isolated run directory provided
@@ -34,4 +29,11 @@ fi
 out="${QUALITY_BROWSER_OUT:-artifacts/quality-browser}"
 mkdir -p "$out"
 
-QUALITY_BROWSER_OUT="$out" npx playwright test --config playwright.config.ts
+if preview_output=$(env -u RULE_PREVIEW_COMPONENT npm --prefix web/dashboard run test:rule-preview 2>&1); then
+  printf '%s\n' "$preview_output"
+else
+  result=$?
+  printf '%s\n' "$preview_output"
+  exit "$result"
+fi
+printf '%s\n' "$preview_output" | python3 scripts/quality/check_rule_preview_tap.py || exit 1

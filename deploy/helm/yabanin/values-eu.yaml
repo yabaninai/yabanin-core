@@ -9,10 +9,10 @@ service:
   type: ClusterIP
   port: 8082
 
-env:
-  YABANIN_REGION: eu
-  YABANIN_HOME_REGION: DE
-  YABANIN_KMS_PROVIDER: local
+gateway:
+  region: eu
+  home_region: DE
+  kms_provider: local
 resources:
   limits:
     cpu: 2

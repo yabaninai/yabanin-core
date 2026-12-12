@@ -13,7 +13,7 @@ is not wired into the CLI; starting an embedder does not enable it.
 
 ## Quickstart: a synthetic report
 
-Install the Go version from the root `go.mod` (currently 1.27.4). From the
+Install the Go version from the root `go.mod` (currently 1.27.5). From the
 repository root, build the **operator CLI**, which contains `audit`:
 
 ```bash
@@ -90,7 +90,31 @@ An invalid `--format` or `--cache-mode` is rejected, never silently defaulted.
 
 ## Input formats
 
-The ingest auto-detects the format, or you can rely on the sniffing:
+`yb audit` reads `.json`, `.jsonl` and `.ndjson` files as JSONL and `.csv`
+files as CSV, without sniffing. CLI `--format` selects the **report** format,
+not the input parser. Library callers can override the extension with a
+concrete `IngestOptions.Format` such as `csv` or `openai-jsonl`.
+
+For stdin (`-`) and files with no recognized extension, detection reads only
+as far as needed, up to 64 KiB. Those bytes are still available to the parser.
+Leading whitespace-only lines do not count as records or as a CSV header.
+
+- A CSV header naming `model` or `model_used` can start with `{` or contain a
+  quoted field spanning lines. Only the first 64 KiB are available to recognize
+  a quoted header; use a `.csv` extension to avoid this limit.
+- A single-line header can also be a stray line in a JSONL export. If the next
+  nonblank line starts with `{` followed by optional whitespace and `"`, it
+  selects JSONL, even if malformed; the header-like line counts as skipped.
+  Otherwise it selects CSV, without reading further rows for detection. A brace
+  alone, including `{}`, is ambiguous and selects CSV. Some JSONL and CSV
+  prefixes are indistinguishable: use a `.jsonl` or `.csv` file extension to
+  declare the intended parser instead of relying on detection.
+- Without a recognized header, a leading `{` on any of the first 64 nonblank
+  lines in the sniff window selects JSONL. This is a prefix signal, not JSON
+  validation: malformed nonblank lines count as skipped. Without that signal,
+  nonblank input is tried as CSV and must have a model column.
+
+The supported shapes:
 
 - **OpenAI-style JSONL** — one JSON object per line, in either the flat shape
   (`model`, `usage.prompt_tokens`, `usage.completion_tokens`, `messages`,
@@ -99,10 +123,13 @@ The ingest auto-detects the format, or you can rely on the sniffing:
 - **CSV** — header-driven; column names are matched to fields.
 - **This gateway's format** — the JSONL/CSV emitted by Yabanin's own logger.
 
-Malformed lines are counted and skipped; the command fails if no valid rows
-remain. A symlinked input is followed and reported as such in data quality. When token counts are absent they are estimated
-from text length at a fixed 4 chars/token, and the report discloses the share of
-rows whose counts were estimated.
+Malformed JSONL lines are counted and skipped. CSV rows with invalid integer
+fields are counted and skipped; invalid timestamp and temperature values are
+ignored, leaving those fields unset. Invalid CSV syntax (such as an unclosed
+quote) stops ingestion. The command fails if no valid rows remain. A symlinked
+input is followed and reported as such in data quality. When token counts are
+absent they are estimated from text length at a fixed 4 chars/token, and the
+report discloses the share of rows whose counts were estimated.
 
 ## The six sections
 
@@ -157,6 +184,10 @@ intended to remain stable. The `generated` timestamp changes between runs.
 Record the source revision and pricing fingerprint alongside any archived
 report so a later run can identify changes in code or pricing.
 
+Prompt clusters are ordered by spend, then request count, then prompt hash,
+so equal-spend clusters (every request unpriced) report the same largest
+cluster on every run.
+
 ## Insufficient sample
 
 The report carries a hard **insufficient sample** banner when the input has fewer
@@ -191,6 +222,7 @@ projections.
 | `unknown command "audit"` | Use the `yb` executable built from `cmd/yb`, not the `yabanin` server binary. |
 | Input file cannot be opened | Check the path and read permissions. The examples preserve the temporary path in `AUDIT_DIR`. |
 | No valid records | Correct the input shape; a file containing only invalid rows fails. |
+| `csv has no recognized model column` from a JSONL stream | Save the stream as `.jsonl` to bypass detection, or remove enough leading noise that a line starting with `{` appears within both detection bounds (64 nonblank lines and 64 KiB). |
 | Some skipped rows | Inspect Data quality before treating totals as coverage of your export. |
 | Unknown model price | Supply a supported model identifier where appropriate; never reinterpret missing price as zero. |
 | Semantic audit unavailable | Use `--cache-mode exact` or `off`. There is no CLI embedder setting in this preview. |

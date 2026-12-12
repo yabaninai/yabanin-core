@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	glua "github.com/yuin/gopher-lua"
+
 	"github.com/reireirei/yabanin/pkg/pipeline"
 )
 
@@ -263,22 +265,26 @@ func TestLuaConcatBombDocumentsTransientAllocation(t *testing.T) {
 // TestLuaEvalTimeoutHonorsCallerContext: a cancelled caller context aborts
 // immediately.
 func TestLuaEvalTimeoutHonorsCallerContext(t *testing.T) {
-	prog, err := New(WithEvalTimeout(10 * time.Second)).Compile(`while true do end return false`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e := New(WithEvalTimeout(10 * time.Second))
+	e.pool.New = func() any {
+		state := e.newState()
+		mathTable := state.GetGlobal("math").(*glua.LTable)
+		// Cancel during the VM call, before the next instruction is dispatched.
+		mathTable.RawSetString("cancel_for_test", state.NewFunction(func(*glua.LState) int {
+			cancel()
+			return 0
+		}))
+		return state
+	}
+	prog, err := e.Compile(`math.cancel_for_test(); return true`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-	start := time.Now()
 	_, err = prog.Evaluate(ctx, testEnv())
-	if err == nil || !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "caller context") {
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want caller-context abort, got: %v", err)
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("unbounded after cancel: %s", time.Since(start))
 	}
 }
 

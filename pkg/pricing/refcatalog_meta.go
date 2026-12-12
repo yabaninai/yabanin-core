@@ -42,6 +42,11 @@ func ServeCatalogFromPack(packJSON []byte) (*FilePricer, error) {
 	return serveCatalogFromPackAt(packJSON, time.Now().UTC())
 }
 
+// ServeCatalogFromPackAt serves a pack using the supplied projection time.
+func ServeCatalogFromPackAt(packJSON []byte, now time.Time) (*FilePricer, error) {
+	return serveCatalogFromPackAt(packJSON, now)
+}
+
 func serveCatalogFromPackAt(packJSON []byte, now time.Time) (*FilePricer, error) {
 	_, cat, err := LoadRefPack(packJSON)
 	if err != nil {

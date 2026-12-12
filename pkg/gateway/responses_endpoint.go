@@ -60,9 +60,6 @@ func unsupportedHeader(names []string) string {
 		return joined
 	}
 	cut := limit - len(suffix)
-	if cut < 0 {
-		return suffix
-	}
 	return joined[:cut] + suffix
 }
 
@@ -89,8 +86,8 @@ func (gw *gateway) wantResponsesNative(r *http.Request, body []byte) bool {
 	if json.Unmarshal(body, &probe) != nil || probe.Model == "" {
 		return false
 	}
-	// RT-06: probe resolution runs under the request context; a registry
-	// outage degrades to the adapted path, where admission surfaces 503.
+	// Probe resolution runs under the request context; a registry outage
+	// degrades to the adapted path, where admission surfaces 503.
 	info, resErr := gw.resolveModelInfo(r.Context(), probe.Model)
 	if resErr != nil {
 		return false

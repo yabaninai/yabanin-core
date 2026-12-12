@@ -25,7 +25,7 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		Model string `json:"model"`
 	}
 	if json.Unmarshal(body, &probe) == nil {
-		// RT-06: probe resolution runs under the request context. A registry
+		// Probe resolution runs under the request context. A registry
 		// outage degrades to the adapted path, where admission re-resolves
 		// the candidate and surfaces 503 — the probe never fabricates data.
 		if info, resErr := gw.resolveModelInfo(r.Context(), probe.Model); resErr == nil && info.Provider == "anthropic" {
@@ -35,11 +35,7 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	chatBody, meta, ferr := apiformat.AnthropicToChat(body)
 	if ferr != nil {
-		status := ferr.Status
-		if status == 0 {
-			status = http.StatusBadRequest
-		}
-		writeAnthropicFormat(w, status, ferr)
+		writeAnthropicFormat(w, ferr.Status, ferr)
 		return
 	}
 	if len(meta.Dropped) > 0 {
@@ -56,29 +52,23 @@ func (gw *gateway) messages(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAnthropicFormat(w http.ResponseWriter, status int, ferr *apiformat.FormatError) {
-	raw, err := json.Marshal(map[string]any{
+	// A fresh acyclic map of built-in strings cannot fail to marshal.
+	raw, _ := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"message": ferr.Message,
 			"type":    ferr.Type,
 			"code":    ferr.Code,
 		},
 	})
-	if err != nil {
-		writeAnthropicStatus(w, http.StatusInternalServerError, "failed to encode error")
-		return
-	}
 	body, hdr := apiformat.ToAnthropicError(status, raw)
 	writeAnthropicBody(w, status, hdr, body)
 }
 
 func writeAnthropicStatus(w http.ResponseWriter, status int, message string) {
-	raw, err := json.Marshal(map[string]any{
+	// A fresh acyclic map of built-in strings cannot fail to marshal.
+	raw, _ := json.Marshal(map[string]any{
 		"error": map[string]string{"message": message, "type": "invalid_request_error"},
 	})
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
 	body, hdr := apiformat.ToAnthropicError(status, raw)
 	writeAnthropicBody(w, status, hdr, body)
 }

@@ -56,6 +56,16 @@ class FindingControls(unittest.TestCase):
 
 
 class UnitIdentityControls(unittest.TestCase):
+    def test_empty_body_marker_excludes_nonempty_and_assembly_functions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'lib.go').write_text('package p\n'
+                                         'func Empty() { /* no-op */ }\n'
+                                         'func NotEmpty() { return }\n'
+                                         'func Assembly()\n')
+            rows = policy.unit_maps(root, ['lib.go'], HERE / 'units.go')['lib.go']
+            self.assertEqual([row['name'] for row in rows if row.get('empty_body')], ['Empty'])
+
     def test_ast_identity_preserves_literal_bytes_and_ignores_format(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

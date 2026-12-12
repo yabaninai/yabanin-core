@@ -67,7 +67,7 @@ export function ToolCallsPage() {
       header: t('toolCalls.colTool'),
       type: 'text',
       mono: true,
-      render: r => (
+      render: r => drillClause('tool', r.tool_name) ? (
         <a
           href={drillLink('tool', r.tool_name)}
           title={t('analytics.drillHint')}
@@ -75,7 +75,7 @@ export function ToolCallsPage() {
         >
           {r.tool_name}
         </a>
-      ),
+      ) : r.tool_name,
     },
     { key: 'calls', header: t('toolCalls.colCalls'), type: 'number', unit: 'count', align: 'right', render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{r.calls.toLocaleString()}</span> },
     { key: 'share', header: t('toolCalls.colShare'), type: 'number', unit: '%', align: 'right', render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{r.share.toFixed(1)}%</span> },
@@ -88,7 +88,7 @@ export function ToolCallsPage() {
       header: t('toolCalls.colModel'),
       type: 'text',
       mono: true,
-      render: r => r.model
+      render: r => r.model && drillClause('model', r.model)
         ? (
           <a
             href={drillLink('model', r.model)}
@@ -98,7 +98,7 @@ export function ToolCallsPage() {
             {r.model}
           </a>
         )
-        : '—',
+        : r.model || '—',
     },
     { key: 'calls', header: t('toolCalls.colCalls'), type: 'number', unit: 'count', align: 'right', render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{r.calls.toLocaleString()}</span> },
   ]
@@ -121,8 +121,7 @@ export function ToolCallsPage() {
         </label>
       </form>
 
-      {!org.trim() && !loaded && <StateNotice state="not-loaded" message={t('toolCalls.notLoaded')} />}
-      {loaded && failed && <StateNotice state="error" message={t('toolCalls.loadFailed')} />}
+      <ToolCallsStatus org={org} loaded={loaded} failed={failed} />
       {loaded && !failed && report && (
         <>
           <MetricStrip aria-label={t('toolCalls.title')} metrics={metrics} />
@@ -164,4 +163,12 @@ export function ToolCallsPage() {
       )}
     </div>
   )
+}
+
+function ToolCallsStatus({ org, loaded, failed }: { org: string; loaded: boolean; failed: boolean }) {
+  const { t } = useTranslation()
+  return <>
+    {!org.trim() && !loaded && <StateNotice state="not-loaded" message={t('toolCalls.notLoaded')} />}
+    {loaded && failed && <StateNotice state="error" message={t('toolCalls.loadFailed')} />}
+  </>
 }

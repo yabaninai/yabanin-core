@@ -111,19 +111,22 @@ func tcpReachable(addr string, timeout time.Duration) bool {
 	return true
 }
 
-func buildPreflightChecks(p struct {
-	tool   func(bin string, args ...string) (string, bool, bool)
-	tcp    func(addr string, d time.Duration) bool
-	stat   func(path string) (os.FileInfo, error)
-	getenv func(string) string
-}) []preflightCheck {
+type appendPreflightCheck func(string, checkSeverity, probe, string)
+
+func buildPreflightChecks(p preflightProbes) []preflightCheck {
 	var checks []preflightCheck
 	add := func(name string, sev checkSeverity, pr probe, fix string) {
 		st, d := pr()
 		checks = append(checks, preflightCheck{Name: name, Severity: sev, Status: st, Detail: d, Fix: fix})
 	}
+	addToolchainChecks(add, p)
+	addDockerCheck(add, p)
+	addOptionalToolChecks(add, p)
+	addStandChecks(add, p)
+	return checks
+}
 
-	// --- Required: core toolchain for the quality gates. ---
+func addToolchainChecks(add appendPreflightCheck, p preflightProbes) {
 	add("go toolchain", severityRequired, func() (string, string) {
 		v, found, ran := p.tool("go", "version")
 		if !found {
@@ -165,7 +168,9 @@ func buildPreflightChecks(p struct {
 		}
 		return "ok", v
 	}, "install Python >= 3.9 yourself")
+}
 
+func addDockerCheck(add appendPreflightCheck, p preflightProbes) {
 	add("docker daemon", severityRequired, func() (string, string) {
 		v, found, ran := p.tool("docker", "version", "--format", "{{.Server.Version}}")
 		if !found {
@@ -181,8 +186,9 @@ func buildPreflightChecks(p struct {
 		}
 		return "ok", "daemon " + v
 	}, "start Docker Desktop / the daemon")
+}
 
-	// --- Advisory: optional profiles. ---
+func addOptionalToolChecks(add appendPreflightCheck, p preflightProbes) {
 	add("golangci-lint (analysis tools)", severityAdvisory, func() (string, string) {
 		v, found, ran := p.tool("golangci-lint", "version")
 		if !found || !ran {
@@ -212,8 +218,10 @@ func buildPreflightChecks(p struct {
 			return "warn", "no browser cache at " + cache + " (browser gate will exit 77/skip)"
 		}
 		return "ok", cache
-	}, "npx playwright install chromium")
+	}, "npm --prefix web/dashboard exec playwright install chromium")
+}
 
+func addStandChecks(add appendPreflightCheck, p preflightProbes) {
 	add("llama.cpp local model (:8081)", severityAdvisory, func() (string, string) {
 		if p.tcp("127.0.0.1:8081", 2*time.Second) {
 			return "ok", "reachable"
@@ -252,7 +260,6 @@ func buildPreflightChecks(p struct {
 			return "warn", env + " not set — provider models not seeded"
 		}, "make opencode-remote-wire (YABANIN_GATEWAY_API_KEY)")
 	}
-	return checks
 }
 
 // preflightProbes bundles the environment surface (same shape the tests
@@ -271,12 +278,7 @@ func defaultProbes() preflightProbes {
 // runPreflight is the testable core: writes the report, returns an error
 // when any required check failed.
 func runPreflight(p preflightProbes, asJSON bool, w io.Writer) error {
-	checks := buildPreflightChecks(struct {
-		tool   func(bin string, args ...string) (string, bool, bool)
-		tcp    func(addr string, d time.Duration) bool
-		stat   func(path string) (os.FileInfo, error)
-		getenv func(string) string
-	}{p.tool, p.tcp, p.stat, p.getenv})
+	checks := buildPreflightChecks(p)
 
 	failed := 0
 	for _, c := range checks {
@@ -385,7 +387,7 @@ func bootstrapSteps() []bootstrapStep {
 		{"site deps", "npm --prefix web/site ci"},
 		{"node sdk deps", "npm --prefix sdks/node ci"},
 		{"subscription-bridge deps", "npm --prefix services/subscription-bridge ci"},
-		{"playwright chromium", "npx playwright install chromium"},
+		{"playwright chromium", "npm --prefix web/dashboard exec playwright install chromium"},
 		{"analysis tools (golangci-lint -> GOBIN)", "make install-analysis-tools"},
 	}
 }

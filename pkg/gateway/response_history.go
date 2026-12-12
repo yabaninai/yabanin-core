@@ -123,14 +123,13 @@ func newResponseHistoryEnvelope(model string, content, reasoning strings.Builder
 }
 
 // marshal renders the envelope as the wire/storage JSON; nil → "".
+// The value closes over int/string/bool and []responseHistoryToolCall
+// (int/string) with no custom marshaler, so an error is not constructible.
 func (e *responseHistoryEnvelope) marshal() string {
 	if e == nil {
 		return ""
 	}
-	data, err := json.Marshal(e)
-	if err != nil {
-		return ""
-	}
+	data, _ := json.Marshal(e)
 	return string(data)
 }
 

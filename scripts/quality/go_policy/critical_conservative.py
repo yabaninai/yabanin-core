@@ -29,6 +29,7 @@ symbols the base suite never executed are vacuous, and consumers with no
 resolvable base counterpart stay bound instead of silently disappearing.
 """
 from collections import Counter, defaultdict
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -38,6 +39,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 import critical_results
@@ -66,6 +68,12 @@ EVIDENCE = {'packages': {}}
 # widening extends earlier selections instead of dropping them.
 RUNS = {}
 
+# Per-selection memo of resolved test-target bindings, keyed by object
+# identity of (current, previous, unit, state vars). An entry keeps those
+# objects alive, so an identity is never reused under a live entry, and an
+# immutable Side snapshot never changes what a unit reaches.
+TARGET_BINDINGS = {}
+
 
 def reset_selection():
     """Clear per-run state before a new selection pass."""
@@ -73,6 +81,7 @@ def reset_selection():
     RUNS.clear()
     DEADLINES.clear()
     UNIT_REMAINDERS.clear()
+    TARGET_BINDINGS.clear()
 
 
 def unit_rows(root, paths, helper, modes=None, package=None, config=None):
@@ -415,6 +424,15 @@ class Selection:
             self.lost_baseline.append((name, consumers))
 
 
+def scan_sides(root, baseline, package, helper, build_tags, config):
+    current = Side(unit_rows(root, go_files(root, package), helper, build_tags,
+                             package=package, config=config), root)
+    previous = Side(unit_rows(baseline, archived_files(baseline, package),
+                              helper, build_tags, package=package,
+                              config=config), baseline)
+    return current, previous
+
+
 def changed_functions(root, baseline, package, helper, changes, build_tags=None,
                       config=None):
     """Conservative counterpart of critical_scope.changed_functions.
@@ -425,16 +443,13 @@ def changed_functions(root, baseline, package, helper, changes, build_tags=None,
     """
     under = {p for p in changes if p == package or p.startswith(package + '/')}
     changed_files = {p for p in under if str(Path(p).parent) == package}
-    current = Side(unit_rows(root, go_files(root, package), helper, build_tags,
-                             package=package, config=config), root)
-    previous = Side(unit_rows(baseline, archived_files(baseline, package),
-                              helper, build_tags, package=package,
-                              config=config), baseline)
+    current, previous = scan_sides(root, baseline, package, helper, build_tags, config)
     selection = Selection(package)
     RUNS[package] = (selection, current, previous)
     guard_targets(previous, current, build_tags, package, selection)
     apply_testdata_changes(under, selection)
     production_changes(previous, current, changed_files, selection)
+    guard_production_modes(previous, current, build_tags, selection)
     test_changes(previous, current, changed_files, selection)
     return selection_result(selection, current, package)
 
@@ -532,6 +547,21 @@ def collect_targets(units, targets):
                 targets[prefix].add(name)
 
 
+def active_identities(side, index):
+    return Counter(method_identity(row) for row in side.functions()
+                   if applies(side, row['file'], index))
+
+
+def guard_production_modes(previous, current, build_tags, selection):
+    """A surviving relocation must not remove production coverage in any mode."""
+    for index, mode in enumerate(build_tags or []):
+        lost = active_identities(previous, index) - active_identities(current, index)
+        for row in selection.rows.values():
+            if method_identity(row) in lost and not applies(current, row['file'], index):
+                raise ValueError(f'Critical function excluded from build mode {mode!r}: '
+                                 f"{row['file']}:{reason_label(row)} (was compiled at base)")
+
+
 def apply_testdata_changes(changed_files, selection):
     for path in sorted(changed_files):
         parts = Path(path).parts
@@ -546,28 +576,28 @@ def apply_testdata_changes(changed_files, selection):
 
 def production_changes(previous, current, changed_files, selection):
     """Changed, new and removed production declarations."""
-    match_functions(previous, current, selection)
     file_changes(previous, current, changed_files, selection)
+    match_functions(previous, current, selection)
     removed_symbols(previous, current, selection)
 
 
-def match_functions(previous, current, selection):
-    """Identity-first changed-function matching.
+def function_binding(side, row):
+    path = row['file']
+    metadata = side.files[path]
+    return (path, row['name'], row['hash'], metadata.get('directives', ''),
+            tuple(metadata.get('matched', [])))
 
-    A surviving (name, body-hash) pair is an unchanged function wherever it
-    now lives. A surviving name over a different declaration is a changed
-    function even when its body matches another baseline body, so a
-    same-signature body swap selects both sides. An unseen name over a
-    known body is a rename or move across files.
-    """
+
+def match_functions(previous, current, selection):
+    """Only a same-file declaration with equivalent build eligibility is unchanged."""
     baseline = previous.functions()
-    by_identity = Counter((row['name'], row['hash']) for row in baseline)
+    by_identity = Counter(function_binding(previous, row) for row in baseline)
     bodies = defaultdict(list)
     for row in baseline:
         bodies[row['hash']].append(row['name'])
     names_before = {row['name'] for row in baseline}
     for row in current.functions():
-        if spend(by_identity, (row['name'], row['hash'])):
+        if spend(by_identity, function_binding(current, row)):
             continue
         if row['name'] in names_before:
             selection.add(row, 'changed function: ' + row['name'])
@@ -1312,6 +1342,58 @@ def bind_target(unit, reason, current, state_vars, selection, previous=None,
     their consumers, so a steady body cannot keep its selection while
     silently dropping the coverage it used to carry.
     """
+    verdict, rows = target_binding(unit, current, previous, state_vars)
+    if verdict == 'global state':
+        selection.widen(reason + ' references global state')
+    elif verdict == 'indirect dispatch':
+        # Widening alone is not coverage: the indirect dispatch still
+        # owes the bodies its baseline spelling reached, so queue them
+        # for real verification before this widen returns.
+        selection.widen(reason + ' references indirect dispatch')
+        if rows:
+            selection.note_lost_baseline(unit['name'], rows)
+    else:
+        if verdict == 'unresolved':
+            # Widening is not coverage: obligated bindings still queue
+            # their known consumers so verify_lost_baseline proves that
+            # coverage.
+            selection.widen(reason + ' reaches unresolved production dispatch')
+        if rows:
+            for row in rows:
+                selection.add(row, reason)
+            if obligate:
+                selection.note_lost_baseline(unit['name'], rows)
+        else:
+            selection.widen(reason + ' has no bindable production consumer')
+
+
+def target_binding(unit, current, previous, state_vars):
+    """resolve_target_binding for one unit, resolved once per selection.
+
+    A changed helper rebinds every caller test, and that caller may be a
+    changed target of its own, so one unit is bound many times over. Its
+    verdict and rows depend on the snapshots only — never on the caller's
+    reason or obligation flag — so later bindings reuse the first result.
+    """
+    key = (id(current), id(previous), id(unit), id(state_vars))
+    bound = TARGET_BINDINGS.get(key)
+    if bound is None:
+        # The entry keeps its four keyed objects alive, so none of their
+        # identities can be reused while the entry exists.
+        bound = TARGET_BINDINGS[key] = (
+            current, previous, unit, state_vars,
+            resolve_target_binding(unit, current, previous, state_vars))
+    verdict, rows = bound[4]
+    # A fresh list: the selection keeps the rows it is handed.
+    return verdict, list(rows)
+
+
+def resolve_target_binding(unit, current, previous, state_vars):
+    """Verdict and production rows of one test unit, without selecting.
+
+    Returns ('global state', ()), ('indirect dispatch', obligated rows),
+    or 'unresolved'/'resolved' with the unit's consumer rows.
+    """
     refs, floors, selrefs = target_closure(unit, current)
     if previous is not None:
         other_refs, other_floors, other_selrefs = declaration_refs(refs, previous)
@@ -1323,31 +1405,14 @@ def bind_target(unit, reason, current, state_vars, selection, previous=None,
         resolve_production(refs, floors, sides), sides)
     spellings = {parse_key(ref)[1] for ref in refs | effect | raw}
     if state_vars & spellings:
-        selection.widen(reason + ' references global state')
-        return
+        return 'global state', ()
     names = {row['name'] for row in current.functions()}
     if selrefs & names:
-        selection.widen(reason + ' references indirect dispatch')
-        # Widening alone is not coverage: the indirect dispatch still
-        # owes the bodies its baseline spelling reached, so queue them
-        # for real verification before this widen returns.
         dynamic = resolve_production(selrefs & names, selrefs & names, sides)
         obligated = current_consumers(effect | dynamic, current)
-        if obligated:
-            selection.note_lost_baseline(unit['name'], obligated)
-        return
-    if unresolved:
-        # Widening is not coverage: obligated bindings still queue their
-        # known consumers so verify_lost_baseline proves that coverage.
-        selection.widen(reason + ' reaches unresolved production dispatch')
-    consumers = current_consumers(effect, current)
-    if not consumers:
-        selection.widen(reason + ' has no bindable production consumer')
-        return
-    for row in consumers:
-        selection.add(row, reason)
-    if obligate:
-        selection.note_lost_baseline(unit['name'], consumers)
+        return 'indirect dispatch', tuple(obligated)
+    consumers = tuple(current_consumers(effect, current))
+    return ('unresolved' if unresolved else 'resolved'), consumers
 
 
 def closure_index(side):
@@ -1692,7 +1757,7 @@ def module_name(go_mod):
     return match.group(1) if match else None
 
 
-REPORT_KEYS = ('name', 'recv', 'start', 'end', 'hash', 'kind')
+REPORT_KEYS = ('name', 'recv', 'start', 'end', 'hash', 'kind', 'empty_body')
 
 
 def selection_result(selection, current, package):
@@ -1762,7 +1827,8 @@ def verify_package_baseline(root, base, config, package, selection, side,
     current blocks are witnessed in it; the base archive always runs, so
     vacuous collisions and counterpart spans are classified from base
     evidence, never from the tree under test. Every coverage run draws
-    down the package's one shared unit deadline, never a fresh budget.
+    down the package's one shared unit deadline, never a fresh budget;
+    without a probe the two full runs are in flight together under it.
     A clean verification consumes the queue — the re-baseline stays in
     evidence — while a loss keeps the failed queue for diagnosis.
     """
@@ -1776,12 +1842,15 @@ def verify_package_baseline(root, base, config, package, selection, side,
         base_root = Path(workspace) / 'base'
         base_root.mkdir()
         source.archive(root, base, base_root)
-        covered_base = [covered_functions(base_root, package, mode, 'base tree',
-                                          config)
-                        for mode in modes]
-    probe, covered_now = bounded_current_side(
-        probe, root, package, config, selection, covered_base, previous,
-        side, modes)
+        if probe is None:
+            covered_base, covered_now = full_coverage_sides(
+                base_root, root, package, modes, config)
+        else:
+            covered_base = base_coverage(base_root, package, modes, config)
+    if probe is not None:
+        probe, covered_now = bounded_current_side(
+            probe, root, package, config, selection, covered_base, previous,
+            side, modes)
     rebaselined, unit_lost, block_lost = [], [], []
     for name, consumers in sorted(selection.lost_baseline,
                                   key=lambda record:
@@ -1805,6 +1874,40 @@ def verify_package_baseline(root, base, config, package, selection, side,
             evidence['baseline_independent_coverage'] = probe['modes']
 
 
+def base_coverage(base_root, package, modes, config):
+    """Full base-tree coverage profiles, one per build mode."""
+    return [covered_functions(base_root, package, mode, 'base tree', config)
+            for mode in modes]
+
+
+def current_coverage(root, package, modes, config):
+    """Full current-tree coverage profiles, one per build mode."""
+    return [covered_functions(root, package, mode, config=config)
+            for mode in modes]
+
+
+def full_coverage_sides(base_root, root, package, modes, config):
+    """Base and current full profiles of one package, run at the same time.
+
+    Neither complete run reads the other's result, so they share the
+    package's one unit deadline instead of consuming it twice over. Each
+    keeps its own process group and its kill at the deadline, exactly as a
+    lone run would. The base result is awaited first, so when both trees
+    fail the base tree is still the one reported.
+    """
+    started = threading.Event()
+
+    def base():
+        started.set()
+        return base_coverage(base_root, package, modes, config)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(base)
+        started.wait()  # the base run has begun before the current one starts
+        second = pool.submit(current_coverage, root, package, modes, config)
+        return first.result(), second.result()
+
+
 def bounded_current_side(probe, root, package, config, selection,
                          covered_base, previous, side, modes):
     """Current-side profiles: focused rows when witnessed, full runs else.
@@ -1819,8 +1922,7 @@ def bounded_current_side(probe, root, package, config, selection,
             probe, selection, covered_base, previous, side, modes):
         probe = None
     if probe is None:
-        return None, [covered_functions(root, package, mode, config=config)
-                      for mode in modes]
+        return None, current_coverage(root, package, modes, config)
     return probe, [probe['rows'].get(mode, []) for mode in modes]
 
 

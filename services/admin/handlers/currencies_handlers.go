@@ -43,7 +43,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -183,14 +185,20 @@ func decodeRatesPackBody(w http.ResponseWriter, r *http.Request) (*ratesPackBody
 // 30 days ending now (UTC).
 func (h *AdminHandlers) UnitsSpend() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if !h.requireStore(w, r) {
 			return
 		}
-		orgID := r.URL.Query().Get("org_id")
+		query, queryErr := url.ParseQuery(r.URL.RawQuery)
+		orgID := query.Get("org_id")
 		if !h.requireOrgRead(w, r, orgID, adminstore.PermAnalyticsRead) {
 			return
 		}
-		from, to, err := parseSpendWindow(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+		if queryErr != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "malformed query string"})
+			return
+		}
+		from, to, err := parseSpendWindow(query.Get("from"), query.Get("to"))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
 			return
@@ -213,29 +221,139 @@ func (h *AdminHandlers) UnitsSpend() http.HandlerFunc {
 	}
 }
 
+// maxSpendWindowSpan bounds the units-spend window: a year plus the leap
+// day; anything wider is a bulk export, not a status read.
+const maxSpendWindowSpan = 366 * 24 * time.Hour
+
 // parseSpendWindow resolves the optional from/to RFC3339 query values to the
-// measured window: default to=now, from=to-30d (UTC).
+// measured window: an omitted bound is now-30d (from) or now (to), in UTC.
+// Fails closed on an end in the future or a span above 366 days, both
+// compared on the exact instants.
 func parseSpendWindow(fromRaw, toRaw string) (time.Time, time.Time, error) {
-	to := time.Now().UTC()
-	from := to.Add(-30 * 24 * time.Hour)
+	now := time.Now().UTC()
+	to := windowBound{at: now}
+	from := windowBound{at: now.Add(-30 * 24 * time.Hour)}
 	if toRaw != "" {
-		parsed, err := time.Parse(time.RFC3339, toRaw)
+		parsed, err := parseWindowBound("to", toRaw)
 		if err != nil {
-			return from, to, fmt.Errorf("to must be an RFC3339 timestamp")
+			return time.Time{}, time.Time{}, err
 		}
-		to = parsed.UTC()
+		to = parsed
 	}
 	if fromRaw != "" {
-		parsed, err := time.Parse(time.RFC3339, fromRaw)
+		parsed, err := parseWindowBound("from", fromRaw)
 		if err != nil {
-			return from, to, fmt.Errorf("from must be an RFC3339 timestamp")
+			return time.Time{}, time.Time{}, err
 		}
-		from = parsed.UTC()
+		from = parsed
 	}
-	if from.After(to) {
-		return from, to, fmt.Errorf("from must not be after to")
+	switch {
+	case from.after(to):
+		return time.Time{}, time.Time{}, fmt.Errorf("from must not be after to")
+	case to.after(windowBound{at: now}):
+		return time.Time{}, time.Time{}, fmt.Errorf("to must not be in the future")
+	case exceedsSpan(from, to, maxSpendWindowSpan):
+		return time.Time{}, time.Time{}, fmt.Errorf("window span must not exceed 366 days")
 	}
-	return from, to, nil
+	return from.storeBound(), to.storeBound(), nil
+}
+
+// windowBound is one RFC3339 bound at full precision. RFC3339 admits any
+// number of fractional digits but time.Time stops at the nanosecond, so the
+// digits past the ninth stay in tail ("" when zero): they still decide the
+// ordering and the span limit.
+type windowBound struct {
+	at   time.Time
+	tail string
+}
+
+// parseWindowBound parses one RFC3339 window bound to UTC, keeping the
+// fractional digits time.Parse drops past the nanosecond.
+func parseWindowBound(name, raw string) (windowBound, error) {
+	if !spendTimestampSyntax.MatchString(raw) {
+		return windowBound{}, fmt.Errorf("%s must be an RFC3339 timestamp", name)
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return windowBound{}, fmt.Errorf("%s must be an RFC3339 timestamp", name)
+	}
+	bound := windowBound{at: parsed.UTC(), tail: fractionTail(raw)}
+	storeAt := bound.storeBound()
+	gridCeiling := storeAt.Truncate(time.Microsecond)
+	if gridCeiling.Before(storeAt) {
+		gridCeiling = gridCeiling.Add(time.Microsecond)
+	}
+	if year := gridCeiling.Year(); year < 0 || year > 9999 {
+		return windowBound{}, fmt.Errorf("%s must resolve to UTC years 0000 through 9999", name)
+	}
+	return bound, nil
+}
+
+var spendTimestampSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+// fractionTail returns the fractional digits past the ninth with trailing
+// zeros removed: the part of an RFC3339 fraction that time.Parse drops.
+func fractionTail(raw string) string {
+	dot := strings.IndexByte(raw, '.')
+	if dot < 0 {
+		return ""
+	}
+	frac := raw[dot+1:]
+	if end := strings.IndexFunc(frac, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
+		frac = frac[:end]
+	}
+	if len(frac) <= 9 {
+		return ""
+	}
+	return strings.TrimRight(frac[9:], "0")
+}
+
+// after reports whether b is strictly later than other, tails included.
+func (b windowBound) after(other windowBound) bool {
+	if !b.at.Equal(other.at) {
+		return b.at.After(other.at)
+	}
+	return tailCompare(b.tail, other.tail) > 0
+}
+
+// exceedsSpan reports whether the window from..to is longer than limit.
+func exceedsSpan(from, to windowBound, limit time.Duration) bool {
+	gap := to.at.Sub(from.at)
+	if gap != limit {
+		return gap > limit
+	}
+	return tailCompare(to.tail, from.tail) > 0
+}
+
+// storeBound is the instant the store measures with. The tail cannot travel
+// in a time.Time, so the bound moves up by one nanosecond; the store rounds
+// a bound up onto the microsecond grid, which is also the exact instant's
+// ceiling, so the selected rows are the same.
+func (b windowBound) storeBound() time.Time {
+	if b.tail == "" {
+		return b.at
+	}
+	return b.at.Add(time.Nanosecond)
+}
+
+// tailCompare orders two sub-nanosecond digit runs; a missing digit is zero.
+func tailCompare(a, b string) int {
+	for i := 0; i < len(a) || i < len(b); i++ {
+		da, db := byte('0'), byte('0')
+		if i < len(a) {
+			da = a[i]
+		}
+		if i < len(b) {
+			db = b[i]
+		}
+		if da != db {
+			if da > db {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
 }
 
 // BudgetCaps handles GET /api/budgets?org_id= — the month-to-date cap

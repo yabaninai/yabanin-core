@@ -36,7 +36,7 @@ export interface BoardPanelCardProps {
   panel: ResolvedPanel
   result?: AnalyticsResult | ApiError
   applied?: PanelAppliedScope
-  explorerHref: string
+  explorerHref?: string
   metricFmt: { locale: string; currency: string }
   /** Organization issue_url_template (the top-issues panel links out). */
   issueTemplate?: string

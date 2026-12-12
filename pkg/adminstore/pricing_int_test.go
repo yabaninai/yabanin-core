@@ -45,6 +45,20 @@ func TestStore_PricingCRUD_Integration(t *testing.T) {
 	assert.InDelta(t, 2.5, updated.InputPerM, 1e-9)
 	assert.InDelta(t, 3.0, updated.OutputPerM, 1e-9, "untouched fields keep their values")
 
+	got, err := store.GetPricing(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "qa", got.Provider)
+	assert.Equal(t, model, got.Model)
+	assert.InDelta(t, 2.5, got.InputPerM, 1e-9, "by-ID read sees the updated value")
+
+	operator := "qa-root@example.com"
+	stamped, err := store.UpdatePricing(ctx, UpdatePricingParams{ID: created.ID, UpdatedBy: &operator})
+	require.NoError(t, err)
+	assert.Equal(t, operator, stamped.UpdatedBy)
+	stampedRead, err := store.GetPricing(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, operator, stampedRead.UpdatedBy, "the operator stamp persists")
+
 	entries, err := store.ListPricing(ctx, ListPricingOptions{Provider: "qa"})
 	require.NoError(t, err)
 	found := false

@@ -151,6 +151,64 @@ func TestAnalyze_PerModelBreakdown(t *testing.T) {
 	}
 }
 
+// tieClusterRecords are four requests of an unpriced model, so every prompt
+// cluster spends $0 and spend alone cannot order them. Prompt "a" repeats.
+var tieClusterRecords = []Record{
+	{Model: "unpriced-model", Prompt: "c", PromptTokens: 5},
+	{Model: "unpriced-model", Prompt: "a", PromptTokens: 5},
+	{Model: "unpriced-model", Prompt: "b", PromptTokens: 5},
+	{Model: "unpriced-model", Prompt: "a", PromptTokens: 5},
+}
+
+func TestAnalyze_TopClustersTiesAreDeterministic(t *testing.T) {
+	// The hashes are the first eight bytes of SHA-256 over the one-character
+	// prompts; ascending they run c, b, a.
+	const (
+		hashA = "ca978112ca1bbdca"
+		hashB = "3e23e8160039594a"
+		hashC = "2e7d2c03a9507ae2"
+	)
+	if Priced(tieClusterRecords[0]) {
+		t.Fatal("fixture premise: unpriced-model must stay unpriced")
+	}
+	// Among equal spend the larger cluster leads even though its hash sorts
+	// last; the hash then orders the remaining singletons.
+	want := []Cluster{
+		{Hash: hashA, Requests: 2},
+		{Hash: hashC, Requests: 1},
+		{Hash: hashB, Requests: 1},
+	}
+	// Map iteration order changes per run; the reported order must not.
+	for run := 0; run < 50; run++ {
+		got := Analyze(tieClusterRecords, AnalyzeOptions{}).TopClusters
+		if len(got) != len(want) {
+			t.Fatalf("run %d: %d clusters, want %d", run, len(got), len(want))
+		}
+		for i := range want {
+			if got[i].Hash != want[i].Hash || got[i].Requests != want[i].Requests {
+				t.Fatalf("run %d: cluster %d = %s/%d, want %s/%d",
+					run, i, got[i].Hash, got[i].Requests, want[i].Hash, want[i].Requests)
+			}
+		}
+	}
+}
+
+func TestAnalyze_TopClustersFindingNamesTheLargest(t *testing.T) {
+	// The finding must report that largest cluster, not only the encoder.
+	var found []Finding
+	for _, f := range GenerateReport(tieClusterRecords, ModeExact).S2 {
+		if f.Name == "Top prompt clusters" {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("cluster findings = %d, want exactly one: %+v", len(found), found)
+	}
+	if got, want := found[0].Detail, "top 3 repeated prompts hold $0.00 of spend (largest $0.00 across 2 requests)."; got != want {
+		t.Errorf("cluster finding = %q, want %q", got, want)
+	}
+}
+
 func TestAnalyze_EstimationFlagPropagates(t *testing.T) {
 	recs := []Record{
 		{Model: "gpt-4o", Provider: "openai", Prompt: strings.Repeat("x", 40), TokensEstimated: true}, // estimated 10 tokens

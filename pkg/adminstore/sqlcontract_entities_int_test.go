@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -517,11 +519,27 @@ func TestSQLContractEntities_AgentSessionKeys(t *testing.T) {
 // UpdateModel (minimal and full pointer sets), UpdateModelWithParams
 // (partial, full, empty-set existence probe on existing and missing models),
 // BumpModelVersion (existing + missing) and DeleteModel (existing + missing).
+// The cases build on each other (-m-c1/-m-c2/-m-c3), so the stages run in
+// order inside one seeded stand.
 func TestSQLContractEntities_Models(t *testing.T) {
 	pool := openAdminTestPool(t)
 	store := New(pool, slog.Default(), nil)
 	fx := seedContractFixture(t, pool)
 
+	contractModelLegacyCreate(t, store, fx)
+	contractModelFullChainCreate(t, store, pool, fx)
+	contractModelDefaultsCreate(t, store, fx)
+	contractModelReads(t, store, fx)
+	contractModelList(t, store)
+	contractModelEnabledToggle(t, store, fx)
+	contractModelLegacyUpdate(t, store, fx)
+	contractModelWithParamsUpdate(t, store, fx)
+	contractModelVersionAndDelete(t, store, fx)
+}
+
+// contractModelLegacyCreate covers the positional-argument CreateModel.
+func contractModelLegacyCreate(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
 	contract(t, "CreateModel/legacy", func(ctx context.Context) error {
 		m, err := store.CreateModel(ctx, fx.Token+"-m-c1", fx.Token+"-m-c1", "fast", nil, nil)
 		if err != nil {
@@ -532,26 +550,12 @@ func TestSQLContractEntities_Models(t *testing.T) {
 		}
 		return nil
 	})
-	contract(t, "CreateModelWithParams/full", func(ctx context.Context) error {
-		url := "https://upstream.example.com/v1"
-		key := "sk-contract"
-		fallback := fx.Token + "-m-fast"
-		timeout := 1500
-		m, err := store.CreateModelWithParams(ctx, CreateModelParams{
-			ModelName: fx.Token + "-m-c2", DisplayName: fx.Token + "-m-c2", Tier: "smart",
-			UpstreamURL: &url, UpstreamAPIKey: &key, Provider: "openai-compat",
-			FallbackModel: &fallback, FailoverModels: []string{fx.Token + "-m-fast"},
-			TierPool: []string{fx.Token + "-m-mini"}, UpstreamTimeoutMs: &timeout,
-		})
-		if err != nil {
-			return err
-		}
-		if m.Provider != "openai-compat" || m.FallbackModel == nil || len(m.FailoverModels) != 1 ||
-			len(m.TierPool) != 1 || m.UpstreamTimeoutMs == nil || *m.UpstreamTimeoutMs != 1500 {
-			t.Errorf("CreateModelWithParams/full: P3.3 fields lost: %+v", m)
-		}
-		return nil
-	})
+}
+
+// contractModelDefaultsCreate covers the create that leaves every optional
+// field to its DB-side default.
+func contractModelDefaultsCreate(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
 	contract(t, "CreateModelWithParams/defaults", func(ctx context.Context) error {
 		m, err := store.CreateModelWithParams(ctx, CreateModelParams{
 			ModelName: fx.Token + "-m-c3", DisplayName: fx.Token + "-m-c3", Tier: "smart",
@@ -564,7 +568,56 @@ func TestSQLContractEntities_Models(t *testing.T) {
 		}
 		return nil
 	})
+}
 
+// contractModelFullChainCreate creates -m-c2 with every optional field and
+// reads the chain columns back through the pool: contract() only logs a
+// refusal, so a refused create would leave every later -m-c2 case touching
+// zero rows while staying green. The fixture therefore names two distinct
+// enabled seeded models and a real tier.
+func contractModelFullChainCreate(t *testing.T, store *Store, pool *pgxpool.Pool, fx *contractFixture) {
+	t.Helper()
+	contract(t, "CreateModelWithParams/full", func(ctx context.Context) error {
+		url := "https://upstream.example.com/v1"
+		key := "sk-contract"
+		fallback := fx.Token + "-m-fast"
+		timeout := 1500
+		m, err := store.CreateModelWithParams(ctx, CreateModelParams{
+			ModelName: fx.Token + "-m-c2", DisplayName: fx.Token + "-m-c2", Tier: "smart",
+			UpstreamURL: &url, UpstreamAPIKey: &key, Provider: "openai-compat",
+			FallbackModel: &fallback, FailoverModels: []string{fx.Token + "-m-mini"},
+			TierPool: []string{"easy"}, UpstreamTimeoutMs: &timeout,
+		})
+		if err != nil {
+			t.Errorf("CreateModelWithParams/full: want the full create to succeed, got %v", err)
+			return nil
+		}
+		if m.Provider != "openai-compat" || m.FallbackModel == nil || len(m.FailoverModels) != 1 ||
+			len(m.TierPool) != 1 || m.UpstreamTimeoutMs == nil || *m.UpstreamTimeoutMs != 1500 {
+			t.Errorf("CreateModelWithParams/full: P3.3 fields lost: %+v", m)
+		}
+		requireStoredChain(t, ctx, pool, m.ModelName, fallback, fx.Token+"-m-mini", timeout)
+		return nil
+	})
+}
+
+func requireStoredChain(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name, fallback, failover string, timeout int) {
+	t.Helper()
+	var gotFallback *string
+	var gotFailover, gotPool []string
+	var gotTimeout *int
+	err := pool.QueryRow(ctx, `SELECT fallback_model, failover_models, tier_pool, upstream_timeout_ms
+		FROM models_registry WHERE model_name = $1`, name).
+		Scan(&gotFallback, &gotFailover, &gotPool, &gotTimeout)
+	require.NoError(t, err, "readback of %s", name)
+	assert.Equal(t, &fallback, gotFallback, "stored fallback_model")
+	assert.Equal(t, []string{failover}, gotFailover, "stored failover_models")
+	assert.Equal(t, []string{"easy"}, gotPool, "stored tier_pool")
+	assert.Equal(t, &timeout, gotTimeout, "stored upstream_timeout_ms")
+}
+
+func contractModelReads(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
 	contract(t, "GetModelByName/found", func(ctx context.Context) error {
 		m, err := store.GetModelByName(ctx, fx.Token+"-m-smart")
 		if err != nil {
@@ -582,7 +635,10 @@ func TestSQLContractEntities_Models(t *testing.T) {
 		}
 		return nil
 	})
+}
 
+func contractModelList(t *testing.T, store *Store) {
+	t.Helper()
 	models := 0
 	entitiesSortMatrix(t, ModelSortColumns, func(name string, f PageFilter) {
 		contract(t, "ListModels/"+name, func(ctx context.Context) error {
@@ -605,7 +661,10 @@ func TestSQLContractEntities_Models(t *testing.T) {
 	if models == 0 {
 		t.Errorf("ListModels/default: expected the seeded models, got %d", models)
 	}
+}
 
+func contractModelEnabledToggle(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
 	contract(t, "UpdateModelEnabled", func(ctx context.Context) error {
 		if err := store.UpdateModelEnabled(ctx, fx.Token+"-m-c1", false); err != nil {
 			return err
@@ -624,7 +683,12 @@ func TestSQLContractEntities_Models(t *testing.T) {
 	contract(t, "UpdateModelEnabled/missing-model", func(ctx context.Context) error {
 		return store.UpdateModelEnabled(ctx, fx.Token+"-no-such-model", false)
 	})
+}
 
+// contractModelLegacyUpdate covers the positional-argument UpdateModel on
+// -m-c1 (minimal and full pointer sets, then a readback).
+func contractModelLegacyUpdate(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
 	tier := "fast"
 	url := "https://upstream.example.com/v2"
 	key := "sk-contract-2"
@@ -646,7 +710,15 @@ func TestSQLContractEntities_Models(t *testing.T) {
 		}
 		return nil
 	})
+}
 
+// contractModelWithParamsUpdate covers the partial UpdateModelWithParams on
+// -m-c2 and its existence probe on an existing and a missing model.
+func contractModelWithParamsUpdate(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
+	url := "https://upstream.example.com/v2"
+	key := "sk-contract-2"
+	enabled := false
 	newTier := "mini"
 	empty := []string{}
 	timeout := 2500
@@ -666,21 +738,19 @@ func TestSQLContractEntities_Models(t *testing.T) {
 	})
 	contract(t, "UpdateModelWithParams/roundtrip", func(ctx context.Context) error {
 		m, err := store.GetModelByName(ctx, fx.Token+"-m-c2")
-		if err != nil {
-			return err
-		}
+		require.NoError(t, err, "UpdateModelWithParams/roundtrip: the full update must have left a row to read")
 		if m.Tier != "mini" || m.Enabled || len(m.FailoverModels) != 0 || len(m.TierPool) != 0 {
 			t.Errorf("UpdateModelWithParams: fields not persisted: %+v", m)
 		}
+		wantFallback := fx.Token + "-m-mini"
+		assert.Equal(t, &wantFallback, m.FallbackModel, "UpdateModelWithParams: written fallback not persisted")
 		return nil
 	})
 	contract(t, "UpdateModelWithParams/empty-set-existing", func(ctx context.Context) error {
 		return store.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: fx.Token + "-m-c2"})
 	})
-	// the empty-set existence probe in UpdateModelWithParams is dead code —
-	// "updated_at" is appended to the SET list before the len(set)==0 check,
-	// so a no-field update on a missing model silently succeeds. This case
-	// stays red until the orchestrator applies the patch.
+	// A no-field update is an existence probe: a missing model answers
+	// not-found.
 	contract(t, "UpdateModelWithParams/empty-set-missing", func(ctx context.Context) error {
 		err := store.UpdateModelWithParams(ctx, UpdateModelParams{ModelName: fx.Token + "-no-such-model"})
 		if err == nil || !strings.Contains(err.Error(), "not found") {
@@ -688,7 +758,12 @@ func TestSQLContractEntities_Models(t *testing.T) {
 		}
 		return nil
 	})
+}
 
+// contractModelVersionAndDelete covers BumpModelVersion and DeleteModel
+// (each existing + missing).
+func contractModelVersionAndDelete(t *testing.T, store *Store, fx *contractFixture) {
+	t.Helper()
 	contract(t, "BumpModelVersion/existing", func(ctx context.Context) error {
 		return store.BumpModelVersion(ctx, fx.Token+"-m-c2")
 	})

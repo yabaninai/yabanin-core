@@ -49,6 +49,8 @@ export interface ScopeBarProps extends Scope {
   onApply?: () => void
   /** Summary of what is currently applied, e.g. "org acme · UTC". */
   appliedSummary?: string
+  /** The caller already owns URL adoption and supplies the committed scope. */
+  controlledInitialScope?: boolean
 }
 
 // The scope query rides in the HASH fragment (e.g. #overview?org=acme) because
@@ -76,12 +78,14 @@ export function readScopeFromURL(): Scope {
   }
 }
 
-function writeScopeToURL(scope: Scope) {
+function writeScopeToURL(scope: Scope, providerOnly = false) {
   try {
     const url = new URL(window.location.href)
     const base = url.hash.split('?')[0]
     const q = new URLSearchParams(hashQuery())
-    if (scope.orgId) q.set('org', scope.orgId); else q.delete('org')
+    if (!providerOnly) {
+      if (scope.orgId) q.set('org', scope.orgId); else q.delete('org')
+    }
     if (scope.provider) q.set('provider', scope.provider); else q.delete('provider')
     const qs = q.toString()
     url.hash = qs ? `${base}?${qs}` : base
@@ -100,6 +104,18 @@ const labelSpanCls = 'overflow-wrap-anywhere text-[color:var(--astra-text-muted)
 // (index.css) carries the porcelain chrome.
 const inputCls = 'control'
 
+function visibleFields(fields?: ScopeField[]) {
+  return {
+    provider: !fields || fields.includes('provider'),
+    period: !fields || fields.includes('period'),
+    tz: !fields || fields.includes('tz'),
+  }
+}
+
+function optionalDraft(value: string, visible: boolean, onChange?: (value: string) => void): string | undefined {
+  return visible && onChange ? value : undefined
+}
+
 export function ScopeBar({
   orgId,
   provider,
@@ -114,14 +130,13 @@ export function ScopeBar({
   fields,
   onApply,
   appliedSummary,
+  controlledInitialScope = false,
 }: ScopeBarProps) {
   const { t } = useTranslation()
   // A field left out of `fields` is not rendered AND is inert — the
   // URL mirror drops its param and scope emissions carry "" for it. Showing a
   // control the server ignores would be a decorative filter.
-  const showProvider = fields ? fields.includes('provider') : true
-  const showPeriod = fields ? fields.includes('period') : true
-  const showTz = fields ? fields.includes('tz') : true
+  const { provider: showProvider, period: showPeriod, tz: showTz } = visibleFields(fields)
   // Local draft state so a partial type doesn't fire a refetch on every key.
   const [draftOrg, setDraftOrg] = useState(orgId)
   const [draftProvider, setDraftProvider] = useState(showProvider ? provider : '')
@@ -132,6 +147,7 @@ export function ScopeBar({
   // Cross-tab continuity: when the arriving URL has no org, fall back to the
   // last committed org (deep links with an explicit ?org= always win).
   useEffect(() => {
+    if (controlledInitialScope) return
     const fromURL = readScopeFromURL()
     if (!fromURL.orgId) fromURL.orgId = readLastOrg()
     if (!showProvider) fromURL.provider = ''
@@ -167,9 +183,9 @@ export function ScopeBar({
   // tabs can adopt it when their own URL carries none. Hidden fields are not
   // advertised as filters: their params are stripped.
   useEffect(() => {
-    writeScopeToURL({ orgId, provider: showProvider ? provider : '' })
-    rememberOrg(orgId)
-  }, [orgId, provider, showProvider])
+    writeScopeToURL({ orgId, provider: showProvider ? provider : '' }, controlledInitialScope)
+    if (!controlledInitialScope) rememberOrg(orgId)
+  }, [orgId, provider, showProvider, controlledInitialScope])
 
   const apply = () => {
     onChange({ orgId: draftOrg.trim(), provider: showProvider ? draftProvider.trim() : '' })
@@ -177,8 +193,6 @@ export function ScopeBar({
     if (onTimezoneChange) onTimezoneChange(draftTimezone.trim())
     if (onApply) onApply()
   }
-
-  const hasScope = Boolean(orgId || provider)
 
   // Commit-on-blur only when there is no explicit Apply button; with onApply,
   // blur must not silently apply (editable ≠ applied).
@@ -215,69 +229,12 @@ export function ScopeBar({
           />
         </label>
       )}
-      {onEnvironmentChange && (
-        <label className={` min-w-0 max-w-full`}>
-          <span className={labelSpanCls}>{t('scope.environment')}</span>
-          <input
-            value={draftEnvironment}
-            onChange={e => setDraftEnvironment(e.target.value)}
-            onBlur={commit}
-            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-            placeholder={t('scope.production')}
-            disabled={loading}
-            className={`${inputCls} sm:w-36`}
-          />
-        </label>
-      )}
-      {showPeriod && onPeriodChange && period && (
-        <label className={` min-w-0 max-w-full`}>
-          <span className={labelSpanCls}>{t('scope.period')}</span>
-          <select
-            value={period.value}
-            onChange={e => { onPeriodChange(e.target.value); if (onApply) onApply() }}
-            disabled={loading}
-            className={`${inputCls} sm:w-44`}
-          >
-            {period.options.map(o => (
-              <option key={o.value} value={o.value}>{o.label}</option>
-            ))}
-          </select>
-        </label>
-      )}
-      {showTz && onTimezoneChange && (
-        <label className={` min-w-0 max-w-full`}>
-          <span className={labelSpanCls}>{t('scope.timezone')}</span>
-          <input
-            value={draftTimezone}
-            onChange={e => setDraftTimezone(e.target.value)}
-            onBlur={commit}
-            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-            placeholder={t('scope.utc')}
-            disabled={loading}
-            className={`${inputCls} sm:w-28`}
-          />
-        </label>
-      )}
-      {onApply && (
-        <button
-          type="button"
-          onClick={apply}
-          disabled={loading}
-          className="btn-primary"
-        >
-          {t('common.apply')}
-        </button>
-      )}
-      {hasScope && !onApply && (
-        <button
-          type="button"
-          onClick={() => { setDraftOrg(''); setDraftProvider(''); onChange({ orgId: '', provider: '' }) }}
-          disabled={loading}
-          className="btn-secondary"
-        >
-          {t('common.resetScope')}
-        </button>
-      )}
+      <ExtraScopeFields environment={optionalDraft(draftEnvironment, true, onEnvironmentChange)}
+        setEnvironment={setDraftEnvironment} timezone={optionalDraft(draftTimezone, showTz, onTimezoneChange)}
+        setTimezone={setDraftTimezone} period={showPeriod ? period : undefined}
+        onPeriodChange={onPeriodChange} onApply={onApply} commit={commit} loading={loading} />
+      <ScopeActions explicit={Boolean(onApply)} hasScope={Boolean(orgId || provider)} loading={loading}
+        apply={apply} reset={() => { setDraftOrg(''); setDraftProvider(''); onChange({ orgId: '', provider: '' }) }} />
       {appliedSummary && (
         <p
           className="w-full text-[color:var(--astra-text-muted)]"
@@ -288,4 +245,43 @@ export function ScopeBar({
       )}
     </div>
   )
+}
+
+function ScopeActions({ explicit, hasScope, loading, apply, reset }: {
+  explicit: boolean; hasScope: boolean; loading: boolean; apply: () => void; reset: () => void
+}) {
+  const { t } = useTranslation()
+  if (explicit) return <button type="button" onClick={apply} disabled={loading} className="btn-primary">{t('common.apply')}</button>
+  if (!hasScope) return null
+  return <button type="button" onClick={reset} disabled={loading} className="btn-secondary">{t('common.resetScope')}</button>
+}
+
+function ExtraScopeFields({ environment, setEnvironment, timezone, setTimezone, period, onPeriodChange, onApply, commit, loading }: {
+  environment?: string; setEnvironment: (value: string) => void
+  timezone?: string; setTimezone: (value: string) => void
+  period?: ScopePeriod; onPeriodChange?: (value: string) => void
+  onApply?: () => void; commit: () => void; loading: boolean
+}) {
+  const { t } = useTranslation()
+  return <>
+    {environment !== undefined && <label className=" min-w-0 max-w-full">
+      <span className={labelSpanCls}>{t('scope.environment')}</span>
+      <input value={environment} onChange={e => setEnvironment(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        placeholder={t('scope.production')} disabled={loading} className={`${inputCls} sm:w-36`} />
+    </label>}
+    {period && onPeriodChange && <label className=" min-w-0 max-w-full">
+      <span className={labelSpanCls}>{t('scope.period')}</span>
+      <select value={period.value} onChange={e => { onPeriodChange(e.target.value); if (onApply) onApply() }}
+        disabled={loading} className={`${inputCls} sm:w-44`}>
+        {period.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </label>}
+    {timezone !== undefined && <label className=" min-w-0 max-w-full">
+      <span className={labelSpanCls}>{t('scope.timezone')}</span>
+      <input value={timezone} onChange={e => setTimezone(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        placeholder={t('scope.utc')} disabled={loading} className={`${inputCls} sm:w-28`} />
+    </label>}
+  </>
 }

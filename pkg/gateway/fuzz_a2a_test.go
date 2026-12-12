@@ -62,7 +62,7 @@ func fuzzA2ARequest(t *testing.T, org, agent, body string) (*httptest.ResponseRe
 	return httptest.NewRecorder(), r
 }
 
-func FuzzA2ASend(f *testing.F) {
+func fuzzA2ASend(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 16; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -70,6 +70,7 @@ func FuzzA2ASend(f *testing.F) {
 	f.Add([]byte{0x00, 0x00, 0x00})
 	f.Add([]byte{0x40, 0x00, 0x02})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) > 0 && data[0] >= 1 && data[0] <= 16 {
 			fuzzA2ACases[int(data[0])](t)
 			return

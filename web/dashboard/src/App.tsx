@@ -8,7 +8,6 @@ import {
   KeySquare, Users, UserCog, Settings, Waypoints, Route, ThumbsUp, ScrollText, FileCode2, Blocks, Bot, FileEdit, PackageSearch, ReceiptText,
   Fingerprint, Radar, Workflow, Settings2 } from 'lucide-react'
 import { ChunkErrorBoundary } from './components/ChunkErrorBoundary'
-import { CommandPalette } from './components/astra/CommandPalette'
 import { usePermissions } from './hooks/usePermissions'
 import { useShellScope } from './hooks/useGlobalScope'
 import { Topbar } from './components/shell/Topbar'
@@ -21,6 +20,7 @@ import { getOrgOnboarding } from './api/onboarding'
 import { listOrganizations } from './api/orgs'
 import { readLastOrg } from './lib/orgScope'
 
+const CommandPalette = lazy(() => import('./components/astra/CommandPalette').then(m => ({ default: m.CommandPalette })))
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })))
 const ClassifierPage = lazy(() => import('./pages/ClassifierPage').then(m => ({ default: m.ClassifierPage })))
 const CachePage = lazy(() => import('./pages/CachePage').then(m => ({ default: m.CachePage })))
@@ -251,6 +251,45 @@ function findNav(id: Page): { sectionKey: string; item: { id: Page; labelKey: st
   return null
 }
 
+const pageComponents = {
+  overview: OverviewPage,
+  cost: CostDashboard,
+  compare: ComparePage,
+  tasks: TasksPage,
+  credits: CreditsPage,
+  classifier: ClassifierPage,
+  feedback: FeedbackPage,
+  cache: CachePage,
+  orgs: OrgsPage,
+  keys: KeysPage,
+  agents: AgentsPage,
+  budgets: BudgetsPage,
+  models: ModelsPage,
+  rules: RulesPage,
+  'routing-map': RoutingMapPage,
+  lineage: LineagePage,
+  'requests-explorer': RequestExplorerPage,
+  analytics: AnalyticsExplorerPage,
+  dashboards: DashboardsPage,
+  'tool-calls': ToolCallsPage,
+  'tool-policy': ToolPolicyPage,
+  'policy-editor': PolicyEditorPage,
+  'policy-decisions': PolicyDecisionsPage,
+  prompts: PromptsPage,
+  'label-policy': LabelPolicyPage,
+  guardrails: GuardrailsPage,
+  'guard-packs': GuardPacksPage,
+  'audit-log': AuditLogPage,
+  exports: ExportsPage,
+  'model-access': ModelAccessPage,
+  members: MembersPage,
+  'admin-users': AdminUsersPage,
+  'org-settings': OrgSettingsPage,
+  'mcp-credentials': McpCredentialsPage,
+  rates: RatesPage,
+  onboarding: OnboardingPage,
+} satisfies Record<Page, React.ComponentType>
+
 // Astra v2 "Paper & Olive" shell (standards/design.md §7): a paper topbar
 // (brand + service actions, thin bottom rule) and a calm paper sidebar with
 // grouped navigation on lg+ (≥1024px). Active item = selection ground +
@@ -451,6 +490,7 @@ function AppShell() {
 
   const crumb = findNav(page)
   const navId = 'admin-nav'
+  const CurrentPage = pageComponents[page]
 
   if (signedOut) {
     return <SignedOutNotice />
@@ -496,42 +536,7 @@ function AppShell() {
           <main id="admin-content" tabIndex={-1} className="min-w-0 p-4 md:p-6">
             <Suspense fallback={<p role="status" className="text-sm text-[color:var(--astra-text-muted)]">{t('app.loadingPage')}</p>}>
               <ChunkErrorBoundary key={`${page}:${pageNonce}`}>
-                {page === 'overview' && <OverviewPage />}
-                {page === 'cost' && <CostDashboard />}
-                {page === 'compare' && <ComparePage />}
-                {page === 'tasks' && <TasksPage />}
-                {page === 'credits' && <CreditsPage />}
-                {page === 'classifier' && <ClassifierPage />}
-                {page === 'feedback' && <FeedbackPage />}
-                {page === 'cache' && <CachePage />}
-                {page === 'orgs' && <OrgsPage />}
-                {page === 'keys' && <KeysPage />}
-                {page === 'agents' && <AgentsPage />}
-                {page === 'budgets' && <BudgetsPage />}
-                {page === 'models' && <ModelsPage />}
-                {page === 'rules' && <RulesPage />}
-                {page === 'routing-map' && <RoutingMapPage />}
-                {page === 'lineage' && <LineagePage />}
-                {page === 'requests-explorer' && <RequestExplorerPage />}
-                {page === 'analytics' && <AnalyticsExplorerPage />}
-                {page === 'dashboards' && <DashboardsPage />}
-                {page === 'tool-calls' && <ToolCallsPage />}
-                {page === 'tool-policy' && <ToolPolicyPage />}
-                {page === 'policy-editor' && <PolicyEditorPage />}
-                {page === 'policy-decisions' && <PolicyDecisionsPage />}
-                {page === 'prompts' && <PromptsPage />}
-                {page === 'label-policy' && <LabelPolicyPage />}
-                {page === 'guardrails' && <GuardrailsPage />}
-                {page === 'guard-packs' && <GuardPacksPage />}
-                {page === 'audit-log' && <AuditLogPage />}
-                {page === 'exports' && <ExportsPage />}
-                {page === 'model-access' && <ModelAccessPage />}
-                {page === 'members' && <MembersPage />}
-                {page === 'admin-users' && <AdminUsersPage />}
-                {page === 'org-settings' && <OrgSettingsPage />}
-                {page === 'mcp-credentials' && <McpCredentialsPage />}
-              {page === 'rates' && <RatesPage />}
-                {page === 'onboarding' && <OnboardingPage />}
+                <CurrentPage />
               </ChunkErrorBoundary>
             </Suspense>
           </main>
@@ -540,11 +545,11 @@ function AppShell() {
 
       {/* AUX-21: the ⌘K command palette (navigation-only commands). */}
       {paletteOpen && (
-        <CommandPalette
+        <Suspense fallback={null}><CommandPalette
           commands={commands}
           onRun={runCommand}
           onClose={() => setPaletteOpen(false)}
-        />
+        /></Suspense>
       )}
     </div>
   )

@@ -76,11 +76,11 @@ export function resolveScopeOrg(input: {
   return input.currentOrg
 }
 
-/** True when the current hash query carries an explicit ?org= param. */
-export function orgParamInHash(): boolean {
+/** True when either URL query carries an explicit org, including an empty one. */
+export function orgParamInUrl(): boolean {
   if (typeof window === 'undefined') return false
   const q = window.location.hash.split('?')[1] ?? ''
-  return new URLSearchParams(q).has('org')
+  return new URLSearchParams(q).has('org') || new URLSearchParams(window.location.search).has('org')
 }
 
 // Module-level directory cache — the same session-cache pattern as the org
@@ -151,7 +151,7 @@ export function useShellScope(): ShellScopeController {
   // the store caught up.
   useEffect(() => {
     const target = resolveScopeOrg({
-      explicitInUrl: orgParamInHash(),
+      explicitInUrl: orgParamInUrl(),
       currentOrg: scope.org,
       identityKnown,
       isRoot: perms.isRoot,

@@ -8,18 +8,29 @@ the data being displayed. Changes to the time inputs take effect after **Apply
 window**.
 
 The underlying endpoint is `GET /api/units/spend?org_id=...`, with optional
-RFC3339 `from` and `to` bounds. Organization members need `analytics.read`;
+RFC3339 `from` and `to` bounds. The endpoint rejects a window over 366 days
+or ending in the future. Ordering and limits compare all fractional digits
+before rounding to the storage grid.
+Organization members need `analytics.read`;
 root administrators can also view it. Viewing usage does not grant permission
 to change budgets, credit balances or organization settings.
+
+For this endpoint, raw request and credit transaction timestamps use `[from, to)`:
+the start is included and the end is excluded. Adjacent windows therefore do
+not count the same boundary event twice. Ledger and request timestamps can differ.
+Both bounds are rounded up to PostgreSQL's microsecond grid, and the response
+returns those effective bounds in UTC, retaining any fractional seconds.
+The cost dashboard, service-key cost endpoint and monthly budget caps also
+use half-open windows. The credits floor instead compares the current balance.
 
 ## What each quantity means
 
 | Quantity | Source and interpretation |
 | --- | --- |
-| Recorded cost | Request-log cost in USD, using the configured pricing data. Coverage and legacy cost rows affect its quality label. |
-| What-if cost | A counterfactual cost projection for the window. It is not an additional charge or a promise of invoice savings. |
+| Recorded cost | Stored request-log cost scalars in USD (`internal:request_logs`). This provenance is independent of current pricing-catalog coverage. Unknown/unusable rows can make the amount unknown or leave an estimated subtotal; any legacy-cost row makes an otherwise-exact amount estimated. |
+| What-if cost | Both USD lines carry `internal:request_logs`. For counterfactual USD, that label does not prove the amount came from a stored scalar: empty coverage yields exact zero by convention, and unknown coverage yields null, regardless of the stored subtotal. Under complete or partial coverage, a usable amount comes from stored scalars. The optional `pricing.pricing_catalog` citation describes the current catalog, not historical pricing. A historical zero may be a persisted default for an omitted what-if value and does not prove that a baseline was supplied. It is not an additional charge or a promise of invoice savings. |
 | Credits spent | Usage settlements recorded in the wallet ledger during the window. One credit equals one USD cent. Ledger and request-log timing may differ. |
-| Tokens used | Input plus output tokens from requests with recorded usage. Estimated usage is distinguished from provider-reported usage; missing usage is reported separately. |
+| Tokens used | Input plus output tokens from requests with recognized usage. Estimated usage is distinguished from provider-reported usage; rows with `usage_source: none` (or another unrecognized non-null value) are reported separately as unknown usage. A null `usage_source` is treated as provider-reported for this legacy-compatible read. |
 | Estimated CO₂e | A model-factor calculation expressed in grams of CO₂ equivalent. It is not measured electricity use or a provider's verified emissions report. |
 
 Monetary prices remain USD-based. Organization presentation settings do not
@@ -28,7 +39,8 @@ units, not exchangeable currencies or a universal resource meter.
 
 ## Carbon calculation and coverage
 
-For a request with token usage and a matching configured model factor:
+For each non-shadow request with recorded token usage and a matching model
+factor, the report calculates:
 
 ```text
 estimated gCO2e = factor_g_per_million_tokens × (input_tokens + output_tokens) / 1,000,000
@@ -39,27 +51,45 @@ catalog ships with the quickstart, and the dashboard does not currently provide
 a factor editor. Operators must source and maintain suitable factors separately;
 do not insert sample factors and present the resulting values as real emissions.
 
-The current calculation matches factors by model name, preferring a verified
-factor when several exist. It does not establish which physical provider or
-data center performed inference. Provider, hardware, regional power mix and
-measurement uncertainty are not independently verified by this report.
+The calculation matches factors by model name. If several factors match, it
+prefers one marked verified, then uses provider order as a deterministic tie
+break. Request logs do not identify the physical provider for this calculation,
+so that selection cannot establish which provider or data center performed
+inference. The `verified` flag is factor metadata, not independent verification
+of emissions: provider, hardware, regional power mix and measurement uncertainty
+are not established by this report.
 
-Missing factors are not treated as evidence of zero emissions. If all requests
-with usable token counts lack factors, the carbon amount is unknown. With partial
-factor coverage, the view reports a subtotal and missing-factor notices. Missing
-token usage is reported separately: a window with no usable token rows can have
-a zero carbon total even when requests exist. Always read the coverage notices
-and request count before interpreting a value, including zero.
+Coverage and fidelity affect both the amount and its quality label:
 
-The API's `exact` quality label describes its accounting calculation and factor
-coverage. It does not turn a factor estimate into physical measurement, and its
-input tokens may themselves have been estimated. The dashboard therefore labels
-the carbon summary **Estimated CO₂e** even when the API reports `exact`.
+- An empty window reports a known zero. In a nonempty window, requests whose
+  `usage_source` is neither `provider` nor `estimated` lack reportable token
+  usage; if all requests lack recorded usage, the amount is unknown, not zero.
+  Missing-usage rows are counted in the coverage note and excluded from the sum.
+- Rows with usage but no matching factor are excluded, not treated as zero.
+  If no row can be modeled, the amount is unknown; with some modeled rows, the
+  report retains their subtotal, labels it estimated and notes the excluded
+  rows. A numerical subtotal, including zero, is not proof of complete coverage.
+- Estimated token usage and factors not marked verified contribute to the
+  modeled amount but make its fidelity estimated. A fully covered amount can
+  therefore be estimated; the API's `exact` label applies only when its included
+  usage and selected factors meet the exact accounting criteria. Neither label
+  establishes physical measurement. The dashboard calls this **Estimated CO₂e**.
 
-The read-only cap-status view can compare this estimate with a configured
-`YABANIN_CARBON_BUDGET_GRAMS` threshold. That comparison does not enforce a
-gateway emissions quota. Water consumption and electricity in kWh are not
-tracked by this report.
+The read-only cap-status view compares the amount with
+`YABANIN_CARBON_BUDGET_GRAMS` only when the setting resolves to a configured
+limit and coverage is complete. The setting accepts only a positive finite
+gram limit; zero, unset, or malformed values resolve to no limit (`null`), not
+to a zero-gram limit. Without a configured limit comparison status is unknown,
+even when usage is a known zero (as in an empty window). Missing usage or a
+missing factor also makes comparison status unknown, even when the amount
+retains a known partial subtotal; estimated usage or an unverified factor alone
+does not prevent comparison when coverage is complete. An unknown amount
+(`null`) is distinct from a known zero, and an unconfigured limit (`null`) is
+distinct from a configured limit. A known amount may still be shown when status
+is unknown. An endpoint unavailable on a deployment is a separate availability
+condition, not a zero amount or an unknown measurement. This view does not
+enforce a gateway emissions quota. Water consumption and electricity in kWh are
+not tracked by this report.
 
 ## Prices and data quality
 
@@ -68,39 +98,80 @@ available notes. Null amounts remain unknown; tiny nonzero amounts must not
 appear as zero merely because of display rounding. Recorded and what-if USD
 rows remain separate even when both are zero or unknown.
 
-The report includes the pricing timestamp and, when available, catalog version
-and digest. Root administrators can inspect the reference catalog, preview a
-pricing-pack diff and promote an accepted pack through the Rates interface.
-Catalog identity and provenance help trace pricing; they do not guarantee that
-the prices are current or match a provider's final invoice.
+The pricing metadata includes a pricing timestamp and, when available, a
+reference-catalog version and digest. The citation is optional and separate
+from coverage. For this report, current-price coverage means that a
+`models_pricing` database row exists with `effective_to IS NULL` for the model:
+either the `openai-compat` default-provider row or a provider/model match via
+`models_registry`. It does not run the serving pricer's full alias or canonical
+provider resolution, cache, or fallback behavior, and the file-backed pricer
+does not determine this coverage. A catalog citation therefore does not prove
+that a model is covered or identify the source used for historical spend.
+Root administrators can inspect the reference catalog, preview a pricing-pack
+diff and promote an accepted pack through the Rates interface. Neither that
+catalog nor current coverage establishes the provenance of each historical
+request-log cost or guarantees a match with a provider's final invoice.
 
 The bundled reference prices cover a limited set of models and may be outdated.
-Configure current prices before relying on cost totals. Coverage notices identify
-unknown usage, missing model factors and legacy cost rows; a successful API
-response alone does not mean the data is complete.
+Configure current database prices before relying on current-price coverage
+information. The API's `pricing.unpriced_models` field may identify unpriced
+models, but the Units & spend view does not render that list. Its coverage
+notices identify unknown usage, missing model factors and legacy cost rows; a
+successful API response alone does not mean the data is complete.
+
+### USD line fidelity and independent reads
+
+The recorded USD line uses the cost values already stored on non-shadow request
+logs and reports `internal:request_logs` provenance. It does not derive its
+amount or provenance from the current pricing catalog. Rows marked
+`unknown_price` or `no_usage`, rows with a null cost, and non-finite costs are
+excluded from its sum. If every request row has an unusable cost, the amount is
+unknown (`null`), not zero. If only some rows are unusable, the known subtotal is
+retained with estimated fidelity and an exclusion note. Any legacy-cost row
+makes an otherwise-exact subtotal estimated. A usable zero scalar is retained
+as a known zero.
+
+Both USD lines carry `internal:request_logs`. For counterfactual USD, that
+label does not prove the amount came from a stored scalar. The optional
+`pricing.pricing_catalog` citation describes the current catalog, not historical
+pricing. The counterfactual amount follows the separately read pricing coverage
+state:
+
+- `empty` coverage returns exact zero for counterfactual USD by convention,
+  independent of the request-log aggregate's population or stored subtotal.
+  This reports an empty pricing population only; it does not prove that the
+  independent pricing report's request population agrees with the separate
+  actual/what-if/token aggregate, carbon aggregate, or credit-ledger read. A
+  nonempty independent aggregate can coexist with empty pricing coverage.
+- `unknown` coverage returns an unknown counterfactual amount (`null`),
+  independent of any stored request-log subtotal. It is not a simulated zero.
+- `complete` or `partial` coverage can return the recorded counterfactual scalar
+  subtotal with simulated fidelity, but the amount is still `null` if no usable
+  counterfactual scalar remains. A zero scalar is excluded when it is
+  ambiguous because the row has `unknown_price`/`no_usage` cost status or
+  `usage_source: none`; it is not accepted as a known-zero baseline. If every
+  counterfactual row is unavailable or excluded, the result is `null`. If known
+  values remain, their subtotal is returned with an exclusion note only when at
+  least one counterfactual row was actually excluded; otherwise, no exclusion
+  note is added.
+
+Actual USD, counterfactual USD, tokens, requests, `unknown_usage_rows`, and
+`legacy_cost_rows` come from the same single request-log aggregate read.
+`unmodeled_carbon_rows` comes from the separate carbon aggregate. Pricing metadata
+comes from an independent cost-report read, and credits come from the wallet
+ledger. They use the same effective time bounds but are not a shared database
+snapshot, so concurrent changes can make their populations differ. Pricing
+coverage governs the what-if line, not recorded actual cost or tokens; empty
+coverage does not imply zero actual cost or usage. The scalar fields are reported
+as stored: the endpoint does not reconstruct per-request prices from the current
+catalog, reprice old rows, or backfill historical values. A historical
+counterfactual producer may have omitted the what-if value and persisted its
+default zero; the stored value alone cannot distinguish that from an explicit or
+rounded zero and does not prove that a baseline was supplied.
 
 For local workload scenarios without a running gateway, use the
 [offline spend audit](audit.md). Its routing and cache projections remain
 simulations, separate from recorded usage and invoice charges.
-
-## Public Go estimate-only reference
-
-`pkg/pricing.LookupEstimateRate` exposes a deterministic, embedded preview
-snapshot for `image`, `audio_second`, `character`, `request`, `gb_second`,
-`gCO2e`, and `tCO2e`. `CalculateEstimate` accepts whole-unit quantities and
-returns integer nanodollars with checked overflow. The carbon rate is stored per
-gram; the tonne rate is exactly the gram rate multiplied by 1,000,000. Returned
-rates identify themselves as `pre_release_placeholder` from
-`owner-authorized-placeholder-2026-12-07`; they are random illustrative values,
-not researched provider prices or verified carbon-credit offers.
-
-This Go API is explicitly estimate-only. It is isolated from token quote
-lookup, the default token and unit pricers, request costing, billing, wallet
-settlement, and ledger writes. Do not use these amounts for budgets, invoices,
-provider configuration, or claims about market value. Unknown units return no
-rate; a zero quantity is a valid zero estimate, while negative quantities and
-integer overflow are errors. The normal production cost and accounting paths
-remain unchanged.
 
 ## Multidimensional cost components (persistence + replay lineage)
 

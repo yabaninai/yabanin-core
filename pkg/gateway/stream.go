@@ -1499,14 +1499,9 @@ func (r *streamRun) writeStreamCacheAsync(usage provider.Usage) {
 		if doc == nil {
 			return
 		}
-		respJSON, err := json.Marshal(doc)
-		if err != nil {
-			// RT-05: an unmarshalable completion document cannot
-			// carry a verifiable provenance — skip the write
-			// instead of storing an unattributable entry.
-			slog.Debug("stream cache write skipped, marshal failed", "error", err)
-			return
-		}
+		// doc holds only strings, ints and containers built from decoded
+		// chunks, so the marshal cannot fail.
+		respJSON, _ := json.Marshal(doc)
 		// RT-05: store under the identity of the model that
 		// ACTUALLY streamed the response (the winning fallback
 		// hop), never under the primary — a fallback response
@@ -1739,22 +1734,25 @@ func (r *streamRun) successEvent(usage provider.Usage, ext provider.ExtendedUsag
 
 // cachedCompletion is the minimal shape of a chat.completion document stored
 // in the cache (hit.Data). Streaming replays convert it into SSE chunks.
+// cachedChoice is one choice of a stored chat.completion document.
+type cachedChoice struct {
+	Index   int `json:"index"`
+	Message struct {
+		Role             string          `json:"role"`
+		Content          string          `json:"content"`
+		ReasoningContent string          `json:"reasoning_content,omitempty"`
+		Refusal          string          `json:"refusal,omitempty"`
+		ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
+	} `json:"message"`
+	FinishReason *string `json:"finish_reason"`
+}
+
 type cachedCompletion struct {
-	ID      string `json:"id"`
-	Created int64  `json:"created"`
-	Model   string `json:"model"`
-	Choices []struct {
-		Index   int `json:"index"`
-		Message struct {
-			Role             string          `json:"role"`
-			Content          string          `json:"content"`
-			ReasoningContent string          `json:"reasoning_content,omitempty"`
-			Refusal          string          `json:"refusal,omitempty"`
-			ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
-		} `json:"message"`
-		FinishReason *string `json:"finish_reason"`
-	} `json:"choices"`
-	Usage *struct {
+	ID      string         `json:"id"`
+	Created int64          `json:"created"`
+	Model   string         `json:"model"`
+	Choices []cachedChoice `json:"choices"`
+	Usage   *struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
 		TotalTokens      int `json:"total_tokens"`
@@ -1810,77 +1808,28 @@ func sseReplayFrames(data []byte) ([]byte, error) {
 			return nil, errTruncatedCachedCompletion
 		}
 	}
-	if cc.ID == "" {
-		cc.ID = "cache-replay"
-	}
-	if cc.Created == 0 {
-		cc.Created = time.Now().Unix()
-	}
-	if cc.Model == "" {
-		cc.Model = "cache-replay"
-	}
+	cc.replayDefaults()
 
 	var b strings.Builder
-	writeChunk := func(ch cachedChunk) error {
-		frame, err := json.Marshal(ch)
-		if err != nil {
-			return fmt.Errorf("marshal cache replay chunk: %w", err)
-		}
+	// A chunk holds strings, ints and members decoded from the cached
+	// document, so its marshal cannot fail.
+	writeChunk := func(ch cachedChunk) {
+		frame, _ := json.Marshal(ch)
 		b.WriteString("data: " + string(frame) + "\n\n")
-		return nil
 	}
 	for i, ch := range cc.Choices {
-		delta := cachedChunkDelta{}
-		if ch.Message.Role != "" {
-			role := ch.Message.Role
-			delta.Role = &role
-		} else if i == 0 {
-			role := "assistant"
-			delta.Role = &role
-		}
-		if ch.Message.ReasoningContent != "" {
-			rc := ch.Message.ReasoningContent
-			delta.ReasoningContent = &rc
-		}
-		if ch.Message.Content != "" {
-			content := ch.Message.Content
-			delta.Content = &content
-		}
-		if ch.Message.Refusal != "" {
-			// N07-P01-T03: a cached refusal must replay as a refusal —
-			// dropping the field would stream a completed-looking answer.
-			refusal := ch.Message.Refusal
-			delta.Refusal = &refusal
-		}
-		if len(ch.Message.ToolCalls) > 0 {
-			// N07-P01-T03 negative criterion: cached (parallel) tool calls
-			// must survive the replay. Elements pass through verbatim (map
-			// round-trip preserves unknown fields); a missing index is
-			// stamped from the array position because streaming consumers
-			// merge tool-call fragments by index. Undecodable tool_calls
-			// fail the whole replay: callers treat that as a cache miss and
-			// go upstream rather than stream a lossy completion.
-			var rawCalls []map[string]any
-			if err := json.Unmarshal(ch.Message.ToolCalls, &rawCalls); err != nil {
-				return nil, fmt.Errorf("cache hit tool_calls is not a tool call array: %w", err)
-			}
-			for i, call := range rawCalls {
-				if _, ok := call["index"]; !ok {
-					call["index"] = i
-				}
-			}
-			delta.ToolCalls = rawCalls
+		delta, err := cachedChoiceDelta(i, ch)
+		if err != nil {
+			return nil, err
 		}
 		// Content frame (finish_reason null), then a canonical empty-delta
 		// finish frame terminating the choice. Refusal and tool calls ride
 		// the content frame's delta, so the whole cached message reaches the
 		// streaming client.
-		if err := writeChunk(cachedChunk{
+		writeChunk(cachedChunk{
 			ID: cc.ID, Object: "chat.completion.chunk", Created: cc.Created, Model: cc.Model,
 			Choices: []cachedChunkChoice{{Index: ch.Index, Delta: delta}},
-		}); err != nil {
-			return nil, err
-		}
+		})
 		finish := cachedChunk{
 			ID: cc.ID, Object: "chat.completion.chunk", Created: cc.Created, Model: cc.Model,
 			Choices: []cachedChunkChoice{{Index: ch.Index, Delta: cachedChunkDelta{}, FinishReason: ch.FinishReason}},
@@ -1890,12 +1839,72 @@ func sseReplayFrames(data []byte) ([]byte, error) {
 			usage, _ := json.Marshal(cc.Usage)
 			finish.Usage = usage
 		}
-		if err := writeChunk(finish); err != nil {
-			return nil, err
-		}
+		writeChunk(finish)
 	}
 	b.WriteString("data: [DONE]\n\n")
 	return []byte(b.String()), nil
+}
+
+// replayDefaults fills the document fields a stored completion may omit, so
+// every replayed frame carries an id, a creation time and a model.
+func (c *cachedCompletion) replayDefaults() {
+	if c.ID == "" {
+		c.ID = "cache-replay"
+	}
+	if c.Created == 0 {
+		c.Created = time.Now().Unix()
+	}
+	if c.Model == "" {
+		c.Model = "cache-replay"
+	}
+}
+
+// cachedChoiceDelta is the streamed delta of one stored choice: role,
+// reasoning, content, refusal and tool calls, with a missing tool-call index
+// stamped from the array position. Undecodable tool_calls fail the replay:
+// callers treat that as a cache miss and go upstream rather than stream a
+// lossy completion.
+func cachedChoiceDelta(i int, ch cachedChoice) (cachedChunkDelta, error) {
+	delta := cachedChunkDelta{}
+	if ch.Message.Role != "" {
+		role := ch.Message.Role
+		delta.Role = &role
+	} else if i == 0 {
+		role := "assistant"
+		delta.Role = &role
+	}
+	if ch.Message.ReasoningContent != "" {
+		rc := ch.Message.ReasoningContent
+		delta.ReasoningContent = &rc
+	}
+	if ch.Message.Content != "" {
+		content := ch.Message.Content
+		delta.Content = &content
+	}
+	if ch.Message.Refusal != "" {
+		// N07-P01-T03: a cached refusal must replay as a refusal —
+		// dropping the field would stream a completed-looking answer.
+		refusal := ch.Message.Refusal
+		delta.Refusal = &refusal
+	}
+	if len(ch.Message.ToolCalls) > 0 {
+		// N07-P01-T03 negative criterion: cached (parallel) tool calls
+		// must survive the replay. Elements pass through verbatim (map
+		// round-trip preserves unknown fields); a missing index is
+		// stamped from the array position because streaming consumers
+		// merge tool-call fragments by index.
+		var rawCalls []map[string]any
+		if err := json.Unmarshal(ch.Message.ToolCalls, &rawCalls); err != nil {
+			return cachedChunkDelta{}, fmt.Errorf("cache hit tool_calls is not a tool call array: %w", err)
+		}
+		for i, call := range rawCalls {
+			if _, ok := call["index"]; !ok {
+				call["index"] = i
+			}
+		}
+		delta.ToolCalls = rawCalls
+	}
+	return delta, nil
 }
 
 // sseDoneFrames are the [DONE] terminator line shapes pkg/apiformat.

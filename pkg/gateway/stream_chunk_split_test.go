@@ -17,7 +17,8 @@ package cli
 //   - every single cut position (exhaustive boundary sweep),
 //   - seeded random multi-cut compositions,
 //   - a Go fuzz target over cut positions with boundary-focused seeds
-//     (go test runs the seeds; go test -fuzz=FuzzDrainChunkSplits explores).
+//     (go test runs the seeds; go test -fuzz=FuzzGatewayStreamSeedPostures
+//     explores).
 //
 // For every composition the drain must deliver byte-identical bytes, mark
 // sawDone exactly once via the terminal watch, and produce a stream that
@@ -213,13 +214,13 @@ func TestDrain_AnyChunkSplitDeliversByteIdenticalValidStream(t *testing.T) {
 	}
 }
 
-// FuzzDrainChunkSplits is the fuzz counterpart of the property test: the
+// fuzzDrainChunkSplits is the fuzz counterpart of the property test: the
 // fuzz input is the cut-position list, applied to both fixtures. go test
-// executes the seed corpus (boundary-focused cuts); -fuzz explores beyond.
-func FuzzDrainChunkSplits(f *testing.F) {
+// executes the seeds (boundary-focused cuts); -fuzz explores beyond.
+func fuzzDrainChunkSplits(f *fuzzSeedRegistrar) {
 	openai := openAISplitFixture()
 	anthropic := anthropicSplitFixture()
-	f.Add([]byte(nil))                        // single read
+	f.Add([]byte{})                           // single read
 	f.Add([]byte{1})                          // cut inside the leading "data: " prefix
 	f.Add([]byte{6, 60})                      // cuts inside JSON keys
 	f.Add([]byte{1, 2, 3, 4, 5, 6, 7})        // re-slicing the frame start
@@ -235,6 +236,7 @@ func FuzzDrainChunkSplits(f *testing.F) {
 	f.Add([]byte{0xff, 0x01})
 	f.Add([]byte{0xff, 0x02})
 	f.Fuzz(func(t *testing.T, rawCuts []byte) {
+		t.Helper()
 		if len(rawCuts) > 0 && rawCuts[0] == 0xff {
 			fuzzIdleWatchdogCase(t, rawCuts)
 			return
@@ -329,16 +331,23 @@ func fuzzIdleFired(t *testing.T) {
 	t.Helper()
 
 	var cancels atomic.Int32
-	r := newIdleReader(fuzzStalledReader{}, time.Millisecond, func() { cancels.Add(1) })
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for !r.Fired() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	callback := make(chan struct{})
+	r := newIdleReader(fuzzStalledReader{}, time.Millisecond, func() {
+		if cancels.Add(1) == 1 {
+			close(callback)
+		}
+	})
+	defer r.Stop()
+	// Fired is set before onIdle runs; wait for the callback itself.
+	select {
+	case <-callback:
+	case <-time.After(time.Second):
+		t.Fatal("a stalled body must invoke onIdle")
 	}
 	require.True(t, r.Fired(), "a stalled body must fire its deadline")
 	require.Equal(t, int32(1), cancels.Load(), "onIdle must run exactly once")
 	time.Sleep(5 * time.Millisecond)
 	require.Equal(t, int32(1), cancels.Load(), "the deadline must stay single-shot after firing")
-	r.Stop()
 }
 
 // fuzzDrainIdleWatchdog: drain arms the watchdog exactly when the gateway

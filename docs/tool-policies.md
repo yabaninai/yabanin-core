@@ -26,6 +26,19 @@ Denied calls are counted per org and tool in the
 `gateway_tool_policy_denied_total` metric — the tracking surface for policy
 decisions (the response itself no longer contains the denied calls).
 
+On the native Messages surface (`/v1/messages`), the `tool` label never
+carries a name taken from the upstream bytes, because the counter keeps
+one series per label for the life of the process. A denial decided by a
+deny row is labelled with that row's tool pattern (an exact pattern is
+the tool's own name; a wildcard row labels `prefix*`). Everything else
+lands in one of two fixed buckets: `unreadable_tool_use` for a declaration
+the gate could not read or that names no tool, and `declared_args_guard`
+for a declared-args refusal, whose verdict names no policy row.
+A held stream run the gateway discards — a malformed frame inside the
+block, an overlapping one or a buffering bound crossed, some of the
+discard reasons — is removed without a count on this metric and reported
+on `gateway_silent_failures_total` instead (`docs/clients/claude-code.md`).
+
 ## Evaluation order
 
 The most specific match wins:

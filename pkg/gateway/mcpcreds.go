@@ -24,7 +24,6 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -468,57 +467,90 @@ func (s *mcpCredsSource) OnUpstreamUnauthorized(ctx context.Context, orgID, serv
 	return s.refreshUserOAuth(ctx, orgID, serverName, agentID)
 }
 
-// refreshUserOAuth runs the oauth force-refresh: the server-level credential
-// carries the client configuration (client_id, client_secret, token_url),
-// the user row carries the refresh_token. On success the row is rotated
-// (active, version bump) and the retry proceeds with the new token; on a
-// terminal rejection the row is marked needs_reauth (sticky) and audited.
-func (s *mcpCredsSource) refreshUserOAuth(ctx context.Context, orgID, serverName, agentID string) (map[string][]string, bool, error) {
+// mcpRefreshGrant is the stored material one oauth force-refresh runs with.
+type mcpRefreshGrant struct {
+	refreshToken string
+	client       oauthClientConfig
+	secretLast4  string
+}
+
+// complete reports whether the grant carries everything the token request
+// needs.
+func (g mcpRefreshGrant) complete() bool {
+	return g.refreshToken != "" && g.client.TokenURL != "" && g.client.ClientID != ""
+}
+
+// refreshGrant reads the user row's refresh token together with the
+// server-level client configuration. It reports false, with a nil error,
+// when there is nothing to refresh: no stored row, no readable user secret,
+// or an incomplete grant — which it also marks needs_reauth (sticky).
+func (s *mcpCredsSource) refreshGrant(ctx context.Context, orgID, serverName, agentID string) (mcpRefreshGrant, bool, error) {
 	row, err := s.store.GetMCPUserCredential(ctx, orgID, serverName, agentID)
 	if err != nil {
 		if adminstore.IsNotFound(err) {
-			return nil, false, nil
+			return mcpRefreshGrant{}, false, nil
 		}
-		return nil, false, fmt.Errorf("load mcp user credential: %w", err)
+		return mcpRefreshGrant{}, false, fmt.Errorf("load mcp user credential: %w", err)
 	}
 	userPlain, _, _, ok, err := s.store.ResolveMCPUserSecret(ctx, orgID, serverName, agentID)
 	if err != nil {
-		return nil, false, err
+		return mcpRefreshGrant{}, false, err
 	}
 	if !ok {
-		return nil, false, nil
+		return mcpRefreshGrant{}, false, nil
 	}
 	var userTok struct {
 		RefreshToken string `json:"refresh_token"`
 	}
 	_ = json.Unmarshal([]byte(userPlain), &userTok)
+	client, err := s.serverOAuthClient(ctx, orgID, serverName)
+	if err != nil {
+		return mcpRefreshGrant{}, false, err
+	}
 
+	grant := mcpRefreshGrant{
+		refreshToken: userTok.RefreshToken,
+		client:       client,
+		secretLast4:  row.SecretLast4,
+	}
+	if !grant.complete() {
+		if err := s.markNeedsReauth(ctx, orgID, serverName, agentID, mcpagg.CredKindOAuth, "oauth refresh is not possible (missing refresh token or server client configuration)"); err != nil {
+			return mcpRefreshGrant{}, false, err
+		}
+		return mcpRefreshGrant{}, false, nil
+	}
+	return grant, true, nil
+}
+
+// serverOAuthClient reads the server-level oauth client configuration; an
+// absent or undecodable server secret leaves it zero.
+func (s *mcpCredsSource) serverOAuthClient(ctx context.Context, orgID, serverName string) (oauthClientConfig, error) {
+	srvPlain, _, _, ok, err := s.store.ResolveMCPServerSecret(ctx, orgID, serverName)
+	if err != nil {
+		return oauthClientConfig{}, err
+	}
 	var srvCfg struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
 		TokenURL     string `json:"token_url"`
 	}
-	srvPlain, _, _, ok, err := s.store.ResolveMCPServerSecret(ctx, orgID, serverName)
-	if err != nil {
-		return nil, false, err
-	}
 	if ok {
 		_ = json.Unmarshal([]byte(srvPlain), &srvCfg)
 	}
-
-	refreshToken := userTok.RefreshToken
-	if refreshToken == "" || srvCfg.TokenURL == "" || srvCfg.ClientID == "" {
-		if err := s.markNeedsReauth(ctx, orgID, serverName, agentID, mcpagg.CredKindOAuth, "oauth refresh is not possible (missing refresh token or server client configuration)"); err != nil {
-			return nil, false, err
-		}
-		return nil, false, nil
-	}
-
-	newTokens, permanent, err := s.postTokenRefresh(ctx, oauthClientConfig{
+	return oauthClientConfig{
 		ClientID:     srvCfg.ClientID,
 		ClientSecret: srvCfg.ClientSecret,
 		TokenURL:     srvCfg.TokenURL,
-	}, refreshToken)
+	}, nil
+}
+
+// forceRefresh runs the token request of one oauth refresh. It reports false,
+// with a nil error, when the provider rejected the grant for good — the row
+// is then marked needs_reauth (sticky). A transient failure, a refused
+// redirect and an access-token-less success are errors that leave the stored
+// grant byte-identical.
+func (s *mcpCredsSource) forceRefresh(ctx context.Context, orgID, serverName, agentID string, grant mcpRefreshGrant) (refreshedTokens, bool, error) {
+	newTokens, permanent, err := s.postTokenRefresh(ctx, grant.client, grant.refreshToken)
 	if err != nil {
 		// Typed failures leave the stored grant byte-identical: no token
 		// overwrite, no needs_reauth. Transient ones (5xx/429/connection)
@@ -529,26 +561,50 @@ func (s *mcpCredsSource) refreshUserOAuth(ctx context.Context, orgID, serverName
 			s.log.Warn("mcp oauth refresh deferred: token endpoint transient failure",
 				"server", serverName, "error", err.Error())
 		}
-		return nil, false, err
+		return refreshedTokens{}, false, err
 	}
 	if permanent {
 		if err := s.markNeedsReauth(ctx, orgID, serverName, agentID, mcpagg.CredKindOAuth, "the oauth provider rejected the refresh token"); err != nil {
-			return nil, false, err
+			return refreshedTokens{}, false, err
 		}
-		return nil, false, nil
+		return refreshedTokens{}, false, nil
 	}
 	if newTokens.AccessToken == "" {
 		// Contract invariant: postTokenForm returns success only with token
 		// material. Belt and braces (A02): refuse to persist an
 		// access-token-less payload over a live credential.
-		return nil, false, fmt.Errorf("refreshed mcp oauth payload carries no access token; stored credential left untouched")
+		return refreshedTokens{}, false, fmt.Errorf("refreshed mcp oauth payload carries no access token; stored credential left untouched")
+	}
+	return newTokens, true, nil
+}
+
+// refreshUserOAuth runs the oauth force-refresh: the server-level credential
+// carries the client configuration (client_id, client_secret, token_url),
+// the user row carries the refresh_token. On success the row is rotated
+// (active, version bump) and the retry proceeds with the new token; on a
+// terminal rejection the row is marked needs_reauth (sticky) and audited.
+func (s *mcpCredsSource) refreshUserOAuth(ctx context.Context, orgID, serverName, agentID string) (map[string][]string, bool, error) {
+	grant, ok, err := s.refreshGrant(ctx, orgID, serverName, agentID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, nil
+	}
+
+	newTokens, ok, err := s.forceRefresh(ctx, orgID, serverName, agentID, grant)
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, nil
 	}
 	if newTokens.RefreshToken == "" {
 		// RFC 6749 §6: a refresh response MAY omit refresh_token — the
 		// presented one stays valid (A03). Preserve it so the NEXT refresh
 		// still works; when the provider rotates, the new value is
 		// accepted as-is (it is already in newTokens).
-		newTokens.RefreshToken = refreshToken
+		newTokens.RefreshToken = grant.refreshToken
 	}
 
 	payload, _ := json.Marshal(newTokens) //nolint:gosec // G117: this IS the at-rest token write path (enc: envelope applied by the store)
@@ -561,8 +617,8 @@ func (s *mcpCredsSource) refreshUserOAuth(ctx context.Context, orgID, serverName
 		return nil, false, fmt.Errorf("store refreshed mcp oauth tokens: %w", err)
 	}
 	s.audit(ctx, orgID, serverName, agentID, "mcp_user_credential_refresh",
-		fmt.Sprintf("server=%s,agent=%s,kind=oauth,last4=%s", serverName, agentID, row.SecretLast4))
-	headers, err := buildAuthHeaders(mcpagg.CredKindOAuth, string(payload))
+		fmt.Sprintf("server=%s,agent=%s,kind=oauth,last4=%s", serverName, agentID, grant.secretLast4))
+	headers, err := refreshedAuthHeaders(mcpagg.CredKindOAuth, string(payload))
 	if err != nil {
 		return nil, false, err
 	}
@@ -576,6 +632,13 @@ type refreshedTokens struct {
 	TokenType    string `json:"token_type,omitempty"`
 	ExpiresIn    int64  `json:"expires_in,omitempty"`
 }
+
+// refreshedAuthHeaders renders a refreshed token payload as upstream
+// headers. buildAuthHeaders refuses only a payload it cannot decode or one
+// without an access token, and the refresh hands it a payload marshaled
+// from tokens that carry one, so the refusal cannot run on its own; the
+// indirection lets a seed prove a refused render withholds the credential.
+var refreshedAuthHeaders = buildAuthHeaders
 
 // oauthClientConfig is the server-level oauth client configuration the
 // refresh grant needs.
@@ -740,7 +803,7 @@ func (s *mcpCredsSource) audit(ctx context.Context, orgID, serverName, agentID, 
 // the primary key with every second row).
 func (s *mcpCredsSource) auditReason(ctx context.Context, orgID, serverName, agentID, action, details, reason string) {
 	id := make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
+	if _, err := cryptorandRead(id); err != nil {
 		if s.log != nil {
 			s.log.Warn("mcp credential audit id generation failed; row dropped", "org_id", orgID, "action", action, "error", err.Error())
 		}
@@ -997,7 +1060,7 @@ func (s *mcpCredsSource) serverOAuthConfig(ctx context.Context, orgID, serverNam
 // base64url-encoded (43 chars over the unreserved alphabet by construction).
 func newPKCEVerifier() (string, error) {
 	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	if _, err := cryptorandRead(buf); err != nil {
 		return "", fmt.Errorf("generate pkce code_verifier: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
@@ -1067,26 +1130,9 @@ func (s *mcpCredsSource) BeginUserOAuth(ctx context.Context, orgID, serverName, 
 // held to the same SSRF guard as the server URLs; the store re-checks the
 // grant ceiling on the token write.
 func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverName, code, state string) (adminstore.MCPUserCredential, error) {
-	pending, err := s.store.FindMCPUserCredentialByState(ctx, orgID, state)
+	pending, cfg, err := s.pendingOAuthExchange(ctx, orgID, serverName, state)
 	if err != nil {
 		return adminstore.MCPUserCredential{}, err
-	}
-	if pending.ServerName != serverName {
-		return adminstore.MCPUserCredential{}, adminstore.ErrNotFound
-	}
-	cfg, complete, err := s.serverOAuthConfig(ctx, orgID, serverName)
-	if err != nil {
-		return adminstore.MCPUserCredential{}, err
-	}
-	if !complete {
-		return adminstore.MCPUserCredential{}, errMCPNoOAuthConfig
-	}
-	if s.allow != nil {
-		if err := s.allow(ctx, cfg.TokenURL); err != nil {
-			return adminstore.MCPUserCredential{}, fmt.Errorf("mcp oauth token endpoint refused by the egress guard: %w", err)
-		}
-	} else {
-		return adminstore.MCPUserCredential{}, fmt.Errorf("mcp oauth token endpoint guard is not wired")
 	}
 
 	// PKCE (RFC 7636): consume the verifier planted at flow start (single
@@ -1101,20 +1147,8 @@ func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverNam
 		return adminstore.MCPUserCredential{}, fmt.Errorf("consume pkce verifier: %w", err)
 	}
 
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("code", code)
-	form.Set("client_id", cfg.ClientID)
-	if cfg.ClientSecret != "" {
-		form.Set("client_secret", cfg.ClientSecret)
-	}
-	if cfg.RedirectURI != "" {
-		form.Set("redirect_uri", cfg.RedirectURI)
-	}
-	if hasVerifier {
-		form.Set("code_verifier", verifier)
-	}
-	tokens, _, err := s.postTokenForm(ctx, oauthClientConfig{TokenURL: cfg.TokenURL}, form)
+	tokens, _, err := s.postTokenForm(ctx, oauthClientConfig{TokenURL: cfg.TokenURL},
+		authorizationCodeForm(cfg, code, verifier, hasVerifier))
 	if err != nil {
 		return adminstore.MCPUserCredential{}, err
 	}
@@ -1122,9 +1156,8 @@ func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverNam
 		return adminstore.MCPUserCredential{}, fmt.Errorf("mcp oauth token exchange returned no access token")
 	}
 	payload, err := json.Marshal(tokens) //nolint:gosec // G117: this IS the at-rest token write path (enc: envelope applied by the store)
-	if err != nil {
-		return adminstore.MCPUserCredential{}, err
-	}
+	// tokens holds strings and an int only, so the marshal cannot fail.
+	_ = err
 	var expiresAt *time.Time
 	if tokens.ExpiresIn > 0 {
 		t := s.now().Add(time.Duration(tokens.ExpiresIn) * time.Second)
@@ -1138,6 +1171,53 @@ func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverNam
 	s.auditReason(ctx, orgID, serverName, pending.AgentKeyID, "mcp_user_credential_authorized",
 		fmt.Sprintf("server=%s,agent=%s,kind=oauth,last4=%s", serverName, pending.AgentKeyID, row.SecretLast4), "")
 	return row, nil
+}
+
+// pendingOAuthExchange resolves the flow the state nonce belongs to and the
+// server's oauth client configuration, once the egress guard accepted the
+// token endpoint.
+func (s *mcpCredsSource) pendingOAuthExchange(ctx context.Context, orgID, serverName, state string) (adminstore.MCPUserCredential, oauthServerConfig, error) {
+	pending, err := s.store.FindMCPUserCredentialByState(ctx, orgID, state)
+	if err != nil {
+		return adminstore.MCPUserCredential{}, oauthServerConfig{}, err
+	}
+	if pending.ServerName != serverName {
+		return adminstore.MCPUserCredential{}, oauthServerConfig{}, adminstore.ErrNotFound
+	}
+	cfg, complete, err := s.serverOAuthConfig(ctx, orgID, serverName)
+	if err != nil {
+		return adminstore.MCPUserCredential{}, oauthServerConfig{}, err
+	}
+	if !complete {
+		return adminstore.MCPUserCredential{}, oauthServerConfig{}, errMCPNoOAuthConfig
+	}
+	if s.allow == nil {
+		return adminstore.MCPUserCredential{}, oauthServerConfig{}, fmt.Errorf("mcp oauth token endpoint guard is not wired")
+	}
+	if err := s.allow(ctx, cfg.TokenURL); err != nil {
+		return adminstore.MCPUserCredential{}, oauthServerConfig{}, fmt.Errorf("mcp oauth token endpoint refused by the egress guard: %w", err)
+	}
+	return pending, cfg, nil
+}
+
+// authorizationCodeForm is the token-request body of the authorization-code
+// exchange: the client secret and redirect URI when configured, and the PKCE
+// verifier when the flow planted one.
+func authorizationCodeForm(cfg oauthServerConfig, code, verifier string, hasVerifier bool) url.Values {
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("client_id", cfg.ClientID)
+	if cfg.ClientSecret != "" {
+		form.Set("client_secret", cfg.ClientSecret)
+	}
+	if cfg.RedirectURI != "" {
+		form.Set("redirect_uri", cfg.RedirectURI)
+	}
+	if hasVerifier {
+		form.Set("code_verifier", verifier)
+	}
+	return form
 }
 
 // bumpOrgVersion refreshes the org's MCP credential version (the admin CRUD
@@ -1155,7 +1235,7 @@ func (s *mcpCredsSource) bumpOrgVersion(ctx context.Context, orgID string) {
 // newFlowState generates the URL-safe state nonce.
 func newFlowState() (string, error) {
 	b := make([]byte, flowStateBytes)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := cryptorandRead(b); err != nil {
 		return "", fmt.Errorf("generate mcp flow state: %w", err)
 	}
 	return hex.EncodeToString(b), nil

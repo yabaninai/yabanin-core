@@ -193,8 +193,20 @@ func tokenLooksLikeJWT(token string) bool {
 }
 
 // Authenticate validates one bearer token and returns the mapped principal.
-// Metrics are recorded here for every outcome.
+// Metrics are recorded here for every outcome. Every rejection is a
+// *jwtAuthError carrying the fail-closed HTTP outcome.
 func (a *JWTAuthenticator) Authenticate(ctx context.Context, token string) (*JWTPrincipal, error) {
+	principal, err := a.authenticate(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	return principal, nil
+}
+
+// authenticate is the validation body on the typed failure channel: the
+// HTTP fork consumes err.status/err.msg directly, with no error-type
+// dispatch at the boundary.
+func (a *JWTAuthenticator) authenticate(ctx context.Context, token string) (*JWTPrincipal, *jwtAuthError) {
 	h, ok := decodeJWTHeader(token)
 	if !ok {
 		return nil, a.fail(jwtReasonForm, http.StatusUnauthorized,
@@ -225,18 +237,7 @@ func (a *JWTAuthenticator) Authenticate(ctx context.Context, token string) (*JWT
 
 	var claims jwt.Claims
 	extra := map[string]any{}
-	verified := false
-	for i := range keys {
-		k := keys[i]
-		if !keyMatchesAlg(&k, h.Alg) {
-			continue
-		}
-		if tok.Claims(k.Key, &claims, &extra) == nil {
-			verified = true
-			break
-		}
-	}
-	if !verified {
+	if !verifyWithCandidateKeys(tok, keys, h.Alg, &claims, &extra) {
 		return nil, a.fail(jwtReasonSignature, http.StatusUnauthorized,
 			"invalid bearer token")
 	}
@@ -261,7 +262,7 @@ func (a *JWTAuthenticator) Authenticate(ctx context.Context, token string) (*JWT
 
 // validateClaims enforces iss/aud/exp/nbf and the org-claim shape. exp is
 // required (fail-closed); iss/aud are enforced only when configured.
-func (a *JWTAuthenticator) validateClaims(claims *jwt.Claims, extra map[string]any, now time.Time) error {
+func (a *JWTAuthenticator) validateClaims(claims *jwt.Claims, extra map[string]any, now time.Time) *jwtAuthError {
 	if claims.Expiry == nil {
 		return a.fail(jwtReasonMissingExp, http.StatusUnauthorized, "invalid bearer token")
 	}
@@ -279,8 +280,6 @@ func (a *JWTAuthenticator) validateClaims(claims *jwt.Claims, extra map[string]a
 		return a.fail(jwtReasonIssuer, http.StatusUnauthorized, "invalid bearer token")
 	case errors.Is(err, jwt.ErrInvalidAudience):
 		return a.fail(jwtReasonAudience, http.StatusUnauthorized, "invalid bearer token")
-	case errors.Is(err, jwt.ErrExpired):
-		return a.fail(jwtReasonExpired, http.StatusUnauthorized, "invalid bearer token")
 	case errors.Is(err, jwt.ErrNotValidYet):
 		return a.fail(jwtReasonNotYetValid, http.StatusUnauthorized, "invalid bearer token")
 	case errors.Is(err, jwt.ErrIssuedInTheFuture):
@@ -291,7 +290,7 @@ func (a *JWTAuthenticator) validateClaims(claims *jwt.Claims, extra map[string]a
 }
 
 // fail records the rejection metric and returns the typed error.
-func (a *JWTAuthenticator) fail(reason string, status int, msg string) error {
+func (a *JWTAuthenticator) fail(reason string, status int, msg string) *jwtAuthError {
 	metrics.GatewayJWTErrorsTotal.WithLabelValues(reason).Inc()
 	return jwtAuthErr(status, reason, msg)
 }
@@ -315,6 +314,22 @@ func keyMatchesAlg(k *jose.JSONWebKey, alg string) bool {
 	default:
 		return false
 	}
+}
+
+// verifyWithCandidateKeys tries the fetched JWKS candidates in order: the
+// first alg-compatible key whose signature verifies wins, populating claims
+// and extra from that attempt.
+func verifyWithCandidateKeys(tok *jwt.JSONWebToken, keys []jose.JSONWebKey, alg string, claims *jwt.Claims, extra *map[string]any) bool {
+	for i := range keys {
+		k := keys[i]
+		if !keyMatchesAlg(&k, alg) {
+			continue
+		}
+		if tok.Claims(k.Key, claims, extra) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // claimsString reads one string claim.
@@ -373,13 +388,9 @@ func claimsLabels(extra map[string]any, name string) labels.Set {
 // flows downstream via X-Org-Id (the same channel as API-key auth); the
 // key-label claim becomes the locked "key" principal label source.
 func (a *AuthMiddleware) serveJWT(w http.ResponseWriter, r *http.Request, next http.Handler, token string) {
-	principal, err := a.jwt.Authenticate(r.Context(), token)
+	principal, err := a.jwt.authenticate(r.Context(), token)
 	if err != nil {
-		var ae *jwtAuthError
-		if !errors.As(err, &ae) {
-			ae = jwtAuthErr(http.StatusUnauthorized, jwtReasonSignature, "invalid bearer token")
-		}
-		apierrors.Write(w, ae.status, apierrors.ErrorCodeAuthentication, ae.msg)
+		apierrors.Write(w, err.status, apierrors.ErrorCodeAuthentication, err.msg)
 		return
 	}
 	r.Header.Set("X-Org-Id", principal.OrgID)

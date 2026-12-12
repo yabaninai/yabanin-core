@@ -167,11 +167,10 @@ var (
 func reservationInputProfile(body []byte) (inputBytes int64, images int64) {
 	total := int64(len(body))
 	stripped := int64(0)
+	// The matches are disjoint spans of body, so their lengths sum to at
+	// most len(body) and no clamp is needed.
 	for _, m := range reservationB64Run.FindAllIndex(body, -1) {
 		stripped += int64(m[1] - m[0])
-	}
-	if stripped > total {
-		stripped = total
 	}
 	images = int64(len(reservationDataURL.FindAllIndex(body, -1)) +
 		len(reservationAnthImg.FindAllIndex(body, -1)))

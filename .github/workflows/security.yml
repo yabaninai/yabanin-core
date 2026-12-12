@@ -34,7 +34,7 @@ jobs:
         id: scan
         run: |
           set +e
-          python3 scripts/quality/go_scope.py python3 scripts/security/go_vulnerability_disposition.py \
+          python3 scripts/quality/go_scope.py python3 scripts/security/go_vulnerability_scan.py \
             --scanner "$(go env GOPATH)/bin/govulncheck" \
             --db "file://$HOME/.cache/yabanin-security/govuln" > govulncheck-output.log 2>&1
           status=$?

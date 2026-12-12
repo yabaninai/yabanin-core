@@ -22,7 +22,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// FuzzEmbeddingsHappyPathForwarding exercises only the successful /v1/embeddings
+// fuzzEmbeddingsHappyPathForwarding exercises only the successful /v1/embeddings
 // path: normal generated text is JSON-marshaled as the "input" string, forwarded
 // to the local mock upstream, and forwarded content, response body and usage
 // accounting are verified deterministically for every input. The input-
@@ -34,7 +34,7 @@ import (
 //	pick 3 — accountUsage's session-affinity recording arm,
 //	pick 4 — finishCompletion over a canceled request context (§5.3
 //	         client-cancel termination) with the hook order.
-func FuzzEmbeddingsHappyPathForwarding(f *testing.F) {
+func fuzzEmbeddingsHappyPathForwarding(f *fuzzSeedRegistrar) {
 	// Two distinct valid seeds that must stay distinguishable on the wire,
 	// plus a long base64-run body (critical-go: the reservation input
 	// profile's base64-strip accounting loop, exercised through the real
@@ -47,6 +47,7 @@ func FuzzEmbeddingsHappyPathForwarding(f *testing.F) {
 	f.Add(uint8(4), "")
 
 	f.Fuzz(func(t *testing.T, pick uint8, in string) {
+		t.Helper()
 		switch pick {
 		case 3:
 			fuzzAffinityAccounted(t)
@@ -65,7 +66,7 @@ func FuzzEmbeddingsHappyPathForwarding(f *testing.F) {
 }
 
 // fuzzEmbeddingsForwarded executes the regular happy-path body of
-// FuzzEmbeddingsHappyPathForwarding for the non-pinned picks: normal
+// fuzzEmbeddingsHappyPathForwarding for the non-pinned picks: normal
 // generated text is JSON-marshaled as the "input" string, forwarded to the
 // local mock upstream, and forwarded content, response body and usage
 // accounting are verified deterministically for every input.

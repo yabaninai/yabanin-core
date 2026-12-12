@@ -2,8 +2,15 @@ package adminstore
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reireirei/yabanin/pkg/auditlog"
 )
 
 // ---------------------------------------------------------------------------
@@ -74,14 +81,103 @@ func (s *Store) UpdateOrgSpendAlertSettings(ctx context.Context, orgID string, t
 	if s.db == nil {
 		return fmt.Errorf("database not available")
 	}
-	_, err := s.db.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`UPDATE organizations SET spend_alert_threshold_usd = $2, spend_alert_webhook_url = $3 WHERE id = $1`,
 		orgID, threshold, webhookURL,
 	)
 	if err != nil {
 		return fmt.Errorf("update org spend alert settings: %w", err)
 	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("organization not found: %s: %w: %w", orgID, ErrNotFound, pgx.ErrNoRows)
+	}
 	return nil
+}
+
+// UpdateOrgSpendAlertSettingsAudited commits the settings and journal together.
+func (s *Store) UpdateOrgSpendAlertSettingsAudited(ctx context.Context, orgID string, threshold *float64, webhookURL *string, rec AuditLogEntryRecord) error {
+	if s.db == nil {
+		return errors.New("database not available")
+	}
+	tx, err := s.db.BeginAuditTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin spend alert update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	before, err := spendAlertRow(ctx, tx, `SELECT spend_alert_threshold_usd, spend_alert_webhook_url FROM organizations WHERE id = $1 FOR UPDATE`, orgID)
+	if err != nil {
+		return err
+	}
+	after, err := spendAlertRow(ctx, tx, `UPDATE organizations SET spend_alert_threshold_usd = $2, spend_alert_webhook_url = $3 WHERE id = $1 RETURNING spend_alert_threshold_usd, spend_alert_webhook_url`, orgID, threshold, webhookURL)
+	if err != nil {
+		return err
+	}
+	if err := appendSpendAlertAudit(ctx, tx, rec, before, after); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func spendAlertRow(ctx context.Context, tx auditTx, query string, args ...any) (OrgSpendAlertSettings, error) {
+	var result OrgSpendAlertSettings
+	err := tx.QueryRow(ctx, query, args...).Scan(&result.ThresholdUSD, &result.WebhookURL)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, fmt.Errorf("organization not found: %w: %w", ErrNotFound, pgx.ErrNoRows)
+	}
+	return result, err
+}
+
+// A URL is a bearer capability, including its host; never store any part.
+func spendAlertAuditSnapshot(settings OrgSpendAlertSettings) (string, error) {
+	data, err := json.Marshal(map[string]any{"threshold_usd": settings.ThresholdUSD, "webhook_set": settings.WebhookURL != nil})
+	return string(data), err
+}
+
+func spendAlertWebhookChanged(before, after *string) bool {
+	if before == nil || after == nil {
+		return (before == nil) != (after == nil)
+	}
+	return *before != *after
+}
+
+// Check the complete reason before truncation, so a URL cannot be cut in two.
+func spendAlertAuditReason(reason string, before, after *string) string {
+	reason = strings.TrimSpace(reason)
+	for _, url := range []*string{before, after} {
+		if url == nil {
+			continue
+		}
+		trimmedURL := strings.TrimSpace(*url)
+		if (*url != "" && strings.Contains(reason, *url)) || (trimmedURL != "" && strings.Contains(reason, trimmedURL)) {
+			return "[REDACTED]"
+		}
+	}
+	for offset, count := 0, 0; offset < len(reason); count++ {
+		if count == 512 {
+			return reason[:offset]
+		}
+		_, size := utf8.DecodeRuneInString(reason[offset:])
+		offset += size
+	}
+	return reason
+}
+
+func appendSpendAlertAudit(ctx context.Context, tx auditTx, rec AuditLogEntryRecord, before, after OrgSpendAlertSettings) error {
+	beforeJSON, err := spendAlertAuditSnapshot(before)
+	if err != nil {
+		return err
+	}
+	afterJSON, err := spendAlertAuditSnapshot(after)
+	if err != nil {
+		return err
+	}
+	rec.Reason = spendAlertAuditReason(rec.Reason, before.WebhookURL, after.WebhookURL)
+	rec.Details += fmt.Sprintf(" webhook_changed=%t", spendAlertWebhookChanged(before.WebhookURL, after.WebhookURL))
+	return auditlog.AppendInTx(ctx, pgxAppendTx{tx}, auditlog.Entry{
+		ID: rec.ID, Action: rec.Action, Resource: rec.Resource, Details: rec.Details,
+		AdminID: rec.AdminID, AdminName: rec.AdminName, IP: rec.IPAddress,
+		Before: beforeJSON, After: afterJSON, Reason: rec.Reason, CreatedAt: rec.CreatedAt,
+	})
 }
 
 // ListOrgsWithSpendAlerts returns all orgs that have a spend alert threshold configured.

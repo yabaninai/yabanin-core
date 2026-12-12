@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'go_policy'))
 import critical
@@ -67,6 +68,76 @@ class FuzzControls(unittest.TestCase):
                 stream.write('example.test/pkg/auth/check.go:15.1,16.2 1 0\n')
             with self.assertRaises(ValueError):
                 results.seed_coverage(path, [TARGET])
+
+
+class FuzzDiscoveryBudgetControls(unittest.TestCase):
+    def setUp(self):
+        critical.conservative.reset_selection()
+        critical.FUZZ_REMAINDERS.clear()
+        self.addCleanup(critical.conservative.reset_selection)
+        self.addCleanup(critical.FUZZ_REMAINDERS.clear)
+
+    def test_discovery_spends_fuzz_budget_and_preserves_each_unit_mode_slice(self):
+        clock = [100.0]
+        package = 'pkg/auth'
+        config = {'budget': {'schema_version': 1,
+                             'seconds_per_package': critical.APPROVED_BUDGET},
+                  'build_tags': ['one', 'two'], 'mutation_qualified_packages': []}
+        checks = []
+
+        def execute(argv, _root, log, seconds, env_updates=None):
+            tags = next(arg.removeprefix('-tags=') for arg in argv if arg.startswith('-tags='))
+            checks.append((tags, log.name, seconds))
+            if '-list=^Fuzz' in argv:
+                if log.parent.parent.name == 'unit':
+                    self.assertGreaterEqual(seconds, 380)
+                    clock[0] += 40
+                log.write_text('')
+            elif '-list=^Test' in argv:
+                log.write_text('TestAllowed\n')
+            else:
+                clock[0] += 3
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(critical.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(critical, 'active_functions', return_value=[TARGET]), \
+                mock.patch.object(critical.source, 'execute', side_effect=execute):
+            critical.conservative.UNIT_REMAINDERS[(package, 'unit')] = 20.0
+            out = Path(tmp)
+            result = critical.run_package(out, package, [TARGET], config, out, 'unused')
+
+        self.assertEqual(checks, [('one', 'fuzz-list.log', 420), ('one', 'test-list.log', 10),
+                                  ('one', 'unit-suite.log', 10), ('two', 'fuzz-list.log', 380),
+                                  ('two', 'test-list.log', 17), ('two', 'unit-suite.log', 17),
+                                  ('one', 'fuzz-list.log', 170), ('two', 'fuzz-list.log', 340)])
+        self.assertEqual([result['unit:' + mode]['status'] for mode in ('one', 'two')],
+                         ['passed', 'passed'])
+        self.assertEqual([result['fuzz:' + mode]['status'] for mode in ('one', 'two')],
+                         ['not_applicable', 'not_applicable'])
+
+    def test_fuzz_listing_failure_still_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(critical.source, 'execute', return_value=1) as execute:
+            with self.assertRaisesRegex(ValueError, 'Critical check exited 1'):
+                critical.unit_mode(Path(tmp), 'pkg/auth', '', Path(tmp), time.monotonic() + 4)
+        self.assertEqual(execute.call_count, 1)
+
+    def test_fuzz_seed_replay_reuses_discovered_targets(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(critical, 'fuzz_targets', return_value=['FuzzAllowed']) as listing, \
+                mock.patch.object(critical, 'checked') as checked, \
+                mock.patch.object(critical, 'verify_seed_replay') as replay, \
+                mock.patch.object(results, 'fuzz_executions', return_value=7):
+            out = Path(tmp)
+            deadline = time.monotonic() + 60
+            runs = critical.run_mode('fuzz', out, 'pkg/auth', [TARGET], '', out,
+                                     deadline, 'unused', False)
+        listing.assert_called_once_with(out, 'pkg/auth', '', out, deadline)
+        self.assertIn('-run=^(FuzzAllowed)$', checked.call_args_list[0].args[0])
+        self.assertIn('-fuzz=^FuzzAllowed$', checked.call_args_list[1].args[0])
+        replay.assert_called_once_with(out / 'fuzz-seeds.cover', [TARGET], 'pkg/auth', out, None)
+        self.assertEqual(runs, {'FuzzAllowed': 7})
 
 
 class BaselineOnlyParserControls(unittest.TestCase):
@@ -448,6 +519,22 @@ class SeedBlockOverrideControls(unittest.TestCase):
             self.assertEqual(failing[0]['uncovered_blocks'], 0)
             self.assertEqual(failing[0]['profile_rows'], 0)
 
+    def test_empty_body_requires_executed_zero_statement_counter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cover.out'
+            empty = dict(TARGET, empty_body=True)
+            row = 'mode: set\nexample.test/pkg/auth/check.go:12.1,12.1 0 '
+            path.write_text(row + '0\n')
+            self.assertEqual(results.seed_coverage_report(path, [empty]), [
+                {'file': TARGET['file'], 'function': TARGET['name'],
+                 'uncovered_blocks': 1, 'blocks': ['12.1,12.1']},
+            ])
+            path.write_text(row + '1\n')
+            results.seed_coverage(path, [empty])
+            self.assertEqual(results.seed_coverage_report(path, [TARGET])[0]['profile_rows'], 0)
+            path.write_text('mode: set\n')
+            self.assertEqual(results.seed_coverage_report(path, [empty])[0]['profile_rows'], 0)
+
     def test_binding_absent_or_mismatched_fails_closed(self):
         from unittest import mock
         with mock.patch.dict('os.environ', {}, clear=True):
@@ -485,6 +572,26 @@ class SeedBlockOverrideControls(unittest.TestCase):
             self.run_fuzz(None)
         self.assertIn('Fuzz seeds do not cover every changed-function block',
                       str(caught.exception))
+
+    def test_strict_failure_reports_all_seed_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            profile = out / 'fuzz-seeds.cover'
+            profile.write_text('mode: set\n' + '\n'.join(self.profile_rows()) + '\n')
+            covered = dict(TARGET, name='Covered', start=12, end=13)
+            missing = dict(TARGET, name='Missing', start=20, end=21)
+            with self.assertRaisesRegex(ValueError, '2/3 functions failed seed coverage'):
+                critical.verify_seed_replay(profile, [TARGET, covered, missing], 'pkg/auth', out, None)
+            evidence = json.loads((out / 'fuzz-seed-gaps.json').read_text())
+            self.assertEqual(evidence['seed_selected'], 3)
+            self.assertEqual(evidence['failing_functions'], 2)
+            self.assertEqual(evidence['functions'], [
+                {'file': TARGET['file'], 'function': TARGET['name'],
+                 'uncovered_blocks': 1, 'blocks': ['15.1,16.2']},
+                {'file': TARGET['file'], 'function': 'Missing',
+                 'uncovered_blocks': 0, 'blocks': [], 'profile_rows': 0},
+            ])
+            self.assertFalse((out / 'fuzz-seed-override.json').exists())
 
     def test_unrelated_fuzz_failure_stays_red_under_override(self):
         override = {'base': '4e98', 'activations': []}

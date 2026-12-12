@@ -6,10 +6,39 @@
 // disagree, the Go parser is the authority — fix this mirror.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { composeBoardYql, composeDrillYql, sameDrillScope } from './drillScope.ts'
 import {
   appendClause, clauseToString, fieldMeta, flattenAnd, opsForField, orderToString,
   parseYQL, quoteYqlValue, removeLeaf,
 } from './queryLang.ts'
+
+describe('scoped drill composition', () => {
+  it('refuses relative time terms, not text literals, on boards', () => {
+    for (const term of ['created >= now', 'created_at >= "-24h"', 'not (model = a or created < -7d)']) {
+      assert.equal(composeBoardYql('', term), null, term)
+    }
+    assert.equal(composeBoardYql('', 'model = "-24h" or label.issue = now'), 'model = -24h OR label.issue = now')
+    assert.equal(composeBoardYql('', 'created >= 2026-09-01T00:00:00Z'), 'created >= 2026-09-01T00:00:00Z')
+  })
+  it('groups disjunctions before adding constraints and rejects unsupported queries', () => {
+    assert.equal(composeDrillYql('status >= 400 or model = other', 'model = target'), '(status >= 400 OR model = other) and (model = target)')
+    assert.equal(composeDrillYql('team = a', 'model = target'), null)
+    assert.equal(composeDrillYql('model = a order by created', 'model = target'), null)
+    assert.equal(composeDrillYql('', 'team = a'), null)
+    assert.equal(composeDrillYql(null, 'model = target'), null)
+  })
+  it('checks the combined UTF-8 byte length, not just individual strings', () => {
+    assert.ok(composeDrillYql(`label.issue = "${'é'.repeat(900)}"`, 'model = target'))
+    assert.equal(composeDrillYql(`label.issue = "${'é'.repeat(990)}"`, 'model = target'), null)
+  })
+  it('requires every scope coordinate to match', () => {
+    const scope = { org: 'a', from: 'start', to: 'end', filter: 'model = x' }
+    assert.equal(sameDrillScope(scope, { ...scope }), true)
+    for (const key of ['org', 'from', 'to', 'filter'] as const) assert.equal(sameDrillScope(scope, { ...scope, [key]: 'different' }), false)
+    assert.equal(sameDrillScope({ ...scope, tz: 'UTC' }, { ...scope, tz: 'Europe/Paris' }), false)
+    assert.equal(sameDrillScope(null, scope), false)
+  })
+})
 
 describe('parseYQL — valid queries', () => {
   it('simple equality and == normalization', () => {
@@ -152,6 +181,13 @@ describe('chip helpers', () => {
     assert.equal(clauseToString({ kind: 'clause', field: 'model', op: 'in', values: ['a', 'b'] }), 'model in (a, b)')
     assert.equal(quoteYqlValue('my model'), '"my model"')
     assert.equal(quoteYqlValue('gpt-4o'), 'gpt-4o')
+    for (const value of ['and', 'Or', '(none)', 'say "hi"', "it's fine"]) {
+      const first = parseYQL(`model = ${quoteYqlValue(value)}`)
+      assert.ok(first.ok && first.root?.kind === 'clause')
+      const second = parseYQL(first.canonical)
+      assert.ok(second.ok && second.root?.kind === 'clause')
+      assert.deepEqual(second.root.values, [value])
+    }
   })
 
   it('operator menus follow the field kind', () => {
@@ -189,6 +225,11 @@ describe('canonical round-trips', () => {
 })
 
 describe('label filters', () => {
+  it('enforces the server 63-byte label key limit', () => {
+    assert.ok(parseYQL(`label.${'a'.repeat(63)} = x`).ok)
+    assert.equal(parseYQL(`label.${'a'.repeat(64)} = x`).ok, false)
+    assert.equal(composeBoardYql('', `label.${'a'.repeat(64)} = x`), null)
+  })
   it('parses label.<key> and refuses order and bad keys', () => {
     const ok = parseYQL('label.issue = "PAY-1"')
     assert.ok(ok.ok)

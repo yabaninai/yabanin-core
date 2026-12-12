@@ -11,7 +11,7 @@ package cli
 // with exactly one boundary call. No zero-egress claim is made for the
 // stub legs — the stub replaces the handler's only outbound path, so
 // egress there is structural; the real-stack zero-egress contracts live
-// in a2a_effects_test.go. Frozen FuzzA2ASend corpus case 16 replays the
+// in a2a_effects_test.go. Frozen fuzzA2ASend corpus case 16 replays the
 // boundary leg so the seed profile covers every a2aSend block.
 
 import (
@@ -74,7 +74,7 @@ func TestA2AProxyAgentOnlyMappingForbidden(t *testing.T) {
 	}
 }
 
-// a2aAgentOnlyMappingCase is frozen FuzzA2ASend corpus case 16: the same
+// a2aAgentOnlyMappingCase is frozen fuzzA2ASend corpus case 16: the same
 // dependency-boundary leg through the seed replay, covering the a2a.go
 // ErrCodeAgentOnly arm in the seed coverage profile.
 func a2aAgentOnlyMappingCase(t *testing.T) {

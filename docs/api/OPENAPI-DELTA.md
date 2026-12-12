@@ -173,6 +173,58 @@ organization scope. Earlier unmounted designs are not installation requirements.
     gateway runtime, not the admin plane.
 - Backwards compatibility: purely additive routes; no existing route,
   field, or status code changes.
+
+## 2026-12-06 — CARBON-VERTICAL-ADMIN
+
+These published routes are mounted when the admin service's vertical handlers
+are configured. The frozen `admin.openapi.yaml` does list them as operations
+`listVerticals` and `enableVertical`, but those entries are not an accurate
+contract: the POST is described as enabling a pack, omits its required JSON
+request body, and has no response schema; the GET has no response schema. This
+delta is authoritative for their current behavior. Do not infer activation or
+request/response shapes from the incomplete YAML entries; the frozen YAML is
+left unchanged.
+
+- Endpoints:
+  - `POST /api/organizations/{orgID}/verticals/{vertical}`
+  - `GET /api/organizations/{orgID}/verticals`
+- Authorization: admin session and root-only (`MustBeRoot`) routes. POST also
+  requires the session's CSRF token. Anonymous requests are rejected (401),
+  non-root requests are rejected (403), and a root POST without CSRF is
+  rejected (403). Both operations take the organization from the path; neither
+  requires `X-Yabanin-Org-Id` or uses that header to select the target.
+- `GET` returns `200` with `{"org_id":"<path org>","verticals":[]}`.
+  `verticals` is always an empty array (not null or omitted) because this
+  handler has no persisted organization vertical assignments. A missing path
+  organization returns `400`; the root-only mounted route normally supplies it.
+- `POST` recognizes the existing allowlist of vertical names, but this does
+  not mean each name supports activation. For `carbon`, it returns `200` with
+  `org_id`, `vertical:"carbon"`, `status:"experimental"`,
+  `enabled:false`, `persisted:false`, a message describing the in-memory
+  estimates and lack of a persisted assignment, and the decoded `config`.
+  This is an experimental preset response, not durable activation or a
+  verified emissions inventory or compliance capability.
+- Request body: the handler decodes one JSON value into an object with an
+  optional `config` map; it does not require that property. An object with
+  omitted `config` returns `config:{}`; `{"config":null}` returns
+  `config:null`. A top-level JSON `null` returns a success response with
+  `config:{}`. A bodyless request or a value that cannot
+  decode into that object returns `400 {"error":"invalid request body"}`.
+  There is no stricter validation of config contents. The handler performs one
+  decode; it does not establish validation of trailing JSON values.
+- Other allowlisted names on this published POST route return
+  `400 {"error":"vertical \"<name>\" is not available for activation"}`;
+  they do not return an enabled/status success payload. An unrecognized
+  name returns `400 {"error":"invalid vertical \"<name>\""}`. These
+  are distinct errors. The allowlist check precedes body decoding, so an
+  unrecognized name gets the invalid-vertical error even when the body is
+  absent or malformed. For allowlisted names, body decoding happens before
+  the carbon response or unavailable-activation error. None of these
+  published-route results establishes behavior for other mounts or legacy
+  routes.
+- No organization assignment is persisted by these responses. Carbon's
+  factors and budgets are in-memory library state; the GET remains empty.
+
 ## 2026-11-08 — SECURITY-INBOX LIST FILTERS
 
 - Endpoint: `GET /api/organizations/{id}/security-inbox` (admin security
