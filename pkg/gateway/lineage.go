@@ -32,7 +32,7 @@ var (
 // finalInfo should be the *winning* model info (post-fallback) so jurisdictional
 // fields reflect the actual provider/region that served this request.
 func (gw *gateway) attachLineage(ctx context.Context, orgID, reqID, finalModelName string, finalInfo resolver.ModelInfo, resp *http.Response, ev *eventpub.Event, l *slog.Logger) {
-	if gw.lineageKeyStore == nil || gw.lineageKeys == nil || gw.lineageLedgerStore == nil || gw.lineageAsync == nil || orgID == "" {
+	if !gw.lineageReady(orgID) {
 		return
 	}
 
@@ -95,4 +95,11 @@ func (gw *gateway) attachLineage(ctx context.Context, orgID, reqID, finalModelNa
 		ev.LogStorageRegion = att.LogStorageRegion
 		ev.ProviderEntityJurisdiction = att.ProviderEntity
 	}
+}
+
+// lineageReady reports whether attestation is fully wired and the request
+// carries an org to attest for.
+func (gw *gateway) lineageReady(orgID string) bool {
+	return gw.lineageKeyStore != nil && gw.lineageKeys != nil &&
+		gw.lineageLedgerStore != nil && gw.lineageAsync != nil && orgID != ""
 }

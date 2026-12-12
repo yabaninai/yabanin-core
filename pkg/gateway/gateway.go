@@ -487,22 +487,7 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 	// unique URL; for now we still route everything through cfg.Provider,
 	// but the indirection lets P3.2 forward per-model upstream_url without
 	// touching the gateway struct again.
-	upstreamOpts := upstream.Options{
-		BaseURL:          w.cfg.Provider,
-		Timeout:          upstream.DefaultNonStreamTimeout,
-		AllowedUpstreams: allowedUpstreamsForGateway(w.cfg.AllowedUpstreams, w.cfg.ZAICodingEnabled, provider.ZAICodingEndpoint(w.cfg.ZAICodingBaseURL), w.cfg.Provider),
-	}
-	// Configurable upstream HTTP budgets: cold-start upstreams (NVIDIA NIM
-	// et al.) need minutes before response headers; defaults keep the
-	// historical 20s/60s. Parse errors degrade to the defaults, never a
-	// failed boot (validated earlier in config.Load).
-	if d, err := time.ParseDuration(w.cfg.UpstreamResponseHeaderTimeout); err == nil && d > 0 {
-		upstreamOpts.ResponseHeaderTimeout = d
-	}
-	if d, err := time.ParseDuration(w.cfg.UpstreamNonStreamTimeout); err == nil && d > 0 {
-		upstreamOpts.Timeout = d
-	}
-	gw.pool = upstream.NewPool(upstreamOpts)
+	gw.pool = upstream.NewPool(gatewayUpstreamOptions(w.cfg))
 
 	// default — one independent breaker per normalized scheme://host endpoint,
 	// LRU-bounded; YABANIN_CIRCUIT_SCOPE=global restores the single shared
@@ -542,57 +527,7 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 	// YABANIN_MCP_GATEWAY is not set or no DB pool — the /api/mcp/invoke route
 	// group is then not mounted.
 	if w.cfg.MCPGatewayEnabled {
-		if w.pool == nil {
-			w.l.Warn("mcp gateway enabled but no database configured — proxy disabled")
-		} else {
-			allow, err := ssrf.NewAllowList(w.cfg.MCPAllowedUpstreams)
-			if err != nil {
-				w.l.Error("mcp gateway: invalid allowed upstreams — proxy disabled", "error", err)
-			} else {
-				mcpCfg := mcpagg.NewDefaultConfig()
-				// MCP-03: audit every tool call to the loggerd stream (request_logs
-				// with task_id + agent_id). MCP-06: guard tool params with the
-				// gateway's guard hooks (off/log/redact/deny inherited from
-				// guard_mode); the adapter reads gw.guardHooks live.
-				// MC-2: the credential source resolves per-user → server-level
-				// upstream credentials; token-endpoint refreshes are held to the
-				// SAME SSRF allow-list as the server URLs (a credential never
-				// widens the egress surface).
-				var mcpVersions MCPCredsVersionStore
-				if w.rdb != nil {
-					mcpVersions = NewMCPCredsVersionStore(w.rdb, w.l.With("component", "mcpcreds-versions"))
-				}
-				mcpCredsSrc := newMCPCredsSource(mcpCredsSourceConfig{
-					Store:    w.adminStore,
-					Versions: mcpVersions,
-					Allow:    mcpTokenURLGuard(allow),
-					TTL:      orgCredsProbeTTL,
-					Log:      w.l.With("component", "mcpcreds"),
-				})
-				gw.mcpProxy = mcpagg.NewProxy(mcpagg.NewStore(w.pool), mcpCfg, allow,
-					&mcpParamGuard{gw: gw},
-					&mcpAuditLogger{publisher: w.pub, log: w.l.With("component", "mcp-audit")}).
-					WithToolGuard(gw.toolPolicies).
-					WithCredsSource(mcpCredsSrc)
-				// aggregator: the catalog reads the registry through the
-				// store, tools/call re-enters the proxy (full guard chain),
-				// sessions are stateless HMAC ids (a fresh per-process key —
-				// a restart rotates them and clients re-initialize).
-				gw.mcpStore = mcpagg.NewStore(w.pool)
-				sessionSecret := make([]byte, 32)
-				if _, err := cryptorandRead(sessionSecret); err != nil {
-					w.l.Error("mcp gateway: session key generation failed — native endpoint disabled", "error", err)
-				} else {
-					gw.mcpStreamable = mcpserver.New(mcpserver.Config{
-						Principal: mcpStreamablePrincipal(gw),
-					}, mcpServerBackend{gw: gw}, w.l.With("component", "mcpserver"), sessionSecret)
-				}
-				w.l.Info("mcp gateway proxy enabled",
-					"allowed_upstreams", len(w.cfg.MCPAllowedUpstreams),
-					"read_timeout", mcpCfg.ReadTimeout.String(),
-					"creds_version_store", mcpVersions != nil)
-			}
-		}
+		buildMCPGatewayProxy(w, gw)
 	}
 
 	// A2A-01: build the A2A agent proxy with the same wiring discipline as
@@ -600,22 +535,7 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 	// when YABANIN_A2A_GATEWAY is not set or no DB pool — the /api/a2a/send
 	// route group is then not mounted.
 	if w.cfg.A2AGatewayEnabled {
-		if w.pool == nil {
-			w.l.Warn("a2a gateway enabled but no database configured — proxy disabled")
-		} else {
-			a2aAllow, err := ssrf.NewAllowList(w.cfg.A2AAllowedUpstreams)
-			if err != nil {
-				w.l.Error("a2a gateway: invalid allowed upstreams — proxy disabled", "error", err)
-			} else {
-				a2aCfg := a2aagg.NewDefaultConfig()
-				gw.a2aProxy = a2aagg.NewProxy(a2aagg.NewStore(w.pool), a2aCfg, a2aAllow,
-					&mcpParamGuard{gw: gw},
-					&a2aAuditLogger{publisher: w.pub, log: w.l.With("component", "a2a-audit")})
-				w.l.Info("a2a gateway proxy enabled",
-					"allowed_upstreams", len(w.cfg.A2AAllowedUpstreams),
-					"read_timeout", a2aCfg.ReadTimeout.String())
-			}
-		}
+		buildA2AGatewayProxy(w, gw)
 	}
 
 	// TOOL-01/03: tool policies + the built-in server-side executor. The
@@ -642,31 +562,147 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 	// header is simply omitted when this is unset or the agent is unknown).
 	// Only wired when the MCP proxy is active (it requires a pool).
 	if gw.mcpProxy != nil {
-		gw.mcpAgentName = func(ctx context.Context, agentID string) string {
-			ak, err := w.adminStore.GetAgentKeyByID(ctx, agentID)
-			if err != nil || ak == nil {
-				return ""
-			}
-			return ak.Name
-		}
+		gw.mcpAgentName = mcpAgentNameResolver(w)
 	}
 
-	// W-BYOK-CORE: org credential (BYOK) resolution. The assertion stays
-	// keep the pre-BYOK key chain bit-for-bit (resolveUpstreamKey skips the
-	// org step when orgCreds is nil).
-	if ocs, ok := orgKeyResolver(w.adminStore); ok {
-		gw.orgCreds = ocs
-		if w.rdb != nil {
-			gw.orgCredsVersions = NewOrgCredsVersionStore(w.rdb, w.l.With("component", "orgcreds-versions"))
-		}
-		gw.orgCredsProbe = newOrgCredsProbe(gw.orgCreds, gw.orgCredsVersions, orgCredsProbeTTL, w.l.With("component", "orgcreds-probe"))
-		if cps, ok := orgCredsPoolStore(w.adminStore); ok {
-			gw.credPool = newOrgCredsPool(cps, gw.orgCredsVersions, orgCredsPoolTTL, w.l.With("component", "orgcreds-pool"))
-			w.l.Info("org credential pool (R107 multi-key balancing) enabled")
-		}
-		w.l.Info("org credential (BYOK) key resolution enabled")
-	}
+	// W-BYOK-CORE: org credential (BYOK) resolution.
+	buildOrgCreds(w, gw)
 	return nil
+}
+
+// buildOrgCreds wires org credential (BYOK) resolution and its version and
+// probe stores when the configured admin store carries the resolver surface;
+// without it the key chain stays what it was before BYOK (resolveUpstreamKey
+// skips the org step when orgCreds is nil).
+func buildOrgCreds(w *gatewayWiring, gw *gateway) {
+	ocs, ok := orgKeyResolver(w.adminStore)
+	if !ok {
+		return
+	}
+	gw.orgCreds = ocs
+	if w.rdb != nil {
+		gw.orgCredsVersions = NewOrgCredsVersionStore(w.rdb, w.l.With("component", "orgcreds-versions"))
+	}
+	gw.orgCredsProbe = newOrgCredsProbe(gw.orgCreds, gw.orgCredsVersions, orgCredsProbeTTL, w.l.With("component", "orgcreds-probe"))
+	if cps, ok := orgCredsPoolStore(w.adminStore); ok {
+		gw.credPool = newOrgCredsPool(cps, gw.orgCredsVersions, orgCredsPoolTTL, w.l.With("component", "orgcreds-pool"))
+		w.l.Info("org credential pool (R107 multi-key balancing) enabled")
+	}
+	w.l.Info("org credential (BYOK) key resolution enabled")
+}
+
+// gatewayUpstreamOptions is the outbound client-pool configuration.
+// Configurable upstream HTTP budgets: cold-start upstreams (NVIDIA NIM et
+// al.) need minutes before response headers; defaults keep the historical
+// 20s/60s. Parse errors degrade to the defaults, never a failed boot
+// (validated earlier in config.Load).
+func gatewayUpstreamOptions(cfg config.Gateway) upstream.Options {
+	opts := upstream.Options{
+		BaseURL:          cfg.Provider,
+		Timeout:          upstream.DefaultNonStreamTimeout,
+		AllowedUpstreams: allowedUpstreamsForGateway(cfg.AllowedUpstreams, cfg.ZAICodingEnabled, provider.ZAICodingEndpoint(cfg.ZAICodingBaseURL), cfg.Provider),
+	}
+	if d, err := time.ParseDuration(cfg.UpstreamResponseHeaderTimeout); err == nil && d > 0 {
+		opts.ResponseHeaderTimeout = d
+	}
+	if d, err := time.ParseDuration(cfg.UpstreamNonStreamTimeout); err == nil && d > 0 {
+		opts.Timeout = d
+	}
+	return opts
+}
+
+// buildMCPGatewayProxy wires the opt-in MCP aggregator proxy, its credential
+// source and the native streamable endpoint. Nothing is mounted without a
+// database or with an invalid allowed-upstream list; a failed session-key
+// draw disables the native endpoint only.
+func buildMCPGatewayProxy(w *gatewayWiring, gw *gateway) {
+	if w.pool == nil {
+		w.l.Warn("mcp gateway enabled but no database configured — proxy disabled")
+		return
+	}
+	allow, err := ssrf.NewAllowList(w.cfg.MCPAllowedUpstreams)
+	if err != nil {
+		w.l.Error("mcp gateway: invalid allowed upstreams — proxy disabled", "error", err)
+		return
+	}
+	mcpCfg := mcpagg.NewDefaultConfig()
+	// MCP-03: audit every tool call to the loggerd stream (request_logs
+	// with task_id + agent_id). MCP-06: guard tool params with the
+	// gateway's guard hooks (off/log/redact/deny inherited from
+	// guard_mode); the adapter reads gw.guardHooks live.
+	// MC-2: the credential source resolves per-user → server-level
+	// upstream credentials; token-endpoint refreshes are held to the
+	// SAME SSRF allow-list as the server URLs (a credential never
+	// widens the egress surface).
+	var mcpVersions MCPCredsVersionStore
+	if w.rdb != nil {
+		mcpVersions = NewMCPCredsVersionStore(w.rdb, w.l.With("component", "mcpcreds-versions"))
+	}
+	mcpCredsSrc := newMCPCredsSource(mcpCredsSourceConfig{
+		Store:    w.adminStore,
+		Versions: mcpVersions,
+		Allow:    mcpTokenURLGuard(allow),
+		TTL:      orgCredsProbeTTL,
+		Log:      w.l.With("component", "mcpcreds"),
+	})
+	gw.mcpProxy = mcpagg.NewProxy(mcpagg.NewStore(w.pool), mcpCfg, allow,
+		&mcpParamGuard{gw: gw},
+		&mcpAuditLogger{publisher: w.pub, log: w.l.With("component", "mcp-audit")}).
+		WithToolGuard(gw.toolPolicies).
+		WithCredsSource(mcpCredsSrc)
+	// aggregator: the catalog reads the registry through the
+	// store, tools/call re-enters the proxy (full guard chain),
+	// sessions are stateless HMAC ids (a fresh per-process key —
+	// a restart rotates them and clients re-initialize).
+	gw.mcpStore = mcpagg.NewStore(w.pool)
+	sessionSecret := make([]byte, 32)
+	if _, err := cryptorandRead(sessionSecret); err != nil {
+		w.l.Error("mcp gateway: session key generation failed — native endpoint disabled", "error", err)
+	} else {
+		gw.mcpStreamable = mcpserver.New(mcpserver.Config{
+			Principal: mcpStreamablePrincipal(gw),
+		}, mcpServerBackend{gw: gw}, w.l.With("component", "mcpserver"), sessionSecret)
+	}
+	w.l.Info("mcp gateway proxy enabled",
+		"allowed_upstreams", len(w.cfg.MCPAllowedUpstreams),
+		"read_timeout", mcpCfg.ReadTimeout.String(),
+		"creds_version_store", mcpVersions != nil)
+}
+
+// buildA2AGatewayProxy wires the opt-in A2A agent proxy with the same wiring
+// discipline as the MCP aggregator (guard hook + audit to the loggerd
+// stream); nothing is mounted without a database or with an invalid
+// allowed-upstream list.
+func buildA2AGatewayProxy(w *gatewayWiring, gw *gateway) {
+	if w.pool == nil {
+		w.l.Warn("a2a gateway enabled but no database configured — proxy disabled")
+		return
+	}
+	a2aAllow, err := ssrf.NewAllowList(w.cfg.A2AAllowedUpstreams)
+	if err != nil {
+		w.l.Error("a2a gateway: invalid allowed upstreams — proxy disabled", "error", err)
+		return
+	}
+	a2aCfg := a2aagg.NewDefaultConfig()
+	gw.a2aProxy = a2aagg.NewProxy(a2aagg.NewStore(w.pool), a2aCfg, a2aAllow,
+		&mcpParamGuard{gw: gw},
+		&a2aAuditLogger{publisher: w.pub, log: w.l.With("component", "a2a-audit")})
+	w.l.Info("a2a gateway proxy enabled",
+		"allowed_upstreams", len(w.cfg.A2AAllowedUpstreams),
+		"read_timeout", a2aCfg.ReadTimeout.String())
+}
+
+// mcpAgentNameResolver resolves an agent-principal ID to the display name
+// behind the upstream X-Yabanin-Agent-Name header (MCP-04). An unknown or
+// unreadable agent yields "", and mcpInvoke then omits the header.
+func mcpAgentNameResolver(w *gatewayWiring) func(context.Context, string) string {
+	return func(ctx context.Context, agentID string) string {
+		ak, err := w.adminStore.GetAgentKeyByID(ctx, agentID)
+		if err != nil || ak == nil {
+			return ""
+		}
+		return ak.Name
+	}
 }
 
 // loadGuardHooks loads, verifies, stages, and activates configured local packs
@@ -1008,6 +1044,31 @@ func embedderProvenanceGate(cfg config.EmbedderConfig, l *slog.Logger) error {
 	return fmt.Errorf("startup refused (R003 D4): %w", manifestErr)
 }
 
+// attachModelPack verifies the configured versioned model pack on disk —
+// manifest provenance, weights presence and sha256 digests; the manifest is
+// unsigned by decision (perimeter model) — and refuses startup when it
+// cannot. A pack that differs from the configured embedder model is verified
+// but not used by the embedder.
+func attachModelPack(w *gatewayWiring, embCfg config.EmbedderConfig) error {
+	packDir := w.cfg.MLPack().Dir
+	if packDir == "" {
+		return nil
+	}
+	pack, err := mlpack.AttachDir(packDir)
+	if err != nil {
+		w.l.Error("model pack attach refused startup", "dir", packDir, "error", err.Error())
+		return fmt.Errorf("startup refused (R058 model pack): %w", err)
+	}
+	if embCfg.Model != "" && embCfg.Model != pack.Manifest.ID {
+		w.l.Warn("attached model pack does not match the configured embedder model — pack verified but not used by the embedder",
+			"pack_id", pack.Manifest.ID, "pack_version", pack.Manifest.Version, "embedder_model", embCfg.Model)
+	} else {
+		w.l.Info("model pack attached — verified on disk, no download (R058; provenance is the operator's supply chain, R003 D4 notice)",
+			"pack_id", pack.Manifest.ID, "pack_version", pack.Manifest.Version, "files", len(pack.Manifest.Files), "dir", pack.Dir)
+	}
+	return nil
+}
+
 // wireCacheService wires the semantic cache when enabled (P4): the embedder,
 // the cache service with its org-policy/embed/AB stores, and the periodic
 // TTL cleaner. Returns the startup-refusal error from the provenance gate.
@@ -1018,23 +1079,10 @@ func wireCacheService(ctx context.Context, w *gatewayWiring, gw *gateway) error 
 
 	embCfg := cacheEmbedderConfig(w.cfg)
 	// versioned model pack (YABANIN_ML_PACK_DIR) is verified on disk before
-	// anything is served from it — manifest provenance, weights presence and
-	// sha256 digests; the manifest is unsigned by decision (perimeter model)
-	// aborts startup; with no pack dir set nothing changes — minimal mode
-	// stays NoopClient/rule-tier with zero download.
-	if packDir := w.cfg.MLPack().Dir; packDir != "" {
-		pack, err := mlpack.AttachDir(packDir)
-		if err != nil {
-			w.l.Error("model pack attach refused startup", "dir", packDir, "error", err.Error())
-			return fmt.Errorf("startup refused (R058 model pack): %w", err)
-		}
-		if embCfg.Model != "" && embCfg.Model != pack.Manifest.ID {
-			w.l.Warn("attached model pack does not match the configured embedder model — pack verified but not used by the embedder",
-				"pack_id", pack.Manifest.ID, "pack_version", pack.Manifest.Version, "embedder_model", embCfg.Model)
-		} else {
-			w.l.Info("model pack attached — verified on disk, no download (R058; provenance is the operator's supply chain, R003 D4 notice)",
-				"pack_id", pack.Manifest.ID, "pack_version", pack.Manifest.Version, "files", len(pack.Manifest.Files), "dir", pack.Dir)
-		}
+	// anything is served from it; with no pack dir set nothing changes —
+	// minimal mode stays NoopClient/rule-tier with zero download.
+	if err := attachModelPack(w, embCfg); err != nil {
+		return err
 	}
 	if err := embedderProvenanceGate(embCfg, w.l); err != nil {
 		w.l.Error("embedder provenance gate refused startup", "model", embCfg.Model, "error", err.Error())
@@ -1374,27 +1422,7 @@ func wireClassifier(ctx context.Context, w *gatewayWiring, gw *gateway) (*classi
 func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	if w.pool != nil {
 		// PC2: register vertical compliance packs.
-		vReg := newVerticalRegistry()
-
-		packs := []verticals.Vertical{
-			halalpack.New(),
-			carbonpack.New(),
-			healthpack.New(),
-			financepack.New(),
-			defensepack.New(),
-			educationpack.New(),
-			legalpack.New(),
-			retailpack.New(),
-		}
-		for _, p := range packs {
-			if err := vReg.Register(p); err != nil {
-				w.l.Warn("vertical pack registration failed", "id", p.ID(), "error", err)
-			} else {
-				w.l.Info("vertical pack registered", "id", p.ID())
-			}
-		}
-		gw.verticalReg = vReg
-		w.l.Info("vertical registry initialized", "packs", len(packs))
+		registerVerticalPacks(w, gw)
 
 		// ADL-01: CI task tag (YABANIN_TASK). A value that does not match the
 		// task-tag format is ignored (warn + off): the per-request header path
@@ -1443,6 +1471,31 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	if w.cfg.LineageEnabled && w.pool != nil {
 		wireLineage(ctx, w, gw)
 	}
+}
+
+// registerVerticalPacks fills the vertical compliance registry with the
+// built-in packs; a refused registration is logged and skipped.
+func registerVerticalPacks(w *gatewayWiring, gw *gateway) {
+	vReg := newVerticalRegistry()
+	packs := []verticals.Vertical{
+		halalpack.New(),
+		carbonpack.New(),
+		healthpack.New(),
+		financepack.New(),
+		defensepack.New(),
+		educationpack.New(),
+		legalpack.New(),
+		retailpack.New(),
+	}
+	for _, p := range packs {
+		if err := vReg.Register(p); err != nil {
+			w.l.Warn("vertical pack registration failed", "id", p.ID(), "error", err)
+		} else {
+			w.l.Info("vertical pack registered", "id", p.ID())
+		}
+	}
+	gw.verticalReg = vReg
+	w.l.Info("vertical registry initialized", "packs", len(packs))
 }
 
 // wireLineage wires PB1 jurisdictional lineage attestation: the key store
@@ -1578,54 +1631,12 @@ func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway,
 	}
 	var adminSrv *http.Server
 	if cfg.AdminListen != "" {
-		adminRouter := chi.NewRouter()
-		adminRouter.Get("/debug/vars", gw.debugVars)
-		if cfg.MetricsEnabled {
-			gw.registerMetrics(adminRouter, l)
-		}
-		// V9: shadow-mode runtime kill-switch (fail-closed bearer auth).
-		gw.registerShadowAdmin(adminRouter, l)
-		if cfg.DebugPprof {
-			gw.registerGatedPprof(adminRouter)
-			l.Info("pprof endpoints enabled on admin server (gated like /debug/vars)")
-		}
-		readTimeout, _ := time.ParseDuration(cfg.ReadTimeout)
-		writeTimeout, _ := time.ParseDuration(cfg.WriteTimeout)
-		idleTimeout, _ := time.ParseDuration(cfg.IdleTimeout)
-		if readTimeout == 0 {
-			readTimeout = 15 * time.Second
-		}
-		if writeTimeout == 0 {
-			writeTimeout = 15 * time.Second
-		}
-		if idleTimeout == 0 {
-			idleTimeout = 60 * time.Second
-		}
-		adminSrv, err = newGatewayAdminListener(cfg.AdminListen, adminRouter, readTimeout, writeTimeout, idleTimeout)
-		if err != nil {
+		if adminSrv, err = startGatewayAdmin(gw, cfg, l); err != nil {
 			return err
 		}
-		l.Info("gateway admin starting", "addr", cfg.AdminListen)
-		go func() {
-			if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				l.Error("admin listen failed", "error", err)
-			}
-		}()
 	}
 
-	listenErr := make(chan error, 1)
-	go func() {
-		l.Info("gateway starting", "addr", cfg.ListenAddr, "build", buildVersion)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			l.Error("listen failed", "error", err)
-			listenErr <- fmt.Errorf("gateway listen failed: %w", err)
-		} else if len(listenErr) == 0 {
-			// Server closed cleanly, signal success to any potential reader.
-			// This goroutine is the channel's only sender, so with the buffer
-			// empty the send cannot block and has no default arm to take.
-			listenErr <- nil
-		}
-	}()
+	listenErr := runGatewayListener(srv, cfg, l)
 
 	// Wait for context cancellation or immediate listen error
 	select {
@@ -1642,6 +1653,66 @@ func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway,
 	//nolint:contextcheck // the drain derives fresh bounded contexts after ctx cancellation; the shutdown sequence must outlive the cancelled request context
 	gw.drainServers(srv, adminSrv, l)
 	return nil
+}
+
+// runGatewayListener runs the main listener until it stops or fails. A listen
+// failure is reported on the returned channel; a clean stop is reported as
+// nil.
+func runGatewayListener(srv *http.Server, cfg config.Gateway, l *slog.Logger) <-chan error {
+	listenErr := make(chan error, 1)
+	go func() {
+		l.Info("gateway starting", "addr", cfg.ListenAddr, "build", buildVersion)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			l.Error("listen failed", "error", err)
+			listenErr <- fmt.Errorf("gateway listen failed: %w", err)
+		} else if len(listenErr) == 0 {
+			// Server closed cleanly, signal success to any potential reader.
+			// This goroutine is the channel's only sender, so with the buffer
+			// empty the send cannot block and has no default arm to take.
+			listenErr <- nil
+		}
+	}()
+	return listenErr
+}
+
+// startGatewayAdmin builds and starts the optional admin listener: /debug/vars,
+// the optional metrics, pprof and shadow-admin routes, and the server
+// timeouts (a unset or unparsable duration falls back to its default).
+func startGatewayAdmin(gw *gateway, cfg config.Gateway, l *slog.Logger) (*http.Server, error) {
+	adminRouter := chi.NewRouter()
+	adminRouter.Get("/debug/vars", gw.debugVars)
+	if cfg.MetricsEnabled {
+		gw.registerMetrics(adminRouter, l)
+	}
+	// V9: shadow-mode runtime kill-switch (fail-closed bearer auth).
+	gw.registerShadowAdmin(adminRouter, l)
+	if cfg.DebugPprof {
+		gw.registerGatedPprof(adminRouter)
+		l.Info("pprof endpoints enabled on admin server (gated like /debug/vars)")
+	}
+	readTimeout, _ := time.ParseDuration(cfg.ReadTimeout)
+	writeTimeout, _ := time.ParseDuration(cfg.WriteTimeout)
+	idleTimeout, _ := time.ParseDuration(cfg.IdleTimeout)
+	if readTimeout == 0 {
+		readTimeout = 15 * time.Second
+	}
+	if writeTimeout == 0 {
+		writeTimeout = 15 * time.Second
+	}
+	if idleTimeout == 0 {
+		idleTimeout = 60 * time.Second
+	}
+	adminSrv, err := newGatewayAdminListener(cfg.AdminListen, adminRouter, readTimeout, writeTimeout, idleTimeout)
+	if err != nil {
+		return nil, err
+	}
+	l.Info("gateway admin starting", "addr", cfg.AdminListen)
+	go func() {
+		if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			l.Error("admin listen failed", "error", err)
+		}
+	}()
+	return adminSrv, nil
 }
 
 const defaultGatewayMaxHeaderBytes = 1 << 20

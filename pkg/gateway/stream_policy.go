@@ -549,11 +549,7 @@ func streamPrefixParams(plans []policyPlan) (int, time.Duration, error) {
 // degrades to one coarse pair (over-segmentation is never invented). Pairs
 // with an empty original (pure insertions) are unmappable and skipped.
 func deriveReplacements(orig, mut string) map[string]string {
-	const (
-		resyncRealign = 4
-		maxDiffInput  = 64 << 10 // bound the quadratic scan; larger buffers fall back to no carry-map
-	)
-	if orig == "" || mut == "" || orig == mut || len(orig) > maxDiffInput || len(mut) > maxDiffInput {
+	if !carryMapInput(orig, mut) {
 		return nil
 	}
 	var pairs [][2]string
@@ -583,6 +579,17 @@ func deriveReplacements(orig, mut string) map[string]string {
 		}
 	}
 	return m
+}
+
+const (
+	resyncRealign = 4
+	maxDiffInput  = 64 << 10 // bound the quadratic scan; larger buffers fall back to no carry-map
+)
+
+// carryMapInput reports whether two policy texts are worth diffing: both
+// non-empty, different, and small enough for the bounded scan.
+func carryMapInput(orig, mut string) bool {
+	return orig != "" && mut != "" && orig != mut && len(orig) <= maxDiffInput && len(mut) <= maxDiffInput
 }
 
 // commonPrefixLen returns the length of the longest common prefix of a and b.

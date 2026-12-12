@@ -48,6 +48,24 @@ var (
 	guardFailureOutcome = guardhooks.FailureOutcome
 )
 
+// auditShadowGuard is the shadow posture shared by both guard paths: the
+// payload is forwarded unchanged and every verdict, detection or failure,
+// is audited.
+func (gw *gateway) auditShadowGuard(stage string, h *guardhooks.Hook, text string) {
+	_, hits, applyErr := h.Apply(text)
+	detectorFailure := hasDetectorFailure(hits)
+	if len(hits) > 0 && !detectorFailure && (applyErr == nil || errors.Is(applyErr, guardhooks.ErrDenied)) {
+		gw.guardDetectionAudit(stage, hits)
+	}
+	// Every detector failure must audit even when the hook's mode converts
+	// the failure into a non-error result (log mode returns err == nil with
+	// a detector-failure hit), otherwise a shadow + log-mode hook would
+	// evaluate and stay silent.
+	if detectorFailure || (applyErr != nil && !errors.Is(applyErr, guardhooks.ErrDenied)) {
+		gw.guardFailureAudit(stage, guardhooks.VerdictAuditOnly)
+	}
+}
+
 // applyEgressGuards runs the pre-egress guard hooks over the request body that
 // is about to be forwarded upstream (card U1). It is a no-op when the hooks are
 // disabled (mode off) or unset.
@@ -68,18 +86,7 @@ func (gw *gateway) applyEgressGuards(body []byte) ([]byte, error) {
 	// audit-only event and forwards the body unchanged; the hook's own mode
 	// stays a construction detail, never a second source of truth.
 	if gw.guardPolicyIsShadow() {
-		_, hits, applyErr := h.Apply(text)
-		detectorFailure := hasDetectorFailure(hits)
-		if len(hits) > 0 && !detectorFailure && (applyErr == nil || errors.Is(applyErr, guardhooks.ErrDenied)) {
-			gw.guardDetectionAudit("egress", hits)
-		}
-		// Every detector failure must audit even when the hook's mode converts
-		// the failure into a non-error result (log mode returns err == nil with
-		// a detector-failure hit), otherwise a shadow + log-mode hook would
-		// evaluate and stay silent.
-		if detectorFailure || (applyErr != nil && !errors.Is(applyErr, guardhooks.ErrDenied)) {
-			gw.guardFailureAudit("egress", guardhooks.VerdictAuditOnly)
-		}
+		gw.auditShadowGuard("egress", h, text)
 		return body, nil
 	}
 	mutated, hits, applyErr := guardApply(h, text)
@@ -94,17 +101,7 @@ func (gw *gateway) applyEgressGuards(body []byte) ([]byte, error) {
 	if len(hits) == 0 {
 		return body, nil
 	}
-	for _, hit := range hits {
-		metrics.GuardHooksTotal.WithLabelValues(
-			string(h.Mode()),
-			string(hit.Category),
-			string(hit.Outcome),
-		).Inc()
-	}
-	gw.log.Info("guard hook detection",
-		"mode", string(h.Mode()),
-		"categories", categoryList(hits),
-	)
+	gw.accountGuardDetection("guard hook detection", h, hits)
 	if applyErr != nil {
 		return nil, applyErr
 	}
@@ -112,6 +109,22 @@ func (gw *gateway) applyEgressGuards(body []byte) ([]byte, error) {
 		return mutated, nil
 	}
 	return body, nil
+}
+
+// accountGuardDetection counts every hit of one guard detection in the
+// shared GuardHooksTotal counter and logs the detection under message.
+func (gw *gateway) accountGuardDetection(message string, h *guardhooks.Hook, hits []guardhooks.Hit) {
+	for _, hit := range hits {
+		metrics.GuardHooksTotal.WithLabelValues(
+			string(h.Mode()),
+			string(hit.Category),
+			string(hit.Outcome),
+		).Inc()
+	}
+	gw.log.Info(message,
+		"mode", string(h.Mode()),
+		"categories", categoryList(hits),
+	)
 }
 
 // categoryList renders hits as "cat(outcome), ..." for the log line.
@@ -163,16 +176,7 @@ func (g *mcpParamGuard) Scan(_ context.Context, params []byte) ([]byte, string, 
 	}
 	text := string(params)
 	if g.gw.guardPolicyIsShadow() {
-		_, hits, err := h.Apply(text)
-		detectorFailure := hasDetectorFailure(hits)
-		if len(hits) > 0 && !detectorFailure && (err == nil || errors.Is(err, guardhooks.ErrDenied)) {
-			g.gw.guardDetectionAudit("mcp_tool_params", hits)
-		}
-		// Same rule as the egress shadow path: detector failures audit even in
-		// hook modes that report them without an error (log mode).
-		if detectorFailure || (err != nil && !errors.Is(err, guardhooks.ErrDenied)) {
-			g.gw.guardFailureAudit("mcp_tool_params", guardhooks.VerdictAuditOnly)
-		}
+		g.gw.auditShadowGuard("mcp_tool_params", h, text)
 		return params, "", string(guardhooks.ModeLog)
 	}
 	mutated, hits, applyErr := guardApply(h, text)
@@ -190,17 +194,7 @@ func (g *mcpParamGuard) Scan(_ context.Context, params []byte) ([]byte, string, 
 	}
 	// Same detection metric as the chat path (shared counter, mode/category/
 	// outcome) — operators see MCP param detections alongside chat ones.
-	for _, hit := range hits {
-		metrics.GuardHooksTotal.WithLabelValues(
-			string(h.Mode()),
-			string(hit.Category),
-			string(hit.Outcome),
-		).Inc()
-	}
-	g.gw.log.Info("mcp guard hook detection",
-		"mode", string(h.Mode()),
-		"categories", categoryList(hits),
-	)
+	g.gw.accountGuardDetection("mcp guard hook detection", h, hits)
 	if errors.Is(applyErr, guardhooks.ErrDenied) {
 		return params, "mcp tool params denied by guard hooks (" + string(h.Mode()) + ")", mode
 	}

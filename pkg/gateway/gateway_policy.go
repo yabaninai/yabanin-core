@@ -581,26 +581,20 @@ func (rt *PolicyRuntime) refreshWithOutcome(ctx context.Context, orgID string, s
 	// The first attempt retries once on a version churn; the second answers
 	// it, and every other path returns, so the loop itself never falls out.
 	for attempt := 0; ; attempt++ {
-		before, beforeErr := int64(0), error(nil)
-		if rt.versions != nil {
-			before, beforeErr = rt.versions.GetPolicyVersion(ctx, orgID)
-		}
+		before, beforeOK := rt.policyVersion(ctx, orgID)
 		plans, judgeVersion, loadErr := rt.load(ctx, orgID, stale)
-		after, afterErr := int64(0), error(nil)
-		if rt.versions != nil {
-			after, afterErr = rt.versions.GetPolicyVersion(ctx, orgID)
-		}
+		after, afterOK := rt.policyVersion(ctx, orgID)
 		if loadErr != nil {
 			return policyEntryOutcome{entry: stale, loadErr: loadErr, stale: stale != nil}
 		}
-		if rt.versions != nil && beforeErr == nil && afterErr == nil && before != after {
+		if beforeOK && afterOK && before != after {
 			if attempt == 0 {
 				continue
 			}
 			return policyEntryOutcome{entry: stale, loadErr: errPolicySnapshotChurn, stale: stale != nil}
 		}
 		fresh := &orgPolicyEntry{plans: plans, judgeVersion: judgeVersion, loadedAt: now}
-		if rt.versions != nil && beforeErr == nil && afterErr == nil {
+		if beforeOK && afterOK {
 			fresh.version, fresh.haveVer = after, true
 		}
 		rt.mu.Lock()
@@ -610,6 +604,16 @@ func (rt *PolicyRuntime) refreshWithOutcome(ctx context.Context, orgID string, s
 		rt.log.Info("policy store load succeeded", "org_id", orgID)
 		return policyEntryOutcome{entry: fresh}
 	}
+}
+
+// policyVersion reads the org's policy store version. Without a version
+// store, or when the read fails, it reports false and no version.
+func (rt *PolicyRuntime) policyVersion(ctx context.Context, orgID string) (int64, bool) {
+	if rt.versions == nil {
+		return 0, false
+	}
+	version, err := rt.versions.GetPolicyVersion(ctx, orgID)
+	return version, err == nil
 }
 
 // promptVersionRecorder wraps the org prompt source during one candidate

@@ -82,40 +82,12 @@ func (gw *gateway) mintSessionKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, ok := principalFrom(r.Context())
-	if !ok || p.AgentID != "" || p.SessionKeyID != "" || !p.CanMintSessions || p.APIKeyID == "" {
+	if !ok || !canMintSessions(p) {
 		apierrors.Write(w, http.StatusForbidden, "session_mint_not_allowed", "this key cannot mint session keys")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, sessionBodyLimit))
-	if err != nil {
-		apierrors.Write(w, http.StatusBadRequest, "invalid_request", "invalid request body")
-		return
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	var req sessionMintBody
-	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		apierrors.Write(w, http.StatusBadRequest, "invalid_request", "invalid request body")
-		return
-	}
-	if !sessionNamePattern.MatchString(req.Name) {
-		apierrors.Write(w, http.StatusBadRequest, "invalid_name", "name must match [A-Za-z0-9 ._:/-] and be at most 64 characters")
-		return
-	}
-	ttl := sessionMintDefaultTTL
-	if req.TTL != nil {
-		ttl = *req.TTL
-		if ttl < sessionMintMinTTL || ttl > sessionMintMaxTTL {
-			apierrors.Write(w, http.StatusBadRequest, "invalid_ttl", "ttl_seconds must be between 60 and 43200")
-			return
-		}
-	}
-	if req.MaxTokens != nil && (*req.MaxTokens < 1 || *req.MaxTokens > 10_000_000_000) {
-		apierrors.Write(w, http.StatusBadRequest, "invalid_limits", "max_tokens must be between 1 and 10000000000")
-		return
-	}
-	if req.MaxCostUSD != nil && (*req.MaxCostUSD <= 0 || *req.MaxCostUSD > 1_000_000) {
-		apierrors.Write(w, http.StatusBadRequest, "invalid_limits", "max_cost_usd must be greater than 0 and at most 1000000")
+	req, ok := parseSessionMintRequest(w, r)
+	if !ok {
 		return
 	}
 	orgID := r.Header.Get("X-Org-Id")
@@ -139,18 +111,11 @@ func (gw *gateway) mintSessionKey(w http.ResponseWriter, r *http.Request) {
 	// stored is a string map, so the marshal cannot fail.
 	stored := acceptedBodyLabels(req.Labels, merged)
 	raw, _ := json.Marshal(stored)
-	expires := time.Now().UTC().Add(time.Duration(ttl) * time.Second)
-	// AUTH-03: a session must never outlive its parent API key. When the
-	// parent has a finite expiry, the minted session's TTL is capped at it —
-	// otherwise a key expiring within minutes could mint sessions valid for
-	// hours that the resolver keeps accepting after the parent is gone.
-	if !p.KeyExpiresAt.IsZero() && p.KeyExpiresAt.Before(expires) {
-		expires = p.KeyExpiresAt.UTC()
-		if expires.Before(time.Now().UTC()) {
-			apierrors.Write(w, http.StatusBadRequest, "parent_key_expired",
-				"parent API key is expired; cannot mint a session key")
-			return
-		}
+	expires, err := sessionExpiry(req.ttl, p.KeyExpiresAt)
+	if err != nil {
+		apierrors.Write(w, http.StatusBadRequest, "parent_key_expired",
+			"parent API key is expired; cannot mint a session key")
+		return
 	}
 	var id string
 	err = db.QueryRow(r.Context(),
@@ -165,11 +130,90 @@ func (gw *gateway) mintSessionKey(w http.ResponseWriter, r *http.Request) {
 		apierrors.Write(w, http.StatusInternalServerError, "session_mint_failed", "could not mint a session key")
 		return
 	}
-	gw.log.Info("session key minted", "id", id, "parent", p.APIKeyID, "ttl", ttl)
+	gw.log.Info("session key minted", "id", id, "parent", p.APIKeyID, "ttl", req.ttl)
 	writeJSONCode(w, http.StatusCreated, map[string]any{
 		"id": id, "key": plaintext, "expires_at": expires.Format(time.RFC3339),
 		"labels": merged.Labels, "dropped": merged.Dropped,
 	})
+}
+
+// errParentKeyExpired refuses a mint for a parent API key that already
+// expired.
+var errParentKeyExpired = errors.New("parent API key is expired; cannot mint a session key")
+
+// sessionExpiry is the minted key's expiry: the requested TTL from now,
+// capped at the parent API key's own expiry. AUTH-03: a session must never
+// outlive its parent key — otherwise a key expiring within minutes could
+// mint sessions valid for hours that the resolver keeps accepting after the
+// parent is gone.
+func sessionExpiry(ttl int, parent time.Time) (time.Time, error) {
+	expires := time.Now().UTC().Add(time.Duration(ttl) * time.Second)
+	if parent.IsZero() || !parent.Before(expires) {
+		return expires, nil
+	}
+	if parent.Before(time.Now().UTC()) {
+		return time.Time{}, errParentKeyExpired
+	}
+	return parent.UTC(), nil
+}
+
+// sessionMintRequest is a validated mint body with its resolved TTL.
+type sessionMintRequest struct {
+	sessionMintBody
+	ttl int
+}
+
+// parseSessionMintRequest reads and validates the mint body, writing the
+// client error itself and reporting false when it did.
+func parseSessionMintRequest(w http.ResponseWriter, r *http.Request) (sessionMintRequest, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, sessionBodyLimit))
+	if err != nil {
+		apierrors.Write(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+		return sessionMintRequest{}, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	var req sessionMintBody
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		apierrors.Write(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+		return sessionMintRequest{}, false
+	}
+	if !sessionNamePattern.MatchString(req.Name) {
+		apierrors.Write(w, http.StatusBadRequest, "invalid_name", "name must match [A-Za-z0-9 ._:/-] and be at most 64 characters")
+		return sessionMintRequest{}, false
+	}
+	ttl := sessionMintDefaultTTL
+	if req.TTL != nil {
+		ttl = *req.TTL
+		if ttl < sessionMintMinTTL || ttl > sessionMintMaxTTL {
+			apierrors.Write(w, http.StatusBadRequest, "invalid_ttl", "ttl_seconds must be between 60 and 43200")
+			return sessionMintRequest{}, false
+		}
+	}
+	if problem := sessionLimitsProblem(req); problem != "" {
+		apierrors.Write(w, http.StatusBadRequest, "invalid_limits", problem)
+		return sessionMintRequest{}, false
+	}
+	return sessionMintRequest{sessionMintBody: req, ttl: ttl}, true
+}
+
+// sessionLimitsProblem names the first invalid spend limit of a mint body,
+// or "" when every limit holds.
+func sessionLimitsProblem(req sessionMintBody) string {
+	if req.MaxTokens != nil && (*req.MaxTokens < 1 || *req.MaxTokens > 10_000_000_000) {
+		return "max_tokens must be between 1 and 10000000000"
+	}
+	if req.MaxCostUSD != nil && (*req.MaxCostUSD <= 0 || *req.MaxCostUSD > 1_000_000) {
+		return "max_cost_usd must be greater than 0 and at most 1000000"
+	}
+	return ""
+}
+
+// canMintSessions reports whether the authenticated principal is a parent
+// key allowed to mint: itself neither a session nor an agent key, holding
+// the mint grant and carrying its own API key id.
+func canMintSessions(p principal) bool {
+	return p.AgentID == "" && p.SessionKeyID == "" && p.CanMintSessions && p.APIKeyID != ""
 }
 
 func acceptedBodyLabels(body map[string]string, merged labels.Result) map[string]string {
