@@ -165,6 +165,11 @@ installation for initial evaluation. Keep legacy clients on their existing
 installation until their routes and required capabilities have been checked.
 Mixed gateway versions or different endpoint settings are unsupported.
 
+In verified mode a policy `llm_judge` step returns a local error before
+model or credential lookup. The policy engine applies the configured
+`on_error` action. The default `fail_closed` denies the request. Review these
+policies before enabling this mode. No judge request reaches a provider.
+
 1. Connect every instance to the same primary PostgreSQL database. Configure
    the same external `YABANIN_ENCRYPTION_KEY` on the admin service and gateways.
    Enable `YABANIN_VERIFIED_CHAT_ONLY=true` and use organization-scoped API keys.

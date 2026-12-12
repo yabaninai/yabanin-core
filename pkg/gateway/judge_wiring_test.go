@@ -27,6 +27,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -249,4 +250,85 @@ func TestJudgeWiring_StreamStageStampsTeam(t *testing.T) {
 	require.Nil(t, pw2.meta.Labels, "teamless stream meta must stay label-free")
 	require.Equal(t, policyMeta(testOrg, "key-9", "m1", "openai"), pw2.meta,
 		"teamless stream meta must stay byte-identical to plain policyMeta")
+}
+
+func TestJudgeWiringVerifiedChatNoSecondaryRequest(t *testing.T) {
+	prev := llmjudge.DefaultDeps()
+	t.Cleanup(func() { llmjudge.SetDefaultDeps(prev) })
+
+	for _, tc := range []struct {
+		name                string
+		verified, orgPrompt bool
+		wantHits            int64
+	}{
+		{"legacy embedded", false, false, 1},
+		{"legacy org", false, true, 1},
+		{"verified embedded", true, false, 0},
+		{"verified org", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+			server := httptest.NewServer(up.handler())
+			t.Cleanup(server.Close)
+			rt := judgeWiringRuntime(t, server.URL, tc.verified, tc.orgPrompt, false)
+			q, in := chatJudgeQuery()
+			decisions, _, denied := rt.evaluate(t.Context(), testOrg, q, in)
+			require.Len(t, decisions, 1, "the judge policy must run")
+			require.False(t, denied, "the configured fail-open action must apply")
+			require.Equal(t, tc.wantHits, up.hits.Load())
+			if tc.verified {
+				require.NotEmpty(t, decisions[0].Findings, "the blocked hop must be flagged")
+			}
+		})
+	}
+}
+
+func TestJudgeWiringVerifiedChatFailClosed(t *testing.T) {
+	prev := llmjudge.DefaultDeps()
+	t.Cleanup(func() { llmjudge.SetDefaultDeps(prev) })
+	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	server := httptest.NewServer(up.handler())
+	t.Cleanup(server.Close)
+	rt := judgeWiringRuntime(t, server.URL, true, true, true)
+	llmjudge.SetDefaultDeps(llmjudge.Deps{Client: &captureJudgeClient{}})
+	q, in := chatJudgeQuery()
+	decisions, _, denied := rt.evaluate(t.Context(), testOrg, q, in)
+	require.Len(t, decisions, 1)
+	require.True(t, denied)
+	require.Zero(t, up.hits.Load())
+}
+
+func judgeWiringRuntime(t *testing.T, endpoint string, verified, orgPrompt, closed bool) *PolicyRuntime {
+	t.Helper()
+	gw := &gateway{log: judgeHopLogger(t)}
+	gw.cfg.VerifiedChatOnly = verified
+	gw.cfg.Provider, gw.cfg.APIKey = endpoint, "fixture-judge-key"
+	gw.pool = upstream.NewPool(gatewayUpstreamOptions(gw.cfg))
+	gw.invocations = &fakeInvocationStore{}
+	w := &gatewayWiring{
+		pool: &pgxpool.Pool{}, l: gw.log, adminStore: adminstore.New(nil, gw.log, nil),
+		policy: PolicyWiring{Mode: PolicyModeEnforce},
+	}
+	buildPolicyRuntime(t.Context(), w, gw)
+	if verified {
+		gw.useVerifiedRegistry(nil)
+	}
+	rt := gw.policyRuntime
+	require.NotNil(t, rt)
+	store := newFakePolicyStore()
+	rt.store, rt.sources = store, nil
+	doc := reentryJudgePolicyYAML("judge")
+	if orgPrompt {
+		studio := newFakePromptStudio()
+		studio.setPrompt(testOrg, "toxicity@active", "Classify: {{ .Input }}")
+		rt.sources = studio
+		doc = orgJudgeYAML("judge", "org:toxicity@active")
+	}
+	if closed {
+		doc = strings.Replace(doc, "fail_open+flag", "fail_closed", 1)
+	}
+	store.add(testOrg, adminstore.PolicyPipeline{
+		ID: "judge", OrgID: testOrg, Name: "judge", Enabled: true, CurrentVersion: 1,
+	}, map[int]string{1: doc}, []adminstore.PolicyAttachment{chatAttachment(1)})
+	return rt
 }

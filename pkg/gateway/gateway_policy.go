@@ -353,6 +353,12 @@ type policyPlan struct {
 // pipeline registry. The llmjudge default deps (judge client) must be
 // installed with llmjudge.SetDefaultDeps BEFORE this call.
 func NewPolicyRuntime(store PolicyPipelineReader, versions PolicyVersionReader, mode PolicyMode, calloutAllowHosts []string, l *slog.Logger) (*PolicyRuntime, error) {
+	return newPolicyRuntimeWithJudgeDeps(store, versions, mode, calloutAllowHosts, l, llmjudge.DefaultDeps())
+}
+
+func newPolicyRuntimeWithJudgeDeps(store PolicyPipelineReader, versions PolicyVersionReader, mode PolicyMode,
+	calloutAllowHosts []string, l *slog.Logger, deps llmjudge.Deps,
+) (*PolicyRuntime, error) {
 	if store == nil {
 		return nil, errors.New("policy runtime: policy store is required")
 	}
@@ -363,12 +369,13 @@ func NewPolicyRuntime(store PolicyPipelineReader, versions PolicyVersionReader, 
 		l = slog.Default()
 	}
 
-	eng, err := newPolicyEngine(calloutAllowHosts, l)
+	eng, err := newPolicyEngineWithJudgeDeps(calloutAllowHosts, deps, l)
 	if err != nil {
 		return nil, err
 	}
 	return &PolicyRuntime{
 		engine:            eng,
+		orgJudgeDeps:      deps,
 		store:             store,
 		versions:          versions,
 		mode:              mode,
@@ -2042,15 +2049,10 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	// org judge prompts stay unwired (org: refs fail policy load) and
 	promptStudio, hasPromptStudio := promptStudioSourcesFrom(w.adminStore)
 
-	// OP-3: the judge client rides the gateway's own upstream pool with the
-	// gateway's resolver + credential chain (org BYOK → per-model → global).
-	// N06-P07-T03: the budgeted wrapper owns that same transport and adds
-	// the loop cap, the G2 agent check, §5 admission/reservation and the
-	// per-hop settlement event (agent_hop_budget.go) — judge hops ride the
-	// SAME budget as interactive traffic.
-	llmjudge.SetDefaultDeps(llmjudge.Deps{
-		Client: gw.newBudgetedJudgeClient(gatewayJudgeModels{gw: gw}, gatewayJudgeKeys{gw: gw}),
-	})
+	// Keep both compilation paths bound to this gateway even if another
+	// instance changes the process default during startup.
+	deps := llmjudge.Deps{Client: gw.policyJudgeClient()}
+	llmjudge.SetDefaultDeps(deps)
 
 	var versions PolicyVersionReader
 	if w.rdb != nil {
@@ -2059,8 +2061,8 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	// Policy compilation is context-free by the pkg/pipeline contract
 	// (LoadPolicy/CompilePolicy take no ctx); the inner Background() lives in
 	// llmjudge's compile-time prompt load, whose embedded source ignores its ctx.
-	rt, err := NewPolicyRuntime(reader, versions, w.policy.Mode, w.policy.CalloutAllowHosts, //nolint:contextcheck // policy compilation is context-free by the pkg/pipeline contract (LoadPolicy/CompilePolicy take no ctx; the inner Background() lives in llmjudge's compile-time prompt load, whose embedded source ignores its ctx)
-		w.l.With("component", "policy-runtime"))
+	rt, err := newPolicyRuntimeWithJudgeDeps(reader, versions, w.policy.Mode, w.policy.CalloutAllowHosts, //nolint:contextcheck // policy compilation is context-free by the pkg/pipeline contract (LoadPolicy/CompilePolicy take no ctx; the inner Background() lives in llmjudge's compile-time prompt load, whose embedded source ignores its ctx)
+		w.l.With("component", "policy-runtime"), deps)
 	if err != nil {
 		w.l.Error("policy pipeline unavailable", "mode", string(w.policy.Mode))
 		gw.policyRuntime = newUnavailablePolicyRuntime(w.policy.Mode, coldMode, w.l.With("component", "policy-runtime"))
@@ -2068,7 +2070,6 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	}
 	rt.coldFailureMode = coldMode
 	rt.sources = promptStudio
-	rt.orgJudgeDeps = llmjudge.DefaultDeps()
 	gw.policyRuntime = rt
 	w.l.InfoContext(ctx, "policy pipeline enabled", "mode", string(w.policy.Mode),
 		"callout_allow_hosts", len(w.policy.CalloutAllowHosts),

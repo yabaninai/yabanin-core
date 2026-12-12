@@ -7,11 +7,27 @@ import (
 	"strings"
 
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
+	"github.com/reireirei/yabanin/pkg/pipeline/llmjudge"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/router"
 	"github.com/reireirei/yabanin/pkg/upstream"
 	"github.com/reireirei/yabanin/pkg/verifiedchat"
 )
+
+// Policy compilation precedes verified registry setup. A verified gateway
+// must never give a policy step access to the original pool or global key.
+func (gw *gateway) policyJudgeClient() llmjudge.JudgeClient {
+	if gw.cfg.VerifiedChatOnly {
+		return disabledChatJudge{}
+	}
+	return gw.newBudgetedJudgeClient(gatewayJudgeModels{gw: gw}, gatewayJudgeKeys{gw: gw})
+}
+
+type disabledChatJudge struct{}
+
+func (disabledChatJudge) JudgeChat(context.Context, llmjudge.ChatRequest) (llmjudge.ChatResponse, error) {
+	return llmjudge.ChatResponse{}, errors.New("policy judge disabled in verified chat mode")
+}
 
 func (gw *gateway) configureVerifiedChat(w *gatewayWiring) error {
 	if !gw.cfg.VerifiedChatOnly {
