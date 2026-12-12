@@ -31,7 +31,7 @@ func (r *fuzzFlushRecorder) Flush() {
 	r.ResponseRecorder.Flush()
 }
 
-func FuzzSSEToolGate(f *testing.F) {
+func fuzzSSEToolGate(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 24; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -39,6 +39,11 @@ func FuzzSSEToolGate(f *testing.F) {
 	// an inactive passthrough stream (see fuzzSSEGenerated).
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00})
 	f.Add([]byte{0x80, 0x01, 0x02, 0x03, 0x81})
+	// Crash inputs of earlier fuzzing runs, kept under testdata/fuzz before
+	// the seeds moved onto the shared target.
+	f.Add([]byte("\x80\x80% "))
+	f.Add([]byte("000 000"))
+	f.Add([]byte("10000010101\x8f"))
 	// Critical-go seed extensions (arm table in sseGenFrames): identity
 	// conflict, hold/discard lifecycles, ambiguous identities, nameless and
 	// object-argument calls, plus inactive-stream payloads that fail JSON
@@ -62,6 +67,7 @@ func FuzzSSEToolGate(f *testing.F) {
 	// writer delegation cluster. These are direct unit pins — no SSE frames
 	// are driven.
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) > 0 && data[0] >= 1 && data[0] <= 24 {
 			fuzzSSECases[int(data[0])](t)
 			return

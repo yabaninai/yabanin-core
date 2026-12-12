@@ -67,7 +67,7 @@ func fuzzModelsGetRequest(id string) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 }
 
-func FuzzModelsCatalog(f *testing.F) {
+func fuzzModelsCatalog(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 26; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -76,6 +76,7 @@ func FuzzModelsCatalog(f *testing.F) {
 	f.Add([]byte{0x00, 0x01, 0x80, 0x00, 0x00})
 	f.Add([]byte{0x40, 0x02, 0x02, 0x02})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) == 1 && data[0] >= 1 && data[0] <= 26 {
 			fuzzMCCases[int(data[0])](t)
 			return

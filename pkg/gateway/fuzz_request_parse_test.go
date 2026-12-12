@@ -313,13 +313,13 @@ func requestParseLateCase(t *testing.T, index int) {
 	}
 }
 
-// FuzzRequestParseContract drives changing bodies — well-formed, typed
+// fuzzRequestParseContract drives changing bodies — well-formed, typed
 // wrong and torn — through the request-parse gates with independent
 // expected effects: the cache-write contract (decodable object, no error
 // field, choices with non-null finish reasons), the message extraction
 // (object entries only, values intact) and the effort injection (only the
 // injected key changes).
-func FuzzRequestParseContract(f *testing.F) {
+func fuzzRequestParseContract(f *fuzzSeedRegistrar) {
 	f.Add([]byte(`{"choices":[{"finish_reason":"stop"}]}`), "medium")
 	f.Add([]byte(`{"choices":[{"finish_reason":null}]}`), "")
 	f.Add([]byte(`{"choices":[{"finish_reason":"stop"},{"finish_reason":"length"}]}`), "high")

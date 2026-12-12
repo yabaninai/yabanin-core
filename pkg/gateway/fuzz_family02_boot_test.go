@@ -1064,7 +1064,7 @@ func f02CheckBootStaticAndRejectedJWTs(t *testing.T, bs *f02BootServer, db *f02B
 
 // --- corpus wiring -------------------------------------------------------------------
 
-func FuzzFamily02BootLifecycle(f *testing.F) {
+func fuzzFamily02BootLifecycle(f *fuzzSeedRegistrar) {
 	for id := 19; id <= 23; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -1073,9 +1073,10 @@ func FuzzFamily02BootLifecycle(f *testing.F) {
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
 	f.Add([]byte{0x01, 0x01, 0x01, 0x01, 0x01, 0x01})
 	f.Add([]byte{0x02, 0x00, 0x01, 0x00, 0x01, 0x00})
-	db := startF02BootDB(f)
-	token, wiring := f02BootGenFixture(f, db.loginOrg)
+	db := startF02BootDB(f.F)
+	token, wiring := f02BootGenFixture(f.F, db.loginOrg)
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) == 1 && data[0] >= 19 && data[0] <= 23 {
 			fuzzF02BootCases[int(data[0])](t, db)
 			return

@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-// FuzzInjectReasoningEffort is a focused fuzz regression for
+// fuzzInjectReasoningEffort is a focused fuzz regression for
 // injectReasoningEffort. The oracle is built independently inside this test:
 // the input is re-parsed here, the expected object is derived from that parse
 // plus the requested effort, and the actual output is parsed again and
@@ -21,7 +21,7 @@ import (
 //     plus one "reasoning_effort" string equal to the effort (override);
 //   - every sibling value survives semantically unchanged with number
 //     literals kept exact (integers beyond 2^53 must not be corrupted).
-func FuzzInjectReasoningEffort(f *testing.F) {
+func fuzzInjectReasoningEffort(f *fuzzSeedRegistrar) {
 	seeds := []struct {
 		body   string
 		effort string
@@ -58,6 +58,7 @@ func FuzzInjectReasoningEffort(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, body []byte, effort string) {
+		t.Helper()
 		got := injectReasoningEffort(body, effort)
 
 		// Empty effort or empty body: unchanged passthrough.

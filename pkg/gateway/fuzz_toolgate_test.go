@@ -104,7 +104,7 @@ func (r *fuzzRecorder) Write(p []byte) (int, error) {
 	return r.ResponseRecorder.Write(p)
 }
 
-func FuzzToolGateJSON(f *testing.F) {
+func fuzzToolGateJSON(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 18; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -115,6 +115,7 @@ func FuzzToolGateJSON(f *testing.F) {
 	// an ambiguous wire declaration that filterToolCall must drop.
 	f.Add([]byte{0x2C, 0x01})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) > 0 && data[0] >= 1 && data[0] <= 18 {
 			fuzzTGCases[int(data[0])](t)
 			return

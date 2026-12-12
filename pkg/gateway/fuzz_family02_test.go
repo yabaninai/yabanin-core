@@ -82,7 +82,7 @@ package cli
 //	F02-19..23 BOOT         real-server lifecycle / authorized / negative /
 //	                        admin-surface / JWT boots live in
 //	                        fuzz_family02_boot_test.go
-//	                        (FuzzFamily02BootLifecycle); binding notes there.
+//	                        (fuzzFamily02BootLifecycle); binding notes there.
 //
 // Generated-input behavior (else branch of the dispatch): JWT space
 // (org × signer × mutation) and session space (op × principal × id) drive
@@ -521,9 +521,9 @@ func f02callExpect(t *testing.T, r chi.Router, method, path, body string, p prin
 	return rec
 }
 
-// --- fuzz target ------------------------------------------------------------------
+// --- fuzz seed set ----------------------------------------------------------------
 
-func FuzzFamily02AuthSessionKeys(f *testing.F) {
+func fuzzFamily02AuthSessionKeys(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 18; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -532,8 +532,12 @@ func FuzzFamily02AuthSessionKeys(f *testing.F) {
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
 	f.Add([]byte{0x40, 0x01, 0x00, 0x01, 0x03, 0x00})
 	f.Add([]byte{0x80, 0x00, 0x01, 0x02, 0x00, 0x01})
-	fixture := f02GenFixture(f)
+	// A crash input of an earlier fuzzing run, kept under testdata/fuzz
+	// before the seeds moved onto the shared target.
+	f.Add([]byte("00011"))
+	fixture := f02GenFixture(f.F)
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) == 1 && data[0] >= 1 && data[0] <= 18 {
 			fuzzF02Cases[int(data[0])](t)
 			return

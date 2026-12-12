@@ -1,6 +1,6 @@
 // GW-COV-FAM01 behavioral fuzz family.
 //
-// Two halves in ONE fuzz target:
+// Two halves in ONE fuzz seed set:
 //
 //   - Registry replay: the seventeen frozen one-byte seeds 0x01..0x11 select
 //     ADMIN-01..04, ADMIT-01..09, HOP-01..04. The CI fuzz-seed gate replays
@@ -99,7 +99,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// FuzzGatewayFamily01 dispatches the seventeen frozen one-byte registry seeds
+// fuzzGatewayFamily01 dispatches the seventeen frozen one-byte registry seeds
 // 0x01..0x11 (ADMIN-01..04, ADMIT-01..09, HOP-01..04 in order) and routes
 // every other payload — including the empty one — into the generated
 // contract fam01Generated. The empty input is not skipped: the ADMIN arm
@@ -121,7 +121,7 @@ var fam01Registry = map[byte]func(*testing.T){
 	21: fam01PromptSerializationErrors,
 }
 
-func FuzzGatewayFamily01(f *testing.F) {
+func fuzzGatewayFamily01(f *fuzzSeedRegistrar) {
 	for i := byte(1); i <= 17; i++ {
 		f.Add([]byte{i})
 	}
@@ -132,6 +132,7 @@ func FuzzGatewayFamily01(f *testing.F) {
 	f.Add([]byte{20})
 	f.Add([]byte{21})
 	f.Fuzz(func(t *testing.T, seed []byte) {
+		t.Helper()
 		if len(seed) == 1 {
 			if run, ok := fam01Registry[seed[0]]; ok {
 				run(t)

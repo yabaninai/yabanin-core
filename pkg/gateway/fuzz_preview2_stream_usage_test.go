@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// FuzzEnsureStreamUsageAccounting regression-fuzzes the normal streaming
+// fuzzEnsureStreamUsageAccounting regression-fuzzes the normal streaming
 // token-accounting matrix of ensureStreamUsage:
 //
 //   - provider lists: nil list, empty list, nonempty list with the provider
@@ -25,7 +25,7 @@ import (
 // whole body is otherwise semantically unchanged, and that passthrough cases
 // return byte-identical bodies. Seeds are hermetic deterministic constants;
 // there is no I/O, clock or randomness beyond the fuzzing engine itself.
-func FuzzEnsureStreamUsageAccounting(f *testing.F) {
+func fuzzEnsureStreamUsageAccounting(f *fuzzSeedRegistrar) {
 	// Hermetic deterministic seed corpus covering representative model and
 	// provider strings, empty names, unicode, quotes and control bytes.
 	// The trailing raw-body field is empty in every seed: the matrix seeds
@@ -41,6 +41,7 @@ func FuzzEnsureStreamUsageAccounting(f *testing.F) {
 	f.Add("", "other-gw", "", "", "", "", `[1,2,3]`)
 
 	f.Fuzz(func(t *testing.T, model, provider, sibKeyRaw, sibVal, soSibKeyRaw, soSibVal, raw string) {
+		t.Helper()
 		checkStreamUsageEnabledSets(t)
 
 		// An empty provider name resolves to the "openai-compat" alias.

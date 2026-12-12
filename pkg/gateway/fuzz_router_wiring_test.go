@@ -93,9 +93,9 @@ func checkStartupConfigError(t *testing.T, port uint16, missingProvider bool) {
 	require.EqualError(t, err, want)
 }
 
-func FuzzGatewayRouterWiring(f *testing.F) {
-	defaults := newRouterWiringProbe(f, false)
-	configured := newRouterWiringProbe(f, true)
+func fuzzGatewayRouterWiring(f *fuzzSeedRegistrar) {
+	defaults := newRouterWiringProbe(f.F, false)
+	configured := newRouterWiringProbe(f.F, true)
 	for _, custom := range []bool{false, true} {
 		f.Add(custom, uint8(0), uint64(1))
 		f.Add(custom, uint8(1), uint64(2))
@@ -105,6 +105,7 @@ func FuzzGatewayRouterWiring(f *testing.F) {
 	pace := time.NewTicker(30 * time.Millisecond)
 	f.Cleanup(pace.Stop)
 	f.Fuzz(func(t *testing.T, custom bool, route uint8, sample uint64) {
+		t.Helper()
 		<-pace.C
 		probe := defaults
 		if custom {
