@@ -353,12 +353,6 @@ type policyPlan struct {
 // pipeline registry. The llmjudge default deps (judge client) must be
 // installed with llmjudge.SetDefaultDeps BEFORE this call.
 func NewPolicyRuntime(store PolicyPipelineReader, versions PolicyVersionReader, mode PolicyMode, calloutAllowHosts []string, l *slog.Logger) (*PolicyRuntime, error) {
-	return newPolicyRuntimeWithJudgeDeps(store, versions, mode, calloutAllowHosts, l, llmjudge.DefaultDeps())
-}
-
-func newPolicyRuntimeWithJudgeDeps(store PolicyPipelineReader, versions PolicyVersionReader, mode PolicyMode,
-	calloutAllowHosts []string, l *slog.Logger, deps llmjudge.Deps,
-) (*PolicyRuntime, error) {
 	if store == nil {
 		return nil, errors.New("policy runtime: policy store is required")
 	}
@@ -369,13 +363,12 @@ func newPolicyRuntimeWithJudgeDeps(store PolicyPipelineReader, versions PolicyVe
 		l = slog.Default()
 	}
 
-	eng, err := newPolicyEngineWithJudgeDeps(calloutAllowHosts, deps, l)
+	eng, err := newPolicyEngine(calloutAllowHosts, l)
 	if err != nil {
 		return nil, err
 	}
 	return &PolicyRuntime{
 		engine:            eng,
-		orgJudgeDeps:      deps,
 		store:             store,
 		versions:          versions,
 		mode:              mode,
@@ -2018,6 +2011,10 @@ func (gw *gateway) publishPolicyDenial(r *http.Request, endpoint, model, policyJ
 
 // --- judge wiring (OP-3 deps over the gateway's own machinery) ---------------
 
+// Each gateway must capture its own judge in the shared policy engine.
+// Serialize installation and construction, never policy evaluation.
+var policyJudgeWiringMu sync.Mutex
+
 // buildPolicyRuntime wires the OP-8 runtime into the gateway (called from the
 // compliance facet builder). off-mode or no-DB deployments stay nil: every
 // hook then short-circuits on the nil check and behavior is bit-for-bit
@@ -2049,20 +2046,19 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	// org judge prompts stay unwired (org: refs fail policy load) and
 	promptStudio, hasPromptStudio := promptStudioSourcesFrom(w.adminStore)
 
-	// Keep both compilation paths bound to this gateway even if another
-	// instance changes the process default during startup.
-	deps := llmjudge.Deps{Client: gw.policyJudgeClient()}
-	llmjudge.SetDefaultDeps(deps)
-
 	var versions PolicyVersionReader
 	if w.rdb != nil {
 		versions = adminstore.NewPolicyVersionCache(w.rdb, w.l.With("component", "policy-versions"))
 	}
+	deps := llmjudge.Deps{Client: gw.policyJudgeClient()}
+	policyJudgeWiringMu.Lock()
+	llmjudge.SetDefaultDeps(deps)
 	// Policy compilation is context-free by the pkg/pipeline contract
 	// (LoadPolicy/CompilePolicy take no ctx); the inner Background() lives in
 	// llmjudge's compile-time prompt load, whose embedded source ignores its ctx.
-	rt, err := newPolicyRuntimeWithJudgeDeps(reader, versions, w.policy.Mode, w.policy.CalloutAllowHosts, //nolint:contextcheck // policy compilation is context-free by the pkg/pipeline contract (LoadPolicy/CompilePolicy take no ctx; the inner Background() lives in llmjudge's compile-time prompt load, whose embedded source ignores its ctx)
-		w.l.With("component", "policy-runtime"), deps)
+	rt, err := NewPolicyRuntime(reader, versions, w.policy.Mode, w.policy.CalloutAllowHosts, //nolint:contextcheck // policy compilation is context-free by the pkg/pipeline contract (LoadPolicy/CompilePolicy take no ctx; the inner Background() lives in llmjudge's compile-time prompt load, whose embedded source ignores its ctx)
+		w.l.With("component", "policy-runtime"))
+	policyJudgeWiringMu.Unlock()
 	if err != nil {
 		w.l.Error("policy pipeline unavailable", "mode", string(w.policy.Mode))
 		gw.policyRuntime = newUnavailablePolicyRuntime(w.policy.Mode, coldMode, w.l.With("component", "policy-runtime"))
@@ -2070,6 +2066,7 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	}
 	rt.coldFailureMode = coldMode
 	rt.sources = promptStudio
+	rt.orgJudgeDeps = deps
 	gw.policyRuntime = rt
 	w.l.InfoContext(ctx, "policy pipeline enabled", "mode", string(w.policy.Mode),
 		"callout_allow_hosts", len(w.policy.CalloutAllowHosts),

@@ -290,11 +290,13 @@ func TestJudgeWiringVerifiedChatFailClosed(t *testing.T) {
 	server := httptest.NewServer(up.handler())
 	t.Cleanup(server.Close)
 	rt := judgeWiringRuntime(t, server.URL, true, true, true)
-	llmjudge.SetDefaultDeps(llmjudge.Deps{Client: &captureJudgeClient{}})
+	other := &captureJudgeClient{response: `{"findings":[]}`}
+	llmjudge.SetDefaultDeps(llmjudge.Deps{Client: other})
 	q, in := chatJudgeQuery()
 	decisions, _, denied := rt.evaluate(t.Context(), testOrg, q, in)
 	require.Len(t, decisions, 1)
 	require.True(t, denied)
+	require.Empty(t, other.systemPrompts())
 	require.Zero(t, up.hits.Load())
 }
 
@@ -304,6 +306,7 @@ func judgeWiringRuntime(t *testing.T, endpoint string, verified, orgPrompt, clos
 	gw.cfg.VerifiedChatOnly = verified
 	gw.cfg.Provider, gw.cfg.APIKey = endpoint, "fixture-judge-key"
 	gw.pool = upstream.NewPool(gatewayUpstreamOptions(gw.cfg))
+	t.Cleanup(gw.pool.Close)
 	gw.invocations = &fakeInvocationStore{}
 	w := &gatewayWiring{
 		pool: &pgxpool.Pool{}, l: gw.log, adminStore: adminstore.New(nil, gw.log, nil),
@@ -312,6 +315,7 @@ func judgeWiringRuntime(t *testing.T, endpoint string, verified, orgPrompt, clos
 	buildPolicyRuntime(t.Context(), w, gw)
 	if verified {
 		gw.useVerifiedRegistry(nil)
+		t.Cleanup(gw.pool.Close)
 	}
 	rt := gw.policyRuntime
 	require.NotNil(t, rt)
