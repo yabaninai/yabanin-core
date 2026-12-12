@@ -815,13 +815,16 @@ grep -q "session secret rejected" <<<"$weak_out" \
 note "exit 1, message: session secret rejected (production posture)"
 
 step "S6b wrong secret: wrong YABANIN_ENCRYPTION_KEY fails closed on enc: credentials"
-enc_material=$(openssl rand -hex 24)
-enc_key_file="$BRK_TMP/enc-upstream.key"
-printf '%s' "$enc_material" > "$enc_key_file"
-enc_seed_out=$(run_bounded 300 "${FX[@]}" run --rm -T \
-  --volume "$enc_key_file:/tmp/enc-upstream.key:ro" \
-  seed --admin-email admin@localhost --profile provider --model enc-model \
-  --upstream-key-file /tmp/enc-upstream.key 2>&1) \
+# The image runs as its own UID. Generate the fixture under that UID so a
+# restrictive host umask never makes the key unreadable or requires chmod.
+enc_seed_out=$(run_bounded 300 "${FX[@]}" run --rm -T --entrypoint /bin/sh seed -ec '
+  umask 077
+  seed_key=$(mktemp /tmp/enc-upstream.XXXXXX)
+  trap "rm -f -- $seed_key" EXIT
+  head -c 24 /dev/urandom | base64 > "$seed_key"
+  /app/yabanin seed --admin-email admin@localhost --profile provider --model enc-model \
+    --upstream-key-file "$seed_key"
+' 2>&1) \
   || fail "S6b: provider-profile seed one-shot failed or stalled: $enc_seed_out"
 enc_row=$(dbq "SELECT count(*) FROM models_registry WHERE model_name='enc-model'")
 [[ "$enc_row" == "1" ]] || fail "S6b: provider-profile seed did not register enc-model: $enc_seed_out"
@@ -845,11 +848,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   sleep 2
 done
 [[ "$wk_up" -eq 1 ]] || { docker logs "$proj_fixed-wrongkey" 2>&1 | tail -20 >&2; fail "S6b: wrong-key gateway never became healthy"; }
-wk_body=$(curl -s -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+wk_code=$(curl -sS -o "$BRK_TMP/wrong-key.json" -w '%{http_code}' \
+  -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
   -d '{"model":"enc-model","stream":false,"messages":[{"role":"user","content":"ping"}]}' \
   "$wk_base/v1/chat/completions")
-grep -q "model_registry_unavailable" <<<"$wk_body" \
-  || fail "S6b: wrong-key response for enc-model not fail-closed: $wk_body"
+[[ "$wk_code" == "503" ]] || fail "S6b: wrong-key response HTTP $wk_code, want 503"
+python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["error"]["type"] != "model_registry_unavailable")' \
+  < "$BRK_TMP/wrong-key.json" || fail "S6b: expected model_registry_unavailable"
 wk_mock_code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" \
   -H 'Content-Type: application/json' \
   -d '{"model":"mock-model","stream":false,"messages":[{"role":"user","content":"ping"}]}' \
