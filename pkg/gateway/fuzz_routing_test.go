@@ -445,11 +445,14 @@ func fuzzRD20(t *testing.T) {
 	t.Helper()
 
 	fuzzRD20GateArms(t)
-	gr, blocked := zaiCodingViolation(true, "glm-5.3", resolver.ModelInfo{Provider: zaiCodingProvider})
+	if denied, blocked := zaiCodingViolation(true, resolver.ModelInfo{Provider: zaiCodingProvider}); !blocked || denied.ErrCode != "unsupported_feature" {
+		t.Fatalf("RD-20: missing resolved target: %+v", denied)
+	}
+	gr, blocked := zaiCodingViolation(true, resolver.ModelInfo{Provider: zaiCodingProvider, ModelName: "glm-5.3"})
 	if blocked || gr.Outcome != gateAllowed {
 		t.Fatalf("RD-20: allowed model: %+v", gr)
 	}
-	gr, blocked = zaiCodingViolation(true, "gpt-9", resolver.ModelInfo{Provider: zaiCodingProvider, ModelName: "gpt-9"})
+	gr, blocked = zaiCodingViolation(true, resolver.ModelInfo{Provider: zaiCodingProvider, ModelName: "gpt-9"})
 	if !blocked || gr.Status != http.StatusBadRequest || gr.ErrCode != "unsupported_feature" {
 		t.Fatalf("RD-20: disallowed model: %+v", gr)
 	}
@@ -458,10 +461,10 @@ func fuzzRD20(t *testing.T) {
 func fuzzRD20GateArms(t *testing.T) {
 	t.Helper()
 
-	if gr, blocked := zaiCodingViolation(true, "glm-4.7", resolver.ModelInfo{Provider: "openai"}); blocked || gr.Outcome != gateAllowed {
+	if gr, blocked := zaiCodingViolation(true, resolver.ModelInfo{Provider: "openai"}); blocked || gr.Outcome != gateAllowed {
 		t.Fatalf("RD-20: non-zai must be allowed: %+v", gr)
 	}
-	gr, blocked := zaiCodingViolation(false, "glm-5.3", resolver.ModelInfo{Provider: zaiCodingProvider})
+	gr, blocked := zaiCodingViolation(false, resolver.ModelInfo{Provider: zaiCodingProvider})
 	if !blocked || gr.Status != http.StatusForbidden || gr.ErrCode != "provider_not_authorized" {
 		t.Fatalf("RD-20: disabled plan: %+v", gr)
 	}

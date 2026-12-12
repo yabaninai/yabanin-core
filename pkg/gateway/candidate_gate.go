@@ -92,7 +92,7 @@ func (gw *gateway) gateCandidate(ctx context.Context, id candidateIdentity, requ
 			}
 		}
 	}
-	if res, blocked := zaiCodingViolation(gw.cfg.ZAICodingEnabled, requestedModel, info); blocked {
+	if res, blocked := zaiCodingViolation(gw.cfg.ZAICodingEnabled, info); blocked {
 		return res
 	}
 	return gateResult{Outcome: gateAllowed}
