@@ -4580,19 +4580,23 @@ class G8RSelectionRegressionControls(G8FollowupRepairControls):
         boundary-event ledger with recorded unit remainders.
         """
         code = r'''
-import json, sys, tempfile
+import json, sys, tempfile, threading
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import critical, critical_conservative as cc
 
 clock = {"now": 1000.0, "events": []}
+# The base and current coverage runs of one package are in flight together,
+# and each charges this clock in full: an upper bound on their joint span.
+clock_lock = threading.Lock()
 
 def advance(seconds, boundary, package, remaining=None):
     event = {"package": package, "boundary": boundary, "seconds": seconds}
     if remaining is not None:
         event["remaining"] = remaining
-    clock["events"].append(event)
-    clock["now"] += seconds
+    with clock_lock:
+        clock["events"].append(event)
+        clock["now"] += seconds
 
 def row(package):
     return {"file": package + "/a.go", "name": "Allowed", "recv": "",

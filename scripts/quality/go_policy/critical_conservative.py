@@ -29,6 +29,7 @@ symbols the base suite never executed are vacuous, and consumers with no
 resolvable base counterpart stay bound instead of silently disappearing.
 """
 from collections import Counter, defaultdict
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -38,6 +39,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 import critical_results
@@ -1825,7 +1827,8 @@ def verify_package_baseline(root, base, config, package, selection, side,
     current blocks are witnessed in it; the base archive always runs, so
     vacuous collisions and counterpart spans are classified from base
     evidence, never from the tree under test. Every coverage run draws
-    down the package's one shared unit deadline, never a fresh budget.
+    down the package's one shared unit deadline, never a fresh budget;
+    without a probe the two full runs are in flight together under it.
     A clean verification consumes the queue — the re-baseline stays in
     evidence — while a loss keeps the failed queue for diagnosis.
     """
@@ -1839,12 +1842,15 @@ def verify_package_baseline(root, base, config, package, selection, side,
         base_root = Path(workspace) / 'base'
         base_root.mkdir()
         source.archive(root, base, base_root)
-        covered_base = [covered_functions(base_root, package, mode, 'base tree',
-                                          config)
-                        for mode in modes]
-    probe, covered_now = bounded_current_side(
-        probe, root, package, config, selection, covered_base, previous,
-        side, modes)
+        if probe is None:
+            covered_base, covered_now = full_coverage_sides(
+                base_root, root, package, modes, config)
+        else:
+            covered_base = base_coverage(base_root, package, modes, config)
+    if probe is not None:
+        probe, covered_now = bounded_current_side(
+            probe, root, package, config, selection, covered_base, previous,
+            side, modes)
     rebaselined, unit_lost, block_lost = [], [], []
     for name, consumers in sorted(selection.lost_baseline,
                                   key=lambda record:
@@ -1868,6 +1874,40 @@ def verify_package_baseline(root, base, config, package, selection, side,
             evidence['baseline_independent_coverage'] = probe['modes']
 
 
+def base_coverage(base_root, package, modes, config):
+    """Full base-tree coverage profiles, one per build mode."""
+    return [covered_functions(base_root, package, mode, 'base tree', config)
+            for mode in modes]
+
+
+def current_coverage(root, package, modes, config):
+    """Full current-tree coverage profiles, one per build mode."""
+    return [covered_functions(root, package, mode, config=config)
+            for mode in modes]
+
+
+def full_coverage_sides(base_root, root, package, modes, config):
+    """Base and current full profiles of one package, run at the same time.
+
+    Neither complete run reads the other's result, so they share the
+    package's one unit deadline instead of consuming it twice over. Each
+    keeps its own process group and its kill at the deadline, exactly as a
+    lone run would. The base result is awaited first, so when both trees
+    fail the base tree is still the one reported.
+    """
+    started = threading.Event()
+
+    def base():
+        started.set()
+        return base_coverage(base_root, package, modes, config)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(base)
+        started.wait()  # the base run has begun before the current one starts
+        second = pool.submit(current_coverage, root, package, modes, config)
+        return first.result(), second.result()
+
+
 def bounded_current_side(probe, root, package, config, selection,
                          covered_base, previous, side, modes):
     """Current-side profiles: focused rows when witnessed, full runs else.
@@ -1882,8 +1922,7 @@ def bounded_current_side(probe, root, package, config, selection,
             probe, selection, covered_base, previous, side, modes):
         probe = None
     if probe is None:
-        return None, [covered_functions(root, package, mode, config=config)
-                      for mode in modes]
+        return None, current_coverage(root, package, modes, config)
     return probe, [probe['rows'].get(mode, []) for mode in modes]
 
 

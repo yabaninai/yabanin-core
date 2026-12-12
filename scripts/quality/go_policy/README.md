@@ -116,6 +116,8 @@ Baseline-coverage verification runs draw down the same per-package unit
 budget as the normal unit phase — one wall-clock budget per package, never a
 fresh one per verification subprocess — and a suite that outlives it is
 killed as a whole process group and reported as an exhausted unit budget.
+When no focused owner probe bounds the current side, the package's base and
+current full coverage runs are in flight together under that one deadline.
 The runner rejects any other budget instead of silently guessing; a legacy
 flat `seconds_per_package_and_kind` field is an error, not a fallback.
 Missing coverage, timeout or an unfinished run blocks. Extended campaigns
