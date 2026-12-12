@@ -54,6 +54,7 @@ func chatTenant(t *testing.T, store *adminstore.Store) (string, string) {
 	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, org.ID) })
 	team, err := store.CreateTeam(ctx, org.ID, "Chat team", "team-"+uuid.NewString(), nil)
 	require.NoError(t, err)
+	require.NoError(t, store.UpsertTeamBudget(ctx, team.ID, 1000, true))
 	token, err := auth.GeneratePersonalKey()
 	require.NoError(t, err)
 	_, err = store.CreateAPIKey(ctx, auth.HashKey(token), "chat-client", &org.ID, &team.ID)
