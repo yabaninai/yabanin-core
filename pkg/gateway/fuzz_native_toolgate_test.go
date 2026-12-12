@@ -469,3 +469,59 @@ func fuzzSeedNativeToolGateCancelAfterPing(f *fuzzSeedRegistrar) {
 		assertNativeToolStreamFrames(t, want, string(got))
 	})
 }
+
+// The event line addresses a block while the payload declares a finish.
+// A late frame cannot resurrect a removed run. A live frame still needs
+// index and stop-reason repair, and a held run settles exactly once.
+func fuzzSeedNativeToolGateDualReading(f *fuzzSeedRegistrar) {
+	const modes = 7
+	for mode := range uint8(modes) {
+		f.Add(mode, "marker")
+	}
+	f.Fuzz(func(t *testing.T, mode uint8, text string) {
+		t.Helper()
+		mode %= modes
+		raw, err := json.Marshal(text[:min(len(text), 128)])
+		require.NoError(t, err)
+		input, want := nativeDualReadingFrames(mode, string(raw))
+		policy := denyTool("bash")
+		if mode == 6 {
+			policy = sseArgsDenyRow("calculator", "expr")
+		}
+		gate, logs := ccGateWithLog(ccMsgStartFrame+input+ccStopFrame, policy)
+		got, err := io.ReadAll(gate)
+		require.NoError(t, err)
+		require.Equal(t, ccMsgStartFrame+want+ccStopFrame, string(got))
+		ccAssertNoStreamEnd(t, logs, 0)
+	})
+}
+
+func nativeDualReadingFrames(mode uint8, marker string) (input, want string) {
+	end := ccFrame("message_delta", `{"delta":{"stop_reason":"end_turn"},"type":"message_delta","usage":{"output_tokens":2}}`)
+	if mode >= 5 {
+		held := ccCalcStartFrame + ccCalcDeltaFrame + ccFinishTypedCalcStop + ccDeltaFrame
+		if mode == 5 {
+			return held, held
+		}
+		return held, end
+	}
+
+	denied := ccToolStart(0, "bash", "denied", "{}") + ccToolStop(0)
+	if mode < 3 {
+		index := [...]string{`"index":0`, `"INDEX":0`, `"index":1,"INDEX":0`}[mode]
+		event := "content_block_delta"
+		if mode == 1 {
+			event = "content_block_stop"
+		}
+		late := ccFrame(event, `{"type":"message_delta",`+index+`,"delta":{"stop_reason":"tool_use","note":`+marker+`}}`)
+		return denied + late + ccDeltaFrame, end
+	}
+
+	wire, visible := "2", "1"
+	if mode == 4 {
+		wire, visible = "2.5", "2.5"
+	}
+	frame := ccFrame("content_block_delta", `{"type":"message_delta","index":`+wire+`,"delta":{"note":`+marker+`,"stop_reason":"tool_use"}}`)
+	repaired := ccFrame("content_block_delta", `{"delta":{"note":`+marker+`,"stop_reason":"end_turn"},"index":`+visible+`,"type":"message_delta"}`)
+	return denied + frame, repaired
+}
