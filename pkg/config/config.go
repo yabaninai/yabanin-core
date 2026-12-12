@@ -118,6 +118,7 @@ type GatewayEgress struct {
 	// for tests) and never fall back to PAYG.
 	ZAICodingEnabled bool   `yaml:"zai_coding_enabled"`
 	ZAICodingBaseURL string `yaml:"zai_coding_base_url"`
+	VerifiedChatOnly bool   `yaml:"verified_chat_only"`
 	// Upstream HTTP timeouts. Defaults preserve the historical behavior
 	// (20s response-header, 60s non-stream call); raise both for upstreams
 	// with multi-minute cold starts (e.g. NVIDIA NIM: first request to a
@@ -424,6 +425,7 @@ func defaultGateway(d *envDiag) Gateway {
 			MCPAllowedUpstreams:           parseMCPAllowedUpstreams(),
 			A2AGatewayEnabled:             envBool("YABANIN_A2A_GATEWAY", false),
 			A2AAllowedUpstreams:           parseA2AAllowedUpstreams(),
+			VerifiedChatOnly:              envBool("YABANIN_VERIFIED_CHAT_ONLY", false),
 			ZAICodingEnabled:              envBool("YABANIN_ZAI_CODING_ENABLED", false),
 			ZAICodingBaseURL:              env("YABANIN_ZAI_CODING_BASE_URL", ""),
 			CircuitEnabled:                envBool("YABANIN_CIRCUIT_ENABLED", false),

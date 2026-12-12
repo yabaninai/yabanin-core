@@ -2574,6 +2574,59 @@ paths:
   # ── BYOK provider credentials (W-BYOK-API; keys.manage group, gates in the
   #    mount: root or the org's keys.manage admins; plaintext keys are never
   #    returned — responses carry the key_last4 mask only) ─────────────────
+  /api/orgs/{id}/verified-chat-models:
+    get:
+      summary: Read verified chat availability and redacted organization model revisions
+      operationId: listVerifiedChatModels
+      x-permission: root
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Availability and optional data with key_version and chat_verified_at }
+        "400": { description: Invalid organization scope }
+        "503": { description: Model registry unavailable }
+    post:
+      summary: Probe and atomically activate an exact chat target and credential
+      operationId: activateVerifiedChatModel
+      x-permission: root
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model_name, provider, upstream_url, upstream_api_key, revision]
+              properties:
+                model_name: { type: string, minLength: 1, maxLength: 128 }
+                provider: { type: string, enum: [zai-coding, openai, openai-compat, anthropic] }
+                upstream_url: { type: string, format: uri }
+                upstream_api_key: { type: string, writeOnly: true, minLength: 8 }
+                revision: { type: integer, minimum: 0, description: Zero for creation or the current key_version }
+      responses:
+        "200": { description: Active binding and resulting revision }
+        "400": { description: Invalid organization or registration }
+        "404": { description: Verified mode is off }
+        "409": { description: Stale revision }
+        "422": { description: Endpoint or model verification failed }
+        "503": { description: Registry or encryption unavailable }
+  /api/orgs/{id}/verified-chat-models/{name}:
+    delete:
+      summary: Disable a verified chat model and invalidate pending writes
+      operationId: disableVerifiedChatModel
+      x-permission: root
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Disabled binding and resulting revision }
+        "400": { description: Invalid scope or revision }
+        "404": { description: Verified mode is off }
+        "409": { description: Stale or inactive binding }
+        "503": { description: Registry unavailable }
   /api/orgs/{id}/provider-credentials:
     get:
       summary: List the org's provider credentials (key_last4 mask, never the plaintext)

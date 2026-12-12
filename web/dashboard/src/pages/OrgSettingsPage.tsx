@@ -19,7 +19,7 @@ import { useAction, auditReasonOpts } from '../components/astra/ActionDialog'
 import { useHashParam } from '../hooks/useHashParam'
 import { usePermissions } from '../hooks/usePermissions'
 import { formatDateTime } from '../i18n/format'
-import { ProviderKeysSection } from './orgsettings/ProviderKeysSection'
+import { ProviderKeysSection } from './orgsettings/ProviderAccess'
 import {
   CACHE_MODES, RESIDENCY_REGIONS, ROUTING_MODES, isCacheMode, isResidencyRegion,
   isRoutingMode, isRoutingThreshold, pricingPatch, type PricingDraft,

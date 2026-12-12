@@ -31,7 +31,7 @@ func (gw *gateway) upstreamURL(mi resolver.ModelInfo) string {
 // otherwise the gateResult carries the exact pre-existing wire contract
 // (403 provider_not_authorized when the plan is disabled, 400
 // unsupported_feature when the model is outside the allowlist).
-func zaiCodingViolation(enabled bool, requestedModel string, info resolver.ModelInfo) (gateResult, bool) {
+func zaiCodingViolation(enabled bool, info resolver.ModelInfo) (gateResult, bool) {
 	if info.Provider != zaiCodingProvider {
 		return gateResult{Outcome: gateAllowed}, false
 	}
@@ -44,7 +44,8 @@ func zaiCodingViolation(enabled bool, requestedModel string, info resolver.Model
 			Message: "Z.AI Coding Plan is disabled on this gateway",
 		}, true
 	}
-	if provider.ZAICodingModelAllowed(requestedModel) || provider.ZAICodingModelAllowed(info.ModelName) {
+	// An alias or earlier hop cannot authorize a different destination.
+	if provider.ZAICodingModelAllowed(info.ModelName) {
 		return gateResult{Outcome: gateAllowed}, false
 	}
 	return gateResult{

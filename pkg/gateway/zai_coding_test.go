@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/reireirei/yabanin/pkg/cache"
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/upstream"
@@ -226,4 +227,51 @@ func (r zaiModelRow) Scan(dest ...interface{}) error {
 	assign(8, int64(0))
 	assign(9, region)
 	return nil
+}
+
+func TestZAICodingAuthorizesResolvedTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, target string
+		cache                   bool
+		status                  int
+	}{
+		{"approved target behind an alias", "team-alias", "glm-5.3", false, http.StatusOK},
+		{"unapproved target", "glm-5.3", "other-model", false, http.StatusBadRequest},
+		{"unapproved target with warm cache", "glm-5.3", "other-model", true, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newRT02Upstream(t)
+			gw := rt02ChatGateway(t, u, nil)
+			gw.cfg.ZAICodingEnabled = true
+			gw.cfg.ZAICodingBaseURL = u.srv.URL
+			gw.res = stubModelResolver{tc.requested: {
+				ModelName: tc.target, Provider: "zai-coding", Alias: tc.requested, Enabled: true,
+			}}
+			if tc.cache {
+				gw.cache = &rt02Cache{hit: &cache.CacheHit{Data: []byte(rt02CachedDoc), SourceType: "exact", Similarity: 1.0}}
+			}
+
+			rec := rt02Post(t, gw, `{"model":"`+tc.requested+`","messages":[{"role":"user","content":"canonical route"}]}`, nil)
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			if tc.status == http.StatusOK {
+				assert.Equal(t, 1, u.totalCalls())
+				assert.Equal(t, tc.target, u.modelFor("/chat/completions"))
+				return
+			}
+			assert.Zero(t, u.totalCalls())
+			assert.Contains(t, rec.Body.String(), apierrors.CodeUnsupportedFeature)
+			assert.NotContains(t, rec.Body.String(), "from-cache")
+		})
+	}
+}
+
+func TestZAICodingRejectsUnapprovedSecondaryTarget(t *testing.T) {
+	gw := streamTestGateway("http://127.0.0.1:1")
+	gw.cfg.ZAICodingEnabled = true
+	for _, target := range []string{"other-model", ""} {
+		mi := resolver.ModelInfo{Provider: "zai-coding", ModelName: target, Enabled: true}
+		_, denied := gw.gateAttemptCandidate(t.Context(), candidateIdentity{}, "glm-5.3", mi)
+		require.NotNil(t, denied, "secondary target %q", target)
+		assert.Equal(t, http.StatusBadRequest, denied.Status)
+	}
 }

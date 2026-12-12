@@ -276,6 +276,7 @@ func adminNewStore(ctx context.Context, pool *pgxpool.Pool, enc *encryption.Encr
 func adminNewHandlers(ctx context.Context, s *adminStartup, store *adminstore.Store, licensePath string) (*handlers.AdminHandlers, func()) {
 	h := handlers.New(store, s.sessionSecret, s.adminDomain, s.cfg.Gateway.TrustedProxies)
 	h.SetReservationsGate(s.cfg.Gateway.Reservations)
+	h.SetVerifiedChat(s.cfg.Gateway, store)
 	h.SetSessionSecretGrace(s.previousSessionSecret, s.sessionGraceStarted, s.sessionGrace)
 	licDiag := newAdminEntitlementDiagnostics(licensePath)
 	h.SetEntitlementDiagnostics(licDiag)

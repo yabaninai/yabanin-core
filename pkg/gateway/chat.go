@@ -34,6 +34,7 @@ import (
 	evaluator "github.com/reireirei/yabanin/pkg/rulesengine"
 	"github.com/reireirei/yabanin/pkg/upstream"
 	validator "github.com/reireirei/yabanin/pkg/validation/openai"
+	"github.com/reireirei/yabanin/pkg/verifiedchat"
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
 
@@ -216,6 +217,13 @@ func (gw *gateway) normalizeChatRequest(w http.ResponseWriter, r *http.Request) 
 	raw, req, ok := readChatRequest(w, r)
 	if !ok {
 		return nil, false
+	}
+	if gw.verified != nil {
+		raw, ok = verifiedchat.BasicChat(raw)
+		if !ok {
+			apierrors.Write(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest, "only basic text chat is verified")
+			return nil, false
+		}
 	}
 	core, ok := gw.admitChatProjection(w, r, l, raw, &req)
 	if !ok {

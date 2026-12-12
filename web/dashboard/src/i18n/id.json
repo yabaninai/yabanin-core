@@ -1,4 +1,14 @@
 {
+  "verifiedChat": {
+    "title": "Model obrolan terverifikasi",
+    "help": "Gunakan URL dasar yang disetujui dan ID model yang tepat. Hanya obrolan teks yang tersedia. Verifikasi mengirim satu permintaan berbayar dan mengganti rute yang ada untuk ID ini.",
+    "activate": "Verifikasi dan aktifkan",
+    "probe": "Kirim permintaan uji ke {{provider}} di {{endpoint}} dan aktifkan rute ini untuk {{org}}.",
+    "stop": "Hentikan permintaan baru ke model ini untuk {{org}}. Verifikasi ulang diperlukan untuk memulihkan akses.",
+    "version": "Revisi {{revision}}",
+    "unverified": "Belum diverifikasi",
+    "loadFailed": "Gagal memuat model obrolan terverifikasi."
+  },
   "dimensional": {"title":"Pengamatan dimensional","description":"Pengamatan tersimpan, bukan biaya terhitung atau rekonsiliasi. Filter penyedia dan hari biaya tidak berlaku untuk pembacaan ini.","requestFilter":"ID permintaan (opsional)","apply":"Terapkan filter","loading":"Memuat pengamatan…","denied":"Pengamatan tidak tersedia untuk organisasi ini atau Anda tidak memiliki akses.","scope":"Organisasi: {{org}} · Tenant: {{tenant}} · Permintaan: {{request}}","allRequests":"Semua permintaan","empty":"Tidak ada pengamatan dalam cakupan ini.","emptyPage":"Tidak ada pengamatan di halaman ini, tetapi ada {{total}} dalam cakupan ini. Halaman mungkin di luar jangkauan atau telah berubah.","page":"Halaman {{page}} · Maksimal 50 pengamatan, terbaru dahulu. Halaman dapat berubah saat pengamatan baru tiba.","previous":"Halaman sebelumnya","next":"Halaman berikutnya","request":"Permintaan","meter":"Meter","value":"Nilai","unit":"Unit","precision":"Presisi"},
   "session": {
     "expiredTitle": "Sesi berakhir",

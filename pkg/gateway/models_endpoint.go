@@ -12,10 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
+	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
 // modelEntry is one enabled model advertised by GET /v1/models.
-// AliasOf is reserved for RM-14 and stays empty until aliases exist.
+// AliasOf identifies the enabled canonical target for access checks.
 type modelEntry struct {
 	ID          string
 	DisplayName string
@@ -106,10 +107,14 @@ func queryModelAliases(ctx context.Context, pool *pgxpool.Pool, models []modelEn
 		if err := rows.Scan(&alias, &target, &created); err != nil {
 			return nil, err
 		}
+		provider, enabled := providerOf[target]
+		if !enabled {
+			continue
+		}
 		out = append(out, modelEntry{
 			ID:          alias,
 			DisplayName: target,
-			Provider:    providerOf[target],
+			Provider:    provider,
 			CreatedAt:   created,
 			AliasOf:     target,
 		})
@@ -208,24 +213,29 @@ func (gw *gateway) modelsForRequest(w http.ResponseWriter, r *http.Request) ([]m
 		apierrors.Write(w, http.StatusServiceUnavailable, "models_unavailable", "model list temporarily unavailable")
 		return nil, false
 	}
-	if gw.wl == nil {
-		return all, true
+	id := candidateIdentity{
+		OrgID:    r.Header.Get("X-Org-Id"),
+		APIKeyID: r.Header.Get("X-API-Key-Id"),
+		TeamID:   r.Header.Get("X-Team-Id"),
 	}
-	apiKeyID := r.Header.Get("X-API-Key-Id")
-	teamID := r.Header.Get("X-Team-Id")
+	gate := gw.gateCandidate
+	// The verified lister already checks the binding using redacted metadata.
+	if gw.verified != nil {
+		gate = gw.gateAccess
+	}
 	visible := make([]modelEntry, 0, len(all))
 	for _, entry := range all {
 		name := entry.ID
 		if entry.AliasOf != "" {
 			name = entry.AliasOf
 		}
-		allowed, err := gw.wl.Check(ctx, apiKeyID, teamID, name)
-		if err != nil {
-			apierrors.Write(w, http.StatusServiceUnavailable, "whitelist_check_unavailable",
-				"whitelist check temporarily unavailable")
+		target := resolver.ModelInfo{Provider: entry.Provider, ModelName: name}
+		decision := gate(ctx, id, entry.ID, target)
+		if decision.Outcome == gateUnavailable {
+			writeGateDenial(w, decision)
 			return nil, false
 		}
-		if allowed {
+		if decision.Outcome == gateAllowed {
 			visible = append(visible, entry)
 		}
 	}

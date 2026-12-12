@@ -8,11 +8,11 @@ beside an existing binary does not change its embedded migration set.
 
 ## Current schema and numbering
 
-- Current embedded head: **0038** (`dimensional_csv_identity`). A successful
-  migration to this release records `version = 38` and `dirty = false`.
-- Next available migration number: **0039**.
-- The shipped set contains **37 up/down pairs**: `0001` through `0022`, then
-  `0024` through `0038`. Version **0023 is permanently reserved and unused**;
+- Current embedded head: **0039** (`verified_chat_routes`). A successful
+  migration to this release records `version = 39` and `dirty = false`.
+- Next available migration number: **0040**.
+- The shipped set contains **38 up/down pairs**: `0001` through `0022`, then
+  `0024` through `0039`. Version **0023 is permanently reserved and unused**;
   do not create a replacement file for it or renumber later migrations.
 - Files use the format `NNNN_name.up.sql` and `NNNN_name.down.sql`, with a
   four-digit version and a lowercase descriptive name. Each version has exactly
@@ -53,6 +53,7 @@ The later additions include:
 | `0036` | Lineage storage + lookup (expand): additive nullable `corrects_event_id` on `dimensional_components` — the resolved predecessor event bound at admission, backfilled only for single-candidate pair-compatible legacy references (ambiguous or pair-incompatible rows stay NULL and fail closed on replay) — plus non-unique btree `idx_dimensional_components_lineage` on `(org_id, tenant_id, component_id)` serving the CM-00-03 correction-lineage gate's candidate probes; deliberately non-unique so lineage ambiguity stays detectable |
 | `0037` | Dimensional meter/source registry (expand): org-scoped `dimensional_meters` rows keyed by `(org_id, meter, version)` carrying the unit, declared source and measurement boundary; FORCE RLS like `dimensional_components`; `dimensional_components` and `request_logs` untouched |
 | `0038` | CSV observation identity (expand): nullable `csv_external_id` on `dimensional_components`, CSV-only bounded identity fields, and a partial unique index over `(org_id, tenant_id, meter, source_kind, source_ref, csv_external_id)`; legacy/JSON rows remain NULL |
+| `0039` | Verified chat routes (expand). Existing organization models start unverified. Disabling or changing a route clears its proof. |
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL

@@ -34,11 +34,11 @@ func TestMountedPeerCleanVersion(t *testing.T) {
 		version     int64
 		dirty, want bool
 	}{
-		{"clean", 1, 38, false, true},
-		{"dirty", 1, 38, true, false},
-		{"old", 1, 37, false, false},
+		{"clean", 1, 39, false, true},
+		{"dirty", 1, 39, true, false},
+		{"old", 1, 38, false, false},
 		{"empty", 0, 0, false, false},
-		{"multiple", 2, 38, false, false},
+		{"multiple", 2, 39, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := mountedPeerCleanVersion(tc.rows, tc.version, tc.dirty); got != tc.want {

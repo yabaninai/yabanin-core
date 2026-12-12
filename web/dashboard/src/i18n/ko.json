@@ -1,4 +1,14 @@
 {
+  "verifiedChat": {
+    "title": "검증된 채팅 모델",
+    "help": "승인된 기본 URL과 정확한 모델 ID를 입력하세요. 텍스트 채팅만 지원합니다. 검증 시 과금 대상 요청 한 건을 전송하고 이 ID의 기존 경로를 교체합니다.",
+    "activate": "검증 후 활성화",
+    "probe": "{{endpoint}}의 {{provider}}에 테스트 요청을 전송하고 {{org}}에 이 경로를 활성화합니다.",
+    "stop": "{{org}}에서 이 모델에 보내는 새 요청을 차단합니다. 다시 사용하려면 검증이 필요합니다.",
+    "version": "버전 {{revision}}",
+    "unverified": "미검증",
+    "loadFailed": "검증된 채팅 모델을 불러오지 못했습니다."
+  },
   "dimensional": {"title":"차원별 관측값","description":"저장된 관측값이며 가격이 계산된 비용이나 대사 결과가 아닙니다. 비용 공급자 및 일수 필터는 이 조회에 적용되지 않습니다.","requestFilter":"요청 ID (선택)","apply":"필터 적용","loading":"관측값 불러오는 중…","denied":"이 조직의 관측값을 사용할 수 없거나 접근 권한이 없습니다.","scope":"조직: {{org}} · 테넌트: {{tenant}} · 요청: {{request}}","allRequests":"모든 요청","empty":"이 범위에 관측값이 없습니다.","emptyPage":"이 페이지에는 관측값이 없지만 이 범위에는 {{total}}개가 있습니다. 페이지가 범위를 벗어났거나 내용이 변경되었을 수 있습니다.","page":"{{page}}페이지 · 최신순으로 최대 50개를 표시합니다. 새 관측값이 들어오면 페이지가 바뀔 수 있습니다.","previous":"이전 페이지","next":"다음 페이지","request":"요청","meter":"미터","value":"값","unit":"단위","precision":"정밀도"},
   "session": {
     "expiredTitle": "세션이 만료되었습니다",

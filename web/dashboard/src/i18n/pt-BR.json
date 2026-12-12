@@ -1,4 +1,14 @@
 {
+  "verifiedChat": {
+    "title": "Modelos de chat verificados",
+    "help": "Use uma URL base aprovada e o ID exato do modelo. Apenas chat de texto está disponível. A verificação envia uma solicitação faturável e substitui a rota existente para este ID.",
+    "activate": "Verificar e ativar",
+    "probe": "Enviar uma solicitação de teste a {{provider}} em {{endpoint}} e ativar a rota para {{org}}.",
+    "stop": "Bloquear novas solicitações a este modelo para {{org}}. Para restaurar o acesso, verifique novamente.",
+    "version": "Revisão {{revision}}",
+    "unverified": "Sem verificação",
+    "loadFailed": "Falha ao carregar modelos de chat verificados."
+  },
   "dimensional": {"title":"Observações dimensionais","description":"Observações armazenadas, não um custo calculado nem uma reconciliação. Os filtros de provedor e dias de custo não se aplicam a esta consulta.","requestFilter":"ID da solicitação (opcional)","apply":"Aplicar filtro","loading":"Carregando observações…","denied":"As observações não estão disponíveis para esta organização ou você não tem acesso.","scope":"Organização: {{org}} · Inquilino: {{tenant}} · Solicitação: {{request}}","allRequests":"Todas as solicitações","empty":"Nenhuma observação neste escopo.","emptyPage":"Esta página não tem observações, mas há {{total}} neste escopo. A página pode estar fora do intervalo ou ter mudado.","page":"Página {{page}} · Até 50 observações, mais recentes primeiro. As páginas podem mudar quando novas observações chegam.","previous":"Página anterior","next":"Próxima página","request":"Solicitação","meter":"Medidor","value":"Valor","unit":"Unidade","precision":"Precisão"},
   "session": {
     "expiredTitle": "Sessão expirada",
