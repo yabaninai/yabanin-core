@@ -88,11 +88,14 @@ import (
 
 // DimensionalComponentFilters narrows the org+tenant read. Empty strings
 // mean "no filter"; values are bound placeholders, never interpolated.
+// CSVExternalID selects the rows the CSV import filed under that external
+// ID, so a delivery of unknown outcome can be reconciled through the read.
 type DimensionalComponentFilters struct {
-	EventID     string
-	RequestID   string
-	ComponentID string
-	Meter       string
+	EventID       string
+	RequestID     string
+	ComponentID   string
+	Meter         string
+	CSVExternalID string
 
 	PageFilter
 }
@@ -111,12 +114,15 @@ func (f DimensionalComponentFilters) withDefaultPage() DimensionalComponentFilte
 // explicit-column compatibility pattern: a later migration can never rewrite
 // these readers' positional contract). created_at is storage metadata the
 // component contract does not carry, so it stays out of the list.
+// csv_external_id is the identity a CSV import filed the row under, NULL on
+// every other row; it is read back so the API can tell two otherwise equal
+// deliveries apart and answer for one external ID.
 const dimensionalComponentColumns = `tenant_id, event_id, component_id, request_id, task_id,
 	meter, unit, quantity_text, bounds_lower_text, bounds_upper_text,
 	source_kind, source_ref, method, formula, factor_version,
 	event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos,
 	boundary, allocation_basis,
-	precision_kind, lifecycle, corrects_component_id, coverage_meters`
+	precision_kind, lifecycle, corrects_component_id, coverage_meters, csv_external_id`
 
 // dimensionalInsertSQL binds one validated component row, org scope first.
 // The DO NOTHING clause is the replay protocol's arbiter, not an error
@@ -598,6 +604,7 @@ func dimensionalWhere(orgID, tenantID string, filters DimensionalComponentFilter
 		{"request_id", filters.RequestID},
 		{"component_id", filters.ComponentID},
 		{"meter", filters.Meter},
+		{"csv_external_id", filters.CSVExternalID},
 	} {
 		if f.value != "" {
 			add(f.column, f.value)
@@ -942,11 +949,12 @@ func collectDimensionalComponents(rows pgx.Rows, out *[]dimensions.Component) er
 
 // scanDimensionalComponent reconstructs a component from the explicit
 // column list; absent quantity/bounds stay nil, coverage normalizes the
-// empty array back to nil so the roundtrip preserves absence, and the
-// (numeric true second, integer fraction) pairs rebuild the exact instants.
+// empty array back to nil so the roundtrip preserves absence, a NULL
+// csv_external_id stays the empty ID, and the (numeric true second,
+// integer fraction) pairs rebuild the exact instants.
 func scanDimensionalComponent(row pgx.Row) (dimensions.Component, error) {
 	var c dimensions.Component
-	var quantity, lower, upper *string
+	var quantity, lower, upper, csvExternalID *string
 	var coverage []string
 	var eventSecText, effectiveSecText string
 	var eventNanos, effectiveNanos int32
@@ -954,8 +962,11 @@ func scanDimensionalComponent(row pgx.Row) (dimensions.Component, error) {
 		&c.Meter, &c.Unit, &quantity, &lower, &upper,
 		&c.SourceKind, &c.SourceRef, &c.Method, &c.Formula, &c.FactorVersion,
 		&eventSecText, &eventNanos, &effectiveSecText, &effectiveNanos, &c.Boundary, &c.AllocationBasis,
-		&c.Precision, &c.Lifecycle, &c.CorrectsComponentID, &coverage); err != nil {
+		&c.Precision, &c.Lifecycle, &c.CorrectsComponentID, &coverage, &csvExternalID); err != nil {
 		return dimensions.Component{}, fmt.Errorf("scan dimensional component: %w", err)
+	}
+	if csvExternalID != nil {
+		c.CSVExternalID = *csvExternalID
 	}
 	if eventTime, err := dimensionalInstantFromCarrier(eventSecText, eventNanos); err != nil {
 		return dimensions.Component{}, fmt.Errorf("scan dimensional component: %w", err)

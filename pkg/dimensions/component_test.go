@@ -616,6 +616,25 @@ func TestValidateIdentifier_RefusesEdgeWhitespace(t *testing.T) {
 	}
 }
 
+// TestComponent_CSVExternalIDIsStoredIdentityNotDeliveryMember: the ID is
+// validated by the identifier rule the CSV import files a row under, and it
+// is no member of the component's JSON form, so a delivery cannot assign it.
+func TestComponent_CSVExternalIDIsStoredIdentityNotDeliveryMember(t *testing.T) {
+	assertNoProblem(t, usdFixture(), func(c *Component) { c.CSVExternalID = "delivery-41" }, "csv_external_id")
+	assertProblem(t, usdFixture(), func(c *Component) { c.CSVExternalID = " delivery-41" },
+		`csv_external_id must not begin or end with whitespace, got " delivery-41"`)
+	assertProblem(t, usdFixture(), func(c *Component) { c.CSVExternalID = strings.Repeat("d", maxIDBytes+1) },
+		"csv_external_id exceeds 128 bytes")
+
+	wire, err := json.Marshal(func() Component { c := usdFixture(); c.CSVExternalID = "delivery-41"; return c }())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(wire), "csv_external_id") || strings.Contains(string(wire), "delivery-41") {
+		t.Errorf("the component's JSON form must not carry the stored CSV identity: %s", wire)
+	}
+}
+
 func TestJSONRepresentableInstant_MatchesWhatEncodingJSONWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

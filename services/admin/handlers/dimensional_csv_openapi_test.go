@@ -144,7 +144,9 @@ func assertCSVWireResponses(t *testing.T, responses map[string]csvResponse) {
 	assertDimensionalCSVOpenAPIResponse(t, responses, "200", "atomically", "imported")
 	assertDimensionalCSVOpenAPIResponse(t, responses, "400", "input over 1 MiB", "bounded data-row number", "no batch rows are stored")
 	assertDimensionalCSVOpenAPIResponse(t, responses, "409", "within the upload", "stored CSV identity", "unit mismatch returns 400", "bounded data-row number", "no batch rows are stored")
-	assertDimensionalCSVOpenAPIResponse(t, responses, "500", "not disclosed", "outcome is unknown", "partial batch is never committed", "before retrying")
+	// The lost-acknowledgement instruction must name the read that settles it.
+	assertDimensionalCSVOpenAPIResponse(t, responses, "500", "not disclosed", "outcome is unknown", "partial batch is never committed", "before retrying",
+		"GET /api/admin/dimensions/components", "csv_external_id")
 	bounded := csvResponseProperty{Type: "integer", Minimum: 1, Maximum: 1000}
 	message := csvResponseProperty{Type: "string"}
 	for status, want := range map[string]csvResponseSchema{

@@ -329,16 +329,34 @@ func (h *AdminHandlers) writeDimensionalRefusal(w http.ResponseWriter, r *http.R
 	writeJSON(w, status, apiError{Error: err.Error()})
 }
 
+// dimensionalComponentRecord is one stored component on the wire with the
+// external ID a CSV import filed it under; the ID is absent on every other
+// row.
+type dimensionalComponentRecord struct {
+	dimensions.Component
+	CSVExternalID string `json:"csv_external_id,omitempty"`
+}
+
+// dimensionalComponentRecords puts the stored rows on the wire.
+func dimensionalComponentRecords(components []dimensions.Component) []dimensionalComponentRecord {
+	records := make([]dimensionalComponentRecord, len(components))
+	for i := range components {
+		records[i] = dimensionalComponentRecord{Component: components[i], CSVExternalID: components[i].CSVExternalID}
+	}
+	return records
+}
+
 // dimensionalComponentsResponse is the scoped read: the stored rows by
 // value, the scope they were read under and the window applied.
 type dimensionalComponentsResponse struct {
-	OrgID      string                 `json:"org_id"`
-	TenantID   string                 `json:"tenant_id"`
-	RequestID  string                 `json:"request_id,omitempty"`
-	From       *time.Time             `json:"from,omitempty"`
-	To         *time.Time             `json:"to,omitempty"`
-	Total      int64                  `json:"total"`
-	Components []dimensions.Component `json:"components"`
+	OrgID         string                       `json:"org_id"`
+	TenantID      string                       `json:"tenant_id"`
+	RequestID     string                       `json:"request_id,omitempty"`
+	CSVExternalID string                       `json:"csv_external_id,omitempty"`
+	From          *time.Time                   `json:"from,omitempty"`
+	To            *time.Time                   `json:"to,omitempty"`
+	Total         int64                        `json:"total"`
+	Components    []dimensionalComponentRecord `json:"components"`
 }
 
 // DimensionalComponentsQuery handles GET /api/admin/dimensions/components.
@@ -363,9 +381,9 @@ func (h *AdminHandlers) DimensionalComponentsQuery() http.HandlerFunc {
 			return
 		}
 		response := dimensionalComponentsResponse{
-			OrgID: orgID, TenantID: query.TenantID, RequestID: query.RequestID,
+			OrgID: orgID, TenantID: query.TenantID, RequestID: query.RequestID, CSVExternalID: query.CSVExternalID,
 			From: dimensionalBound(query.From), To: dimensionalBound(query.To),
-			Total: total, Components: components,
+			Total: total, Components: dimensionalComponentRecords(components),
 		}
 		// The page is encoded before the status line goes out: a stored row
 		// with an instant that has no JSON form must be a 500, never a 200
@@ -404,8 +422,12 @@ func parseDimensionalComponentQuery(values url.Values, orgID string) (adminstore
 	if err != nil {
 		return adminstore.DimensionalComponentQuery{}, err
 	}
+	externalID, err := parseDimensionalExternalID(values)
+	if err != nil {
+		return adminstore.DimensionalComponentQuery{}, err
+	}
 	query := adminstore.DimensionalComponentQuery{
-		TenantID: values.Get("tenant_id"), RequestID: values.Get("request_id"), PageFilter: page,
+		TenantID: values.Get("tenant_id"), RequestID: values.Get("request_id"), CSVExternalID: externalID, PageFilter: page,
 	}
 	if query.TenantID == "" {
 		query.TenantID = orgID
@@ -426,6 +448,20 @@ func parseDimensionalComponentQuery(values url.Values, orgID string) (adminstore
 		return query, fmt.Errorf("from must be before to: the [from, to) window would be empty")
 	}
 	return query, nil
+}
+
+// parseDimensionalExternalID converts the CSV external ID filter: an
+// absent parameter reads every row, while a present one must be a single
+// non-empty identifier, the rule the import files a row under.
+func parseDimensionalExternalID(values url.Values) (string, error) {
+	given, present := values["csv_external_id"]
+	if !present {
+		return "", nil
+	}
+	if len(given) != 1 || given[0] == "" {
+		return "", fmt.Errorf("csv_external_id must be given once with a non-empty value (omit it to read every row)")
+	}
+	return given[0], dimensions.ValidateIdentifier("csv_external_id", given[0])
 }
 
 // parseDimensionalPage keeps the package default and clamp for page_size

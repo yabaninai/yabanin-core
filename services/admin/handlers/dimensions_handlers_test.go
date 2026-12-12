@@ -584,6 +584,67 @@ func TestDimensionalComponents_ResponseEchoesScopeAndWindow(t *testing.T) {
 	dimsExpectField(t, echoed, "to", "2026-11-24T01:00:00Z")
 }
 
+// TestDimensionalComponents_ExternalIDSelectsAndEchoes: csv_external_id
+// reaches the store once, exactly as given, beside the scope; the response
+// echoes the filter and gives each stored row the external ID a CSV import
+// filed it under, and none to a row no import filed.
+func TestDimensionalComponents_ExternalIDSelectsAndEchoes(t *testing.T) {
+	filed := dimensions.Component{
+		ComponentID: "comp-usd", Precision: dimensions.PrecisionExact, Meter: "usage.cost", Unit: "USD", CSVExternalID: "delivery-41"}
+	plain := dimensions.Component{
+		ComponentID: "comp-co2", Precision: dimensions.PrecisionUnknown, Meter: "emissions.co2e", Unit: "gCO2e"}
+	store, router := dimsQueryRouter(filed, plain)
+
+	got := dimsJSON(t, dimsRequest(t, router, http.MethodGet, dimQueryPath+"&csv_external_id=delivery-41", dimsRootCookie(t), "", true))
+
+	if len(store.queries) != 1 || store.queries[0].CSVExternalID != "delivery-41" || store.queries[0].TenantID != dimOwnOrg {
+		t.Fatalf("csv_external_id must reach the store once, exactly as given, beside the scope: %+v", store.queries)
+	}
+	dimsExpectField(t, got, "csv_external_id", "delivery-41")
+	rows, _ := got["components"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("both stored rows must be answered, got %v", got["components"])
+	}
+	first, _ := rows[0].(map[string]any)
+	second, _ := rows[1].(map[string]any)
+	dimsExpectField(t, first, "csv_external_id", "delivery-41")
+	dimsExpectField(t, first, "meter", "usage.cost")
+	if _, present := second["csv_external_id"]; present {
+		t.Errorf("a row no CSV import filed must carry no external ID: %v", second)
+	}
+	dimsExpectField(t, second, "meter", "emissions.co2e")
+
+	// Omitted, the filter reads every row and the echo is absent.
+	store, router = dimsQueryRouter(plain)
+	got = dimsJSON(t, dimsRequest(t, router, http.MethodGet, dimQueryPath, dimsRootCookie(t), "", true))
+
+	if _, present := got["csv_external_id"]; present {
+		t.Errorf("an omitted filter must not be echoed: %v", got)
+	}
+	if len(store.queries) != 1 || store.queries[0].CSVExternalID != "" {
+		t.Errorf("an omitted filter must read every row: %+v", store.queries)
+	}
+}
+
+// TestDimensionalComponents_MalformedExternalIDIs400: the reconciliation key
+// is refused before the store unless it is given once as one non-empty
+// identifier, the rule the import files a row under.
+func TestDimensionalComponents_MalformedExternalIDIs400(t *testing.T) {
+	store, router := dimsQueryRouter()
+	const once = "csv_external_id must be given once with a non-empty value (omit it to read every row)"
+	for _, tc := range []struct{ name, query, wantError string }{
+		{"empty", "&csv_external_id=", once},
+		{"repeated", "&csv_external_id=delivery-41&csv_external_id=delivery-42", once},
+		{"padded", "&csv_external_id=%20delivery-41", `csv_external_id must not begin or end with whitespace, got " delivery-41"`},
+		{"over the identifier limit", "&csv_external_id=" + strings.Repeat("x", 129), "csv_external_id exceeds 128 bytes"},
+	} {
+		w := dimsRequest(t, router, http.MethodGet, dimQueryPath+tc.query, dimsRootCookie(t), "", true)
+		dimsExpect(t, w, http.StatusBadRequest, tc.name)
+		dimsExpectField(t, dimsJSON(t, w), "error", tc.wantError)
+	}
+	dimsExpectNoStoreCall(t, store, "a malformed csv_external_id")
+}
+
 func TestDimensionalComponents_UnknownNeverReadsAsZero(t *testing.T) {
 	_, router := dimsQueryRouter(dimensions.Component{
 		ComponentID: "comp-co2", Precision: dimensions.PrecisionUnknown, Meter: "emissions.co2e", Unit: "gCO2e"})
@@ -1022,6 +1083,9 @@ func TestDimensionalBody_RefusesAKeyThatIsNotTheExactFieldName(t *testing.T) {
 		{"a known instant replaced under its alias", dimDeliverPath, `{"components":[` + dimExact[:len(dimExact)-1] + `,"EVENT_TIME":"2026-12-25T00:00:00Z"}]}`, `is not the exact field name "event_time"`},
 		{"an alias inside bounds", dimDeliverPath, `{"components":[{"component_id":"c","bounds":{"LOWER":"1","UPPER":"2"}}]}`, `is not the exact field name "lower"`},
 		{"an unknown field", dimRegisterPath, `{"meter":"energy.grid","unit":"Wh","source_kind":"telemetry","source_ref":"node-meter","boundary":"measurement","extra":true}`, `unknown JSON field "extra"`},
+		// The CSV identity belongs to the import alone: a JSON delivery that
+		// names it must not file its row under an external ID of its own.
+		{"the CSV identity on a JSON delivery", dimDeliverPath, `{"components":[` + dimExact[:len(dimExact)-1] + `,"csv_external_id":"delivery-41"}]}`, `unknown JSON field "csv_external_id"`},
 	} {
 		w := dimsRequest(t, router, http.MethodPost, tc.path, dimsRootCookie(t), tc.body, true)
 		dimsExpect(t, w, http.StatusBadRequest, tc.name)

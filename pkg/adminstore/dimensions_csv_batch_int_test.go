@@ -130,6 +130,97 @@ func TestStoreDimensionalCSVBatchPostgresAtomicAdmission(t *testing.T) {
 	})
 }
 
+// TestStoreDimensionalCSVBatchPostgresReconcilableByExternalID: the scoped
+// read behind GET /dimensions/components answers for the external ID a CSV
+// delivery was filed under, so a delivery of unknown outcome (a lost commit
+// acknowledgement) is reconciled through the read. The import mints each
+// row's event and component IDs, so the external ID is the only identity
+// the caller holds; the row it finds is compared with an independent SQL
+// read, never with the store's own answer.
+func TestStoreDimensionalCSVBatchPostgresReconcilableByExternalID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: requires the adminstore disposable database")
+	}
+	pool := openAdminTestPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), acceptanceDeadline)
+	t.Cleanup(cancel)
+	org, _ := dimensionalTestOrgs(t, ctx, pool)
+	store := New(pool, slog.New(slog.DiscardHandler), nil)
+	registerFrozenMeters(t, store, org)
+	const tenant, sibling = "csv-reconcile", "csv-reconcile-sibling"
+
+	batch := []DimensionalCSVRow{csvRowForTenant("reconcile-a", tenant), csvRowForTenant("reconcile-b", tenant)}
+	require.NoError(t, store.StoreDimensionalCSVBatch(ctx, org, tenant, batch))
+	// The sibling tenant files other IDs, among them one this tenant also filed.
+	siblings := []DimensionalCSVRow{csvRowForTenant("reconcile-a", sibling), csvRowForTenant("sibling-only", sibling)}
+	siblings[0].RequestID = "sibling-request"
+	require.NoError(t, store.StoreDimensionalCSVBatch(ctx, org, sibling, siblings))
+	jsonRow := dimensionalFrozenComponents(t)[:1]
+	jsonRow[0].TenantID = tenant
+	_, err := store.IngestDimensionalObservations(ctx, org, jsonRow)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, dimensionalCount(t, ctx, pool, org, tenant))
+
+	read := func(tenant, externalID string) ([]dimensions.Component, int64) {
+		t.Helper()
+		rows, total, err := store.QueryDimensionalComponents(ctx, org, DimensionalComponentQuery{TenantID: tenant, CSVExternalID: externalID})
+		require.NoError(t, err)
+		return rows, total
+	}
+
+	t.Run("a filed delivery is found by its external ID", func(t *testing.T) {
+		var wantEventID, wantComponentID string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT event_id, component_id FROM dimensional_components
+			WHERE org_id = $1::uuid AND tenant_id = $2 AND csv_external_id = $3`,
+			org, tenant, "reconcile-a").Scan(&wantEventID, &wantComponentID))
+
+		rows, total := read(tenant, "reconcile-a")
+
+		require.EqualValues(t, 1, total)
+		require.Len(t, rows, 1)
+		require.Equal(t, dimensions.Component{
+			ComponentID: wantComponentID, EventID: wantEventID, RequestID: "request-reconcile-a", TenantID: tenant,
+			Meter: "usage.cost", Unit: "USD", Quantity: batch[0].Quantity,
+			SourceKind: "gateway", SourceRef: "resp-body", Method: "provider-report", FactorVersion: "tariff-2026-11",
+			EventTime: batch[0].EventTime, EffectiveTime: batch[0].EffectiveTime,
+			Boundary: dimensions.BoundaryMeasurement, Precision: dimensions.PrecisionExact,
+			Lifecycle: dimensions.LifecycleProvisional, CSVExternalID: "reconcile-a",
+		}, rows[0])
+	})
+
+	t.Run("an ID that was never filed reads as an empty page, not an error", func(t *testing.T) {
+		rows, total := read(tenant, "reconcile-never-filed")
+
+		require.Zero(t, total)
+		require.Empty(t, rows)
+	})
+
+	t.Run("the unfiltered read tells the deliveries apart", func(t *testing.T) {
+		rows, total := read(tenant, "")
+
+		requests := map[string]string{} // external ID → request ID
+		for _, row := range rows {
+			requests[row.CSVExternalID] = row.RequestID
+		}
+		require.EqualValues(t, 3, total)
+		require.Equal(t, map[string]string{
+			"reconcile-a": "request-reconcile-a",
+			"reconcile-b": "request-reconcile-b",
+			"":            jsonRow[0].RequestID,
+		}, requests)
+	})
+
+	t.Run("one external ID is scoped to its tenant", func(t *testing.T) {
+		_, total := read(tenant, "sibling-only")
+		require.Zero(t, total, "an ID filed under the sibling tenant is not this tenant's row")
+
+		rows, total := read(sibling, "reconcile-a")
+
+		require.EqualValues(t, 1, total)
+		require.Equal(t, "sibling-request", rows[0].RequestID, "the sibling's answer is the row filed under the sibling")
+	})
+}
+
 func readDimensionalCSVScope(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, tenant string) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `SELECT to_jsonb(d)::text FROM public.dimensional_components AS d

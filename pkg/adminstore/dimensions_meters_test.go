@@ -439,6 +439,43 @@ func TestQueryDimensionalComponents_WindowIsHalfOpenAndScoped(t *testing.T) {
 	assert.Equal(t, countArgs, listArgs[:len(listArgs)-2])
 }
 
+// TestQueryDimensionalComponents_ExternalIDFilterIsBoundBehindTheScope: the
+// read behind GET /dimensions/components selects the rows a CSV import
+// filed under one external ID with a bound placeholder behind the mandatory
+// org and tenant scope; an absent filter adds no predicate.
+func TestQueryDimensionalComponents_ExternalIDFilterIsBoundBehindTheScope(t *testing.T) {
+	var countSQL, listSQL string
+	var countArgs, listArgs []any
+	tx := &policyTxDouble{
+		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+			countSQL, countArgs = sql, args
+			return &mockPGXRow{data: [][]interface{}{{int64(0)}}}
+		},
+		queryFn: func(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+			listSQL, listArgs = sql, args
+			return &dimensionalRowsFake{}, nil
+		},
+	}
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }},
+		newTestLogger(), nil)
+
+	_, _, err := store.QueryDimensionalComponents(context.Background(), dimensionalTestOrg,
+		DimensionalComponentQuery{TenantID: "team-a", RequestID: "req-1", CSVExternalID: "csv-ext-41"})
+
+	require.NoError(t, err)
+	require.NoError(t, dimensionalTenantScopeOracle(countSQL, countArgs, dimensionalTestOrg, "team-a"))
+	require.Contains(t, countSQL, "request_id = $3")
+	require.Contains(t, countSQL, "csv_external_id = $4")
+	require.Equal(t, []any{dimensionalTestOrg, "team-a", "req-1", "csv-ext-41"}, countArgs)
+	require.Contains(t, listSQL, "csv_external_id = $4", "the page query carries the same filter as the count")
+	require.Equal(t, []any{dimensionalTestOrg, "team-a", "req-1", "csv-ext-41", 50, 0}, listArgs,
+		"LIMIT/OFFSET follow the bound filters")
+
+	where, args := dimensionalWindowWhere(dimensionalTestOrg, DimensionalComponentQuery{TenantID: "team-a"})
+	require.NotContains(t, where, "csv_external_id")
+	require.Len(t, args, 2)
+}
+
 func TestQueryDimensionalComponents_RejectsEmptyWindowBeforeTransaction(t *testing.T) {
 	var began bool
 	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {

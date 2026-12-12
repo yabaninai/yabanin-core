@@ -154,6 +154,11 @@ type Component struct {
 	// exactly when lifecycle is corrected.
 	CorrectsComponentID string   `json:"corrects_component_id,omitempty"`
 	CoverageMeters      []string `json:"coverage_meters,omitempty"`
+	// CSVExternalID is the external ID a CSV import filed the stored
+	// observation under. It is read back with the row and is no delivery
+	// member: the import assigns it, so a JSON delivery that names it is
+	// refused as an unknown field.
+	CSVExternalID string `json:"-"`
 }
 
 // ValidationError aggregates every validation problem of one component so a
@@ -254,6 +259,11 @@ func validateIdentities(pc *problemCollector, c Component) {
 	validateOptionalID(pc, "task_id", c.TaskID)
 	validateOptionalID(pc, "formula", c.Formula)
 	validateOptionalID(pc, "allocation_basis", c.AllocationBasis)
+	if c.CSVExternalID != "" {
+		if err := ValidateIdentifier("csv_external_id", c.CSVExternalID); err != nil {
+			pc.add("%v", err)
+		}
+	}
 }
 
 func validateEnums(pc *problemCollector, c Component) {

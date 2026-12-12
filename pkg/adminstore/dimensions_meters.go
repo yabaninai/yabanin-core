@@ -359,14 +359,15 @@ func appendWindowBound(args []any, t time.Time) []any {
 	return append(args, sec, nanos)
 }
 
-// DimensionalComponentQuery narrows an org+tenant read to one request and a
-// half-open [From, To) event-time window; a zero bound is open. TenantID is
-// a required filter, never an optional one.
+// DimensionalComponentQuery narrows an org+tenant read to one request, one
+// CSV external ID and a half-open [From, To) event-time window; a zero
+// bound is open. TenantID is a required filter, never an optional one.
 type DimensionalComponentQuery struct {
-	TenantID  string
-	RequestID string
-	From      time.Time
-	To        time.Time
+	TenantID      string
+	RequestID     string
+	CSVExternalID string
+	From          time.Time
+	To            time.Time
 	PageFilter
 }
 
@@ -414,15 +415,20 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 }
 
 // dimensionalWindowWhere renders the org+tenant scoped clause with the
-// optional request filter and the half-open event-time window. Each bound
-// compares the exact (true second, nanosecond) carrier as a row, so the
-// window is precise to the nanosecond and never rounds an event in or out.
+// optional request and CSV external ID filters and the half-open event-time
+// window. Each bound compares the exact (true second, nanosecond) carrier
+// as a row, so the window is precise to the nanosecond and never rounds an
+// event in or out.
 func dimensionalWindowWhere(orgID string, q DimensionalComponentQuery) (string, []any) {
 	where := " WHERE org_id = $1 AND tenant_id = $2"
 	args := []any{orgID, q.TenantID}
 	if q.RequestID != "" {
 		args = append(args, q.RequestID)
 		where += fmt.Sprintf(" AND request_id = $%d", len(args))
+	}
+	if q.CSVExternalID != "" {
+		args = append(args, q.CSVExternalID)
+		where += fmt.Sprintf(" AND csv_external_id = $%d", len(args))
 	}
 	if !q.From.IsZero() {
 		args = appendWindowBound(args, q.From)

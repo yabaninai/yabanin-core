@@ -3694,7 +3694,7 @@ paths:
                 properties:
                   error: { type: string }
                   row: { type: integer, minimum: 1, maximum: 1000 }
-        "500": { description: "Unexpected storage failure; details are not disclosed. If commit acknowledgement was lost, the outcome is unknown: either the entire batch was committed or none of it was. A partial batch is never committed. Reconcile the observations in the selected scope before retrying; a conflict alone does not confirm that the original payload was stored." }
+        "500": { description: "Unexpected storage failure; details are not disclosed. If commit acknowledgement was lost, the outcome is unknown: either the entire batch was committed or none of it was. A partial batch is never committed. Reconcile the observations in the selected scope before retrying; a conflict alone does not confirm that the original payload was stored. To reconcile, read GET /api/admin/dimensions/components with the same tenant_id and one csv_external_id of the upload: a row answered under that ID was stored. The import mints each row's event_id and component_id, so the external ID is the only identity the caller holds" }
         "501": { description: "The configured store does not support dimensional CSV import" }
   /api/admin/dimensions/observations:
     post:
@@ -3720,20 +3720,21 @@ paths:
         "422": { description: "A fresh observation names a meter that is not registered in the org or a unit its meter's latest version does not carry; a fresh correction's lineage does not resolve; or the delivery replays a correction row that predates recorded lineage. Nothing was stored. An exact replay of any other stored row is deduplicated without consulting the registry" }
   /api/admin/dimensions/components:
     get:
-      summary: Exact stored dimensional components of one tenant of an org, optionally one request, in the half-open [from, to) RFC3339 event-time window; analytics.read member or root
+      summary: Exact stored dimensional components of one tenant of an org, optionally one request or one CSV external ID, in the half-open [from, to) RFC3339 event-time window; analytics.read member or root
       operationId: queryDimensionalComponents
       x-permission: session
       parameters:
         - { name: org_id, in: query, required: true, description: "The organization's UUID, hyphenated, braced, urn:uuid:-prefixed or unhyphenated and in any letter case; any accepted spelling is reduced to its canonical lowercase form, and any other wrapper is refused as not a UUID", schema: { type: string } }
         - { name: tenant_id, in: query, description: "Tenant label inside the org, a logical sub-namespace and not a permission boundary: any caller allowed to read the organization may read any of its tenants; defaults to the org id when absent or empty", schema: { type: string } }
         - { name: request_id, in: query, schema: { type: string } }
+        - { name: csv_external_id, in: query, description: "Selects only the rows a CSV import filed under this external ID. The import mints each row's event_id and component_id, so the external ID is the caller's own handle on a row and this filter is how a CSV delivery of unknown outcome is reconciled. When given it must appear once, be non-empty and be an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); it is echoed in the response. Omit it to read every row", schema: { type: string } }
         - { name: from, in: query, description: "Window lower bound, inclusive; open when absent. When present it is given once, non-empty, an RFC3339 timestamp with an uppercase T, at most nine fraction digits and Z or ±HH:MM whose hours are 00 to 23 and minutes 00 to 59, not the zero instant 0001-01-01T00:00:00Z, and within a UTC year of 0000 to 9999; it must be before to when both are given and is echoed in UTC", schema: { type: string, format: date-time } }
         - { name: to, in: query, description: "Window upper bound, exclusive; open when absent. Same accepted form as from; it must be after from when both are given and is echoed in UTC", schema: { type: string, format: date-time } }
         - { name: page, in: query, description: "Page number from 1; missing, non-numeric or below 1 reads as 1, above 1000000 is refused with 400", schema: { type: integer, default: 1 } }
         - { name: page_size, in: query, description: "Rows per page from 1 to 100; missing, non-numeric or below 1 reads as 50, above 100 reads as 100", schema: { type: integer, default: 50 } }
       responses:
-        "200": { description: "The stored rows by value (canonical decimal text, UTC instants), newest event first, with the scope and the UTC window applied" }
-        "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); or page is above 1000000" }
+        "200": { description: "The stored rows by value (canonical decimal text, UTC instants), newest event first, with the scope and the UTC window applied; a given csv_external_id filter is echoed. Each row is one DimensionalComponent that additionally carries csv_external_id when a CSV import filed it under one; a row delivered as JSON never carries it" }
+        "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); csv_external_id is given more than once, is empty, or is not an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); or page is above 1000000" }
         "401": { description: "Admin session is missing or invalid" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
   /api/rates/catalog:

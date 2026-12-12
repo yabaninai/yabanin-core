@@ -1220,8 +1220,9 @@ var dimensionalFrozenInstant = time.Date(2026, 11, 24, 10, 15, 30, 123456789, ti
 // dimensionalComponentColumns order (hand-written literals, no fixtures
 // shared with the write path). lifecycle/corrects/coverage shape the row's
 // correction state so every row this helper builds can itself pass the
-// component contract unless a test deliberately corrupts a cell.
-func dimensionalFakeRow(quantity, lower, upper *string, precision dimensions.Precision, lifecycle dimensions.Lifecycle, corrects string, coverage []string) []any {
+// component contract unless a test deliberately corrupts a cell. externalID
+// is the last column: nil is the NULL a JSON-delivered row stores.
+func dimensionalFakeRow(quantity, lower, upper *string, precision dimensions.Precision, lifecycle dimensions.Lifecycle, corrects string, coverage []string, externalID *string) []any {
 	// Nullable text cells hold nil or the raw string, the shape pgx hands a
 	// **string dest (the *string here is the builder's option carrier).
 	text := func(s *string) any {
@@ -1236,7 +1237,7 @@ func dimensionalFakeRow(quantity, lower, upper *string, precision dimensions.Pre
 		"gateway", "resp-body", "provider-report", "", "tariff-2026-11",
 		strconv.FormatInt(dimensionalFrozenInstant.Unix(), 10), dimensionalFractionNanos(dimensionalFrozenInstant),
 		strconv.FormatInt(dimensionalFrozenInstant.Unix(), 10), dimensionalFractionNanos(dimensionalFrozenInstant),
-		"measurement", "", string(precision), string(lifecycle), corrects, coverage,
+		"measurement", "", string(precision), string(lifecycle), corrects, coverage, text(externalID),
 	}
 }
 
@@ -1251,10 +1252,10 @@ func TestListDimensionalComponents_ScanRoundtripPreservesAbsence(t *testing.T) {
 		},
 		queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 			return &dimensionalRowsFake{rows: [][]any{
-				dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", []string{}),
-				dimensionalFakeRow(nil, ptrString("0.4"), ptrString("0.6"), dimensions.PrecisionEstimated, dimensions.LifecycleProvisional, "", nil),
-				dimensionalFakeRow(ptrString("0.02"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", nil),
-				dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleCorrected, "comp-co2-prior", []string{"usage.cost"}),
+				dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", []string{}, nil),
+				dimensionalFakeRow(nil, ptrString("0.4"), ptrString("0.6"), dimensions.PrecisionEstimated, dimensions.LifecycleProvisional, "", nil, nil),
+				dimensionalFakeRow(ptrString("0.02"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", nil, nil),
+				dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleCorrected, "comp-co2-prior", []string{"usage.cost"}, nil),
 			}}, nil
 		},
 	}
@@ -1272,6 +1273,7 @@ func TestListDimensionalComponents_ScanRoundtripPreservesAbsence(t *testing.T) {
 	require.Nil(t, absent.Quantity, "unknown stays unknown, never zero")
 	require.Nil(t, absent.Bounds)
 	require.Nil(t, absent.CoverageMeters, "empty coverage reads back absent")
+	require.Empty(t, absent.CSVExternalID, "a NULL csv_external_id reads back as no ID")
 	require.Equal(t, dimensions.PrecisionUnknown, absent.Precision)
 	require.True(t, absent.EventTime.Equal(dimensionalFrozenInstant),
 		"the seconds+fraction instant cells reconstruct the exact instant")
@@ -1304,7 +1306,7 @@ func TestListDimensionalComponents_CorruptStoredRowFailsValidation(t *testing.T)
 		},
 		queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 			return &dimensionalRowsFake{rows: [][]any{
-				dimensionalFakeRow(ptrString("0.02"), nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", nil),
+				dimensionalFakeRow(ptrString("0.02"), nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", nil, nil),
 			}}, nil
 		},
 	}
@@ -1319,6 +1321,96 @@ func TestListDimensionalComponents_CorruptStoredRowFailsValidation(t *testing.T)
 	require.True(t, tx.rolledBack)
 }
 
+// TestListDimensionalComponents_CSVExternalIDRoundTrips: the external ID a
+// CSV import filed a row under reads back with that row, and the JSON row
+// beside it reads back with none, so a caller can tell the two deliveries
+// apart and answer for one external ID.
+func TestListDimensionalComponents_CSVExternalIDRoundTrips(t *testing.T) {
+	tx := &policyTxDouble{
+		queryRowFn: func(context.Context, string, ...any) pgx.Row {
+			return &mockPGXRow{data: [][]interface{}{{int64(2)}}}
+		},
+		queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+			return &dimensionalRowsFake{rows: [][]any{
+				dimensionalFakeRow(ptrString("0.02"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", nil, ptrString("csv-ext-41")),
+				dimensionalFakeRow(ptrString("0.02"), nil, nil, dimensions.PrecisionExact, dimensions.LifecycleProvisional, "", nil, nil),
+			}}, nil
+		},
+	}
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+		return tx, nil
+	}}, newTestLogger(), nil)
+
+	comps, _, err := store.ListDimensionalComponents(context.Background(), "org-1", "tenant-frozen", DimensionalComponentFilters{})
+
+	require.NoError(t, err)
+	require.Len(t, comps, 2)
+	require.Equal(t, "csv-ext-41", comps[0].CSVExternalID)
+	require.Empty(t, comps[1].CSVExternalID)
+}
+
+// TestListDimensionalComponents_CorruptExternalIDFailsValidation: a stored
+// external ID that breaks the identifier rule the import files rows under
+// surfaces as a named integrity error, never as a row carrying the value.
+func TestListDimensionalComponents_CorruptExternalIDFailsValidation(t *testing.T) {
+	for _, stored := range []string{" csv-ext-41", "csv-ext-41\n", strings.Repeat("x", 129)} {
+		tx := &policyTxDouble{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
+			},
+			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+				return &dimensionalRowsFake{rows: [][]any{
+					dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", nil, &stored),
+				}}, nil
+			},
+		}
+		store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+			return tx, nil
+		}}, newTestLogger(), nil)
+
+		_, _, err := store.ListDimensionalComponents(context.Background(), "org-1", "tenant-frozen", DimensionalComponentFilters{})
+
+		require.ErrorContains(t, err, "stored row fails the component contract")
+		require.ErrorContains(t, err, "csv_external_id")
+	}
+}
+
+// TestListDimensionalComponents_ExternalIDFilterIsBoundBehindTheScope: the
+// CSV external ID filter is one bound placeholder behind the org and tenant
+// scope and reaches both statements of the read; an absent filter adds no
+// predicate.
+func TestListDimensionalComponents_ExternalIDFilterIsBoundBehindTheScope(t *testing.T) {
+	var countSQL string
+	var countArgs []any
+	tx := &policyTxDouble{
+		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+			countSQL, countArgs = sql, args
+			return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
+		},
+		queryFn: func(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+			require.NoError(t, dimensionalTenantScopeOracle(sql, args, "org-1", "tenant-frozen"))
+			require.Contains(t, sql, "csv_external_id = $3")
+			require.Equal(t, []any{"org-1", "tenant-frozen", "csv-ext-41"}, args[:3])
+			return &dimensionalRowsFake{}, nil
+		},
+	}
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+		return tx, nil
+	}}, newTestLogger(), nil)
+
+	_, total, err := store.ListDimensionalComponents(context.Background(), "org-1", "tenant-frozen",
+		DimensionalComponentFilters{CSVExternalID: "csv-ext-41"})
+
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.NoError(t, dimensionalTenantScopeOracle(countSQL, countArgs, "org-1", "tenant-frozen"))
+	require.Equal(t, []any{"org-1", "tenant-frozen", "csv-ext-41"}, countArgs)
+
+	where, args := dimensionalWhere("org-1", "tenant-frozen", DimensionalComponentFilters{})
+	require.NotContains(t, where, "csv_external_id")
+	require.Len(t, args, 2)
+}
+
 // TestListDimensionalComponents_ScanFailureRollsBack: a row-level scan
 // failure aborts the read and rolls the tx back — no partial page.
 func TestListDimensionalComponents_ScanFailureRollsBack(t *testing.T) {
@@ -1328,7 +1420,7 @@ func TestListDimensionalComponents_ScanFailureRollsBack(t *testing.T) {
 		},
 		queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 			return &dimensionalRowsFake{
-				rows:    [][]any{dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", nil)},
+				rows:    [][]any{dimensionalFakeRow(nil, nil, nil, dimensions.PrecisionUnknown, dimensions.LifecycleProvisional, "", nil, nil)},
 				scanErr: errors.New("corrupted payload"),
 			}, nil
 		},

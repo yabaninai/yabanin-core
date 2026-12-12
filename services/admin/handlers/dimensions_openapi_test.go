@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,6 +80,41 @@ func expectDimensionalSchemasIntact(t *testing.T, doc *yaml.Node) {
 		"DimensionalComponent":    jsonSchemaOf(dimensions.Component{}),
 	} {
 		expectSchemaProperties(t, name, specChildNode(schemas, name), schema, propertyKeys)
+	}
+}
+
+// TestDimensionalComponents_DocumentedFiltersMatchTheRead: the query
+// parameters the contract documents for the scoped read are exactly the
+// ones the handler binds, so the CSV reconciliation filter can be neither
+// read without being documented nor documented without being read, and its
+// stated rule is the rule the handler refuses by.
+func TestDimensionalComponents_DocumentedFiltersMatchTheRead(t *testing.T) {
+	doc := loadSpecDocument(t, adminOpenAPISpec)
+	read := specChildNode(specChildNode(specChildNode(doc, "paths"), "/api/admin/dimensions/components"), "get")
+	var documented []string
+	descriptions := map[string]string{}
+	for _, parameter := range specChildNode(read, "parameters").Content {
+		name := specChildNode(parameter, "name").Value
+		documented = append(documented, name)
+		if described := specChildNode(parameter, "description"); described != nil {
+			descriptions[name] = described.Value
+		}
+	}
+	slices.Sort(documented)
+	if want := []string{"csv_external_id", "from", "org_id", "page", "page_size", "request_id", "tenant_id", "to"}; !slices.Equal(documented, want) {
+		t.Errorf("documented query parameters = %v, want exactly the ones the handler binds %v", documented, want)
+	}
+	for _, contract := range []string{"appear once", "non-empty", "identifier", "echoed", "reconciled"} {
+		if !strings.Contains(descriptions["csv_external_id"], contract) {
+			t.Errorf("csv_external_id description lacks the handler's rule %q: %q", contract, descriptions["csv_external_id"])
+		}
+	}
+	responses := specChildNode(read, "responses")
+	for i := 0; i+1 < len(responses.Content); i += 2 {
+		status, response := responses.Content[i].Value, responses.Content[i+1]
+		if (status == "200" || status == "400") && !strings.Contains(specChildNode(response, "description").Value, "csv_external_id") {
+			t.Errorf("the %s description must state how csv_external_id is answered or refused", status)
+		}
 	}
 }
 
