@@ -158,3 +158,21 @@ test('the module keeps no state between calls: a second create carries only its 
     'the first key must not leak into the second request',
   )
 })
+
+test('verified chat scopes writes, sends the key only to the verifier and disables the observed revision', async () => {
+  const { listVerifiedChat, activateVerifiedChat, disableVerifiedChat } = await import('./verifiedChat.ts')
+  const row = { model_name: 'model:v5', provider: 'anthropic', upstream_url: 'https://example.test', enabled: true, key_version: 4 }
+  installFetch(csrfAware(() => ({ status: 200, body: { available: true, data: [row] } })))
+  const list = await listVerifiedChat('a/b')
+  assert.deepEqual(list.data, [row])
+  const payload = { model_name: row.model_name, provider: row.provider, upstream_url: row.upstream_url, upstream_api_key: 'test-value', revision: 4 }
+  await activateVerifiedChat('a/b', payload, { headers: { 'X-Audit-Reason': 'new route' } })
+  await disableVerifiedChat('a/b', row)
+  const requests = calls.filter(c => c.url !== '/auth/csrf')
+  const base = '/api/orgs/a%2Fb/verified-chat-models'
+  assert.deepEqual(requests.map(c => [c.init.method ?? 'GET', c.url]), [['GET', base], ['POST', base], ['DELETE', base + '/model%3Av5?revision=4']])
+  for (const call of requests) assert.equal(new Headers(call.init.headers).get('X-Yabanin-Org-Id'), 'a/b')
+  assert.equal(new Headers(requests[1].init.headers).get('X-Audit-Reason'), 'new route')
+  assert.deepEqual(JSON.parse(String(requests[1].init.body)), payload)
+  assert.ok(!JSON.stringify([requests[0], requests[2]]).includes('test-value'))
+})

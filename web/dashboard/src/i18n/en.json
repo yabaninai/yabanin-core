@@ -1,4 +1,14 @@
 {
+  "verifiedChat": {
+    "title": "Verified chat models",
+    "help": "Use an approved base URL and the exact model ID. Only text chat is available. Verification sends one billable request and replaces any existing route for this ID.",
+    "activate": "Verify and enable",
+    "probe": "Send a test request to {{provider}} at {{endpoint}} and enable this route for {{org}}.",
+    "stop": "Stop new requests to this model for {{org}}. A new verification is required to restore access.",
+    "version": "Revision {{revision}}",
+    "unverified": "Unverified",
+    "loadFailed": "Could not load verified chat models."
+  },
   "dimensional": {
     "title": "Dimensional observations",
     "description": "Stored observations, not a priced cost or a reconciliation. The cost provider and days filters do not apply to this read.",

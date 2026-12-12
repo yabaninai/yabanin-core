@@ -59,6 +59,7 @@ func FuzzGatewayTrafficSeedPostures(f *testing.F) {
 		fuzzSeedAudioSpeechPipeline,
 		fuzzSeedAudioTranscriptionsSeedScenarios,
 		fuzzSeedNativeToolGateDualReading,
+		fuzzSeedVerifiedChat,
 	)
 }
 

@@ -218,6 +218,11 @@ func (gw *gateway) modelsForRequest(w http.ResponseWriter, r *http.Request) ([]m
 		APIKeyID: r.Header.Get("X-API-Key-Id"),
 		TeamID:   r.Header.Get("X-Team-Id"),
 	}
+	gate := gw.gateCandidate
+	// The verified lister already checks the binding using redacted metadata.
+	if gw.verified != nil {
+		gate = gw.gateAccess
+	}
 	visible := make([]modelEntry, 0, len(all))
 	for _, entry := range all {
 		name := entry.ID
@@ -225,7 +230,7 @@ func (gw *gateway) modelsForRequest(w http.ResponseWriter, r *http.Request) ([]m
 			name = entry.AliasOf
 		}
 		target := resolver.ModelInfo{Provider: entry.Provider, ModelName: name}
-		decision := gw.gateCandidate(ctx, id, entry.ID, target)
+		decision := gate(ctx, id, entry.ID, target)
 		if decision.Outcome == gateUnavailable {
 			writeGateDenial(w, decision)
 			return nil, false

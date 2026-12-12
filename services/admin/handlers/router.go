@@ -327,6 +327,7 @@ type orgDeps struct {
 // level; domain state lives in the dependency groups below — each mounted
 // by its router_*.go file.
 type AdminHandlers struct {
+	chatAdmin             *chatAdmin
 	store                 StoreInterface
 	sessionRevocations    adminauth.RevocationStore
 	resolverCache         ResolverCache // optional — revocation purge (S02); nil = TTL-only

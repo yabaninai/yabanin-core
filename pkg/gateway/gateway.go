@@ -70,6 +70,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/tracing"
 	"github.com/reireirei/yabanin/pkg/upstream"
+	"github.com/reireirei/yabanin/pkg/verifiedchat"
 	"github.com/reireirei/yabanin/pkg/verticals"
 	carbonpack "github.com/reireirei/yabanin/pkg/verticals/carbon"
 	defensepack "github.com/reireirei/yabanin/pkg/verticals/defense"
@@ -309,6 +310,9 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	}
 	buildGatewayCompliance(ctx, w, gw)
 	buildGatewayObservability(ctx, w, gw, mlClassifier)
+	if err := gw.configureVerifiedChat(w); err != nil {
+		return nil, err
+	}
 	return gw, nil
 }
 
@@ -1897,6 +1901,7 @@ type gatewayEgress struct {
 // time routing policies, the classifier A/B assigner, and PB2 region
 // routing + failover.
 type gatewayRouting struct {
+	verified   *verifiedchat.Registry
 	res        modelResolver
 	fallback   *router.FallbackExecutor
 	classifier *classifier.RegistryWithDBCache
@@ -2207,6 +2212,9 @@ func (gw *gateway) routes(r chi.Router) {
 
 func (gw *gateway) useInferenceMiddleware(r chi.Router) {
 	r.Use(gw.authMiddlewareFunc)
+	if gw.verified != nil {
+		r.Use(verifiedScope)
+	}
 	// key/team/org RPM+TPM windows run right after auth (they key on
 	// the resolved identity headers) and before any handler or cache branch.
 	if gw.rateLimits != nil {
