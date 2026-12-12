@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/reireirei/yabanin/pkg/encryption"
+	"github.com/reireirei/yabanin/pkg/policy"
+	asiapacks "github.com/reireirei/yabanin/pkg/policy/asia_packs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,4 +83,37 @@ func TestVerifiedChatDisabledLocalNameWins_Integration(t *testing.T) {
 	aliases, err = store.ChatAliases(ctx, org)
 	require.NoError(t, err)
 	require.NotContains(t, aliases, expected)
+}
+
+func TestVerifiedChatReplacementDropsRegion_Integration(t *testing.T) {
+	ctx := t.Context()
+	pool := openAdminTestPool(t)
+	store := New(pool, slog.Default(), encryption.MustNew(encryption.EncodeKey()))
+	org := seedByokOrg(t, pool, "chat-region")
+	name := "text-" + uuid.NewString()
+	region, provider := "SG", "openai"
+	url, key := "https://regional.example.test", "fixture-original"
+	old, err := store.CreateOrgCustomModel(ctx, org, name, OrgCustomModelParams{
+		Region: &region, Provider: &provider, UpstreamURL: &url, UpstreamAPIKey: &key,
+	})
+	require.NoError(t, err)
+	pack := asiapacks.NewSingaporePack()
+	check := func(row OrgCustomModel) policy.Decision {
+		return pack.Evaluate(ctx, policy.EvalContext{
+			ModelRegion: policy.Region(row.Region), UpstreamFamily: row.Provider,
+		}, nil)
+	}
+	require.True(t, check(old).Allowed)
+	_, err = store.ActivateVerifiedChat(ctx, OrgCustomModel{
+		OrgID: org, ModelName: name, Provider: provider, KeyVersion: old.KeyVersion,
+		UpstreamURL: "https://other.example.test", UpstreamAPIKey: "fixture-replacement",
+	})
+	require.NoError(t, err)
+	fresh, err := store.VerifiedChat(ctx, org, name)
+	require.NoError(t, err)
+	require.Equal(t, "https://other.example.test", fresh.UpstreamURL)
+	decision := check(fresh)
+	require.False(t, decision.Allowed)
+	require.Contains(t, decision.Violations, "jurisdiction:GLOBAL")
+	require.Equal(t, "GLOBAL", fresh.Region)
 }

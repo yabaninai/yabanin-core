@@ -39,7 +39,8 @@ func (s *Store) ActivateVerifiedChat(ctx context.Context, route OrgCustomModel) 
 }
 
 func stageVerifiedChat(ctx context.Context, tx auditTx, route OrgCustomModel, sealed string) error {
-	query := `UPDATE org_custom_models SET provider=$3, upstream_url=$4,
+	// A successful chat probe cannot establish a replacement endpoint's region.
+	query := `UPDATE org_custom_models SET provider=$3, upstream_url=$4, region='GLOBAL',
         upstream_api_key=$5, key_last4=$6, key_version=key_version+1,
         enabled=false, updated_at=now()
         WHERE org_id=$1::uuid AND model_name=$2 AND key_version=$7`

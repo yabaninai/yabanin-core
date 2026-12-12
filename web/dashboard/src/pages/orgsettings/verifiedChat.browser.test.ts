@@ -50,6 +50,7 @@ test('verified chat clears credentials, binds revisions and drops a pending conf
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1360, height: 900 } })
   page.setDefaultTimeout(5000)
   const writes: string[] = []
+  let replaced = false
   const model = 'glm-5.4'
   const secret = 'browser-fixture'
   await page.route('**/auth/csrf', route => route.fulfill({ json: { csrf_token: 'fixture' } }))
@@ -62,6 +63,7 @@ test('verified chat clears credentials, binds revisions and drops a pending conf
     if (req.method() === 'GET') {
       const active = writes.length === 1 && path.includes('/alpha/')
       const row = { model_name: model, provider: 'zai-coding', upstream_url: 'https://example.test', enabled: true, key_version: 1, chat_verified_at: '2026-01-01T00:00:00Z' }
+      if (replaced) Object.assign(row, { provider: 'openai', upstream_url: 'https://other.test', key_version: 2 })
       return route.fulfill({ json: { available: true, data: active ? [row] : [] } })
     }
     writes.push(req.method() + ' ' + req.url())
@@ -93,11 +95,19 @@ test('verified chat clears credentials, binds revisions and drops a pending conf
   await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeVisible()
   await expect(password).toHaveValue('')
   assert.ok(!(await page.content()).includes(secret))
+  await panel.locator('input[type=url]').fill('https://draft.test')
+  await password.fill('unsubmitted-draft-key')
+  replaced = true
+  await panel.getByRole('button', { name: 'Load', exact: true }).click()
+  await expect(panel.locator('li')).toContainText('https://other.test')
+  await expect(password).toHaveValue('')
+  await expect(panel.locator('select')).toHaveValue('openai')
+  await expect(panel.locator('input[type=url]')).toHaveValue('https://other.test')
   await panel.getByRole('button', { name: 'Disable', exact: true }).click()
   await accept(page, model)
   await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toHaveCount(0)
   assert.deepEqual(writes, [
     'POST http://dashboard.test/api/orgs/alpha/verified-chat-models',
-    'DELETE http://dashboard.test/api/orgs/alpha/verified-chat-models/glm-5.4?revision=1',
+    'DELETE http://dashboard.test/api/orgs/alpha/verified-chat-models/glm-5.4?revision=2',
   ])
 })

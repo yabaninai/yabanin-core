@@ -29,6 +29,7 @@ function ChatRoutes({ org, rows, reload }: RoutesProps) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
   const current = rows.find(row => row.model_name === name)
+  const draftKey = JSON.stringify([name, current?.key_version, current?.provider, current?.upstream_url])
   const action = useAction({ id: 'verifiedChat.change', risk: 'high', reversible: false })
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -86,7 +87,7 @@ function ChatRoutes({ org, rows, reload }: RoutesProps) {
         <label className="grid gap-1">{t('models.model')}
           <input className={control} value={name} onChange={event => setName(event.target.value)} maxLength={128} required />
         </label>
-        <fieldset key={name} className="flex flex-wrap items-end gap-3">
+        <fieldset key={draftKey} className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1">{t('providerKeys.provider')}
             <select className={control} defaultValue={current?.provider} required>
               {adapters.map(adapter => <option key={adapter} value={adapter}>{adapter}</option>)}

@@ -181,6 +181,9 @@ Mixed gateway versions or different endpoint settings are unsupported.
    Verification sends one potentially billable text prompt. The normalized
    reply must contain the exact ID and a nonempty assistant message. Discovery
    results never authorize traffic. A failed probe leaves the old route intact.
+   A chat probe does not verify data residency. A new or replaced binding
+   uses `GLOBAL`, so a policy requiring a specific region may reject it.
+   Reloading a changed route discards any unsaved provider, URL and key.
 4. With a scoped client key check `GET /v1/models`, `GET /v1/models/{id}` and
    `POST /v1/chat/completions`. Supply `model` and text-only `messages` with
    user, system or assistant roles. Optional fields are `max_tokens`,
