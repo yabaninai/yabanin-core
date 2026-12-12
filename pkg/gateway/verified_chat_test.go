@@ -90,6 +90,12 @@ func exerciseVerifiedChat(t *testing.T, suffix uint16) {
 	require.Contains(t, listing.Body.String(), "new-chat")
 	require.NotContains(t, listing.Body.String(), "verified-key")
 	require.Equal(t, 200, verifiedRequest(gw, "org-a", "/v1/models/new-chat", "").Code)
+	// A registered primary model is still ineligible for a policy hop.
+	judge := judgeHopRequest(name)
+	judge.Meta.Org = "org-a"
+	_, err := gw.policyJudgeClient().JudgeChat(t.Context(), judge)
+	require.ErrorContains(t, err, "policy judge disabled in verified chat mode")
+	require.Zero(t, u.totalCalls())
 	require.Zero(t, s.reads)
 	const chat = "/v1/chat/completions"
 	const body = `{"model":"new-chat","messages":[{"role":"user","content":"ok"}]}`
