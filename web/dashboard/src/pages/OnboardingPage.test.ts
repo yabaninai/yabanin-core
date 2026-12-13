@@ -35,8 +35,27 @@ g.__denyPatch = {}
 g.__hold = []
 g.__held = []
 g.__parked = []
+g.__unread = 0
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+// A released reply counts as unread until the page first uses it.
+class Released extends Response {
+  private used = false
+  private use(): void {
+    if (this.used) return
+    this.used = true
+    g.__unread = (g.__unread as number) - 1
+  }
+  get ok(): boolean { this.use(); return super.ok }
+  get status(): number { this.use(); return super.status }
+  json(): Promise<unknown> { this.use(); return super.json() }
+  text(): Promise<string> { this.use(); return super.text() }
+}
+const track = (res: Response): Response => {
+  g.__unread = (g.__unread as number) + 1
+  return new Released(res.body, { status: res.status, statusText: res.statusText, headers: res.headers })
+}
 const orgOf = (u: URL) => u.searchParams.get('org_id') ?? ''
 const flag = (org: string) => (g.__flags as Record<string, unknown>)[org]
 
@@ -89,7 +108,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   g.__hold = (g.__hold as string[]).filter((k: string) => k !== key)
   g.__held.push(key)
   return new Promise<Response>(resolve => {
-    ;(g.__parked as Array<{ key: string; run: () => void }>).push({ key, run: () => resolve(r.answer()) })
+    ;(g.__parked as Array<{ key: string; run: () => void }>).push({ key, run: () => resolve(track(r.answer())) })
   })
 }) as typeof fetch
 const release = (suffix: string) => {
@@ -163,8 +182,14 @@ type TestPage = Page & { errors: string[]; state: () => Promise<{ hash: string; 
 
 const stateWord = (page: Page, step: string) => page.getByTestId(`welcome-step-${step}-state`).textContent()
 const B_READS = ['flag:orgB', 'creds:orgB', 'keys:orgB', 'stats:orgB']
-// The stub settles inside the page; a short wait lets the awaited chain render.
-const quiet = (page: Page) => page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 300)))
+// Released replies have in-memory bodies: once the page has used each one, a
+// render turn lets its continuation and React show any stale effect.
+const afterRelease = async (page: Page) => {
+  await page.waitForFunction(() => (globalThis as unknown as { __unread: number }).__unread === 0)
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)))
+  }))
+}
 async function until(what: string, check: () => Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await check()) return
@@ -200,7 +225,7 @@ test('a late completion for the previous org never lands on the org shown now', 
     assert.equal(await page.getByTestId('welcome-allset').count(), 0)
     assert.deepEqual((await page.state()).held, ['mark:orgA'])
     await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll())
-    await quiet(page)
+    await afterRelease(page)
     const after = await page.state()
     assert.deepEqual(after.held, [], 'every parked answer was released')
     assert.equal(after.flags.orgA.completed, true, 'the late mark completed the org it was asked for')
@@ -223,7 +248,7 @@ test('a late skip for the previous org does not leave the org shown now', async 
     await switchTo(page, 'orgB')
     await until('org B steps settle', async () => (await page.evaluate(() => location.hash)).startsWith('#onboarding?org=orgB') && (await stateWord(page, 'provider')) === 'To do')
     await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll())
-    await quiet(page)
+    await afterRelease(page)
     assert.ok((await page.state()).hash.startsWith('#onboarding?org=orgB'), 'the skip of org D does not redirect org B')
     assert.equal(await page.getByTestId('welcome-flow').count(), 1)
     assert.equal((await page.state()).flags.orgD.skipped, true, 'the skip itself still persisted for org D')
@@ -262,7 +287,7 @@ test('a skip that completes after the page is left does not replace the next rou
       location.hash = '#requests-explorer'
     })
     await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll())
-    await quiet(page)
+    await afterRelease(page)
     assert.equal((await page.state()).hash, '#requests-explorer', 'the late skip leaves the route opened after the page')
     assert.equal((await page.state()).flags.orgD.skipped, true, 'the skip itself still persisted for org D')
   } finally { await page.close() }
