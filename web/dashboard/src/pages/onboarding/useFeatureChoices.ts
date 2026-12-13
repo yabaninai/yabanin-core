@@ -8,24 +8,30 @@ import {
 } from '../../lib/onboardingFeatures'
 import { errorStatusClass } from './useOnboardingWizard'
 
-type WriteResult = { item: FeatureItem; outcome: FeatureApplyOutcome; conflict: boolean; stop: boolean }
+type WriteResult = { item: FeatureItem; outcome: FeatureApplyOutcome; conflict: boolean; stop: boolean; dispatched: boolean }
+// One owner per scope. Retiring the scope aborts its signal, so a write that
+// has not reached the route yet (for example one waiting for the CSRF token)
+// is never sent.
+type Scope = { ticket: object; controller: AbortController }
 
 // The pair a cache PATCH must carry, read right before the write (checked
 // against the pair this page loaded by featureCacheWrite). Retention is a
 // single-field write and needs no pre-read. null = the scope retired.
 async function writePlan(
-  org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean,
+  org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean, signal: AbortSignal,
 ): Promise<FeatureCacheWrite | null> {
   if (item.kind !== 'cache') return { state: 'send', mode: undefined }
   if (!live()) return null
-  const plan = featureCacheWrite(saved.cache, await getOrgCacheSettings(org).catch(() => null))
+  const plan = featureCacheWrite(saved.cache, await getOrgCacheSettings(org, { signal }).catch(() => null))
   return live() ? plan : null
 }
 
-async function patchFeatureItem(org: string, item: FeatureItem, mode: string | undefined): Promise<FeatureApplyOutcome> {
+async function patchFeatureItem(
+  org: string, item: FeatureItem, mode: string | undefined, signal: AbortSignal,
+): Promise<FeatureApplyOutcome> {
   try {
-    if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next)
-    else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' })
+    if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next, { signal })
+    else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' }, { signal })
     return { ok: true }
   } catch (err) {
     return { ok: false, detail: errorStatusClass(err) }
@@ -33,21 +39,22 @@ async function patchFeatureItem(org: string, item: FeatureItem, mode: string | u
 }
 
 // One write through the existing api module only, after `live()` said the
-// scope that planned it is still current — checked again before every
-// dispatch. A cache pair changed elsewhere is reported, never overwritten.
+// scope that planned it is still current. Its abort signal stops a write that
+// has not reached the route when the scope retires. A cache pair changed
+// elsewhere is reported, never overwritten.
 async function sendFeatureWrite(
-  org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean,
+  org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean, signal: AbortSignal,
 ): Promise<WriteResult | null> {
-  const plan = await writePlan(org, item, saved, live)
+  const plan = await writePlan(org, item, saved, live, signal)
   if (plan === null || !live()) return null
-  if (plan.state === 'conflict') return { item, outcome: { ok: false }, conflict: true, stop: true }
-  if (plan.state === 'unknown') return { item, outcome: { ok: false, detail: 'unknown' }, conflict: false, stop: true }
-  const outcome = await patchFeatureItem(org, item, plan.mode)
-  return { item, outcome, conflict: false, stop: featureDenied(outcome) }
+  if (plan.state === 'conflict') return { item, outcome: { ok: false }, conflict: true, stop: true, dispatched: false }
+  if (plan.state === 'unknown') return { item, outcome: { ok: false, detail: 'unknown' }, conflict: false, stop: true, dispatched: false }
+  const outcome = await patchFeatureItem(org, item, plan.mode, signal)
+  return { item, outcome, conflict: false, stop: featureDenied(outcome), dispatched: true }
 }
 
 interface ChoiceState {
-  ticket: object
+  ticket: Scope
   saved: FeatureSaved
   draft: FeatureDraft
   touched: FeatureTouched
@@ -59,7 +66,7 @@ interface ChoiceState {
   conflict: boolean
 }
 
-const emptyState = (ticket: object): ChoiceState => ({
+const emptyState = (ticket: Scope): ChoiceState => ({
   ticket,
   saved: { retention: null, cache: null },
   draft: { retention: null, cache: null },
@@ -72,10 +79,11 @@ const emptyState = (ticket: object): ChoiceState => ({
 })
 
 // A write result joins the state of the scope that sent it. A conflict is
-// not a write attempt: it records no outcome and nothing was changed.
+// not a write attempt: it records no outcome and nothing was changed. Only a
+// write that reached the route counts as attempted.
 function recordWrite(s: ChoiceState, result: WriteResult): ChoiceState {
   const outcomes = result.conflict ? s.outcomes : { ...s.outcomes, [featureItemKey(result.item)]: result.outcome }
-  const attempted = result.conflict ? s.attempted : [...new Set([...s.attempted, result.item.kind])]
+  const attempted = result.dispatched ? [...new Set([...s.attempted, result.item.kind])] : s.attempted
   return { ...s, outcomes, conflict: s.conflict || result.conflict, attempted }
 }
 
@@ -84,10 +92,11 @@ function recordWrite(s: ChoiceState, result: WriteResult): ChoiceState {
 // each time the scope is entered: a render under another scope sees the
 // empty state, so the previous org/role never shows through, and returning
 // to the same org/role later is a new scope. Every async phase — each PATCH,
-// the read before a cache PATCH, the follow-up reads — re-checks its ticket
-// before it dispatches or commits. A write already sent for a retired scope
-// completes on that org; its result is dropped here and the saved state is
-// re-read on the next visit.
+// the read before a cache PATCH, the follow-up reads — is bound to that scope
+// by its abort signal and re-checks it after each await before it dispatches
+// or commits. A write already sent for a retired scope completes on that
+// org; its result is dropped here and the saved state is re-read on the next
+// visit.
 export function useFeatureChoices(org: string, access: FeatureAccess): {
   saved: FeatureSaved
   draft: FeatureDraft
@@ -107,20 +116,26 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   const [ticket, setTicket] = useState(() => ({ scopeKey }))
   // React re-renders immediately, so no frame shows the previous scope.
   if (ticket.scopeKey !== scopeKey) setTicket({ scopeKey })
-  const [state, setState] = useState<ChoiceState>(() => emptyState(ticket))
+  const [state, setState] = useState<ChoiceState>(() => emptyState({ ticket, controller: new AbortController() }))
   const alive = useRef(true)
-  const scope = useRef(ticket)
+  const scope = useRef<Scope>({ ticket, controller: new AbortController() })
   const epoch = useRef(0)
   useEffect(() => {
     alive.current = true
     return () => { alive.current = false }
   }, [])
   // Committed synchronously with the render, before any awaiting phase runs.
-  useLayoutEffect(() => { scope.current = ticket }, [ticket])
+  // Replacing the owner first makes every continuation of the old scope see
+  // itself retired, whatever the abort rejection's timing.
+  useLayoutEffect(() => {
+    const own: Scope = { ticket, controller: new AbortController() }
+    scope.current = own
+    return () => own.controller.abort()
+  }, [ticket])
 
-  // Callers re-check their ticket right before editing, so a stored state
-  // from another ticket is always an OLDER scope: the edit starts fresh.
-  const edit = useCallback((owner: object, change: (s: ChoiceState) => ChoiceState) => {
+  // Callers re-check their owner right before editing, so a stored state
+  // from another owner is always an OLDER scope: the edit starts fresh.
+  const edit = useCallback((owner: Scope, change: (s: ChoiceState) => ChoiceState) => {
     setState(s => change(s.ticket === owner ? s : emptyState(owner)))
   }, [])
 
@@ -128,9 +143,10 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   const load = useCallback(async (orgId: string, canRetain: boolean, canCache: boolean): Promise<FeatureSaved | null> => {
     const owner = scope.current
     const seen = ++epoch.current
+    const { signal } = owner.controller
     const [retention, cache] = await Promise.allSettled([
-      canRetain ? getOrgOriginalRetention(orgId) : Promise.resolve('not-permitted'),
-      canCache ? getOrgCacheSettings(orgId) : Promise.resolve('not-permitted'),
+      canRetain ? getOrgOriginalRetention(orgId, { signal }) : Promise.resolve('not-permitted'),
+      canCache ? getOrgCacheSettings(orgId, { signal }) : Promise.resolve('not-permitted'),
     ])
     if (!alive.current || scope.current !== owner || epoch.current !== seen) return null
     const next = featureSavedFromReads(retention, cache)
@@ -145,7 +161,7 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     void load(org, access.canRetain, access.canCache)
   }, [org, access.canRetain, access.canCache, load])
 
-  const live = state.ticket === ticket ? state : emptyState(ticket)
+  const live = state.ticket === scope.current ? state : emptyState(scope.current)
   const changes = featureChanges(live.draft, live.saved)
   const failedReads = featureFailedReads(live.saved, access)
   const unconfirmed = featureUnconfirmed(live.attempted, live.saved)
@@ -163,14 +179,17 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     edit(owner, s => ({ ...s, applying: true, conflict: false }))
     void (async () => {
       for (const item of todo) {
-        const result = await sendFeatureWrite(org, item, saved, current)
+        const result = await sendFeatureWrite(org, item, saved, current, owner.controller.signal)
         // The write may have finished after its scope retired: drop it.
         if (!result || !current()) return
         edit(owner, s => recordWrite(s, result))
         if (result.stop) break
       }
-      if (current()) await load(org, access.canRetain, access.canCache)
-      edit(owner, s => ({ ...s, applying: false }))
+      if (!current()) return
+      await load(org, access.canRetain, access.canCache)
+      // The read-back may have outlived the scope: the scope that replaced it
+      // owns the state now.
+      if (current()) edit(owner, s => ({ ...s, applying: false }))
     })()
   }, [access.canCache, access.canRetain, changes, edit, live, load, org])
 

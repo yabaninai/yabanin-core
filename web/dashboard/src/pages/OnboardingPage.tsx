@@ -72,7 +72,12 @@ export function OnboardingPage() {
   const [skippingOrg, setSkippingOrg] = useState('')
   const skipping = skippingOrg === org
   const shownOrg = useRef(org)
-  useLayoutEffect(() => { shownOrg.current = org }, [org])
+  useLayoutEffect(() => {
+    shownOrg.current = org
+    // Leaving the page retires the visit: a late skip must not replace the
+    // route the operator opened next.
+    return () => { shownOrg.current = '' }
+  }, [org])
   // The auto-complete mark fires at most once per org (a ref, not state:
   // re-renders from the detection settles must not re-post).
   const completedMarkedFor = useRef('')

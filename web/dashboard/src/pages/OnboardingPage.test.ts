@@ -63,6 +63,10 @@ function route(method: string, url: string, body: Record<string, unknown>) {
   }
   m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/requests\\/stats$/)
   if (m) return { name: 'stats', org: m[1], answer: () => json(200, g.__signals[m[1]].stats) }
+  m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/(original-retention|cache-settings)$/)
+  if (m) return { name: 'settings', org: m[1], answer: () => json(200, m[2] === 'original-retention'
+    ? { enabled: true, effective_enabled: true, inherited: false }
+    : { cache_enabled: true, cache_mode: 'exact' }) }
   if (p === '/api/organizations') return { name: 'orgs', org: '', answer: () => json(200, {
     data: ['orgA', 'orgB', 'orgC', 'orgD'].map((id) => ({ id, name: id, slug: id })), total: 4,
   }) }
@@ -81,13 +85,23 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   g.__hold = (g.__hold as string[]).filter((k: string) => k !== key)
   g.__held.push(key)
   return new Promise<Response>(resolve => {
-    (g.__parked as Array<() => void>).push(() => resolve(r.answer()))
-    g.__releaseAll = () => { const parked = g.__parked.splice(0); g.__held = []; parked.forEach((run) => run()) }
+    ;(g.__parked as Array<{ key: string; run: () => void }>).push({ key, run: () => resolve(r.answer()) })
   })
 }) as typeof fetch
-;(globalThis as unknown as { __start: () => void }).__start = () => {
-  createRoot(document.getElementById('root') as HTMLElement).render(createElement(OnboardingPage))
+const release = (suffix: string) => {
+  const parked = (g.__parked as Array<{ key: string; run: () => void }>)
+  const due = parked.filter((entry) => entry.key.endsWith(suffix))
+  g.__parked = parked.filter((entry) => !due.includes(entry))
+  g.__held = (g.__held as string[]).filter((held: string) => !due.some((entry) => entry.key === held))
+  due.forEach((entry) => entry.run())
 }
+g.__releaseAll = (suffix: string) => release(suffix ?? '')
+let root: ReturnType<typeof createRoot> | null = null
+;(globalThis as unknown as { __start: () => void }).__start = () => {
+  root = createRoot(document.getElementById('root') as HTMLElement)
+  root.render(createElement(OnboardingPage))
+}
+;(globalThis as unknown as { __unmount: () => void }).__unmount = () => { root?.unmount(); root = null }
 `
 
 let browser: import('@playwright/test').Browser | null = null
@@ -176,6 +190,11 @@ test('a late completion for the previous org never lands on the org shown now', 
     assert.equal(await stateWord(page, 'gateway'), 'Checking…')
     assert.equal(await page.getByTestId('welcome-allset').count(), 0)
 
+    // Org B settles first; org A's mark stays parked, so what follows is org A's late completion alone.
+    await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll(':orgB'))
+    await until('org B steps settle', async () => (await stateWord(page, 'provider')) === 'To do')
+    assert.equal(await page.getByTestId('welcome-allset').count(), 0)
+    assert.deepEqual((await page.state()).held, ['mark:orgA'])
     await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll())
     await quiet(page)
     const after = await page.state()
@@ -221,7 +240,26 @@ test('a completed org keeps the feature choices reachable', async () => {
     await page.getByTestId('welcome-allset').waitFor()
     assert.equal(await page.getByTestId('welcome-step-provider').count(), 0, 'the numbered steps are replaced by the completed panel')
     assert.ok(await page.getByTestId('welcome-step-features').isVisible(), 'the optional step stays on the page')
-    assert.ok(await page.getByTestId('welcome-step-features-title').isVisible())
+    assert.match((await page.getByTestId('welcome-step-features-title').textContent()) ?? '', /^Keep original content and reuse responses/, 'no step number in front of the title')
+    assert.ok(await page.getByTestId('welcome-feature-retention-box').isVisible(), 'the saved choices load as boxes')
+    assert.ok(await page.getByTestId('welcome-feature-cache-box').isVisible())
     await assertNoErrors(page)
+  } finally { await page.close() }
+})
+
+test('a skip that completes after the page is left does not replace the next route', async () => {
+  const page = await openPage('#onboarding?org=orgD&lang=en', ['mark:orgD']) as TestPage
+  try {
+    await until('org D steps settle', async () => (await stateWord(page, 'provider')) === 'To do')
+    await page.getByRole('button', { name: 'Skip for now' }).click()
+    await until('the org D mark is parked', async () => (await page.state()).held.includes('mark:orgD'))
+    await page.evaluate(() => {
+      ;(globalThis as unknown as { __unmount: () => void }).__unmount()
+      location.hash = '#requests-explorer'
+    })
+    await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll())
+    await quiet(page)
+    assert.equal((await page.state()).hash, '#requests-explorer', 'the late skip leaves the route opened after the page')
+    assert.equal((await page.state()).flags.orgD.skipped, true, 'the skip itself still persisted for org D')
   } finally { await page.close() }
 })

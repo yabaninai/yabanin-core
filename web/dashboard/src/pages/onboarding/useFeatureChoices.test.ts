@@ -51,7 +51,13 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(typeof input === 'string' ? input : (input as Request).url)
-  if (url === '/auth/csrf') return json(200, { csrf_token: 'tok' })
+  if (url === '/auth/csrf') {
+    if (g.__holdCsrf === true) {
+      g.__holdCsrf = false
+      return new Promise<Response>(resolve => { g.__release = () => resolve(json(200, { csrf_token: 'tok' })) })
+    }
+    return json(200, { csrf_token: 'tok' })
+  }
   const m = url.match(/\\/api\\/organizations\\/([^/]+)\\/(original-retention|cache-settings)$/)
   if (!m) return json(200, {})
   const org = m[1]
@@ -185,6 +191,8 @@ const serverState = (page: Page, org: keyof Omit<Server, never>) =>
   page.evaluate((id) => (globalThis as unknown as { __server: Server }).__server[id as keyof Server], org)
 const CONFIRM_FAILED = 'The saved choices could not be read back after applying. Completed writes stay applied; nothing more is sent until the saved state is read again.'
 const CONFLICT = 'The response-cache settings changed elsewhere while this page was open. Nothing was written for that box; review the current values, then apply again.'
+const NO_ACCESS = 'These choices need the root role (response cache) or the org.update permission (original content).'
+const ORG_B_SAVED = { retention: { enabled: false, effective_enabled: false, inherited: false }, cache: { cache_enabled: true, cache_mode: 'exact' } }
 
 test('(1) fresh setup: boxes default checked, no write before Apply, Apply writes only the kept boxes', async () => {
   const page = await openPage('#onboarding?org=orgA&role=root&lang=en')
@@ -487,5 +495,51 @@ test('(13) a cache pair changed elsewhere is an explicit conflict; the second ap
     await page.getByTestId('welcome-feature-apply').click()
     await page.getByTestId('welcome-feature-saved-ok').waitFor()
     assert.deepEqual(await mutations(page), [{ org: 'orgC', path: 'cache-settings', method: 'PATCH', body: { cache_enabled: false, cache_mode: 'off' } }], 'the retry carries the mode read before the write')
+  } finally { await page.close() }
+})
+
+test('(14) rights lost during the final read-back: the scope that replaced the apply keeps its own state', async () => {
+  const page = await openPage('#onboarding?org=orgB&role=root&lang=en')
+  try {
+    await settled(page)
+    await box(page, 'retention').check()
+    await armHold(page, 'globalThis.__holdRead = true')
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    assert.deepEqual(await mutations(page), [{ org: 'orgB', path: 'original-retention', method: 'PATCH', body: { enabled: true } }])
+    // Same org, role gone while the read-back of that write is outstanding.
+    await page.evaluate(() => { location.hash = '#onboarding?org=orgB&role=none&lang=en' })
+    await page.getByText(NO_ACCESS).waitFor()
+    assert.equal((await settled(page)).status, 'settled', 'the role without rights settles on its own')
+    await release(page)
+    await quiet(page)
+    const after = await page.evaluate(() => (JSON.parse(document.querySelector('#ev')!.textContent!) as Ev))
+    assert.equal(after.status, 'settled', 'the retired read-back does not put the current scope back into loading')
+    assert.ok(await page.getByText(NO_ACCESS).isVisible(), 'the current scope keeps its own view')
+    assert.deepEqual(await mutations(page).then(m => m.length), 1, 'the retired apply sends nothing more')
+  } finally { await page.close() }
+})
+
+test('(15) a write still waiting for its CSRF token when its scope retires never reaches the route', async () => {
+  const page = await openPage('#onboarding?org=orgB&role=root&lang=en')
+  try {
+    await settled(page)
+    await box(page, 'retention').check()
+    await armHold(page, 'globalThis.__holdCsrf = true')
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    assert.deepEqual(await mutations(page), [], 'the write has not reached the route while the token load is parked')
+    await page.evaluate(() => { location.hash = '#onboarding?org=orgB&role=none&lang=en' })
+    await page.getByText(NO_ACCESS).waitFor()
+    await release(page)
+    await quiet(page)
+    assert.deepEqual(await mutations(page), [], 'no PATCH leaves the retired scope once the token arrives')
+    assert.deepEqual(await serverState(page, 'orgB'), ORG_B_SAVED, 'the organization is unchanged')
+    // Control: the same apply under a live scope does send its write.
+    await page.evaluate(() => { location.hash = '#onboarding?org=orgB&role=root&lang=en' })
+    await box(page, 'retention').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-saved-ok').waitFor()
+    assert.deepEqual(await mutations(page), [{ org: 'orgB', path: 'original-retention', method: 'PATCH', body: { enabled: true } }])
   } finally { await page.close() }
 })

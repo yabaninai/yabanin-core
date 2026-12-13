@@ -74,8 +74,8 @@ function FeatureBox({ kind, label, hint, checked, disabled, reason, onChange }: 
   )
 }
 
-// One pending write. An explicit outcome is authoritative for this session's
-// write (wizard precedent): a failed write stays failed until its own retry.
+// One pending write. Its own outcome stands until a read-back of the saved
+// state reconciles it.
 function PendingRow({ item, outcome }: { item: FeatureItem; outcome: FeatureApplyOutcome | undefined }): ReactNode {
   const { t } = useTranslation()
   const { ok, failed } = wizardItemDisplayState(outcome, null)

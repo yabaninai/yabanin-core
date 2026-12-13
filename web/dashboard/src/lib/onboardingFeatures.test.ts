@@ -179,6 +179,11 @@ describe('outcome reconciliation and step badge', () => {
     assert.deepEqual(featureReconcileOutcomes({ 'cache:true': { ok: false, detail: 'network' } }, { retention: retentionRow(false), cache: cacheRow(true) }), { 'cache:true': { ok: true } })
     // An unknown read-back neither confirms nor refutes.
     assert.deepEqual(featureReconcileOutcomes(ok, { retention: null, cache: null }), ok)
+    // A rejected or never-sent write gets no credit for a value set elsewhere.
+    const elsewhere = { retention: retentionRow(false), cache: cacheRow(true) }
+    for (const detail of ['403', '500', 'unknown']) {
+      assert.deepEqual(featureReconcileOutcomes({ 'cache:true': { ok: false, detail } }, elsewhere), {}, detail)
+    }
   })
 
   it('done only when every readable choice is explicit and saved', () => {
@@ -194,8 +199,13 @@ describe('outcome reconciliation and step badge', () => {
 })
 
 describe('access mirrors the two server route gates', () => {
-  const perms = (loading: boolean, isRoot: boolean, granted: string[]) => ({
-    loading, isRoot, can: (p: string) => !loading && (isRoot || granted.includes(p)),
+  const perms = (loading: boolean, isRoot: boolean, granted: string[], me: unknown = {}) => ({
+    loading, isRoot, me, can: (p: string) => me !== null && !loading && (isRoot || granted.includes(p)),
+  })
+
+  it('an unread identity is not a right: the step is not ready and nothing is readable or writable', () => {
+    const failOpen = { loading: false, isRoot: true, me: null, can: () => true }
+    assert.deepEqual(featureAccess(failOpen), { ready: false, canRetain: false, canCache: false })
   })
 
   it('retention needs org.update, cache needs root; unknown rights are not advertised', () => {

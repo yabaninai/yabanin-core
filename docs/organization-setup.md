@@ -47,8 +47,8 @@ written:
   becomes an explicit choice only through Apply. A choice that was saved as
   off stays off when the flow is reopened.
 - **Response cache** (`PATCH /api/organizations/{id}/cache-settings`,
-  root-only). The box always shows the saved flag: an existing opt-out is
-  never reversed by this step. The request replaces both the flag and the
+  root-only). The box seeds from the saved flag: Apply never reverses an
+  opt-out the operator left untouched. The request replaces both the flag and the
   mode, so the console re-reads the settings immediately before writing and
   refuses the write as a conflict when either value changed since the page
   was loaded. That check narrows the race but does not remove it: the API has
@@ -57,17 +57,21 @@ written:
   settings from two sessions at once.
 
 A failed save keeps the successful part and retries only the failed one.
-**Choices saved** is shown only after the server's state has been read back;
-when a value cannot be read, the step says so instead of reporting a match.
-Switching organization or losing the role stops every write and re-read that
-was not sent yet, and the step re-reads when access returns.
+**Choices saved** is shown only after the server's state has been read back
+and only for a write that was sent; when a value cannot be read, the step says
+so instead of reporting a match, and a value that someone else saved is
+reported as a match, not as this step's save. Switching organization or
+losing a right stops every write and re-read of that scope that has not been
+dispatched, and the step re-reads when access returns. Rights come from the
+identity loaded with the page: the server enforces a role change at once, and
+the console shows it after a reload.
 
 Original content and tool arguments can include sensitive data. Turning
 retention on does not grant access: reading stored originals still requires
 the separate `requests.read_originals` permission, and limits still apply.
-These are organization settings only. Responses are reused and original
-content is kept only when the deployment itself enables the cache and
-full-content logging; the console does not show that deployment status.
+These are organization settings only. Responses are reused only when the
+deployment itself enables the cache, and original content is kept only when it
+enables full-content logging; the console does not show that deployment status.
 
 ## Bootstrap administrator and request visibility
 

@@ -59,10 +59,15 @@ export const ORG_UPDATE_PERMISSION = 'org.update'
 /** Maps the console permission hints onto the two server route gates. */
 export function featureAccess(perms: {
   loading: boolean
+  /** The settled identity; null when it could not be read. */
+  me: unknown
   isRoot: boolean
   can: (permission: string) => boolean
 }): FeatureAccess {
-  return { ready: !perms.loading, canRetain: perms.can(ORG_UPDATE_PERMISSION), canCache: perms.isRoot }
+  // usePermissions answers every check with true when the identity is
+  // unavailable, so an unknown identity must not be taken for a right here.
+  const known = !perms.loading && perms.me !== null
+  return { ready: known, canRetain: known && perms.can(ORG_UPDATE_PERMISSION), canCache: known && perms.isRoot }
 }
 
 export function isFeatureRetentionSaved(v: unknown): v is FeatureRetentionSaved {
@@ -135,8 +140,9 @@ export function featureSeedDraft(draft: FeatureDraft, touched: FeatureTouched, s
 
 function pendingWrite(next: boolean | null, saved: boolean | null, fresh: boolean | null): boolean | null {
   if (next === null || fresh === null) return null
-  // A fresh setup has no recorded choice: both boxes are written explicitly,
-  // even when a box equals the server's current default.
+  // A fresh setup has no recorded retention choice: that box is written
+  // explicitly, even when it equals the platform default. The cache flag is
+  // always a recorded choice and is written only when it differs.
   if (fresh || next !== (saved === true)) return next
   return null
 }
@@ -196,11 +202,12 @@ export function featureDone(draft: FeatureDraft, saved: FeatureSaved, access: Fe
 /** Per-item apply outcome, same shape as the wizard's (outcome-authoritative). */
 export type FeatureApplyOutcome = WizardApplyOutcome
 
-/** Authoritative read-back after a reload. An ok outcome counts only while
-    the server still shows that target saved (a later external change or a
-    disagreeing read drops it, so the box becomes a retryable write again). A
-    failed write whose target the server does show is kept as ok: the response
-    was lost after the commit. */
+/** Read-back after a reload. An ok outcome counts only while the server
+    still shows that target saved (a later external change or a disagreeing
+    read drops it, so the box becomes a retryable write again). Of the failed
+    writes only one whose reply was lost can be the write that saved a target
+    the server now shows; a rejected or never-sent one is dropped without
+    credit, because the value came from elsewhere. */
 export function featureReconcileOutcomes(
   outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): Record<string, FeatureApplyOutcome> {
@@ -213,10 +220,19 @@ export function featureReconcileOutcomes(
     const kind = key.slice(0, key.indexOf(':')) as FeatureKind
     const now = savedNow[kind]
     if (now === null) continue
-    if (now === key.endsWith(':true')) next[key] = { ok: true }
-    else if (outcome.ok) delete next[key]
+    const settled = reconciled(outcome, now === key.endsWith(':true'))
+    if (settled === undefined) delete next[key]
+    else next[key] = settled
   }
   return next
+}
+
+// What a read-back leaves of one outcome for a known value: undefined drops
+// it, so the box becomes a pending write again or needs none.
+function reconciled(outcome: FeatureApplyOutcome, matches: boolean): FeatureApplyOutcome | undefined {
+  if (!matches) return outcome.ok ? undefined : outcome
+  if (outcome.ok) return outcome
+  return outcome.detail === 'network' ? { ok: true } : undefined
 }
 
 /** Attempted writes whose saved state is still unknown after read-back. */
