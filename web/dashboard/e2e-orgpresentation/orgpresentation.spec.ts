@@ -1,31 +1,5 @@
-// CV-03 org-presentation browser acceptance — the three frozen cases.
-//
-// Runs ONLY under the Go stand (cv03_org_presentation_browser_int_test.go)
-// against the REAL built artifact + REAL admin API + migrated Postgres.
-// The stand seeds three named orgs with DISTINCT, independently pinned
-// wallets (amount AND updated-at stamp) so a wrong-row read can never
-// pass by rendering a different org's numbers through a different
-// formatter.
-//
-// Ledger denomination: credit balances are USD-denominated ledger rows.
-// An org's currency/timezone are DISPLAY preferences only — a non-USD
-// preference labels the same USD ledger amount (e.g. "45.67 USD") and
-// renders the stamp in the org's zone; there is NO FX conversion, so the
-// expected strings are the same cents, differently labeled/located.
-//
-//   AC-OP-MEMBER  operator member: own-org wallet renders the member's
-//                 JPY/Tokyo presentation, ZERO root-only directory calls
-//   AC-OP-SHARE   root: the page-2 target's org GET is parked mid-flight;
-//                 unmounting/remounting and re-entering the target must
-//                 SHARE that one GET, then render CHF/Zurich after
-//                 release — the c466995 control re-issues the GET and
-//                 fails here
-//   AC-OP-READER  reader: analytics (analytics.read) renders own
-//                 EUR/Berlin money, ZERO directory calls, wallet stays 403
-//
-// All expected strings are re-derived INDEPENDENTLY in this file (Intl,
-// from fixture oracle values) — product formatting code is never imported,
-// so a broken formatter cannot validate itself.
+// Distinct seeded balances and timestamps expose cross-organization reads.
+// The Go stand controls delayed responses so the tests can force a tenant switch.
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 

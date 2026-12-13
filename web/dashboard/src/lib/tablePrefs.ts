@@ -1,4 +1,4 @@
-// AUX-22 — Table personalization, part 1: per-table local preferences.
+// Table personalization, part 1: per-table local preferences.
 //
 // Every DataTable consumer keyed by a stable tableId ('lineage', 'tasks',
 // 'analytics', …) can persist operator preferences in localStorage:

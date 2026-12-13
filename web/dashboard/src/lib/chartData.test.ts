@@ -49,7 +49,6 @@ describe('chartData (IMP-06)', () => {
     assert.equal(detectGranularity([]), null)
   })
 
-  // UX-06: axes showed raw ISO "2026-09-29T00:00:00Z".
   it('formats day ticks as a short localized date, never ISO', () => {
     const en = timeTickLabel('2026-09-29', 'day', 'en', 'UTC')
     assert.match(en, /^Sep \d/)
@@ -76,7 +75,6 @@ describe('chartData (IMP-06)', () => {
     assert.equal(timeTooltipLabel('n/a', 'day', 'en', 'UTC'), 'n/a')
   })
 
-  // UX-06: daily buckets rendered as a smoothed line.
   it('renders buckets below the threshold as columns and a line from 8 points', () => {
     assert.equal(chooseChartKind(1), 'bar')
     assert.equal(chooseChartKind(4), 'bar')
@@ -89,7 +87,6 @@ describe('chartData (IMP-06)', () => {
     assert.equal(chartDataState(2), 'many')
   })
 
-  // UX-06: monotone splines over few daily points invented peaks.
   it('interpolates lines linearly (monotone → linear)', () => {
     assert.equal(chartLineType(), 'linear')
     assert.notEqual(chartLineType(), 'monotone')

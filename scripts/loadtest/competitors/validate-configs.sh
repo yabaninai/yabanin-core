@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# N18-P01-T02 — validate the pinned competitor versions/configs.
+# Validate the pinned competitor versions/configs.
 #
 # Two modes:
 #   ./validate-configs.sh --static-only   # pin-drift teeth, no Docker needed
@@ -21,8 +21,7 @@
 #   - every bench cell must print a RESULT line with errs=0 — a red run is
 #     never a green receipt (same honesty rule as run-benchmark.sh)
 #
-# This script is pin/config validation only. The identical-conditions
-# comparison runner is N18-P01-T03's deliverable; do not grow this into it.
+# Compare performance separately under identical conditions.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

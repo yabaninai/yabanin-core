@@ -147,7 +147,7 @@ PGVECTOR_CONTROL_REL = "artifacts/release-evidence/upstream/pgvector/vector.cont
 # the pinned pgvector image is resolved for linux/amd64 (the quickstart
 # resolution platform recorded in the resolve artifacts)
 _PG_PLATFORM = "linux/amd64"
-# R4-PG-PROOF-01: one reviewed tuple for the pgvector operator-pulled subject.
+# One reviewed tuple for the pgvector operator-pulled subject.
 # The control bytes are the committed real upstream vector.control
 # (testdata/release-evidence/upstream/pgvector/vector.control) and the
 # digest is the reviewed pgvector image pin of the quickstart compose; the
@@ -159,7 +159,7 @@ PGVECTOR_FIXED = {
     "config_digest": "sha256:31c6867f8fd38f4b75885aeb954d43cd4c2be714659d72b0dc4ae55bdcd9e967",
     "extension_version": "0.8.7",
     "control_sha256": "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec"}
-# R4-DUP-01: subjects pulled by the operator into the acceptance quickstart;
+# Subjects pulled by the operator into the acceptance quickstart;
 # each must have EXACTLY ONE evidence record carrying ALL its checks.
 _OPERATOR_SUBJECTS = ("redis", "pgvector/pgvector")
 
@@ -193,7 +193,7 @@ def load_json(path: Path):
 
 _COMPOSE_IMAGE_PIN = re.compile(r"^([\w./:-]+)@(sha256:[0-9a-f]{64})$")
 
-# R2: each pulled quickstart service is bound to its ONE expected operator
+# Each pulled quickstart service is bound to its ONE expected operator
 # subject (repo_ref, no tag). A service pointing at another subject's pin
 # inherits nothing: repository, digest, notice and subject checks bind to
 # the expected subject's single record row.
@@ -276,7 +276,7 @@ def git_state() -> dict:
     try:
         dirty, untracked = _parse_porcelain(raw, ROOT)
     except ValueError as exc:
-        # R3: a refused parse must SURFACE, never silently accept a
+        # A refused parse must SURFACE, never silently accept a
         # truncated or malformed stream as a clean tree
         return {"head": head, "dirty": {}, "untracked": {},
                 "parse_error": str(exc)}
@@ -291,9 +291,9 @@ def _parse_porcelain(raw: str, root: Path) -> tuple:
     whenever EITHER column is R or C, and a copy's source still exists
     (it is not a tombstone)."""
     dirty, untracked = {}, {}
-    # R3: git -z ALWAYS terminates the stream with a NUL; anything else
+    # Git -z ALWAYS terminates the stream with a NUL; anything else
     # is a truncated read and is refused instead of parsed as clean.
-    # R4: an EMPTY stream (zero bytes) is the exact output of a clean
+    # An EMPTY stream (zero bytes) is the exact output of a clean
     # `git status --porcelain -z` -- it is valid and clean, not truncated.
     if raw and not raw.endswith("\0"):
         raise ValueError("porcelain stream is truncated (missing final NUL)")
@@ -307,7 +307,7 @@ def _parse_porcelain(raw: str, root: Path) -> tuple:
         entry, i = fields[i], i + 1
         code, path = _porcelain_entry(entry)
         if "R" in code or "C" in code:
-            # R3: the original-path field is MANDATORY -- a truncated
+            # The original-path field is MANDATORY -- a truncated
             # 'RM new.txt\0' row with the origin already cut off used to
             # pass as a plain dirty row
             if i >= len(fields) or not fields[i]:
@@ -702,7 +702,7 @@ def _fic_layer_failures(label: str, man: dict) -> list:
     if (not isinstance(layers, list) or not layers
             or not all(isinstance(x, str) and x.strip() for x in layers)):
         return [f"containers: {label}: scan manifest records no layers scanned"]
-    # R2: 'unknown' is not a scanned layer -- every entry must be an
+    # 'unknown' is not a scanned layer -- every entry must be an
     # immutable layer digest
     if not all(re.fullmatch(r"sha256:[0-9a-f]{64}", x) for x in layers):
         return [f"containers: {label}: scan manifest layers_scanned entries "
@@ -714,12 +714,12 @@ def _fic_count_failures(label: str, man: dict) -> list:
     """Coverage counts present, non-negative and nonzero in total."""
     errs = []
     for key in _FIC_COUNT_KEYS:
-        # R3: type() is int -- JSON true is not a coverage count even
+        # type() is int -- JSON true is not a coverage count even
         # though bool subclasses int in Python
         if type(man.get(key)) is not int or man.get(key) < 0:
             errs.append(f"containers: {label}: scan manifest lacks {key} "
                         "coverage count")
-    # R2: layers listed but zero assets covered scanned nothing
+    # Layers listed but zero assets covered scanned nothing
     if (all(type(man.get(k)) is int for k in _FIC_COUNT_KEYS)
             and sum(man.get(k, 0) for k in _FIC_COUNT_KEYS) == 0):
         errs.append(f"containers: {label}: scan manifest covers zero assets for "
@@ -731,9 +731,7 @@ def _fic_coverage_failures(label: str, man: dict) -> list:
     """The manifest records every layer scanned and coverage counts."""
     errs = _fic_layer_failures(label, man)
     errs.extend(_fic_count_failures(label, man))
-    # R4-NGINX-01: absent hit lists used to become empty lists -- a scan
-    # that does not EXPLICITLY record its marker/covered-content results
-    # has not reported them
+    # Missing hit lists cannot establish a clean scan.
     for key in ("marker_hits", "covered_content_hits"):
         if not isinstance(man.get(key), list):
             errs.append(f"containers: {label}: scan manifest lacks explicit "
@@ -760,7 +758,7 @@ def _final_image_check_failures(root: Path, label: str, ctx: dict) -> list:
     man, man_errs = _fic_manifest(root, label, fic)
     if man is None:
         return errs + man_errs
-    # R4-NGINX-01: the manifest must identify the image it actually scanned
+    # The manifest must identify the image it actually scanned
     if str(man.get("image_id") or "") != iid:
         errs.append(f"containers: {label}: scan manifest not bound to the "
                     "inspected image identity")
@@ -771,7 +769,7 @@ def _final_image_check_failures(root: Path, label: str, ctx: dict) -> list:
     hits = man.get("marker_hits") or []
     covered = man.get("covered_content_hits") or []
     if hits or covered:
-        # R3: the scan CONFIRMED retained occurrences -- the documented
+        # The scan CONFIRMED retained occurrences -- the documented
         # contract makes retained forbidden bytes in the shipped image a
         # HARD failure, never a pending gap
         errs.append(f"containers: {label}: final image inspection confirmed "
@@ -797,7 +795,7 @@ def _pinned_service_failures(root: Path, by_digest: dict, subjects: dict, servic
     to the SAME record. A service pointing at another subject's pin (pg
     inheriting the Redis notice) is a cross-subject binding and fails."""
     fails = []
-    # R3: the pulled-service SET is itself a gate -- deleting an expected
+    # The pulled-service SET is itself a gate -- deleting an expected
     # service (or hiding it behind a direct build:) removes its checks and
     # must fail, and an unexpected pulled service fails via the subject
     # map below
@@ -826,7 +824,7 @@ def _pinned_service_failures(root: Path, by_digest: dict, subjects: dict, servic
                 fails.append(f"containers: compose: {name} service image '{v}' "
                              "is not an effective digest pin")
                 continue
-            # R3: the Compose repository itself (tag stripped) must be the
+            # The Compose repository itself (tag stripped) must be the
             # expected subject -- a foreign repository carrying this
             # subject's digest is not a binding
             repo = m.group(1).split(":")[0]
@@ -1180,8 +1178,7 @@ def _fic_identity_failures(label: str, fic: dict, dash, dash_platform) -> list:
         fails.append(f"containers: {label}: final_image_check "
                      "is not bound to the candidate dashboard quickstart "
                      "image (the nginx final-image scan target)")
-    # R3: the platform comparison the verdict discarded -- an arm64
-    # wrapper+manifest pair is not this amd64 candidate's image
+    # The scan and the delivered image must target the same platform.
     if dash_platform is None or fic.get("platform") != dash_platform:
         fails.append(f"containers: {label}: final_image_check platform is "
                      f"not the candidate dashboard platform "
@@ -1195,7 +1192,7 @@ def _fic_layer_binding_failures(root: Path, label: str, fic: dict,
     man, _ = _fic_manifest(root, label, fic)
     if man is None:
         return []
-    # R3: one unrelated digest-shaped layer scanned SOMETHING, not this
+    # One unrelated digest-shaped layer scanned SOMETHING, not this
     # image -- the scan must cover exactly the built image's layers
     if not isinstance(layers, list) or not layers:
         return [f"containers: {label}: dashboard build record "
@@ -1351,7 +1348,7 @@ def _raw_twin_failures(root: Path, twin_rel: str, dist_sha: str, c: dict) -> lis
     if hashlib.sha256(data).hexdigest() != c.get("map_twin_raw_sha256"):
         return [f"assets: chunk raw twin sha drift (map_twin_raw_sha256 "
                 f"not the retained bytes): {twin_rel}"]
-    # R3: the twin's own sourceMappingURL comment must name the recorded
+    # The twin's own sourceMappingURL comment must name the recorded
     # map -- a twin whose comment names other.js.map while the record
     # says app.js.map is a cross-wired identity
     lines = data.split(b"\n")
@@ -1550,7 +1547,7 @@ def asset_failures(root: Path, ev: dict) -> list:
               if isinstance(c, dict)}
     pkgs = a.get("contributing_packages") or []
     fails = _dist_file_set_failures(actual, listed)
-    # R3: maps are RETAINED artifacts under dist-sourcemaps -- a .map
+    # Maps are RETAINED artifacts under dist-sourcemaps -- a .map
     # inside the public dist tree (even one listed in dist_files) is a
     # shipped sourcemap nginx would serve
     fails.extend(f"assets: sourcemap emitted inside the public dist tree: "
@@ -1610,7 +1607,7 @@ def _commit_records(args: list) -> list:
 
 
 def _added_paths(commit: str) -> list:
-    # R4: raw bytes, decoded once surrogateescape -- added paths with CR
+    # Raw bytes, decoded once surrogateescape -- added paths with CR
     # or non-UTF-8 bytes must survive byte-for-byte into the provenance
     # comparison instead of being newline-translated or re-encoded
     raw = git_bytes("diff-tree", "--no-commit-id", "--name-only", "-r",
@@ -1671,13 +1668,13 @@ def _listed_provenance_rows(ev: dict) -> tuple:
         seen.add(key)
         dco = r.get("dco_present")
         if not isinstance(dco, bool):
-            # R2: "false"/"true" strings coerce truthy under bool(); a DCO
+            # "false"/"true" strings coerce truthy under bool(); a DCO
             # claim must be an actual boolean or the row is refused.
             fails.append(f"provenance: {key[0]}: dco_present must be a boolean "
                          f"(string coercion refused)")
             continue
         sob = r.get("signed_off_by")
-        # R4: signed_off_by must be an ARRAY OF STRINGS before any
+        # signed_off_by must be an ARRAY OF STRINGS before any
         # comparison -- iterating a JSON object coerces its KEYS into the
         # trailer list, so a dict row can fabricate a matching trailer
         # tuple and never surface as a type lie
@@ -1696,7 +1693,7 @@ def provenance_failures(ev: dict) -> list:
     R4-PROVENANCE-01: rows are unique per (path, commit) and compared as
     full tuples (path, commit, author, email, dco) -- the old {path: rec}
     last-wins maps let a duplicate or drifted row shadow the real one."""
-    # R3: the FULL trailer list rides in the tuple -- a row that keeps
+    # The FULL trailer list rides in the tuple -- a row that keeps
     # dco_present=true while its recorded signed_off_by list lies (empty
     # or swapped) drifts from the re-derived trailers and fails
     actual = sorted((r["path"], r["commit"], r["author"], r["email"],
@@ -1938,14 +1935,14 @@ def _tree_binding_failures(state: dict, ev: dict) -> list:
     fresh = ev.get("freshness") or {}
     fails = []
     if state.get("parse_error"):
-        # R3: the re-derived status stream was refused -- comparing the
+        # The re-derived status stream was refused -- comparing the
         # (empty) maps would ACCEPT a truncated stream as a clean tree
         return [f"freshness: git status parse refused: "
                 f"{state['parse_error']}"]
     if fresh.get("dirty") != state["dirty"]:
         fails.append("freshness: dirty tracked set drift versus evidence")
     if fresh.get("untracked") != state["untracked"]:
-        # R2: the snapshot records per-file sha256; editing an already
+        # The snapshot records per-file sha256; editing an already
         # recorded untracked file in place is content drift, not just a
         # set change.
         fails.append("freshness: untracked source drift versus evidence "
@@ -2041,7 +2038,7 @@ def _scope_basis_failures(root: Path, ev: dict) -> list:
     return _compose_ref_failures(texts) + _binary_subject_failures(ev)
 
 
-# R4-IMAGE-01: the three built quickstart subjects that must be bound to
+# The three built quickstart subjects that must be bound to
 # the candidate by name, immutable image ID and platform.
 _QUICKSTART_IMAGE_SUBJECTS = ("core", "mock-provider", "dashboard")
 
@@ -2352,7 +2349,7 @@ def _core_image_notices_gap(root: Path, ev: dict) -> list:
     immutable image ID and platform."""
     cin = ev.get("distribution", {}).get("core_image_notices")
     man, _ = _core_notice_manifest(root, cin) if isinstance(cin, dict) else (None, [])
-    # R2: EXACT confinement -- a file directly under the yabanin licenses
+    # EXACT confinement -- a file directly under the yabanin licenses
     # directory, so a sibling like /usr/share/licenses/yabanin-other/x is
     # not accepted by prefix accident
     if not _core_notice_paths_confined(man):
@@ -2383,7 +2380,7 @@ def _delivery_entry_verifiable(root: Path, pkgs: set, legal: dict, e) -> bool:
     rel = str((e or {}).get("path") or "")
     fp = root / rel
     pkg = str((e or {}).get("package") or "")
-    # R3: path-normalized containment -- 'web/dashboard/dist/../...' escapes
+    # path-normalized containment -- 'web/dashboard/dist/../...' escapes
     # the served tree while passing the old startswith prefix check
     parts = PurePosixPath(rel).parts
     inside_dist = (parts[:3] == ("web", "dashboard", "dist")
@@ -2556,7 +2553,7 @@ def collect_containers() -> list:
     pg_extra = None
     control = ARTS / "upstream/pgvector/vector.control"
     if control.is_file():
-        # R4-PG-PROOF-01: generation fails on a substituted control -- the
+        # Generation fails on a substituted control -- the
         # same default_version with different bytes must not become its own
         # reference through regeneration.
         if sha256_file(control) != PGVECTOR_FIXED["control_sha256"]:

@@ -1,39 +1,7 @@
 #!/usr/bin/env bash
-# build-fingerprint.sh — deterministic source fingerprint for a static build.
-#
-# NEXT-06 (trustworthy browser gate): the gate serves a FRESH build of the
-# current source, never a stale one. The webServer command records this
-# fingerprint next to the build at build time; the same command re-computes it
-# from the live source and FAILS the gate if they differ (stale build
-# rejected). A fresh clone has no build, so it is built on demand.
-#
-# Usage: scripts/build-fingerprint.sh <path> [<path> ...]
-#   <path> may be a file or a directory (directed). Output: one sha256 hex line.
-#
-# The hash covers the schema marker + file paths + permissions + contents in a
-# stable (sorted) order, so any change to a tracked source file changes the
-# fingerprint — and NOTHING ELSE does. It must be a pure function of tree
-# content + declared inputs: no timestamps, no hostname/uname, no filesystem
-# occupancy.
-#
-# FPv2 (FP-01, 2026-11-01): v1 extracted permissions with `stat -f '%Lp'`.
-# BSD stat reads that as "format %Lp", but GNU coreutils stat reads `-f` as
-# "filesystem status", so on Linux the hash input was polluted with VOLATILE
-# free-block/free-inode counts and an unchanged tree produced a new
-# fingerprint on every rerun (browser gate false STALE/UNVERIFIED). v2 detects
-# the stat flavor once — GNU `stat -c '%a'` vs BSD `stat -f '%Lp'`, both of
-# which print the octal permission bits (e.g. 644, 4755) — and hashes exactly:
-#
-#   fp-schema=<version>\n
-#   <path> <octal-mode> <sha256-of-content>\n   (LC_ALL=C sorted by path)
-#
-# The `fp-schema=fpv2` line is part of the hashed input, so every fingerprint
-# recorded under v1 mismatches the recomputed value exactly once; the consumer
-# (scripts/quality/browser-build.sh) treats any mismatch as STALE/UNVERIFIED
-# exit 1 with a rebuild-and-restamp instruction, after which a v2 value is
-# recorded. No consumer parses hash values, so the one-time flip is safe.
-#
-# Determinism suite: scripts/quality/test_build_fingerprint.py.
+# Fingerprint paths, octal modes and content hashes in byte order. The schema marker
+# invalidates old stamps when the encoding changes. GNU stat -f reports filesystem
+# usage, so only use that mode flag with BSD stat.
 set -euo pipefail
 
 # Bump on ANY change that alters the hash input or its encoding.

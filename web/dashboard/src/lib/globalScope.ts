@@ -1,4 +1,4 @@
-// AUX-08 — GlobalScope: the org · period · timezone triple shared by every
+// GlobalScope: the org · period · timezone triple shared by every
 // data screen (plan «Навигация и GlobalScope», page anatomy "GlobalScope").
 //
 // Contract (UI-contract #1 extended to the whole scope):

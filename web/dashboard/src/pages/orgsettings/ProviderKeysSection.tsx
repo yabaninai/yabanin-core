@@ -26,32 +26,8 @@ import {
   type ModelDisplayState, type ModelState, type UnavailableReason,
 } from '../models/helpers'
 
-// The «Provider keys» tab of the organization
-// settings screen. BYOK credentials per the API contract:
-// the list shows the masked key fragment only ("••••1234"); the raw key is
-// typed into a password field, serialized into the POST/PUT body once, and
-// cleared from state the moment the request is sent — it is never kept in
-// component state after sending and never touches localStorage.
-//
-// Honesty rules:
-//  - «Test connection» fires the contract POST …/test per credential; the
-//    result {ok, status?, error?} is rendered as an indicator in the table.
-//    The server does not persist a test history, so the column reflects only
-//    this browser session's runs (untested stays "not recorded", never OK),
-//    re-probe exists; the buttons are the only probes and they share the
-//    server's 1/min/org budget, whose throttle surfaces as an honest error);
-//  - a delayed test completion is dropped when the org scope changed or a
-//    newer run for the same credential superseded it (async scope);
-//    the same async-scope rules: verified is always false — a snapshot is
-//    NOT a usability mark, nothing is saved, and manual model entry stays
-//    the fallback (refusals render their machine reason honestly);
-//    through the shared modelDisplayState matrix — discovered / configured /
-//    verified / unavailable + reason, derived over the facts only; probes
-//    never mutate state, an id the registry does not know renders
-//    "discovered" with the manual-register hint, and a registry outage
-//    suspends the states instead of reading models as missing;
-//  - deletion runs through the high-risk dialog (type-the-name);
-//  - every mutating action carries an X-Audit-Reason.
+// Discard the raw key as soon as it is sent. The server returns only a masked fragment.
+// A registry outage cannot establish that a discovered model is unregistered.
 
 const rowBtnCls =
   'inline-flex min-h-[36px] items-center whitespace-nowrap rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] px-3 text-xs font-medium text-[color:var(--astra-ink)] hover:bg-[color:var(--astra-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50'

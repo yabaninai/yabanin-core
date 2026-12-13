@@ -51,8 +51,7 @@ test('registryLoadState: present data is ready — a refresh (even a failing one
     { kind: 'ready' },
     'refresh in flight over shown data',
   )
-  // AUX-23: a failed refresh keeps the last good slice (refreshStale) — the
-  // hook surfaces it with error '' and data kept, which stays ready.
+  // A refresh failure preserves the last good data and marks it stale.
   assert.deepEqual(
     registryLoadState({ hasData: true, loading: false, error: '' }),
     { kind: 'ready' },

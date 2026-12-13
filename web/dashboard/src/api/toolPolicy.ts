@@ -3,7 +3,7 @@
 import { sendMutation, type RequestOptions } from './transport.ts'
 import { fetchJSON, postJSON } from './http.ts'
 
-// TOOL-01/04: tool-call policies — per-org rules (subject × tool pattern →
+// tool-call policies — per-org rules (subject × tool pattern →
 // allow/deny) that gate MCP/A2A invokes, the built-in executors and the
 // tool_calls the model declares in its response.
 export interface ToolPolicy {

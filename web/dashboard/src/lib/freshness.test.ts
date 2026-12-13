@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { formatAsOfTime, parseAutoRefreshInterval } from './freshness.ts'
 
-// AUX-23: the stored auto-refresh choice must be honest — anything that is
+// The stored auto-refresh choice must be honest — anything that is
 // not one of the offered presets (off / 30 s / 1 min / 5 min) reads as off.
 test('parseAutoRefreshInterval accepts the preset whitelist', () => {
   assert.equal(parseAutoRefreshInterval('0'), 0)
@@ -21,7 +21,7 @@ test('parseAutoRefreshInterval reads garbage as off', () => {
   assert.equal(parseAutoRefreshInterval('1e9'), 0)
 })
 
-// AUX-23: the «данные на ЧЧ:ММ» label is a real clock readout in the
+// The «данные на ЧЧ:ММ» label is a real clock readout in the
 // operator's local wall clock (the moment the data landed), locale-aware.
 test('formatAsOfTime renders the local hour:minute', () => {
   const epoch = Date.UTC(2026, 9, 1, 14, 32)

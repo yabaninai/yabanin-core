@@ -320,23 +320,9 @@ echo "computing SHA256SUMS"
 (cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* > SHA256SUMS && cat SHA256SUMS)
 echo "generating SBOM"
 if command -v syft > /dev/null 2>&1; then
-    # Fail closed: the previous `syft ... && echo` form left the failing
-    # scanner left of `&&` (exempt from set -e), so a nonzero syft exit still
-    # reached the unconditional sbom.source claim with a truncated/empty
-    # sbom.spdx.json in place. Capture the real status, discard the unusable
-    # SPDX, and propagate the failure; a failed scan never falls back to the
-    # go version -m manifests (the missing-tool fallback below is separate).
-    # A zero exit is not proof either: the emitted document must be populated,
-    # well-formed SPDX before any success claim is written.
-    # Determinism is handled at EMIT time: the scanner runs with the native
-    # --source-name/--source-version binding (root IDs/names and every
-    # package/relationship field then come out identical across absolute
-    # directories) and the only two fields syft still varies, /creationInfo/
-    # created and /documentNamespace, are bound by sbom_spdx_deterministic to
-    # SOURCE_DATE_EPOCH and the source revision. Raw scanner bytes are kept
-    # as hash-bound evidence OUTSIDE the compared release set; the delivered
-    # sbom.spdx.json stays strictly full-byte compared downstream. Verification
-    # never normalizes.
+    # An absent scanner permits a fallback. An installed scanner that fails must stop the build.
+    # Validate the SPDX document even on success. Normalize timestamps and namespace at emission
+    # so verification can compare delivered bytes while retaining raw scan evidence separately.
     RELEASE_SBOM_RAW_DIR="${RELEASE_SBOM_RAW_DIR:-${RELEASE_DIR%/}-sbom-raw}"
     case "$RELEASE_SBOM_RAW_DIR" in
         "$RELEASE_DIR"|"$RELEASE_DIR"/*)

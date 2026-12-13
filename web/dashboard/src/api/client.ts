@@ -1,32 +1,3 @@
-//
-// The implementation is split by domain (behavior-preserving extraction from
-// the former monolithic client.ts):
-//   ./http.ts      — fetchJSON/postJSON/listQuery, DEFAULT_PAGE_SIZE and the
-//                    shared list types (the only hot file after the merge);
-//   ./orgs.ts      — organizations;
-//   ./keys.ts      — admin API keys;
-//   ./agentKeys.ts — agent keys, profiles, agent budgets;
-//   ./models.ts    — model catalog;
-//   ./aliases.ts   — model aliases;
-//   ./rules.ts     — routing rules + server-side preview;
-//   ./analytics.ts — cost/shadow/latency/quality/task analytics, saved views;
-//   ./requests.ts  — request list/detail/stats + tool-call report;
-//   ./budgets.ts   — team budgets and org spend alerts;
-//   ./credits.ts   — credits & billing;
-//   ./audit.ts     — audit journal + preconditioned rollback (AF-09);
-//   ./members.ts   — whitelists, teams, members, developers;
-//   ./admins.ts    — administrator (root) users;
-//   ./orgSettings.ts — org budget settings (NEXT-18f) + AUX-24 org settings;
-//   ./mcp.ts ./a2a.ts — MCP/A2A registries;
-//   ./toolPolicy.ts  — tool-call policies;
-//   ./labels.ts      — label policy;
-//   ./lineage.ts     — lineage + verify;
-//   ./pricing.ts     — pricing CRUD.
-// Every export keeps its historical name, so existing `from './client'`
-// imports (pages, components, tests) stay valid; new code imports the domain
-// module it needs. The HTTP lifecycle (CSRF, cancellation, 401 gate) lives in
-// ./transport.
-
 export { ApiError } from './transport.ts'
 export type { RequestOptions } from './transport.ts'
 

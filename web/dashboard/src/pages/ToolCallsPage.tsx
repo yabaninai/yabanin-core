@@ -8,10 +8,7 @@ import { MetricStrip, type Metric, type MetricState } from '../components/astra/
 import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import { drillClause, explorerLink } from '../lib/explorerLink'
 
-// AV-13 card: the cross-request tool-call aggregate. The explorer inspector
-// shows the calls one request made; this screen answers "which tools do the
-// models actually use, how often, on which models". Rows exist only for
-// parsed calls — a tool that never appears is absent, not zero.
+// This report aggregates calls across requests. The inspector shows an individual request.
 
 type TopTool = NonNullable<ToolCallsReport['top_tools']>[number]
 type ModelUsage = NonNullable<ToolCallsReport['by_model']>[number]
@@ -46,12 +43,12 @@ export function ToolCallsPage() {
     ]
   })()
 
-  // AUX-03: both aggregates run on DataTable v2 in client mode — every header
+  // Both aggregates run on DataTable v2 in client mode — every header
   // sorts via the typed comparator, defaulting to the busiest rows first.
   const [topPage, setTopPage] = useState(1)
   const [modelPage, setModelPage] = useState(1)
 
-  // AUX-09: the drill window is the report's own window (the aggregate is
+  // The drill window is the report's own window (the aggregate is
   // always fetched for the last 30 days, ending at load time).
   const drillOrg = org.trim()
   const drillWindow = {
@@ -109,8 +106,8 @@ export function ToolCallsPage() {
       <form className="card flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault() }}>
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-[color:var(--astra-text-muted)]">{t('explorer.organizationId')}</span>
-          {/* UI-VF-1: OrgSelect picker instead of a hand-copied UUID;
-              autoSelect pre-commits the last-used or first org. */}
+          {/* Prefer the previous organization
+              when it is still available. */}
           <OrgSelect
             value={org}
             onChange={v => { setOrg(v); setLoaded(false) }}

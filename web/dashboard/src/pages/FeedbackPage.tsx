@@ -13,7 +13,7 @@ const PAGE_SIZE = 50
 
 const RATINGS = ['thumbs_up', 'thumbs_down', 'regenerate'] as const
 
-// W-FEED: the owner (root-only) listing of POST /v1/feedback records with
+// The owner (root-only) listing of POST /v1/feedback records with
 // org/rating filters and a CSV export of the same filtered set. The server
 // stays the arbiter (root-only routes); this screen only mirrors the gates.
 export function FeedbackPage() {

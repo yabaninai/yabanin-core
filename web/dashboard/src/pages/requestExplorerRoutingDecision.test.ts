@@ -4,19 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
-// CORE-TRACE-04: source-level pins for the routing rule identity in the
-// request drawer. CV-02 moved the routing_decision PARSE into the pure view
-// model (src/lib/requestJourney.ts — execution-level fixtures live in
-// src/lib/requestJourney.test.ts, including the rule-ref round-trip); the
-// page keeps the chip rendering. The guarantees are unchanged: the matched
-// rule's identity ref must surface when the stored decision carries one —
-// short id + content version on screen, full id in the tooltip — and must
-// NOT be fabricated or reformatted when the ref is absent (legacy rows,
-// passthrough, cache hits).
-//
-// Wire contract (pkg/gateway/decision.go DecisionRuleRef): the ref rides
-// inside routing_decision as rule:{namespace,id,version}; namespace is the
-// producer's business, the UI renders id/version only.
+// Show the rule identity only when the request's recorded decision supplies it.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const page = readFileSync(join(here, 'RequestExplorerPage.tsx'), 'utf8')
@@ -63,8 +51,7 @@ describe('RequestExplorerPage routing rule identity (CORE-TRACE-04)', () => {
   })
 
   it('an unreadable stored decision renders the raw stored string, never a guess', () => {
-    // parseFailed keeps the verbatim column on screen (CV-02: absence or
-    // corruption is stated, not reconstructed).
+    // A parse failure leaves the original column visible.
     assert.match(page, /j\.decision\.parseFailed/, 'the page keys on the model parse state')
     assert.match(page, /\{d\.routing_decision\}/, 'the raw stored decision string is displayed verbatim')
   })

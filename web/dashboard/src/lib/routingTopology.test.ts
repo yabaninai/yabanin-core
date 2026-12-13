@@ -1,13 +1,4 @@
-// CV-01 (V01 rendering child): node:test coverage for the topology view
-// model — provider lane derivation, lane layout (determinism + the reorder
-// oracle), the olive selection path, focus over provider nodes, and the
-// missing-target input for the partial state. The pure model keeps the SVG
-// composition testable without a browser.
-// The bounded-mount section covers the scale contract: oracle-counted final
-// fixtures (200/400 and 1000/5000), budget bounds with exact-total
-// conservation, named group expansion, search reducing the MOUNT, isolated
-// limit controls, and source pins that the component renders the bounded
-// mount (never the unbounded view).
+// The topology must preserve all configured models even when the canvas is bounded.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -632,7 +623,7 @@ test('mountTopology: rows the query filtered out never change the visible group 
   assert.deepEqual(isolated.members, unrelated.members, 'group membership is identical')
   assert.deepEqual(isolated.mounted, unrelated.mounted, 'the mount is identical')
   assert.equal(isolated.expected, unrelated.expected, 'the pool-internal oracle is identical')
-  // Independent literals from the CV-01 record:
+  // Independent counts for the fixture below.
   assert.equal(isolated.matched, 240)
   assert.equal(isolated.members.length, 42)
   assert.equal(isolated.displayed, 42, 'the isolated dataset displays 42 hidden group edges')

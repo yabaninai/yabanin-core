@@ -1,23 +1,5 @@
 #!/usr/bin/env bash
-# N11-P02-T05: contract test — no false HA / replicated-RPO claims for the
-# bundled postgres anywhere in the on-prem chart or its documentation.
-#
-# Stable contract (grep-able, deliberate):
-#   1. The bundled postgres StatefulSet ships `replicas: 1` in EVERY
-#      shipped profile (default, values-ha, values-airgap) and never gets
-#      topology spread constraints (fake HA must stay impossible).
-#   2. No PodDisruptionBudget selects the bundled postgres (the PDB
-#      template documents why: PDB would add zero durability there).
-#   3. values-ha.yaml keeps its explicit negatives: the HA overlay covers
-#      STATELESS tiers only; the bundled postgres is NOT an HA database;
-#      no external-DB switch through this overlay; no in-flight-stream
-#      promises.
-#   4. HA-TOPOLOGY.md keeps recovery targets distinct from chart guarantees,
-#      retains the accounting/history objectives and their dependencies,
-#      plus explicit negatives and the local-fsync limitation.
-#   5. The fake-HA render guard works: ha.enabled=true with a single
-#      gateway replica must FAIL rendering.
-# Exit 0 only if every check holds.
+# Check that the chart and docs do not promise replication for the bundled Postgres.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"

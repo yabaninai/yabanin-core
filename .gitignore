@@ -100,7 +100,7 @@ node_modules/
 /playwright/.cache/
 /playwright/.auth/
 
-# Nested-module build outputs (NEXT-24 hygiene: never commit binaries)
+# Nested-module build outputs
 /deploy/mock-provider/mock-provider
 /deploy/mock-embedder/mock-embedder
 /scripts/loadtest/http/http

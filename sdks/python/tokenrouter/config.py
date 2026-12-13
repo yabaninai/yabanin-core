@@ -9,7 +9,7 @@ fixtures pin this), it is simply used as-is.
 
 import os
 
-# Canonical environment (TP-23) — takes precedence over the legacy name.
+# The canonical setting takes precedence over the legacy name.
 CANONICAL_API_KEY_ENV = "YABANIN_API_KEY"
 CANONICAL_BASE_URL_ENV = "YABANIN_BASE_URL"
 CANONICAL_ADMIN_URL_ENV = "YABANIN_ADMIN_URL"

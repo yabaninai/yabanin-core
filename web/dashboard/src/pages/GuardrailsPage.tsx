@@ -64,7 +64,6 @@ const SURFACES: Surface[] = [
     descKey: 'guardrails.labelPolicyDesc',
     access: { anyOrg: ['analytics.read'] },
   },
-  // N02-P08: the detector-pack lifecycle screen (root-only guard mount).
   {
     id: 'guard-packs',
     icon: PackageSearch,

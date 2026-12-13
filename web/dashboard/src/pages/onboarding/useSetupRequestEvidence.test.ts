@@ -1,22 +1,5 @@
-// Focused proof for the CUI-02 setup-request identity control after the
-// lookup-failure fix:
-//
-//  (1) a failed admin history read (503 history_unavailable) answers the
-//      honest `unavailable` state — never the not-found claim — and the
-//      SAME id can be retried through the existing Verify control once the
-//      read is healthy (an unchanged URL param alone would not re-run the
-//      effect);
-//  (2) a successful read with no row is the only path to `invalid`
-//      (verified no-match, no link, no disclosure);
-//  (3) a stale response that resolves after the view moved to another org
-//      can never commit its identity (cancelled run, org binding kept);
-//  (4) the existing healthy path is unchanged (changed id → exactly one
-//      lookup, evidence link).
-//
-// Drives the REAL hook + the REAL SetupRequestEvidence control in real
-// headless Chromium over a stubbed org-scoped admin API (the useHashParam
-// harness pattern). No backend, no stand. A setup or browser-launch
-// failure must fail this suite.
+// A failed history read can be retried with the same ID. It cannot prove absence.
+// Chromium runs the hook and control against a stubbed admin API.
 
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'

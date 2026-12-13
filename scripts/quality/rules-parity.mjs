@@ -1,4 +1,4 @@
-// NEXT-20: run the CLIENT match-expression evaluator (the same module the
+// Run the CLIENT match-expression evaluator (the same module the
 // RulesPage preview uses) against the shared corpus and diff it with the
 // backend-pinned expectations. Divergence = exit 1, never a warning.
 import { execFileSync } from 'node:child_process'

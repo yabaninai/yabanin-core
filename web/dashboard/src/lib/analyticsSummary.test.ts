@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import { summarizeQuery, summarySlug } from './analyticsSummary.ts'
 import { defaultParams, presetRange } from './analyticsQuery.ts'
 
-// AUX-06: the applied-query summary is one string for the result heading,
+// The applied-query summary is one string for the result heading,
 // the chart title and the CSV name. i18n and date formatting are injected so
 // the node test drives the real assembly logic.
 function makeT() {

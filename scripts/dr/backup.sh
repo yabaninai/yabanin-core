@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ENT-05: logical backup of the Yabanin Postgres database.
+# Logical backup of the Yabanin Postgres database.
 # Usage: backup.sh <pg-uri> <output-dir>
 # Produces <output-dir>/yabanin-<ts>.dump (pg_dump custom format) and a
 # checksum file. RPO equals the backup interval; the manifest records the

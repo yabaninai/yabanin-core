@@ -13,19 +13,7 @@ import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import { useAction } from '../components/astra/ActionDialog'
 import { usePermissions } from '../hooks/usePermissions'
 
-// AUX-16: the Model access summary (plan card "who can use which models").
-// One page over EXISTING root-only endpoints: the per-key and per-team model
-// allowlists (GET/POST/DELETE /api/whitelist/…), plus the key and team lists
-// that name the targets. The whitelist routes sit under MustBeRoot today, so
-// mutation controls carry the root hint for a non-root operator (AUX-13) and
-// the server stays the arbiter on every request.
-//
-// Lists request one large page (server cap 100) and sort client-side — the
-// count line reports fetched vs total when an org has more rows. The UI only
-// creates allowed=true grants: the server contract carries an `allowed` flag,
-// but no operator flow for explicit denies exists yet (recorded as remaining
-// work); entries loaded with allowed=false still render with their honest
-// "denied" state and can be removed.
+// The root-only allowlist permits explicit grants. A page can contain fewer rows than the server total.
 
 const LIST_PAGE_SIZE = 100
 

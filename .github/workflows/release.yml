@@ -1,63 +1,8 @@
 name: Release
 
-# A09 (BUILD29-CONTRACT C-6/C-7/C-8/C-9) — build → verify → controlled promote.
-#
-# Pipeline contract (pinned by
-# scripts/release/test_release_scripts.py::ReleaseWorkflowTests):
-#
-#   build   — ALWAYS runs (v* tag push or workflow_dispatch, any branch).
-#             Builds the ONE unified image payload, NEVER publishes
-#             (push: false, no packages: write, no registry login), exports
-#             the payload tar plus a digest file whose CONTENT is the build
-#             digest, and uploads both as run artifacts. The build carries
-#             the unified recipe input (integer SOURCE_DATE_EPOCH = HEAD
-#             commit time, fail-loud validated BEFORE docker runs), so the
-#             payload is a pure function of (source SHA, epoch).
-#   verify  — ALWAYS runs after build. Re-validates the digest file CONTENT
-#             and cross-checks it against the build job's own digest output
-#             (C-6: two transports of one value must agree), loads the payload,
-#             generates the SBOM from the BUILT image, and attaches build
-#             provenance for the built digest to this workflow run
-#             (push-to-registry: false). Cannot publish (no packages: write).
-#   promote — The ONLY publish path. needs: [build, verify]; the `if` below
-#             admits only trusted refs (v* tag push or the release branch),
-#             and every promotion waits on the `release-promotion` GitHub
-#             environment. Reachability (triggers are push-tags + dispatch
-#             ONLY — a plain push to `release` never starts this workflow):
-#             a v* tag push runs the full path; a workflow_dispatch on the
-#             release branch DOES reach this job (still environment-gated);
-#             a workflow_dispatch on any other branch stops after verify.
-#             Publishes THE SAME verified payload bytes (docker load of the
-#             artifact, no rebuild), FAILS unless the published registry
-#             digest equals the verified digest, then signs and attests
-#             exactly that digest.
-#   deploy-helm — Staging Helm deploy after promotion for eligible release tags.
-#             Core v0.1.0-preview.2 is publication only.
-#
-# C-7 honesty: the Dockerfile builds ONE payload; the three GHCR names
-# (…-gateway / …-loggerd / …-admin) are three TAGS of that same payload,
-# published by one build. The names are load-bearing (Helm values reference
-# them) and stay unchanged. The build declares its platform explicitly
-# (linux/amd64 — the only platform this workflow claims; a multi-platform
-# claim is a separate owner decision, BUILD29-CONTRACT Q3).
-#
-# Recipe-input alignment (FIX-19 round 2, imp-fix19 2026-11-05): the build
-# inputs align with the unified Dockerfile recipe (FIX-17 @0894de61,
-# pending promotion) — integer SOURCE_DATE_EPOCH = HEAD commit time is
-# passed via build-args, the same commit-time recipe every other caller
-# already uses (Makefile docker-build-all, scripts/deploy-public-stand.sh,
-# scripts/security/scan_images.sh, scripts/release/release-artifacts.sh).
-# The fail-loud Dockerfile stages make a missing epoch a build failure on
-# the unified recipe; BuildKit ignores undeclared build-args, so carrying
-# the value here is forward-compatible on a pre-promotion tree.
-#
-# C-8: `attestations: write` (and `id-token: write`) are granted ONLY in the
-# jobs that actually attest (verify: run-attached provenance; promote: cosign
-# attest + registry-attached provenance).
-#
-# NOTE: the `release-promotion` environment must have required reviewers
-# configured in repo Settings → Environments; that reviewer gate is repository
-# settings and cannot be expressed in YAML.
+# Build and verify share one linux/amd64 image. Helm uses three names for that same payload.
+# Only promote may publish it, after checking the digest and passing the release-promotion environment.
+# Configure required reviewers in repository settings. A release branch push alone cannot trigger promotion.
 
 on:
   push:
@@ -65,8 +10,6 @@ on:
       - 'v*'
   workflow_dispatch:
 
-# OWNER-DECISION pending (push-triggered promotion for the release branch):
-# see artifacts/internal-delivery-program/wave1-reviews/A09-review-2026-11-01.md, finding 1.
 
 # Actions are pinned to full commit SHAs (C-2 / REPRODUCIBLE-BUILDS:14).
 # Mapping verified 2026-11-01 via `git ls-remote` (peeled ^{} commits for
@@ -159,11 +102,6 @@ jobs:
           # C-7: one declared platform, one payload.
           platforms: linux/amd64
           tags: ${{ env.LOCAL_IMAGE }}
-          # Unified recipe input (FIX-19 round 2): the epoch validated by
-          # the previous step — the value the reproducible Dockerfile
-          # stages consume (fail-loud on missing/non-integer). buildx
-          # provenance records it as a build input, so the attested
-          # provenance names the exact recipe input used.
           build-args: |
             SOURCE_DATE_EPOCH=${{ steps.epoch.outputs.epoch }}
           # provenance: false keeps the payload a single plain manifest, so

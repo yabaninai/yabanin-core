@@ -15,24 +15,8 @@ import {
   packRows, statusView, type GuardPackErrorView, type GuardPackStatusView,
 } from './guardPacksModel.ts'
 
-// N02-P08 (T02/T06): the guard detector-pack lifecycle screen — the free
-// BYO cycle end to end, no paywall vocabulary, no invented telemetry.
-//
-// Chain (each stage is a distinct network call the e2e spec asserts):
-//   edit      the operator authors pack files under the server's pack root
-//             (documented honestly in the empty state — the UI has no pack
-//             upload by design: writing operator files from a browser is a
-//             separate, unapproved surface);
-//   validate  POST /api/guard-packs/validate (dry-run loader, stages nothing);
-//   simulate  POST /api/guard-packs/simulate (detect-only preview);
-//   activate  POST /api/guard-packs/activate (durable CAS);
-//   runtime   GET  /api/guard-packs/status (durable state + load check);
-//   audit     GET  /api/audit-logs page 1, client-filtered to guard_pack
-//             (the endpoint has no resource filter; labeled as first page).
-//
-// Negative states are first-class: 404 unknown pack/version, 409 with the
-// server's LIVE durable state, 409 verification failure, 500 store failure,
-// 503 unwired surface — every one renders the server's own message.
+// Operators author pack files on the server. Validation and simulation never activate them.
+// The audit endpoint lacks a resource filter, so only the first page is searched here.
 
 type MutationOutcome =
   | { kind: 'activated'; activeVersion: string; previousVersion: string }

@@ -116,8 +116,8 @@ export function ClientSetupStep({ org, state, evidence, client, setClient }: {
             ? <span className="text-[color:var(--astra-text-muted)]">{t('welcome.wizardStateTodo')}</span>
             : <span className="text-[color:var(--astra-text-muted)]">{t('welcome.stateChecking')}</span>}
       </p>
-      {/* CUI-02: the shared operator entry control (defined once with
-          the completed view — same input, same validation action). */}
+      {/* Share request validation between
+          the pending and completed views. */}
       {evidence}
       <ClientTabs client={client} setClient={setClient} />
       <CopyBlock
@@ -131,8 +131,8 @@ export function ClientSetupStep({ org, state, evidence, client, setClient }: {
         })}
       />
       <p className="text-xs text-[color:var(--astra-text-muted)]">{t('welcome.baseUrlNote')}</p>
-      {/* CUI-02: without a team budget the first request is rejected 403
-          budget_not_configured — say so up front and deep-link the fix. */}
+      {/* An organization without a team budget gets budget_not_configured
+          on its first request. */}
       <p className="text-xs text-[color:var(--astra-text-muted)]" data-testid="welcome-step-budget-note">
         {t('welcome.budgetNote')}{' '}
         <a href={budgetsLink(org)} className="underline" data-testid="welcome-open-budgets">{t('welcome.openBudgets')}</a>

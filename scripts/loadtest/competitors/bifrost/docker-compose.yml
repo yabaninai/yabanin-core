@@ -1,4 +1,4 @@
-# N18-P01-T02 — Bifrost pinned benchmark launch (validated against this exact digest).
+# Bifrost pinned benchmark launch (validated against this exact digest).
 #
 # Digest pin: maximhq/bifrost v2.4.0 manifest-list digest recorded in
 # ../VERSIONS.md (single source of truth; validate-configs.sh fails on drift).

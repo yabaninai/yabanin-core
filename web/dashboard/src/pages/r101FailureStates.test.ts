@@ -4,20 +4,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-// brought under the smoke (guardrails, feedback, policy-decisions, prompts,
-// mcp-credentials). The card's negative scenario is "a page falls or shows
-// empty data without diagnostics" — these pins hold each screen to the
-// honest-error contract at source level (the JSX pages cannot execute under
-// the node strip-types harness; the API-layer error branches they consume are
-// executed in feedback.test.ts / policyDecisions.test.ts /
-// mcpCredentials.test.ts / prompts.test.ts):
-//
-//   - errors render as an explicit error StateNotice (server text or the
-//     documented loadFailed copy), never as a bare empty table;
-//   - partial/unknown is never success: stale rows are dropped on failure,
-//     a superseded/aborted load is silence (not an error), "empty" requires
-//     a completed load;
-//   - rights-gated screens fail closed while /api/me is pending.
+// A failed read must be distinguishable from a successful empty result.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pageSrc = (name: string): string => readFileSync(join(here, name), 'utf8')

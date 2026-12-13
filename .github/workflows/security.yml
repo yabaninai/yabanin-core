@@ -64,8 +64,7 @@ jobs:
         if: always() && steps.scan.outputs.found == 'true'
         uses: actions/github-script@v9
         env:
-          # Scanner output is DATA: passed through the environment, never
-          # interpolated into the script source (TP-12).
+          # Pass scanner output through the environment to keep it out of the shell source.
           SCAN_OUTPUT: ${{ steps.scan.outputs.output }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -1,11 +1,4 @@
-// CV-02 (one recorded request journey): node:test coverage for the pure
-// journey view model over RequestDetail. The model binds every displayed
-// fact to a stored request_logs column — reconciliation against the stored
-// row is asserted fact-by-fact, absence is modelled explicitly (null is
-// "not recorded", never 0/1), and a pre-upstream termination (budget 429
-// projection: model_used='', literal duration 0) is a distinct stage state
-// with NO fabricated attempt facts. The six fixtures mirror producer shapes
-// documented in docs/visualizers/field-matrix.md.
+// The expected journey comes from recorded values, including explicit nulls and zeros.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildRequestJourney, decisionText, parseStoredDecision } from './requestJourney.ts'

@@ -3,18 +3,8 @@ import { listRequests } from '../../api/requests'
 
 export type SetupRequestEntryState = 'idle' | 'checking' | 'invalid' | 'unavailable'
 
-// CUI-02: verify the setup-request identity for THIS org. The id comes only
-// from the URL (`request` param - the wizard entry control writes it there).
-// listRequests with an exact requestId collapses to that one org-scoped
-// record, so a foreign org, a typo or a not-yet-persisted id yields no row
-// and no link - the identity is revalidated on every org/param change (no
-// cross-tenant carryover, no list-position or timestamp inference).
-//
-// `invalid` is a VERIFIED no-match: it is reached only after a successful
-// org-scoped read found no row. A failed lookup (network, 4xx/5xx) answers
-// `unavailable` — it proves nothing about the id, so it must never render
-// the not-found claim. Re-verifying the SAME id takes `retryCheck`, because
-// an unchanged URL param alone would not re-run the effect.
+// Verify the URL request ID against the current organization on every scope change.
+// A failed history read must allow a retry without changing the URL.
 export function useSetupRequestEvidence(org: string, requestIdParam: string): {
   evidenceRequest: string | null
   requestEntry: string

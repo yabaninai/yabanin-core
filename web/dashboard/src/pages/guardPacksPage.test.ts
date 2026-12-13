@@ -4,19 +4,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
-// N02-P08 (T02/T06): source-level pins for GuardPacksPage.tsx (a .tsx the
-// node harness cannot render) plus the edition-honesty pins:
-//
-//   - the full G0–G6 UI chain is present as distinct, assertable stages
-//     (list → validate → simulate → activate/rollback → runtime status →
-//     journal), each with stable testids the browser spec drives;
-//   - the negative states render the SERVER's own message (404 / 409 with
-//     the live durable state / store failure / unwired);
-//   - the runtime strip names the DURABLE requested version — the page never
-//     claims an applied version or a watcher-failure count it cannot know;
-//   - edition honesty: the free BYO cycle carries NO paywall vocabulary in
-//     any locale (PRODUCT-CONTRACT: no invented gated capability);
-//   - i18n: the guardPacks key set is identical across all eight locales.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const srcDir = join(here, '..')

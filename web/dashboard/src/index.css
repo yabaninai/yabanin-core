@@ -50,7 +50,6 @@
 @tailwind components;
 @tailwind utilities;
 
-/* AVR-06 (F06): base surfaces on the Astra tokens. */
 body {
   @apply antialiased;
   background: var(--astra-paper);
@@ -66,7 +65,7 @@ body {
   min-width: 0;
 }
 
-/* AUX-22: disclosure popover surface (the «Виды ▾» / table-settings menus).
+/* Disclosure popover surface (the «Виды ▾» / table-settings menus).
    Anchored card styling that is position:absolute by definition — plain
    `.card.absolute` would resolve to .card's position:relative (the class
    below is defined after the utilities layer, same specificity), so the
@@ -111,7 +110,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .stat-sub { color: var(--astra-text-muted); }
 .stat-value { overflow-wrap: anywhere; }
 
-/* IMP-07 (D-06/D-07): long tokens — pricing provenance URLs, sha256, model
+/* Long tokens — pricing provenance URLs, sha256, model
    ids — must wrap instead of widening the document. Tailwind v3 has no
    overflow-wrap utility, so the class the components already use is defined
    here once; without it the class name silently does nothing. */
@@ -352,7 +351,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
   }
 }
 
-/* Routing topology canvas (CV-01): selection highlights ease over 140ms.
+/* Routing topology canvas: selection highlights ease over 140ms.
    Purely presentational — opacity/stroke only, no movement, no entry animation. */
 .routing-topo .topo-edge,
 .routing-topo .topo-node {

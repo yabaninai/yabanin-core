@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# browser.sh — NEXT-06 trusted browser gate runner.
-#
-# Dependencies and browser runtime must be installed separately. This required
-# gate fails closed when they are absent.
+# Install dependencies and the browser separately. Both are required.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 

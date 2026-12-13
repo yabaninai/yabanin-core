@@ -86,8 +86,6 @@ export function Pagination({ page, pageSize, total, totalPages, loading, onChang
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1
   const to = Math.min(total, page * pageSize)
 
-  // AVR-07 (F09): 44px target floor + Astra tokens (this legacy pagination
-  // served the request explorer's Prev/Next at 26px).
   const btnCls = 'btn-secondary px-3 text-xs disabled:opacity-40'
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[color:var(--astra-rule)] px-3 py-2 text-xs text-[color:var(--astra-text-muted)]">

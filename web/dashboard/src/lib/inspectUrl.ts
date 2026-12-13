@@ -1,4 +1,4 @@
-// AUX-17 (EntityDrawer): the inspect deep-link — `?inspect=<id>` in the
+// The inspect deep-link — `?inspect=<id>` in the
 // page-hash query. Pure parse/serialize so node:test can cover it without a
 // DOM, mirroring lib/tableUrl.ts. The dashboard routes via the hash
 // (#page?params): the inspect param rides next to the scope params (org,

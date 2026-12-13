@@ -57,7 +57,7 @@ strategy:
     maxUnavailable: 0
     maxSurge: 1
 
-# N11-P02-T03: readiness must hold this long before a rollout proceeds to the
+# Readiness must hold this long before a rollout proceeds to the
 # next pod; with maxUnavailable: 0 this keeps an upgrade zero-downtime instead
 # of racing an unready pod into the Service endpoints.
 minReadySeconds: 5

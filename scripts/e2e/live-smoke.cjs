@@ -1,10 +1,4 @@
-// IMP-09 — live smoke crawl of every navigation screen against a REAL stand.
-//
-// Generalization of artifacts/ux-audit-2026-10-02/crawl.cjs: the same page
-// set and checks as the stub-mode gate (e2e/astra/imp09-smoke.spec.ts), but
-// against a running deployment. Read-only browsing — the only write is the
-// login POST. Not part of any gate: a manual acceptance utility.
-//
+// Live navigation checks. Only the login POST writes to the deployment.
 // Usage:
 //   node scripts/e2e/live-smoke.cjs --base http://127.0.0.1:13000 \
 //        [--pages overview,keys,...] [--viewports 1440,1024,390] \
@@ -38,10 +32,7 @@ try {
   process.exit(2)
 }
 
-// Canonical navigation pages — mirrors App.tsx NAV_SECTIONS (keep in sync).
-// R101-02: synced with the stub-mode crawl after the 26→30 gap fix (+ the
-// guardrails summary, D-R101-1) — the same five ids e2e/astra/
-// imp09-smoke.spec.ts DASH_PAGES gained.
+// Keep the navigation list in sync with NAV_SECTIONS in App.tsx.
 const CANONICAL_PAGES = [
   'overview', 'cost', 'credits',
   'requests-explorer', 'analytics', 'dashboards', 'tasks', 'tool-calls', 'lineage', 'compare',

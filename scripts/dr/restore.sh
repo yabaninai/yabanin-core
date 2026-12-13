@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ENT-05: restore a backup produced by backup.sh into a CLEAN database.
+# Restore a backup produced by backup.sh into a CLEAN database.
 # Usage: restore.sh <pg-uri-to-empty-db> <dump-file>
 # The target database must exist and be empty; the script refuses to run
 # against a database that already has Yabanin tables (fail-closed).

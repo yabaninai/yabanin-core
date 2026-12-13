@@ -1,5 +1,3 @@
-// AUX-09: node:test coverage for the drill-down link builder (the hash every
-// drilling screen hands to the request explorer).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { drillClause, explorerLink } from './explorerLink.ts'

@@ -36,9 +36,8 @@ RUN find /usr/share/nginx/html -type d -exec chmod 0755 {} + \
 # temp trees writable by the unprivileged runtime user (nobody:nogroup).
 RUN mkdir -p /tmp/nginx/client /tmp/nginx/proxy /tmp/nginx/fastcgi     /tmp/nginx/uwsgi /tmp/nginx/scgi     && chown -R nobody:nogroup /tmp/nginx
 # Unprivileged listener (nginx.conf listens on 8080; USER nobody cannot
-# bind privileged ports — NEXT-16/TP-09).
+# bind privileged ports).
 EXPOSE 8080
 CMD ["nginx", "-g", "daemon off;"]
 
-# NEXT-16: run as non-root
 USER nobody

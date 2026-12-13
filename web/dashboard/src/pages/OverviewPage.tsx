@@ -38,7 +38,7 @@ import {
 // Summary first; attention and investigation next; spend and consumers
 // share a row on wide screens. Personal panels and setup follow the overview.
 
-// AVR-02 (F02): pricing coverage semantics (savings.go documents that
+// Pricing coverage semantics (savings.go documents that
 // decision lives in lib/pricingCoverage —
 //  - all-unpriced (share = 1) and UNMEASURED (share = null/absent, or a
 //    missing coverage_status) resolve to unknown — a $0 must never be shown
@@ -68,7 +68,7 @@ function pricingCoverage(pricing: PricingMetadata | undefined, t: (k: string, o?
   return { state: d.state, note: pricingCoverageCopy(d, t, 'overview'), unpricedModels: models }
 }
 
-// AUX-08: the applied-scope captions fold the 24h preset (a 1-day window) to
+// The applied-scope captions fold the 24h preset (a 1-day window) to
 // its preset label — "last 1 days" would be broken copy. Scope lines name the
 // ORGANIZATION (v2 checklist #1), never a raw UUID; the provider dimension
 // was dropped with the page-local ScopeBar (the shell carries org · period).
@@ -251,10 +251,10 @@ export function OverviewPage() {
   const gs = useGlobalScope()
   const shell = useShellScope()
   const days = windowDays(gs.period, gs.from, gs.to)
-  // AF-17: the scoped read lifecycle (generation/abort/applied guards) plus
+  // The scoped read lifecycle (generation/abort/applied guards) plus
   // the AUX-23 freshness semantics (asOf clock, honest refresh-stale marker,
   // keep-data refreshes) live in useScopedQuery via the domain hook.
-  // AVR-01 (F01): appliedOrg/loadedDays are frozen at load time — captions
+  // appliedOrg/loadedDays are frozen at load time — captions
   // must describe the applied scope, not the live topbar value.
   const {
     data, appliedOrg, loadedDays, loading, refreshStale,
@@ -264,7 +264,7 @@ export function OverviewPage() {
   const [autoRefreshMs, setAutoRefreshMs] = useAutoRefreshInterval()
   const tabHidden = useDocumentHidden()
 
-  // AUX-23: auto-refresh — the operator's interval (localStorage); paused
+  // auto-refresh — the operator's interval (localStorage); paused
   // while the tab is hidden; ticks landing on an in-flight load are skipped
   // inside the hook (no parallel requests).
   useAutoRefresh({
@@ -282,7 +282,7 @@ export function OverviewPage() {
     id === '' ? '' : (shell.options.find(o => o.id === id)?.name ?? id)
   const appliedOrgName = orgDisplayName(appliedOrg)
 
-  // AUX-09: the drill links carry the APPLIED scope (the org + window the
+  // The drill links carry the APPLIED scope (the org + window the
   // shown numbers were computed over), never the live topbar value.
   const drillOrg = appliedOrg
   const drillWindow = { from: gs.from, to: gs.to }
@@ -336,16 +336,12 @@ export function OverviewPage() {
 
       {data && (state === 'ready' || state === 'stale') && (
         <>
-          {/* KPI strip. AVR-02 (F02): cost/savings respect pricing coverage —
-              unknown is never rendered as $0.0000 (see pricingCoverage). */}
+          {/* Missing price coverage must stay
+              distinguishable from zero cost. */}
           {(() => {
             const pc = pricingCoverage(data.pricing, t)
             const allUnpriced = pc.state === 'unknown'
-            // label inside the disclosure. Absent metadata renders nothing.
-            // CORE-REF-04: the collapsed node prefers the structured catalog
-            // citation when the payload carries it, rendering
-            // `catalog:<version> digest:<prefix>`; legacy labels collapse to
-            // their 7-char ref via the parser.
+            // Prefer the structured catalog version and digest. Older citations use a seven-character reference.
             const prov = data.pricing?.pricing_as_of
               ? parsePricingProvenance(data.pricing.pricing_as_of)
               : null

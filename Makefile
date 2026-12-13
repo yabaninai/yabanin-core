@@ -256,17 +256,13 @@ _quality-static:
 	$(MAKE) lint
 	bash scripts/lint_helm.sh
 
-# Changed-Go complexity gate (QG-C01): differential analyzer over the task
-# base (QUALITY_BASE, default HEAD) with review receipts via
-# GO_COMPLEXITY_RECEIPT; policy: scripts/quality/complexity/go/README.md.
+# Compare Go bodies against QUALITY_BASE. See scripts/quality/complexity/go/README.md for review receipts.
 _quality-go-complexity:
 	python3 scripts/quality/complexity/go/go_complexity.py \
 		--base "$${QUALITY_BASE:-HEAD}" --report - \
 		$${GO_COMPLEXITY_RECEIPT:+--receipt "$$GO_COMPLEXITY_RECEIPT"}
 
-# Changed-TS/JS complexity gate (QG-C02): differential analyzer over the task
-# base (QUALITY_BASE, default HEAD) with review receipts via
-# TS_COMPLEXITY_RECEIPT; policy: scripts/quality/complexity/ts/README.md.
+# Compare TS/JS bodies against QUALITY_BASE. See scripts/quality/complexity/ts/README.md for review receipts.
 _quality-ts-complexity:
 	node scripts/quality/complexity/ts/analyze.mjs \
 		--base "$${QUALITY_BASE:-HEAD}" \
@@ -342,40 +338,13 @@ _quality-design:
 _quality-browser:
 	bash scripts/quality/browser.sh
 
-# CV-02 journey browser acceptance: the registered preflight for the
-# MANDATORY acceptance command — builds/verifies the
-# dashboard artifact first (same fingerprint contract as the browser gate),
-# then runs the Go stand, which itself FAILS on a missing/stale artifact and
-# enforces the frozen journey case registry (9 desktop cases; no skips, no
-# missing cases, no unknown IDs; the two archived 390px mobile cases are
-# excluded by the registered desktop config and must never execute here;
-# receipt at <artifacts>/stand-summary.json). The
-# mandatory command alone (e.g. from CI or another harness):
-#   go test -tags integration -run TestCV02RequestJourneyBrowserAcceptance \
-#     ./services/admin/handlers/ -count=1 -timeout 15m
-# Selected by the quality changed-run for changes under
-# web/dashboard/e2e-journey/**, web/dashboard/playwright.journey.config.ts and
-# services/admin/handlers/cv02* (see scripts/quality/quality.py classify).
+# The journey stand checks the artifact fingerprint and rejects stale dashboard builds.
 _quality-journey:
 	bash scripts/quality/browser-build.sh dashboard
 	go test -tags integration -run TestCV02RequestJourneyBrowserAcceptance ./services/admin/handlers/ -count=1 -timeout 15m
 
-# CV-03 org-presentation browser acceptance: registered preflight for the
-# MANDATORY acceptance command — same artifact-fingerprint contract as the
-# journey gate (build/verify first; the stand FAILS on missing/stale
-# artifacts and enforces the frozen case registry: AC-OP-MEMBER,
-# AC-OP-SHARE, AC-OP-READER; no skips, no missing, no unknown; receipt at
-# <artifacts>/stand-summary.json). The mandatory command alone:
-#   go test -tags integration -run TestCV03OrgPresentationBrowserAcceptance \
-#     ./services/admin/handlers/ -count=1 -timeout 20m
-# Selected by the quality changed-run for changes under
-# web/dashboard/e2e-orgpresentation/**, web/dashboard/playwright.orgpresentation.config.ts
-# and services/admin/handlers/cv03* (see scripts/quality/quality.py classify).
-# The wrapper (scripts/quality/orgpresentation_gate.sh) enforces the exact
-# named PASS/no-skip and a fresh ACCEPTANCE-mode receipt with clean global
-# stats/errors — a renamed, skipped or control-mode run can never exit
-# zero through this gate. Its offline negative checks run with every gate
-# invocation (and standalone via `orgpresentation_gate.sh selftest`).
+# Require a fresh acceptance receipt and all three named cases. A successful
+# go test exit alone can mean the test was absent or skipped.
 _quality-orgpresentation:
 	bash scripts/quality/orgpresentation_gate.sh
 

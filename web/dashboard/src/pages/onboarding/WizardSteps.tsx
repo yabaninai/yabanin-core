@@ -182,11 +182,7 @@ function glyphFor(ok: boolean, failed: boolean): { glyph: string; color: string 
   }
 }
 
-// One apply-list row. AUDIT-P1-05: an explicit mutation outcome is the
-// only evidence that can render this session's write applied. The
-// removed indirect ok/failed OR-override let a residency match promote
-// a failed pack PUT to ✓; the row recovers only through retry, and live
-// signals answer only before any outcome exists.
+// Only an explicit mutation result can confirm changes made in this session.
 function WizardApplyItem({ item, outcome, live, onRetry, retryDisabled }: {
   item: WizardPlanItem
   outcome: WizardApplyOutcome | undefined

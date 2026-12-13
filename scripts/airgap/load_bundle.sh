@@ -134,7 +134,7 @@ MEMBERS="$WORKDIR/bundle-members.txt"
 trap 'rm -rf "$EXTRACT" "$MEMBERS"' EXIT
 
 echo "=== Validating archive members ==="
-# AUDIT-P1-01: validate every member path BEFORE extraction — an archive
+# Validate every member path BEFORE extraction — an archive
 # with absolute paths or '..' path components must not be extracted at all
 # (belt behind the post-extraction checks; tar itself would contain the
 # escape to the extraction target's parent).
@@ -162,12 +162,7 @@ tar -xzf "$BUNDLE" --no-same-owner --no-same-permissions -C "$EXTRACT"
 
 EXTRACT_CANON="$(cd "$EXTRACT" && pwd -P)"
 
-# AUDIT-P1-01: every bundle entry must be a verifiable REGULAR file. The old
-# inventory used find -type f (symlinks and special entries invisible) while
-# image loading globbed images/*.tar and FOLLOWED symlinks — a symlink named
-# *.tar added to the archive after signing reached docker load with this
-# script exiting 0. Non-regular entries are refused outright, before any
-# manifest or signature logic.
+# Only regular files can be verified. A symlink matching the image glob could bypass a file-only inventory.
 echo "=== Scanning for non-regular entries ==="
 nonregular="$(cd "$EXTRACT" && find . -mindepth 1 ! -type d ! -type f -print | LC_ALL=C sort)"
 if [ -n "$nonregular" ]; then
@@ -185,12 +180,7 @@ INFO="$EXTRACT/bundle-info.txt"
 # --- trust root: explicit, existing, OUTSIDE the unverified bundle (C-11) ----
 if [ -n "$PUBKEY" ]; then
 	[ -f "$PUBKEY" ] || fail "--pubkey file not found: $PUBKEY"
-	# pwd -P canonicalizes through symlinks: the containment decision must
-	# compare PHYSICAL paths on both sides, or a --pubkey whose logical path
-	# differs from its canonical one could dodge the check when WORKDIR is
-	# itself reached through a symlink (review F4; C-11 enforcement point).
-	# EXTRACT_CANON is computed right after extraction (shared with the
-	# retain containment and the image-entry resolution below).
+	# Resolve both paths physically so a symlinked work directory cannot hide an in-bundle public key.
 	PUBKEY_DIR="$(cd "$(dirname "$PUBKEY")" && pwd -P)"
 	PUBKEY_REAL="$PUBKEY_DIR/$(basename "$PUBKEY")"
 	case "$PUBKEY_REAL" in
@@ -281,7 +271,7 @@ else
 fi
 
 # --- canonical manifest: strict parse + structural path validation -----------
-# AUDIT-P1-01: the manifest is the single source of truth for everything the
+# The manifest is the single source of truth for everything the
 # loader consumes. The parse is strict — EVERY line must be exactly
 #   <64 hex chars><space><space>./<path>
 # The old parse silently DROPPED non-conforming lines while sha256sum -c
@@ -320,7 +310,7 @@ done < <(sed -n 's/^[0-9a-fA-F]\{64\}  \(\.\/.*\)$/\1/p' "$MANIFEST")
 # --- inventory completeness: the manifest must cover EVERY actual file -------
 # sha256sum -c proves listed files match; this proves nothing outside the
 # (signed) manifest was smuggled into the bundle — in BOTH directions.
-# AUDIT-P1-01: sidecar exemptions are exact, ROOT-level paths only. The old
+# Sidecar exemptions are exact, ROOT-level paths only. The old
 # `find ! -name manifest.sha256` excluded those BASENAMES in every
 # subdirectory: a file named manifest.sha256 planted in install/ was
 # invisible to the inventory.
@@ -406,7 +396,7 @@ if [ -n "$RETAIN" ]; then
 fi
 
 echo "=== Loading + pushing images to $REGISTRY ==="
-# AUDIT-P1-01: the consume set is EXACTLY the verified manifest's image
+# The consume set is EXACTLY the verified manifest's image
 # entries — any depth under ./images/, resolved inside the canonical extract.
 # The old `for tar_img in "$EXTRACT"/images/*.tar` glob was a DIFFERENT file
 # set than the verified inventory and followed post-sign symlinks into

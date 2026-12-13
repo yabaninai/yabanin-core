@@ -1,4 +1,4 @@
-// AUX-18 — the "requires attention" signal detectors (Overview inbox).
+// The "requires attention" signal detectors (Overview inbox).
 //
 // Pure client-side rules over data that already exists behind existing client
 // methods (no new endpoints): the analytics compare query (error rate, p95,
@@ -41,7 +41,7 @@ export interface Signal {
   messageKey: string
   /** Preformatted interpolation params (registry-formatted, never raw). */
   params: Record<string, string | number>
-  /** Registry metric behind the headline number, when one exists (AUX-10). */
+  /** Registry metric behind the headline number, when one exists. */
   metricId?: string
   /** Raw measured value (registry formatting happens at render; null = unknown). */
   metricValue?: number | null
@@ -98,7 +98,7 @@ export interface SignalFormatters {
   count: (value: number) => string
 }
 
-/** Registry-backed formatters (AUX-10): money/percent/ms/count, locale-aware. */
+/** Registry-backed formatters: money/percent/ms/count, locale-aware. */
 export function registryFormatters(opts: MetricFormatOptions = {}): SignalFormatters {
   const orRaw = (id: string, v: number): string => formatMetricValue(id, v, opts) ?? String(v)
   return {
@@ -124,7 +124,7 @@ export const P95_NOISE_FLOOR_MS = 200
 export const CACHE_DROP = 0.1
 /** A previous hit rate below this is negligible cache usage — no signal. */
 export const CACHE_BASE_FLOOR = 0.2
-/** Credit balance under $5 warns (CreditsPage thresholds, AUX-00). */
+/** Credit balance under $5 warns (CreditsPage thresholds). */
 export const CREDITS_LOW_CENTS = 500
 /** Credit balance at or below −$1 is critical (insufficient-credits grace). */
 export const CREDITS_CRITICAL_CENTS = -100

@@ -1,30 +1,5 @@
-// CV-01 (V01 rendering child): the configuration-topology visualizer.
-//
-// Honesty contract (yabanin-contracts, engineering.md "no fake success"):
-//  * ONE input: the /api/routing/map payload, through the pure models in
-//    lib/routingGraph.ts (phantoms, warning attachment, chain ownership) and
-//    lib/routingTopology.ts (provider lane, selected path, band layout).
-//    Chains render in the gateway's own attempt order; missing targets render
-//    as dashed phantoms; warnings are the server's codes — this view never
-//    re-derives a verdict.
-//  * Provider nodes are the only structural addition: one node per distinct
-//    models[].provider, one uniform config edge per registry model. A missing
-//    phantom has no registry row, so it never gets a provider edge — no
-//    invented provider.
-//  * Edges are configuration facts: one uniform width for every edge; the
-//    kind is encoded by dash pattern and color, never by traffic-like
-//    emphasis. Selecting a node highlights the configuration path through it
-//    in the olive selection color and dims everything off that path; it does
-//    not widen anything (width would read as volume, and this view has none).
-//  * The mode selector keeps the three routing-viz modes unmixed: only
-//    "possible routes" exists today; "recorded paths" and "simulation" are
-//    disabled WITH a visible reason — never silently merged into the
-//    configuration view, and the map never pretends to be recorded traffic.
-//  * The tables in RoutingMapPage stay the table alternative carrying the
-//    same payload; the graph is additive, not a replacement.
-//  * Plain SVG, astra tokens only, no chart library, no animation beyond the
-//    140ms opacity/stroke transition on selection (none under
-//    prefers-reduced-motion).
+// Edges describe configuration, never live traffic. Preserve gateway attempt order,
+// render missing targets as phantoms and display the server's warnings unchanged.
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RoutingMap } from '../../api/routing'

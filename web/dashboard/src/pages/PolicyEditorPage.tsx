@@ -16,37 +16,9 @@ import {
   newestVersion, type PolicyBaseline,
 } from '../lib/policyEditor'
 
-// validation is SERVER-SIDE and runs BEFORE every mutation (owner decision
-// 2026-11-04 (a), STRICT EVERYWHERE FAIL-CLOSED): the editor calls
-// POST /policies/validate — the same pkg/pipeline.ParsePolicy the save and
-// the gateway compile run — and only an UNREJECTABLE document reaches
-// create/update; the editor surfaces the verbatim 400 text at the block and
-// stores nothing on error. The page also shows the org's drift report
-// (owner decision 2026-11-04 (b): the dashboard shows drift, managed /
-// drift — edited past git after a reconcile / unmanaged), refreshed after
-// every mutation so a UI-authored edit flips its policy to drift
-// immediately. Version history with a client-side diff view, and
-// activate/rollback through PUT active_version (the only mutation verb the
-// API has).
-//
-// Stale-edit guard (negative scenario «stale edit»), two layers with the
-// server as the arbiter:
-//  - client fast-path (lib/policyEditor.ts): before every PUT the editor
-//    re-reads the detail and blocks when the baseline moved — a moved
-//    latest version blocks a draft save, a moved active version blocks an
-//    activate/rollback;
-//    `version` = the loaded current_version; a stale token makes the server
-//    apply NOTHING and answer 409 {error, current} — the editor flips to
-//    the stale notice with the refresh-and-rebase action, never a silent
-//    overwrite. The token is the pipeline's current_version: a concurrent
-//    ACTIVATION is the lost-update the guard exists to catch; concurrent
-//    draft appends stay allowed (versions are immutable append-only rows
-//    and the editor re-reads after every save).
-//
-// Preview before activate (criterion «пользователь понимает эффект до
-// сохранения»): the diff summary of the editing buffer against the ACTIVE
-// version plus the pointer to the decisions log filtered by this policy —
-// the runtime keeps evaluating @v(active) until activate flips it.
+// The server validates drafts before storage. Compare against the latest version for edits
+// and the active version for activation or rollback. A concurrent write can still return 409.
+// The gateway keeps evaluating the active version until activation succeeds.
 
 type DetailState = 'loading' | 'ready' | 'error'
 
@@ -146,7 +118,6 @@ export function PolicyEditorPage() {
     void loadDetail(policyId)
   }, [org, policyId, loadDetail])
 
-  // ----- drift (org-wide; refreshed after mutations, owner decision (b)) -----
   const loadDrift = useCallback(async () => {
     if (!org) return
     try {
@@ -208,10 +179,7 @@ export function PolicyEditorPage() {
     setValidationError('')
     setSavedVersion(null)
     void (async () => {
-      // STRICT VALIDATE FIRST (owner decision 2026-11-04 (a)): the same
-      // parser the store path runs; an unparseable draft never reaches the
-      // store, and a validation transport failure also blocks the save
-      // (fail-closed — "could not validate" is not "valid").
+      // Validation transport errors must also block the save.
       try {
         await validatePolicyDoc(org, yamlText)
       } catch (err) {
@@ -300,9 +268,6 @@ export function PolicyEditorPage() {
     setCreating(true)
     setCreateError('')
     void (async () => {
-      // STRICT VALIDATE FIRST (owner decision 2026-11-04 (a)): an
-      // unparseable draft is rejected before the create call — nothing
-      // stores; the verbatim server text lands at the form.
       try {
         await validatePolicyDoc(org, newYaml)
       } catch (err) {
@@ -428,10 +393,8 @@ export function PolicyEditorPage() {
             </button>
           </section>
 
-          {/* Drift report (owner decision 2026-11-04 (b)): the dashboard
-              SHOWS drift — managed / drift / unmanaged per policy, with the
-              org drift count; refreshed after every mutation so a UI edit
-              past git flips the row immediately. */}
+          {/* Refresh drift after mutations so local edits
+              to managed policies are visible immediately. */}
           <section className="card flex flex-col gap-2 p-4" data-testid="policy-editor-drift">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('policyEditor.driftTitle')}</h2>
@@ -563,9 +526,8 @@ export function PolicyEditorPage() {
             >
               {t('policyEditor.previewDecisions')}
             </a>
-            {/* CORE-TRACE-03: the other half of the same log — the
-              per-request roll-up. `view=requests` lands the decision log on
-              its requests view filtered to this pipeline. */}
+            {/* The request rollup deep-links
+                to the same decision log. */}
             <a
               href={`#policy-decisions?org=${encodeURIComponent(org)}&policy=${encodeURIComponent(policyId)}&view=requests`}
               className="text-sm underline w-fit"

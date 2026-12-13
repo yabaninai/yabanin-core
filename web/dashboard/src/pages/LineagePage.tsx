@@ -69,10 +69,10 @@ export function LineagePage() {
   const [listLoading, setListLoading] = useState(false)
   const [listError, setListError] = useState('')
   const [listLoaded, setListLoaded] = useState(false)
-  // AUX-01: sort + page live in the URL (#lineage?lineage__sort=…:…) — a
+  // Sort + page live in the URL (#lineage?lineage__sort=…:…) — a
   // sorted view is a shareable link and survives reload.
   const { page, setPage, sort, setSort } = useTableUrlState('lineage')
-  // AUX-22: per-table personalization (hidden columns + density) and the
+  // per-table personalization (hidden columns + density) and the
   // local saved-views registry, both keyed by the table id in localStorage.
   const prefs = useTablePrefs('lineage')
   const [views, setViews] = useState<SavedViewRecord[]>(() => listSavedViews('lineage'))
@@ -93,7 +93,7 @@ export function LineagePage() {
   const [lookupError, setLookupError] = useState('')
   const lookupGen = useRef(0)
 
-  // UX-03: auto-load the records list when a non-empty org is entered (300ms
+  // auto-load the records list when a non-empty org is entered (300ms
   // debounce so typing the UUID doesn't fire a request per keystroke).
   useEffect(() => {
     if (!orgInput.trim()) return
@@ -193,7 +193,7 @@ export function LineagePage() {
     },
   ]
 
-  // AUX-22: saved views over the page's URL state. A view snapshot is the
+  // Saved views over the page's URL state. A view snapshot is the
   // hash query at save time; applying restores the keys the page understands
   // (org, point-lookup prefill, table sort/page) through the same setters the
   // controls use — a missing key leaves that part of the state alone.
@@ -233,7 +233,7 @@ export function LineagePage() {
       {/* Org-scoped list (GET /api/organizations/{id}/lineage — root-only). */}
       <section className="flex flex-col gap-3" aria-labelledby="lineage-list-title">
         <h2 id="lineage-list-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('lineage.orgRecords')}</h2>
-        {/* UX-03: the org records list auto-loads after a 300ms debounce on the
+        {/* The org records list auto-loads after a 300ms debounce on the
             org input (the single-record lookup below stays an explicit form —
             a lookup is a deliberate query, not a scope). */}
         <form
@@ -242,9 +242,8 @@ export function LineagePage() {
         >
           <label className="flex flex-1 flex-col gap-1 text-sm">
             <span className="text-[color:var(--astra-text-muted)]">{t('lineage.organizationId')}</span>
-            {/* UI-VF-1: shared OrgSelect picker (dropdown + manual escape
-                hatch) instead of a hand-copied UUID; autoSelect pre-commits
-                the last-used or first org so the list loads on arrival. */}
+            {/* Preselecting the last organization or the first
+                available one triggers the initial read. */}
             <OrgSelect
               value={orgInput}
               onChange={v => { setOrgInput(v); setListLoaded(false) }}
@@ -263,7 +262,7 @@ export function LineagePage() {
         )}
         {rows.length > 0 && (
           <>
-            {/* AUX-22: saved views + table personalization for this table. */}
+            {/* Table preferences stay scoped to this table. */}
             <div className="flex flex-wrap items-center justify-end gap-2">
               <SavedViewsMenu
                 menuId="lineage-views-menu"

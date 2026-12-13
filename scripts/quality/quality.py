@@ -61,24 +61,11 @@ RELEASE_PLAN_DIR = "__private_release_plan__/"  # internal plans archive (not pa
 # Markdown (self+plan+docs), and unknown/executable files keep the full fallback.
 RELEASE_PLAN_DATA = {RELEASE_PLAN_DIR + "PLAN-DATA.md"}
 
-# NEXT-14 resource classes. HEAVY = Go toolchain gates that saturate cores
-# and share build/lint caches — they never overlap regardless of --jobs.
-# LIGHT = everything else (npm projects, docs, sdk leaves, secrets) — these
-# fill up to --jobs concurrent lanes.
-# NEXT-14a: DOCKER = gates sharing the Docker daemon (testcontainers DB/Redis
-# suites, image builds, disposable PG drills). Docker Desktop runs the daemon
-# in a CPU-limited VM; overlapping them starves time-sensitive tests into
-# flakes (observed 2026-10-06: slowlog/timing failures under jobs=4). They
+# Go checks share build and lint caches. Docker checks also contend for the daemon.
 HEAVY_GATES = {"self", "self-selector", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards", "int-modules", "nested-go", "deps", "history-secrets", "commit-secrets", "go-complexity", "journey", "orgpresentation"}
 LIGHT_GATES = LEAVES - HEAVY_GATES
 DOCKER_GATES = {"critical-go", "tests", "int-modules", "integration", "package", "dr", "image-scan", "journey", "orgpresentation"}
-# NEXT-14b: ordering constraints for the parallel scheduler. The browser gate
-# serves the production builds produced by dashboard/site; those builds wipe
-# their output directories mid-run (Makefile re-stamps the fingerprint after
-# the build), so a concurrently served build yields false element-not-found
-# failures (observed 2026-10-13 under jobs=3). In serial reference mode the
-# gate order already guarantees this; the map only constrains jobs>1.
-# The journey gate serves the same dashboard artifact: same constraint.
+# Browser tests serve the production builds. Wait for both producers to finish replacing their output.
 GATE_ORDER = {"browser": ("dashboard", "site"), "journey": ("dashboard",), "orgpresentation": ("dashboard",)}
 SELF_TESTS_DIR = "scripts/quality/tests"
 # The conservative critical-scope suite drives Go-toolchain fixtures and is
@@ -218,14 +205,7 @@ def classify_product_paths(paths):
         # the file still reaches its directory gates below).
         if Path(path).name in ("package.json", "package-lock.json"):
             add(["licenses"], path)
-        # CV-02 request-journey acceptance scope: the browser acceptance
-        # certifies the recorded-journey feature end to end, so it runs not
-        # only for its harness (suite, Playwright config, Go stand) but for
-        # the product sources it exercises: the journey rendering library,
-        # the explorer page, the requests API client, the request
-        # list/detail endpoints and their read model. Bounded: the shared
-        # API transport and unrelated read models stay out. Non-consuming:
-        # Go and dashboard files still receive the cumulative gates below.
+        # Include dashboard and server sources so changes to recorded journeys also run browser acceptance.
         if (path.startswith(("web/dashboard/e2e-journey/",
                              "services/admin/handlers/cv02"))
                 or path in (
@@ -238,12 +218,7 @@ def classify_product_paths(paths):
                     "pkg/adminstore/request_detail.go",
                 )):
             add(["journey"], path)
-        # CV-03 org-presentation acceptance scope: the browser acceptance
-        # certifies org presentation end to end, so it runs for its harness
-        # (suite, Playwright config, Go stand) AND the bounded product
-        # sources it exercises: the presentation hook and its formatters,
-        # the org picker/scope bar, the two pages under test and the /api/me
-        # presentation fields. Bounded and non-consuming as for journey.
+        # Include the implementation as well as the harness in the organization presentation checks.
         if (path.startswith(("web/dashboard/e2e-orgpresentation/",
                              "services/admin/handlers/cv03"))
                 or path in (
@@ -266,7 +241,7 @@ def classify_product_paths(paths):
         elif path.endswith(".go") or Path(path).name in ("go.mod", "go.sum") or path.startswith("migrations/"):
             gates = ["static", "security", "tests", "routing", "guards"]
             if path.endswith(".go"):
-                # QG-C01: changed function bodies must pass the complexity
+                # Changed function bodies must pass the complexity
                 # differential gate (manifests/go.sum carry no function bodies).
                 gates.insert(0, "go-complexity")
             if Path(path).name in ("go.mod", "go.sum"):
@@ -287,7 +262,7 @@ def classify_product_paths(paths):
             # Mirrors scripts/quality/complexity/ts/collect.mjs measured
             # extensions; manifests carry no function bodies.
             if path.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):
-                # QG-C02: changed TS/JS function bodies must pass the
+                # Changed TS/JS function bodies must pass the
                 # complexity differential gate.
                 gates.insert(0, "ts-complexity")
             add(gates, path)
@@ -737,7 +712,7 @@ def test_summary(log):
 
 
 # ---------------------------------------------------------------------------
-# NEXT-07: skip registry + coverage ratchet
+# Skip registry + coverage ratchet
 # ---------------------------------------------------------------------------
 
 def parse_skips(path):
@@ -930,10 +905,7 @@ def verify_evidence(root, manifest, required, critical_base=None):
     links = []
     for path, report in chain:
         version = report.get("schema_version")
-        # NEXT-10 backward compatibility: v1 manifests (pre-registry) verify
-        # under the unchanged rules forever; v2 additionally re-derives the
-        # registry hash. A v2 manifest whose registry changed since the run
-        # is stale — exactly the tamper case the card demands to catch.
+        # Version 1 predates the registry. Version 2 must match the current registry digest.
         if version not in (1, 2) or not report.get("gates"):
             return False
         if version == 2:
@@ -1060,11 +1032,7 @@ def verify_evidence(root, manifest, required, critical_base=None):
             effective.setdefault(name, (index, gate))
     for name, (index, gate) in effective.items():
         status, code = gate.get("status"), gate.get("exit_code")
-        # A gate is either passed, or an explicit skip (exit 77 with a
-        # recorded reason). Anything else is a failure. NEXT-07 adds the
-        # registry that restricts which skips are legitimate; here we require
-        # the skip to be explicit and self-describing so it can never
-        # masquerade as a pass.
+        # Only an explicit exit 77 with a recorded reason can represent a skip.
         if status == "passed":
             # A recorded override flag under a plain passed status is the
             # normalization this status contract exists to prevent.
@@ -1182,9 +1150,7 @@ def new_run_directory(root):
 
 
 def evidence_block(root):
-    # NEXT-10 evidence v2: record the protected command registry the run's
-    # tooling consulted, so any post-run registry modification invalidates
-    # the evidence (tamper-evidence, not crypto signing by design).
+    # Bind the manifest to the command registry in use during the run.
     reg_path = root / "scripts/quality/commands.json"
     if reg_path.exists():
         return {"version": 2, "command_registry": {
@@ -1338,14 +1304,10 @@ def finalize(root, report, before, interrupted):
     report["finished_at"] = timestamp()
     report["source_after"] = snapshot(root)
     unchanged = before == report["source_after"]
-    # An explicit skip (exit 77, recorded reason) is neither a pass nor a
-    # failure: it is a declared, visible absence of the runtime. NEXT-07
-    # constrains WHICH skips are legitimate via the skip registry.
+    # A declared skip must also satisfy the skip registry.
     report["skips"] = [{"name": g["name"], "exit_code": g["exit_code"],
                         "reason": g.get("skip_reason", "")}
                        for g in report["gates"] if g["status"] == "skipped"]
-    # NEXT-07: validate test skips against the registry and coverage
-    # against the ratchet baseline. Findings downgrade the run to failed.
     policy_findings = []
     skip_entries = parse_skips(root / "scripts/quality/skips.yaml")
     policy_findings.extend(validate_skips(report, skip_entries))
@@ -1418,9 +1380,7 @@ def execute_report(root, report, directory, before, timeout, jobs=1,
                 return False
 
             def wait_for_dependencies(gate):
-                # NEXT-14b: never serve a build while its producer gate may
-                # still be wiping/rebuilding it (GATE_ORDER). Dependencies are
-                # always earlier in the gate list, so no deadlock is possible.
+                # Do not serve a build while its producer is replacing the output.
                 for dep in GATE_ORDER.get(gate["name"], ()):
                     event = done_events.get(dep)
                     if event is None:

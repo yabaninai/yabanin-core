@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# N11-P02-T05: split-brain exclusion drill — a network-partitioned
+# split-brain exclusion drill — a network-partitioned
 # ex-primary must not accept acknowledged writes, and after healing it
 # must rejoin as a REPLICA (fenced, never a second writer).
 #

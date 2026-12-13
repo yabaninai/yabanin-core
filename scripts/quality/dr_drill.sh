@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NEXT-23: recurring DR/upgrade drill on DISPOSABLE infrastructure.
+# Recurring DR/upgrade drill on DISPOSABLE infrastructure.
 #
 #   upgrade — delegates to the integration-tagged up→down→up cycle test
 #             (pkg/migrate.TestRun_UpDownUpCycle, disposable PG) — the

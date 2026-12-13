@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ENT-05: logical backup of the Yabanin Postgres database.
+# Logical backup of the Yabanin Postgres database.
 #
 # Usage: backup_all.sh <pg-uri> <output-dir>
 #

@@ -22,25 +22,8 @@ import {
   type HeaderPairDraft, type OauthDraft,
 } from './mcpcreds/mcpCredsHelpers'
 
-// MC-4 (MCP-CREDENTIALS-PLAN-2026-10-05): the «MCP credentials» screen —
-// the lifecycle UI over the org's MCP server credentials, per-agent grants
-// and per-user credential rows.
-//
-// Contract honesty (verified against the handlers before this screen was
-//   - Server-level credentials + grants are real admin-plane surfaces
-//     (router_mcp.go) — every action here works against the live backend.
-//   - Per-user rows come from GET …/mcp/user-credentials, an MC-4 PROPOSAL:
-//     the store method exists but the current backend does not mount the
-//     route, so the client answers null and this screen says exactly that
-//     (an explicit unavailable notice — never a fake empty table).
-//   - The per-row flow actions (submit headers, begin oauth, revoke) target
-//     the documented gateway surfaces; a deployment where the dashboard
-//     origin cannot reach them shows the backend's error verbatim.
-//
-// Secret hygiene: value dialogs keep their drafts in local state ONLY while
-// open; a submit serializes the values into one request body and the dialog
-// unmounts (drafts gone). No module state, no storage, no logs. Reads are
-// masked (has_secret + last4) — a response can never echo a secret back.
+// Keep credential drafts in the open dialog only. Submit once and discard the draft.
+// A missing per-user endpoint must surface as an error, never as an empty list.
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -280,7 +263,7 @@ export function McpCredentialsPage() {
   const [credError, setCredError] = useState('')
   const [begin, setBegin] = useState<BeginInfo | null>(null)
 
-  // Org-scope epoch (TP-06): a delayed response can never land in another org.
+  // Discard delayed responses when the organization changes.
   const orgEpoch = useRef(0)
   const orgRef = useRef('')
   useEffect(() => {

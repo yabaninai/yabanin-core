@@ -1,4 +1,4 @@
-// AUX-09 — drill-down links to the request explorer. One helper builds the
+// drill-down links to the request explorer. One helper builds the
 // `#requests-explorer` hash shared by every drilling screen (Overview, Cost,
 // Tasks, Tool calls, Analytics, Dashboards):
 //   * the entity filter rides as the committed YQL `query` param — the

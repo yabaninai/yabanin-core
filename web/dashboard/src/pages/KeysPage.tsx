@@ -55,8 +55,8 @@ export function KeysPage() {
         }}
       />
 
-      {/* FE-01: the three key families as tabs. Only the active panel mounts,
-          so switching tabs never keeps a hidden screen's requests alive. */}
+      {/* Mount only the active tab so hidden
+          panels issue no requests. */}
       <div role="tablist" aria-label={t('keys.title')} className="flex flex-wrap gap-2">
         {tabs.map(item => {
           const selected = tab === item.id

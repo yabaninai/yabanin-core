@@ -8894,9 +8894,7 @@ class R2SelectorRepairControls(unittest.TestCase):
         request = json.dumps({'paths': ['shared.go', 'm1only.go', 'm3only.go', 'big.go'],
                               'modes': [['m1'], ['m2'], ['m3']]})
 
-        # HARNESS-GUARD-01: every launch in this control goes through the
-        # guarded launcher — the original direct Popen launcher had no
-        # containment and must never run again.
+        # A direct launch would bypass process-group cleanup on timeout.
 
         # Barrier copy: the isolated helper expires the shared context
         # deterministically between modes. The first mode resolves

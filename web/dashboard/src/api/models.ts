@@ -17,7 +17,7 @@ export interface ModelEntry {
   has_key?: boolean
 }
 
-// PO-03: upstream_api_key is write-only — the server never returns it, so the
+// upstream_api_key is write-only — the server never returns it, so the
 // entry type has no key field and the edit form shows a placeholder, not a
 // server 400s when it is combined with a new key).
 export interface ModelFormValues {

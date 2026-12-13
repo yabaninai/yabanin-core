@@ -62,10 +62,7 @@ jobs:
           files: ./coverage.out
           token: ${{ secrets.CODECOV_TOKEN }}
 
-  # G1 (N16-P01-T02, owner decision 2026-11-04 (c)): the policy declarations
-  # tree is a build artifact — a broken declaration must fail CI before it can
-  # reach a policystore. Dry-run strict parse (the same pkg/pipeline schema the
-  # gateway compiles at load time), no database, default runner.
+  # Reject invalid declarations before they can reach the policy loader.
   policies:
     name: Policy declarations (G1)
     runs-on: [self-hosted, core-quality]
@@ -102,8 +99,6 @@ jobs:
       - name: Install golangci-lint
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-      # Full-repo new-lines pass: catches issues introduced by this change with
-      # full context.
       - name: Run golangci-lint (new lines, full repo)
         run: golangci-lint run --new-from-merge-base=origin/main --timeout=5m
 
@@ -361,10 +356,7 @@ jobs:
           printf '%s  %s\n' '4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1' "$claude_bin" | sha256sum --check --strict
           printf 'YB_CLAUDE_BIN=%s\n' "$claude_bin" >> "$GITHUB_ENV"
 
-      # NEXT-14: QUALITY_JOBS=2 overlaps one light gate with the serialized
-      # heavy Go lane on the 2-vCPU hosted runner; heavy and Docker gates stay
-      # exclusive by scheduler design, so 2 cannot oversubscribe the toolchain
-      # or the Docker daemon VM.
+      # One light job can overlap the serialized Go checks on a two-core runner.
       - name: Run changed-gates quality profile
         env:
           # core-quality runs Ubuntu with restricted unprivileged user namespaces.
@@ -490,9 +482,7 @@ jobs:
       - name: Run integration tests
         run: go test -race -count=1 -tags=integration ./services/gateway/integration/...
 
-      # TP-12: the producer's exit code decides the step result; the egrep is
-      # a display filter only and the full report is uploaded as an artifact
-      # so a failed nightly run keeps its evidence.
+      # Keep the producer's exit code even when the display filter matches nothing.
       - name: Run credits billing tests (needs postgres)
         run: scripts/ci/run-with-report.sh credits-tests.log '\[needs-postgres\]|^(ok|FAIL|--- FAIL)' go test -race -count=1 -v ./pkg/credits/...
 

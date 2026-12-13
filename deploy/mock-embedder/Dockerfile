@@ -12,5 +12,4 @@ COPY --from=builder /app/mock-embedder /usr/local/bin/
 EXPOSE 6006
 ENTRYPOINT ["mock-embedder"]
 
-# NEXT-16: run as non-root
 USER nobody

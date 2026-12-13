@@ -1,21 +1,4 @@
-// Pure model behind GuardPacksPage.tsx so the fail-closed ordering, payload
-// shapes and honest error mapping stay executable under the node strip-types
-// harness (the GuardrailsPage/guardrailsModel precedent: JSX cannot render in
-// the node harness, so every decision the page makes lives here).
-//
-// What the model owns (each pinned by guardPacksModel.test.ts):
-//   1. the exact wire payloads (simulate/activate bodies) the browser test
-//      asserts on the network;
-//   2. the durable-version identity parsing (the gateway's strings.Cut
-//      semantics: FIRST '@' splits pack dir from version; a joined
-//      multi-pack identity has no single row);
-//   3. the honest ApiError mapping (404 vs 409-conflict-with-live-state vs
-//      store failure vs unwired) — the UI never invents a success;
-//   4. the audit-journal client-side filter (the /api/audit-logs endpoint
-//      has no resource filter — documented in api/audit.ts; the page labels
-//      the result "first page" and links to the full journal);
-//   5. status normalization (a zero/absent updated_at renders as unknown,
-//      never as a zero date).
+// The audit endpoint has no resource filter. Restrict the local filter to the returned page.
 
 import type { AuditLogEntry } from '../api/audit.ts'
 
