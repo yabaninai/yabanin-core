@@ -1,7 +1,3 @@
-// W-BYOK (card W-BYOK-UI) unit tests for the Provider keys section helpers:
-// the mask, the create-body validation and the PUT diff (changed fields only,
-// an empty key never overwrites), plus the test-result shaping.
-
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'

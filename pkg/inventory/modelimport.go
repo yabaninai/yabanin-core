@@ -1,39 +1,11 @@
 package inventory
 
-// E02-P01 W03-C01: import of the model/provider catalog planes into the
-// observable asset registry. Three upstream planes feed kind=model and
-// kind=provider assets:
+// Keep registry observations separate from the model and price catalogs. A
+// missing counterpart indicates drift, not deletion.
 //
-//   - models_registry (the deployment's own global registry table,
-//     migrations/0001_init.up.sql:1089; provider vocabulary pinned by
-//     chk_provider — 18 base values + azure-openai (0005) = 19 — read
-//     through the NewDBModelLoader pattern of pkg/router/tier_pool.go:328);
-//   - the process model catalog (pkg/provider.ModelCatalog — lifecycle
-//     statuses incl. deprecation and the provider Withdrawal analog,
-//     modelcatalog.go:122/129);
-//   - the pricing reference pack (pkg/pricing bundled refpack;
-//     refcatalog_meta.go:34 BundledRefPackJSON).
-//
-// The catalog and pricing planes together form the REFERENCE side; the
-// registry is the DEPLOYMENT side. A pair known to only one side is not an
-// error: both sides land as separate, verbatim observations on one asset
-// and the disagreement is flagged (W03-C02 owns the flag semantics and the
-// provenance block; this file builds the two observations without blending
-// them — no field of one side is ever derived from the other).
-//
-// Status vocabulary on assets (lifecycle at import time): pending, active,
-// deprecated, withdrawn, unknown. A withdrawn or deprecated model is still
-// an asset — catalog delisting is not deletion (the packet invariant
-// «отсутствие наблюдений ≠ отсутствие актива» applies to reference planes
-// too: statuses persist, assets never disappear from the registry because
-// a window closed).
-//
-// Asset keys are stable and deterministic so the W05-C01 dedup card can
-// converge later: model:<provider>/<model> (the canonical model name — an
-// alias-named registry row is attributed to its canonical target through
-// ModelCatalog.ResolveAlias, modelcatalog.go:463; exact names win over
-// aliases) and provider:<provider>. Providers contain no "/" in any of the
-// 19 chk_provider values, so the split at the first "/" is injective.
+// Resolve model aliases before building model:<provider>/<model> keys. Exact
+// names win. Provider names cannot contain a slash, so the first slash separates
+// the two parts unambiguously.
 
 import (
 	"context"

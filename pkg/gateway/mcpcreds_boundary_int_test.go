@@ -1,17 +1,5 @@
 package cli
 
-// failure/boundary integration proofs on the real stack (disposable
-// migrated Postgres + real AES-GCM encryptor):
-//   - Foreign-tenant denies on the server-level (org credential) surface and
-//     on the revocation path: an org-pinned transaction cannot see or delete
-//     another org's rows even with colliding server/agent identifiers — the
-//     refusal is a diagnosable ErrNotFound, never silent success.
-//   - Rotation race: concurrent resolves during a rotation each see exactly
-//     ONE credential version (old or new, never nil, never mixed), and after
-//     the rotation lands every resolve serves the new token.
-//   - Cancel/interrupt of an in-flight resolve: fail-closed error, no cache
-//     poisoning, no sticky status flip.
-
 import (
 	"context"
 	"errors"

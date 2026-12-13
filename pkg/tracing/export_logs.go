@@ -1,8 +1,6 @@
 package tracing
 
-// of request logs over OTLP/HTTP (parity: Portkey complete-logs export /
-// Bifrost OTel). One gateway request event becomes one OTLP LogRecord carrying
-// the GenAI attributes below plus Yabanin attribution.
+// Each gateway request produces one OTLP/HTTP log record.
 //
 // CONTENT CONTRACT (no content by default): message text and provider error
 // bodies are NEVER exported unless the operator opts in with IncludeContent
@@ -47,7 +45,7 @@ package tracing
 // with its own bounded queue, so an unreachable collector can only cost
 // drops, never consumer latency.
 //
-// Attribute bounds (N13-P02-T03): every string field is clamped at the
+// Attribute bounds: every string field is clamped at the
 // Enqueue boundary BEFORE the record enters the queue, so the queued record,
 // the exported OTLP attributes and both queue layers are bounded by the same
 // envelope regardless of what a producer event carried. genai.system stays
@@ -55,7 +53,7 @@ package tracing
 // attributes (request.id, org.id, yabanin.session_id) remain high-cardinality
 // BY DESIGN — they are log-record identifiers, never metric labels.
 //
-// Queue memory (N13-P02-T03): memory is bounded by construction, not by
+// Queue memory: memory is bounded by construction, not by
 // hope — QueueSize is capped by maxLogQueueSize and additionally clamped so
 // that the worst case of BOTH layers (the enqueue channel and the SDK batch
 // queue, each up to QueueSize records of per-record worst-case size) stays
@@ -215,7 +213,7 @@ const (
 	otelLogInstrumentationName = "yabanin.requestlogs"
 )
 
-// Attribute and queue-memory bounds (N13-P02-T03). Every string field is
+// Attribute and queue-memory bounds. Every string field is
 // clamped at the Enqueue boundary; the queue is clamped at construction so
 // the worst case of BOTH bounded layers (the enqueue channel and the SDK
 // batch queue) fits a fixed memory budget. The clamps are the enforcement
@@ -319,7 +317,7 @@ func newLogExporter(ctx context.Context, cfg LogExporterConfig, startPump bool) 
 	if cfg.QueueSize <= 0 {
 		cfg.QueueSize = defaultLogQueueSize
 	}
-	// Queue-memory clamp (N13-P02-T03): the hard cap first, then the
+	// Queue-memory clamp: the hard cap first, then the
 	// bytes budget across BOTH layers (enqueue channel + SDK batch queue,
 	// each up to QueueSize records of clamped worst-case size). The
 	// division floor keeps the invariant by construction, so no loop and

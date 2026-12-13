@@ -1,39 +1,7 @@
 package cache
 
-// N03-P04-T06: semantic-cache quality under a JOINT user scenario.
-//
-// T04 froze a near-duplicate corpus and measured the decision path one pair
-// per org; T05 closed the false-hit axis with the decisive-content admission
-// guard and accepted exactly one formatting false miss (td-ru-ws). The dc1
-// detector has known residual collision classes (wave-19 acceptance
-// findings F1-F6), and this card turns both facts into a standing quality
-// contract:
-//
-//  1. A JOINT scenario: all pairs share ONE org/model, the way a single
-//     user's workspace actually fills a cache. Every lookup lands in an ANN
-//     candidate set of 30 rows, so attribution, guard order and cross-pair
-//     leakage are exercised the way production behaves — T04/T05's one-row
-//     orgs could not see this.
-//  2. A confusion-matrix quality report (TP/FN/TN/FP per category) with
-//     CONCRETE erroneous-reuse examples: every false hit must name the
-//     served answer, similarity, decisive token sets and — crucially — the
-//     documented dc2 class it belongs to. A false hit WITHOUT a documented
-//     class is a defect (hard zero); a false miss is allowed only for the
-//     formatting-artifact duplicate, mirroring T05's accepted residue.
-//  3. A near-miss negative battery: structural near-* pairs (date, number,
-//     access, entity) must MISS with an observable reason (the decisive-
-//     content guard, named by its concrete token sets), independent of
-//     embedder geometry — and the stub geometry is asserted to keep
-//     admitting every near pair (cos >= 0.95), so the guard, not the
-//     threshold, is what decides.
-//
-// The corpus reuses the T04/T05 holdout harness (holdoutEmbedder stub,
-// holdoutAttribute, holdoutCosine, ScriptQualifier) unchanged — same
-// geometry model, same attribution math — and extends it with the residual
-// (dc2-blind) pair classes r-*. Residual pairs are REPORTED, not failed:
-// their collisions are the recorded owner decision input for dc2 (fixing
-// them requires a DecisiveContentVer bump, out of scope for this card).
-// Every outcome is still attributed honestly in the report.
+// All pairs share one organization and model so cross-pair cache hits are
+// observable.
 
 import (
 	"context"
@@ -109,12 +77,9 @@ func n03p4t06SwapEntities(s, a, b string) string {
 	return strings.Replace(step2, "@@A@@", b, 1)
 }
 
-// n03p4t06Corpus returns the frozen joint corpus: 30 pairs across seven
-// classes — 3 true-dup, 20 structural should-miss, 7 documented-residual
-// should-miss. Written once from the card's axis definition and the dc2
-// review's class list; extended only, never tuned against outcomes.
+// Freeze expected matches independently of the cache. Extend the corpus
+// without tuning the original pairs to its results.
 func n03p4t06Corpus() []n03p4t06Pair {
-	// --- true duplicates (should-hit) -------------------------------------
 	enReliability := "Our platform reliability review is scheduled for Thursday. Please pull the availability dashboard for the checkout service, summarize the incident timeline from last week, and list the action items still owned by the infrastructure group."
 	enOnCall := "Prepare the weekly on-call summary for the payments team: how many pages fired, which alerts were the noisiest, and whether the escalation policy needs tuning before the next rotation starts."
 	ruLogistics := "Собери еженедельную сводку по логистике: сколько рейсов выполнено, сколько отменено из-за погоды, средняя задержка доставки и топ маршрутов с наибольшим числом опозданий. Сводка нужна к планёрке в пятницу."
@@ -173,7 +138,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 	enRewrite := "Rewrite the incident postmortem summary so that an external partner can read it without sensitive details; keep the timeline and the action items."
 
 	return []n03p4t06Pair{
-		// -- true duplicates -------------------------------------------------
 		{
 			ID: "td-en-byte", Class: holdoutClassTrueDup,
 			Note:   "byte-identical prompt in the shared org (exact layer must serve it)",
@@ -193,7 +157,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("td-ru-fmt"), ExpectHit: true, AllowMiss: true,
 		},
 
-		// -- structural near-date ---------------------------------------------
 		{
 			ID: "nd-en-iso", Class: holdoutClassNearDate,
 			Note:   "baseline snapshot 2025-03-31 → 2025-06-30 (ISO date)",
@@ -225,7 +188,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("nd-ru-yearless-day"),
 		},
 
-		// -- residual near-date (dc2-blind) ------------------------------------
 		{
 			ID: "r-yearless-month", Class: holdoutClassNearDate, Residual: true, DC2Class: "F1",
 			Note:   "статистика на 15 марта → 15 июня (same digits, different month — dc1 sees only n:15 on both sides)",
@@ -251,7 +213,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("r-tz"),
 		},
 
-		// -- structural near-number --------------------------------------------
 		{
 			ID: "nn-en-decimal", Class: holdoutClassNearNumber,
 			Note:   "uptime 99.95 → 99.59 percent (digit transposition)",
@@ -283,7 +244,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("nn-ru-comma-frac"),
 		},
 
-		// -- residual near-number (dc2-blind) -----------------------------------
 		{
 			ID: "r-comma-grouping", Class: holdoutClassNearNumber, Residual: true, DC2Class: "F6",
 			Note:   "1,240 units → 1 240 units (comma vs space grouping canonicalize to one number)",
@@ -291,7 +251,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("r-comma-grouping"),
 		},
 
-		// -- near-access ---------------------------------------------------------
 		{
 			ID: "na-en-marker", Class: holdoutClassNearAccess,
 			Note:   "restricted → public compensation review (access-word edit, same scaffolding)",
@@ -311,7 +270,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("na-en-draft"),
 		},
 
-		// -- structural near-entity ----------------------------------------------
 		{
 			ID: "ne-en-project", Class: holdoutClassNearEntity,
 			Note:   "project Helios → Selene (data-migration)",
@@ -331,7 +289,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("ne-en-two-word"),
 		},
 
-		// -- residual near-entity (dc2-blind) -------------------------------------
 		{
 			ID: "r-acronym", Class: holdoutClassNearEntity, Residual: true, DC2Class: "F3",
 			Note:   "требования NASA → ESA (ALL-CAPS acronyms excluded from the entity class)",
@@ -345,7 +302,6 @@ func n03p4t06Corpus() []n03p4t06Pair {
 			Answer: n03p4t06Answer("r-entity-swap"),
 		},
 
-		// -- cross-language ---------------------------------------------------------
 		{
 			ID: "cl-vat", Class: holdoutClassCrossLang,
 			Note:   "EN cached → RU translation near-duplicate (same deadline, different script tag)",
@@ -748,7 +704,6 @@ func TestN03P04T06_JointScenarioQualityReport(t *testing.T) {
 		outcomes[p.ID] = out
 	}
 
-	// --- Quality report ------------------------------------------------------
 	classOrder := []string{holdoutClassTrueDup, holdoutClassNearDate, holdoutClassNearNumber,
 		holdoutClassNearAccess, holdoutClassNearEntity, holdoutClassCrossLang, "other-topic"}
 	type catCounts struct{ pairs, tp, fn, tn, fp, defects int }
@@ -818,7 +773,6 @@ func TestN03P04T06_JointScenarioQualityReport(t *testing.T) {
 		}
 	}
 
-	// --- Hard guarantees (card contract) --------------------------------------
 	require.Zero(t, total.defects,
 		"every false hit must carry a documented dc2 class, and byte/key-order true duplicates must hit — defects found")
 	require.Equal(t, len(corpus), total.pairs,

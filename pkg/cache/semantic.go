@@ -59,7 +59,7 @@ func semanticAdmissionVersion(threshold float32, efSearch int) string {
 
 // SemanticAdmissionVersion returns the stable identifier of the
 // similarity-admission rule (cosine threshold + HNSW ef) applied by the
-// package-default semantic configuration (N03-P04-T02: versioned
+// package-default semantic configuration (versioned
 // thresholds). The writer stamps it into every entry's provenance and the
 // semantic lookup only serves entries whose stamped rule equals the current
 // one — so a threshold change starts a new, cleanly attributable entry
@@ -148,7 +148,7 @@ func (s *SemanticCache) Lookup(ctx context.Context, orgID, modelTier, modelVer s
 	// Append the embedding vector as the last argument.
 	args = append(args, queryVecSQL)
 
-	// AF-15: hnsw.ef_search must be in force on the exact connection that
+	// hnsw.ef_search must be in force on the exact connection that
 	// runs the ANN search. SET cannot take bind parameters and SET LOCAL is
 	// discarded outside a transaction block, so the parameter-safe
 	// set_config(..., is_local => true) executes inside this transaction: it

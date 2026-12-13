@@ -1,4 +1,4 @@
-// AUX-06 — the human summary of the applied analytics query. The same string
+// The human summary of the applied analytics query. The same string
 // heads the result block, titles the chart and names the exported CSV, so
 // what you read, what you plot and what you download are always one query.
 //

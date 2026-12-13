@@ -1,6 +1,6 @@
 package consumer
 
-// N06-P03 T08 — the settlement-interruption corpus: the pending_price
+// The settlement-interruption corpus: the pending_price
 // visibility record under a mid-flight mode flip (never double-bills), the
 // lease-loss interruption window of the settlement worker, and retry
 // idempotency, all at the unit boundary (mock seams, no DB).

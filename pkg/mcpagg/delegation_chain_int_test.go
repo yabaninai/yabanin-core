@@ -1,6 +1,6 @@
 package mcpagg
 
-// AUTH-02 integration: DelegationChainAllowance against the REAL SQL — the
+// integration: DelegationChainAllowance against the REAL SQL — the
 // recursive agent_keys walk joined to mcp_server_grants — over a disposable
 // migrated Postgres (testdb.Postgres, same harness posture as
 // sqlcontract_int_test.go). Pins the fail-closed semantics the mock layer

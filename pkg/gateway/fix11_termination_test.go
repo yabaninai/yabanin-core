@@ -1,22 +1,7 @@
 package cli
 
-// AUDIT-2026-10-28 FIX-11 (cards N03-P01-T09 / N03-P03-T09): corrupted SSE
-// termination on a malformed upstream. When upstream omits an event's
-// blank-line separator — or the terminator's own preceding newline — and
-// sends `data: [DONE]` right after an unfinished data event, the
-// sseStreamPolicyWriter assembly buffer (which splits only on "\n\n")
-// delivers ONE fused frame; the whole-frame isDone check fails and the
-// terminal reaches the client buried inside a multi-data-line event:
-// no standalone terminator (the success path never re-terminates), and a
-// late drain failure appends a second [DONE] after the buried one
-// (ValidateChatStream: "data after [DONE]").
-//
-// The fix honors the embedded terminator: the unfinished head is dropped
-// (its bytes never parsed as an event through the gate or the frame
-// processor — forwarding them glued or re-framed would feed the client
-// truncated JSON and leak unmutated content), the terminal tail is
-// delivered standalone, and exactly-one-terminal semantics hold on both the
-// success and the drain-failure path.
+// A malformed upstream can omit the separator before [DONE]. Keep that
+// marker separate from the unfinished event and emit it at most once.
 
 import (
 	"fmt"
@@ -148,10 +133,10 @@ func TestFix11_FusedDone_MutatedStreamNoRawTailLeak(t *testing.T) {
 }
 
 // TestFix11_TerminatorBoundaryMatrix drives the sseStreamPolicyWriter
-// assembly directly over the FIX-11 boundary matrix. Every fused case must
-// deliver the standalone terminator only; every well-formed case —
-// including content deltas merely MENTIONING "data: [DONE]" — must pass
-// through byte-identical.
+// assembly directly over the boundary matrix. Every fused case must deliver
+// the standalone terminator only; every well-formed case — including content
+// deltas merely MENTIONING "data: [DONE]" — must pass through
+// byte-identical.
 func TestFix11_TerminatorBoundaryMatrix(t *testing.T) {
 	mentionFrame := "data: {\"choices\":[{\"delta\":{\"content\":\"say data: [DONE] to stop\"}}]}\n\n"
 	mentionTailFrame := "data: {\"choices\":[{\"delta\":{\"content\":\"call data: [DONE]\"}}]}\n\n"

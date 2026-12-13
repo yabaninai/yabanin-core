@@ -117,7 +117,7 @@ export function LineChart({ data, currency, timezone }: { data: Array<{ date: st
 export interface AnalyticsSeries {
   key: string
   name: string
-  /** AUX-06: previous-period series render as a dashed line (line charts). */
+  /** previous-period series render as a dashed line (line charts). */
   dashed?: boolean
 }
 
@@ -133,7 +133,7 @@ export function AnalyticsSeriesChart({
   xKey: string
   series: AnalyticsSeries[]
   kind: 'line' | 'area' | 'stacked_bar' | 'bar'
-  /** AUX-06: click a series' point/bar to drill into the request explorer. */
+  /** Click a series' point/bar to drill into the request explorer. */
   onPointClick?: (click: AnalyticsPointClick) => void
   /** Formats tooltip values per series (metric registry — never a raw number). */
   valueFormatter?: (seriesKey: string, value: number) => string

@@ -1,16 +1,5 @@
 package cli
 
-// N12-P01-T02 (owner decision 2026-11-04): gateway-side production wiring of
-// the N10-P04-T03 durable request-history admission (I40/I44). Pins:
-//   - knob resolution is explicit and fail-closed (an enabled knob with a
-//     missing dependency aborts startup; unknown modes resolve to reject);
-//   - a history-only deployment (reservations off, nil store, no DB pool)
-//     still arms the per-request consult and denies on outage;
-//   - the outage denial answers 503 history_unavailable and lands on the
-//     dedicated "history" metric scope, not wallet;
-//   - allow_loss serves through an outage (I44) with the money leg off;
-//   - the default config leaves the request path bit-for-bit.
-
 import (
 	"context"
 	"errors"

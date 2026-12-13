@@ -1,6 +1,6 @@
 package cache
 
-// N03-P05-T07 boundary corpus (part 1): invalidation × cancellation
+// Boundary corpus (part 1): invalidation × cancellation
 // classification boundaries on the Redis sweep path.
 //
 // T06 established the ctx-aware classification pattern (partition.go /
@@ -17,7 +17,7 @@ package cache
 //
 // Before the fix, redisSweep classified ANY deadline-exceeded-shaped error
 // as a caller cancellation and returned a plain "canceled" error — skipping
-// the DEL of already-enumerated keys (the exact residue the FIX-04 contract
+// the DEL of already-enumerated keys (the exact residue the contract
 // forbids) and hiding a transient store timeout from retry decisions.
 
 import (
@@ -98,8 +98,6 @@ func TestN03P5T07_SweepCallerCancelStillStopsImmediately(t *testing.T) {
 	assert.Equal(t, int64(len(keys)), countExisting(t, rdb, keys),
 		"pre-cancelled sweep must not touch keys")
 }
-
-// --- N03-P05-T07 part 2: embedding flight table at the stampede ceiling -----
 
 // t07FlightFn builds a flight fn for one hash: it counts its own invocations
 // (upstream calls), signals entry exactly once and blocks until released.

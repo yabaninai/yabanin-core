@@ -256,7 +256,7 @@ type Compiled struct {
 }
 
 // StepIDs returns the ids of all compiled steps in declaration order —
-// parallel members included. Used by decision tooling (OP-9) and tests to
+// parallel members included. Used by decision tooling and tests to
 // verify trace completeness.
 func (c Compiled) StepIDs() []string {
 	ids := make([]string, 0, len(c.steps))

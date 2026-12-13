@@ -1,26 +1,7 @@
 package adminstore
 
-// N01-P04 successor: store-level adoption of VersionedKMS at the org
-// credential seam. The contract pinned here:
-//
-//   - config-driven adoption: a store WITHOUT an adopted keyset is
-//     byte-identical to the legacy single-key deployment (enc: envelopes,
-//     unchanged statement shapes); a store WITH an adopted keyset writes
-//     versioned envelopes ("ykm1:" + hex kms envelope) and keeps reading
-//     legacy enc: rows (dual-trust read) — no data migration required;
-//   - lazy re-encrypt on write: any credential Update re-seals the stored
-//     value under the keyset's current version (guarded by a CAS on the
-//     value it read, so a metadata write can never clobber a concurrent key
-//     rotation with the old key's envelope);
-//   - KMS failure ⇒ no plaintext fallback anywhere at the seam: encrypt
-//     failures are hard errors before any SQL, decrypt failures return
-//     errors (never empty plaintext, never a legacy or dev-plaintext
-//     downgrade), and migration skips keep the stored value byte-identical;
-//   - rotation mid-traffic never stops at the store seam (the -race no-stop
-//     scenario at the bottom extends pkg/kms/versioned_race_test.go).
-//
-// Mock-grade unit scenarios with deterministic test keys, in-process; the
-// ring lifecycle itself is covered exhaustively in pkg/kms.
+// Without a versioned keyset, the store must continue to read and write the
+// single-key envelope format.
 
 import (
 	"context"

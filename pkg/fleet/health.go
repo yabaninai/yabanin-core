@@ -1,29 +1,6 @@
-// Health envelope (E03-P01 card W04-C01, batch B): the installation
-// heartbeat and the fatigue window. A heartbeat is signed under the SAME
-// Ed25519 license PKI as enrollment (IssueEnrollment precedent) but is a
-// DISTINCT signed document: the payload carries an explicit document-type
-// tag, so an enrollment token replayed as a heartbeat (or vice versa)
-// fails at the payload law, not by luck of field overlap — domain
-// separation at the document layer.
-//
-// Laws (packet dispatch §1 + card W04-C01):
-//   - «устаревший статус явно видим»: staleness is an EXPLICIT status
-//     (StateStale), computed by HealthStatus — never a silent default and
-//     never inferred from absence of a row;
-//   - staleness is observability: it does NOT block secret issuance — only
-//     revocation does (identity.go ErrRevoked law; the drift seam W04-C02
-//     and the read API W04-C03 surface it, they do not punish it);
-//   - revoked is terminal: a heartbeat never revives a revoked
-//     installation and never mutates its record;
-//   - liveness is monotone: a late-arriving older heartbeat never rewinds
-//     the observed liveness clock;
-//   - fail-closed verification: signature precedes payload trust, the org
-//     boundary is enforced on both sides, the transport window is
-//     symmetric (a too-old heartbeat proves nothing and is refused), and
-//     the nonce journal refuses replays.
-//
-// Determinism law (identity.go): every clock value is an injected
-// parameter; no wall clock, no randomness, no environment input.
+// Heartbeats and enrollments use the same key but distinct signed document
+// types to prevent cross-protocol replay. Staleness is visible to operators.
+// A heartbeat cannot revive a revoked installation.
 package fleet
 
 import (

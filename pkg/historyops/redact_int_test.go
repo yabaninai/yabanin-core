@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-04 integration coverage on a real PostgreSQL stand (skipped under
+// Integration coverage on a real PostgreSQL stand (skipped under
 // -short): the redact_content engine operation end to end — content columns
 // nulled, metadata invariants kept (counts-invariant pin), digest-gated
 // snapshots, idempotent reruns, cross-org isolation, tool_calls zero-effect,

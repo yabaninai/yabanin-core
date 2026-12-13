@@ -1,13 +1,7 @@
 //go:build integration
 
-// Invocation-domain acceptance for the NEXT-18d batch executor on the FULLY
-// MIGRATED ledger (0028 mint + 0029 contract): duplicate client request ids
-// settle as independent per-invocation charges, the legacy global
-// request-id domain survives unchanged for NULL-invocation rows, and the
-// fencing token keeps a stale worker from touching recovered or re-claimed
-// jobs. Every assertion reads back through the real schema — no re-model
-// of the executor's arithmetic (that equivalence is the sibling file's
-// property tests).
+// Client request IDs can repeat. Distinct invocations with the same client ID
+// are separate charges.
 package budget
 
 import (

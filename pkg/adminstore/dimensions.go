@@ -1,76 +1,13 @@
 package adminstore
 
-// CM-00-02 + CM-00-03 persistence leaf: additive per-request dimensional
-// cost-component storage with exact replay dedup, classified replay
-// conflicts and append-only correction lineage, over the validated
-// pkg/dimensions contract
-// (plans/ui-delivery-20261110/MULTIDIMENSIONAL-ACCOUNTING.md). Analytics,
-// API wiring and UI are later packets, so this store has no production
-// caller yet by design.
+// The authenticated org scopes each transaction. Store known quantities as
+// decimal text and unknown quantities as NULL so zero remains explicit.
+// Separate seconds and nanoseconds avoid timestamp truncation and overflow.
 //
-// Scope policy (IP-SCOPE): the org is server-selected storage scope — the
-// caller passes the authenticated org id and every statement runs inside
-// withPolicyTx (org GUC + explicit WHERE org_id, the policydecisions.go
-// contract; migration 0035 RLS org_isolation is the fail-closed safety
-// net). Components carry no org field, so a payload can never choose its
-// own storage scope, and no caller input can widen a read: the tenant id is
-// a required filter, never an optional one, and reads return only that
-// tenant's rows within the org scope.
-//
-// Decimal carrier policy (IP-METER): quantities and bounds travel as
-// canonical decimal text (dimensions.Decimal.String ⇄ ParseDecimal, the
-// documented lossless roundtrip). NULL means absent/unknown and can never
-// read as zero; an explicit zero is stored as '0'. No float ever touches
-// the path.
-//
-// Instant carrier policy: every instant splits into its true mathematical
-// Unix second plus a nanosecond fraction, both of which carry exactly:
-// timestamptz would truncate at microseconds; an int64-nanosecond column
-// wraps for instants past ~year 2262; and even a bigint seconds column
-// aliases mod 2^64 — time.Time can represent seconds below the int64
-// seconds floor, where time.Time.Unix silently wraps (one second before
-// time.Unix(math.MinInt64, 0) reads back as math.MaxInt64), so the stored
-// second is corrected to the true value and kept as arbitrary-precision
-// numeric to stay chronologically monotonic. The fraction never wraps.
-// Reading back wraps the second into its int64 congruence class and
-// time.Unix(sec, frac) reconstructs the exact instant; the composite
-// (seconds DESC, fraction DESC) page ordering is the exact instant order.
-//
-// Replay policy (CM-00-03): the (org_id, tenant_id, event_id, component_id)
-// primary key is the delivery identity, and the INSERT itself carries
-// "ON CONFLICT ON CONSTRAINT dimensional_components_pkey DO NOTHING". A
-// duplicate identity never errors the statement — a plain INSERT that hit
-// the unique key would leave the transaction aborted (SQLSTATE 25P02) and
-// make any same-transaction classification read impossible. ON CONFLICT
-// keeps the transaction usable: concurrent duplicates serialize on the key
-// (the loser waits for the winner's commit), the skip fires, and
-// RowsAffected reports 0. The loser then reads the committed winner in the
-// same transaction and classifies: an identical replay — every immutable
-// field equal in its canonical carrier — deduplicates (no error, no second
-// row, no doubled quantity); any differing field is a typed conflict
-// (DimensionalReplayConflictError) and never stores as an update. Stored
-// rows are immutable; corrections are explicit new components. One
-// admission always wins, the losers deduplicate or conflict, and a quantity
-// is never double-counted.
-//
-// Correction lineage policy (CM-00-03): a corrected component must reference
-// a predecessor that resolves to exactly one stored row in its own tenant
-// inside the org scope, and the pair must be compatible (the correction's
-// event_id differs from the predecessor's; meter and unit match, the
-// value-binding contract of dimensions.BindCorrection). Missing, ambiguous
-// (the referenced component_id matches several same-tenant rows),
-// cross-tenant and pair-incompatible references are typed rejections
-// (DimensionalCorrectionTargetError); a rejected lineage fails inside the
-// insert's transaction, so the whole batch rolls back. An accepted
-// correction permanently records the resolved predecessor's event_id in
-// corrects_event_id (migration 0036), so the binding survives later
-// same-tenant admissions that make the bare component_id ambiguous —
-// repeated component_ids stay legal, and the stored binding, not a
-// re-resolution, defines what a correction corrects. Rows admitted before
-// that column existed whose reference cannot be resolved to exactly one
-// candidate are replayed fail-closed (DimensionalLegacyCorrectionError):
-// lineage is never guessed. Predecessor rows are never updated or deleted —
-// lineage is append-only.
+// An insert conflict resolves against the committed winner. Only an exact replay
+// is idempotent. Corrections append a new component bound to one compatible
+// predecessor in the same tenant. Keep its event ID so later component-ID reuse
+// cannot redirect the correction.
 
 import (
 	"context"

@@ -1,6 +1,6 @@
 package guardhooks
 
-// FIX-01 (CA-01, audit 2026-10-23): redact-mode mutation must honor every
+// redact-mode mutation must honor every
 // validated evaluator span, not only the matches the built-in regexes find
 // again. Custom pack findings previously produced a hit (secret:redact) while
 // the secret stayed in the forwarded text.
@@ -70,7 +70,7 @@ func redactByFindings(text string, findings []Finding) (string, error) {
 // the same filter as hit accounting: confidence >= scanConfidence, the INN
 // checksum filter for the legacy 10/12-digit namespace, and categories that
 // have a redaction token. CatCredential is excluded: credential-keyed values
-// are mutated by the key-preserving mutator in Redact (MC-2), not raw spans.
+// are mutated by the key-preserving mutator in Redact, not raw spans.
 func redactionSpans(text string, findings []Finding) []redactionSpan {
 	spans := make([]redactionSpan, 0, len(findings))
 	for _, f := range findings {
@@ -164,17 +164,9 @@ func applyRedactionSpans(text string, spans []redactionSpan) string {
 	return b.String()
 }
 
-// unsafeCredentialFindings implements the MC-2 owner decision (2026-10-24,
-// wave-10 gate: fail-closed deny — never leave a secret under a redact
-// claim). CatCredential is excluded from span redaction (redactionSpans):
-// credential-keyed values are mutated only by the key-preserving built-in
-// mutator (credentialKeyRe). A custom-pack credential finding whose span is
-// not fully covered by one built-in key-value match would survive that
-// mutator while a credential:redact hit was reported, so redact mode must
-// deny the request instead of forwarding a reported-but-unredacted secret.
-// Built-in credential findings are always exact key-value matches, so this
-// never fires for them. Sub-threshold findings are skipped on purpose: they
-// produce no hit and must never widen audit into enforcement.
+// Only the key-preserving mutator redacts credentials. Deny a request if a
+// reportable credential span falls outside its matches. Sub-threshold findings
+// must not turn an audit into enforcement.
 func unsafeCredentialFindings(text string, findings []Finding) bool {
 	matches := credentialKeyRe.FindAllStringIndex(text, -1)
 	for _, f := range findings {

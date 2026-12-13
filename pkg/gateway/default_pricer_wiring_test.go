@@ -1,21 +1,7 @@
 package cli
 
-// Regression pin for the w21-06 remediation (FIX-setdefaultpricer-leak,
-// wave-20 record artifacts/internal-delivery-program/N03-P06/T06-record-20261026.md §2):
-// the buildGateway composition root used to install its pooled DBPricer as
-// the process-global default (pricing.SetDefaultPricer) and never restored
-// it. Any test booting a gateway over wireTestDeps' dead-pool pgxpool
-// therefore poisoned the global for every later test in the binary:
-// DefaultLookup degraded to the hardcoded fallback table, where
-// bundled.json-only models (anthropic:claude-sonnet-4-5) do not exist —
-// they priced as unknown_price with zero cost, order-dependent under
-// -shuffle (reproduced on seed 1792997880083202000).
-//
-// The composition root must not mutate process state: only the server boot
-// path (RunGatewayServerWithJWT) installs the DBPricer as the global
-// default. This test pins that constructing a pooled gateway leaves the
-// global pricer — and bundled pricing through provider.ComputeCost —
-// bit-for-bit unaffected.
+// Building a pooled gateway must leave the process-wide pricer intact. Other
+// gateways and tests may still depend on bundled prices.
 
 import (
 	"context"
@@ -68,18 +54,8 @@ func assertBundledCanaryPriced(t *testing.T) {
 	}
 }
 
-// TestDefaultPricerWiring_PooledGatewayLeavesGlobalPristine is the
-// deterministic reproduction of the w21-06 defect: boot a real gateway
-// through the composition root over wireTestDeps' pooled (dead) wiring,
-// then assert the process-global default pricer still resolves bundled-only
-// pricing. Before the fix the DBPricer install leaked out of buildGateway
-// and this exact sequence turned the canary into unknown_price.
 func TestDefaultPricerWiring_PooledGatewayLeavesGlobalPristine(t *testing.T) {
-	// Establish the pristine init() baseline regardless of shuffled neighbors
-	// (pre-fix binaries may run a leaky buildGateway test first), and restore
-	// Establish the pristine fixture baseline regardless of shuffled neighbors
-	// (pre-fix binaries may run a leaky buildGateway test first), and restore
-	// it on cleanup so this test leaves no residue of its own.
+	// Restore the init baseline independently of test order.
 	pricing.SetDefaultPricer(n03p6t06PricedDefault(t))
 	t.Cleanup(func() { pricing.SetDefaultPricer(pricing.StaticPricer()) })
 

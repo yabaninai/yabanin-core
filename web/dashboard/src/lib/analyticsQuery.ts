@@ -1,10 +1,10 @@
-// URL ⇄ analytics query (AT-20). Hash query keys are short so a shared link
+// URL ⇄ analytics query. Hash query keys are short so a shared link
 // stays readable; the API query uses the server's parameter names.
 
 import { formatUsdMoney } from '../i18n/money.ts'
 import { literalYqlClause, quoteYqlValue, YQL_MAX_LEN } from './queryLang.ts'
 
-// AUX-10 — the single metric glossary (plan "Глоссарий метрик"). One entry
+// The single metric glossary (plan "Глоссарий метрик"). One entry
 // per server metric (pkg/adminstore/analytics_query_sql.go `analyticsMetrics`)
 // with its group, unit, presentation format and the i18n keys of the display
 // name ("what", analytics.metric.*) and the tooltip description ("what does
@@ -26,7 +26,7 @@ export interface MetricMeta {
   readonly format: MetricFormat
   /** i18n key of the display name — the id itself is never shown. */
   readonly labelKey: string
-  /** i18n key of the "what this means" tooltip (every locale, AUX-10). */
+  /** i18n key of the "what this means" tooltip (every locale). */
   readonly descKey: string
 }
 
@@ -133,7 +133,7 @@ export type ChartKind = 'line' | 'area' | 'stacked_bar' | 'bar' | 'table'
 export type PeriodPreset = '24h' | '7d' | '30d' | '90d' | 'custom'
 
 /**
- * AUX-08 — the unified period presets (plan «Единые пресеты периода»). One
+ * The unified period presets (plan «Единые пресеты периода»). One
  * vocabulary for Overview, Requests, Analytics and Dashboards; GlobalScope
  * (lib/globalScope.ts) persists the choice as ?period=<preset> in the hash.
  */
@@ -216,7 +216,7 @@ export function presetRange(preset: Exclude<PeriodPreset, 'custom'>, now: Date):
 }
 
 /**
- * AUX-06: the period preset is derived from the applied range, never stored
+ * The period preset is derived from the applied range, never stored
  * as independent state — hand-edited from/to borders flip back to `custom`
  * automatically. A preset matches when the span is its exact length (the
  * tolerance absorbs second-level rounding from datetime inputs).
@@ -272,7 +272,7 @@ export function parseAnalyticsHash(query: string, now = new Date()): { params: A
   const chart = src.get('chart') as ChartKind | null
   const top = Number(src.get('top'))
   const metrics = splitList(src.get('m'), 6)
-  // AUX-08: the period param carries the unified preset; explicit from/to
+  // The period param carries the unified preset; explicit from/to
   // borders are a custom window and win over it (deep-link priority).
   const hashFrom = src.get('from') ?? ''
   const hashTo = src.get('to') ?? ''
@@ -404,7 +404,7 @@ export function chartRows(result: AnalyticsResult, chart: ChartKind): { points: 
 }
 
 // ---------------------------------------------------------------------------
-// AUX-06 — human chart labels and request-explorer drill-down helpers.
+// Human chart labels and request-explorer drill-down helpers.
 // The chartRows series KEY stays the raw contract ("<dim> · <metric>"); only
 // the displayed name and the drill-down YQL are derived here.
 

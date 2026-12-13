@@ -2,8 +2,6 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readTableUrlState, writeTableUrlState } from './tableUrl.ts'
 
-// AUX-01 acceptance: table-scoped URL state restores after a reload. The
-// encode/decode pair is tested directly — the hook is a thin wrapper over it.
 
 test('round-trips sort and page', () => {
   const params = new URLSearchParams()

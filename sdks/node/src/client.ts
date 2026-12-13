@@ -13,7 +13,7 @@ export interface ChatOptions {
   /**
    * Provider-extension fields merged into the top-level request body
    * (extra_body semantics), mirroring the Go SDK's `ChatRequest.Extra`
-   * (sdks/go/yabanin.go, N07-P01-T04): keys are merged verbatim into the
+   * (sdks/go/yabanin.go): keys are merged verbatim into the
    * body top level and take precedence over same-named typed fields
    * (`messages`, `model`). The `extraBody` key itself never appears on
    * the wire.

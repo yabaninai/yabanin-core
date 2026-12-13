@@ -8,11 +8,8 @@ import (
 	"path/filepath"
 )
 
-// EpisodeEvidence is the NEXT-10 v2 evidence envelope for a delegated
-// episode. It binds the episode state file (by content hash), the protected
-// command registry (by content hash), and the outcome — so a reviewer can
-// detect ANY post-hoc tampering with either file. Tamper-evidence only:
-// no crypto signing by design (the card forbids release signing).
+// EpisodeEvidence binds the outcome to hashes of the state file and command
+// registry. These detect changes but provide no signature.
 type EpisodeEvidence struct {
 	SchemaVersion int          `json:"schema_version"`
 	Kind          string       `json:"kind"`
@@ -96,7 +93,7 @@ func (s *Store) evidencePath(id string) string {
 
 // VerifyEvidence recomputes the state and registry hashes and compares them
 // with the recorded envelope. Any mismatch is tampering (or a legitimately
-// evolved state file — both must block blind trust, per the card: never
+// evolved state file — both must block blind trust. Never
 // trust a candidate-modified validator).
 // TP-18: verification is all-or-nothing — an empty verifier path, a missing
 // registry binding, an unreadable registry, or envelope fields that do not

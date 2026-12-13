@@ -1,12 +1,5 @@
 package cli
 
-// invocation_test.go — negative controls for the durable per-invocation
-// accounting lifecycle (owner review, November 21): fail-closed store
-// errors (no silent admission, no nil-pool grant), void blocking from the
-// attempt with a retriable row-write, the terminal-vs-void race in both
-// directions, verbatim projection passthrough (used_org_key included)
-// and the event-identity binding of commitInvocationTerminal.
-
 import (
 	"context"
 	"errors"
@@ -94,9 +87,8 @@ func TestBeginPaidDispatchFailsClosedOnStoreError(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvocationStoreUnavailable)
 	require.False(t, h.Admitted(), "a failed admission write must never mark admitted (zero provider arrivals posture)")
 
-	// The refused start LATCHES: the same holder can never grant a
-	// fallback dispatch, even after the store recovers — the commit
-	// outcome stayed unknown. (Owner review, November 21.)
+	// A refused start blocks fallback on the same holder because its commit
+	// outcome is unknown.
 	store.admitErr = nil
 	require.ErrorIs(t, h.beginPaidDispatch(t.Context(), store, invocationKindStream),
 		ErrInvocationStoreUnavailable, "fallback hop on a refused start must fail closed")

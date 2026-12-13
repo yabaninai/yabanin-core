@@ -1,26 +1,7 @@
 package consumer
 
-// N10-P04-T03 tests for the history admission signal publisher (owner
-// decisions I40/I44). The publisher is the inter-process seam between the
-// loggerd consumer (which owns the only direct view of durable-history
-// health) and the gateway's budget.RedisHistoryProbe. These tests pin:
-//
-//   - worst-wins state priority: a durable WRITE outage (store refused a
-//     write) outranks a saturated buffer, which outranks ok;
-//   - the write-outage latch is cleared only by a successful delivery, and
-//     ClearWriteOutage deliberately publishes nothing — the next gate
-//     observation heartbeats recovery within one iteration (a stale outage
-//     signal is the safe direction under the default reject policy);
-//   - transition logs fire exactly once per state change; steady heartbeats
-//     and steady outages are silent;
-//   - a failed Set is loud ONCE per failure run (then quiet until a success
-//     resets it) — losing the signal never takes delivery down, and the
-//     gateway fails closed on the stale key under the default policy;
-//   - the wire payload round-trips through budget.ParseHistorySignal with
-//     the agreed key and TTL heartbeat;
-//   - arming: mocks without Set (every pre-existing test mock) stay
-//     disarmed with zero behavior change; the seam replaces/disarms via
-//     SetHistorySignalPublisher like every other wire-before-Start seam.
+// The consumer observes durable history health directly. The gateway has to make
+// its admission decision from the published signal.
 
 import (
 	"context"

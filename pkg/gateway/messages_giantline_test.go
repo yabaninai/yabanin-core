@@ -1,16 +1,6 @@
 package cli
 
-// N07-P02-T10: giant-line refusal on the native /v1/messages SSE relay.
-// The upstream is trusted for correctness, not for size discipline: a
-// pathological or hostile upstream can send a single multi-megabyte SSE
-// line. The relay must bound its per-line buffering (8 MiB), drop the
-// oversized line, stop relaying, and let the T03 synthesis close the
-// client stream (open content_block_stop + one terminal error frame,
-// message_stop never fabricated) while the caller's deferred upstream body
-// close aborts the provider connection. Billing keeps the usage declared
-// BEFORE the dropped line (D1: request.completed with partial usage); the
-// tail frames after the giant line are never parsed, so their usage is
-// never counted.
+// Provider responses can be well-formed yet exceed the SSE line budget.
 
 import (
 	"net/http"

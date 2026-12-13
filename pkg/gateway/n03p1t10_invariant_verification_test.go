@@ -1,56 +1,5 @@
 package cli
 
-// N03-P01-T10 «Контракт SSE и границы сообщений: Независимая проверка
-// инвариантов» — the packet's independent risk pass over the streaming
-// surface: permissions, resource limits, data integrity and the negative
-// scenario, each probed through the FULL gateway, most with the policy
-// writer chain active (PolicyModeEnforce + stream_prefix hold) so the
-// invariants hold under the new configuration, not only the legacy relay.
-//
-// Invariant map (IV-*):
-//   IV-P1 permissions: the auth boundary sits before the stream — missing,
-//         invalid and empty credentials are 401 JSON refusals with zero
-//         upstream dials and zero SSE bytes.
-//   IV-P2 permissions: stream policies are org-scoped permission objects —
-//         an org-1 hold policy gates org-1's stream (control) and never
-//         gates org-2's identical stream (isolation), same runtime.
-//   IV-R1 resource limits: a multi-megabyte held stream releases byte-exact
-//         and the ledger's upstream capture stays bounded (16 KiB tee)
-//         regardless of the stream size.
-//   IV-R2 resource limits: the idle watchdog measures upstream silence, not
-//         stream duration — a slow steady drip far exceeding the timeout in
-//         total completes byte-exact with no failure event.
-//   IV-R3 resource limits: concurrent held streams are isolated — every
-//         client receives exactly its own wire, no cross-stream bleed
-//         through the shared runtime and resolver.
-//   IV-R4 resource limits: an upstream line past the 1 MiB scanner bound
-//         fails the drain honestly — the verified held prefix is released,
-//         the canonical interrupted terminal follows exactly once, the
-//         oversized bytes never reach the client or the ledger.
-//   IV-D1 data integrity: byte-wise upstream delivery with the pseudonymize
-//         chain active — the client wire carries every multi-byte rune
-//         intact (no replacement characters) with the secret rewritten
-//         everywhere through the joined-buffer prefix evaluation plus the
-//         carry map; at the full gateway the processor receives assembled
-//         frames, so the torn-rune teeth for split spans live in the
-//         drain-level corpus (pkg/pipeline/streaming).
-//   IV-D2 data integrity: the documented CRLF→LF relay normalization
-//         survives the policy chain — the held release is the LF golden.
-//   IV-N1 negative: frames after the upstream's own [DONE] (followed by a
-//         transport death) relay faithfully and add NO second terminal —
-//         exactly one [DONE] rides the wire; the drain failure stays a
-//         ledger matter with upstream_error.
-//   IV-N2 negative: a mid-stream transport break with the hold active
-//         (non-idle, live context) releases the verified held prefix, then
-//         the canonical interrupted error frame plus exactly one [DONE] —
-//         never a silent truncation, never a double terminal.
-//
-// Distinctness: T05 owns the no-policy split property and late-error wire
-// shapes; T07 owns the old-config static goldens; T08 owns the
-// interruption/retry/resume families; T09 owns consumer shapes × configs
-// and the any-split property under policies. This corpus composes the risk
-// facets (permissions, limits, data, negative) none of those pins as such.
-
 import (
 	"fmt"
 	"io"
@@ -75,8 +24,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
-
-// --- harness -----------------------------------------------------------------------
 
 // t10HoldGateway wires the shared T10 rig: a strict runtime with the hold
 // policy attached to org-1 only, so the org-isolation probes observe both
@@ -176,8 +123,6 @@ func t10InterruptedTail() string {
 	return string(apierrs.SSEErrorFrame(&apierrs.E{Type: apierrors.ErrorCodeAPI, Message: "stream interrupted"})) +
 		"data: [DONE]\n\n"
 }
-
-// --- IV-P: permissions --------------------------------------------------------------
 
 // TestN03P1T10_IVP1_AuthBoundary_BeforeStream: missing, invalid and empty
 // credentials are explicit 401 JSON refusals on the production route table —
@@ -281,8 +226,6 @@ func TestN03P1T10_IVP2_StreamPolicies_OrgIsolated(t *testing.T) {
 		assert.Equal(t, "completed", completed[0].Termination)
 	})
 }
-
-// --- IV-R: resource limits -----------------------------------------------------------
 
 // TestN03P1T10_IVR1_MegabyteHeldStream_ByteExactBoundedLedger: a ~1 MiB
 // stream held to end-of-stream releases byte-exact, and the ledger's
@@ -424,8 +367,6 @@ func TestN03P1T10_IVR4_OversizedLine_HonestFailSingleTerminal(t *testing.T) {
 		"the oversized bytes must not scale the ledger capture")
 }
 
-// --- IV-D: data integrity -------------------------------------------------------------
-
 // TestN03P1T10_IVD1_TornRune_SurvivesMutationChain: byte-by-byte upstream
 // delivery with the pseudonymize policy active. At the full gateway the
 // processor receives assembled frames — the torn-rune teeth for split
@@ -486,8 +427,6 @@ func TestN03P1T10_IVD2_CRLFUpstream_HoldReleasesLFGolden(t *testing.T) {
 	require.Len(t, completed, 1)
 	assert.Equal(t, "provider", completed[0].UsageSource)
 }
-
-// --- IV-N: negative scenario -----------------------------------------------------------
 
 // TestN03P1T10_IVN1_GarbageAfterDone_NoSecondTerminal: the upstream sends
 // its own [DONE], then contract-violating frames, then dies without the

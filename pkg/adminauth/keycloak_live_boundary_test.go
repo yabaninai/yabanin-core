@@ -2,27 +2,8 @@
 
 package adminauth
 
-// N04-P01-T07 live-IdP boundary regressions (N04-P01-T06 proved the
-// lifecycle; this file pins the EDGES on the real Keycloak):
-//
-//	phase 0  baseline: the pristine realm signs with its default key K1;
-//	         one real ID token is captured (the only published kid);
-//	phase 1  dual-publish: a second realm RSA key joins the JWKS (K1 still
-//	         signs); a second real token is captured after the signer
-//	         switch, so two real tokens signed by DIFFERENT live kids exist
-//	         while both kids are published;
-//	phase 2  rotation race: both tokens are verified CONCURRENTLY through
-//	         one production client construction — the exact "two unknown
-//	         kids in flight" burst the console fleet can hit mid-rotation
-//	         (go-oidc deduplicates the refetch; every token verifies);
-//	phase 3  retirement: the second key is deleted, the JWKS drops its kid;
-//	         a FRESHLY constructed production client rejects the
-//	         retired-kid token (the card's "old key is rejected" negative,
-//	         live) and accepts a brand-new K1-signed token.
-//
-// File order: this file sorts before keycloak_live_e2e_test.go and
-// keycloak_live_rotation_test.go, so it runs on the pristine realm and
-// restores it (the added key is deleted on cleanup) before those suites.
+// After key retirement, use a fresh client to avoid the cached public key.
+// The live IdP must still accept tokens signed by the active key.
 
 import (
 	"context"

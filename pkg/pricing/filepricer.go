@@ -34,7 +34,7 @@ type FilePricer struct {
 	file       PriceFile
 	provenance FileProvenance
 	byKey      map[priceKey]Price
-	// catalog cites the served reference catalog (CORE-REF-04); nil for
+	// catalog cites the served reference catalog; nil for
 	// legacy snapshot-backed pricers.
 	catalog            *RefCatalogInfo
 	entryDeadlines     map[priceKey]time.Time

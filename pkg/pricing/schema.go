@@ -11,17 +11,7 @@ import (
 	"time"
 )
 
-// Yabanin-local reference catalog schema (CORE-REF-01, status
-// authorized_preview).
-//
-// This file defines the typed vocabulary for a Yabanin-owned reference
-// snapshot of model prices and metering units. The built-in Catalog is
-// independently assembled by Yabanin from primary
-// provider sources and verified contractual rates, never invented and never a
-// rename of someone else's catalog.
-//
-// Design contracts (from plans/enterprise-beta-next-5000h/
-// REFERENCE-MATERIALS-AUDIT.md §Целевая модель):
+// The catalog records public list prices from primary sources.
 //
 //   - Missing ≠ free. A rate is one of: absent (the entry does not price
 //     this axis), explicitly unpriced (Amount=nil: the axis is known but no
@@ -43,10 +33,7 @@ import (
 //     actuals (quotes, ledger) and contractual overrides (reseller_pricing)
 //     are separate data planes and deliberately have no fields here.
 //
-// The bundled snapshots are NOT rewritten by this file — the schema, its
-// validation, conversion adapters and the consumer inventory are CORE-REF-01;
-// populating a real Yabanin catalog is CORE-REF-02 and later.
-// pkg/pricing/SCHEMA.md is the normative prose for this vocabulary.
+// See pkg/pricing/SCHEMA.md for the schema vocabulary.
 
 // RefSchemaVersion is the schema version of the reference-catalog vocabulary.
 // Bump on any non-additive change; consumers must refuse snapshots whose

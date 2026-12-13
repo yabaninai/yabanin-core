@@ -1,20 +1,7 @@
 package cache
 
-// N03-P04-T02: versioned embeddings and thresholds.
-//
-// The semantic cache must never serve an entry whose stored vector comes
-// from a different embedding space (embedder model or query prefix changed)
-// or a different similarity-admission epoch (threshold rule changed): cosine
-// similarity between vectors from different spaces is meaningless and turned
-// "a similar question" into "someone else's answer". The mechanism: the
-// writer stamps (embed_ver, threshold_ver) into the provenance envelope; the
-// semantic lookup serves an entry only when both match its current versions
-// (strict equality — unknown/legacy stamps are misses that refill).
-//
-// Structure mirrors the packet acceptance: negative cases prove a mismatched
-// space or epoch degrades to a miss (never an error, never a foreign
-// answer); positive controls prove matching versions still hit, so the check
-// does not over-invalidate.
+// Matching dimensions cannot establish that two vectors came from the same
+// embedding model.
 
 import (
 	"context"

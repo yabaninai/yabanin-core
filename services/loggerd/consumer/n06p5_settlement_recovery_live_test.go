@@ -1,13 +1,7 @@
 //go:build integration
 
-// N06-P05-T05 negative-clause evidence at the consumer boundary (disposable
-// PG+Redis, ADR-0001 §10): crash recovery and the settlement worker are
-// independent money writers over the same reserves. When recovery closes an
-// abandoned replica's reservations BEFORE the worker settles, the settle
-// must degrade to ledger-only (no reserve decrement, no reconcile key);
-// when they race, returned + settled must equal the granted escrow exactly
-// once per scope. Complements the pkg/budget T05 file (the verdict side)
-// with the consumer side of the same contract.
+// Recovery and settlement operate independently. Their interleaving must not
+// charge the same work twice.
 package consumer
 
 import (

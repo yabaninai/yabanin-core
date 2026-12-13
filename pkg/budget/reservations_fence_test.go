@@ -1,9 +1,9 @@
-// Unit tests for the crash-recovery fencing lease (N06-P05-T04): the
+// Unit tests for the crash-recovery fencing lease: the
 // safety-window policy (fail-closed floor for unfenced verdicts, honored
 // override under a held fence), lease lifecycle semantics, and the
 // explicit stale/expired rejections — all without a database; the
 // live-PG behavior lives in reservations_fence_int_test.go. The bounded
-// release path (N12-P03-T02) is pinned here too, also without a database.
+// release path is pinned here too, also without a database.
 package budget
 
 import (
@@ -164,7 +164,7 @@ func (r stalledUnlockRow) Scan(_ ...any) error {
 	return r.ctx.Err()
 }
 
-// TestRecoveryLeaseReleaseBoundedWhenUnlockStalls pins the N12-P03-T02
+// TestRecoveryLeaseReleaseBoundedWhenUnlockStalls pins the
 // guarantee: a shutting-down verdict whose pooled connection wedges must not
 // hang the drain — Release returns bounded, after still attempting the
 // holder rollback, and a later double release stays a no-op.
@@ -221,12 +221,8 @@ func (releasedRow) Scan(dest ...any) error {
 	return nil
 }
 
-// ctxHonoringTx is a holder tx whose every operation honors the context it
-// actually receives (review findings 1+2, s1-11 review 2026-10-28): the
-// earlier recordingTx ignored ctx entirely, so a regression from
-// WithTimeout(WithoutCancel(ctx), …) to WithTimeout(ctx, …) — or to one
-// shared budget covering both unlock and rollback — would still pass.
-// This fake makes both regressions observable.
+// ctxHonoringTx checks the context of each operation so tests detect both
+// request cancellation and a shared timeout for unlock and rollback.
 type ctxHonoringTx struct {
 	pgx.Tx
 	rolledBack  bool

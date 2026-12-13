@@ -1,42 +1,7 @@
 package handlers
 
-//
-// deny tests on the API". Its two halves are pinned elsewhere — the table by
-// TestRoleHas_Matrix (5 tenant roles × 13 permissions, store level) and the
-// deny behavior of every privileged route by TestPrivilegedRoutes_DenyWithoutRights
-// is the JOIN: every middleware-gated org route must enforce the concrete
-// permission documented in docs/api/admin.openapi.yaml (x-permission:
-// org:<perm>) for EVERY tenant role. Both walks classify such a route as
-// plain "org", so a route wired with the WRONG permission is invisible to the
-// inventory tests — only a per-role probe through the wired router can tell
-// the miswiring apart (the mutation check in
-//
-// Expected outcomes come from adminstore.RoleHas — the same function the
-// gates call. That is deliberate: this test does not re-pin the matrix, it
-// proves the ROUTES dispatch through it. The matrix itself stays pinned by
-// TestRoleHas_Matrix, the spec's permission names by TestAdminRoutesInventory
-// (permissionProblems).
-//
-// Current gate semantics for a MEMBER of the target org (contract §2.3):
-// holding the permission → the gate passes; lacking it → exactly 403
-// ("insufficient permission for this organization"). The resourceHidden
-// variants (keys.manage, policies.manage, credits reads) 404 only callers
-// with NO membership — this sweep probes members, so the deny expectation is
-// exactly 403 on every org-class route. Handler outcomes after a passed gate
-// (2xx, 400/404 on missing probe resources, 5xx on unwired DB-backed stores)
-// all prove the gate passed and are accepted.
-//
-// Handler-gated org surfaces (routing map, caps, settings, budgets) classify
-// "session" in the walk and keep their dedicated RightsMatrix tests
-// (TestRoutingMap_RightsMatrix, TestOrgCaps_RightsMatrix, org settings).
-//
-// walk class "global", guard RequireGlobalAuditRead) admits ONLY root and a
-// caller holding the operator-provisioned platform global_role
-// (admin_users.global_role — AUTH-01). Org memberships are never consulted:
-// an org admin can grant security_auditor inside their own org, so
-// membership-sourced admission was a cross-org escalation. Every probe
-// identity here is a plain org member, so every global-route probe expects
-// 403; the admitted identities are pinned in TestGlobalAudit_RoleGate.
+// A route inventory cannot detect the wrong permission on an authenticated
+// route. Exercise every tenant role against the permission declared in OpenAPI.
 
 import (
 	"fmt"
@@ -235,7 +200,7 @@ func TestGlobalAudit_RoleGate(t *testing.T) {
 	if code := probe(reader); code != http.StatusForbidden {
 		t.Errorf("GET /api/audit-logs reader member = %d, want 403", code)
 	}
-	// AUTH-01: an org security_auditor membership is NOT admission — the org
+	// An org security_auditor membership is NOT admission — the org
 	// admin who granted it could read every org's journal. Exactly 403.
 	if code := probe(auditor); code != http.StatusForbidden {
 		t.Errorf("GET /api/audit-logs security_auditor member = %d, want 403 (org membership must never admit the global journal)", code)

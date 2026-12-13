@@ -1,6 +1,6 @@
 package controller
 
-// TP-17 regression tests: an incomplete or failed executor result must never
+// Regression tests: an incomplete or failed executor result must never
 // become a done step or an accepted episode — transport success (nil Go
 // error) is not run success.
 

@@ -26,8 +26,8 @@ import (
 // AF-03 handler-level regressions: a cold alias book and an alias-table
 // outage must surface as the terminal model_registry_unavailable outcome —
 // or serve the alias target once the shared load lands — through the real
-// gateway handlers (JSON and SSE). They must never degrade into the RM-09
-// fallback substitution, i.e. a successful call on the default model.
+// gateway handlers (JSON and SSE). They must never degrade into the fallback
+// substitution, i.e. a successful call on the default model.
 
 // af03Upstream is a mock provider that records every called model and
 // answers JSON chat completions, or an SSE stream when the request asked
@@ -207,10 +207,8 @@ func TestAF03_Chat_ConcurrentColdAlias_NeverSuccessfulDefault(t *testing.T) {
 			assert.Contains(t, rec.Body.String(), "model_registry_unavailable")
 		}
 	}
-	// The defect this card closes: a cold alias book that silently routes to
-	// the default model. Every upstream call on a 200 must be the alias
-	// target; a successful default-model call is a failure even if some
-	// requests were (legitimately) denied as unavailable.
+	// Even under concurrent alias loading, a successful request must reach the
+	// alias target.
 	require.Positive(t, calls.Load(), "the alias target must have been called")
 	for _, m := range calledModels() {
 		assert.Equal(t, "alias-target", m, "a cold alias book must never produce a default-model call")

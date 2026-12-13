@@ -256,11 +256,11 @@ func TestSplitSSEData_UnspacedDONE(t *testing.T) {
 	}
 }
 
-// TestFrameProcessor_ReasoningFramePassthrough pins the reasoning facet
-// (N03-P01-T03): reasoning_content rides delta without content, so the frame
-// passes through byte-identical even when the replacement map would match
-// words inside the reasoning text — reasoning is mutated only via the same
-// content contract, which it does not carry here.
+// TestFrameProcessor_ReasoningFramePassthrough pins the reasoning facet:
+// reasoning_content rides delta without content, so the frame passes through
+// byte-identical even when the replacement map would match words inside the
+// reasoning text — reasoning is mutated only via the same content contract,
+// which it does not carry here.
 func TestFrameProcessor_ReasoningFramePassthrough(t *testing.T) {
 	cp, _ := NewChunkProcessor(map[string]string{"think": "X", "answer": "Y"})
 	fp := NewFrameProcessor(cp)
@@ -310,7 +310,7 @@ func TestFrameProcessor_MutationPreservesReasoning(t *testing.T) {
 }
 
 // TestFrameProcessor_ToolCallFragmentsPassthrough pins the tools + partial
-// JSON facet (N03-P01-T03): tool-call fragments carrying partial-JSON
+// JSON facet: tool-call fragments carrying partial-JSON
 // arguments have no delta.content — they must pass through byte-identical
 // so the client can assemble the arguments itself.
 func TestFrameProcessor_ToolCallFragmentsPassthrough(t *testing.T) {

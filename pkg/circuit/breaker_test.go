@@ -66,8 +66,6 @@ func TestDisabledBreaker_AllowsAll(t *testing.T) {
 	}
 }
 
-// --- Closed -> Open transitions ---
-
 func TestClosedToOpen_WhenFailureThresholdReached(t *testing.T) {
 	cfg := Config{
 		Enabled:          true,
@@ -153,8 +151,6 @@ func TestClosedToOpen_SlidingWindowResets(t *testing.T) {
 	}
 }
 
-// --- Open -> HalfOpen transitions ---
-
 func TestOpenToHalfOpen_AfterTimeout(t *testing.T) {
 	cfg := Config{
 		Enabled:          true,
@@ -224,8 +220,6 @@ func TestOpen_RejectsDuringTimeout(t *testing.T) {
 		t.Fatal("state should remain open during timeout")
 	}
 }
-
-// --- HalfOpen -> Closed transitions ---
 
 func TestHalfOpenToClosed_AfterSuccessThreshold(t *testing.T) {
 	cfg := Config{
@@ -364,8 +358,6 @@ func TestErrCircuitOpen(t *testing.T) {
 	}
 }
 
-// --- Metrics ---
-
 func TestMetrics_Snapshot(t *testing.T) {
 	cfg := Config{
 		Enabled:          true,
@@ -411,8 +403,6 @@ func TestMetrics_WindowProgress(t *testing.T) {
 		t.Fatalf("WindowProgress should be between 0 and 100, got %f", m.WindowProgress)
 	}
 }
-
-// --- Concurrency ---
 
 func TestBreaker_ConcurrentAccess(t *testing.T) {
 	cfg := Config{

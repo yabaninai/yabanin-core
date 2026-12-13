@@ -62,8 +62,8 @@ const (
 		 VALUES ($1, $2, $3)
 		 ON CONFLICT DO NOTHING`
 	// amount_cents keeps the rounded compatibility projection; the exact
-	// charge amount lives in amount_micro_usd (AF-05) and is what settlement
-	// execution must bill (AF-06).
+	// charge amount lives in amount_micro_usd and is what settlement
+	// execution must bill.
 	//
 	// Intent statements come in three shapes and the exact bytes must match
 	// the live schema's unique indexes:
@@ -209,7 +209,7 @@ const (
 // allowanceLink carries the reserve-tuple linkage of an intent (ADR-0001
 // §5.3 Finalize): written into the job payload and the
 // settlement_jobs.allowance_id column so the settle-time reserve decrement
-// (reserved -= min(actual, bound)) and the NEXT-18a reconcile can find it.
+// (reserved -= min(actual, bound)) and the reconcile can find it.
 type allowanceLink struct {
 	AllowanceID   int64
 	BoundMicroUSD int64
@@ -269,12 +269,12 @@ type StreamConsumer struct {
 	// the FREE-core boolean default over originalRetention governs; see
 	// SetRetentionPolicy). Wire before Start, like the other seams.
 	retentionPolicy RetentionPolicyResolver
-	// bufferGate is the N10-P04-T02 durable-buffer backpressure signal over
+	// bufferGate is the durable-buffer backpressure signal over
 	// the Redis history stream (nil = disarmed, no signal). It never gates
 	// consumption itself — draining the backlog is the way out of
-	// saturation; the signal targets the admission policy (N10-P04-T03).
+	// saturation; the signal targets the admission policy.
 	bufferGate *HistoryBufferGate
-	// historySignal is the N10-P04-T03 inter-process seam to the gateway's
+	// historySignal is the inter-process seam to the gateway's
 	// admission policy: it folds buffer-gate and write-outage observations
 	// into the TTL-heartbeated budget.HistorySignal key (nil = disarmed).
 	historySignal *HistorySignalPublisher
@@ -342,7 +342,7 @@ func (w *redisXAckWrapper) XClaim(ctx context.Context, args *redis.XClaimArgs) *
 
 // InboxTx is the transactional slice of one delivery write: the durable inbox
 // claim, the request log and every mandatory settlement intent commit
-// atomically or not at all (AF-04).
+// atomically or not at all.
 type InboxTx interface {
 	Exec(ctx context.Context, query string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, query string, args ...any) pgx.Row
@@ -417,7 +417,7 @@ func NewWithCreditStore(rdb RedisOps, dbPool DBOps, streamName string, logger *s
 		logger:      logger,
 		creditStore: cs,
 	}
-	// N10-P04-T02: arm the durable-buffer gate when the Redis adapter can
+	// Arm the durable-buffer gate when the Redis adapter can
 	// probe the stream depth (the production wrapper can; test mocks
 	// without XLen stay disarmed with zero behavior change). streamName was
 	// defaulted above, so the gate always has a concrete stream to probe.
@@ -426,7 +426,7 @@ func NewWithCreditStore(rdb RedisOps, dbPool DBOps, streamName string, logger *s
 	if prober, ok := rdb.(BufferProber); ok {
 		c.bufferGate = NewHistoryBufferGate(prober, streamName, DefaultHistoryBufferMaxEntries, logger)
 	}
-	// N10-P04-T03: arm the admission signal when the Redis adapter can
+	// Arm the admission signal when the Redis adapter can
 	// write the heartbeat key (the production wrapper can; test mocks
 	// without Set stay disarmed with zero behavior change). Wire-before-
 	// Start like every other seam — SetHistorySignalPublisher replaces it.
@@ -499,18 +499,18 @@ func (c *StreamConsumer) consume(ctx context.Context) {
 		default:
 		}
 
-		// N10-P04-T02: probe the durable history buffer once per consume
+		// Probe the durable history buffer once per consume
 		// iteration. The result is advisory on purpose — the consume loop
 		// never acts on the error (draining the backlog is the way out of
 		// saturation); the gate logs the state transition once and exposes
-		// Saturated()/Depth() for the admission policy (N10-P04-T03). A nil
+		// Saturated()/Depth() for the admission policy. A nil
 		// gate is disarmed (Evaluate is nil-receiver safe and returns nil).
 		// N10-P04-T03: the observation now feeds the inter-process
 		// admission signal (a nil publisher is disarmed and skips it) —
 		// consumption itself still never gates on it.
 		gateErr := c.bufferGate.Evaluate(ctx)
 		c.historySignal.ObserveGate(ctx, gateErr, c.bufferGate.Depth())
-		// N12-P02-T04: the same observation also lands in the process
+		// The same observation also lands in the process
 		// metrics — the durable-buffer BACKLOG and its fail-closed
 		// saturation flag must be visible on /metrics across the whole
 		// outage→drain→recovery cycle, not only through the TTL-expiring
@@ -551,7 +551,7 @@ func (c *StreamConsumer) consume(ctx context.Context) {
 }
 
 // exportHistoryBufferMetrics publishes one durable-buffer observation to
-// the metrics registry (N12-P02-T04). gateErr non-nil is exactly the gate's
+// the metrics registry. gateErr non-nil is exactly the gate's
 // fail-closed backpressure signal (saturation, hysteresis hold, or probe
 // failure — an unverifiable capacity counts as saturated, never healthy);
 // depth -1 means "unobserved" (gate disarmed or consumer not running) and
@@ -576,7 +576,7 @@ func (c *StreamConsumer) exportHistoryBufferMetrics(gateErr error, depth int64) 
 // processing, diagnostics, retry and DLQ, and every error diagnostic is
 // sanitized with the same profile before it reaches a log.
 //
-// The org original-retention toggle (N02-P06 T03) is resolved here too —
+// The org original-retention toggle is resolved here too —
 // once per message, next to the profile — and threaded into delivery as
 // part of the delivery policy: retention OFF (the fail-closed default)
 // persists processed text only, no matter which event shape follows.
@@ -606,7 +606,7 @@ func (c *StreamConsumer) handleMessage(ctx context.Context, msg redis.XMessage) 
 			c.logger.Warn("postgres unreachable — pausing consumption, message stays pending",
 				slog.String("stream_id", msg.ID),
 			)
-			// N10-P04-T03: the durable append is failing — raise the
+			// The durable append is failing — raise the
 			// admission signal so the default reject policy stops the
 			// gateway from admitting requests whose history would be lost.
 			c.historySignal.ObserveWriteOutage(ctx)
@@ -628,7 +628,7 @@ func (c *StreamConsumer) handleMessage(ctx context.Context, msg redis.XMessage) 
 		return
 	}
 
-	// N10-P04-T03: a successful durable delivery clears the write-outage
+	// A successful durable delivery clears the write-outage
 	// latch; the next gate observation heartbeats the recovered signal.
 	c.historySignal.ClearWriteOutage()
 
@@ -836,7 +836,7 @@ func (c *StreamConsumer) persistBudgetExceededProfile(ctx context.Context, tx In
 		return fmt.Errorf("insert request_log for budget_exceeded event: %w", err)
 	}
 
-	// OP-9: a budget-blocked request still went through the policy pipeline;
+	// A budget-blocked request still went through the policy pipeline;
 	// its decision commits with the log (absent policy field skips silently).
 	if err := c.insertPolicyDecision(ctx, tx, ev); err != nil {
 		return err
@@ -921,7 +921,7 @@ func classifyFailedCharge(ev requestEvent, chargeState money.QuoteState) (partia
 }
 
 // emitAbsorbedUpstreamMetrics exports the would-be charge per scope of a
-// priced upstream failure the platform absorbs (NEXT-18d): the platform
+// priced upstream failure the platform absorbs: the platform
 // cost stays observable while no charge intents are ever created.
 func emitAbsorbedUpstreamMetrics(ev requestEvent, chargeMicro money.MicroUSD, chargeState money.QuoteState) {
 	for _, sc := range scopeChargePlan(ev, chargeMicro, chargeState) {
@@ -998,12 +998,11 @@ func (c *StreamConsumer) finishDuplicateInvocation(ctx context.Context, tx Inbox
 	return nil
 }
 
-// writeFirstDeliverySideEffects writes the mandatory side effects of a
-// FIRST terminal delivery and commits the claimed transaction: the policy
-// decision verdict (OP-9), one settlement intent per charged scope
-// (AF-04/NEXT-18d), the pending_price record, and the admission
-// resolution. Post-commit signals stay with the caller — they differ per
-// event class.
+// writeFirstDeliverySideEffects writes the mandatory side effects of a FIRST
+// terminal delivery and commits the claimed transaction: the policy decision
+// verdict, one settlement intent per charged scope, the pending_price record,
+// and the admission resolution. Post-commit signals stay with the caller — they
+// differ per event class.
 func (c *StreamConsumer) writeFirstDeliverySideEffects(ctx context.Context, tx InboxTx, ev requestEvent, plan []scopeCharge, chargeState money.QuoteState, policy deliveryPolicy) error {
 	if err := c.insertPolicyDecision(ctx, tx, ev); err != nil {
 		return err
@@ -1039,7 +1038,7 @@ func (c *StreamConsumer) persistCompletedSideEffects(ctx context.Context, tx Inb
 // and raw status code — the failed-shape contract), the policy decision
 // verdict, the enforce-mode charge intents, and the pending_price record.
 // After the commit it reports the uncharged-unknown signal exactly once
-// per committed delivery (N06-P04-T08).
+// per committed delivery.
 func (c *StreamConsumer) persistFailedDelivery(ctx context.Context, tx InboxTx, msg redis.XMessage, ev requestEvent, plan []scopeCharge, chargeState money.QuoteState, absorbedUpstream bool, policy deliveryPolicy) error {
 	// The admission binding parks before any write when the event would
 	// charge an org other than the one that admitted the invocation, or
@@ -1067,7 +1066,7 @@ func (c *StreamConsumer) persistFailedDelivery(ctx context.Context, tx InboxTx, 
 	}
 
 	// After the commit succeeded: exactly one uncharged-unknown increment
-	// per committed delivery (N06-P04-T08). The residual window — a crash
+	// per committed delivery. The residual window — a crash
 	// between the commit and the increment — is at-most-once for the signal
 	// alone: no money is affected, and the bound stays durably visible
 	// through the pending_price record committed in the same transaction,
@@ -1169,7 +1168,7 @@ func (c *StreamConsumer) persistShadowCompleteProfile(ctx context.Context, tx In
 		return c.finishDuplicateShadowInvocation(ctx, tx, ev, policy)
 	}
 
-	// OP-9: shadow decisions are the whole point of shadow mode ("what would
+	// Shadow decisions are the whole point of shadow mode ("what would
 	// the policy have done") — commit with the mirror row.
 	if err := c.insertPolicyDecision(ctx, tx, ev); err != nil {
 		return err
@@ -1235,7 +1234,7 @@ type scopeCharge struct {
 // tuples (§5.3 Finalize) are authoritative when present: they name the
 // exact area, key, period and allocation for every scope the request
 // reserved. Legacy events (off mode, no tuples) fall back to the
-// attribution fields exactly as before this card. The wallet area bills the
+// attribution fields. The wallet area bills the
 // resale charge (only a positive quote produces an amount); every budget
 // area bills the BASE cost quote — including a genuine zero, which keeps
 // the scope visible as a zero-cost counting entry instead of vanishing
@@ -1321,7 +1320,7 @@ func scopeChargePlan(ev requestEvent, chargeMicro money.MicroUSD, chargeState mo
 // policy_denied) has no usage to be unknown — its reserve is released
 // without charge and without the metric.
 //
-// Counting contract (N06-P04-T08): call this only AFTER the delivery
+// Counting contract: call this only AFTER the delivery
 // transaction committed — exactly one increment per committed delivery.
 // A pre-claim call re-inflated the counter on every redelivery of the
 // same entry id; a post-claim pre-commit call survived a rolled-back
@@ -1352,7 +1351,7 @@ func (c *StreamConsumer) handleRequestComplete(ctx context.Context, msg redis.XM
 }
 
 // terminalChargePlan resolves the per-scope charge plan of a completed
-// event and warns when the price stayed unknown (AF-05): unknown
+// event and warns when the price stayed unknown: unknown
 // price/usage is a distinct state — never billed, never reported as zero —
 // and the cost stays visible through the pending_price record. Reservation
 // tuples are the authoritative areas when present, legacy attributions
@@ -1377,7 +1376,7 @@ func (c *StreamConsumer) terminalChargePlan(ev requestEvent) (money.MicroUSD, mo
 
 // handleRequestCompleteProfile persists one request.completed event under
 // the message's delivery policy: the content profile decides whether
-// content rides at all; the org original-retention resolution (N02-P06 T03)
+// content rides at all; the org original-retention resolution
 // decides whether the full-fidelity ORIGINAL captures (upstream
 // request/response samples and the tool-call arguments derived from them)
 // are persisted next to the processed response snapshot.
@@ -1400,11 +1399,8 @@ func (c *StreamConsumer) handleRequestCompleteProfile(ctx context.Context, msg r
 		statusCode = 200
 	}
 
-	// Mandatory monetary side effects are computed up front and persisted as
-	// durable settlement work items inside the SAME transaction as the
-	// request log (AF-04). The AF-06 settlement worker executes these
-	// intents (lease/retry/idempotency); nothing is charged directly on the
-	// delivery path anymore.
+	// Commit settlement intents with the request log so a delivery cannot be
+	// acknowledged without its charges. The worker handles retries and deduplication.
 	_, chargeState, plan := c.terminalChargePlan(ev)
 	// Unknown usage with a reserve: the bound is never billed and never
 	// reported as zero; reconcile releases it (ADR-0001 §6). The
@@ -1449,7 +1445,7 @@ func (c *StreamConsumer) handleRequestCompleteProfile(ctx context.Context, msg r
 	}
 
 	// After the commit succeeded: exactly one uncharged-unknown increment
-	// per committed delivery (N06-P04-T08). The residual crash window is
+	// per committed delivery. The residual crash window is
 	// at-most-once for the signal alone — the bound stays durably visible
 	// through the pending_price record committed in the same transaction.
 	reportUnchargedUnknown(ev, plan, chargeState)
@@ -1464,7 +1460,7 @@ func (c *StreamConsumer) handleRequestCompleteProfile(ctx context.Context, msg r
 		slog.Int64("duration_ms", ev.durationMs),
 	)
 
-	// AF-06: no direct charge happens on the delivery path. The mandatory
+	// No direct charge happens on the delivery path. The mandatory
 	// monetary side effects are the durable settlement_jobs intents written
 	// above, in this same transaction; the settlement worker executes them
 	// with lease/retry/idempotency (a DB error → restart → retry still
@@ -1488,7 +1484,7 @@ func (c *StreamConsumer) trySendToDLQ(ctx context.Context, msg redis.XMessage) (
 // envelope Values are rebuilt from the bounded allowlist (the sanitized
 // message already lost every content capture), so poison events can never
 // carry content into the DLQ; under retention OFF the original-capture
-// fields are stripped the same way (N02-P06: retention applies before every
+// fields are stripped the same way (retention applies before every
 // durable write, the DLQ included — a poisoned entry can never re-introduce
 // captures the producer withheld, and pre-fix in-flight entries are cleaned
 // at this boundary too). TTL, marshal and Redis writer errors are
@@ -1518,7 +1514,7 @@ func (c *StreamConsumer) trySendToDLQProfile(ctx context.Context, msg redis.XMes
 		if profile == config.LogContentProfileMetadataOnly {
 			envelopeValues = strictDLQValues(msg.Values)
 		} else if !policy.retainOriginal {
-			// N02-P06: retention OFF strips the original-capture fields
+			// Retention OFF strips the original-capture fields
 			// before the durable DLQ write (shared resolver semantic with
 			// the producer's pre-XADD strip).
 			envelopeValues = retentionStrippedValues(msg.Values)
@@ -2179,29 +2175,8 @@ func resaleDeductionMicro(cost, resale money.MicroUSD, costState, resaleState mo
 	return 0, money.QuoteUnknown
 }
 
-// insertScopeIntent persists the durable work item for one scope charge
-// inside the delivery transaction (AF-04; executed by the AF-06 settlement
-// worker, NEXT-18d batch). The gates mirror the legacy per-kind call sites:
-//   - wallet (resale_deduction): requires a configured credit store and a
-//     positive charge — the intent exists exactly when a charge would be
-//     attempted today; exact micro-USD amount (AF-05), sub-cent prices keep
-//     their intent instead of rounding to zero.
-//   - team_month / agent_day / session: every attributed request is counted
-//
-// A reserve link (NEXT-18d) additionally lands in the payload and the
-// settlement_jobs.allowance_id column for the settle-time reserve decrement.
-// A failure fails the whole delivery transaction: committing the request log
-// without the mandatory charge intent is exactly the silent-loss bug AF-04
-// fixes.
-//
-// Conflicting re-delivery (same identity, different amount): the first
-// amount stays authoritative, the second is never charged — the conflict is
-// reported (warn log + metric) instead of silently ignored.
-// scopeIntentEligible reports whether this scope's intent exists at all:
-// the wallet charge exists exactly when a deduction would be attempted
-// today (positive charge, identified request, credit store configured);
-// agent spend needs a configured spender and its key; every other scope
-// needs its key. An unknown kind warns and skips — never a silent drop.
+// scopeIntentEligible checks whether a charge has the identifiers and backend
+// required for settlement. A wallet deduction also requires a positive amount.
 func (c *StreamConsumer) scopeIntentEligible(sc scopeCharge, orgID, requestID string) bool {
 	if orgID == "" {
 		return false

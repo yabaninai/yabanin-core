@@ -1,12 +1,6 @@
 package mcpagg
 
-// N05-P02-T04 tests: the credential-mode policy enforcement on the proxy —
-// the pin is enforced in BOTH directions (a delegated pin never runs on the
-// org's service credential and vice versa), fail-closed on every
-// unverifiable state (selector error, unknown mode, non-level-aware source),
-// the miss path stays the legacy unauthenticated posture, the retry window
-// is held to the same pin, discovery (tools/list) enforces the same way,
-// and grant revocation stops access before ANY credential resolution.
+// A delegated credential must never silently fall back to a service credential.
 
 import (
 	"context"

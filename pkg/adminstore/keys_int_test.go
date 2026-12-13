@@ -1,6 +1,6 @@
 package adminstore
 
-// QA-01: DB-gated API-key CRUD + audit hash-chain append against the shared
+// DB-gated API-key CRUD + audit hash-chain append against the shared
 // dev Postgres (skips when unavailable — repo convention).
 
 import (
@@ -33,7 +33,7 @@ func TestStore_APIKeyCRUD_Integration(t *testing.T) {
 	})
 
 	// api_keys.team_id is NOT NULL in the 0001 baseline; the handler now
-	// REQUIRES an explicit team that belongs to the org (NEXT-01), so the
+	// REQUIRES an explicit team that belongs to the org, so the
 	// store test mirrors the real create path: seed the team, then pass it.
 	var teamID string
 	require.NoError(t, pool.QueryRow(ctx, `

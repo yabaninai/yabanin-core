@@ -3,7 +3,7 @@ package builtins
 import "github.com/reireirei/yabanin/pkg/pipeline"
 
 // Step name constants — THE CONTRACT for policies (YAML detector/mutator
-// fields) and for the OP-8 wiring. The names are frozen: policies reference
+// fields) and for the wiring. The names are frozen: policies reference
 // them by string, renames are breaking changes.
 const (
 	NameNationalPII        = "builtin/national-pii"

@@ -1,53 +1,8 @@
 package secevents
 
-// Regression pin for the W05 preemption attack — gap CLOSED by
-// E01-P05-W02-C03 (derivedEventID v2, adapter.go):
-//
-//	«XF-2+EV-6 pre-emption — forged core-* id under a victim org pre-empts
-//	 the genuine event (first-write-wins); cheap, no reader needed.»
-//
-// History: the v1 derivation hashed only the identity tuple
-//
-//	(org, request_id, ts, di, policy_id, version, fi, step, category,
-//	 severity, action)
-//
-// — deliberately NOT the decision Name, Mode, Verdict, the summary text or
-// the policy-payload bytes, so a producer-position adversary (W03 catalog
-// A2: compromised or rogue producer; X7 transport) could deliver a forged
-// core event under the VICTIM's org with the same identity tuple but
-// divergent content and pre-empt the genuine document. W05-C02 recorded
-// the verdict REAL-GAP at the adapter×durable seam with the remediation
-// direction: fold the policy-record digest into the derivation. This file
-// pinned that gap open (W05); E01-P05-W02-C03 implements the remediation
-// and this file is INVERTED to pin it closed:
-//
-//   - the derivation-tuple collision is GONE: same identity tuple,
-//     divergent content → DIFFERENT core2-* ids (the policy-payload digest
-//     is folded in; the replay contract survives — a redelivered core
-//     event carries byte-identical policy bytes);
-//   - forged-first no longer substitutes evidence: the genuine event gets
-//     its own row (own id), the forgery keeps its own row, and the victim
-//     org's audit trail contains the genuine finding text;
-//   - the v1 namespace stays intact and disjoint: v1-era rows keep their
-//     historical core-* ids, and no v2 event can derive into the v1
-//     namespace (different domain tag — pinned in adapter_derivation_test.go
-//     against the frozen v1 golden).
-//
-// REAL legs: CoreAdapter.AdaptPublisherEvent and DurableSink over
-// testdb.Postgres are the real production classes; the eventpublisher.Event
-// payloads are MODELED wire fixtures (as in adapter_test.go). Docker-backed
-// legs skip under -short like every testdb stand.
-//
-// Mandatory variants for this arm: allowed = the genuine event alone
-// records once and its redelivery dedups (the legitimate replay contract);
-// empty/unavailable upstream = a policy-less core event adapts to zero
-// events (explicit no-signal — nothing to forge from); rights-denial +
-// cross-org = the same forged tuple under the ATTACKER's org derives a
-// different id (org-scoped identity holds); replay/delay = the attack arm
-// (forged-first, genuine-delayed) now ends with BOTH documents durable and
-// the genuine text intact; rollback = N/A — first-write-wins immutability
-// stays the durability law, and pre-v2 "core-*" rows are never rewritten
-// (v1 namespace preserved, see above).
+// With first-write-wins storage, a forged event could suppress a genuine one
+// sharing its identity tuple. The payload digest must distinguish them while
+// preserving exact replay.
 
 import (
 	"context"

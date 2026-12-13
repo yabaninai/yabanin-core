@@ -81,7 +81,7 @@ func TestCreateAPIKey_NoTeam_DeterministicClientError(t *testing.T) {
 	rw := postKey(t, h, map[string]any{
 		"name": "ui-key", "org_id": orgID, "key_hash": uniqueKeyHash("noteam"),
 	})
-	// NEXT-01 owner decision 2026-09-18: default-team fallback — an omitted
+	// Default-team fallback — an omitted
 	// team_id resolves to the org's default team; the create now succeeds.
 	assert.Equal(t, http.StatusCreated, rw.Code, "default-team fallback should create the key; body: %s", rw.Body.String())
 	assert.NotContains(t, rw.Body.String(), "SQLSTATE", "raw SQL errors must not leak to the client")

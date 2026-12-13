@@ -246,13 +246,13 @@ type pgxdb interface {
 	Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row
 	Exec(ctx context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error)
-	// BeginAuditTx starts the transactional append the audit writer uses
-	// (ENT-03). A *pgx.Tx satisfies auditTx.
+	// BeginAuditTx starts the transactional append the audit writer uses. A *pgx.Tx
+	// satisfies auditTx.
 	BeginAuditTx(ctx context.Context) (auditTx, error)
 }
 
-// auditTx is the minimal transactional surface the audit writer needs
-// (ENT-03). *pgx.Tx satisfies it; the test double is small.
+// auditTx is the minimal transactional surface the audit writer needs. *pgx.Tx
+// satisfies it; the test double is small.
 type auditTx interface {
 	QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row
 	Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error)

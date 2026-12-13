@@ -1,6 +1,6 @@
 package budget
 
-// N06-P07 T08 — the repeat-and-recovery arcs of the in-process workload
+// The repeat-and-recovery arcs of the in-process workload
 // cap: an interrupted attempt must never phantom-charge the window, a
 // retry must resume from the true spent without duplicates or losses, and
 // the layer boundary under repeat stays explicit — the in-memory cap

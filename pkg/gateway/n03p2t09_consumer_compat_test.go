@@ -1,29 +1,5 @@
 package cli
 
-// N03-P02-T09 acceptance: consumer compatibility of the exact semantic
-// replay — every supported consumer shape (JSON chat completion, SSE stream)
-// must receive exactly the bytes of its own shape on replay, in the old and
-// the new stream-cache configuration, and unsupported shapes must be
-// explicitly refused rather than served cache garbage.
-//
-// This file pins the two accepted write/serve-side residuals at the unit
-// level so any behavior change is a conscious decision, not an accident:
-//
-//   1. shouldCache (the write-side admission probe) accepts response bodies
-//      that do not parse as JSON at all — it only rejects empty bodies and
-//      parseable {"error": ...} documents. An upstream that answers 200 with
-//      HTML or truncated JSON passes the probe. End-to-end the consumer is
-//      still protected (integration corpus): the cache service's provenance
-//      seal fails closed on non-JSON bytes, so nothing is written to any
-//      layer and the serve-side decode guard has nothing to serve.
-//   2. The JSON serve guard and the SSE replay twin disagree on degenerate
-//      documents: the JSON guard only requires the document to decode into
-//      cachedCompletion, so {} and {"choices":[]} serve a JSON consumer with
-//      live parity, while sseReplayFrames explicitly rejects a choices-less
-//      document (a stream consumer can never be handed one). The asymmetry
-//      is accepted: the JSON response is exactly what the upstream itself
-//      served live for that prompt.
-
 import (
 	"encoding/json"
 	"testing"
@@ -55,9 +31,6 @@ func TestN03P2T09_ShouldCache_WriteSideAdmissionResiduals(t *testing.T) {
 		{"valid-completion", n03p2t09ValidCompletion(), true},
 		{"degenerate-empty-object", `{}`, false},
 		{"degenerate-empty-choices", `{"choices":[]}`, false},
-		// Residual (re-pinned at batch-B merge per FIX-10 §5 axis C): admission
-		// now rejects undecodable/truncated bodies outright (not cached);
-		// decodable degenerates ({}, empty choices) are also rejected now (FIX-10 axis C full table).
 		{"residual-html-body", "<html>bad gateway</html>", false},
 		{"residual-truncated-json", `{"error":{"message":"trunc`, false},
 	}

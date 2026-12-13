@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ENT-05: restore a backup_all.sh dump into a CLEAN database (fail-closed).
+# Restore a backup_all.sh dump into a CLEAN database (fail-closed).
 #
 # Usage: restore_all.sh <pg-uri-to-empty-db> <dump-file>
 set -euo pipefail

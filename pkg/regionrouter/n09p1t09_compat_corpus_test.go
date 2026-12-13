@@ -1,6 +1,6 @@
 package regionrouter
 
-// N09-P01-T09 [compatibility] — old/new configuration walk for
+// old/new configuration walk for
 // pkg/regionrouter.
 //
 // The walk drives the real Router (and its downstream FailoverEvaluator

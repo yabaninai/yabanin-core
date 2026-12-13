@@ -1,29 +1,6 @@
 package provider
 
-// N08-P04-T02 (internal-delivery-program): vLLM / Ollama / llama.cpp capabilities walk.
-//
-// These tests pin the adapter-level capability contract the packet walks
-// through, so later packet cards (T03 discovery/availability/health split,
-// T05 "installed model without the needed endpoint is not shown working")
-// consume a tested seam instead of re-deriving it:
-//
-//   - all three runtimes are OpenAI-compatible thin pass-through adapters:
-//     one chat endpoint for stream and non-stream, identity translation in
-//     both directions, optional Bearer, SSE Accept on the stream path;
-//   - usage parsing follows each runtime's /v1 surface exactly: vLLM's
-//     automatic prefix caching (prompt_tokens_details.cached_tokens) reaches
-//     billing, Ollama's NATIVE /api shape is outside the adapter contract and
-//     must yield zero usage (never fabricated numbers), llama.cpp's
-//     OpenAI-compat usage parses like vLLM's;
-//   - non-chat payloads (embeddings-shaped bodies, upstream error bodies)
-//     pass through byte-identically, so a capability the endpoint does not
-//     serve is refused by that endpoint with its precise reason (I51), never
-//     rewritten or masked by the adapter.
-//
-// Wire-level streaming evidence through the local adapter names lives in
-// pkg/upstream/local_endpoint_test.go (TestLocalEndpoint_StreamChatCapability).
-// Provider-name-level include_usage injection for these runtimes is already
-// pinned by config.defaultStreamUsageProviders (pkg/config/config.go, RM-03).
+// Capability, availability and health are separate claims for a local model.
 
 import (
 	"context"

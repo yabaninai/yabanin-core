@@ -15,11 +15,11 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// N03-P05-T06: THE joint user scenario — an N-client stampede on one
+// THE joint user scenario — an N-client stampede on one
 // uncached hot key while an org-wide invalidation lands around the leader's
 // upstream dispatch and a client cancellation wave hits the same event.
 //
-// Four assertions per joint event (card N03-P05-T06):
+// Four assertions per joint event:
 //  1. STAMPEDE BOUND — upstream embedding attempts stay at one per flight
 //     generation (the leader), never one per client, despite the crowd, the
 //     racing invalidation and the cancellations.
@@ -49,7 +49,7 @@ import (
 // confirmed active (leader gated upstream, base crowd joined) — the wave
 // clients then necessarily join as waiters, never as the leader.
 //
-// Real and mock checks are explicitly distinguished (the card's acceptance):
+// Mock coverage uses a refused Redis connection.
 // the tests below are MOCK checks — refused-Redis partition, a gated
 // embedder stub and a stub invalidator over the refused backend; they run
 // without Docker and are -short safe. The REAL counterpart
@@ -793,7 +793,7 @@ func TestCacheService_N03P5T06_JointScenario_LivePG(t *testing.T) {
 		q, d, w, f, s, emb1.calls.Load(), emb2.calls.Load())
 }
 
-// Regression (N03-P05-T06): the exact-layer classification that arms the
+// Regression: the exact-layer classification that arms the
 // partition must treat store-side timeouts as unavailability, not as caller
 // cancellation. A dial or read timeout surfaces as a deadline-exceeded error
 // while the caller's own context is still live; classifying it as a

@@ -126,8 +126,6 @@ func delegationPermListHas(list []string, perm string) bool {
 	return false
 }
 
-// --- request builders ---
-
 // delegationGrants evaluates the delegation chain for the subject the way the
 // request handlers do, returning (metadata-read, payload-read).
 func delegationGrants(h *AdminHandlers, orgID, agentID string) (read, payload bool) {

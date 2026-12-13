@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// N10-P01-T03: the mirror+numbering contract recorded in
-// migrations/README.md (N10-P01-T02) as always-on checks. The byte-level
+// The mirror+numbering contract recorded in
+// migrations/README.md as always-on checks. The byte-level
 // mirror sync itself is TestEmbeddedMigrationsInSyncWithRoot; version
 // uniqueness and up/down pairing are covered by
 // TestEmbeddedMigrationsHaveUniqueVersions, TestMigrations_NoDuplicateVersions
@@ -223,7 +223,7 @@ func contractMismatches(c numberingContract, scan numberingScan) []string {
 }
 
 // TestNumberingContractREADMEMatchesEmbeddedSet — migrations/README.md is the
-// contract of record for the mirror+numbering discipline (N10-P01-T02); this
+// contract of record for the mirror+numbering discipline; this
 // test keeps its pinned numbering synchronized with the embedded set. When a
 // new migration lands, the README claims (head version, head name, next free
 // number) must be updated in the same change.

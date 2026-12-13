@@ -280,7 +280,7 @@ func TestSQLContractMoney_Audit(t *testing.T) {
 	// A replay whose entry id already exists in the journal is proof of a
 	// prior durable delivery (the committed append whose outbox delete was
 	// lost, or a concurrent instance's delivery of the same due row):
-	// strict dedup (N10-P04-T04) consumes the intent as delivered — the
+	// strict dedup consumes the intent as delivered — the
 	// journal keeps exactly one copy and no eternal retry row is created.
 	require.NoError(t, store.EnqueueAuditOutbox(ctx, AuditLogEntryRecord{ID: v1ID, Action: "seed.outbox.collide"}))
 	contract(t, "DrainAuditOutbox/dedup-replay", func(ctx context.Context) error {
@@ -346,12 +346,11 @@ func TestSQLContractMoney_Audit(t *testing.T) {
 	})
 }
 
-// TestSQLContractMoney_CAS covers every preconditioned mutation family
-// (AF-09): unconditional (nil expect), matching precondition, mismatched
-// precondition (ErrPreconditionFailed + the current state, mutation NOT
-// applied) and the vanished row (ErrNotFound). The plain team/agent budget
-// CRUD and the whitelist reads the CAS fallbacks use are covered in
-// TestSQLContractMoney_Budgets.
+// TestSQLContractMoney_CAS covers every preconditioned mutation family:
+// unconditional (nil expect), matching precondition, mismatched precondition
+// (ErrPreconditionFailed + the current state, mutation NOT applied) and the
+// vanished row (ErrNotFound). The plain team/agent budget CRUD and the whitelist
+// reads the CAS fallbacks use are covered in TestSQLContractMoney_Budgets.
 func TestSQLContractMoney_CAS(t *testing.T) {
 	pool := openAdminTestPool(t)
 	store := New(pool, slog.Default(), nil)
@@ -360,7 +359,6 @@ func TestSQLContractMoney_CAS(t *testing.T) {
 	missing := "00000000-0000-0000-0000-0000000000dd"
 	tTrue := true
 
-	// --- api_keys.active ---
 	got, err := store.UpdateAPIKeyActivePreconditioned(ctx, fx.APIKeyA, false, &tTrue)
 	require.NoError(t, err, "matching precondition must apply")
 	require.NotNil(t, got)
@@ -375,7 +373,6 @@ func TestSQLContractMoney_CAS(t *testing.T) {
 	_, err = store.UpdateAPIKeyActivePreconditioned(ctx, missing, true, nil)
 	require.ErrorIs(t, err, ErrNotFound, "vanished key is 404, not a conflict")
 
-	// --- routing_rules.enabled ---
 	var ruleID string
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT id::text FROM routing_rules WHERE org_id::text = $1 LIMIT 1`, fx.OrgA).Scan(&ruleID))
@@ -391,7 +388,6 @@ func TestSQLContractMoney_CAS(t *testing.T) {
 	_, err = store.UpdateRoutingRuleEnabledPreconditioned(ctx, missing, true, nil)
 	require.ErrorIs(t, err, ErrNotFound)
 
-	// --- api_keys label surface ---
 	base := APIKeyLabelsState{Labels: map[string]string{"env": "prod"}, LabelsLocked: true, CanMintSessions: true}
 	gotState, err := store.UpdateAPIKeyLabelsPreconditioned(ctx, fx.APIKeyA,
 		base.Labels, base.LabelsLocked, base.CanMintSessions, false, nil)
@@ -477,7 +473,6 @@ func TestSQLContractMoney_CAS(t *testing.T) {
 	require.NoError(t, err, "the fixture budget must be restored")
 	require.Equal(t, int64(500), b.DailyLimitCents)
 
-	// --- key whitelist CAS ---
 	wlModel := fx.Token + "-wl-key"
 	w, err := store.AddKeyWhitelistPreconditioned(ctx, fx.APIKeyA, wlModel, true)
 	require.NoError(t, err, "restore-over-absent must insert")
@@ -502,7 +497,6 @@ func TestSQLContractMoney_CAS(t *testing.T) {
 	require.False(t, exists)
 	require.Nil(t, entry)
 
-	// --- team whitelist CAS ---
 	teamModel := fx.Token + "-wl-team"
 	w, err = store.AddTeamWhitelistPreconditioned(ctx, fx.TeamA2, teamModel, true)
 	require.NoError(t, err)

@@ -26,7 +26,7 @@ type apiKeyLabelsRequest struct {
 	LabelsLocked    bool              `json:"labels_locked"`
 	CanMintSessions bool              `json:"can_mint_sessions"`
 	CanReadUsage    bool              `json:"can_read_usage"`
-	// AF-09: optional expected current state (the recorded after of the
+	// Optional expected current state (the recorded after of the
 	// audited change) — makes the PUT an atomic compare-and-set for the
 	// audit rollback path. Absent = plain unconditional update.
 	Expected *adminstore.APIKeyLabelsState `json:"expected,omitempty"`
@@ -78,7 +78,7 @@ func (h *AdminHandlers) UpdateAPIKeyLabels() http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, problems)
 			return
 		}
-		// AUX-14b: journal the label state on both sides of the update so the
+		// Journal the label state on both sides of the update so the
 		// audit page can show a diff and offer the reverse call. The before
 		// map is captured from the fetched row BEFORE the store mutates it.
 		before := map[string]any{
@@ -108,7 +108,7 @@ func (h *AdminHandlers) UpdateAPIKeyLabels() http.HandlerFunc {
 			}
 			if err != nil {
 				if errors.Is(err, adminstore.ErrPreconditionFailed) {
-					// AF-09: stale label rollback — report the current state,
+					// Stale label rollback — report the current state,
 					// write nothing, journal nothing.
 					if current == nil {
 						current = &adminstore.APIKeyLabelsState{}

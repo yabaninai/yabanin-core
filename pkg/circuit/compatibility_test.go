@@ -1,4 +1,4 @@
-// N09-P02-T09 compatibility matrix, aspect pkg/circuit: the packet's
+// Compatibility matrix, aspect pkg/circuit: the packet's
 // circuit surfaces (T02 TenantMap, T03 RetryAfter+jitter, T04
 // RecordCanceled) passed against the REAL supported consumer disciplines —
 // pkg/pipeline/callout (direct Breaker, singleflight winner records the

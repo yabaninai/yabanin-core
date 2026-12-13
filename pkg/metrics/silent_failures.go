@@ -65,7 +65,7 @@ var silentFailurePlaces = map[string][]string{
 	"apiformat_stream_parse": {"chunk_decode"},
 	// Loggerd consumer ingest: a payload that fails to decode is stored
 	// without its derived linkage/labels and falls back to the reconcile
-	// path (services/loggerd/consumer). "policy" is the OP-9 decision-log
+	// path (services/loggerd/consumer). "policy" is the decision-log
 	// payload: a malformed/invalid `policy` field skips the decision row
 	// (the request log still lands) — counted, never wedged.
 	"audit_ingest_decode": {"reservations", "labels", "settlement_link", "tool_frame", "policy"},

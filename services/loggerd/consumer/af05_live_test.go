@@ -86,7 +86,7 @@ func TestAF05Live_ThousandSubCentRequestsAcrossRestarts(t *testing.T) {
 	assert.Equal(t, int64(4_000_000), jobMicro, "intents sum to exactly $4.00 in µUSD")
 	assert.Equal(t, int64(0), jobCents, "compat cents projection of sub-cent charges")
 
-	// AF-06: a settlement-worker pass executes the intents (one more restart
+	// A settlement-worker pass executes the intents (one more restart
 	// boundary between the deliveries and the money moving). 1000 intents
 	// exceed one bounded tick (10×25), so the queue is drained fully.
 	worker := NewSettlementWorker(pool, credits.NewStoreWithConfig(pool, silentLogger(), credits.Config{GracePeriodCents: -1_000_000}), nil, silentLogger()).WithConfig(liveSettlementConfig())
@@ -343,7 +343,7 @@ func TestR038Live_QuoteStatesThroughConsumerSettlementBoundary(t *testing.T) {
 	assert.Equal(t, "unknown_price", e2Status, "request log preserves the producer cost_status")
 	assert.InDelta(t, float64(0), e2Cost, 0, "unknown-price event stores the published placeholder, not the unknown state")
 
-	// AF-06: the settlement worker executes the three intents exactly once.
+	// The settlement worker executes the three intents exactly once.
 	worker := NewSettlementWorker(pool, credits.NewStoreWithConfig(pool, silentLogger(), credits.Config{GracePeriodCents: -1_000_000}), nil, silentLogger()).WithConfig(liveSettlementConfig())
 	drainSettlementQueue(ctx, t, worker, pool, orgID, ChargeKindResaleDeduction)
 

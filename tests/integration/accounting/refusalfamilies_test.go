@@ -173,8 +173,6 @@ func familyRequestID(s *stand, phase, family string) string {
 	return s.reqPrefix + phase + strings.NewReplacer(" ", "-", "/", "-").Replace(family)
 }
 
-// --- per-family request builders -------------------------------------
-
 func requestChatBuffered(t *testing.T, s *stand, rid string) (int, string, error) {
 	return s.chat(t, rid, 45*time.Second)
 }
@@ -227,8 +225,6 @@ func requestRealtime(t *testing.T, s *stand, rid string) (int, string, error) {
 	payload := fmt.Sprintf(`{"model":%q,"input":"accounting acceptance realtime probe"}`, s.model)
 	return httpPostJSON(45*time.Second, s.gatewayURL+"/v1/realtime", s.apiKey, rid, payload)
 }
-
-// --- SSE parsing (client side) ----------------------------------------
 
 // sseFrame is one parsed server-sent-event frame.
 type sseFrame struct {
@@ -307,8 +303,6 @@ func requireEventSequence(t *testing.T, family string, frames []sseFrame, want [
 		t.Fatalf("families: %s event sequence = %v, want %v", family, got, want)
 	}
 }
-
-// --- per-family healthy-reply validators ------------------------------
 
 // validateChatReply asserts the buffered chat.completion contract.
 func validateChatReply(t *testing.T, s *stand, body string) {
@@ -694,8 +688,6 @@ func (s *stand) requireNoLateContactOrRetroBilling(t *testing.T, targetRids []st
 		}
 	}
 }
-
-// --- surface classification probes -------------------------------------
 
 // classifyRemainingSurfaces proves, live, the source-verified
 // classification of the direct surfaces that are not standalone paid

@@ -1,10 +1,5 @@
 package cli
 
-// failure states from the contract's negative scenario — policy block 400,
-// upstream error passthrough shapes, mid-stream upstream error-event
-// classification (D1 canon), malformed request bodies, and count_tokens
-// failures. Test-only change: no production code is touched.
-
 import (
 	"encoding/json"
 	"io"

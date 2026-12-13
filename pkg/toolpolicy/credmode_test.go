@@ -1,6 +1,6 @@
 package toolpolicy
 
-// N05-P02-T04 tests: the credential-mode constraint lives in the rules
+// tests: the credential-mode constraint lives in the rules
 // document (validated vocabulary, mode-only docs allowed) and
 // DecideCredMode follows the specificity winner among constrained rows —
 // fail-closed on loader outages and on matching rows with uncompilable

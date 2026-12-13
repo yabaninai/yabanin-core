@@ -1,6 +1,6 @@
 package cache
 
-// FIX-04 (CA-06): failure-path tests for the Redis invalidator.
+// failure-path tests for the Redis invalidator.
 //
 // The pre-fix invalidator swallowed SCAN errors (all three sweep methods
 // returned nil when the scan died) and DEL errors (tier/version sweeps
@@ -158,8 +158,6 @@ func TestInvalidateModelByTier_ClearsRealKeys(t *testing.T) {
 	require.NoError(t, inv.InvalidateModelByTier(context.Background(), "smart"))
 	assert.Zero(t, countExisting(t, rdb, keys), "tier keys must be gone after tier invalidation")
 }
-
-// --- Failure paths ----------------------------------------------------------
 
 func TestInvalidateOrgAll_CanceledContextReturnsError(t *testing.T) {
 	rdb := redisContainer(t)
@@ -333,7 +331,7 @@ func TestInvalidationErrorTaxonomy(t *testing.T) {
 	assert.False(t, IsCancellation(dialErr), "dial errors are not cancellations")
 	assert.True(t, IsRetryable(live, dialErr), "dial errors are retryable")
 
-	// Context-aware boundary (N03-P05-T07): a spent caller context turns
+	// Context-aware boundary: a spent caller context turns
 	// cancellation-shaped failures non-retryable, while a live caller with
 	// a DeadlineExceeded wrap (store-side timeout, T06 classification) is
 	// retryable. The pure Canceled wrap stays non-retryable either way.

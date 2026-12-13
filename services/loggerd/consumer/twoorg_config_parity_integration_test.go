@@ -2,30 +2,8 @@
 
 package consumer
 
-// N01-P02 T09 — old/new configuration parity for the ONE two-org scenario
-// on real stands: the same event shape for org A and org B is driven through
-// the real worker boundary under the legacy profile (full captures), the
-// strict metadata-only profile, an UNSUPPORTED operator value, and both wire
-// override directions — and the durable results must differ ONLY in content.
-//
-//	Pinned per org, per profile:
-//	  - parity: org attribution, request identity, model/usage/cost columns
-//	    and the per-org policy decision are identical across profiles; the
-//	    strict pass is a pure content redaction, never a re-attribution;
-//	  - strict: no sentinel survives in ANY stored column, the error column
-//	    carries the fixed redaction notice, and the prompt digest is
-//	    recomputed from the body (a malformed supplied digest is never
-//	    stored);
-//	  - unsupported configuration: an unknown YABANIN_LOG_CONTENT_PROFILE
-//	    value fails CLOSED to strict — the unsupported value never widens
-//	    retention — and an unsupported event type is never persisted nor
-//	    archived (documented refusal, no error surface);
-//	  - wire overrides: the strictest of the local and the wire declaration
-//	    wins in both directions, on real deliveries;
-//	  - DLQ parity: side-by-side poisons on the real Redis DLQ stream — the
-//	    legacy envelope keeps its own org's captures, the strict envelope is
-//	    the bounded allowlist shape — and neither envelope ever carries the
-//	    other org's sentinel (per-org identity preserved per profile).
+// Replay the same two-organization workload under full capture and metadata-only
+// settings.
 
 import (
 	"encoding/json"

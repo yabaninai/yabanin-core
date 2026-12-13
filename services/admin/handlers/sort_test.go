@@ -1,6 +1,6 @@
 package handlers
 
-// AUX-02: the audit-logs list is served from the in-memory buffer, so its
+// The audit-logs list is served from the in-memory buffer, so its
 // sorting contract lives entirely in the handler: sort=<allowlisted column>
 // &dir=<asc|desc>, unknown column or direction → 400 invalid_sort, ties keep
 // the buffer (insertion) order so pagination stays stable.

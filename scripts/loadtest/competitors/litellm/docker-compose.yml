@@ -1,4 +1,4 @@
-# N18-P01-T02 — LiteLLM pinned benchmark launch (validated against this exact digest).
+# LiteLLM pinned benchmark launch (validated against this exact digest).
 #
 # Digest pin: ghcr.io/berriai/litellm 1.108.0 manifest-list digest recorded in
 # ../VERSIONS.md (single source of truth; validate-configs.sh fails on drift).

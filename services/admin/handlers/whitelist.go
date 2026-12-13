@@ -15,7 +15,7 @@ import (
 )
 
 // whitelistEntryBefore journals the current allow/deny state of (targetID,
-// modelName) ahead of a removal (AUX-14b): the reverse action is an add, and
+// modelName) ahead of a removal: the reverse action is an add, and
 // it needs the `allowed` value the removed entry carried. Returns nil when
 // the entry cannot be found — the removal is still journalled, just without
 // a restorable snapshot.
@@ -88,7 +88,7 @@ func (h *AdminHandlers) addKeyWhitelist() http.HandlerFunc {
 		var req struct {
 			ModelName string `json:"model_name"`
 			Allowed   bool   `json:"allowed"`
-			// AF-09: expected_absent marks the rollback of an audited removal —
+			// expected_absent marks the rollback of an audited removal —
 			// the add is applied only while the entry is still absent.
 			ExpectedAbsent bool `json:"expected_absent,omitempty"`
 		}
@@ -138,7 +138,7 @@ func (h *AdminHandlers) addKeyWhitelist() http.HandlerFunc {
 		// Invalidate gateway whitelist cache so the new rule takes effect immediately.
 		h.invalidateWhitelistCache(r, "key", targetID)
 
-		// AUX-14b: journal the entry on both sides so the audit page can
+		// Journal the entry on both sides so the audit page can
 		// offer the reverse call (remove for an add, add-back for a remove).
 		after := map[string]any{"target_id": targetID, "model_name": req.ModelName, "allowed": req.Allowed}
 		h.auditLogActionDiff(r, "add_key_whitelist", "key_whitelist", "target_id="+targetID+",model_name="+req.ModelName+",allowed="+fmt.Sprintf("%v", req.Allowed), nil, after)
@@ -174,7 +174,7 @@ func (h *AdminHandlers) removeKeyWhitelist() http.HandlerFunc {
 			return
 		}
 
-		// AF-09: an optional expected_allowed makes the removal conditional —
+		// An optional expected_allowed makes the removal conditional —
 		// the rollback of an audited add removes the entry only while it
 		// still carries the added allowed value. An absent body (or empty
 		// JSON object) keeps the plain unconditional removal.
@@ -211,7 +211,7 @@ func (h *AdminHandlers) removeKeyWhitelist() http.HandlerFunc {
 			return
 		}
 
-		// AUX-14b: the reverse of a removal is an add — journal the removed
+		// The reverse of a removal is an add — journal the removed
 		// entry's allowed value so the audit page can restore it.
 		before := h.whitelistEntryBefore(r.Context(), "key", targetID, modelName)
 		if err := h.store.DeleteKeyWhitelist(r.Context(), targetID, modelName); err != nil {
@@ -262,7 +262,7 @@ func (h *AdminHandlers) addTeamWhitelist() http.HandlerFunc {
 		var req struct {
 			ModelName string `json:"model_name"`
 			Allowed   bool   `json:"allowed"`
-			// AF-09: expected_absent marks the rollback of an audited removal.
+			// expected_absent marks the rollback of an audited removal.
 			ExpectedAbsent bool `json:"expected_absent,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -309,7 +309,7 @@ func (h *AdminHandlers) addTeamWhitelist() http.HandlerFunc {
 		// Invalidate gateway whitelist cache so the new rule takes effect immediately.
 		h.invalidateWhitelistCache(r, "team", targetID)
 
-		// AUX-14b: journal the entry on both sides (see add_key_whitelist).
+		// Journal the entry on both sides (see add_key_whitelist).
 		after := map[string]any{"target_id": targetID, "model_name": req.ModelName, "allowed": req.Allowed}
 		h.auditLogActionDiff(r, "add_team_whitelist", "team_whitelist", "target_id="+targetID+",model_name="+req.ModelName+",allowed="+fmt.Sprintf("%v", req.Allowed), nil, after)
 
@@ -333,7 +333,7 @@ func (h *AdminHandlers) removeTeamWhitelist() http.HandlerFunc {
 			return
 		}
 
-		// AF-09: optional expected_allowed — see removeKeyWhitelist.
+		// Optional expected_allowed — see removeKeyWhitelist.
 		var req struct {
 			ExpectedAllowed *bool `json:"expected_allowed,omitempty"`
 		}
@@ -365,7 +365,7 @@ func (h *AdminHandlers) removeTeamWhitelist() http.HandlerFunc {
 			return
 		}
 
-		// AUX-14b: the reverse of a removal is an add — journal the removed
+		// The reverse of a removal is an add — journal the removed
 		// entry's allowed value so the audit page can restore it.
 		before := h.whitelistEntryBefore(r.Context(), "team", targetID, modelName)
 		if err := h.store.DeleteTeamWhitelist(r.Context(), targetID, modelName); err != nil {

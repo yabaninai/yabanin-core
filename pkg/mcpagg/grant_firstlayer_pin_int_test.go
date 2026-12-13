@@ -1,37 +1,7 @@
 package mcpagg
 
-// Adversarial pin for the FIRST grant layer, store-level. Prior review
-// state: the chain layer (delegationChainSQL) is pinned by
-// TestAuth02ChainAllowance_RealSQL/org_mismatch; the FIRST layer
-// (GetEnabledGrant) was pinned by NOTHING — this file pins it explicitly.
-//
-// Why a DIRECT store-level test and not the proxy path: a proven sabotage
-// finding showed that removing the org predicate from GetEnabledGrant alone
-// leaves every proxy-level cross-org test GREEN — the second SQL layer
-// (delegationChainSQL, 3 org_id refs) happens to also scope, masking the
-// first layer's regression. Defense-in-depth must not mean
-// assurance-by-accident: this file calls Store.GetEnabledGrant DIRECTLY, so
-// the ONLY org scoping in the exercised path is the SQL predicate under
-// pin (store.go: `WHERE org_id = $1 AND agent_id = $2 AND server_name = $3
-// AND enabled`). Removing that predicate in a scratch copy makes these
-// arms RED with no other layer to catch it — the sabotage transcript in
-// the delivery record proves it.
-//
-// REAL legs throughout (W02 fake-vs-real doctrine): the app-role store over
-// testdb.PostgresApp, real org/agent/server/grant rows written through the
-// real admin store. No mocks. Docker-backed; skips under -short like every
-// testdb stand.
-//
-// Mandatory variants (adversarial card W05-C01):
-//   - allowed: own-org grant resolves through the first layer;
-//   - rights-denial + cross-org: foreign-org grant is invisible even with
-//     the SAME agent id, server name and enabled flag;
-//   - replay/delay (revocation): a disabled grant is ErrNotFound — the
-//     replay-after-revoke story at the first layer;
-//   - rollback (of the disable): re-enabling restores resolution;
-//   - empty/unavailable upstream: N/A at this layer — GetEnabledGrant has
-//     no upstream; the store IS the layer under test (documented, not
-//     instantiated).
+// Call GetEnabledGrant directly so a later proxy denial cannot mask an overly
+// permissive store lookup.
 
 import (
 	"context"

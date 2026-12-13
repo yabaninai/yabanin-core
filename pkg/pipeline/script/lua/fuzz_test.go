@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// FuzzLuaCondition is the OP-7 DoS target: arbitrary condition sources must
+// FuzzLuaCondition is the DoS target: arbitrary condition sources must
 // either fail compilation or evaluate within the sandbox budget — never
 // panic, never run unbounded. The evaluation context is tightly bounded so
 // the fuzzing worker itself observes budget aborts as ordinary errors.

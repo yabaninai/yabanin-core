@@ -1,17 +1,6 @@
 package consumer
 
-// N12-P02-T04 — the loggerd half of the failure-recovery surface. The
-// consume loop already folds every buffer observation into the
-// inter-process Redis signal (N10-P04-T02); these tests pin the NEW
-// /metrics export on the same observation: the durable-buffer BACKLOG
-// (depth gauge, -1 = unobserved) and its fail-closed saturation flag —
-// visible across the whole outage→drain→recovery cycle to anyone scraping
-// loggerd, not only to the gateway reading the TTL-expiring signal key.
-//
-// Saturation follows the gate's fail-closed contract exactly: a depth at
-// or over the bound saturates, and an UNVERIFIABLE capacity (probe error —
-// Redis down, DB down, disk full) saturates too, never reporting healthy
-// on missing evidence.
+// Unobserved depth is -1. A failed capacity probe must report saturation.
 
 import (
 	"context"

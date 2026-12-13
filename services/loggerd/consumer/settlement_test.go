@@ -695,8 +695,6 @@ func TestCleanupInbox_BoundedPassesAndCadence(t *testing.T) {
 	assert.Len(t, db.execsBySubstring("DELETE FROM event_inbox"), 4)
 }
 
-// ---- backlog visibility ----
-
 func TestPublishBacklog_SetsGaugesForAllStates(t *testing.T) {
 	db := &stubBacklogDB{}
 	w := newUnitWorker(db)

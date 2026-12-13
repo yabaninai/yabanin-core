@@ -1,11 +1,5 @@
 //go:build integration
 
-// NEXT-18c gateway-level acceptance on a disposable live Postgres: the
-// enforce denial surfaces through the REAL chat handler (402 at exhaustion —
-// including for a would-be cache hit, D7), shadow serves with a would_deny
-// metric and no reserve linkage, a funded enforce org completes with reserve
-// tuples + termination on the event, unpriced models answer 403
-// model_unpriced (I3), and off keeps events free of reservation fields.
 package cli
 
 import (
@@ -92,9 +86,9 @@ func newReservationGateway(t *testing.T, pool *pgxpool.Pool, up *httptest.Server
 		})
 		gw.admission = budget.NewAdmission(store, gatewayRates(pool), nil,
 			"gw-int-"+uuid.NewString()[:8], gate, reservationOrgLoader(pool), budget.DefaultAdmissionConfig())
-		// Preview2 durable accounting: live-Postgres fixtures wire the real
-		// invocation store so the fail-closed confirmed start (chat canon and
-		// every wired endpoint) admits against the shared database.
+		// live-Postgres fixtures wire the real invocation store so the fail-closed
+		// confirmed start (chat canon and every wired endpoint) admits against the
+		// shared database.
 		gw.invocations = NewPGInvocationStore(pool)
 	}
 	return gw

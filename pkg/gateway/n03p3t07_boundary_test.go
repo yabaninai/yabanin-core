@@ -1,26 +1,5 @@
 package cli
 
-// N03-P03-T07 boundary corpus — gateway-glue aspects. The streaming
-// primitives' hold/release boundaries live in
-// pkg/pipeline/streaming/n03p3t07_boundary_test.go; this file owns the two
-// seams the middleware adds on top:
-//
-//  1. streamPrefixParams: the prefix buffer shape resolved from policy
-//     parameters — priority order (the FIRST declaring step in attachment
-//     priority order wins, non-declaring steps are skipped), observable
-//     errors (a malformed value yields the defaults PLUS an error for the
-//     caller to log — one typo must not take the stream down and must not
-//     silently change the buffer shape), and the explicit-zero boundary
-//     (zero is legal and means "unset" downstream, never "disabled");
-//  2. deriveReplacements: the textual diff that reconstructs the carry map
-//     the pipeline Result never carried — separated edits pair exactly,
-//     degenerate overlaps degrade to one coarse pair (over-segmentation is
-//     never invented), pure insertions are unmappable, and every derived
-//     map is ChunkProcessor-constructible (the finishPrefix observable
-//     error is unreachable for diff-derived maps). Plus the end-to-end
-//     parity pin: the derived map rewrites the rest of the stream so the
-//     client view and the RT-05 cache document hold the same mutated text.
-
 import (
 	"encoding/json"
 	"strings"
@@ -304,10 +283,10 @@ func TestN03P3T07_DeriveReplacements_BoundaryCorpus(t *testing.T) {
 // TestN03P3T07_DerivedCarry_ClientAndCacheParity pins the end-to-end glue
 // shape at unit level: the prefix buffer is mutated by the policy, the
 // textual diff reconstructs exactly the policy's map, and that derived map
-// governs the rest of the stream so that the client's assembled view and
-// the RT-05 cache document (DocumentMutator over the original text) hold
-// the SAME mutated bytes — no original span anywhere, for every adversarial
-// split of the rest stream.
+// governs the rest of the stream so that the client's assembled view and the
+// cache document (DocumentMutator over the original text) hold the SAME
+// mutated bytes — no original span anywhere, for every adversarial split of
+// the rest stream.
 func TestN03P3T07_DerivedCarry_ClientAndCacheParity(t *testing.T) {
 	const (
 		person = "Ivanov Ivan"

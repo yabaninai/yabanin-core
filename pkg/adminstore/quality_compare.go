@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ADL-04: the quality closed-loop. evalgate (LLM-as-judge) verdicts — written
+// The quality closed-loop. evalgate (LLM-as-judge) verdicts — written
 // by the gateway for a SAMPLE of low-confidence medium-class requests and
 // persisted to evalgate_results — are aggregated here into per-model and
 // per-task-class quality scores, and into a single routing RECOMMENDATION with
@@ -61,8 +61,7 @@ type QualityRecommendation struct {
 	Justification     string  `json:"justification"` // data + window
 }
 
-// QualityReport is the ADL-04 quality closed-loop payload for the CMP-01
-// screen.
+// QualityReport groups the results of a quality comparison.
 type QualityReport struct {
 	OrgID           string                  `json:"org_id"`
 	Period          string                  `json:"period"`

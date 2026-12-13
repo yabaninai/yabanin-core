@@ -1,43 +1,7 @@
 package consumer
 
-// Joint end-to-end user scenario for packet N06-P06 (card T06): the accepted
-// seams of this packet — the reconciliation core (T02), the reporting-period
-// zone helpers (T03), the estimated/unresolved settlement dimension (T04)
-// and the negative corpus (T05) — exercised TOGETHER by one operator journey
-// ("report September for an org, reconcile wallet + invoice, export CSV"),
-// plus the documented failure edges of the packet.
-//
-// The card requires real and mock checks to be EXPLICITLY DISTINGUISHED.
-// The two stands used here are:
-//
-//   - REAL stand (TestN06P6T06RealPG_*): a disposable testcontainers Postgres
-//     (pkg/testdb, the established stand of this package, Docker required
-//     outside -short). The FULL user path runs against live SQL: the org's
-//     reporting timezone is read back from organizations.timezone, resolved
-//     with budget.ResolveReportZone, the period is built with
-//     budget.MonthReportPeriod, every fact slice is read with
-//     PgxSpendReconReader (the five real queries — this closes the T02/T03
-//     handoff note that the reader was only contract-pinned by string tests),
-//     the invoice side is parsed with ParseInvoiceUSDMicro exactly like the
-//     `yb spend-reconcile` CSV import, and the report is exported with
-//     WriteCSV. Seeded rows follow the established live-test seeding style
-//     (pkg/trcli/spend_reconcile_test.go): explicit created_at instants,
-//     org-scoped, cleaned up after the test.
-//
-//   - MOCK stand (TestN06P6T06Mock_*): pure in-memory facts into
-//     ReconcileSpend, no Docker. It covers ONLY the composition edges that
-//     are unreachable on the real stand by construction: the reader's SQL
-//     windows and day-buckets every fact (proven on the real stand), so
-//     out-of-window or malformed day rows can only be injected by a caller
-//     bug — the core's fail-closed defense for hand-assembled facts is a
-//     caller-contract property, pinned here on mock input (the T05 corpus
-//     already covers each slice separately; the joint case has all five
-//     fact slices populated at once).
-//
-// Card acceptance: "сумма детализации совпадает с итогами и округлением"
-// — the TOTAL row is the exact sum of the emitted detail rows in every
-// numeric column, including the once-per-row cents projection — asserted on
-// all three stands via the accepted n06p6t05AssertDetailSumsToTotals helper.
+// Reconcile the same reporting period across settlement and operator views,
+// including estimated and unresolved amounts.
 
 import (
 	"bytes"
@@ -119,7 +83,7 @@ func n06p6t06SeedRealScenario(t *testing.T, pool *pgxpool.Pool, orgID string) {
 			orgID, cents, balanceAfter, reqID, micro, createdAt)
 		require.NoError(t, err)
 	}
-	// Wallet usage exactly like the AF-05 writer: negative applied cents
+	// Wallet usage exactly like the writer: negative applied cents
 	// (half-away projection) plus the exact micro amount. Day 09-01 carries
 	// a sub-cent carry (|−123×1e4 − (−1_234_567)| = 4_567 < 1 cent).
 	seedTxn("2026-08-31T22:30:05Z", -123, 9_999_877, -1_234_567, "n06p6t06-r1")
@@ -391,11 +355,7 @@ func TestN06P6T06RealPG_JointReportingScenario(t *testing.T) {
 		t.Error("recomputation from identical facts produced a different report")
 	}
 
-	// REAL-stand property (the real/mock asymmetry this card documents):
-	// every day label the reader produced is a parseable local day whose
-	// bucket intersects the window — the reader cannot emit out-of-window
-	// or malformed rows, so day_outside_period violations defend only
-	// against caller-assembled facts (pinned on the mock stand below).
+	// The real reader emits only local days whose buckets intersect the window.
 	for _, label := range []string{rep.Days[0].Day, rep.Days[1].Day} {
 		day, err := budget.DayReportPeriod(label, n06p6t06Zone)
 		require.NoError(t, err)
@@ -484,9 +444,7 @@ func TestN06P6T06RealPG_LateUnknownCostFailsClosed(t *testing.T) {
 	n06p6t05AssertDetailSumsToTotals(t, rep)
 }
 
-// TestN06P6T06Mock_JointComposition — MOCK stand (no Docker): the joint
-// composition edges that the real reader cannot produce, documented as the
-// real/mock split of this card.
+// The mock supplies composition edge cases the real reader cannot produce.
 func TestN06P6T06Mock_JointComposition(t *testing.T) {
 	t.Run("dst_month_full_packet", func(t *testing.T) {
 		// T03×T02×T04 composed across a DST boundary: America/New_York

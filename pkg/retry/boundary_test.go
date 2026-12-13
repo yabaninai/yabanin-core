@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/retry"
 )
 
-// N09-P02-T07 boundary corpus, aspect pkg/retry: the bounded-retry loop pinned
+// Boundary corpus, aspect pkg/retry: the bounded-retry loop pinned
 // at its edges — the attempt-count boundary, the zero-policy substitution, the
 // Retry-After parse boundary (zero, garbage, past date), the MaxDelay clamp,
 // the backoff shift-overflow guard, the idempotency-proof override and the

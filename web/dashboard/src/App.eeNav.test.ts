@@ -4,28 +4,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-// D-UI-2 (owner decision 2026-11-06): the dashboard nav carries a STATIC
-// Enterprise section — every item rendered locked (grey + lock), never
-// hidden, all linking to the EE app root /ee/ (A2 minimal core seam; the
-// UI-BOUNDARY approach-A research §2-A2 + verdict named the surfaces).
-//
-// Why source-level: App.tsx/Sidebar.tsx are JSX the node strip-types
-// harness cannot execute (same reason as App.navGates.test.ts). The
-// decisions this fixture pins are data (the EE item table) and structure
-// (locked rendering, aria pattern, locale copy), and both must stay put:
-//
-//   1. the EE section is exactly the pinned placeholder list, every item
-//      locked with href /ee/;
-//   2. core NEVER decides entitlement: EE items carry no access gate, sit
-//      OUTSIDE the navGates-pinned NAV_SECTIONS table, are not Page ids and
-//      never enter the command palette — and the no-entitlement contract is
-//      documented in the source (the comment this test anchors);
-//   3. the section rides along unfiltered (never hidden, D-UI-2);
-//   4. Sidebar renders locked items as focusable anchors (no dead buttons):
-//      aria-disabled + the muted-ink grey + the lock icon + the explanatory
-//      tooltip (design standard §9 Disabled: readable label + reason);
-//   5. the six EE copy keys exist in ALL eight locales (parity rule,
-//      docs/i18n/glossary.md).
+// Core always shows locked Enterprise links. The separate EE app handles access.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const appSource = readFileSync(join(here, 'App.tsx'), 'utf8')
@@ -97,20 +76,16 @@ describe('Enterprise nav section (D-UI-2 static grey-with-lock seam)', () => {
   })
 
   it('core NEVER decides entitlement: no access gate, outside NAV_SECTIONS, not a Page, not a palette command', () => {
-    // 0 entitlement logic: EE items carry no NavAccess gate at all.
     for (const item of ee.items) {
       assert.equal(item.hasAccessGate, false, `${item.id}: an access gate on an EE item is entitlement logic in core`)
     }
-    // The gate table the navGates fixture pins must stay untouched by EE.
     const navStart = appSource.indexOf('const NAV_SECTIONS')
     const navEnd = appSource.indexOf('\n]', navStart)
     const navBody = appSource.slice(navStart, navEnd)
     assert.ok(!/ee-/.test(navBody), 'EE ids must not leak into NAV_SECTIONS (they are not pages)')
-    // Not hash routes: EE ids must not join the Page union (readPage would
-    // otherwise seat the SPA router on an external app).
+    // Enterprise links leave the SPA and must stay out of the hash router.
     const pageType = appSource.slice(appSource.indexOf('type Page ='), appSource.indexOf('type NavAccess'))
     assert.ok(!/ee-/.test(pageType), 'EE ids must not be Page ids — /ee/ is a separate app, not a hash route')
-    // The no-entitlement contract stays documented at the seam.
     const eeComment = appSource.slice(appSource.indexOf('D-UI-2 (owner decision 2026-11-06)'), appSource.indexOf('const EE_NAV_SECTION'))
     assert.ok(/never decides entitlement/.test(eeComment)
       && /NO runtime/.test(eeComment)
@@ -119,26 +94,20 @@ describe('Enterprise nav section (D-UI-2 static grey-with-lock seam)', () => {
   })
 
   it('never hidden: the section rides along unfiltered after the access-gated sections', () => {
-    // D-UI-2: EE items are shown GREY WITH LOCK, never hidden — the memo
-    // must append EE_NAV_SECTION without passing it through navVisible.
     const memoOk = /useMemo<NavSectionView\[\]>\s*\(\s*\(\)\s*=>\s*\[\s*\.\.\.NAV_SECTIONS[\s\S]*?EE_NAV_SECTION,/.test(appSource)
     assert.ok(memoOk, 'visibleSections must append EE_NAV_SECTION (unfiltered) — hiding it would violate D-UI-2')
   })
 
   it('locked rendering: focusable anchor, aria-disabled, grey token, lock icon, tooltip', () => {
-    // The anchor (not a dead button): href + aria-disabled + title tooltip.
     const anchorOk = sidebarSource.includes('href={item.href}')
       && sidebarSource.includes('aria-disabled="true"')
       && sidebarSource.includes("title={t('app.navEeLocked')}")
     assert.ok(anchorOk, 'locked items must render as <a href={item.href}> with aria-disabled and the explanatory title')
     // Keyboard reachable: no negative tabIndex anywhere in the locked branch.
     assert.ok(!/tabIndex=\{-1\}/.test(sidebarSource), 'locked items stay keyboard-focusable (Enter navigates to /ee/)')
-    // Grey = the muted ink token (no new colors; lint-design holds the line).
     assert.ok(/text-\[color:var\(--astra-text-muted\)\]/.test(sidebarSource), 'locked items grey via the existing muted ink token')
-    // The lock marker comes from the existing icon set.
     assert.ok(/import \{ ChevronDown, Lock, Search \} from 'lucide-react'/.test(sidebarSource), 'the Lock icon import must stay')
     assert.ok(/<Lock size=\{14\}/.test(sidebarSource), 'the lock marker must render on locked items')
-    // Interactive target size shared with the other nav items.
     assert.ok(/min-h-\[44px\]/.test(sidebarSource), 'nav interactive targets stay >=44px')
   })
 

@@ -47,7 +47,7 @@ type AttemptOutcome struct {
 }
 
 // PolicyError is a terminal policy outcome (denied or unavailable) produced by
-// an AttemptFunc — e.g. the RT-03 per-attempt candidate gate. It is NOT a
+// an AttemptFunc — e.g. the per-attempt candidate gate. It is NOT a
 // transport failure: the chain must stop immediately, never advance to the
 // next candidate, and the gateway must surface the carried wire envelope
 // (403 denied / 503 unavailable) instead of an upstream error mapping. A
@@ -266,7 +266,7 @@ func (f *FallbackExecutor) execute(
 	attempts := make([]AttemptOutcome, 0, len(chain))
 	// lastAttemptErr keeps the original error of the most recent failing
 	// attempt so the exhaustion tail can wrap it without flattening the
-	// typed structure (N07-P01-T05: errors.As on the surfaced error must
+	// typed structure (errors.As on the surfaced error must
 	// still find e.g. retry.RequestNotSentError).
 	var lastAttemptErr error
 
@@ -293,7 +293,7 @@ func (f *FallbackExecutor) execute(
 		if outcome.Success {
 			return info, code, attempts, nil
 		}
-		// RT-03: a policy outcome (denied candidate / unavailable policy
+		// A policy outcome (denied candidate / unavailable policy
 		// check) is chain-terminal. It is not a transport failure the next
 		// model could satisfy — a mandatory denied/unavailable decision ends
 		// the request here, and the caller translates the envelope.
@@ -409,7 +409,7 @@ func (f *FallbackExecutor) buildChain(ctx context.Context, primary resolver.Mode
 type fallbackError struct {
 	model string
 	msg   string
-	// cause preserves the original attempt error (N07-P01-T05): msg is the
+	// cause preserves the original attempt error: msg is the
 	// flattened string, and downstream renders that branch on typed errors
 	// (e.g. the gateway's request-not-sent 400) must still unwrap to it.
 	cause error

@@ -1,28 +1,10 @@
 package cli
 
-// G4 producer-side per-request trace-completeness stamp (owner decision
-// 2026-11-04, N13-P01-T02; CORE-TRACE-05).
-//
-// The vocabulary semantics are owner-binding:
-//   - full:    the declared sibling-event cohort for this request is provably
-//     complete (every declared event published, no drops, no truncation);
-//   - partial: any sibling event was dropped (backlog_full / publish_failed)
-//     or an envelope cohort was truncated — the reason codes say which;
-//   - absent:  a non-empty sibling cohort was declared and none of it landed
-//     (the request row materializes only from completed request events, so
-//     "absent" wire-materializes as a missing request_logs row);
-//   - unknown: no instrumentation can prove either direction for this
-//     surface — the honest default for the plain-LLM class (G5). Never full.
-//
-// The stamp rides the existing labels wire field as a compact versioned JSON
-// envelope, so legacy consumers (labels pass through verbatim) and the
-// publisher (arbitrary label values within labels.MaxValueLen) keep working
-// without a pkg/eventpublisher change — that package is outside this card's
-// lease. Reason codes are a closed, content-free enum: no raw request
-// content ever enters the tag surface (CORE-TRACE-05), mirroring the
-// producer/consumer identical-caps discipline of the policy-decision
-// envelope. The join key stays request_id (I44); this stamp enriches the
-// request row's own provenance, it does not re-key anything.
+// Stamp the declared sibling-event cohort with content-free reason codes.
+// Full requires delivery of every event without truncation. Partial signals
+// loss or truncation, absent means none arrived, and unknown means the
+// producer cannot establish completeness. The versioned label keeps
+// request_id as the join key.
 
 import (
 	"context"

@@ -54,7 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "web/dashboard/dist"
-# R4-MAP-01 (map-receipt counterexample): build maps are RETAINED here, a
+# Build maps are RETAINED here, a
 # canonical tree outside dist/ -- the nginx stage copies dist/ only
 # (Dockerfile: COPY --from=builder .../dist /usr/share/nginx/html), so the
 # retained maps are never exposed in production, and the verifier can bind
@@ -88,7 +88,7 @@ def equivalence_match(decl: str, emitted: str) -> bool:
 
 _MAP_COMMENT_LINE = re.compile(rb"//# sourceMappingURL=(\S+)")
 
-# R4-MAP-01: the single recorded twin equivalence text, shared verbatim by
+# The single recorded twin equivalence text, shared verbatim by
 # the generator's chunk records and the verifier's shape check.
 MAP_EQUIVALENCE = ("map-comment-only (exactly one final "
                    "//# sourceMappingURL=<name> line at EOF, replaced by "
@@ -185,7 +185,7 @@ def _chunk_record(map_root: Path, map_path: Path,
                         else hashlib.sha256(stripped).hexdigest()),
         "map_twin_raw_sha256": hashlib.sha256(map_bytes).hexdigest(),
         "map_name": map_name,
-        # R4-MAP-01: the receipt is the sha256 of the RETAINED artifact
+        # The receipt is the sha256 of the RETAINED artifact
         # bytes (dist-sourcemaps/), so verify can recompute it exactly;
         # the --map-root copy is only the fallback before retention.
         "map_sha256": sha256_file(

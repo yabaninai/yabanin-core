@@ -1,22 +1,7 @@
 package consumer
 
-// N03-P05-T07 boundary corpus (loggerd entry path): consumer lifecycle
-// under restart. The ENT-04 leader-election wiring (services/run/loggerd.go)
-// re-invokes consumer.Start on the SAME StreamConsumer instance every time
-// this replica re-acquires leadership: Lead cancels the term context, waits
-// for Start to return, then loops and calls the closure again. Restart is
-// therefore a supported lifecycle, and the corpus pins its boundary:
-//
-//   - a restarted term must be fully live: a transient XREADGROUP error is
-//     retried (the consume loop does not silently die behind a live lock);
-//   - shutting a second term down must be clean: no double-close of shared
-//     lifecycle state (which would crash the whole loggerd process from the
-//     leader goroutine).
-//
-// Both pins are red while the lifecycle state (c.done) is created once in
-// New and closed in Start: after the first term the channel stays closed,
-// so the restarted loop's error select short-circuits to `return` and the
-// second term's shutdown panics with "close of closed channel".
+// Reacquiring leadership restarts the same StreamConsumer. A previous shutdown
+// must not terminate the new loop.
 
 import (
 	"context"
@@ -38,10 +23,8 @@ func busyGroupCmd(ctx context.Context) *redis.StatusCmd {
 	return cmd
 }
 
-// TestN03P5T07_ConsumerRestart_TransientErrorDoesNotKillSecondTerm pins
-// leader re-acquisition: after a restart, the consume loop must survive
-// transient Redis errors and keep polling — a silently dead consumer behind
-// a held leader lock is exactly the "stale lock residue" this card hunts.
+// A consumer that stops polling on transient Redis errors can retain the
+// leader lock and block recovery after restart.
 func TestN03P5T07_ConsumerRestart_TransientErrorDoesNotKillSecondTerm(t *testing.T) {
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()

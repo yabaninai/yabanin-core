@@ -1,47 +1,9 @@
 package cli
 
-// Runtime guard-pack adoption for RUNNING gateway replicas (FIX-03, audit
-// CA-02): the gateway used to capture lifecycle.ActiveHook() once at startup,
-// so after an admin-API activation every already-running replica kept
-// enforcing the old detectors until restart. This file closes that gap with
-// two mechanisms and a defined convergence contract:
-//
-//   - Per-request atomic snapshot: gw.guardHook() resolves the CURRENT hook
-//     for every request — the live lifecycle when no runtime watcher is
-//     wired (same-process Activate/Rollback, e.g. the audit scenario), or
-//     one atomic pointer load of the watcher's hook snapshot otherwise.
-//     Hook values are immutable and safe for concurrent Apply, so no request
-//     can observe torn state: every request enforces exactly one valid
-//     version — never a mixture of two.
-//   - Durable version adoption: a background watcher probes the durable
-//     guard_pack_state row (one lightweight single-row read) on an interval
-//     with jitter and atomically swaps the enforced hook when the durable
-//     version moved. Pack chains are materialized statelessly with
-//     guardhooks.LoadPackHookWithVerifier (no lifecycle history is touched)
-//     and never write the durable row — the admin process remains the only
-//     CAS writer.
-//
-// Convergence contract (FIX-03, defined before the acceptance tests):
-//
-//   C1 (intra-process): a request that begins after Activate/Rollback
-//      returned on the process's own lifecycle observes the post-transition
-//      hook. No interval involved.
-//   C2 (cross-process): a durable activation/rollback visible in the row at
-//      time T is enforced by every healthy replica no later than
-//      T + 2×interval + materialize (default interval 2s, ±20% jitter ⇒
-//      ≲4.8s plus pack load). The integration test asserts adoption within
-//      10s of the activation.
-//   C3 (last known good): a failed probe (store unreadable) or a failed
-//      materialization (pack missing/corrupt on this replica) keeps the
-//      previous hook enforcing; the failure is surfaced on every failed
-//      probe (Warn log carrying requested_version vs applied_version plus
-//      gateway_guard_pack_watch_failures_total); the process never crashes
-//      on it.
-//   C4 (no stranded replica): probes repeat every interval, so a lost or
-//      failed adoption converges on the first successful probe after
-//      recovery — at most one interval later. A replica can never be stuck
-//      on a stale version longer than the store/pack outage plus one
-//      interval.
+// Each request reads one immutable hook snapshot. Local lifecycle changes
+// are visible immediately. Replicas poll durable state and atomically adopt
+// a validated pack within two jittered intervals plus load time. During an
+// outage they retain the last good hook and retry on recovery.
 
 import (
 	"context"

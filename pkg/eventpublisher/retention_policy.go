@@ -1,6 +1,6 @@
 package eventpublisher
 
-// N02-P06 T04 — the Enterprise separation seam for original-text retention.
+// The Enterprise separation seam for original-text retention.
 //
 // PRODUCT-CONTRACT («сложные условия хранения отделены от бесплатных общих
 // политик»; owner answers I26/I63): the FREE core ships the simple boolean

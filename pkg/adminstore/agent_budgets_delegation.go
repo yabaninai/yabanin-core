@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// Delegation budget invariant (AUDIT-P1-03): a delegated child key's daily
+// Delegation budget invariant: a delegated child key's daily
 // cap may never exceed the parent's remaining headroom
 //
 //	headroom = parent_limit − parent_spend_today − Σ(active, non-expired child caps)
@@ -129,7 +129,7 @@ func (s *Store) UpsertAgentBudgetChecked(ctx context.Context, agentID string, da
 	return s.upsertAgentBudgetChecked(ctx, agentID, dailyLimitCents, nil, false)
 }
 
-// UpsertAgentBudgetPreconditionedChecked is the AF-09 audited-rollback CAS
+// UpsertAgentBudgetPreconditionedChecked is the audited-rollback CAS
 // under the same invariant: the compare-and-set runs INSIDE the
 // headroom-checked transaction, so a stale rollback either lands exactly on
 // the expected previous state or conflicts — never widens a child past the

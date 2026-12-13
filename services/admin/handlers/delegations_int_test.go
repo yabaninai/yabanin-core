@@ -1,21 +1,7 @@
 package handlers
 
-// N04-P05-T07 (RV-n04p5c must-track): the delegated-ALLOW path had no
-// end-to-end coverage — the existing suite runs on mirror fakes, so "a
-// delegated subject actually sees its own rows with payload columns" was
-// never exercised over real SQL. This suite drives the full handler stack
-// (real chi params, real pipeline evaluator, real audit seam) over the real
-// store on the disposable migrated Postgres (testdb.Postgres):
-//
-//	issue (admin grantor + root grantor, over HTTP)
-//	  → delegated list pins rows to the subject's own attribution
-//	  → delegated detail serves payload columns, never originals
-//	  → delegated export streams the scoped rows
-//	  → revoking the payload delegation narrows to metadata-only
-//	  → revoking the read delegation closes the surface again.
-//
-// The deny-before-grant baseline (creation is inert) is asserted first so a
-// green allow below can only come from the delegation rows.
+// Delegation grants access only to the subject's rows. Revoking payload access
+// must leave metadata readable until read access is revoked.
 
 import (
 	"context"

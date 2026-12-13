@@ -1,6 +1,6 @@
 package yabanin
 
-// N07-P01-T04 — request extensions via the own SDK's Extra mechanism
+// Request extensions via the own SDK's Extra mechanism
 // (facet 3, artifacts/internal-delivery-program/N07-P01/T01-scope-2026-10-30.md §4).
 //
 // The request-side counterpart to compat_extensions_test.go: a consumer of

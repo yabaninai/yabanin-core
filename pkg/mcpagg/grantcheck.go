@@ -1,12 +1,12 @@
 package mcpagg
 
-// N05-P02-T04: the four-dimension grant check — subject (the agent grant
+// The four-dimension grant check — subject (the agent grant
 // row), server, tool (the effective allow-list intersection) and action
 // (invoke vs list) — consolidated from the two call sites that used to
 // duplicate it (Invoke and ListServerTools). The ACTION dimension is new
 // with that card: the vocabulary is explicit and enforced at both call
 // sites, so the per-grant action column lands in the check that already
-// consults it. The column EXISTS since migration 0020 (N05-P06-T02, owner
+// consults it. The column EXISTS since migration 0020 (owner
 // decision 2026-11-05: per-grant action column EARLY, FIX-21 item):
 // grantAllowsAction now reads Grant.AllowedActions. Rows created before 0020
 // carry the column default ["invoke","list"] — today's behavior preserved;
@@ -78,7 +78,7 @@ func (r *grantRefusal) Error() string { return r.err.Error() }
 // authorization-shaped refusal, or a plain error on store/infrastructure
 // failure. tool == "" (tools/list) skips dimension 4.
 func (p *Proxy) authorizeGrant(ctx context.Context, orgID string, id Identity, server, tool, action string) (*Server, *Grant, *grantRefusal, error) {
-	// MCP-03: tool surfaces are agent-key-only. The identity comes from the
+	// Tool surfaces are agent-key-only. The identity comes from the
 	// gateway auth middleware (the resolved yag_ principal); a regular
 	// api_key has an empty AgentID and is rejected before anything else.
 	if id.AgentID == "" {
@@ -105,7 +105,7 @@ func (p *Proxy) authorizeGrant(ctx context.Context, orgID string, id Identity, s
 	// Subject dimension: the agent's grant on this server. A missing or
 	// disabled grant is indistinguishable from a missing server (not_found)
 	// — the agent cannot enumerate which of its requests are grant-blocked.
-	// THIS is the revocation acceptance (N05-P02-T04): flipping the grant's
+	// THIS is the revocation acceptance: flipping the grant's
 	// enabled flag (or deleting it) stops the dependent access — the
 	// credential path below never runs, so neither the user's delegated
 	// credential nor the org service credential is consulted.

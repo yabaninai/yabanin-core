@@ -1,14 +1,5 @@
 package cli
 
-// N06-P07-T05 negative-path proof for the workload dimension at the gateway
-// seam. The ledger unit negatives live in pkg/budget; these pin the
-// fail-closed behavior where it meets callers: the missing-org namespace is
-// a real, enforced tenant (never a bypass), a caller-asserted X-Org-Id
-// cannot enter another tenant's window, a batch line cannot bypass the
-// workload cap (it rides the same derived task:<id> key), an unknown price
-// and a failed hop never fabricate a charge, and two orgs' identically named
-// workloads never share a window even under concurrent judge hops.
-
 import (
 	"context"
 	"fmt"

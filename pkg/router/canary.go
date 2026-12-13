@@ -67,7 +67,7 @@ type CanaryDecision struct {
 	Percent   int
 	From      string
 	To        string
-	// Session→version pin layer (N09-P04-T03). Pin is CanaryPinNone ("")
+	// Session→version pin layer. Pin is CanaryPinNone ("")
 	// when the layer took no part in the decision (unwired, sessionless, or
 	// no rollout matched). When held under a newer active version,
 	// Version/PinnedVersion carry the SERVED version and ActiveVersion the

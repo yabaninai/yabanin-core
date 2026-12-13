@@ -1,28 +1,5 @@
 package cli
 
-// N07-P06-T06 — consumer consistency pins: DTO, rights and refusal-shape
-// agreement across the packet's transport surfaces (rerank, moderations,
-// realtime-SSE, chat JSON/SSE), so the packet criterion holds as one system
-// contract rather than per-endpoint accidents:
-//
-//   - every packet refusal is a client-shaped 4xx in the
-//     invalid_request_error family with a stable machine code (CONTRACT §1);
-//     no fabricated 5xx anywhere in the family;
-//   - the refusal family is identical across JSON and SSE for the same
-//     trigger (SSE renders the structured terminal frame + [DONE]);
-//   - the family is independent of caller rights/auth mode: no privilege or
-//     auth variant makes an unsupported transport succeed, and admitted
-//     callers get the same refusal semantics under strict and header auth;
-//   - the WebSocket upgrade refusal is admission-front (JSON envelope, not
-//     an SSE stream) with code unsupported_feature.
-//
-// Edition dimension: the gateway has no edition concept (single edition —
-// grep evidence in the T06 record); there is nothing to pin.
-//
-// Live confirmation of the same rows on the real binary (docker pg16 stand)
-// is recorded in N07-P06-T06-record-2026-10-31.md; this file is the
-// executable regression pin, not a live claim.
-
 import (
 	"log/slog"
 	"net/http"
@@ -66,12 +43,6 @@ func t06CountingUpstream(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	return server, &calls
 }
 
-// TestN07P6T06_RefusalFamilyConsistentAcrossTransports pins the packet
-// refusal family as one system contract: the three non-chat transports
-// refuse the bedrock adapter with the same status/type family and
-// endpoint-stable codes; the chat capability refusal renders identically
-// on JSON and SSE; the WS upgrade refusal is admission-front JSON. Zero
-// upstream calls on every row.
 func TestN07P6T06_RefusalFamilyConsistentAcrossTransports(t *testing.T) {
 	server, calls := t06CountingUpstream(t)
 	gw := t06Gateway(t, server.URL, "strict")

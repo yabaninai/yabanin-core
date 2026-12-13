@@ -1,29 +1,7 @@
 package cache
 
-// negative proof that the checks DISTINGUISH the broken behavior (cache_mode
-// off включил semantic; isolated fixes конфликтуют) from the fixed one.
-//
-// Unlike the nil-backend unit gate (TestCacheService_OffPolicy_NoLookupNoWrite,
-// where pass == "backends untouched"), these fixtures run the full service on
-// real backends (disposable pgvector PG + Redis containers, the repo
-// testdb/redisContainer harness) with positive controls, so a vacuous check
-// cannot pass:
-//   - TestRegression_CacheModeOff_NoReadNoWrite_RealRedis resolves the policy
-//     from real organizations rows through DBPolicyLoader SQL: a semantic org
-//     caches (gate open), an off org neither reads a planted, perfectly
-//     matching entry nor writes anything on either backend, and an exact org
-//     keeps exact caching (no overcorrection);
-//   - TestRegression_CacheModeOff_BrokenVariantsAreDistinguishable pins the
-//     discriminating power itself: both broken policy variants — the
-//     historical defect (off → enabled+semantic) and the isolated partial fix
-//     (off → enabled, semantic gated only) — observably cache (redis key,
-//     pgvector row, exact hit served), while the fixed policy never does.
-//     If either broken variant stopped being distinguishable, the F6 gate
-//     would be blind to exactly the regression it exists to catch.
-// The end-to-end stand proofs (flip + fresh view, recovery) remain on the
-// integration suite; this file makes the acceptance repeatable in seconds.
-// Each phase gets a fresh CacheService on the shared backends so WriterStats
-// are attributable to that phase's org (integration-fixture shape).
+// Seed real cache backends so an unexpected read can produce an observable hit
+// even with caching disabled.
 
 import (
 	"context"

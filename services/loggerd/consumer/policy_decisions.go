@@ -142,7 +142,7 @@ type policyDecisionWire struct {
 
 // parsePolicyDecision decodes and validates the event's `policy` field and
 // returns one sanitized decision per producer entry. BOTH shapes decode:
-// the OP-8 JSON array (one decision per executed policy) and the legacy
+// the JSON array (one decision per executed policy) and the legacy
 // single object. An empty array is the producer's "nothing evaluated" —
 // zero rows, not an error. nil/empty = skip (absent = legacy event; anything
 // unusable is counted in policyDecodeErrors and skipped).
@@ -223,7 +223,7 @@ func validatePolicyDecision(wire policyDecisionWire) (policyDecisionEvent, bool)
 	return ev, true
 }
 
-// storedEnvelope is the CORE-TRACE-05 storage payload of the findings jsonb
+// storedEnvelope is the storage payload of the findings jsonb
 // column: a versioned, content-free evaluation record. Every field is
 // omitted when unknown — absence means "no information", never a fabricated
 // value; findings/steps carry explicit totals and truncation markers.

@@ -70,7 +70,7 @@ type Hook interface {
 	Scan(ctx context.Context, params []byte) (out []byte, denyReason string, mode string)
 }
 
-// ToolGuard is the OP-6 toolpolicy guardrail surface (mcpagg.ToolGuard
+// ToolGuard is the toolpolicy guardrail surface (mcpagg.ToolGuard
 // plus schema / max-size / deny_regex rules) and post-egress result checks
 // (secrets / regex, flag|mask|deny). Satisfied by *toolpolicy.Engine and
 // wired via WithToolGuard; nil keeps the pre-guardrail behavior bit-for-bit.
@@ -106,7 +106,7 @@ func NewExecutor(cfg Config, validate ValidateURL, hook Hook) *Executor {
 	return &Executor{cfg: cfg, hook: hook, validate: validate, now: time.Now}
 }
 
-// WithToolGuard attaches the OP-6 guardrails (toolpolicy engine). Nil
+// WithToolGuard attaches the guardrails (toolpolicy engine). Nil
 // (default) keeps the pre-guardrail behavior: no deny decisions, no args
 // guards, no result post-checks.
 func (x *Executor) WithToolGuard(g ToolGuard) *Executor {
@@ -163,7 +163,7 @@ func (x *Executor) Execute(ctx context.Context, tool string, params json.RawMess
 // with tool_blocked and it never reaches the tool; an indeterminate
 // (degraded) args verdict refuses the same way as policy_unavailable,
 // because an unresolved permit never dispatches a server-side network
-// tool (TOOL-DEGRADED-01). The post-egress GuardResult folds over the
+// tool. The post-egress GuardResult folds over the
 // serialized body (mask rewrites it, deny drops
 // the result; the call itself already ran, the mcpagg parity). Decision
 // outcomes are counted on the shared toolpolicy decision counter
@@ -202,7 +202,7 @@ func (x *Executor) ExecuteGuarded(ctx context.Context, orgID, subject, tool stri
 // pre-egress refusal, if any: a determinate deny refuses as tool_blocked,
 // and a degraded verdict — an indeterminate loader outage — fails CLOSED
 // with the typed policy-unavailable refusal, because an unresolved permit
-// never dispatches a server-side network tool (TOOL-DEGRADED-01).
+// never dispatches a server-side network tool.
 func (x *Executor) argsRefusal(orgID, effective string, rep toolpolicy.ArgsReport) *ExecError {
 	switch {
 	case rep.Denied:

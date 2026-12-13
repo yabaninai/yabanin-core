@@ -50,7 +50,7 @@ var (
 )
 
 // The Go minimum mirrors go.mod's `go` directive. One source for the
-// comparison, the failure detail and the fix hint (TP-20: they previously
+// comparison, the failure detail and the fix hint (they previously
 // disagreed with each other and with go.mod).
 var (
 	goVersionMinimum       = [3]int{1, 27, 5}
@@ -58,7 +58,7 @@ var (
 )
 
 // toolVersion resolves bin in PATH and runs its version probe. The two
-// booleans separate executable discovery from probe success (TP-20):
+// booleans separate executable discovery from probe success:
 //   - found=false: the binary is not in PATH at all;
 //   - found=true, ran=false: the binary exists but the probe failed (e.g.
 //     docker CLI without a running daemon) — a present-but-failing probe
@@ -161,7 +161,7 @@ func addDockerCheck(add appendPreflightCheck, p preflightProbes) {
 			return "fail", "docker CLI not found in PATH"
 		}
 		if !ran {
-			// TP-20: the CLI being present is NOT daemon health — a failing
+			// The CLI being present is NOT daemon health — a failing
 			// probe is a failure of its own, distinct from a missing binary.
 			return "fail", "docker CLI present but daemon unreachable (probe failed)"
 		}
@@ -303,7 +303,7 @@ func runPreflight(p preflightProbes, asJSON bool, w io.Writer) error {
 var bootstrapRegistryPath = "scripts/quality/commands.json"
 
 // resolveRegistryPath finds the protected command registry by walking up
-// from the CWD (TP-21: the OLD resolver stopped at the first go.mod, so
+// from the CWD (the OLD resolver stopped at the first go.mod, so
 // running from a nested module like sdks/go latched onto the wrong root).
 // The registry itself is the root marker: every directory on the chain that
 // lacks scripts/quality/commands.json is not the project root. Missing
@@ -384,7 +384,7 @@ func bootstrapSteps() []bootstrapStep {
 }
 
 // runBootstrap prints the plan; with yes it executes the steps — always
-// from the registry's project root, whatever the caller's CWD is (TP-21).
+// from the registry's project root, whatever the caller's CWD is.
 func runBootstrap(yes bool, w io.Writer) error {
 	regPath, err := resolveRegistryPath()
 	if err != nil {
@@ -449,7 +449,7 @@ For locked dependency installation use the separate, explicit command:
 	return cmd
 }
 
-// bootstrapCmd is the SEPARATE explicit installer (NEXT-13): locked project
+// bootstrapCmd is the SEPARATE explicit installer: locked project
 // dependencies only, never the global toolchain. Default is a dry-run plan;
 // --yes is required to execute.
 func bootstrapCmd() *cobra.Command {

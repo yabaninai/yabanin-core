@@ -1,11 +1,5 @@
 package cli
 
-// W-STCACHE regressions for the streaming semantic cache. The write path must
-// store the synthetic chat.completion document accumulated from every delta
-// chunk — never the first role-only frame, which served cache hits as empty
-// answers — and the cache.stream_enabled kill-switch (default off) must gate
-// the whole path.
-
 import (
 	"context"
 	"encoding/json"
@@ -174,15 +168,7 @@ func TestStreamCache_RoleOnlyStream_NeverWritten(t *testing.T) {
 		"a role-only stream must not poison the cache with an empty-answer entry")
 }
 
-// TestStreamCache_CancelMidStreamNeverWritesPartialEntry (N03-P01-T05,
-// review F1a): a stream cancelled mid-flight must never leave a partial
-// document in the cache. The async writer only fires for fully drained
-// streams (drainErr == nil); this test pins that guard on the wire: several
-// content chunks are relayed, the client cancels, the delivered stream
-// carries the interrupted-error tail — and the cache must stay empty both
-// during and after the request. The positive control (a completed stream
-// writes one entry) is TestStreamCache_WriteAccumulatesSyntheticCompletion,
-// so the zero-write assertion here is not vacuous.
+// A cancelled stream must never populate the cache with a partial entry.
 func TestStreamCache_CancelMidStreamNeverWritesPartialEntry(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

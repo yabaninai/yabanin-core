@@ -103,8 +103,6 @@ func (r *stubRow) FieldDescriptions() []pgconn.FieldDescription { return nil }
 func (r *stubRow) Values() ([]any, error)                       { return nil, r.err }
 func (r *stubRow) RawScan(_ []any) error                        { return r.err }
 
-// ---- fixtures --------------------------------------------------------------
-
 type recordingAudit struct{ events []AuditEvent }
 
 func (a *recordingAudit) Log(_ context.Context, e AuditEvent) error {
@@ -159,8 +157,6 @@ func testProxy(t *testing.T, url string, hook Hook, audit AuditLogger) *Proxy {
 	}}
 	return NewProxy(NewStore(db), cfg, allow, hook, audit)
 }
-
-// ---- tests -----------------------------------------------------------------
 
 func TestSend_HappyPath(t *testing.T) {
 	var audit recordingAudit

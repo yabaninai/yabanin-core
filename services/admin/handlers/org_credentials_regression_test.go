@@ -1,22 +1,7 @@
 package handlers_test
 
-// the working discovery path end to end, as observable behavior — a stored
-// credential discovered through POST …/{credId}/models returns the parsed
-// catalog as a display-only snapshot (discovered=true, verified=false) with
-// exactly one upstream call carrying the STORED key, every refusal stays
-// honest and diagnosable while the manual-entry fallback remains the only
-// registration path, and no key material ever reaches a response body, a
-// response header, or a log line.
-//
-// and the package acceptance criterion «Fallback ручного ввода; discovery не
-// означает verified usability». The boundary matrix (cap boundaries,
-// malformed entries, throttle shapes, foreign tenants, cancellation, dashboard
-// state machine) is NOT duplicated here — see TestOrgCredentialModelsEndpoint,
-// TestOrgCredentialModelsEndpointBoundaries and TestParseModelCatalog*.
-//
-// upstream-call accounting, display-only posture) run against the assertions
-// in this file and in providerKeysRegression.test.ts; every mutation run is
-// recorded with exact commands and exit codes in
+// Discover models through the credential's HTTP endpoint so the full credential
+// lookup participates.
 
 import (
 	"bytes"

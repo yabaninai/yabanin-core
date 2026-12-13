@@ -1,44 +1,7 @@
 package handlers
 
-//
-// N01-P01 T06 — route×auth-contract matrix for the admin control plane.
-//
-// TestAdminRoutesInventory pins walked router ↔ OpenAPI documentation and
-// TestAdminRoutesGolden pins walked router ↔ golden chain inventory. Both are
-// drift gates: they record what the router does. This matrix is the
-// ENFORCEMENT gate the packet criterion asks for: every published route must
-// map to one DECLARED auth contract — identity (admin session, portal
-// session, X-Admin-Key service key, SCIM bearer, or explicitly declared
-// public), tenant binding (org permission gate / org scope where
-// applicable), and policy attachment (CSRF) — derived from the router
-// declaration (chi.Walk middleware chains), not from per-handler ad hoc
-// checks.
-//
-// Enforceability comes from two fail-closed rules:
-//
-//  1. "public" is not a fallback. A walked route with NO guard middleware is
-//     accepted only if its (method, pattern) is declared in
-//     declaredPublicAdminRoutes with a written reason — and the declaration
-//     set must match the walked public set exactly (stale declarations fail
-//     too). A new route mounted without a guard fails the test until its
-//     contract is declared (or a guard is added).
-//  2. Any middleware combination that does not map to a contract class below
-//     fails the test — a new guard composition (or a renamed middleware that
-//     silently drops out of chainClasses) cannot ship undeclared.
-//
-// The anon probe half proves the contracts are ENFORCED at the boundary:
-// every non-public route must reject an anonymous request with exactly 401
-// (SCIM may answer 503 while its token store is unwired — fail-closed), and
-// handler-gated public routes must show their declared in-handler boundary
-// (portal pages redirect to login, /v1/feedback answers 401 before any org
-// attribution). The authenticated deny side (memberless/role matrix) stays
-// with TestPrivilegedRoutes_DenyWithoutRights and
-// TestOrgRoutes_RoleMatrixSweep; this file adds the classes they do not
-// sweep (session, service, scim, portal) plus the public-closure rule.
-//
-// /metrics is out of the walk (skipWalkPatterns): it is a methodless scrape
-// registration guarded by httpmw.MethodGuard at the process level, not an
-// API route; its contract is pinned by metrics_route_test.go.
+// Compare the router with an independently specified access matrix. A snapshot
+// of the current middleware chain would accept an existing authorization error.
 
 import (
 	"fmt"

@@ -78,7 +78,7 @@ NOTICE = ("Yabanin Gateway preview fixture\nCopyright 2026 Yabanin contributors\
 DRAFT = "identifier-only third-party notice draft fixture\n"
 LUC_LICENSE = "ISC License fixture (includes Feather MIT portions)\n"
 CLSX_LICENSE = "MIT License fixture (clsx)\n"
-# R4-MAP-01: the emitted dist chunk is the STRIPPED twin (no marker); the
+# The emitted dist chunk is the STRIPPED twin (no marker); the
 # marker-carrying bytes are the map twin recorded via map_twin_raw_sha256.
 APP_JS = b'console.log("app fixture");\n'
 APP_JS_RAW_TWIN = (b'console.log("app fixture");\n'
@@ -309,7 +309,7 @@ def build_fixture(td: Path, ev_mutator=None):
         "FROM golang:1.27.4-alpine@" + GO_DIGEST + " AS builder\n"
         "COPY . .\n"
         "FROM alpine:3.24.4@" + ALPINE_DIGEST + "\n")
-    # R3: the mock-provider base pin the mock-alpine record must match
+    # The mock-provider base pin the mock-alpine record must match
     (td / "deploy/mock-provider").mkdir(parents=True, exist_ok=True)
     (td / "deploy/mock-provider/Dockerfile").write_text(
         "FROM golang:1.27.4-alpine@" + GO_DIGEST + " AS builder\n"
@@ -359,7 +359,7 @@ def build_fixture(td: Path, ev_mutator=None):
                "files": [{"path": rel, "sha256": sha_text(text)}
                          for rel, text in sorted(payload_files.items())]}
         (payload / "inventory.json").write_text(json.dumps(inv, indent=2) + "\n")
-    # R3: a PATH shim standing in for the go toolchain -- the verifier's
+    # A PATH shim standing in for the go toolchain -- the verifier's
     # `go version -m` module-set re-derivation is exercised against canned
     # build info matching the fixture inventories. Writing the marker
     # file below adds a module ONLY to the build info (not the inventory).
@@ -393,7 +393,7 @@ def build_fixture(td: Path, ev_mutator=None):
     (td / "web/dashboard/Dockerfile").write_bytes((td / "Dockerfile").read_bytes())
     (da / "app.js").write_bytes(APP_JS)
     (da / "app.css").write_text(APP_CSS)
-    # R4-MAP-01/R2: canonical retained build artifacts -- the marker-carrying
+    # Canonical retained build artifacts -- the marker-carrying
     # raw twin and the map live OUTSIDE dist (nginx ships dist/ only).
     sm = td / "web/dashboard/dist-sourcemaps/assets"
     sm.mkdir(parents=True)
@@ -440,7 +440,7 @@ def build_fixture(td: Path, ev_mutator=None):
           "negative_controls": {"redis_restricted_retained": {
               "version": re_ev.REDIS_NEGATIVE["version"],
               "index_digest": re_ev.REDIS_NEGATIVE["digest"],
-              # R4-NC-PROOF-01: the canonical upstream path is the only
+              # The canonical upstream path is the only
               # accepted negative-control license location; restricted.txt
               # stays the separate marker-section fixture only.
               "license_path": re_ev.REDIS_NEGATIVE["license_path"]}},
@@ -450,12 +450,12 @@ def build_fixture(td: Path, ev_mutator=None):
                    "sha256": hashlib.sha256(APP_JS).hexdigest()},
                   {"path": "web/dashboard/dist/assets/app.css",
                    "sha256": sha_text(APP_CSS)},
-                  # R2: delivered notices are emitted files INSIDE dist
+                  # Delivered notices are emitted files INSIDE dist
                   {"path": "web/dashboard/dist/notices/lucide-react-LICENSE",
                    "sha256": sha_text(LUC_LICENSE)},
                   {"path": "web/dashboard/dist/notices/clsx-LICENSE",
                    "sha256": sha_text(CLSX_LICENSE)}],
-              # R4-MAP-01: generator-shaped chunk record -- the successful
+              # generator-shaped chunk record -- the successful
               # map-binding fields of dashboard_evidence._chunk_record, not
               # just a twin sha equal to the dist sha.
               "chunk_origins": {"assets/app.js.map": {
@@ -483,7 +483,7 @@ def build_fixture(td: Path, ev_mutator=None):
               "css_token_reach": [{"file": "web/dashboard/dist/assets/app.css",
                                    "token_count": 2,
                                    "tokens_sample": ["--astra-duration", "--astra-ink"]}],
-              # R4-NPM-01: bound delivery carries the verifiable
+              # Bound delivery carries the verifiable
               # package-to-delivered-notice manifest (files written below)
               "notice_delivery": {"status": "bound", "manifest": [
                   {"package": "lucide-react",
@@ -501,7 +501,7 @@ def build_fixture(td: Path, ev_mutator=None):
               "notice_draft": "dist/release/THIRD-PARTY-NOTICES.md",
               "notice_draft_sha256": sha_text(DRAFT),
               "notice_draft_identifier_only": True,
-              # R4-IMAGE-01: exactly the three built subjects, each with an
+              # Exactly the three built subjects, each with an
               # immutable image ID and platform
               "quickstart_images": [
                   {"name": "core", "image_id": "sha256:" + "a" * 64,
@@ -517,7 +517,7 @@ def build_fixture(td: Path, ev_mutator=None):
                   "platform": "linux/amd64",
                   "manifest_rel": "artifacts/release-evidence/core-image-notices.json",
                   "manifest_sha256": hashlib.sha256(cin_bytes).hexdigest()},
-              # R3: filled after the fixture git commit (real head +
+              # Filled after the fixture git commit (real head +
               # tree hash + re-derived build inputs)
               "quickstart_build": None,
               "recipe_sha256": sha_text(recipe_bytes)},
@@ -526,11 +526,11 @@ def build_fixture(td: Path, ev_mutator=None):
           "reviews": {a: {"approved": False, "owner": "pending human review",
                           "reason": "pending human review",
                           "evidence": "pending human review"} for a in re_ev.AREAS}}
-    # R4-FIXTURE-01: bind the intact fixture FIRST, then let the mutator
+    # Bind the intact fixture FIRST, then let the mutator
     # corrupt it -- a mutator can no longer have wrong/restored values
     # silently repaired by the binding step (the original false pass).
     bind_real_upstream_fixtures(td, ev)
-    # R3: a real (throwaway) git history so the candidate build record
+    # A real (throwaway) git history so the candidate build record
     # binds to an actual head + tree object hash, like the real repo
     import subprocess as _sp
     _g = ["git", "-C", str(td)]
@@ -561,7 +561,7 @@ def build_fixture(td: Path, ev_mutator=None):
     return td, ev
 
 def run_verify(td, ev):
-    # R3: the fixture's go shim rides first on PATH so the build-info
+    # The fixture's go shim rides first on PATH so the build-info
     # module-set derivation sees the canned `go version -m` output
     import os
     saved = os.environ.get("PATH") or ""
@@ -918,7 +918,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                                 for x in re_ev.container_failures(Path(td), ev)))
 
     def test_compose_redis_effective_image_scalar(self):
-        # R4-COMPOSE-01: only the EFFECTIVE services.redis.image scalar
+        # Only the EFFECTIVE services.redis.image scalar
         # counts. Original false results (independently reproduced): a
         # commented correct pin passed while the service was unpinned, and
         # a quoted valid pin was rejected as not digest-pinned.
@@ -959,12 +959,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev.container_failures(td, ev), [])
 
     def test_compose_real_tree_exactly_one_effective_image(self):
-        # R4-COMPOSE-01 regression against the ACTUAL checked-in compose
-        # (the file whose sha256 59a084718e80a3a96dab8b26bb2c641c1658ea26
-        # c3b43ee0b30993ecf048207b previously yielded zero images and a
-        # nonzero failure): the real file keeps blank lines inside services
-        # and its redis service yields EXACTLY ONE effective direct image
-        # and zero pin failures. Do not relax this to >=1.
+        # Test the checked-in Compose file so a fixture cannot hide differences in image selection.
         root = re_ev.ROOT
         compose = root / "deploy/quickstart/docker-compose.yml"
         text = compose.read_text()
@@ -975,7 +970,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         pinned_value = "redis:7.2-alpine@" + re_ev.REDIS_FIXED["digest"]
         self.assertEqual(re_ev._compose_service_images(root, "redis"), [pinned_value])
         self.assertEqual(re_ev._redis_pin_failures(root), [])
-        # R2: the expected-subject map covers EXACTLY the real pulled
+        # The expected-subject map covers EXACTLY the real pulled
         # services (migrate/seed/yabanin build locally and are exempt; a
         # new pulled service or a removed one must update the map)
         pulled = {n for n, s in re_ev._compose_services(root).items()
@@ -1057,7 +1052,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev._compose_service_images(td, "other"), ["other-local"])
 
     def test_compose_nested_image_keys_are_not_service_images(self):
-        # R4-COMPOSE-01: ONLY direct services.<svc>.image keys at the service
+        # ONLY direct services.<svc>.image keys at the service
         # child depth count -- a nested image: under environment: must never
         # satisfy the pin nor create a phantom pinned service, digest-bearing
         # or not.
@@ -1085,7 +1080,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev.container_failures(td, ev), [])
 
     def test_compose_service_row_binding(self):
-        # R2-1: a pulled service binds its digest to EXACTLY ONE subject
+        # A pulled service binds its digest to EXACTLY ONE subject
         # row, and repository, digest, notice and subject-specific checks
         # all bind to THAT row. Original false result: pg.image pointed at
         # the exact redis pin while the pgvector record lost its notice --
@@ -1102,7 +1097,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 if r["repo_ref"] == "pgvector/pgvector":
                     r.pop("notice")
             ev2 = {"containers": no_notice}
-            # R3: a foreign REPOSITORY carrying this subject's digest is
+            # A foreign REPOSITORY carrying this subject's digest is
             # not a binding (postgres.image renamed to the redis repo at
             # the pgvector pin)
             compose.write_text(good.replace(
@@ -1119,7 +1114,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             fails = re_ev.container_failures(td, ev2)
             self.assertTrue(any("cross-subject binding refused" in x for x in fails),
                             fails)
-            # R3: deleting an expected pulled service entirely (or hiding
+            # Deleting an expected pulled service entirely (or hiding
             # it behind build:) removes its checks and must fail
             compose.write_text(good.replace(
                 '  postgres:\n    image: pgvector/pgvector:pg16@' + PG_DIGEST
@@ -1216,7 +1211,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             fails = re_ev.container_failures(Path(td), dict(ev, containers=others + [bad]))
             self.assertTrue(any("extension_control sha256 is not the pinned "
                                 "vector.control constant" in x for x in fails), fails)
-            # R4-PG-PROOF-01: a SUBSTITUTED control (same default_version,
+            # A SUBSTITUTED control (same default_version,
             # different bytes) fails even when the evidence sha was
             # regenerated to match the substituted bytes.
             sub = Path(td) / re_ev.PGVECTOR_CONTROL_REL
@@ -1267,7 +1262,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev.negative_control_failures(Path(td), ev), [])
 
     def test_split_container_records_refused(self):
-        # R4-DUP-01: two records for ONE operator-pulled subject are refused
+        # Two records for ONE operator-pulled subject are refused
         # in EITHER order -- previously next(..., None) took the first row
         # and dict-building let the last digest row shadow earlier ones, so
         # the notice could live on one row and the subject checks on another.
@@ -1307,7 +1302,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev.container_failures(Path(td), ev), [])
 
     def test_fixture_mutations_survive_binding(self):
-        # R4-FIXTURE-01: the real-bytes binding runs BEFORE the mutator, so
+        # The real-bytes binding runs BEFORE the mutator, so
         # a deliberately corrupted value can no longer be silently restored
         # by the binding step (the original false-pass ordering bug).
         def corrupt_pg_control(td, ev):
@@ -1382,7 +1377,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                             re_ev._pg_collection_identity_failures(pg, col)))
 
     def test_missing_extension_collection_is_pending_gap(self):
-        # R4-PG-PROOF-01: without a real hash-bound image collection record
+        # Without a real hash-bound image collection record
         # the vector.control extraction stays an explicit PENDING gap at
         # verification -- never silently accepted, and never a hard failure
         # either (the record must come from a real collection run).
@@ -1419,7 +1414,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 self.assertEqual(pg["extension_control"]["sha256"],
                                  re_ev.PGVECTOR_FIXED["control_sha256"])
                 self.assertEqual(pg["extension_version"], "0.8.7")
-                # R2: the generator must not claim an image-filesystem read
+                # The generator must not claim an image-filesystem read
                 # it did not perform -- the local hash-bound observation is
                 # recorded and the extraction claim stays pending
                 self.assertIn("docker create + cp not run", pg["extension_binding"])
@@ -1566,7 +1561,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         return {"image_id": "sha256:" + "d" * 64, "platform": "linux/amd64",
                 "scan_manifest": rel,
                 "scan_manifest_sha256": hashlib.sha256(data).hexdigest(),
-                # R3: the scan names its inputs -- this tree's builder pin,
+                # The scan names its inputs -- this tree's builder pin,
                 # the aggregate builder LICENSE hash and the covered files
                 "inputs": {"builder_image": "node:20-alpine@sha256:" + "b" * 64,
                            "builder_license_sha256": "3" * 64,
@@ -1583,7 +1578,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             rec["notice_forbidden_contexts"][0]["final_image_check"] = \
                 self._fic_manifest(td)
             self.assertEqual(re_ev._notice_failures(td, label, rec), [])
-            # R3: confirmed retained hits are HARD failures (the shipped
+            # Confirmed retained hits are HARD failures (the shipped
             # image retains forbidden bytes), never a pending gap
             rec = self._node_record(td)
             rec["notice_forbidden_contexts"][0]["final_image_check"] = \
@@ -1592,7 +1587,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertTrue(any("confirmed retained occurrences" in x
                                 and not x.startswith("PENDING gap") for x in f), f)
             self.assertEqual([x for x in f if x.startswith("PENDING gap")], [], f)
-            # R3: JSON true is not a coverage count (bool subclasses int in
+            # JSON true is not a coverage count (bool subclasses int in
             # Python, but a scan did not count 'true' assets)
             rec = self._node_record(td)
             fic = self._fic_manifest(td)
@@ -1634,7 +1629,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 self._fic_manifest(td)
             f = re_ev._notice_failures(td, label, rec)
             self.assertTrue(any("requires a retained_check" in x for x in f), f)
-            # R2: the record-level contract alone carries no candidate
+            # The record-level contract alone carries no candidate
             # identity -- the same well-formed fic must also be checked
             # against the candidate's dashboard subject through the
             # container-level binding
@@ -1657,7 +1652,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                             "no subject: must fail")
 
     def test_final_image_check_binds_candidate_dashboard(self):
-        # R2: a hash-bound scan manifest that agrees only with its own
+        # A hash-bound scan manifest that agrees only with its own
         # wrapper is not a candidate binding -- the inspected image must
         # BE the candidate's dashboard quickstart subject, layers must be
         # immutable digests (not 'unknown'), and a scan covering zero
@@ -1705,7 +1700,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             rec_ok, _ = rewritten({})
             ev_dash["containers"] = [rec_ok]
             self.assertEqual(re_ev._fic_candidate_binding_failures(td, ev_dash), [])
-            # R3: an arm64 wrapper+manifest pair is not this amd64
+            # An arm64 wrapper+manifest pair is not this amd64
             # candidate's image (the platform comparison the verdict
             # found discarded)
             rec, fic = rewritten({"platform": "linux/arm64"})
@@ -1716,7 +1711,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             f = re_ev._fic_candidate_binding_failures(td, ev_arm)
             self.assertTrue(any("platform is not the candidate dashboard platform"
                                 in x for x in f), f)
-            # R3: one unrelated digest-shaped layer scanned SOMETHING, not
+            # One unrelated digest-shaped layer scanned SOMETHING, not
             # this image -- the layer set must be the build record's
             rec, _ = rewritten({"layers_scanned": ["sha256:" + "1" * 64,
                                                    "sha256:" + "9" * 64]})
@@ -1726,7 +1721,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             f = re_ev._fic_candidate_binding_failures(td, ev_lay)
             self.assertTrue(any("layers_scanned is not the dashboard build "
                                 "record's layer set" in x for x in f), f)
-            # R3: scan inputs that do not name this tree's builder image
+            # Scan inputs that do not name this tree's builder image
             rec, fic = rewritten({})
             fic["inputs"] = {"builder_image": "node:20-alpine@sha256:" + "0" * 64,
                              "builder_license_sha256": "3" * 64,
@@ -1774,7 +1769,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 "artifacts/release-evidence/upstream/restricted.txt", RSAL)
         self.verify_fails(swap, "forbidden", "7.2 branch")
 
-        # R4-NC-PROOF-01: pointing the RETAINED negative control at an
+        # Pointing the RETAINED negative control at an
         # unrelated marker-bearing text at a self-chosen path with its own
         # matching hash must NOT satisfy the canonical 7.4.12 upstream case.
         def hijack(td, ev):
@@ -1863,7 +1858,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(extra, "emitted chunk unbound")
 
     def test_chunk_marker_carrying_twin_refused(self):
-        # R4-MAP-01: the ORIGINAL false-pass shape -- dist bytes still carry
+        # The ORIGINAL false-pass shape -- dist bytes still carry
         # the sourceMappingURL marker while the chunk twin sha "matches".
         # A successfully stripped twin never contains the marker, so this
         # is not a generator-shaped record.
@@ -1882,7 +1877,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                           "retains the sourceMappingURL marker "
                           "(not a generator-shaped stripped twin)")
 
-        # R2: each hash relationship is checked IN ISOLATION -- removing
+        # Each hash relationship is checked IN ISOLATION -- removing
         # the raw-twin receipt alone (everything else intact) must fail on
         # the raw-twin invariant, not pass because other fields are truthy.
         def no_raw_twin_hash(td, ev):
@@ -1940,7 +1935,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             (td / "web/dashboard/dist-sourcemaps/assets/app.js").unlink()
         self.verify_fails(missing_raw, "raw map twin not retained (missing)")
 
-        # R3: a raw twin whose comment names other.js.map while the
+        # A raw twin whose comment names other.js.map while the
         # record's map_name says app.js.map is a cross-wired identity --
         # re-hash the twin so ONLY the identity check fires
         def crosswired_comment(td, ev):
@@ -1960,7 +1955,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             (td / "web/dashboard/dist/assets/app.js.map").write_bytes(APP_MAP)
         self.verify_fails(map_in_dist, "emitted file missing from evidence")
 
-        # R3: LISTING the stray map in dist_files clears the file-set
+        # LISTING the stray map in dist_files clears the file-set
         # mismatch -- a shipped sourcemap stays a hard failure regardless
         def map_in_dist_listed(td, ev):
             f = td / "web/dashboard/dist/assets/app.js.map"
@@ -2057,7 +2052,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertTrue(re_ev._quickstart_images_gap(td, ev)[0].startswith("PENDING gap:"))
 
     def test_quickstart_images_bound_to_candidate_build(self):
-        # R2/R3: three digest-shaped rows with the right names are not a
+        # Three digest-shaped rows with the right names are not a
         # binding -- the candidate's build record (source head + tree +
         # re-derived inputs + per-subject ids and platforms) must tie them
         # to THIS candidate.
@@ -2081,7 +2076,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             fails = re_ev._quickstart_images_gap(td, ev)
             self.assertTrue(any("not this candidate's source head" in x
                                 for x in fails), fails)
-            # R3: the verdict's attack -- a PREVIOUS build's subject ids
+            # The verdict's attack -- a PREVIOUS build's subject ids
             # copied next to the current head. The tree of the head no
             # longer matches the record minted at the other tree (and the
             # ids are also not this tree's build)
@@ -2095,12 +2090,12 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                                 for x in fails), fails)
             self.assertTrue(any("quickstart_build.subjects mismatch" in x
                                 for x in fails), fails)
-            # R3: wrong tree hash alone (record minted at another tree)
+            # Wrong tree hash alone (record minted at another tree)
             dist["quickstart_build"] = variant(tree_sha256="f" * 40)
             fails = re_ev._quickstart_images_gap(td, ev)
             self.assertTrue(any("tree_sha256 is not the source tree" in x
                                 for x in fails), fails)
-            # R3: inputs that are not this tree's build surface
+            # Inputs that are not this tree's build surface
             dist["quickstart_build"] = variant(inputs={
                 "compose_build_services": ["phantom-service"],
                 "pinned_builders": [["Dockerfile", "golang:1.27.4-alpine@"
@@ -2111,7 +2106,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertTrue(any("inputs.compose_build_services is not this "
                                 "tree's compose build set" in x for x in fails),
                             fails)
-            # R3: a subject recorded at a different platform than the row
+            # A subject recorded at a different platform than the row
             # (or the required candidate platform) is not this build
             dist["quickstart_build"] = variant(platforms={
                 "core": "linux/amd64", "mock-provider": "linux/arm64",
@@ -2139,7 +2134,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev._quickstart_images_gap(td, ev), [])
 
     def test_core_notice_paths_exactly_confined(self):
-        # R2: a sibling like /usr/share/licenses/yabanin-other/x must not
+        # A sibling like /usr/share/licenses/yabanin-other/x must not
         # pass by prefix accident, even when the manifest hash binding is
         # intact (the confinement check is isolated from the hash check).
         def sibling(td, ev):
@@ -2160,7 +2155,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(nested, "/usr/share/licenses/yabanin unbound")
 
     def test_quickstart_images_need_all_three_subjects(self):
-        # R4-IMAGE-01: reject incomplete, extra or duplicate rows in a claimed build.
+        # Reject incomplete, extra or duplicate rows in a claimed build.
         def no_platform(td, ev):
             ev["distribution"]["quickstart_images"] = [
                 {"name": "core", "image_id": "sha256:" + "a" * 64},
@@ -2186,7 +2181,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(duplicate_subject, "claimed quickstart build requires exactly three complete image rows")
 
     def test_core_notice_identity_binding_enforced(self):
-        # R4-IMAGE-01: a self-consistent notice record bound to a DIFFERENT
+        # A self-consistent notice record bound to a DIFFERENT
         # image identity than the Core quickstart subject is refused.
         def detached(td, ev):
             ev["distribution"]["core_image_notices"]["image_id"] = \
@@ -2208,7 +2203,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 hashlib.sha256(data.encode()).hexdigest()
         self.verify_fails(bare_prefix_entry, "manifest entry without a content hash")
 
-        # R3: a manifest from ANOTHER image that agrees with the wrapper on
+        # A manifest from ANOTHER image that agrees with the wrapper on
         # shape (paths + 64-hex hashes) is not the Core candidate's bytes
         def foreign_manifest(td, ev):
             man = td / "artifacts/release-evidence/core-image-notices.json"
@@ -2221,7 +2216,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(foreign_manifest, "manifest is not bound to the Core "
                                             "candidate image")
 
-        # R3: 64 zeroes is a well-shaped hash bound to nothing -- the entry
+        # 64 zeroes is a well-shaped hash bound to nothing -- the entry
         # must be one of the recorded core payload hashes
         def zero_hash_entry(td, ev):
             man = td / "artifacts/release-evidence/core-image-notices.json"
@@ -2235,7 +2230,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                                            "payload bytes")
 
     def test_scan_manifest_must_report_and_identify_itself(self):
-        # R4-NGINX-01: absent hit lists are not zero-hit scan results...
+        # Absent hit lists are not zero-hit scan results...
         label = "builder node:20-alpine@sha256:" + "a" * 64
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
@@ -2271,7 +2266,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                                 for x in f), f)
 
     def test_notice_delivery_bound_requires_manifest(self):
-        # R4-NPM-01: status="bound" plus an empty unresolved list is a
+        # Status="bound" plus an empty unresolved list is a
         # claim, not delivery.
         def claim_only(td, ev):
             ev["assets"]["notice_delivery"] = {"status": "bound"}
@@ -2283,7 +2278,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 "swapped bytes\n")
         self.verify_fails(drifted_entry, "manifest entry unverifiable")
 
-        # R2: delivered notices must live INSIDE the built output tree
+        # Delivered notices must live INSIDE the built output tree
         def stashed_outside_dist(td, ev):
             import shutil
             src = td / "web/dashboard/dist/notices"
@@ -2302,7 +2297,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 if not d["path"].startswith("web/dashboard/dist/notices/")]
         self.verify_fails(stashed_outside_dist, "manifest entry unverifiable")
 
-        # R2: one package's row cannot stand in for another contributing
+        # One package's row cannot stand in for another contributing
         # package -- clsx-only coverage stays a pending gap
         def clsx_only(td, ev):
             man = ev["assets"]["notice_delivery"]["manifest"]
@@ -2312,7 +2307,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                           "without delivered notices for contributing "
                           "package(s): lucide-react")
 
-        # R2: delivered bytes must be the package's RECORDED legal bytes
+        # Delivered bytes must be the package's RECORDED legal bytes
         def wrong_bytes(td, ev):
             p = td / "web/dashboard/dist/notices/lucide-react-LICENSE"
             other = re_ev.sha256_file(td / "web/dashboard/node_modules/clsx/license")
@@ -2330,7 +2325,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             man[0]["package"] = "never-recorded-pkg"
         self.verify_fails(unknown_package, "manifest entry unverifiable")
 
-        # R3: a traversal path 'web/dashboard/dist/../notices/x' escapes
+        # A traversal path 'web/dashboard/dist/../notices/x' escapes
         # the served tree while satisfying the old prefix check
         def traversal_path(td, ev):
             man = ev["assets"]["notice_delivery"]["manifest"]
@@ -2344,7 +2339,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                     e["path"] = "web/dashboard/dist/../notices-outside/clsx-LICENSE"
         self.verify_fails(traversal_path, "manifest entry unverifiable")
 
-        # R3: a package row pointing at ANOTHER package's license bytes
+        # A package row pointing at ANOTHER package's license bytes
         # (lucide-react naming the clsx license file) is a wrong-subject
         # binding even though the sha matches those bytes
         def wrong_subject_legal_file(td, ev):
@@ -2372,7 +2367,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(add, "PENDING gap: mock-provider alpine")
 
     def test_mock_alpine_record_matches_dockerfile_pin(self):
-        # R3: the mock alpine record must match the Dockerfile's own FROM
+        # The mock alpine record must match the Dockerfile's own FROM
         # pin -- an edited version or a laundered role is a hard failure,
         # not a narrowed blocker
         def wrong_version(td, ev):
@@ -2392,7 +2387,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                           "evades the mock-provider role binding")
 
     def test_mock_alpine_gap_survives_notice_rename(self):
-        # R2: the mock-image blocker binds to the record ROLE -- renaming
+        # The mock-image blocker binds to the record ROLE -- renaming
         # the apk inventory artifact (or pointing the notice elsewhere)
         # must not clear the gap.
         def renamed(td, ev):
@@ -2408,7 +2403,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(renamed, "PENDING gap: mock-provider alpine")
 
     def test_payload_module_coverage_is_per_module(self):
-        # R2: one modules/ legal file does not satisfy coverage -- every
+        # One modules/ legal file does not satisfy coverage -- every
         # module the inventory records as linked must have a listed legal
         # file.
         def second_module_uncovered(td, ev):
@@ -2476,7 +2471,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(re_ev._module_prefix(row), "modules/example.test/!review!fork@v1.2.0/")
 
     def test_module_set_derived_from_build_info(self):
-        # R3: the module LIST is re-derived from the binary's build info
+        # The module LIST is re-derived from the binary's build info
         # (`go version -m`, PATH shim in the fixture) -- a module linked
         # in the binary but absent from the inventory fails
         def extra_in_build_info(td, ev):
@@ -2485,7 +2480,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                           "build info names linked module absent from the "
                           "inventory: example.com/extra")
 
-        # R3: a module deleted from BOTH the inventory and the payload
+        # A module deleted from BOTH the inventory and the payload
         # while still linked in the binary is caught by the derivation
         def deleted_module(td, ev):
             inv_p = td / "artifacts/release-evidence/image-notices/yabanin/inventory.json"
@@ -2500,7 +2495,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                           "build info names linked module absent from the "
                           "inventory: example.com/pkg")
 
-        # R3: a non-legal file under modules/<mod>@<ver>/ is payload
+        # A non-legal file under modules/<mod>@<ver>/ is payload
         # content, not a notice
         def smuggled_module_file(td, ev):
             payload = td / "artifacts/release-evidence/image-notices/yabanin"
@@ -2515,7 +2510,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.verify_fails(smuggled_module_file,
                           "module legal file has a non-legal name")
 
-        # R3: with NO go toolchain reachable the derivation degrades to an
+        # With NO go toolchain reachable the derivation degrades to an
         # honest PENDING line -- never to a silent pass
         with tempfile.TemporaryDirectory() as tmp:
             td, ev = build_fixture(Path(tmp))
@@ -2603,7 +2598,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.assertEqual(re_ev.provenance_failures({"provenance": {"added": rows}}), [])
 
     def test_provenance_recorded_trailer_list_compared(self):
-        # R3: the evidence's signed_off_by list is compared to the commit's
+        # The evidence's signed_off_by list is compared to the commit's
         # ACTUAL trailer list -- a row keeping dco_present=true with a
         # lying trailer list drifts, not just the boolean.
         real = self.bind_provenance_fixture()
@@ -2633,7 +2628,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.assertTrue(any(r["path"] == re_ev.REQUIRED_ADDED[0] for r in rows))
 
     def test_provenance_duplicate_and_drifted_rows_refused(self):
-        # R4-PROVENANCE-01: rows are unique per (path, commit); a duplicated
+        # Rows are unique per (path, commit); a duplicated
         # row is refused, and a drifted author/email/dco tuple no longer
         # shadows the real row (the old {path: rec} maps collapsed both).
         real = re_ev.provenance_added()
@@ -2648,7 +2643,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                             or "non-added/stale row" in f for f in fails), fails)
 
     def test_dco_trailers_parsed_from_git_not_body_prose(self):
-        # R2: "Example Signed-off-by: Ada <ada@example.invalid>" inside
+        # "Example Signed-off-by: Ada <ada@example.invalid>" inside
         # commit BODY PROSE is not a trailer; only the real trailer block
         # counts, and the evidence dco_present must be a boolean.
         import subprocess
@@ -2716,7 +2711,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                          {re_ev.REQUIRED_ADDED[0], "line\rbreak.txt"})
 
     def test_dco_requires_exact_author_trailer(self):
-        # R4-PROVENANCE-01: substring containment is not the DCO trailer.
+        # Substring containment is not the DCO trailer.
         rec = {"author": "Ada", "email": "ada@example.invalid",
                "signed_off_by": [
                    "Ada <not-ada@example.invalid>",           # wrong email
@@ -2730,7 +2725,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.assertFalse(re_ev._dco_matches(dict(rec, signed_off_by=[])))
 
     def test_git_state_tombstones_nested_untracked_renames(self):
-        # R4-STATUS-01: untracked DIRECTORY contents must be enumerated
+        # Untracked DIRECTORY contents must be enumerated
         # (--untracked-files=all), deleted tracked files recorded as
         # tombstones (not silently dropped), rename rows bound to both
         # paths, and the parse itself NUL-separated.
@@ -2778,7 +2773,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertNotIn("new dir/", state["untracked"])
             self.assertNotIn("new dir/deep/", state["untracked"])
 
-            # R2: a staged rename EDITED in the worktree ("RM") still
+            # A staged rename EDITED in the worktree ("RM") still
             # consumes the original-path field (the old parser matched
             # only a bare "R" and misread the original path as a new
             # status row).
@@ -2799,7 +2794,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             for k in state2["dirty"]:
                 self.assertTrue(k.endswith(".txt"), state2["dirty"])
 
-            # R2: detected copies label the still-present source as
+            # Detected copies label the still-present source as
             # remaining (git status only emits C rows under copy
             # detection, so the parser is exercised on its exact bytes)
             payload = "C  copy-dst.txt\0copy-src.txt\0"
@@ -2812,21 +2807,20 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertIn("rm-dst.txt", d2)
             self.assertIn("new dir/deep/inner.txt", u2)
 
-            # R3: a TRUNCATED rename row (origin field cut off) used to
-            # pass as a plain dirty row -- it is refused now
+            # Truncated rename records lack the original path.
             with self.assertRaises(ValueError, msg="truncated rename/copy row"):
                 re_ev._parse_porcelain("RM new.txt\0", root)
-            # R3: a stream missing its final NUL is a truncated read,
+            # A stream missing its final NUL is a truncated read,
             # never parseable as a clean tree
             with self.assertRaises(ValueError, msg="missing final NUL"):
                 re_ev._parse_porcelain(" M edited.txt", root)
-            # R3: malformed entries (short row, missing separator) are
+            # Malformed entries (short row, missing separator) are
             # refused instead of silently eating path bytes
             with self.assertRaises(ValueError, msg="malformed porcelain entry"):
                 re_ev._parse_porcelain("M x\0", root)
             with self.assertRaises(ValueError, msg="malformed porcelain entry"):
                 re_ev._parse_porcelain("Mno-space.txt\0", root)
-            # R3: a refused parse surfaces as a failure, not empty maps
+            # A refused parse surfaces as a failure, not empty maps
             # accepted as clean
             fails = re_ev._tree_binding_failures(
                 {"parse_error": "porcelain stream is truncated "
@@ -2835,7 +2829,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertTrue(any("git status parse refused" in f
                                 and "missing final NUL" in f for f in fails), fails)
 
-            # R2: editing an already-recorded untracked file in place is
+            # Editing an already-recorded untracked file in place is
             # untracked CONTENT drift, not just a set change
             snap = {"dirty": {}, "untracked": dict(state2["untracked"])}
             (root / "new dir/deep/inner.txt").write_text("changed bytes\n")

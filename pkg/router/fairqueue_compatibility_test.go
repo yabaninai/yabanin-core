@@ -1,4 +1,4 @@
-// N09-P02-T09 compatibility matrix, aspect pkg/router: FairAdmission is new
+// Compatibility matrix, aspect pkg/router: FairAdmission is new
 // in this packet (T02) and has no production consumer yet (the wave-2 wiring
 // card owns that), so the compatibility axis here is the contract a FUTURE
 // consumer can rely on: the disabled/legacy configuration (Capacity <= 0,

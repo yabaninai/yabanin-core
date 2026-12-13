@@ -25,8 +25,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// --- test scaffolding ---------------------------------------------------------
-
 // jwkPair is one signing key plus its JWKS form.
 type jwkPair struct {
 	priv jose.JSONWebKey // private (signing)
@@ -174,8 +172,6 @@ func jwtValidations(outcome string) float64 {
 func jwtErrors(reason string) float64 {
 	return testutil.ToFloat64(metrics.GatewayJWTErrorsTotal.WithLabelValues(reason))
 }
-
-// --- authenticate-level tests ---------------------------------------------------
 
 func TestJWTAuthenticateRS256HappyPath(t *testing.T) {
 	k := mustRSAJWK(t, "k1")
@@ -359,8 +355,6 @@ func TestJWTKeyLabelClaimShapes(t *testing.T) {
 		})
 	}
 }
-
-// --- JWKS cache behaviour -------------------------------------------------------
 
 func TestJWKSRotation(t *testing.T) {
 	k1 := mustRSAJWK(t, "k1")
@@ -575,8 +569,6 @@ func TestJWKSCacheConcurrentAccess(t *testing.T) {
 	}()
 	wg.Wait()
 }
-
-// --- middleware fork ------------------------------------------------------------
 
 func TestJWTMiddlewareOrgAndKeyLabelsReachDownstream(t *testing.T) {
 	k := mustRSAJWK(t, "k1")

@@ -213,7 +213,6 @@ func TestVersionedKMS_NoStopRotation_UnderTraffic(t *testing.T) {
 		t.Fatalf("scenario produced no traffic: enc=%d dec=%d", opsEncrypted.Load(), opsDecrypted.Load())
 	}
 
-	// --- Post-sequence invariants ------------------------------------------
 	mu.Lock()
 	defer mu.Unlock()
 	if len(envelopes) == 0 {

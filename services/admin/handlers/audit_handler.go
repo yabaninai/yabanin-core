@@ -15,8 +15,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/clientip"
 )
 
-// auditReasonHeader is the operator-supplied motive for a mutating action
-// (AUX-14b). Optional; trimmed and length-capped before it reaches the journal.
+// auditReasonHeader is the operator-supplied motive for a mutating action.
+// Optional; trimmed and length-capped before it reaches the journal.
 const auditReasonHeader = "X-Audit-Reason"
 
 // auditReasonMaxRunes caps the stored reason; longer input is cut, not dropped.
@@ -84,16 +84,16 @@ func (h *AdminHandlers) auditLogActionWithCtx(ctx context.Context, r *http.Reque
 	h.recordAudit(ctx, r, action, resource, details, nil, nil)
 }
 
-// auditLogActionDiff logs an audit entry with before/after entity snapshots
-// (AUX-14b). Both values are JSON-sanitized first: secret-like fields are
-// redacted and oversized payloads degrade to a truncation marker. The
-// operator reason always comes from the X-Audit-Reason request header.
+// auditLogActionDiff logs an audit entry with before/after entity snapshots.
+// Both values are JSON-sanitized first: secret-like fields are redacted and
+// oversized payloads degrade to a truncation marker. The operator reason always
+// comes from the X-Audit-Reason request header.
 func (h *AdminHandlers) auditLogActionDiff(r *http.Request, action, resource, details string, before, after any) {
 	h.recordAudit(r.Context(), r, action, resource, details, auditSnapshot(before), auditSnapshot(after))
 }
 
 // recordAudit is the single journal write path: it stamps the entry (full
-// sanitized snapshots, reason, timestamp) and persists it (AF-10).
+// sanitized snapshots, reason, timestamp) and persists it.
 func (h *AdminHandlers) recordAudit(ctx context.Context, r *http.Request, action, resource, details string, before, after json.RawMessage) {
 	h.recordAuditWithReason(ctx, r, action, resource, details, before, after, auditReason(r))
 }
@@ -200,7 +200,7 @@ func auditRecordFromEntry(e AuditLogEntry) adminstore.AuditLogEntryRecord {
 }
 
 // bufferAppendAudit is the legacy in-buffer append (degraded stores without
-// the AF-10 capability).
+// the capability).
 func (h *AdminHandlers) bufferAppendAudit(e AuditLogEntry) {
 	h.auditMu.Lock()
 	h.auditLogBuffer = append(h.auditLogBuffer, e)

@@ -26,31 +26,13 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// Authorization header carries a Bearer JWT (JWS compact form, kid header)
-// is authenticated from the VERIFIED token claims alone: the mapped org_id
-// claim becomes the request's org context (X-Org-Id) and the optional
-// key-label claim becomes the locked "key" principal label source, narrowing
-// the OP-8 policy-pipeline attachments (key_labels) exactly like an API
-// key's labels do. No api_keys row, no static key: service-account auth.
+// Only verified JWT claims may set the org and key labels. Match RS256 or
+// ES256 against the configured JWKS by kid, including collisions. Require
+// exp and validate configured issuer and audience with 30s leeway. Invalid
+// tokens return 401. A key set unavailable beyond maxStale returns 503.
 //
-// Security invariants:
-//   - algorithm allow-list (RS256, ES256) enforced at parse time — "none"
-//     and HMAC confusion are rejected before any key material is touched;
-//   - keys are selected by kid from the org-configured JWKS only; a token
-//     without kid never reaches a key (the format gate requires kid);
-//   - multiple keys under one kid are all attempted (kid-collision safe);
-//   - exp is REQUIRED; iss/aud are enforced when configured; 30s leeway;
-//   - fail-closed: with an empty JWKS cache and an unreachable JWKS the
-//     request gets 503; with a cached (possibly stale) set the cache serves
-//     up to maxStale, then 503. Signature/claim failures are always 401.
-//
-// Format-collision note (deployment contract): recognition is by FORM —
-// three base64url segments plus a kid JOSE header — and only while the
-// feature is wired. A legacy API key that happens to have that shape would
-// be routed to the JWT path and rejected; keys issued by this gateway
-// (yag_/ypk_ + hex, session ybs_ + hex) never contain dots, so no real key
-// collides. Operators must not mint 3-segment dotted API keys while the
-// JWT path is enabled.
+// With JWT enabled, avoid API keys shaped like three base64url segments with
+// a kid header. Such a key would enter JWT validation.
 
 // JWTWiring carries the env-resolved JWT knobs from services/run into the
 // gateway composition root (pkg/config is deliberately untouched). The zero
@@ -402,8 +384,6 @@ func (a *AuthMiddleware) serveJWT(w http.ResponseWriter, r *http.Request, next h
 	}
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
-
-// --- JWKS cache ---------------------------------------------------------------
 
 const (
 	// jwtJWKSFetchTimeout bounds one JWKS round trip (inline miss fetch and

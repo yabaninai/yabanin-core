@@ -107,7 +107,7 @@ func TestHandleRequestComplete_G2Columns(t *testing.T) {
 	assert.JSONEq(t, `{"source":"rule_tier"}`, values[29].(string))
 }
 
-// AF-06: the delivery path no longer calls the spender directly — it writes
+// The delivery path no longer calls the spender directly — it writes
 // the durable agent_spend intent; the settlement worker executes
 // RecordAgentSpendExact. The fake records exact-path calls only.
 type fakeAgentSpender struct {

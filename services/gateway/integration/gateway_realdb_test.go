@@ -330,8 +330,6 @@ func TestGatewayRealDB_EventPublishing(t *testing.T) {
 	}
 }
 
-// --- Seed helpers ---
-
 func seedAPIKey(rdb *redis.Client, pool *pgxpool.Pool, apiKey, orgID string) {
 	hash := sha256.Sum256([]byte(apiKey))
 	keyHash := fmt.Sprintf("%x", hash)

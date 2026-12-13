@@ -1,17 +1,7 @@
 package cli
 
-// Claude Code-shaped multi-step task loop through the real /v1/messages
-// boundary. Mockup distinction (card requires it explicit): the provider
-// upstream is a local httptest fixture and the tool executor is a
-// hermetic map — the real Claude Code binary is not exercised; every byte
-// the CLIENT speaks and parses here is the real Anthropic SSE contract,
-// while the provider side is explicitly mock. A recorded real-binary run
-// would replace the fixture without changing the loop.
-//
-// Loop = what the real client does per task step: stream the round, collect
-// text / tool_use blocks, execute the tools, append the assistant turn plus
-// tool_result, repeat until end_turn. Each round is a separate billed
-// request.
+// The provider and tool executor are local fixtures. The test speaks the
+// Claude Code protocol without launching the CLI.
 
 import (
 	"encoding/json"

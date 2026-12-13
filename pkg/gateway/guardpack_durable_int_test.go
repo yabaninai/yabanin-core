@@ -1,21 +1,5 @@
 package cli
 
-// Real-Postgres integration for the durable guard-pack reconciliation
-// (testdb posture): the gateway lifecycle construction drives the actual
-// guard_pack_state row (migration 0013) through policystore.GuardPolicyCAS.
-//
-// Locked scenarios (the two-replica story, one durable row):
-//  1. replica B bootstrap: the first env-configured startup CAS-bootstraps
-//     the row (core → golden@1);
-//  2. replica A (the admin surface) API-activates alpha@2 → the row moves;
-//  3. replica B restarts with the ALIGNED env pack: it adopts A's activation
-//     through the durable CAS with ZERO CAS writes — replicas adopt API
-//     activations without any replica-local coordination;
-//  4. a stale-env replica re-asserts through the CAS (documented posture:
-//     env-based startup activation keeps working; the row records it);
-//  5. the admin hydration rebases on the row, so a rollback right after a
-//     restart CASes the live durable transition.
-
 import (
 	"context"
 	"errors"

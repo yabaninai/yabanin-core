@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// AF-16: org/model churn must not grow the in-memory analytics collector
+// org/model churn must not grow the in-memory analytics collector
 // without bound. Both maps are LRU-bounded (order = last recorded event);
 // misses shares the tier LRU, so garbage tier names cannot outgrow the cap.
 func TestAF16_Analytics_OrgChurnBoundedLRU(t *testing.T) {
@@ -58,7 +58,7 @@ func TestAF16_Analytics_TierChurnBoundedIncludingMisses(t *testing.T) {
 	a.mu.RUnlock()
 }
 
-// AF-16: the PolicyCache is LRU-bounded; eviction drops the cached snapshot
+// The PolicyCache is LRU-bounded; eviction drops the cached snapshot
 // and the generation guard, which only ever forces a reload (fail-closed on
 // loader error) — it can never serve a stale permissive policy.
 func TestAF16_PolicyCache_OrgChurnBounded(t *testing.T) {

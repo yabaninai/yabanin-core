@@ -517,7 +517,7 @@ func dirSnapshot(t *testing.T, root string) map[string]string {
 }
 
 // decisionApproval returns org-1's approval carrying a COMPLETE imported-eval
-// decision record (N09-P03-T03): basis, evidence summary, limitations and the
+// decision record: basis, evidence summary, limitations and the
 // pinned dataset digest (writeRunDir stamps sha256 "digest-<run-id prefix>").
 func decisionApproval(runID string) Approval {
 	return Approval{

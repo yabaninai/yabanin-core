@@ -163,7 +163,7 @@ func resolvePackRoot(root string) (string, error) {
 // pack root and re-hashes the loaded bytes against the manifest's declared
 // digest. VerifyPack hashed an earlier read of the same path; the bytes this
 // function returns are exactly what the evaluators will compile, so a file
-// swapped between verification and load (the review-F1 race window) is
+// swapped between verification and load is
 // rejected here fail-closed — nothing unverified is ever staged.
 func loadVerifiedDetectorFile(rootReal string, manifest PackManifest) ([]byte, error) {
 	path := filepath.Join(rootReal, "detector.json") // File name is fixed by the loader contract and checked against the manifest by the caller.

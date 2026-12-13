@@ -233,7 +233,7 @@ func appendStreamText(b *strings.Builder, raw json.RawMessage) {
 // FinalOutcome is the post-issuance result of the stream_final policies.
 type FinalOutcome struct {
 	// Result is the full engine result (findings, trace, verdict) for the
-	// decision-log (OP-9); nil when the policies did not run (empty
+	// decision-log; nil when the policies did not run (empty
 	// aggregate or infrastructure failure — see Err).
 	Result *pipeline.Result
 	// Effective is the action the middleware must record: the composed

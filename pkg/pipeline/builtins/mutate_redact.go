@@ -15,7 +15,7 @@ import (
 // quoting any content.
 //
 // Spans: findings must carry Span "start:end" byte offsets into payloadText
-// (the OP-1 detector convention); findings without a span are skipped
+// (the detector convention); findings without a span are skipped
 // (e.g. credential-keyed values). Own patterns additionally append a FLAG
 // finding per match (span + category, evidence always EMPTY — the matched
 // text is sensitive by definition and is never quoted).

@@ -21,7 +21,7 @@ export async function verifyLineage(requestId: string, opts?: RequestOptions): P
   return result
 }
 
-// ASTR-04: org-scoped lineage list (GET /api/organizations/{id}/lineage).
+// org-scoped lineage list (GET /api/organizations/{id}/lineage).
 // The API returns a plain array capped by `limit` (no total, no cursor) —
 // the UI must present pagination honestly against the fetched set.
 export interface LineageAttestation {

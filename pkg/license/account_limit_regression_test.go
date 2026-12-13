@@ -1,6 +1,6 @@
 package license
 
-// N04-P06 negative-scenario regression: the retired per-seat license model
+// negative-scenario regression: the retired per-seat license model
 // (owner answers I16–I20, cancelled by I22) must stay inert. Core has no
 // account-count limit — the 101st and every later account are available
 // without a license — so seat metadata on a legacy activation token is not

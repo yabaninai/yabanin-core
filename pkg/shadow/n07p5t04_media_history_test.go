@@ -1,6 +1,6 @@
 package shadow
 
-// N07-P05-T04: the shadow mirror event rides the same loggerd insert path
+// The shadow mirror event rides the same loggerd insert path
 // as request.completed rows — the I62 media-history rule applies to its
 // payload too: the mirrored request body keeps its text, loses its inline
 // media bytes (base64/data URLs), and marks the strip explicitly.

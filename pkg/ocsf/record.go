@@ -1,5 +1,5 @@
 // Package ocsf implements the normalized OCSF-aligned export form of
-// security events (packet E07-P01).
+// security events.
 //
 // It is an additive, core-Apache mapping layer on top of pkg/secevents:
 // the enterprise-facing security-event contract stays the single source

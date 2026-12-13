@@ -1,6 +1,6 @@
 package license
 
-// Handshake contract tests (E01-P05-W01-C01): structural validation of the
+// Handshake contract tests: structural validation of the
 // plugin-handshake envelope — the CONTRACT layer only, no negotiation (that
 // is handshake_negotiate.go / W01-C02, pinned in its own file).
 //
@@ -68,12 +68,7 @@ func TestHandshakeRequestValidation(t *testing.T) {
 	}
 }
 
-// TestHandshakeUnknownClientVersionIsStructurallyValid pins the card's
-// unknown-client-version cell AT THE CONTRACT LAYER: "3" is not a format
-// version this core has ever spoken, but it is a well-formed version token —
-// structural validation passes and the decision moves to the negotiation
-// layer (which answers matrix-or-latest and never echoes the unknown value;
-// pinned in handshake_negotiate_test.go).
+// A well-formed version can pass structural validation even if negotiation will reject it.
 func TestHandshakeUnknownClientVersionIsStructurallyValid(t *testing.T) {
 	r := HandshakeRequest{
 		FormatVersion:      "3",

@@ -1,6 +1,6 @@
 package handlers
 
-// AUX-02: server-side sorting contract for the admin list endpoints
+// server-side sorting contract for the admin list endpoints
 // (DB-backed, real handler stack on the disposable testcontainers stand).
 //
 // Contract: sort=<allowlisted column>&dir=<asc|desc>; unknown column or
@@ -120,8 +120,6 @@ func assertOrder(t *testing.T, got, want []string, msg string, args ...interface
 	require.Len(t, got, len(want), text)
 	assert.Equal(t, want, got, text)
 }
-
-// --- API keys ---
 
 func TestSort_APIKeys_AllowedColumnsBothDirections(t *testing.T) {
 	h, pool := newSortH(t)
@@ -270,8 +268,6 @@ func TestSort_APIKeys_TwoPagesIntegration(t *testing.T) {
 	assertOrder(t, list("desc", 3), []string{"aux02-p1"}, "keys page 3 desc")
 }
 
-// --- Routing rules ---
-
 func sortSeedRules(t *testing.T, h *AdminHandlers, orgID string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -373,8 +369,6 @@ func TestSort_RoutingRules_TwoPagesIntegration(t *testing.T) {
 	assert.Equal(t, []int{10}, list("desc", 3), "rules page 3 desc")
 }
 
-// --- Organizations ---
-
 func TestSort_Organizations_AllowedColumnsBothDirections(t *testing.T) {
 	h, pool := newSortH(t)
 	ctx := context.Background()
@@ -441,8 +435,6 @@ func TestSort_Organizations_AllowedColumnsBothDirections(t *testing.T) {
 		assertOrder(t, got, tc.want, "orgs sort=%s dir=%s", tc.col, tc.dir)
 	}
 }
-
-// --- Models ---
 
 func TestSort_Models_AllowedColumnsBothDirections(t *testing.T) {
 	h, pool := newSortH(t)
@@ -535,8 +527,6 @@ func mapEach(in []string, f func(string) string) []string {
 	}
 	return out
 }
-
-// --- Admin users ---
 
 func TestSort_AdminUsers_AllowedColumnsBothDirections(t *testing.T) {
 	h, pool := newSortH(t)
@@ -752,8 +742,6 @@ func TestSort_InvalidSortBodyIsMachineReadable(t *testing.T) {
 	h.ListModels()(rw, req)
 	assert.JSONEq(t, `{"error":"invalid_sort"}`, rw.Body.String())
 }
-
-// --- Org scope survives sorting ---
 
 func TestSort_OrgScopePreserved(t *testing.T) {
 	h, pool := newSortH(t)

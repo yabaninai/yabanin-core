@@ -1,6 +1,6 @@
 package regionrouter
 
-// N09-P01-T08 recovery corpus — the region failover seam (pkg/regionrouter).
+// Recovery corpus — the region failover seam (pkg/regionrouter).
 //
 // The packet acceptance, per-kind selection and the failover-only policy
 // consult boundary are pinned by failover_policy_test.go and the T07

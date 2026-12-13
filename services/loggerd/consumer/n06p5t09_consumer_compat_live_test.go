@@ -1,41 +1,7 @@
 //go:build integration
 
-// N06-P05-T09 consumer compatibility at the crash-recovery seam (disposable
-// PG+Redis, ADR-0001 §10): three properties no other N06-P05 file pins.
-//
-//  1. Config parity: an identical real crashed world (real ingest, a real
-//     worker killed mid-batch) recovers through the OLD configuration only
-//     (the production §7.1 ReconcileWorker release pass at the full §14
-//     safety window) and through the NEW configuration only (the fenced
-//     verdict with the 30-minute override) to the IDENTICAL terminal durable
-//     state — per scope, in the reserves, the spends, the ledger and the job
-//     queue. In the young band (1h lapsed) the old config refuses both doors
-//     (the floored unfenced window and the not-yet-due release pass) where
-//     the new config acts lawfully — timing differs, terminal truth does not.
-//  2. Explicit unsupported refusals at the consumer seam never move money
-//     and never poison the world: the unfenced acceleration attempt is
-//     floored (SkippedLive summary), a nil lease, a second fence while one
-//     is held, and an expired fence lease are rejected with typed errors;
-//     after the whole battery the supported consumer still converges
-//     exactly once and the late settle degrades to ledger-only.
-//  3. Old and new recovery authorities interoperate under a real race:
-//     fenced verdict × release pass × live settlement worker over one
-//     crashed world — returned + settled == granted exactly once per scope,
-//     the ledger charges exactly once, and every trailing pass is a no-op.
-//
-// Real production paths under test: processMessage, SettlementWorker.Run/
-// tick, recoverExpiredLeases, the §5.5 org batch (SettleOrgBatch),
-// ReconcileWorker.ReleasePass/Tick, the §7.1.1/§7.1.2 orphan verdicts
-// (CloseAbandonedReplica and CloseAbandonedReplicaFenced), and the fencing
-// lease (N06-P05-T04). Test-forced states are limited to: the per-org
-// advisory gate (a production money-writer lock used for scheduling only),
-// context cancellation (the executor death), and allowance-lease backdating
-// (the wall-clock force; money columns are never touched) — the same
-// discipline as T05–T08. Distinct from T05 (hand-shaped worlds, two-way
-// verdict×settle race), T06 (joint restart convergence + fenced takeover),
-// T07 (boundary corpus) and T08 (pkg/budget crash cycles): this file owns
-// the configuration-compatibility axis and the live unsupported-lease
-// refusal battery at the consumer seam.
+// Restart from the same mid-batch interruption for both configurations so the
+// crash point cannot account for different results.
 package consumer
 
 import (

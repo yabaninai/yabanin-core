@@ -23,8 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---- mock DB ----------------------------------------------------------------
-
 type a2aTestStore struct{ agents map[string]*a2aagg.Agent } // key: orgID/name
 
 func newA2ATestStore() *a2aTestStore {
@@ -202,8 +200,6 @@ func (r *a2aRow) FieldDescriptions() []pgconn.FieldDescription { return nil }
 func (r *a2aRow) Values() ([]any, error)                       { return nil, r.err }
 func (r *a2aRow) RawScan(_ []any) error                        { return r.err }
 
-// ---- handler wiring ----------------------------------------------------------
-
 func newA2ATestH(store *a2aTestStore, allowedUpstreams []string) *AdminHandlers {
 	h := New(nil, "", "", []string{})
 	h.SetA2AStore(a2aagg.NewStore(store))
@@ -216,8 +212,6 @@ func newA2ATestH(store *a2aTestStore, allowedUpstreams []string) *AdminHandlers 
 	}
 	return h
 }
-
-// ---- tests --------------------------------------------------------------------
 
 func TestA2AAgents_NoStore_503(t *testing.T) {
 	h := New(nil, "", "", []string{})

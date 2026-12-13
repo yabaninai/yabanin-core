@@ -1,25 +1,7 @@
 package provider_test
 
-// N08-P01-T03 — tenant-keyed token cache: CONTRACT and LIVE SMOKE through
-// the exported provider.Provider interface (the surface pkg/upstream
-// clients consume).
-//
-// Contract (deterministic, always runs): one SHARED adapter — the upstream
-// Pool reality of one client per (provider, URL) — serves requests from
-// multiple orgs, each carrying its OWN credential blob per request. Every
-// wire request must bear the calling org's own Entra token, cached per
-// tenant+client, with per-identity usage/pricing downstream.
-//
-// Live smoke (env-gated, cost-limited): the packet acceptance names "live
-// smoke при лимите затрат". On this stand there is NO network egress and NO
-// owner-approved Azure tenant/quota, so the smoke is GATED behind explicit
-// environment credentials and skips LOUDLY when they are absent — the skip
-// is a documented, honest limitation (see
-// artifacts/internal-delivery-program/N08-P01/N08-P01-T03-record-2026-10-30.md), NOT a
-// silent pass: the deterministic contract suite above carries the wire
-// contract here. When the gate IS satisfied (operator-supplied real
-// credentials), the smoke performs exactly one minimal completion with a
-// hard spend ceiling asserted from the response's own usage accounting.
+// Share one Azure adapter across tenants, as the upstream pool does. Separate
+// adapters could hide token cache leaks.
 
 import (
 	"context"

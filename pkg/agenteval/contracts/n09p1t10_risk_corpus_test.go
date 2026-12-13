@@ -1,6 +1,6 @@
 package contracts
 
-// N09-P01-T10 [risk] — data-protection verification for pkg/agenteval/contracts.
+// data-protection verification for pkg/agenteval/contracts.
 // Test-only card: zero production changes.
 //
 //	data — validator errors name identifiers and line numbers only: journal

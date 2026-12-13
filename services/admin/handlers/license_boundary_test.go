@@ -1,6 +1,6 @@
 package handlers
 
-// N04-P06 boundary regression: the admin API is the plane where a cancelled
+// Boundary regression: the admin API is the plane where a cancelled
 // seat cap (owner answers I16–I20, superseded by I22) could return as a UI or
 // API check on account creation, invitation or membership. Core has no
 // account limit, so the request plane must not depend on licensing; license

@@ -1,31 +1,7 @@
 package metrics_test
 
-// N13-P04-T06 part 1 — the MOCK half of the live-Telegram-sink verification
-// (card «Алерты и runbooks: Совместный пользовательский сценарий»).
-//
-// The card's stage acceptance requires real and mock checks to be explicitly
-// distinguished. This file carries the deterministic mock battery: a telegram
-// sink client that mirrors alertmanager v0.27.0's telegram integration on the
-// wire (JSON POST to /bot<token>/sendMessage, parse_mode=HTML from
-// DefaultTelegramConfig, disable_web_page_preview=true from the notifier's
-// fixed telebot options) plus its error-path battery over httptest servers.
-// The REAL drill (alerts_live_drill_test.go, behind T06_LIVE=1) reuses this
-// exact client for its one direct-API golden send, so this battery pins the
-// client behavior the drill depends on.
-//
-// Security posture (card negative: «секреты не попадают в сообщение»):
-//   - the bot token travels in the URL path (/bot<token>/sendMessage), so
-//     EVERY surfaced error is token-redacted before the string can reach a
-//     log: transport errors embed the full endpoint URL, and API
-//     descriptions are upstream-controlled strings;
-//   - a response claiming success for a chat other than the configured one
-//     is rejected (a delivery to ANY other chat is never accepted — fence:
-//     the drill may only reach the owner chat);
-//   - no internal retries: a 429 surfaces immediately. Alertmanager's own
-//     pipeline retries retryable notify errors, but the drill client must
-//     never multiply real messages — the live drill budget is ≤5 messages.
-//
-// Deterministic, no network, no credentials: runs in every gate pass.
+// The mock sink exercises wire formatting and token redaction without sending
+// Telegram messages.
 
 import (
 	"bytes"

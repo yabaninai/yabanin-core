@@ -1,9 +1,5 @@
 package cli
 
-// headers, 429 shaping, fail-open accounting, and the TPM reservation →
-// reconcile flow. The Redis-window semantics (exactly-N, shared replicas,
-// real correction) live in ratelimit_int_test.go on a real Redis.
-
 import (
 	"context"
 	"errors"

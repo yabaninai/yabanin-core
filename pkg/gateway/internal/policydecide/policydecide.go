@@ -1,10 +1,5 @@
-// Package policydecide implements the "decide" pipeline step (the verdict
-// stage the sovereign-default pack uses) as gateway registration glue
-// (OP-8). The registry name is reserved by the pkg/pipeline contract; the
-// implementation lives here because pkg/pipeline is import-only for the
-//
-// The step's "expr" reserved param (merged by the core, see
-// pipeline.StepSpec resolveKind) is a small decision DSL:
+// Package policydecide registers the pipeline's decide step for the gateway.
+// The expr parameter accepts ordered rules such as
 //
 //	deny  if findings.any(f -> f.category matches 'secrets.*' and f.severity == 'high')
 //	mask  if findings.any(f -> f.action == 'mask')

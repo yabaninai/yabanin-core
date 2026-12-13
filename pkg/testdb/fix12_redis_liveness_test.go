@@ -1,32 +1,7 @@
 package testdb
 
-// FIX-12 (audit 2026-10-28, hypothesis H2) — Redis stand half.
-//
-// The audited poisoning scenario applied verbatim to the Redis stand: the
-// per-binary sync.Once cached the *redis.Client and redisInitErr forever, so
-// one transient stand death mid-binary (Docker VM churn) left every later
-// Redis()/FlushDB caller in the binary with `connection refused` — no
-// re-check, no recovery, no diagnosis. The Postgres stand got the per-use
-// liveness + bounded recreate-once contract in the first FIX-12 delivery;
-// these tests pin the SAME contract for Redis.
-//
-// Like fix12_liveness_test.go, these tests are Dockerless: a real
-// *redis.Client pointed at 127.0.0.1:1 produces exactly the dial-refused
-// error chain the audited suites saw, and package-local stand lifecycle
-// seams (redisStandStart / redisStandProbe) let the tests drive the
-// ensure/recreate control flow with fake container handles. The contract
-// pinned here:
-//
-//   - a healthy stand is reused as-is (same client, no extra starts);
-//   - a confirmed dead listener triggers EXACTLY ONE bounded recreate;
-//   - the recreate error is diagnosable: dead container ID, mapped port,
-//     elapsed lifetime, original liveness error, recreate cause and a
-//     `docker events` hint;
-//   - the recreate frees ONLY the stand's own resources: the dead container
-//     handle is terminated best-effort (never leaked) and no foreign
-//     container is ever touched;
-//   - a failed recreate degrades to a sticky diagnosable error, not a storm
-//     of start attempts.
+// A shared Redis instance can die between tests. A later caller must be able to
+// recover without restarting the test binary.
 
 import (
 	"context"

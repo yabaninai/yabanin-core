@@ -1,19 +1,7 @@
 package consumer
 
-// N03-P06-T07 — boundary regression corpus, ledger leg: the request_logs
-// rows loggerd writes must mirror the gateway's boundary billing exactly —
-// the fully-cached floor, the anthropic write premium, the clamped
-// malformed-usage bill, and the known defects (D1 negative provider fields,
-// the wrapped-overflow astronomical bill). The gateway-side pins live in
-// pkg/gateway/n03p6t07_boundary_corpus_test.go; this file pins the
-// event → ledger row seam over the same boundary shapes.
-//
-// Positions are pinned by the tail-column contract (endpoint/usage_source/
-// cost_status/cache_read/cache_creation, same as T06) and — strengthened
-// per F3 — by the bound-argument order of fullRequestLogRow:
-// args[14] = counterfactual_cost_usd, args[15] = cost_in_usd.
-// nullableInt64 collapses only exact 0; negative provider counts are
-// therefore mirrored verbatim (prior behavior, see D1 handoff).
+// Compare ledger entries with independently expected charges at the billing
+// boundaries.
 
 import (
 	"context"

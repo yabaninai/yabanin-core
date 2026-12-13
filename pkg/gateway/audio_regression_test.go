@@ -1,25 +1,6 @@
 package cli
 
-// boundary tests. Three regression layers live here:
-//
-//  1. TestAudioRefusalEnvelopesGolden — golden-style pinning of every audio
-//     refusal envelope (exact wire body, status, headers) so the client-facing
-//     refusal contract cannot drift silently.
-//  2. TestAudioSubsetMatrixWorkingPath — the documented v1 subset matrix
-//     (contract §4.4 rows M1/M3) as one table-driven test: real bytes cross
-//     the gateway byte-identically, one settled completed event per request
-//     with per-request usage attribution.
-//  3. TestAudioBillingOneSpendPerRequest — billing/usage invariants across a
-//     mixed success/failure/refusal sequence: exactly one settled spend per
-//     successful request, refusals never settle, tokens never double-counted.
-//
-// Negative proofs (exact cap boundaries, verbatim corrupt bytes, cancel
-// mid-upload, retry idempotency, leak refutations) stay in
-// duplicated here.
-//
-// The golden file is data: update only with the explicit env gate and commit
-// the diff for review:
-//
+// To update the expected refusal envelopes, run
 //	AUDIO_ENVELOPES_GOLDEN_UPDATE=1 go test ./pkg/gateway/ -run TestAudioRefusalEnvelopesGolden
 
 import (
@@ -559,15 +540,6 @@ func audioMatrixResponseCT(row audioMatrixRow) string {
 	return "application/json"
 }
 
-// TestAudioSubsetMatrixWorkingPath machine-asserts the documented v1 subset
-// matrix (contract §4.4) as one table-driven test: row M1 (speech, openai,
-// JSON in → binary mp3 out) and row M3 (transcriptions, openai, multipart
-// wav/mp3/flac/m4a/ogg/webm ≤ 10 MiB → JSON out). Every row proves the
-// working path end to end: real bytes cross byte-identically (sha256-pinned
-// file part), the model field carries the resolved registry name, the
-// multipart Content-Type overrides the adapter's application/json, the
-// response rides the upstream Content-Type, and the request settles exactly
-// one completed event whose usage is attributed to that request alone.
 func TestAudioSubsetMatrixWorkingPath(t *testing.T) {
 	rows := []audioMatrixRow{{name: "M1 speech/openai mp3", speech: true, format: "mp3",
 		file: audioFixtureBytes(t, "hello.mp3"), upCT: "audio/mpeg"},

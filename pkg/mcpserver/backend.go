@@ -56,7 +56,7 @@ type ToolPage struct {
 // ToolCallError is a structured tools/call failure that must surface as a
 // JSON-RPC error object. Code uses the gateway error-code vocabulary
 // (mcpagg.ErrCode* plus mcp_auth_required) so agents can branch on the same
-// codes the invoke API documents; Kind/URL carry the MC-3 lazy-authorization
+// codes the invoke API documents; Kind/URL carry the lazy-authorization
 // flow pointer for mcp_auth_required.
 type ToolCallError struct {
 	Code    string

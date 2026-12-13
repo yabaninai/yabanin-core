@@ -2,28 +2,8 @@
 
 package adminstore
 
-// N04-P06 T07/T08 boundary corpus on a REAL Postgres (N04-P06 packet).
-//
-//   T07a — root self-grant boundaries: exact expiry edges (consume must fail
-//          at and after expires_at), revoked-then-consume, cross-request
-//          reuse, row binding (0031: a grant redeems exactly the one
-//          physical request_logs row it was issued against; any other row
-//          denies without burning), scope exclusivity (payload.read never
-//          implies payload.read_originals), the issuing-root binding (a
-//          grant is a self-grant: grantee == grantor, no other root can
-//          redeem or revoke it), and the per-root active-grant cap (10 OK,
-//          11th rejected, revoking one frees the slot).
-//   T07b — no-account-limits edges: provisioning under concurrent invites
-//          and developer creations (no seat/license gate anywhere), with
-//          the duplicate-active-invite uniqueness enforced per email.
-//   T08  — interruption/restart/retry/resume: issuance interrupted while
-//          blocked in the mandatory audit write (grant and audit share one
-//          transaction: while blocked nothing is durable — no live grant, no
-//          issue event — and completion commits both atomically), the
-//          journal-outage atomicity (a failed issue or use audit rolls the
-//          state change back entirely; zero rows, zero events survive, and
-//          the retry converges), and root settings writes that are
-//          interrupted or aborted — never a partial settings pair.
+// A grant expires at the exact boundary. It cannot be consumed after revocation
+// or reused for another request.
 
 import (
 	"context"
@@ -151,7 +131,6 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 	rowKey := corpusRequestRow(t, store, ctx, orgID, requestID)
 	carriers := []string{requestID}
 
-	// --- expiry edges -----------------------------------------------------
 	now := time.Now().UTC()
 	tiny, err := store.CreateRequestPayloadGrantScope(orgID, requestID, rootA, RequestPayloadScopeRead, time.Second, now)
 	require.NoError(t, err)
@@ -173,7 +152,6 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.RevokeRequestPayloadGrant(maxTTL.Token, rootA), "the exact 15m bound is a valid grant")
 
-	// --- revoked-then-consume --------------------------------------------
 	revoked, err := store.CreateRequestPayloadGrantScope(orgID, requestID, rootA, RequestPayloadScopeRead, time.Minute, now)
 	require.NoError(t, err)
 	require.NoError(t, store.RevokeRequestPayloadGrant(revoked.Token, rootA))
@@ -184,7 +162,6 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 	assert.Error(t, store.RevokeRequestPayloadGrant(revoked.Token, rootB),
 		"another root cannot revoke a grant it did not issue")
 
-	// --- cross-request reuse ----------------------------------------------
 	active, err := store.CreateRequestPayloadGrantScope(orgID, requestID, rootA, RequestPayloadScopeRead, time.Minute, now)
 	require.NoError(t, err)
 	assert.False(t, store.ConsumeRequestPayloadGrant(active.Token, orgID, "another-request", rootA, time.Now().UTC()),
@@ -218,7 +195,6 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 	require.NoError(t, err,
 		"the failed expiry probe burned nothing — the live grant still redeems")
 
-	// --- scope exclusivity -------------------------------------------------
 	readOnly, err := store.CreateRequestPayloadGrantScope(orgID, requestID, rootA, RequestPayloadScopeRead, time.Minute, now)
 	require.NoError(t, err)
 	_, err = store.ConsumeRequestPayloadGrantScope(readOnly.Token, orgID, requestID, rowKey, rootA, RequestPayloadScopeOriginals, time.Now().UTC())

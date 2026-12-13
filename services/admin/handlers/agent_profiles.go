@@ -54,7 +54,7 @@ func (h *AdminHandlers) orgInScope(w http.ResponseWriter, r *http.Request, orgID
 	return true
 }
 
-// assertGrantsWithinOrg enforces the ADL-06 invariant: the grant set (server
+// assertGrantsWithinOrg enforces the invariant: the grant set (server
 // names) must be ⊆ the servers available to the org. When the ceiling is
 // unknown (no MCP registry) the check is skipped — the grants are then applied
 // best-effort at issue time (a key can only use what the proxy has).

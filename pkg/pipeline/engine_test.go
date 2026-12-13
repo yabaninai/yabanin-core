@@ -485,7 +485,7 @@ func TestRun_ShadowInternalDenyShortCircuitsOwnSteps(t *testing.T) {
 	}
 }
 
-// CORE-TRACE-05: the shadow would-have verdict must be explicit. A shadow
+// The shadow would-have verdict must be explicit. A shadow
 // deny keeps the composed verdict at allow while ShadowVerdict records the
 // action enforce mode would have taken — including an explicit step verdict,
 // which raises no finding and therefore cannot be reconstructed from

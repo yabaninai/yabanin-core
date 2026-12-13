@@ -61,7 +61,7 @@ func (s *Store) GetAdminUserByEmail(ctx context.Context, email string) (*AdminUs
 // GetAdminUserGlobalRole returns the platform-level global role of an admin
 // user (admin_users.global_role; NULL → ""). This is the ONLY authority
 // source for the global audit route: org memberships must never admit a
-// cross-org surface (AUTH-01). Unknown user → ErrNotFound (callers 403,
+// cross-org surface. Unknown user → ErrNotFound (callers 403,
 // fail-closed). The column's CHECK constraint admits only
 // GlobalRoleSecurityAuditor or NULL; rows are provisioned by the operator,
 // not by any handler — an org admin cannot mint this grant.

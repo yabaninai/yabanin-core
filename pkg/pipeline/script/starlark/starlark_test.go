@@ -323,7 +323,7 @@ func TestStarlarkConcurrentEvaluate(t *testing.T) {
 }
 
 // TestStarlarkConcurrentEvaluationsRespectWorkerLimit proves the evaluation
-// semaphore invariant deterministically (FIX-13). The test-only evalProbe
+// semaphore invariant deterministically. The test-only evalProbe
 // hook parks every evaluation while its slot is held, so the test
 // synchronizes on acquire/release events instead of sampling len(evalSlots)
 // every millisecond — the old sampling loop could miss the short

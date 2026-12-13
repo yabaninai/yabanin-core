@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RT-05: an entry may only be served when its stored provenance matches the
+// An entry may only be served when its stored provenance matches the
 // route identity performing the lookup. These tests pin the envelope format
 // and the match contract without Redis: the handler-level regressions
 // (pkg/gateway rt05 tests) and the container roundtrips cover the wiring.

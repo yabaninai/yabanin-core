@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W03-C03: adversarial battery for the model import adapter.
+// Adversarial battery for the model import adapter.
 //
 // The fixture source below implements ModelCatalogSource DIRECTLY (not via
 // provider.NewModelCatalog): its job is to feed snapshots the strict

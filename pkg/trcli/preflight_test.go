@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// NEXT-13: preflight is read-only and classifies checks honestly. These
+// Preflight is read-only and classifies checks honestly. These
 // tests inject the environment so outcomes are deterministic.
 func TestVersionAtLeast(t *testing.T) {
 	cases := []struct {
@@ -171,7 +171,7 @@ func TestRunBootstrap_DryRunDefault(t *testing.T) {
 	if len(bootstrapSteps()) != 8 {
 		t.Errorf("steps = %d, want 8", len(bootstrapSteps()))
 	}
-	// TP-22: the plan shows the LOCKED installer (npm ci), never bare
+	// The plan shows the LOCKED installer (npm ci), never bare
 	// `npm install` for packages with a committed lockfile.
 	if !strings.Contains(out, "npm --prefix web/dashboard ci") {
 		t.Error("plan must use npm ci for locked packages")
@@ -182,8 +182,6 @@ func TestRunBootstrap_DryRunDefault(t *testing.T) {
 		}
 	}
 }
-
-// --- TP-22: bootstrap respects locked npm installation. ---
 
 // fixtureNpmApp writes a minimal app with package.json + package-lock.json
 // under <root>/app; bootstrap runs `npm --prefix app ci` against it, never
@@ -252,7 +250,7 @@ func TestToolVersionProbes(t *testing.T) {
 	if _, found, _ := toolVersion("yb-definitely-missing-bin-xyz"); found {
 		t.Error("missing binary must not resolve")
 	}
-	// TP-20: a present binary whose probe fails is found-but-not-ran — the
+	// A present binary whose probe fails is found-but-not-ran — the
 	// resolved path must NOT be returned in place of a version (that is how
 	// a down docker daemon used to pass as "ok").
 	if v, found, ran := toolVersion("go", "--definitely-bogus-flag"); !found || ran || v != "" {
@@ -260,7 +258,7 @@ func TestToolVersionProbes(t *testing.T) {
 	}
 }
 
-// TP-20 acceptance: docker daemon is required, and the three outcomes are
+// acceptance: docker daemon is required, and the three outcomes are
 // distinct — missing binary, present-but-failing probe, healthy daemon.
 func TestPreflightDockerProbeTriState(t *testing.T) {
 	dockerProbe := func(out string, found, ran bool) []preflightCheck {
@@ -325,7 +323,7 @@ func TestPreflightGoMinimumMatchesModule(t *testing.T) {
 	t.Fatal("go.mod has no go directive")
 }
 
-// TP-20 acceptance: the Go minimum matches go.mod in every message,
+// acceptance: the Go minimum matches go.mod in every message,
 // and suffix/devel version strings never produce a false success.
 func TestPreflightGoMinimumAndSuffixParsing(t *testing.T) {
 	min := goVersionMinimum
@@ -425,8 +423,6 @@ func TestBootstrapStepsMatchRegistry(t *testing.T) {
 		}
 	}
 }
-
-// --- TP-21: registry-based root resolution and explicit bootstrap cwd. ---
 
 // writeFixtureRegistry builds a minimal fixture project (protected registry
 // at scripts/quality/commands.json) so resolver/cwd tests never install

@@ -4,17 +4,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-// UI-01 (audit addendum, baseline 6a6bd4dc): the Credits screen kept the
-// previous organization's balance/transactions on screen while another org
-// loaded — and even after the new org's request failed or returned nothing.
-// The component also let a superseded org-A completion settle the shared
-// loading flag (finally without a generation check), so org B's in-flight
-// load read as "settled" while stale rows were displayed.
-//
-// The JSX page cannot execute under the node strip-types harness; these pins
-// hold the corrected state machine at source level, and the behavior itself
-// is executed as a browser fixture in e2e/astra/ui01-credits-org-stale.spec.ts
-// (regression proven against the baseline source in the browser harness).
+// A previous organization's balance and transactions must never appear under the new scope.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'CreditsPage.tsx'), 'utf8')

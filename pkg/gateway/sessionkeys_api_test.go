@@ -332,9 +332,9 @@ func TestSessionsUnavailableWithoutDB(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "session_keys_unavailable")
 }
 
-// AUTH-03: a minted session must never outlive its parent API key. A TTL
-// longer than the parent's remaining lifetime is capped at the parent's
-// expiry; the stored row and the response both carry the capped instant.
+// A minted session must never outlive its parent API key. A TTL longer than
+// the parent's remaining lifetime is capped at the parent's expiry; the
+// stored row and the response both carry the capped instant.
 func TestMintSessionKey_CapsAtParentKeyExpiry(t *testing.T) {
 	parentExpires := time.Now().UTC().Add(45 * time.Minute)
 	db := &scriptDB{}

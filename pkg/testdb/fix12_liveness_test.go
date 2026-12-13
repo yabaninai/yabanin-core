@@ -1,25 +1,7 @@
 package testdb
 
-// FIX-12 (audit 2026-10-28, hypothesis H2): the per-binary sync.Once stand
-// cache poisoned the whole test binary after one transient Docker VM kill —
-// every later Postgres/PostgresRegion/PostgresApp caller kept getting
-// `connection refused` with no re-check and no recovery.
-//
-// These tests simulate the dead DSN without Docker: a real *pgxpool.Pool
-// pointed at 127.0.0.1:1 produces exactly the dial-refused error chain the
-// audited suites saw, and package-local stand lifecycle seams (pgStandStart /
-// pgStandProbe) let the tests drive the ensure/recreate control flow with
-// fake container handles. The contract pinned here:
-//
-//   - a healthy stand is reused as-is (same pool, same DSN, no extra starts);
-//   - a confirmed dead listener triggers EXACTLY ONE bounded recreate;
-//   - the recreate error is diagnosable: dead container ID, mapped port,
-//     elapsed lifetime, original liveness error, recreate cause and a
-//     `docker events` hint;
-//   - dependent pools (region/app-role caches) are invalidated and the old
-//     container handle is terminated best-effort (never leaked);
-//   - a failed recreate degrades to a sticky diagnosable error, not a storm
-//     of start attempts.
+// A transient database outage must not poison the shared test fixture for the
+// rest of the binary.
 
 import (
 	"context"

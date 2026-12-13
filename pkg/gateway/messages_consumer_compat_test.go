@@ -1,17 +1,5 @@
 package cli
 
-// Consumer compatibility matrix for /v1/messages: old and new consumer
-// configurations against the same endpoint, and the explicit refusals for
-// unsupported requests.
-//
-//   - New (Claude Code) auth configuration: strict mode, key in x-api-key
-//     or Authorization Bearer. Legacy (old) configuration: header mode with
-//     the static key optional.
-//   - Unknown-model policy: legacy default "fallback" (substitute and
-//     advertise) vs new "reject" (explicit 404 model_not_found refusal).
-//   - Unsupported request shapes: refused explicitly with the Anthropic
-//     error envelope (invalid_request_error), never silently translated.
-
 import (
 	"context"
 	"encoding/json"
@@ -55,9 +43,9 @@ func TestMessages_ConsumerAuthGenerations(t *testing.T) {
 	newCfg := func(mode string) *gateway {
 		gw := nativeMessagesGateway(t, upstream.URL)
 		gw.cfg.AuthMode = mode
-		// Preview2: durable terminal facts require a tenant, so the key
-		// resolves to a test org exactly like the legacy subtest below —
-		// auth acceptance semantics are unchanged.
+		// Durable terminal facts require a tenant, so the key resolves to a test org
+		// exactly like the legacy subtest below — auth acceptance semantics are
+		// unchanged.
 		gw.auth = NewAuthMiddleware(gw.cfg, newTestResolver("consumer-auth", nil))
 		return gw
 	}

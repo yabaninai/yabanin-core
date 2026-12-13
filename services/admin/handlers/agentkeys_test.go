@@ -100,8 +100,6 @@ func TestRevokeAgentKey_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
-// --- Agent key delegation (ADL-03) ---
-
 // seedRootParent adds an active ROOT agent key (parent_id NULL) to the mock
 // store and returns it. Delegation requires the parent to be a root.
 func seedRootParent(store *mockStore, id, orgID string) *adminstore.AgentKey {
@@ -144,7 +142,7 @@ func TestCreateDelegatedAgentKey_HappyPath_NilMCP(t *testing.T) {
 
 func TestCreateDelegatedAgentKey_BudgetMirrored(t *testing.T) {
 	store := newMockStore()
-	// AUDIT-P1-03: a capped delegation requires the parent to have a budget
+	// A capped delegation requires the parent to have a budget
 	// row and the cap to fit under it; the store writes the child's
 	// enforcement row in the same transaction.
 	seedParentWithBudget(store, "parent-1", 2500)
@@ -214,7 +212,7 @@ func TestCreateDelegatedAgentKey_ChildGrantInheritsParentToolScope(t *testing.T)
 	h.CreateDelegatedAgentKey()(w, req)
 
 	assert.Equal(t, http.StatusCreated, w.Code)
-	// AUTH-02: the child's stored grant must carry the PARENT's tool scope —
+	// The child's stored grant must carry the PARENT's tool scope —
 	// not the unrestricted [] (= every tool the server allows). An unrestricted
 	// child grant under a restricted parent lets the child invoke tools the
 	// parent may never call.

@@ -1,4 +1,4 @@
-// History admission signal publisher (N10-P04-T03; owner decisions I40/I44).
+// History admission signal publisher.
 //
 // loggerd owns the only direct view of the durable-history path (the T02
 // HistoryBufferGate and its own Redis/store writes), but the admission

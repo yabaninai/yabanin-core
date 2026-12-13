@@ -1,19 +1,5 @@
-// Entitlement transition tests (E01-P05 card W05-C01, batch C).
-//
-// Card variants: add module; remove module; release-line add/drop (I25);
-// DeploymentID stable across every transition kind; secret NOT re-issued.
-//
-// The secret law is pinned structurally and behaviorally: NextEntitlement
-// takes no key material at all, and re-signing goes through the standing
-// fixturePaidModuleEntitlement — old and new tokens therefore verify against
-// the SAME vendor public key (the runtime keypair stands in for it; no
-// private key material lives in the tree). N/A key re-issuance: there is no
-// rotation or re-issue path in the transition vocabulary to cover — a vendor
-// key event would be a format-level change, out of this card's scope.
-//
-// All instants are fixed offsets from the corpus anchor (2026-11-08T00:00:00Z,
-// entitlement_verify_test.go): issuance at the anchor, transitions at
-// anchor+30d inside the anchor+180d maintenance term. No wall clock.
+// Sign with ephemeral keys and use fixed offsets from the entitlement corpus
+// anchor. Key rotation is outside the transition format.
 package license
 
 import (

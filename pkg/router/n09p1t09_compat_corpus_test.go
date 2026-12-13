@@ -1,6 +1,6 @@
 package router_test
 
-// N09-P01-T09 [compatibility] — old/new configuration walk for pkg/router.
+// old/new configuration walk for pkg/router.
 //
 // The walk drives the real FallbackExecutor over the composed joint stack
 // (breaker admission + classified retry + evidence loss, the T06 production

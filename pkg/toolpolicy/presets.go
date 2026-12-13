@@ -1,6 +1,6 @@
 package toolpolicy
 
-// TOOL-04: starter policy packs. Applying a preset creates concrete policy
+// Starter policy packs. Applying a preset creates concrete policy
 // rows the admin then edits — presets are templates, not hidden behavior.
 // Patterns are honest best-effort over COMMON tool names (both raw coding
 // agents' tools and Yabanin built-ins); they are not exhaustive and the

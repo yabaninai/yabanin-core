@@ -1,16 +1,8 @@
 package mcpagg
 
-// (pkg/mcpserver) needs the tools each granted upstream advertises so
-// tools/list can return real descriptors (name/description/inputSchema)
-// instead of bare allow-list names. The discovery read lives HERE because it
-// must reuse the exact invoke plumbing — SSRF re-check, credential
-// resolution (MC-2), bounded client, SSE-aware decoding — and the card
-// forbids duplicating that chain in a second package.
-//
-// It is a discovery read, not a tool call: no args guards run (there are no
-// args), no AuditEvent is recorded (the mcpserver endpoint counts it in its
-// own request metrics), and nothing egresses org data — the request is an
-// empty JSON-RPC tools/list to an already-granted, allow-listed upstream.
+// Discovery shares the invocation path's credential resolution, URL checks and
+// bounded client. It sends an empty tools/list request, so argument guards and
+// tool-call audit events do not apply.
 
 import (
 	"context"
@@ -31,7 +23,7 @@ type ToolDescriptor struct {
 
 // ListServerTools returns the tools one registered server advertises, for an
 // agent that holds an enabled grant on it. The guard posture mirrors Invoke:
-// the N05-P02-T04 four-dimension grant check (subject / server / action /
+// the four-dimension grant check (subject / server / action /
 // — tool is not checked: discovery is not tool-scoped; the caller
 // intersects allow-lists), SSRF re-check on the upstream URL, credential
 // resolution under the policy-selected credential mode with exactly one
@@ -39,7 +31,7 @@ type ToolDescriptor struct {
 // (same code vocabulary) or *AuthRequiredError; unknown infrastructure
 // errors are wrapped plain errors.
 func (p *Proxy) ListServerTools(ctx context.Context, orgID string, id Identity, server string) ([]ToolDescriptor, error) {
-	// N05-P02-T04: the same four-dimension grant check as Invoke, with
+	// The same four-dimension grant check as Invoke, with
 	// action=list and tool="" (dimension 4 skipped — tools/list is not
 	// tool-scoped). Grant revocation stops discovery the same way it stops
 	// calls.
@@ -51,7 +43,7 @@ func (p *Proxy) ListServerTools(ctx context.Context, orgID string, id Identity, 
 		return nil, refusal.err
 	}
 
-	// AUTH-02: the agent AND every ancestor in its delegation chain must
+	// The agent AND every ancestor in its delegation chain must
 	// hold an enabled grant on this server — the existence check is the
 	// authorization fact (the caller intersects allow-lists).
 	allowance, err := p.store.DelegationChainAllowance(ctx, orgID, id.AgentID)
@@ -75,7 +67,7 @@ func (p *Proxy) ListServerTools(ctx context.Context, orgID string, id Identity, 
 		}
 	}
 
-	// N05-P02-T04: policy-selected credential mode for DISCOVERY — tool "*"
+	// policy-selected credential mode for DISCOVERY — tool "*"
 	// (any tool on this server; a mode row pinned to one exact tool does not
 	// govern discovery of the catalog). Same fail-closed semantics as
 	// Invoke step 4b.

@@ -1,4 +1,4 @@
-// Package cache — decisive-content admission guard (N03-P04-T05).
+// Package cache — decisive-content admission guard.
 //
 // T04 measured the failure this file closes: on the frozen holdout, 10 of 14
 // near-duplicate pairs that differ only in a DATE, a NUMBER, an ENTITY or an
@@ -40,7 +40,7 @@ import (
 )
 
 // DecisiveContentVer identifies the decisive-content detector (and thus the
-// fingerprint layout) a stamp was produced with (N03-P04-T05). It follows
+// fingerprint layout) a stamp was produced with. It follows
 // the SpaceMatch precedent: strict equality, including the empty string —
 // an entry sealed before this guard (or by a writer that does not stamp)
 // carries no decisive fingerprint and is never compatible with a versioning
@@ -60,7 +60,7 @@ func DecisiveContentStamp(normPrompt []byte) (ver, fp string) {
 }
 
 // DecisiveMatch reports whether a sealed entry's decisive-content stamp is
-// compatible with the stamp current at lookup time (N03-P04-T05). Strict
+// compatible with the stamp current at lookup time. Strict
 // equality, including the empty string, mirroring SpaceMatch: a versioning
 // lookup never accepts an entry whose decisive content is unknown (legacy
 // or unstamped writer) — such entries degrade to self-healing misses and

@@ -2,7 +2,7 @@
 // detectors for the gateway: Russian PII (INN/SNILS/PAN), secrets
 // (sk-/AKIA/ghp_/PEM), and prompt-injection phrases (RU+EN).
 //
-// Design constraints (card U1):
+// Design constraints:
 //   - No network, no LLM: pure regex + checksum validation, so it runs on the
 //     hot path with negligible cost.
 //   - Compile-once: every regex is a package-level var compiled once at init.

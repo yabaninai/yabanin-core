@@ -1,10 +1,10 @@
-// Adversarial negative battery over the N09-P02-T04 fair-admission deltas
-// (N09-P02-T05): multi-waiter dead-queue sweeps, deadline-vs-cancel parity,
-// and the noisy-storm acceptance scenario at scale with both retirement
-// paths (grant-scan drop and waiter abandon) exercised in one deterministic
-// sequence. Observable outcome: grants reach live waiters only, every
-// retirement is counted exactly once, shed accounting stays silent during
-// pure cancel storms, and slot accounting is exact after every drain.
+// Adversarial negative battery over the fair-admission deltas: multi-waiter
+// dead-queue sweeps, deadline-vs-cancel parity, and the noisy-storm acceptance
+// scenario at scale with both retirement paths (grant-scan drop and waiter
+// abandon) exercised in one deterministic sequence. Observable outcome: grants
+// reach live waiters only, every retirement is counted exactly once, shed
+// accounting stays silent during pure cancel storms, and slot accounting is
+// exact after every drain.
 package router
 
 import (

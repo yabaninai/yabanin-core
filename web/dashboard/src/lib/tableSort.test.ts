@@ -2,9 +2,6 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { compareSortState, nextSortState } from './tableSort.ts'
 
-// AUX-01 acceptance: typed comparator over numbers, money, dates, numeric
-// strings; missing values last in BOTH directions; locale-aware text
-// (including ar); header-click cycle asc → desc → default.
 
 const asc = (a: Parameters<typeof compareSortState>[0], b: Parameters<typeof compareSortState>[0], type: 'text' | 'number' | 'money' | 'date', locale?: string) =>
   compareSortState(a, b, type, 'asc', locale)

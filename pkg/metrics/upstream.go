@@ -85,7 +85,7 @@ var (
 // UpstreamHealthState tracks the latest health-check result per upstream.
 // Values: 0 = unknown (no probe yet), 1 = healthy, 2 = degraded, 3 = unhealthy.
 //
-// Label contract (N13-P02-T03): the `host` label value MUST come from
+// Label contract: the `host` label value MUST come from
 // BoundUpstreamHostLabel — a bounded provider bucket, never the raw URL.
 // Feeding a raw tenant-configurable URL into a Prometheus label would mint
 // a permanent new time series per distinct base URL (unbounded series

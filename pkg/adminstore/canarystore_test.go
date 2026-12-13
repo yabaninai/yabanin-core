@@ -88,8 +88,6 @@ func TestStore_LoadCanarySnapshot_QueryFailureRollsBackWithoutPartialValue(t *te
 	require.Empty(t, snapshot.Versions)
 }
 
-// --- validation -----------------------------------------------------------------
-
 func TestValidateCanaryContent(t *testing.T) {
 	require.NoError(t, validateCanaryContent("gpt-old", "gpt-new", 1))
 	require.NoError(t, validateCanaryContent("gpt-old", "gpt-new", 99))
@@ -100,8 +98,6 @@ func TestValidateCanaryContent(t *testing.T) {
 	require.Error(t, validateCanaryContent("gpt-old", "", 10))
 	require.Error(t, validateCanaryContent("same", "same", 10), "base == canary is a no-op rollout")
 }
-
-// --- version bump contract --------------------------------------------------------
 
 func TestStore_CanaryMutationsBumpVersion(t *testing.T) {
 	// Every mutation path must end with exactly one bump for the mutated

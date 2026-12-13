@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// AgentProfile is a reusable agent role template (ADL-06). Issuing a yag_ key
+// AgentProfile is a reusable agent role template. Issuing a yag_ key
 // "on a profile" inherits its settings (tier hint, budget cap, MCP grants).
 // Nothing secret is stored — a profile is an authorization template, not a
 // credential (the issued key stays hash-only).

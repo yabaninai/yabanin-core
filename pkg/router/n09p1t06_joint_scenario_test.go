@@ -1,34 +1,7 @@
 package router_test
 
-// N09-P01-T06 joint integration scenario (hermetic MOCK stand): one client
-// request walks the composed no-repeat stack end to end — the request
-// identity is minted once at the boundary (T04 carrier), every hop runs the
-// retry loop over transport evidence classified at the boundary (T02), the
-// fallback executor gates every advance on the repetition-permission rule
-// with the verified dedup contract as the only silence escape (T03), the
-// typed SuppressedError explains a refused repeat (T04), and the consumer
-// layers stay consistent with the seam: per-endpoint circuit breakers
-// (pkg/circuit) record exactly what was dialed and never penalize a route
-// the refusal protected, the sovereignty/region failover consumers
-// (pkg/sovereign, pkg/regionrouter) keep their rights refusals terminal and
-// precise beside the repeat refusals, and the agent-eval journal contract
-// (pkg/agenteval/contracts) joins every attempt on the one request identity
-// while never journaling an unknown outcome as exact zero or success.
-//
-// The unit guarantees themselves are pinned by T02–T05 (outcome_test,
-// fallback_outcome_test, fallback_identity_test, suppressed_test,
-// negative_battery_test in pkg/retry and pkg/router); nothing here re-proves
-// them in isolation — this file proves the seams hold together as one user
-// story (the n06p7t06 joint-scenario pattern).
-//
-// Environment: fully in-process. The upstream transport is a scripted
-// closure (no network); the region health checker pings loopback
-// httptest servers only. Production callers (pkg/gateway) may pre-wrap
-// unknown transport errors into a 502 upstream_outcome_unknown PolicyError
-// before the executor; that wiring is the gateway packet's scope. This
-// scenario composes the delivered executor/retry/identity layers whose
-// typed chain refusal is *retry.SuppressedError, exactly as T02–T05
-// delivered them.
+// Mint the request identity once. Retries and fallback hops must carry the
+// original identity.
 
 import (
 	"context"

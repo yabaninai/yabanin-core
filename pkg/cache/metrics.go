@@ -9,7 +9,7 @@ import (
 var (
 	// CacheHitsTotal counts cache hits by type (exact, semantic, miss).
 	//
-	// AF-16: the per-org label was removed — org_id values are raw tenant
+	// The per-org label was removed — org_id values are raw tenant
 	// identifiers and made the series cardinality grow without bound with
 	// org churn. Per-org hit-rate analytics remain available through the
 	// in-memory Analytics snapshot (GET /api/cache/analytics).
@@ -127,7 +127,7 @@ var (
 	)
 
 	// CacheRedisPartitionTotal counts exact-layer lookups that ran in Redis
-	// partition mode (N03-P05-T04): the backend errored as unavailable or
+	// partition mode: the backend errored as unavailable or
 	// the cooldown presumes it down. These lookups are coalesced instead of
 	// multiplying into independent upstream calls. Sustained growth means
 	// Redis (or the network to it) is unhealthy.
@@ -170,14 +170,14 @@ var (
 
 	// CacheEnforcementOffSkippedTotal counts cache operations (lookups and
 	// writes) silenced at the policy-regime gate because tenant policy
-	// enforcement was off or unverifiable for the org (N03-P02-T04: the
+	// enforcement was off or unverifiable for the org (the
 	// armed regime resolver answered ""). These operations produce no
 	// hit/miss/write signals of their own, so without this counter a gated
 	// lookup is indistinguishable from an organic miss in the metrics.
 	// Sustained nonzero growth means an org (or the stand) runs with
 	// enforcement off or unverifiable while clients keep sending cacheable
 	// traffic; a spike right after a control-plane change points at regime
-	// resolution failing (N03-P02-T05).
+	// resolution failing.
 	CacheEnforcementOffSkippedTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
 			Name: "cache_enforcement_off_skipped_total",
@@ -196,7 +196,7 @@ var (
 )
 
 // RecordHit records a cache hit by type (exact|semantic). The org dimension
-// intentionally does not exist here (AF-16: bounded cardinality, no raw
+// intentionally does not exist here (bounded cardinality, no raw
 // tenant identifiers in metric labels).
 func RecordHit(hitType string) {
 	CacheHitsTotal.WithLabelValues(hitType).Inc()

@@ -51,7 +51,7 @@ type wsMarker struct {
 	Creator   string    `json:"creator"`
 }
 
-// WithStateStore attaches the episode store for the NEXT-11 overlap guard
+// WithStateStore attaches the episode store for the overlap guard
 // (workspace and state trees must be disjoint) and returns the manager for
 // chaining.
 func (m *WorkspaceManager) WithStateStore(s *Store) *WorkspaceManager {
@@ -78,7 +78,7 @@ func (m *WorkspaceManager) pathFor(episodeID string) string {
 // the source repo's HEAD) on first use. The flock is held until Release;
 // a locked worktree returns ErrWorkspaceBusy instead of waiting.
 func (m *WorkspaceManager) Acquire(episodeID, sourceRepo string) (*Workspace, error) {
-	// NEXT-11: protected state (evidence/verifier files) must be unreachable
+	// Protected state (evidence/verifier files) must be unreachable
 	// from inside the writable workspace — refuse overlapping trees.
 	if m.stateStore != nil {
 		if err := m.stateStore.EnforceStoreOutsideWorkspace(m.root); err != nil {
@@ -212,7 +212,7 @@ func (w *Workspace) Release() error {
 }
 
 // Remove deletes the episode worktree — only a marker-carrying directory
-// this manager created. Foreign directories are refused (NEXT-09: never
+// this manager created. Foreign directories are refused (never
 // delete someone else's worktree), and the git worktree metadata is pruned.
 func (m *WorkspaceManager) Remove(episodeID string) error {
 	wsPath := m.pathFor(episodeID)

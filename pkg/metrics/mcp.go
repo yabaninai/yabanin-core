@@ -25,7 +25,7 @@ var MCPCallsTotal = promauto.NewCounterVec(
 	[]string{"server", "tool", "outcome"},
 )
 
-// MCPCredsTotal counts MCP credential resolver decisions (MC-2), labelled by
+// MCPCredsTotal counts MCP credential resolver decisions, labelled by
 // the server, the credential kind (headers/oauth, "-" when no credential
 // exists) and the outcome: hit (a credential resolved and was applied),
 // miss (no usable credential — the caller gets mcp_auth_required when the

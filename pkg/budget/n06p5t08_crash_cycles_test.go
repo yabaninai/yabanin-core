@@ -1,17 +1,5 @@
-// N06-P05-T08: interruption/retry/resume of crash recovery ITSELF (card
-// «Проверить interruption/retry/resume и восстановление результатов без
-// дубликатов и потерь»). Unit side, no database: the fence's verdict
-// classification must be STABLE across arbitrarily many crash/retry
-// cycles — a retrying verdict never talks a rejected lease back into
-// authority, the expired→released transition permanently reclassifies the
-// lease to stale (never the reverse), and an advancing clock never
-// resurrects an expired lease. The store's DB is nil on purpose: any
-// candidate-scan access in ANY cycle would panic, so the green run proves
-// every rejection across every cycle happens before the database. The
-// live-PG crash/retry chains live in n06p5t08_crash_cycles_int_test.go;
-// the single-rejection boundaries themselves (exact TTL instant, exact
-// pre-DB ordering) are T07's corpus (n06p5_boundary_test.go) — pinned
-// there, not duplicated here.
+// Interrupt the recovery loop itself. Repeating recovery must not double-count
+// work.
 package budget
 
 import (

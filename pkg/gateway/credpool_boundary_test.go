@@ -1,11 +1,5 @@
 package cli
 
-// boundary matrix (unit level): the failure and edge horizons of
-// the multi-credential pool — the all-quarantined fail-closed verdict, the
-// quarantine expiry boundary at the next UTC midnight, the single-credential
-// pool (no sibling to rotate to), the store-round-trip bound while
-// all-quarantined, and the log-record redaction guard (mutation anchor for
-
 import (
 	"context"
 	"log/slog"
@@ -188,8 +182,8 @@ func TestCredPoolBoundary_SingleCredentialPool(t *testing.T) {
 	assert.False(t, ok3, "a disabled credential leaves the pool as a plain miss")
 }
 
-// capturingHandler is an slog handler that keeps every record's message and
-// log records must never carry key material).
+// capturingHandler records messages and attributes so tests can check both
+// for leaked credentials.
 type capturingHandler struct {
 	mu      sync.Mutex
 	records []string

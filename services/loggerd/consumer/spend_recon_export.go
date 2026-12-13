@@ -9,7 +9,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/money"
 )
 
-// CSV export of the spend reconciliation report (N06-P06-T03). The file is
+// CSV export of the spend reconciliation report. The file is
 // a flat detail table: header, one row per reconciled day, then a TOTAL
 // row. It must stay loadable in a spreadsheet and recomputable by hand, so
 // the export carries one hard formatting contract:

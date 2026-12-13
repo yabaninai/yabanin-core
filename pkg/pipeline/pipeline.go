@@ -199,7 +199,7 @@ type Finding struct {
 	Span string `json:"span,omitempty"`
 	// Evidence is a bounded excerpt or description. Callers must treat it as
 	// sensitive: it may quote user content, so decision-log persistence
-	// stores hashes only (OP-9) unless shadow/debug retention applies.
+	// stores hashes only unless shadow/debug retention applies.
 	Evidence string `json:"evidence,omitempty"`
 	// Action is the strictness this finding contributes to the verdict.
 	Action Action `json:"action"`
@@ -225,7 +225,7 @@ const (
 )
 
 // StepTrace is the per-step record. The engine writes one for every
-// compiled step of every passed pipeline on every run — decision-log (OP-9)
+// compiled step of every passed pipeline on every run — decision-log
 // and the shadow→enforce diff reports depend on this completeness.
 type StepTrace struct {
 	// Step is the compiled step id (unique inside a policy).
@@ -257,7 +257,7 @@ type Result struct {
 	// once, in declaration order — including skipped and short-circuited
 	// steps. Engine-owned: steps must not append to it.
 	Trace []StepTrace `json:"trace,omitempty"`
-	// ShadowVerdict (CORE-TRACE-05) is the verdict the run's shadow-mode
+	// ShadowVerdict is the verdict the run's shadow-mode
 	// policies would have composed in enforce mode (deny > mask > flag >
 	// allow), accumulated across pipelines; ActionAllow when no shadow
 	// pipeline ran or none raised an action. It never feeds Verdict —

@@ -6,13 +6,7 @@ import (
 	"testing"
 )
 
-// E04-P01-W02-C01 battery. Acceptance (dispatch §10):
-//   - allowed: a valid taxonomy passes;
-//   - empty: an EMPTY label list is VALID (the fixed no-op choice,
-//     aligned with GET's empty default) — pinned here so the choice is
-//     observable, not accidental;
-//   - adversarial: key>63, illegal characters, cycles, depth 3 — refusal
-//     WITH the full error list, deterministically ordered.
+// An empty label list is a valid no-op.
 
 func validTaxonomy() Taxonomy {
 	return Taxonomy{

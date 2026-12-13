@@ -1,72 +1,14 @@
 package cli
 
-// TOOL-02 native twin: tool-use gating on the Anthropic-native Messages
-// surface (docs/clients/claude-code.md). The chat surface strips denied
-// tool_calls (toolgate.go); this file applies the same org policy to the
-// native wire, where the model declares tool_use content blocks:
+// Native Messages calls can span multiple SSE frames. Hold tool_use until
+// its arguments pass policy, then renumber visible blocks after removals.
+// When no call survives, replace the tool_use stop reason with end_turn so
+// the client leaves its tool loop.
 //
-//   - JSON surface (messagesNativeJSON): denied tool_use blocks are
-//     removed from content, and a "tool_use" stop_reason whose every call
-//     was denied or dropped is rewritten to "end_turn" so a client tool
-//     loop is never stranded. Nothing removed → byte identity, up to the
-//     SSE surface's immediate comment delivery noted below. A removal
-//     the filter cannot re-encode withholds the whole reply (the caller
-//     answers with the policy-deny envelope): the original body still
-//     carries the removed block and is never released. An upstream reply
-//     the gate cannot decode is withheld as an upstream failure (502): the
-//     policy never saw a message it could refuse, so it must not read as
-//     a policy block.
-//   - SSE surface (messagesNativeStream): a frame-level gate sits between
-//     the upstream body and the terminal-hold relay. A denied block's
-//     frames are suppressed whole (the client never sees one byte), the
-//     content_block indices of everything after the removal point are
-//     renumbered so the visible stream stays contiguous, and the
-//     message_delta stop_reason is rewritten under the same all-denied
-//     rule. An allowed tool_use is held until content_block_stop, where
-//     its accumulated input runs through the same args guard as the chat
-//     path (GuardDeclaredArgs) before a single frame is released; a
-//     start frame that declares a complete input member is guarded at
-//     the declaration itself. Keepalive comment lines deliver
-//     immediately (relay parity), so a comment inside a held allowed run
-//     reaches the client before that run's later release — byte identity
-//     holds for the frame sequence, not for interleaved comments. A
-//     block delta or stop named by the event line under a finish payload
-//     type is gated under both readings, and a byte order mark opening
-//     the stream is dropped first, as client decoders do.
-//
-// Frame decoding shares the relay's parser rules (apiformat: LF, CRLF and
-// lone-CR terminators; the event name falls back to the data payload's
-// type member — nativeEventName), and the stream tail follows the relay's
-// salvage rule: a cut that lands exactly after a complete data line
-// routes that frame before the error propagates. Activation is a live
-// property, re-checked on every tool_use declaration via
-// Engine.HasResponseGates (deny rows and declared-args rules both count;
-// a loader outage fails open), so a policy change lands without a new
-// request — chat activateForFrame parity.
-//
-// The engine decides lazily: until a frame actually declares a tool_use,
-// frames pass through after the light declaration scan and delivered-call
-// accounting (no gates → no gating; byte identity apart from comment
-// timing).
-// Failure modes mirror the chat canon: malformed or interleaved frames
-// inside an unresolved run DISCARD the run fail-closed (never released
-// unchecked, never converted into an allowed call), and a stream that
-// ends inside an unresolved run — truncated, idle-watchdog cut, clean —
-// discards it the same way. Only a dead REQUEST context fails open
-// (D-15: the client is gone) — held allowed frames release through the
-// shifted path (a release after earlier removals stays renumbered),
-// decided denials stay dropped. A frame whose payload the scan cannot
-// read through is never forwarded, whatever event line carries it: a
-// block-protocol frame swallows with a held run it broke or under a
-// live deny quarantine, and every other case ends the stream.
-// Every discard is reported: it warns with the request logger and counts
-// on the silent-failure map (place nativeDiscardPlace, reason = the cap
-// or protocol class) — a dropped call is a tool invocation the client
-// never sees, so it is never silent.
-// Ping and unknown event types touch no run state: they cannot orphan a
-// held run or slip past a decided denial. Usage accounting is untouched by
-// design: the relay's usage comes from message_start/message_delta,
-// which the gate never rewrites except the stop_reason member.
+// Malformed or interrupted runs must never expose unchecked arguments.
+// Keepalives may pass a held run. A cancelled request can release held
+// allowed frames but cannot reverse a denial. Preserve usage when rewriting
+// the stop reason.
 
 import (
 	"bufio"
@@ -136,8 +78,6 @@ const (
 	nativeHoldMinFrameBytes  = 64
 	nativeHoldMaxFrames      = nativeHoldMaxFramesBytes / nativeHoldMinFrameBytes // 256 Ki frames
 )
-
-// ---- JSON surface ----
 
 // nativeJSONMarshal re-encodes a gated reply. json.Marshal cannot fail on
 // members json.Unmarshal just decoded, so the fail-closed exit of
@@ -347,8 +287,6 @@ func nativeStopReason(raw json.RawMessage) (string, bool) {
 	return reason, true
 }
 
-// ---- SSE surface ----
-
 // nativeToolRun is one open ALLOWED tool_use content block: from its
 // content_block_start until its content_block_stop the gate holds every
 // frame of the run, then releases it after the args guard passed over
@@ -382,12 +320,12 @@ type nativeToolGateReader struct {
 	// request logger so a dropped tool call correlates with its ledger
 	// event.
 	log *slog.Logger
-	// ctx is the REQUEST context (the client's lifetime): only its death —
-	// the client is gone — fails the surface open (D-15), as the chat SSE
-	// gate pins it. The idle watchdog cancels a separate stream context,
-	// so its cancel reaches the gate as an ordinary upstream end and an
-	// unresolved run discards fail-closed instead of releasing unguarded
-	// into a stream the client is still reading.
+	// ctx is the REQUEST context (the client's lifetime): only its death — the
+	// client is gone — fails the surface open, as the chat SSE gate pins it. The
+	// idle watchdog cancels a separate stream context, so its cancel reaches the
+	// gate as an ordinary upstream end and an unresolved run discards
+	// fail-closed instead of releasing unguarded into a stream the client is
+	// still reading.
 	ctx    context.Context
 	out    []byte // gated frames awaiting Read
 	eofErr error  // set once the upstream ended (latched)

@@ -8,7 +8,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// auditSortKeys maps allowlisted audit-log sort columns (AUX-02) to a
+// auditSortKeys maps allowlisted audit-log sort columns to a
 // comparison key. These are handler-local literals; request values only
 // look entries up here, never build a comparison expression. The timestamp
 // key uses a fixed-width fraction so lexical order equals chronological
@@ -62,7 +62,7 @@ func parseAuditListParams(rawQuery, pageStr, pageSizeStr string) (auditListParam
 	return p, true
 }
 
-// ListAuditLogs returns paginated audit log entries. With the AF-10 durable
+// ListAuditLogs returns paginated audit log entries. With the durable
 // audit capability the journal is read from the DB (persisted rows carry the
 // full sanitized before/after/reason; a restart or a second admin instance
 // returns the same journal) plus the pending_audit_entries counter that
@@ -88,7 +88,7 @@ func (h *AdminHandlers) ListAuditLogs() http.HandlerFunc {
 	}
 }
 
-// listAuditLogsFromStore serves the persisted journal (AF-10).
+// listAuditLogsFromStore serves the persisted journal.
 func (h *AdminHandlers) listAuditLogsFromStore(w http.ResponseWriter, r *http.Request, js AuditJournalStore, params auditListParams) {
 	sortColumn := params.column
 	if !params.sortSet {

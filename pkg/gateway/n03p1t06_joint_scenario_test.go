@@ -1,34 +1,5 @@
 package cli
 
-// N03-P01-T06 — SSE contract and message boundaries: joint user scenario.
-//
-// A realistic multi-consumer flow through ONE gateway instance served by the
-// production server factory: eight consumers stream concurrently while the
-// fake provider splits the byte stream at every awkward offset a real
-// network produces — inside multi-byte UTF-8 runes, inside the "\n\n" event
-// boundary, inside a JSON data line (numbers, escapes, \uXXXX sequences),
-// across interleaved SSE comment keepalives — plus two stall flavours and a
-// late upstream death inside the live concurrent flow.
-//
-// Contract under test (owner answers I45/I51 as contract references):
-//   - every consumer reconstructs EXACTLY the events the provider emitted
-//     (byte-exact, valid UTF-8, no truncated and no glued event) regardless
-//     of how the network chunked the bytes in either direction;
-//   - a provider stall shorter than the idle watchdog is invisible on the
-//     wire (slow-but-alive streams are never aborted);
-//   - a provider stall past the watchdog produces ONE honest terminal: the
-//     partial prefix, one error frame, one [DONE] — never a fabricated
-//     continuation (I45: interrupted streams are described honestly);
-//   - a late error after the [DONE] terminator must NOT emit a second
-//     terminal frame: the wire ends at the first [DONE] even while the rest
-//     of the joint flow is still streaming;
-//   - the analytics ledger records exactly one event per request, completed
-//     or failed, with the drain-failure detail carried on the event.
-//
-// Distinct from N03-P01-T05 (drain-level property + single-stream wire
-// tests): this card pins the same contract across a concurrent, mixed
-// provider, mixed pattern consumer flow end to end.
-
 import (
 	"bytes"
 	"context"
@@ -77,8 +48,6 @@ const (
 	n03p1t06MStallDead = "t06-stall-dead"
 	n03p1t06MLateErr   = "t06-late-error"
 )
-
-// --- fixtures: each returns the exact bytes the upstream writes unsplit ------
 
 func n03p1t06UTF8Fixture() string {
 	var b strings.Builder
@@ -178,8 +147,6 @@ func n03p1t06IdleAbortSuffix() string {
 		"data: [DONE]\n\n"
 }
 
-// --- split compositions -------------------------------------------------------
-
 // n03p1t06UTF8Cuts cuts one byte into every multi-byte rune so consecutive
 // chunks tear the UTF-8 encoding apart mid-character.
 func n03p1t06UTF8Cuts(s string) []int {
@@ -247,8 +214,6 @@ func n03p1t06KeepaliveCuts(s string) []int {
 	}
 	return cuts
 }
-
-// --- fake upstream pattern writers --------------------------------------------
 
 // n03p1t06WriteSplit delivers the fixture through the fake upstream in the
 // given network-chunk composition, one flush per piece so every piece
@@ -319,8 +284,6 @@ func n03p1t06ServeLateError(w http.ResponseWriter, r *http.Request) {
 	case <-time.After(n03p1t06LateDwell):
 	}
 }
-
-// --- shared wire rig -----------------------------------------------------------
 
 // n03p1t06StartRig wires one gateway (production server factory, idle
 // watchdog armed) to one fake provider upstream and returns the front URL
@@ -417,8 +380,6 @@ func n03p1t06StartRig(t *testing.T) (string, func() []*eventpub.Event) {
 	return "http://" + ln.Addr().String(), snapshot
 }
 
-// --- consumer side --------------------------------------------------------------
-
 type n03p1t06Result struct {
 	model  string
 	status int
@@ -502,8 +463,6 @@ func n03p1t06AssertReconstructed(t *testing.T, name string, gotBody []byte, want
 	require.NoErrorf(t, apiformat.ValidateChatStream(strings.Split(string(gotBody), "\n")),
 		"%s: the reassembled stream must be a valid chat stream at any chunking", name)
 }
-
-// --- the joint scenario -----------------------------------------------------------
 
 // TestN03P1T06_JointConcurrentStreamContract runs eight consumers against one
 // gateway concurrently: three pure splitting patterns (multi-byte UTF-8,

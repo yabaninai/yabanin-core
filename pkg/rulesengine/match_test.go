@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// CORE-TRACE-04: the routing rule that actually won selection must be
+// The routing rule that actually won selection must be
 // identifiable afterwards — by id and by the exact content version that was
 // in force at match time — so request history can answer "which rule did
 // this" even when rules share a name/expression or are edited later.

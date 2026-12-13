@@ -1,79 +1,8 @@
 package cli
 
-// Fuzz seeds for gateway FAMILY-02 boot lifecycle: RunGatewayServerWithJWT
-// (gateway.go:106) and newGatewayHTTPRouter (gateway.go:147) — task
-// gateway-corpus-fam02, head 0e32ff48b1f67e9dfc548c5f3b77e30f7a7eb86d. The
-// auth/session cases (F02-01..18) live in fuzz_family02_test.go; this file
-// drives the REAL production server lifecycle: a real loopback listener per
-// boot, real cancellation/shutdown, and response oracles against the booted
-// process — never a hand-mounted router.
-//
-// Frozen case table (same convention as the A2A/toolgate seeds):
-//
-//	F02-19 BOOT-LIFECYCLE strict static-key boot on a free loopback port;
-//	                        /healthz 200 {"status":"ok","redis":"skipped"} +
-//	                        X-Yabanin-Build; HEAD /api/hello 200 unauth;
-//	                        chat without/with wrong key -> 401; cancel ->
-//	                        nil error; listener closed after shutdown
-//	F02-20 BOOT-AUTHORIZED authorized chat through the booted server:
-//	                        200 parseable JSON; upstream hit EXACTLY once
-//	                        (zero unintended upstream effects incl. a later
-//	                        denied request); exact X-Request-ID receipt
-//	                        upstream; spoofed X-Org-Id stripped upstream;
-//	                        upstream credential = exact cfg.APIKey fallback
-//	                        (documented chain, gateway.go wiring); degraded
-//	                       health visible (503 redis down) while serving;
-//	                       served request durably admitted with bound terminal facts
-//	                       (0028); the duplicate-correlation repeat admits and
-//	                       dispatches again (client_request_id is correlation-only)
-//	F02-21 BOOT-NEGATIVE  Validate wrap ("invalid gateway config" +
-//	                        auth_mode / event_stream texts); buildGateway
-//	                        passthrough (invalid encryption_key, NOT the
-//	                        Validate wrap); occupied listen port ->
-//	                        "gateway listen failed"; every negative errors
-//	                        (no silent skip)
-//	F02-22 BOOT-ADMIN     admin listener + metrics + CORS + shadow + tracing
-//	                        + pprof boot: /debug/vars 200 (localhost Bearer
-//	                        cfg.APIKey, config echo), /metrics 200, CORS
-//	                        preflight echoes AllowedOrigins, denied request
-//	                        through the traced router, upstream hits 0
-//	                        (no completion -> no shadow mirror, no publish)
-//	F02-23 BOOT-JWT       JWTWiring boot against a loopback JWKS: valid
-//	                        RS256 -> 200, upstream org identity hop exactly
-//	                        absent, outbound credential exactly the fixture
-//	                        fallback (never the presented token), token org
-//	                        durably admitted (0028); static gateway key
-//	                        still accepted (dual mode); expired/garbage
-//	                        tokens -> 401
-//
-// Controls: the corpus runs the same frozen seeds under the original,
-// fixed, and isolated populations with the installed 300s shared budget;
-// per-execution cost is one boot (<100ms ready) plus <=4 requests.
-//
-// Fixture rules (verified against head):
-//   - Validate() REQUIRES non-empty EventStream and PGURI, so every
-//     successful boot has a live publisher (NewRedisPublisher is
-//     unconditionally non-nil, gateway.go:349).
-//   - A nil *redis.Client cannot serve XAdd: Client embeds cmdable BY
-//     VALUE (go-redis v9.23), so any completed request would panic the
-//     async publish goroutine (events.go:105 has no recover). Boots that
-//     complete requests therefore pass a real client pointed at dead
-//     loopback 127.0.0.1:1 — XAdd fails fast, errors are swallowed by the
-//     bounded retry loop, health reports degraded. F02-19 (no completed
-//     inference) is the one nil-redis boot and asserts the skipped shape.
-//   - Positive paid-chat boots (F02-20, F02-23, generated static/JWT
-//     modes) run against one real disposable Postgres per target, migrated
-//     with the production migrations (existing testcontainers wiring): the
-//     durable-admission seam is production code with no injection seam, so a
-//     nil pool fails closed (503 history_unavailable, zero upstream calls —
-//     pinned by TestFamily02BootRefusesPaidCallsWithoutAccounting). The
-//     strict-mode org resolver consults api_keys for any presented bearer
-//     (unknown key 401s before admission), so the static gateway keys are
-//     seeded as real api_keys rows of a real org; JWT claims carry that org
-//     uuid because the org-scoped BYOK registry path needs a real uuid.
-//     Outage and negative-config postures stay pool-less.
-//   - readiness requires a matching gateway health response, either
-//     200 ok or 503 degraded with Redis down. Startup failures are fatal.
+// Boot the production server on loopback. The detached publisher requires a
+// Redis client even when Redis is unavailable. A closed loopback port makes
+// XAdd fail quickly. Paid requests also require a migrated database.
 
 import (
 	"context"
@@ -99,8 +28,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/pricing"
 )
-
-// --- shared boot fixtures -----------------------------------------------------------
 
 // f02BootEnv pins the drain knob to zero so shutdown after cancel is
 // immediate (invalid values would fail startup — fail-closed knob).
@@ -524,8 +451,6 @@ func f02Chat(t *testing.T, baseURL, auth, requestID, orgSpoof string) (f02ChatRe
 	return f02ChatResponse{StatusCode: resp.StatusCode, Header: resp.Header.Clone()}, string(body)
 }
 
-// --- generated-input behavior --------------------------------------------------------
-
 func f02BootGenFixture(tb testing.TB, org string) (string, JWTWiring) {
 	tb.Helper()
 	k := mustRSAJWK(tb, "boot-gen-kid")
@@ -646,8 +571,6 @@ func f02CheckGeneratedReplayHeaders(t *testing.T, up *f02Upstream, mode int, rid
 			mode, len(got))
 	}
 }
-
-// --- frozen cases --------------------------------------------------------------------
 
 // F02-19 lifecycle: boot, health, unauthenticated denial, clean shutdown,
 // closed listener. The one nil-redis boot (no completed inference -> no
@@ -1130,8 +1053,6 @@ func f02CheckBootStaticAndRejectedJWTs(t *testing.T, bs *f02BootServer, db *f02B
 		t.Fatalf("F02-23: upstream hits = %d, want exactly 2 (jwt + static)", got)
 	}
 }
-
-// --- corpus wiring -------------------------------------------------------------------
 
 func fuzzFamily02BootLifecycle(f *fuzzSeedRegistrar) {
 	for id := 19; id <= 23; id++ {

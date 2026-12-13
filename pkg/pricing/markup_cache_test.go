@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// N03-P06-T03: cache read/write tokens carry their own per-M prices on the
+// cache read/write tokens carry their own per-M prices on the
 // resale/wallet surface, mirroring provider.ComputeCost on the base-cost
 // side. Quote receives the CANONICAL input count (provider.Usage.PromptTokens,
 // which includes the cache subsets) and must bill the cache portions exactly
@@ -25,7 +25,7 @@ func quoteExpectation(p Price, nonCacheInput, output, cacheWrite, cacheRead int6
 func TestQuote_CacheSubsetsNotDoubleCounted(t *testing.T) {
 	mp := NewMarkupPricer(nil, staticPricer{}, nil)
 
-	// AUD-PRICE-01: catalog-draft openai names refuse through the fallback,
+	// catalog-draft openai names refuse through the fallback,
 	// so the cache-rate fixture uses a catalog-UNKNOWN legacy-table row
 	// (anthropic:claude-3-5-haiku-20241022, input 0.8 / write 1.0 / read 0.08).
 	p, ok := staticPricer{}.Lookup("anthropic", "claude-3-5-haiku-20241022")

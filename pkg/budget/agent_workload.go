@@ -1,6 +1,6 @@
 package budget
 
-// N06-P07-T04: the workload chargeback dimension. A workload is the unit an
+// The workload chargeback dimension. A workload is the unit an
 // operator attributes model spend to — a CI job, a service, an agent fleet —
 // carried on requests as X-Yabanin-Workload or derived from the identity the
 // request already carries. The dimension is deliberately NOT a SaaS billing
@@ -191,7 +191,7 @@ func (l *WorkloadLedger) Admit(org, key string, planned money.MicroUSD) error {
 	defer l.mu.Unlock()
 	w := l.windowLocked(workloadKey{org: org, id: key}, now)
 	if w == nil {
-		// N06-P07-T05 negative: the ledger's key bound cannot make room for
+		// negative: the ledger's key bound cannot make room for
 		// this new key (degenerate maxKeys <= 1 configuration) — refuse the
 		// request instead of growing past the bound. Fail-closed, like every
 		// other cap refusal.

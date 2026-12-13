@@ -1,6 +1,6 @@
 package auditlog
 
-// Unit tests for the PII scrubbing primitives (N13-P05-T03). Fixtures carry
+// Unit tests for the PII scrubbing primitives. Fixtures carry
 // recognizable sentinels; the idempotency pins guarantee repeated scrubbing
 // neither changes text nor inflates counts.
 

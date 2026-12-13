@@ -1,6 +1,6 @@
 package guardhooks
 
-// FIX-01 (CA-01, audit 2026-10-23): a custom guard pack detector reported a
+// A custom guard pack detector reported a
 // finding in redact mode, the hit was counted (secret:redact), but the secret
 // stayed in the output — Hook.Apply delegated mutation to h.Redact, which
 // re-applies only the built-in regexes and drops custom findings.
@@ -278,7 +278,7 @@ func TestFIX01JSONCorruptingSpanFailsClosed(t *testing.T) {
 }
 
 // Built-in-only hooks keep their behavior through the new span path, and
-// credential-keyed values still keep their key (MC-2) when no custom pack is
+// credential-keyed values still keep their key when no custom pack is
 // loaded.
 func TestFIX01BuiltinRedactBehaviorUnchanged(t *testing.T) {
 	hook := New(ModeRedact)

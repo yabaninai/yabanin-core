@@ -13,7 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// N03-P05-T04: bounded fallback for the exact layer under a Redis partition.
+// Bounded fallback for the exact layer under a Redis partition.
 //
 // Acceptance: a stampede of identical lookups must not multiply into a
 // stampede of upstream calls — the first caller proceeds, the rest coalesce

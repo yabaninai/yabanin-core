@@ -2,15 +2,8 @@
 
 package cli
 
-// REQID integration tier — the request-ID contract on the real plumbing:
-// real Postgres + real Redis (testdb containers), the REAL production auth
-// middleware resolving a real Bearer key against the real api_keys table,
-// the REAL event publisher writing to the real stream consumed by the real
-// loggerd consumer (accEnsureShared's shared worker), and the REAL
-// production middleware chain (newGatewayHTTPRouter — the exact helper
-// RunGatewayServerWithJWT mounts), not a test-local chi re-declaration. The
-// oracle of record is SQL over request_logs.
-//
+// Request IDs must agree across the HTTP response, upstream hop and
+// persisted request log.
 //	REQID-I1  two orgs, client-supplied IDs: the response echoes the client
 //	          ID verbatim, the upstream hop carries the same ID, and each
 //	          org's request_logs row carries it — no generated or different
@@ -68,8 +61,6 @@ func reqidIntSetup(t *testing.T) *reqidIntEnv {
 	pool, rdb, log := accShared.pool, accShared.rdb, accShared.log
 
 	up := startReqidUpstream(t)
-	// budget off: this change must not touch accounting; the ACC suite
-	// owns the money-layer behavior.
 	gw := newReservationGateway(t, pool, up.srv, budget.ModeOff)
 	// Real production auth: resolver-only ("header" mode with no static
 	// key), so the org comes from the resolved Bearer key, exactly like a

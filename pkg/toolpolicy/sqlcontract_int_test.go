@@ -171,7 +171,7 @@ func TestSQLContractToolpolicy(t *testing.T) {
 	err = store.Delete(ctx, orgA, token+"-gamma")
 	require.ErrorIs(t, err, ErrNotFound, "Delete[already removed]")
 
-	// OP-6: the server + rules columns round-trip. The rules document is
+	// The server + rules columns round-trip. The rules document is
 	// the exact wire shape the engine compiles on load.
 	const guardRules = `{"args":{"max_bytes":4096,"deny_regex":["sk-[A-Za-z0-9_-]{16,}"]},"result":{"mode":"mask","secrets":true},"fail":"closed"}`
 	var gammaRules string

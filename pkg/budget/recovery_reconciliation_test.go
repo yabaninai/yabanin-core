@@ -1,32 +1,7 @@
 package budget
 
-// N12-P02-T04 — failure-recovery observability tests (owner decisions
-// I40/I44/I45). The card: recover services and show backlog/gaps/
-// reconciliation without repeating unknown external actions. These tests
-// pin the gateway-process half of that surface (the loggerd backlog
-// gauges live in services/loggerd/consumer):
-//
-//   - GAPS (I44, acceptance): every admission served under the explicit
-//     allow_loss profile while history could not be persisted is counted
-//     — in the RecoverySnapshot ledger AND history_loss_admissions_total —
-//     and the loss window stamps its open/recovery times. The gap volume
-//     survives recovery: recovery never rewrites lost history into
-//     "complete".
-//   - GAPS (I40, negative): the default reject profile NEVER counts a
-//     loss — a disk-full / DB-unavailable capacity refusal is a refusal
-//     (rejected_buffer_full), not a persisted or loss-accepted status, and
-//     a later recovery on that profile stamps no loss bookkeeping at all.
-//   - RECONCILIATION (I45, negative): an admission attempt whose dedup
-//     claim lapsed UNFINISHED past the TTL has an UNKNOWN outcome — it is
-//     counted as uncertain (snapshot + history_attempts_uncertain_total),
-//     never reported persisted/authorized/settled anywhere, and its key
-//     re-opens only as a genuinely NEW attempt: no fabricated recorded
-//     outcome rides the reap. A finished claim expiring is NOT uncertain —
-//     its outcome was known.
-//
-// The -race discipline: the counters share the ledger's mutex; the
-// concurrent test below exists so the race detector sees reap/replay/
-// snapshot traffic interleaved.
+// An unknown external outcome needs reconciliation. A retry must not repeat an
+// action whose effects may already be durable.
 
 import (
 	"context"
@@ -43,13 +18,13 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// lossMetric reads the N12-P02-T04 loss counter.
+// lossMetric reads the loss counter.
 func lossMetric(t *testing.T) float64 {
 	t.Helper()
 	return testutil.ToFloat64(metrics.HistoryLossAdmissionsTotal)
 }
 
-// uncertainMetric reads the N12-P02-T04 uncertain-attempt counter.
+// uncertainMetric reads the uncertain-attempt counter.
 func uncertainMetric(t *testing.T) float64 {
 	t.Helper()
 	return testutil.ToFloat64(metrics.HistoryAttemptsUncertainTotal)
@@ -157,7 +132,7 @@ func TestRecoveryRejectProfileNeverCountsLoss(t *testing.T) {
 }
 
 // TestRecoveryLossVisibilityArmedGatePath: the same gap accounting applies
-// when the N10-P04-T03 HistoryAdmission is armed — the delegated wiring
+// when the HistoryAdmission is armed — the delegated wiring
 // must feed the identical reconciliation surface (one vocabulary, one
 // accounting).
 func TestRecoveryLossVisibilityArmedGatePath(t *testing.T) {

@@ -2,7 +2,7 @@
 
 package integration
 
-// N07-P01-T08 — retry/recovery corpus, REAL leg.
+// retry/recovery corpus, REAL leg.
 //
 // The MOCK legs live in pkg/gateway/n07p1t08_retry_recovery_test.go (REC-01
 // refusal→fallback, REC-02 exhaustion, REC-03 facet-bearing retry, REC-04

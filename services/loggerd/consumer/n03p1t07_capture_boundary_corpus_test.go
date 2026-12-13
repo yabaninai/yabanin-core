@@ -1,6 +1,6 @@
 package consumer
 
-// N03P1T07: boundary corpus for the loggerd capture parsers — the same
+// Boundary corpus for the loggerd capture parsers — the same
 // packet aspects as pkg/gateway/n03p1t07_boundary_corpus_test.go, at the
 // offline analytics boundary where a captured response sample is re-parsed
 // (extractToolCallNames / extractToolCallInvocations). Pins what survives
@@ -98,11 +98,8 @@ func TestN03P1T07_CaptureNonDataLinesSkipped(t *testing.T) {
 	require.Len(t, extractToolCallInvocations(sample), 1)
 }
 
-// TestN03P1T07_CaptureNoSpaceFramesDropped pins the documented loss: the
-// capture parsers match the spaced "data: " form only, so SSE-legal
-// no-space frames are silently skipped and the sample yields no tool facts.
-// Pinned as prior behavior; the parser lives outside the card's entry
-// paths, so a widening fix is handed off in the T07 record.
+// The capture parser matches only the spaced SSE data prefix. Legal frames
+// without the space currently yield no tool facts.
 func TestN03P1T07_CaptureNoSpaceFramesDropped(t *testing.T) {
 	compact := strings.ReplaceAll(n03p1t07ToolFrame(0, "call_1", "read_file", "{}"), "data: ", "data:")
 	require.NotContains(t, compact, "data: ", "fixture precondition")

@@ -1,17 +1,7 @@
 package consumer
 
-// step 2): the PER-JOB settlement paths — singletons (a group of one) and
-// the fallback after a failed org batch — apply the same §5.3 semantics as
-// the batch executor (NEXT-18d): the scope-row reserve drops by
-// min(actual, bound) and the settle_decrement_micro_usd reconcile key
-// commits atomically with status='settled'. A released allowance settles
-// ledger-only (the reserve is never decremented twice), a replayed settle
-// whose charge already committed is an idempotent no-op, and §7.1.3
-// (reserved = Σ granted − returned − settled) holds after every pass.
-//
-// The §13 reservation objects come from applyConsumerReservationFixture
-// (next18d_live_test.go) — the same idempotent DDL block the production
-// migration covers.
+// A job settled on its own must produce the same ledger effects as the
+// equivalent batch.
 
 import (
 	"context"

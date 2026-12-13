@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
-# N11-P02-T05: negative test — local fsync is NOT replicated RPO=0 storage.
-#
-# Card T05 forbids presenting local-disk fsync as replicated zero-RPO
-# durability. This drill PROVES the negative on the bundled single-node
-# postgres model (the Helm chart's bundled.postgres): acknowledged rows
-# vanish with the volume. Exit 0 = negative CONFIRMED (rows lost).
-#
-# Never reads the shared stand lock; uses /tmp/opencode/n11p02-fsync.lock.
+# A local fsync cannot establish zero data loss after a node failure.
 set -euo pipefail
 
 LOCK=/tmp/opencode/n11p02-fsync.lock

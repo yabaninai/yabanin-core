@@ -1,20 +1,6 @@
 package mcpagg
 
-// scenario-level regressions on the MCP invoke path, e2e through the REAL
-// toolpolicy.Engine. Acceptance criterion of the packet: a denied call never
-// reaches the upstream tool (counting mock == 0) with a documented error,
-// while the working path executes exactly once under the same policy set.
-//
-//	§3.1 per-tool: the deny-gh-delete / allow-github row pair on the registry server (named `knowledge` by the store mock; the contract example names it `github`).
-//	§3.2 per-argument: the create_issue rules row (schema required title +
-//	     deny_regex "BEGIN (RSA )?PRIVATE KEY"), inputs А (valid), Б
-//	     (secret material), В (truncated JSON).
-//	§3.3 foreign tenant + subject scoping: an org without rows implicitly
-//	     allows the same coordinates; a subject-scoped row bites only its
-//	     subject.
-//
-// mechanism boundaries stay pinned by proxy_boundary_r035_test.go.
-// and are not duplicated here.
+// Denial must occur before the upstream call.
 
 import (
 	"context"

@@ -38,11 +38,11 @@ const (
 // ErrCodeAuthRequired is the 401 error code the caller sees when no usable
 // credential exists (or the stored one is dead): the response body carries
 // {"error":{"code":"mcp_auth_required","kind":...,"url":...}} so an agent
-// (or its human) can complete the lazy authorization flow (MC-3).
+// (or its human) can complete the lazy authorization flow.
 const ErrCodeAuthRequired = "mcp_auth_required"
 
 // Credential-surface paths the AuthRequiredError URL points at (mounted by
-// the MC-3 route group on the same gateway origin).
+// the route group on the same gateway origin).
 const (
 	credSubmitPathFmt = "/api/mcp/credentials/%s" //nolint:gosec // G101: a route path, not a credential
 	credBeginPathFmt  = "/api/mcp/auth/%s/begin"  //nolint:gosec // G101: a route path, not a credential

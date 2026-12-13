@@ -1,21 +1,7 @@
 package secevents
 
-// AUD-EVENT-02 acceptance tests (owner audit 2026-11-02): nested schema
-// evolution must not silently drop data. A newer producer adds optional
-// fields INSIDE the schema's structured sub-objects within the same schema
-// version (strictly additive evolution, see SchemaVersion); the reader must
-// tolerate, report and retain them verbatim — the sink round-trip
-// (decode → encode → re-decode) is byte-faithful.
-//
-// Baseline evidence: all five probe fields below vanished from the
-// re-encoded document with an empty report
-// (artifacts/imp/audit-event/RED-baseline-evidence.log). These tests pin
-// the fix; they are the schema-evolution table the card requires.
-//
-// Failing loudly (rejecting evolved events) was rejected: it would break
-// the tolerant-reader contract the package already commits to (strictly
-// additive optional fields within a version must decode; the CORE-TRACE-05
-// precedent). Silent loss is the only unacceptable answer, and it is gone.
+// A newer producer may extend a nested record. Older readers must not silently
+// discard data they promise to preserve.
 
 import (
 	"bytes"

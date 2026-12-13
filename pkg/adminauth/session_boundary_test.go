@@ -1,13 +1,6 @@
 package adminauth
 
-// N04-P01-T07 boundary regressions for the local session surface: the expiry
-// comparison is strict (a session whose ExpiresAt has arrived is expired —
-// there is no grace second), and the invalidation-watermark equality edge
-// fails closed by design (a session issued in the same millisecond as the
-// recorded change counts as pre-change).
-//
-// These run at the middleware boundary — the exact check a guarded request
-// hits — not on a codec helper.
+// A session expires at ExpiresAt, including the exact boundary.
 
 import (
 	"context"

@@ -1,41 +1,7 @@
 package provider
 
-// Vertex AI consumer-compatibility corpus (card N08-P03-T09, packet N08-P03).
-//
-// The card walks "the old and the new configuration and the real supported
-// consumers, with an explicit rejection for unsupported ones". The corpus
-// builds on the seams established by T03–T08 (joint rig, ADC chain doubles,
-// token recorder) and adds the compatibility surface they do not cover:
-//
-//  1. Model × region mapping — EVERY shipped (family, location) cell of
-//     vertexModelMatrix resolves to the family's capabilities and composes
-//     to the exact canonical endpoint URL, and a real consumer turn
-//     completes end-to-end on every cell (acceptance: "Vertex capabilities
-//     представлены по model и region"). The old (gemini-1.5, single-region)
-//     and new (gemini-2.x, global/multi-region) configurations are walked
-//     from the live matrix variables, and the gemini-1.5 × multi-region
-//     rows the matrix must refuse are DERIVED from the live sets, not
-//     copied.
-//  2. Envelope shapes — old- and new-generation OpenAI consumers map to
-//     IDENTICAL Gemini payloads (stop string vs array, system vs developer
-//     role, max_tokens vs max_completion_tokens, string content vs text
-//     part).
-//  3. Usage shapes — native, translated and omitted usage forms agree
-//     under the billing parse (ParseUsage), cached-token details included.
-//  4. Auth variants — all three supported ADC configurations (env
-//     service-account key, gcloud well-known user file, GCE metadata
-//     server) complete the SAME consumer turn with their documented grant
-//     shape and a binding-scoped token cache.
-//  5. Unsupported consumers — model ids real clients still send
-//     (PaLM/gemini-1.0/embedding/MedLM) fail closed at the matrix BEFORE
-//     any credential or endpoint work.
-//
-// Real vs mock split as in the joint corpus: production code paths
-// (translators, matrix, ADC chain over a real env var / key file /
-// well-known file, real HTTP round-trips); the only doubles are loopback
-// token/chat endpoints. Tests that touch process-global env/home seams run
-// sequentially; assertions are exact-count and order-stable under -race
-// and -shuffle.
+// Exercise the supported Vertex configuration forms through the same consumer.
+// Unsupported settings must fail explicitly.
 
 import (
 	"context"

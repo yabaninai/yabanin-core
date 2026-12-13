@@ -1,27 +1,5 @@
 package cli
 
-// N07-P05-T05: negative scenarios must be reproducible without a false
-// success status.
-//
-// Three negatives are pinned on the wire:
-//
-//  1. An expired/unfetchable image URL is never answered with a success:
-//     the gateway forwards the reference to the provider, the provider-side
-//     fetch failure maps to an explicit error answer, and the analytics
-//     stream carries a request.failed event — never a request.completed.
-//  2. An inline data URL stays out of the persistent payload buffer on the
-//     negative paths too (error answers carry no media bytes).
-//  3. No OCR surface exists: the /v1 route table mounts no OCR/analysis
-//     endpoint, and unknown /v1 paths answer 404 — the capability is not
-//     advertised as implemented anywhere on the wire.
-//
-// Plus the false-success defect this card fixes: the anthropic adapter used
-// to silently skip unmappable content parts (unknown part types, nil/empty
-// or unmappable image URLs). A client that sent such a part got a text-only
-// answer pretending the part never existed. Like bedrock/vertex (T02), the
-// anthropic adapter now fails closed with the typed unsupported_feature
-// answer before any upstream byte.
-
 import (
 	"context"
 	"encoding/base64"
@@ -152,10 +130,8 @@ func TestN07P5T05_NoOCRSurfaceMounted(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code, "an OCR request must not find an endpoint (capability not implemented)")
 }
 
-// False-success defect (fixed by this card): an unmapped content-part type
-// on an anthropic-bound model used to be silently skipped — the client got
-// a text-only answer pretending the audio part never existed. It now fails
-// closed with the typed unsupported_feature answer before any upstream byte.
+// Dropping an unmapped content part would return a text-only success for a
+// request the provider cannot serve.
 func TestN07P5T05_AnthropicUnknownPart_FailsClosed(t *testing.T) {
 	srv, calls, _ := t02JSONUpstream(t)
 	gw, _ := t05AnthropicModel(t, srv)

@@ -2,7 +2,7 @@
 
 package integration
 
-// NEXT-15: trust-boundary matrix for the GATEWAY, over the real transport
+// trust-boundary matrix for the GATEWAY, over the real transport
 // (real gateway server + real Postgres + real Redis + httptest upstream).
 //
 // Dimensions: principal (org api_key / child yag_ agent key / unknown /

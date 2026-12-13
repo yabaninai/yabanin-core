@@ -1,4 +1,4 @@
-// Command gatewayoverhead is the RM-105 gateway overhead benchmark tool.
+// Command gatewayoverhead is the gateway overhead benchmark tool.
 //
 // It has two subcommands:
 //

@@ -121,7 +121,7 @@ func TestHTTPDetectorRejectsRedirectStatusAndOversizedResponse(t *testing.T) {
 }
 
 // TestDetectorProtocolCodec pins the versioned request/response contract
-// shared by every adapter speaking guardrails.http.v1 (N02-P04-T02): an
+// shared by every adapter speaking guardrails.http.v1: an
 // explicit schema version on both envelopes, loud refusal of unknown versions
 // in both directions (an old consumer must error, never misparse a newer
 // payload), and span validation against the scanned text length.

@@ -1,27 +1,7 @@
 package streaming
 
-// N03P1T08: interruption / retry / resume corpus at the FrameProcessor seam
-// — the middleware boundary the gateway mounts before the cache
-// RecordingWriter (client and semantic cache observe the same bytes). The
-// gateway corpus pins end-to-end drain/retry behavior; this corpus pins the
-// processor's own no-duplicate/no-loss laws when a stream is interrupted:
-//
-//   - FR-01 interrupt-then-flush: whatever the text carry still holds when
-//     the stream aborts is released exactly once by FlushFrame, with the
-//     mutation applied; a second FlushFrame emits nothing — the tail can
-//     never be duplicated even though both the [DONE] path and the
-//     finishStream path call it (the writer chain relies on this).
-//   - FR-02 fresh-processor resume: a retried request starts a new
-//     processor; its emission is independent of the aborted attempt's held
-//     state — no cross-request carry, no reconstruction of the aborted
-//     stream's pattern from the resumed fragment.
-//
-// Existing coverage cited instead of duplicated: CRLF / passthrough /
-// mutation-rebuild boundaries (N03P1T07-FR-*), prefix hold + late-error
-// release-once at the gateway writer (T02/T04), end-to-end drain (T06/T08
-// gateway corpus).
-//
-// Stable IDs: N03P1T08-FR-*.
+// The client and the cache must observe identical bytes, including after an
+// interruption.
 
 import (
 	"testing"

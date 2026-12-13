@@ -1,9 +1,9 @@
-// Adversarial negative battery over the N09-P02-T04 cancellation deltas
-// (N09-P02-T05): every sweep tries to break the RecordCanceled terminal-path
-// discipline — double frees, cancels for slots never owned, cancel/success
-// races, stale records from dead half-open epochs — and pins the observable
-// recovery: slots never go negative or over-limit, health counters never
-// move, and the breaker never wedges into permanent refusal.
+// Adversarial negative battery over the cancellation deltas: every sweep tries
+// to break the RecordCanceled terminal-path discipline — double frees, cancels
+// for slots never owned, cancel/success races, stale records from dead half-open
+// epochs — and pins the observable recovery: slots never go negative or
+// over-limit, health counters never move, and the breaker never wedges into
+// permanent refusal.
 package circuit
 
 import (

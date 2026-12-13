@@ -2,40 +2,8 @@
 
 package integration
 
-// N07-P01-T06 — joint user scenario, REAL leg (build tag `integration`).
-//
-// Card acceptance: «Совместный пользовательский сценарий пакета выполнен на
-// согласованной среде; реальные и mock проверки явно различены» — this file
-// is the explicitly-REAL half: the FULL production server factory
-// (cli.RunGatewayServer — the same binary path production boots) on a real
-// Postgres and Redis stand (testcontainers, disposable), with real header
-// auth against the seeded key, real budget escrow (fail-closed wallet +
-// team budget rows), real routing and the real async event ledger read back
-// from the Redis stream. The boundary drawn against the MOCK legs: the
-// upstream LLM is a hermetic recorder (httptest) and model resolution falls
-// through to the config's default provider — everything between the client
-// socket and the upstream socket is production code.
-//
-// The scenario walks one client session through the packet's facets on the
-// OpenAI-compatible passthrough surface (the dominant production path):
-//   - the auth boundary: no key and a wrong key are refused before any
-//     upstream dial (real Redis/DB key check);
-//   - facet 3 (T04) + facet 2 (T03) + effort (T05): extensions,
-//     reasoning_effort and the structured/tool fields reach the upstream
-//     verbatim; provider extensions, the refusal field and tool calls come
-//     back byte-for-byte;
-//   - facet 1 (T02) + the RM-03 usage asymmetry: with
-//     stream_options.include_usage the usage-only chunk (with its response
-//     extension) passes byte-faithfully; without it the chunk is suppressed
-//     while the ledger still records the usage;
-//   - the real ledger: exactly one request.completed per successful turn
-//     with the usage from every turn (including the suppressed-chunk one),
-//     and nothing for the refused auth attempts.
-//
-// The translated-route refusals (reasoning_effort / response_format
-// render-class, exact-reason 400) are the MOCK legs' specialty — their
-// resolver seam is stubbed there by design; the real resolver defaults to
-// the passthrough provider, so those surfaces are not re-proven here.
+// This integration path uses the running gateway. The SDK tests exercise the
+// client against a mock transport.
 
 import (
 	"context"
@@ -202,7 +170,7 @@ func TestN07P1T06RealDB_JointScenario(t *testing.T) {
 	}
 
 	// Turn 2 (stream, no include_usage): the usage-only chunk is suppressed
-	// from the client bytes (RM-03), the stream still terminates with one
+	// from the client bytes, the stream still terminates with one
 	// [DONE].
 	noUsage := `{"model":"gpt-4","messages":[{"role":"user","content":"Привет"}],"stream":true}`
 	status, headers, body := roundTrip(t, client, baseURL, "/v1/chat/completions", auth, json.RawMessage(noUsage))

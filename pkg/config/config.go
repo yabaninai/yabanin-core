@@ -67,7 +67,7 @@ type GatewayServer struct {
 	// StreamUsageProviders lists provider names for which serveStream
 	// injects stream_options.include_usage on the upstream request. Comma-
 	// separated via YABANIN_STREAM_USAGE_PROVIDERS; default covers all
-	// OpenAI-compatible providers. Anthropic is intentionally absent (RM-04).
+	// OpenAI-compatible providers. Anthropic is intentionally absent.
 	StreamUsageProviders []string `yaml:"stream_usage_providers"` // env YABANIN_STREAM_USAGE_PROVIDERS
 	TrustedProxies       []string `yaml:"trusted_proxies"`
 	// AllowedOrigins configures CORS for the gateway. Empty = no CORS (default).
@@ -88,7 +88,7 @@ type GatewayServer struct {
 type GatewayEgress struct {
 	Provider         string   `yaml:"provider"`
 	AllowedUpstreams []string `yaml:"allowed_upstreams"`
-	// MCP-02: MCP aggregator (external MCP server proxy).
+	// MCP aggregator (external MCP server proxy).
 	//
 	// MCPGatewayEnabled mounts the /api/mcp/invoke proxy route group on the
 	// gateway data plane. Default false — a deployment that sets no new env
@@ -295,7 +295,7 @@ type GatewayCompliance struct {
 	// Should match the key configured for the admin service so keys written
 	// by admin can be decrypted by gateway. Empty disables per-model keys.
 	EncryptionKey string `yaml:"encryption_key"`
-	// ADL-01: CI task tag. When set (and valid), the gateway tags every
+	// CI task tag. When set (and valid), the gateway tags every
 	// request that does NOT carry its own X-Yabanin-Task header with this
 	// value. This lets an agent running inside CI attribute all of its model
 	// calls to the current task (the same value a `Yabanin-Task:` commit
@@ -354,7 +354,7 @@ const (
 	defaultLogFormat      = "text"
 	defaultOTELSampleRate = 0.1
 	// defaultHistoryProbeMaxEntries is the default history_probe_max_entries
-	// bound for the gateway's durable-history admission probe (N12-P01-T02).
+	// bound for the gateway's durable-history admission probe.
 	// It must match services/loggerd/consumer.DefaultHistoryBufferMaxEntries
 	// (the producer's own durable-buffer backpressure bound): by default the
 	// admission probe declares the stream saturated at the same depth the
@@ -476,7 +476,7 @@ func defaultGateway(d *envDiag) Gateway {
 			FairAdmissionCapacity:     envInt(d, "YABANIN_FAIR_ADMISSION_CAPACITY", 0),
 			FairAdmissionMaxPerTenant: envInt(d, "YABANIN_FAIR_ADMISSION_MAX_PER_TENANT", 0),
 			FairAdmissionQueueLimit:   envInt(d, "YABANIN_FAIR_ADMISSION_QUEUE_LIMIT", 0),
-			// N12-P01-T02: durable request-history admission (I40/I44).
+			// Durable request-history admission (I40/I44).
 			// Default off / reject vocabulary / producer-matching depth
 			// bound — see the field docs on GatewayAccounting.
 			HistoryAdmissionEnabled: envBool("YABANIN_HISTORY_ADMISSION", false),
@@ -560,7 +560,7 @@ func (gw Gateway) Validate() error {
 	if gw.DeployMode != "" && gw.DeployMode != DeployModeSaaS && gw.DeployMode != DeployModeOnPrem {
 		return fmt.Errorf("deploy_mode must be %q or %q, got %q", DeployModeSaaS, DeployModeOnPrem, gw.DeployMode)
 	}
-	// N12-P01-T02: the durable-history admission vocabulary is validated at
+	// The durable-history admission vocabulary is validated at
 	// startup so a typo fails deploy instead of silently resolving to the
 	// deny-everything reject default (budget.ResolveHistoryMode's runtime
 	// contract). The empty value is the documented default and stays legal.
@@ -697,7 +697,7 @@ type AdminAdmin struct {
 	OIDCClientSecret string `yaml:"oidc_client_secret"` //
 	OIDCRedirectURL  string `yaml:"oidc_redirect_url"`  // e.g. https://admin.example.com/auth/oidc/callback
 
-	// Developer portal (RM-43). Off unless YABANIN_PORTAL_ENABLED is set.
+	// Developer portal. Off unless YABANIN_PORTAL_ENABLED is set.
 	// OIDC settings are separate from the admin console tuple.
 	PortalEnabled         bool     `yaml:"portal_enabled"`
 	PortalOIDCIssuer      string   `yaml:"portal_oidc_issuer"`
@@ -835,7 +835,7 @@ func parseGatewayCIDRs() []string {
 	return proxies
 }
 
-// parseMCPAllowedUpstreams parses the MCP-02 SSRF domain allow-list
+// parseMCPAllowedUpstreams parses the SSRF domain allow-list
 // (YABANIN_MCP_ALLOWED_UPSTREAMS, comma-separated exact or *.suffix domains).
 // Invalid entries are skipped with a warning (same posture as
 // parseGatewayCIDRs); an all-invalid list yields nil = fail-closed.
@@ -897,21 +897,9 @@ func parseStreamUsageProviders() []string {
 	return StreamUsageProvidersOrDefault(strings.Split(val, ","))
 }
 
-// StreamUsageProvidersOrDefault applies the documented stream-usage provider
-// fallback to an already-parsed provider list (the Gateway.StreamUsageProviders
-// field as decoded from yaml or set programmatically). Blank entries are
-// skipped; an unset (nil) or all-empty list falls back to the default
-// OpenAI-compatible provider set — the same contract as the
-// YABANIN_STREAM_USAGE_PROVIDERS env parse: an empty list must not silently
-// disable usage collection (RM-03). An explicit non-empty list wins verbatim.
-//
-// config.Load already applies this via parseStreamUsageProviders; boots that
-// assemble a Gateway struct programmatically MUST apply it too — the gateway
-// treats an empty provider set as "never inject stream_options.include_usage"
-// and then strips nothing, so usage (tokens, cost, budgets) silently zeroes
-// out on streamed hops (N07-P01-T06 defect 1, 2026-11-03 acceptance record).
-// The returned slice aliases the package default when the fallback applies;
-// treat it as read-only.
+// StreamUsageProvidersOrDefault trims names and drops blanks. An empty result
+// uses the shared OpenAI-compatible defaults so streaming usage stays enabled.
+// Treat the returned slice as read-only.
 func StreamUsageProvidersOrDefault(providers []string) []string {
 	out := make([]string, 0, len(providers))
 	for _, p := range providers {

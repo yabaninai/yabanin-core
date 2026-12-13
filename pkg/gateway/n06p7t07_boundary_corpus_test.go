@@ -1,21 +1,7 @@
 package cli
 
-// N06-P07-T07 boundary corpus — gateway seam. The packet's reusable EDGE
-// cases that the T01–T06 acceptance tests do not pin:
-//
-//	(A) unit-priced settlement edges at the endpoints: a ZERO upstream
-//	    duration is a priced ZERO (not no_usage), sub-µUSD and huge-finite
-//	    durations bill the exact float product, invalid image counts bill
-//	    one, and speech billing is unicode RUNES not UTF-8 bytes;
-//	(B) the judge hop as the sole charger at the exact window boundary
-//	    (its settled quote is an exact 6 µUSD — float64-verified);
-//	(C) saturation edges: the last-admitted/first-refused boundary pre-wire,
-//	    the pre-wire refusal across every JSON endpoint, and the degenerate
-//	    maxKeys=1 ledger refusing at the gateway seam while the cap is far
-//	    away.
-//
-// Exact µUSD pins (75, 6, 15, 60, 250000) were verified against float64
-// arithmetic; do not "simplify" the literals.
+// Keep the literal microdollar expectations independent of the pricing
+// calculation.
 
 import (
 	"encoding/base64"

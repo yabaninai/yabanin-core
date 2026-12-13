@@ -1,25 +1,7 @@
 package license
 
-// N11-P05-T04 verification layer on top of the N11-P05-T03 entitlement
-// predicates: offline verification paths, clock skew, renewal/rollback,
-// backup identity and structural proof of the absent user cap / phone-home /
-// mandatory telemetry surface. This file only VERIFIES and pins the shipped
-// semantics — it changes no production code.
-//
-// The structural guarantees are proven by construction and audited here
-// against the real sources:
-//   - NO CLOCK INPUT: VerifyPaidModuleEntitlement and HasModule take no
-//     clock and never call time.Now (AST audit below), so wall-clock skew,
-//     rollback or drift can never flip the perpetual run right (I24).
-//   - NO PHONE-HOME: the entitlement path imports no network package and
-//     nothing in the whole package dials out (the only net/http reference in
-//     pkg/license is server.go's LOCAL /healthz/license handler surface);
-//     verification is pure Ed25519 over the handed-in token bytes.
-//   - NO USER CAP: the entitlement carries no seat/user/account/cap
-//     vocabulary (reflection audit) and the only grant predicates are the
-//     five documented ones — membership (HasModule), term, line and trial.
-//     The cancelled per-seat model (I16–I20, superseded by I22) cannot
-//     resurrect through this type.
+// Offline entitlement checks must survive restart and rollback without relying
+// on a network service.
 
 import (
 	"crypto/ed25519"

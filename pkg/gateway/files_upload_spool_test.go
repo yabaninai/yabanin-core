@@ -1,13 +1,5 @@
 package cli
 
-// N01-P06 remainder closure — bounded files-upload spooling. The file part
-// used to be buffered in RAM (io.ReadAll) from the first received byte until
-// CreateFile returned: a client-paced 100 MiB upload held 100 MiB of gateway
-// memory for its whole duration. It is now spooled to a capped temp file and
-// read back only for the bytea insert. These tests pin the spool boundary,
-// the rollback/cleanup contract on every outcome, and — at the wire level —
-// the bounded-memory observable for the cap+1 reject.
-
 import (
 	"bytes"
 	"context"

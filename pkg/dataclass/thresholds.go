@@ -1,5 +1,4 @@
-// Package dataclass — per-org confidence threshold overrides
-// (E04-P01-W04-C03).
+// Package dataclass — per-org confidence threshold overrides.
 //
 // The default per-label minimum is DefaultMinConfidence (confidence.go);
 // an org can override individual label keys. Three rules hold:

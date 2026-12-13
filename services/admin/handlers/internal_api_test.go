@@ -212,7 +212,7 @@ func TestInternalAPI_NotMountedWithoutKey(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, "request must fail session auth, not reach a service group")
 }
 
-// AF-07: one fixture through the handler — unknown coverage must reach the
+// One fixture through the handler — unknown coverage must reach the
 // wire as explicit metadata (coverage_status + null share), never as an
 // unmarked fully-priced report. (client.ts + pages consume it in a separate
 // UI slice.)

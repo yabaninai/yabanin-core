@@ -156,7 +156,7 @@ func TestExternalLoader_InvalidFetchedRejected(t *testing.T) {
 	}
 }
 
-// TestDefaultFilePricer_ReferenceCatalogByDefault pins the CORE-REF-04
+// TestDefaultFilePricer_ReferenceCatalogByDefault pins the
 // serving flip: the process default is the reference-catalog projection
 // (serveable entries only), the draft corpus is out of the serving path
 // (unknown, never free), and the override seam still wins.

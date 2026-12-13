@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Hash payload versions (AF-10, explicit compatibility rule).
+// Hash payload versions (explicit compatibility rule).
 //
 //	v1 (legacy): payload = action|resource|details|admin_id|ip_address
 //	v2:          payload = action|resource|details|admin_id|ip_address +
@@ -122,7 +122,7 @@ func PayloadV1(action, resource, details, adminID, ip string) string {
 	return action + "|" + resource + "|" + details + "|" + adminID + "|" + ip
 }
 
-// PayloadV2 extends the legacy payload with the AF-10 snapshot/reason data.
+// PayloadV2 extends the legacy payload with the snapshot/reason data.
 func PayloadV2(v1Payload, before, after, reason string) string {
 	return v1Payload + "|" + before + "|" + after + "|" + reason
 }

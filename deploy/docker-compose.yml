@@ -338,7 +338,7 @@ services:
     networks:
       - app-internal
 
-  # P5.7: ML classifier v1 service — bge-small-en-v1.5 with 3-class task complexity head
+  # ML classifier v1 service — bge-small-en-v1.5 with 3-class task complexity head
   classifier:
     build:
       context: ..
@@ -361,7 +361,7 @@ services:
           memory: 2G
           cpus: "2.0"
 
-  # P6.4: React dashboard — frontend for cost/classifier/cache analytics
+  # React dashboard — frontend for cost/classifier/cache analytics
   dashboard:
     # The Dockerfile is written for a repo-root context (COPY web/dashboard
     # …, COPY design …); a ../web/dashboard context makes `compose build`

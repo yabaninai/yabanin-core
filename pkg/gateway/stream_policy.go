@@ -1,29 +1,10 @@
 package cli
 
-// OP-4/OP-8 (OUTPLAY-PLAN-2026-10-06 §2.2 п.5): the streaming-policy seam of
-// the SSE relay — the wire side of gateway_policy.go. The OP-4 primitives
-// (pkg/pipeline/streaming) decide WHAT the stream stage does; this file owns
-// the HTTP plumbing: where the PrefixGate hold-back sits in the writer chain,
-// when its flush runs, how a prefix deny terminates the stream, and how the
-// stream_final verdict reaches the event payload.
-//
-// Writer-chain order (built in stream.go wrapWriters):
-//
+// Apply tool and policy filters before recording so the cache and client
+// observe the same frames.
 //	stream handler → sseToolGateWriter → sseStreamPolicyWriter → RecordingWriter → client
-//
-// so a policy mutation happens BEFORE the RT-05 cache record (client and
-// cache observe the same mutated bytes) and the FinalAggregate audits the
-// frames the tool gate actually passes on (the client-received contract of
-// the OP-4 doc.go; the FrameProcessor only rewrites delta.content while the
-// tool gate only rewrites tool_calls/finish_reason, so the two filters are
-// orthogonal).
-//
-// Carry hygiene (OP-5 contract): a pseudonymize carry=session step writes
-// its alias→original carrier into payload.Meta.Labels ("ypp.pseudonyms.v1").
-// The carrier NEVER leaves the pipeline payload here: only the extracted
-// release text, mutated frames and the aggregate document are forwarded —
-// Meta is rebuilt fresh per stream (policyMeta) and never serialized
-// upstream, to the client, into the cache or into an event payload.
+// Rebuild metadata for each stream. Never serialize the alias-to-original
+// map to the upstream, client, cache or event stream.
 
 import (
 	"bytes"
@@ -80,8 +61,8 @@ func (s *streamPolicyState) payloadJSON() string {
 	return marshalPolicyDecisions(s.decisions)
 }
 
-// streamPolicyRunner adapts the OP-8 PolicyRuntime to the OP-4 streaming
-// Runner seam. Unlike streaming.EngineRunner it routes the run through
+// streamPolicyRunner adapts PolicyRuntime to the streaming Runner
+// seam. Unlike streaming.EngineRunner it routes the run through
 // PolicyRuntime.evaluate, so every attached policy keeps its per-policy
 // decision record and the gateway_policy_* metrics — the same observability
 // contract as the JSON path. The engine composition law (mutations
@@ -337,15 +318,9 @@ func (pw *sseStreamPolicyWriter) abortPrefix(msg string) {
 // is the feature, so the Write calls below are flagged taint false
 // positives.
 func (pw *sseStreamPolicyWriter) emitFrame(frame []byte) {
-	// AUDIT-2026-10-28 FIX-11: a malformed upstream may omit the blank
-	// separator between an unfinished data event and the [DONE] terminator,
-	// so the assembly buffer hands over BOTH glued into one frame. The
-	// whole-frame isDone check misses it, the glued head bypasses the frame
-	// processor (raw, unpseudonymized content), and the terminal never
-	// marks the delivery. Split at the terminator shape: the fused head is
-	// dropped — its bytes never passed the gate or the frame processor, so
-	// forwarding them would leak unmutated content — and the terminator is
-	// delivered standalone.
+	// A missing event separator can glue [DONE] to unfinished data. Separate the
+	// marker before passing the frame through policy to avoid exposing raw
+	// content.
 	if term, fused := splitFusedTerminator(frame); fused {
 		frame = term
 	}
@@ -512,11 +487,9 @@ func frameDeltaContent(frame []byte) string {
 	return s
 }
 
-// streamPrefixParams resolves the prefix buffer shape over the config
-// defaults (plan §2.2 п.5: prefix_tokens / prefix_delay_ms are policy
-// parameters). The first stream_prefix step declaring them in
-// attachment-priority order wins; a malformed value yields the defaults plus
-// an error for the caller to log — one typo must not take the stream down.
+// streamPrefixParams uses the first prefix settings in attachment priority
+// order. Return the defaults and a diagnostic for malformed values so the
+// stream can continue.
 func streamPrefixParams(plans []policyPlan) (int, time.Duration, error) {
 	for _, pl := range plans {
 		for _, st := range pl.compiled.Policy.Steps {
@@ -535,19 +508,10 @@ func streamPrefixParams(plans []policyPlan) (int, time.Duration, error) {
 	return streaming.DefaultPrefixTokens, streaming.DefaultPrefixDelay, nil
 }
 
-// deriveReplacements diffs the original prefix buffer against its mutated
-// release text and returns the original→replacement pairs the ChunkProcessor
-// carries across chunk boundaries (plan §2.2 п.5: the prefix mutation's
-// pseudonym map governs the rest of the stream — no reverse substitution,
-// originals never released).
-//
-// This is the minimal OP-4/OP-8 glue: the pipeline Result carries the mutated
-// payload but no structured replacement map, so the middleware reconstructs
-// the pairs textually. Edits are paired by realigning the two texts at the
-// first >= resyncRealign-byte common run after each difference, so
-// well-separated edits produce separate exact pairs; a degenerate overlap
-// degrades to one coarse pair (over-segmentation is never invented). Pairs
-// with an empty original (pure insertions) are unmappable and skipped.
+// deriveReplacements reconstructs the pseudonym map from a prefix and its
+// edited text. Realign at the first sufficiently long common run.
+// Overlapping edits can collapse into one replacement and pure insertions
+// provide no original to match.
 func deriveReplacements(orig, mut string) map[string]string {
 	if !carryMapInput(orig, mut) {
 		return nil

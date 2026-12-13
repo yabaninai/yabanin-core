@@ -1,4 +1,4 @@
-// Fencing lease for crash-recovery verdicts (N06-P05-T04). A
+// Fencing lease for crash-recovery verdicts. A
 // permanently-lost verdict must be fenced against a live replica and
 // against other recovery writers: at most one recovery verdict acts on a
 // replica's orphan reservations at a time, its authority is TTL-bounded,
@@ -41,13 +41,13 @@ import (
 const recoveryFenceNamespace = "budget:recovery-fence:"
 
 // recoveryFenceReleaseDeadline bounds each blocking cleanup step of
-// RecoveryLease.Release (the advisory unlock, the holder rollback). Release
-// runs while the process is shutting down — often after the caller's
-// deadline already elapsed — so its cleanup must not hang the drain
-// (N12-P03-T02): worst case Release returns after ~2× the deadline (stalled
-// unlock, then rollback) with an explicit error, and a broken connection is
-// destroyed by the pool, which kills the session-scoped advisory lock. A
-// lease can therefore never outlive the process by hanging the release path.
+// RecoveryLease.Release (the advisory unlock, the holder rollback). Release runs
+// while the process is shutting down — often after the caller's deadline already
+// elapsed — so its cleanup must not hang the drain: worst case Release returns
+// after ~2× the deadline (stalled unlock, then rollback) with an explicit error,
+// and a broken connection is destroyed by the pool, which kills the
+// session-scoped advisory lock. A lease can therefore never outlive the process
+// by hanging the release path.
 const recoveryFenceReleaseDeadline = 5 * time.Second
 
 // recoveryFenceKey maps a replica to the fence's advisory-lock key.
@@ -68,7 +68,7 @@ var (
 )
 
 // orphanWindow resolves the safety window of an UNFENCED orphan verdict
-// (CloseAbandonedReplica). Fail-closed (N06-P05-T04): window <= 0 falls
+// (CloseAbandonedReplica). Fail-closed: window <= 0 falls
 // back to ReservationSafetyWindow, and any shorter override is floored
 // back up to the §14 default — an unfenced verdict never gets a window
 // shorter than D13, so a stale or mis-configured caller cannot release a
@@ -221,7 +221,7 @@ func (f *RecoveryFence) Acquire(ctx context.Context, replicaID, owner string, tt
 // Idempotent; safe to defer. Every cleanup step runs on its own bounded
 // context (recoveryFenceReleaseDeadline), so Release returns even when the
 // caller's context is dead AND the connection is unhealthy — a shutting-down
-// verdict cannot hang the drain on this path (N12-P03-T02). On any error the
+// verdict cannot hang the drain on this path. On any error the
 // holder transaction is rolled back anyway — a broken connection drops the
 // session, and with it the lock.
 func (l *RecoveryLease) Release(ctx context.Context) error {
@@ -271,7 +271,7 @@ func (l *RecoveryLease) Release(ctx context.Context) error {
 }
 
 // CloseAbandonedReplicaFenced is the fenced variant of
-// CloseAbandonedReplica (N06-P05-T04): the caller must present the
+// CloseAbandonedReplica: the caller must present the
 // currently-held fencing lease for the replica, and the lease's TTL must
 // not have elapsed. Under the fence the verdict may shorten the §14
 // safety window (orphanFencedWindow): the lease proves this is the one

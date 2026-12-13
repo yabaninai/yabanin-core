@@ -128,9 +128,9 @@ var (
 	ErrOrphanAcquireTimeout = errors.New("reservation: orphan close timed out waiting for a pooled connection")
 )
 
-// reservationDB is the store's surface (*pgxpool.Pool in production).
-// QueryRow backs the admission layer's read-only pre-check probes
-// (NEXT-18c); Begin/Exec/Query cover the write primitives.
+// reservationDB is the store's surface (*pgxpool.Pool in production). QueryRow
+// backs the admission layer's read-only pre-check probes; Begin/Exec/Query cover
+// the write primitives.
 type reservationDB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 	Exec(ctx context.Context, query string, args ...any) (pgconn.CommandTag, error)
@@ -365,7 +365,7 @@ func (s *ReservationStore) scopeFreeCapacity(ctx context.Context, tx pgx.Tx, org
 			return 0, false, fmt.Errorf("grant agent day read: %w", err)
 		}
 		ownFree := limitMicro - costMicro - reserved
-		// AUDIT-P1-03: a delegated child's capacity is additionally bounded
+		// A delegated child's capacity is additionally bounded
 		// by its parent's remaining headroom (subtree cost + reserved against
 		// the parent cap). A root key (or a synthetic id without an
 		// agent_keys row) has no ancestor and keeps the own-only bound.
@@ -513,7 +513,7 @@ func (s *ReservationStore) applyReserve(ctx context.Context, tx pgx.Tx, orgID st
 		}
 
 	case ScopeAgentDay:
-		// AUDIT-P1-03: the ancestor clause mirrors the grant-side bound.
+		// The ancestor clause mirrors the grant-side bound.
 		// Invariant: the parent's committed subtree after this grant —
 		// Σ(cost+reserved over the parent's own day row and every child
 		// row, which already includes THIS child's current reserve) plus
@@ -830,7 +830,7 @@ type SettleResult struct {
 // reserve drops by min(actual, bound). A late settle after reconcile
 // released the allowance is ledger-only: Applied=false, the reserve is not
 // decremented twice. Ledger writes themselves stay in the settlement
-// worker's transaction (NEXT-18d) — this primitive only owns the reserve.
+// worker's transaction — this primitive only owns the reserve.
 func (s *ReservationStore) SettleDecrement(ctx context.Context, orgID string, allowanceID int64, actual, bound money.MicroUSD) (SettleResult, error) {
 	if orgID == "" || allowanceID <= 0 {
 		return SettleResult{}, fmt.Errorf("%w: org_id and allowance_id are required", ErrInvalidRequest)
@@ -965,7 +965,7 @@ type ReconcileSummary struct {
 
 // reconcileSettleKey is the settlement_jobs.payload key carrying the µUSD
 // amount a settled job already removed from the scope reserve
-// (min(actual, bound)); the settlement worker (NEXT-18d) writes it.
+// (min(actual, bound)); the settlement worker writes it.
 const reconcileSettleKey = "settle_decrement_micro_usd"
 
 // ReconcileRelease releases lapsed allowances and returns their remainder
@@ -1116,7 +1116,7 @@ func settledMicro(ctx context.Context, tx pgx.Tx, allowanceID int64) (int64, err
 	return settled, nil
 }
 
-// AbandonedReplicaSummary reports one CloseAbandonedReplica pass (N06-P05).
+// AbandonedReplicaSummary reports one CloseAbandonedReplica pass.
 type AbandonedReplicaSummary struct {
 	// Closed counts allowance rows this pass flipped to released.
 	Closed int64
@@ -1152,7 +1152,7 @@ const (
 // (releaseOne), so the targeted verdict and the periodic pass are two
 // callers of the same exactly-once state machine and can race freely:
 // per-org advisory lock, FOR UPDATE re-read under the lock, remainder =
-// granted − returned − Σ settled (the NEXT-18d payload key), a
+// granted − returned − Σ settled (the payload key), a
 // status-guarded flip to released, and a ledger-only late settle after the
 // close. A row qualifies only when its lease lapsed past the safety window
 // (or it is draining/expired with a zero remainder, §7.1.2): a live
@@ -1182,7 +1182,7 @@ const (
 // family only, no cross-replica liveness authority), this primitive
 // acts on an explicit lost-replica verdict and needs no host-family
 // match. Production callers: the fenced verdict is
-// CloseAbandonedReplicaFenced (N06-P05-T04); the boot sweep is wired by
+// CloseAbandonedReplicaFenced; the boot sweep is wired by
 // N13.
 func (s *ReservationStore) CloseAbandonedReplica(ctx context.Context, replicaID string, window time.Duration) (AbandonedReplicaSummary, error) {
 	if replicaID == "" {

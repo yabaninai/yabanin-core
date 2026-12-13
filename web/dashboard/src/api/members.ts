@@ -46,7 +46,7 @@ export interface DeveloperUser {
   active: boolean
 }
 
-// W-INV: one pending member invitation (mirrors adminstore.MemberInvite —
+// One pending member invitation (mirrors adminstore.MemberInvite —
 // the wire format never carries token material; the one-time token exists
 // only in the create/resend response's invite_path).
 export interface MemberInvite {
@@ -144,7 +144,7 @@ export async function deleteDeveloper(orgId: string, userID: string, opts?: Requ
   await postJSON(`/organizations/${encodeURIComponent(orgId)}/developers/${encodeURIComponent(userID)}`, {}, 'DELETE', opts)
 }
 
-// --- Member invitations (W-INV, org:members.manage) ---
+// --- Member invitations (org:members.manage) ---
 
 export async function listMemberInvites(orgId: string, opts?: RequestOptions): Promise<MemberInvite[]> {
   const resp = await fetchJSON<{ data?: MemberInvite[] | null; count?: number }>(

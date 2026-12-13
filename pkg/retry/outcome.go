@@ -48,7 +48,7 @@ func Classify(statusCode int, err error) OutcomeSafety {
 	case DefinitelyNotSent(err):
 		return OutcomeNotExecuted
 	case IsRequestNotSent(err):
-		// Translate-layer refusal (N07-P01-T05): the proof is structural —
+		// Translate-layer refusal: the proof is structural —
 		// the request never reached the transport, so this is as strong as
 		// a dial failure for chain-advance purposes.
 		return OutcomeNotExecuted

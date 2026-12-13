@@ -1,4 +1,4 @@
-// History admission policy (N10-P04-T03; owner decisions I40/I44).
+// History admission policy.
 //
 // The durable request-history path (loggerd) can fail independently of the
 // gateway process: its HistoryBufferGate may saturate (T02) or Redis writes
@@ -117,7 +117,7 @@ type HistoryProbe interface {
 	ProbeHistory(ctx context.Context) (HistoryState, error)
 }
 
-// HistoryAdmission is the N10-P04-T03 policy evaluated on every Plan: probe
+// HistoryAdmission is the policy evaluated on every Plan: probe
 // the durable-history health, then either admit, deny (default reject), or
 // admit-with-loss (explicit allow_loss) while tracking the loss flag for
 // observability. It is safe for concurrent use. The zero value with a nil
@@ -374,7 +374,7 @@ func (p *RedisHistoryProbe) ProbeHistory(ctx context.Context) (HistoryState, err
 	return HistoryStateOK, nil
 }
 
-// SetHistoryAdmission arms the N10-P04-T03 history-outage gate on an
+// SetHistoryAdmission arms the history-outage gate on an
 // admission controller. It must be called before the controller starts
 // serving (before the first Plan) — Plan reads the field without a lock, as
 // it does for the other immutable wiring. Passing nil disarms the gate.

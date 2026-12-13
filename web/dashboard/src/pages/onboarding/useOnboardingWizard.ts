@@ -40,10 +40,6 @@ async function applyOneWizardItem(org: string, item: WizardPlanItem, t: Translat
   }
 }
 
-// The profiles/defaults/review wizard state machine: live wizard signals
-// (residency / tool policies / a dedicated pack read — AUDIT-P1-05: the
-// pack signal is NEVER derived from residency), the presets list, the
-// derived plan and its per-item outcomes.
 export function useOnboardingWizard(org: string, isRoot: boolean): {
   wizard: WizardSelection
   setWizard: (updater: (w: WizardSelection) => WizardSelection) => void
@@ -74,9 +70,7 @@ export function useOnboardingWizard(org: string, isRoot: boolean): {
     setWizardState(w => ({ ...w, residency: v }))
   }, [])
 
-  // The pack signal is its own dedicated read (GET /policy-packs) — it is
-  // NEVER derived from residency (AUDIT-P1-05: a residency match is not
-  // proof the pack applied).
+  // A matching residency region does not prove that the policy pack was applied.
   const refreshWizardSignals = useCallback(async (orgId: string) => {
     const [residency, policies, packs] = await Promise.allSettled([
       getOrgResidency(orgId),
@@ -144,13 +138,7 @@ export function useOnboardingWizard(org: string, isRoot: boolean): {
     return residencyMatches && wizardSignals.toolPolicyCount > 0
   })()
 
-  // Apply runs the plan items in order; each item reports its own explicit
-  // outcome, a failed item leaves the completed ones visible and retryable
-  // (the «частичная ошибка» scenario) — and the org completed flag is NOT
-  // touched here: it only flips through the live allStepsDone effect.
-  // After the run the wizard signals refresh with a dedicated pack read, so
-  // the review step re-derives from direct evidence, never from residency
-  // inference (AUDIT-P1-05).
+  // A failed item leaves earlier results visible. Only the refreshed live checks can mark setup complete.
   const applyWizardPlan = useCallback(() => {
     if (!org || applyingWizard) return
     setApplyingWizard(true)

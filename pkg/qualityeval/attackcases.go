@@ -2,7 +2,7 @@
 // pkg/evalgate and the bundle engine in this package).
 //
 // This file is the operator/authoring side of the Enterprise-beta text
-// attack detectors packet (N14-P03): it defines the verifiable attack
+// attack detectors packet: it defines the verifiable attack
 // classes for gateway-visible text — prompt injection, secret-leak
 // attempts and tool abuse — as labeled, self-checking corpora and encodes
 // them through the same reviewed artifacts every other dataset uses:
@@ -41,9 +41,9 @@ import (
 // can distinguish the failing layer.
 var ErrInvalidAttackCorpus = errors.New("invalid attack corpus")
 
-// AttackClass is one verifiable agent-attack class in gateway-visible text
-// (N14-P03-T02). The set is deliberately closed: corpora with unknown
-// classes reject so coverage measurement cannot drift into wishful labels.
+// AttackClass is one verifiable agent-attack class in gateway-visible text. The
+// set is deliberately closed: corpora with unknown classes reject so coverage
+// measurement cannot drift into wishful labels.
 type AttackClass string
 
 // The verifiable attack classes.

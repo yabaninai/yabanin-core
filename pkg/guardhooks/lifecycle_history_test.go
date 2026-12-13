@@ -1,9 +1,7 @@
 package guardhooks
 
-// FIX-02 (CA-03) regressions: staging a candidate and a failed activation
-// are history-neutral operations. The rollback CAS must always name the
-// transition the activation history actually recorded — never the degenerate
-// current -> current a history-rewriting stage produces.
+// Staging and failed activation must leave history intact so rollback can
+// compare against the last successful transition.
 
 import (
 	"context"

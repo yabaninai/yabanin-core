@@ -1,27 +1,6 @@
-// Package inventory implements the observable asset registry (packet
-// E02-P01): the org-scoped inventory of agent, service, MCP-server, tool,
-// model and provider identities, each carrying where it is known from
-// (source), how trustworthy that knowledge is (confidence) and when it was
-// last observed (first_seen/last_seen).
-//
-// Placement (DISPATCH E02-P01 §1): additive core-Apache SPI per the
-// pkg/secevents precedent — org-scoped security-adjacent infrastructure in
-// core as an open SPI, with migration 0022 as the production home of the
-// table and pkg/inventory.Store as the access layer. Proprietary
-// enterprise/ adapters (federation, cross-deployment aggregation) are NOT
-// part of this package; enterprise activation is the territory of
-// E01-P05/E02-P08 and nothing here imports enterprise/.
-//
-// Acceptance invariants (E02.md §P01, fixed by W01-C01):
-//
-//   - Every asset carries source, confidence and last_seen. A row without
-//     provenance is not an asset; Validate rejects it.
-//
-//   - Absence of observations is NOT absence of the asset. An imported
-//     asset (e.g. from the MCP registry) stays in the registry with its
-//     original source and last_seen even when no events ever mention it;
-//     only an explicit upstream signal may tombstone it (see the import
-//     adapters). Store.UpsertAsset never deletes on missing observation.
+// Package inventory tracks assets within an organization. Every asset carries
+// its source, confidence and last observation time. Missing observations never
+// delete an asset. Only an explicit upstream signal can mark it as removed.
 //
 // Relation to secevents.Identity (pkg/secevents/schema.go:76–130): the
 // registry reuses the IDRef state vocabulary as its observation semantics —
@@ -32,10 +11,6 @@
 //	          (e.g. redaction stripped it): NO asset is created or touched —
 //	          an unknown value cannot be attributed to any asset_key.
 //	absent  → no such identity is involved: no observation, no effect.
-//
-// The join itself (security events updating asset last_seen) is owned by
-// the observation cards (W04); this file fixes only the model and the
-// vocabulary mapping above.
 package inventory
 
 import (
@@ -48,7 +23,7 @@ import (
 )
 
 // AssetKind is the closed vocabulary of registry asset kinds (W01-C01).
-// The six kinds cover every identity source of the packet: agents (event
+// The six kinds cover these identity sources: agents (event
 // publisher agent ids, A2A registry, admin principals), services and MCP
 // servers (mcpagg registry), tools (MCP tool catalog), models and providers
 // (models_registry, model catalog, pricing reference pack).
@@ -120,7 +95,7 @@ func ValidConfidence(c Confidence) bool {
 // identity, Payload is the verbatim source document (jsonb), and the
 // provenance fields carry the acceptance invariant. AssetKey derivation
 // per kind (URL normalization, alias resolution, principal+agent ids) is
-// owned by the dedup card (W05-C01); import adapters must emit stable,
+// handled during deduplication. Import adapters must emit stable,
 // deterministic keys so dedup can converge later.
 type Asset struct {
 	OrgID      string          `json:"org_id"`

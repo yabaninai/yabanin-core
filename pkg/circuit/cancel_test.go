@@ -1,4 +1,4 @@
-// Cancellation-coherence tests (N09-P02-T04): a canceled or deadline-expired
+// Cancellation-coherence tests: a canceled or deadline-expired
 // attempt is a client-side outcome, never an upstream health signal.
 // RecordCanceled must free half-open probe slots without touching success or
 // failure accounting, so a cancel storm can neither trip a breaker nor wedge

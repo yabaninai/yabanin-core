@@ -103,7 +103,7 @@ func NewInvalidator(exact *RedisStore, store *Store, rdb *redis.Client) *Invalid
 	return &Invalidator{exact: exact, store: store, rdb: rdb}
 }
 
-// redisSweep scans pattern and deletes every matching key (FIX-04/CA-06).
+// redisSweep scans pattern and deletes every matching key.
 //
 // Failure semantics — none of these are silent:
 //   - every SCAN/DEL error is returned, wrapped so errors.Is reaches the
@@ -264,7 +264,7 @@ func (i *Invalidator) InvalidateModelByTier(ctx context.Context, modelTier strin
 		}
 	}
 
-	// Redis: SCAN + DEL for this tier in the current route namespace (RT-05).
+	// Redis: SCAN + DEL for this tier in the current route namespace.
 	if i.rdb != nil {
 		if err := i.redisSweep(ctx, "redis invalidate model tier", KeyPatternTier(modelTier), 1000); err != nil {
 			errs = append(errs, err)

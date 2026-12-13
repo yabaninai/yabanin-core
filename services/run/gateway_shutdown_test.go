@@ -1,4 +1,4 @@
-// Targeted offline tests for the bounded shutdown drain (N12-P03-T02): the
+// Targeted offline tests for the bounded shutdown drain: the
 // YABANIN_SHUTDOWN_GRACE wiring contract and the awaitShutdownExit selection
 // (clean exit, error propagation, grace-expiry force exit, second-signal
 // force exit). The full signal path (signal.Notify against a real listener)

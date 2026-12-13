@@ -37,8 +37,8 @@ func injectReasoningEffort(body []byte, effort string) []byte {
 // effortForCandidate returns the reasoning_effort value that
 // maybeInjectEffort would inject for this candidate ("" when none). It is
 // the single source of the eligibility decision — the cache route identity
-// (RT-05) uses the same helper so a stored entry's generation parameters can
-// be compared against what the current route would inject.
+// uses the same helper so a stored entry's generation parameters can be
+// compared against what the current route would inject.
 func (gw *gateway) effortForCandidate(mi resolver.ModelInfo, cls classifier.Class) string {
 	if !gw.cfg.EffortRoutingEnabled || mi.Provider == "anthropic" {
 		return ""

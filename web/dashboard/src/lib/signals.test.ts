@@ -7,9 +7,7 @@ import {
   type SignalCompare, type SignalInputs,
 } from './signals.ts'
 
-// AUX-18 acceptance: every detector is pinned at its boundary values, and an
-// unknown input never produces a signal (unknown ≠ 0 — a missing measurement
-// must not read as calm-or-breached either way).
+// Check detector boundaries without deriving expected values from the detectors.
 
 const fmt = registryFormatters({ locale: 'en' })
 

@@ -22,7 +22,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// E06-P01 W01-C03: read-only security-inbox endpoints for the admin API.
+// read-only security-inbox endpoints for the admin API.
 //
 // GET /api/organizations/{id}/security-inbox            list, newest first
 //   ?severity=low|medium|high          exact-match filter (W03-C02)
@@ -196,11 +196,8 @@ func severityRankDesc(s string) int {
 	}
 }
 
-// parseSecurityInboxListParams validates the W03-C02 query surface. Every
-// invalid value is a 400 (the card's fail-loud law): an unknown severity
-// word, a non-numeric or out-of-[0,1] confidence bound, an inverted range,
-// or an unknown sort key. Absent params keep the pre-W03-C02 behavior
-// (unfiltered, newest first) byte-for-byte.
+// parseSecurityInboxListParams rejects malformed filters with 400. Ignoring an
+// unknown severity would silently broaden the result set.
 func parseSecurityInboxListParams(q url.Values) (securityInboxListParams, error) {
 	p := securityInboxListParams{Sort: sortLastSeen}
 	if s := q.Get("severity"); s != "" {
@@ -355,11 +352,8 @@ func (h *AdminHandlers) apiOrgSecurityIncident() http.HandlerFunc {
 	}
 }
 
-// securityInboxPatchStore is the write capability the PATCH endpoint needs
-// on top of the read surface (the exact signature of *inbox.Store's
-// ApplyOperatorPatch, W04-C01). Kept separate so read-only test stores
-// (batch A) compile untouched and the patch route degrades to 503 instead
-// of breaking reads.
+// securityInboxPatchStore is optional. Read-only stores can serve reads
+// while the patch route returns 503 if no writer is available.
 type securityInboxPatchStore interface {
 	ApplyOperatorPatch(ctx context.Context, orgID, incidentID uuid.UUID, patch inbox.OperatorPatch) (inbox.Incident, bool, error)
 }

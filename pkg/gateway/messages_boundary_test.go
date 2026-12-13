@@ -1,12 +1,5 @@
 package cli
 
-// Boundary corpus for the native /v1/messages relay. Four aspects:
-// multibyte text with CRLF SSE line endings, empty content/delta frames,
-// a single oversized SSE frame, and an upstream frame whose
-// content_block_start omits the index field (the relay must not invent a
-// block index it never saw). Every case pins byte-identical relay and
-// single-event billing.
-
 import (
 	"encoding/json"
 	"io"

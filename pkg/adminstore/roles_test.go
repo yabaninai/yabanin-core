@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ENT-02: RBAC — role model + org membership.
+// RBAC — role model + org membership.
 
 func TestOrgRoleRank_OrderingAndFailClosed(t *testing.T) {
 	// Total order: org-admin > operator > reader > partner.

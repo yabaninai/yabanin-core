@@ -92,7 +92,7 @@ func TestWriter_Append_ComputesHashChain(t *testing.T) {
 	}
 }
 
-// TestWriter_AppendEntry_VersionedPayload pins the AF-10 version rule: new
+// TestWriter_AppendEntry_VersionedPayload pins the version rule: new
 // data (snapshots/reason) never enters the legacy formula — the row is
 // stamped hash_version 2 and the hash covers the extended payload.
 func TestWriter_AppendEntry_VersionedPayload(t *testing.T) {

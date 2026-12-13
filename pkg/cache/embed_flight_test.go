@@ -63,7 +63,7 @@ func waitFor(t *testing.T, cond func() bool, timeout time.Duration) {
 	t.Fatal("condition not reached in time")
 }
 
-// N03-P05-T02 acceptance: a stampede of identical prompts shares ONE
+// acceptance: a stampede of identical prompts shares ONE
 // upstream embedding call, and the flight table is cleaned afterwards.
 func TestEmbedFlights_ConcurrentIdenticalHashesShareOneUpstreamCall(t *testing.T) {
 	emb := &flightEmbedder{vec: []float32{0.25, 0.5}, gate: make(chan struct{}), entered: make(chan struct{})}
@@ -117,7 +117,7 @@ func TestEmbedFlights_ConcurrentIdenticalHashesShareOneUpstreamCall(t *testing.T
 	}
 }
 
-// N03-P05-T02 acceptance: the configured limit is hard — lookups beyond it
+// acceptance: the configured limit is hard — lookups beyond it
 // degrade to ErrEmbedFlightBusy (a cache miss upstream of the provider)
 // without multiplying upstream calls; the slot frees up afterwards.
 func TestEmbedFlights_LimitDegradesOverflowToBusyWithoutUpstreamCall(t *testing.T) {
@@ -180,7 +180,7 @@ func TestEmbedFlights_LimitDegradesOverflowToBusyWithoutUpstreamCall(t *testing.
 	}
 }
 
-// N03-P05-T02 negative scenario: a waiter's cancellation returns only that
+// Negative scenario: a waiter's cancellation returns only that
 // waiter a miss — the shared load, its callers and the flight entry are
 // untouched; the entry is removed once the load completes (no lock left).
 func TestEmbedFlights_WaiterCancelMissesLocallyAndLeavesNoFlight(t *testing.T) {
@@ -232,7 +232,7 @@ func TestEmbedFlights_WaiterCancelMissesLocallyAndLeavesNoFlight(t *testing.T) {
 	waitFor(t, func() bool { return ef.active() == 0 }, 2*time.Second)
 }
 
-// N03-P05-T02 negative scenario, starter side: the FIRST caller's
+// Negative scenario, starter side: the FIRST caller's
 // cancellation must not abort the shared load a later caller joined.
 func TestEmbedFlights_StarterCancelDoesNotAbortSharedLoad(t *testing.T) {
 	emb := &flightEmbedder{vec: []float32{2}, gate: make(chan struct{}), entered: make(chan struct{}), ctxAware: true}

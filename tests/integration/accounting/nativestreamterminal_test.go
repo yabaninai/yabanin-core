@@ -234,8 +234,6 @@ func (s *stand) gateNativeTerminalHold(t *testing.T, rid string) {
 	s.oracleExec(t, "gate native terminal hold", `INSERT INTO acc_native_hold_target VALUES ($1)`, rid)
 }
 
-// --- incremental SSE reader ---------------------------------------------
-
 // sseStream incrementally reads one gateway SSE response while it is
 // produced: ordering assertions must observe frames as they arrive, not
 // after EOF. A background reader drains the body; snapshots of the

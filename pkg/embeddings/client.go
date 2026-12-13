@@ -21,7 +21,7 @@ type Client interface {
 }
 
 // SpaceVersioner is implemented by embedders that can identify the vector
-// space their configuration produces (N03-P04-T02: versioned embeddings).
+// space their configuration produces (versioned embeddings).
 // Cosine similarity is only meaningful between vectors from the SAME space:
 // the same text embedded with a different model or query prefix yields
 // incomparable vectors, and comparing them produced false semantic-cache
@@ -55,27 +55,26 @@ type Config struct {
 	MaxChars    int           // max input chars per request (default 8191)
 	Endpoint    EndpointStyle // "openai" or "tei" (default: openai)
 	QueryPrefix string        // prepended to every embedded text (e.g., "query: " for e5 models); must be identical on lookups and writes so cosine comparisons stay valid
-	// QualifyScripts enables multilingual qualifier separation
-	// (N03-P04-T03): each input's dominant script becomes a qualifier tag
-	// that is part of the embedding input (QualifierInputPrefix) and of the
-	// per-input space identity the cache resolves through InputQualifierTag.
-	// With it on, a Russian near-duplicate of an English question is a
-	// DIFFERENT space — it can never hit an English entry no matter what
-	// cosine similarity the embedder reports. Off by default: disabled
-	// clients are qualifier-blind and keep the exact pre-T03 behavior.
+	// QualifyScripts enables multilingual qualifier separation: each input's
+	// dominant script becomes a qualifier tag that is part of the embedding input
+	// (QualifierInputPrefix) and of the per-input space identity the cache resolves
+	// through InputQualifierTag. With it on, a Russian near-duplicate of an English
+	// question is a DIFFERENT space — it can never hit an English entry no matter
+	// what cosine similarity the embedder reports. Off by default: disabled clients
+	// are qualifier-blind and keep the exact pre-T03 behavior.
 	QualifyScripts bool
-	// ContextQualifier is a static domain/context qualifier (N03-P04-T03),
+	// ContextQualifier is a static domain/context qualifier,
 	// e.g. "support-billing": it partitions entries by deployment context so
 	// cross-domain reuse cannot alias one embedder model into one space. It
 	// participates in the space identity (SpaceVersion) and in the
 	// per-input qualifier tag; empty (default) keeps the SpaceVersion
-	// byte-identical to the N03-P04-T02 format.
+	// byte-identical to the format.
 	ContextQualifier string
 }
 
 // HTTPClient implements Client by calling an embedding endpoint (OpenAI-compatible or TEI).
 // It also implements SpaceVersioner and, when configured for multilingual
-// qualification (N03-P04-T03), InputQualifier.
+// qualification, InputQualifier.
 type HTTPClient struct {
 	baseURL     string
 	model       string
@@ -84,7 +83,7 @@ type HTTPClient struct {
 	maxChars    int
 	endpoint    EndpointStyle
 	queryPrefix string
-	// Qualifier configuration (N03-P04-T03); see Config.QualifyScripts and
+	// Qualifier configuration; see Config.QualifyScripts and
 	// Config.ContextQualifier.
 	qualifyScripts   bool
 	contextQualifier string
@@ -127,10 +126,10 @@ func NewHTTPClient(cfg Config) *HTTPClient {
 // lookups and writes record it and the cache refuses to compare vectors
 // across different values.
 //
-// N03-P04-T03: a non-empty Config.ContextQualifier is part of the seed — a
+// A non-empty Config.ContextQualifier is part of the seed — a
 // deployment that re-scopes the embedder to another domain starts a new
 // space instead of silently comparing vectors across contexts. An empty
-// ContextQualifier keeps the seed byte-identical to the N03-P04-T02
+// ContextQualifier keeps the seed byte-identical to the
 // format, so rolling this code out does not by itself invalidate existing
 // spaces. Per-input multilingual qualifiers are NOT part of this static
 // version: they are per-prompt and enter identity through

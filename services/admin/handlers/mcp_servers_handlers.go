@@ -380,7 +380,7 @@ func (h *AdminHandlers) CreateMCPGrant() http.HandlerFunc {
 			writeMCPGrantErr(w, err)
 			return
 		}
-		// MC-3: a (re)created grant may return previously orphaned per-user
+		// A (re)created grant may return previously orphaned per-user
 		// credentials to service (restore). A failed restore is logged and
 		// audited, never a failed grant response — the runtime enforces the
 		// grant on every invoke regardless.
@@ -423,7 +423,7 @@ func (h *AdminHandlers) UpdateMCPGrant() http.HandlerFunc {
 			writeMCPGrantErr(w, err)
 			return
 		}
-		// MC-3: disabling the grant orphans the per-user credentials;
+		// Disabling the grant orphans the per-user credentials;
 		// re-enabling restores them.
 		if g.Enabled {
 			h.mcpUserCredLifecycleHook(r, "restore", orgID, name, agentID)
@@ -453,7 +453,7 @@ func (h *AdminHandlers) DeleteMCPGrant() http.HandlerFunc {
 			writeMCPGrantErr(w, err)
 			return
 		}
-		// MC-3: the revoked grant orphans the per-user credentials (runtime
+		// The revoked grant orphans the per-user credentials (runtime
 		// stops seeing them; the rows persist for the restore path).
 		h.mcpUserCredLifecycleHook(r, "orphan", orgID, name, agentID)
 		h.auditLogAction(r, "delete", "mcp_server_grant",
@@ -462,7 +462,7 @@ func (h *AdminHandlers) DeleteMCPGrant() http.HandlerFunc {
 	}
 }
 
-// mcpUserCredLifecycleHook runs the MC-3 orphan/restore transition after a
+// mcpUserCredLifecycleHook runs the orphan/restore transition after a
 // grant mutation. action is "orphan" or "restore". The hook never fails the
 // grant response: the runtime enforces the grant on every invoke, so a
 // missed bookkeeping flip only affects the lifecycle UI, and it is both

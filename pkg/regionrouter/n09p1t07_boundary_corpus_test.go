@@ -1,6 +1,6 @@
 package regionrouter
 
-// N09-P01-T07 boundary regression corpus — the region failover seam
+// Boundary regression corpus — the region failover seam
 // (pkg/regionrouter).
 //
 // The packet acceptance and per-kind selection are pinned by

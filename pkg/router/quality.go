@@ -42,7 +42,7 @@ const (
 	// staleness (Fresh) is a caller policy over a maxAge; a snapshot with
 	// NO provenance at all is unusable at every age, so the router refuses
 	// it itself — not only via the caller's freshness gate — and degrades
-	// to the unchanged classifier selection (N09-P03-T04: stale/unversioned
+	// to the unchanged classifier selection (stale/unversioned
 	// scores never steer production routing).
 	QualityFallbackUnprovenanced = "unprovenanced_snapshot"
 )

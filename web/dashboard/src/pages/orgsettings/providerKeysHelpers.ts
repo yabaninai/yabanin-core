@@ -1,12 +1,4 @@
-// Pure helpers for the Provider keys settings
-// section. Kept side-effect free so the contract logic (mask, PATCH diffing,
-// test-result shaping) is unit-testable without a DOM — the section renders,
-// these decide.
-//
-// Provider options mirror the server's adapter registry
-// (pkg/provider/factory.go New(): "" / openai / openai-compat / anthropic /
-// sovereign PB4.2-PB4.3 / local PB3.5 / zai-coding). They are adapter keys —
-// data tokens, not UI copy — so they are not translated.
+// These adapter keys mirror pkg/provider/factory.go and must remain untranslated.
 
 import type { CreateProviderCredentialInput, ProviderCredentialTestResult, ProviderModelCatalog, UpdateProviderCredentialInput } from '../../api/providerCredentials'
 // The .ts extension is required here: node --test loads this module directly.
@@ -121,7 +113,7 @@ export interface CredentialTestState {
 }
 
 /**
- * R068 D-4: stamps the completion time onto a rendered probe state. The
+ * Stamps the completion time onto a rendered probe state. The
  * badge "checked at <ts>" is session evidence only — no background re-probe
  * exists, so a state without checkedAt has simply never run.
  */
@@ -166,7 +158,7 @@ export interface CredentialCatalogState {
 
 /**
  * Shapes the contract response (or a thrown failure) into render state.
- * R068-03: the wire is untrusted — only a strictly boolean-parsed snapshot
+ * The wire is untrusted — only a strictly boolean-parsed snapshot
  * (`discovered === true`) whose `data` is a list of non-empty id strings may
  * render as ok; a malformed payload is an honest, diagnosable fail WITHOUT a
  * taxonomy reason (the 5-reason catalog taxonomy stays server-derived, it is

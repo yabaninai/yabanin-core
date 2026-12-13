@@ -1,41 +1,7 @@
 package handlers
 
-//
-// TestUIActionsInventory is the UI-side complement of the route lock-step
-// gates: it extracts every admin-API call the dashboard makes from the
-// TypeScript sources (web/dashboard/src) and resolves each one against
-// docs/api/admin.openapi.yaml — the same documented surface that
-// TestAdminRoutesInventory pins to the walked router. A UI action without a
-// documented operation is exactly the "hidden UI-only endpoint" the packet
-// negative criterion blocks: the dashboard cannot reach anything that is not
-// a golden, permission-classed admin route.
-//
-// Resolution is transitive: UI action → admin.openapi.yaml operation →
-// walked SetupRouter route (TestAdminRoutesInventory enforces the second
-// arrow). The walked-router set is used here only to refine failure
-// messages (route-exists-but-undocumented vs no-route-at-all).
-//
-// Extraction rules (kept deliberately narrow so a parse gap fails loudly
-// instead of silently shrinking the inventory):
-//   - transport helpers fetchJSON/readJSON (GET), postJSON (explicit method
-//     literal or default POST) and sendMutation (method: '…' in the init
-//     object, fetch default GET when absent) get a literal first-argument
-//     URL; fetchJSON/postJSON/readJSON URLs are /api-prefixed exactly like
-//     the runtime transport does.
-//   - a direct fetch('…') with a literal path (the /auth/csrf bootstrap,
-//     the /auth/logout portal escape) is inventoried as-is.
-//   - ${…} template holes become {} wildcards; query strings are cut at the
-//     first '?'. A URL that is not a static literal (identifier, `+`
-//     concatenation, leftover template syntax) is a hard failure so new
-//     call shapes must extend the extractor, not dodge it.
-//   - *.test.ts(x) fixtures are not runtime UI actions and are skipped.
-//
-// The full inventory can be printed with:
-//
-//	UI_ACTIONS_INVENTORY_GENERATE=1 go test ./services/admin/handlers/ -run TestUIActionsInventoryGenerate
-//
-// which is the mechanical source of the packet inventory artifact
-// (artifacts/internal-delivery-program/N07-P07/).
+// Compare dashboard requests with the documented admin API. Route inventory
+// alone cannot catch a client calling a nonexistent path.
 
 import (
 	"fmt"

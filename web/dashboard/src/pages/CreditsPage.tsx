@@ -28,18 +28,7 @@ export function CreditsPage() {
   const [ledgerNotDeployed, setLedgerNotDeployed] = useState(false)
   const [ledgerError, setLedgerError] = useState('')
 
-  // UX-03: auto-load — the org input commits after a 300ms debounce (Enter
-  // still loads immediately); no Load button, Retry stays on the error notice.
-  // Stale-fetch safety (U07): a newer org's load aborts the previous
-  // in-flight one, so a slow response for org A cannot clobber org B.
-  //
-  // UI-01 (audit addendum): the displayed balance/transactions belong to
-  // exactly one applied org. Every load carries a generation; only the
-  // newest generation may write state (an aborted org-A load can neither
-  // settle its loading flag nor surface A's rows after org B took over),
-  // and switching or clearing the org drops the previous org's data BEFORE
-  // the new fetch — A's wallet must not survive a delayed, failed, or empty
-  // load of org B. A same-org reload keeps the old data labeled by its load.
+  // An aborted read can still settle. Only the latest generation may update the displayed account.
   const loadAbort = useRef<AbortController | null>(null)
   const loadGen = useRef(0)
   const dataOrg = useRef('') // org the displayed balance/txns belong to ('' = none)
@@ -130,9 +119,8 @@ export function CreditsPage() {
         purpose={t('credits.purpose')}
       />
 
-      {/* Org scope — UI-VF-1: OrgSelect picker instead of a hand-copied UUID;
-          autoSelect pre-commits the last-used or first org so the balance
-          loads on arrival. The debounced effect still drives the fetches. */}
+      {/* Preselecting an organization starts the initial
+          balance read through the debounced effect. */}
       <div className="flex flex-wrap gap-3 items-end">
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-[color:var(--astra-text-muted)]">{t('credits.orgId')}</span>
@@ -218,7 +206,7 @@ export function CreditsPage() {
   )
 }
 
-// AUX-03: the transaction history runs on DataTable v2 (client mode) —
+// The transaction history runs on DataTable v2 (client mode) —
 // time sorts chronologically, amounts by cent value; newest first by default.
 function CreditTransactions({ txns, currency, timezone }: { txns: CreditTransaction[]; currency: string; timezone: string | undefined }) {
   const { t } = useTranslation()

@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/retry"
 )
 
-// N09-P02-T08 recovery corpus, aspect pkg/retry: interruption, retry and
+// Recovery corpus, aspect pkg/retry: interruption, retry and
 // resume of a bounded-retry operation, and result recovery without
 // duplicates or losses. Where T07 pinned the loop's decision boundaries,
 // this corpus pins what an interrupted caller and a resuming caller

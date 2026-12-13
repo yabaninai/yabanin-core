@@ -1,12 +1,6 @@
 package config_test
 
-// N12-P01-T02 pairing pin: the gateway's history-admission probe depth
-// default must equal the loggerd consumer's durable-buffer bound, so both
-// sides declare stream saturation at the same depth without extra
-// coordination (the probe's XLen check is the second line of defense behind
-// loggerd's admission signal). Lives in an external test package because
-// services/loggerd/consumer imports pkg/config — an internal test file
-// would form an import cycle.
+// Both ends of the admission signal must agree on the durable buffer limit.
 
 import (
 	"testing"

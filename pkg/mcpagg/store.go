@@ -57,7 +57,7 @@ func ValidateCredentialMode(mode string) error {
 	return fmt.Errorf("mcpagg: credential_mode must be one of %s", strings.Join(CredentialModes, ", "))
 }
 
-// Server is a row of the mcp_servers registry (MCP-02, migration 0004).
+// Server is a row of the mcp_servers registry (migration 0004).
 // AllowedTools is the per-server tool allow-list; an empty slice means all
 // tools on the server are callable. CredentialMode selects the credential
 // layer (migration 0016, I54); ConfigVersion versions the connection
@@ -355,7 +355,7 @@ func (s *Store) Delete(ctx context.Context, orgID, name string) error {
 	return nil
 }
 
-// Grant is a row of the mcp_server_grants table (MCP-03, migration 0006;
+// Grant is a row of the mcp_server_grants table (migration 0006;
 // action dimension added by migration 0020). It authorizes one agent (a yag_
 // principal, G1) to use one server, with its own tool allow-list and action
 // vocabulary. AllowedTools nil/empty means "every tool the SERVER allows" —
@@ -390,7 +390,7 @@ type GrantCreateParams struct {
 }
 
 // ChainAllowance is the effective tool ceiling across an agent's whole
-// delegation chain (AUTH-02), keyed by server name. See the Allows method
+// delegation chain, keyed by server name. See the Allows method
 // for the per-entry semantics.
 type ChainAllowance map[string][]string
 
@@ -503,7 +503,7 @@ func (a ChainAllowance) Allows(server, tool string) bool {
 	return slices.Contains(tools, tool)
 }
 
-// delegationChainDepth caps the recursive walk. Delegation (ADL-03) only
+// delegationChainDepth caps the recursive walk. Delegation only
 // allows root→child, so real chains have length ≤ 2; the bound is purely a
 // defense-in-depth guard against malformed parent links (a walk that never
 // reaches a root is a broken chain and denies everything below).
@@ -552,7 +552,7 @@ type chainGrantJSON struct {
 }
 
 // DelegationChainAllowance computes the tool ceiling of the agent's whole
-// delegation chain (AUTH-02). The agent key itself must exist in the org
+// delegation chain. The agent key itself must exist in the org
 // and be active (ErrNotFound otherwise). Every chain member must hold an
 // enabled grant on a server for the server to appear in the result; its
 // tools are the intersection of all members' restricting grants (nil when

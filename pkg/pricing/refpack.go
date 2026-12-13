@@ -12,10 +12,7 @@ import (
 	"strings"
 )
 
-// CORE-REF-03: reference pack envelope, deterministic encoder, verifier,
-// chain check and review diff (plans/enterprise-beta-next-5000h/
-// REFERENCE-MATERIALS-AUDIT.md, card CORE-REF-03; contract
-// artifacts/internal-delivery-program/PREP/COREREF-03/prep-20261101.md §2–§4).
+// The pack binds its canonical bytes to the previous release digest.
 //
 // The pin is committed bytes (pkg/pricing/snapshots/reference-pack-v1.json);
 // the digest is the pin, the Supersedes chain is the history. Loaders
@@ -102,7 +99,7 @@ func BuildRefPack(catalogJSON []byte, notices []string) (*RefPack, error) {
 // (sorted, deduplicated) into the emitted bytes — the sealed envelope is
 // exactly the normalized open form with the digest filled in, so
 // MarshalRefPack output round-trips through LoadRefPack for any caller
-// input, and notice order cannot leak into the envelope bytes (AUD-PRICE-02).
+// input, and notice order cannot leak into the envelope bytes.
 // On success the input pack's PackSHA256 field is set to the computed
 // digest; the returned bytes always carry it.
 func MarshalRefPack(p *RefPack) ([]byte, error) {

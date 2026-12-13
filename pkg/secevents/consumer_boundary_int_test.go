@@ -1,31 +1,5 @@
-// Consumer boundary battery (E01-P05 card W02-C02, dispatch of 2026-11-07,
-// mandate A: consumer/verification only — this file is the card's single
-// deliverable; the RLS boundary itself, migration 0026 and the production
-// reader are E06-P01 W01-C01's single-owned territory, used here read-only).
-//
-// The store now has two production access paths through one boundary:
-//
-//   - the WRITE path (pkg/secevents: Ingester → DurableSink.RecordContext,
-//     writer GUC pin W04 §5.2), and
-//   - the READ path (pkg/inbox.Reader, reader GUC pin + org predicate,
-//     the E06-P01 first production reader).
-//
-// This battery verifies the boundary from the CONSUMER side of pkg/secevents:
-// the full write path stays green under the real migrated posture (app role,
-// NOBYPASSRLS, migration 0026 applied by the stand bootstrap), the inbox
-// reader is a correct second access path over the same pool, the empty-org
-// refusal is explicit and precedes any database work, the org comes from the
-// context (never a client parameter), the WHERE org_id predicate holds as
-// defense-in-depth on top of the policy, and both the reader and the writer
-// GUC pins are transaction-local under interleaved consumer traffic.
-//
-// Variants canon (stand coverage): allowed = own-org read/write through both
-// production paths; empty/unavailable = unknown org reads empty with a nil
-// error; rights/cross-org = foreign org is invisible down to the exact
-// primary key; replay/delay = redelivery after a restart-shaped fresh
-// ingester converges to exactly one durable row; rollback = N/A — this card
-// owns no DDL, so there is no boundary migration of ours to roll back (the
-// 0026 posture belongs to its single owner and is verified in place).
+// Exercise the production readers under the database policies. A privileged
+// fixture connection can bypass row isolation.
 package secevents_test
 
 import (
@@ -88,13 +62,7 @@ func cbFixture(t *testing.T) (su, app *pgxpool.Pool, orgA, orgB string, idsA []s
 	return su, app, orgA, orgB, idsA, idB
 }
 
-// TestConsumerBoundary_WritePathRegressionUnderBoundary pins the card's
-// primary regression: the pkg/secevents write path — direct RecordContext
-// AND the full Ingester → DurableSink front door — stays green when it runs
-// on the app-role pool under the real 0026 posture. The writer GUC pin must
-// admit the org-scoped insert, and a redelivery after a restart-shaped fresh
-// ingester must converge to exactly one durable row (exactly-once), reported
-// as DurableAlreadyPresent by the sink.
+// Check both RecordContext and the ingester path with the database boundary enforced.
 func TestConsumerBoundary_WritePathRegressionUnderBoundary(t *testing.T) {
 	su, app, orgA, _, _, _ := cbFixture(t)
 	ctx := context.Background()

@@ -1,28 +1,5 @@
 package cli
 
-// N06-P07-T03 wiring follow-up: pins the judge-hop wiring seam end to end.
-//
-//  1. buildPolicyRuntime — the production wiring site — installs the
-//     budgeted judge client (not the packaged llmjudge.UpstreamJudgeClient)
-//     bound to the gateway's own collaborators and the shared loop budget.
-//     This is a behavioral pin of the real production function; it needs no
-//     database because pgxpool connects lazily and NewPolicyRuntime performs
-//     no store reads at construction.
-//  2. The request path stamps the auth-resolved team onto the payload meta
-//     (policyMetaWithTeam) and the budgeted client consumes it both ways:
-//     the hop requests the §4.3 team scope (budget.Request.TeamID) and the
-//     settle event carries the canonical team_id. The carrier between the
-//     two ends is llmjudge's judgeMeta copy of the parent meta labels —
-//     since the T03 §8 fix (w17-01) judgeMeta copies the parent labels into
-//     the hop meta, so a stamped parent meta delivers the team to the hop
-//     through a real policy evaluation (pinned in
-//     TestJudgeWiring_JudgeHopMetaSynthesis).
-//
-// The live stream stage stamps through the same policyMetaWithTeam path
-// (stream.go builds its identity via streamIdentityRequest — the extracted
-// stream identities on a header shim), pinned in
-// TestJudgeWiring_StreamStageStampsTeam.
-
 import (
 	"context"
 	"net/http"

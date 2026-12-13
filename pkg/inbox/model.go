@@ -1,4 +1,4 @@
-// Incident model for the unified security inbox (E06-P01 W01-C02).
+// Incident model for the unified security inbox.
 //
 // An Incident is DERIVED state: it folds security events (the durable source
 // of truth in secevents_documents, read through the org-bound Reader) into

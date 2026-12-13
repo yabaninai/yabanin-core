@@ -155,8 +155,6 @@ func rt05Warm(t *testing.T, gw *gateway, c *rt05Cache, model, body string) {
 		[]byte(body), json.RawMessage(rt05CachedDoc), 1, 1))
 }
 
-// --- Allowed hit: served without a provider call, honest model used -----------
-
 func TestRT05_Chat_WarmHit_Allowed_JSON_NoProviderCall_ModelUsedCorrect(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw, c := rt05Gateway(t, u)
@@ -182,8 +180,8 @@ func TestRT05_Chat_WarmHit_Allowed_JSON_NoProviderCall_ModelUsedCorrect(t *testi
 func TestRT05_Chat_WarmHit_Allowed_SSEReplay_NoProviderCall(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw, c := rt05Gateway(t, u)
-	// Stream lookups are gated by the W-STCACHE kill-switch; this test
-	// exercises the cached-stream replay path, so enable it explicitly.
+	// Stream lookups are gated by the kill-switch; this test exercises the
+	// cached-stream replay path, so enable it explicitly.
 	gw.cfg.CacheStreamEnabled = true
 	rt05Warm(t, gw, c, "m", `{"model":"m","stream":true,"messages":[{"role":"user","content":"rt05-sse"}]}`)
 
@@ -195,8 +193,6 @@ func TestRT05_Chat_WarmHit_Allowed_SSEReplay_NoProviderCall(t *testing.T) {
 	assert.True(t, strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n"))
 	assert.Equal(t, 0, u.totalCalls())
 }
-
-// --- Warm cache → deny / policy outage: terminal, never a refetch -------------
 
 func TestRT05_Chat_WarmHit_DeniedRoutedTarget_Terminal403(t *testing.T) {
 	u := newRT02Upstream(t)
@@ -231,8 +227,6 @@ func TestRT05_Chat_WarmHit_PolicyStoreError_Terminal503(t *testing.T) {
 	assert.Equal(t, 0, u.totalCalls(),
 		"a policy error on hit must be the 503 contract, not a quiet miss that refetches")
 }
-
-// --- Changed route / residency / alias: the old entry is a miss ---------------
 
 func TestRT05_Chat_ChangedRuleRoute_OldEntryIsMiss(t *testing.T) {
 	u := newRT02Upstream(t)
@@ -306,8 +300,6 @@ func TestRT05_Chat_AliasRetarget_OldEntryNotServedUnderNewTarget(t *testing.T) {
 		"the old target's entry must not be served under the new alias target")
 }
 
-// --- Foreign org / legacy provenance → miss -----------------------------------
-
 func TestRT05_Chat_ForeignOrgEntry_IsMiss(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw, c := rt05Gateway(t, u)
@@ -350,8 +342,6 @@ func TestRT05_Chat_LegacyEntryWithoutProvenance_MissAndSafeRefill(t *testing.T) 
 	assert.Equal(t, "EXACT", rec2.Header().Get("X-Cache"), "the refilled entry is served")
 	assert.Equal(t, 1, u.totalCalls(), "the refilled hit must not call the provider again")
 }
-
-// --- Fallback attribution: stored and served under the ACTUAL model -----------
 
 func TestRT05_Chat_FallbackResponse_StoredAndServedUnderActualModel(t *testing.T) {
 	primary, healthy := rt03Pair(t)
@@ -396,9 +386,7 @@ func TestRT05_Chat_FallbackResponse_StoredAndServedUnderActualModel(t *testing.T
 }
 
 func TestRT05_Stream_FallbackResponse_StoredUnderActualModel(t *testing.T) {
-	// stream.go wrote the captured SSE response under the PRIMARY model —
-	// the exact attribution defect this card closes. The write must carry
-	// the winning hop's identity.
+	// Cache under the model that actually served the stream, including fallback.
 	primary := newRT03Upstream(t, func(rt03Call) rt03Response { return rt03Down() })
 	healthy := newRT03Upstream(t, func(rt03Call) rt03Response {
 		return rt03Response{ContentType: "text/event-stream", Body: "data: {\"id\":\"fb\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-from-f1\"}}]}\n\ndata: [DONE]\n\n"}
@@ -432,8 +420,6 @@ func TestRT05_Stream_FallbackResponse_StoredUnderActualModel(t *testing.T) {
 	assert.Equal(t, "org-a", wri.OrgID)
 }
 
-// --- no-store and generation parameters ---------------------------------------
-
 func TestRT05_Chat_NoStore_NeverServedFromCache(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw, c := rt05Gateway(t, u)
@@ -449,17 +435,12 @@ func TestRT05_Chat_NoStore_NeverServedFromCache(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "from-cache")
 }
 
-// --- deny-policy tool_calls must not land in the cache ------------------------
-
 // rt05ToolCallsDoc is an upstream completion declaring two tool calls: shell
 // (denied by the org policy in the test below) and calculator (allowed).
 const rt05ToolCallsDoc = `{"id":"tc1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"calculator","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
 func TestRT05_Chat_DeniedToolCalls_NeverWrittenToCache(t *testing.T) {
-	// RT-05 review finding: the cache write ran BEFORE the tool-calls policy
-	// gate, so a response whose tool_calls the org policy denies was cached
-	// raw — and the warm-hit path (serveChatCache) writes hit.Data to the
-	// client verbatim, without re-gating.
+	// Cache only after tool filtering so a hit cannot expose denied calls.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(rt05ToolCallsDoc))

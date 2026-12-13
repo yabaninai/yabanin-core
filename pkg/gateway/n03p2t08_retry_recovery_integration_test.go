@@ -2,50 +2,6 @@
 
 package cli
 
-// N03-P02-T08 acceptance: interruption/retry/resume recovery without
-// duplicates or losses, on the real plumbing (migrated Postgres + Redis
-// containers, real adminstore + PolicyRuntime + production auth, real cache
-// service wired for production parity, real async pgvector writer). The
-// corpus is deliberately DISTINCT from the T07 boundary corpus (which pins
-// static regime boundaries): here every scenario interrupts a live request —
-// an upstream failure mid-request, torn cache bytes, a control-plane tighten
-// landing between retry attempts, and an enforcement-off window spanning a
-// retry.
-//
-// Axes:
-//   A — retry after an interrupted upstream call: the resumed request
-//       produces exactly one policy decision (over the winning body only)
-//       and exactly one cache write; the replay is an exact hit.
-//   B — torn/half-written cache entries (the interruption-between-write-
-//       and-recheck shape): envelope-level corruption and a broken document
-//       inside an intact envelope degrade to misses, the refetch rewrites
-//       the good value over the same key (self-healing), and no duplicate
-//       artifacts accumulate (pg upsert, single redis key).
-//   C — a policy tighten landing between retry attempts: the in-flight
-//       request does not bypass through warm cache; the value it rewrites
-//       under the stale in-flight snapshot never serves after the tighten;
-//       the next request is denied live.
-//   D — enforcement off (nil runtime, the production off-shape) during a
-//       retry: no cache reads and no writes, proven by the
-//       cache_enforcement_off_skipped_total counter (exactly +2: one skipped
-//       lookup, one skipped admission; the retry itself is transport-level
-//       and adds no cache operations) and flat writer stats.
-//
-// Mock seams (explicit): only the upstream model provider (a scripted
-// status/body stand) — provider behavior was never the system under test.
-// Redis/Postgres are real containers; policy mutations go through the real
-// adminstore and the real Redis version bumper. The tighten inside the
-// upstream handler is ordered deterministically by a handshake channel, so
-// the bump provably lands between attempt 1 and the retry.
-//
-// Out-of-scope observation (pinned, not a defect to fix here): the in-flight
-// request's post-upstream re-governance uses the request-scoped pre-upstream
-// regime snapshot (withRequestPolicyEntryOutcome), so a tighten landing
-// mid-retry lets THAT one response serve under the stale snapshot — a
-// bounded one-request window by design (T01 boundary). Axis C proves both
-// halves of the contract around it: no warm-cache bypass for the in-flight
-// request, live denial for the next one, and no bypass-shaped entry stored.
-
 import (
 	"context"
 	"encoding/json"
@@ -334,8 +290,6 @@ type n03p2t08Envelope struct {
 	Data  json.RawMessage `json:"data"`
 }
 
-// --- axis A: retry after an interrupted upstream call -------------------------
-
 // TestN03P2T08_Retry503_SingleDecision_SingleWrite_ExactReplay proves the
 // no-duplicates/no-losses contract across a retry: the interrupted attempt
 // (503) is retried, the winning body is governed exactly once (one allow
@@ -382,8 +336,6 @@ func TestN03P2T08_Retry503_SingleDecision_SingleWrite_ExactReplay(t *testing.T) 
 	_, _, w2 := env.cacheSvc.WriterStats()
 	assert.Equal(t, w1, w2, "the replay writes nothing")
 }
-
-// --- axis B: torn cache entries self-heal without duplicates ------------------
 
 // TestN03P2T08_TornCacheEntry_SelfHeals_NoDuplicates walks the three
 // half-written-entry shapes an interrupted write can leave behind: a broken
@@ -475,20 +427,7 @@ func TestN03P2T08_TornCacheEntry_SelfHeals_NoDuplicates(t *testing.T) {
 	assert.Contains(t, string(data), n03p2t08Answer)
 }
 
-// --- axis C: tighten landing between retry attempts ---------------------------
-
-// TestN03P2T08_TightenMidRetry_NoWarmBypass_NoBypassWrite lands a REAL
-// control-plane tighten (attach + enable + version bump) synchronously
-// between attempt 1 (503) and the retry of an in-flight request. The
-// in-flight prompt is unique to the request, so its lookup deterministically
-// misses and the handshake fires on its first upstream call; the tighten
-// provably lands between the upstream attempts, not around the cache
-// lookup. Contract: the in-flight request completes under its request-
-// scoped pre-upstream snapshot (the bounded one-request window pinned by
-// the T01 boundary), the value it rewrites is sealed under that stale
-// snapshot and never serves after the tighten, the previously-warm prompt
-// stops serving too, and the next request for either prompt is denied LIVE
-// with the terminal content_policy_violation envelope.
+// Change the policy synchronously between the first 503 and the retry.
 func TestN03P2T08_TightenMidRetry_NoWarmBypass_NoBypassWrite(t *testing.T) {
 	marker := "n03t08-midretry-secret-3131"
 	env := n03p2t08ITSetup(t,
@@ -593,16 +532,6 @@ func TestN03P2T08_TightenMidRetry_NoWarmBypass_NoBypassWrite(t *testing.T) {
 	assert.Equal(t, 1, retryEvents, "exactly one request retried")
 }
 
-// --- axis D: enforcement off spanning a retry ---------------------------------
-
-// TestN03P2T08_EnforcementOffDuringRetry_NoCacheOps runs a 503→200 retry
-// while enforcement is off (the nil runtime an off-mode deployment boots
-// with). Contract: no cache reads and no writes during the retry — proven
-// by the cache_enforcement_off_skipped_total counter moving by EXACTLY +2
-// (one skipped lookup, one skipped admission; the retry itself is
-// transport-level and adds no cache operations) and flat writer stats — and
-// no stale or partial artifact survives the window: after defense is
-// restored the same prompt refetches, caches once, and replays exact.
 func TestN03P2T08_EnforcementOffDuringRetry_NoCacheOps(t *testing.T) {
 	env := n03p2t08ITSetup(t,
 		n03p2t08Step{status: http.StatusServiceUnavailable},

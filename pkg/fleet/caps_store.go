@@ -1,26 +1,6 @@
-// Fleet caps store (E03-P01, batch B, card W03-C03): the persistent home
-// of the installation registry behind migration 0024_fleet_registry.
-//
-// The store owns every fleet_installations statement and follows the E06
-// inbox store law (pkg/inbox/store.go) applied to this table:
-//
-//   - writes: Begin → bypass check → (pin only when the session is
-//     RLS-bound) → statement → Commit, so superuser/rolbypassrls stands
-//     keep pristine GUC-less connections;
-//   - reads: Begin → pin → select → Commit, with the explicit org_id
-//     predicate kept as defense-in-depth (RLS is the boundary, the WHERE
-//     is the second lock);
-//   - the store never operates without a concrete org: an empty scope is
-//     refused BEFORE any statement, never "all rows" (the reader law);
-//   - timestamps are caller-injected (package determinism law): no now()
-//     in any statement — the clock arrives as a parameter.
-//
-// Lifecycle law at the persistence layer: the store never transitions
-// states (that is ValidateTransition's law, identity.go — revocation,
-// enrollment and health own their transitions); UpsertCaps only writes
-// the caps document of an existing installation or creates a row in the
-// enrolled state, and a REVOKED row is terminal — a caps refresh on it is
-// refused with ErrRevoked, never a silent overwrite.
+// Require an explicit organization even when RLS applies. Pin reads to that
+// organization and pin writes unless the connection bypasses RLS. Callers supply
+// the clock and own state transitions. Refreshing caps cannot revive a revoked row.
 package fleet
 
 import (

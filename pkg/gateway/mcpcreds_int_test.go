@@ -1,18 +1,5 @@
 package cli
 
-// real AES-GCM encryptor + the MC-2 source): scoped retrieval (user →
-// server, foreign org miss), rotation (headers re-submit, oauth token
-// rotation), scheduled revocation (expires_at miss — lazy expiry acts as
-// revocation, the probe cache never resurrects it), explicit revoke (source
-// delete → version bump + audit row → immediate miss), and non-visibility
-// (masked reads, audit details carry last4 only).
-//
-// Cache polarity under test follows the orgCredsProbe policy (upstream.go):
-// a cached negative load-sheds within the TTL (a newly added credential
-// stays invisible at most mcpCredsProbeTTL), while every positive decision
-// re-resolves the store per request — so rotation and revocation are visible
-// immediately and a revoked token is never served from cache.
-
 import (
 	"context"
 	"encoding/json"

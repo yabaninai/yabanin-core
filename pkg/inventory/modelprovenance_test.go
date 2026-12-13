@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W03-C02 tests: provenance fixing, discrepancy surfacing, the
+// tests: provenance fixing, discrepancy surfacing, the
 // org-scoped model import runner (stability of re-imports, empty-org
 // refusal, per-org materialization) and the bundled pricing pack loader.
 

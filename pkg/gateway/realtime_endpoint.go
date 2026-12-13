@@ -358,9 +358,8 @@ func (gw *gateway) finishRealtimeSession(s realtimeSettle, hold *realtimeTermina
 	}, nil)
 	if ferr != nil {
 		if !hold.armed {
-			// Defensive only: an unarmed stream never dispatches under
-			// Preview2 (the durable start fails closed), and nothing was
-			// withheld — never append a terminal after a live stream.
+			// An unarmed stream should fail before dispatch. If it did stream, no
+			// terminal event was withheld, so appending one could duplicate it.
 			s.l.Error("terminal facts commit failed on unarmed stream", "error", ferr)
 			return
 		}
@@ -422,11 +421,10 @@ func (gw *gateway) realtimeRelay(rctx context.Context, w http.ResponseWriter, fl
 	var relayed int64
 	buf := make([]byte, 32*1024)
 	sink := newRealtimeRelaySink(w, flusher)
-	// Central binding (Preview2 durable accounting, chat [DONE] hold canon):
-	// an admitted invocation holds the session's last successful terminal —
-	// response.done with response.status completed — until the caller's
-	// terminal facts commit succeeds. Unarmed streams (no admission) pass
-	// straight through.
+	// Central binding (durable accounting, chat [DONE] hold canon): an admitted
+	// invocation holds the session's last successful terminal — response.done
+	// with response.status completed — until the caller's terminal facts commit
+	// succeeds. Unarmed streams (no admission) pass straight through.
 	sink.hold.armed = gw.realtimeHoldArmed(rctx)
 	for {
 		n, rerr := reader.Read(buf)

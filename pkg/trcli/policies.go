@@ -21,7 +21,7 @@ package trcli
 // DRY-RUN BY DEFAULT: without --apply nothing is written — the command only
 // prints the plan (add/update/activate/enable/disable/attachments/delete).
 //
-// bumps the OP-8 version key `policystore:ver:<orgID>` (the
+// bumps the version key `policystore:ver:<orgID>` (the
 // adminstore.PolicyVersionKeyPrefix contract — decimal UnixNano, 7-day TTL)
 // for every org it converged, so a running gateway reloads its compiled
 // pipelines immediately instead of waiting out its probe TTL. The bump rides
@@ -545,7 +545,7 @@ func runPoliciesReconcileCmd(cmd *cobra.Command, _ []string) error {
 		opts.GitSHA = sha
 	}
 
-	// (policystore:ver:<orgID>, the OP-0b contract). The client connects
+	// (policystore:ver:<orgID>, the contract). The client connects
 	// lazily; an unreachable Redis surfaces as a per-org bump warning, not a
 	// reconcile failure. Dry-runs never construct it — they touch nothing.
 	if opts.Apply {
@@ -631,7 +631,7 @@ func runPoliciesReconcile(ctx context.Context, store policiesReconcileStore, opt
 				op.applyErr = applyErr
 			} else if opts.VersionBumper != nil && orgPlansMutations(plans) > 0 {
 				// request — the bump drops its compiled-pipeline caches now.
-				// Value/TTL per the OP-0b contract (UnixNano, 7d) live inside
+				// Value/TTL per the contract (UnixNano, 7d) live inside
 				// NewPolicyVersionCache; the bump is bounded separately so a
 				// hung Redis cannot hold the reconcile, and it never fails
 				// the run (the TTL fallback bounds gateway staleness).

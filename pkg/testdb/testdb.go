@@ -182,7 +182,7 @@ func coreTablesPresentQ(ctx context.Context, q postmasterQuerier) bool {
 }
 
 // Shared per-binary Postgres stand state. pgInitErr is sticky only for a
-// failed boot or a failed bounded recreate (FIX-12); a stand that dies after
+// failed boot or a failed bounded recreate; a stand that dies after
 // a successful boot is detected per use and recreated once instead of
 // poisoning every later caller through the sync.Once cache.
 var (
@@ -256,7 +256,7 @@ func listenerDown(err error) bool {
 }
 
 // pgLiveness confirms the shared stand still answers before it is handed to
-// another test (FIX-12): the audited failure mode had one transient Docker VM
+// another test: the audited failure mode had one transient Docker VM
 // kill leave the sync.Once cache serving a dead DSN for the rest of the test
 // binary. Bounded: ping, retry with backoff. Returns nil when the stand is
 // usable; a non-nil result is the confirmed listener-down evidence for the
@@ -611,7 +611,7 @@ type redisStand struct {
 }
 
 // redisLiveness confirms the shared Redis stand still answers before it is
-// handed to another test (FIX-12): the audited poisoning scenario applied to
+// handed to another test: the audited poisoning scenario applied to
 // this stand verbatim — one transient Docker VM kill left the sync.Once cache
 // serving a dead client for the rest of the test binary. Bounded: ping,
 // retry with backoff, only dial-class failures justify a recreate (the same

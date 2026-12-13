@@ -43,7 +43,7 @@ type ReconcileConfig struct {
 	// ReleasedRetention bounds how long a 'released' allowance row stays
 	// visible for forensics and late-settle lookups before the §7.1.5
 	// retention deletes it. Default 90d — the same horizon as the settled
-	// settlement_jobs retention (AF-16): the exactly-once authority for
+	// settlement_jobs retention: the exactly-once authority for
 	// money is the settlement job identity, not the allowance row, and job
 	// lifetimes are bounded by the retry budget (~hours), so 90d exceeds
 	// every settle horizon by orders of magnitude.

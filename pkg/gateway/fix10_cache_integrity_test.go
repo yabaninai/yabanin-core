@@ -1,25 +1,7 @@
 package cli
 
-// FIX-10 (N03-P02-T09/T10) — cache completion integrity.
-//
-// Two defects proven red on the pre-fix source:
-//
-//  1. The write gate (shouldCache, used by the only cache-write site in
-//     chat.go) admits undecodable/truncated bytes and semantically empty
-//     completion documents (`{}`, `{"choices":[]}`) — json.Unmarshal
-//     failures fell through to `return true`.
-//  2. The read path already degrades non-decodable hits to a miss
-//     (N03-P02-T08) and the streaming replay rejects empty choices, but the
-//     nonstream probe decoded `{}`/`{"choices":[]}` successfully and SERVED
-//     the empty document with X-Cache attribution — a semantically empty hit
-//     was served instead of missed, and stream/nonstream disagreed.
-//
-// Green contract after the fix: undecodable and semantically empty bodies
-// are never written; a semantically empty hit degrades to a miss on both
-// client shapes; a valid completion (including tool-call responses) stays
-// cacheable and a valid hit stays served; enforcement still precedes the
-// integrity probe, so a denied corrupt entry never triggers an upstream
-// refetch.
+// Reject malformed or empty completions on write. A corrupt hit may trigger
+// a refetch only after the request passes policy checks.
 
 import (
 	"net/http"
@@ -69,8 +51,6 @@ func (u *fix10Upstream) totalCalls() int {
 	return u.calls
 }
 
-// --- Write gate: shouldCache (the sole gate before gw.cache.Write) -----------
-
 func TestFix10ShouldCache_RejectsUndecodableBytes(t *testing.T) {
 	cases := []struct {
 		name string
@@ -118,8 +98,6 @@ func TestFix10ShouldCache_KeepsValidCompletionsCacheable(t *testing.T) {
 		"error envelopes stay rejected")
 }
 
-// --- Write gate end-to-end: the upstream body must not land in the cache -----
-
 func TestFix10WriteGate_UndecodableAndEmptyUpstreamBodiesNotCached(t *testing.T) {
 	cases := []struct {
 		name string
@@ -147,8 +125,6 @@ func TestFix10WriteGate_UndecodableAndEmptyUpstreamBodiesNotCached(t *testing.T)
 		})
 	}
 }
-
-// --- Read path: semantically empty / undecodable hits degrade to a miss ------
 
 func TestFix10ReadProbe_SemanticallyEmptyHitDegradesToMiss_JSON(t *testing.T) {
 	cases := []struct {
@@ -193,7 +169,7 @@ func TestFix10ReadProbe_SemanticallyEmptyHitDegradesToMiss_StreamParity(t *testi
 
 func TestFix10ReadProbe_UndecodableHitStillDegradesToMiss(t *testing.T) {
 	// Pins the existing N03-P02-T08 behavior: torn bytes never serve. The
-	// FIX-10 write-gate tightening must not regress this read-side guard.
+	// write-gate tightening must not regress this read-side guard.
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, nil)
 	gw.cache = &rt02Cache{hit: &cache.CacheHit{Data: []byte(fix10TruncatedDoc), SourceType: "exact", Similarity: 1.0}}
@@ -240,8 +216,6 @@ func TestFix10ReadProbe_DeniedCorruptHitStaysDeniedWithoutRefetch(t *testing.T) 
 	}
 }
 
-// --- Valid hits keep serving (acceptance 1, end-to-end) ----------------------
-
 func TestFix10ReadProbe_ValidHitStillServed_JSONAndReplay(t *testing.T) {
 	validDoc := `{"id":"cached","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"from-cache"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
@@ -273,8 +247,6 @@ func TestFix10ReadProbe_ValidHitStillServed_JSONAndReplay(t *testing.T) {
 		assert.True(t, strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n"))
 	})
 }
-
-// --- Counterfactual consistency ----------------------------------------------
 
 func TestFix10Counterfactual_SemanticallyEmptyDocumentNotPriced(t *testing.T) {
 	assert.InDelta(t, 0.0,

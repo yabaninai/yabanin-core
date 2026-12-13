@@ -114,8 +114,8 @@ func TestStreamRequestExportRejectsUnboundedResult(t *testing.T) {
 	}
 }
 
-// TestStreamRequestExportCapsEmittedRowsAtMaxRows is the FIX-05 regression
-// for the emitted cap (CA-05, second finding): a drifting page source that
+// TestStreamRequestExportCapsEmittedRowsAtMaxRows is the regression
+// for the emitted cap (second finding): a drifting page source that
 // grows mid-walk must never push the ACTUAL emitted count past maxRows. The
 // walk fails loudly with ErrRequestExportTooLarge once a (maxRows+1)-th
 // candidate row appears. (This is NOT an HTTP 1000-cap bypass proof: the
@@ -203,8 +203,8 @@ func runDriftedVisibleExport(t *testing.T, rows []RequestListRow) []string {
 	return visible
 }
 
-// TestStreamRequestExportNeverReemitsDriftedRows is the FIX-05 regression
-// for the OFFSET duplicate (CA-05): a page source whose first row is newly
+// TestStreamRequestExportNeverReemitsDriftedRows is the regression
+// for the OFFSET duplicate: a page source whose first row is newly
 // inserted between page fetches shifts every OFFSET window, so the previous
 // 200th row re-appears at the head of page 2. The walk must never emit a
 // request ID twice even then (the snapshot transaction keeps the real store

@@ -2,7 +2,7 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import exec from 'k6/execution';
 
-// N12-P04-T02 — soak/uptime steady profile: sustained open-arrival load at a
+// soak/uptime steady profile: sustained open-arrival load at a
 // fixed new-request rate (I48 proposal: 20 new req/s) for a REAL wall-clock
 // duration (1h acceptance / 8h soak; no time acceleration exists in k6 —
 // run-soak.sh additionally proves actual elapsed >= nominal in its report).

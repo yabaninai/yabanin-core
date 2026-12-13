@@ -12,7 +12,7 @@ import (
 // time (plan §2.2 п.2); the returned program must be deterministic,
 // side-effect free, safe for concurrent Evaluate calls and internally
 // sandboxed (bounded time and memory — the engine enforces no budget around
-// Evaluate beyond the caller's ctx; that is the OP-7 engine's job).
+// Evaluate beyond the caller's ctx; that is the engine's job).
 type ConditionCompiler func(source string) (ConditionProgram, error)
 
 // ConditionProgram is one compiled `when` condition.
@@ -33,7 +33,7 @@ type ConditionEnv struct {
 	Decision *DecisionEnvironment `json:"decision,omitempty"`
 }
 
-// ScriptRegistry maps condition engine names to compilers — the OP-7 seam.
+// ScriptRegistry maps condition engine names to compilers — the seam.
 // The core never interprets condition sources: a policy step with a `when`
 // value compiles only if an engine was registered here before compilation
 // (Engine.Scripts().Register, typically from pkg/pipeline/script

@@ -2,43 +2,8 @@
 
 package adminauth_test
 
-// N04-P01 T08 live-IdP lifecycle evidence: OIDC login interruption, retry
-// and resume against a REAL local Keycloak, with no duplicate provisioning
-// and no lost sessions or results.
-//
-// What this file pins (all through the real provider — real discovery, real
-// RS256 tokens, real forms, real HTTP round trips over a real adminstore):
-//
-//	interruption  an abandoned login (flow cookie + IdP session) cannot
-//	              hijack the retry: the stale state fails closed, the flow
-//	              cookie is one-time, and a fresh login recovers completely;
-//	replay        a REAL authorization code is single-use at the real token
-//	              endpoint: the replayed callback is refused and the session
-//	              minted by the first use is untouched;
-//	resume        a signed admin session survives a console restart (a second
-//	              console instance over the same durable store) — process
-//	              interruption loses neither the session nor the mapping;
-//	groups        the full mapping-recovery matrix for one user driven
-//	              through grant → idempotent retry → crash-orphan heal →
-//	              deny-wins revoke → no self-reprovisioning → admin
-//	              re-membership, with audit deltas asserted after every step;
-//	bindings      issuer and audience bindings fail closed against a REAL
-//	              correctly-signed token (wrong client_id / wrong realm);
-//	rotation      a PERSISTENT client recovers across a full key rotation
-//	              cycle (adopt → signer switch → retire) with console logins
-//	              never interrupted; the retired key stops trusting on the
-//	              same client after the next keyset refresh (the bounded
-//	              cache-retention window itself is documented, and the
-//	              fresh-client fail-closed behavior is pinned in
-//	              keycloak_live_boundary_test.go);
-//	portal        domain-mode portal provisioning is idempotent under retry
-//	              (one developer row, stable ID, no duplicates).
-//
-// File order: this file runs after keycloak_live_e2e_test.go (which leaves
-// the deny user IN the contractors group) and before
-// keycloak_live_rotation_test.go (whose phase 0 requires the pristine
-// single-key realm). Every realm key added here is deleted again by
-// t.Cleanup, and the deny user is left with the contractors group removed.
+// Retrying an interrupted Keycloak login must not provision the same identity
+// twice.
 
 import (
 	"context"
@@ -57,8 +22,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
-
-// ---- lifecycle helpers --------------------------------------------------------
 
 func kcLCQueryValue(t *testing.T, rawURL, key string) string {
 	t.Helper()
@@ -369,8 +332,6 @@ func TestKeycloakLiveLifecycle_InterruptRetryResume(t *testing.T) {
 	})
 }
 
-// ---- 2. group-mapping recovery matrix -----------------------------------------
-
 // The whole matrix runs against ONE user (the deny user) in strict order:
 // grant → idempotent retry → crash-orphan heal → deny-wins revoke → no
 // self-reprovisioning → admin re-membership. Every step asserts the durable
@@ -643,8 +604,6 @@ func TestKeycloakLiveLifecycle_RotationRecoveryOnPersistentClient(t *testing.T) 
 		t.Fatalf("login after rotation recovery: got %d, want 302 with a session; body %s", loginC.status, kcSnippet(loginC.body))
 	}
 }
-
-// ---- 5. portal provisioning idempotency ----------------------------------------
 
 // Domain-mode portal provisioning is the only path that CREATES accounts
 // from a login. Interruption/retry must not duplicate them: the first login

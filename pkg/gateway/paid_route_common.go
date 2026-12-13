@@ -188,9 +188,9 @@ func (gw *gateway) finishBufferedJSONRoute(f bufferedJSONFinish) {
 		},
 		info: admitted.Info,
 		resp: f.resp,
-		// NEXT-18c: settle the reservation and stamp tuples + termination
-		// (§5.3 Finalize). No resale on this pipeline; the wallet actual
-		// falls back to the base quote — the consumer's own rule.
+		// Settle the reservation and stamp tuples + termination (§5.3 Finalize). No
+		// resale on this pipeline; the wallet actual falls back to the base quote —
+		// the consumer's own rule.
 		termination: completionTermination(f.rctx),
 		eventNote:   true,
 	}, nil)

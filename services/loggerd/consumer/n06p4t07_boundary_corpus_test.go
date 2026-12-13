@@ -1,38 +1,7 @@
 package consumer
 
-// N06-P04 T07 — the boundary regression corpus of the settlement packet,
-// on the real stand (disposable PG+Redis, the same live acceptance
-// environment the T06 joint scenario uses). Every fact below is produced
-// by the real delivery transaction, the real settlement worker and the
-// real budget reconcile worker against the real tables; the mid-range
-// behavior of the same paths is already pinned by
-// n06p4t06_joint_live_test.go (T06), r041_settlement_cancel_live_test.go
-// (D1–D3) and the T04/T05 mock-seam tests — this file never repeats those
-// pins, it walks the EDGES:
-//
-//   - known-zero price: a valid "0.000000" quote is a proven zero, not an
-//     unknown — counting intents at 0, no wallet charge, no pending_price
-//     record, and NO uncharged_unknown counting (that metric is for
-//     unknown price; a known zero used to inflate it — N06-P04-T07
-//     defect, fixed in reportUnchargedUnknown);
-//   - sub-µUSD round-up: a positive quote below half a micro-USD settles
-//     as the 1 µUSD minimum (never an invisible zero);
-//   - prefix == bound: the settle consumes the whole stake; the reconcile
-//     release is a zero-remainder no-op, never a second return;
-//   - prefix > bound: the wallet ledger bills the FULL resale (real usage
-//     above the admission estimate is not clamped), the reserve release
-//     is clamped to min(actual, bound) — the ledger/reserve asymmetry;
-//   - §14 safety window: a lease lapsed 119 minutes past expiry releases
-//     NOTHING, 121 minutes releases everything (the 2h window edge);
-//   - pending_price 24h deadline: 23h stays visible, 24h+1min terminates
-//     to 'unknown'; an absorbed-unknown upstream failure rides the same
-//     lifecycle (pending row, never claimed, stake returned by reconcile);
-//   - org identity: settlement identities are org-scoped, but the wallet
-//     usage-ledger idempotency index is global on request_id — the same
-//     request id in a second org settles its own budget-area stake while
-//     its wallet resale parks as durable requires_attention debt
-//     (request_identity_conflict), and neither org's settle moves the
-//     other's money;
+// Inspect committed delivery state so a successful worker return cannot hide a
+// partial settlement.
 
 import (
 	"context"
@@ -48,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// n06p4t07CancelMsg clones the NEXT-18d completed-event fixture as a
+// n06p4t07CancelMsg clones the completed-event fixture as a
 // priced client cancel with explicit quote fields. Empty estimates are
 // deleted (the unknown shape); unknownPrice publishes the producer's
 // hidden-zero placeholder (estimated_cost_usd=0 + cost_status=

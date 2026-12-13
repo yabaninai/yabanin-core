@@ -32,7 +32,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// historySubsystem namespaces the N12-P02-T04 failure-recovery metrics.
+// historySubsystem namespaces the failure-recovery metrics.
 const historySubsystem = "history"
 
 var (

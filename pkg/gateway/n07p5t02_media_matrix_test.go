@@ -1,22 +1,5 @@
 package cli
 
-// N07-P05-T02: media-capability matrix wire behavior.
-//
-// Capability rejections (image parts / unmapped content-part types on
-// adapters without the mapping — bedrock, vertex) must surface as an
-// explicit 400 unsupported_feature answer carrying the adapter's exact
-// reason text — JSON on the chat path, a structured SSE error frame on the
-// stream path — never as the opaque upstream_outcome_unknown 502, and
-// never after any upstream byte was sent. The rejection is chain-terminal
-// (the fallback executor's 4xx/unknown policy), pinned here.
-//
-// The persistence pins (I26/I62) lock the media history boundary: generated
-// image bytes and transcription audio never enter analytics events, and
-// since N07-P05-T04 the I62 media rule is profile-independent — inline
-// base64/data-URL spans are stripped at the event boundary (media
-// references and TEXT/tool-call content kept under the legacy default;
-// metadata-only stripping of the remainder is the consumer's job).
-
 import (
 	"context"
 	"encoding/base64"
@@ -112,7 +95,7 @@ func t02ChatRequest(t *testing.T, gw *gateway, body string, stream bool) *httpte
 // T02 wire contract: an image part on a bedrock-bound model is an explicit
 // client format error (400 with the adapter's reason), raised before any
 // upstream byte — not an opaque 502. The stable unsupported_feature code
-// rides the envelope (N07-RECON restore of the N07-P05-T02 semantics; the
+// rides the envelope (N07-RECON restore of the semantics; the
 // capability_not_supported code stays reserved for the adapter's
 // streaming/tools refusals).
 func TestN07P5T02_ChatImagePartOnBedrock_Explicit400UnsupportedFeature(t *testing.T) {

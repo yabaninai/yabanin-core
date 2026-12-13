@@ -111,7 +111,7 @@ func (r *RedisPublisher) OriginalRetention() *OriginalRetentionResolver {
 	return r.retention
 }
 
-// RetentionPolicy exposes the effective producer-side policy (N02-P06 T04):
+// RetentionPolicy exposes the effective producer-side policy:
 // the installed resolver when one is wired, else the FREE-core boolean
 // default wrapping the wired toggle store (which fails closed when the
 // store is unwired). Nil-safe; never returns nil.
@@ -207,7 +207,7 @@ func (r *RedisPublisher) Publish(ctx context.Context, event *Event) error {
 		"routing_decision":        event.RoutingDecision,
 		"upstream_payload":        event.UpstreamPayload,
 		"upstream_response":       event.UpstreamResponse,
-		// FIX-20: processed, client-facing response envelope. PROCESSED
+		// processed, client-facing response envelope. PROCESSED
 		// content class — kept under retention OFF, dropped when strict.
 		"processed_response":                   event.ProcessedResponse,
 		"labels":                               labelsValue(event.Labels),
@@ -219,7 +219,7 @@ func (r *RedisPublisher) Publish(ctx context.Context, event *Event) error {
 		events.FieldAttestationHash:            event.AttestationHash,
 		events.FieldAttestationSignature:       event.AttestationSignature,
 		events.FieldAttestationKeyID:           event.AttestationKeyID,
-		// OP-8: policy-pipeline decision record (JSON array contract on
+		// policy-pipeline decision record (JSON array contract on
 		// the Event struct).
 		"policy": event.Policy,
 	}

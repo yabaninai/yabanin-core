@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W04-C01: the runtime observation plane.
+// The runtime observation plane.
 //
 // Gateway events (pkg/eventpublisher.Event — the stream W01 pinned as the
 // agent/model identity source) are folded into the registry as LOW
@@ -171,7 +171,7 @@ func (o *Observer) ObserveEvent(ctx context.Context, orgID string, ev *eventpubl
 	if ev == nil {
 		return &ObserveReport{}, nil
 	}
-	// P2 (review2 §3): the delivery mark is taken only AFTER a successful
+	// The delivery mark is taken only AFTER a successful
 	// write. Marking before the write dropped the event for this
 	// observer's whole lifetime whenever the write failed; now a failed
 	// fold leaves the request-id unmarked and a redelivery refolds it

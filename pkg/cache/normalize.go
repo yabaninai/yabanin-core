@@ -75,7 +75,7 @@ func NormalizeWithPolicy(body []byte, policy NormalizationPolicy) ([]byte, error
 
 // normalizeMessage applies per-message canonicalization based on the policy.
 func normalizeMessage(msg map[string]interface{}, policy NormalizationPolicy) {
-	// CACHE-02: PolicyStrict is documented as raw-JSON fidelity (sorted keys
+	// PolicyStrict is documented as raw-JSON fidelity (sorted keys
 	// only). String fields — content, name, role, and tool-call argument
 	// strings — are payload bytes, not tokens to clean: no TrimSpace, no
 	// arguments re-serialization. Whitespace-normalizing spelling belongs to
@@ -138,7 +138,7 @@ func stripPunctuation(s string) string {
 }
 
 // decodeNumberPreserving decodes a JSON object keeping every number literal
-// verbatim (CACHE-02). A plain Unmarshal round-trips numbers through float64,
+// verbatim. A plain Unmarshal round-trips numbers through float64,
 // which silently rewrote beyond-precision integers (2^53+1 became 2^53) and
 // re-spelled literals (1e3 became 1000): two distinguishable upstream requests
 // normalized onto one byte sequence and shared an exact-cache response. With

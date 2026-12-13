@@ -1,20 +1,7 @@
 package streaming
 
-// N03-P03-T02 adversarial corpus (packet facet 1: «Проверить PrefixGate и
-// window buffering»). The acceptance is executable: a set of adversarial
-// chunks must not reveal forbidden spans across the prefix→carry chain, and
-// the negative is codified as a test: the prefix stage makes no promise about
-// tokens it has not received yet — after a release the gate never re-checks,
-// and a post-issuance final deny can only flag (delivered bytes cannot be
-// recalled; the released-bytes boundary itself is card T04's scope).
-//
-// The chain mirrors the production wiring in pkg/gateway/stream_policy.go
-// (finishPrefix/emitFrame): the held prefix frames are re-emitted through the
-// FrameProcessor derived from the prefix mutation's replacement map, then the
-// stream turns to passthrough through the same processor. The gateway-level
-// glue (deriveReplacements, writer order, cache parity) keeps its own
-// regressions in pkg/gateway/stream_policy_test.go; this corpus exercises the
-// primitives those tests stand on.
+// Deliberately split forbidden content across chunks. No partial output may
+// expose it.
 
 import (
 	"bytes"
@@ -397,12 +384,7 @@ func TestAdversarial_PrefixDeny_SplitTriggerNeverReveals(t *testing.T) {
 	}
 }
 
-// TestAdversarial_PostRelease_NoFutureTokenPromise codifies the card's
-// negative: the prefix stage cannot promise checking future tokens before
-// they arrive. Once the gate has released, late deltas are neither retained
-// nor re-inspected (the decision stays fixed), and the only backstop for a
-// forbidden span issued afterwards is the final flag — the delivered bytes
-// are not rewritten and the effective action is flag, not deny.
+// A prefix check cannot inspect tokens that arrive after release.
 func TestAdversarial_PostRelease_NoFutureTokenPromise(t *testing.T) {
 	// Phase 1 — the gate releases a clean prefix and never looks again.
 	g := NewPrefixGate(PrefixConfig{Runner: advDenyRunner(t)})

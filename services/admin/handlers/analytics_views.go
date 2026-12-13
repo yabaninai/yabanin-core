@@ -71,7 +71,7 @@ func (h *AdminHandlers) CreateAnalyticsView() http.HandlerFunc {
 		if !h.requireViews(w, r) {
 			return
 		}
-		// AT-22: the created view's org comes from the request identity only —
+		// The created view's org comes from the request identity only —
 		// the ?org_id query (the target RequireOrgPermission membership-checks)
 		// or the out-of-band org header. The body never supplies the org: with
 		// an empty ?org_id the middleware validated membership against the
@@ -198,7 +198,7 @@ func (h *AdminHandlers) loadEditableView(w http.ResponseWriter, r *http.Request)
 	if isRoot(r) {
 		return view, true
 	}
-	// AT-22: a non-root caller only reaches views that belong to the org the
+	// A non-root caller only reaches views that belong to the org the
 	// request targets (query ?org_id or the org header — the same target
 	// RequireOrgPermission validated). Ownership alone does not cross the org
 	// boundary, and a foreign view is 404 so its existence stays hidden.
@@ -216,7 +216,7 @@ func (h *AdminHandlers) loadEditableView(w http.ResponseWriter, r *http.Request)
 	role, ok := h.callerRoleOnOrg(r, view.OrgID)
 	if !ok {
 		// No membership in the view's org: answer 404 like the private branch —
-		// a 403 would reveal that the shared view exists (AT-22).
+		// a 403 would reveal that the shared view exists.
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return adminstore.AnalyticsView{}, false
 	}

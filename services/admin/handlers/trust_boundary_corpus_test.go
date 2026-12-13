@@ -1,29 +1,7 @@
 package handlers
 
-//
-// N01-P01 T07 — boundary corpus for the admin control plane, three aspects,
-// all driven from the walked router declaration (the T06 matrix supplies the
-// per-route contract; this file attacks it):
-//
-//   (a) unknown route — an unknown path never elevates and leaks no oracle:
-//       for an unauthenticated caller the protected funnel answers 401 for
-//       known and unknown /api paths alike (the auth middleware runs before
-//       route resolution), an authenticated caller gets the JSON 404, and
-//       injected internal headers change nothing.
-//   (b) internal header injection — X-Yabanin-Org-Id, X-Org-Id, X-Agent-Id,
-//       X-Admin-Key and forwarding headers from the client never substitute
-//       for an identity or widen a scope: every gated route still rejects
-//       anonymous+forged with 401, a member of org A probing org B stays
-//       403/404 with a forged scope header, and a valid service key does not
-//       cross onto the session plane.
-//   (c) method/path confusion — trailing slash, case, double slash, dot
-//       segments and %2F never reach a handler (chi does not clean or
-//       redirect paths: every variant is a flat 404, even for root), and a
-//       wrong method never yields 2xx (the n01t78 wire corpus pattern
-//       re-applied at the auth layer; TestWireURLNormalizationCannotReclassifyCap
-//       is the gateway-side sibling).
-//
-// Probes reuse the fully-wired golden router so DB-gated groups are included.
+// An unknown path must never inherit access from a less restrictive neighboring
+// route.
 
 import (
 	"fmt"

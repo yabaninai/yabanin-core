@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// --- fake condition engine ------------------------------------------------
-
 // testEngine is a minimal condition engine for tests: source "true" and
 // "false" evaluate to their literal; anything else is a compile error.
 // Source "ERR" compiles but fails evaluation.
@@ -51,8 +49,6 @@ func (p *testProgram) Evaluate(_ context.Context, env ConditionEnv) (bool, error
 		return false, fmt.Errorf("eval failed")
 	}
 }
-
-// --- fake steps ------------------------------------------------------------
 
 // mutatorStep appends a marker to Body (or sets "M" when empty).
 type mutatorStep struct {

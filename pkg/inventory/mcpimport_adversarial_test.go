@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W02-C03: adversarial battery for the MCP import path. The
+// Adversarial battery for the MCP import path. The
 // upstream (a hostile or broken MCP server / registry seam) must never be
 // able to (a) fail the org's import, (b) smuggle an invalid asset into
 // the registry, or (c) conflate two distinct identities into one key.

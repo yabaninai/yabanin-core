@@ -1,13 +1,5 @@
 package cli
 
-// boundary stage — rerank failure/boundary rows from the contract's
-// negative decomposition: upstream 4xx/5xx surfaced via MapUpstreamStatus
-// with exactly one upstream call (no retry that could double-charge),
-// payload-size caps on both sides (10 MiB request cap → 413,
-// rerankResponseLimit → 502, never a silent truncation), malformed bodies
-// refused without echoing request bytes, and recovery invariants (a failure
-// never publishes request.completed).
-
 import (
 	"net/http"
 	"net/http/httptest"

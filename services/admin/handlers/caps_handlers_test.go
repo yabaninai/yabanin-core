@@ -30,10 +30,7 @@ func capsTestRouter(t *testing.T, h *AdminHandlers) chi.Router {
 	return r
 }
 
-// ---- mockStore capability methods (mockStore satisfies StoreInterface in
-// handler_test.go; the W-CAPS methods live here with the card that needs
-// them). State rides package-level maps because mockStore's struct lives in
-// another test file; package tests run sequentially (no t.Parallel). ----
+// These mockStore methods share package state. Keep their tests sequential.
 
 var (
 	orgCapsRows   = map[string]*adminstore.OrgCaps{}

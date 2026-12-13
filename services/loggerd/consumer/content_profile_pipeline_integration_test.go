@@ -2,21 +2,8 @@
 
 package consumer
 
-// "Настройки записи prompt response metadata и retention" — verified through
-// the ACTUAL consumer entry point, not direct helper calls. Every scenario
-// here runs the real pipeline over disposable testcontainer stands:
-//
-//	producer (eventpublisher.RedisPublisher.Publish — the real gateway XADD
-//	XREADGROUP consumer-group loop + PEL reclaim that `run.Loggerd` starts,
-// boundary) → real Postgres request_logs / DLQ / retention archive.
-//
-// to this card is covered by asserting the WIRE entry itself (XRANGE): the
-// strict wire carries content_profile + prompt_hash and no content captures;
-// содержимое в ошибках") end-to-end: with the content-off profile the DB
-// error column and the production logger diagnostics (JSON and text) carry
-// no prompt/response content even when the wire still carried it. The
-// legacy control proves the checks distinguish the profiles instead of
-// passing vacuously.
+// Drive requests through the production entry point so the content profile is
+// applied in the normal order.
 
 import (
 	"context"

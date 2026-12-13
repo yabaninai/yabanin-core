@@ -1,29 +1,7 @@
 package consumer
 
-// N06-P04 T06 — the joint user scenario of the settlement packet, on the
-// real stand (disposable PG+Redis, the same live acceptance environment
-// the existing cancel and settlement live tests use). Every fact below is
-// produced by the real delivery transaction, the real settlement worker
-// and the real budget reconcile worker against the real tables. The
-// mock-seam boundaries
-// of the same contract stay in n06p4_dup_delivery_test.go (T05 — the
-// recovery-then-settle race at the store seams) and
-// n06p4_settlement_cancel_late_test.go (T04 — per-job poison and absorbed
-// upstream errors at unit level); this file never repeats those pins.
-//
-// Stories (cancel-partial × late-usage joint matrix):
-//
-//   - A priced: the cancel bills the consumed prefix exactly once (D1, no
-//     refund) → a replay on a fresh stream entry is a silent no-op → the
-//     reconcile releases every un-consumed bound past the §14 safety
-//     window (§7.1.1) → the LATE corrected usage event converges into the
-//     SAME operation: the first amounts stay authoritative, the
-//     corrections are reported per kind, no second charge anywhere.
-//   - B unknown: the cancel stays visible as ONE pending_price record (D2
-//     — never billed, never a confirmed zero) → the worker never claims it
-//     → the reconcile returns the stake → the late priced usage bills ONCE
-//     as its own identity, ledger-only against the released reserve → the
-//     pending record stays visible, untouched.
+// Inspect the delivery transaction and its downstream settlement effects on the
+// same database.
 
 import (
 	"context"

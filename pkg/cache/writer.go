@@ -36,7 +36,7 @@ type writerJob struct {
 	sseChunks           json.RawMessage
 	tokensIn, tokensOut int
 	// mutator is the response mutator current at Submit time, captured
-	// under the writer mutex (N03-P03-T03). Binding the mutator to the job
+	// under the writer mutex. Binding the mutator to the job
 	// — instead of reading the writer field at processing time — makes the
 	// stored bytes reflect the policy era the response was produced in, the
 	// same way the seal binds provenance; an admin toggle mid-flight can
@@ -53,7 +53,7 @@ type entryStore interface {
 }
 
 // ResponseMutator rewrites a cache response document before the writer
-// seals and persists it (N03-P03-T03). It receives the org that owns the
+// seals and persists it. It receives the org that owns the
 // write and the raw completion document exactly as the job carried them,
 // and returns:
 //   - (mutated, nil) — store the returned bytes. They are what the seal
@@ -71,7 +71,7 @@ type entryStore interface {
 // mutator, a job enqueued before always observes the old one — no in-flight
 // ambiguity. SetResponseMutator is safe to call concurrently with writes.
 //
-// Mutator window (N03-P03-T04): the seam's authority ends at the seal. The
+// Mutator window: the seam's authority ends at the seal. The
 // mutator decision is bound into the entry when the job is written; entries
 // already sealed and stored are never revisited by a later
 // SetResponseMutator, and bytes already emitted to the client were never
@@ -89,7 +89,7 @@ type ResponseMutator func(orgID string, response json.RawMessage) (json.RawMessa
 //
 // Counters are typed atomics on two distinct axes: queued counts admission
 // (jobs accepted into the queue); every accepted job then resolves to exactly
-// one outcome — written, failed, skipped (RT-05) or dropped (Submit rejection
+// one outcome — written, failed, skipped or dropped (Submit rejection
 // or stop-timeout abandonment). No job is ever counted in two outcome
 // categories.
 //
@@ -176,7 +176,7 @@ func (w *Writer) Submit(job writerJob) bool {
 		}
 		return false
 	}
-	// N03-P03-T03: pin the response mutator current at admission, so the
+	// Pin the response mutator current at admission, so the
 	// job's parity contract is fixed at enqueue, not at whichever moment a
 	// worker later picks it up (we already hold mu).
 	job.mutator = w.mutator
@@ -306,7 +306,7 @@ func (w *Writer) worker() {
 }
 
 // process resolves one dequeued job to exactly one outcome:
-// written | failed | skipped (RT-05). The per-write context is detached from
+// written | failed | skipped. The per-write context is detached from
 // the lifecycle ctx (a shutdown cancellation must not abort in-flight writes)
 // but bounded by the write deadline, so a hung embedder or DB cannot pin a
 // worker forever.
@@ -326,7 +326,7 @@ func (w *Writer) process(job writerJob) {
 		w.written.Add(1)
 		RecordWrite("written")
 	default:
-		// RT-05: skipped — the response could not carry a verifiable
+		// Skipped — the response could not carry a verifiable
 		// provenance, so no entry was stored. Counted as skipped, never
 		// as written or dropped.
 		w.skipped.Add(1)
@@ -344,7 +344,7 @@ func (w *Writer) writeDeadline() time.Duration {
 // write persists one queued job. written=false reports a deliberate skip
 // (nothing stored) with no error; err reports a real persistence failure.
 func (w *Writer) write(ctx context.Context, job writerJob) (bool, error) {
-	// N03-P03-T03: apply the response mutator captured at Submit BEFORE the
+	// Apply the response mutator captured at Submit BEFORE the
 	// seal, so the provenance envelope binds exactly the bytes that will be
 	// stored — which must be the bytes the client received. A refusal skips
 	// the write (same RT-05 shape as an unsealable response below); an
@@ -373,7 +373,7 @@ func (w *Writer) write(ctx context.Context, job writerJob) (bool, error) {
 	}
 	promptHash := ComputePromptHash(normJSON)
 
-	// RT-05: the pgvector payload carries the same provenance envelope the
+	// The pgvector payload carries the same provenance envelope the
 	// exact layer stores, so a lookup can verify model used, org, route
 	// namespace and generation parameters no matter which layer served the
 	// entry. An unsealable response is not written at all — an entry without
@@ -390,7 +390,7 @@ func (w *Writer) write(ctx context.Context, job writerJob) (bool, error) {
 	// configuration) is a different space, not a similar vector — see the
 	// lookup-side mirror in LookupWithResult.
 	qualTag := embedderInputTag(w.embedder, qualifierSourceText(normJSON))
-	// N03-P04-T05: stamp a one-way fingerprint of the prompt's decisive
+	// Stamp a one-way fingerprint of the prompt's decisive
 	// content (dates, numbers, entities, access markers) into the
 	// provenance. The lookup-side admission guard (LookupWithResult) vetoes
 	// semantic hits whose decisive content differs from the current prompt
@@ -425,10 +425,9 @@ func (w *Writer) write(ctx context.Context, job writerJob) (bool, error) {
 		ExpiresAt:  time.Now().Add(24 * time.Hour),
 	}
 
-	// Compute embedding for semantic search. The embedded text is the
-	// canonical prompt bytes plus the qualifier prefix derived above — the
-	// exact input the lookup path reconstructs for the same prompt
-	// (N03-P04-T03).
+	// Compute embedding for semantic search. The embedded text is the canonical
+	// prompt bytes plus the qualifier prefix derived above — the exact input the
+	// lookup path reconstructs for the same prompt.
 	var vec []float32
 	var embErr error
 	if w.embedder != nil {
@@ -450,12 +449,12 @@ func (w *Writer) write(ctx context.Context, job writerJob) (bool, error) {
 	return true, nil
 }
 
-// embedderSpaceVersion resolves an embedder's embedding-space identity
-// (N03-P04-T02). Embedders implementing embeddings.SpaceVersioner identify
-// their space; any other embedder (test stubs, legacy clients) is
-// version-blind and yields "". Both the writer (at seal time) and the cache
-// service (at lookup time) resolve versions through this one helper, so the
-// two sides can never disagree about what "current" means.
+// embedderSpaceVersion resolves an embedder's embedding-space identity.
+// Embedders implementing embeddings.SpaceVersioner identify their space; any
+// other embedder (test stubs, legacy clients) is version-blind and yields "".
+// Both the writer (at seal time) and the cache service (at lookup time) resolve
+// versions through this one helper, so the two sides can never disagree about
+// what "current" means.
 func embedderSpaceVersion(emb embeddings.Client) string {
 	if sv, ok := emb.(embeddings.SpaceVersioner); ok {
 		return sv.SpaceVersion()
@@ -464,7 +463,7 @@ func embedderSpaceVersion(emb embeddings.Client) string {
 }
 
 // embedderInputTag resolves an embedder's per-input multilingual/domain
-// qualifier tag (N03-P04-T03). Embedders implementing
+// qualifier tag. Embedders implementing
 // embeddings.InputQualifier derive the tag from the prompt content;
 // any other embedder is qualifier-blind and yields "". Both the writer and
 // the cache service resolve tags through this one helper with the same
@@ -478,14 +477,13 @@ func embedderInputTag(emb embeddings.Client, text string) string {
 }
 
 // qualifierSourceText extracts the natural-language content of a normalized
-// prompt (the "messages" content strings) for qualifier detection
-// (N03-P04-T03). Detection runs over content — not raw JSON — so structural
-// keys ("messages", "content", uuid org ids) cannot outvote the user's
-// script in short prompts. It is a pure function of the input bytes: the
-// write path and the lookup path call it with the same normalized prompt
-// and must get identical results. Unparsable or message-less bodies fall
-// back to the raw bytes (detection then sees JSON structure too — still
-// deterministic).
+// prompt (the "messages" content strings) for qualifier detection. Detection
+// runs over content — not raw JSON — so structural keys ("messages", "content",
+// uuid org ids) cannot outvote the user's script in short prompts. It is a pure
+// function of the input bytes: the write path and the lookup path call it with
+// the same normalized prompt and must get identical results. Unparsable or
+// message-less bodies fall back to the raw bytes (detection then sees JSON
+// structure too — still deterministic).
 func qualifierSourceText(promptJSON []byte) string {
 	var raw map[string]interface{}
 	if err := json.Unmarshal(promptJSON, &raw); err != nil {
@@ -513,7 +511,7 @@ func qualifierSourceText(promptJSON []byte) string {
 }
 
 // qualifiedEmbedInput builds the embedding input for a normalized prompt
-// under a qualifier tag (N03-P04-T03): the qualifier prefix conditions the
+// under a qualifier tag: the qualifier prefix conditions the
 // vector on the input's multilingual/domain qualifier; an empty tag leaves
 // the input byte-identical to the pre-T03 behavior. Writer and lookup build
 // the input through this one function.

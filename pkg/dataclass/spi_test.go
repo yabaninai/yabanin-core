@@ -1,10 +1,7 @@
 package dataclass
 
-// E04-P01-W03-C01 battery: the classify SPI contract, exercised through
-// a deterministic fake (the card's "fake-impl тесты контракта"). The
-// suite is a helper, not a copy: builtin_test.go runs the same suite
-// against the real classifier, so the contract has exactly one
-// definition and two witnesses.
+// Run the same classifier contract against a deterministic fake and other
+// implementations through the SPI.
 
 import (
 	"context"

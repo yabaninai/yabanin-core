@@ -270,7 +270,7 @@ func (o *Orchestrator) runExecutor(ctx context.Context, exec Executor, reason st
 		}
 		return out, runErr
 	}
-	// TP-17: a nil Go error means the transport call succeeded — the run
+	// A nil Go error means the transport call succeeded — the run
 	// itself is successful only on an explicit ok status. Empty, unknown or
 	// error statuses are a failed delegation (cooldown + honest error)
 	// instead of being rewritten to ok, and auto failover may continue.

@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W05-C01: the dedup rules — URL normalization (the SSRF-guard
+// The dedup rules — URL normalization (the SSRF-guard
 // treatment plus canonical spelling), model-key convergence (exactly one
 // catalog pair ⇒ the canonical import key), one-object-one-key at any
 // fold order across both planes, and the documented provider-less vs

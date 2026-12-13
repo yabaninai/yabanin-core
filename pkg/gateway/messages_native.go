@@ -43,17 +43,15 @@ func (gw *gateway) messagesNative(w http.ResponseWriter, r *http.Request, body [
 		apierrors.Write(w, http.StatusBadGateway, apierrors.ErrorCodeAPI, "upstream is not configured")
 		return
 	}
-	// OP-8: unified policy-pipeline run point (pre-upstream, before the
-	// reservation and the forward). One call site for both branches of this
-	// endpoint (streaming hooks arrive with OP-4); the decision record rides
-	// rctx into the finisher's event.
+	// Run policy before reserving credit or forwarding either branch. The
+	// finisher includes the decision in the request event.
 	guarded, policyEvent, ok := gw.policyPreUpstream(w, r, "messages", admitted.Info.ModelName, admitted.Info.Provider, admitted.Body)
 	if !ok {
 		return
 	}
 	admitted.Body = guarded
-	// hint foreign to the serving provider refuses here, before any
-	// reservation (the native client pool serves "anthropic").
+	// The native client pool only serves Anthropic. Reject incompatible route
+	// hints before reserving credit.
 	if !gw.enforceSingularRouteHint(w, r, "anthropic") {
 		return
 	}
@@ -71,7 +69,7 @@ func (gw *gateway) messagesNative(w http.ResponseWriter, r *http.Request, body [
 		return
 	}
 	if probe.Stream {
-		// W-TIMEOUT: streams carry no whole-request deadline; the transport's
+		// Streams carry no whole-request deadline; the transport's
 		// ResponseHeaderTimeout plus the idle watchdog below bound them.
 		gw.messagesNativeStream(w, r, rctx, gate, admitted, client, upstreamBody, apiKey, upstreamURL, extra, started)
 		return
@@ -107,9 +105,9 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 		return
 	}
 	usage := provider.Anthropic{}.ParseUsage(limited)
-	// OP-8: post-upstream policy hook. Usage was parsed from the ORIGINAL
-	// body (the tokens were consumed); a mask replaces what the client and
-	// the finisher see; a deny answers 400 instead of the upstream body.
+	// Post-upstream policy hook. Usage was parsed from the ORIGINAL body (the
+	// tokens were consumed); a mask replaces what the client and the finisher
+	// see; a deny answers 400 instead of the upstream body.
 	if gw.policyRuntime != nil {
 		masked, postEvent, denied := gw.policyPostUpstream(r, "messages", admitted.Info.ModelName, admitted.Info.Provider, limited)
 		if postEvent != "" {
@@ -143,8 +141,8 @@ func (gw *gateway) messagesNativeJSON(w http.ResponseWriter, r *http.Request, rc
 		writeTerminalAccountingFailure(w)
 		return
 	}
-	// N03-P06-T02: same provider-derived transparency the OpenAI-compat
-	// JSON path reports (finalizeChatJSON); before WriteHeader below.
+	// Same provider-derived transparency the OpenAI-compat JSON path reports
+	// (finalizeChatJSON); before WriteHeader below.
 	setPromptCacheHeader(w, usage)
 	copyAnthropicPassthrough(w.Header(), resp.Header)
 	w.Header().Set("Content-Type", "application/json")
@@ -231,32 +229,31 @@ func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, 
 		defer idle.Stop()
 		body = idle
 	}
-	// TOOL-02 native twin (SSE): the frame gate transforms the stream the
-	// relay consumes — denied tool_use blocks are suppressed whole, indices
-	// stay contiguous, and a stranded stop_reason is repaired. Activation
-	// is lazy: without deny policies the frames pass byte-identically.
-	// The gate reads under the REQUEST context: only the client's
-	// departure fails it open (D-15). The idle watchdog cancels
-	// streamCtx above, and that cancel must reach the gate as an ordinary
-	// upstream end — a run still held for the args guard then discards,
-	// never releases unguarded to the client the watchdog just cut off.
+	// The SSE frame gate transforms the stream the relay
+	// consumes — denied tool_use blocks are suppressed whole, indices stay
+	// contiguous, and a stranded stop_reason is repaired. Activation is lazy:
+	// without deny policies the frames pass byte-identically. The gate reads
+	// under the REQUEST context: only the client's departure fails it open. The
+	// idle watchdog cancels streamCtx above, and that cancel must reach the gate
+	// as an ordinary upstream end — a run still held for the args guard then
+	// discards, never releases unguarded to the client the watchdog just cut
+	// off.
 	if gw.toolPolicies != nil {
 		gate := newNativeToolGateReader(rctx, body, gw.toolPolicies, admitted.OrgID, agentSubject(r))
 		gate.log = l // request-scoped: a discarded tool call must correlate with its ledger event
 		body = gate
 	}
-	// The success terminal is ordered after the terminal-facts commit
-	// (Preview2 central binding): the relay writes through the terminal
-	// hold, which forwards nonterminal frames immediately and buffers
-	// message_stop at the seam until finishNativeMessages commits.
+	// The success terminal is ordered after the terminal-facts commit (central
+	// binding): the relay writes through the terminal hold, which forwards
+	// nonterminal frames immediately and buffers message_stop at the seam until
+	// finishNativeMessages commits.
 	hold := gw.armNativeTerminalHold(w, rctx, nativeEventName, anthNativeSuccessTerminals, anthNativeFailureTerminals)
 	usage, _ := relayAnthropicSSE(hold, body)
-	// N03-P06-T02: SSE headers are already committed; the provider
-	// prompt-cache outcome rides the HTTP trailer (usage is final here).
-	// The settlement keeps the D1 canon on every end: an explicit upstream
-	// error event is the provider closing the stream in-protocol (billed
-	// as produced output), while cuts and cancels complete per D1 — the
-	// delivered-usage asymmetry is pinned by
+	// SSE headers are already committed; the provider prompt-cache outcome rides
+	// the HTTP trailer (usage is final here). The settlement keeps the D1 canon
+	// on every end: an explicit upstream error event is the provider closing the
+	// stream in-protocol (billed as produced output), while cuts and cancels
+	// complete per D1 — the delivered-usage asymmetry is pinned by
 	// TestMessagesNative_EventAsymmetry_CutStream.
 	setPromptCacheTrailer(w, usage)
 	if ferr := gw.finishNativeMessages(w, rctx, admitted, usage, upstreamURL, http.StatusOK, started, resp, "request.completed", ""); ferr != nil {
@@ -836,9 +833,9 @@ func (gw *gateway) finishNativeMessages(w http.ResponseWriter, ctx context.Conte
 		},
 		info: admitted.Info,
 		resp: resp,
-		// NEXT-18c: settle the reservation and stamp tuples + termination
-		// (§5.3 Finalize). No resale on this pipeline; the wallet actual
-		// falls back to the base quote — the consumer's own rule.
+		// Settle the reservation and stamp tuples + termination (§5.3 Finalize). No
+		// resale on this pipeline; the wallet actual falls back to the base quote —
+		// the consumer's own rule.
 		termination: term,
 		eventNote:   true,
 	}, nil)

@@ -1,15 +1,6 @@
 package handlers
 
-// N07-P07-T08 — recovery contract for the tool-policy surface: interruption
-// (degraded 503 → ready), restart/resume (durable store-backed state, not
-// handler memory), retry of the input command within the contract (create
-// retry is a typed 409 with state unchanged — NOT a silent exactly-once;
-// preset apply is idempotent per row and converges on retry, including from
-// a partial prior apply), and the observable post-mutation state (engine
-// cache invalidated per org — edits land immediately, without TTL staleness).
-// Uncertain external effects are reported honestly: a retry after an
-// uncertain create answers 409 and the client confirms via GET — nothing
-// here claims exactly-once.
+// Recreate the handler on resume. Policy state must come from the store.
 
 import (
 	"context"

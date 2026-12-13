@@ -75,10 +75,7 @@ func TestSupportedProtocolVersion(t *testing.T) {
 	}
 }
 
-// TestNegotiateProtocolVersion pins the initialize decision table. The
-// invariant under the card's negative cell: the result is ALWAYS a matrix
-// member — the server never echoes a version it does not implement and
-// never silently downgrades to an unoffered revision.
+// Negotiation must always return a member of the supported version matrix.
 func TestNegotiateProtocolVersion(t *testing.T) {
 	for _, tc := range []struct {
 		requested string

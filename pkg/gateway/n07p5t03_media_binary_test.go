@@ -1,27 +1,5 @@
 package cli
 
-// N07-P05-T03 verification pins for the media/binary pipelines
-// (/v1/audio/transcriptions, /v1/audio/speech, /v1/images/generations):
-//
-//   - multipart/binary handling — a second file part is refused before any
-//     egress and its buffered bytes never echo into an envelope;
-//   - parsing fidelity — quirky filenames (spaces, quotes, UTF-8) and file
-//     parts without a Content-Type survive the parse → metadata → rebuild
-//     round trip byte-identical;
-//   - content types — the upstream response Content-Type passes through
-//     verbatim, an absent header defaults to application/json, and the
-//     speech input ignores the request Content-Type (the JSON body decides);
-//   - sizes — the 10 MiB per-text-field bound rejects oversized fields;
-//   - cancellation — a client cancel during the upstream images call
-//     produces 502 api_error with exactly one egress attempt and no
-//     success event (audio parity is pinned by the existing
-//     *ClientCancelMid* tests).
-//
-// The audio N3 guards (no success event once the client is gone) are also
-// covered here through the wire-provable cancellation windows; the
-// sub-millisecond post-read window on all three pipelines is parity
-// hardening verified by code review, not wire-testable deterministically.
-
 import (
 	"bufio"
 	"bytes"

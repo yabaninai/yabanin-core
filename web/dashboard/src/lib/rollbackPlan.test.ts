@@ -1,4 +1,4 @@
-// AF-09: rollback plan building — every plan carries the recorded after
+// Rollback plan building — every plan carries the recorded after
 // state as the precondition; missing or truncated snapshots produce no plan
 // (honest absence), never a guessed request.
 import { test } from 'node:test'

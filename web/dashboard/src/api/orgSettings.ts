@@ -1,4 +1,4 @@
-// NEXT-18f: org budget settings — the Credits/Budgets section's API surface.
+// Org budget settings — the Credits/Budgets section's API surface.
 //
 // One GET returns the whole settings block plus the balance context the
 // section displays; each mutation is a focused PUT with a MANDATORY operator

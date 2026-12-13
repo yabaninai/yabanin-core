@@ -1,35 +1,7 @@
 package consumer
 
-// N03-P06-T08 — interruptions / retry / resume recovery, ledger leg
-// (services/loggerd consumer seam, mockDB only at the pool boundary,
-// mirroring the T06/T07 ledger files).
-//
-// A gateway that retried (or resumed) a request publishes ONE completed
-// event carrying the attempt attribution (attempt_count / retry_count) and
-// the WINNING attempt's cache-premium usage. This corpus pins the delivery
-// side of the exactly-once contract for that event shape:
-//
-//   - the first delivery commits exactly one request_logs row whose bill,
-//     counterfactual, cache tokens and retry attribution land in the pinned
-//     projection positions (mapping positions pinned by stream_test.go and
-//     T06/T07 — this pins them for the RETRY-ATTRIBUTED premium shape);
-//   - a redelivery of the SAME stream entry (crash between commit and XACK —
-//     the resume window) claims nothing, writes nothing and reports success:
-//     the durable inbox refuses the replay, so the retry-attributed premium
-//     bill can never land twice;
-//   - a DIFFERENT entry id is a different delivery identity: it inserts its
-//     own row (the consumer layer deliberately does not cross-dedupe
-//     analytics rows by request_id — charge-level dedup belongs to the
-//     credit Deductor; N06-P04 pinned the charge side, this pins the
-//     analytics boundary honestly);
-//   - an event without attempt attribution (legacy producer) stores NULL
-//     retry columns — never fake zeros that would poison retry aggregates —
-//     and still redelivers exactly-once.
-//
-// Distinct from N06-P04 T05 (n06p4_dup_delivery_test.go): that corpus pins
-// settlement CHARGES for failed/cancelled events at reservations-mode
-// boundaries; this pins the COMPLETED retry-attributed cache-premium row and
-// its redelivery refusal.
+// Retries represent one completed request. The ledger must account for that
+// request once.
 
 import (
 	"context"
@@ -148,7 +120,7 @@ func TestN03P6T08_RetryAttributedPremiumEvent_RedeliveryBillsOnceAtLedger(t *tes
 // a NEW stream entry id is a distinct delivery: the consumer layer inserts
 // its own analytics row (no cross-dedupe by request_id at this layer). The
 // delivery stays honest and observable; charge-level exactly-once for such
-// duplicates belongs to the credit Deductor (N06-P04), never to silent row
+// duplicates belongs to the credit Deductor, never to silent row
 // suppression here.
 func TestN03P6T08_NewEntryId_IsNewDeliveryIdentity(t *testing.T) {
 	ctx := context.Background()

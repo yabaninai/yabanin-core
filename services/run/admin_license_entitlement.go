@@ -1,6 +1,6 @@
 package run
 
-// Offline paid-module entitlement wiring (N11-P05-T03) at the admin entry
+// Offline paid-module entitlement wiring at the admin entry
 // point — the license-specific seam named by the packet contract. Scope and
 // posture:
 //

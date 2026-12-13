@@ -44,8 +44,6 @@ func newTestController(t *testing.T, holder string) (*Controller, *countingFake,
 	return ctl, fake, store
 }
 
-// --- transition graph ---
-
 func TestTransitionMatrix(t *testing.T) {
 	allowed := map[EpisodeState][]EpisodeState{
 		StatePending:  {StateRunning, StateCanceled},
@@ -85,8 +83,6 @@ func TestTransitionMatrix(t *testing.T) {
 		}
 	}
 }
-
-// --- lifecycle ---
 
 func TestRunAnalyzeCompletes(t *testing.T) {
 	ctl, fake, store := newTestController(t, "h1")
@@ -165,8 +161,6 @@ func TestCancel(t *testing.T) {
 		t.Fatalf("second cancel err = %v, want ErrTransition", err)
 	}
 }
-
-// --- resume, crash, fencing ---
 
 func TestResumeSkipsFinishedSteps(t *testing.T) {
 	ctl, fake, _ := newTestController(t, "h1")
@@ -278,7 +272,7 @@ func writeRaw(s *Store, id, content string) error {
 	return writeFileForTest(s.path(id), []byte(content))
 }
 
-// NEXT-12: auto-accept closes low-risk analyze episodes without human review.
+// auto-accept closes low-risk analyze episodes without human review.
 func TestAutoAcceptAnalyzeEpisode(t *testing.T) {
 	store, err := NewStore(t.TempDir() + "/state")
 	if err != nil {
@@ -331,8 +325,6 @@ func TestAutoAcceptDisabledByDefault(t *testing.T) {
 		t.Fatalf("without WithAutoAccept, analyze must stay awaiting: got %s", e.State)
 	}
 }
-
-// --- TP-16: lease renewal lifecycle ---
 
 // gateExecutor blocks inside Run until released (success path) or its
 // context is canceled (lease loss / caller cancel). Every start and exit is

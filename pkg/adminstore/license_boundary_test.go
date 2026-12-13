@@ -1,6 +1,6 @@
 package adminstore
 
-// N04-P06 boundary regression: the provisioning store is the plane where the
+// Boundary regression: the provisioning store is the plane where the
 // cancelled seat cap (owner answers I16–I20, superseded by I22) could return
 // unnoticed — a background account-count enforcement would have to import the
 // license package to consult seat entitlements. Core has no account limit, so

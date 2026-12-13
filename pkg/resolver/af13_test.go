@@ -1,7 +1,6 @@
 package resolver
 
-// AF-13 regressions (docs/plans/AUDIT_FIX_PLAN_2026-10-02.md#af-13):
-// bounded model cache and miss dedup without losing cancel/errors.
+// Concurrent misses may share a lookup without sharing caller cancellation.
 //
 // Contract under test, on top of RT-06/AF-03 (outage ≠ not-found ≠ cancel):
 //   - concurrent cold misses of one model key share a single DB load

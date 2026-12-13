@@ -1,19 +1,7 @@
 package resolver
 
-// AF-13 measurement harness (docs/plans/AUDIT_FIX_PLAN_2026-10-02.md#af-13).
-//
-// Skipped unless AF13_MEASURE=1:
-//
-//	AF13_MEASURE=1 go test -run 'TestAF13Measure' -v -count=1 ./pkg/resolver
-//
-// It measures the same-model concurrent cold-burst workload against a fake
-// registry pool with a bounded connection slot (real pool wait, not ns/op)
-// and an explicit per-query latency, plus the unknown-name churn that probes
-// cache growth. Raw before/after logs land in artifacts/agent-lanes/af13/.
-//
-// The harness only uses the public ResolveChecked contract plus the
-// in-package cache length, so it compiles and runs identically on the
-// pre-fix and post-fix trees (matched measurement).
+// Set AF13_MEASURE=1 to measure pool contention during cold bursts and cache
+// growth under repeated lookups of unknown names.
 
 import (
 	"context"
@@ -28,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// measurePool is a fake models_registry pool for the AF-13 measurements: a
+// measurePool is a fake models_registry pool for the measurements: a
 // bounded number of connection slots (pool wait), a per-query latency, a
 // query counter and an in-flight gauge.
 type measurePool struct {

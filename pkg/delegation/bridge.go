@@ -19,7 +19,7 @@ const bridgeBodyLimit = 1 << 20
 // loopback sidecar contract has no legitimate redirect, and following one
 // would re-send the request — including the task payload (307/308 replay
 // the POST body) — to an arbitrary endpoint. Refusing here guarantees the
-// destination receives zero payloads (TP-19).
+// destination receives zero payloads.
 func refuseRedirects(req *http.Request, _ []*http.Request) error {
 	return fmt.Errorf("bridge: redirect to %s refused (loopback contract)", req.URL.Redacted())
 }
@@ -109,7 +109,7 @@ func (b *BridgeExecutor) Run(ctx context.Context, req Request) (Result, error) {
 	if err := json.Unmarshal(body, &out); err != nil {
 		return Result{Status: "error"}, fmt.Errorf("bridge returned invalid JSON")
 	}
-	// TP-19: any non-2xx status is explicit — the error result carries the
+	// Any non-2xx status is explicit — the error result carries the
 	// status; redirects additionally fail in CheckRedirect before a second
 	// request is ever attempted.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

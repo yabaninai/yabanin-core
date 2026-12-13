@@ -56,9 +56,8 @@ func providersOf(t *testing.T, gw *gateway, ctx context.Context, primary resolve
 	return calls
 }
 
-// influences real provider selection — the hinted provider's candidate is
-// attempted first. Before this card the step was a no-op placeholder and the
-// chain ran in declaration order (openai first).
+// A provider hint must change the first attempt when it differs from
+// declaration order.
 func TestRouteHint_EnforcePolicySteersProviderSelection(t *testing.T) {
 	store := newFakePolicyStore()
 	store.add(testOrg, adminstore.PolicyPipeline{
@@ -190,7 +189,7 @@ func TestRouteHint_HintedCandidateAccessDeniedIsTerminal(t *testing.T) {
 	assert.Equal(t, "residency_policy_violation", pol.ErrType)
 	assert.Equal(t, []string{"secondary"}, gated, "only the hinted candidate is gated — no routing around the denial")
 	assert.Empty(t, dials, "the denied candidate must not be called")
-	// The denied candidate surfaces as one failed, terminal attempt (RT-03).
+	// The denied candidate surfaces as one failed, terminal attempt.
 	require.Len(t, attempts, 1)
 	assert.Equal(t, "anthropic", attempts[0].Provider)
 	assert.False(t, attempts[0].Success)

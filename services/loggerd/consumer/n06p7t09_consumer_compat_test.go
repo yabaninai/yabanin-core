@@ -1,64 +1,7 @@
 package consumer
 
-// N06-P07 T09 — consumer-compatibility pins for the non-chat and agent
-// workload cost accounting (card action: "Пройти старую и новую
-// конфигурацию и реальные поддержанные consumers; явный отказ для
-// неподдержанного"). Hermetic: mockDB at the pool boundary, mirroring the
-// N06-P04 and N06-P07-T08 files; every delivery goes through the real
-// handleRequestComplete seam (no endpoint- or money-shaped stubs in
-// between).
-//
-// The matrix walks OLD configuration × OLD event shape, OLD configuration
-// × NEW endpoint shape, NEW configuration × NEW event shape, and the
-// explicit refusals of unsupported inputs:
-//
-//   - every supported endpoint value settles through the SAME consumer
-//     path (the card's acceptance sentence, consumer half): the request
-//     row keeps endpoint/usage_source/cost_status verbatim, the priced
-//     quote bills once at the wallet, team_month and agent_day receive
-//     their exact base-cost intents with reserve links, workload labels
-//     persist — chat, completions, messages, responses, embeddings,
-//     rerank, moderations, images, transcriptions, speech, realtime and
-//     judge hops are indistinguishable at this seam;
-//   - a batch line (chat.completions + a workload label) has no bypass:
-//     it settles exactly like the chat baseline through the same intent
-//     path;
-//   - a legacy event (no endpoint/usage_source/cost_status/reservations
-//     fields) keeps the exact legacy semantics: the defaults persist
-//     verbatim, the wallet bills the resale price, budget areas bill the
-//     base cost through the old attribution fallback, the session area
-//     stays untouched;
-//   - an OLD-configuration non-chat event (unknown_price, reservations
-//     off) stays visible without billing: no wallet intent, a zero-amount
-//     team counting entry, no pending_price record (no reserve at stake);
-//   - a NEW-configuration event whose model is unpriced is explicitly
-//     refused at the wallet: no charge, the reserve bounds stay visible
-//     (pending_price payload + uncharged-unknown metric — never a silent
-//     zero), budget areas keep their zero-amount counting entries;
-//   - an unknown scope kind inside the reservations array is refused
-//     individually: delivery continues, the supported scopes settle;
-//   - an unknown charge kind cannot become an intent at all:
-//     insertScopeIntent's default branch refuses it (defense-in-depth at
-//     the intent seam), and agent_day participation is config-gated (nil
-//     spender — agent budgets off — skips the intent);
-//   - concurrent deliveries of two unit-priced non-chat events settle
-//     each exactly once (race-safe at the mockDB inbox, the same
-//     exactly-once contract the real unique index provides).
-//
-// Already pinned elsewhere (cited, not duplicated):
-//   - tuple-field parse validation (unknown kind / empty key / non-positive
-//     allowance / negative bound dropped per entry) and the plan-level
-//     unknown-price wallet refusal → next18d_event_test.go;
-//   - legacy failed/completed semantics on the enforce/off boundary LIVE →
-//     n06p4t09_consumer_compat_live_test.go (schema-level refusal of an
-//     unsupported reservations mode included);
-//   - pending_price insert shape + mid-flight mode-flip visibility →
-//     n06p3_corpus_test.go;
-//   - exactly-once redelivery/convergence for unit-priced non-chat legs
-//     and judge-hop repeat conflicts → n06p7t08_repeat_recovery_test.go;
-//   - the admission half of the acceptance sentence (every supported
-//     endpoint participates in admissionCore) → the N06-P07-T01 endpoint
-//     inventory and T07's saturation pre-wire corpus in pkg/gateway.
+// The pool is mocked. Non-chat and agent deliveries still use the consumer's
+// settlement path.
 
 import (
 	"context"

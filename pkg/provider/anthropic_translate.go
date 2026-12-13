@@ -145,7 +145,7 @@ func toolArguments(input json.RawMessage) string {
 // Media-bearing parts the mapping cannot represent (unknown content-part
 // types, nil/empty or unmappable image URLs, non-base64 data URLs) are
 // explicit typed rejections — never a silent drop answered as a text-only
-// success (N07-P05-T05, same fail-closed convention as bedrock/vertex).
+// success (same fail-closed convention as bedrock/vertex).
 func chatToAnthropicRequest(body []byte) ([]byte, error) {
 	body = coerceStopToArray(body)
 	var req struct {

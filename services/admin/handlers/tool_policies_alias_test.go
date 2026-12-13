@@ -1,12 +1,7 @@
 package handlers
 
-// N07-P07-T06 — the dashboard create alias parity. The console's
-// ToolPolicyPage posts POST /api/tool-policies (org addressed via the body
-// org_id); before this card the server only registered the org-scoped
-// POST /api/organizations/{id}/tool-policies, so the UI create was a live
-// broken capability (the T02 unserved pin). The alias mounts the SAME
-// handler in the SAME root group: one capability, one guard chain, one
-// store — no privileged shortcut in either direction.
+// The dashboard posts org_id in the body. The alias must enforce the same
+// organization scope as the path-based endpoint.
 
 import (
 	"encoding/json"

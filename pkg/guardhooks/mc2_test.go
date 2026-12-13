@@ -1,26 +1,7 @@
 package guardhooks
 
-// MC-2 (owner decision 2026-10-24, wave-10 gate: "Credential-категория
-// custom-pack (MC-2): fail-closed deny — никогда не оставлять секрет с
-// пометкой redacted").
-//
-// CatCredential is excluded from span redaction (see redactionSpans):
-// credential values are mutated only by the key-preserving built-in mutator
-// (credentialKeyRe). A custom guard pack may declare category "credential"
-// for any regex, so a finding outside the built-in key-value shape used to
-// survive redact mode while a credential:redact hit was reported (the
-// RV-FIX01 finding-1 shape, one category over).
-//
-// Contract pinned here:
-//   - custom credential finding inside the built-in key-value shape ⇒ still
-//     redacts via the built-in mutator (no behavior change);
-//   - custom credential finding outside the shape (bare token, span wider
-//     than the pair, zero-width) ⇒ Apply fails closed: ErrDenied, no output,
-//     credential:deny hit, content-free error;
-//   - mixed findings ⇒ the whole request is denied, nothing is forwarded;
-//   - built-in credential findings are unchanged in every mode;
-//   - log mode keeps classifying the finding (credential:log); off stays a
-//     no-op.
+// In redact mode, deny the request if any credential match falls outside the
+// built-in key-value mutator.
 
 import (
 	"crypto/sha256"

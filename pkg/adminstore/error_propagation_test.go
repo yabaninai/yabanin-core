@@ -18,7 +18,7 @@ import (
 // Query/Scan/rows.Err must be propagated — no silent `if err == nil` swallowing.
 
 // totalRow scans an aggregate whose first dest is a count — the legacy
-// 3-column (count, actual, counterfactual) totals row or the AF-14 combined
+// 3-column (count, actual, counterfactual) totals row or the combined
 // 9-column (total + cache + routing via FILTER) savings aggregate.
 type totalRow struct {
 	count int
@@ -50,8 +50,6 @@ func (r *erroringRows) FieldDescriptions() []pgconn.FieldDescription { return ni
 func (r *erroringRows) Conn() *pgx.Conn                              { return nil }
 func (r *erroringRows) RawValues() [][]byte                          { return nil }
 func (r *erroringRows) Values() ([]any, error)                       { return nil, nil }
-
-// --- GetSavingsReport -------------------------------------------------------
 
 func TestGetSavingsReport_TopModelsScanError_Propagates(t *testing.T) {
 	// QueryRow answers (in call order): total=5, cache=1, routing=1,
@@ -125,8 +123,6 @@ func TestGetSavingsReport_SuccessPathStillWorks(t *testing.T) {
 	assert.Equal(t, "last_7_days", rep.Period)
 	assert.Contains(t, rep.Pricing.PricingAsOf, "sha256:")
 }
-
-// --- GetCostAnalytics -------------------------------------------------------
 
 func TestGetCostAnalytics_ByModelScanError_Propagates(t *testing.T) {
 	// Total query scans (cost, counterfactual, count) → totalRow handles the

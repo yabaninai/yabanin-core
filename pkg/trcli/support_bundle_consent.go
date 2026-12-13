@@ -1,6 +1,6 @@
 package trcli
 
-// Support-bundle consent and local export (packet N13-P05-T04): the operator
+// Support-bundle consent and local export: the operator
 // reviews what the diagnostics bundle contains BEFORE any archive is written,
 // consents explicitly, and the bundle is exported to a local file only.
 //

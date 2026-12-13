@@ -6,10 +6,10 @@ package handlers
 // loggerd consumer writes): standard pagination envelope, the
 // CORE-TRACE-02 two-way search filters (entity=decisions|requests,
 // verdict/mode/policy_id/policy_version/request_id/step/created_from/
-// created_to) and the CORE-TRACE-01 findings wire contract; RLS org scoping
+// created_to) and the findings wire contract; RLS org scoping
 // through the mount's org gate plus the store's GUC-pinned read.
 //
-// Gate: RequireOrgPermissionPoliciesManage (the OP-0b mount middleware,
+// Gate: RequireOrgPermissionPoliciesManage (the mount middleware,
 // shared file policy_pipelines.go) — a foreign org is 404, a member without
 // policies.manage is 403, root passes. Decisions are security objects (they
 // show what policies did to traffic), the same sensitivity class as the
@@ -32,7 +32,7 @@ import (
 // handler consumes (*adminstore.Store satisfies it — compile pin).
 type PolicyDecisionStore interface {
 	ListPolicyDecisions(ctx context.Context, orgID string, filters adminstore.PolicyDecisionFilters) ([]adminstore.PolicyDecision, int64, error)
-	// ListPolicyDecisionRequests is the CORE-TRACE-02 distinct-request view
+	// ListPolicyDecisionRequests is the distinct-request view
 	// (entity=requests): one row per unique request behind the filtered
 	// decisions, totals/pagination counted in requests.
 	ListPolicyDecisionRequests(ctx context.Context, orgID string, filters adminstore.PolicyDecisionFilters) ([]adminstore.PolicyDecisionRequestSummary, int64, error)
@@ -67,7 +67,7 @@ func (h *AdminHandlers) mountPolicyDecisions(protected chi.Router) {
 	decisions.Get("/api/organizations/{id}/policy-decisions", h.policyDecisions.handleList)
 }
 
-// CORE-TRACE-01: the findings wire contract. The stored findings jsonb is
+// The findings wire contract. The stored findings jsonb is
 // valid JSON by storage, but NOT guaranteed to be an array (legacy or buggy
 // writer rows may hold null / objects / junk). The read API therefore serves
 // a documented shape per row:
@@ -81,7 +81,7 @@ func (h *AdminHandlers) mountPolicyDecisions(protected chi.Router) {
 //	                  legacy-malformed record must never read as a clean
 //	                  "the policy found nothing" verdict.
 //
-// CORE-TRACE-05: the stored value is normally the versioned envelope OBJECT
+// The stored value is normally the versioned envelope OBJECT
 // (the consumer's storage contract, services/loggerd/consumer) — the
 // findings array lives under the "findings" key next to the evaluation
 // trace. The view surfaces the envelope fields verbatim (hook, matched,
@@ -180,7 +180,7 @@ func decisionViews(decisions []adminstore.PolicyDecision) []policyDecisionView {
 }
 
 // storedEnvelopeView is the parsed read-model of one stored findings jsonb
-// payload (both layouts: the CORE-TRACE-05 envelope object and the legacy
+// payload (both layouts: the envelope object and the legacy
 // bare array; junk degrades with findings_valid=false + unknown).
 type storedEnvelopeView struct {
 	findings          []policyFindingView
@@ -321,7 +321,7 @@ func decodeFindingElements(elements []json.RawMessage) ([]policyFindingView, boo
 }
 
 // decodeFindingArray parses one stored legacy findings ARRAY payload under
-// the element contract (the CORE-TRACE-01 behavior, unchanged).
+// the element contract (the behavior, unchanged).
 func decodeFindingArray(raw json.RawMessage) ([]policyFindingView, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	// JSON null decodes into a slice as a no-op — the literal must be
@@ -344,7 +344,7 @@ var validDecisionVerdicts = map[string]bool{
 
 // handleList serves GET /api/organizations/{id}/policy-decisions.
 //
-// CORE-TRACE-02: `entity` selects the searched side of the rule↔request
+// `entity` selects the searched side of the rule↔request
 // relation —
 //
 //	entity=decisions (default)  one row per stored policy EVALUATION (the
@@ -383,7 +383,7 @@ func (o *PolicyDecisionHandlers) handleList(w http.ResponseWriter, r *http.Reque
 			writeJSON(w, http.StatusInternalServerError, apiError{Error: "internal error"})
 			return
 		}
-		// CORE-TRACE-01: the wire carries the documented findings contract,
+		// The wire carries the documented findings contract,
 		// not the raw stored bytes (a []byte/jsonb passthrough would leak
 		// base64 or null into a typed frontend).
 		writePaginated(w, filters.PageFilter, decisionViews(decisions), total)

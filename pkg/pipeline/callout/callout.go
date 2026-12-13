@@ -1,9 +1,8 @@
-// Package callout implements the YPP pipeline's external HTTP callout steps
-// (OP-2): builtin/callout-detect (a Detector that POSTs a payload projection
-// to an external scanner and maps the verdict to Findings) and
-// builtin/callout-mutate (a Mutator that sends content out and applies the
-// mutated content back, with boundary checks so a mutator can never expand
-// its reach).
+// Package callout implements the YPP pipeline's external HTTP callout steps:
+// builtin/callout-detect (a Detector that POSTs a payload projection to an
+// external scanner and maps the verdict to Findings) and builtin/callout-mutate
+// (a Mutator that sends content out and applies the mutated content back, with
+// boundary checks so a mutator can never expand its reach).
 //
 // SECURITY POSTURE (plan §2 OP-2 — non-negotiable):
 //

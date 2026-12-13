@@ -8,29 +8,11 @@ import {
   type GuardrailsAccess, type GuardrailsPermsView,
 } from './guardrailsModel.ts'
 
-// while /api/me loads; this pins that decision where it can actually run:
-//
-//   - LATENCY: while the answer is pending EVERY card is locked — including
-//     when the pending answer would grant everything (root). A member never
-//     sees a flash of openable links that would only produce 403s, and the
-//     locked cards persist until the answer lands (no flicker-to-open).
-//   - FAILURE: when the endpoint failed (identity stays null) cards open —
-//     the documented fail-open (rights unknown ≠ denial; the server 403s
-//     behind every link). The loading guard is checked FIRST, so a pending
-//      request can never take the fail-open branch early.
-//   - DEEP LINK 403: a member without analytics.read (the guardrails nav
-//     gate) sees every card locked with the honest per-card reason — the
-//     screen's "nothing openable" state (guardrails.noneVisible renders).
-//
-// Like GuardrailsPage.test.ts this is partially source-level: the SURFACES
-// access shapes are re-declared here (the .tsx cannot execute); a delegation
-// pin at the bottom makes sure the page did not re-derive the gate inline.
+// Lock every card while permissions are loading, including for a future root session.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pageSource = readFileSync(join(here, 'GuardrailsPage.tsx'), 'utf8')
 
-// are rootOnly, label-policy sits behind analytics.read. N02-P08 added the
-// detector-packs card (root-only guard mount).
 const SURFACES: Array<{ id: string; access: GuardrailsAccess }> = [
   { id: 'tool-policy', access: { rootOnly: true } },
   { id: 'rules', access: { rootOnly: true } },

@@ -1,6 +1,6 @@
 package inbox_test
 
-// E06-P01 W04-C03: the rights battery for the operator write surface,
+// The rights battery for the operator write surface,
 // written from OUTSIDE pkg/inbox (an auditor's vantage — it may use the
 // public surface and the wiring facts, never package internals).
 //

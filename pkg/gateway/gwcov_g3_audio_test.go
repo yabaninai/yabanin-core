@@ -1,28 +1,5 @@
 package cli
 
-// TEST-ONLY coverage recovery (critical-Go gate, slice G3): independent
-// behavioral and fault-injection tests for the error and edge arms of
-// audio_speech.go and audio_transcriptions.go. Every harness here is local
-// to this file (g3 prefix) after the neighboring audio test patterns; no
-// existing file, shared helper or production path is modified.
-//
-// Target spans (go cover format startLINE.COL,endLINE.COL):
-//
-//	audio_speech.go          51.4,52.1    body read error + dead request context → silent N3 return
-//	                         123.3,124.1  reservation denial → return
-//	                         128.3,129.1  mediaDispatch failure → return
-//	                         138.3,142.1  upstream Do failure → 502 upstream request failed
-//	                         180.3,185.1  mediaDispatch pool.Get failure → 502 failed to initialise upstream client
-//	                         264.3,267.1  terminal facts commit failure → 500 accounting_commit_failed
-//	                         277.3,278.1  missing upstream Content-Type → application/octet-stream
-//	audio_transcriptions.go  73.4,74.1    form read error + dead request context → silent N3 return
-//	                         128.3,129.1  reservation denial → return
-//	                         133.3,134.1  mediaDispatch failure → return
-//	                         138.3,141.1  UNCOVERED — defensive: see TestGWCovG3_TranscriptionRebuildFormAdversarialParts
-//	                         143.3,144.1  unconfirmed paid start → 503 history_unavailable
-//	                         148.3,152.1  upstream Do failure → 502 upstream request failed
-//	                         246.3,249.1  terminal facts commit failure → 500 accounting_commit_failed
-
 import (
 	"bytes"
 	"context"

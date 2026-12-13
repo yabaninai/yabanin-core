@@ -1,14 +1,7 @@
 package cache
 
-// N03-P04 review follow-up: the similarity-admission stamp must describe the
-// rule that actually admitted an entry. The package-level
-// SemanticAdmissionVersion() names the PACKAGE DEFAULTS (0.95 / 100); a
-// SemanticCache built with explicit non-default parameters stamps its own
-// constructor-resolved rule, so cross-rule semantic lookups degrade to
-// self-healing misses (SpaceMatch strict equality) instead of serving
-// entries admitted under another regime. For the production defaults the
-// instance stamp is byte-identical to the package stamp — entries written
-// before per-instance stamps existed stay compatible.
+// Changing the admission rules must invalidate entries admitted under the
+// previous rules.
 
 import (
 	"encoding/json"

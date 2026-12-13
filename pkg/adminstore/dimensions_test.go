@@ -1,46 +1,6 @@
 package adminstore
 
-// Unit coverage for the CM-00-02 dimensional-component store
-// (dimensions.go): no database — every call runs against the mock
-// pgxdb/auditTx doubles (store_test.go, policystore_pins_test.go), so these
-// tests survive shuffle and race runs.
-//
-// Behavior locked here:
-//   - StoreDimensionalComponents validates the whole batch BEFORE opening
-//     the tx; a malformed component refuses with the named problem and no
-//     statement ever runs (malformed-refusal oracle).
-//   - The INSERT binds the org scope first, canonical decimal text for
-//     quantity/bounds (nil stays nil; explicit zero is "0"), and the empty
-//     coverage array for non-coverage rows.
-//   - Instants travel as (true second as numeric text, nanosecond
-//     fraction) — an exact, unbounded, chronologically monotonic carrier:
-//     the sub-microsecond fixture times bind and scan exactly, far-future
-//     instants such as year 2300 store instead of wrapping, pre-epoch
-//     instants roundtrip through the normalized split, and seconds below
-//     the int64 floor store the true mathematical value instead of the
-//     mod-2^64 Unix alias.
-//   - The canonical-text oracle rejects a float-carried 2^53+1 literal;
-//     every frozen fixture decimal survives a shortest-text float
-//     roundtrip, so only this independent literal proves float rejection.
-//   - A statement failure rolls back the whole batch. A replayed delivery
-//     classifies on the INSERT's ON CONFLICT skip (DO NOTHING targets the
-//     delivery-identity primary key): a byte-identical canonical carrier
-//     deduplicates (success, no second write); any differing field is a
-//     typed DimensionalReplayConflictError naming the first difference;
-//     every other statement error stays a loud store error.
-//   - A fresh corrected component resolves its predecessor inside the
-//     insert's transaction: exactly one same-tenant candidate, else a typed
-//     DimensionalCorrectionTargetError (ambiguous / cross-tenant / missing)
-//     that rolls the batch back. Replayed corrections never re-resolve.
-//   - ListDimensionalComponents requires org AND tenant, keeps the
-//     "org_id = $1 AND tenant_id = $2" clause in the leading bound positions
-//     (tenant-scope oracle), scans the explicit column list back into exact
-//     decimals, and preserves absence (nil quantity/bounds, nil coverage).
-//   - Known-red controls: the canonical-decimal oracle rejects the forbidden
-//     float carrier, the tenant-scope oracle rejects a scope-less read
-//     clause, the replay classifier detects what a silent-dedup or
-//     in-place-update posture would accept, and the lineage gate detects
-//     the orphan correction a permissive resolver would store.
+// The store doubles isolate transaction failures from database availability.
 
 import (
 	"context"
@@ -670,8 +630,6 @@ func TestStoreDimensionalComponents_ReplayedCorrectionNeverReResolves(t *testing
 	require.Zero(t, lineageCounts, "replays never re-resolve lineage")
 	require.True(t, tx.committed)
 }
-
-// --- CM-00-03 correction lineage ---------------------------------------------
 
 // TestStoreDimensionalComponents_CorrectionLineageResolution: a FRESH
 // corrected component must reference exactly one stored predecessor in its

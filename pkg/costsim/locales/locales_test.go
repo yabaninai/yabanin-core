@@ -61,9 +61,7 @@ func TestMoney_EnMatchesLegacy(t *testing.T) {
 	}
 }
 
-// TestRegisteredLocales pins that the locales this card ships (en + the
-// machine locales) are actually registered. ru is the reference locale with a
-// full translation; the rest are added as their files land.
+// TestRegisteredLocales checks registration separately from translation coverage.
 func TestRegisteredLocales(t *testing.T) {
 	avail := Available()
 	for _, want := range []string{"en", "ru"} {

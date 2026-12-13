@@ -76,7 +76,7 @@ type Rates struct {
 	OutUSDPerM float64
 }
 
-// UnitRate is a non-token metering rate (N06-P07/T02): USD per one unit of
+// UnitRate is a non-token metering rate: USD per one unit of
 // the axis named by Unit (pricing.UnitPerAudioSecond, UnitPerCharacter,
 // UnitPerImage). A present (ok=true) zero rate is an explicit priced zero.
 type UnitRate struct {

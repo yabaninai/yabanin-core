@@ -1,62 +1,8 @@
 package cli
 
-// REVOCATION-PROPAGATION REPRODUCER — frozen before implementation (task
-// task/auth-policy-revocation-repro, base 786885f).
-//
-// FROZEN INVARIANT: after an admin deny edit for (org, tool) commits, every
-// live gateway surface that consults the org tool-policy engine must refuse
-// that tool within BOUND = 5s engine TTL + 2s in-flight grace (= 7s), keep
-// refusing it on every later attempt, produce ZERO new protected effects
-// (upstream sink hits) after the bound, leave other orgs untouched, and the
-// admin surface must reflect the deny immediately. The deny must precede
-// egress. Effect oracles are INDEPENDENT: atomic hit counters on real
-// httptest upstreams, never self-computed policy results.
-//
-// Wiring under test is the production shape: buildGateway with a real
-// Postgres pool + real Redis wires gw.toolPolicies (gateway.go:476,
-// 5*time.Second TTL), mcpProxy, toolExec and the /mcp streamable server; the
-// admin CRUD handlers run over the same database with their OWN engine
-// instance exactly as services/run/admin.go:391-392 wires them (the two
-// engines are separate — admin Invalidate cannot reach the gateway engine).
-// Authorization is real end-to-end: real agent keys (yag_) resolved by the
-// real middleware over the real database. No mocked stores, no memLoader.
-//
-// Builtin tools are addressed under BOTH policy keys — the bare effective
-// name ("web_fetch") and the qualified name ("yabanin:web_fetch") — on every
-// builtin surface (invoke pre-check, executor, catalog). A deny row in
-// EITHER form refuses and hides the tool; an allow row in one form never
-// un-denies the other; within ONE form the engine ranking (specificity,
-// priority) is unchanged.
-//
-// FROZEN CASES (IDs referenced from assertions; none may be re-scoped after
-// results are observed):
-//
-//	RP0-HARNESS  production wiring: buildGateway(pool,rdb) + real admin handlers
-//	RP1-PRE      allow phase: all surfaces succeed WITH real upstream effects
-//	             (sink hits increase); includes RP1-N1 negative control: an
-//	             unrelated deny row (other_*) must not block the target tool
-//	RP2-FLIP     real admin PATCH action=deny for echo + web_fetch (org A)
-//	RP3-VIS      admin GET reflects deny immediately after RP2-FLIP
-//	RP4-BOUND    first refusal on each gateway surface <= commit + 7s
-//	RP5-FOREVER  >= 10s of continued refusals; ZERO new sink hits on denied
-//	             surfaces after each surface's first refusal
-//	RP6-CROSSORG org B (same tool name, own server+policy) unaffected
-//	RP7-VISIBILITY builtin catalog (/api/mcp/yabanin/tools) hides web_fetch
-//	             for org A once RP4-BOUND holds
-//	RP6B-BARE-INVOKE fresh org, bare "web_fetch" deny row from cold: invoke
-//	             refused <= 7s, catalog hides web_fetch <= 7s, ZERO builtin
-//	             sink hits ever
-//	RP9-PREFIXED fresh org, "yabanin:web_fetch" deny row from cold: invoke
-//	             refused <= 7s, ZERO builtin sink hits ever
-//	RP9-MIX-BA   bare deny (p50) + prefixed ALLOW (p10): refused — a
-//	             cross-form allow never un-denies
-//	RP9-MIX-AB   prefixed deny (p50) + bare ALLOW (p10): refused
-//	RP9-MIX-DD   bare deny + prefixed deny: refused
-//	RP9-PRIORITY prefixed ALLOW (p10) + prefixed deny (p50) — one form:
-//	             ALLOWED (within-form ranking preserved by the dual merge)
-//
-// OUTCOMES (owner contract): fail here => bounded fix, then broken-variant
-// red, then fixed green. All pass => verified-negative: record + STOP.
+// Admin and gateway use separate engines. Allow five seconds for policy
+// expiry and two for in-flight requests. After that bound, verify revocation
+// by counting upstream effects for both bare and qualified tool names.
 
 import (
 	"context"
@@ -511,8 +457,6 @@ func (h *revocationHarness) orgBuiltinRefused(ctx context.Context, t *testing.T,
 	t.Fatalf("dual-form invoke unexpected status %d body=%s", status, body)
 	return false
 }
-
-// ---- helpers ----------------------------------------------------------------
 
 // newRevocationOrg creates a real org, a real yag_ agent key (real sha256 in
 // agent_keys), a real registered MCP server row pointing at the sink, and the

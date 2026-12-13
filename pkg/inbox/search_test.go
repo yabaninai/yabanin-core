@@ -1,27 +1,6 @@
 package inbox
 
-// E06-P01 W05-C01: acceptance battery for scoped search against the REAL
-// migration 0027 table under the real yabanin_app role (same stand shape
-// as store_test.go):
-//
-//   - validation is fail-loud and BEFORE any statement (dictionary,
-//     bounds, inverted window) — proved with the refusing fake;
-//   - nil-org refusal stays before Begin (the standing store law);
-//   - every filter arm matches exactly and ANDs with the others; the
-//     result stays org-scoped (cross-org rows invisible) and in the
-//     keyset order last_seen DESC, id ASC (tie broken by id, the 0027
-//     index order);
-//   - the summary query is a LITERAL substring: % and _ in the query
-//     match themselves, and a classic injection string matches nothing
-//     (no error, no widening);
-//   - the explicit org predicate holds even for a superuser store (the
-//     second lock proven independently of RLS);
-//   - empty match → empty slice, never an error.
-//
-// Fixture rows are written by the superuser stand (the same precedent as
-// the operator-state setup in store_test.go) so severity/status/assignee/
-// window/summary are controlled per row. Deterministic: fixed anchor
-// timestamps, per-run org tokens, no sleeps.
+// Run searches as yabanin_app so the database enforces organization isolation.
 
 import (
 	"context"

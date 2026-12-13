@@ -1,21 +1,5 @@
-# N11-P02-T04 failover drill: three isolated failure domains on one docker host.
-#
-# Each service models ONE cluster node's data tier (Patroni + PostgreSQL in the
-# HA-TOPOLOGY.md sense: the stateless tiers are excluded from this drill — they
-# hold no persistent state and were covered by N11-P02-T01/T02).
-#
-# Container policy compliance:
-#   - image is built locally from the pinned Dockerfile (build:), no :latest;
-#   - NO ports are published to the host (probe traffic is `docker exec` +
-#     127.0.0.1 inside the containers), so there is no host-port collision
-#     surface and no exposure outside the compose network;
-#   - `internal: true` network: no outbound connectivity at runtime (all
-#     python packages are baked in at build time);
-#   - no secrets in this file or in the mounted configs: the drill network is
-#     trust-authenticated by design and documented as drill-only in README.md.
-#
-# The drill scripts manage this project's lifecycle; do not run two drill
-# scripts concurrently (they take /tmp/opencode/n11p02-drill.lock).
+# The three failure domains share one Docker host and a trust-authenticated drill network.
+# Use the drill scripts to serialize runs and keep this network isolated.
 name: n11p02-drill
 
 services:

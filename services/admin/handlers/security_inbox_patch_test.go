@@ -1,6 +1,6 @@
 package handlers
 
-// E06-P01 W04-C02: the operator PATCH endpoint. Arms drive the REAL router
+// The operator PATCH endpoint. Arms drive the REAL router
 // (session + CSRF + org permission middleware) exactly like production:
 //
 //	rights matrix   org_admin 200; security_auditor/operator/none 403;

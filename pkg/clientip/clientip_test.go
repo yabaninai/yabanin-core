@@ -186,7 +186,7 @@ func TestIsTrustedProxy_Branches(t *testing.T) {
 	}
 }
 
-// N01-P06 T07 boundary corpus for the trusted-proxy aspect: the decision
+// Boundary corpus for the trusted-proxy aspect: the decision
 // edges of the rightmost-untrusted walk — the all-trusted fallback ordering,
 // CIDR containment at the exact range edge, and the precedence of a
 // client-controlled X-Real-IP against a trusted XFF chain.

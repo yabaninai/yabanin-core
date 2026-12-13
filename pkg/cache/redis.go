@@ -19,7 +19,7 @@ const (
 	// keyPrefix is the Redis key namespace prefix.
 	keyPrefix = "cache:"
 
-	// keyVersionSegment scopes keys to the route-identity namespace (RT-05),
+	// keyVersionSegment scopes keys to the route-identity namespace,
 	// mirroring the affinity store's "v2" transition: keys written before the
 	// segment existed simply age out — they are never read or deleted by new
 	// code, and no flush touches another tenant's keys.
@@ -27,7 +27,7 @@ const (
 
 	// statsScanBatch is the SCAN COUNT hint per iteration. Each batch is a
 	// single O(batch) command, so no step blocks the Redis event loop the way
-	// a full KEYSCAN/KEYS over the keyspace would (AF-16).
+	// a full KEYSCAN/KEYS over the keyspace would.
 	statsScanBatch = 500
 
 	// statsScanMaxBatches is the safety valve on one Stats call: at most
@@ -69,7 +69,7 @@ type RedisStore struct {
 	rdb *redis.Client
 	ttl time.Duration
 
-	// Stats scan budget (AF-16): batch size, max batches and wall-clock cap
+	// Stats scan budget: batch size, max batches and wall-clock cap
 	// of one Stats call. Defaults come from the statsScan* constants; tests
 	// may shrink them to exercise the partial-count path.
 	statsBatch       int64
@@ -192,7 +192,7 @@ func (r *RedisStore) PurgeExpired(ctx context.Context) (int, error) {
 
 // Stats returns an approximate count of cache namespace keys.
 //
-// Implementation is an incremental bounded SCAN (AF-16): the cursor loop
+// Implementation is an incremental bounded SCAN: the cursor loop
 // issues COUNT=statsScanBatch commands, so the Redis event loop is never
 // blocked for the whole keyspace the way a single KEYS call would be, and
 // the batch/time budget caps the total work of one call. When the budget is

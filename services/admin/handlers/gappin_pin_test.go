@@ -34,7 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// GAP-A4: root presents a VALID originals-scope grant while original payload
+// Root presents a VALID originals-scope grant while original payload
 // retention is disabled for the org. The retention check precedes the grant
 // consume: 403 "original payload retention is disabled", nothing streams,
 // and the token stays redeemable — it succeeds once retention is enabled,
@@ -77,7 +77,7 @@ func TestGapPinExportOriginalsGrantWithRetentionOff(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 }
 
-// GAP-A5: a bearer grant is a root self-grant. A non-root human (with or
+// A bearer grant is a root self-grant. A non-root human (with or
 // without an allowing role) and a deny-own-history subject are refused with
 // "grant_unusable" BEFORE the consume — 403, and the root's token survives.
 func TestGapPinGrantUnusableWithoutBurn(t *testing.T) {

@@ -1,6 +1,6 @@
 package router
 
-// N09-P04-T03 — sticky session→rollout-version pins (D3/D5 seam).
+// Sticky session→rollout-version pins (D3/D5 seam).
 //
 // The D2 hash split is deterministic per session for a FIXED rollout
 // version, but a version bump (percent ramp, canary model change) can flip

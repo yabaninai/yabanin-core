@@ -1,14 +1,6 @@
 package consumer
 
-// N02-P06 T03/T05: the org original-text retention gate at the history
-// writer. Default OFF (fail closed) persists processed text only: the
-// full-fidelity ORIGINAL captures (upstream_request / upstream_response)
-// and the tool-call arguments derived from them never reach the durable
-// write, on every event shape, buffered or streamed, with one resolution
-// per message. Explicit opt-in keeps the pre-toggle persistence contract;
-// the read side (payload.read_originals + effective retention) governs
-// exposure. These tests pin the negative channels: no sentinel content in
-// any bound SQL argument of any shape when retention is off.
+// A failed retention lookup must leave only processed text available.
 
 import (
 	"context"
@@ -302,12 +294,8 @@ func dlqXAddCapture() (*mockRedis, *map[string]interface{}) {
 	return rdb, &xaddValues
 }
 
-// TestDLQ_RetentionOffStripsCapturesFromEnvelope is the DLQ negative
-// (N02-P06): retention OFF — the DLQ envelope is a durable write, so the
-// original-capture fields must be stripped from its Values before the XADD,
-// even for an in-flight entry a pre-fix producer buffered raw. The envelope
-// is decoded from the captured XAdd payload (the same bytes `yb dlq replay`
-// would read).
+// The DLQ envelope is a durable write. With retention off, strip original
+// captures before XADD, including entries buffered by older producers.
 func TestDLQ_RetentionOffStripsCapturesFromEnvelope(t *testing.T) {
 	rdb, xaddValues := dlqXAddCapture()
 	c := New(rdb, &mockDB{}, "events:queue", silentLogger())

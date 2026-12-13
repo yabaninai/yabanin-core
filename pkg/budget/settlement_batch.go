@@ -24,11 +24,11 @@
 //   - the wallet row is updated once with the sum of applied jobs;
 //   - reserved_micro_usd of every scope row drops by the sum of
 //     min(actual, bound) of APPLIED jobs whose allocation is not released
-//     (§5.3 Settle step 2 — the batch form of the NEXT-18a SettleDecrement:
+//     (§5.3 Settle step 2 — the batch form of the SettleDecrement:
 //     same advisory lock, same FOR SHARE released check, same explicit
 //     underflow error). A released allocation is ledger-only; the settle
 //     amount of every applied decrement is recorded in the job payload
-//     under ReconcileSettleKey, the key the NEXT-18a reconcile sums by
+//     under ReconcileSettleKey, the key the reconcile sums by
 //     allowance_id.
 //
 // Cancel/partial/late-usage semantics (N06-P04 ratified contract D1–D3,
@@ -86,7 +86,7 @@ const (
 const ReconcileSettleKey = "settle_decrement_micro_usd"
 
 // Reserve scope kinds (§4.1) as the batch sees them. Unexported mirrors of
-// the reservation store's (NEXT-18a) canonical constants: the two lanes
+// the reservation store's canonical constants: the two lanes
 // merge into one package, so these deliberately carry distinct names.
 type settleScope string
 
@@ -373,7 +373,7 @@ func verifySettlementFencing(ctx context.Context, tx pgx.Tx, entries []SettleEnt
 // aborts the transaction after a failed statement, so a reactive fallback
 // inside the batch can never succeed.
 type batchSchema struct {
-	// hasGraceColumn: org_credits.grace_floor_cents (NEXT-18a). False
+	// hasGraceColumn: org_credits.grace_floor_cents. False
 	// selects the two-column wallet read and the global grace floor.
 	hasGraceColumn bool
 	// hasInvocationColumn: credit_transactions.invocation_id (0028).
@@ -713,7 +713,7 @@ func settleSpendEntries(ctx context.Context, tx pgx.Tx, entries []SettleEntry, s
 
 // markBatchSettled writes the terminal states and the §5.3 reserve
 // decrement. For every APPLIED entry with an allocation link: the allowance
-// is read FOR SHARE (the NEXT-18a SettleDecrement check) — released
+// is read FOR SHARE (the SettleDecrement check) — released
 // allocations are ledger-only; live ones have their scope row's reserve
 // dropped by min(actual, bound), one UPDATE per scope row for the summed
 // amounts, and the per-job settle amount lands in the payload under
@@ -909,7 +909,7 @@ func RecordSessionSpendExact(ctx context.Context, db SpendExecutor, sessionKeyID
 }
 
 // settleDecrementMicro is the §5.3 Settle amount: min(actual, bound), with
-// negative inputs clamped to zero (the NEXT-18a SettleDecrement clamp).
+// negative inputs clamped to zero (the SettleDecrement clamp).
 func settleDecrementMicro(actual, bound money.MicroUSD) int64 {
 	a := int64(actual)
 	if a < 0 {

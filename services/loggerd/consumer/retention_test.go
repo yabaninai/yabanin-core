@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// NEXT-21 unit contract: worker bounds, destination resolution, archive
+// Unit contract: worker bounds, destination resolution, archive
 // integrity and the SQL shapes that carry the export-before-delete and
 // lineage-prefix guarantees. Behavior over real data is pinned by
 // retention_live_test.go (disposable PG).

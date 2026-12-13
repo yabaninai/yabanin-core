@@ -6,9 +6,13 @@ import (
 	"strings"
 )
 
-// Discovery / availability / health split for local model runtimes
-// (N08-P04-T03). The three words answer three different questions about a
-// locally installed model and used to collapse into one "works" opinion:
+// Discovery
+//
+// availability
+//
+// health split for local model runtimes. The three words answer three different
+// questions about a locally installed model and used to collapse into one
+// "works" opinion:
 //
 //   - Discovery (static, zero network): the model is installed/present — a
 //     registry row names it, its provider is one of the local runtime

@@ -1,30 +1,5 @@
 package cli
 
-// N01-P06 T08 — interruption / retry / resume wire regressions.
-//
-// The packet's interruption scenario pinned against the PRODUCTION server
-// factory (newGatewayHTTPServer) and the real middleware order:
-//
-//   - MaxBody rejection is RESUMABLE: the 413 advertises "Connection: close"
-//     and the poisoned connection is closed cleanly (a pipelined follow-up
-//     observes EOF, never a desynced second response); a retry on a fresh
-//     connection is re-evaluated from clean state (upstream exactly once,
-//     exactly one completed event — no poisoned quota state). The same-
-//     connection close is the stdlib-designed safety property
-//     (http.MaxBytesReader → requestTooLarge → closeAfterReply): the card's
-//     "second request succeeds on the SAME connection" cannot and must not
-//     hold after a quota rejection — reusing a connection whose declared
-//     body was never fully read would be a smuggling hazard. What MUST hold
-//     (and is pinned here) is: clean close + successful fresh-connection
-//     retry, and clean keep-alive for non-rejected sequential requests.
-//   - a client disconnect mid-upload produces no upstream call, no completed
-//     event (no quota leakage), and leaves the server fully healthy;
-//   - a client disconnect during a FILES upload persists nothing (no partial
-//     file) and leaves the store listing empty.
-//
-// Event counting uses gw.eventNote (fires synchronously in the request path
-// before publication), so the assertions observe accounting, not delivery.
-
 import (
 	"context"
 	"errors"

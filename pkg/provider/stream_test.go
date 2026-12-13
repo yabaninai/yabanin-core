@@ -41,8 +41,6 @@ func newRecorder() (*recorderFlusher, *bytes.Buffer) {
 	return &recorderFlusher{ResponseRecorder: r}, &buf
 }
 
-// --- OpenAI handler tests ----------------------------------------------------
-
 func TestOpenAIStreamHandler_Passthrough(t *testing.T) {
 	// Three chunks + [DONE] from a (mock) OpenAI upstream.
 	const sse = "data: {\"id\":\"1\",\"choices\":[]}\n\n" +
@@ -109,8 +107,6 @@ func TestOpenAIStreamHandler_ContextCancelStops(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
 }
-
-// --- Anthropic handler tests -------------------------------------------------
 
 func TestAnthropicStreamHandler_TranslatesEvents(t *testing.T) {
 	// Canonical Anthropic SSE stream: message_start, two deltas, message_stop.
@@ -287,7 +283,7 @@ func TestAnthropicStream_Tools(t *testing.T) {
 }
 
 func TestAnthropicStream_Refusal(t *testing.T) {
-	// N07-P01-T03: the terminal refusal stop_reason must end the translated
+	// The terminal refusal stop_reason must end the translated
 	// stream with finish_reason content_filter — never "stop", which would
 	// tell pinned SDK clients the answer completed normally.
 	//
@@ -373,8 +369,6 @@ func TestAnthropicStreamHandler_NoMessageStopStillTerminates(t *testing.T) {
 		"the client-compat [DONE] still terminates the stream")
 }
 
-// --- Factory tests -----------------------------------------------------------
-
 func TestOpenAIStreamHandler_EstimatesWhenNoUsage(t *testing.T) {
 	const sse = "data: {\"choices\":[{\"delta\":{\"content\":\"abcd\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"xy\"}}]}}]}\n\n" +
 		"data: [DONE]\n\n"
@@ -410,8 +404,6 @@ func TestNewStreamHandler_DefaultsToOpenAI(t *testing.T) {
 	assert.IsType(t, &openAIStreamHandler{}, NewStreamHandler("openai-compat", "x"))
 	assert.IsType(t, &anthropicStreamHandler{}, NewStreamHandler("anthropic", "x"))
 }
-
-// --- RM-03: usage-only chunk suppression + cached-token parsing ---------------
 
 func TestOpenAIStreamHandler_SuppressUsageOnlyChunk(t *testing.T) {
 	// Two content chunks, then the trailing usage-only chunk upstreams send

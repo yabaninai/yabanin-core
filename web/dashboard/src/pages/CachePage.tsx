@@ -21,9 +21,6 @@ export function CachePage() {
   const [error, setError] = useState('')
   const { currency, timezone } = useOrgPresentation(undefined)
 
-  // UX-03: auto-load on mount and window change; no Load button.
-  // Stale-fetch safety (U07): a newer load aborts the previous in-flight
-  // one, so a slow response cannot clobber a newer window's data.
   const loadAbort = useRef<AbortController | null>(null)
   const handleLoad = useCallback(async () => {
     loadAbort.current?.abort()
@@ -140,7 +137,7 @@ export function CachePage() {
   )
 }
 
-// AUX-03: the per-model savings breakdown runs on DataTable v2 (client mode);
+// The per-model savings breakdown runs on DataTable v2 (client mode);
 // the default sort is the biggest saver first.
 function CacheModelTable({ rows, currency }: { rows: SavingsModelRow[]; currency: string }) {
   const { t } = useTranslation()

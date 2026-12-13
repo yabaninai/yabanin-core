@@ -1,6 +1,6 @@
 package retry_test
 
-// N09-P01-T10 [risk] — rights/data/resources verification for pkg/retry.
+// rights/data/resources verification for pkg/retry.
 // Test-only card: zero production changes.
 //
 //	permissions — the repetition rule (MayRepeat) and its enforcement in Do:

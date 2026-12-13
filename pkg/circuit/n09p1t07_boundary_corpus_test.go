@@ -1,6 +1,6 @@
 package circuit
 
-// N09-P01-T07 boundary regression corpus — the circuit consumer seam
+// Boundary regression corpus — the circuit consumer seam
 // (pkg/circuit).
 //
 // The breaker's unit guarantees are pinned by breaker_test.go (open/refuse/

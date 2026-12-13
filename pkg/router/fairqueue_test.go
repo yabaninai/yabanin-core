@@ -634,7 +634,7 @@ func TestFairAdmission_DecisionMetrics(t *testing.T) {
 	}
 }
 
-// Acceptance verification (N09-P02-T03, overload shedding): under an
+// Acceptance verification (overload shedding): under an
 // overload burst the controller admits at most the global capacity to the
 // upstream path, parks at most QueueLimit per tenant, and sheds the rest
 // with backpressure hints — shed requests never reach the upstream path,

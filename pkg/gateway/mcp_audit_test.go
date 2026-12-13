@@ -6,9 +6,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/mcpagg"
 )
 
-// MCP-03: the audit event mapping. Each tool call becomes a request event that
-// loggerd persists to request_logs, labeled mcp:<server>:<tool> and tagged with
-// the invoking agent + task.
+// The audit event mapping. Each tool call becomes a request event that
+// loggerd persists to request_logs, labeled mcp:<server>:<tool> and tagged
+// with the invoking agent + task.
 
 func TestMCPAuditEvent_OK(t *testing.T) {
 	ev := mcpAuditEvent(mcpagg.AuditEvent{

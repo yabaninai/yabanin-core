@@ -37,8 +37,8 @@ type mcpServerBackend struct {
 	getServer         func(ctx context.Context, orgID, name string) (*mcpagg.Server, error)
 	listUpstreamTools func(ctx context.Context, orgID string, id mcpagg.Identity, server string) ([]mcpagg.ToolDescriptor, error)
 	invoke            func(ctx context.Context, orgID string, id mcpagg.Identity, req mcpagg.InvokeRequest) (json.RawMessage, error)
-	// chainAllowance exposes the delegation-chain ceiling (AUTH-02) the
-	// invoke path enforces; nil selects the live store.
+	// chainAllowance exposes the delegation-chain ceiling the invoke path
+	// enforces; nil selects the live store.
 	chainAllowance func(ctx context.Context, orgID, agentID string) (mcpagg.ChainAllowance, error)
 	// the (server, tool) pair decides (DecideTool), so server-qualified
 	// policy rows apply to the native MCP endpoint exactly like they do on
@@ -54,10 +54,10 @@ func (b mcpServerBackend) grants() func(context.Context, string, string) ([]*mcp
 	return b.gw.mcpStore.ListGrantsForAgent
 }
 
-// chainAllowanceFn resolves the AUTH-02 delegation-chain ceiling. In
-// production the backend is only constructed with a wired mcpStore, so the
-// nil fallback (test wiring without a store) simply skips the chain filter —
-// the invoke path enforces the same ceiling independently.
+// chainAllowanceFn resolves the delegation-chain ceiling. In production the
+// backend is only constructed with a wired mcpStore, so the nil fallback
+// (test wiring without a store) simply skips the chain filter — the invoke
+// path enforces the same ceiling independently.
 func (b mcpServerBackend) chainAllowanceFn() func(context.Context, string, string) (mcpagg.ChainAllowance, error) {
 	if b.chainAllowance != nil {
 		return b.chainAllowance
@@ -143,19 +143,19 @@ func (b mcpServerBackend) Tools(ctx context.Context, p mcpserver.Principal) ([]m
 
 // catalog builds the effective per-principal catalog — the single pipeline
 // both tools/list and bare-name resolution run, so "advertised" and
-// "callable" can never drift apart (AUDIT-P1-02): resolution sees exactly
-// what the listing saw, under the same grants/chain/allow-lists/policies.
-// Entries are sorted by (name, owning server) so cursor pagination and
-// ambiguity listings stay stable regardless of grant iteration order.
+// "callable" can never drift apart: resolution sees exactly what the listing
+// saw, under the same grants/chain/allow-lists/policies. Entries are sorted
+// by (name, owning server) so cursor pagination and ambiguity listings stay
+// stable regardless of grant iteration order.
 func (b mcpServerBackend) catalog(ctx context.Context, p mcpserver.Principal) ([]catalogEntry, error) {
 	grants, err := b.grants()(ctx, p.OrgID, p.AgentID)
 	if err != nil {
 		return nil, fmt.Errorf("mcp backend: list grants: %w", err)
 	}
-	// AUTH-02: the catalog must not advertise servers or tools the agent's
-	// delegation chain does not allow — the same fact the invoke path
-	// enforces, so discovery cannot leak a parent-restricted tool that a
-	// call would reject. Absent chain access to a server hides it entirely.
+	// The catalog must not advertise servers or tools the agent's delegation
+	// chain does not allow — the same fact the invoke path enforces, so
+	// discovery cannot leak a parent-restricted tool that a call would reject.
+	// Absent chain access to a server hides it entirely.
 	var allowance mcpagg.ChainAllowance
 	if fn := b.chainAllowanceFn(); fn != nil {
 		if allowance, err = fn(ctx, p.OrgID, p.AgentID); err != nil {

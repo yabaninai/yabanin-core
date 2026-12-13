@@ -46,7 +46,7 @@ describe('boards', () => {
     assert.equal(issueURL('http://nope/{issue}', 'PAY-1'), null)
   })
 
-  // AUX-07: "Open in Analytics" carries the board's global filter (and the
+  // "Open in Analytics" carries the board's global filter (and the
   // applied tz) so the explorer reproduces the board's cut.
   it('groups the global filter in the explorer link', () => {
     assert.equal(mergeYqlClauses('a = 1', 'b = 2'), 'a = 1 and b = 2')
@@ -83,7 +83,7 @@ describe('boards', () => {
   })
 })
 
-// AUX-06: ready questions reuse board panel shapes and stay within the
+// Ready questions reuse board panel shapes and stay within the
 // server contract (≤6 metrics, ≤2 dims, a valid granularity, a valid chart).
 describe('analytics questions', () => {
   const GRANS = new Set(['none', 'hour', 'day', 'week', 'month'])

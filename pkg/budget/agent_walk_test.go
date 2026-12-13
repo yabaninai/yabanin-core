@@ -12,7 +12,7 @@ import (
 )
 
 // walkHarness resolves per-agent budgets, spends and the agent_keys parent
-// chain for the delegation-walk tests (AUDIT-P1-03): the enforcer must walk
+// chain for the delegation-walk tests: the enforcer must walk
 // ancestors, deny on missing ancestor budgets (fail-closed), deny on an
 // exhausted ancestor subtree, cap the walk depth and break cycles.
 type walkHarness struct {

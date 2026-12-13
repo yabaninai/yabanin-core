@@ -1,20 +1,5 @@
 package cli
 
-// N1-SSE-RELEASE-MALFORMED: the release-path contract for an unparseable
-// HELD frame. SSE-04 pins the immediate path (malformed input while not
-// holding); writeFrame never buffers malformed frames, so the defensive
-// branch in release() is pinned here at unit level with the real writer,
-// real recorder and real engine: the malformed frame is emitted
-// byte-identically, in arrival order relative to the other held frames;
-// holding/heldFrames are cleared; declName/declArgs are reset; and the
-// F5 sticky-deny state (verdict, seenChoice/keptChoice) is preserved —
-// release must not clear security state indiscriminately.
-//
-// SSE-REL-01e adds the termination form: release(true) (a malformed END)
-// discards the still-executing choices' calls - their partial arguments
-// never stream unchecked - while the malformed frame itself passes
-// byte-identically and a discard is not a denial (verdicts untouched).
-
 import (
 	"bytes"
 	"context"

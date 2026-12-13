@@ -1,28 +1,5 @@
 package cli
 
-// Sibling SSE tail-integrity reproduction (follow-up to the chat F2 fix in
-// records/2026-11-21-p2-stream-fix-ci-44814334185.md, "Remaining limits" 2):
-// the four passthrough relays that share the chat drain-failure canon —
-// legacy /v1/completions, /v1/realtime, native /v1/messages and native
-// /v1/responses — must never strand a half-written event on the client
-// when the upstream breaks mid-flight:
-//
-//   - a complete line whose blank separator never arrived is closed
-//     (byte-exact against the upstream stream) so the terminal frame
-//     composes at an event boundary;
-//   - a line cut before its terminator is withheld — a delimiter alone
-//     cannot turn truncated JSON into a decodable event, and provider SDKs
-//     that JSON-decode each data payload would fail there and never see
-//     the terminal frame;
-//   - every dispatched data payload decodes as JSON (the [DONE] sentinel
-//     excepted), which is exactly what an event-by-event SDK consumer does.
-//
-// The oracle is deliberately independent of the product SSE stack (no
-// apiformat): a test-local line/frame scanner plus expected frames
-// enumerated from the fixture constants. Fixture-authored frames are
-// pinned byte-exact; synthesized terminal frames are pinned by parsed
-// content, never by re-running the producing code on the output.
-
 import (
 	"bufio"
 	"bytes"
@@ -205,8 +182,6 @@ func requireTerminalSequence(t *testing.T, frames []sseFrame, errIdx int, messag
 	}
 }
 
-// ---- legacy /v1/completions ----
-
 // TestCompletions_StreamBreakTornTailCompletesBeforeError: the upstream
 // cuts after a data line and its LF but before the blank separator. The
 // relayed dangling event must be closed (one LF — byte-exact against the
@@ -288,8 +263,6 @@ func TestCompletions_StreamBreakMidLineWithholdsPartialLine(t *testing.T) {
 	requireAllDataJSON(t, "completions mid-line", frames)
 }
 
-// ---- /v1/realtime ----
-
 // TestRealtime_StreamBreakDanglingLineClosesBeforeError: the relay cuts
 // after a complete event line pair and its LF but before the blank
 // separator. The dangling event must be closed before writeSSEError.
@@ -352,8 +325,6 @@ func TestRealtime_StreamBreakMidLineWithholdsPartialLine(t *testing.T) {
 	requireTerminalSequence(t, frames, 1, "realtime stream interrupted")
 	requireAllDataJSON(t, "realtime mid-line", frames)
 }
-
-// ---- native /v1/messages ----
 
 // requireSynthesizedClose pins the messages-native synthesized terminal
 // pair by content: content_block_stop for the open index, then the shared
@@ -539,13 +510,6 @@ func TestMessagesNative_MultilineDataEventPassesThroughByteExact(t *testing.T) {
 	requireAllDataJSON(t, "messages native multiline", frames)
 }
 
-// TestMessagesNative_MultilineDataCutDropsIncompleteEvent: the reviewer's
-// independent RED (TestReviewMessagesMultilineCut, sse-multiline-review.log
-// in the isolated core-preview2-stream-review worktree): the first data
-// line of a multiline event is complete, the cut lands inside the second.
-// The held frame's LF-joined payload is truncated JSON — undecodable — so
-// the whole event is dropped (not dispatched separator-completed) and the
-// synthesized close composes at an event boundary.
 func TestMessagesNative_MultilineDataCutDropsIncompleteEvent(t *testing.T) {
 	const cut = "event: content_block_delta\n" +
 		`data: {"type":"content_block_delta","index":0,` + "\n" +
@@ -571,8 +535,6 @@ func TestMessagesNative_MultilineDataCutDropsIncompleteEvent(t *testing.T) {
 	requireSynthesizedClose(t, "messages native multiline cut", frames, 2)
 	requireAllDataJSON(t, "messages native multiline cut", frames)
 }
-
-// ---- native /v1/responses ----
 
 // requireResponsesFailedFrame pins the writeResponsesStreamFailed terminal
 // frame by content: event name, response.failed type, failed status and
@@ -699,10 +661,6 @@ func TestResponsesNative_StreamBreakMidLineWithholdsPartialLine(t *testing.T) {
 	requireResponsesFailedFrame(t, frames[1])
 	requireAllDataJSON(t, "responses native mid-line", frames)
 }
-
-// ---- review round 2: boundary-aligned salvage, one terminal, keepalive,
-// bounded frames (messages/realtime equivalents of the owner-verified
-// responses controls) ----
 
 // cleanEOEServer serves a fixture fully and returns normally: the client
 // sees a clean end-of-stream, not a transport cut.
@@ -908,8 +866,6 @@ func TestMessagesNative_OversizedFrameAbortsBounded(t *testing.T) {
 	requireAllDataJSON(t, "messages oversized", frames)
 }
 
-// ---- /v1/realtime equivalents ----
-
 const realtimeWhole = "event: session.created\n" +
 	`data: {"type":"session.created","session":{"id":"sess_1","model":"gpt-4o-realtime-canon"}}` + "\n\n"
 
@@ -1062,8 +1018,6 @@ func TestRealtime_KeepaliveCommentForwarded(t *testing.T) {
 	requireTerminalSequence(t, frames, 1, "realtime stream interrupted")
 }
 
-// ---- /v1/responses equivalents of the owner-verified six ----
-
 // TestResponsesNative_CleanEOFTornTailClosesFrame: the upstream ENDS
 // cleanly after a data line and its LF but before the blank separator.
 // EOF is not a drain failure: the frame is dispatched closed with its
@@ -1197,8 +1151,6 @@ func TestResponsesNative_OversizedFrameAbortsBounded(t *testing.T) {
 		t.Fatalf("no terminal event was delivered, got %q", terminal)
 	}
 }
-
-// ---- direct relay units: usage parity, write-error drain behavior ----
 
 // TestRelayResponsesSSE_CleanEOFSalvageClosesAndParsesUsage: at the relay
 // boundary — clean EOF with a decodable frame missing just its separator
@@ -1399,8 +1351,6 @@ func (r *recorderWriter) Header() http.Header         { return http.Header{} }
 func (r *recorderWriter) WriteHeader(int)             {}
 func (r *recorderWriter) Write(p []byte) (int, error) { return r.w.Write(p) }
 
-// ---- tail tracker unit ----
-
 // TestSSEPassthroughTail_SplitTerminatorsAcrossWrites: terminator state
 // derives from the cumulative stream, so a CRLF (or lone-CR) separator
 // split across two writes is framed exactly like an unfragmented one —
@@ -1443,8 +1393,6 @@ func TestSSEPassthroughTail_SplitTerminatorsAcrossWrites(t *testing.T) {
 		t.Fatal("tail must read complete after complete()")
 	}
 }
-
-// ---- terminal-type settlement (D1 reflects the delivered terminal) ----
 
 // TestResponsesNative_UpstreamFailedEventCleanEOFFailedSettlement: the
 // upstream ends its stream with response.failed and closes cleanly. The

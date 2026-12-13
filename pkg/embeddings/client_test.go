@@ -195,14 +195,13 @@ func TestEmbedURL(t *testing.T) {
 	assert.Equal(t, []float32{1}, vec)
 }
 
-// TestHTTPClient_SpaceVersion pins the embedding-space identity contract
-// (N03-P04-T02): the version is deterministic per configuration, changes
-// exactly when the space changes (model or query prefix), and ignores
-// properties that do not affect comparability (base URL, endpoint style,
-// timeouts). The semantic cache refuses to compare vectors across different
-// versions, so a false "same space" here would silently re-open the
-// mixed-space false-hit defect, and a spurious difference would thrash the
-// cache on every restart.
+// TestHTTPClient_SpaceVersion pins the embedding-space identity contract: the
+// version is deterministic per configuration, changes exactly when the space
+// changes (model or query prefix), and ignores properties that do not affect
+// comparability (base URL, endpoint style, timeouts). The semantic cache refuses
+// to compare vectors across different versions, so a false "same space" here
+// would silently re-open the mixed-space false-hit defect, and a spurious
+// difference would thrash the cache on every restart.
 func TestHTTPClient_SpaceVersion(t *testing.T) {
 	base := NewHTTPClient(Config{BaseURL: "http://embedder:8000", Model: "BAAI/bge-small-en-v1.5"})
 

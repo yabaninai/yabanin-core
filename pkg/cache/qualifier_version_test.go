@@ -1,31 +1,7 @@
 package cache
 
-// N03-P04-T03: separate multilingual domain and context qualifiers in the
-// semantic cache.
-//
-// T02 made entries attributable to an embedding space (embed_ver) and an
-// admission epoch (threshold_ver) with strict-equality matching. T03 binds
-// the PER-INPUT multilingual/domain qualifier into that same space identity:
-// the qualifier tag is derived deterministically from the prompt content
-// (dominant script), it conditions the embedded text (prefix, like
-// QueryPrefix) and it extends the stamped space version on both the write
-// and the lookup path. Consequences proven below:
-//   - a ru↔en near-duplicate pair can NEVER serve each other (different
-//     qualifier → different space → miss), even when the embedder returns
-//     the identical vector for both — separation does not depend on
-//     embedder quality;
-//   - same-language lookups still hit (the check does not over-invalidate);
-//   - a qualifier-configuration change is a new epoch: entries stamped
-//     under another qualifier configuration miss, and the writer under the
-//     new configuration re-stamps so refills land in their own epoch (T02
-//     semantics extended);
-//   - the exact layers are hash-keyed and stay untouched (RT-05): an exact
-//     hit is served exactly as before with qualifiers active.
-//
-// Docker-backed cases (testdb/redisContainer) skip in -short, mirroring
-// embed_version_test.go. Each org holds at most one pgvector row with the
-// shared fixed vector, so ANN row selection is deterministic and only the
-// qualifier stamps can decide the outcome.
+// The prompt's dominant script must affect both the embedded text and the
+// embedding version used on write and lookup.
 
 import (
 	"context"
@@ -134,8 +110,6 @@ func TestQualifiedEmbedInput_IdentityOnEmptyTag(t *testing.T) {
 	assert.Equal(t, prompt, qualifiedEmbedInput(prompt, ""), "an empty tag must keep the input byte-identical (pre-T03 behavior)")
 	assert.Equal(t, "[q:cyrl] "+prompt, qualifiedEmbedInput(prompt, "cyrl"))
 }
-
-// --- Docker-backed negatives and controls -----------------------------------
 
 const (
 	qualifierPromptEN = `{"messages":[{"role":"user","content":"What is the deadline for filing the quarterly report submitted on 2025-03-31 for org %s?"}]}`
@@ -293,7 +267,7 @@ func TestQualifier_QualifierConfigChangeIsMissAndRefill(t *testing.T) {
 	assert.Equal(t, "semantic", hit2.SourceType)
 	// Note: this semantic hit is promoted into the org's Redis exact layer
 	// (read-through), so a hash-identical re-lookup would now be served by
-	// the exact path. That is accepted behavior (RT-05): the exact layers
+	// the exact path. That is accepted behavior: the exact layers
 	// stay hash-keyed and qualifier-blind BY DESIGN — the qualifier tag is a
 	// deterministic function of the same normalized bytes as the hash, so an
 	// exact hit always implies the same qualifier; no cross-language
@@ -313,7 +287,7 @@ func TestQualifier_QualifierConfigChangeIsMissAndRefill(t *testing.T) {
 
 // TestQualifier_ExactPathUnaffected_RT05 proves the qualifier treatment is
 // semantic-path only: the exact layers are hash-keyed, and an exact hit is
-// served exactly as before with qualifiers active — including the RT-05
+// served exactly as before with qualifiers active — including the
 // org boundary.
 func TestQualifier_ExactPathUnaffected_RT05(t *testing.T) {
 	ctx := context.Background()

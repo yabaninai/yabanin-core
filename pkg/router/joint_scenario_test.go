@@ -1,33 +1,5 @@
-// Joint integration scenario for packet N09-P02 (T06): the packet's library
-// surfaces composed the way the wave-2 wiring card will compose them at the
-// dispatch site — FairAdmission.Admit (T02) as the pre-upstream admission
-// gate, TenantMap/Breaker Allow + jittered RetryAfter hints (T02/T03) as the
-// per-tenant circuit gate, retry.Do wrapping the upstream attempt, and the
-// T04 terminal-path discipline (exactly one of RecordSuccess/RecordFailure/
-// RecordCanceled per admitted attempt, Admit ended-context refuse, grant-scan
-// dead-waiter retirement, abandon exactly-once) on every ending. The T05
-// invariants are asserted on the composed stack, not on isolated units.
-//
-// Real and mock checks are explicitly distinguished (card stage acceptance):
-//
-//   - REAL: the production library stack — FairAdmission, TenantMap/Breaker
-//     (real state machines, mutex/atomic mechanics), retry.Do, real
-//     contexts/goroutines — and every assertion (admission ledger deltas,
-//     breaker health counters, slot accounting, upstream attempt bounds).
-//   - MOCK: the upstream endpoint (an in-process scripted fake with fault
-//     phases and a hold latch — no network, no provider), the client
-//     backoff clock (honored hints are real durations scaled down by a
-//     small cap so the ordering property "back off before retry" is
-//     exercised without multi-second wall waits) and the breaker open
-//     windows (real short timers; every dependent assertion is
-//     outcome-deterministic once the window has elapsed).
-//
-// Production HTTP wiring (pkg/gateway) is a separate card; no real network
-// is involved anywhere in this scenario. Deterministic: channel-synchronized
-// phases, bounded polls with hard horizons, label-delta assertions only
-// (process-global promauto counters stay shuffle-safe). Race- and
-// shuffle-safe: every goroutine is joined, every metric assertion is a
-// delta, every stack is per-test.
+// Apply admission before contacting the upstream so a rejected request cannot
+// consume an upstream attempt.
 package router
 
 import (
@@ -304,7 +276,7 @@ func (l fairLedger) delta(t *testing.T, label string) float64 {
 	return testutil.ToFloat64(fairDecisions.WithLabelValues(label)) - l[label]
 }
 
-// Acceptance (packet N09-P02, joint scenario): under saturation a noisy
+// Acceptance (joint scenario): under saturation a noisy
 // tenant's storm — queued waiters, a queue-full shed, a dead-on-arrival
 // request, an in-flight cancel — never displaces the quiet tenants. Every
 // quiet request is served, the noisy cancel wave is retired exactly once by
@@ -487,7 +459,7 @@ func waitForOpenWindowElapsed(t *testing.T, b *circuit.Breaker) {
 	t.Fatal("breaker open window never elapsed")
 }
 
-// Negative (packet N09-P02, joint scenario): a retry storm against an
+// Negative (joint scenario): a retry storm against an
 // outage must not amplify it. The two subtests share the harness but keep
 // their timing regimes disjoint and deterministic:
 //

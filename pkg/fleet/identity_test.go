@@ -1,8 +1,4 @@
-// Identity core battery (E03-P01 card W01-C02, batch A): coordinate
-// validation, deterministic fingerprinting, the binding seams and the
-// fail-closed lifecycle transition law of identity-model.md §3–§4. All
-// inputs are fixed literals — deterministic by construction (no clock, no
-// randomness, no environment).
+// Identity fingerprints must depend only on the supplied deployment coordinates.
 package fleet
 
 import (

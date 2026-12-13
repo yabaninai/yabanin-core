@@ -1,28 +1,5 @@
-//
-// The "top consumers" panel replaces the old «Top models by counterfactual
-// cost» chart: the FinOps question is «who spends», not «which model». The
-// data comes from the EXISTING analytics query engine (no new endpoints):
-//   GET /api/analytics/query?group_by=team   — spend per team (a team groups
-//           an org's API keys, so this is the keys' spend);
-//   GET /api/analytics/query?group_by=agent  — spend per agent key.
-// The server resolves display names for both dimensions (display_names), so
-// the table shows names, never raw UUIDs. Tool calls (a2a / mcp) are NOT
-// consumers or models — the gateway logs them as model_used «a2a:<target>» /
-// «mcp:<server>:<tool>» (pkg/cli/a2a_audit.go, mcp_audit.go), so the savings
-// payload's top-model rows are split: tool rows go to their own panel
-// (toolBucketRows), everything else is regular model traffic this page no
-// longer itemizes.
-//
-// Honesty rules carried from the platform standards:
-//   * a metric cell that did not arrive stays null — unknown is never
-//     folded into 0 (unknown ≠ 0);
-//   * muted buckets («(none)», …) are kept as rows — spend without a key or
-//     agent attribution is part of the answer to «who spends» — but flagged
-//     unattributed and never drillable (a filter on «(none)» would query a
-//     literal value that does not exist);
-//   * only agent rows are drillable: the request explorer's YQL has an
-//     `agent` field, no `team` field (pkg/adminstore/yql.go) — a team row
-//     honestly has no per-row drill link.
+// Keep unattributed spend visible. Its placeholder is not a filter value.
+// Only agents support drill-down because the explorer has no team field.
 
 import type { AnalyticsResult } from '../../lib/analyticsQuery.ts'
 

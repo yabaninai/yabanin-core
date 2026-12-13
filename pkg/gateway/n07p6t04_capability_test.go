@@ -1,21 +1,5 @@
 package cli
 
-// Capability refusals and the downgrade report, end to end through the real
-// chat handlers:
-//
-//   - An adapter capability refusal (bedrock tools/media, the shipped
-//     adapters that can refuse today) is a client-shaped 400 with the
-//     stable capability_not_supported code — never a fabricated 502
-//     "outcome unknown", never a transport retry, never a failover hop to
-//     another model (a refusal must not silently downgrade the capability
-//     away), no circuit-breaker or credential penalty, and zero upstream
-//     calls. JSON and SSE both render the typed refusal.
-//   - The routing decision payload carries the typed downgrade report
-//     ("downgrade":"time_window") exactly on downgraded requests; every
-//     other decision payload stays free of the field.
-//
-// Evidence level: offline httptest fixtures, not a live-provider run.
-
 import (
 	"net/http"
 	"net/http/httptest"

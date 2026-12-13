@@ -1,28 +1,7 @@
 package cache
 
-// Configuration-consumer compatibility corpus for the policy-regime seam
-// (N03-P02-T09): the cache must behave correctly for every supported
-// consumer under BOTH the old configuration (binding disarmed — a stand
-// without a policy runtime, plain RT-05 identities) and the new one
-// (binding armed — regime-bound identities), and the two configurations
-// must never replay each other's entries.
-//
-// Pinned here:
-//   - the upgrade path: a warm cache built while disarmed stops serving on
-//     every layer once the binding is armed — the legacy seal is rejected on
-//     provenance, the layers are still consulted, and a governed refill
-//     restores serving (acceptance: warm cache must not hand out the
-//     pre-governance answer);
-//   - the rollback path: disarming must not serve armed entries, must keep
-//     them intact in place, must keep serving plain entries to old
-//     consumers, and re-arming must restore service with no rewrite;
-//   - the legacy Lookup wrapper surface: served under the old configuration,
-//     governed under the new one, and explicitly refused (a clean miss, not
-//     an error) for unsupported shapes while armed.
-//
-// The negative scenarios live inside each path: a legacy warm entry, an
-// armed warm entry under rollback, and an org-less lookup must never bypass
-// the configuration actually in force.
+// Include deployments without a policy runtime when checking cache
+// compatibility.
 
 import (
 	"context"

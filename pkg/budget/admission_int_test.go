@@ -1,6 +1,6 @@
 //go:build integration
 
-// NEXT-18c acceptance tests on a disposable live Postgres (ADR-0001 rev. 3
+// Acceptance tests on a disposable live Postgres (ADR-0001 rev. 3
 // §10, heavy runs under the machine semaphore): the admission layer's
 // pre-check, local-escrow reserve/grant cycle, finalize accounting, idle
 // return + renewal housekeeping, the multi-replica reserved+Δ ≤ L invariant
@@ -123,7 +123,7 @@ func TestNext18cLive_PlanPrecheckDeniesExhaustion(t *testing.T) {
 	})
 }
 
-// TestNext18cLive_DeploymentGateClampsStoredMode (N06-P03/T06, live
+// TestNext18cLive_DeploymentGateClampsStoredMode (live
 // environment, real store): the deployment gate at shadow degrades a stored
 // enforce org — the whole runtime pipeline (Plan bounds against the real
 // wallet, Reserve, Finalize) runs exactly as shadow and carries the clamped

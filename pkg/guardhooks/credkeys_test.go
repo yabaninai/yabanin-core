@@ -1,6 +1,6 @@
 package guardhooks
 
-// MC-2 tests: the credential-key redact dictionary — detection (Scan) and
+// tests: the credential-key redact dictionary — detection (Scan) and
 // value replacement (Redact) across the modes, JSON structure preservation,
 // and the no-op posture of off/log.
 

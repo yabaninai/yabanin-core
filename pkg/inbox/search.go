@@ -1,39 +1,9 @@
-// Scoped search for the unified security inbox (E06-P01 W05-C01).
+// Pin the organization and run the query in one transaction. Keep the explicit
+// org_id predicate even with row security enabled.
 //
-// Search is a READ and follows the store's reader law exactly (store.go
-// List/Get): the org is mandatory and refused before any statement, the
-// pin and the select run in ONE transaction, and the explicit org_id
-// predicate stays as defense-in-depth on top of the org_isolation policy.
-// The handler surface (W03-C02 query params) does NOT change here — this
-// card is the store capability the pattern of request_archive_search.go:18
-// asked for: an interface method that fails closed, never a SQL string
-// escaped at the call site.
-//
-// Filter semantics (v1, fixed by the card):
-//
-//   - severity/status: exact match against the 0027 CHECK dictionaries,
-//     validated fail-loud HERE (a word outside the dictionary is a caller
-//     bug, not an empty result — the same law the W03-C02 handler applies
-//     at its boundary);
-//   - assignee: tri-state, the OperatorPatch shape — AssigneeSet=false
-//     means "don't filter", AssigneeSet with uuid.Nil means "unassigned",
-//     AssigneeSet with a member id means that member only;
-//   - from/to: a closed window on last_seen (activity time, the same
-//     clock the list order is keyed on); from > to is refused, not
-//     silently empty;
-//   - group_key: exact match, bounded by the model's MaxGroupKeyLen;
-//   - summary query: a bounded LITERAL substring match (ILIKE '%…%'
-//     with \ % _ escaped) — not a pattern language: the caller's % and _
-//     have no special meaning, so injected wildcards or SQL cannot widen
-//     the match. tsvector is deliberately out of scope for v1:
-//     summaries are short single sentences folded by the projection, the
-//     page is bounded, and an FTS index/maintenance dependency is not
-//     owned by this packet (revisit only with evidence it pays for
-//     itself).
-//
-// Multiple filters AND together. An empty filter set is the org-scoped
-// list in the W05-C02 keyset order (last_seen DESC, id ASC) — search
-// never returns "all orgs" and never errors on an empty result.
+// Filters intersect. Distinguish an unset assignee filter from a request for
+// unassigned rows. Both time bounds include their endpoints. Escape SQL
+// wildcards so the summary query remains a literal substring.
 package inbox
 
 import (

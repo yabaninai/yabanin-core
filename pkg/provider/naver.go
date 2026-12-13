@@ -23,7 +23,7 @@ func (Naver) Name() string { return "naver" }
 
 func (Naver) Path(stream bool) string {
 	// Non-streaming and streaming use distinct path suffixes. The model-id
-	// segment (HCX-003) is fixed at the adapter level; multi-model support
+	// segment is fixed at the adapter level; multi-model support
 	// would require reading the body's "model" field — out of scope for MVP.
 	if stream {
 		return "/testapp/v1/chat-completions/HCX-Dash-001/stream"

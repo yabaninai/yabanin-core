@@ -1,48 +1,7 @@
 package cache
 
-// N03-P04-T05: independent-holdout acceptance of the decisive-content
-// admission guard (built on the N03-P04-T04 measurement harness).
-//
-// T03 (accepted) delivered script/domain qualifiers; T04 measured the
-// residual defect: on a frozen corpus of near-duplicate pairs that differ in
-// DECISIVE content (date, number, access level, entity), the decision path
-// answered 10/14 with someone else's cached answer (similarity 0.97-0.99
-// against the 0.95 threshold). T05 closes that axis: the writer stamps a
-// one-way decisive-content fingerprint (DecisiveContentStamp) into the
-// provenance, and the semantic lookup serves an entry only when the stamp of
-// the lookup prompt matches (Provenance.DecisiveMatch, strict equality like
-// SpaceMatch; stamp-less legacy entries degrade to self-healing misses).
-//
-// This file replays the same frozen corpus through the REAL production
-// decision path — CacheService.LookupWithResult with Redis exact, real
-// pgvector ANN (SemanticCache.Lookup, cosine threshold 0.95, ef 100), real
-// provenance matching (OpenEntry + SpaceMatch + DecisiveMatch) and the real
-// ScriptQualifier (N03-P04-T03) — driven by the same deterministic embedding
-// stub. The stub (holdoutEmbedder) models the geometry of a strong
-// lexical-overlap embedder: hashed character 3/4-grams make near-duplicates
-// that differ only in a short decisive token score ABOVE the 0.95 admission
-// threshold, exactly the contraction production multilingual embedders
-// exhibit on such pairs — i.e. geometry ADMITS every decisive-axis pair and
-// only the T05 guard stands between the lookup and the foreign answer.
-//
-// Outcomes per class:
-//   - true-dup        -> hit   = correct;  miss = false miss (over-invalidation)
-//   - near-date       -> miss  = correct (T05 guard); hit = decision-path defect
-//   - near-number     -> same as near-date
-//   - near-access     -> same as near-date
-//   - near-entity     -> same as near-date
-//   - cross-lang      -> miss  = correct (T03 guarantee); hit = FALSE HIT
-//
-// Honest-reporting policy (cards N03-P04-T04/T05): both error directions are
-// counted and logged loudly, NOT tuned away. With the T05 guard in place the
-// FALSE-HIT total is a hard require.Zero; a decisive-axis false miss (the
-// guard over-invalidating a genuinely different-stamp pair) is a defect. The
-// accepted residue is exactly the td-ru-ws formatting pair (see
-// TestHoldoutFormattingPairGeometry): a true duplicate that the byte-level
-// path legitimately sees as different text, measured as a self-healing miss
-// below the threshold — unchanged by T05. Structural guarantees stay hard:
-// no cross-language reuse, no cross-pair leakage (JSONEq), no same-tag
-// above-threshold miss. Threshold tuning remains out of scope.
+// Keep these near-duplicate pairs separate from the tuning corpus. A changed
+// date, number or access level can make a close match unsafe.
 
 import (
 	"context"
@@ -233,11 +192,8 @@ func holdoutAnswer(id string) string {
 	return fmt.Sprintf(`{"id":"cmpl-holdout-%s","choices":[{"message":{"content":"answer for %s"}}]}`, id, id)
 }
 
-// holdoutCorpus returns the frozen holdout: 20 pairs across the six classes.
-// The corpus is independent of the code under test: it was written once, from
-// the card's axis definition (different date / number / access / entity,
-// true duplicates, cross-language), and must only be extended, never tuned
-// against outcomes.
+// Keep the six holdout classes independent of observed results. Extend the
+// corpus without tuning the existing pairs.
 func holdoutCorpus() []holdoutPair {
 	enQBR := "Our quarterly business review is tomorrow at 15:00. Please summarize the coverage ratio for the platform team for the sprint that ended on 2025-03-31, list the three largest unfinished epics, and note any flaky end-to-end tests that blocked the release candidate last week."
 	ruSupport := "Собери, пожалуйста, статистику по обращениям в поддержку за март 2025 года: сколько тикетов открыто, сколько закрыто, среднее время первого ответа и топ-5 самых частых тем обращений. Сводка нужна к ежемесячному отчёту перед советом директоров."
@@ -640,7 +596,7 @@ func TestHoldoutConfusionMatrix(t *testing.T) {
 				t.Errorf("%s: cross-language pair HIT (sim=%.4f) — the qualifier space guard must make this impossible; decision-path defect", p.ID, out.sim)
 				out.falseHit, out.guard = true, "NONE — space guard failed to reject a different-tag entry"
 			case !attr.sameDecisive():
-				// N03-P04-T05: a decisive-content hit is impossible if the
+				// A decisive-content hit is impossible if the
 				// guard works: DecisiveMatch compares strict stamps and the
 				// pair's stamps differ (the writer's receipt was verified
 				// above), so this hit bypassed or postdates the guard.
@@ -666,7 +622,7 @@ func TestHoldoutConfusionMatrix(t *testing.T) {
 				out.guard = fmt.Sprintf("qualifier-space guard (SpaceMatch: %q vs %q); threshold would %s (%.4f vs %.2f)",
 					attr.cachedTag, attr.lookupTag, map[bool]string{true: "also reject", false: "not reject (sim above threshold!)"}[out.cos < threshold], out.cos, threshold)
 			case !attr.sameDecisive():
-				// N03-P04-T05: the entry answers a different decisive
+				// The entry answers a different decisive
 				// content than the lookup asks; the guard degrades it to a
 				// self-healing miss. Correct regardless of geometry — but
 				// recorded honestly: if the cosine were below the threshold,
@@ -687,7 +643,6 @@ func TestHoldoutConfusionMatrix(t *testing.T) {
 		outcomes[p.ID] = out
 	}
 
-	// --- Confusion matrix ---------------------------------------------------
 	type classCounts struct{ pairs, hitOK, missOK, falseHit, falseMiss int }
 	order := []string{holdoutClassTrueDup, holdoutClassNearDate, holdoutClassNearNumber, holdoutClassNearAccess, holdoutClassNearEntity, holdoutClassCrossLang}
 	counts := map[string]*classCounts{}
@@ -769,16 +724,8 @@ func TestHoldoutConfusionMatrix(t *testing.T) {
 		}
 	}
 
-	// CARD NOTE (N03-P04-T05): with the decisive-content admission guard in
-	// the path, false hits on the decisive-content axis are a HARD guarantee
-	// (require.Zero) — T04 measured 10/14 there, every one now degrades to a
-	// self-healing miss. The accepted residue on the miss side is exactly the
-	// td-ru-ws formatting pair (TestHoldoutFormattingPairGeometry): a true
-	// duplicate whose normalized JSON bytes legitimately differ, measured
-	// below the threshold — the guard correctly leaves it alone (equal
-	// stamps), and the path recomputes instead of serving. Both error
-	// directions would still be reported loudly if they reappeared; the
-	// counts above are the reproducible source for the T05 record.
+	// A decisive difference must prevent a hit. The only allowed false miss is
+	// the td-ru-ws pair, whose normalized JSON preserves a formatting difference.
 	require.Zero(t, total.falseHit,
 		"false hits on the decisive-content axis must be zero under the T05 guard (T04 measured 10)")
 	require.Equal(t, 1, total.falseMiss,

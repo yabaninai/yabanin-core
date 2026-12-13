@@ -101,7 +101,7 @@ func parsePage(r *http.Request) adminstore.PageFilter {
 }
 
 // writeInvalidSort rejects a sort/dir pair that is not in the endpoint's
-// allowlist (AUX-02). The body is exactly {"error":"invalid_sort"}.
+// allowlist. The body is exactly {"error":"invalid_sort"}.
 func writeInvalidSort(w http.ResponseWriter) {
 	writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_sort"})
 }
@@ -547,7 +547,7 @@ func (h *AdminHandlers) CreateAPIKey() http.HandlerFunc {
 			req.OrgID = scoped
 		}
 		orgIDPtr := &req.OrgID
-		// NEXT-01 owner decision 2026-09-18: default-team fallback.
+		// Default-team fallback.
 		// An omitted team_id resolves to the org's default team (slug='default',
 		// created on first use); a provided team must exist and belong to this org.
 		var team *adminstore.Team
@@ -614,7 +614,7 @@ func (h *AdminHandlers) GetAPIKey() http.HandlerFunc {
 
 // UpdateAPIKeyActive updates an existing apikeyactive record.
 //
-// AF-09: an optional expected_active turns the toggle into an atomic
+// An optional expected_active turns the toggle into an atomic
 // compare-and-set (the audit journal's rollback carries the recorded after
 // state here). On mismatch the handler answers 409 with the current state
 // and applies NOTHING — no session revocation, no journal entry.
@@ -670,7 +670,7 @@ func (h *AdminHandlers) UpdateAPIKeyActive() http.HandlerFunc {
 		if key != nil && h.apiKeyHidden(w, r, key) {
 			return
 		}
-		// AUX-14b: capture the pre-toggle state BEFORE the store mutates the
+		// Capture the pre-toggle state BEFORE the store mutates the
 		// row pointer, so the journal records where the toggle started.
 		var before any = map[string]any{"id": id}
 		if key != nil {
@@ -747,7 +747,7 @@ func (h *AdminHandlers) UpdateAPIKeyActive() http.HandlerFunc {
 		if deactivate && key != nil {
 			h.purgeResolverKeys(r.Context(), append(hashes, key.KeyHash)...)
 		}
-		// AUX-14b: the enable toggle is safely reversible — journal both
+		// The enable toggle is safely reversible — journal both
 		// states so the audit page can offer the inverse PUT.
 		after := map[string]any{"id": id}
 		if req.Active != nil {
@@ -1271,7 +1271,7 @@ func (h *AdminHandlers) CreateRoutingRule() http.HandlerFunc {
 			h.respondError(w, r, err, http.StatusInternalServerError)
 			return
 		}
-		// RT-06: new rules must be visible without waiting for the cache TTL.
+		// new rules must be visible without waiting for the cache TTL.
 		h.invalidateRuleCache(r, req.OrgID)
 		h.auditLogAction(r, "create", "routing_rule", "id="+rule.ID+",match_expr="+req.MatchExpr+",target_model="+req.TargetModel)
 		writeJSON(w, http.StatusCreated, rule)
@@ -1310,7 +1310,7 @@ func (h *AdminHandlers) UpdateRoutingRule() http.HandlerFunc {
 			h.respondError(w, r, fmt.Errorf("invalid request body"), http.StatusBadRequest)
 			return
 		}
-		// RT-06: resolve the rule's org so the affected cache entry can be
+		// Resolve the rule's org so the affected cache entry can be
 		// invalidated (also turns a previously silent no-op update of a
 		// missing id into an explicit 404).
 		rule, err := h.store.GetRoutingRuleByID(r.Context(), id)
@@ -1330,7 +1330,7 @@ func (h *AdminHandlers) UpdateRoutingRule() http.HandlerFunc {
 
 // UpdateRoutingRuleEnabled updates an existing routingruleenabled record.
 //
-// AF-09: an optional expected_enabled makes the toggle an atomic
+// An optional expected_enabled makes the toggle an atomic
 // compare-and-set for the audit rollback path; a stale rollback conflicts
 // with 409 + current state and never cancels a newer enable decision.
 func (h *AdminHandlers) UpdateRoutingRuleEnabled() http.HandlerFunc {
@@ -1344,21 +1344,21 @@ func (h *AdminHandlers) UpdateRoutingRuleEnabled() http.HandlerFunc {
 			h.respondError(w, r, err, http.StatusBadRequest)
 			return
 		}
-		// RT-06: resolve the rule's org for cache invalidation (also turns a
+		// Resolve the rule's org for cache invalidation (also turns a
 		// previously silent no-op enable toggle of a missing id into a 404).
 		rule, err := h.store.GetRoutingRuleByID(r.Context(), id)
 		if err != nil {
 			h.respondError(w, r, err, http.StatusNotFound)
 			return
 		}
-		// AUX-14b: capture the pre-toggle state BEFORE the store mutates the
+		// Capture the pre-toggle state BEFORE the store mutates the
 		// rule pointer.
 		before := map[string]any{"id": id, "enabled": rule.Enabled}
 		if !h.applyRuleEnabled(w, r, id, enabled, expectedEnabled) {
 			return
 		}
 		h.invalidateRuleCache(r, rule.OrgID)
-		// AUX-14b: the enable toggle is safely reversible — journal both
+		// The enable toggle is safely reversible — journal both
 		// states so the audit page can offer the inverse PUT.
 		after := map[string]any{"id": id, "enabled": enabled}
 		h.auditLogActionDiff(r, "update", "routing_rule", "id="+id+",enabled="+fmt.Sprintf("%v", enabled), before, after)
@@ -1434,7 +1434,7 @@ func (h *AdminHandlers) DeleteRoutingRule() http.HandlerFunc {
 			return
 		}
 		id := chi.URLParam(r, "id")
-		// RT-06: resolve the rule's org before deleting so the cache entry
+		// Resolve the rule's org before deleting so the cache entry
 		// can be invalidated after the delete.
 		rule, err := h.store.GetRoutingRuleByID(r.Context(), id)
 		if err != nil {

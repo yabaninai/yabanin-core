@@ -1,4 +1,4 @@
-// Bounded-label boundary for metric emitters (N13-P02-T03).
+// Bounded-label boundary for metric emitters.
 //
 // Prometheus label values multiply: one new value per distinct tuple mints a
 // permanent new time series in every scraper's TSDB. Any emitter that feeds

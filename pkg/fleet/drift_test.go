@@ -1,8 +1,4 @@
-// Drift battery (E03-P01 card W04-C02, batch B): the card's arms —
-// versions equal; version drift VISIBLE; caps drift VISIBLE; empty
-// upstream version = the explicit upstream-empty verdict; n/a where
-// incomparable — plus the nil-safe accessor law (modelcatalog.go:374
-// form) and the end-to-end matrix-bump arm.
+// An empty upstream version is distinct from a version mismatch or incomparable data.
 package fleet
 
 import (

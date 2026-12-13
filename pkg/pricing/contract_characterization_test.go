@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// --- ImportLiteLLM ---
-
 func TestImportLiteLLMContract_ParseRefusals(t *testing.T) {
 	cases := []struct{ name, in, wantSub string }{
 		{"invalid json", `{`, "parse litellm catalog"},
@@ -123,8 +121,6 @@ func TestImportLiteLLMContract_EmptyCatalog(t *testing.T) {
 	assert.Equal(t, "USD", pf.Currency)
 }
 
-// --- ImportLiteLLMUnits ---
-
 func TestImportLiteLLMUnitsContract_ParseRefusals(t *testing.T) {
 	cases := []struct{ name, in, wantSub string }{
 		{"invalid json", `{`, "parse litellm catalog"},
@@ -199,8 +195,6 @@ func TestImportLiteLLMUnitsContract_Classification(t *testing.T) {
 	assert.InDelta(t, 0.000034567812, entryFor(t, uf, "sp", "ok").Rate, 1e-15,
 		"rates round at 12 decimals, not the token import's 6")
 }
-
-// --- RefDiff ---
 
 func TestRefDiffContract_ParseRefusals(t *testing.T) {
 	good := sealedCatalogJSON(t, refPackTestCatalog())
@@ -336,8 +330,6 @@ func mustJSON(t *testing.T, v any) []byte {
 	require.NoError(t, err)
 	return b
 }
-
-// --- PlanCatalogPromotion ---
 
 func TestPlanCatalogPromotionContract_CacheAxes(t *testing.T) {
 	cat := PriceFile{Source: "cat@1", Models: []PriceFileModel{

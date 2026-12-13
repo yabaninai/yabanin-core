@@ -142,7 +142,6 @@ func TestStore_MemberInviteAccept_Integration(t *testing.T) {
 	inviterID := seedInviteAdminUser(t, pool, fmt.Sprintf("inviter-%d@example.test", time.Now().UnixNano()))
 	email := fmt.Sprintf("newbie-%d@example.test", time.Now().UnixNano())
 
-	// --- new account path -------------------------------------------------
 	inv, token, err := store.CreateMemberInvite(ctx, orgA, email, RoleOperator, inviterID)
 	require.NoError(t, err)
 
@@ -178,7 +177,6 @@ func TestStore_MemberInviteAccept_Integration(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT password_hash FROM admin_users WHERE id::text = $1`, res.UserID).Scan(&hash))
 	assert.Equal(t, "$2a$10$fixturehash", hash)
 
-	// --- expired invite ---------------------------------------------------
 	expEmail := fmt.Sprintf("late-%d@example.test", time.Now().UnixNano())
 	expInv, expToken, err := store.CreateMemberInvite(ctx, orgA, expEmail, RoleReader, inviterID)
 	require.NoError(t, err)

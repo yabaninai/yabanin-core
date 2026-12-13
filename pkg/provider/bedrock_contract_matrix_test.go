@@ -1,34 +1,6 @@
-// Package provider — N08-P02-T03 Bedrock contract matrix.
-//
-// One table-driven suite pinning the adapter's client-facing contract as
-// built in T02 and completed in T03:
-//
-//	request translation   — which OpenAI features map to Converse, which
-//	                        reject explicitly (I50/I51), which drop (as-is
-//	                        contract, I51 tension owned by the N07 lanes);
-//	response translation  — stopReason map, canonical usage fold, usage
-//	                        omission, cache-details round trip;
-//	stream shapes         — ConverseStream eventstream → OpenAI SSE chunks,
-//	                        incl. mid-stream ThrottlingException verbatim;
-//	negative refusals     — throttling / credential expiry / denied region /
-//	                        validation surface as typed *upstream.Error with
-//	                        the exact status and the provider's refusal body
-//	                        unrewritten (I51), and their STATUS-LEVEL
-//	                        retryability through the shared classifiers
-//	                        (retry.DefaultClassifier, router.DefaultRetryable):
-//	                        429 throttling is a retryable status; 403 auth /
-//	                        region, 400 validation and 404 model errors are
-//	                        final;
-//	preflight fail-closed — identity/region resolution failures carry NO HTTP
-//	                        status (never *upstream.Error), classify as
-//	                        OutcomeUnknown (terminal, no auto-repeat), and
-//	                        stay deterministic.
-//
-// All AWS interactions are deterministic fakes (httptest stubs speaking the
-// Bedrock wire shapes); no live AWS endpoint is contacted — the real-AWS
-// leg is the limited live smoke on the owner stand (packet acceptance T12 /
-// owner decision, see the T01–T02 record §Live smoke), not part of this
-// hermetic lane delivery.
+// Package provider checks the Bedrock Converse contract. Compare OpenAI feature
+// requests against Bedrock Converse support. Unsupported guarantees must fail
+// explicitly.
 package provider_test
 
 import (
@@ -551,15 +523,7 @@ func TestBedrockContractMatrix_StreamShapes(t *testing.T) {
 // Negative refusal matrix (card NEGATIVE packet).
 // ————————————————————————————————————————————————————————————————
 
-// TestBedrockContractMatrix_NegativeRefusals proves the card's negative
-// packet end-to-end through the production pool/client: throttling,
-// credential expiry, denied region (and the adjacent validation/model/5xx
-// rows) surface as the TYPED *upstream.Error with the exact status and the
-// provider's refusal body unrewritten (I51), and their STATUS-LEVEL
-// retryability through both shared classifiers matches the pinned policy:
-// 429 throttling retryable; 403 auth/region and 400/404 final by policy
-// (500 final per-model, chain-advancing on fallback — the documented
-// divergence between the two classifiers).
+// Exercise refusals through the pool and client to catch errors lost at either boundary.
 func TestBedrockContractMatrix_NegativeRefusals(t *testing.T) {
 	bedrockStubEnv(t) // sequential: process-global env
 

@@ -10,7 +10,7 @@ import (
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
 
-// AUX-19: POST /api/rules/preview. The preview is root-only like every other
+// POST /api/rules/preview. The preview is root-only like every other
 // /api/rules route; the org scope comes from the trusted identity header and
 // never from the body; a malformed expression is an explicit machine-readable
 // 400; the response carries only caller-supplied fields (no store lookups, no

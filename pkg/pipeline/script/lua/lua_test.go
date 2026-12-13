@@ -116,7 +116,7 @@ func TestLuaCompileErrors(t *testing.T) {
 	}
 }
 
-// TestLuaSandboxEscapeAttempts is the OP-7 challenge protocol attack list.
+// TestLuaSandboxEscapeAttempts is the challenge protocol attack list.
 // Every attack must either compile-fail, evaluate-error (fail-closed), or
 // evaluate to false — never produce a side effect or an unbounded run.
 func TestLuaSandboxEscapeAttempts(t *testing.T) {

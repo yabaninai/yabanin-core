@@ -1,11 +1,10 @@
 package handlers_test
 
-// NEXT-15: trust-boundary matrix rows for the ADMIN service that complete
+// trust-boundary matrix rows for the ADMIN service that complete
 // the S01 role×route matrix (authz_test.go) with the org A/B dimension and
 // the routes that take a client-supplied org id.
 //
-// Findings surfaced here are registered as separate cards (per the card
-// contract: found defects are NOT fixed in this card):
+// Known limitations of the authorization boundary follow.
 //
 //   - FINDING NEXT-15-F1: the analytics group is session-only (any
 //     authenticated admin, non-root included) and takes org_id as a plain
@@ -155,7 +154,7 @@ func TestNEXT15_AdminOrgTrustBoundary(t *testing.T) {
 
 // multiOrgStatsStore returns distinct per-org sums so a test can prove which
 // scope answered. The unscoped (nil-org) totals are the cross-org aggregate
-// the dashboard must not hand to a non-root admin (TP-01).
+// the dashboard must not hand to a non-root admin.
 type multiOrgStatsStore struct {
 	stubStore
 }
@@ -183,7 +182,7 @@ func (s *multiOrgStatsStore) TopOrgs(_ context.Context, _ int) ([]adminstore.Top
 	return []adminstore.TopOrgCount{{OrgID: "org-a", Count: 100}, {OrgID: "org-b", Count: 200}}, nil
 }
 
-// TP-01: the global dashboard aggregate at GET / is a cross-org view and must
+// The global dashboard aggregate at GET / is a cross-org view and must
 // stay root-only; org-scoped analytics keep serving the member's own org.
 func TestTP01_DashboardAggregateIsRootOnly(t *testing.T) {
 	const secret = "test-session-secret" // #nosec G101 -- test-only HMAC key
@@ -278,7 +277,7 @@ func (s *rolesOnStatsStore) GetUserOrgRoles(context.Context, string) (map[string
 	return s.roles, nil
 }
 
-// adminUsersStore answers session revalidation (TP-02) with a configurable
+// adminUsersStore answers session revalidation with a configurable
 // admin row; everything else stays the errStub surface.
 type adminUsersStore struct {
 	stubStore
@@ -292,7 +291,7 @@ func (s *adminUsersStore) GetAdminUserByID(context.Context, string) (*adminstore
 	return s.user, nil
 }
 
-// TP-02: the session cookie must not outlive the DB's answer about the user —
+// The session cookie must not outlive the DB's answer about the user —
 // deletion, deactivation and demotion take effect on the next request, and a
 // lookup failure closes the boundary instead of trusting the cookie.
 func TestTP02_AdminSessionRevalidatedAgainstStore(t *testing.T) {

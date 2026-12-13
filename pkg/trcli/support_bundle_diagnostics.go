@@ -1,10 +1,10 @@
 package trcli
 
-// Support-bundle diagnostics (packet N13-P05-T02): a schema-v2 bundle that
+// Support-bundle diagnostics: a schema-v2 bundle that
 // collects versions, sanitized config, a local health snapshot and bounded
 // recent logs — safely.
 //
-// Scrub-by-profile layer (packet N13-P05-T03, schema v3): the operator picks
+// Scrub-by-profile layer (schema v3): the operator picks
 // --scrub-profile minimal|standard|strict (default standard, fail-closed).
 // Log entries pass through pkg/auditlog profile scrubbing: minimal is the
 // T02 credentials-only behavior byte-for-byte; standard additionally masks
@@ -14,7 +14,7 @@ package trcli
 // (content_masks, content_fields_removed) are recorded in the bundle. Org
 // scoping and exclusion counting run before scrubbing, unchanged.
 //
-// Consent and local-export layer (packet N13-P05-T04): `preview` (or
+// Consent and local-export layer: `preview` (or
 // `preview --summary`) shows exactly what the bundle contains before any
 // archive exists; `create` refuses with the fixed consent category unless the
 // operator passes --consent (optionally bound to the previewed bytes via

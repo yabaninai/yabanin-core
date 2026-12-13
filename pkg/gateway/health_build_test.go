@@ -13,12 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestHealthzBuildMarker pins the build-marker surface (incident 2026-11-01:
-// the stand ran pre-fix code and nothing could tell). GET /healthz must
-// always carry the build identity twice — the X-Yabanin-Build response
-// header and the "build" JSON field — with the same value, including the
-// honest "dev" default of an unstamped build (no version invention, no
-// leak of anything beyond the marker itself).
 func TestHealthzBuildMarker(t *testing.T) {
 	orig := buildVersion
 	defer func() { buildVersion = orig }()

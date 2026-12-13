@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// N10-P01-T04: the expand-contract upgrade discipline for the migration set
+// The expand-contract upgrade discipline for the migration set
 // after the consolidated 0001_init baseline, recorded in migrations/README.md
 // and enforced here as always-on structural checks (same posture as
 // mirror_numbering_test.go for the mirror+numbering contract).

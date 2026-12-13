@@ -1,58 +1,7 @@
 package adminstore
 
-// DB-gated integration coverage for the CM-00-02 dimensional-component leaf
-// (dimensions.go, migrations 0035+0036). Runs against the package's disposable,
-// fully migrated Postgres stand: skipped in -short, Docker required outside
-// -short (QG2-B3). Tests serialize on the package mutex (openAdminTestPool).
-//
-// Locked here, with independently constructed fixtures (JSON decode + raw
-// SQL INSERT, no self-computed expectations):
-//   - The frozen mixed-precision fixture roundtrips exactly: canonical
-//     decimal text storage (0.02 stays 0.02; the raw carrier column is read
-//     back by SQL, independent of Go), unknown stays NULL, explicit zero
-//     stays zero, bounds and correction coverage survive.
-//   - Tenant scope is mandatory: the same tenant id under two orgs is
-//     invisible across the boundary in every direction, filters included.
-//     Known-red control: a scope-less raw reader sees both orgs, proving
-//     the fixture detects scope removal.
-//   - RLS posture on the new table mirrors policy_decisions: a
-//     yabanin_app session bound to an org sees only that org; an unbound
-//     session sees nothing (fail closed).
-//   - A malformed component refuses the whole batch and persists nothing;
-//     the SQL CHECK constraints are the second, validation-independent net.
-//   - Legacy monetary reads (SpendToday, request_logs rows) are untouched
-//     by a dimensional write to the same org.
-//   - A fresh pool (restart posture) reads the persisted rows back exactly.
-//   - Instants survive the (numeric true second, integer fraction) carrier
-//     exactly — sub-microsecond fixtures, far-future year-2300 controls,
-//     pre-epoch rows and int64-boundary rows whose raw Unix seconds alias
-//     mod 2^64 included, with chronological paging across that boundary in
-//     both directions — and large-integer decimals that break under a
-//     float64 carrier roundtrip as exact text through the real store
-//     (write AND read, SQL-level carrier included).
-//   - Rows tied on (event_time, component_id) page deterministically on the
-//     event_id tiebreak: no repeat, no skip across OFFSET page boundaries.
-//   - CM-00-03 replay semantics (real Postgres): the INSERT carries
-//     `ON CONFLICT ON CONSTRAINT dimensional_components_pkey DO NOTHING`,
-//     so an exact replay deduplicates (no second row, no doubled quantity)
-//     and NO SQLSTATE 25P02 ever surfaces — a plain failed INSERT would
-//     abort the transaction and make any same-transaction classification
-//     read impossible. A replayed identity with a changed payload is a
-//     typed DimensionalReplayConflictError, the original row stays
-//     untouched, a batch mixing a replay and fresh rows stores only the
-//     fresh rows (a conflicting batch persists nothing), and concurrent
-//     admissions of one identity leave exactly one row with the loser
-//     classified against the committed winner.
-//   - CM-00-03 correction lineage (real Postgres): a fresh correction
-//     resolves its predecessor to exactly one same-tenant row that also
-//     passes the value-binding pair contract (event differs, meter and
-//     unit match) — missing, ambiguous, cross-tenant and pair-incompatible
-//     references are typed rejections that persist nothing. A resolved
-//     correction stores the RESOLVED predecessor event (corrects_event_id,
-//     migration 0036): the binding survives later seeds that would make
-//     the bare reference ambiguous, so a deduplicated replay never
-//     re-resolves, and an exact replay whose stored binding was stripped
-//     (legacy rows) fails closed — it is never re-guessed.
+// The migrated database is shared by the package. Serialize access through
+// openAdminTestPool.
 
 import (
 	"context"
@@ -134,10 +83,10 @@ func dimensionalSeedPredecessor(t *testing.T, ctx context.Context, pool *pgxpool
 	dimensionalSeedCandidate(t, ctx, pool, orgID, tenantID, "evt-frozen-0", "emissions.co2e", "gCO2e")
 }
 
-// TestDimensionalComponents_FrozenFixtureRoundtrip_Integration: the JSON
-// fixture stores and reads back exactly, the decimal carrier is canonical
-// text at the SQL level, an exact replay of the whole batch deduplicates
-// (CM-00-03), and page filters work inside the org+tenant scope.
+// TestDimensionalComponents_FrozenFixtureRoundtrip_Integration: the JSON fixture
+// stores and reads back exactly, the decimal carrier is canonical text at the
+// SQL level, an exact replay of the whole batch deduplicates, and page filters
+// work inside the org+tenant scope.
 func TestDimensionalComponents_FrozenFixtureRoundtrip_Integration(t *testing.T) {
 	pool := openAdminTestPool(t)
 	store := New(pool, slog.New(slog.DiscardHandler), nil)

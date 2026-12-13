@@ -67,7 +67,7 @@ func TestDurableWriterLeavesNoGUCResidueOnBypassSessions(t *testing.T) {
 	assert.Nil(t, guc, "a bypass write must leave the GUC truly unset — not even the '' placeholder")
 }
 
-// w04DecisionRlsUp/Down are the E06-P04 W04-readpath-decision.md §5.1 DDL,
+// w04DecisionRlsUp/Down are the W04-readpath-decision.md §5.1 DDL,
 // verbatim — the source the migration files must mirror.
 const w04DecisionRlsUp = `ALTER TABLE public.secevents_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.secevents_documents FORCE ROW LEVEL SECURITY;

@@ -12,7 +12,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/historyarchive"
 )
 
-// N10-P02-T02 acceptance evidence: the archive tier read model resolves the
+// Acceptance evidence: the archive tier read model resolves the
 // pinned contract constants plus the org's fail-closed originals decision.
 func TestEffectiveHistoryTier_FailClosedDefaultAndOptIn(t *testing.T) {
 	pool := openAdminTestPool(t)

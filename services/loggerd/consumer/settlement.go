@@ -18,7 +18,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/money"
 )
 
-// Settlement worker (AF-06): the durable executor of settlement_jobs.
+// Settlement worker: the durable executor of settlement_jobs.
 //
 // Cost-field contract on request events (explicit, per the card):
 //
@@ -59,7 +59,7 @@ import (
 //   - Idempotency of every money/budget side effect:
 //       resale_deduction → credits.Store.DeductMicro, DB-unique per
 //       (org, request_id, 'usage'); a retry after a committed charge is a
-//       no-op (one charge, exact amount_micro_usd — the AF-05 contract, not
+//       no-op (one charge, exact amount_micro_usd — the contract, not
 //       the legacy cent-rounded path).
 //       agent_spend     → spend upsert + job settle commit in ONE
 //       transaction (RecordAgentSpendExact): a crash rolls both back, a
@@ -73,9 +73,8 @@ import (
 //     which enforces it; insufficiency becomes durable debt, not an
 //     overdraft-free force-through.
 //
-// This card does NOT make concurrent in-flight admission cost bounded —
-// durable settlement keeps the debt and retries, the billing hard cap
-// remains NEXT-18 (reservations) and is not claimed here.
+// Settlement preserves debt for retry. Only reservations can bound
+// concurrent in-flight spend at admission.
 
 // ErrPoisonJob marks a settlement job whose payload or charge kind violates
 // the intent contract: it can never succeed, so it goes to
@@ -157,7 +156,7 @@ const (
 	// terminal-state write the batch executor does (settlement_batch.go
 	// writeTerminalStates): the key lands exactly when the reserve
 	// decrement applied ($2 NULL — legacy/ledger-only settle — keeps the
-	// payload untouched), so the NEXT-18e reconcile sums the released
+	// payload untouched), so the reconcile sums the released
 	// remainder from keys that are atomic with status='settled'.
 	// W-LOGG: the update is conditioned on status='processing' AND the
 	// claim's fencing token (attempts) — a lease lost to recovery or a
@@ -230,7 +229,7 @@ const (
 			LIMIT $2
 		)`
 
-	// settledRetentionDeleteQuery (AF-16, handed off by AF-06) removes one
+	// settledRetentionDeleteQuery removes one
 	// bounded batch of terminal 'settled' jobs past the retention window, so
 	// the durable work queue cannot grow without bound. ONLY 'settled' rows
 	// are removed: pending/retry/processing are live work, requires_attention
@@ -273,9 +272,8 @@ type SettlementConfig struct {
 	InboxCleanupEvery  time.Duration
 	InboxCleanupBatch  int64
 	InboxCleanupPasses int
-	// SettledRetention bounds 'settled' settlement_jobs age (AF-16, handed
-	// off by AF-06); SettledCleanupEvery/Batch/Passes bound the cleanup the
-	// same way as the inbox retention. Non-settled states are never removed.
+	// SettledRetention applies only to settled jobs. Cleanup frequency, batch
+	// size and pass count bound the work per sweep.
 	SettledRetention     time.Duration
 	SettledCleanupEvery  time.Duration
 	SettledCleanupBatch  int64
@@ -288,7 +286,7 @@ type SettlementConfig struct {
 	WalletFloorSet   bool
 	// PendingPriceExpiry is how long an unknown-cost pending_price record
 	// stays visible before the expiry pass terminates it as 'unknown' (the
-	// durable never-billed end state; owner decision 2026-10-18: 24 hours).
+	// durable never-billed end state).
 	PendingPriceExpiry time.Duration
 }
 
@@ -313,9 +311,9 @@ func DefaultSettlementConfig() SettlementConfig {
 		SettledCleanupEvery:  time.Hour,
 		SettledCleanupBatch:  500,
 		SettledCleanupPasses: 40,
-		// Batched wallet settlement shares the credits.Store grace default
-		// (AF-01); an org's explicit grace_floor_cents column (ADR §8) wins
-		// over this fallback inside the batch transaction.
+		// Batched wallet settlement shares the credits.Store grace default; an org's
+		// explicit grace_floor_cents column (ADR §8) wins over this fallback inside the
+		// batch transaction.
 		WalletFloorCents: -100,
 		WalletFloorSet:   true,
 		// 'unknown' after 24 hours (never billed, never a confirmed zero).
@@ -520,12 +518,12 @@ func (w *SettlementWorker) settleOrgGroup(ctx context.Context, group []settlemen
 	}
 }
 
-// settleAllowanceLink decodes the reserve linkage an intent payload carries
-// (NEXT-18d): the allocation whose reserve the settle decrements and the
-// request's per-scope bound. Legacy payloads decode to zero values — a
-// ledger-only settle, no reserve interaction. SettledDecrementMicroUSD is
-// status='settled', so its presence in a re-claimed job's payload means the
-// earlier settle already released the reserve — this one is a no-op.
+// settleAllowanceLink decodes the reserve linkage an intent payload carries: the
+// allocation whose reserve the settle decrements and the request's per-scope
+// bound. Legacy payloads decode to zero values — a ledger-only settle, no
+// reserve interaction. SettledDecrementMicroUSD is status='settled', so its
+// presence in a re-claimed job's payload means the earlier settle already
+// released the reserve — this one is a no-op.
 type settleAllowanceLink struct {
 	AllowanceID   int64 `json:"allowance_id"`
 	BoundMicroUSD int64 `json:"bound_micro_usd"`
@@ -1272,10 +1270,8 @@ func (w *SettlementWorker) cleanupInbox(ctx context.Context) {
 	}
 }
 
-// cleanupSettledJobs runs the bounded 'settled' settlement_jobs retention
-// (AF-16, handed off by AF-06): deletes at most SettledCleanupBatch×Passes
-// terminal rows per pass, only every SettledCleanupEvery, and never touches
-// pending/retry/processing/requires_attention rows (durable work and debts).
+// cleanupSettledJobs limits each sweep to SettledCleanupBatch × SettledCleanupPasses
+// terminal settlements. Live jobs and unresolved debts must survive cleanup.
 func (w *SettlementWorker) cleanupSettledJobs(ctx context.Context) {
 	w.cleanupMu.Lock()
 	now := w.cleanupNower()
@@ -1328,7 +1324,7 @@ type teamSpendPayload struct {
 	Period string `json:"period"`
 }
 
-// sessionSpendPayload mirrors the session intent payload (NEXT-18d). The
+// sessionSpendPayload mirrors the session intent payload. The
 // key id is the `session` scope key (ADR-0001 §4.1).
 type sessionSpendPayload struct {
 	SessionKeyID string `json:"session_key_id"`

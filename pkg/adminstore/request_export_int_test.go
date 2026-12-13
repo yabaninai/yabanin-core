@@ -1,23 +1,6 @@
 package adminstore
 
-// FIX-05 (CA-05) acceptance against a real PostgreSQL (disposable
-// testcontainers stand): the request export walks ONE REPEATABLE READ READ
-// ONLY snapshot transaction, so
-//
-//   - a 201-row result exports exactly 201 distinct rows (normal);
-//   - an empty org exports nothing (failure);
-//   - inserts AND deletes racing an open export create neither duplicates
-//     nor unexplained misses — the racing insert is invisible and the
-//     racing deletes stay snapshot-readable — even when every seeded row
-//     shares one created_at and ordering falls to the request_id
-//     tie-break across the page boundary (adversarial);
-//   - the store-level row cap still fails the export before/while streaming;
-//   - a canceled stream stops promptly and releases the snapshot
-//     transaction's connection (mid-stream cancellation is clean).
-//
-// Per-row authorization is pinned by the existing walk unit tests (the
-// boundary decision travels in ctx per row) and the handler/joint retention
-// suites; this file does not re-decide payload visibility.
+// Every export page must share one read-only, repeatable-read snapshot.
 
 import (
 	"context"

@@ -1,22 +1,6 @@
-// Package fleet is the managed-installation registry core (E03-P01,
-// batch A): installation identity, signed enrollment and revocation.
-//
-// Laws carried from the packet dispatch (DISPATCH-2026-11-07.md §1):
-//   - the registry is an open SPI in core-Apache territory; it stores NO
-//     secrets — a revoked installation is punished by refusing secret
-//     ISSUANCE (W02-C02), never by holding key material;
-//   - identity is derived from the licensed deployment contour
-//     (PaidModuleEntitlement.DeploymentID, pkg/license/module_entitlement.go:98)
-//     and is NOT org membership: one org may run many contours, one contour
-//     is shared by all its HA/DR/test instances (I23);
-//   - determinism: non-test code in this package takes every time value as
-//     an injected parameter and uses no randomness and no environment
-//     input;
-//   - fail-closed defaults: unknown identities, empty coordinates, unknown
-//     states and terminal-state exits are all refused.
-//
-// Persistence (migration 0024_fleet_registry, RLS posture) is W03-C03
-// (batch B); this file is the pure identity layer those cards build on.
+// Package fleet manages installation identities, signed enrollment and revocation.
+// Identity is scoped to a licensed deployment, which may span several instances.
+// The registry stores no secrets. Unknown and revoked installations cannot obtain them.
 package fleet
 
 import (
@@ -39,10 +23,7 @@ const IdentityModelVersion = "1"
 // vendor-issued DeploymentID, small enough to keep registry keys sane.
 const maxCoordinateBytes = 128
 
-// State is the identity lifecycle state (identity-model.md §4). Batch A
-// materializes enrolled and revoked; active/stale become observable when
-// the W04 heartbeat machinery lands later in the packet — the transition
-// law here is already the full model.
+// State is the lifecycle state of a registered installation.
 type State string
 
 const (

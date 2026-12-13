@@ -1,13 +1,5 @@
 package cli
 
-// TOOL-02 native-surface controls: the SSE enforcement twin of
-// TestMessagesNative_ToolPolicyEnforced plus the edge-case contract — args
-// guard, all-denied stop repair, byte-identical passthrough when the policy
-// does not apply, malformed/truncated streams failing closed, unknown
-// compatible events not bypassing a denial, and org isolation. All ride a
-// real toolpolicy engine over an in-memory loader and a mock anthropic
-// upstream, and observe the ledger through observeEvent.
-
 import (
 	"context"
 	"encoding/json"
@@ -280,8 +272,6 @@ func TestMessagesNative_ToolPolicyNoDenyByteIdentity(t *testing.T) {
 		t.Fatalf("an unrelated deny row must keep byte identity, got %s", rec.Body.String())
 	}
 }
-
-// ---- shared enforcement assertions ----
 
 // ccAssertNativeGated asserts one gated native JSON reply: status 200, the
 // denied tool never appears, the surviving blocks and the tool_use finish
@@ -667,8 +657,6 @@ func TestMessagesNative_ToolPolicyOrgIsolated(t *testing.T) {
 	}
 }
 
-// ---- wire-shape and protocol-edge controls ----
-
 // ccRawSSEUpstream serves raw byte chunks verbatim (frame shapes, terminal
 // styles and cut positions are under the test's control), flushing each.
 func ccRawSSEUpstream(t *testing.T, chunks []string) *httptest.Server {
@@ -877,12 +865,12 @@ func assertSalvagedTailTerminal(t *testing.T, denied string) {
 
 // TestMessagesNative_ToolGateReaderRequestCancelReleasesHeldRun pins the
 // release contract: a held allowed run releases ONLY when the REQUEST
-// context dies — that means the client itself is gone (D-15) — through
-// the shifted path, without exposing a raw wire index when an earlier
-// block was already removed. Every other end while the client still reads
-// (clean, cut, idle watchdog) discards the run fail-closed instead; the
-// watchdog cancels a separate stream context and never reaches this path
-// (see TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed).
+// context dies — that means the client itself is gone — through the shifted
+// path, without exposing a raw wire index when an earlier block was already
+// removed. Every other end while the client still reads (clean, cut, idle
+// watchdog) discards the run fail-closed instead; the watchdog cancels a
+// separate stream context and never reaches this path (see
+// TestMessagesNative_ToolPolicySSEIdleTimeoutHeldRunFailsClosed).
 func TestMessagesNative_ToolGateReaderRequestCancelReleasesHeldRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1369,8 +1357,6 @@ func TestMessagesNative_ToolPolicySSENamelessStopRepair(t *testing.T) {
 	}
 }
 
-// ---- discard visibility and bounded-hold caps ----
-
 // ccLogCapture records every record its logger emits as level, message
 // and string attributes.
 type ccLogCapture struct {
@@ -1694,8 +1680,6 @@ func TestMessagesNative_ToolGateReaderSubjectAddressing(t *testing.T) {
 	}
 }
 
-// ---- token-granular tool input ----
-
 // ccFineGrainedFrames renders one Claude Code Write call whose input
 // arrives in n token-granular input_json_delta frames at wire index. It
 // returns the frames (the start plus every delta) and the arguments
@@ -1848,8 +1832,6 @@ func TestMessagesNative_ToolPolicySSEFineGrainedToolInputDelivered(t *testing.T)
 		ccAssertNoDiscard(t, logs, ccDiscardCount()-before)
 	})
 }
-
-// ---- JSON surface: fail closed on a filter re-encode failure ----
 
 // ccRemarshalFailureMsg is the gate's Error line when a removal could not
 // be re-encoded.

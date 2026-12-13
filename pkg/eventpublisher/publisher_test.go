@@ -137,7 +137,7 @@ func TestPublish_valuesMapped(t *testing.T) {
 	assert.Equal(t, "POST", entry.Values["method"])
 }
 
-// TestPublish_policyFieldRidesTheStreamWire pins the OP-8 producer→wire
+// TestPublish_policyFieldRidesTheStreamWire pins the producer→wire
 // field — the exact field the loggerd consumer's parsePolicyDecision reads —
 // and a request without an evaluated pipeline publishes the empty field,
 // the consumer-side legacy shape.
@@ -741,7 +741,7 @@ func retPublishEvent() *Event {
 }
 
 // TestPublish_retentionOffStripsUpstreamCaptures is the core producer
-// negative (N02-P06 T03/T06): retention OFF under the legacy profile must
+// negative: retention OFF under the legacy profile must
 // withhold the raw upstream captures BEFORE the XADD — read back from the
 // real stream, not from the in-memory event.
 func TestPublish_retentionOffStripsUpstreamCaptures(t *testing.T) {
@@ -871,12 +871,12 @@ func TestPublish_strictProfileIgnoresRetention(t *testing.T) {
 	assert.Equal(t, "metadata-only", entry["content_profile"])
 }
 
-// processedEnvelope is the FIX-20 processed_response fixture: the
+// processedEnvelope is the processed_response fixture: the
 // self-describing envelope exactly as pkg/gateway marshals it (v1,
 // model_response) — the field the loggerd consumer binds into response_view.
 const processedEnvelope = `{"v":1,"kind":"model_response","status":"complete","model":"gpt-4o","content":"Hello!","finish_reason":"stop"}`
 
-// TestPublish_metadataOnlyDeletesProcessedResponse pins the FIX-20 strict
+// TestPublish_metadataOnlyDeletesProcessedResponse pins the strict
 // decision (DESIGN §9): the processed envelope is deleted from the
 // metadata-only wire — the key is absent from the stream entry entirely
 // (delete, not filter), riding the same content-class boundary as

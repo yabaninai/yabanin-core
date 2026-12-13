@@ -1,27 +1,7 @@
 package handlers
 
-// N04-P02-T09 [compatibility] mock corpus: old and new SAML configuration
-// shapes walked through the REAL consumer chain — the exact wiring sequence
-// services/run/admin.go executes (SAMLOptionsFromEnv → SAMLDeriveACSURL →
-// NewSAMLSP → SetSAMLSP) and then the production request surface (login, SP
-// metadata, audit trail, RefreshMetadata). Live companions for the same
-// shapes run against real Keycloak in pkg/adminauth/
-// keycloak_live_saml_compat_test.go.
-//
-// The contract pinned here:
-//   - the OLD deployment shape (only YABANIN_SAML_IDP_METADATA_URL set, ACS
-//     and entity ID derived, no SP pair files) keeps working end to end —
-//     migration parity;
-//   - the NEW shapes (docker-secret _FILE URL, explicit entity/ACS/role
-//     knobs, stable PKCS8 SP pair, legacy PKCS1 SP pair) all work through the
-//     same consumers;
-//   - UNSUPPORTED shapes are refused loudly at the wiring step and the
-//     consumer consequence is exact: no half-mounted SSO (all four SAML
-//     routes 404) with the password console intact;
-//   - a metadata swap (rotation) preserves the configured shape: entity ID,
-//     ACS, SLO, role attribute, IdP identity and the SP signing pair
-//     survive every refresh — a refresh may never silently re-key or
-//     re-address a deployment the IdP already imported.
+// Exercise SAML options in server startup order so defaults and explicit
+// settings follow the same path as production.
 
 import (
 	"bytes"
@@ -98,8 +78,6 @@ func samlCompatWire(t *testing.T, p *fakeSAMLIdP, adminDomain string) (*adminaut
 	}
 	return sp, h
 }
-
-// ---- consumer-surface assertions ---------------------------------------------
 
 // samlCompatLogin drives one full login through the production handlers and
 // asserts the complete consumer outcome: 302 home, a minted session cookie,
@@ -220,8 +198,6 @@ func samlCompatAssertSwapPreservesShape(t *testing.T, sp *adminauth.SAMLSP, befo
 		t.Fatalf("metadata swap changed the configured shape:\n before %+v\n after  %+v", before, after)
 	}
 }
-
-// ---- supported shapes ----------------------------------------------------------
 
 // TestSAMLCompat_OldShapeEnvWalkthrough walks the ORIGINAL deployment shape —
 // only YABANIN_SAML_IDP_METADATA_URL, everything else derived — through the
@@ -412,8 +388,6 @@ func samlCompatWritePair(t *testing.T, key *rsa.PrivateKey, cert *x509.Certifica
 	}
 	return keyPath, certPath
 }
-
-// ---- unsupported shapes -----------------------------------------------------
 
 // TestSAMLCompat_UnsupportedShapesRefusedLoudly walks configurations the
 // product does not support through the wiring consumer: every one must be

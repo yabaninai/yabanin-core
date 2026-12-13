@@ -105,7 +105,7 @@ const (
 )
 
 // GracePeriodCents returns the store's configured grace floor (cents).
-// The batched settlement worker (NEXT-18d) reads it so the batched wallet
+// The batched settlement worker reads it so the batched wallet
 // path applies exactly the same floor the per-job DeductMicro path applies;
 // an org's explicit grace_floor_cents column (ADR-0001 §8) wins over this
 // store-level fallback inside the batch transaction.
@@ -361,7 +361,7 @@ func effectiveFloorCents(storeFloorCents int64, override *int64) int64 {
 // Exact µUSD admission rule: admit iff (walletCents − floor)*10000 >
 // remainder. Because the remainder is always < 10000 µUSD (one cent), this
 // reduces to walletCents > floor: at balance == floor the effective balance
-// can never exceed the floor (matching the AF-01 inclusive rejection), and a
+// can never exceed the floor (matching the inclusive rejection), and a
 // full cent of headroom always admits regardless of the sub-cent remainder.
 // The check therefore stays in overflow-free cent space — it compares the
 // raw wallet cents on the fresh snapshot, not the floored display value, so
@@ -503,14 +503,14 @@ func (s *Store) DeductMicroInvocation(ctx context.Context, orgID string, amount 
 	return s.deductMicroKeyed(ctx, orgID, amount, requestID, invocationID, metadata, hasInvocationColumn)
 }
 
-// DeductMicro deducts an exact micro-USD amount for a completed request
-// (AF-05). The amount is applied to the wallet in two durable parts within
-// one serializable transaction: whole cents reduce balance_cents (and are
-// what the credit_transactions ledger row records), while the sub-cent
-// residue accumulates in remainder_micro_usd; when the residue reaches a
-// whole cent, that cent is charged atomically in the same transaction. A
-// $0.004 charge therefore bills exactly $4.00 across 1000 requests — the
-// precision is durable, not in-memory.
+// DeductMicro deducts an exact micro-USD amount for a completed request. The
+// amount is applied to the wallet in two durable parts within one serializable
+// transaction: whole cents reduce balance_cents (and are what the
+// credit_transactions ledger row records), while the sub-cent residue
+// accumulates in remainder_micro_usd; when the residue reaches a whole cent,
+// that cent is charged atomically in the same transaction. A $0.004 charge
+// therefore bills exactly $4.00 across 1000 requests — the precision is durable,
+// not in-memory.
 //
 // Floor: the charge is rejected with ErrInsufficientCredits unless the
 // post-charge effective balance stays above the grace floor. Because the

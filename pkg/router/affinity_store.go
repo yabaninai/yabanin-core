@@ -22,7 +22,7 @@ import (
 // AffinityStore is the KV-cache-aware session stickiness surface. All
 // operations are scoped by org: the same sessionID in two organizations is
 // two independent stickiness entries. The request context flows through both
-// operations (RT-06): a cancelled request can never block on or outlive its
+// operations: a cancelled request can never block on or outlive its
 // own affinity I/O; the Redis backend stays best-effort — any error (including
 // cancellation) degrades to a miss/ignore, never an infinite wait and never
 // another org's sticky model.
@@ -102,10 +102,9 @@ func (a *RedisSessionAffinity) Record(ctx context.Context, orgID, sessionID, mod
 
 // Preferred implements AffinityStore: orgID's sticky model for the session, or
 // "" when absent/expired — or when the org/session is empty: an empty org must
-// never read another org's entry. The request context bounds the Redis call
-// (RT-06): a cancelled or expired request degrades to "" immediately instead
-// of waiting on the datastore; any other error also degrades to ""
-// (best-effort stickiness).
+// never read another org's entry. The request context bounds the Redis call: a
+// cancelled or expired request degrades to "" immediately instead of waiting on
+// the datastore; any other error also degrades to "" (best-effort stickiness).
 func (a *RedisSessionAffinity) Preferred(ctx context.Context, orgID, sessionID string) string {
 	if orgID == "" || sessionID == "" {
 		return ""

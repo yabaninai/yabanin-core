@@ -1,30 +1,7 @@
 package budget
 
-// History-profile admission tests (N12-P02-T03; owner decisions I40/I44/I45).
-//
-// Pins, in order of owner risk:
-//
-//   - the DEFAULT profile refuses new requests when the durable history
-//     buffer cannot accept history — saturated or unverifiable — with the
-//     503-class ErrHistoryCapacity, and never enters the loss mode by
-//     itself (I40);
-//   - the explicit allow_loss profile keeps serving but
-//     carries the visible loss marker, and NEVER relaxes the money leg:
-//     a loss marker with a store outage is still a wallet refusal (I44,
-//     RPO=0 for money/rights/audit);
-//   - the gate is deployment-level: org mode shadow/off cannot bypass it,
-//     and it runs BEFORE the money leg, so a history refusal outranks a
-//     simultaneous outage (and vice versa: a money refusal with a healthy
-//     buffer reports history persisted);
-//   - recorded attempts never replay blindly: refusals replay refusals,
-//     admissions refuse duplicates (ErrAttemptReplayed, no double escrow),
-//     and the ledger is bounded (FIFO + TTL) (I45).
-//
-// Unit-level on purpose: the buffer capacity is a func seam (the consumer
-// side lives in services/loggerd/consumer, which imports this package),
-// the healthy store is the recovery corpus' in-memory escrowDB, and the
-// outage store is the T02 outageDB. Live-Postgres flows stay under the
-// integration tag — cited, not faked.
+// When durable history is required, saturation and unknown buffer health must
+// both stop admission.
 
 import (
 	"context"
@@ -136,7 +113,7 @@ func historyMetricDelta(t *testing.T, before float64, wantBumped bool) {
 
 // TestResolveHistoryModeStrictFailsafe: the resolver is strict and
 // fail-safe — only the exact opt-in string widens to allow_loss (the
-// vocabulary shared with the N10-P04-T03 layer in admission_history.go);
+// vocabulary shared with the layer in admission_history.go);
 // empty, unknown, or differently-cased values stay on reject so a mistyped
 // configuration can never widen the loss permission.
 func TestResolveHistoryModeStrictFailsafe(t *testing.T) {

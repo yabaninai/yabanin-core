@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ENT-02: RBAC — role checks on org-scoped routes + membership management.
+// RBAC — role checks on org-scoped routes + membership management.
 
 // nonRootRequest builds a request with a NON-root admin session context (the
 // shape adminauth.ChiAuthMiddleware produces) + an org scope, so the handler's
@@ -123,8 +123,6 @@ func TestRequireOrgRole_NonRootWithRole(t *testing.T) {
 	probe.ServeHTTP(w, nonRootRequest("PUT", "/api/organizations/org-1", "org-1"))
 	assert.Equal(t, http.StatusOK, w.Code)
 }
-
-// --- RequireOrgRole middleware ---
 
 func TestRequireOrgRole_Middleware(t *testing.T) {
 	store := newMockStore()

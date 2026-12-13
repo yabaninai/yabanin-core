@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-05 — the archive_copy operation: copy selected history rows to
+// The archive_copy operation: copy selected history rows to
 // org-namespace cold storage as JSONL objects with sha256 manifests, driven
 // through the managed-job engine (backlog card 05, HISTORY-LIFECYCLE-BACKLOG).
 //
@@ -208,7 +208,7 @@ func batchCountDelta(plan [][]string, batchIndex int, confirmed FamilyCounts) (i
 // The job-id component scopes objects to one concrete execution: two jobs
 // with the same selection digest (a repeated selection after late arrivals)
 // produce disjoint keys, so the second job's batch-0 can never overwrite the
-// first job's batch-0 (HIST-03) — object identity carries durable job
+// first job's batch-0 — object identity carries durable job
 // identity, not just selection identity.
 func archiveObjectKey(orgID, digest, jobID string, batchIndex int, family Family) string {
 	return fmt.Sprintf("historyops/%s/%s/job-%s/batch-%d/%s.jsonl",
@@ -256,7 +256,7 @@ type archiveManifest struct {
 	Digest        string `json:"selection_digest,omitempty"`
 	// JobID is the durable identity of the execution that wrote the object:
 	// the manifest answers "which job archived this" without key parsing
-	// (HIST-03: object identity contains durable job/plan identity).
+	// (object identity contains durable job/plan identity).
 	JobID      string `json:"job_id,omitempty"`
 	PeriodFrom string `json:"period_from,omitempty"`
 	PeriodTo   string `json:"period_to,omitempty"`
@@ -271,7 +271,7 @@ type archiveManifest struct {
 // returns the manifest WITH the computed sha256 — the caller's copy must be
 // used for the read-back comparison, never the pre-write value.
 //
-// Writes are non-overwriting (HIST-03): on stores with a read side, an
+// Writes are non-overwriting: on stores with a read side, an
 // existing object is compared first — byte-identical content is the
 // engine's at-least-once replay (nothing is written), different content
 // refuses the execution instead of replacing an earlier archive. On
@@ -444,7 +444,7 @@ func familyIDArg(family Family, ids []string) (any, error) {
 // ONLY transaction with the session timezone pinned to UTC, so the
 // row_to_json serialization is deterministic (byte-stable re-runs) and the
 // fetch cannot drift mid-batch. Returns the fetched ids in plan order, their
-// xmin system versions (audit HIST-04: the delete half may only remove the
+// xmin system versions (the delete half may only remove the
 // exact versions it archived) and the verbatim row JSON documents.
 //
 // The plan-order guarantee is enforced client-side (F-3/R1): the wire has
@@ -571,7 +571,7 @@ func reorderExportTriples(fetched, xmins []string, payloads [][]byte, order []in
 
 // scanExportRows collects the (id, xmin, verbatim row JSON) triples of an
 // export query — the shared tail of the export paths. xmins ride along for
-// the delete half's version guard (HIST-04).
+// the delete half's version guard.
 func scanExportRows(rows pgx.Rows) ([]string, []string, [][]byte, error) {
 	defer rows.Close()
 	var fetched []string
@@ -595,7 +595,7 @@ func scanExportRows(rows pgx.Rows) ([]string, []string, [][]byte, error) {
 // exportSessionMessages exports the message cascade of the batch's sessions —
 // every message whose session is among the ids — inside its own REPEATABLE
 // READ READ ONLY transaction with the session timezone pinned to UTC (the
-// exportBatchRows discipline). This is the derived archive (audit HIST-02):
+// exportBatchRows discipline). This is the derived archive:
 // the sessions DELETE cascades to messages, so the cascade must be captured
 // before the delete, not destroyed silently. Messages of pinned sessions are
 // included; the archive may therefore be a superset of what dies (harmless —

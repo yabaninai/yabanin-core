@@ -1,9 +1,5 @@
 package cli
 
-// Fair distribution across keys (D-2), quarantine-on-401 with sibling
-// takeover (D-3), masked credential attribution on the analytics event
-// (D-4), and the no-secrets-on-the-wire invariant.
-
 import (
 	"context"
 	"encoding/json"
@@ -102,7 +98,6 @@ func (u *poolUpstream) dials() int {
 	return n
 }
 
-// then also the second).
 func (u *poolUpstream) setReject(key string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -124,9 +119,8 @@ func (s *stubCredPoolStore) ResolveKey(_ context.Context, orgID, provider, baseU
 	return "", false, nil
 }
 
-// credPoolGateway wires a gateway whose org-credential resolution runs
-// exercised by the adminstore integration tests; here the structural
-// surface is the contract).
+// credPoolGateway uses the real rotation pool with a stub store. One attempt
+// per hop makes each key selection observable upstream.
 func credPoolGateway(t *testing.T, upstreamURL string, store *stubCredPoolStore, versions *stubOrgVersions) *gateway {
 	t.Helper()
 	gw := streamTestGateway(upstreamURL)
@@ -150,9 +144,7 @@ func poolCreds3() []stubPoolCred {
 	}
 }
 
-// TestCredPoolE2E_FairDistribution: 30 requests over 3 eligible keys
-// authenticate 10/10/10 (measurable and fair — the card's acceptance; no
-// key monopolizes the traffic) and every event attributes its credential.
+// With three eligible keys and thirty requests, each key must authenticate ten.
 func TestCredPoolE2E_FairDistribution(t *testing.T) {
 	up := newPoolUpstream(t, "", false)
 	store := newStubCredPoolStore(poolCreds3()...)
@@ -327,17 +319,6 @@ func TestCredPoolE2E_NoSecretsOnTheWire(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "sk-pool-key-", "no key leaks to the client either")
 }
 
-// TestCredPoolE2E_JointUserScenario is the packet's joint user scenario
-// (N08-P05-T06): ONE continuous organization journey over the chat path that
-// chains every delivered behavior — fair round-robin serve with masked
-// attribution, the invalid key's 401 quarantine, the throttled key's 429
-// quarantine, sibling takeover, typed fail-closed when all keys are out,
-// org isolation (a second org is untouched), and the operator reset that
-// returns the recovered key to rotation. This is the MOCK environment:
-// in-memory stub store, httptest upstream, synthetic keys, live clock. The
-// REAL leg (real Postgres store, RLS, version rows) is the integration-tag
-// build in credpool_integration_test.go and is explicitly NOT exercised
-// here.
 func TestCredPoolE2E_JointUserScenario(t *testing.T) {
 	up := newPoolUpstream(t, "", false)
 	store := newStubCredPoolStore(poolCreds3()...)
@@ -391,8 +372,7 @@ func TestCredPoolE2E_JointUserScenario(t *testing.T) {
 	assert.Positive(t, versions.versions["org-a"], "org version bump")
 	verAfter401 := versions.versions["org-a"]
 
-	// Phase 3 — the throttled key: 429 quarantines the sibling the same way
-	// (the Retry-After hint is deliberately not parsed — packet policy).
+	// Quarantine on 429 ignores Retry-After.
 	up.mu.Lock()
 	up.rejectStatus = http.StatusTooManyRequests
 	up.retryAfter = "3600"

@@ -98,8 +98,6 @@ func TestExtractFeatures_LongPrompt_HardTokens(t *testing.T) {
 	assert.Greater(t, f.PromptTokens, 800) // significant token count
 }
 
-// --- RuleTier tests ---
-
 func TestRuleTier_SummarizeShort_Easy(t *testing.T) {
 	r := NewRuleTier()
 	res, err := r.Classify(context.Background(), Input{Prompt: "Summarize this"})

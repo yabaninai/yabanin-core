@@ -1,34 +1,7 @@
 package router_test
 
-// N09-P01-T08 recovery corpus — the chain executor seam (pkg/router).
-//
-// The executor's unit guarantees are pinned by fallback_outcome_test.go,
-// fallback_identity_test.go, fallback_policy_test.go and the negative
-// battery; the composed story by T06 (n09p1t06_joint_scenario_test.go) and
-// the chain-scale boundary by T07 (n09p1t07_boundary_corpus_test.go). This
-// corpus adds the recovery dimension between those levels: what happens when
-// the SAME client request re-enters the chain — a duplicated delivery in the
-// same process, or a restarted process that rebuilt every in-memory
-// structure and re-presents the unchanged identity.
-//
-// Three properties are pinned here:
-//  1. A duplicated arrival after suppression is safe by construction: the
-//     breaker the first arrival tripped refuses the silenced endpoint with a
-//     definitive 503 — the attempt is not re-dialed, the dedup contract is
-//     NOT consulted a second time (an admission refusal is not silence, so
-//     no repetition question arises), the chain advances and the next
-//     candidate serves; the refusal records nothing in the books.
-//  2. A restarted stack re-enters the contract honestly: a fresh breaker
-//     map (closed circuits, zeroed books) and a fresh contract object
-//     re-execute the input command from the beginning — one consult for the
-//     fresh silent attempt — while the request identity stays the one
-//     identity across both incarnations of the stack.
-//  3. A partial stream that broke mid-body stays terminal across a restart
-//     when no verified contract exists: the caller's executed-evidence
-//     stops the intra-hop loop after one attempt, the chain boundary
-//     re-derives unknown (no HTTP answer) and refuses the repeat with the
-//     typed suppression; the restarted process re-dials once — the stream
-//     is never resumed mid-body and never replayed twice per process.
+// A fallback attempt must preserve the request identity across an interrupted
+// chain.
 
 import (
 	"context"

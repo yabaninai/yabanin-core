@@ -1,6 +1,6 @@
 //go:build integration
 
-// N06-P05-T07 boundary corpus, verdict side (contract
+// Boundary corpus, verdict side (contract
 // artifacts/internal-delivery-program/N06-P05/contract.md). T02/T04/T05/T06 covered
 // the negative scenarios and joint user flows under live interleavings;
 // this corpus freezes the BOUNDARIES themselves, deterministically:

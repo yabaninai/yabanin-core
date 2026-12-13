@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RT-06 regression tests: the empty-rules cache contract.
+// Regression tests: the empty-rules cache contract.
 //
 //   - empty rule sets are cached with the store TTL (no DB query per request);
 //   - a DB error is never cached — neither as "[]" nor as a refresh of the

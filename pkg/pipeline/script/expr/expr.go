@@ -1,6 +1,5 @@
-// Package expr is the OP-7 expr condition engine (challenger #2, minimal
-// fallback): github.com/expr-lang/expr, a non-Turing-complete expression
-// language with a typed environment.
+// Package expr evaluates policy conditions with the typed, non-Turing-complete
+// github.com/expr-lang/expr language.
 //
 // SANDBOX MODEL:
 //

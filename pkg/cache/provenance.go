@@ -8,7 +8,7 @@ import (
 	"fmt"
 )
 
-// RouteVersion is the cache route-identity namespace (RT-05). It follows the
+// RouteVersion is the cache route-identity namespace. It follows the
 // affinity store's "v2" precedent: bumping the constant moves every new entry
 // into a fresh key/value namespace, so entries written before the bump (or by
 // a route layout this build does not understand) are never read again — a
@@ -16,7 +16,7 @@ import (
 // this code: they expire through their existing TTL. FLUSHDB and cross-key
 // cleanup stay out of the request path.
 //
-// v3 (CACHE-02, hashing guard): normalization stopped collapsing number
+// v3 (hashing guard): normalization stopped collapsing number
 // literals through float64 (2^53+1 no longer rewrites to 2^53; 1e3 stays 1e3).
 // An entry sealed under v2 normalization can no longer be reproduced by v3
 // lookups of a sibling literal — but the reverse reach existed: a v2 entry
@@ -27,14 +27,13 @@ import (
 // provenance version — one constant instead of per-layer migrations.
 const RouteVersion = "v3"
 
-// RouteIdentity is the unified lookup/store contract for cache entries
-// (RT-05): the org that owns the entry, the canonical route model that
-// generated (and may consume) the response, the route namespace version, and
-// the canonical generation-affecting parameters the gateway injected for the
-// winning candidate (e.g. reasoning effort). Lookup and Write must use the
-// same identity for the same logical cache slot; an entry whose recorded
-// provenance does not match the lookup identity is a miss, never a hit under
-// an old route.
+// RouteIdentity is the unified lookup/store contract for cache entries: the org
+// that owns the entry, the canonical route model that generated (and may
+// consume) the response, the route namespace version, and the canonical
+// generation-affecting parameters the gateway injected for the winning candidate
+// (e.g. reasoning effort). Lookup and Write must use the same identity for the
+// same logical cache slot; an entry whose recorded provenance does not match the
+// lookup identity is a miss, never a hit under an old route.
 type RouteIdentity struct {
 	// OrgID is the tenant that owns the entry. Never empty on the request path.
 	OrgID string
@@ -81,7 +80,7 @@ type Provenance struct {
 	// EmbedVer identifies the embedding space (embedder model + query
 	// prefix, see embeddings.SpaceVersioner) the entry's stored vector was
 	// produced in. Empty means a legacy entry written before embedding-space
-	// versioning (N03-P04-T02) or an entry written by a version-blind
+	// versioning or an entry written by a version-blind
 	// embedder. Compared on the semantic path only: exact layers are
 	// prompt-hash keyed and never compare vectors.
 	EmbedVer string `json:"embed_ver,omitempty"`
@@ -130,7 +129,7 @@ func SealEntry(data []byte, ri RouteIdentity) ([]byte, error) {
 
 // SealEntryVersioned seals a cached completion document with its route
 // provenance plus the embedding-space and threshold-admission versions
-// current at write time (N03-P04-T02). The cache looks up entries only when
+// current at write time. The cache looks up entries only when
 // both versions match its current configuration (SpaceMatch); entries
 // sealed by this function's legacy twin carry empty versions and stay
 // compatible only with version-blind lookups. No decisive-content stamp is
@@ -140,14 +139,13 @@ func SealEntryVersioned(data []byte, ri RouteIdentity, embedVer, thresholdVer st
 	return SealEntryVersionedContent(data, ri, embedVer, thresholdVer, "", "")
 }
 
-// SealEntryVersionedContent seals a cached completion document with its
-// route provenance, the embedding-space and threshold-admission versions
-// (N03-P04-T02) and the decisive-content stamp (N03-P04-T05) current at
-// write time. decisiveVer/decisiveFP are the output of DecisiveContentStamp
-// over the same normalized prompt the entry is keyed by; the lookup-side
-// guard recomputes that stamp from the lookup prompt and serves the entry
-// only when both halves match. The decisive stamp is a one-way fingerprint:
-// no prompt text is stored.
+// SealEntryVersionedContent seals a cached completion document with its route
+// provenance, the embedding-space and threshold-admission versions and the
+// decisive-content stamp current at write time. decisiveVer/decisiveFP are the
+// output of DecisiveContentStamp over the same normalized prompt the entry is
+// keyed by; the lookup-side guard recomputes that stamp from the lookup prompt
+// and serves the entry only when both halves match. The decisive stamp is a
+// one-way fingerprint: no prompt text is stored.
 func SealEntryVersionedContent(data []byte, ri RouteIdentity, embedVer, thresholdVer, decisiveVer, decisiveFP string) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("seal cache entry: empty response")
@@ -210,7 +208,7 @@ func (p Provenance) Matches(ri RouteIdentity) bool {
 
 // SpaceMatch reports whether a sealed entry's embedding-space and
 // threshold-admission versions are compatible with the versions current at
-// lookup time (N03-P04-T02). The comparison is strict equality, including
+// lookup time. The comparison is strict equality, including
 // the empty string: a versioning lookup is never compatible with an entry
 // whose space is unknown (legacy or version-blind writer) — such entries
 // degrade to safe, self-healing misses and are re-stamped on refill. Two

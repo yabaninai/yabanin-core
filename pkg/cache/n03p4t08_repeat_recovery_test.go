@@ -1,49 +1,7 @@
 package cache
 
-// N03-P04-T08: semantic-cache quality — repeat & recovery ("Повтор и
-// восстановление"). The card pins interruption/retry/resume and result
-// recovery WITHOUT duplicates and losses on the semantic-cache write/lookup
-// path, with the confusion-style counts the packet report needs.
-//
-// DISTINCTNESS (no existing corpus is duplicated or weakened):
-//   - T06 (n03p4t06_joint_scenario_test.go) owns the joint 30-pair confusion
-//     scenario; T07 (n03p4t07_boundary_corpus_test.go) owns the threshold/
-//     qualifier/near-miss boundary edges. Both freeze admission GUARDS; this
-//     file freezes the REPEAT/RECOVERY behavior of the write+lookup pipeline:
-//     retried writes, interrupted writes, interrupted lookups.
-//   - n03p5t08_recovery_test.go (packet N03-P05) owns invalidation/stampede
-//     recovery (partition flights, leadership mandates, lock round-trips).
-//     This file never touches invalidation or stampede machinery.
-//
-// Pins (each with an observable outcome, never a vacuous assertion):
-//
-//	(1) repeat — a retried identical Write (client resend after timeout,
-//	    sequential and concurrent) resolves to EXACTLY ONE pgvector row (the
-//	    uq_cache_exact upsert), ONE exact-layer key and byte-identical sealed
-//	    payloads; hit_count survives a rewrite (no counter loss), created_at
-//	    is preserved, expires_at is refreshed — recorded factually.
-//	(2) interruption (embedder outage) — the write fails closed: NO
-//	    half-entry (embedding is NOT NULL and vectorToSQL rejects empty
-//	    vectors, so a vector-less row cannot persist), the exact layer
-//	    already holds the sealed response (client loss-free), the writer
-//	    counts the job failed; after recovery the RETRIED write heals the
-//	    semantic layer via upsert with zero duplicate rows.
-//	(3) interruption (DB outage, writer seam) — same shape via a flaky
-//	    entryStore: exact layer serves during the outage; the retry after
-//	    recovery restores the semantic layer without duplicates or losses.
-//	(4) lookup interruption/resume — a caller cancelled mid-embedding gets
-//	    the documented local miss; the detached shared flight completes; a
-//	    resumed caller joins the SAME flight and is served the written
-//	    answer with NO second upstream embedding call (no duplicate work,
-//	    no poisoned state).
-//
-// REAL/MOCK split (honest): REAL = Postgres/pgvector + Redis through the
-// testdb containers and the real CacheService.Write/LookupWithResult seams;
-// MOCK = the embedder (the deterministic version-blind holdout stub, and
-// flaky/gated wrappers around it) and the writer's entryStore seam (flaky
-// wrapper over the real *Store). Outages are modeled at the embedder and
-// store seams — the same boundaries a real outage surfaces at — so the pins
-// cover production orchestration, not test internals.
+// Retrying the same write must produce an identical embedding without creating
+// duplicate rows.
 
 import (
 	"context"

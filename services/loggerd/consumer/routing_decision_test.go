@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// CORE-TRACE-04: a routing_decision payload carrying the routing rule
+// A routing_decision payload carrying the routing rule
 // identity ref must survive the consumer unchanged — the json.Valid gate
 // accepts it and the stored TEXT column receives the exact bytes. The
 // consumer stays schema-agnostic (fail-open on malformed docs, unchanged).

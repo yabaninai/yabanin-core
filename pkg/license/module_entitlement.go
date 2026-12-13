@@ -62,9 +62,9 @@ import (
 // understands. VerifyPaidModuleEntitlement fails closed on any other value
 // so a future format change can never be silently half-accepted.
 //
-// Version history: "1" (N11-P05-T02) carried a hard document Expiry, which
+// Version history: "1" carried a hard document Expiry, which
 // contradicts I24 — a paid version must keep running after its maintenance
-// term ends. "2" (N11-P05-T03) replaces Expiry with MaintenanceEnd (update/
+// term ends. "2" replaces Expiry with MaintenanceEnd (update/
 // support term only) plus ReleaseLines (I25 critical-fix windows). v1
 // documents lack the maintenance split and are rejected by the version pin
 // instead of being misread.

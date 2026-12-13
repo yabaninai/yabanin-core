@@ -36,7 +36,7 @@ func selectedRequestRowKey(w http.ResponseWriter, r *http.Request) (int64, bool)
 }
 
 // apiOrgRequestDetail handles GET /api/organizations/{id}/requests/{request_id}
-// — the full request_logs row (PO-04): the stored (redacted/truncated) response
+// — the full request_logs row: the stored (redacted/truncated) response
 // snapshot as raw JSON, prompt_hash, classifier/cache/tier/routing fields, and
 // the G2 columns (task_id, agent_id, routing_decision). Org-scoped by the path
 // {id}; a request from another org (or unknown) is 404. The request body is not
@@ -494,7 +494,7 @@ type requestDetailAuditDetail struct {
 
 // auditRequestDetailDecision journals grant-relevant detail decisions (every
 // redemption denial and every allowed redemption) via the durable admin audit
-// seam (AF-10). Metadata-only reads without a bearer token are the everyday
+// seam. Metadata-only reads without a bearer token are the everyday
 // explorer path and stay unjournalled. Details carry only identifiers and
 // content flags — never payload content and never the bearer grant token.
 // Audit degradation (outbox / memory-pending) follows the shared journal path,
@@ -538,7 +538,7 @@ func parseRequestListFilters(r *http.Request, orgID string) (adminstore.RequestL
 	f.TaskID = q.Get("task_id")
 	f.AgentID = q.Get("agent_id")
 	f.RequestID = q.Get("request_id")
-	// rule_id: routing-rule identity filter (CORE-TRACE-04). Strict uuid:
+	// rule_id: routing-rule identity filter. Strict uuid:
 	// routing_rules.id is a uuid, so garbage is an explicit 400 — never a
 	// silently-ignored filter.
 	f.RuleID = q.Get("rule_id")
@@ -679,7 +679,7 @@ func (e *timeParseError) Error() string {
 }
 
 // errInvalidRuleID rejects a non-uuid rule_id filter value with an explicit
-// message (CORE-TRACE-04): the filter is contract, so invalid input is a 400
+// message: the filter is contract, so invalid input is a 400
 // naming the field — never a silently dropped filter.
 func errInvalidRuleID(v string) error {
 	return &invalidRuleIDError{value: v}

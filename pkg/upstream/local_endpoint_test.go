@@ -441,14 +441,14 @@ func TestLocalEndpoint_UnreachableEndpointDiagnosable(t *testing.T) {
 }
 
 // TestLocalEndpoint_StreamChatCapability pins the streaming half of the local
-// capability walk (N08-P04-T02): every OpenAI-compatible local runtime adapter
+// capability walk: every OpenAI-compatible local runtime adapter
 // (vllm, ollama, llamacpp) streams chat over the SAME /v1/chat/completions
 // path as non-streaming, advertises Accept: text/event-stream, ships the body
 // verbatim (identity translation, no model-name remap — the registry name IS
 // the served name: --served-model-name / Ollama tag / llama.cpp --alias), and
 // passes the upstream SSE frames through untouched so the final usage-bearing
 // chunk stays parseable for billing. Billing-side injection for these provider
-// names is pinned separately by config.defaultStreamUsageProviders (RM-03)
+// names is pinned separately by config.defaultStreamUsageProviders
 // and the gateway stream_usage tests; adapter-level local usage parsing is
 // pinned in pkg/provider/local_capabilities_test.go.
 func TestLocalEndpoint_StreamChatCapability(t *testing.T) {

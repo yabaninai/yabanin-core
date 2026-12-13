@@ -1,12 +1,5 @@
 package cli
 
-// failure stage — extends the -02 boundary matrix:
-// malformed provider responses are relayed byte-honestly and never turn into
-// fabricated usage or results; rate limits interact on both sides (the
-// production per-IP limiter in front of the routes, the admission team
-// budget before any egress, upstream 429 without retry); a failed request
-// does not poison subsequent processing — the retry after a failure completes normally.
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -65,11 +58,6 @@ func r105Families(upstreamURL string) []r105Family {
 	}
 }
 
-// TestRerank_MalformedUpstreamNeverFabricates (card step 1, "неизвестная
-// цена"/malformed provider responses): an upstream 200 body that is truncated
-// JSON, non-JSON, or carries a non-object usage block is relayed verbatim and
-// accounted as no_usage with zero tokens — the gateway never invents rerank
-// results, usage, or a price the provider did not report (D3).
 func TestRerank_MalformedUpstreamNeverFabricates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -239,11 +227,6 @@ func TestR105_TeamBudgetExceededRefusesBeforeEgress(t *testing.T) {
 	}
 }
 
-// TestR105_FailureThenRetrySucceeds (card step 4, "повтор операции"): after
-// an upstream 5xx failure the immediate retry against the recovered upstream
-// completes normally — the failure path leaves no poisoned state, and both
-// requests together see exactly two upstream calls (one per request, no
-// hidden retry that could double-charge).
 func TestR105_FailureThenRetrySucceeds(t *testing.T) {
 	for _, fam := range r105Families("") {
 		t.Run(fam.name, func(t *testing.T) {

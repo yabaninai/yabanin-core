@@ -1,6 +1,6 @@
 package inbox
 
-// E06-P01 W01-C02: unit battery for the Incident model contract — the Go
+// Unit battery for the Incident model contract — the Go
 // mirror of migration 0027's CHECK dictionaries plus the fold invariants.
 // No Docker: every arm is decided in-process.
 

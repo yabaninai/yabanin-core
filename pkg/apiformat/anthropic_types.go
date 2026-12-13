@@ -2,9 +2,9 @@ package apiformat
 
 import "encoding/json"
 
-// AnthropicRequest is an Anthropic Messages request.
-// These types describe input that translators inspect. Native passthrough
-// (RM-26) forwards the original body and does not rebuild it from them.
+// AnthropicRequest is an Anthropic Messages request. These types describe input
+// that translators inspect. Native passthrough forwards the original body and
+// does not rebuild it from them.
 type AnthropicRequest struct {
 	Model         string               `json:"model"`
 	MaxTokens     *int                 `json:"max_tokens,omitempty"`

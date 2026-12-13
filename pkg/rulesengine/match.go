@@ -7,12 +7,12 @@ import (
 )
 
 // NamespaceRouting is the identity namespace for routing rules in the
-// rule-trace vocabulary (CORE-TRACE-05: namespaces policy/step/routing/
+// rule-trace vocabulary (namespaces policy/step/routing/
 // tool-policy). CORE-TRACE-04 stamps this namespace into routing decisions.
 const NamespaceRouting = "routing"
 
 // MatchRecord identifies the exact rule version that matched during
-// evaluation — audit-grade identity frozen at match time (CORE-TRACE-04):
+// evaluation — audit-grade identity frozen at match time:
 // later edits or deletes of the rule never change what past requests
 // recorded, because Version is derived from the rule's content, not from a
 // mutable counter.

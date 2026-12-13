@@ -72,7 +72,7 @@ func wireGatewayTestServer(t *testing.T, ctx context.Context, rdb *redis.Client,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// N03-P02-T04 contract: the gateway arms the cache regime resolver
+		// contract: the gateway arms the cache regime resolver
 		// unconditionally, and an unwired policy runtime answers an empty
 		// fingerprint — the fail-safe gates every cache lookup and write.
 		// A bare stand would therefore starve the semantic control org

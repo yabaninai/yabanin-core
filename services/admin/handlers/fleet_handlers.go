@@ -13,7 +13,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/fleet"
 )
 
-// E03-P01 W04-C03: read-only fleet-registry endpoints for the admin API.
+// read-only fleet-registry endpoints for the admin API.
 //
 //	GET /api/organizations/{org_id}/fleet/installations              list
 //	GET /api/organizations/{org_id}/fleet/installations/{deployment_id}

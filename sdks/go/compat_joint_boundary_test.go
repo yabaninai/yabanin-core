@@ -1,6 +1,6 @@
 package yabanin
 
-// N07-P01-T07 — boundary corpus, consumer seat (MOCK).
+// Boundary corpus, consumer seat (MOCK).
 //
 // Card action: «Построить boundary corpus для трёх аспектов; проверить
 // наблюдаемые ошибки и прежнее поведение» — the consumer half of the

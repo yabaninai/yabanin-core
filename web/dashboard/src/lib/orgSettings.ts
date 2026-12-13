@@ -1,4 +1,4 @@
-// AUX-24: pure helpers for the organization-settings screen. The allowlists
+// Pure helpers for the organization-settings screen. The allowlists
 // mirror the server-side validation exactly (services/admin/handlers:
 // cache_handlers.go, routing_handlers.go, policy_pack_handlers.go) — the UI
 // validates only to fail fast; the server stays the arbiter.

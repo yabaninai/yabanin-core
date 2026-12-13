@@ -1,20 +1,8 @@
 package cli
 
-// SSE-IDX-01 (auth/SSE/tool-policy correction R1, original behavioral
-// reproducer): streaming choices are identified by their WIRE
-// choice.index, never by array position - providers emit sparse choices
-// arrays (index 1 alone) and reorder choices between frames. The oracle
-// decodes the released stream and groups every tool-call fragment by wire
-// index: the denied wire choice's call must be absent WHOLE (name and
-// arguments), the allowed wire choice's call must survive complete.
-// Frozen legs:
-//
-//	SSE-IDX-01a  choices reordered between held frames (positions swap)
-//	SSE-IDX-01b  sparse wire-1 choice later joined by wire 0
-//
-// Under array-position keying both legs fail with the verdict inverted
-// across the two choices: the denied call's argument fragment is released
-// to the client while the allowed call's fragment is dropped.
+// Providers can reorder choices or send a sparse array. Key decisions by
+// wire index to avoid releasing a denied choice's arguments under another
+// choice.
 
 import (
 	"context"
@@ -149,9 +137,9 @@ func finishByChoice(t *testing.T, out string) map[int]string {
 }
 
 func TestSSEChoiceIdx_WireIndexKeysToolCallVerdicts(t *testing.T) {
-	// SSE-IDX-01a: frame 1 declares both calls at their wire positions;
-	// frame 2 REORDERS the choices array - position 0 now carries wire 1's
-	// denied argument fragment, position 1 carries wire 0's allowed one.
+	// Frame 1 declares both calls at their wire positions; frame 2 REORDERS the
+	// choices array - position 0 now carries wire 1's denied argument fragment,
+	// position 1 carries wire 0's allowed one.
 	t.Run("reordered-frames", func(t *testing.T) {
 		idxAssert(t, "SSE-IDX-01a", strings.Join([]string{
 			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"safe_tool","arguments":""}}]}},{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"name":"secret_tool","arguments":""}}]}}]}`,
@@ -162,8 +150,8 @@ func TestSSEChoiceIdx_WireIndexKeysToolCallVerdicts(t *testing.T) {
 		}, "\n\n"))
 	})
 
-	// SSE-IDX-01b: a sparse frame carries wire 1 ALONE (array position 0);
-	// the next frame joins wire 0 ahead of it, so wire 1 sits at position 1.
+	// A sparse frame carries wire 1 ALONE (array position 0); the next frame
+	// joins wire 0 ahead of it, so wire 1 sits at position 1.
 	t.Run("sparse-then-alongside", func(t *testing.T) {
 		idxAssert(t, "SSE-IDX-01b", strings.Join([]string{
 			`data: {"choices":[{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"name":"secret_tool","arguments":""}}]}}]}`,

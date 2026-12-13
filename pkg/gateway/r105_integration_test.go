@@ -1,13 +1,5 @@
 package cli
 
-// real http.Client → real gateway TCP server (chi routes, production
-// middleware wiring) → live httptest upstreams. Fills the boundary gaps the
-// handlers through a ResponseRecorder): incremental SSE visibility through a
-// real transport, a real client disconnect mid-session (transport teardown,
-// not a context cancel), and the 413 cap over the real wire. Everything else
-// duplicated. Hermetic: synthetic data, isolated httptest stand, no external
-// service, nothing published, active OpenCode stand untouched.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -221,11 +213,8 @@ func TestRealtime_RealHTTPStreamBoundary(t *testing.T) {
 	}
 }
 
-// TestRealtime_RealClientDisconnectSettlesPrefix (negative scenario «разрыв
-// потока», client side, real transport): the client walks away mid-session
-// by closing the connection (transport teardown — not a context cancel); the
-// gateway settles the consumed prefix with client_cancel and request.failed —
-// usage is never lost (G3 parity) over the real boundary.
+// Close the socket instead of cancelling the context to expose the
+// disconnect over HTTP.
 func TestRealtime_RealClientDisconnectSettlesPrefix(t *testing.T) {
 	const prefix = "event: response.done\n" +
 		`data: {"type":"response.done","response":{"usage":{"input_tokens":17,"output_tokens":2,"total_tokens":19}}}` + "\n\n"

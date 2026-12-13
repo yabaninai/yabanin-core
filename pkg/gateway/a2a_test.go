@@ -1,9 +1,5 @@
 package cli
 
-// a2aSend handler unit tests: the pre-proxy paths (nil proxy, org
-// resolution, agent-only, malformed body). The proxied happy path runs in
-// services/gateway/integration against a real gateway.
-
 import (
 	"context"
 	"net/http"

@@ -658,8 +658,6 @@ func TestSessionDuration_Default(t *testing.T) {
 	}
 }
 
-// --- CSRF Tests ---
-
 func TestGenerateCSRFToken_ReturnsTokenAndSetsCookie(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -929,8 +927,6 @@ func TestCSRFValidation_AllowsAPIClientWithoutBrowserMarkers(t *testing.T) {
 	}
 }
 
-// --- Cookie Hardening Tests ---
-
 func TestCreateAdminSessionCookie_SameSiteStrict(t *testing.T) {
 	session := AdminSession{
 		UserID:    "user-1",
@@ -977,7 +973,7 @@ func TestClearSessionCookie_SameSiteStrict(t *testing.T) {
 	}
 }
 
-// TP-02: with a revalidator wired, the live store decides existence and
+// With a revalidator wired, the live store decides existence and
 // role; the cookie's stale IsRoot must not survive a demotion or deletion.
 func TestChiAuthMiddleware_SessionRevalidation(t *testing.T) {
 	secret := "test-secret"

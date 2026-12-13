@@ -110,7 +110,7 @@ func replaceOnce(s, old, new string) string {
 	return s[:i] + new + s[i+len(old):]
 }
 
-// TP-18: a v2 envelope requires the registry binding — an empty or
+// A v2 envelope requires the registry binding — an empty or
 // unreadable registry path must fail the write outright instead of silently
 // producing unverifiable evidence, and a failed write must leave neither an
 // envelope nor a tmp file behind.
@@ -136,7 +136,7 @@ func TestTP18_EvidenceRequiresRegistryBinding(t *testing.T) {
 	_ = reg // registry stays valid; only the broken paths above must fail
 }
 
-// TP-18: an unwritable evidence target must surface the write error.
+// An unwritable evidence target must surface the write error.
 func TestTP18_EvidenceWriteFailureSurfacesError(t *testing.T) {
 	store, reg, id := newEvidenceFixture(t)
 	e, _ := store.Load(id)
@@ -153,7 +153,7 @@ func TestTP18_EvidenceWriteFailureSurfacesError(t *testing.T) {
 	}
 }
 
-// TP-18: verification is all-or-nothing — an empty verifier path, a missing
+// Verification is all-or-nothing — an empty verifier path, a missing
 // registry binding or an unreadable registry must never count as verified.
 func TestTP18_VerifyRequiresBindingAndVerifierPath(t *testing.T) {
 	store, reg, id := newEvidenceFixture(t)
@@ -176,7 +176,7 @@ func TestTP18_VerifyRequiresBindingAndVerifierPath(t *testing.T) {
 	}
 }
 
-// TP-18: the envelope must describe exactly the state file it hashes — a
+// The envelope must describe exactly the state file it hashes — a
 // swapped kind/id/outcome/step list is tampering even when the recorded
 // state hash still matches the file on disk.
 func TestTP18_VerifyComparesEnvelopeWithState(t *testing.T) {

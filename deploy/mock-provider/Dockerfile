@@ -18,5 +18,4 @@ COPY legal/ /usr/share/licenses/yabanin/
 EXPOSE 8081
 ENTRYPOINT ["mock-provider"]
 
-# NEXT-16: run as non-root
 USER nobody

@@ -246,8 +246,6 @@ func (s *KCStand) awaitRealm(ctx context.Context, timeout time.Duration) error {
 	}
 }
 
-// ---- admin REST surface ------------------------------------------------------
-
 type kcAdminCall struct {
 	method      string
 	path        string // absolute path on BaseURL
@@ -350,8 +348,6 @@ func kcTruncate(b []byte) string {
 	}
 	return s
 }
-
-// ---- realm key rotation (N04-P01 T02 / N04-P02 T06) ---------------------------
 
 // KCRSAKey is one RS256 signing key of the realm as reported by the admin
 // keys endpoint. ProviderID is the org.keycloak.keys.KeyProvider component
@@ -760,8 +756,6 @@ func (s *KCStand) groupID(ctx context.Context, group string) (string, error) {
 	return "", fmt.Errorf("group %q not found in realm %s", group, s.Realm)
 }
 
-// ---- browser-equivalent client -------------------------------------------------
-
 // KCCookieJar is the localhost-trust cookie jar keyed by host:port: it
 // accepts Secure cookies over plain http (browsers treat loopback as a
 // trustworthy context) and keeps the Keycloak and console cookie spaces
@@ -1001,8 +995,6 @@ func kcSnippet(s string) string {
 	}
 	return s
 }
-
-// ---- live-world seeding helpers ------------------------------------------------
 
 // KCLivePasswords are the committed throwaway realm credentials.
 const (

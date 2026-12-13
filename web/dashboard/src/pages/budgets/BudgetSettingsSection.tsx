@@ -11,21 +11,7 @@ import { MetricStrip } from '../../components/astra/MetricStrip'
 import { StateNotice } from '../../components/astra/StateNotice'
 import { formatMoney, formatNumber } from '../../i18n/format'
 
-// NEXT-18f: the Credits/Budgets org settings section (ADR-0001 rev. 3 §8/§9).
-// Mounted by the Budgets & alerts screen for callers the server will accept:
-// root (everything) or the org's budgets.manage admins (grace floor and
-// output cap; the reservations-mode switch is root-only and hidden here).
-//
-// Honesty rules this section lives by:
-//  - reserved (SUM of active reservations) is NOT exposed by the org credits
-//    API yet (NEXT-18a not merged) — it renders "—" with a note instead of 0;
-//  - balance_cents null (credits store not wired) renders "—", never 0;
-//  - deep_overdraft (wallet below -$100, §8 root signal) is an error notice
-//    for root, never a silent state;
-//  - every mutation is high/medium risk with a MANDATORY reason (server 400s
-//    an empty one), sent as X-Audit-Reason and in the body;
-//  - grace_floor_cents: null (platform default) and explicit 0 (no
-//    overdraft) are distinct states the form never conflates.
+// Only root may change reservation mode. Organization budget admins can update the grace floor and output cap.
 
 const GRACE_FLOOR_MIN = -100_000
 const GRACE_FLOOR_MAX = 0

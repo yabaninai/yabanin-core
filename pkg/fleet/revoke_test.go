@@ -1,9 +1,4 @@
-// Revocation battery (E03-P01 card W02-C02, batch A): the card's mandatory
-// variants — отзыв; повторный отзыв идемпотентен; отозванная установка не
-// получает секреты (отказ ВЫДАЧИ — the packet law, as an issuance refusal);
-// stale→revoked переход виден — plus the fail-closed refusal arms and the
-// no-clock-membership property (rollback arms live in W02-C03's adversarial
-// battery). Fixed clock; deterministic.
+// Revocation must be idempotent and block secret issuance even for a stale installation.
 package fleet
 
 import (
@@ -81,11 +76,7 @@ func TestRevoke_IdempotentRerevoke(t *testing.T) {
 	assert.True(t, reg.IsRevoked("deploy-acme-prod-01"))
 }
 
-// TestRevoke_StaleToRevokedVisible — «stale→revoked переход виден»: an
-// installation whose state is stale (set here directly: batch A has no
-// heartbeat machinery yet — W04 owns the window that produces stale
-// legitimately; the transition LAW is this packet's) revokes, and the
-// change is visible in state, membership and the issuance gate at once.
+// Revoking a stale installation must update membership and issuance together.
 func TestRevoke_StaleToRevokedVisible(t *testing.T) {
 	reg, _ := rvEnrolled(t, "deploy-acme-prod-01")
 	setState(t, reg, "deploy-acme-prod-01", StateStale)
@@ -125,11 +116,7 @@ func TestRevoke_RefusalArms(t *testing.T) {
 	assert.True(t, ins.RevokedAt.IsZero())
 }
 
-// TestSecretIssuanceGate_PacketLaw — «отозванная установка не получает
-// секреты» as an ISSUANCE refusal: revoked → ErrRevoked; not enrolled →
-// ErrNotEnrolled; enrolled/active/stale → nil (stale stays issuable in
-// batch A — staleness is an explicit health status owned by W04, not a
-// revocation; disclosed in the card record).
+// Staleness is a health signal. Only registered, non-revoked installations qualify.
 func TestSecretIssuanceGate_PacketLaw(t *testing.T) {
 	reg, _ := rvEnrolled(t, "deploy-acme-prod-01")
 	reg2, _ := rvEnrolled(t, "deploy-acme-prod-02")
@@ -144,7 +131,7 @@ func TestSecretIssuanceGate_PacketLaw(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrRevoked)
 
-	// Active and stale: issuable in batch A (explicit W04 handoff).
+	// Active and stale installations both qualify.
 	setState(t, reg2, "deploy-acme-prod-02", StateActive)
 	require.NoError(t, reg2.AuthorizeSecretIssuance("deploy-acme-prod-02"))
 	setState(t, reg2, "deploy-acme-prod-02", StateStale)
@@ -184,11 +171,7 @@ func TestRevoke_RevokedNeverReentersThroughEnrollment(t *testing.T) {
 	assert.Equal(t, "rv-nonce-deploy-acme-prod-01", ins.Nonce, "original enrollment record intact")
 }
 
-// setState is a test seam over the registry's internal record: batch A has
-// no heartbeat machinery (W04 owns producing active/stale legitimately),
-// so the transition-law tests install the source state directly. Same
-// package, single seam, used only to reach otherwise-unreachable lawful
-// source states — every state it installs is a legal registry state.
+// setState isolates revocation from the timing of heartbeat transitions.
 func setState(t *testing.T, reg *Registry, deploymentID string, s State) {
 	t.Helper()
 	reg.mu.Lock()

@@ -88,7 +88,7 @@ func TestExportOTelLog_CompletedDeliveryMirrorsToSink(t *testing.T) {
 	assert.False(t, rec.Timestamp.IsZero())
 }
 
-// The policy verdict rides along when the event carries the OP-8 field.
+// The policy verdict rides along when the event carries the field.
 func TestExportOTelLog_PolicyVerdictParsed(t *testing.T) {
 	sink := &recordingSink{}
 	c := New(&mockRedis{}, &mockDB{}, "otel-stream", silentLogger())

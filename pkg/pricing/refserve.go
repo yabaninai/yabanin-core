@@ -113,7 +113,7 @@ func LoadBundledRefServe() (*FilePricer, error) {
 
 // loadBundledRefServeAt is LoadBundledRefServe at an explicit instant —
 // the test seam that pins the projection, SLA boundary and provenance facts
-// deterministically (AUD-PRICE-02); production always delegates with the
+// deterministically; production always delegates with the
 // wall clock.
 func loadBundledRefServeAt(now time.Time) (*FilePricer, error) {
 	_, cat, err := LoadRefPack(bundledRefPackBytes)
@@ -298,7 +298,7 @@ func catalogServeSource(cat Catalog) (string, string, error) {
 // Source/Date — projection itself is time-gated but label-free so tests can
 // drive the serveability rules on synthetic catalogs.
 //
-// AUD-PRICE-02: every serveable entry also projects under each of its
+// Every serveable entry also projects under each of its
 // aliases with the exact same rates — an alias lookup resolves to the
 // target entry's identity, never to a different price (schema.go
 // RefModel.Aliases). The canonical name keeps exact-key precedence: an

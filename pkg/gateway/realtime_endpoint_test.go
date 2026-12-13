@@ -1,11 +1,5 @@
 package cli
 
-// ratified contract (D1 realtime in, D4 SSE-only): byte-honest SSE relay
-// with actual usage accounting from the session events (D3), WebSocket
-// upgrade explicitly refused, upstream errors answered with the JSON
-// envelope before the SSE commit point, and residency refusal before any
-// upstream call.
-
 import (
 	"context"
 	"encoding/json"
@@ -315,13 +309,6 @@ func TestRealtime_MethodNotAllowed(t *testing.T) {
 	}
 }
 
-// TestRealtime_ClientCancelSettlesConsumedPrefix is contract example 4 /
-// G3 parity: a client disconnect mid-SSE settles the consumed prefix — the
-// usage already reported by the upstream bills, the reservation settles
-// with TerminationClientCancel, and no request.completed success event is
-// published ("отмена realtime не теряет usage"). The in-process recorder
-// harness (images cancel parity) keeps the reservation gate on the request
-// context; the disconnect is the request context cancel.
 func TestRealtime_ClientCancelSettlesConsumedPrefix(t *testing.T) {
 	prefixSent := make(chan struct{})
 	release := make(chan struct{})

@@ -2,26 +2,7 @@
 
 package adminauth_test
 
-// N04-P01 T10 — the escalation invariants against the REAL stack (live
-// Keycloak + real Postgres + the real console wiring), independent of the
-// behaviour matrices in the e2e/compat/lifecycle suites:
-//
-//  1. Groups never provision. A real IdP login whose groups match declared
-//     grant rules must leave a membership-less user membership-less: rules
-//     decide the ROLE of a membership the DB already holds, nothing else.
-//     Knowing the group names admits an attacker to no org.
-//  2. The mapped role has a ceiling, and so does the session. A group grant
-//     promotes an existing membership to exactly the declared role (never
-//     further, never root); the issued session keeps the DB user's root
-//     flag, so a mapped org-admin still cannot read the root-only audit
-//     journal — while a DB-root session can.
-//
-// The token-layer negatives (stale/retired key, forged signature, foreign
-// issuer, audience binding) have their own live evidence in
-// oidc_boundary_test.go (stub IdP) and keycloak_live_compat_test.go (real
-// IdP); this file owns the DATA-layer invariants the other suites do not
-// pin. Skip discipline follows KeycloakLiveStand: no Docker daemon is an
-// explicit SKIP, never a silent pass.
+// An identity provider's group claim alone cannot provision an account.
 
 import (
 	"context"

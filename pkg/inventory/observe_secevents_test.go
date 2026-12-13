@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W04-C02: secevents folding — known-ref identity, unknown-ref
+// Secevents folding — known-ref identity, unknown-ref
 // refusal, unique-suffix tool attribution, cross-org tenant boundary,
 // EventID dedup, no-downgrade touches.
 

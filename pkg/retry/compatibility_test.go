@@ -1,4 +1,4 @@
-// N09-P02-T09 compatibility matrix, aspect pkg/retry: pkg/retry is untouched
+// Compatibility matrix, aspect pkg/retry: pkg/retry is untouched
 // by the packet branch, so the matrix role here is a regression guard at the
 // REAL supported consumer configuration — pkg/gateway builds
 // retry.DefaultPolicy() verbatim (gateway.go:394) and its attempt closures

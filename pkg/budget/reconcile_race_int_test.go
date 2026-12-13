@@ -1,6 +1,6 @@
 //go:build integration
 
-// N06-P05-T02 negative-clause evidence on a disposable live Postgres
+// negative-clause evidence on a disposable live Postgres
 // (real-PG pattern, ADR-0001 §10): racing reconcilers converge crash
 // recovery to one ledger — no double release, no double count against the
 // reconcile×settle race, no live-reserve release, no eternal reservations
@@ -169,7 +169,7 @@ func TestN06P05Live_RacingReconcilersReleaseLapsedEscrowExactlyOnce(t *testing.T
 	t.Cleanup(func() { cleanupReservationState(t, pool, org) })
 
 	// Baseline-relative invariant anchors: the disposable container may
-	// carry fixtures from other cards' tests (same pattern as the NEXT-18e
+	// carry fixtures from other cards' tests (same pattern as the
 	// divergence detector test).
 	worker := NewReconcileWorker(pool, newBudgetTestLogger(), DefaultReconcileConfig())
 	base, err := worker.CheckInvariants(ctx)

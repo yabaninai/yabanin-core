@@ -1,14 +1,5 @@
 package cli
 
-// Batch error export evidence (N07-P04-T04, in-fence slice): the executor
-// writes every failed line to a purpose=batch.error JSONL file that the
-// org-scoped files surface must expose exactly like any other file, while
-// the batch wire object keeps error_file_id absent until errors exist.
-// The all-failed export shape (response:null + per-line error.message),
-// the batch.error metadata, foreign-org 404 semantics and the
-// no-errors-no-error-file rule are pinned here; the happy-path mixed batch
-// already has TestBatchEndpoints_FailedLine_ErrorFile_Integration.
-
 import (
 	"context"
 	"encoding/json"

@@ -5,7 +5,7 @@ package handlers
 // Enforcement lives in the gateway (pkg/gateway/ratelimit.go,
 // YABANIN_ORG_CAPS shadow|enforce); this file owns read/write + rights.
 //
-// Rights (same matrix as the NEXT-18f org settings, so the caps endpoint
+// Rights (same matrix as the org settings, so the caps endpoint
 // behaves like its neighbors):
 //
 //	root                        — any org, everything;

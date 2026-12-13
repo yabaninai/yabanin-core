@@ -1,12 +1,5 @@
 //go:build integration
 
-// N06-P07-T04 live-Postgres acceptance for the workload dimension: over the
-// live reservations gateway a judge hop whose context carries the workload
-// identity (the label admissionCore stamps for real HTTP traffic) settles a
-// completion event with that label intact — the durable chargeback channel —
-// and charges its settled actual against the replica-local ledger window;
-// a workload whose window is at its cap refuses the hop fail-closed BEFORE
-// any upstream traffic.
 package cli
 
 import (

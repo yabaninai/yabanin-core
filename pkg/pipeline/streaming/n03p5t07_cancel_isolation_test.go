@@ -1,6 +1,6 @@
 package streaming
 
-// N03-P05-T07 boundary corpus (part 3): the gateway seam Runner (EngineRunner)
+// Boundary corpus (part 3): the gateway seam Runner (EngineRunner)
 // under concurrent runs with independent contexts — the streaming lane of the
 // stampede × cancel-isolation × lock-residue boundary.
 //

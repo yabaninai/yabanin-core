@@ -1,5 +1,4 @@
-// Operator state machine for the unified security inbox (E06-P01
-// W04-C01).
+// Operator state machine for the unified security inbox.
 //
 // The transition table lives HERE, in code, as the single law:
 //

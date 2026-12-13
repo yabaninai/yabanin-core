@@ -1,6 +1,6 @@
 package mcpagg
 
-// AUTH-02 regression coverage: a delegated agent key must inherit the
+// Regression coverage: a delegated agent key must inherit the
 // parent's tool restriction on a shared server.
 //
 // The defect (DEEP-AUDIT AUTH-02): delegation stored an UNRESTRICTED child
@@ -82,7 +82,7 @@ func (r *chainAggregateRow) Scan(dest ...any) error {
 	return nil
 }
 
-// delegationChainDB models the AUTH-02 scenario at the mock-DB layer: the
+// delegationChainDB models the scenario at the mock-DB layer: the
 // child key holds an unrestricted stored grant (the poisoned state), while
 // the chain aggregate reports the parent's restricting grant. The QueryRow
 // grant answer covers the pre-fix invoke path (GetEnabledGrant), the chain

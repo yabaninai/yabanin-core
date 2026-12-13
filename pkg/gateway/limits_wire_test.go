@@ -1,34 +1,5 @@
 package cli
 
-// N01-P06 T05/T06 wire-level negative regressions.
-//
-// The packet's negative scenario — "chunked or compressed payload does not
-// bypass the quota; a wrong proxy IP is not trusted" — is pinned here against
-// the PRODUCTION server factory (newGatewayHTTPServer) and the real
-// middleware order (MaxBodyByPrefix → routes), not a bare recorder:
-//
-//   - a chunked request (unknown length) whose wire payload exceeds the cap
-//     is answered 413 BEFORE admission/upstream (quota counts read bytes);
-//   - a gzip body whose WIRE size exceeds the cap is rejected at the wire
-//     limit — the gateway never decompresses request bodies, so no inflated
-//     buffer is ever allocated (the ~200 MiB bomb below is neutralized by
-//     the ~10 MiB wire cap);
-//   - ambiguous request framing (Content-Length + Transfer-Encoding,
-//     conflicting duplicate Content-Length, conflicting Transfer-Encoding
-//     values) is resolved or rejected by net/http before any handler runs —
-//     no request-smuggling desync reaches the application.
-//
-// The untrusted-proxy half of the negative scenario is pinned at the unit
-// layer where the trust decision lives: clientip.TestExtract_UntrustedProxy,
-// TestExtract_RightmostUntrustedHop (spoofed leftmost hop) and
-// httpmw.TestRateLimiter_UntrustedProxy_XFFIgnored reuse as evidence.
-//
-// N01-P06 T07 extends this file with the boundary corpus AT the caps (the
-// inclusive exact-cap side, chunk/T-E framing corners, URL-normalization
-// reclassification attempts, decompression-ratio extremes and the default
-// header-byte cap) — observable statuses probed empirically on this exact
-// factory before pinning (comments record the probed contract).
-
 import (
 	"bytes"
 	"compress/gzip"

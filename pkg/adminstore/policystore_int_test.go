@@ -1,6 +1,6 @@
 package adminstore
 
-// OP-0b integration tests against the disposable, fully migrated Postgres
+// Integration tests against the disposable, fully migrated Postgres
 // stand (testcontainers). Covers: policy CRUD round-trip (versions,
 // activation, attachments), per-org name uniqueness, up/down migration
 // cleanliness, org RLS isolation (a foreign org sees nothing — the
@@ -329,7 +329,7 @@ func TestPolicy_VersionBump_OnEveryMutation(t *testing.T) {
 	require.NoError(t, err, "a failed version bump must not fail the committed mutation")
 }
 
-// TestPolicyVersionCache_Redis_Contract: the Redis half of the OP-8
+// TestPolicyVersionCache_Redis_Contract: the Redis half of the
 // contract — exact key "policystore:ver:<orgID>", decimal int64 value
 // (UnixNano), 7-day TTL refreshed by Set, missing key reads as 0.
 func TestPolicyVersionCache_Redis_Contract(t *testing.T) {

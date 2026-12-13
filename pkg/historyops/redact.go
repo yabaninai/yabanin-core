@@ -2,7 +2,7 @@ package historyops
 
 // redact.go implements the redact_content operation (lane ENT-HIST-04): the
 // content-rewrite operation that destroys payload bytes while every metadata
-// signal stays intact. What it nulls per family (card AC-1, the only content
+// signal stays intact. What it nulls per family (the only content
 // surfaces in migrations/0001_init.up.sql):
 //
 //	request_logs          response, upstream_request, upstream_response,
@@ -17,7 +17,7 @@ package historyops
 //	tool_calls            no content column -> zero-effect family: planned as
 //	                      nothing, reported as nothing
 //
-// Metadata that MUST survive (card AC-2, the counts-invariant): row existence,
+// Metadata that MUST survive (the counts-invariant): row existence,
 // prompt_hash, tokens_in/out, status_code, duration, model fields, labels,
 // updated rollups, request_lineage rows, the audit hash chain. Only content
 // bytes disappear; the preview's counts invariant (found/permitted/cascades)

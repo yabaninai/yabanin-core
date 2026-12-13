@@ -1,26 +1,6 @@
 package provider_test
 
-// N08-P01-T04 — real-cloud acceptance and diagnostics: tests for the
-// ValidateAzureOpenAIEndpoint config-source check, the deployment
-// discovery wire contract, the RunDiagnostics acceptance composition, and
-// the packet negative criterion ("Ошибка Entra не раскрывает secret и не
-// использует токен чужой org") observed THROUGH the diagnostics surface.
-//
-// Honest limits: the rigs are httptest stubs with Azure-shaped wire
-// contracts (Entra authority + resource), exactly like the T01–T03 suites —
-// they prove the adapter/boundary mechanics, not Microsoft attestation.
-// The env-gated live entry at the bottom runs the SAME RunDiagnostics code
-// path against a real cloud endpoint when an operator arms it; it performs
-// ZERO spend (no chat completion — only the token exchange and the
-// deployments list, both free operations), so the cost-limited property
-// holds by construction; the spend-bearing live smoke remains the T03 test.
-// Unarmed, it skips LOUDLY (documented limitation, never a silent pass).
-//
-// Diagnostics is an ops action against operator-configured endpoints; the
-// SSRF posture of the production discovery dial (GuardDialedIP + exact
-// literal pin of the configured endpoint) is exercised directly: these
-// tests drive the exported surface with NO client injection, so the same
-// guarded transport a real run builds is the one on the wire.
+// Diagnostic failures must not disclose Entra credentials.
 
 import (
 	"context"

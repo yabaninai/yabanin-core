@@ -1,6 +1,6 @@
 //go:build integration
 
-// NEXT-18e acceptance tests on a disposable live Postgres (ADR-0001 §10,
+// Acceptance tests on a disposable live Postgres (ADR-0001 §10,
 // heavy runs under the machine semaphore): the reconcile worker releases
 // expired-past-safety-window escrow without touching active allowances,
 // releases zero-remainder draining rows immediately, detects §7.1.3/§7.1.4

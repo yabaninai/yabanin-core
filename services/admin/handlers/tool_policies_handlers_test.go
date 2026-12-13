@@ -21,8 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---- stub DB ------------------------------------------------------------
-
 type toolPolicyTestStore struct{ byName map[string]*toolpolicy.Policy }
 
 func newToolPolicyTestStore() *toolPolicyTestStore {
@@ -258,15 +256,11 @@ func (r *policyRows) NextResultSet() bool                          { return fals
 func (r *policyRows) Conn() *pgx.Conn                              { return nil }
 func (r *policyRows) RawValues() [][]byte                          { return nil }
 
-// ---- harness ---------------------------------------------------------------
-
 func newToolPolicyTestH(store *toolPolicyTestStore) *AdminHandlers {
 	h := New(nil, "", "", []string{})
 	h.SetToolPolicyStore(toolpolicy.NewStore(store), nil)
 	return h
 }
-
-// ---- tests -------------------------------------------------------------------
 
 func TestToolPolicy_NoStore_503(t *testing.T) {
 	h := New(nil, "", "", []string{})

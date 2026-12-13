@@ -1,4 +1,4 @@
-// Redacted evidence references (E01-P03-W03).
+// Redacted evidence references.
 //
 // A security event never carries content: the evidence lives in the
 // store that produced the event (request logs, policy decision records,

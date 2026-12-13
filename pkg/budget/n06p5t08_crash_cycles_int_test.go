@@ -1,28 +1,7 @@
 //go:build integration
 
-// N06-P05-T08: interruption/retry/resume of crash recovery ITSELF, on a
-// disposable live Postgres (real-PG pattern, ADR-0001 §10). The accepted
-// T04–T07 records pinned the fence policy, the adversarial single-race
-// shapes and the exact single-pass boundaries; this file covers what only
-// REPEATED crash/retry cycles can show:
-//
-//   - a recovery pass that aborts (TTL) and then CRASHES (holder backend
-//     killed), repeatedly, in one chain: the retry resumes at the row
-//     boundary, already-released rows are classified — never re-closed —
-//     and the union of all cycles returns the escrow exactly once;
-//   - a verdict whose fence holder is killed MID-PASS, in several
-//     consecutive cycles: progress never regresses, no pass ever returns
-//     more than the remaining escrow, and a final clean verdict converges
-//     the replica to exactly-once (wallet monotone to zero, per-row
-//     returned == granted).
-//
-// Shared-stand discipline (same as the T05/T07 files): one Postgres
-// container, one pool and one process-global metrics registry per package.
-// Lapsed shapes stay INSIDE the §14 safety window (foreign periodic passes
-// legally refuse them; only these tests' fenced 30-minute overrides can
-// close); summary asserts fold only replica-scoped verdicts; the `require`
-// calls run on the main goroutine after wg.Wait — plain error/atomic state
-// flows out of the watcher goroutines.
+// Interrupt recovery itself. A second reconciliation must not apply the same
+// wallet correction twice.
 package budget
 
 import (

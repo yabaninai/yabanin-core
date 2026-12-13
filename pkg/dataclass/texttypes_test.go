@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// E04-P01-W01-C01 unit battery. Acceptance (dispatch §10):
+// Unit battery. Acceptance (dispatch §10):
 //   - allowed scenario: every one of the five types is valid and parses;
 //   - empty/unavailable: empty string, whitespace-only, oversized and
 //     non-UTF-8 inputs are typed refusals — never a panic, never a silent

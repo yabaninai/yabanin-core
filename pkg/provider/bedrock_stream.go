@@ -1,5 +1,4 @@
-// Package provider — Bedrock ConverseStream → OpenAI SSE translation
-// (N08-P02-T02).
+// Package provider — Bedrock ConverseStream → OpenAI SSE translation.
 //
 // ConverseStream does NOT speak SSE: a 200 response carries the binary AWS
 // eventstream format (Content-Type application/vnd.amazon.eventstream), each

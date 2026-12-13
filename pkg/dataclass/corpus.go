@@ -1,4 +1,4 @@
-// Package dataclass — benign RU/EN corpus loader (E04-P01-W05-C01).
+// Package dataclass — benign RU/EN corpus loader.
 //
 // The benign corpus is a datasets transfer-JSONL revision (one
 // {"schema_version":1,"dataset_id":…,"id":…,"payload":…} row per sample,

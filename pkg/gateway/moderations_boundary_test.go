@@ -1,13 +1,5 @@
 package cli
 
-// boundary stage — moderations failure/boundary rows from the
-// contract's negative decomposition: upstream 4xx/5xx surfaced via
-// MapUpstreamStatus with exactly one upstream call, payload-size caps on
-// both sides (10 MiB request cap → 413, moderationsResponseLimit → 502,
-// never a silent truncation), malformed bodies refused without echoing the
-// classified input, and recovery invariants (a failure never publishes
-// request.completed).
-
 import (
 	"net/http"
 	"net/http/httptest"

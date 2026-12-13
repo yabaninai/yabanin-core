@@ -60,7 +60,7 @@ func TestOutcome_UnknownResultDoesNotRepeatProviderCall(t *testing.T) {
 			assert.Zero(t, secondaryCalled, "an unknown upstream outcome must never produce a second provider call")
 			require.Error(t, err)
 			// The refusal to repeat an unknown outcome is typed and
-			// explainable (N09-P01-T04); the original cause stays reachable
+			// explainable; the original cause stays reachable
 			// through errors.Is.
 			require.ErrorIs(t, err, tt.attemptErr, "the original unknown-outcome error must stay reachable")
 			var suppressed *retry.SuppressedError
@@ -291,7 +291,7 @@ func TestOutcome_DedupContractGatesSilentAdvance(t *testing.T) {
 				require.Error(t, err)
 				// The original error stays reachable in every terminal case;
 				// unknown-outcome refusals additionally surface the typed,
-				// machine-readable repeat-refusal explanation (N09-P01-T04),
+				// machine-readable repeat-refusal explanation,
 				// while policy denials keep the raw PolicyError envelope.
 				require.ErrorIs(t, err, tt.attemptErr, "the original error must stay reachable")
 				var suppressed *retry.SuppressedError
@@ -307,7 +307,7 @@ func TestOutcome_DedupContractGatesSilentAdvance(t *testing.T) {
 	}
 }
 
-// TestOutcome_TranslateRefusalAdvancesChain (N07-P01-T05): a translate-layer
+// TestOutcome_TranslateRefusalAdvancesChain: a translate-layer
 // refusal is the typed proof the request never left this process — unlike an
 // unknown outcome, the chain may advance to a candidate that can actually
 // honor the request, and the attempt record must classify it as

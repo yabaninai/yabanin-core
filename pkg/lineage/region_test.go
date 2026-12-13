@@ -55,8 +55,6 @@ func TestResolve_ServedBy_NRT_JP(t *testing.T) {
 	}
 }
 
-// --- PB1.7: ResolveInferenceRegionWithEvidence ---
-
 func TestResolveEvidence_PinnedRegion_BeatsHeaders(t *testing.T) {
 	rr := NewRegionResolver(reg())
 	resp := &http.Response{Header: http.Header{}}

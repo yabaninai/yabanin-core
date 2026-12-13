@@ -1,49 +1,7 @@
 package streaming
 
-// N03-P03-T10 independent invariant verification (packet card: «Проверить
-// права, ограничение ресурсов, данные и отрицательный сценарий; закрыть
-// actionable findings»). T05 proved the carry split space, T06 the joint
-// stream, T07 the boundaries, T08 the recovery, T09 the consumer views; this
-// file re-derives the same guarantees from the RISK side, as four independent
-// invariant groups, each stated so a violation fails loudly:
-//
-//   - RIGHTS: the final stage can never deny for any engine-reachable verdict
-//     nor any infrastructure failure (deny degrades to flag, the true verdict
-//     stays visible); the prefix stage fails closed on every infrastructure
-//     path (dead ctx, no runner, runner without a result, nil engine) and
-//     releases nothing unverified; the policy rights compose with deny
-//     dominance — a flag observes without withholding, a mask rewrites, only
-//     a deny withholds, and deny wins over mask on the same buffer;
-//   - RESOURCES: the carry hold-back stays within maxLen-1 over a long
-//     adversarial tease stream — the bound is independent of stream length,
-//     so no adversary can grow the buffer by teasing; the prefix hold is
-//     bounded by its config under every parameter set ParsePrefixParams can
-//     produce (explicit zeros map to the defaults — a policy can tighten a
-//     threshold but never disable one) and goes inert after the decision; the
-//     final aggregate absorbs noise frames without growth and merges tool
-//     fragments instead of accumulating them;
-//   - DATA: a seeded randomized adversary (deterministic PCG corpus) drives
-//     the full production chain and the raw primitive — zero reveal of the
-//     forbidden spans in every consumer view (decoded client view, raw wire
-//     bytes, final audit document), audit parity (the audit sees exactly what
-//     shipped), old-vs-new upgrade drift confined to the defined
-//     replacements; the mutation domain is choices[0].delta.content only —
-//     reasoning and tool-call fragments ride untouched, and the final audit
-//     still sees them (observe, flag — never recall);
-//   - NEGATIVE: no promise about future tokens — the prefix threshold cannot
-//     be stretched by pending-match content (a partial trigger ships at the
-//     threshold; the completing tail is only ever seen by the flag backstop),
-//     the tease stream releases the incomplete head verbatim at end-of-stream,
-//     and a contiguous-span detector does not fire on it.
-//
-// Findings status of this verification is recorded in the delivery record;
-// existing coverage is cited instead of duplicated: the exhaustive split
-// space (chunkspans corpus), the hold-bound defect it exposed and its fix,
-// the release boundary (n03p3t07), post-release gate inertness
-// (TestAdversarial_PostRelease_NoFutureTokenPromise), the consumer-boundary
-// negative (n03p3t09), and the constructor refusal surfaces.
-//
-// Stable IDs: n03p3t10-*.
+// Prefix checks fail closed. The final stage can flag a violation but cannot
+// retract released bytes.
 
 import (
 	"bytes"

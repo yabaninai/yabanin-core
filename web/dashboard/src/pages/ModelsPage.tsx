@@ -63,10 +63,10 @@ export function ModelsPage() {
   const [totalPages, setTotalPages] = useState(1)
   // served (echoed in pagination), not a local constant — until the list
   const [pageSize, setPageSize] = useState(PAGE_SIZE)
-  // AUX-03 (server sort): page + sort live in the URL; the server owns the
+  // Page + sort live in the URL; the server owns the
   // row order (AUX-02 allowlist) and 400 invalid_sort surfaces as an error.
   const { page, setPage, sort, setSort } = useTableUrlState('models')
-  // AUX-17: the model inspector — opened from an entity-name click and from
+  // The model inspector — opened from an entity-name click and from
   // the ?inspect=<model_name> deep link. The list row is a projection, so
   // the card re-reads the EXISTING detail GET (getModel) for the full field
   // set and falls back to the row when that fetch fails.
@@ -96,7 +96,7 @@ export function ModelsPage() {
   const disableDialogRef = useRef<HTMLDivElement>(null)
   const lastFocused = useRef<HTMLElement | null>(null)
 
-  // AUX-16: model aliases (existing /api/model-aliases routes, root-only like
+  // Model aliases (existing /api/model-aliases routes, root-only like
   // the models CRUD). The list endpoint returns a plain array; a non-array
   // body (older stub/backend) honestly renders as an empty table. Create is a
   // form (target picks from the loaded registry with a free-text escape),
@@ -200,7 +200,7 @@ export function ModelsPage() {
     return () => loadAbort.current?.abort()
   }, [loadSafe, page, sort])
 
-  // AUX-17: refresh the inspector's detail projection when the inspected
+  // Refresh the inspector's detail projection when the inspected
   // model changes (existing detail endpoint; the drawer merges it over the
   // list row and shows an honest error notice when it fails).
   useEffect(() => {
@@ -383,9 +383,7 @@ export function ModelsPage() {
 
   const empty = !loading && models.length === 0
 
-  // AUX-03: DataTable v2 columns. Every column maps to an AUX-02 server
-  // allowlist entry (model_name/display_name/tier/enabled), so each header
-  // sorts server-side; type/unit metadata drives the typed comparator.
+  // Keep sortable column keys in sync with the server allowlist.
   const columns: DataTableColumn<ModelEntry>[] = [
     {
       key: 'model_name',
@@ -393,7 +391,6 @@ export function ModelsPage() {
       type: 'text',
       mono: true,
       render: m => (
-        // AUX-17: the model name opens the entity inspector (read-only).
         <button
           type="button"
           onClick={() => setInspectId(m.model_name)}
@@ -445,7 +442,7 @@ export function ModelsPage() {
     },
   ]
 
-  // PO-03: Astra control surfaces (token-driven; see standards/design.md).
+  // Astra control surfaces (token-driven; see standards/design.md).
   const baseBorder = 'border border-[color:var(--astra-rule-strong)]'
   const baseSurface = 'bg-[color:var(--astra-surface)]'
   const baseRadius = 'rounded-[length:var(--astra-radius-control)]'
@@ -537,7 +534,7 @@ export function ModelsPage() {
         {t('models.impact')}
       </p>
 
-      {/* AUX-16: model aliases — one registry-level name → target mapping
+      {/* Model aliases — one registry-level name → target mapping
           table over the existing /api/model-aliases routes. */}
       <section className="space-y-2">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-[color:var(--astra-text-muted)]">
@@ -823,7 +820,7 @@ export function ModelsPage() {
         )
       })()}
 
-      {/* AUX-17: the model inspector card. Detail GET first, row as the
+      {/* The model inspector card. Detail GET first, row as the
           fallback; upstream_api_key is write-only and is never shown. */}
       {(inspected || (inspectId && modelsLoaded && !loading)) && (
         <EntityDrawer

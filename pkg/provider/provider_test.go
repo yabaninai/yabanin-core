@@ -121,8 +121,6 @@ func TestFactory_New_UnknownReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "unknown provider")
 }
 
-// --- Anthropic adapter tests ---
-
 func TestAnthropic_PrepareRequest_HeadersCorrect(t *testing.T) {
 	req, err := provider.NewAnthropic().PrepareRequest(
 		context.Background(),
@@ -345,8 +343,6 @@ func TestAnthropic_ParseUsage_ShapeToleranceEdges(t *testing.T) {
 	assert.Equal(t, provider.UsageSourceProvider, u.Source, "explicit native zeros are native, not the fallback shape")
 }
 
-// --- Stream translator tests ---
-
 func TestAnthropic_Stream_MessageStartEmitsRole(t *testing.T) {
 	tr := provider.NewAnthropicStreamTranslator("claude-3")
 	chunk, done, err := tr.Translate("message_start", `{}`)
@@ -400,8 +396,6 @@ func TestAnthropic_Stream_MalformedDeltaReturnsErr(t *testing.T) {
 	_, _, err := tr.Translate("content_block_delta", `not-json`)
 	require.Error(t, err)
 }
-
-// --- End-to-end mock server test ---
 
 func TestAnthropic_E2E_Mock(t *testing.T) {
 	const apiKey = "test-key"

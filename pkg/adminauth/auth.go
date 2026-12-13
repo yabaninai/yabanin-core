@@ -148,7 +148,7 @@ func ParseAdminSessionCookieRotating(cookieValue, secret, previous string, grace
 }
 
 // EESessionVerdict is the fail-closed result of the internal EE
-// session-validation endpoint (owner decision D-UI-4, 2026-11-06). Valid is
+// session-validation endpoint. Valid is
 // true only when the shared admin session-validation sequence fully accepts
 // the session. Subject and ExpiresAt come from the session record on
 // success and are zero on every failure, so an invalid verdict carries no
@@ -321,7 +321,7 @@ func sessionInvalidated(issuedAt time.Time, invalidatedAt time.Time) bool {
 }
 
 // ChiAuthMiddleware is the unguarded middleware: signature and expiry only,
-// plus the optional session revalidator (TP-02).
+// plus the optional session revalidator.
 func ChiAuthMiddleware(secret string, revalidate ...SessionRevalidator) func(http.Handler) http.Handler {
 	return ChiAuthMiddlewareGuarded(secret, nil, revalidate...)
 }

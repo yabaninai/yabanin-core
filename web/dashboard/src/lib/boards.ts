@@ -140,7 +140,7 @@ function invalidBoardFilter(id: string, repo: string | null, issue: string | nul
   return undefined
 }
 
-// AUX-07: the board's global filter (the simple-mode FilterBar on
+// The board's global filter (the simple-mode FilterBar on
 // Dashboards) must survive the jump to Analytics — a transition has to
 // reproduce the result. Panel filters and the global filter are both flat
 // top-level AND lists (canonical `field = value` chips / board clauses), so
@@ -202,7 +202,7 @@ export function explorerHash(org: string, from: string, to: string, panel: Resol
   return `#analytics?${serializeAnalyticsHash(params)}`
 }
 
-// AUX-06: ready questions on the Analytics explorer. Every question reuses
+// Ready questions on the Analytics explorer. Every question reuses
 // the query shape of an existing board panel (or composes the same
 // primitives), so the explorer and the dashboards answer with the same
 // queries. A question is about WHAT to look at — the explorer owns the

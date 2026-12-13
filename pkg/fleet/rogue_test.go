@@ -1,34 +1,5 @@
-// Rogue battery (E03-P01 card W05-C02, batch C): end-to-end adversarial
-// story arcs over the packet's seams — «rogue-зачисление отказано;
-// отозванная повторная попытка отказана; секреты не получены end-to-end
-// (отказ ВЫДАЧИ); delayed replay; rollback» — plus the routed rider (a)
-// of the batch-A review: a REFUSED cross-org presentation does NOT
-// consume the nonce (the journal writes only after every refusal,
-// enroll.go:287 / health.go:311 — pinned here behaviorally, both refusal
-// sides, with a negative control that the journal still bites).
-//
-// Framing law: the batch-A/batteries pin unit edges; these arcs walk a
-// whole adversary STORY through the real seams (issue → present →
-// registry → gate), asserting after every step that the rogue received
-// nothing and the registry learned nothing. Fixed seeds and clocks:
-// deterministic (no rand/env; determinism law).
-//
-// N/A rows (in-file justification, per the card's «Обязательные
-// варианты» rule and the W05-C01 threat model §8):
-//
-//   - STORE-plane arms (revoked-caps-refresh through UpsertCaps, RLS
-//     isolation, fake rows): the PG/Docker environment belongs to the
-//     W03-C03 battery (caps_store_test.go, real PG) — the SQL-layer
-//     terminality twin is pinned there (TestCapsStore_RevokedIsTerminal);
-//     disjunct by environment, not by law.
-//   - NETWORK branches: pkg/fleet has no network code — verification is
-//     pure Ed25519 over local bytes (offline by construction,
-//     TestIdentityVerify_OfflineByConstruction).
-//   - PHYSICAL clock manipulation: every clock is an injected parameter;
-//     "attacker controls the clock" is modeled as hostile VALUES exactly
-//     as in the rollback/delayed arms below (batch-A precedent).
-//   - OCSP/CRL external authorities: revocation is registry-LOCAL
-//     membership (revoke.go); no external authority exists to spoof.
+// A refused cross-organization enrollment must leave no usable credentials,
+// including after replay.
 package fleet
 
 import (

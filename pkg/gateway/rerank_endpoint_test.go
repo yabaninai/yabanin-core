@@ -1,10 +1,5 @@
 package cli
 
-// passthrough with canonical model override, provider-token usage accounting
-// (D3), explicit unsupported provider (D2: openai-compat only), honest
-// no_usage without a usage block, and residency refusal before any upstream
-// call (tenant isolation, contract example 3).
-
 import (
 	"encoding/json"
 	"io"
@@ -45,10 +40,10 @@ func postR105(t *testing.T, gw *gateway, path, body string, headers map[string]s
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	// Preview2 tenant attribution rides the auth resolver, not a
-	// client header (the middleware deletes X-Org-Id): the test
-	// gateway's resolver resolves the static key to org-test, and
-	// per-test org overrides swap the resolver (residency fixtures).
+	// Tenant attribution rides the auth resolver, not a client header (the
+	// middleware deletes X-Org-Id): the test gateway's resolver resolves the
+	// static key to org-test, and per-test org overrides swap the resolver
+	// (residency fixtures).
 	rec := httptest.NewRecorder()
 	r := chi.NewRouter()
 	gw.routes(r)

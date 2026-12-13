@@ -1,6 +1,6 @@
 package consumer
 
-// N06-P06-T07 boundary corpus (aspect battery, mock/unit stand): the three
+// Boundary corpus (aspect battery, mock/unit stand): the three
 // packet aspects pinned as POINTWISE edge cases, complementing the packet's
 // accepted records — T02's shape pins, T03's NY-March window pins, T05's
 // per-seam negative corpus and T06's single joint operator journey. This
@@ -8,10 +8,8 @@ package consumer
 // ±1µs reader boundaries are in n06p6t07_boundary_real_pg_test.go.
 //
 //   - Aspect A (parse): the full ±int64 micro-USD lattice of
-//     ParseInvoiceUSDMicro. The negative endpoint MinInt64 was REJECTED
-//     before this card (the bound checked only the positive side) although
-//     the documented contract errors only on values that do not fit int64 —
-//     fixed here and pinned on both sides of both endpoints.
+//     ParseInvoiceUSDMicro. MinInt64 is valid even though its
+//     magnitude exceeds MaxInt64. Check both sides of each endpoint.
 //   - Aspect B (zoned bucketing): exact absolute instants of DST days,
 //     half-open window membership at exact-touch boundaries (day ending at
 //     From, day starting at To, sub-day window around the spring-forward
@@ -49,7 +47,6 @@ func TestN06P6T07ParseInt64Lattice(t *testing.T) {
 		want    int64
 		wantErr bool
 	}{
-		// --- int64 endpoint lattice (µUSD) ---
 		{"max positive exact", "9223372036854.775807", math.MaxInt64, false},
 		{"max positive +1µ", "9223372036854.775808", 0, true},
 		{"max positive next dollar", "9223372036855.0", 0, true},

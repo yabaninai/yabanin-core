@@ -1,12 +1,7 @@
 package mcpagg
 
-// TENANT-ORACLE-01 (auth/SSE correction packet, case 9): two real orgs
-// use the SAME server name and the SAME tool name; only one caller is
-// granted. The authorized org's sink is hit exactly once, the other
-// org's sink is hit zero times, and BOTH policy consultations are
-// asserted to carry their own org/subject with the shared server/tool
-// identity — recorded at the ToolGuard seam, delegating to the real
-// RLS-store-backed engine.
+// Reuse the same tool name for both callers. Only the caller with a matching
+// grant may invoke it.
 
 import (
 	"context"

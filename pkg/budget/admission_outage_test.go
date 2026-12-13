@@ -1,12 +1,7 @@
 package budget
 
-// Store-outage admission invariants (N12-P02; owner decisions I36/I44):
-// a mandatory money check that cannot reach Postgres never becomes a false
-// authorized status. Enforce mode refuses closed (the gateway maps the
-// denial to 503), shadow mode proceeds unreserved with ErrNotReserved, and
-// Plan itself stays advisory — its probe is best-effort by design (§5.1),
-// so the outage surfaces exactly where the money decision is made.
-// Unit-level on purpose: outageDB fakes the reservationDB seam, no live DB.
+// On database failure, enforcement refuses admission. Shadow mode proceeds
+// without a reservation.
 
 import (
 	"context"

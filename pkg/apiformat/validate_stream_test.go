@@ -295,7 +295,7 @@ func TestValidateChatStream_DONEForms(t *testing.T) {
 	}
 }
 
-// TestValidateChatStream_UTF8 pins the encoding boundary (N03-P01-T03):
+// TestValidateChatStream_UTF8 pins the encoding boundary:
 // json.Valid alone does not reject raw invalid bytes inside strings, so a
 // stream whose multi-byte runes were torn apart by a mid-chunk re-split must
 // be caught by the encoding check, while real multi-byte content passes.
@@ -342,7 +342,7 @@ func TestValidateChatStream_ReasoningDeltasAccepted(t *testing.T) {
 }
 
 // TestValidateChatStream_ToolFragmentsNotJudgedAsJSON pins the partial-JSON
-// boundary (N03-P01-T03): argument fragments of one call split across frames
+// boundary: argument fragments of one call split across frames
 // and two calls interleaved by index are well-formed. The oracle judges
 // framing and index order only — it does NOT require fragments to assemble
 // into valid JSON (live passthrough contract, D2).

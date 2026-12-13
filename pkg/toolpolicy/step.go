@@ -6,10 +6,9 @@
 // GuardResult directly) or YAML-side (a pipeline attached to the
 // mcp.invoke endpoint runs this step on tool_args / tool_result payloads).
 //
-// Import discipline (conflict map): pkg/toolpolicy imports pkg/pipeline —
-// NEVER the reverse. pkg/pipeline stays a pure core; the gateway
-// (OP-8) registers the factory on its Engine.Steps() registry via
-// RegisterStepFactory.
+// Import discipline (conflict map): pkg/toolpolicy imports pkg/pipeline — NEVER
+// the reverse. pkg/pipeline stays a pure core; the gateway registers the factory
+// on its Engine.Steps() registry via RegisterStepFactory.
 package toolpolicy
 
 import (
@@ -33,7 +32,7 @@ const (
 )
 
 // Meta label keys the step consults for targeting (set by the gateway on
-// tool payloads — the OP-8 contract for Endpoint "mcp.invoke").
+// tool payloads — the contract for Endpoint "mcp.invoke").
 const (
 	LabelServer = "mcp.server"
 	LabelTool   = "mcp.tool"

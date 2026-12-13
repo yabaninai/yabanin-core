@@ -39,8 +39,7 @@ const (
 	// azureTokenDefaultTTL is the defensive cache TTL when Entra omits
 	// expires_in (real tokens live 60-90 min; 25 min is conservative).
 	azureTokenDefaultTTL = 25 * time.Minute
-	// azureRateLimitCooldown* pin this card's rate-limit boundaries (this
-	// comment is the record; no package-level contract doc was committed):
+	// Azure token exchange cooldowns use the following limits.
 	//   - a throttled (HTTP 429) exchange NEVER sleeps in the caller's
 	//     request path — it fails closed immediately with a diagnostic;
 	//   - the credential key enters a cooldown window during which further
@@ -271,7 +270,7 @@ func azureDeploymentFromBody(body []byte) (string, error) {
 // It deliberately excludes the client secret: the key names the tenant+client
 // pair, never secret material.
 //
-// N08-P01-T03 verification: over the credential space admitted by
+// verification: over the credential space admitted by
 // ParseAzureEntraCredentials (no '|' inside tenant_id/client_id) the joined
 // form contains exactly one separator, so its split is unique and the key is
 // injective — tenant1|client1 == tenant2|client2 implies

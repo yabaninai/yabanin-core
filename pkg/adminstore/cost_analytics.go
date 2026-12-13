@@ -160,7 +160,7 @@ func (s *Store) costByDay(ctx context.Context, whereClause string, args []interf
 // the registry default for legacy rows. Zero cost is not free: coverage
 // status + unpriced share + top unpriced models let surfaces say "unknown".
 //
-// AF-07 contract: coverage measures current open models_pricing rows using the
+// contract: coverage measures current open models_pricing rows using the
 // report's registry-provider or openai-compat match. It does not use the file
 // pricer or reproduce serving alias/canonical resolution, cache, or fallback.
 // PricingAsOf/file-catalog citation is separate provenance, not historical

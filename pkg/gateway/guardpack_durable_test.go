@@ -1,13 +1,5 @@
 package cli
 
-// Dockerless contract tests for the durable guard-pack reconciliation
-// (guardpack_durable.go): scripted coordination surfaces drive the
-// bootstrap / idempotent-adopt / env-reassertion / lost-race-adoption
-// decisions, the resolver identity contract, and the admin hydration core.
-// The real-SQL behavior of the durable CAS is pinned in pkg/policystore and
-// the cross-process adoption scenario in services/admin/handlers
-// (guardpacks_int_test.go).
-
 import (
 	"bytes"
 	"context"

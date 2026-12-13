@@ -25,7 +25,7 @@ func TestShouldAttachCredentials(t *testing.T) {
 	}
 }
 
-// G3 timeout lift (N12-P04-T03): the historical hard-coded 30 s client
+// G3 timeout lift: the historical hard-coded 30 s client
 // timeout stays the DEFAULT (behavior-identical), and an explicit lift is
 // possible so the 30 s/120 s long-response profiles can run through matched.
 func TestRequestTimeoutDefaultAndLift(t *testing.T) {

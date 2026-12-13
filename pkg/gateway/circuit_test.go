@@ -46,8 +46,6 @@ func circuitGatewayWithOpenTimeout(t *testing.T, baseURL string, resolvers stubM
 	return gw
 }
 
-// --- JSON path: flap of one endpoint opens only ITS breaker -------------------
-
 func TestCircuit_PerEndpoint_PrimaryFlapOnlyItsBreakerOpens(t *testing.T) {
 	primary, healthy := rt03Pair(t)
 	gw := circuitGateway(t, primary.srv.URL, stubModelResolver{
@@ -75,8 +73,6 @@ func TestCircuit_PerEndpoint_PrimaryFlapOnlyItsBreakerOpens(t *testing.T) {
 	assert.Equal(t, 2, primary.totalCalls(), "open breaker must not touch its endpoint")
 	assert.Equal(t, 3, healthy.totalCalls(), "independent endpoint keeps serving")
 }
-
-// --- JSON path: recovery through the half-open probe --------------------------
 
 func TestCircuit_PerEndpoint_RecoveryAfterOpenTimeout(t *testing.T) {
 	var primaryHealthy atomic.Bool
@@ -111,8 +107,6 @@ func TestCircuit_PerEndpoint_RecoveryAfterOpenTimeout(t *testing.T) {
 	assert.Equal(t, 2, primary.totalCalls(), "half-open probe must reach the endpoint")
 	require.Equal(t, circuit.StateClosed, gw.circuits.State(epA))
 }
-
-// --- JSON path: every candidate open → 503 (terminal envelope) ---------------
 
 func TestCircuit_PerEndpoint_AllEndpointsOpenFails503(t *testing.T) {
 	primary := newRT03Upstream(t, func(rt03Call) rt03Response { return rt03Down() })
@@ -178,8 +172,6 @@ func TestCircuit_GlobalScope_OldBehavior(t *testing.T) {
 	assert.Equal(t, 2, fallback.totalCalls(), "the healthy fallback must NOT be consulted in global scope")
 }
 
-// --- Stream path: per-hop gating and attribution -------------------------------
-
 func TestCircuit_PerEndpoint_StreamFallbackOnIndependentEndpoint(t *testing.T) {
 	primary := newRT03Upstream(t, func(rt03Call) rt03Response { return rt03Down() })
 	healthy := newRT03Upstream(t, func(rt03Call) rt03Response {
@@ -224,8 +216,6 @@ func TestCircuit_PerEndpoint_StreamFallbackOnIndependentEndpoint(t *testing.T) {
 	assert.Equal(t, 2, healthy.totalCalls(), "independent endpoint keeps serving streams")
 }
 
-// --- Concurrency smoke through the real chat path (run under -race) ----------
-
 func TestCircuit_PerEndpoint_ConcurrentRequests(t *testing.T) {
 	primary, healthy := rt03Pair(t)
 	gw := circuitGateway(t, primary.srv.URL, stubModelResolver{
@@ -254,8 +244,6 @@ func TestCircuit_PerEndpoint_ConcurrentRequests(t *testing.T) {
 	require.Equal(t, circuit.StateOpen, gw.circuits.State(circuit.EndpointKey(primary.srv.URL)))
 	require.Equal(t, circuit.StateClosed, gw.circuits.State(circuit.EndpointKey(healthy.srv.URL)))
 }
-
-// --- Wiring defaults: unwired gateways are inert ------------------------------
 
 func TestCircuit_NilMapInert(t *testing.T) {
 	primary, healthy := rt03Pair(t)

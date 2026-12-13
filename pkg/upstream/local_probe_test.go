@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests for the local probe executor (N08-P04-T03): the network half of the
+// Tests for the local probe executor: the network half of the
 // discovery / availability / health split. Every server is an httptest
 // loopback stand-in for a local runtime — no external network, fully
 // deterministic.
@@ -140,12 +140,7 @@ func TestProbeLocalModel_HealthyLocalModel(t *testing.T) {
 	}
 }
 
-// TestProbeLocalModel_InstalledModelMissingEndpoint_NotWorking is the card's
-// negative contract: an installed model whose endpoint answers but lacks the
-// required chat serving endpoint is reported endpoint-missing and can never
-// render as available/healthy/working. The wire must show ONE dial only —
-// the generation-free availability probe — and no health attempt through a
-// route that does not exist.
+// A reachable server without a chat endpoint cannot serve the installed model.
 func TestProbeLocalModel_InstalledModelMissingEndpoint_NotWorking(t *testing.T) {
 	t.Parallel()
 
@@ -242,12 +237,7 @@ func TestProbeLocalModel_EndpointPresentButModelNotServing_Unhealthy(t *testing.
 	assert.InDelta(t, 1, sent["max_tokens"], 0)
 }
 
-// TestProbeLocalModel_MinimalMode_CloudFreeRequest is the card's acceptance
-// proof: with an egress allow-list containing ONLY the local endpoint
-// (loopback stand-in) and no cloud model installed, a resolved local row is
-// probed healthy and serves a full chat request — every wire hit on the
-// loopback host, zero Authorization, provider-parsed usage, and the guarded
-// pool refusing a cloud host outright.
+// Only the loopback endpoint is allowed so the probe cannot depend on cloud access.
 func TestProbeLocalModel_MinimalMode_CloudFreeRequest(t *testing.T) {
 	t.Parallel()
 

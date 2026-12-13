@@ -15,7 +15,7 @@ import (
 // a legal guarantee of data residency. Legal residency commitments are
 // contractual matters; this package only enforces routing constraints.
 //
-// The canonical wording lives in pkg/sovereign (N09-P05-T04) so the
+// The canonical wording lives in pkg/sovereign so the
 // region and provider exclusion surfaces render the same sentence from one
 // source of truth; this alias keeps every regionrouter reference stable.
 const ResidencyDisclosure = sovereign.ResidencyDisclosure
@@ -239,7 +239,7 @@ func (e *ErrNoPermittedRegion) Error() string {
 // the org's egress policy: instead of serving — or, worse, serving from a
 // denied region — the request is refused 503-shaped with one structured
 // record per denied peer (region, country, kind, rule), so the refusal is
-// explainable rather than a bare error (N09-P05-T04). The message keeps the
+// explainable rather than a bare error. The message keeps the
 // historical "denied by egress policy" anchor and always carries the
 // residency disclosure.
 type ErrFailoverPeersDenied struct {

@@ -1,12 +1,5 @@
 package cli
 
-// G6 coverage recovery: independent fault-injection and behavioral tests for
-// the zero-coverage blocks in realtime_endpoint.go, stream.go,
-// messages_native.go, responses_native.go and upstream.go. Each test targets
-// the production refusal/fault branch named in its comment; no production
-// file is modified. All helpers carry the g6 prefix; every upstream is an
-// httptest loopback server (no network egress).
-
 import (
 	"context"
 	"errors"

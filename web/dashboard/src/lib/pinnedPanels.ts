@@ -1,15 +1,4 @@
-// AUX-07 — "pin any board panel to Overview". A pin is the panel identity
-// (`<boardId>/<panelId>`) in a per-browser localStorage list; on Overview the
-// pinned panels re-render for the Overview applied scope (org · GlobalScope
-// window), never a snapshot of numbers. Persistence rules mirror
-// lib/tablePrefs.ts (AUX-22): one key, untrusted JSON re-validated on read,
-// best-effort writes. The saved-views/useTablePrefs contracts do not fit a
-// pin (a pin has no query snapshot and no columns), so this is a third,
-// deliberately smaller registry.
-//
-// The valid-id check happens at the lib boundary via the BOARDS registry, so
-// a hand-edited localStorage entry can never resolve to a panel that does
-// not exist.
+// Store only the board and panel IDs locally. Resolve each pin against the applied Overview scope.
 
 import { BOARDS } from './boards.ts'
 

@@ -44,10 +44,10 @@ func fuzzUsageSettlementFacts(f *fuzzSeedRegistrar) {
 	})
 }
 
-// checkLabelContextFacts pins the request-label context accessors
-// (critical-go wave 2: labels_ctx.go): nil contexts degrade to zero values
-// instead of panicking, and the principal-source round trip stores exactly
-// what withPrincipalLabelSources put in.
+// checkLabelContextFacts pins the request-label context accessors: nil
+// contexts degrade to zero values instead of panicking, and the
+// principal-source round trip stores exactly what withPrincipalLabelSources
+// put in.
 func checkLabelContextFacts(t *testing.T, mode uint8) {
 	t.Helper()
 	var nilCtx context.Context // nil on purpose: the degradation IS the pinned contract
@@ -162,9 +162,7 @@ func fuzzResponseHistoryDelivery(f *fuzzSeedRegistrar) {
 		f.Add(mode, uint16(mode*3), "result ☕\nwith quotes \"")
 	}
 	f.Add(uint8(255), uint16(27), "end of long result")
-	// Critical-go wave-2 frozen pin: two delta fragments sharing tool-call
-	// index 0 must merge into one recorded call (the accumulator's map-hit
-	// arm the single-fragment seeds never take).
+	// Merge fragments with the same tool-call index into one recorded call.
 	f.Add(uint8(9), uint16(0), "tool call delivered in two delta fragments")
 	f.Fuzz(func(t *testing.T, mode uint8, split uint16, text string) {
 		t.Helper()
@@ -271,11 +269,10 @@ func checkLongHistory(t *testing.T, suffix string) {
 	checkHistoryWire(t, expect, capture.finishEnvelope("complete", "").marshal())
 }
 
-// checkRepeatedToolDelta pins the stream accumulator's map-hit arm
-// (critical-go wave 2: stream.go streamChoiceAcc.toolCall): two delta
-// fragments sharing tool-call index 0 merge into ONE recorded call whose
-// arguments are the byte-exact concatenation, with the id and name taken
-// from the first fragment.
+// checkRepeatedToolDelta pins the stream accumulator's map-hit arm: two
+// delta fragments sharing tool-call index 0 merge into ONE recorded call
+// whose arguments are the byte-exact concatenation, with the id and name
+// taken from the first fragment.
 func checkRepeatedToolDelta(t *testing.T, text string) {
 	t.Helper()
 	// Keep every fragment a valid JSON string literal: strip the bytes that

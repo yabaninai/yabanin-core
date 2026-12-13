@@ -1,6 +1,6 @@
 package regionrouter
 
-// N09-P01-T10 [risk] — rights/data/resources verification for
+// rights/data/resources verification for
 // pkg/regionrouter. Test-only card: zero production changes.
 //
 //	permissions — caller-controlled region strings can never reach the

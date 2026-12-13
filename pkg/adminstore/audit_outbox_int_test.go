@@ -1,12 +1,6 @@
 package adminstore
 
-// N10-P04-T04 acceptance against a real PostgreSQL (disposable testcontainers
-// stand): the outbox replay is dedup-safe (a lost delete after a committed
-// journal append converges instead of retrying forever), concurrent admin
-// instances drain exactly once and converge, and the durability status shows
-// gaps, dead letters and the recovery path end to end. The permission to
-// lose request HISTORY never reaches this durability class: every scenario
-// below keeps the strict commit/outbox/dedup rules (owner decision I44).
+// A crash after commit but before outbox deletion must be safe to replay.
 
 import (
 	"context"

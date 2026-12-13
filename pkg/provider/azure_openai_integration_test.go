@@ -15,7 +15,7 @@ package provider_test
 //     internal test file. The round-trip below uses the SAME Provider
 //     interface the pool's clients consume, with the documented test hook.
 //
-// Residency (D6) is untouched by this card: country semantics stay in
+// Country-specific residency rules live in
 // pkg/policy; pkg/policy/asia_packs/azure_r108_test.go is the pin (green in
 // this tree's asia_packs suite).
 

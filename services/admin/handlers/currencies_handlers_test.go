@@ -151,8 +151,6 @@ func currenciesRequest(t *testing.T, r chi.Router, userID string, root bool, met
 	return rec
 }
 
-// ---- units spend ----
-
 func TestCurrenciesUnitsSpend_RightsMatrixAndWindow(t *testing.T) {
 	_, _, r := currenciesFixture(t)
 
@@ -379,8 +377,6 @@ func TestCurrenciesUnitsSpend_OffsetBoundsAndNoStore(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC), currenciesLastTo)
 }
 
-// ---- budgets ----
-
 func TestCurrenciesBudgets_MatrixAndCarbonKnob(t *testing.T) {
 	_, _, r := currenciesFixture(t)
 
@@ -432,8 +428,6 @@ func TestCurrenciesBudgets_MatrixAndCarbonKnob(t *testing.T) {
 	})
 }
 
-// ---- credits ledger ----
-
 func TestCurrenciesCreditsLedger_MatrixAndLimitClamp(t *testing.T) {
 	_, _, r := currenciesFixture(t)
 
@@ -479,8 +473,6 @@ func TestCurrenciesCreditsLedger_MatrixAndLimitClamp(t *testing.T) {
 	})
 }
 
-// ---- carbon knob unit table ----
-
 func TestCarbonBudgetGramsOverride(t *testing.T) {
 	t.Setenv(envCarbonBudgetGrams, "")
 	assert.Nil(t, carbonBudgetGramsOverride(), "unset means no cap")
@@ -495,8 +487,6 @@ func TestCarbonBudgetGramsOverride(t *testing.T) {
 		assert.Nil(t, carbonBudgetGramsOverride(), "knob %q must degrade to nil", bad)
 	}
 }
-
-// ---- rates catalog view ----
 
 func TestCurrenciesRatesCatalogView(t *testing.T) {
 	_, h, r := currenciesFixture(t)
@@ -697,8 +687,6 @@ func TestCurrenciesRatesDiff_HandlerContract(t *testing.T) {
 	})
 }
 
-// ---- rates promote ----
-
 func TestCurrenciesRatesPromote_HappyPathAudited(t *testing.T) {
 	store, _, r := currenciesFixture(t)
 
@@ -826,8 +814,6 @@ func TestCurrenciesRatesPromote_InputValidation(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }
-
-// ---- AUDIT-P1-04: body-limit ceiling + durable-path wiring ----
 
 // TestRatesPromoteBodyLimit_PrefixCeilingPassesFullPack pins the router
 // mount against an authored large operator pack: under the old global 1 MiB

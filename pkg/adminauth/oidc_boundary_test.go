@@ -1,21 +1,7 @@
 package adminauth
 
-// N04-P01-T07 boundary regressions for the OIDC client surface (T06 was the
-// lifecycle acceptance; this file pins the EDGE semantics the product ships
-// on top of go-oidc v3.21):
-//
-//   - token time boundaries: the minimal TTL the exchange can honor, the
-//     first expired second, and the nbf (not-before) leeway window go-oidc
-//     grants for IdP clock skew (5 minutes);
-//   - kid rotation race: TWO unknown kids in flight concurrently — go-oidc's
-//     RemoteKeySet deduplicates the refetch (singleflight); the production
-//     client must survive the burst and verify every token;
-//   - retirement asymmetry: a long-lived client keeps a cached retired key
-//     (documented go-oidc behavior), a freshly constructed client rejects
-//     the retired kid — the card's "old key is rejected" negative, pinned at
-//     mock level (the live-IdP equivalent runs in keycloak_live_boundary_test.go);
-//   - issuer boundaries: a discovery document whose issuer claim differs from
-//     the constructed issuer (trailing slash) must fail client construction.
+// A warm client may retain a retired key in its JWKS cache. Use a fresh client
+// to distinguish retirement from cache behavior. The live case runs in keycloak_live_boundary_test.go.
 
 import (
 	"context"
@@ -341,23 +327,8 @@ func TestOIDCBoundary_TwoUnknownKidsConcurrentRefetch(t *testing.T) {
 }
 
 func TestOIDCBoundary_RetiredKidCacheAsymmetry(t *testing.T) {
-	// go-oidc v3.21 RemoteKeySet semantics, pinned end to end with ONE
-	// persistent client (the console process):
-	//
-	//   - the keyset cache is REPLACED on every refetch, and a refetch fires
-	//     whenever a token's kid is not in the cache — so a retired kid is
-	//     accepted only TRANSIENTLY: from the moment the client sees the
-	//     next rotation, the stale key is evicted and its tokens fail;
-	//   - a freshly constructed client (a restarted console) never saw the
-	//     retired key and rejects its tokens immediately — the card's
-	//     "old key is rejected" negative, pinned at mock level. The
-	//     live-IdP equivalent runs in keycloak_live_boundary_test.go.
-	//
-	// go-oidc writes the keyset cache asynchronously AFTER the exchange that
-	// triggered the refetch has returned, so rotations synchronize through
-	// adoptFreshKid: a never-before-published kid can only verify through a
-	// fresh refetch, which starts only after the previous rotation's cache
-	// write completed. No assertion races the goroutine's scheduling.
+	// A warm client may still recognize the retired key until a JWKS refresh.
+	// A fresh client must reject it immediately.
 	p := newBoundaryProvider(t)
 	c, err := NewOIDCClient(context.Background(), p.server.URL, "cid", "sec", "https://adm/cb")
 	if err != nil {

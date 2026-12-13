@@ -137,7 +137,7 @@ func (h *AdminHandlers) ShadowComparisonHandler() http.HandlerFunc {
 	}
 }
 
-// QualityScoresHandler returns the ADL-04 quality closed-loop report:
+// QualityScoresHandler returns the quality closed-loop report:
 // per-model / per-task-class quality scores aggregated from evalgate
 // (LLM-as-judge) verdicts, plus a routing recommendation (data + window).
 // Query params: days (default 30), org_id (optional). A window with no judged

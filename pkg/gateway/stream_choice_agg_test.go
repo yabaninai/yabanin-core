@@ -1,13 +1,5 @@
 package cli
 
-// STREAM-02 regressions: the stream-cache accumulator collapsed n>1 choice
-// streams to choice 0 ("continue" dropped every non-zero choice), so a cached
-// multi-choice completion replayed as a single-choice answer — content the
-// client asked for (n=2) silently lost half its answers on the replay path.
-// The accumulator now aggregates EVERY choice by index; the single-choice
-// document shape is byte-compatible, the FIX-20 budget stays combined across
-// choices, and the role-only nil guard covers all choices.
-
 import (
 	"context"
 	"encoding/json"

@@ -1,6 +1,6 @@
 package budget
 
-// NEXT-18c unit tests: the pure pieces of the admission layer (mode
+// Unit tests: the pure pieces of the admission layer (mode
 // resolution and clamping, the Finalize termination set, the event tuple
 // wire contract, denial wrapping, nil safety). The store-backed cycles run
 // in admission_int_test.go against a disposable Postgres.

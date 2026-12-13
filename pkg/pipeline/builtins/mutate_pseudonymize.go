@@ -140,7 +140,7 @@ func (s *pseudonymizeStep) seedCarrier(in *pipeline.Payload) (map[string]string,
 }
 
 // writeCarrier publishes the alias→original map into Meta.Labels when
-// carry=session (see PseudonymCarrierLabel for the OP-8 obligations). With
+// carry=session (see PseudonymCarrierLabel for the obligations). With
 // carry=none it is a no-op: nothing leaves the run.
 func (s *pseudonymizeStep) writeCarrier(in *pipeline.Payload, aliasToOriginal map[string]string) error {
 	if !s.carrySession {

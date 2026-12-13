@@ -1,7 +1,6 @@
 package inventory
 
-// E02-P01 W04-C02: folding security events (pkg/secevents, E01-P03) into
-// the observation plane.
+// Map security events to observed assets.
 //
 // Identity mapping over the secevents IDRef block (known/unknown/absent —
 // the distinction is the point):
@@ -93,7 +92,7 @@ func (o *Observer) ObserveSecEvents(ctx context.Context, orgID string, evs []*se
 		return a
 	}
 
-	// P2 (review2 §3): per-event delivery marks are deferred until the
+	// Per-event delivery marks are deferred until the
 	// batch write succeeds. The loop only collects the event-ids it
 	// would mark; a write failure leaves them all unmarked, so the whole
 	// batch is redeliverable — exactly one transaction boundary, exactly

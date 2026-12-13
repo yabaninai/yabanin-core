@@ -5,7 +5,7 @@ import { analyticsApiQuery, type AnalyticsParams, type AnalyticsResult, type Lab
 import { readJSON, type RequestOptions } from './transport.ts'
 import { fetchJSON, postJSON } from './http.ts'
 
-// ASTR-09: recent failed requests (GET /api/analytics/recent-errors).
+// Recent failed requests (GET /api/analytics/recent-errors).
 // NOTE: this endpoint exposes request_logs.id (a row id), NOT the gateway
 // request_id — a direct link from an error row to a lineage record is
 // therefore not possible with the current API (documented explorer gap).
@@ -36,11 +36,11 @@ export type PricingCoverageStatus = 'complete' | 'partial' | 'unknown' | 'empty'
 
 export interface PricingMetadata {
   pricing_as_of?: string
-  // Structured citation of the served reference catalog (CORE-REF-04):
+  // Structured citation of the served reference catalog:
   // sealed version, generation date, digest. Absent on legacy
   // snapshot-backed reports (savings.go PricingCatalogInfo).
   pricing_catalog?: { version: string; generated_at: string; digest: string }
-  // Absent on pre-AF-07 responses — an absent status must not be read as
+  // Absent on older responses — an absent status must not be read as
   // proven full coverage (savings.go).
   coverage_status?: PricingCoverageStatus
   // Explicit JSON null when the coverage measurement did not run — null is
@@ -225,12 +225,7 @@ export async function fetchQualityScores(params: { days?: number; org_id?: strin
   return readJSON<QualityReport>(`/api/analytics/quality?${qs}`, opts)
 }
 
-// ===== CTOR / task cost analytics (the Tasks screen) =====
-//
-// GET /api/analytics/tasks — per-group cost / counterfactual / savings /
-// cache-hits for an org. The backend already exists (G4); ADL-01 adds the
-// dashboard screen over it. Field names match TaskAnalyticsReport /
-// TaskAnalyticsGroup (pkg/adminstore/task_analytics.go).
+// GET /api/analytics/tasks groups cost, savings and cache hits by task, session or agent.
 
 export interface TaskAnalyticsGroup {
   group: string

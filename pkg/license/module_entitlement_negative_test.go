@@ -1,23 +1,7 @@
 package license
 
-// N11-P05-T05 negative-semantics pins (adjacent tests-only card on top of the
-// delivered T03 entitlement layer and the T04 verification layer — patterns
-// consumed, no fork, zero production changes). The card's negative scenario:
-//
-//   1. a maintenance date must never disable previously-paid protection,
-//      internal-loop or history modules (I24);
-//   2. new packs never gain rights without an explicit signed grant —
-//      membership is EXACT, so identity games (case, trim, prefix, suffix,
-//      NUL) cannot smuggle an unsigned pack in;
-//   3. the legacy 7-day activation GracePeriod (license.go) never
-//      substitutes for I24 — not by arithmetic (the update term ends at
-//      MaintenanceEnd, not MaintenanceEnd+7d) and not by reference (the
-//      entitlement path never mentions the constant, audited here).
-//
-// Every row records (cause → expected result): the negative scenario is
-// reproducible and must not produce a false success (a grant) or a false
-// failure (a revoked paid module). Fixed anchors only (moduleEntitlementNow /
-// maintenanceFixture) — no wall clock anywhere in this file.
+// Maintenance expiry ends update rights without revoking paid modules.
+// Pack grants require exact signed names. Activation grace cannot extend maintenance.
 
 import (
 	"go/ast"
@@ -161,20 +145,7 @@ func TestNegative_GracePeriodNeverReferencedOnEntitlementPath(t *testing.T) {
 	}
 }
 
-// TestNegative_MaintenanceDateNeverDisablesPaidModules is the card's
-// reproducible negative decision table with (cause → expected result)
-// recorded per row: across the maintenance boundary, the activation-grace
-// horizon and the I25 line-support boundary, every previously-paid module
-// (protection, internal loop, history ×2) keeps running, the update/support
-// right flips exactly once at MaintenanceEnd (no false success inside the
-// grace window either), and the trial/maintenance negatives stack without
-// ever producing a grant or a revocation. Fixed anchors only.
-//
-// The inside-grace rows are the ones T03's grace pin cannot see: at
-// MaintenanceEnd+24h the update right must ALREADY be renewal-gated, even
-// though the activation grace window (7d) is still nominally open. A
-// mutation extending the term by GracePeriod passes the T03 horizon check
-// (which only tests after end+7d) but fails this table here.
+// Check paid module access separately from updates after maintenance expiry.
 func TestNegative_MaintenanceDateNeverDisablesPaidModules(t *testing.T) {
 	ent, _ := issueMaintenanceFixture(t)
 	end := maintenanceFixture.maintenanceEnd

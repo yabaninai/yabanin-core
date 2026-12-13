@@ -1,61 +1,6 @@
-// Package metrics_test — N13-P04-T05 negative-scenario battery (part 1/2:
-// firing regression). Part 2 (secrets-in-message invariant) lives in
-// alerts_secrets_test.go; both files share the harness helpers declared here.
-//
-// The card's negative criterion is «Тестовая ошибка вызывает alert; секреты не
-// попадают в сообщение» — a test error must fire the RIGHT alert (real rule
-// evaluation over real metric state, right alertname, right severity, right
-// labels) and no secret material may reach the notification message.
-//
-// What "real rule evaluation" means here, and what it does not:
-//   - The alert rules are loaded from the REAL deploy/prometheus/alert-rules.yml
-//     (the single rules file Prometheus actually loads; 29 alerts). Nothing is
-//     copied or re-declared: every expr, for:, label and annotation this battery
-//     evaluates comes from that file at test time. The expected severity and
-//     for: tables below are hand-written double-entry specs; file drift from
-//     either table turns the battery red (and a table drift fails against the
-//     file too), and the mutation teeth prove each check has a tooth.
-//   - The metric state is the REAL default Prometheus registry this process
-//     exposes: scenarios drive the real instrumented surfaces (the chi
-//     middleware on a real router via httptest — including real 5xx statuses
-//     written through the wrapped writer —, the closed silent-failure
-//     registry, the exported collector variables that production increments)
-//     and the harness samples the gathered registry — not synthetic mirrors.
-//   - The evaluator implements the PromQL subset these 29 exprs actually use
-//     (selectors + {}=,!=,=~,!~ matchers, range vectors, rate/increase/sum/
-//     sum by/max by/histogram_quantile/clamp_min/max_over_time, / + - *,
-//     comparisons, `and` with the optional on(...) vector-match clause, NaN
-//     semantics) over the harness's sample timeline. It is a deterministic
-//     harness, NOT the Prometheus engine; disclosed deltas: rate = (last-
-//     first)/(t_last-t_first) over the recorded window (Prom extrapolates to
-//     window edges), increase = rate*window, gauge selectors read the last
-//     sample, and max_over_time is the max over the recorded samples in the
-//     window with no extrapolation (an empty window yields no series, like
-//     Prom). Deltas do not weaken the teeth: every
-//     threshold/label/for-duration in the assertions is read from the real
-//     rules file, and the mutation cells below prove the battery goes red on
-//     each class of rule change.
-//   - Series that are fed by infrastructure exporters rather than this repo
-//     (node_filesystem_*, up) and one counter whose producer package is not
-//     linked into this test binary (credit_audit_dropped_total — the collector
-//     is unexported in services/admin/handlers; the real queue-overflow path is
-//     exercised by the T03 measurement harness) are injected as declared
-//     synthetic series with the exact metric/label names the rules reference.
-//     Every other series comes from the real registry. The three synthetic
-//     alerts fire through the same rule-evaluation path in
-//     TestN13P04T05_SyntheticInjectedAlertsStillFire; the remaining 26 have
-//     driven real-state scenarios in the main battery, and the battery asserts
-//     the two sets exactly partition the rules file.
-//
-// Firing semantics: a rule fires when its expr returns a non-empty vector for
-// `for:` continuously — the harness tracks first-true per alert across ticks
-// and reports the fire at the first tick where the state has held for the
-// rule's for: duration, exactly like the Prometheus rules manager (minus
-// evaluation-interval quantization, which the harness ticks replace).
-// Scenarios declare the bad state and the expected fire; the harness extends
-// the synthetic clock to first-true + the rule's own for: (+1s tick quantum)
-// and asserts the fire lands exactly there — so a for: regression also moves
-// the observed fire time and is caught twice (double-entry table + timing).
+// Package metrics_test tests alert delivery and redaction. Evaluate the deployed
+// rules with synthetic failures so a silent alert cannot pass on configuration
+// syntax alone.
 package metrics_test
 
 import (

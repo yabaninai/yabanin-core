@@ -1,6 +1,6 @@
 package embeddings
 
-// N03-P04-T03: multilingual domain and context qualifier separation.
+// Multilingual domain and context qualifier separation.
 //
 // These tests pin the qualifier primitives the semantic cache leans on:
 // ScriptQualifier must be deterministic and must separate the major writing
@@ -57,9 +57,7 @@ func TestScriptQualifier_DeterministicAndDiscriminating(t *testing.T) {
 		})
 	}
 
-	// The card's core negative: a ru↔en near-duplicate PAIR must land in
-	// different qualifiers, whatever the embedder later claims about vector
-	// similarity.
+	// Separate Russian and English near-duplicates before comparing embeddings.
 	assert.NotEqual(t, ScriptQualifier(en), ScriptQualifier(ru),
 		"cross-language near-duplicates must not share a qualifier space")
 }

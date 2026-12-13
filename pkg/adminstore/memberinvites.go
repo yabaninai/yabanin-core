@@ -25,7 +25,7 @@ import (
 // the org FROM the token (the token embeds the org id prefix) and pins the
 // same GUC before its first read.
 
-// InviteTTL is the strict validity window of a member invite (card W-INV).
+// InviteTTL is the strict validity window of a member invite.
 // Resending restarts the window.
 const InviteTTL = 72 * time.Hour
 

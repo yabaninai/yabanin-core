@@ -302,11 +302,7 @@ func TestAuthorizeQualityRoutingChange_RejectsFailClosed(t *testing.T) {
 	}
 }
 
-// The card's negative criterion, pinned structurally: user feedback can never
-// authorize a routing change — not with shift-permitting numbers, not by
-// borrowing an imported revision's identity — and the gate is a pure
-// function: a refusal leaves every input byte-identical (no auto-apply, no
-// state to corrupt).
+// User feedback alone cannot authorize a route change, even when the numbers favor it.
 func TestAuthorizeQualityRoutingChange_FeedbackNeverChangesRouting(t *testing.T) {
 	prev, next := gatePrev(), gateNextImproved()
 	dec := gateDecision("org-1", prev, next)

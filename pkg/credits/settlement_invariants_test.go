@@ -1,6 +1,6 @@
 package credits
 
-// N06-P04-T10 independent invariant verification of the settlement surface
+// Independent invariant verification of the settlement surface
 // (contract: artifacts/internal-delivery-program/N06-P04/contract.md). The one-operation
 // guarantee is probed adversarially where the plain compatibility corpus does
 // not look: rights (a request identity binds to exactly one org even when

@@ -1,20 +1,7 @@
 package adminstore
 
-// AUDIT-P1-03: the delegation-budget invariant runs against real Postgres
-// (testdb.Postgres). Unit fakes mirror the SQL, so row shapes, NULL parent
-// semantics, the advisory-lock serialization and the FOR UPDATE headroom
-// read were never exercised. This suite drives the production store:
-//   - a child cap must fit the parent's remaining headroom
-//     (parent limit − parent spend today − Σ active non-expired sibling
-//     caps, excluding the child's own current cap on updates),
-//   - the child key + its agent_budgets row are written in ONE transaction:
-//     a refused delegation leaves no key row behind,
-//   - concurrent delegations on the same parent serialize (advisory lock +
-//     row lock) to exactly one winner,
-//   - revoked siblings stop counting toward the headroom,
-//   - child budget updates re-check the bound; the CAS variant runs INSIDE
-//     the headroom transaction (a preconditioned widen cannot bypass it),
-//   - roots keep the legacy unconstrained paths.
+// Run against SQL because in-memory doubles cannot validate row shape or NULL
+// parent semantics.
 
 import (
 	"context"

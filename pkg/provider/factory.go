@@ -66,7 +66,7 @@ func New(name string) (Provider, error) {
 	case "azure-openai":
 		return NewAzureOpenAI(), nil
 	case "vertex":
-		// N08-P03-T02: native Google Vertex AI adapter (ADC auth,
+		// Native Google Vertex AI adapter (ADC auth,
 		// project/location endpoint, model/region capability matrix).
 		return NewVertex(), nil
 	case "bedrock":

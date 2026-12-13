@@ -16,7 +16,7 @@ type Sort struct {
 // user string into an ORDER BY clause.
 type SortColumns map[string]string
 
-// Allowlists for the admin list endpoints (AUX-02).
+// Allowlists for the admin list endpoints.
 // Secrets (api_keys.key_hash, admin_users.password_hash) are deliberately
 // not sortable.
 var (

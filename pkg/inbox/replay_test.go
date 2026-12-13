@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// E06-P01 W02-C02 — package acceptance: replay never duplicates incidents.
+// Package acceptance: replay never duplicates incidents.
 //
 // The guards are layered exactly as the dispatch demands:
 //   - durable layer: same (org_id, event_id) again → ON CONFLICT DO NOTHING
@@ -67,17 +67,7 @@ func TestReplaySameEventDoesNotDuplicate(t *testing.T) {
 	assert.Equal(t, int64(1), inc.EventCount, "exactly one fold of one delivered event")
 	assert.Equal(t, token+"-evt1", inc.LastEventID)
 
-	// The card's acceptance: a replayed finding NEVER becomes a second
-	// incident. Re-fold after the duplicate delivery attempts: the reader
-	// still returns exactly one document (the durable anchor refused the
-	// twin at INSERT), so the fold merges into the SAME row.
-	//
-	// event_count advances once per fold pass — the documented W01-C02
-	// upsert semantics ("a replayed or late event advances counts and
-	// last_seen and nothing else"): counts measure fold observations, a
-	// rebuild re-derives them by folding a wiped table. The invariant that
-	// matters to operators — ONE incident per finding — holds on every
-	// pass, pinned here.
+	// Folding after redelivery must preserve a single incident for the finding.
 	require.NoError(t, ProjectReader(ctx, store, org, NewReader(app)))
 	inc = mustListOne(t, store, org)
 	assert.Equal(t, int64(2), inc.EventCount, "documented re-count per pass; row identity is the invariant")

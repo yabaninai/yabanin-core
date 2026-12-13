@@ -1,15 +1,5 @@
 package cli
 
-// G2 coverage recovery (TEST-ONLY): independent behavioral and fault-injection
-// tests for the zero-coverage critical blocks identified by the coverage
-// distillation in pkg/gateway/chat.go, pkg/gateway/events.go and
-// pkg/gateway/sessionkeys_api.go. Every test drives the real production
-// function through its documented failure mode and asserts the externally
-// visible contract (HTTP envelope, event/log side effects, store calls) —
-// never the internal branch boolean alone. Reuses the same-package fakes
-// (fakeInvocationStore, fuzzDeadRedis) read-only; all new helpers carry the
-// g2 prefix.
-
 import (
 	"bytes"
 	"context"

@@ -15,8 +15,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// --- EndpointKey normalization (OP-2 callout parity, minus the path) ---
-
 func TestEndpointKey_Normalization(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -131,8 +129,6 @@ func TestCircuitMap_HalfOpenProbeRecoversEndpoint(t *testing.T) {
 	}
 }
 
-// --- LRU bound ---
-
 func TestCircuitMap_LRUEvictsLeastRecentlyUsed(t *testing.T) {
 	m := NewMap(Config{
 		Enabled:          true,
@@ -163,8 +159,6 @@ func TestCircuitMap_LRUEvictsLeastRecentlyUsed(t *testing.T) {
 		t.Fatalf("re-created endpoint must admit, got %v", err)
 	}
 }
-
-// --- Global kill-switch key ---
 
 func TestCircuitMap_GlobalKeySharesOneBreaker(t *testing.T) {
 	m := NewMap(Config{

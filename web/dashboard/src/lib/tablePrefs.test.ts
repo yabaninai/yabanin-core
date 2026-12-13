@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseTablePrefs, tablePrefsKey } from './tablePrefs.ts'
 
-// AUX-22: the localStorage record is user-editable JSON — parsing must
+// The localStorage record is user-editable JSON — parsing must
 // validate and degrade to defaults, never throw, and must not leak unbound
 // junk (wrong types, over-long keys, too many entries, duplicates) into the
 // renderer state.

@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// AF-05 acceptance (live disposable PG): exact micro-USD billing with a
+// Acceptance (live disposable PG): exact micro-USD billing with a
 // durable sub-cent remainder next to the cents ledger.
 
 // seedWallet inserts (or resets) an org wallet and returns a cleanup that
@@ -54,7 +54,7 @@ func ledgerTotals(ctx context.Context, t *testing.T, pool *pgxpool.Pool, orgID s
 	return cents, micro, nullMicro
 }
 
-// requireReconciled pins the AF-05 invariant for a wallet seeded from a
+// requireReconciled pins the invariant for a wallet seeded from a
 // micro-clean state (balance 0, empty ledger); see requireReconciledSeeded
 // for the general seeded form.
 func requireReconciled(ctx context.Context, t *testing.T, pool *pgxpool.Pool, orgID string) {
@@ -62,7 +62,7 @@ func requireReconciled(ctx context.Context, t *testing.T, pool *pgxpool.Pool, or
 	requireReconciledSeeded(ctx, t, pool, orgID, 0)
 }
 
-// requireReconciledSeeded pins the AF-05 invariant for a wallet seeded with
+// requireReconciledSeeded pins the invariant for a wallet seeded with
 // seedCents: prepaid seed cents carry no ledger rows, so every ledger
 // identity is offset by the seed —
 // balance == seed + SUM(amount_cents) and
@@ -236,7 +236,7 @@ func TestDeductMicro_FloorBoundariesWithRemainder(t *testing.T) {
 	}
 }
 
-// Admission (CheckBalance) keeps the AF-01 boundary with fractional state:
+// Admission (CheckBalance) keeps the boundary with fractional state:
 // wallet == floor rejects even with pending residue; one cent of headroom
 // admits regardless of residue.
 func TestCheckBalance_FractionalAdmission(t *testing.T) {
@@ -290,7 +290,7 @@ func TestDeductMicro_ConcurrentExactTotals(t *testing.T) {
 
 	// 8 concurrent replicas × 50 charges: 400 × $0.004 = $1.60 exactly. The
 	// serializable retry budget (4 attempts) is sized for replica-class
-	// contention; heavier fan-out belongs to the AF-06 durable executor.
+	// contention; heavier fan-out belongs to the durable executor.
 	const workers = 8
 	const perWorker = 50
 	price := money.MicroUSD(4000)

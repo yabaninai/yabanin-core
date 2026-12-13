@@ -172,9 +172,10 @@ func (s *mcpTestStore) QueryRow(ctx context.Context, sql string, args ...any) pg
 		}
 		return &mcpGrantRow{g: g}
 	}
-	// GetEnabled / Get: SELECT ... WHERE org_id=$1 AND name=$2 [AND enabled]
-	// Create: INSERT ... RETURNING — args org,name,display,url,transport,
-	// tools,enabled,mode (N05-P02-T02).
+	// GetEnabled
+	//
+	// Get: SELECT... WHERE org_id=$1 AND name=$2 [AND enabled] Create: INSERT...
+	// RETURNING — args org,name,display,url,transport, tools,enabled,mode.
 	if strings.Contains(sql, "INSERT INTO mcp_servers") {
 		var display *string
 		if d, ok := args[2].(*string); ok {
@@ -344,15 +345,11 @@ func (s *mcpTestStore) Exec(ctx context.Context, sql string, args ...any) (pgcon
 	return pgconn.NewCommandTag("DELETE 1"), nil
 }
 
-// ---- handler wiring ---------------------------------------------------------
-
 func newMCPTestH(store *mcpTestStore, allowedUpstreams []string) *AdminHandlers {
 	h := New(nil, "", "", []string{})
 	h.SetMCPStore(mcpagg.NewStore(store), allowedUpstreams)
 	return h
 }
-
-// ---- tests -------------------------------------------------------------------
 
 func TestCreateMCPServer_NoStore(t *testing.T) {
 	h := New(nil, "", "", []string{})
@@ -469,8 +466,6 @@ func TestMCPAllowList_EmptyIsFailClosed(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code, "empty allow-list must be fail-closed: %s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "not in the allowed")
 }
-
-// ---- MCP-03: grant CRUD tests ------------------------------------------------
 
 // seedServer inserts a server row directly into the mock so the grant handler's
 // server-existence check (store.Get) finds it.
@@ -619,8 +614,6 @@ func TestDeleteMCPGrant_Success(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Empty(t, store.grants)
 }
-
-// ---- N05-P02-T02: credential_mode on the connection configuration ----------
 
 // fakeMCPBumper records the org versions the credential cache-invalidation
 // hook bumps.

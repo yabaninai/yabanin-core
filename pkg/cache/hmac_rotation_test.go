@@ -1,23 +1,6 @@
 package cache
 
-// N01-P04-T06/T07 rotation contract at the CACHE HMAC seam (cache_hmac
-// secret, wired in the gateway as auth.NewCacheSigner and applied to every
-// signed cache value):
-//
-//   - the dual-trust window: values signed under the old secret keep
-//     verifying while the old signer is still configured — no cache flush
-//     and no traffic pause are required to introduce the new secret;
-//   - the revocation step: once the old secret is dropped, every value it
-//     signed MUST fail verification and be treated as a miss (rebuilt from
-//     the source of truth) — an attacker- or stale-signed value is never
-//     served, and the old secret cannot read or forge entries under the new
-//     one;
-//   - the no-stop property: a rotation in this seam degrades to misses, not
-//     errors — readers never receive an unverified value and the cache
-//     rebuilds automatically (the documented cache_hmac runbook).
-//
-// The signer implementation itself is pkg/auth's CacheSigner; this file pins
-// the rotation semantics at the cache boundary where the secret is consumed.
+// Sign the same payload on both sides of rotation to isolate the key change.
 
 import (
 	"testing"

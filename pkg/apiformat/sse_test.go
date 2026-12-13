@@ -63,11 +63,11 @@ func TestParseSSE_NoSpaceAfterColon(t *testing.T) {
 	}
 }
 
-// TestSSEParser_UTF8SurvivesAnyChunkSplit pins the chat wire boundary
-// (N03-P01-T03): a multi-byte rune split across network chunks must never
-// tear — the parser buffers bytes until the line boundary. For EVERY split
-// offset the chunked feed must reconstruct exactly the events of a
-// single-shot parse, including the [DONE] terminator.
+// TestSSEParser_UTF8SurvivesAnyChunkSplit pins the chat wire boundary: a
+// multi-byte rune split across network chunks must never tear — the parser
+// buffers bytes until the line boundary. For EVERY split offset the chunked feed
+// must reconstruct exactly the events of a single-shot parse, including the
+// [DONE] terminator.
 func TestSSEParser_UTF8SurvivesAnyChunkSplit(t *testing.T) {
 	const reasoning = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"думаю…\"}}]}\n\n"
 	const content = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"привет 🚀 日本語\"}}]}\n\n"

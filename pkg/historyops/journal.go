@@ -91,12 +91,13 @@ func (m *MemoryJournaler) Count(verb string) int {
 	return n
 }
 
-// AuditJournaler adapts the engine journal onto the durable admin audit seam
-// (AF-10): each entry becomes an adminstore.AuditLogEntryRecord inserted via
-// the store's audit path, so history-operation entries join the same
-// hash-chained journal as every other admin action and any audit degradation
-// (outbox / memory-pending) applies identically. DO-NOT-TOUCH: append-only,
-// never rewritten.
+// AuditJournaler adapts the engine journal onto the durable admin audit seam:
+// each entry becomes an adminstore.AuditLogEntryRecord inserted via the store's
+// audit path, so history-operation entries join the same hash-chained journal as
+// every other admin action and any audit degradation (outbox
+//
+// memory-pending) applies identically. DO-NOT-TOUCH: append-only, never
+// rewritten.
 type AuditJournaler struct {
 	// Insert persists one sanitized record (wire to adminstore.Store.
 	// InsertAuditLogEntry — a function, so this package does not depend on a

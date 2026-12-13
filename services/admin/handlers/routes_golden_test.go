@@ -98,7 +98,7 @@ func goldenHandlersWithStore(tb testing.TB) (*AdminHandlers, *mockStore) {
 	// nil-pool lister registers them (503 at request time) so the golden pins
 	// registration and guarding.
 	h.SetFeedbackLister(feedback.NewLister(nil))
-	// E02-P01: the asset-registry SPI (read + MCP import + model import) is
+	// The asset-registry SPI (read + MCP import + model import) is
 	// wired as a unit with golden-constructible seams — nil-DB stores and a
 	// no-upstream proxy register the routes (503 at request time), so the
 	// golden pins the mount and its root+orgscope guards. The no-DB spec

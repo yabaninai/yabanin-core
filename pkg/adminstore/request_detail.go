@@ -45,7 +45,7 @@ type RequestPayloadAccess struct {
 	APIKeyID        string
 	OrgWideMetadata bool
 	// Delegated marks that the non-human subject acts under a live principal
-	// delegation (N04-P05 T03). When set with AgentID, request rows are pinned
+	// delegation. When set with AgentID, request rows are pinned
 	// to that subject's own attribution (agent_id = AgentID) and Grant may add
 	// the payload scope for exactly those rows. Originals are never implied —
 	// requests.read_originals is not delegatable.
@@ -104,7 +104,7 @@ func RequestPayloadDenyOwnHistoryFromContext(ctx context.Context) bool {
 type requestPayloadAccessKey struct{}
 
 // resolveDelegatedRowAccess is the pure row-level decision for a delegated
-// subject (N04-P05 T03). delegated = the access is pinned to the subject's
+// subject. delegated = the access is pinned to the subject's
 // own attribution; payload = the payload columns may be selected for exactly
 // those rows (the handler sets Grant only when the delegation carries the
 // payload scope). An explicit deny overrides the delegation, and originals
@@ -129,7 +129,7 @@ func RequestPayloadAccessFromContext(ctx context.Context) (RequestPayloadAccess,
 }
 
 // RequestDetail is one request_logs row in full, as returned to the request
-// explorer detail view (PO-04). Response is the stored (redacted/truncated)
+// explorer detail view. Response is the stored (redacted/truncated)
 // response snapshot as raw JSON; PromptHash is the one-way prompt hash. The
 // request body is intentionally NOT stored (privacy by design, PH.1), so this
 // struct has no request-body field and the UI must not claim one.
@@ -427,7 +427,7 @@ func loadRequestDetail(ctx context.Context, ex exportQueryRunner, keyWhere, orgI
 	human := access.SubjectType == "" || access.SubjectType == RequestPayloadHuman
 	payloadDeny := access.DenyOwnHistory
 	payloadOwner := access.UserID != "" && human
-	// Delegated subject (N04-P05 T03): rows are pinned to the subject's own
+	// Delegated subject: rows are pinned to the subject's own
 	// attribution, and the payload columns additionally require the delegated
 	// payload scope. An explicit deny still overrides the delegation.
 	delegated, payloadGrantSQL := resolveDelegatedRowAccess(access)
@@ -458,7 +458,7 @@ func loadRequestDetail(ctx context.Context, ex exportQueryRunner, keyWhere, orgI
 		return nil, fmt.Errorf("request detail: %w", err)
 	}
 	d.Labels = decodeLabels(labelsRaw)
-	// FIX-20: parse the stored response value into the view projection when
+	// Parse the stored response value into the view projection when
 	// it is a v1 model-response envelope; legacy rows and denied/absent
 	// values stay nil (the raw Response field is unchanged either way).
 	d.ResponseView = ParseResponseEnvelope(d.Response)

@@ -17,7 +17,7 @@ import (
 )
 
 // runDoctor executes `yb doctor` with a capture buffer for BOTH writers so
-// full-output capture is testable (TP-08). It rides the command's default
+// full-output capture is testable. It rides the command's default
 // context; the cancellation test below sets its own.
 func runDoctor(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -271,7 +271,7 @@ func TestDoctor_AllHealthy_CapturedOutputAndDistinctPaths(t *testing.T) {
 
 	out, err := runDoctor(t, "--base-url", gw.URL, "--admin-url", ad.URL)
 	require.NoError(t, err)
-	// The real endpoints: gateway /healthz, admin /health (TP-08).
+	// The real endpoints: gateway /healthz, admin /health.
 	assert.Equal(t, "/healthz", gwPath)
 	assert.Equal(t, "/health", adPath)
 	// Everything lands in the capture writer — no stray fmt.Println.

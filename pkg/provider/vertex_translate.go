@@ -493,7 +493,7 @@ func vertexResponseMime(raw json.RawMessage) (string, error) {
 // functionDeclarations and the functionCallingConfig. tool_choice without
 // tools is rejected (no OpenAI-declared semantics for it).
 func vertexMapTools(out *vertexGenerateRequest, req *apiformat.ChatRequest) error {
-	// N07-P01-T03 negative criterion: parallel_tool_calls=false is a
+	// Negative criterion: parallel_tool_calls=false is a
 	// no-parallel contract Gemini cannot express (no disable flag) — a
 	// silent drop would let the model fan out tool calls the client
 	// explicitly forbade. Only meaningful with tools declared; without
@@ -589,7 +589,7 @@ func vertexTextOf(raw json.RawMessage) (string, error) {
 		case "text":
 			b.WriteString(p.Text)
 		case "image_url":
-			// N07-P05-T02: typed so the gateway answers an explicit
+			// Typed so the gateway answers an explicit
 			// 400 unsupported_feature (same text as before).
 			return "", &UnsupportedFeatureError{
 				Provider: "vertex",

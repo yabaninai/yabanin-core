@@ -1,14 +1,7 @@
 package adminstore
 
-// N04-P05-T07 (RV-n04p5c must-track): the delegation SQL runs for real here.
-// delegations_test.go mirrors the queries in fakes, so row shapes, NULL
-// semantics (LEFT JOIN membership, COALESCE(is_root)), FK enforcement, CHECK
-// constraints and real timestamp comparison were never exercised. This suite
-// drives the production store against the fully migrated disposable Postgres
-// (testdb.Postgres): create → evaluate (allow / outside-subset deny / expired
-// / revoked) → grantor cascades (demotion, membership removal, root flag,
-// deactivation) → subject-key cascade → revoke → the 0015 TTL schema bound →
-// concurrent issuance/evaluation.
+// The membership LEFT JOIN can return NULL. Exercise COALESCE(is_root) against
+// the migrated schema.
 
 import (
 	"context"

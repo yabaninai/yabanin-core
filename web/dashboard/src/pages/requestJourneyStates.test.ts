@@ -4,14 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
-// CV-02: source-level pins for the recorded-journey rendering in
-// RequestExplorerPage.tsx (a .tsx the node harness cannot render). The page
-// must consume the pure view model (web/dashboard/src/lib/requestJourney.ts)
-// so every displayed fact binds to a stored request_logs column, keep
-// absence explicit (a pre-upstream termination renders NO attempt facts;
-// null counters render as "not recorded", never 0/1), clear drawer state on
-// tenant change, and refuse unknown/unauthorized requests honestly when
-// opened straight from a URL.
+// Missing fields must remain distinct from recorded zero values.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const page = readFileSync(join(here, 'RequestExplorerPage.tsx'), 'utf8')

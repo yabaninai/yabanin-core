@@ -2,24 +2,8 @@
 
 package handlers
 
-// REAL SQL boundary. The deny-sweep and the role-matrix sweep
-// pin the same routes over the in-memory fixture store; this file re-runs the
-// JOIN axis (privileged route × tenant role) and the contract A–D examples
-// against a disposable, fully migrated Postgres (testdb.Postgres), so the
-// session revalidation (TP-02), the membership lookups (GetUserOrgRoles) and
-// the membership CRUD run as production SQL — the consumer entry point, not
-// a helper call.
-//
-// Expectations mirror the committed in-memory sweeps exactly (acceptance:
-// "таблица ролей согласована с deny tests на API" on the same tree): a role
-// holding the route permission never gets 401/403; a member lacking it gets
-// exactly 403. The fail-closed unknown role ("nope") is seeded via raw SQL —
-// the store correctly refuses to create it (TestOrgMembership_InvalidRole)
-// and the DB carries no CHECK constraint, so the app-layer rank-0 fallback is
-// what this probe exercises end-to-end.
-//
-// Skipped under -short like every testdb consumer; Docker is required
-// (QG2-B3). Synthetic data only, disposable container, never the live stand.
+// Check the role matrix against SQL. An in-memory store cannot expose mistakes
+// in the permission queries.
 
 import (
 	"context"
@@ -144,7 +128,7 @@ func TestOrgRoutes_RoleMatrixSweep_RealStore(t *testing.T) {
 	for _, spec := range specs {
 		switch spec.Permission {
 		case "global":
-			// AUTH-01: org roles never admit the global journal — admission
+			// org roles never admit the global journal — admission
 			// comes only from admin_users.global_role or root, and the probe
 			// identities are plain members. Every probe expects exactly 403.
 			swept++
@@ -315,7 +299,7 @@ func TestRBAC_ContractExamples_RealStore(t *testing.T) {
 	code, _ = call(http.MethodPost, "/api/organizations/"+acme.ID+"/members", partnerGrant, partnerCookie, nil)
 	require.Equal(t, http.StatusForbidden, code, "B: partner (no members.manage) must never grant")
 
-	// ── Example C — cross-org identity through the same boundary (INV-2).
+	// ── Example C — cross-org identity through the same boundary.
 	// Base org gates deny a foreign-org member with 403 (path-priority
 	// targetOrgID; the reader holds no acme membership).
 	code, body = call(http.MethodGet, "/api/organizations/"+acme.ID+"/members", "", readerBetaCookie,
@@ -354,7 +338,7 @@ func TestRBAC_ContractExamples_RealStore(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, code, "D1: anonymous must be 401")
 	code, _ = call(http.MethodGet, "/api/audit-logs", "", readerBetaCookie, nil)
 	require.Equal(t, http.StatusForbidden, code, "D1: plain org member must be 403")
-	// AUTH-01: an org security_auditor membership is NOT admission over real
+	// An org security_auditor membership is NOT admission over real
 	// SQL either — the grant lives in one org, the journal is cross-org.
 	code, _ = call(http.MethodGet, "/api/audit-logs", "", auditorCookie, nil)
 	require.Equal(t, http.StatusForbidden, code, "D1: org security_auditor member must stay 403 (membership never admits the global journal)")

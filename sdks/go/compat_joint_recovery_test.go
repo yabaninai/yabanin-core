@@ -1,6 +1,6 @@
 package yabanin
 
-// N07-P01-T08 — retry/recovery corpus, consumer seat (MOCK).
+// retry/recovery corpus, consumer seat (MOCK).
 //
 // Card action: «Проверить interruption/retry/resume и восстановление
 // результатов без дубликатов и потерь» — the consumer half of the recovery
@@ -36,7 +36,7 @@ import (
 // render (translate wrap + exact T07 reason).
 const n07t08SDKExhaustion = `{"error":{"message":"translate request: anthropic: reasoning_effort \"high\" is not mapped (Anthropic thinking uses a different request shape); rejecting instead of silently dropping (I51)","type":"invalid_request_error"}}`
 
-// TestJointRecovery_PinnedOpenAIRetryTransparent (SDK-01): the pinned
+// TestJointRecovery_PinnedOpenAIRetryTransparent: the pinned
 // client sends one request; behind it the gateway retried a transient 503
 // and served the winning completion. The consumer sees exactly one typed
 // completion — recovery adds no duplicate bodies, no error, no extra
@@ -64,7 +64,7 @@ func TestJointRecovery_PinnedOpenAIRetryTransparent(t *testing.T) {
 	bodies()
 }
 
-// TestJointRecovery_PinnedOpenAIExhaustionEnvelope (SDK-02): recovery
+// TestJointRecovery_PinnedOpenAIExhaustionEnvelope: recovery
 // exhaustion (every hop refused) decodes as *openai.APIError with the exact
 // refusal reason — the pinned client's behavior is unchanged and the
 // terminal negative stays readable for the consumer.
@@ -94,7 +94,7 @@ func TestJointRecovery_PinnedOpenAIExhaustionEnvelope(t *testing.T) {
 	}
 }
 
-// TestJointRecovery_OwnSDKExhaustionError (SDK-03): the own client surfaces
+// TestJointRecovery_OwnSDKExhaustionError: the own client surfaces
 // the exhaustion envelope as a plain error carrying the exact refusal
 // reason — the consumer can act on it (retry policy, user messaging).
 func TestJointRecovery_OwnSDKExhaustionError(t *testing.T) {

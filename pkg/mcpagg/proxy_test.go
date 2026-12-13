@@ -345,7 +345,7 @@ func newUpstreamMCP(t *testing.T, mode, target string) *httptest.Server {
 		result := map[string]any{
 			"content": []map[string]any{{
 				"type": "text",
-				// MCP-04: echo the three verified identity headers back so a
+				// Echo the three verified identity headers back so a
 				// test can assert the proxy forwarded each of them upstream.
 				"text": fmt.Sprintf("result:%s:agent=%s:agentname=%s:team=%s",
 					req.Params.Name,

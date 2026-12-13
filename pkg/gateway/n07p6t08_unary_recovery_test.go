@@ -1,23 +1,5 @@
 package cli
 
-// N07-P06-T08 — recovery pins for the packet's unary passthrough surfaces
-// (rerank, moderations): interruption is surfaced as a mapped error
-// envelope with the reservation settled and NO automatic retry (one
-// upstream attempt per request); repeating the same input command after
-// recovery is a fresh, successful attempt — recovery and re-entry within
-// the contract, with no exactly-once claim on the failed first call (the
-// upstream may or may not have processed it; the gateway only guarantees
-// the settled, eventless client outcome).
-//
-// Already covered elsewhere (cited, not duplicated): chat SSE
-// interruption/retry/resume — n03p3t08_recovery_test.go (drain failure,
-// client cancel well-formed termination, control-stream reconstruction,
-// replay denial) and responses_cancel_test.go; realtime SSE relay
-// interruption — realtime_boundary_test.go (upstream break settles
-// prefix, idle timeout, cancel-without-usage) and
-// realtime_endpoint_test.go TestRealtime_ClientCancelSettlesConsumedPrefix;
-// refusal rows are retry-stable and upstream-free by T02/T04/T05/T06 pins.
-
 import (
 	"io"
 	"log/slog"

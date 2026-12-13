@@ -95,7 +95,6 @@ export function OnboardingPage() {
     return () => { cancelled = true }
   }, [org])
 
-  // ----- step detection (live, per org; TP-06 scope epoch discipline) -----
   useEffect(() => {
     setSignals({ providerKey: null, gatewayKey: null, firstRequest: null })
     completedMarkedFor.current = ''

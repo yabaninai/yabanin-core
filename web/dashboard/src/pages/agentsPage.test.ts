@@ -1,21 +1,4 @@
-// strip-types harness cannot render JSX; the GuardrailsPage.test.ts way —
-// pin the decisions the page encodes):
-//
-//   1. the guided flow order is select → generate → copy → test, with the
-//      full six-client vocabulary claude-code/codex/opencode/continue/
-//      cline/aider (owner decision 2026-11-04 (b): the UI guides every
-//      client the API and the CLI render);
-//   2. the config block comes from the parity-pinned mirror
-//      (api/clientConfig) — the page invents no format of its own;
-//   3. the console never invents a gateway URL: no hardcoded https default,
-//      the base URL field starts empty (docs placeholders stay in the
-//      onboarding lib where they are labeled as placeholders);
-//   4. the test-connection action targets the operator-entered gateway with
-//      the pasted key only — all four outcomes (ok/auth/not-found/
-//      unreachable) carry their negative-scenario guidance keys;
-//   5. every agents.* copy key exists in all eight locales (same key set);
-//   6. the nav entry carries the audited keys gate (mirrors
-//      App.navGates.test.ts).
+// The Node harness checks page wiring at source level because it cannot render JSX.
 
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

@@ -1,6 +1,6 @@
 package retry_test
 
-// N09-P01-T09 [compatibility] — old/new configuration walk for pkg/retry.
+// old/new configuration walk for pkg/retry.
 //
 // Card: walk old and new configuration shapes through the real consumer
 // (retry.Do) so migration parity is proven by behaviour, not by reading

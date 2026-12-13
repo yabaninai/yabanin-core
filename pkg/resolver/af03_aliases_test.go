@@ -17,7 +17,7 @@ import (
 // outage are NOT authoritative misses. They must surface as an explicit
 // unavailable error (wrapped in ErrModelUnavailable) instead of falling
 // through to the registry lookup of the requested name, where pgx.ErrNoRows
-// triggers the RM-09 fallback — a successful call on the default model that
+// triggers the fallback — a successful call on the default model that
 // the client never asked for.
 //
 // These tests exercise the public ResolveChecked contract so they compile
@@ -44,10 +44,8 @@ func af03Pool() *mockPool {
 	}}
 }
 
-// af03CheckOutcome classifies one ResolveChecked result against the AF-03
-// contract: either the alias target, or an explicit unavailable error. A
-// successful resolution to any other model (in particular the default) with
-// or without the Fallback flag is the defect this card closes.
+// af03CheckOutcome requires the alias target or an explicit unavailable error.
+// Returning the default is a silent fallback even when Fallback is false.
 func af03CheckOutcome(t *testing.T, out af03Outcome) {
 	t.Helper()
 	if out.err != nil {

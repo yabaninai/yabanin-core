@@ -3,20 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { useOrgs } from '../i18n/useOrgPresentation'
 import { readLastOrg } from '../lib/orgScope'
 
-// UI-VF-1: OrgSelect — astra primitive replacing free-text org-id inputs.
-//
-// Before: every screen asked the user to copy an org UUID by hand (from the
-// Orgs page) into a text field. OrgSelect turns that into a dropdown fed by
-// the shared org-list cache (one request per session, see useOrgPresentation),
-// with two safety valves so nothing that was possible before is lost:
-//   * deep links / remembered ids that are not in the loaded list (e.g. an org
-//     beyond page 1) render as an explicit "ID: <value>" option instead of a
-//     blank select;
-//   * `allowManual` adds an "Enter ID manually…" option that flips the control
-//     into a text input, for orgs the picker cannot list.
-//
-// The control is UNCONTROLLED-free: it renders exactly `value` and reports
-// changes upward; callers keep ownership of the committed scope.
+// A deep link can name an organization outside the loaded page. Keep the supplied ID visible
+// and let the caller decide when a selection changes the committed scope.
 
 const MANUAL = '__manual__'
 
@@ -154,7 +142,7 @@ export function OrgSelect({
   )
 }
 
-/** UI-VF-1: companion "reload org list" affordance for empty/failed loads. */
+/** Companion "reload org list" affordance for empty/failed loads. */
 export function OrgSelectReload({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
   const { t } = useTranslation()
   return (

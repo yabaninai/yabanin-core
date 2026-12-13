@@ -1,6 +1,6 @@
 //go:build integration
 
-// Package dr holds the executable disaster-recovery drill (ENT-05): back up a
+// Package dr holds the executable disaster-recovery drill: back up a
 // migrated database with pg_dump, wipe it, restore, and prove data integrity
 // (audit hash-chain + row counts) while measuring restore time for RTO.
 package dr
@@ -86,7 +86,6 @@ func TestDR_BackupWipeRestoreVerify(t *testing.T) {
 	require.NoError(t, pool.QueryRowContext(ctx, "SELECT count(*) FROM admin_audit_logs").Scan(&auditRowsBefore))
 	require.GreaterOrEqual(t, auditRowsBefore, 2)
 
-	// --- Backup (RPO artifact) ---
 	backupStart := time.Now()
 	dump, err := execCommand("docker", "exec", cid, "sh", "-c",
 		"pg_dump 'postgres://postgres:postgres@localhost:5432/drill?sslmode=disable' --format=custom")
@@ -96,12 +95,10 @@ func TestDR_BackupWipeRestoreVerify(t *testing.T) {
 	t.Logf("RPO evidence: backup taken at %s (%d bytes, %s)",
 		time.Now().UTC().Format(time.RFC3339), len(dump), backupDur.Round(time.Millisecond))
 
-	// --- Simulate disaster ---
 	wipeStart := time.Now()
 	execIn("psql", "-h", "localhost", "-U", "postgres", "-d", "drill", "-c", "DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
 	t.Logf("disaster simulated (schema dropped) in %s", time.Since(wipeStart).Round(time.Millisecond))
 
-	// --- Restore (RTO measurement) ---
 	restoreStart := time.Now()
 	writeDump := func() (string, error) {
 		cmd := exec.Command("docker", "exec", "-i", cid, "sh", "-c", "cat > /tmp/drill.dump")

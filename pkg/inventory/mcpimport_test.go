@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W02-C01: MCP registry import tests. Builders are exercised
+// MCP registry import tests. Builders are exercised
 // purely (key formats, allow-list intersection, drop rules); the driver
 // runs against the real store over the migration stand (atomic upsert,
 // per-server miss reporting, empty upstream rule).

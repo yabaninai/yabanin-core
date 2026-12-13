@@ -1,4 +1,4 @@
-// Grouping knobs (E06-P01 W02-C03): merge window, max group size,
+// Grouping knobs: merge window, max group size,
 // split-on-severity-change — code defaults plus the decision semantics,
 // boundary-pinned in grouping_test.go.
 //

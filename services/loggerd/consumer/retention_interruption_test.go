@@ -1,18 +1,6 @@
 package consumer
 
-// N02-P06 T08 — interruption proofs for the original-retention gate:
-// consumer restart/retry with the retention resolver cache cold vs warm
-// must reach identical outcomes, and the Redis redelivery of a pre-fix
-// envelope (raw captures still present in the old message) under retention
-// OFF must stay processed-only on every downstream durable surface — the
-// defense-in-depth contract (producer gate + consumer history gate + DLQ
-// strip) holds without trusting the producer's generation.
-//
-// Existing coverage cited instead of duplicated:
-//   - first-attempt OFF persistence shape → TestHandleMessage_RetentionOffPersistsProcessedOnly;
-//   - DLQ envelope OFF strip shape → TestDLQ_RetentionOffStripsCapturesFromEnvelope;
-//   - durable-inbox redelivery dedupe semantics → the mockDB AF-04 model in
-//     stream_test.go and TestHandleMessage_StrictPoisonNeverCarriesContent.
+// Cold and warm resolver caches must lead to the same retention decision.
 
 import (
 	"context"

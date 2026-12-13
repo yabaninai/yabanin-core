@@ -1,31 +1,4 @@
-// Entitlement corpus verification battery (E01-P05 card W03-C02, batch B;
-// design source: artifacts/enterprise-beta/E01-P05/offline-verification-design.md
-// §6 — the executable proof matrix for the entitlement plane).
-//
-// The corpus (testdata/entitlement_corpus/) drives every state: each file is
-// an UNSIGNED state definition, issued and signed at runtime with a
-// runtime-generated Ed25519 keypair — no private key material lives in the
-// tree, and VerifyPaidModuleEntitlement takes the public key as a parameter
-// (the parameterized offline surfaces; the activation plane's embedded
-// VendorPublicKey is deliberately not exercised here).
-//
-// States pinned at the fixed anchor 2026-11-08T00:00:00Z: valid (maintenance
-// running), maintenance-ended (I24: verification has NO clock input — the
-// run right survives MaintenanceEnd), updates-unentitled with an active
-// trial (the trial is observational and never restores update rights),
-// critical-only (the I25 exception: CriticalFixEntitledAt true while
-// UpdatesEntitledAt false, failing closed for ended-support lines, flag-off
-// lines and unknown lines), and the activation-plane grace member (the 7d
-// GracePeriod of license.go:35 is activation-plane ONLY — pinned through
-// StateFromClaims over corpus-shaped claims, because the grace law is a
-// duration relative to the real clock, while Verify() itself additionally
-// requires the embedded vendor key no test may hold).
-//
-// Negative arms: deployment mismatch (I23 — an independent production
-// contour never verifies), tampered corpus bytes (signature fails closed),
-// and version skew (a v1 legacy document is rejected by the v2 verifier —
-// fail closed, never half-accepted; the issue API refuses to produce v1, so
-// the vector is signed manually over the raw file bytes).
+// Keep the entitlement corpus independent of the verifier under test.
 package license
 
 import (

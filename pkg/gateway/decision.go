@@ -79,18 +79,17 @@ type routingDecision struct {
 	// this field instead of parsing reason strings.
 	Downgrade string `json:"downgrade,omitempty"`
 	// Rule identifies the exact routing rule version that produced a
-	// rule_override decision (CORE-TRACE-04): namespace "routing", the
-	// rule id, and a content hash of the rule's configuration captured at
-	// match time — so later rule edits/deletes keep the ORIGINAL version in
-	// request history. nil (and thus absent from the wire) for every other
-	// source and for unstamped rule_override decisions: a decision must
-	// never carry a fabricated rule identity.
+	// rule_override decision: namespace "routing", the rule id, and a content
+	// hash of the rule's configuration captured at match time — so later rule
+	// edits/deletes keep the ORIGINAL version in request history. nil (and thus
+	// absent from the wire) for every other source and for unstamped
+	// rule_override decisions: a decision must never carry a fabricated rule
+	// identity.
 	Rule *DecisionRuleRef `json:"rule,omitempty"`
 }
 
-// DecisionRuleRef is the rule-trace identity triple stamped onto a
-// rule_override decision (CORE-TRACE-04). The vocabulary matches
-// CORE-TRACE-05 (namespaces policy/step/routing/tool-policy).
+// DecisionRuleRef identifies the rule behind a rule_override decision.
+// Namespaces distinguish policy, step, routing and tool-policy rules.
 type DecisionRuleRef struct {
 	Namespace string `json:"namespace"`
 	ID        string `json:"id"`

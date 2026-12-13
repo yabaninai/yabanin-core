@@ -45,11 +45,11 @@ func parseCompletionsRequest(w http.ResponseWriter, r *http.Request) (completion
 	return req, body, true
 }
 
-// completionsPolicyGuards runs the OP-8 unified policy stage pre-upstream
-// plus this route's pre-reservation refusals: a client route hint foreign
-// to the serving provider, and stream_prefix/stream_final policies this
-// surface cannot honor (shadow mode never refuses; a cold policy store
-// stays fail-open). ok is false once the refusal was written.
+// completionsPolicyGuards runs the unified policy stage pre-upstream plus
+// this route's pre-reservation refusals: a client route hint foreign to the
+// serving provider, and stream_prefix/stream_final policies this surface
+// cannot honor (shadow mode never refuses; a cold policy store stays
+// fail-open). ok is false once the refusal was written.
 func (gw *gateway) completionsPolicyGuards(w http.ResponseWriter, r *http.Request, admitted admitted, stream bool) (guarded []byte, policyEvent, providerName string, ok bool) {
 	guarded, policyEvent, ok = gw.policyPreUpstream(w, r, "completions", admitted.Info.ModelName, admitted.Info.Provider, admitted.Body)
 	if !ok {
@@ -107,10 +107,8 @@ func (gw *gateway) completions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// OP-8: unified policy-pipeline run point (pre-upstream, before the
-	// reservation and the forward). One call site for both branches of this
-	// endpoint (streaming hooks arrive with OP-4); the decision record rides
-	// rctx into the finisher's event.
+	// Run policy before reserving credit or forwarding either branch. The
+	// finisher includes the decision in the request event.
 	guarded, policyEvent, providerName, ok := gw.completionsPolicyGuards(w, r, admitted, req.Stream)
 	if !ok {
 		return
@@ -139,7 +137,7 @@ func (gw *gateway) completions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Stream {
-		// W-TIMEOUT: streams carry no whole-request deadline; the transport's
+		// Streams carry no whole-request deadline; the transport's
 		// ResponseHeaderTimeout plus the idle watchdog below bound them.
 		gw.completionsStream(w, r, rctx, gate, admitted, client, upstreamBody, apiKey, providerName, upstreamURL, started, l)
 		return
@@ -171,7 +169,7 @@ type completionsJSONDispatch struct {
 }
 
 // relayCompletionsJSON performs the paid non-streaming /v1/completions
-// dispatch and settle: bounded read, adapter usage parsing, the OP-8
+// dispatch and settle: bounded read, adapter usage parsing, the
 // post-upstream policy hook (a deny answers 400 with the settle already
 // run), the durable finishCompletion settle and the byte-honest reply.
 func (gw *gateway) relayCompletionsJSON(rctx context.Context, d completionsJSONDispatch) {
@@ -203,9 +201,9 @@ func (gw *gateway) relayCompletionsJSON(rctx context.Context, d completionsJSOND
 		return
 	}
 	usage := completionsUsage(limited, d.body, d.client.Adapter())
-	// OP-8: post-upstream policy hook. Usage was parsed from the ORIGINAL
-	// body (the tokens were consumed); a mask replaces what the client and
-	// the finisher see; a deny answers 400 instead of the upstream body.
+	// Post-upstream policy hook. Usage was parsed from the ORIGINAL body (the
+	// tokens were consumed); a mask replaces what the client and the finisher
+	// see; a deny answers 400 instead of the upstream body.
 	if gw.policyRuntime != nil {
 		masked, postEvent, denied := gw.policyPostUpstream(d.r, "completions", d.admitted.Info.ModelName, d.admitted.Info.Provider, limited)
 		if postEvent != "" {
@@ -232,8 +230,8 @@ func (gw *gateway) relayCompletionsJSON(rctx context.Context, d completionsJSOND
 		writeTerminalAccountingFailure(d.w)
 		return
 	}
-	// N03-P06-T02: provider prompt-cache transparency on the legacy
-	// completions JSON path (absent for estimated usage — never fabricated).
+	// Provider prompt-cache transparency on the legacy completions JSON path
+	// (absent for estimated usage — never fabricated).
 	setPromptCacheHeader(d.w, usage)
 	d.w.Header().Set("Content-Type", "application/json")
 	d.w.WriteHeader(http.StatusOK)
@@ -296,17 +294,17 @@ func (gw *gateway) completionsStream(w http.ResponseWriter, r *http.Request, rct
 		// the gateway frame buffer (apiformat.SSEFrameBuffer).
 		RecoverLegacyCompletionLine: true,
 	})
-	// N03-P01: watch the terminal — a late failure after the client already
-	// saw the [DONE] terminator must not emit a second terminal event. The
-	// tail tracker sits under the watch so a torn last event is closed
-	// before the drain-failure error frame composes (chat F2 canon).
+	// Watch the terminal — a late failure after the client already saw the
+	// [DONE] terminator must not emit a second terminal event. The tail tracker
+	// sits under the watch so a torn last event is closed before the
+	// drain-failure error frame composes (chat F2 canon).
 	tail := &ssePassthroughTail{w: w}
 	watch := newSSETerminalWatch(tail)
-	// Central binding (Preview2 durable accounting, chat drain canon): an
-	// admitted invocation holds the client-facing [DONE] until its terminal
-	// facts commit — release happens exactly once after the durable write;
-	// a failed write drops the terminator and surfaces the typed accounting
-	// error frame instead.
+	// Central binding (durable accounting, chat drain canon): an admitted
+	// invocation holds the client-facing [DONE] until its terminal facts commit
+	// — release happens exactly once after the durable write; a failed write
+	// drops the terminator and surfaces the typed accounting error frame
+	// instead.
 	if h := invocationIdentityFrom(rctx); h != nil && h.Admitted() && gw.invocations != nil {
 		watch.armDoneHold()
 	}
@@ -337,8 +335,8 @@ func (gw *gateway) settleCompletionsStream(rctx context.Context, w http.Response
 		}
 		return
 	}
-	// N03-P06-T02: stream headers committed long ago; outcome rides the
-	// trailer once HandleStream returns final usage.
+	// Stream headers committed long ago; outcome rides the trailer once
+	// HandleStream returns final usage.
 	setPromptCacheTrailer(w, usage)
 	if ferr := gw.finishCompletion(w, rctx, admitted, usage, providerName, upstreamURL, http.StatusOK, started, resp); ferr != nil {
 		// Central binding: the held terminator is dropped and replaced by
@@ -366,11 +364,11 @@ func closeUpstream(l *slog.Logger, resp *http.Response) {
 
 // completionsUsage parses upstream usage through the serving provider's
 // adapter so the non-streaming completions path consumes the same shared
-// parser as every OpenAI-compatible adapter (N03-P06-T04): transparent
-// prompt-cache fields (prompt_tokens_details.cached_tokens, legacy
-// prompt_cache_hit_tokens) must reach billing instead of being silently
-// dropped at this seam. A body without a provider usage block keeps the
-// pre-existing request-length estimate fallback.
+// parser as every OpenAI-compatible adapter: transparent prompt-cache fields
+// (prompt_tokens_details.cached_tokens, legacy prompt_cache_hit_tokens) must
+// reach billing instead of being silently dropped at this seam. A body
+// without a provider usage block keeps the pre-existing request-length
+// estimate fallback.
 func completionsUsage(body, request []byte, adapter provider.Provider) provider.Usage {
 	u := adapter.ParseUsage(body)
 	if u.Source == provider.UsageSourceProvider {
@@ -418,11 +416,10 @@ func (gw *gateway) finishCompletion(w http.ResponseWriter, ctx context.Context, 
 			DurationMs:     time.Since(started).Milliseconds(),
 			TokensIn:       usage.PromptTokens,
 			TokensOut:      usage.CompletionTokens,
-			// N03-P06-T05: the event must carry the same provider-reported
-			// cache reads the bill used — a discounted EstimatedCostUSD with
-			// zero CacheReadTokens would make the analytics ledger
-			// irreproducible from its own fields (parity with chat/messages/
-			// responses/rerank/images finishers).
+			// The event must carry the same provider-reported cache reads the bill used
+			// — a discounted EstimatedCostUSD with zero CacheReadTokens would make the
+			// analytics ledger irreproducible from its own fields (parity with
+			// chat/messages/ responses/rerank/images finishers).
 			CacheReadTokens:            usage.CacheReadTokens,
 			CacheCreationTokens:        usage.CacheCreationTokens,
 			EstimatedCostUSD:           ext.EstimatedCostUSD,
@@ -440,10 +437,9 @@ func (gw *gateway) finishCompletion(w http.ResponseWriter, ctx context.Context, 
 		info:        admitted.Info,
 		resp:        resp,
 		termination: completionTermination(ctx),
-		// NEXT-18c: settle the reservation and stamp tuples + termination
-		// (§5.3 Finalize). Resale is not computed on this pipeline; the
-		// wallet actual falls back to the base quote — the consumer's
-		// own rule.
+		// Settle the reservation and stamp tuples + termination (§5.3 Finalize).
+		// Resale is not computed on this pipeline; the wallet actual falls back to
+		// the base quote — the consumer's own rule.
 		eventNote: true,
 	}, nil)
 	return ferr
@@ -459,8 +455,8 @@ func completionTermination(ctx context.Context) budget.Termination {
 }
 
 // unenforceableStreamPolicies reports whether the org has stream_prefix or
-// stream_final policies attached to the "completions" endpoint (N03-P03-T09).
-// The streaming-policy seam is built by the chat serveStream only, so those
+// stream_final policies attached to the "completions" endpoint. The
+// streaming-policy seam is built by the chat serveStream only, so those
 // attachments can never be enforced here; the completions handler uses this
 // to refuse explicitly instead of relaying a silently unprotected stream.
 // Enforce mode only: shadow never breaks working streams, and a cold or

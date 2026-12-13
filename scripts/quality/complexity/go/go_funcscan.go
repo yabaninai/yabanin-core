@@ -15,10 +15,8 @@
 //
 // where canonical() prints the AST through go/printer against a synthetic
 // file set that maps every position to line 1. This makes the printed form
-// independent of source formatting and line breaks, and comments are not
-// attached to sub-nodes so they are dropped: two functions with identical
-// code hash identically even after reformatting or a rename, which is what
-// the differential analyzer relies on to detect moved/renamed functions.
+// independent of line breaks. Parsing without comments also keeps local
+// declaration docs out of the hash when a function moves or is renamed.
 package main
 
 import (
@@ -93,7 +91,8 @@ func fatal(err error) {
 
 func scanFile(path string) fileResult {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	// go/printer includes doc comments attached to local declarations.
+	file, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
 		return fileResult{Path: path, Error: err.Error()}
 	}

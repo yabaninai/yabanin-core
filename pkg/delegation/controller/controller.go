@@ -114,7 +114,7 @@ func (c *Controller) Run(ctx context.Context, e *Episode) (*Episode, error) {
 	if e.State.Terminal() {
 		return e, nil
 	}
-	// Idempotent re-entry (TP-17): an episode that finished all steps and
+	// Idempotent re-entry: an episode that finished all steps and
 	// already sits in awaiting_review has nothing to run. Replaying it is a
 	// no-op, not a transition error — resume must be safe on every state.
 	if e.State == StateAwaiting && e.NextPendingStep() < 0 {
@@ -153,7 +153,7 @@ func (c *Controller) Run(ctx context.Context, e *Episode) (*Episode, error) {
 	stopRenew := make(chan struct{})
 	workerDone := make(chan struct{})
 	go func() {
-		// TP-16: the worker must terminate with Run. Waiting on workerDone
+		// The worker must terminate with Run. Waiting on workerDone
 		// below guarantees no renewal goroutine outlives the episode run.
 		defer close(workerDone)
 		for {
@@ -213,7 +213,7 @@ func (c *Controller) Run(ctx context.Context, e *Episode) (*Episode, error) {
 			Provider: e.Provider,
 			Timeout:  0,
 		})
-		// TP-17: a nil Go error is transport success only. A step is done
+		// A nil Go error is transport success only. A step is done
 		// exclusively on an explicit ok result status; empty, unknown or
 		// error statuses fail the step honestly instead of sliding through.
 		if runErr == nil && res.Status != "ok" {
@@ -253,12 +253,12 @@ func (c *Controller) Run(ctx context.Context, e *Episode) (*Episode, error) {
 	episodeMu.Lock()
 	target := StateDone
 	// Both modes land in awaiting_review; auto-accept may then close
-	// low-risk analyze episodes without human review (NEXT-12).
+	// low-risk analyze episodes without human review.
 	if e.Mode == delegation.ModeImplement || e.Mode == delegation.ModeAnalyze {
 		target = StateAwaiting
 	}
 	err := e.Transition(target)
-	// TP-17: a legacy/corrupt step record without a result must not panic;
+	// A legacy/corrupt step record without a result must not panic;
 	// a nil FinalResult simply keeps the episode out of auto-accept.
 	if err == nil && len(e.Steps) > 0 {
 		if last := e.Steps[len(e.Steps)-1].Result; last != nil {
@@ -300,7 +300,7 @@ func (c *Controller) Approve(e *Episode) (*Episode, error) {
 }
 
 // Review records an approve/reject decision with actor/time/state-hash and
-// performs the transition (NEXT-12). Only valid from awaiting_review; no
+// performs the transition. Only valid from awaiting_review; no
 // anonymous approvals; a rejected episode lands in canceled with the
 // reviewer recorded. The decision pins the state-file hash — if the state
 // changes after the reviewer inspected it, the recorded hash no longer
@@ -348,7 +348,7 @@ func _notExist(err error) bool {
 }
 
 // AutoAcceptPolicy defines when an awaiting_review episode may be
-// auto-accepted without human review (NEXT-12 owner decision 2026-09-18).
+// auto-accepted without human review.
 // The policy is conservative by design: only analyze-mode episodes with
 // all steps passing and zero workspace changes qualify.
 type AutoAcceptPolicy struct {

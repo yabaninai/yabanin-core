@@ -11,24 +11,10 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// G3: per-task and per-session token budgets. In-memory, TTL-bounded, default
-// OFF (0 = disabled for that scope). Modeled on router.SessionAffinity: the
-// same injectable-now, evict-oldest-half-on-overflow shape, but the value is a
-// cumulative token total rather than a sticky model. Losing it only costs
-// budget accounting, never correctness.
-//
-// Semantics:
-//   - Check(scope, id) before forwarding: ok → proceed (with an 80% warning
-//     header when near the cap); exceeded → 429 structured error.
-//   - Record(scope, id, tokens) after the response using the FINAL usage, on
-//     both the chat and stream surfaces.
-//   - 0 cap = the scope is off (never enforced).
-//
-// NEXT-02 scope note: this is a TENANT-NAMESPACE fix (identical client ids
-// across orgs no longer share a counter). It is NOT a durable reservation
-// and NOT a hard spend-cap guarantee: the check-then-record window, restart
-// and eviction semantics are unchanged; durable reserve/settle semantics
-// are a separate decision (see the roadmap's budget ADR).
+// Task and session token budgets are scoped to the authenticated org. These
+// in-memory counters check before dispatch and record final usage
+// afterwards. Concurrent requests, restart and eviction prevent hard spend
+// guarantees. A zero cap disables the scope.
 
 // TokenBudgetScope is the budget dimension: "task" or "session".
 type TokenBudgetScope string

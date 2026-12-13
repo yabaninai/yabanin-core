@@ -1,14 +1,5 @@
 package cli
 
-// through the real gateway routes over a real PostgreSQL policy store
-// (testcontainers), not only through direct runtime helper calls. The stored
-// document is accepted by the store (which only refuses empty YAML), so the
-// gateway load is the boundary under test: stage-classified rejection before
-// any shadow downgrade, an atomic candidate that never partially installs,
-// last-good enforcement across an invalid refresh, and the cold outcome by
-// mode — enforce refuses with the bounded policy_configuration_unavailable
-// code while shadow never blocks; nothing tenant- or content-shaped leaks.
-
 import (
 	"context"
 	"encoding/json"
@@ -131,7 +122,6 @@ func TestPolicyInvalidConfigHTTPColdOutcomeByMode(t *testing.T) {
 		return envelope.Error.Code
 	}
 
-	// --- enforce, malformed stored YAML: cold invalid refusal is bounded ---
 	enforceOrg, enforceKey := createPolicyAvailabilityIdentity(t, ctx, seedStore, "r01005-invalid-yaml")
 	malformedYAML := "apiVersion: ypp/v1\nkind: deny\nname: [r01005-unclosed\n"
 	malformedID := seedPolicyInvalidConfig(t, ctx, seedStore, enforceOrg, "r01005-invalid-yaml", malformedYAML)
@@ -186,7 +176,6 @@ func TestPolicyInvalidConfigHTTPColdOutcomeByMode(t *testing.T) {
 		t.Fatalf("denied request reached upstream: %d calls, want unchanged %d", got, denyBefore)
 	}
 
-	// --- shadow, unknown stored mode: rejected before the global downgrade ---
 	shadowOrg, shadowKey := createPolicyAvailabilityIdentity(t, ctx, seedStore, "r01005-bad-mode")
 	unknownModeYAML := strings.Replace(denyWordYAML("r01005-bad-mode", "r01005-never"), "mode: enforce", "mode: observe", 1)
 	badModeID := seedPolicyInvalidConfig(t, ctx, seedStore, shadowOrg, "r01005-bad-mode", unknownModeYAML)

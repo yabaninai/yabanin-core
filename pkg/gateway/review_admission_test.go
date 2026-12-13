@@ -7,9 +7,9 @@ import (
 	pub "github.com/reireirei/yabanin/pkg/eventpublisher"
 )
 
-// TestPreviewOwnerStateEdges pins the Preview2 owner-state edges: a refused
-// start latches, a pending void blocks the terminal commit, a foreign-org
-// event is rejected, and a divergent local recommit is refused.
+// TestPreviewOwnerStateEdges pins the owner-state edges: a refused start
+// latches, a pending void blocks the terminal commit, a foreign-org event is
+// rejected, and a divergent local recommit is refused.
 func TestPreviewOwnerStateEdges(t *testing.T) {
 	t.Run("refused_start_latches", previewRefusedStartLatches)
 	t.Run("pending_void_blocks_terminal", previewPendingVoidBlocksTerminal)

@@ -1,25 +1,7 @@
 package streaming
 
-// N03-P03-T05 adversarial chunk-span corpus (packet facet 2: «Отрицательный
-// сценарий»). The acceptance is executable: for EVERY chunk split of the
-// forbidden-span corpus — exhaustive for short texts, structured and
-// seeded for long ones — the forbidden originals never reach the client,
-// the decoded stream equals the batch leftmost-longest replace of the
-// whole text, and the card's negative is pinned by two per-step invariants:
-//
-//   - the carry stage holds at most maxLen-1 bytes at every step: it may
-//     delay delivery only by what a learned pattern could still complete,
-//     never by more (it cannot withhold the stream to validate future
-//     tokens, and it cannot withhold-then-flood);
-//   - the accumulated emit is always a prefix of the final text.
-//
-// Byte-level splits cover the ChunkProcessor primitive; rune-level splits
-// cover the SSE chain, where a frame boundary cannot cut inside a rune
-// (the frame content is a JSON string). This corpus exposed a real
-// hold-bound defect: the deferred-match branch of drain() computed its
-// hold-back on the literal run ALONE, ignoring the deferred region already
-// pending, so Held() could reach 2*maxLen-2 (patterns dab/abc/abcd, split
-// ["da","abc"] left 5 of a maxLen-1=3 bound pending).
+// Try every split for short inputs and seeded splits for longer ones. No chunk
+// boundary may expose a forbidden span.
 
 import (
 	"bytes"

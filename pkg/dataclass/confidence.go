@@ -1,5 +1,4 @@
-// Package dataclass — confidence combining and thresholds
-// (E04-P01-W04-C01).
+// Package dataclass — confidence combining and thresholds.
 //
 // The evidence vocabulary is the guardhooks detector vocabulary, fixed
 // per detector version (finding.go: checksum-confirmed findings are

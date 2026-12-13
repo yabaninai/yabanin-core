@@ -48,14 +48,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOFLAGS= GOWORK=off go build \
         -o /bin/yabanin \
         ./cmd/yabanin
 
-# Wall-clock normalization rationale (same pattern as Dockerfile.hardened;
-# BUILD-20261102 A/B divergence fix, artifacts/internal-delivery-program/BUILD-20261102/
-# repro-ab-20261102.md §2.2): go build stamps the binary with the builder-stage
-# wall-clock mtime, and the final stage records it verbatim in the layer tar
-# header, so two builds of the same commit seconds apart diverge in OCI layer
-# digests. Normalizing the payload's mtime to SOURCE_DATE_EPOCH before it
-# leaves this stage makes the final layers a pure function of (source tree,
-# epoch). busybox touch -d @N parses the seconds-since-epoch form exactly.
+# COPY preserves mtimes in the image layer. Normalize build outputs before copying
+# because SOURCE_DATE_EPOCH alone only timestamps the image configuration.
 ARG SOURCE_DATE_EPOCH
 RUN case "${SOURCE_DATE_EPOCH:-}" in \
         ''|*[!0-9]*|0[0-9]*) \

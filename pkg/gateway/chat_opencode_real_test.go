@@ -1,12 +1,7 @@
 package cli
 
-// e2e for N07-P08-T03): a REAL OpenCode CLI binary drives the gateway end
-// to end — the CLI's own @ai-sdk/openai-compatible client (opencode.json
-// provider, {env:} key auth) talks to POST /v1/chat/completions on a live
-// port, the gateway relays to the mock chat upstream behind it, and the CLI
-// must print the mock's answer. Skips are LOUD (binary absence is an
-// explicit prerequisite, never a green mask); the record file pins the
-// exact binary version the matrix row cites.
+// OpenCode connects to a live gateway with a mock chat upstream. The CLI
+// must print the mock's answer.
 
 import (
 	"context"
@@ -148,28 +143,14 @@ func TestChatCompletions_OpenCodeCLI_RealE2E(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "run", //nolint:gosec // G204: the test's purpose is executing the resolved real opencode binary
-		// Piped server logs keep failure forensics in the CombinedOutput
-		// tail. NOTE(review 2026-11-02): the full loop was independently
-		// completed WITHOUT these flags (opencode 1.19.5, clean env, fresh
-		// XDG dirs, SSE mock) — the original UnknownError red was not
-		// reproduced and is believed to be the inherited-env attach below;
-		// the flags are NOT a necessity, they are kept as a harmless
-		// forensic/logging aid for debuggability.
+		// Pipe server logs into CombinedOutput to preserve diagnostics on CLI
+		// failures.
 		"--print-logs", "--log-level", "DEBUG",
 		"-m", "yabanin/m",
 		"Reply with the exact text you are given. Do not run any commands.")
 	cmd.Dir = workdir
-	// The child env is built explicitly — nothing is inherited. An
-	// inherited environment leaks the developer's live agent-session
-	// markers into the CLI (OPENCODE=1/OPENCODE_PID, server discovery
-	// state under the real HOME, PWD pointing at the repo the parent
-	// test runs in): the CLI then attaches to the developer's running
-	// opencode server (project dir = this repo) instead of spawning an
-	// isolated instance for the temp project, and the live session's
-	// provider set wins — Model not found: yabanin/m. The exact
-	// allowlist below is the minimal set the CLI needs: the binary is
-	// resolved absolutely in the parent, XDG*/HOME point into the temp
-	// tree, proxies are pinned empty for deterministic loopback routing.
+	// Build the environment explicitly so the CLI cannot discover or join the
+	// developer's live session.
 	cmd.Env = []string{
 		"HOME=" + xdg,
 		"PATH=/usr/bin:/bin:/usr/local/bin",

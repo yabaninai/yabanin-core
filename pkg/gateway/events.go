@@ -217,9 +217,9 @@ type eventBase struct {
 	SessionKeyID string
 	TaskID       string
 
-	// InvocationID is the Preview2 server-minted per-invocation identity
-	// (distinct from the client correlation RequestID). Stamped at the
-	// finishRequest funnel from the admission holder; empty on legacy.
+	// InvocationID is the server-minted per-invocation identity (distinct from
+	// the client correlation RequestID). Stamped at the finishRequest funnel
+	// from the admission holder; empty on legacy.
 	InvocationID string
 
 	// Model + transport outcome.
@@ -251,10 +251,10 @@ type eventBase struct {
 	Payload          string
 	UpstreamPayload  string
 	UpstreamResponse string
-	// ProcessedResponse is the FIX-20 processed client-facing response
-	// envelope (pkg/gateway/response_history.go): what the client actually
-	// received, post tool gate and policy. Same media-hygiene and
-	// metadata-only rules as the raw captures; PROCESSED retention class.
+	// ProcessedResponse is the processed client-facing response envelope
+	// (pkg/gateway/response_history.go): what the client actually received, post
+	// tool gate and policy. Same media-hygiene and metadata-only rules as the
+	// raw captures; PROCESSED retention class.
 	ProcessedResponse string
 
 	// Routing observability (P5/v18 R1).
@@ -267,18 +267,18 @@ type eventBase struct {
 	RetryCount           int
 	FirstTokenMs         int64
 
-	// W-BYOK-CORE: the winning upstream hop authenticated with an org
-	// credential (BYOK) instead of a per-model or global key. Attribution
-	// only — no secret material ever rides the event.
+	// The winning upstream hop authenticated with an org credential (BYOK)
+	// instead of a per-model or global key. Attribution only — no secret
+	// material ever rides the event.
 	UsedOrgKey bool
 
 	// ("<first-8-of-id>:<last4>", see orgCredentialUse.ref). Empty when the
 	// hop used a per-model/global key or the legacy BYOK path.
 	OrgCredentialRef string
 
-	// OP-8: the policy-pipeline decision record (Event.Policy contract —
-	// JSON array of decision objects; the OP-9 decisions table parses it).
-	// Stamped by the pipelines through policyEventFrom / chatContext.
+	// The policy-pipeline decision record (Event.Policy contract — JSON array of
+	// decision objects; the decisions table parses it). Stamped by the pipelines
+	// through policyEventFrom / chatContext.
 	Policy string
 
 	// Cache provenance (P4.13): which cache layer served, and the hit's
@@ -443,25 +443,10 @@ func (gw *gateway) attachRetentionGate() {
 	gw.publisher.SetOriginalRetentionStore(store)
 }
 
-// originalRetentionEnabled resolves the org original-retention decision for
-// in-process producers that must apply the SAME resolution outside the wire
-// path (the evalgate judge-prompt persistence — the pre-mask original,
-// N02-P06 T06). The boundary order is the retention seam's own contract
-// (pkg/eventpublisher/retention_policy.go): the strict (metadata-only)
-// content profile drops original captures BEFORE any retention decision —
-// under strict this call consults nothing and answers OFF, mirroring the
-// producer pre-XADD strip where an installed policy is never even consulted
-// — and the decision itself routes through the shared T04 seam
-// (ResolveOriginalRetention): an installed policy is authoritative, the
-// FREE-core boolean default answers otherwise — the same rule as the
-// producer and the loggerd durable-history writer, so the in-process sink
-// cannot drift from the wire (FIX-07 / OBS-02). The typed request rides the
-// associated request.completed event's attributes; EventTS stays zero — the
-// producer stamp is applied later, at publish. Fail-closed: an empty org, a
-// nil or unwired resolver, a lookup error all resolve OFF. The default path
-// (no installed policy) is byte-identical to the pre-seam boolean lookup:
-// RetentionPolicy() is nil-safe and wraps the SAME resolver instance, so the
-// cache, the TTL and the fail-closed matrix are unchanged.
+// originalRetentionEnabled applies the publisher's retention rules to the
+// original judge prompt. Metadata-only mode always suppresses it. An
+// installed policy takes precedence over the boolean resolver. Missing
+// identity, unavailable resolution and lookup errors all suppress retention.
 func (gw *gateway) originalRetentionEnabled(ctx context.Context, orgID string) bool {
 	if config.LogContentProfileFromEnv() == config.LogContentProfileMetadataOnly {
 		return false
@@ -506,10 +491,6 @@ func (gw *gateway) finishRequest(ctx context.Context, fin requestFinish, beforeA
 	// event (all of them funnel through here).
 	gw.attachRetentionGate()
 	ev := fin.base.build()
-	// G4 (owner decision 2026-11-04): stamp the per-request trace-
-	// completeness envelope before any hook can enrich or rewrite the
-	// event, so every downstream consumer of this event — attest, lineage,
-	// reservation finalize, eventNote — observes the stamped form.
 	traceStampEvent(ev)
 	if beforeAttest != nil {
 		beforeAttest(ev)
@@ -520,23 +501,22 @@ func (gw *gateway) finishRequest(ctx context.Context, fin requestFinish, beforeA
 	}
 	// PB1: jurisdictional lineage attestation (no-op unless wired + org).
 	gw.attachLineage(ctx, fin.base.OrgID, fin.base.RequestID, attestModel, fin.info, fin.resp, ev, l)
-	// NEXT-18c: settle the reservation with the actual spend and stamp the
-	// tuples + termination on the event (§5.3 Finalize).
+	// Settle the reservation with the actual spend and stamp the tuples +
+	// termination on the event (§5.3 Finalize).
 	if !fin.noSettle {
 		reservationGateFrom(ctx).finalize(ev, fin.base.ResaleCostUSD, fin.base.EstimatedCostUSD, fin.termination)
 	}
 	if fin.eventNote && gw.eventNote != nil {
 		gw.eventNote(ev)
 	}
-	// Preview2 durable accounting (central binding): for admitted
-	// invocations the terminal facts commit BEFORE the payable success is
-	// published — client success is ordered after persistence because the
-	// chat JSON response write happens downstream of this funnel, and a
+	// For admitted invocations the terminal facts commit BEFORE the payable
+	// success is published — client success is ordered after persistence because
+	// the chat JSON response write happens downstream of this funnel, and a
 	// facts failure withholds the event entirely (the consumer parks a
-	// completion whose facts row is absent; the reconciler instead owns
-	// the admitted-without-facts row via the unresolved sweep). The commit
-	// runs on a bounded independent context so client cancellation cannot
-	// kill the accounting write.
+	// completion whose facts row is absent; the reconciler instead owns the
+	// admitted-without-facts row via the unresolved sweep). The commit runs on a
+	// bounded independent context so client cancellation cannot kill the
+	// accounting write.
 	if ferr := gw.stampAndCommitInvocationTerminal(ctx, ev, l); ferr != nil {
 		// Central binding: the event is withheld from the consumer (it
 		// parks completions whose facts row is absent) and the caller

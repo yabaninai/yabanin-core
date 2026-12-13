@@ -1,4 +1,4 @@
-// Scoring law for the unified security inbox (E06-P01 W03-C01).
+// Scoring law for the unified security inbox.
 //
 // Two SEPARATE semantics live here, and they are deliberately not
 // interchangeable:

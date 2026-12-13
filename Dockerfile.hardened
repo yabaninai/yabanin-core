@@ -32,19 +32,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOFLAGS= GOWORK=off go build \
         -o /out/yabanin \
         ./cmd/yabanin
 
-# Wall-clock normalization rationale (BUILD-20261102 A/B divergence fix,
-# artifacts/internal-delivery-program/BUILD-20261102/repro-ab-20261102.md §2.2): go build
-# stamps /out/yabanin with the builder-stage wall-clock mtime, and the final
-# stage's `COPY --from=builder` records that mtime verbatim in the layer tar
-# header. SOURCE_DATE_EPOCH as a build-arg only clamps the exported image
-# config `created` field — it does NOT touch file mtimes produced inside RUN —
-# so two builds of the same commit seconds apart shipped divergent final-layer
-# digests (observed: member yabanin mtime 1793617272 vs 1793617314, layer
-# sha256 81519131… vs 85aa2707…, payload bytes identical). Normalizing every
-# build-produced artifact's mtime to SOURCE_DATE_EPOCH before the final COPY
-# makes the final layer bytes a pure function of (source tree, epoch). The
-# final distroless stage has no shell, so the normalization must happen here.
-# busybox touch -d @N parses the seconds-since-epoch form exactly.
+# COPY preserves mtimes in the image layer. Normalize build outputs here
+# because the final distroless stage has no shell.
 ARG SOURCE_DATE_EPOCH
 RUN case "${SOURCE_DATE_EPOCH:-}" in \
         ''|*[!0-9]*) \

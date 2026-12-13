@@ -15,8 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---- TestCreditGuard_SufficientCredits ----
-
 func TestCreditGuard_SufficientCredits_NextCalled(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default())
 
@@ -39,8 +37,6 @@ func TestCreditGuard_SufficientCredits_NextCalled(t *testing.T) {
 	assert.True(t, nextCalled, "next handler should have been called with sufficient credits (zero balance is >= grace period)")
 	assert.Equal(t, http.StatusOK, rw.Code)
 }
-
-// ---- TestCreditGuard_InsufficientCredits ----
 
 func TestCreditGuard_InsufficientCredits_Response(t *testing.T) {
 	// nil DB store: GetBalance returns zero balance, which is >= grace period (-100).
@@ -94,8 +90,6 @@ func TestWriteCreditError_NilBalance_NoWallet(t *testing.T) {
 	assert.Equal(t, "Contact admin to add credits to your account", resp["message"])
 }
 
-// ---- TestCreditGuard_NoWallet ----
-
 func TestCreditGuard_NoWallet_PassThroughNilDB(t *testing.T) {
 	// nil-db credits.Store.GetBalance returns zero balance without error for any org.
 	store := credits.NewStore(nil, slog.Default())
@@ -118,8 +112,6 @@ func TestCreditGuard_NoWallet_PassThroughNilDB(t *testing.T) {
 	// With nil DB, balance is zero (>= grace period), so next IS called.
 	assert.True(t, nextCalled)
 }
-
-// ---- TestCreditGuard_DBError ----
 
 func TestCreditGuard_DBError_Response(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default())
@@ -163,8 +155,6 @@ func TestCreditGuard_DBError_503Behavior(t *testing.T) {
 	assert.True(t, nextCalled)
 }
 
-// ---- TestCreditGuard_NoStore_PassThrough ----
-
 func TestCreditGuard_NoStore_PassThrough(t *testing.T) {
 	nextCalled := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,8 +176,6 @@ func TestCreditGuard_NoStore_PassThrough(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rw.Code)
 	assert.Equal(t, "pass-through", rw.Body.String())
 }
-
-// ---- TestCreditGuard_NoOrgID_PassThrough ----
 
 func TestCreditGuard_NoOrgID_PassThrough(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default())
@@ -211,8 +199,6 @@ func TestCreditGuard_NoOrgID_PassThrough(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, rw.Code)
 }
 
-// ---- TestCreditGuard_ContextPreserved ----
-
 func TestCreditGuard_ContextPreserved(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default())
 
@@ -235,8 +221,6 @@ func TestCreditGuard_ContextPreserved(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rw.Code)
 }
 
-// ---- TestCreditGuard_GracePeriodBoundary ----
-
 func TestCreditGuard_GracePeriodBoundary(t *testing.T) {
 	// With nil DB, balance is always 0 which is >= grace period (-100).
 	store := credits.NewStore(nil, slog.Default())
@@ -258,8 +242,6 @@ func TestCreditGuard_GracePeriodBoundary(t *testing.T) {
 
 	assert.True(t, nextCalled)
 }
-
-// ---- TestCreditGuard_ConcurrentCalls ----
 
 func TestCreditGuard_ConcurrentCalls(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default())
@@ -291,8 +273,6 @@ func TestCreditGuard_ConcurrentCalls(t *testing.T) {
 	}
 }
 
-// ---- TestWriteCreditError_JsonBodyFormat ----
-
 func TestWriteCreditError_JsonBodyFormat(t *testing.T) {
 	rw := httptest.NewRecorder()
 	balance := &credits.Balance{OrgID: "org-test", BalanceCents: 1234, UpdatedAt: time.Now()}
@@ -304,8 +284,6 @@ func TestWriteCreditError_JsonBodyFormat(t *testing.T) {
 	assert.Contains(t, bodyStr, `"balance_cents"`)
 	assert.Contains(t, bodyStr, `1234`)
 }
-
-// ---- TestCreditGuard_DoesNotInterfereWithHTTPMethods ----
 
 func TestCreditGuard_DoesNotInterfereWithHTTPMethods(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default())

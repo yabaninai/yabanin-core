@@ -1,4 +1,4 @@
-// Incident store for the unified security inbox (E06-P01 W01-C02).
+// Incident store for the unified security inbox.
 //
 // The store owns every security_inbox statement. It follows the two GUC
 // laws landed by W01-C01, applied to the inbox's own table:

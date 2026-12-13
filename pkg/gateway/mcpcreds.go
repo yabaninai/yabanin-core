@@ -1,26 +1,9 @@
 package cli
 
-// MC-2 (MCP-CREDENTIALS-PLAN-2026-10-05): the gateway-side credential source
-// the MCP proxy calls per invoke. Resolution order: the agent's per-user
-// credential (active) → the server-level credential (enabled) → none (the
-// legacy unauthenticated posture).
-//
-// Cache mechanics (OrgCredsVersionStore parity, upstream.go): the probe
-// caches the secret-free DECISION per (org, server, agent) — does a usable
-// credential exist, at which level, of which kind. Positives are reused
-// while the org's Redis version (mcpcreds:ver:<orgID>, bumped by the admin
-// CRUD) is unchanged; negatives and version-less entries re-probe at the
-// TTL. The PLAINTEXT is never cached: every apply decrypts per request via
-// the store (the same discipline as the BYOK org-key chain), and the store
-// read stays authoritative (a row that went needs_reauth/orphaned misses and
-// the entry self-corrects).
-//
-// On an upstream 401/403 the source runs the single force-refresh round for
-// per-user oauth credentials: the token endpoint (validated against the same
-// SSRF allow-list as the server URL) is called with the server-level client
-// configuration and the stored refresh token. A terminally dead token is
-// marked needs_reauth (sticky — only an explicit re-submit/re-auth returns
-// the row to active) and audited.
+// Prefer an active per-user credential to an enabled server credential.
+// Cache only the selection per org, server and agent. Decrypt on every use
+// so revocation takes effect. A terminal OAuth refresh failure requires
+// explicit reauthorization.
 
 import (
 	"context"
@@ -333,7 +316,7 @@ func (s *mcpCredsSource) storeDecision(orgID, serverName, agentID string, e *mcp
 // server), returning the decrypted secret with its level and kind, or
 // ok=false when the org holds no USABLE credential. A server-level oauth
 // credential that is client-configuration only (no access_token) is not
-// usable on the request path — it feeds the MC-3 flows, not direct calls.
+// usable on the request path — it feeds the flows, not direct calls.
 func (s *mcpCredsSource) resolveFresh(ctx context.Context, orgID, serverName, agentID string) (secret, kind, level string, ok bool, err error) {
 	// The connection configuration's credential mode gates which layer may
 	// authorize this invoke (N05-P02-T02, I54). A lookup failure is

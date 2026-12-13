@@ -9,12 +9,12 @@ import (
 	"github.com/reireirei/yabanin/pkg/sovereign"
 )
 
-// TestDecide_AllPeersDenied_TypedDenialRecords: when EVERY healthy failover
-// peer is denied by the org's egress policy, Decide refuses with
-// *ErrFailoverPeersDenied carrying one structured record per denied peer —
-// the serving-path 503 becomes explainable per region/country/kind/rule
-// (N09-P05-T04). The legacy "denied by egress policy" anchor pinned by the
-// earlier policy tests stays in the message.
+// TestDecide_AllPeersDenied_TypedDenialRecords: when EVERY healthy failover peer
+// is denied by the org's egress policy, Decide refuses with
+// *ErrFailoverPeersDenied carrying one structured record per denied peer — the
+// serving-path 503 becomes explainable per region/country/kind/rule. The legacy
+// "denied by egress policy" anchor pinned by the earlier policy tests stays in
+// the message.
 func TestDecide_AllPeersDenied_TypedDenialRecords(t *testing.T) {
 	store := &fakeStore{rows: map[string]Assignment{
 		"org-1": {HomeRegion: "in", ResidencyPinned: false},

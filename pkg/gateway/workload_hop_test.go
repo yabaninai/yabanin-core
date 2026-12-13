@@ -1,12 +1,5 @@
 package cli
 
-// N06-P07-T04 unit acceptance for the workload dimension on internal judge
-// hops: the hop rides the parent request's workload identity (the label
-// admissionCore stamped on the context), the opt-in cap blocks the hop
-// fail-closed BEFORE the wire, and the settle event carries the workload
-// label with the hop's settled actual charged against the ledger — the
-// durable attribution rides the event either way.
-
 import (
 	"context"
 	"net/http"

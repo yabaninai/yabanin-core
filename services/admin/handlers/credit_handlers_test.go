@@ -22,8 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---- TestHandleTopUp ----
-
 func TestHandleTopUp_ValidTopup(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default()) // nil DB pool
 	h := NewCreditHandlers(store, slog.Default())
@@ -97,8 +95,6 @@ func TestHandleTopUp_MalformedJSON(t *testing.T) {
 	assert.Contains(t, resp["error"], "malformed JSON")
 }
 
-// ---- TestHandleGetBalance ----
-
 func TestHandleGetBalance_NilDBReturnsZero(t *testing.T) {
 	// With nil DB, GetBalance returns zero balance for any org (no error).
 	store := credits.NewStore(nil, slog.Default())
@@ -134,8 +130,6 @@ func TestHandleGetBalance_MissingOrgID(t *testing.T) {
 	assert.Contains(t, resp["error"], "org ID is required")
 }
 
-// ---- TestHandleLowBalance ----
-
 func TestHandleLowBalance_EmptyListEncodesJSONArray(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default()) // nil DB → LowBalanceOrgs returns nil, nil
 	h := NewCreditHandlers(store, slog.Default())
@@ -149,8 +143,6 @@ func TestHandleLowBalance_EmptyListEncodesJSONArray(t *testing.T) {
 	assert.JSONEq(t, `{"count":0,"org_ids":[],"threshold_cents":-500}`, raw,
 		"org_ids must encode as [] with count 0, not null")
 }
-
-// ---- TestHandleGetTransactions ----
 
 func TestHandleGetTransactions_DefaultLimitReturnsEmpty(t *testing.T) {
 	store := credits.NewStore(nil, slog.Default()) // nil DB → GetTransactions returns nil txns
@@ -234,8 +226,6 @@ func TestHandleGetTransactions_MissingOrgID(t *testing.T) {
 	assert.Contains(t, resp["error"], "org ID is required")
 }
 
-// ---- TestHandleLowBalance ----
-
 func TestHandleLowBalance_DefaultThreshold(t *testing.T) {
 	// nil DB returns empty org list
 	store := credits.NewStore(nil, slog.Default())
@@ -284,8 +274,6 @@ func TestHandleLowBalance_LimitClamping(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, rw.Code)
 }
-
-// ---- TestSetupRouter integration ----
 
 func TestSetupRouter_CreditHandlersAndLowBalanceWired(t *testing.T) {
 	h := New(nil, "test-secret-32-bytes-long-here!!", "example.com", []string{})
@@ -340,8 +328,6 @@ func TestHandleTopUp_IntegrationValidation(t *testing.T) {
 	rw = chiServe("/api/orgs/{id}/credits/topup", NewCreditHandlers(store, slog.Default()).HandleTopUp, "POST", "/api/orgs/org-1/credits/topup", body)
 	assert.Equal(t, http.StatusBadRequest, rw.Code)
 }
-
-// ---- Credit audit bounded worker ----
 
 // blockingAuditLogger blocks every insert until release is closed, so the
 // audit backlog is observable while it is pending.
@@ -655,7 +641,7 @@ func setupCreditTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 
 func teardownCreditTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	// NEXT-01: the package shares one disposable container (QG2-B3); dropping
+	// The package shares one disposable container (QG2-B3); dropping
 	// org_credits here broke every LATER test whose real path inserts into it
 	// (e.g. CreateOrganization's wallet CTE). Tests already isolate by unique
 	// org IDs, so teardown now only clears this test's own rows.

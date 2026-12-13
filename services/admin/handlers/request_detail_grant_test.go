@@ -1,13 +1,6 @@
 package handlers
 
-// FIX-08 detail symmetry (owner decision 2026-10-24, wave-10 gate): the
-// request DETAIL endpoint must follow the same one-time grant refusal/replay
-// contract as the export endpoint (option (a+)): every non-disclosing
-// precheck (scope validation, grant usability, retention, the row read used
-// to decide 404/500) runs BEFORE the atomic consume; the consume is the last
-// step before the payload write; a replay answers the same generic 403 as an
-// unknown grant (no oracle); post-disclosure failures are final (no refund);
-// the metadata-only path (no token) never consumes.
+// Detail and export must agree on when a one-time grant is consumed.
 
 import (
 	"context"

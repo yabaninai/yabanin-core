@@ -1,21 +1,4 @@
-// CUI-01 regression: same-document hash synchronization for useHashParam.
-//
-// These tests drive the REAL hook (and the real OrgSelect + setup-request
-// evidence chain over a stubbed org-scoped API) in real headless Chromium:
-// actual <a> link navigation, actual history back/forward, actual setter
-// commits. No backend, no stand, no reloads — a reload was the bug's
-// workaround, never a valid proof.
-//
-// Contracts:
-//  (a) link/hashchange navigation re-adopts every key; Back/Forward follow;
-//  (b) the setup-request identity revalidates against the NEW org (same id
-//      under a foreign org must not stay accepted);
-//  (c) OrgSelect surfaces an absent cached org via the explicit __unknown__
-//      option without treating the sentinel as a real org id;
-//  (d) repeated setters rewrite in place: no hashchange loop, no history
-//      growth, unrelated params (lang/locale) preserved, last-org behavior
-//      intact.
-// A setup or browser-launch failure must fail this suite.
+// Hash updates made by another control must reach every mounted subscriber.
 
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'

@@ -1,20 +1,7 @@
 package money
 
-// N06-P04-T10 independent gate verification (contract:
-// artifacts/internal-delivery-program/N06-P04/contract.md): QuoteFromUSD is total over
-// arbitrary float64 input — it classifies instead of panicking — and its
-// outcome never contradicts the FromUSD validator underneath: a rejection is
-// exactly an unknown, an unknown never carries an amount, a valid zero stays
-// zero, and a positive classification carries exactly the converted amount,
-// once, always positive.
-//
-// The sweep deliberately skips the single point usd == MaxUSD: since the
-// boundary saturation landed (FromUSD clamps it to MaxInt64 µUSD instead of
-// wrapping), the exact boundary has its own dedicated table in
-// TestFromUSD_MaxUSDBoundary / TestQuoteFromUSD_MaxUSDBoundary, and the
-// neighbor sweep stays focused on classification over the surrounding
-// domain. The nearest valid and invalid neighbors (one ulp below and above,
-// double the boundary) are in the sweep and must classify cleanly.
+// QuoteFromUSD must classify arbitrary inputs without turning an invalid amount
+// into a billable quote.
 
 import (
 	"math"

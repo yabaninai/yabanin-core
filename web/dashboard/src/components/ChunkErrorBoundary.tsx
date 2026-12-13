@@ -1,7 +1,7 @@
 import { Component, ReactNode } from 'react'
 import { withTranslation, WithTranslation } from 'react-i18next'
 
-// Astra app shell (ASTR-06): an error boundary around lazy page chunks.
+// Astra app shell: an error boundary around lazy page chunks.
 // A failed chunk (network hiccup, deploy race) shows a recoverable notice
 // instead of a blank screen. Retry needs a fresh document: React.lazy caches
 // rejected imports and an old shell still points at pre-deploy asset URLs.

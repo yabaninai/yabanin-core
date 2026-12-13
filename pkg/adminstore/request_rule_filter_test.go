@@ -1,6 +1,6 @@
 package adminstore
 
-// CORE-TRACE-04: the rule_id filter narrows the request list to rows whose
+// The rule_id filter narrows the request list to rows whose
 // stored routing_decision names that rule. The predicate lives in the SHARED
 // requestListWhere (list/count/stats always agree) and must guard the TEXT
 // column: legacy/malformed payloads exist and a failed cast may never 500

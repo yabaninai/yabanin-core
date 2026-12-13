@@ -1,46 +1,5 @@
 package cli
 
-// N03P1T08: interruption / retry / resume corpus — the packet's negative
-// scenario families at the stream entry path, pinned end-to-end through the
-// real pipelines. The "no duplicates, no losses" law is asserted on the
-// exact observables each family exposes:
-//
-//   - INT-01 client TCP disconnect mid-stream: the analytics capture keeps
-//     every byte the upstream flushed (sseTee integrity), exactly one
-//     request.failed is published, the termination taxonomy says
-//     client_cancel, the prefix usage is estimated once, and the upstream
-//     handler goroutine exits (no leak).
-//   - INT-02 transport failure after [DONE]: the wire still ends at the
-//     first [DONE] (clientSawDone guard), while the ledger honestly records
-//     the drain failure with upstream_error and the provider usage billed
-//     once. (T06 pinned the wire shape; the taxonomy/capture side is new.)
-//   - RTY-01 connection-phase retry success: a 503-then-200 pair yields the
-//     second attempt's stream byte-exactly once, RetryTotal counts the
-//     retry, usage is billed once, and both attempts dial with the same
-//     ensureStreamUsage body.
-//   - RTY-02 retry exhaustion falls to the provider fallback: the client
-//     sees only the winning hop, usage is billed once from the winning hop,
-//     the event attributes AttemptCount to the chain.
-//   - RTY-03 mid-stream break then a fresh client-driven retry: the failed
-//     attempt bills its estimated prefix once, the retried request serves a
-//     self-contained stream — no fragment of the broken attempt leaks into
-//     the resumed one and no double billing.
-//   - RSM-01 reconnect replay through the stream cache: the second request
-//     replays every fragment exactly once with a single [DONE] and never
-//     touches the upstream.
-//   - ISO-01 cancel isolation: cancelling one of two concurrent clients
-//     fails only its own stream; the survivor completes byte-exactly with
-//     its own untouched upstream request.
-//
-// Existing coverage cited instead of duplicated: wire shapes of cancel /
-// cancel-after-[DONE] / idle-watchdog (T04 stream_cancel_close_test.go),
-// mixed-flow wire + ledger one-event-per-request + late-error hijack wire
-// (T06 n03p1t06_joint_scenario_test.go), static boundaries (T07 corpus),
-// JSON-path retry/fallback transport semantics (golden unknown-outcome),
-// idle-timeout drain golden (TestGoldenEvent_ChatSSE_IdleTimeout_DrainFailed).
-//
-// Stable IDs: N03P1T08-INT-*, N03P1T08-RTY-*, N03P1T08-RSM-01, N03P1T08-ISO-01.
-
 import (
 	"context"
 	"fmt"
@@ -233,8 +192,6 @@ func n03p1t08Quiesce(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 }
 
-// --- INT-01: client TCP disconnect mid-stream ---------------------------------
-
 // TestN03P1T08_ClientDisconnect_CaptureIntegrity: a real TCP disconnect in
 // the middle of the stream must not lose a single upstream byte from the
 // analytics capture, must publish exactly one request.failed with the
@@ -287,8 +244,6 @@ func TestN03P1T08_ClientDisconnect_CaptureIntegrity(t *testing.T) {
 		t.Fatal("the upstream handler goroutine did not exit after the disconnect")
 	}
 }
-
-// --- INT-02: transport failure after [DONE] -----------------------------------
 
 // TestN03P1T08_UpstreamDiesAfterDone_NoSecondTerminal: the upstream sends a
 // complete stream (usage chunk and [DONE] included) and then the connection
@@ -357,8 +312,6 @@ func TestN03P1T08_UpstreamDiesAfterDone_NoSecondTerminal(t *testing.T) {
 	assert.Equal(t, int64(7), ev.TokensOut, "usage is billed once, not duplicated per frame")
 	assert.Equal(t, 0, ev.RetryCount)
 }
-
-// --- RTY-01: connection-phase retry success -----------------------------------
 
 // TestN03P1T08_ConnectionRetry_SecondAttemptByteExact: attempt 1 fails with
 // a transient 503 before any streaming byte; attempt 2 serves the full
@@ -436,8 +389,6 @@ func TestN03P1T08_ConnectionRetry_SecondAttemptByteExact(t *testing.T) {
 		"RetryTotal{attempt=1,status=200} counts the single retry — the label carries the hop's FINAL dial status")
 }
 
-// --- RTY-02: retry exhaustion falls to the provider fallback ------------------
-
 // TestN03P1T08_RetryExhausted_FallbackServesOnce: the primary 503s through
 // its whole retry budget, the fallback hop serves the stream. The client
 // sees only the winning hop's bytes; usage is billed once from the winning
@@ -500,8 +451,6 @@ func TestN03P1T08_RetryExhausted_FallbackServesOnce(t *testing.T) {
 	assert.Equal(t, int64(11), ev.TokensIn, "usage billed once, from the winning hop only")
 	assert.Equal(t, int64(7), ev.TokensOut)
 }
-
-// --- RTY-03: mid-stream break, then a fresh client-driven retry ---------------
 
 // TestN03P1T08_MidStreamBreak_FreshRetrySelfContained: attempt 1 breaks in
 // the middle of the stream (idle watchdog aborts the silent upstream). The
@@ -579,8 +528,6 @@ func TestN03P1T08_MidStreamBreak_FreshRetrySelfContained(t *testing.T) {
 		"attempt 2's capture is complete and self-contained")
 }
 
-// --- RSM-01: reconnect replay through the stream cache ------------------------
-
 // TestN03P1T08_ReconnectReplay_EachFragmentOnce: the first request streams
 // and warms the exact cache; a retrying client with the identical body is
 // served from the cache without touching the upstream — every fragment
@@ -656,8 +603,6 @@ func TestN03P1T08_ReconnectReplay_EachFragmentOnce(t *testing.T) {
 	assert.Positive(t, replay.CounterfactualCostUSD,
 		"the counterfactual prices the cached completion as if it had gone upstream")
 }
-
-// --- ISO-01: cancel isolation between concurrent clients ----------------------
 
 // TestN03P1T08_CancelIsolation_SurvivorByteExact: two concurrent clients
 // share the upstream server but never a stream. Cancelling client A mid

@@ -1,4 +1,4 @@
-// Package dataclass — classification SPI (E04-P01-W03-C01).
+// Package dataclass — classification SPI.
 //
 // Classifier is the single seam every classification implementation
 // satisfies: the offline builtin (builtin.go), the permission-gated

@@ -1,6 +1,6 @@
 package router_test
 
-// N09-P01-T10 [risk] — rights/data/resources verification for pkg/router.
+// rights/data/resources verification for pkg/router.
 // Test-only card: zero production changes. The corpus pins three risk
 // dimensions of the fallback executor that the negative battery (T07/T08)
 // and the compatibility walk (T09) do not cover:

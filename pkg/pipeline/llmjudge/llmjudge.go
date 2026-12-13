@@ -154,8 +154,7 @@ func DefaultDeps() Deps {
 }
 
 // Register wires the judge step into a pipeline step registry under its
-// "llm_judge" factory name. This is the canonical gateway integration point
-// (OP-8).
+// "llm_judge" factory name. This is the canonical gateway integration point.
 func Register(r *pipeline.Registry, deps Deps) error {
 	return r.Register(FactoryName, FactoryWith(deps))
 }

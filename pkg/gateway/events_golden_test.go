@@ -1,22 +1,7 @@
 package cli
 
-// surface of the eventpub.Event every endpoint publishes, BEFORE the unified
-// event builder + finishRequest consolidation lands. Each test drives the
-// real production handler with an httptest upstream and captures the event
-// through observeEvent (the funnel publishEvent calls synchronously before
-// its detached publish goroutine). Timing fields (duration_ms,
-// first_token_ms) are compared zeroed; everything else must match verbatim.
-//
-// A diff in these tests after the refactor is a behavior change, not a
-// refactor — update production, never these expectations, to go green.
-//
-// Exception (N07-P01-T04, 2026-10-31): the card deliberately changed the
-// upstream payload bytes (RawMessage model override preserves consumer key
-// order and value literals instead of the float64 round-trip normalization).
-// The UpstreamPayload expectations are derived from the same helper
-// production uses, so they were switched from upstream.OverrideModel to
-// upstream.OverrideModelRaw — a documented behavior change, not a silent
-// golden edit.
+// The synchronous observer captures events before detached publication. Zero
+// duration_ms and first_token_ms to exclude timing variance.
 
 import (
 	"context"
@@ -44,8 +29,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/shadow"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
-
-// --- capture + compare helpers ------------------------------------------------
 
 // goldenCapture records every event the publishEvent funnel observes. The
 // observer fires synchronously in the caller goroutine; the shadow dispatcher
@@ -119,10 +102,7 @@ func goldenEvent(t *testing.T, name string, got, want *eventpub.Event, volatile 
 	g, w := *got, *want
 	g.DurationMs, w.DurationMs = 0, 0
 	g.FirstTokenMs, w.FirstTokenMs = 0, 0
-	// TS (wall-clock stamped at the terminal funnel) and InvocationID
-	// (server-minted per-run uuid) are per-run nondeterministics like the
-	// clocks: zeroed on both sides. The invocation accounting contract
-	// itself is asserted by the dedicated review tests.
+	// Normalize timestamps and the server-generated invocation ID on both sides.
 	g.TS, w.TS = 0, 0
 	g.InvocationID, w.InvocationID = "", ""
 	if w.Error == "SENTINEL" {
@@ -137,12 +117,8 @@ func goldenEvent(t *testing.T, name string, got, want *eventpub.Event, volatile 
 	}
 }
 
-// FIX-20 (2026-11-02): the events gained the processed, client-facing
-// response envelope (eventBase.ProcessedResponse → wire processed_response)
-// — a deliberate, documented behavior change, not a silent golden edit.
-// The expectations below are derived from the SAME production helpers the
-// handlers use (envelopeFromCompletionDoc for JSON/cache-hit bodies,
-// responseHistoryCapture for SSE), so producer drift still fails here.
+// The expected processed_response uses the production envelope helpers.
+// These tests check which document or stream the handlers capture.
 
 func goldenProcessedFromDoc(t *testing.T, doc []byte, model string) string {
 	t.Helper()
@@ -204,8 +180,6 @@ func goldenChatCost() float64 {
 		Source:           provider.UsageSourceProvider,
 	}, "openai", "gpt-4o").EstimatedCostUSD
 }
-
-// --- chat JSON: request.completed ---------------------------------------------
 
 func TestGoldenEvent_ChatJSON_Completed(t *testing.T) {
 	var sentUpstream []byte
@@ -281,8 +255,6 @@ func TestGoldenEvent_ChatJSON_Completed(t *testing.T) {
 	})
 }
 
-// --- chat SSE: request.completed ----------------------------------------------
-
 const goldenSSEFixture = "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n" +
 	"data: {\"id\":\"2\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}\n\n" +
 	"data: [DONE]\n\n"
@@ -350,8 +322,6 @@ func TestGoldenEvent_ChatSSE_Completed(t *testing.T) {
 	}, nil)
 }
 
-// --- chat JSON: upstream exhausted → request.failed ---------------------------
-
 func TestGoldenEvent_ChatJSON_UpstreamFailed(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -407,8 +377,6 @@ func TestGoldenEvent_ChatJSON_UpstreamFailed(t *testing.T) {
 		assert.Empty(t, ev.UpstreamResponse)
 	})
 }
-
-// --- chat cache hit: exact + semantic provenance -------------------------------
 
 const goldenCachedDoc = `{"id":"cached","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"from-cache"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`
 
@@ -542,8 +510,6 @@ func TestGoldenEvent_CacheHit_Semantic(t *testing.T) {
 	}, nil)
 }
 
-// --- chat admission events: invalid / unknown-model reject / budget -----------
-
 func TestGoldenEvent_Chat_ValidatorInvalid(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("an invalid request must not reach the provider")
@@ -647,8 +613,6 @@ func TestGoldenEvent_Chat_BudgetExceeded(t *testing.T) {
 		Labels:         map[string]string{"workload": "agent:agent-g1"},
 	}, nil)
 }
-
-// --- chat SSE: connection failure + idle-timeout drain failure -----------------
 
 func TestGoldenEvent_ChatSSE_ConnectionFailed(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -815,8 +779,6 @@ func TestGoldenEvent_ChatSSE_IdleTimeout_DrainFailed(t *testing.T) {
 	})
 }
 
-// --- completions ----------------------------------------------------------------
-
 const goldenCompletionsUpstream = `{"id":"cmpl","object":"text_completion","choices":[{"index":0,"text":"ok","finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}`
 
 func goldenPost(t *testing.T, gw *gateway, handler func(w http.ResponseWriter, r *http.Request), path, body string) *httptest.ResponseRecorder {
@@ -886,8 +848,6 @@ func TestGoldenEvent_Completions_Completed(t *testing.T) {
 	})
 }
 
-// --- embeddings -----------------------------------------------------------------
-
 func TestGoldenEvent_Embeddings_Completed(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -934,8 +894,6 @@ func TestGoldenEvent_Embeddings_Completed(t *testing.T) {
 		ProviderEntityJurisdiction: "openai",
 	}, nil)
 }
-
-// --- embeddings admission events: unknown reject + budget (non-chat shape) ------
 
 func TestGoldenEvent_Admission_UnknownModelReject_NoChatPath(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1000,8 +958,6 @@ func TestGoldenEvent_Admission_BudgetExceeded_NoUserID(t *testing.T) {
 		Labels:         map[string]string{"workload": "agent:agent-g1"},
 	}, nil)
 }
-
-// --- native messages --------------------------------------------------------------
 
 const goldenAnthropicOK = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022",` +
 	`"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",` +
@@ -1108,8 +1064,6 @@ func TestGoldenEvent_MessagesNative_UpstreamFailed(t *testing.T) {
 	}, nil)
 }
 
-// --- native responses --------------------------------------------------------------
-
 func TestGoldenEvent_ResponsesNative_Completed(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1201,8 +1155,6 @@ func TestGoldenEvent_ResponsesNative_UpstreamFailed(t *testing.T) {
 	}, nil)
 }
 
-// --- MCP / A2A audit surfaces -------------------------------------------------------
-
 func TestGoldenEvent_MCPAudit_FullSurface(t *testing.T) {
 	ok := mcpAuditEvent(mcpagg.AuditEvent{
 		OrgID:          "org-m",
@@ -1293,8 +1245,6 @@ func TestGoldenEvent_A2AAudit_FullSurface(t *testing.T) {
 		Payload:        `{"msg":"hi"}`,
 	}, nil)
 }
-
-// --- shadow exclusion ----------------------------------------------------------------
 
 // TestGoldenEvent_Shadow_ExcludedFromPrimary: the primary request's event
 // stays a plain request.completed (no ab_group, no shadow cost), and the

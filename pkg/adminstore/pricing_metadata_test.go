@@ -112,7 +112,7 @@ func TestBuildPricingMetadata_CoverageQueryFails_Degrades(t *testing.T) {
 		},
 	}
 	meta := buildPricingMetadata(db, context.Background(), "1=1", 5)
-	// AF-07: degrade to explicitly partial coverage — the measured share
+	// Degrade to explicitly partial coverage — the measured share
 	// stands, a dedicated failure marker is set, and provenance stays pure.
 	assert.Equal(t, CoveragePartial, meta.CoverageStatus)
 	require.NotNil(t, meta.UnpricedShare)

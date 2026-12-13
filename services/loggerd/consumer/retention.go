@@ -38,7 +38,7 @@ import (
 //     tamper-evidence trigger blocks UPDATE/DELETE), so expired rows are
 //     copied to deterministic per-UTC-day cold buckets and stay in hot
 //     storage — the ledger remains the authority, hashes are never rewritten;
-//   - bounded: batch and batches-per-tick caps mirror the AF-16 retention
+//   - bounded: batch and batches-per-tick caps mirror the retention
 //     bounds; '' destination or an unsupported scheme (s3://) SKIPS the
 //     family — retention never deletes without a destination.
 // ---------------------------------------------------------------------------
@@ -144,7 +144,7 @@ type RetentionConfig struct {
 	// Interval is the poll tick between retention passes.
 	Interval time.Duration
 	// CleanupEvery is the minimum spacing between actually destructive
-	// passes (cadence gate, mirrors the AF-16 cleanup cadence).
+	// passes (cadence gate, mirrors the cleanup cadence).
 	CleanupEvery time.Duration
 	// BatchSize is the export/delete batch bound per statement.
 	BatchSize int
@@ -154,7 +154,7 @@ type RetentionConfig struct {
 
 // DefaultRetentionConfig returns production-safe defaults: hourly passes,
 // 500-row batches, at most 40 batches per family per pass — the same
-// worst-case drain bound as the AF-16 settled retention.
+// worst-case drain bound as the settled retention.
 func DefaultRetentionConfig() RetentionConfig {
 	return RetentionConfig{
 		Interval:       time.Hour,

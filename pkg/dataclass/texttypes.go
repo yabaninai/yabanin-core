@@ -1,4 +1,4 @@
-// Package dataclass implements the E04-P01 contextual classification
+// Package dataclass implements the contextual classification
 // substrate: the supported text-type model (this file), the capability
 // matrix watchdog, best-effort type detection, the org-scoped label
 // taxonomy and its store. The package is core-Apache additive (dispatch

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Reporting periods for spend reports and reconciliation (N06-P06-T03).
+// Reporting periods for spend reports and reconciliation.
 //
 // A reporting period is a half-open interval [From, To) of absolute
 // instants whose DAY BUCKETS are calendar days in an explicit IANA

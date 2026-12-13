@@ -1,6 +1,6 @@
 package contracts
 
-// N09-P01-T07 boundary regression corpus — the journal contract seam
+// Boundary regression corpus — the journal contract seam
 // (pkg/agenteval/contracts).
 //
 // The validator's unit guarantees are pinned by contracts_test.go (status

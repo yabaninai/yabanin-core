@@ -1,18 +1,7 @@
 package license
 
-// N11-P05-T03 acceptance and negative tests: the offline I24/I25 maintenance
-// semantics. Layer split under test:
-//   - RUN right: perpetual for the signed module list — the maintenance date
-//     can never disable previously-paid protection packs, the internal loop
-//     (I53) or history features (I62/I63).
-//   - UPDATES/SUPPORT: gated by MaintenanceEnd only (renewal-gated, I24).
-//   - CRITICAL FIXES: gated by the signed release-line support windows
-//     (I25 exception) — independent of MaintenanceEnd.
-//   - The 7-day activation GracePeriod (license.go) never substitutes for
-//     any of these.
-//
-// Everything is table-driven over a fixed clock and a fixed-seed key — fully
-// deterministic and offline.
+// A maintenance cutoff limits eligible releases. It does not expire the right to
+// run an eligible signed release.
 
 import (
 	"testing"

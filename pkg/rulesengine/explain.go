@@ -22,7 +22,7 @@ type TermTrace struct {
 // ExprParses reports whether a match expression compiles to an AST, using the
 // same parser the gateway snapshot compiler runs. An expression that fails
 // this check is stored as a nil AST in a Snapshot: it never matches and never
-// panics (RT-01) — preview surfaces it as an explicit machine-readable error
+// panics — preview surfaces it as an explicit machine-readable error
 // instead of a silent never-match.
 func ExprParses(expr string) bool {
 	return parseExpression(expr) != nil

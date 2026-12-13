@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-06 tests — archive_and_remove_hot: the destructive half is gated
+// Tests — archive_and_remove_hot: the destructive half is gated
 // by the archive half on every batch (backlog card 03 AC), the plan is
 // FK-safe and grant-aware, and the at-least-once engine replay is
 // exactly-once in effect.
@@ -22,8 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// ---- fixtures ----
 
 // removeJob is the runner-direct job for archive_and_remove_hot: same shape
 // as archiveJob but digested for the destructive op.
@@ -121,8 +119,6 @@ func executePlan(t *testing.T, ctx context.Context, runner *ArchiveRemoveHotRunn
 	}
 	return totals
 }
-
-// ---- integration pins ----
 
 // TestArchiveRemoveHotExportBeforeDelete_Integration pins the core AC: the
 // archive object for a batch is fully written (and read back) while every

@@ -13,7 +13,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/auditlog"
 )
 
-// ENT-03 + AF-10: audit write-path wiring.
+// Audit write-path wiring.
 //
 // The admin mutation path persists tamper-evident rows through the shared
 // auditlog.AppendInTx protocol: both append implementations (this store over
@@ -23,13 +23,13 @@ import (
 // concurrent first appends would fork the chain. The head is read after the
 // lock, so every row chains onto the actually committed predecessor.
 //
-// AF-10: the full sanitized before/after snapshots and the operator reason
+// The full sanitized before/after snapshots and the operator reason
 // are stored on the row and read back for the API; the hash payload version
 // is explicit (auditlog.HashVersionFor): rows with snapshot/reason data are
 // hash_version 2, plain rows stay v1 — new data never silently extends the
 // legacy formula.
 
-// AuditLogEntryRecord is one audit entry to persist (AF-10). Before/After
+// AuditLogEntryRecord is one audit entry to persist. Before/After
 // must already be sanitized by the caller; empty string = absent snapshot.
 type AuditLogEntryRecord struct {
 	ID        string    `json:"id"`
@@ -245,7 +245,7 @@ func (s *Store) ListAuditLogEntries(ctx context.Context, q AuditLogQuery) ([]Aud
 }
 
 // EnqueueAuditOutbox durably records the intent to deliver an audit entry.
-// Idempotent per entry id. This is the AF-10 fallback when the direct append
+// Idempotent per entry id. This is the fallback when the direct append
 // failed: the intent survives a process restart and the drain loop delivers
 // it later.
 func (s *Store) EnqueueAuditOutbox(ctx context.Context, rec AuditLogEntryRecord) error {
@@ -316,7 +316,7 @@ func (s *Store) DrainAuditOutbox(ctx context.Context, limit int) (int, error) {
 		}
 		if err := s.InsertAuditLogEntry(ctx, rec); err != nil {
 			if isJournalDuplicateErr(err) {
-				// Strict dedup rule (N10-P04-T04): the journal already
+				// Strict dedup rule: the journal already
 				// durably contains this entry id. That can only mean a
 				// previous drain attempt committed the append but crashed
 				// before the outbox row was deleted, or a concurrent admin

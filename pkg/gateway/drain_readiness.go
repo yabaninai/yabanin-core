@@ -1,36 +1,9 @@
 package cli
 
-// N12-P03-T03 — readiness managed before stop.
-//
-// The drain sequence on SIGINT/SIGTERM (or parent cancellation) is, in order:
-//
-//  1. readiness=false — /healthz reports 503 "draining" so load balancers and
-//     orchestrator readiness probes stop routing NEW work to this process
-//     while the listener is still accepting;
-//  2. bounded readiness-propagation window (YABANIN_READINESS_DRAIN_DELAY,
-//     default 3s, clamp 0s–10s) — gives the probe interval + LB convergence
-//     time to observe the not-ready signal BEFORE the port closes;
-//  3. stop accepting — http.Server.Shutdown closes the listeners and drains
-//     the in-flight requests under its own bounded budget;
-//  4. drain in-flight with bounded timeout — every subsequent stage (admin
-//     listener, lineage ledger close, reservation-escrow release) gets its
-//     OWN deadline so a saturated stage can never starve the later ones
-//     (the N12-P03-T01/T02 flagged gap: one shared 5s ctx let a wedged HTTP
-//     drain consume the escrow-release budget);
-//  5. release leases — admission escrow release runs last, after in-flight
-//     work settled or hit its bound.
-//
-// The whole sequence is itself bounded from the outside by the process grace
-// (YABANIN_SHUTDOWN_GRACE, services/run, N12-P03-T02): worst case with the
-// default delay is 3+5+2+5+5 = 20s < the 30s default grace, so SIGTERM under
-// load leaves bounded unfinished operations — the outer grace is the
-// authoritative bound, these budgets order the work inside it. A second
-// signal or a forced kill during any stage force-exits (outer awaitShutdownExit);
-// that never leaves eternal leases: session-scoped advisory locks die with
-// the process and every recovery lease's authority is TTL-bounded, so
-// takeover happens via TTL expiry (owner decisions I42–I45, I67, I70: drain
-// state is bounded, unknown-outcome work is never replayed, recovery inside
-// the 60s node-loss window).
+// Advertise unready before closing listeners so load balancers can drain
+// traffic. Bound each shutdown stage separately so a stuck HTTP request
+// cannot exhaust the escrow release budget. Release escrow last, after
+// in-flight requests finish or time out.
 
 import (
 	"context"

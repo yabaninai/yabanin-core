@@ -184,12 +184,8 @@ func TestCompletions_NonStreamUpstreamTimeout(t *testing.T) {
 	}
 }
 
-// --- w17-06: usage seam honesty on the legacy /v1/completions JSON path ---
-//
-// completionsUsage must consume the shared provider parser so transparent
-// prompt-cache fields (prompt_tokens_details.cached_tokens, legacy
-// prompt_cache_hit_tokens) reach billing instead of being dropped at this
-// seam (N03-P06-T04 follow-up).
+// A provider's prompt cache read must reach billing even on legacy
+// completions.
 
 func TestCompletionsUsage_CachedTokensFlowThrough(t *testing.T) {
 	const body = `{"id":"cmpl","object":"text_completion","choices":[{"text":"hi","index":0,"finish_reason":"stop"}],` +
@@ -282,10 +278,6 @@ func TestCompletionsUsage_TotalFallbackAndEstimate(t *testing.T) {
 	})
 }
 
-// TestCompletions_JSON_CachedTokensHitHeader pins the end-to-end seam: an
-// upstream usage block with prompt_tokens_details.cached_tokens must surface
-// as a real prompt-cache hit on the JSON response (before the w17-06 fix the
-// cached tokens were silently dropped here and the header said "miss").
 func TestCompletions_JSON_CachedTokensHitHeader(t *testing.T) {
 	const upstreamBody = `{"id":"cmpl","choices":[{"text":"hi"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":7}}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -316,12 +308,7 @@ func TestCompletions_JSON_CachedTokensHitHeader(t *testing.T) {
 	}
 }
 
-// --- N03-P06-T05: negative billing on the legacy completions seam -------------
-//
-// A client-supplied prompt-cache hint is not usage. Whatever hint shape the
-// client sends, the header, the event cache-read tokens and the bill on this
-// seam follow one source only: the usage the provider returned for THIS
-// request.
+// Client hints alone do not prove a provider cache hit.
 
 func TestCompletions_JSON_ClientHint_BillFollowsProviderCacheOnly(t *testing.T) {
 	checkCompletionCacheBilling(t, false)

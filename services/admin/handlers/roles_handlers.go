@@ -11,7 +11,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// ENT-02: RBAC — org membership (role) management.
+// RBAC — org membership (role) management.
 //
 // members.manage (org-admin, and root) may grant a role that is not higher
 // than their own. A non-root caller cannot change their own role, and is_root

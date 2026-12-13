@@ -39,8 +39,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---- fake SAML IdP ----------------------------------------------------------
-
 // Shared 2048-bit test identities. RSA keygen is the dominant SAML test cost
 // (hundreds of ms to seconds each under -race + coverage), and the full
 // handlers suite runs close to the default 10-minute go-test timeout — so
@@ -346,8 +344,6 @@ var samlResponseRe = regexp.MustCompile(`name="SAMLResponse" value="([^"]+)"`)
 // SP metadata advertised to the IdP).
 var samlFormActionRe = regexp.MustCompile(`action="([^"]+)"`)
 
-// ---- harness ----------------------------------------------------------------
-
 // newSAMLTestHandlers wires handlers + mock store + SP bound to the fake IdP.
 func newSAMLTestHandlers(t *testing.T, p *fakeSAMLIdP) (*testAdminHandlers, *adminauth.SAMLSP) {
 	t.Helper()
@@ -453,8 +449,6 @@ func happySAMLFlow(t *testing.T, h *testAdminHandlers, p *fakeSAMLIdP) (*httptes
 	resp := p.idpRespond(t, redirect)
 	return runACS(t, h, resp, flowCookie), resp
 }
-
-// ---- tests ------------------------------------------------------------------
 
 func TestSAML_FullFlow_IssuesSessionAndAudit(t *testing.T) {
 	p := newFakeSAMLIdP(t)
@@ -632,7 +626,7 @@ func TestSAML_BadSignature_Rejected(t *testing.T) {
 	}
 }
 
-// The explicit two-certificate transition configuration (N04-P02): during a
+// The explicit two-certificate transition configuration: during a
 // rollover the IdP metadata publishes BOTH signing certificates, and every
 // certificate in that published set is trusted for the length of the window —
 // the outgoing one, the incoming one, nothing else:

@@ -1,6 +1,6 @@
 package trcli
 
-// Support-bundle scrub-by-profile (packet N13-P05-T03): the operator selects
+// Support-bundle scrub-by-profile: the operator selects
 // how aggressively credentials, PII and customer content are scrubbed from
 // the diagnostics log entries.
 //

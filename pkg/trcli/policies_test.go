@@ -241,8 +241,6 @@ func (s *fakePolicyStore) UpdatePolicyCAS(ctx context.Context, orgID, policyID s
 	return p, appended, nil
 }
 
-// --- fixtures -----------------------------------------------------------------
-
 // declPIIPolicy is the policy document only (no reconcile block). Fixtures
 // carry no surrounding whitespace: the stored YAML is the trimmed first
 // document (byte-exact idempotency compares against exactly this).
@@ -300,8 +298,6 @@ func runReconcile(t *testing.T, store *fakePolicyStore, opts policiesReconcileOp
 	}
 	return sb.String()
 }
-
-// --- core lifecycle -----------------------------------------------------------
 
 func TestPoliciesReconcile_CreateThenIdempotent(t *testing.T) {
 	dir := t.TempDir()
@@ -466,8 +462,6 @@ func TestPoliciesReconcile_StaleReconcileNoDrift(t *testing.T) {
 	}
 }
 
-// --- enabled / attachments convergence -----------------------------------------
-
 func TestPoliciesReconcile_EnabledAndAttachments(t *testing.T) {
 	dir := t.TempDir()
 	decl := `apiVersion: ypp/v1
@@ -533,8 +527,6 @@ attachments:
 	}
 }
 
-// --- prune ---------------------------------------------------------------------
-
 func TestPoliciesReconcile_Prune(t *testing.T) {
 	dir := t.TempDir()
 	writeDecl(t, dir, "acme", "pii-guard.yaml", declPIIGuard)
@@ -568,8 +560,6 @@ func TestPoliciesReconcile_Prune(t *testing.T) {
 		t.Fatalf("prune of a converged org failed: %v", err)
 	}
 }
-
-// --- validation ----------------------------------------------------------------
 
 func TestPoliciesReconcile_YAMLValidation(t *testing.T) {
 	t.Run("broken yaml fails with file and line", func(t *testing.T) {
@@ -644,8 +634,6 @@ func TestPoliciesReconcile_YAMLValidation(t *testing.T) {
 	})
 }
 
-// --- org resolution ------------------------------------------------------------
-
 func TestPoliciesReconcile_OrgResolution(t *testing.T) {
 	dir := t.TempDir()
 	writeDecl(t, dir, "acme", "pii-guard.yaml", declPIIGuard)
@@ -674,8 +662,6 @@ func TestPoliciesReconcile_OrgResolution(t *testing.T) {
 		t.Fatalf("--org scope wrong:\n%s", out)
 	}
 }
-
-// --- pack ----------------------------------------------------------------------
 
 // TestPoliciesReconcile_PackShipsOff: the _pack namespace is ignored unless
 // --include-pack is set; with it, pack policies reconcile into every org in
@@ -736,8 +722,6 @@ func TestPoliciesReconcile_ShippedPackParsesAndIsDisabled(t *testing.T) {
 	}
 }
 
-// --- misc ----------------------------------------------------------------------
-
 func TestPoliciesReconcile_ResolveGitSHA(t *testing.T) {
 	sha, err := resolveGitSHA(context.Background(), ".")
 	if err != nil || sha == "" {
@@ -772,8 +756,6 @@ func TestPoliciesCmd_Wired(t *testing.T) {
 		}
 	}
 }
-
-// --- N16-P01-T02: validate (CI gate) / diff / rollback / mixed-state apply -----
 
 func TestPoliciesValidate_StrictGate(t *testing.T) {
 	dir := t.TempDir()

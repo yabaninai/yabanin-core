@@ -1,15 +1,5 @@
-// Signed enrollment (E03-P01 card W02-C01, batch A): the registry's entry
-// seam. An enrollment document is signed under the SAME Ed25519 license
-// PKI that issues entitlements (precedent Issue/VerifyPaidModuleEntitlement,
-// pkg/license/module_entitlement.go:134/:226): the vendor key binds one
-// deployment contour identity (identity-model.md) to one org, the document
-// carries a nonce, and replay is refused.
-//
-// Determinism law: every clock value is an injected parameter; the package
-// reads no wall clock, no randomness and no environment. Fail-closed
-// defaults: signature check precedes payload trust, an empty org on either
-// side is refused, a cross-org presentation is refused, a stale or replayed
-// document is refused, and an unknown deployment never enters the registry.
+// Enrollment binds an installation to a deployment and organization. Verify
+// the signature and freshness before consuming the nonce.
 package fleet
 
 import (
@@ -228,12 +218,8 @@ type Installation struct {
 	RevocationReason string
 }
 
-// Registry is the in-memory fleet registry core: verified enrollments,
-// their nonce journal and revocation bookkeeping. Persistence (migration
-// 0024_fleet_registry + RLS) is W03-C03 (batch B); the zero Registry
-// lazily initializes to an EMPTY registry, which fails closed — nothing is
-// enrolled, so every secret-issuance question is refused until a verified
-// enrollment says otherwise.
+// Registry tracks verified enrollments, used nonces and revocations in memory.
+// The zero value is empty and denies secret issuance.
 type Registry struct {
 	mu            sync.Mutex
 	installations map[string]*Installation

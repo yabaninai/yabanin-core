@@ -1,12 +1,4 @@
-// MC-4 (MCP-CREDENTIALS-PLAN-2026-10-05): pure helpers for the MCP
-// credentials page. Side-effect free so the contract logic (masking, the
-// status→tone map, the headers/oauth payload assembly, row assembly) is
-// unit-testable without a DOM — the page renders, these decide.
-//
-// Secret hygiene lives here too: payload builders take plain values and
-// return ONE serialized object for the request body; nothing is cached and
-// no builder ever round-trips a value back into UI state (the dialogs clear
-// their drafts on close — see McpCredentialsPage).
+// Serialize secrets directly into the request body without caching or restoring them to UI state.
 
 import type { McpGrant, McpServer, McpServerCredential, McpUserCredStatus } from '../../api/mcpCredentials'
 
@@ -95,7 +87,7 @@ export type OauthPayload =
   | { ok: false; problem: 'clientId' | 'clientSecret' | 'authUrl' | 'tokenUrl' }
 
 /**
- * Builds the server-level oauth client configuration the MC-3 flows read
+ * Builds the server-level oauth client configuration the authorization flows read
  * (client_id, client_secret, auth_url, token_url, scopes — see the gateway's
  * oauthServerConfig). The client secret lands in the body once.
  */

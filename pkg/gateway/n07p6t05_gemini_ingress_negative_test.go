@@ -1,17 +1,5 @@
 package cli
 
-// N07-P06-T05 — negative ingress pins for native Gemini client traffic on
-// the Vertex/Bedrock adapters (packet N07-P06 negative: "Vertex/Bedrock do
-// not auto-declare native Gemini ingress; a test fixture is not live-client
-// evidence"). Owner decisions I50 (native Gemini client ingress deferred)
-// and I51 (explicit refusal, no silent reinterpretation/downgrade): a
-// native generateContent body must never be reinterpreted as an OpenAI
-// request, and no Gemini-shaped route may exist.
-//
-// Level note: these are offline fixture pins (real handler stack, stub
-// upstream). Live-client evidence is recorded separately by T06/T07 — this
-// file never claims it.
-
 import (
 	"net/http"
 	"net/http/httptest"

@@ -347,7 +347,7 @@ func TestVertexTranslateRequest_Rejects(t *testing.T) {
 	}
 }
 
-// N07-P05-T02: vertex's deterministic media/part rejections are typed
+// vertex's deterministic media/part rejections are typed
 // UnsupportedFeatureError so the gateway answers an explicit 400
 // unsupported_feature instead of an opaque upstream_outcome_unknown 502.
 func TestVertexUnsupportedFeatureErrorsAreTyped(t *testing.T) {
@@ -383,7 +383,7 @@ func TestVertexUnsupportedFeatureErrorsAreTyped(t *testing.T) {
 }
 
 func TestVertexTranslateRequest_ParallelToolCallsFalseRejected(t *testing.T) {
-	// N07-P01-T03 negative criterion: parallel_tool_calls=false is a
+	// Negative criterion: parallel_tool_calls=false is a
 	// no-parallel contract Gemini cannot honor (no disable flag) — a
 	// silent drop would let the model fan out tool calls the client
 	// explicitly forbade. Reject loudly (I51).
@@ -687,7 +687,7 @@ func TestVertexTranslateResponse_OmitsUsageWhenAbsent(t *testing.T) {
 	}
 }
 
-// TestChatToVertexGenerate_ReasoningEffortRejected (N07-P01-T05) pins the
+// TestChatToVertexGenerate_ReasoningEffortRejected pins the
 // negative criterion: `reasoning_effort` is a modeled request field with no
 // mapped Gemini equivalent yet — reject loudly with the precise reason
 // (I51), never silently ignore the requested reasoning level.

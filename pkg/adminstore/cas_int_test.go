@@ -1,13 +1,7 @@
 package adminstore
 
-// AF-09: DB-level proof of the atomic precondition (CAS) contract for the
-// audited rollback families. The expectation is part of the same SQL
-// statement as the write, so a concurrent mutation between "check" and
-// "write" is impossible by construction; here the statement semantics are
-// verified against real PostgreSQL (disposable container, repo convention),
-// including the 10→20→100 rollback race from audit finding F07: the stale
-// rollback must lose with ErrPreconditionFailed while the newer value
-// survives.
+// Compare the expected value in the same SQL statement as the mutation to close
+// the read-to-write race.
 
 import (
 	"context"
@@ -268,8 +262,6 @@ func TestStore_CAS_Whitelist_Integration(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, deleted)
 }
-
-// --- shared seeds -----------------------------------------------------------
 
 func casTestEnv(t *testing.T) (*Store, string, *pgxpool.Pool) {
 	t.Helper()

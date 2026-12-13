@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// N03-P06-T04 — prompt-cache usage parsing and hint honesty.
+// prompt-cache usage parsing and hint honesty.
 //
 // The gateway's transparency surface (X-Yabanin-Prompt-Cache) and billing are
 // only honest when every adapter parses back exactly the cache-read usage its
@@ -189,7 +189,7 @@ func TestOpenAIParseUsage_UnmarshalSafety(t *testing.T) {
 	assert.Zero(t, u.CacheReadTokens)
 }
 
-// TestOpenAIParseUsage_MalformedCacheFields_NoFabricatedCredit (N03-P06-T05)
+// TestOpenAIParseUsage_MalformedCacheFields_NoFabricatedCredit
 // pins the defensive half of the savings promise: a provider replying with a
 // wrong JSON type in a cache field must yield zero cache-read tokens — no
 // panic, no fabricated credit, and the known token fields still parse.

@@ -8,7 +8,7 @@ import (
 	evaluator "github.com/reireirei/yabanin/pkg/rulesengine"
 )
 
-// AUX-19: POST /api/rules/preview — read-only candidate-rule evaluation for
+// POST /api/rules/preview — read-only candidate-rule evaluation for
 // the Rules screen. The console sends the draft rule plus optional sample
 // requests; the handler compiles a throwaway evaluator.Snapshot for the
 // candidate (per request, never cached — the production SnapshotCache is not

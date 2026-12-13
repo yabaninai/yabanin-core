@@ -2,51 +2,8 @@
 
 package handlers
 
-// CV-02 request-journey browser acceptance stand (MANDATORY quality command).
-//
-// Boots the REAL admin router (dbRBACRouter wiring) over the REAL
-// disposable migrated Postgres (testdb.Postgres), seeds two tenants, two
-// session-cookie users and five request rows whose journey facts span every
-// documented state (served-with-decision, pre-upstream termination with
-// NULL counters, legacy NULL counters, recorded zeros, and a foreign-tenant
-// marker row), serves the REAL built dashboard artifact (web/dashboard/dist)
-// at the SAME origin as the API, writes a fixture whose row values are the
-// raw request_logs columns read back by direct SQL (the independent store
-// oracle for the browser suite), and runs the REGISTERED npm command
-// (test:journey) as a subprocess, enforcing its results.
-//
-// MANDATORY semantics: this command NEVER skips.
-// The built dashboard is a hard prerequisite — a missing artifact fails the
-// run immediately and a stale/unverified one fails the product verifier
-// (scripts/quality/browser-build.sh, the same fingerprint contract the
-// browser gate trusts). The registered preflight is `make _quality-journey`
-// (build/verify dist, then run this command). The run also enforces the
-// FROZEN case registry: every required case ID below must appear exactly
-// once in the Playwright results with a passed verdict; a missing, skipped,
-// duplicate or unknown case FAILS acceptance — a green run with a dropped
-// case is not acceptance. Preview 2 UI acceptance is DESKTOP-ONLY: the two
-// archived 390px mobile cases are archived fixtures outside this gate, and
-// an archived case that records an executed verdict also fails the gate. The
-// run receipt (stand-summary.json) binds the verdict to the dist
-// fingerprint + content hash and the repo state.
-//
-// The AC-RACE case uses the stand barrier: while armed, requests under
-// /api/organizations/<orgA>/requests are parked mid-flight and forwarded
-// only on release, so a genuinely delayed old-tenant response arrives after
-// the browser has switched tenants through the real org switcher. The
-// /_cv02/barrier* control endpoints are stand test surface, not product API.
-//
-// MANDATORY command (repo root):
-//
-//	go test -tags integration -run TestCV02RequestJourneyBrowserAcceptance \
-//	  ./services/admin/handlers/ -count=1 -timeout 15m
-//
-// Artifacts land in <repo>/artifacts/cv02-journey/<run>/ (CV02_JOURNEY_OUT
-// overrides the artifacts root; the quality gate points it into its evidence
-// dir). CV02_DIST_DIR overrides the artifact location for isolated negative
-// controls; an override records its own fingerprint and hash without
-// claiming default-path freshness. Docker must be reachable for
-// testdb.Postgres.
+// The two tenants use distinct cookie sessions so a journey cannot inherit
+// access from the seeding user.
 
 import (
 	"bytes"
@@ -837,7 +794,7 @@ func TestCV02RequestJourneyBrowserAcceptance(t *testing.T) {
 
 	// userA: org-admin of A only. userAB: org-admin of both (tenant-switch
 	// control). Session cookies are minted against the router's real secret
-	// and revalidated through the store (TP-02), like production sessions.
+	// and revalidated through the store, like production sessions.
 	userA, err := store.CreateAdminUser(ctx,
 		fmt.Sprintf("cv02-a-only-%s@sweep.test", run), "cv02 a only",
 		"integration-hash-not-used-for-login", false)

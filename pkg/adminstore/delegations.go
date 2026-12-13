@@ -8,12 +8,12 @@ import (
 	"time"
 )
 
-// PrincipalDelegation is one link of the scoped principal delegation chain
-// (N04-P05 T03): a human principal (an org admin or the platform root)
-// delegates a bounded permission subset to an agent/CI subject inside exactly
-// one organization. The record IS the chain
-// provenance: grantor (type + id) → subject (type + id) + permission subset,
-// with a mandatory bounded expiry and an explicit revocation stamp.
+// PrincipalDelegation is one link of the scoped principal delegation chain: a
+// human principal (an org admin or the platform root) delegates a bounded
+// permission subset to an agent/CI subject inside exactly one organization. The
+// record IS the chain provenance: grantor (type + id) → subject (type + id) +
+// permission subset, with a mandatory bounded expiry and an explicit revocation
+// stamp.
 //
 // Invariants (all fail-closed):
 //   - Issuance never escalates: every delegated permission must be in the

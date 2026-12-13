@@ -152,13 +152,7 @@ groups:
           summary: "Shadow-mode daily budget exhausted"
           description: "Shadow calls were skipped because the daily budget cap was hit — tune YABANIN_SHADOW_DAILY_BUDGET_USD or lower YABANIN_SHADOW_SAMPLE_RATE"
 
-  # N13-P04-T02: drop / silent-failure / error alerts (inventory gap G-1 —
-  # previously NO alert watched any of these counters). All annotations
-  # carry counters and bounded labels only, never request content or
-  # secrets (owner decision I63). Threshold derivations are measurement/
-  # SLO-tied per N13-P04-T03 — see the per-alert comments and the
-  # measurement-basis sections in docs/runbooks/alerts.md; fleet-data
-  # refinements remaining are marked deferred-to-T06 there.
+  # Keep alert labels bounded and exclude request data.
   - name: yabanin-drops
     rules:
       # Credit-audit entries dropped because the bounded audit queue
@@ -252,34 +246,9 @@ groups:
           summary: "OTel log export dropping records"
           description: "OTLP request-log records are being dropped (export queue full or shutdown race) at {{ $value | humanize }}/s."
 
-  # N13-P04-T02 installed a loggerd stall alert; N13-P04-T03 tightened its
-  # `for` from 15m to 5m. AUDIT-P2-08 (analytical counterexample) showed both
-  # forms share a broken CONDITION: `gateway_loggerd_events_in_flight > 0`
-  # measures OCCUPANCY, not progress. The consumer loop increments the gauge
-  # per message and decrements after delivery (stream.go handleMessage), so a
-  # HEALTHY continuously-busy consumer — 20 RPS at <49 ms per event is ~98%
-  # busy — keeps the gauge above zero at every 15 s scrape: the occupancy
-  # form satisfies any `for` and pages healthy load (at 15m it only delayed
-  # the same false page; rule tests scripts/quality/test_alert_rules.py pin
-  # this counterexample against both the old and the new expression).
-  # The corrected signal is NO PROGRESS: successful deliveries have stopped
-  # (sum(rate(gateway_loggerd_events_consumed_total[5m])) == 0) while
-  # in-flight activity persists (max_over_time(gateway_loggerd_events_in_flight[5m]) > 0).
-  # - rate == 0 excludes every healthy mode: busy, burst, and idle drain all
-  #   show completions inside the trailing window whenever any event ran.
-  # - max_over_time > 0 excludes pure no-traffic idle (no work, no page) and
-  #   is robust to scrape-time sampling: a wedged handler pins the gauge
-  #   continuously; a DB outage re-raises it on every failed delivery attempt
-  #   (2 s outage pause between attempts, ≤5 m PEL reclaim pass —
-  #   stream.go defaultOutagePause / pelReclaimTimeout).
-  # The AND is false by construction whenever a completion falls inside the
-  # trailing window (a successful delivery both advances the counter and
-  # raises the gauge at the same moment), so the only way to stay true for
-  # 5 continuous minutes is ≥10 m with zero successful deliveries while
-  # delivery attempts keep occurring — a genuinely stalled consumer.
-  # Detection is ≈10 m from the last completion (5 m rate window until the
-  # rate decays to zero + 5 m `for`): tighter than the original 15 m
-  # occupancy alert, with the healthy-load false-positive class removed.
+  # A busy consumer can have work in flight at every scrape. Check for missing completions
+  # as well as in-flight activity to distinguish a stall from healthy load and idle periods.
+  # The rate window plus the pending period delays detection by about ten minutes.
   - name: yabanin-loggerd
     rules:
       - alert: LoggerdConsumerStalled
@@ -292,19 +261,8 @@ groups:
           summary: "Loggerd consumer delivery stalled (no successful consumption)"
           description: "gateway_loggerd_events_consumed_total has not advanced for 5m while gateway_loggerd_events_in_flight shows in-flight activity — deliveries are blocked (DB outage or wedged handler) beyond the 5-min contract recovery bound."
 
-  # N13-P04-T02: budget-reservation family (inventory gap G-2 — the rules
-  # documented in docs/runbooks/budget-reservations-alerts.md §2 are now
-  # installed; ADR-0001 §7). BudgetSettlementLagHighCritical is the
-  # documented escalation clone (§5.4: warning at 30 min lag, critical
-  # after it persists 30 min more). N13-P04-T03: for: durations are
-  # multiples of the 5-min reconcile cycle (pkg/budget/reconcile.go
-  # default interval) — 5m detects within the same cycle, 15m tolerates 3
-  # cycles, 30m/1h for slow-moving aggregates; SLO/gate anchors (D17 5ms
-  # admission p95, 0.001 bound-violation rate, §5.4 1800s settlement lag)
-  # are fixed and unchanged. Fleet-data thresholds (stranded-capacity
-  # 10M µUSD, expired-release 10/h) remain conservative defaults; their
-  # refinement is explicitly deferred to T06 (needs fleet distribution
-  # data, no measurement tonight — see the runbook).
+  # Durations follow the five-minute reconciliation cycle. Settlement lag escalates after
+  # another 30 minutes above the warning threshold. See docs/runbooks/budget-reservations-alerts.md.
   - name: yabanin-budget
     rules:
       - alert: BudgetSettlementLagHigh
@@ -337,7 +295,7 @@ groups:
           summary: "Reserved-money invariant divergence ({{ $labels.scope_kind }})"
           description: "reserved_µ(S) ≠ Σ remainders of non-released allowances; {{ $value }} µUSD unexplained."
 
-      # N13-P04-T03: for: 15m = 3 reconcile cycles. The §7.1.4 reading
+      # For: 15m = 3 reconcile cycles. The §7.1.4 reading
       # "sustained beyond any normal settle latency" is PG-bound (settle
       # batch runs inside the worker pass) — not measurable tonight
       # without live PG; measurement deferred to T06. The value keeps the
@@ -394,7 +352,7 @@ groups:
           summary: "Bound-violation rate above 0.1% of reserved requests (D17 gate)"
           description: "Actual spend exceeded the reserved bound in more than 0.1% of reserved requests over 7d — blocks the D17 shadow-exit report while firing."
 
-      # N13-P04-T03: measured floor vs gate. Enforce-path Plan overhead
+      # Measured floor vs gate. Enforce-path Plan overhead
       # p95 = 3.75µs (n=20000, bundled.json pricing, warm caches —
       # admission_overhead_measure_test.go); the 5ms D17 gate
       # (ADR-0001 §7.3, contract-fixed) holds ~1300x headroom on the

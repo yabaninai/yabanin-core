@@ -1,11 +1,5 @@
 package cli
 
-// N06-P07-T03 acceptance: EVERY supported inference endpoint participates in
-// request admission (the §5 gate is not optional anywhere), and the batch
-// executor cannot bypass it — each line rides the gateway's own chat
-// pipeline with the batch id as its task tag, so a malformed tag fails the
-// line exactly like an interactive request.
-
 import (
 	"bytes"
 	"context"
@@ -43,14 +37,13 @@ func newAdmissionMatrixGateway(t *testing.T) (*gateway, *atomic.Int64, *atomic.I
 	gw := &gateway{
 		cfg: config.Gateway{AuthMode: "strict", APIKey: "test-key"},
 		log: slog.Default(),
-		// Preview2: durable terminal facts require a tenant; resolve the
-		// bearer key to a test org exactly like production org-key auth
-		// (the matrix rides the real routes).
+		// Durable terminal facts require a tenant; resolve the bearer key to a test
+		// org exactly like production org-key auth (the matrix rides the real
+		// routes).
 		auth: NewAuthMiddleware(config.Gateway{AuthMode: "strict", APIKey: "test-key"}, newTestResolver("matrix-org", nil)),
 		res:  stubModelResolver{"m": {ModelName: "fim", Provider: "openai", UpstreamURL: server.URL, Enabled: true}},
 		pool: upstream.NewPool(upstream.Options{}),
-		// Preview2 durable accounting: fake store so the fail-closed
-		// confirmed start admits.
+		// Fake store so the fail-closed confirmed start admits.
 		invocations: &fakeInvocationStore{},
 	}
 	gw.eventNote = func(*eventpub.Event) { events.Add(1) }

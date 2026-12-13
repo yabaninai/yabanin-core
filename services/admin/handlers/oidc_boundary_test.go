@@ -1,6 +1,6 @@
 package handlers
 
-// N04-P01-T07 boundary regressions at the handler edge (T06 covered the
+// Boundary regressions at the handler edge (T06 covered the
 // lifecycle and the deny-wins matrix; these pin the EDGE inputs):
 //
 //   - group-claim boundaries: an id_token whose groups claim is PRESENT but
@@ -87,8 +87,6 @@ func TestSSOBoundary_EmptyGroupsFreshLoginGrantsNothing(t *testing.T) {
 	assert.Empty(t, f.ssoAuditEntries(t, "sso_role_grant"))
 	assert.Empty(t, f.ssoAuditEntries(t, "sso_role_revoke"))
 }
-
-// ---- logout edges -------------------------------------------------------------
 
 func logoutRecorder(t *testing.T, h *testAdminHandlers, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()

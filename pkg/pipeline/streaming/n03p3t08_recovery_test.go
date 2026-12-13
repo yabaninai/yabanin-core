@@ -1,33 +1,6 @@
 package streaming
 
-// N03-P03-T08 interruption/retry/resume recovery corpus (packet card:
-// «Проверить interruption/retry/resume и восстановление результатов без
-// дубликатов и потерь»). T06 proved the joint adversarial stream and T07 the
-// boundaries of a HEALTHY stream; this corpus adds the broken ones:
-//
-//   - axis A: the feed is interrupted while a forbidden span head is held
-//     (the hold-back has the only copy of the span bytes) — the interrupted
-//     pass must not have disclosed the span, and resuming the SAME processor
-//     must complete the suppression with zero losses;
-//   - axis B: the retry — a fresh prefix→carry stack over a replayed stream —
-//     must be byte-identical to the uninterrupted control (no duplicated
-//     replacements, no resurrected content), and a replayed ALREADY-MUTATED
-//     text must never be mutated twice;
-//   - axis C: the interruption lands on line-ending-heavy content (the H5
-//     CRLF lineage) — the buffer rebuild across the interruption boundary
-//     keeps suppression byte-parity;
-//   - axis D: a cancel during the prefix hold fails closed (the held buffer
-//     is dropped, never released), and a FRESH gate re-decides the replayed
-//     prefix from scratch — a concurrent retry cannot inherit or bypass the
-//     decision (the packet negative: no promise about future tokens).
-//
-// Real vs mock (packet exit criterion): the REAL production primitives
-// (PrefixGate, ChunkProcessor, FrameProcessor, FinalAggregate, FinalCheck,
-// EngineRunner over compiled policies) and the REAL policy execution path;
-// the MOCK parts are the fixture mutator/detector steps (advMultiMaskRunner,
-// advDenyRunner) and the fixture SSE frame renderer (advChunkFrame) standing
-// in for the gateway HTTP plumbing. The gateway relay seam is covered by
-// pkg/gateway/n03p3t08_recovery_test.go.
+// A resumed stream must not repeat bytes already released to the caller.
 
 import (
 	"bytes"
@@ -81,7 +54,6 @@ func TestN03P3T08_InterruptedMidSpan_ResumeAndRetryParity(t *testing.T) {
 		want := refReplace(full, repl)
 		spanSelfCheck(t, "t08-resume", head, pre+post, pairs, want)
 
-		// --- pass 1: interrupted mid-span-head ---------------------------
 		g := NewPrefixGate(PrefixConfig{Runner: runner})
 		g.Ingest(head)
 		out := g.Flush(context.Background())

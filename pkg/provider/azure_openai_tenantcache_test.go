@@ -1,30 +1,7 @@
 package provider
 
-// N08-P01-T03 — tenant-keyed Entra token cache VERIFICATION record (in
-// tests). The cache itself predates this card (T01/T02, singleflight +
-// per-credential cooldowns); this file pins the tenant-keying contract the
-// packet negative criterion demands ("Ошибка Entra не раскрывает secret и не
-// использует токен чужой org"):
-//
-//   - cache-key injectivity: the "tenant|client" key is injective over the
-//     credential space admitted by ParseAzureEntraCredentials ('|' rejected
-//     in tenant_id/client_id), so two identities can never alias one slot;
-//   - concurrent multi-credential isolation: one shared adapter, many
-//     credentials (different tenants AND same tenant/different clients),
-//     every caller gets exactly its own token, exactly one exchange each;
-//   - per-key cooldown isolation: a 429 penalty for one credential never
-//     throttles another;
-//   - prune safety: an exchange for one credential never evicts another
-//     org's fresh token, only fully expired entries;
-//   - cross-tenant failure honesty: a failed exchange for org A surfaces no
-//     token (its own or org B's) and no secret material;
-//   - secret rotation semantics: same tenant+client keeps its cache slot;
-//     the rotated secret appears on the wire only at the NEXT exchange —
-//     never another identity's token.
-//
-// Honest limits: httptest stubs prove the adapter mechanics, not Microsoft
-// attestation; the env-gated live smoke lives in
-// azure_openai_contract_test.go (provider_test).
+// A failed Entra lookup must neither expose credentials nor reuse another
+// tenant's token.
 
 import (
 	"context"
@@ -384,7 +361,7 @@ func TestAzureOpenAI_CachePrune_KeepsFreshForeignTokens_Bounded(t *testing.T) {
 
 // TestAzureOpenAI_CrossTenantError_NeverCarriesOtherOrgToken: org A's failed
 // exchange must surface neither A's secret nor org B's (still cached) token
-// value — the packet negative criterion on the error path across tenants.
+// value — the negative case on the error path across tenants.
 func TestAzureOpenAI_CrossTenantError_NeverCarriesOtherOrgToken(t *testing.T) {
 	t.Parallel()
 	bCreds := AzureEntraCredentials{TenantID: "tenant-b", ClientID: "client-b"}

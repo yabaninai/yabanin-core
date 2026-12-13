@@ -94,27 +94,9 @@ function toLocalInput(iso: string): string {
 // body is NOT stored and is stated as such, never invented. Privacy mode hides
 // the raw snapshot and the error text.
 
-// CV-02: the one-request journey renders from the pure view model
-// (../lib/requestJourney.ts) so every displayed fact reconciles with a
-// stored request_logs column. Stages: request → routing decision → upstream
-// serving → response outcome. Absence stays explicit at each stage:
-//   - legacy rows without routing_decision state that (never a blank skip);
-//   - a pre-upstream termination (budget 429 projection: model_used='')
-//     renders "no upstream attempt" and NO attempt/retry/TTFT facts;
-//   - null counters (legacy rows) render "not recorded", never 0/1;
-//   - the per-attempt note states why no attempt list exists (field-matrix
-//     G2: producers record summary counters only). Config is never shown
-//     here — only what this row actually recorded.
+// Render recorded facts only. Missing values must remain distinguishable from zero.
 
-// CORE-TRACE-04: when the parsed decision carries the matched routing
-// rule's identity ref, a mono chip appends the short rule id + content
-// version; the tooltip holds the full id. Two same-name rules stay
-// distinguishable in request history, and rows logged before that rule's
-// edit keep showing the ORIGINAL version (the ref was frozen into the
-// stored payload at match time). Absent ref → no chip (never a fabricated
-// identity). The compact decision text itself (⚠ reroute marker, class
-// @confidence/threshold) comes from the view model's decisionText —
-// technical tokens only, language-neutral on purpose.
+// Show the matched rule's ID and version only when recorded in the decision.
 function ruleChip(d: StoredDecision): React.ReactNode {
   const ruleID = typeof d.rule?.id === 'string' ? d.rule.id : ''
   if (!ruleID) return null
@@ -197,9 +179,6 @@ function journeyResponseNode(
   )
 }
 
-// CV-02: routeTimelineNode now renders the full recorded journey from the
-// pure view model — kept under its original name and signature so the
-// change stays inside this helper (the page component body is untouched).
 function routeTimelineNode(
   t: (k: string, opts?: Record<string, unknown>) => string,
   d: RequestDetail,

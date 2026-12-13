@@ -70,8 +70,7 @@ func TestNegotiationMatrixWire(t *testing.T) {
 	}
 }
 
-// TestUnknownVersionRejectedWithoutSilentDowngrade is the card's negative
-// cell, pinned at BOTH protocol-version decision points:
+// Check unknown versions at both protocol negotiation points.
 //
 //  1. initialize with an unknown version: the response names the server's
 //     latest (a matrix member) — it never echoes the unknown value and

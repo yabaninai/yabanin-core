@@ -1,13 +1,7 @@
 package handlers
 
-// FIX-08 (OBS-01): the one-time payload-grant refusal/replay contract on the
-// export endpoint. Phase order must be prechecks → atomic consume →
-// disclosure: every read-only precheck (export-capability assertion, the
-// pre-flight row count and its 413 cap) runs BEFORE the grant consume, so a
-// pre-stream failure (500/413/503) denies with the token still redeemable and
-// is journalled; the consume stays the last step before the 200 commit, and
-// any failure after disclosure starts (X-Export-Error trailers) leaves the
-// token consumed — never refunded, never re-served.
+// Check preconditions before consuming the grant and consume it atomically
+// before disclosing content.
 
 import (
 	"context"
@@ -208,7 +202,7 @@ func fix08AuditDeniedOutcome(store *mockStore, outcome string) *adminstore.Audit
 // Failing-before (OBS-01 repro, ported from REPRO-3): a store-side pre-flight
 // failure used to be answered 500 AFTER the grant consume had already
 // committed — the caller paid the one-time token and received nothing. After
-// the FIX-08 reorder the pre-flight count runs before the consume, so the 500
+// the reorder the pre-flight count runs before the consume, so the 500
 // leaves the grant redeemable and is journalled as a denial.
 func TestAuditExportStoreFailureDoesNotBurnGrant(t *testing.T) {
 	base := newMockStore()

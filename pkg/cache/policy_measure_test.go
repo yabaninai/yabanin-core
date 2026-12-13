@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Mixed-org measurement harness for AF-11 (docs/plans/AUDIT_FIX_PLAN_2026-10-02.md#af-11).
+// Measure policy lookups across organizations.
 //
 // One PolicyCache serves three traffic classes, matching the production
 // topology (a single shared policy cache instance):
@@ -38,7 +38,7 @@ import (
 //		-bench BenchmarkPolicyCacheMixedOrgLoad -benchtime 1x
 //
 // The identical harness ran against the pre-fix and post-fix code; results
-// are compared in the AF-11 work record. In-process loader mocks cannot
+// are compared in the work record. In-process loader mocks cannot
 // reproduce a real DB pool wait; that limitation is stated in the work
 // record. The benchmark is not part of any automated gate: a fixed 4s window
 // per invocation exceeds the default benchmark target, so the framework stops

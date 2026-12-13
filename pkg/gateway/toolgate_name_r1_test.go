@@ -10,17 +10,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolexec"
 )
 
-// SSE-NAME-01 (packet case 4): successive name-bearing fragments may not
-// retain a weaker first allowed name for the argument guard while the
-// consumer executes a later name. The frozen reproducer below drives a
-// first allowed name with NO argument rules (org-name01's shim_tool) and
-// a later allowed EXECUTABLE name whose rules would deny the accumulated
-// arguments (web_fetch). On the unfixed surface the release guard
-// evaluates the arguments under the first name while the counting
-// consumer — modeling the OpenAI client's last-name-wins reassembly —
-// really fetches the forbidden URL. The fix rejects conflicting
-// declarations fail-closed and sticky; both deny directions and the
-// idempotent rename stay live.
+// A later name fragment must not let the client execute a different tool
+// from the one whose arguments were checked.
 
 // nameConsume uses the consumer's last-name-wins assembly contract.
 func nameConsume(t *testing.T, stream string, exec *toolexec.Executor) []declCall {
@@ -73,9 +64,9 @@ func nameFrameN(t *testing.T, calls []any, finish string) string {
 	return string(b)
 }
 
-// SSE-NAME-01a: the frozen reproducer. A first allowed name without
-// argument rules must not permit the consumer's later executable name:
-// on the unfixed surface the counting consumer fetches the forbidden URL.
+// The frozen reproducer. A first allowed name without argument rules must
+// not permit the consumer's later executable name: on the unfixed surface
+// the counting consumer fetches the forbidden URL.
 func TestSSEName_ConflictingNameRefused(t *testing.T) {
 	sink, srv := declSinkServer(t)
 	exec := toolexec.NewExecutor(toolexec.NewDefaultConfig(), nil, nil)
@@ -181,9 +172,9 @@ func assertNameSiblingCalls(t *testing.T, calls []declCall) {
 	}
 }
 
-// SSE-NAME-01e: the refusal is scoped per identity — a valid allowed
-// sibling call in the same choice survives the conflicting sibling and
-// still dispatches, and the tool loop's finish_reason stays tool_calls.
+// The refusal is scoped per identity — a valid allowed sibling call in the
+// same choice survives the conflicting sibling and still dispatches, and the
+// tool loop's finish_reason stays tool_calls.
 func TestSSEName_SiblingSurvivesScopedRefusal(t *testing.T) {
 	sink, srv := declSinkServer(t)
 	exec := toolexec.NewExecutor(toolexec.NewDefaultConfig(), nil, nil)

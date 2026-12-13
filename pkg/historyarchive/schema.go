@@ -48,7 +48,7 @@ import (
 // PostgreSQL tier; rows older than the boundary become ELIGIBLE for transfer
 // to the S3/Iceberg archive. Crossing the boundary must never delete
 // anything by itself — deletion happens only after a confirmed catalog
-// commit (N10-P02-T06), and the archive itself is retained indefinitely by
+// commit, and the archive itself is retained indefinitely by
 // default (I29).
 const HotRetentionDays = 90
 
@@ -56,7 +56,7 @@ const HotRetentionDays = 90
 // media enters the archive as metadata and links, never as bytes, base64 or
 // data URLs. The schema enforces this structurally — the history schema has
 // no media-byte columns — and SchemaContract tests keep it that way.
-// Enterprise media-byte storage is a separate opt-in backend (N10-P06) and
+// Enterprise media-byte storage is a separate opt-in backend and
 // must not reintroduce byte columns into the hot request_logs schema.
 const MediaPolicyMetadataOnly = "metadata-only"
 
@@ -230,7 +230,7 @@ func cumulativeRequestLogsColumns() []HistoryColumn {
 // additive migration; Columns is the frozen manifest of that generation and
 // Digest its schema fingerprint. The digest is the fingerprint a cold-batch
 // writer records per batch and a reader resolves through
-// GenerationForDigest (the N10-P02-T05 schema-evolution hook). Core ships
+// GenerationForDigest (the schema-evolution hook). Core ships
 // no live batch writer/reader today (the only production import is the
 // policy read model pkg/adminstore/history_tier.go); the registry resolves
 // manifest generations for historical artifacts at contract scope, and the
@@ -337,7 +337,7 @@ func HotCutoff(now time.Time) time.Time {
 // TierEligible reports whether a history row's created_at has crossed the
 // 90-day tier boundary. Eligibility is the ONLY thing the threshold decides;
 // transfer-and-delete orchestration lives behind the catalog commit
-// protocol (N10-P02-T06), never here.
+// protocol, never here.
 func TierEligible(createdAt, now time.Time) bool {
 	return createdAt.Before(HotCutoff(now))
 }
@@ -345,7 +345,7 @@ func TierEligible(createdAt, now time.Time) bool {
 // Digest returns a deterministic fingerprint over a column manifest (sha256,
 // hex). The transfer writer records it per archive batch so a reader can
 // detect which schema generation a cold batch was written with (resolved
-// through GenerationForDigest — the N10-P02-T05 schema evolution hook).
+// through GenerationForDigest — the schema evolution hook).
 // Pass HistoryColumns for the live digest.
 func Digest(cols []HistoryColumn) string {
 	h := sha256.New()

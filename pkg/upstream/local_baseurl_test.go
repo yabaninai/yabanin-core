@@ -1,22 +1,6 @@
 package upstream
 
-// N08-P04-T04 «Локальные модели: Проверить custom base URL»: the custom
-// base URL of a local/self-hosted model row is the egress boundary the
-// operator configures once and the gateway dials on every request. These
-// tests pin BOTH halves of that boundary:
-//
-//   - positive: clean http(s) origins (loopback, link-local, RFC1918, IPv6
-//     loopback) construct through the guarded pool and keep their exact
-//     origin; an empty override falls back to the operator default;
-//   - negative: every malformed, non-http(s) or credential-bearing form is
-//     refused at the pool boundary with a precise reason (never mislabeled
-//     as "unknown provider"), the secret is never echoed back, and no
-//     upstream is dialed for a refused URL.
-//
-// Redirect policy for these pooled clients is pinned separately by
-// TestPool_DefaultAllowlistBlocksRedirectToOtherHost and the rebind-guard
-// redirect tests (same package); dial-time pinning by
-// TestLocalEndpoint_AllowlistedPrivateEndpointDials.
+// A self-hosted model URL controls where requests leave the gateway.
 
 import (
 	"net/http"

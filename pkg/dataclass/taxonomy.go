@@ -42,7 +42,7 @@ type Label struct {
 	Synonyms map[string][]string `json:"synonyms,omitempty"`
 }
 
-// Taxonomy is the org-scoped label taxonomy (E04-P01-W02-C01). Version is
+// Taxonomy is the org-scoped label taxonomy. Version is
 // store-managed: the in-memory model validates structure only.
 type Taxonomy struct {
 	OrgID   string  `json:"org_id"`

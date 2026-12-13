@@ -1,28 +1,5 @@
 package cli
 
-// N03-P06-T07 — regression corpus, boundary values ("provider prompt cache
-// and usage: regressions at the boundaries"). T06 pinned the happy paths
-// end-to-end (both contracts, hits and misses, JSON and SSE); this corpus
-// pins the EDGES of the same guarantees:
-//
-//   Aspect A — savings/billing follow real usage at the boundaries:
-//     fully-cached prompt, write-premium-only traffic (honest negative
-//     savings), malformed cached>prompt, hostile negative/overflow token
-//     fields, zero-usage blocks, and partial usage billed on a broken SSE
-//     stream.
-//   Aspect B — provider contract differences at the boundaries: the legacy
-//     DeepSeek prompt_cache_hit_tokens fallback billing at the wire level
-//     (and no double-count when both fields are present), and unpriced
-//     models where a real provider hit must stay honest without a fake
-//     discount number.
-//   Aspect C — unsupported-hint negative boundaries: hinted SSE traffic to
-//     a non-caching provider, client hints dropped by translation while the
-//     provider's own implicit cache still hits, and malformed hint shapes
-//     crossing the native passthrough without breaking the request.
-//
-// D1 covers malformed negative provider counters. Both native Messages
-// and Chat must withhold the invalid charge after the paid dispatch.
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -34,8 +11,6 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/provider"
 )
-
-// --- aspect A: savings/billing boundaries ------------------------------------
 
 // TestN03P6T07_FullyCached_BillsExactlyAndShows: 100% of the prompt served
 // from cache (cached_tokens == prompt_tokens) — the non-cache input term is
@@ -300,8 +275,6 @@ func TestN03P6T07_SSEDrainFailure_PartialUsageBillsExactly(t *testing.T) {
 	n03p6t06AssertBilled(t, "sse-drain-failure", ev, billed, full, disc)
 }
 
-// --- aspect B: provider contract differences ---------------------------------
-
 // TestN03P6T07_LegacyDeepSeekCacheFields_WireBilling: the DeepSeek legacy
 // prompt_cache_hit_tokens field bills at the wire level even when the
 // modern details object is absent (fallback), and when BOTH fields are
@@ -405,8 +378,6 @@ func TestN03P6T07_UnpricedModel_RealHit_NoFabricatedDiscount(t *testing.T) {
 		"unknown price → true zero bill; no discount number may be fabricated")
 	assert.Equal(t, int64(300), ev.CacheReadTokens, "the real usage still lands verbatim for analytics")
 }
-
-// --- aspect C: unsupported-hint negative boundaries --------------------------
 
 // TestN03P6T07_HintedSSE_NonCachingProvider_NoBreakNoDiscount: a hinted
 // streaming request to a non-caching provider (same-contract openai). The
@@ -525,8 +496,6 @@ func TestN03P6T07_MalformedHintShapes_NativePassthrough_NoBreak(t *testing.T) {
 	disc := n03p6t06AnthropicDiscount(150, 600)
 	n03p6t06AssertBilled(t, "malformed-hint-native", ev, billed, full, disc)
 }
-
-// --- helpers ------------------------------------------------------------------
 
 // sentBody returns the last raw upstream request body the scripted upstream
 // received (empty when no call happened).

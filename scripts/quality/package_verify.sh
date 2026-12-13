@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NEXT-24: local packaging verification (build without push).
+# Local packaging verification (build without push).
 # Every Docker resource belongs to this run and is verified absent on exit.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

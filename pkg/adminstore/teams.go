@@ -145,7 +145,7 @@ func (s *Store) UpdateTeam(ctx context.Context, id, name, slug string, parentTea
 }
 
 // GetDefaultTeam returns the org's default team (slug='default'), creating
-// it if absent. NEXT-01 owner decision 2026-09-18: default-team fallback.
+// it if absent. Default-team fallback.
 func (s *Store) GetDefaultTeam(ctx context.Context, orgID string) (*Team, error) {
 	var t Team
 	var hasParent bool

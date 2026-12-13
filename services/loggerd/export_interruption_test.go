@@ -1,21 +1,7 @@
 package loggerd
 
-// N01-P04-T08 interruption/retry corpus at the S3 EXPORT seam (period
-// object keys): the exporter's read-modify-write over JSONL keys must
-// survive an upload interrupted mid-write without tearing an object or
-// losing/duplicating rows, and a retry must converge to the exact merged
-// result.
-//
-// The pinned contract (mirrors the KMS envelope atomicity in pkg/kms):
-//   - a Put is all-or-nothing per object; a failed Put leaves the stored
-//     object byte-identical (no torn ciphertext/object);
-//   - every Put payload ever attempted is a COMPLETE JSONL document (the
-//     envelope is built fully in memory before the write);
-//   - a multi-key batch fails fast: keys after the failed one are not
-//     attempted and the watermark cannot advance (the watermark contract is
-//     covered live in export_s3_test.go);
-//   - the retry re-merges against the intact stored objects and converges:
-//     every row exactly once, strict id order, no loss.
+// Interrupt the JSONL read-modify-write cycle to check that recovery preserves
+// existing keys.
 
 import (
 	"bytes"

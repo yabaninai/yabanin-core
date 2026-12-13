@@ -1,29 +1,5 @@
 package cli
 
-// N03-P01-T05 (review F1, deliverable 2): the chunk-splitting property test.
-// A real SSE upstream never guarantees frame-aligned deliveries: proxies,
-// TLS records, and kernel buffering split the byte stream at arbitrary
-// offsets. Both relay handlers (the OpenAI identity passthrough and the
-// Anthropic translator) are line-buffered bufio.Scanner loops, so the
-// reassembled client stream must be byte-identical to the unsplit delivery
-// for EVERY possible split of the upstream bytes.
-//
-// The test drives streamRun.drain directly (not through a paced httptest
-// server) so each composition is exact: a splitting io.Reader delivers the
-// fixture in deterministic pieces with no sleeps or timing races. Cover:
-//
-//   - the whole fixture in one read (the control),
-//   - byte-by-byte delivery (the finest possible split),
-//   - every single cut position (exhaustive boundary sweep),
-//   - seeded random multi-cut compositions,
-//   - a Go fuzz target over cut positions with boundary-focused seeds
-//     (go test runs the seeds; go test -fuzz=FuzzGatewayStreamSeedPostures
-//     explores).
-//
-// For every composition the drain must deliver byte-identical bytes, mark
-// sawDone exactly once via the terminal watch, and produce a stream that
-// pkg/apiformat.ValidateChatStream accepts.
-
 import (
 	"context"
 	"fmt"
@@ -152,10 +128,6 @@ func drainSplit(t *testing.T, fixture []byte, provider, model string, cuts []int
 	return rec.Body.String(), r.clientSawDone
 }
 
-// TestDrain_AnyChunkSplitDeliversByteIdenticalValidStream is the card's
-// acceptance "клиенты читают валидный поток при любом разбиении чанков" at
-// the message-frame boundary: every split composition of a valid upstream
-// stream yields the byte-identical, validator-clean client stream.
 func TestDrain_AnyChunkSplitDeliversByteIdenticalValidStream(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -225,13 +197,9 @@ func fuzzDrainChunkSplits(f *fuzzSeedRegistrar) {
 	f.Add([]byte{6, 60})                      // cuts inside JSON keys
 	f.Add([]byte{1, 2, 3, 4, 5, 6, 7})        // re-slicing the frame start
 	f.Add([]byte{90, 91, 92, 93, 94, 95, 96}) // dense cuts inside a content frame
-	// The [DONE] tail sits beyond one byte's range, so the fuzz corpus
-	// cannot target it directly; the exhaustive single-cut subtest above
-	// covers every offset of both fixtures, including the terminator.
-	// Critical-go wave-2 frozen pins: the 0xff prefix dispatches to the
-	// stream idle-watchdog cases the split compositions cannot reach
-	// (0xff 00 flowing, 0xff 01 stalled, other 0xff-led input the drain
-	// wiring itself).
+	// A single byte cannot address the [DONE] tail. The exhaustive single-cut
+	// test covers that range. A 0xff prefix selects the idle watchdog (00
+	// flowing, 01 stalled, other inputs test drain wiring).
 	f.Add([]byte{0xff, 0x00})
 	f.Add([]byte{0xff, 0x01})
 	f.Add([]byte{0xff, 0x02})

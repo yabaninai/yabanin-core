@@ -1,26 +1,7 @@
 package handlers
 
-// FIX-04 (CA-06): caller-honesty tests for the cache invalidation paths.
-//
-// Pre-fix behavior:
-//   - FlushCache answered 200 {"status":"flushed"} even when the underlying
-//     sweep silently swallowed SCAN/DEL failures (stale keys survived);
-//   - UpdateOrgCacheSettings kept 200-by-design but had nothing to log
-//     (the error never reached it);
-//   - UpdateModel/DeleteModel discarded the invalidation error with `_ =`
-//     and logged "cache invalidated" unconditionally — a false success in
-//     the operational log.
-//
-// These tests pin the honest contract:
-//   - FlushCache: failure ⇒ 5xx and the body never claims "flushed"
-//     (the 5xx body itself stays generic per S01; the full error is in the
-//     error log written by respondError);
-//   - UpdateOrgCacheSettings: still 200 (settings mutation succeeded) but
-//     the WARN log now carries the failure detail;
-//   - UpdateModel/DeleteModel: the mutation stays 200/204 (existing API
-//     contract — the mutation itself succeeded), but a failed invalidation
-//     is never logged as success: warn log + a failed-invalidation audit
-//     entry instead of the "cache invalidated" success line.
+// An invalidation failure must reach the caller. Reporting a successful flush
+// would leave stale entries usable.
 
 import (
 	"context"
@@ -113,8 +94,6 @@ func auditEntries(store *mockStore) []adminstore.AuditLogEntryRecord {
 	return append([]adminstore.AuditLogEntryRecord(nil), store.auditRecords...)
 }
 
-// --- FlushCache -------------------------------------------------------------
-
 func TestFlushCache_InvalidationFailureNeverClaimsFlushed(t *testing.T) {
 	store := newMockStore()
 	h := New(store, "session-secret", "localhost", nil)
@@ -166,8 +145,6 @@ func TestFlushCache_SuccessStillReportsFlushed(t *testing.T) {
 	assert.Equal(t, "flushed", resp["status"], "a real success must still be reported as flushed")
 }
 
-// --- UpdateOrgCacheSettings ---------------------------------------------------
-
 func TestUpdateOrgCacheSettings_FlushFailureKeepsOkButLogsDetail(t *testing.T) {
 	store := newMockStore()
 	store.orgs["org-flush-fail"] = &adminstore.Organization{ID: "org-flush-fail", Name: "O", Slug: "o", CacheEnabled: true, CacheMode: "semantic"}
@@ -215,8 +192,6 @@ func TestUpdateOrgCacheSettings_SuccessfulFlushStillOk(t *testing.T) {
 	_, ok := cap.find(slog.LevelWarn, "flush")
 	assert.False(t, ok, "a successful flush must not log a flush warning")
 }
-
-// --- UpdateModel / DeleteModel ------------------------------------------------
 
 func newModelFixture(t *testing.T) (*mockStore, *AdminHandlers, *captureHandler) {
 	t.Helper()

@@ -107,7 +107,7 @@ func (s *statusExec) Run(_ context.Context, _ Request) (Result, error) {
 	return Result{Status: s.status}, nil
 }
 
-// TP-17: a transport-successful call whose result is not explicitly ok must
+// A transport-successful call whose result is not explicitly ok must
 // fail the delegation (never be rewritten to ok) and mark the executor
 // unhealthy so auto-selection backs off.
 func TestTP17_DelegateRejectsNonOKStatus(t *testing.T) {

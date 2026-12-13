@@ -12,8 +12,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/classifier"
 )
 
-// --- deterministic arm (D2) ---------------------------------------------------
-
 func TestCanaryArm_StickySameSession(t *testing.T) {
 	// 100 sessions, 5 resolutions each, two different percents: every
 	// session keeps its arm within a percent, and a session in the canary
@@ -199,8 +197,6 @@ func TestCanaryRolloutCache_EmptyOrgIsCached(t *testing.T) {
 	}
 	assert.Equal(t, 1, loader.loads, "the empty answer must cache like any other")
 }
-
-// --- split point ----------------------------------------------------------------
 
 // canaryTestPool builds a router whose pool deterministically selects the
 // base model: base carries all the weight, canary sits in the pool at weight
@@ -545,8 +541,6 @@ func TestSelectModelForSession_ResolverFailureFailsOpenToBase(t *testing.T) {
 	assert.Equal(t, "base-model", sel.Name)
 	assert.False(t, dec.Active())
 }
-
-// --- log rendering -------------------------------------------------------------
 
 func TestCanaryDecisionString(t *testing.T) {
 	assert.Equal(t, "inactive", CanaryDecisionString(CanaryDecision{}))

@@ -24,7 +24,7 @@ type contentAuthzInput struct {
 	Grant  bool
 	Own    bool
 	Role   bool
-	// Delegation marks a live principal delegation (N04-P05 T03): the
+	// Delegation marks a live principal delegation: the
 	// marked agent/CI subject acts inside a scoped human delegation.
 	Delegation bool
 }
@@ -33,10 +33,10 @@ type contentAuthorizationEvaluator interface {
 	EvaluateScopedAuthorization(context.Context, []pipeline.ScopedDenyRule, pipeline.ConditionProgram, pipeline.DecisionEnvironment) pipeline.AuthorizationVerdict
 }
 
-// contentAuthorizationPolicy holds the compiled authorization conditions
-// (N04-P04-T04): scoped deny rules evaluated BEFORE any grant evidence, then
-// the grant program. Both compile through the shared pipeline Expr engine —
-// the same sandboxed, typed environment the gateway policies use.
+// contentAuthorizationPolicy holds the compiled authorization conditions: scoped
+// deny rules evaluated BEFORE any grant evidence, then the grant program. Both
+// compile through the shared pipeline Expr engine — the same sandboxed, typed
+// environment the gateway policies use.
 var contentAuthorizationPolicy struct {
 	sync.Once
 	denyRules []pipeline.ScopedDenyRule
@@ -115,7 +115,7 @@ func (h *AdminHandlers) AuthorizeContent(principal pipeline.DecisionPrincipal, a
 // durable/org-scoped evidence to the shared evaluator. The store still checks
 // ownership at row level, so a positive own-default decision cannot disclose
 // another person's content. delegated marks a live principal delegation for a
-// marked agent/CI subject (N04-P05 T03); it is deny-able like every other
+// marked agent/CI subject; it is deny-able like every other
 // input and never affects a human subject.
 func (h *AdminHandlers) authorizeRequestContent(r *http.Request, orgID, requestID string, grant, delegated bool) pipeline.AuthorizationVerdict {
 	userID := requestUserID(r)
@@ -152,7 +152,7 @@ func (h *AdminHandlers) authorizeRequestContent(r *http.Request, orgID, requestI
 }
 
 // requestContentAuthzAuditDetail is the journal payload of one mandatory
-// content-authorization check that could not run (N02-P03-T03, the authz
+// content-authorization check that could not run (the authz
 // twin of guardFailureAudit). It carries identifiers and the typed failure
 // class only — never payload content, never principal material beyond the
 // caller IDs the journal already stamps.
@@ -164,7 +164,7 @@ type requestContentAuthzAuditDetail struct {
 }
 
 // auditContentAuthzUnavailable journals every mandatory content-authorization
-// check that failed to run through the durable admin audit seam (AF-10). The
+// check that failed to run through the durable admin audit seam. The
 // operation itself stays denied (the verdict carries the reason), and the
 // journal answers "why was content hidden" after the fact. Audit degradation
 // (outbox / memory-pending) follows the shared journal path, so it never
@@ -309,12 +309,12 @@ var orgScopedPaths = []string{
 	// PUT (subscribe) is the mutating verb of the templates route; GET export
 	// stays aggregate and is covered by the root-only middleware.
 	"/api/organizations/{orgID}/templates/{templateID}/subscribe",
-	// MCP-02: external MCP server registry. The {name} slot is a literal
+	// External MCP server registry. The {name} slot is a literal
 	// value (not the org parameter) — orgScopedPattern rewrites only the
 	// first segment after the org prefix, so this matches the route table.
 	"/api/organizations/{id}/mcp/servers",
 	"/api/organizations/{id}/mcp/servers/{name}",
-	// MC-1: the server-level MCP credential (PUT/DELETE mutate; GET passes).
+	// The server-level MCP credential (PUT/DELETE mutate; GET passes).
 	"/api/organizations/{id}/mcp/servers/{name}/credential",
 }
 
@@ -473,7 +473,7 @@ func (h *AdminHandlers) requireOrgScope(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusForbidden, apiError{Error: "org scope does not match the request target"})
 		return ""
 	}
-	// ENT-02: a non-root caller must hold at least an org-admin role on the
+	// A non-root caller must hold at least an org-admin role on the
 	// target org to perform an org-scoped MUTATION (S01's 403 now resolves to a
 	// specific, checkable requirement instead of a blanket "not root").
 	if _, ok := h.callerRoleOnOrg(r, scope); !ok {

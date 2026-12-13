@@ -1,6 +1,6 @@
 package streaming
 
-// N03P1T07: boundary corpus for the FrameProcessor event parser — the same
+// Boundary corpus for the FrameProcessor event parser — the same
 // packet aspects as pkg/gateway/n03p1t07_boundary_corpus_test.go, at the
 // middleware boundary where one COMPLETE SSE event enters ProcessFrame per
 // call. The gateway corpus pins end-to-end drain behavior; this corpus pins

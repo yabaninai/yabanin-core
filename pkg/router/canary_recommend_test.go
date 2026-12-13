@@ -1,6 +1,6 @@
 package router
 
-// N09-P04-T03 tests — evidence-only automatic rollback recommendation.
+// Tests — evidence-only automatic rollback recommendation.
 //
 // Table-driven and deterministic: thresholds are set to binary-exact values
 // where a boundary is asserted (counts chosen so the rates are exact

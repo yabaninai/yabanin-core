@@ -87,7 +87,7 @@ func TestAF03_AliasBook_ColdCallersShareFirstLoadBoundedByOwnContext(t *testing.
 	go func() { _, _ = book.Lookup(context.Background(), "a") }()
 	awaitLoadCalls(t, loadCalls, 1)
 
-	// A concurrent cold caller waits for the shared load (AF-03) instead of
+	// A concurrent cold caller waits for the shared load instead of
 	// returning an authoritative-looking miss: while the load is parked it
 	// must not complete.
 	type lookupResult struct {

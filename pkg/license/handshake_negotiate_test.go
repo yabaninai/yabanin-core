@@ -1,30 +1,6 @@
 package license
 
-// Handshake negotiation tests (E01-P05-W01-C02). Names mirror the
-// mcpserver negotiation battery (pkg/mcpserver/negotiate_test.go:59
-// TestNegotiationMatrixWire → TestHandshakeNegotiationMatrix, :82
-// TestUnknownVersionRejectedWithoutSilentDowngrade → same name under the
-// Handshake prefix; :121 TestNewerRevisionOnlyClient → likewise), per the
-// dispatch card «имена зеркалят negotiate_test.go:59/:82».
-//
-// This seam is a library call, not an HTTP endpoint, so the mcpserver wire
-// harness is replaced by direct Handshake-door calls; every negotiation
-// cell of the precedent battery is pinned:
-//
-//   - full matrix: every offered format is echoed exactly;
-//   - unknown rejected without silent downgrade: unknown/newer/garbage/
-//     whitespace versions are NEVER echoed — the answer is always a matrix
-//     member (the core's latest), so no module is left believing it speaks
-//     a format the core does not implement;
-//   - newer-revision-only client: a module built against a future format
-//     ("2") is told the truth ("1") and sees the skew explicitly, including
-//     the entitlement-document version pin;
-//   - malformed payloads fail closed before negotiation;
-//   - repetition is idempotent (pure function — the replay/delay variant:
-//     a delayed or repeated handshake answer never goes stale).
-//
-// Rights/cross-org and rollback variants: N/A — the seam carries no
-// authorization decision (W02 separation) and no state (pure function).
+// Unknown handshake versions must fail without a silent downgrade.
 
 import (
 	"strings"
@@ -84,10 +60,7 @@ func TestHandshakeNegotiationMatrix(t *testing.T) {
 	}
 }
 
-// TestHandshakeUnknownVersionRejectedWithoutSilentDowngrade is the card's
-// negative cell: an unknown requested format is never echoed and never
-// claimed — the answer is always the core's latest matrix member, so a
-// module cannot proceed under the false belief that its version is spoken.
+// A successful negotiation must never claim support for an unknown version.
 func TestHandshakeUnknownVersionRejectedWithoutSilentDowngrade(t *testing.T) {
 	for _, requested := range []string{"0", "2", "3", "99", "garbage", "1.0", "v1", " 1", "1 "} {
 		resp, err := Handshake(HandshakeRequest{

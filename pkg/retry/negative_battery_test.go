@@ -28,7 +28,7 @@ func (firstByteTimeout) Temporary() bool { return true }
 // timeouts have.
 var _ net.Error = firstByteTimeout{}
 
-// TestNegative_SilenceIsNeverProofOfNonExecution pins the N09-P01-T05
+// TestNegative_SilenceIsNeverProofOfNonExecution pins the
 // acceptance boundary at the classification seam: a timeout or an absent
 // first byte is silence, never proof of non-execution. Every silent shape
 // must classify unknown (not not_executed) and must therefore stay terminal
@@ -70,13 +70,7 @@ func TestNegative_SilenceIsNeverProofOfNonExecution(t *testing.T) {
 	}
 }
 
-// TestNegative_PartialStreamNeverBecomesSafeReplay is the card's
-// partial-streaming negative at the retry gate: an attempt that visibly
-// started executing (stream produced bytes, answer arrived but was unusable)
-// is reported with the executed evidence class and must stay terminal no
-// matter how wide the retry policy is, and a declining dedup contract must
-// not change that. The outcome is final: no replayed call, the cause stays
-// reachable, no false successful status.
+// A partial stream exposes execution to the caller. Never classify it as a safe replay.
 func TestNegative_PartialStreamNeverBecomesSafeReplay(t *testing.T) {
 	t.Parallel()
 

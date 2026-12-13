@@ -94,7 +94,7 @@ func (Evaluator) EvaluateAuthorization(ctx context.Context, program ConditionPro
 }
 
 // ScopedDenyRule is one MANDATORY deny condition evaluated before any grant
-// evidence (N04-P04-T04). Rules run through the same compiled-program path
+// evidence. Rules run through the same compiled-program path
 // as every other condition; a match is an absolute refusal that grant or
 // role evidence cannot override, and a rule evaluation failure is an
 // availability failure (fail-closed deny), never a skip.

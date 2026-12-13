@@ -1,16 +1,5 @@
-// Reader→store projection (E06-P01 W01-C02).
-//
-// Project folds the events the org-bound Reader returned (Reader.Events,
-// already org-homes-checked) into the incident store. It is the second
-// half of the Trigger ② path: events stay durable and exactly-once in
-// secevents_documents; the inbox is derived and rebuildable from them.
-//
-// Determinism law: Project sorts its own copy of the events by
-// (occurred_at, event_id) — the reader's total order — so a replayed or
-// out-of-order delivery folds identically. Each event becomes one upsert;
-// equivalent findings merge on (org_id, group_key) inside the store
-// (counts++ / last_seen forward — the W02-C02 replay acceptance, whose
-// dedicated battery lands with that card).
+// The inbox can be rebuilt from durable security events. Sort a copy by
+// (occurred_at, event_id) so replay and out-of-order delivery fold identically.
 //
 // Org mapping law: security_inbox.org_id is a uuid (FK organizations),
 // while the event wire carries the TEXT org key (0021). For a uuid-org
@@ -33,12 +22,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// provisional severity/confidence derivations. W01-C02 folds before the
-// W03-C01 scoring card exists, so the derivation is deliberately minimal
-// and deterministic; W03-C01 owns the real semantics (severity from
-// finding verdicts, escalation = max; confidence from grouping quality).
-// The store upsert always overwrites these with the latest draft, so a
-// later, smarter derivation retroactively corrects rows on the next fold.
+// Keep severity and confidence deterministic so replay produces the same result.
 const (
 	provisionalSeverity   = SeverityLow
 	provisionalConfidence = 1.0

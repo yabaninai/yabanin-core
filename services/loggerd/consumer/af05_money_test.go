@@ -24,7 +24,7 @@ func jsonRoundTrip(t *testing.T, v float64) interface{} {
 	return out
 }
 
-// AF-05 acceptance: 1000 individual requests priced at $0.004 each bill a
+// acceptance: 1000 individual requests priced at $0.004 each bill a
 // combined $4.00 — the projection resolves each event to an exact micro-USD
 // charge instead of rounding every event independently to whole cents
 // (math.Round(0.004*100) == 0), which silently dropped the entire amount.

@@ -2,7 +2,7 @@
 
 package integration
 
-// N03-P02-T08 acceptance at the consumer boundary: a 503-interrupted chat
+// Acceptance at the consumer boundary: a 503-interrupted chat
 // request retried through the REAL gateway HTTP server (RunGatewayServer,
 // full request pipeline) produces exactly one cache artifact — no duplicate
 // redis keys, no duplicate pgvector rows — and the recovered answer replays

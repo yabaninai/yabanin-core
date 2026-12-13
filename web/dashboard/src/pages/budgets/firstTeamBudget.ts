@@ -1,14 +1,4 @@
-// CUI-02 first-run defect (2026-11-20): pure logic for the first-team-
-// budget path. Kept JSX-free so node --test can import and pin the
-// behavior directly (the component in FirstTeamBudget.tsx renders it).
-//
-// Reviewer correction (blocking early review): the default team CANNOT be
-// inferred from the key list — creation permits an explicit non-default
-// team (only an omitted team falls back server-side, crud.go:529), and
-// list order is not default-team evidence. Every identity here is
-// therefore the VERIFIED setup-key identity: a key row's team_id is the
-// team THAT KEY bills to, set by the server at creation. The UI labels it
-// "the team this key bills to", never "default team".
+// A key can specify its own team. Use the stored team_id even when the default team exists.
 
 import type { APIKey } from '../../api/keys'
 

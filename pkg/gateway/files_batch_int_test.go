@@ -1,9 +1,5 @@
 package cli
 
-// Batch submit/process/results, org isolation, idempotent cancel and the
-// D4 billing-through-admission proof (line events carry the deterministic
-// per-line request ids through the real chat pipeline). Skips in -short.
-
 import (
 	"bytes"
 	"context"
@@ -429,7 +425,6 @@ func TestBatchEndpoints_CancelIdempotent_Integration(t *testing.T) {
 	status, _, _, _ := batchStatus(t, rec)
 	assert.Equal(t, "cancelled", status)
 
-	// «Повтор cancel»: idempotent — same object, no second side effect.
 	rec = callJSON(t, router, http.MethodPost, "/v1/batches/"+created.ID+"/cancel", orgA, "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	status, _, _, _ = batchStatus(t, rec)

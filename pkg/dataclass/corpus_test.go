@@ -1,10 +1,5 @@
-// Package dataclass — benign corpus pins (E04-P01-W05-C01).
-//
-// The committed corpus is reproducible evidence: its exact bytes are
-// pinned by SHA-256 below, and a missing or mutated corpus file FAILS the
-// test — it is never skipped. The refusal battery keeps the loader
-// fail-closed: every malformed shape is a typed ErrCorpusInvalid, and no
-// partial corpus is ever returned.
+// Package dataclass uses a fixed classifier corpus. Check the corpus digest
+// before scoring it so fixture drift cannot change the expected result.
 package dataclass
 
 import (

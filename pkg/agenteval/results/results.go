@@ -9,7 +9,7 @@
 // approved snapshot); this adapter is READ-ONLY and never writes run data or
 // approvals at runtime. No auto-apply exists anywhere in this package.
 //
-// N09-P03-T03: an approval may (and for every new routing change should)
+// An approval may (and for every new routing change should)
 // carry the owner decision provenance — the imported-eval basis, the evidence
 // summary and the limitations the owner accepted it under, and optionally the
 // pinned dataset digest. The imported results are third-party input and are
@@ -44,7 +44,7 @@ import (
 // approval's provenance: an approval that cannot show who approved it and
 // when is damaged provenance and never surfaces a snapshot.
 //
-// Decision provenance (N09-P03-T03): Basis/EvidenceSummary/Limitations record
+// Decision provenance: Basis/EvidenceSummary/Limitations record
 // the owner decision over the IMPORTED evaluation — what evidence it rests on
 // and what limitations it carries; DatasetDigest optionally pins the imported
 // dataset content hash. The fields are all-or-nothing: a half-recorded
@@ -175,7 +175,7 @@ func (s *Source) approvedRun(orgID string) (Approval, error) {
 }
 
 // validateDecisionProvenance enforces the imported-scores decision record on
-// an approval (N09-P03-T03):
+// an approval:
 //   - legacy approvals (no decision fields) pass: absence is not damage, and
 //     the runtime never changes a route by itself;
 //   - a recorded decision must be COMPLETE (all-or-nothing): a basis with a

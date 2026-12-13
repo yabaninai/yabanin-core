@@ -1,6 +1,6 @@
 package adminstore
 
-// Durable rates-catalog promotion (AUDIT-P1-04).
+// Durable rates-catalog promotion.
 //
 // PromoteRefCatalog re-seats the process pricer in memory only: a restart
 // silently falls back to the committed pack and every other replica keeps

@@ -22,7 +22,7 @@ const (
 	ModeEnforce Mode = "enforce"
 	// ModeShadow: the policy NEVER mutates the carried payload and NEVER
 	// raises the composed verdict (owner decision 2026-10-06); findings are
-	// recorded for "what would have happened" diff reports (OP-9). An
+	// recorded for "what would have happened" diff reports. An
 	// org-level kill switch can further downgrade enforce → shadow.
 	ModeShadow Mode = "shadow"
 )
@@ -38,7 +38,7 @@ func (m Mode) Valid() bool {
 }
 
 // Hook names the gateway surface a policy attaches to. Which hook fires with
-// which Payload kind is decided by the gateway middleware (OP-8), the single
+// which Payload kind is decided by the gateway middleware, the single
 // integration point.
 type Hook string
 
@@ -98,7 +98,7 @@ func (o OnError) Valid() bool {
 // Attach is the declarative attachment selector of a policy. Fields are
 // OR-combined; lists are AND-compressed inside a field (a request matches
 // when any listed value matches in at least one non-empty field). Matching
-// itself lives in policystore/gateway (OP-0b/OP-8); the core only carries
+// itself lives in policystore/gateway; the core only carries
 // and validates the data.
 type Attach struct {
 	// Orgs lists org ids the policy attaches to.
@@ -129,7 +129,7 @@ type LLMJudgeSpec struct {
 // mutators) travel inside params.
 type StepSpec struct {
 	// ID is the step identity: unique within the policy, and the key used
-	// in Trace, `when` step references and decision-log (OP-9).
+	// in Trace, `when` step references and decision-log.
 	ID string `yaml:"id" json:"id"`
 
 	// Exactly one of the following kind fields is allowed.

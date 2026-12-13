@@ -248,12 +248,8 @@ func (gw *gateway) finishAudioSpeech(rctx context.Context, w http.ResponseWriter
 		},
 		info: admitted.Info,
 		resp: resp,
-		// N3 + owner review 0574aa1: the provider fully served and was paid
-		// for its 200 (an interrupted read returned above with no fabricated
-		// usage). Whether the client transport is still alive only picks the
-		// termination outcome (completionTermination → client_cancel) and
-		// whether success bytes are written below — the KNOWN usage settles
-		// durably either way (terminal facts ride the WithoutCancel funnel).
+		// The provider completed the request. A client disconnect changes the
+		// termination outcome but cannot undo the charge.
 		termination: completionTermination(rctx),
 		eventNote:   true,
 	}, nil)

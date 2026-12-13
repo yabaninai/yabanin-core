@@ -1,26 +1,7 @@
 package run
 
-// N11-P05-T06 consumer-agreement pins at the admin entry point seam
-// (adjacent tests-only card; T03/T04 helpers consumed, no fork, zero
-// production changes). The card's integration items, pinned at the wiring:
-//
-//   1. consumers are consistent per DTO: resolveModuleEntitlement surfaces
-//      EXACTLY what pkg/license verification returns for the same token —
-//      module ORDER, release lines, times — for in-term AND past-maintenance
-//      documents (a paid version continues without renewal, with no
-//      renewal-time reinterpretation injected at the wiring);
-//   2. refusals are one language family: every invalid document (tampered
-//      payload, wrong signing key, wrong format version old/new, empty or
-//      whitespace-only file) yields an error that names its cause and the
-//      zero grant — never a partial entitlement;
-//   3. no license → the core runs without any account limit (the
-//      unconfigured state is stable and grants nothing); licensed contour
-//      replicas resolving the same document never consume anything (five
-//      resolves return identical full grants — no counter exists to move);
-//      and no "edition" concept exists in the wiring source (I22).
-//
-// Day-scale margins follow the shipped wiring pattern; no wall-clock
-// anchors, no external server.
+// The admin entry point and the other entitlement consumers must agree on the
+// same signed input.
 
 import (
 	"crypto/ed25519"

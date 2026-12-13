@@ -19,31 +19,16 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
-// OrgKeyResolver is the request-path slice of the frozen W-BYOK-DB contract
-// depends ONLY on ResolveKey: the request path never lists or mutates
-// credentials, and the signature uses builtin types only, so the concrete
-// *adminstore.Store (wired at the W-BYOK-DB merge) satisfies it structurally
-// without a type-level coupling in either direction. Plaintext returned by
-// ResolveKey is used for exactly one provider attempt and never cached or
-// logged.
+// OrgKeyResolver limits the request path to reading one org credential. The
+// gateway must never cache or log the plaintext returned for an attempt.
 type OrgKeyResolver interface {
 	ResolveKey(ctx context.Context, orgID, provider, baseURL string) (plaintext string, ok bool, err error)
 }
 
-// OrgCredsVersionStore is the org-credential cache-invalidation contract
-// between the gateway (W-BYOK-CORE) and the admin API (W-BYOK-API):
-//
-//   - the admin API MUST call SetOrgCredsVersion(orgID, version) after every
-//     credentials CRUD for that org. The recommended version value is
-//     time.Now().UnixNano() — monotonic per org, no read-modify-write race
-//     between concurrent admin mutations;
-//   - the gateway probes GetOrgCredsVersion to drop its (secret-free)
-//     "no matching credential" negative lookups the moment a credential is
-//     added; without a reachable version store the negative entry expires at
-//     orgCredsProbeTTL (30s) instead — the same bound the rulestore TTL gives
-//     rule invalidation;
-//     "orgcreds:ver:<orgID>" holding a decimal int64. SetOrgCredsVersion
-//     refreshes a 7-day TTL so abandoned orgs do not accumulate keys.
+// OrgCredsVersionStore invalidates cached credential misses. Admin must set
+// a new org version after each credential change. When the version store is
+// unavailable the gateway rechecks misses after orgCredsProbeTTL. Version
+// keys expire after seven days.
 type OrgCredsVersionStore interface {
 	GetOrgCredsVersion(ctx context.Context, orgID string) (int64, error)
 	SetOrgCredsVersion(ctx context.Context, orgID string, version int64) error
@@ -163,26 +148,9 @@ func newOrgCredsProbe(r OrgKeyResolver, versions OrgCredsVersionStore, ttl time.
 	}
 }
 
-// resolveUpstreamKey resolves the upstream credential for one provider
-// attempt. Priority (W-BYOK-CORE, coordinated with W-PROV's resolver
-// fail-closed policy):
-//
-//  1. request-scope key — RESERVED: no client-facing surface exists today,
-//     that surface.
-//     additive pool surface (gw.credPool): round-robin selection over the
-//     rotation-eligible credentials (D-2), per-attempt plaintext of the
-//     PINNED credential (D-3), masked credential ref for attribution (D-4).
-//     Legacy path otherwise: OrgKeyResolver.ResolveKey(org, provider,
-//     base_url), newest-first. Plaintext lives only in the attempt either
-//     way.
-//  3. per-model upstream_api_key (the W-PROV decrypted candidate key).
-//  4. the global default (cfg.APIKey / cfg.FallbackKey).
-//
-// A probe/store/pool INFRASTRUCTURE error while the org plausibly holds a
-// credential for this endpoint is fail-closed: silently sending the GLOBAL
-// key to an org-registered endpoint is the exact credential-leak hazard the
-// W-PROV resolver policy refuses for per-model keys. ok=false from the store
-// (no matching credential) is a normal outcome — the caller falls through.
+// resolveUpstreamKey prefers an org credential, then a model key, then the
+// global default. Fall through only on a confirmed miss. A lookup error
+// could otherwise send a global key to an org-controlled endpoint.
 func (gw *gateway) resolveUpstreamKey(ctx context.Context, orgID string, mi resolver.ModelInfo) (key string, use orgCredentialUse, err error) {
 	if gw.orgCreds != nil && orgID != "" && (gw.credPool != nil || gw.orgCredsProbe != nil) {
 		endpoint := gw.upstreamURL(mi)
@@ -194,7 +162,7 @@ func (gw *gateway) resolveUpstreamKey(ctx context.Context, orgID string, mi reso
 			candidates = append(candidates, alt)
 		}
 		for _, candidate := range candidates {
-			// feedback (recordOrgCredOutcome at the attempt call sites).
+			// Keep the selected credential identity for outcome reporting.
 			if gw.credPool != nil {
 				u, plain, ok, perr := gw.credPool.pickAndResolve(ctx, orgID, mi.Provider, candidate)
 				if perr != nil {
@@ -234,11 +202,9 @@ func (gw *gateway) resolveUpstreamKey(ctx context.Context, orgID string, mi reso
 	return gw.getUpstreamAPIKey(), use, nil
 }
 
-// recordOrgCredOutcome feeds one provider attempt's upstream status back to
-// authenticated the attempt until the end of the current UTC day, and the
-// version bump drops every gateway's snapshot of the org. Quarantine is
-// bookkeeping — it never fails the request, and in-flight attempts keep
-// their already-resolved plaintext (per-request pinning: активные доживают).
+// recordOrgCredOutcome reports the attempted key's status to the pool.
+// Quarantine affects future selections and leaves keys already pinned to
+// active requests intact.
 func (gw *gateway) recordOrgCredOutcome(ctx context.Context, orgID, provider string, use orgCredentialUse, statusCode int) {
 	gw.credPool.recordOutcome(ctx, orgID, provider, use, statusCode) // nil-safe
 }
@@ -366,8 +332,8 @@ func (gw *gateway) resolveModelInfo(ctx context.Context, name string) (resolver.
 }
 
 // orgModelResolver is the org-scoped resolution surface of
-// *resolver.Resolver (W-BYOK-CORE). A nil-able structural assertion keeps
-// test stubs that only implement modelResolver working unchanged.
+// *resolver.Resolver. A nil-able structural assertion keeps test stubs that
+// only implement modelResolver working unchanged.
 type orgModelResolver interface {
 	ResolveOrgChecked(ctx context.Context, orgID, modelName string) (resolver.ModelInfo, error)
 }
@@ -408,19 +374,9 @@ func (gw *gateway) getUpstreamAPIKey() string {
 	return gw.cfg.FallbackKey
 }
 
-//
-// Two scopes share one circuit.Map:
-//
-//     (checkBreaker) rejects everything when the single shared breaker is
-//     open; the final success/failure of a request is recorded on that one
-//     breaker (recordBreakerSuccess/recordBreakerFailure).
-//   - per-endpoint (default, W-VER fix): the entry gate is inert; each
-//     fallback hop gates itself on ITS endpoint breaker (allowEndpoint) and
-//     records its own outcome (recordEndpointSuccess/recordEndpointFailure),
-//     so a flapping provider opens only its own circuit and candidates on
-//     other endpoints stay reachable. When every candidate's breaker is open
-//     the chain exhausts and the request fails with 503 — the same terminal
-//     envelope as before.
+// In global mode the breaker tracks the final request outcome. By default
+// each hop updates only its endpoint's breaker so a failing provider cannot
+// block healthy fallback candidates.
 
 // checkBreaker gates the request entry. Global scope only: in per-endpoint
 // scope no single breaker may reject the request before the chain has had

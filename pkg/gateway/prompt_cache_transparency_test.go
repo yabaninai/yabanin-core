@@ -1,23 +1,5 @@
 package cli
 
-// N03-P06-T02 — provider prompt-cache transparency on every in-boundary
-// surface. The JSON header already existed on the OpenAI-compat
-// /v1/chat/completions non-stream path (see r103_prompt_cache_test.go);
-// these tests pin the additions:
-//
-//   - native /v1/messages JSON            → X-Yabanin-Prompt-Cache header
-//   - native /v1/responses JSON           → header
-//   - legacy /v1/completions JSON         → header (hit/miss from real usage)
-//   - openai-compat SSE (serveStream)     → HTTP trailer (http.TrailerPrefix)
-//   - native /v1/messages SSE             → HTTP trailer
-//   - native /v1/responses SSE            → HTTP trailer
-//   - legacy /v1/completions SSE          → HTTP trailer
-//   - no provider usage (estimated/none)  → header/trailer absent, request OK
-//
-// httptest.ResponseRecorder does not emulate the HTTP/1.1 network layer, so
-// a trailer set via http.TrailerPrefix is asserted directly on the header map
-// (equivalent to Result().Trailer after net/http strips the prefix).
-
 import (
 	"context"
 	"encoding/base64"
@@ -39,8 +21,6 @@ import (
 )
 
 const promptCacheTrailerKey = http.TrailerPrefix + PromptCacheHeader
-
-// --- native /v1/messages: JSON header + SSE trailer ---------------------------
 
 func TestPromptCache_MessagesNativeJSON_Header(t *testing.T) {
 	// Anthropic native JSON reply WITH cache fields → "hit".
@@ -143,8 +123,6 @@ func TestPromptCache_MessagesNativeSSE_MissAndAbsent(t *testing.T) {
 		"real provider usage without cache reads must report miss via trailer")
 }
 
-// --- native /v1/responses: JSON header + SSE trailer ---------------------------
-
 func responsesNativeGateway(t *testing.T, upstreamURL string) *gateway {
 	t.Helper()
 	gw := responsesTestGateway(t, upstreamURL)
@@ -188,10 +166,8 @@ func TestPromptCache_ResponsesNativeSSE_Trailer(t *testing.T) {
 		"native responses SSE must report the provider prompt-cache outcome as an HTTP trailer")
 }
 
-// TestPromptCache_ResponsesNativeSSE_MissAndAbsent pins the other two
-// outcomes of the native responses SSE trailer (N03-P06 review F2): real
-// provider usage without cached tokens is a "miss", and a stream whose
-// terminal event carries no usage at all reports nothing.
+// Usage without cached tokens means a miss. Missing usage must remain
+// distinguishable.
 func TestPromptCache_ResponsesNativeSSE_MissAndAbsent(t *testing.T) {
 	cases := []struct {
 		name string
@@ -238,13 +214,7 @@ func TestPromptCache_ResponsesNativeSSE_MissAndAbsent(t *testing.T) {
 	}
 }
 
-// TestPromptCache_ResponsesNativeSSE_DrainFailure_Trailer pins the
-// drain-failure branch of the same trailer (N03-P06 review F2): the partial
-// usage parsed before the break is still the real upstream usage, so the
-// failure stream carries the outcome too. Unlike the recorder-based tests
-// above this rides a real HTTP/1.1 roundtrip — the TrailerPrefix value must
-// materialize as an actual trailer after the chunked body (exactly what
-// trailer-tolerant clients read).
+// A broken stream can still carry billable usage reported before the break.
 func TestPromptCache_ResponsesNativeSSE_DrainFailure_Trailer(t *testing.T) {
 	upstream := breakServer(t, "event: response.created\n"+
 		"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":0,\"input_tokens_details\":{\"cached_tokens\":4}}}}\n\n"+
@@ -281,8 +251,6 @@ func TestPromptCache_ResponsesNativeSSE_DrainFailure_Trailer(t *testing.T) {
 	assert.NotContains(t, string(raw), "response.completed")
 }
 
-// --- legacy /v1/completions: JSON header + SSE trailer --------------------------
-
 func completionsGateway(t *testing.T, upstreamURL string) *gateway {
 	t.Helper()
 	return responsesTestGateway(t, upstreamURL)
@@ -291,10 +259,6 @@ func completionsGateway(t *testing.T, upstreamURL string) *gateway {
 // postCompletions is shared with completions_endpoint_test.go.
 
 func TestPromptCache_CompletionsJSON_HeaderFromRealUsage(t *testing.T) {
-	// Since the w17-06 seam fix completionsUsage parses
-	// prompt_tokens_details.cached_tokens too (see
-	// TestCompletions_JSON_CachedTokensHitHeader); this test pins the plain
-	// usage block reporting a miss from real provider usage.
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"cmpl_1","object":"text_completion","model":"gpt-4o","choices":[{"text":"hi","index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}`))
@@ -323,12 +287,6 @@ func TestPromptCache_CompletionsJSON_AbsentOnEstimated(t *testing.T) {
 		"outcome must never be fabricated without provider usage")
 }
 
-// TestPromptCache_CompletionsSSE_Trailer pins the completions_stream trailer
-// (N03-P06-T02 review F1: the header comment advertised this test, the
-// implementation at completions_endpoint.go:setPromptCacheTrailer was
-// untested). Hit and miss come from the trailing usage-only chunk (parsed
-// even when suppressed from the client bytes); absent is the stream with no
-// usage chunk at all (estimated usage → no outcome, never fabricated).
 func TestPromptCache_CompletionsSSE_Trailer(t *testing.T) {
 	const contentChunk = "data: {\"id\":\"cmpl_1\",\"choices\":[{\"text\":\"hi\",\"index\":0}]}\n\n"
 	const done = "data: [DONE]\n\n"
@@ -386,8 +344,6 @@ func TestPromptCache_CompletionsSSE_Trailer(t *testing.T) {
 	}
 }
 
-// --- openai-compat SSE (serveStream): trailer in finishSuccess -------------------
-
 func TestPromptCache_OpenAICompatSSE_Trailer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -435,8 +391,6 @@ func TestPromptCache_OpenAICompatSSE_AbsentWithoutUsage(t *testing.T) {
 	assert.True(t, strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n"), "body must stay byte-identical")
 }
 
-// --- outcome mapping is provider-usage-gated (unit, exhaustiveness) --------------
-
 func TestPromptCacheOutcome_TransparencyGates(t *testing.T) {
 	assert.Empty(t, promptCacheOutcome(provider.Usage{}), "no usage → no outcome")
 	assert.Empty(t, promptCacheOutcome(provider.Usage{PromptTokens: 9, Source: provider.UsageSourceEstimated}),
@@ -462,8 +416,6 @@ func TestPromptCacheHeaderAndTrailerAgree(t *testing.T) {
 		assert.Equal(t, want, got, "header and trailer must carry the same outcome for %+v", u)
 	}
 }
-
-// --- N03-P06-T04: savings follow real usage; unsupported hints degrade -------
 
 // TestPromptCache_SavingsFollowRealUsage_HeaderAndBillAgree pins the (d)
 // clause on the OpenAI-compat JSON path: the transparency header and the
@@ -581,8 +533,6 @@ func TestPromptCache_UnsupportedHint_AnthropicShapeToOpenAI_Graceful(t *testing.
 	assert.InDelta(t, fullInput, ev.EstimatedCostUSD, 1e-9,
 		"no discount may be fabricated for an unsupported hint combination")
 }
-
-// --- N03-P06-T05: unsupported-hint matrix, savings surfaces, negative billing --
 
 // TestPromptCacheOutcome_EstimatedAndNone_NeverClaimHit hardens the outcome
 // gate itself: the "estimated-cached" and "none-cached" shapes (cache fields

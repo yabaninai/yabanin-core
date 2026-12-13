@@ -1,6 +1,6 @@
 package pipeline
 
-// N02-P03-T03 / N04-P04-T04 — the shared decision-provider seam.
+// The shared decision-provider seam.
 //
 // ONE minimal interface that both mandatory policy checks (the gateway
 // policy-check boundary) and content authorization (AuthorizeContent and its
@@ -56,7 +56,7 @@ const (
 	// Consumers MUST fail closed: deny with reason for content authorization
 	// and 503 (decision/policy unavailable) at the gateway policy boundary.
 	// This is the class of every mandatory-check failure the audit seam
-	// journals (N02-P03-T03).
+	// journals.
 	DecisionClassUnavailable DecisionClass = "unavailable"
 )
 
