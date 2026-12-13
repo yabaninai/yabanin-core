@@ -4,8 +4,8 @@ Static reconciliation of every route registration on the Yabanin admin service
 against the published OpenAPI snapshot and the dashboard client surface.
 The authoritative full record set is `docs/ui-capability-matrix.json`;
 this file is the human-readable summary and the drift register.
-The audit describes task base `ffc01005`; the section "Inventory at
-`10845803`" lists what changed since.
+The audit describes `ffc01005`. The inventory at `10845803` compares
+operations by method, path and `operationId`.
 
 ## Sources and method
 
@@ -73,26 +73,31 @@ operation may differ between the two bases.
 | POST | `/api/admin/dimensions/observations` | `router_dimensions.go:11` | root, or `budgets.manage` on `org_id` | `ingestDimensionalObservations` | none |
 | POST | `/api/admin/dimensions/import/csv` | `router_dimensions.go:12` | root, or `budgets.manage` on `org_id` | `importDimensionalObservationsCSV` | none |
 | GET | `/api/admin/dimensions/components` | `router_dimensions.go:13` | root, or `analytics.read` on `org_id` | `queryDimensionalComponents` | `cost` (`dimensions.ts:68`) |
-| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root; org header, if sent, must equal `{id}` | `listVerifiedChatModels` | `org-settings` (`verifiedChat.ts:27`) |
-| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root; org header, if sent, must equal `{id}` | `activateVerifiedChatModel` | `org-settings` (`verifiedChat.ts:31`) |
-| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root; org header, if sent, must equal `{id}` | `disableVerifiedChatModel` | `org-settings` (`verifiedChat.ts:35-36`) |
+| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root; nonzero `{id}` UUID; nonempty org header must equal its canonical string | `listVerifiedChatModels` | `org-settings` (`verifiedChat.ts:27`) |
+| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root; nonzero `{id}` UUID; nonempty org header must equal its canonical string | `activateVerifiedChatModel` | `org-settings` (`verifiedChat.ts:31`) |
+| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root; nonzero `{id}` UUID; nonempty org header must equal its canonical string | `disableVerifiedChatModel` | `org-settings` (`verifiedChat.ts:35-36`) |
 
-- All eight sit on the session+CSRF group and are documented in
-  `admin.openapi.yaml`.
-- "None" means no client in this repository outside tests.
+- All eight require an admin session; CSRF validation applies to the
+  mutations, not to GET. Each is documented in `admin.openapi.yaml`.
+- "None" means no dashboard client call for that operation was found in this
+  revision.
 - The dimension routes take the organization in the `org_id` query parameter
   and check root or the role's permission inside each handler.
-- The verified-chat routes are always mounted. Without `VerifiedChatOnly` and
-  a store, GET answers `available: false` and POST and DELETE answer 404.
+- The verified-chat routes are always registered behind `MustBeRoot`;
+  `SetVerifiedChat` enables the service only with `VerifiedChatOnly` and a
+  store. Without the service, GET answers 400 for an invalid scope and
+  otherwise 200 with `available: false`; POST and DELETE answer 404 before
+  checking the scope.
 - The verified-chat paths are registered from a `const`, which a literal scan
   does not see; they are the only three such registrations in
   `services/admin/handlers`.
 - R1 and R2 are unchanged. The 273-operation count and the "frozen"
   description apply to `ffc01005` only.
 - With the eight added records the inventory holds 315: `verified` 256,
-  `partial` 19, `protocol_only` 36, `unavailable` 4. Source references of the
-  earlier records, the family totals and the grant×page×endpoint mapping are
-  not refreshed here.
+  `partial` 19, `protocol_only` 36, `unavailable` 4. The 307 earlier records
+  and the family totals describe `ffc01005`: this inventory does not
+  establish current grants or page coverage for them and has no
+  grant×page×endpoint mapping.
 
 ## Drift register
 

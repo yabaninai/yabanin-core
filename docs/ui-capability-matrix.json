@@ -4834,14 +4834,14 @@
      "path": "/api/orgs/{id}/verified-chat-models",
      "handler": "h.listVerifiedChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:42",
-     "grant_scope": "session+CSRF+root(MustBeRoot); X-Yabanin-Org-Id, if sent, must equal the path org",
+     "grant_scope": "session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
      "ui_surface": "org-settings [verifiedChat.ts:27]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/verified_chat.go:42 (mountVerifiedChat, path from a const)",
       "openapi": "listVerifiedChatModels",
       "ui": "verifiedChat.ts:27",
-      "availability": "always registered; without VerifiedChatOnly and a store, GET answers available:false and POST and DELETE answer 404"
+      "availability": "always registered; SetVerifiedChat wires the service only with VerifiedChatOnly and a store. Without it, GET answers 400 for an invalid scope and otherwise 200 with available:false; POST and DELETE answer 404 before checking the scope"
      },
      "next_leaf": null
     },
@@ -4851,14 +4851,14 @@
      "path": "/api/orgs/{id}/verified-chat-models",
      "handler": "h.verifyChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:43",
-     "grant_scope": "session+CSRF+root(MustBeRoot); X-Yabanin-Org-Id, if sent, must equal the path org",
+     "grant_scope": "session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
      "ui_surface": "org-settings [verifiedChat.ts:31]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/verified_chat.go:43 (mountVerifiedChat, path from a const)",
       "openapi": "activateVerifiedChatModel",
       "ui": "verifiedChat.ts:31",
-      "availability": "always registered; without VerifiedChatOnly and a store, GET answers available:false and POST and DELETE answer 404"
+      "availability": "always registered; SetVerifiedChat wires the service only with VerifiedChatOnly and a store. Without it, GET answers 400 for an invalid scope and otherwise 200 with available:false; POST and DELETE answer 404 before checking the scope"
      },
      "next_leaf": null
     },
@@ -4868,20 +4868,20 @@
      "path": "/api/orgs/{id}/verified-chat-models/{name}",
      "handler": "h.disableVerifiedChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:44",
-     "grant_scope": "session+CSRF+root(MustBeRoot); X-Yabanin-Org-Id, if sent, must equal the path org",
+     "grant_scope": "session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
      "ui_surface": "org-settings [verifiedChat.ts:35; verifiedChat.ts:36]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/verified_chat.go:44 (mountVerifiedChat, path from a const)",
       "openapi": "disableVerifiedChatModel",
       "ui": "verifiedChat.ts:35; verifiedChat.ts:36",
-      "availability": "always registered; without VerifiedChatOnly and a store, GET answers available:false and POST and DELETE answer 404"
+      "availability": "always registered; SetVerifiedChat wires the service only with VerifiedChatOnly and a store. Without it, GET answers 400 for an invalid scope and otherwise 200 with available:false; POST and DELETE answer 404 before checking the scope"
      },
      "next_leaf": null
     }
    ],
    "removed": [],
-   "not_rebound": "source references of the 307 earlier records were not refreshed; the grant\u00d7page\u00d7endpoint mapping is not part of this inventory"
+   "not_rebound": "the 307 earlier records and the family totals describe the calibration base; this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
   }
  ]
 }
