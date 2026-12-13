@@ -60,9 +60,11 @@ A failed save keeps the successful part; Retry sends the failed writes and
 the ones a stopped apply never reached, and a retried box is written again
 even when the server already shows the chosen value. A submitted box keeps
 the operator's value and its own result until a retry succeeds or the box is
-changed: a failed write stays listed as failed while its value is readable
-(an unread one is listed again once it can be read), and a saved target that
-a later read no longer shows is recorded as unsaved. Boxes cannot change
+changed: a failed write stays listed as failed while everything a write of
+its kind needs is readable (its own value and, for the response cache, the
+retention setting; it is listed again once those can be read), and a saved
+target that a later read no longer shows is recorded as unsaved. Boxes
+cannot change
 while an apply is in flight, and the step is complete only after the
 read-back of the last write has settled. **Choices saved** is shown only
 after the server's state has been read back and only for a write whose

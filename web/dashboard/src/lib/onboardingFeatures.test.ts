@@ -205,7 +205,6 @@ describe('outcome reconciliation and step badge', () => {
     assert.deepEqual(featureRows([], failed, known), [{ kind: 'retention', next: false }], 'listed although the server shows the target')
     assert.deepEqual(featureRows([], failed, { retention: null, cache: cacheRow(true) }), [], 'nothing is offered for an unread value')
     assert.deepEqual(featureRows([], { 'cache:true': { ok: true } }, known), [], 'a saved write leaves the list')
-    // A failed write is offered only while a write of its kind can be planned.
     const cacheFailed = { 'cache:true': { ok: false, detail: '500' } }
     assert.deepEqual(featureRows([], cacheFailed, known), [{ kind: 'cache', next: true }], 'a failed cache write is offered for a retry once it can be planned')
     assert.deepEqual(featureRows([], cacheFailed, { retention: null, cache: cacheRow(true) }), [], 'no cache retry while the freshness is unknown, although the cache pair is readable')
