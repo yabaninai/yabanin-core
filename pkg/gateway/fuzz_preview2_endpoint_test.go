@@ -5,13 +5,14 @@ import (
 	"testing"
 )
 
-func FuzzEndpointFrom(f *testing.F) {
+func fuzzEndpointFrom(f *fuzzSeedRegistrar) {
 	f.Add("production", "staging")
 	f.Add("", "default")
 	f.Add("dev", "test")
 	f.Add("", "")
 
 	f.Fuzz(func(t *testing.T, endpoint, def string) {
+		t.Helper()
 		var absent context.Context
 		if got := endpointFrom(absent, def); got != def {
 			t.Fatalf("missing context: got %q, want %q", got, def)

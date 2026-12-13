@@ -18,11 +18,23 @@ type CacheAnalytics struct {
 	AvgSimilarity      float64 `json:"avg_similarity"`
 }
 
+// dbTimeGrid moves an instant up onto the database timestamp grid:
+// timestamptz holds whole microseconds and the driver truncates finer
+// instants, which would slide a bound below the instant it was given.
+func dbTimeGrid(t time.Time) time.Time {
+	grid := t.Truncate(time.Microsecond)
+	if grid.Before(t) {
+		grid = grid.Add(time.Microsecond)
+	}
+	return grid
+}
+
 // GetCacheAnalytics returns cache hit-rate and savings analytics for an org.
 func (s *Store) GetCacheAnalytics(ctx context.Context, orgID string, from, to time.Time) (*CacheAnalytics, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
 	}
+	from, to = dbTimeGrid(from), dbTimeGrid(to)
 
 	var totalRequests, hitsExact, hitsSemantic, misses int64
 	var savingsUSD, counterfactualCost, avgSimilarity float64
@@ -36,7 +48,7 @@ func (s *Store) GetCacheAnalytics(ctx context.Context, orgID string, from, to ti
 			COALESCE(SUM(counterfactual_cost_usd), 0) AS counterfactual_cost,
 			COALESCE(AVG(cache_similarity), 0) AS avg_similarity
 		FROM request_logs
-		WHERE org_id = $1 AND created_at BETWEEN $2 AND $3
+		WHERE org_id = $1 AND created_at >= $2 AND created_at < $3
 		  AND COALESCE(ab_group, '') <> 'shadow'
 	`, orgID, from, to).Scan(
 		&totalRequests, &hitsExact, &hitsSemantic, &misses,

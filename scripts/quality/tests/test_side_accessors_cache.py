@@ -13,6 +13,7 @@ multi-file fixture.
 """
 import sys
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -50,37 +51,6 @@ def reference_test_units(side):
     return rows
 
 
-def test_accessors_match_reference_rebuild():
-    side = side_with()
-    assert side.functions() == reference_functions(side)
-    assert side.test_units() == reference_test_units(side)
-    # Repeated calls stay identical to the reference walk.
-    assert side.functions() == reference_functions(side)
-    assert side.test_units() == reference_test_units(side)
-
-
-def test_rows_materialize_once_per_side_snapshot():
-    side = side_with()
-    other = side_with()
-    first = side.functions()
-    assert side.functions() is first
-    assert side.test_units() is side.test_units()
-    # A distinct snapshot rebuilds independently with equal content.
-    assert other.functions() == first
-    assert other.functions() is not first
-
-
-def test_repeated_calls_stay_bounded():
-    side = side_with()
-    started = time.monotonic()
-    functions = [side.functions() for _ in range(300)]
-    test_units = [side.test_units() for _ in range(300)]
-    elapsed = time.monotonic() - started
-    assert all(rows is functions[0] for rows in functions)
-    assert all(rows is test_units[0] for rows in test_units)
-    assert elapsed < 1.0, 'cached accessors took %.3fs' % elapsed
-
-
 def reference_rows_named(side, names):
     """Verbatim former rows_named: membership rescan of every row."""
     rows = []
@@ -95,42 +65,76 @@ def rows_identity(rows):
     return sorted((row['file'], row['name'], row['hash']) for row in rows)
 
 
-def test_rows_named_matches_reference_rebuild():
-    side = side_with()
-    for names in [('Alpha',), ('Beta',), ('Alpha', 'Beta'), ('Gamma',),
-                  ('Alpha', 'Alpha'), ('Missing',), ()]:
-        assert rows_identity(cc.rows_named(side, *names)) == \
-            rows_identity(reference_rows_named(side, set(names))), names
-    # A single name keeps the production order of its row group.
-    single = cc.rows_named(side, 'Alpha')
-    assert [row['file'] for row in single] == ['pkg/a/a.go', 'pkg/b/b.go']
-    assert cc.rows_named(side, 'Alpha') == single
+class SideAccessorsCacheTests(unittest.TestCase):
+    def test_accessors_match_reference_rebuild(self):
+        side = side_with()
+        self.assertEqual(side.functions(), reference_functions(side))
+        self.assertEqual(side.test_units(), reference_test_units(side))
+        # Repeated calls stay identical to the reference walk.
+        self.assertEqual(side.functions(), reference_functions(side))
+        self.assertEqual(side.test_units(), reference_test_units(side))
 
+    def test_rows_materialize_once_per_side_snapshot(self):
+        side = side_with()
+        other = side_with()
+        first = side.functions()
+        self.assertIs(side.functions(), first)
+        self.assertIs(side.test_units(), side.test_units())
+        # A distinct snapshot rebuilds independently with equal content.
+        self.assertEqual(other.functions(), first)
+        self.assertIsNot(other.functions(), first)
 
-def test_rows_named_reads_cached_index_without_rescan():
-    side = side_with()
-    with mock.patch.object(side, 'functions', wraps=side.functions) as scans:
+    def test_repeated_calls_stay_bounded(self):
+        side = side_with()
+        started = time.monotonic()
+        functions = [side.functions() for _ in range(300)]
+        test_units = [side.test_units() for _ in range(300)]
+        elapsed = time.monotonic() - started
+        self.assertTrue(all(rows is functions[0] for rows in functions))
+        self.assertTrue(all(rows is test_units[0] for rows in test_units))
+        self.assertLess(elapsed, 1.0, 'cached accessors took %.3fs' % elapsed)
+
+    def test_rows_named_matches_reference_rebuild(self):
+        side = side_with()
+        for names in [('Alpha',), ('Beta',), ('Alpha', 'Beta'), ('Gamma',),
+                      ('Alpha', 'Alpha'), ('Missing',), ()]:
+            self.assertEqual(rows_identity(cc.rows_named(side, *names)),
+                             rows_identity(reference_rows_named(side, set(names))),
+                             names)
+        # A single name keeps the production order of its row group.
+        single = cc.rows_named(side, 'Alpha')
+        self.assertEqual([row['file'] for row in single],
+                         ['pkg/a/a.go', 'pkg/b/b.go'])
+        self.assertEqual(cc.rows_named(side, 'Alpha'), single)
+
+    def test_rows_named_reads_cached_index_without_rescan(self):
+        side = side_with()
+        with mock.patch.object(side, 'functions', wraps=side.functions) as scans:
+            first = cc.rows_named(side, 'Alpha')
+            for _ in range(50):
+                cc.rows_named(side, 'Alpha', 'Beta')
+        # One warm-up build total: rows_named never rescans production rows.
+        self.assertEqual(scans.call_count, 1, scans.call_count)
+        self.assertEqual([row['name'] for row in first], ['Alpha', 'Alpha'])
+
+    def test_rows_named_returns_fresh_lists_over_shared_rows(self):
+        side = side_with()
         first = cc.rows_named(side, 'Alpha')
-        for _ in range(50):
-            cc.rows_named(side, 'Alpha', 'Beta')
-    # One warm-up build total: rows_named never rescans production rows.
-    assert scans.call_count == 1, scans.call_count
-    assert [row['name'] for row in first] == ['Alpha', 'Alpha']
+        second = cc.rows_named(side, 'Alpha')
+        self.assertEqual(first, second)
+        self.assertIsNot(first, second)
+        # Mutating a returned list must not leak into later calls or the side.
+        first.append(unit('Extra'))
+        del second[0]
+        self.assertEqual(cc.rows_named(side, 'Alpha'),
+                         reference_rows_named(side, {'Alpha'}))
+        self.assertEqual(side.functions(), reference_functions(side))
+
+    def test_rows_named_rebuilds_per_distinct_side_snapshot(self):
+        one, other = side_with(), side_with()
+        self.assertEqual(cc.rows_named(one, 'Alpha'), cc.rows_named(other, 'Alpha'))
+        self.assertIsNot(cc.rows_named(one, 'Alpha'), cc.rows_named(other, 'Alpha'))
 
 
-def test_rows_named_returns_fresh_lists_over_shared_rows():
-    side = side_with()
-    first = cc.rows_named(side, 'Alpha')
-    second = cc.rows_named(side, 'Alpha')
-    assert first == second and first is not second
-    # Mutating a returned list must not leak into later calls or the side.
-    first.append(unit('Extra'))
-    del second[0]
-    assert cc.rows_named(side, 'Alpha') == reference_rows_named(side, {'Alpha'})
-    assert side.functions() == reference_functions(side)
-
-
-def test_rows_named_rebuilds_per_distinct_side_snapshot():
-    one, other = side_with(), side_with()
-    assert cc.rows_named(one, 'Alpha') == cc.rows_named(other, 'Alpha')
-    assert cc.rows_named(one, 'Alpha') is not cc.rows_named(other, 'Alpha')
+if __name__ == '__main__':
+    unittest.main()

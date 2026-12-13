@@ -27,6 +27,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 import tarfile
@@ -44,6 +45,12 @@ import release_evidence as re_ev  # noqa: E402
 # vector.control, pgvector LICENSE), independently sha256-verified at commit
 # time; tests read these, never the git-ignored artifacts/ tree.
 TESTDATA = HERE / "testdata/release-evidence"
+
+
+def fixture_git_env():
+    """Keep caller Git identity overrides out of temporary fixture commits."""
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_")) and key != "EMAIL"}
 
 PG_DIGEST = "sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f"
 GO_DIGEST = "sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf"
@@ -527,14 +534,16 @@ def build_fixture(td: Path, ev_mutator=None):
     # binds to an actual head + tree object hash, like the real repo
     import subprocess as _sp
     _g = ["git", "-C", str(td)]
-    _sp.run(_g + ["init", "-q"], check=True)
-    _sp.run(_g + ["add", "-A"], check=True)
+    _sp.run(_g + ["init", "-q"], check=True, env=fixture_git_env())
+    _sp.run(_g + ["add", "-A"], check=True, env=fixture_git_env())
     _sp.run(_g + ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-                  "commit", "-q", "-m", "fixture candidate"], check=True)
+                  "commit", "-q", "-m", "fixture candidate"], check=True,
+            env=fixture_git_env())
     head = _sp.run(_g + ["rev-parse", "HEAD"], check=True, capture_output=True,
-                   text=True).stdout.strip()
+                   text=True, env=fixture_git_env()).stdout.strip()
     tree = _sp.run(_g + ["rev-parse", "HEAD^{tree}"], check=True,
-                   capture_output=True, text=True).stdout.strip()
+                   capture_output=True, text=True,
+                   env=fixture_git_env()).stdout.strip()
     ev["freshness"]["head"] = head
     build = {"head": head, "tree_sha256": tree,
              "inputs": {"compose_build_services":
@@ -2527,7 +2536,8 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
     def bind_provenance_fixture(self, signoff=True):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         def git(*args):
-            return subprocess.check_output(["git", "-C", root, *args]).strip().decode()
+            return subprocess.check_output(["git", "-C", root, *args],
+                                           env=fixture_git_env()).strip().decode()
         git("init", "-q")
         git("config", "user.name", "Fixture Author")
         git("config", "user.email", "fixture@example.invalid")
@@ -2646,7 +2656,8 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             root = Path(tmp)
             def g(*args):
                 subprocess.run(["git", "-C", str(root), *args],
-                               check=True, capture_output=True, text=True)
+                               check=True, capture_output=True, text=True,
+                               env=fixture_git_env())
             g("init", "-q")
             g("config", "user.name", "Ada")
             g("config", "user.email", "ada@example.invalid")
@@ -2688,6 +2699,22 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         self.assertTrue(any("dco_present must be a boolean" in f
                             for f in fails), fails)
 
+    def test_provenance_fixture_ignores_ambient_git_identity(self):
+        ambient = {
+            "GIT_AUTHOR_NAME": "Ambient Author",
+            "GIT_AUTHOR_EMAIL": "ambient-author@example.invalid",
+            "GIT_COMMITTER_NAME": "Ambient Committer",
+            "GIT_COMMITTER_EMAIL": "ambient-committer@example.invalid",
+        }
+        with patch.dict(os.environ, ambient):
+            rows = self.bind_provenance_fixture()
+        self.assertEqual({row["author"] for row in rows}, {"Fixture Author"})
+        self.assertEqual({row["email"] for row in rows}, {"fixture@example.invalid"})
+        self.assertEqual({tuple(row["signed_off_by"]) for row in rows},
+                         {("Fixture Author <fixture@example.invalid>",)})
+        self.assertEqual({row["path"] for row in rows},
+                         {re_ev.REQUIRED_ADDED[0], "line\rbreak.txt"})
+
     def test_dco_requires_exact_author_trailer(self):
         # R4-PROVENANCE-01: substring containment is not the DCO trailer.
         rec = {"author": "Ada", "email": "ada@example.invalid",
@@ -2713,7 +2740,8 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             root = Path(tmp)
             def g(*args):
                 return subprocess.run(["git", "-C", str(root), *args],
-                                      check=True, capture_output=True, text=True).stdout
+                                      check=True, capture_output=True, text=True,
+                                      env=fixture_git_env()).stdout
             g("init", "-q")
             g("config", "user.name", "T")
             g("config", "user.email", "t@example.invalid")
@@ -3048,7 +3076,8 @@ class QuickstartBuildCollectionTest(unittest.TestCase):
             # exact source: the record's head/tree ARE this fixture repo's
             tree = subprocess.run(["git", "-C", str(td), "rev-parse", "--verify",
                                    f"{head}^{{tree}}"], check=True,
-                                  capture_output=True, text=True).stdout.strip()
+                                  capture_output=True, text=True,
+                                  env=fixture_git_env()).stdout.strip()
             self.assertEqual(build["head"], head)
             self.assertEqual(build["tree_sha256"], tree)
             # exact platform and subject binding, per row, all three roles

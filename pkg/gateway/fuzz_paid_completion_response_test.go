@@ -16,11 +16,12 @@ import (
 
 // An intact JSON document can still be an incomplete HTTP response. Only
 // the fully delivered provider response may produce a successful charge.
-func FuzzPaidCompletionResponse(f *testing.F) {
+func fuzzPaidCompletionResponse(f *fuzzSeedRegistrar) {
 	f.Add("answer", uint16(17), uint16(3), uint16(0))
 	f.Add("partial", uint16(31), uint16(7), uint16(1))
 	f.Add("é\n", uint16(0), uint16(0), uint16(65535))
 	f.Fuzz(func(t *testing.T, answer string, prompt, completion, missing uint16) {
+		t.Helper()
 		if len(answer) > 1024 {
 			answer = answer[:1024]
 		}

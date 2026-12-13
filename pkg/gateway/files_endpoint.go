@@ -24,6 +24,14 @@ import (
 // whole client-paced upload, now bounded to the server-paced insert window.
 var filesSpoolDir string
 
+// createUploadSpool creates the temp file an upload streams into. A regular
+// temp file rewinds and reads back without error, so the read-failure answer
+// of filesUpload cannot run against one; a test substitutes an unseekable
+// file to prove the upload then fails without a store write.
+var createUploadSpool = func() (*os.File, error) {
+	return os.CreateTemp(filesSpoolDir, "yabanin-upload-*")
+}
+
 // errFilePartTooLarge marks the file-part cap hit at the spool boundary (the
 // part carried more than MaxFileSizeBytes even though the request stayed
 // under the route wire cap). Distinct from *http.MaxBytesError, which marks
@@ -136,7 +144,7 @@ func (s *filesSpool) readBack() ([]byte, error) {
 // route-level wire cap tripped first (propagated unchanged from the wrapped
 // request body through the multipart reader).
 func spoolFilePart(part *multipart.Part) (*filesSpool, error) {
-	tmp, err := os.CreateTemp(filesSpoolDir, "yabanin-upload-*")
+	tmp, err := createUploadSpool()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errSpoolUnavailable, err)
 	}

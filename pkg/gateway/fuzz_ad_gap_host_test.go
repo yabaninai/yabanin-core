@@ -1,0 +1,23 @@
+package cli
+
+import (
+	"encoding/hex"
+	"testing"
+)
+
+// adGapDispatch is the fuzz function of the fuzzAdGap* sets, which
+// FuzzGatewayPolicySeedPostures hosts.
+func adGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
+	f.Helper()
+	for i := range postures {
+		f.Add(i, []byte("garden"))
+	}
+	f.Fuzz(func(t *testing.T, selector int, payload []byte) {
+		t.Helper()
+		i := selector % len(postures)
+		if i < 0 {
+			i += len(postures)
+		}
+		postures[i](t, "note-"+hex.EncodeToString(payload[:min(len(payload), 64)]))
+	})
+}

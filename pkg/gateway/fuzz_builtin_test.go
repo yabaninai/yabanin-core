@@ -51,7 +51,7 @@ func fuzzBuiltinCall(t *testing.T, gw *gateway, org, tool, params string) *httpt
 	return w
 }
 
-func FuzzBuiltinTools(f *testing.F) {
+func fuzzBuiltinTools(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 19; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -59,6 +59,7 @@ func FuzzBuiltinTools(f *testing.F) {
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00})
 	f.Add([]byte{0x40, 0x00, 0x00})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) > 0 && data[0] >= 1 && data[0] <= 19 {
 			fuzzBTCases[int(data[0])](t)
 			return

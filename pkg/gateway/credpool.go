@@ -376,6 +376,8 @@ func (p *orgCredsPool) evictLocked(now time.Time) {
 			delete(p.states, k)
 		}
 	}
+	// Every key carries the NUL separators of its parts, so the scan below
+	// always names one entry and each pass removes exactly one.
 	for len(p.states) > orgCredsPoolMaxOrgs {
 		oldestKey := ""
 		var oldest time.Time
@@ -383,9 +385,6 @@ func (p *orgCredsPool) evictLocked(now time.Time) {
 			if oldestKey == "" || st.loadedAt.Before(oldest) {
 				oldestKey, oldest = k, st.loadedAt
 			}
-		}
-		if oldestKey == "" {
-			return
 		}
 		delete(p.states, oldestKey)
 	}

@@ -3,12 +3,116 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
+
+func fuzzSeedPatchLastMessageContent(f *fuzzSeedRegistrar) {
+	cases := [...]struct {
+		last, want, failure string
+		body                string
+	}{
+		{last: ``, failure: "parse request body:"},
+		{last: `{"role":"user","content":"old"}`, want: `{"role":"user","content":%s}`},
+		{last: `{"role":"user","content":[{"type":"image_url","id":7},{"type":"text","text":"old"}]}`, want: `{"role":"user","content":[{"type":"image_url","id":7},{"type":"text","text":%s}]}`},
+		{last: `{"content":[{"text":"old"}]}`, want: `{"content":[{"text":%s}]}`},
+		{last: `{"content":[{"type":"image_url"}]}`, want: `{"content":%s}`},
+		{last: `null`, failure: "message must be a JSON object"},
+		{last: `7`, failure: "parse message:"},
+		{last: `{"content":[null]}`, failure: "content part must be a JSON object"},
+		{last: `{"content":[{"type":"text"},null]}`, failure: "content part must be a JSON object"},
+		{last: `{"content":[{"type":7}]}`, failure: "parse content part type:"},
+		{last: `{"content":[7]}`, failure: "parse content parts:"},
+		{body: `{"model":"fixture"}`, failure: "request body has no messages array"},
+		{body: `{"messages":{}}`, failure: "parse messages array:"},
+		{body: `{"messages":[]}`, failure: "messages array is empty"},
+		{body: `{"messages":null}`, failure: "messages array is empty"},
+	}
+	for i := range cases {
+		f.Add(uint8(i), "new \"text\"\n")
+	}
+	f.Fuzz(func(t *testing.T, shape uint8, replacement string) {
+		t.Helper()
+		tc := cases[int(shape)%len(cases)]
+		const prefix = `{"extra":{"foo":17},"messages":[{"role":"system","content":"keep"},`
+		const suffix = `]}`
+		body := tc.body
+		if body == "" {
+			body = prefix + tc.last + suffix
+		}
+		got, err := patchLastMessageContent([]byte(body), replacement)
+		if tc.failure != "" {
+			require.ErrorContains(t, err, tc.failure)
+			require.Nil(t, got)
+			return
+		}
+		require.NoError(t, err)
+		encoded, err := json.Marshal(replacement)
+		require.NoError(t, err)
+		want := strings.Replace(tc.want, "%s", string(encoded), 1)
+		require.JSONEq(t, prefix+want+suffix, string(got))
+	})
+}
+
+func fuzzSeedClientRequestModes(f *fuzzSeedRegistrar) {
+	cases := [...]struct {
+		raw, media, cache string
+		wantRaw, noStore  bool
+	}{
+		{"", "", "x-no-store=1", false, false},
+		{"1", "application/json", "max-age=10, No-Store", true, true},
+		{"TRUE", "application/json", "public, NO-STORE=1", true, true},
+		{"0", "text/plain", "max-age=10", true, false},
+		{"0", "Application/JSON ; charset=utf-8", "public", false, false},
+	}
+	for i := range cases {
+		f.Add(uint8(i), uint16(60))
+	}
+	f.Fuzz(func(t *testing.T, shape uint8, age uint16) {
+		t.Helper()
+		tc := cases[int(shape)%len(cases)]
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
+		r.Header.Set("X-Yabanin-Raw-Body", tc.raw)
+		r.Header.Set("Content-Type", tc.media)
+		r.Header.Add("Cache-Control", "s-maxage="+strconv.Itoa(int(age)))
+		r.Header.Add("Cache-Control", tc.cache)
+		require.Equal(t, tc.wantRaw, isRawBody(r))
+		require.Equal(t, tc.noStore, clientNoStore(r))
+	})
+}
+
+func fuzzSeedPromptExtraction(f *fuzzSeedRegistrar) {
+	f.Add(uint8(0), "prompt")
+	f.Add(uint8(1), "prompt")
+	f.Add(uint8(2), "prompt")
+	f.Fuzz(func(t *testing.T, shape uint8, prompt string) {
+		t.Helper()
+		var messages []openai.ChatMessage
+		var wantUser, wantSystem string
+		switch shape % 3 {
+		case 0:
+		case 1:
+			messages = []openai.ChatMessage{{Role: "user", Content: prompt}}
+			wantUser = prompt
+		default:
+			messages = []openai.ChatMessage{
+				{Role: "user", Content: "earlier question"},
+				{Role: "SYSTEM", Content: "first instruction"},
+				{Role: "system", Content: "later instruction"},
+				{Role: "user", Content: prompt},
+			}
+			wantUser, wantSystem = prompt, "first instruction"
+		}
+		require.Equal(t, wantUser, extractUserPrompt(messages))
+		require.Equal(t, wantSystem, extractSystemMessage(messages))
+	})
+}
 
 // Critical-go wave 3 facts: the request-body parser contract pins the raw-body
 // opt-in, the client no-store directive spellings, the cache write gate, the
@@ -209,13 +313,13 @@ func requestParseLateCase(t *testing.T, index int) {
 	}
 }
 
-// FuzzRequestParseContract drives changing bodies — well-formed, typed
+// fuzzRequestParseContract drives changing bodies — well-formed, typed
 // wrong and torn — through the request-parse gates with independent
 // expected effects: the cache-write contract (decodable object, no error
 // field, choices with non-null finish reasons), the message extraction
 // (object entries only, values intact) and the effort injection (only the
 // injected key changes).
-func FuzzRequestParseContract(f *testing.F) {
+func fuzzRequestParseContract(f *fuzzSeedRegistrar) {
 	f.Add([]byte(`{"choices":[{"finish_reason":"stop"}]}`), "medium")
 	f.Add([]byte(`{"choices":[{"finish_reason":null}]}`), "")
 	f.Add([]byte(`{"choices":[{"finish_reason":"stop"},{"finish_reason":"length"}]}`), "high")
@@ -244,6 +348,7 @@ func FuzzRequestParseContract(f *testing.F) {
 	f.Add([]byte(`{"model":"m"}`), "caf\xe9")
 	f.Add([]byte("{\"a\":\"\xff\xfe\",\"messages\":[{\"role\":\"u\"}]}"), "")
 	f.Fuzz(func(t *testing.T, body []byte, effort string) {
+		t.Helper()
 		require.Equal(t, expectedCacheGate(t, body), shouldCache(body))
 		requireMessageExtraction(t, body, extractChatMessages(body))
 		requireEffortInjection(t, body, effort, injectReasoningEffort(body, effort))

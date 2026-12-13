@@ -33,14 +33,15 @@ type OrgCustomModel struct {
 	// KeyLast4 masks the key for admin display (never the secret itself).
 	// It is persisted alongside the ciphertext at every key write, so lists
 	// can surface it without ever decrypting.
-	KeyLast4          string    `json:"key_last4,omitempty"`
-	Provider          string    `json:"provider"`
-	UpstreamTimeoutMs int       `json:"upstream_timeout_ms,omitempty"`
-	Region            string    `json:"region"`
-	Enabled           bool      `json:"enabled"`
-	KeyVersion        int       `json:"key_version"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	KeyLast4          string     `json:"key_last4,omitempty"`
+	Provider          string     `json:"provider"`
+	UpstreamTimeoutMs int        `json:"upstream_timeout_ms,omitempty"`
+	Region            string     `json:"region"`
+	Enabled           bool       `json:"enabled"`
+	KeyVersion        int        `json:"key_version"`
+	ChatVerifiedAt    *time.Time `json:"chat_verified_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 // OrgCustomModelParams is the mutable surface of an org custom model. Nil
@@ -186,7 +187,7 @@ func (s *Store) ListOrgCustomModels(ctx context.Context, orgID string) ([]OrgCus
 			           COALESCE(upstream_url, '') AS upstream_url,
 			           COALESCE(key_last4, '') AS key_last4,
 			           provider, COALESCE(upstream_timeout_ms, 0) AS upstream_timeout_ms,
-			           region, enabled, key_version, created_at, updated_at
+			           region, enabled, key_version, created_at, updated_at, chat_verified_at
 			    FROM org_custom_models
 			    WHERE org_id = $1::uuid
 			    ORDER BY model_name

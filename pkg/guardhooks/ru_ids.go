@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Russian identifier detectors (RM-61). Checksum-confirmed INN and SNILS are
@@ -213,11 +214,12 @@ func detectOGRN(text string, re *regexp.Regexp, name string, head, mod int) []Fi
 }
 
 func passportContext(text string, start int) bool {
-	prefix := []rune(text[:start])
-	if len(prefix) > 60 {
-		prefix = prefix[len(prefix)-60:]
+	begin := start
+	for n := 0; n < 60 && begin > 0; n++ {
+		_, size := utf8.DecodeLastRuneInString(text[:begin])
+		begin -= size
 	}
-	window := strings.ToLower(string(prefix))
+	window := strings.ToLower(string([]rune(text[begin:start])))
 	return strings.Contains(window, "паспорт") ||
 		strings.Contains(window, "серия") ||
 		strings.Contains(window, "passport")

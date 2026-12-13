@@ -326,22 +326,10 @@ def scan_lock(path: Path, inventory=None):
     return findings, counts
 
 
-def license_exceptions(path=None):
-    """Entries from security-exceptions.yaml with scanner: license_check.
-
-    `path` is the dependency identifier (npm package name or Go
-    module@version). Expired entries are returned separately and block.
-
-    The optional `path` argument names a different exceptions FILE (same
-    format): the public export ships a reviewed, public-safe subset under
-    this same filename, and tests validate that file without a checkout
-    dance. The default stays the repo-local file; behavior is unchanged.
-    """
-    import datetime
-    path = Path(path) if path else ROOT / "scripts/quality/security-exceptions.yaml"
+def _read_license_exception_entries(path):
     out, cur = [], None
     if not path.exists():
-        return [], []
+        return out
     for line in path.read_text().splitlines():
         s = line.strip()
         if s.startswith("- id:"):
@@ -353,9 +341,24 @@ def license_exceptions(path=None):
             cur[k.strip()] = v.strip()
     if cur:
         out.append(cur)
-    today = datetime.date.today().isoformat()
-    live = [e for e in out if e.get("scanner") == "license_check" and e.get("expires", "") >= today]
-    expired = [e for e in out if e.get("scanner") == "license_check" and e.get("expires", "") < today]
+    return out
+
+
+def license_exceptions(path=None):
+    """Return live license exceptions and expired or malformed blockers."""
+    import datetime
+    path = Path(path) if path else ROOT / "scripts/quality/security-exceptions.yaml"
+    today = datetime.date.today()
+    live, expired = [], []
+    for entry in _read_license_exception_entries(path):
+        if entry.get("scanner") != "license_check":
+            continue
+        try:
+            expiry = datetime.date.fromisoformat(entry.get("expires", ""))
+        except (TypeError, ValueError):
+            expired.append(entry)
+            continue
+        (live if expiry >= today else expired).append(entry)
     return live, expired
 
 

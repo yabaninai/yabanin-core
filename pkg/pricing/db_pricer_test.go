@@ -18,10 +18,20 @@ func TestDBPricer_NewPricer(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, p.ttl)
 }
 
-func TestDBPricer_LookupKeyFormat(t *testing.T) {
-	// Verify key format matches the lookup pattern
-	key := "openai:gpt-4o"
-	assert.Contains(t, key, ":")
+func TestDBPricer_CacheKeepsColonTuplesDistinct(t *testing.T) {
+	sw := &priceSwitch{price: Price{InputPerM: 1, OutputPerM: 2}}
+	p := NewDBPricer(nil)
+	p.pool = &stubPricerDB{row: sw.row()}
+	first, ok := p.Lookup("provider:", "model")
+	require.True(t, ok)
+	require.InDelta(t, 1, first.InputPerM, 0)
+	sw.set(Price{InputPerM: 7, OutputPerM: 9})
+	second, ok := p.Lookup("provider", ":model")
+	require.True(t, ok)
+	require.InDelta(t, 7, second.InputPerM, 0)
+	warm, ok := p.Lookup("provider:", "model")
+	require.True(t, ok)
+	require.Equal(t, first, warm)
 }
 
 // stubPricerRow is a pgx.Row stub: it either returns a fixed error or runs
@@ -56,7 +66,7 @@ func (s *stubPricerDB) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row
 // even be reached (a nil pool therefore cannot panic).
 func TestDBPricer_LookupContextCancelledFailsFast(t *testing.T) {
 	db := &stubPricerDB{}
-	p := &DBPricer{pool: db, cache: make(map[string]cachedPrice), ttl: time.Minute}
+	p := &DBPricer{pool: db, cache: make(map[priceKey]cachedPrice), ttl: time.Minute}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -82,7 +92,7 @@ func TestDBPricer_LookupContextCancelledFailsFast(t *testing.T) {
 // for the row and the lookup returns unknown instead of blocking forever.
 func TestDBPricer_LookupContextHonorsCancellation(t *testing.T) {
 	db := &stubPricerDB{}
-	p := &DBPricer{pool: db, cache: make(map[string]cachedPrice), ttl: time.Minute}
+	p := &DBPricer{pool: db, cache: make(map[priceKey]cachedPrice), ttl: time.Minute}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -172,7 +182,7 @@ func (s *priceSwitch) row() stubPricerRow {
 // miss of ANY key and kept existing entries effectively immortal.
 func TestDBPricer_PriceChangeVisibleAfterPerEntryTTL(t *testing.T) {
 	sw := &priceSwitch{price: Price{InputPerM: 1, OutputPerM: 2}}
-	p := &DBPricer{pool: &stubPricerDB{row: sw.row()}, cache: make(map[string]cachedPrice), ttl: 20 * time.Millisecond}
+	p := &DBPricer{pool: &stubPricerDB{row: sw.row()}, cache: make(map[priceKey]cachedPrice), ttl: 20 * time.Millisecond}
 
 	price, ok := p.LookupContext(context.Background(), "openai", "gpt-4o")
 	require.True(t, ok)
@@ -217,7 +227,7 @@ func TestDBPricer_PromotedPriceVisibleAfterPerEntryTTL(t *testing.T) {
 		*(dest[3].(*float64)) = 0
 		return nil
 	}}}
-	p := &DBPricer{pool: db, cache: make(map[string]cachedPrice), ttl: 30 * time.Millisecond}
+	p := &DBPricer{pool: db, cache: make(map[priceKey]cachedPrice), ttl: 30 * time.Millisecond}
 
 	price, ok := p.Lookup("openai", "gpt-4o")
 	require.True(t, ok)
@@ -235,7 +245,7 @@ func TestDBPricer_PromotedPriceVisibleAfterPerEntryTTL(t *testing.T) {
 
 	// A fresh pricer instance (fresh gateway process / replica) reads the
 	// promoted price immediately — no restart or invalidation involved.
-	fresh := &DBPricer{pool: db, cache: make(map[string]cachedPrice), ttl: 5 * time.Minute}
+	fresh := &DBPricer{pool: db, cache: make(map[priceKey]cachedPrice), ttl: 5 * time.Minute}
 	freshPrice, ok := fresh.Lookup("openai", "gpt-4o")
 	require.True(t, ok)
 	assert.InDelta(t, 9.5, freshPrice.InputPerM, 1e-12)

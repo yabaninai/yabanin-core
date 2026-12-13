@@ -102,11 +102,9 @@ func (gw *gateway) mcpSubmitUserCredential(w http.ResponseWriter, r *http.Reques
 			`body must be {"headers":{...}} with at least one header`)
 		return
 	}
-	payload, err := json.Marshal(body.Headers)
-	if err != nil {
-		apierrors.Write(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest, "headers must be a JSON object")
-		return
-	}
+	// body.Headers holds only values decoded from the request JSON (strings,
+	// bools, finite numbers, containers), so the marshal cannot fail.
+	payload, _ := json.Marshal(body.Headers)
 	row, err := gw.mcpCredsSrc.SubmitUserHeaders(r.Context(), orgID, serverName, agentID, string(payload), auditReasonHeader(r))
 	if err != nil {
 		gw.writeMCPUserCredErr(w, err)

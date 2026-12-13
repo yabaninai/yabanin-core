@@ -40,7 +40,7 @@ func TestBuildPricingMetadata_QueryFailureIsUnknownCoverageNotFullyPriced(t *tes
 func TestBuildPricingMetadata_RowsErrIsNotSilentSuccess(t *testing.T) {
 	db := &mockDB{
 		queryRowFn: func(context.Context, string, ...interface{}) pgx.Row {
-			return &mockPGXScalarRow{val: int(3)}
+			return &mockPGXRow{data: [][]interface{}{{10, 3}}}
 		},
 		queryFn: func(context.Context, string, ...interface{}) (pgx.Rows, error) {
 			return &mockPGXRows{
@@ -71,7 +71,7 @@ func (r *scanErrRows) Scan(_ ...interface{}) error { return errors.New("cannot s
 func TestBuildPricingMetadata_ScanErrorIsExplicitlyMarked(t *testing.T) {
 	db := &mockDB{
 		queryRowFn: func(context.Context, string, ...interface{}) pgx.Row {
-			return &mockPGXScalarRow{val: int(1)}
+			return &mockPGXRow{data: [][]interface{}{{10, 1}}}
 		},
 		queryFn: func(context.Context, string, ...interface{}) (pgx.Rows, error) {
 			return &scanErrRows{mockPGXRows: &mockPGXRows{data: [][]interface{}{{"m1", 1}}}}, nil
@@ -89,7 +89,7 @@ func TestBuildPricingMetadata_ListQueryFailureDowngradesCompleteToPartial(t *tes
 	// failed: a truncated check must not claim "complete".
 	db := &mockDB{
 		queryRowFn: func(context.Context, string, ...interface{}) pgx.Row {
-			return &mockPGXScalarRow{val: int(0)}
+			return &mockPGXRow{data: [][]interface{}{{4, 0}}}
 		},
 		queryFn: func(context.Context, string, ...interface{}) (pgx.Rows, error) {
 			return nil, errors.New("list query failed")

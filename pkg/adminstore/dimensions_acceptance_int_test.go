@@ -575,19 +575,18 @@ func acceptanceSeedRaw(t *testing.T, ctx context.Context, pool *pgxpool.Pool, or
 	require.NoError(t, err)
 }
 
-// acceptanceRowsAgg folds every stored row of one org into one ordered text
-// — every column, so an in-place edit moves it exactly like an added row;
-// $2 names a binding column to exclude (the down state lacks it).
-const acceptanceRowsAgg = `coalesce(string_agg((to_jsonb(d) - $2::text)::text, E'\n'
+// acceptanceRowsAgg folds every stored row of one org into one ordered text;
+// excluded columns name only schema fields absent at the audited version.
+const acceptanceRowsAgg = `coalesce(string_agg((to_jsonb(d) - $2::text[])::text, E'\n'
 		ORDER BY d.tenant_id, d.event_id, d.component_id), '')`
 
 // acceptanceRowsDigest is the md5 of acceptanceRowsAgg: the compact
 // unchanged-rows oracle.
-func acceptanceRowsDigest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, dropColumn string) string {
+func acceptanceRowsDigest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string, dropColumns []string) string {
 	t.Helper()
 	var digest string
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT md5(`+acceptanceRowsAgg+`) FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, dropColumn).Scan(&digest))
+		`SELECT md5(`+acceptanceRowsAgg+`) FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, dropColumns).Scan(&digest))
 	return digest
 }
 
@@ -597,7 +596,7 @@ func acceptanceRowsText(t *testing.T, ctx context.Context, pool *pgxpool.Pool, o
 	t.Helper()
 	var text string
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT `+acceptanceRowsAgg+` FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, "").Scan(&text))
+		`SELECT `+acceptanceRowsAgg+` FROM dimensional_components d WHERE d.org_id = $1::uuid`, org, []string{}).Scan(&text))
 	return text
 }
 
@@ -611,7 +610,7 @@ func (w *acceptanceWorld) bothOrgsRows(t *testing.T, ctx context.Context) accept
 
 func (w *acceptanceWorld) rowsDigest(t *testing.T, ctx context.Context, org string) string {
 	t.Helper()
-	return acceptanceRowsDigest(t, ctx, w.pool, org, "")
+	return acceptanceRowsDigest(t, ctx, w.pool, org, []string{})
 }
 
 // rowDigest folds every column of one stored row into one md5: the

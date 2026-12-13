@@ -187,3 +187,91 @@ func TestStore_GetRoutingMap_Integration_OrgWithoutRules(t *testing.T) {
 	assert.NotNil(t, mapping.Warnings)
 	assert.Empty(t, mapping.Rules, "org without rules must see an empty rules list")
 }
+
+// A real map read of an overlapping group: the rows come back in map order
+// (priority ascending — the lower-priority twin first, the opposite of the
+// gateway's evaluation order), and the overlap warning flags both enabled
+// members, each naming itself and its peer count. The disabled twin and the
+// rule with a distinct expression carry no overlap warning.
+func TestStore_GetRoutingMap_Integration_RuleOverlap(t *testing.T) {
+	pool := openAdminTestPool(t)
+	store := New(pool, slog.Default(), nil)
+	ctx := context.Background()
+	token := fmt.Sprintf("rm47o%x", time.Now().UnixNano())
+	expr := `model_requested == "` + token + `-m"`
+
+	var orgID string
+	require.NoError(t, pool.QueryRow(ctx, `
+		INSERT INTO organizations (name, slug) VALUES ($1, $2) RETURNING id::text`,
+		token+"-org", token+"-org").Scan(&orgID))
+	t.Cleanup(func() {
+		for _, q := range []string{
+			`DELETE FROM routing_rules WHERE org_id::text = $1`,
+			`DELETE FROM organizations WHERE id::text = $1`,
+		} {
+			if _, err := pool.Exec(ctx, q, orgID); err != nil {
+				t.Errorf("routing map overlap fixture cleanup: %v", err)
+			}
+		}
+	})
+
+	type seed struct {
+		priority int
+		enabled  bool
+		match    string
+	}
+	seeds := []seed{{5, true, expr}, {10, true, expr}, {20, true, expr + "-solo"}, {1, false, expr}}
+	ids := map[int]string{}
+	for _, s := range seeds {
+		var id string
+		require.NoError(t, pool.QueryRow(ctx, `
+			INSERT INTO routing_rules (org_id, match_expr, target_model, priority, enabled)
+			VALUES ($1::uuid, $2, $3, $4, $5) RETURNING id::text`,
+			orgID, s.match, token+"-target", s.priority, s.enabled).Scan(&id), "seed priority %d", s.priority)
+		ids[s.priority] = id
+	}
+
+	mapping, err := store.GetRoutingMap(ctx, orgID)
+	require.NoError(t, err)
+
+	assertOverlapRead(t, mapping, ids)
+}
+
+// assertOverlapRead is the real-read oracle of the overlap fixture, in this
+// order: the map order; then exactly one rule_overlap warning per enabled
+// twin — asserted before any per-warning field, so two warnings for one
+// twin or a missing twin fail whatever the fields would say; then each
+// warning's facts. twins maps a seed priority to its rule id.
+func assertOverlapRead(t *testing.T, mapping *RoutingMap, twins map[int]string) {
+	t.Helper()
+	require.Len(t, mapping.Rules, 4)
+	priorities := make([]int, 0, len(mapping.Rules))
+	for _, r := range mapping.Rules {
+		priorities = append(priorities, r.Priority)
+	}
+	assert.Equal(t, []int{1, 5, 10, 20}, priorities, "map order is priority ascending")
+
+	lowID, highID := twins[5], twins[10]
+	require.NoError(t, checkOverlapWarnings(mapping.Warnings, []string{lowID, highID}))
+	for _, w := range overlapWarnings(mapping.Warnings) {
+		assertOverlapWarning(t, w, lowID, highID)
+	}
+}
+
+// assertOverlapWarning checks one enabled twin's overlap warning: scope and
+// peer count, no routing target, a message naming the rule itself and never
+// the other twin (it is bounded, not a list of the group), and nothing that
+// would claim a winner from row order.
+func assertOverlapWarning(t *testing.T, w RoutingMapWarning, lowID, highID string) {
+	t.Helper()
+	assert.Equal(t, "rule", w.Scope)
+	assert.Equal(t, 1, w.PeerCount, "one other enabled rule shares the expression")
+	assert.Empty(t, w.Target, "an overlap names no routing target")
+	assert.Equal(t, overlapMsg(w.Source, 1), w.Message)
+	other := map[string]string{lowID: highID, highID: lowID}[w.Source]
+	assert.NotContains(t, w.Message, other, "the message lists no peer")
+	// The gateway evaluates the higher priority first and equal priorities
+	// tie on database order.
+	assert.NotContains(t, w.Message, "never applies")
+	assert.NotContains(t, w.Message, "evaluates first")
+}

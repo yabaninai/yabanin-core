@@ -23,6 +23,7 @@ type Pool struct {
 	clients  map[string]*Client
 	defaults Options
 	maxSize  int
+	pinned   bool
 }
 
 // NewPool builds an empty Pool. The supplied Options are used as defaults for
@@ -131,7 +132,7 @@ func (p *Pool) Get(url, providerName string) (*Client, error) {
 	if len(opts.AllowedUpstreams) == 0 && url != "" {
 		opts.AllowedUpstreams = []string{url}
 	}
-	c, err := NewClientWithAdapter(opts)
+	c, err := p.newPoolClient(opts)
 	if err != nil {
 		// Unknown provider, SSRF-allowlist violation or malformed URL — a
 		// configuration error, not a transient condition. Surface it to the

@@ -1,0 +1,37 @@
+# Synthetic EU render example, not an installable credential set. From the repository root:
+# helm template eu-demo deploy/helm/yabanin --namespace yabanin-eu -f deploy/helm/yabanin/values-eu.yaml -f docs/examples/region-operator-values.yaml
+
+# The EU overlay supplies eu/DE. Put operator values last to override the overlay's image.
+# Replace this reserved registry and tag with a verified unified Core image
+# that the nodes can pull (including registry access in the release namespace).
+image:
+  repository: registry.example.invalid/yabanin/core
+  tag: eu-render-only
+
+# Preprovision reachable regional PostgreSQL and Redis; this chart creates neither.
+# gateway.redis_addr configures the gateway client, not gateway.regions.eu.redis_addr.
+# The gateway section is copied into a ConfigMap: no DB URI, passwords or keys here.
+gateway:
+  redis_addr: redis.eu.example.invalid:6379
+  cache_hmac_secret: null  # Remove the empty YAML default; keep the Secret-backed environment value.
+
+# For real values, use a secret manager and a restricted values file outside Git.
+# Do not pass secrets on the command line or log renders. Helm release history
+# retains values and manifests: restrict RBAC and encrypt release storage,
+# Kubernetes Secrets and backups at rest. Secret.data base64 is not encryption.
+secrets:
+  # Runtime login for the regional DB: non-owner, able to SET ROLE yabanin_app.
+  pg_uri: NOT-A-RUNTIME-URI
+  cache_hmac_secret: NOT-A-CACHE-KEY
+  encryption_key: NOT-AN-ENCRYPTION-KEY
+  session_key: NOT-A-SESSION-KEY
+  # The local KMS single-key path consumes YABANIN_KMS_LOCAL_KEY literally:
+  # supply 16 or 32 bytes, not a hex/base64 encoding to be decoded by Core.
+  # An invalid key prevents KMS initialization; a running gateway is not proof it worked.
+  kms_local_key: NOT-A-KMS-KEY
+  migration:
+    # Precreate this separate Secret in yabanin-eu. Its owner_uri key holds
+    # the schema-owner login URI for the SAME database, used only by migrate.
+    # Never give that URI to the gateway or admin via eu-demo-secrets/pg_uri.
+    existingSecret: eu-schema-owner
+    existingSecretKey: owner_uri

@@ -1,11 +1,44 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, parseMemoryScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
+  GLOBAL_PRESETS, PRESET_DAYS, applyOrgFallback, globalOrgRevision, parseMemoryScope, readGlobalScope, scopeKey, subscribeGlobalScope, windowDays, writeGlobalScope,
 } from './globalScope.ts'
 import { presetRange, type PeriodPreset } from './analyticsQuery.ts'
+import { guardCostScopeChange } from './costScopeRevision.ts'
 
 describe('global scope (AUX-08)', () => {
+  it('reads hash org, then plain query org, then memory while preserving explicit clears', () => {
+    const remembered = new Map<string, string>([
+      ['yabanin.orgScope.v1', 'org-b'],
+      ['yabanin.globalScope.v1', '{}'],
+    ])
+    // @ts-expect-error — minimal browser stub for the shared URL reader.
+    globalThis.window = { location: { search: '?org=org-a&provider=fixture', hash: '#cost?org=hash-org' } }
+    // @ts-expect-error — only the scope memory read is needed.
+    globalThis.localStorage = { getItem: (key: string) => remembered.get(key) ?? null }
+    try {
+      assert.equal(readGlobalScope().org, 'hash-org', 'hash org outranks plain query and memory')
+
+      globalThis.window.location.hash = '#cost'
+      assert.equal(readGlobalScope().org, 'org-a', 'plain query org outranks remembered org')
+
+      globalThis.window.location.hash = '#cost?org='
+      assert.equal(readGlobalScope().org, '', 'explicit empty hash org prevents replaying query or memory')
+
+      globalThis.window.location.search = '?org=&provider=fixture'
+      globalThis.window.location.hash = '#cost'
+      assert.equal(readGlobalScope().org, '', 'explicit empty plain query org prevents memory fallback')
+
+      globalThis.window.location.search = '?provider=fixture'
+      assert.equal(readGlobalScope().org, 'org-b', 'memory remains the fallback when URLs omit org')
+    } finally {
+      // @ts-expect-error — test stub cleanup.
+      delete globalThis.window
+      // @ts-expect-error — test stub cleanup.
+      delete globalThis.localStorage
+    }
+  })
+
   it('unified presets are the single period vocabulary with day counts', () => {
     assert.deepEqual(GLOBAL_PRESETS, ['24h', '7d', '30d', '90d'])
     assert.deepEqual(PRESET_DAYS, { '24h': 1, '7d': 7, '30d': 30, '90d': 90 })
@@ -71,8 +104,11 @@ describe('automatic org fallback during navigation', () => {
       assert.equal(remembered.get('yabanin.orgScope.v1'), 'remembered-a')
 
       globalThis.window.location.hash = '#requests-explorer'
+      const originalRevision = globalOrgRevision()
       assert.equal(applyOrgFallback(''), false)
+      assert.equal(globalOrgRevision(), originalRevision)
       assert.equal(applyOrgFallback('org-b'), true, 'bare empty scope still accepts the fallback')
+      assert.equal(globalOrgRevision(), originalRevision + 1, 'revision changes synchronously with the store')
       assert.match(writes[0]!, /#requests-explorer\?org=org-b&period=7d$/)
       assert.equal(remembered.get('yabanin.orgScope.v1'), 'org-b')
       const count = writes.length
@@ -114,8 +150,13 @@ describe('writeGlobalScope URL sync (IMP-31)', () => {
         history: { replaceState: (_a: unknown, _b: unknown, url: string) => calls.push(url) },
       }
       writeGlobalScope({ org: '', period: '7d', from: '', to: '', tz: '' })
-      assert.match(calls[1]!, /^\/#analytics\?period=7d$/)
+      assert.match(calls[1]!, /^\/#analytics\?org=&period=7d$/)
       assert.equal(calls[1]!.includes('##'), false, 'never grows the # run')
+      globalThis.window.location.hash = '#cost?provider=example'
+      writeGlobalScope({ org: '', period: '30d', from: '', to: '', tz: '' })
+      assert.equal(calls[2], '/#cost?provider=example&period=30d', 'absent org stays absent')
+      writeGlobalScope({ org: '', period: '30d', from: '', to: '', tz: '' }, true)
+      assert.equal(calls[3], '/#cost?provider=example&org=&period=30d', 'explicit clear is persisted')
     } finally {
       // @ts-expect-error — test stub cleanup.
       delete globalThis.window
@@ -141,5 +182,30 @@ describe('subscribeGlobalScope (narrow subscription for hash-keyed consumers)', 
     } finally {
       stop()
     }
+  })
+})
+
+describe('Cost scope revision guard', () => {
+  it('rejects stale blur and queued drafts without consuming current debounced state', () => {
+    let revision = 4
+    let committed = { orgId: 'org-b', provider: 'current' }
+    let debounced = { orgId: 'org-b', provider: 'typing' }
+    const apply = (scope: { orgId: string; provider: string }) => {
+      committed = scope
+      debounced = scope
+    }
+    const oldCallback = guardCostScopeChange(revision, () => revision, apply)
+    const queuedCallback = () => oldCallback({ orgId: 'org-a', provider: 'queued-old' })
+
+    revision++
+    oldCallback({ orgId: 'org-a', provider: 'blur-old' })
+    queuedCallback()
+    assert.deepEqual(committed, { orgId: 'org-b', provider: 'current' })
+    assert.deepEqual(debounced, { orgId: 'org-b', provider: 'typing' })
+
+    const currentCallback = guardCostScopeChange(revision, () => revision, apply)
+    currentCallback({ orgId: 'org-b', provider: 'fresh' })
+    assert.deepEqual(committed, { orgId: 'org-b', provider: 'fresh' })
+    assert.deepEqual(debounced, { orgId: 'org-b', provider: 'fresh' })
   })
 })

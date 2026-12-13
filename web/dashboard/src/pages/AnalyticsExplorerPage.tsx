@@ -22,8 +22,10 @@ import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import { formatDate, uiLocale } from '../i18n/format'
 import { YQL_FIELDS, type YqlFieldMeta } from '../lib/queryLang'
 import { ANALYTICS_QUESTIONS, type AnalyticsQuestion } from '../lib/boards'
+import { analyticsResultDrillYql } from '../lib/analyticsDrill'
+import { sameDrillScope } from '../lib/drillScope'
 import { summarizeQuery, summarySlug } from '../lib/analyticsSummary'
-import { readGlobalScope, useGlobalScope } from '../lib/globalScope'
+import { readGlobalScope, scopeKey, useGlobalScope, type GlobalScopeState } from '../lib/globalScope'
 import { explorerLink } from '../lib/explorerLink'
 import {
   METRICS, METRIC_GROUPS, STANDARD_DIMS, chartRows, formatMetricValue, formatPercentRatio,
@@ -36,21 +38,16 @@ import {
 const GRANS: Granularity[] = ['none', 'hour', 'day', 'week', 'month']
 const METRIC_LIMIT = 6
 
-function readLocation(): { params: AnalyticsParams; extra: Array<[string, string]> } {
+function readLocation(scope: GlobalScopeState): { params: AnalyticsParams; extra: Array<[string, string]> } {
   const q = window.location.hash.split('?')[1] ?? ''
-  const src = new URLSearchParams(q)
   const out = parseAnalyticsHash(q)
-  // The GlobalScope store is the org/tz owner (hash first, memory
-  // fallback). When the arriving link carries no explicit period (neither
-  // ?period= nor pinned borders), the remembered preset applies.
-  const gs = readGlobalScope()
+  const incoming = readGlobalScope()
+  const gs = scopeKey(incoming) === scopeKey(scope) ? scope : incoming
   out.params.org = gs.org
   out.params.tz = gs.tz
-  if (!src.get('period') && !(src.get('from') && src.get('to'))) {
-    out.params.period = gs.period
-    out.params.from = gs.from
-    out.params.to = gs.to
-  }
+  out.params.period = gs.period
+  out.params.from = gs.from
+  out.params.to = gs.to
   return out
 }
 
@@ -95,17 +92,68 @@ function deltaPercent(cur: number | null, prev: number | null): number | null {
   return ((cur - prev) / Math.abs(prev)) * 100
 }
 
+function chartSelection(result: AnalyticsResult | null, params: AnalyticsParams) {
+  const effectiveChart: ChartKind = params.chart === 'table' ? 'table' : params.granularity === 'none' ? 'bar' : params.chart
+  const useTimeChart = !!result && effectiveChart !== 'bar' && result.columns.some(c => c.type === 'time')
+  const chart = result && effectiveChart !== 'table' ? chartRows(result, effectiveChart) : null
+  return { effectiveChart, useTimeChart, chart }
+}
+
+function resultDisplayState(result: AnalyticsResult | null, error: ApiError | null) {
+  return {
+    timeout: error?.status === 503 || (error?.code ?? '').includes('analytics_timeout'),
+    hasRows: !!result && result.rows.length > 0,
+  }
+}
+
+function scopeSignature(scope: ReturnType<typeof useGlobalScope>): string {
+  return `${scope.org}\u0000${scope.tz}\u0000${scope.period}\u0000${scope.from}\u0000${scope.to}`
+}
+
+function AnalyticsCsvLink({ params }: { params: AnalyticsParams }) {
+  const { t } = useTranslation()
+  if (!params.org) return null
+  return <a className="inline-flex min-h-[44px] items-center text-sm underline" href={analyticsCsvUrl(params)} data-testid="analytics-csv">{t('analytics.csv')}</a>
+}
+
+function shiftedComparison(chart: ReturnType<typeof chartRows>, previous: AnalyticsResult, span: number): ChartPoint[] {
+  const byX = new Map<string, ChartPoint>()
+  for (const point of chartRows(previous, 'line').points) {
+    const shifted = Date.parse(point.x) + span
+    if (Number.isFinite(shifted)) byX.set(String(shifted), point)
+  }
+  return chart.points.map(point => {
+    const prev = byX.get(String(Date.parse(point.x)))
+    if (!prev) return point
+    const next: ChartPoint = { ...point }
+    for (const series of chart.series) {
+      const value = prev[series.key]
+      next[`cmp:${series.key}`] = typeof value === 'number' ? value : null
+    }
+    return next
+  })
+}
+
+function comparisonSeries(chart: ReturnType<typeof chartRows>, data: ChartPoint[], result: AnalyticsResult, t: Translate): AnalyticsSeries[] {
+  const series: AnalyticsSeries[] = []
+  for (const item of chart.series) {
+    if (!data.some(point => point[`cmp:${item.key}`] != null)) continue
+    series.push({ key: `cmp:${item.key}`, name: t('analytics.compareSeries', { name: seriesDisplayName(item.key, result, t) }), dashed: true })
+  }
+  return series
+}
+
 export function AnalyticsExplorerPage() {
   const { t } = useTranslation()
-  const initial = readLocation()
+  const gs = useGlobalScope()
+  const initial = readLocation(gs)
   const [params, setParams] = useState<AnalyticsParams>(initial.params)
   // collapsible side panel (open by default — it is the page's editor).
   const [configOpen, setConfigOpen] = useState(true)
   // Org/period/tz are owned by the GlobalScope store; the shared bar
   // writes through it and this page follows (the preset select below shows
   // the store's applied period — hand-edited borders read as 'custom').
-  const gs = useGlobalScope()
-  const scopeSig = `${gs.org}\u0000${gs.tz}\u0000${gs.period}\u0000${gs.period === 'custom' ? `${gs.from}\u0000${gs.to}` : ''}`
+  const scopeSig = scopeSignature(gs)
   const prevScopeSig = useRef(scopeSig)
   useEffect(() => {
     if (prevScopeSig.current === scopeSig) return
@@ -129,6 +177,7 @@ export function AnalyticsExplorerPage() {
   const [dimQuery, setDimQuery] = useState('')
   const [metricQuery, setMetricQuery] = useState('')
   const [result, setResult] = useState<AnalyticsResult | null>(null)
+  const [resultRequestKey, setResultRequestKey] = useState('')
   // With compare on, the page fetches the same query for the previous
   // window (existing endpoint, no contract change) to draw the dashed previous
   // line and the table's Δ columns. Totals deltas come from result.compare.
@@ -202,7 +251,9 @@ export function AnalyticsExplorerPage() {
     setError(null)
     fetchAnalyticsQuery(params, { signal: ctrl.signal })
       .then(res => {
+        if (ctrl.signal.aborted) return
         setResult(res)
+        setResultRequestKey(paramsKey)
         if (prevQueryKey.current !== paramsKey) {
           prevQueryKey.current = paramsKey
           setPage(1)
@@ -381,44 +432,16 @@ export function AnalyticsExplorerPage() {
   // requested line/area/stacked shape, and the chart component downgrades a
   // short series to columns while a dashed compare line stays a line (the
   // chart off — the data table below is the whole answer.
-  const effectiveChart: ChartKind = params.chart === 'table'
-    ? 'table'
-    : params.granularity === 'none' ? 'bar' : params.chart
-
-  const useTimeChart = !!result && effectiveChart !== 'bar' && result.columns.some(c => c.type === 'time')
-  const chart = result && effectiveChart !== 'table' ? chartRows(result, effectiveChart) : null
+  const { effectiveChart, useTimeChart, chart } = chartSelection(result, params)
 
   // Previous-window pivot for the dashed line: same chartRows shape, x
   // shifted forward by the applied span onto the current buckets.
   const compareOverlay = useMemo((): { data: ChartPoint[]; series: AnalyticsSeries[] } => {
-    if (!chart || !prevResult || !useTimeChart || effectiveChart !== 'line') return { data: chart?.points ?? [], series: [] }
+    if (!chart || !result || !prevResult || !useTimeChart || effectiveChart !== 'line') return { data: chart?.points ?? [], series: [] }
     const span = Date.parse(params.to) - Date.parse(params.from)
     if (!Number.isFinite(span) || span <= 0) return { data: chart.points, series: [] }
-    const prevChart = chartRows(prevResult, 'line')
-    const byX = new Map<string, ChartPoint>()
-    for (const p of prevChart.points) {
-      const shifted = Date.parse(p.x) + span
-      if (Number.isFinite(shifted)) byX.set(String(shifted), p)
-    }
-    const series: AnalyticsSeries[] = []
-    const data = chart.points.map(point => {
-      const prev = byX.get(String(Date.parse(point.x)))
-      if (!prev) return point
-      const next: ChartPoint = { ...point }
-      for (const s of chart.series) {
-        const v = prev[s.key]
-        next[`cmp:${s.key}`] = typeof v === 'number' ? v : null
-      }
-      return next
-    })
-    for (const s of chart.series) {
-      if (!data.some(p => p[`cmp:${s.key}`] != null)) continue
-      series.push({
-        key: `cmp:${s.key}`,
-        name: t('analytics.compareSeries', { name: seriesDisplayName(s.key, result, translate) }),
-        dashed: true,
-      })
-    }
+    const data = shiftedComparison(chart, prevResult, span)
+    const series = comparisonSeries(chart, data, result, translate)
     return { data, series }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-derives on locale change
   }, [chart, prevResult, useTimeChart, effectiveChart, params.from, params.to, t])
@@ -546,14 +569,19 @@ export function AnalyticsExplorerPage() {
   // explorer reproduces this screen's exact cut.
   const drillPoint = (click: { seriesKey: string; x: string }) => {
     if (!result) return
-    openRequests(pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart))
+    openRequests(resultDrill(pointDrillYql(result, click.seriesKey, click.x, params, useTimeChart)))
   }
-  function openRequests(yql: string) {
+  function resultDrill(constraints: string | null): string | null {
+    if (!result || resultRequestKey !== paramsKey) return null
+    if (!sameDrillScope(params, { org: gs.org, from: gs.from, to: gs.to, tz: gs.tz, filter: params.filter })) return null
+    return analyticsResultDrillYql(result, params.filter, constraints)
+  }
+  function openRequests(yql: string | null) {
+    if (yql === null) return
     window.location.hash = explorerLink({ org: params.org, from: params.from, to: params.to, yql })
   }
 
-  const timeout = error?.status === 503 || (error?.code ?? '').includes('analytics_timeout')
-  const hasRows = !!result && result.rows.length > 0
+  const { timeout, hasRows } = resultDisplayState(result, error)
   const chartSeries: AnalyticsSeries[] = [
     // chart non-null ⇒ result non-null (chart is derived from it).
     ...(chart?.series ?? []).map(s => ({ key: s.key, name: seriesDisplayName(s.key, result!, translate) })),
@@ -578,6 +606,48 @@ export function AnalyticsExplorerPage() {
     }
     return out
   }, [params.metrics, params.groupBy, params.filter, t])
+
+  function resultStatus() {
+    return <>
+      {loading && !result && <StateNotice state="loading" title={t('analytics.loading')} />}
+      {timeout && <StateNotice state="error" title={t('analytics.timeoutTitle')} message={t('analytics.timeoutMessage')} />}
+      {error && !timeout && (
+        <StateNotice state="error" title={t('states.failedToLoad')} message={error.status >= 400 && error.status < 500 ? error.message : t('analytics.errorGeneric')} />
+      )}
+    </>
+  }
+
+  function resultChart() {
+    if (!chart || chart.points.length === 0 || effectiveChart === 'table') return null
+    return <ChartCard title={summary} data={compareOverlay.data} filename={summarySlug(summary)}
+      unit={params.metrics.length === 1 ? metricDisplayUnit(params.metrics[0]) : undefined}
+      columns={[
+        { key: 'x', label: t('analytics.time') },
+        ...chartSeries.map(s => ({ key: s.key, label: s.name, align: 'right' as const })),
+      ]}>
+      <AnalyticsSeriesChart data={compareOverlay.data} xKey="x" series={chartSeries} kind={effectiveChart}
+        onPointClick={drillPoint} valueFormatter={(seriesKey, value) => formatMetricValue(seriesMetricId(seriesKey), value, metricFmt) ?? String(value)}
+        legend timezone={params.tz || undefined} />
+    </ChartCard>
+  }
+
+  function resultCoverage() {
+    return <>
+      {result?.source === 'rollup' && <StateNotice state="partial" title={t('analytics.rollup')} />}
+      {result?.truncated && <StateNotice state="partial" title={t('analytics.truncated', { count: params.top })} />}
+      {result && result.coverage.unpriced_requests > 0 && (
+        <StateNotice state="warning" title={t('analytics.unpriced', { count: result.coverage.unpriced_requests })}
+          action={{ label: t('analytics.unpricedLink'), onClick: () => { window.location.hash = 'models' } }} />
+      )}
+      {result && metrics.length > 0 && <MetricStrip aria-label={t('analytics.title')} metrics={metrics} />}
+      {result && result.rows.length === 0 && !loading && (
+        <StateNotice state="empty" title={t('analytics.emptyTitle')} message={t('analytics.emptyHints')}
+          action={params.filter.trim()
+            ? { label: t('analytics.emptyClearFilter'), onClick: () => applyFilter('') }
+            : { label: t('analytics.emptyWiden'), onClick: () => applyPreset('30d') }} />
+      )}
+    </>
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -683,49 +753,11 @@ export function AnalyticsExplorerPage() {
             </div>
           </section>
 
-          {loading && !result && <StateNotice state="loading" title={t('analytics.loading')} />}
-          {timeout && <StateNotice state="error" title={t('analytics.timeoutTitle')} message={t('analytics.timeoutMessage')} />}
-          {error && !timeout && (
-            <StateNotice state="error" title={t('states.failedToLoad')} message={error.status >= 400 && error.status < 500 ? error.message : t('analytics.errorGeneric')} />
-          )}
+          {resultStatus()}
 
-          {chart && chart.points.length > 0 && effectiveChart !== 'table' && (
-            <ChartCard title={summary} data={compareOverlay.data} filename={summarySlug(summary)}
-              unit={params.metrics.length === 1 ? metricDisplayUnit(params.metrics[0]) : undefined}
-              columns={[
-                { key: 'x', label: t('analytics.time') },
-                ...chartSeries.map(s => ({ key: s.key, label: s.name, align: 'right' as const })),
-              ]}>
-              <AnalyticsSeriesChart
-                data={compareOverlay.data}
-                xKey="x"
-                series={chartSeries}
-                kind={effectiveChart}
-                onPointClick={drillPoint}
-                valueFormatter={(seriesKey, value) => formatMetricValue(seriesMetricId(seriesKey), value, metricFmt) ?? String(value)}
-                legend
-                timezone={params.tz || undefined}
-              />
-            </ChartCard>
-          )}
+          {resultChart()}
 
-          {result?.source === 'rollup' && <StateNotice state="partial" title={t('analytics.rollup')} />}
-          {result?.truncated && <StateNotice state="partial" title={t('analytics.truncated', { count: params.top })} />}
-          {result && result.coverage.unpriced_requests > 0 && (
-            <StateNotice state="warning" title={t('analytics.unpriced', { count: result.coverage.unpriced_requests })}
-              action={{ label: t('analytics.unpricedLink'), onClick: () => { window.location.hash = 'models' } }} />
-          )}
-
-          {result && metrics.length > 0 && <MetricStrip aria-label={t('analytics.title')} metrics={metrics} />}
-
-          {result && result.rows.length === 0 && !loading && (
-            // The empty state names the levers to try and offers the
-            // single most useful one.
-            <StateNotice state="empty" title={t('analytics.emptyTitle')} message={t('analytics.emptyHints')}
-              action={params.filter.trim()
-                ? { label: t('analytics.emptyClearFilter'), onClick: () => applyFilter('') }
-                : { label: t('analytics.emptyWiden'), onClick: () => applyPreset('30d') }} />
-          )}
+          {resultCoverage()}
 
           {hasRows && (
             <DataTable<AnalyticsTableRow>
@@ -740,10 +772,10 @@ export function AnalyticsExplorerPage() {
               hiddenColumnIds={prefs.hiddenColumnIds}
               density={prefs.density}
               caption={summary}
-              onRowClick={row => openRequests(rowDrillYql(result!, row.cells, params))}
-              renderActions={row => (
+              onRowClick={row => openRequests(resultDrill(rowDrillYql(result!, row.cells, params)))}
+              renderActions={row => resultDrill(rowDrillYql(result!, row.cells, params)) === null ? null : (
                 <a
-                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: rowDrillYql(result!, row.cells, params) })}
+                  href={explorerLink({ org: params.org, from: params.from, to: params.to, yql: resultDrill(rowDrillYql(result!, row.cells, params)) ?? undefined })}
                   onClick={e => e.stopPropagation()}
                   aria-label={t('analytics.openRequests')}
                   className="inline-flex min-h-[44px] items-center px-1 text-[color:var(--astra-action)] hover:text-[color:var(--astra-action-hover)]"
@@ -754,11 +786,7 @@ export function AnalyticsExplorerPage() {
             />
           )}
 
-          {params.org ? (
-            <a className="inline-flex min-h-[44px] items-center text-sm underline" href={analyticsCsvUrl(params)} data-testid="analytics-csv">
-              {t('analytics.csv')}
-            </a>
-          ) : null}
+          <AnalyticsCsvLink params={params} />
         </div>
 
         {/* The query configuration — what to count, how to split,

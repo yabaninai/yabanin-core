@@ -4,6 +4,8 @@ import {
   type ChartKind,
   type Granularity,
 } from './analyticsQuery.ts'
+import { literalYqlClause } from './queryLang.ts'
+import { composeBoardYql } from './drillScope.ts'
 
 export const BUILTIN_DIMS = new Set([
   'model', 'model_requested', 'endpoint', 'team', 'agent', 'task', 'status_class', 'cache',
@@ -92,21 +94,14 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
   const keys = new Set(labelKeys)
   const extra: string[] = []
   if (boardFilter.team) extra.push(`team = ${quote(boardFilter.team)}`)
-  if (boardFilter.repo) extra.push(`label.git.repo = ${quote(boardFilter.repo)}`)
+  const repoClause = boardFilter.repo ? literalYqlClause('label.git.repo', boardFilter.repo) : ''
+  const issueClause = boardFilter.issue ? literalYqlClause('label.issue', boardFilter.issue) : ''
+  if (repoClause) extra.push(repoClause)
   return board.panels.map(panel => {
-    let groupBy = [...panel.groupBy]
-    if (groupBy[0] === 'client' && !available('client', keys)) groupBy = ['agent']
-    if (groupBy.includes('repo') && !available('repo', keys)) {
-      groupBy = keys.has('git.repo') ? groupBy.map(g => g === 'repo' ? 'label:git.repo' : g) : groupBy
-    }
-    const missing = (panel.requires ?? []).find(dim => {
-      if (dim === 'client' && groupBy[0] === 'agent') return false
-      if (dim === 'repo' && groupBy.includes('label:git.repo')) return false
-      return !available(dim, keys)
-    })
+    const { groupBy, missing } = resolveDimensions(panel, keys)
     let filter = panel.filter
     if (panel.id === 'issue-trend' && boardFilter.issue) {
-      filter = `label.issue = ${quote(boardFilter.issue)}`
+      filter = issueClause ?? ''
     }
     if (panel.id === 'issue-trend' && !boardFilter.issue) {
       return { id: panel.id, titleKey: panel.titleKey, hidden: true, missing: 'label:issue', query: { metrics: panel.metrics, groupBy, granularity: panel.granularity, filter, top: panel.top, chart: panel.chart }, note: panel.note, slower: false }
@@ -116,13 +111,33 @@ export function resolveBoard(boardId: string, labelKeys: string[], boardFilter: 
     return {
       id: panel.id,
       titleKey: panel.titleKey,
-      hidden: Boolean(missing),
-      missing,
+      hidden: Boolean(missing ?? invalidBoardFilter(panel.id, repoClause, issueClause)),
+      missing: missing ?? invalidBoardFilter(panel.id, repoClause, issueClause),
       query: { metrics: panel.metrics, groupBy, granularity: panel.granularity, filter: merged, top: panel.top, chart: panel.chart },
       note: panel.note,
       slower: merged !== '',
     }
   })
+}
+
+function resolveDimensions(panel: BoardPanelDef, keys: Set<string>): { groupBy: string[]; missing: string | undefined } {
+  let groupBy = [...panel.groupBy]
+  if (groupBy[0] === 'client' && !available('client', keys)) groupBy = ['agent']
+  if (groupBy.includes('repo') && keys.has('git.repo')) {
+    groupBy = groupBy.map(g => g === 'repo' ? 'label:git.repo' : g)
+  }
+  const missing = (panel.requires ?? []).find(dim => {
+    if (dim === 'client' && groupBy[0] === 'agent') return false
+    if (dim === 'repo' && groupBy.includes('label:git.repo')) return false
+    return !available(dim, keys)
+  })
+  return { groupBy, missing }
+}
+
+function invalidBoardFilter(id: string, repo: string | null, issue: string | null): string | undefined {
+  if (repo === null) return 'label:git.repo'
+  if (id === 'issue-trend' && issue === null) return 'label:issue'
+  return undefined
 }
 
 // AUX-07: the board's global filter (the simple-mode FilterBar on
@@ -136,7 +151,7 @@ export function mergeYqlClauses(...parts: Array<string | undefined>): string {
   const out: string[] = []
   const seen = new Set<string>()
   for (const part of parts) {
-    for (const clause of (part ?? '').split(/\s+and\s+/)) {
+    for (const clause of splitConjunctions(part ?? '')) {
       const c = clause.trim()
       if (!c || seen.has(c)) continue
       seen.add(c)
@@ -146,6 +161,18 @@ export function mergeYqlClauses(...parts: Array<string | undefined>): string {
   return out.join(' and ')
 }
 
+function splitConjunctions(input: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  for (const token of input.matchAll(/"[^"]*"|'[^']*'|\s+and\s+/gi)) {
+    if (!/^\s/.test(token[0])) continue
+    parts.push(input.slice(start, token.index))
+    start = token.index + token[0].length
+  }
+  parts.push(input.slice(start))
+  return parts
+}
+
 export interface ExplorerHashOptions {
   /** The board's global filter — carried so Analytics reproduces the cut. */
   extraFilter?: string
@@ -153,7 +180,11 @@ export interface ExplorerHashOptions {
   tz?: string
 }
 
-export function explorerHash(org: string, from: string, to: string, panel: ResolvedPanel, opts: ExplorerHashOptions = {}): string {
+export function explorerHash(org: string, from: string, to: string, panel: ResolvedPanel, opts: ExplorerHashOptions = {}): string | undefined {
+  const base = panel.query.filter
+  const extra = opts.extraFilter ?? ''
+  const filter = extra && extra !== base ? composeBoardYql(base, extra) : composeBoardYql('', base || extra)
+  if (filter === null && (base || extra)) return undefined
   const params: AnalyticsParams = {
     org, from, to,
     // The explorer link pins the board's exact window (AUX-07 "переход в
@@ -162,7 +193,7 @@ export function explorerHash(org: string, from: string, to: string, panel: Resol
     metrics: panel.query.metrics,
     groupBy: panel.query.groupBy,
     granularity: panel.query.granularity,
-    filter: mergeYqlClauses(panel.query.filter, opts.extraFilter),
+    filter: filter ?? '',
     top: panel.query.top,
     compare: false,
     chart: panel.query.chart,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { detailRecordJSON } from '../../api/requestDetailJSON'
 import { EvidenceLabel, EvidenceTier, SignatureStatus } from './EvidenceLabel'
 import { CopyIdButton } from './CopyIdButton'
 import { StateNotice } from './StateNotice'
@@ -56,6 +57,8 @@ export interface RequestInspectorProps {
   loading?: boolean
   /** the route/attempt trail block, shown after the field list. */
   routeTimeline?: ReactNode
+  /** Correlation-level content, independent of the request-log detail. */
+  drawerSupplement?: ReactNode
   /** Related-page links (scope preserved), shown last. */
   links?: Array<{ label: string; href: string }>
 }
@@ -147,7 +150,24 @@ function InspectorModalSurface({
   )
 }
 
-export function RequestInspector({ record, onClose, dialog, variant, fields = [], costProvenance, verify, loading, routeTimeline, links = [] }: RequestInspectorProps) {
+function InspectorDrawer({ record, onClose, fields, costProvenance, verify, loading, routeTimeline, drawerSupplement, links }: RequestInspectorProps) {
+  const { t } = useTranslation()
+  return (
+    <InspectorModalSurface surface="drawer" onClose={onClose}>
+      {loading ? (
+        <p className="text-sm text-[color:var(--astra-text-muted)]">{t('inspector.loadingRecord')}</p>
+      ) : !record ? (
+        <StateNotice state="empty" message={t('drawer.notFound')} />
+      ) : (
+        <InspectorBody record={record} fields={fields ?? []} costProvenance={costProvenance}
+          verify={verify} routeTimeline={routeTimeline} links={links ?? []} />
+      )}
+      {drawerSupplement}
+    </InspectorModalSurface>
+  )
+}
+
+export function RequestInspector({ record, onClose, dialog, variant, fields = [], costProvenance, verify, loading, routeTimeline, drawerSupplement, links = [] }: RequestInspectorProps) {
   const { t } = useTranslation()
   const surface: 'inline' | 'dialog' | 'drawer' = variant ?? (dialog ? 'dialog' : 'inline')
   const modal = surface !== 'inline'
@@ -156,24 +176,8 @@ export function RequestInspector({ record, onClose, dialog, variant, fields = []
     // The explorer mounts the drawer for an inspect id; while the detail and
     // lineage fetches run the panel shows the honest loading state, and a
     // failed/unknown id degrades to the drawer's not-found notice.
-    return (
-      <InspectorModalSurface surface="drawer" onClose={onClose}>
-        {loading ? (
-          <p className="text-sm text-[color:var(--astra-text-muted)]">{t('inspector.loadingRecord')}</p>
-        ) : !record ? (
-          <StateNotice state="empty" message={t('drawer.notFound')} />
-        ) : (
-          <InspectorBody
-            record={record}
-            fields={fields}
-            costProvenance={costProvenance}
-            verify={verify}
-            routeTimeline={routeTimeline}
-            links={links}
-          />
-        )}
-      </InspectorModalSurface>
-    )
+    return <InspectorDrawer record={record} onClose={onClose} fields={fields} costProvenance={costProvenance}
+      verify={verify} loading={loading} routeTimeline={routeTimeline} drawerSupplement={drawerSupplement} links={links} />
   }
 
   if (loading) {
@@ -260,30 +264,12 @@ function InspectorBody({
       {record.evidence && (
         <EvidenceLabel tier={record.evidence.tier} explanation={record.evidence.explanation} signature={record.signature} />
       )}
-      {verify && (
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <button
-            type="button"
-            onClick={verify.onVerify}
-            disabled={!verify.onVerify || verify.verifying}
-            className="btn-secondary"
-          >
-            {verify.verifying ? t('inspector.verifying') : t('inspector.verifySignature')}
-          </button>
-          {verify.status !== 'unverified' && (
-            <span className={verify.status === 'valid' ? 'text-[color:var(--astra-success)]' : 'text-[color:var(--astra-danger)]'}>
-              {verify.status === 'valid'
-                ? t('inspector.signatureValidDetail')
-                : t('inspector.verificationFailedDetail')}
-            </span>
-          )}
-        </div>
-      )}
+      {verify && <SignatureVerification verify={verify} />}
       {record.raw !== undefined && (
         <details>
           <summary className="cursor-pointer text-sm font-medium text-[color:var(--astra-ink)]">{t('inspector.rawRecordJson')}</summary>
           <pre className="mt-2 max-h-72 overflow-auto border border-[color:var(--astra-rule)] bg-[color:var(--astra-surface-muted)] p-3 text-xs leading-relaxed" style={{ fontFamily: 'var(--astra-font-code)' }}>
-            {JSON.stringify(record.raw, null, 2)}
+            {detailRecordJSON(record.raw)}
           </pre>
         </details>
       )}
@@ -298,4 +284,25 @@ function InspectorBody({
       )}
     </div>
   )
+}
+
+function SignatureVerification({ verify }: { verify: NonNullable<RequestInspectorProps['verify']> }) {
+  const { t } = useTranslation()
+  return <div className="flex flex-wrap items-center gap-3 text-sm">
+    <button
+      type="button"
+      onClick={verify.onVerify}
+      disabled={!verify.onVerify || verify.verifying}
+      className="btn-secondary"
+    >
+      {verify.verifying ? t('inspector.verifying') : t('inspector.verifySignature')}
+    </button>
+    {verify.status !== 'unverified' && (
+      <span className={verify.status === 'valid' ? 'text-[color:var(--astra-success)]' : 'text-[color:var(--astra-danger)]'}>
+        {verify.status === 'valid'
+          ? t('inspector.signatureValidDetail')
+          : t('inspector.verificationFailedDetail')}
+      </span>
+    )}
+  </div>
 }

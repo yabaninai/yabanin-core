@@ -26,17 +26,11 @@ import (
 //   - zero cost is NOT free: a model absent from models_pricing must show up
 //     as unpriced, not as $0-free.
 
-// queryMockDB builds a mockDB that answers QueryRow with the given 1-col
-// values in order and Query with the given rows (empty slice = no rows).
-func queryMockDB(t *testing.T, rowValues []interface{}, rows [][]interface{}) *mockDB {
+func queryMockDB(t *testing.T, population, unpriced int, rows [][]interface{}) *mockDB {
 	t.Helper()
-	i := 0
 	return &mockDB{
 		queryRowFn: func(_ context.Context, _ string, _ ...interface{}) pgx.Row {
-			require.Less(t, i, len(rowValues), "more QueryRow calls than mocked values")
-			v := rowValues[i]
-			i++
-			return &mockPGXScalarRow{val: v}
+			return &mockPGXRow{data: [][]interface{}{{population, unpriced}}}
 		},
 		queryFn: func(_ context.Context, _ string, _ ...interface{}) (pgx.Rows, error) {
 			return &mockPGXRows{data: rows}, nil
@@ -44,41 +38,8 @@ func queryMockDB(t *testing.T, rowValues []interface{}, rows [][]interface{}) *m
 	}
 }
 
-// mockPGXRow is a one-value pgx.Row (the existing helper in store_test.go has
-// no fields; A01 needs a configurable value).
-type mockPGXScalarRow struct{ val interface{} }
-
-func (r *mockPGXScalarRow) Scan(dest ...interface{}) error {
-	if len(dest) == 0 {
-		return nil
-	}
-	switch d := dest[0].(type) {
-	case *int:
-		switch v := r.val.(type) {
-		case int:
-			*d = v
-		case int64:
-			*d = int(v)
-		}
-	case *int64:
-		switch v := r.val.(type) {
-		case int:
-			*d = int64(v)
-		case int64:
-			*d = v
-		}
-	case *float64:
-		*d = r.val.(float64)
-	case *string:
-		*d = r.val.(string)
-	default:
-		return nil
-	}
-	return nil
-}
-
 func TestBuildPricingMetadata_ShareAndModels(t *testing.T) {
-	db := queryMockDB(t, []interface{}{int(2)}, [][]interface{}{{"mystery-model", 42}})
+	db := queryMockDB(t, 10, 2, [][]interface{}{{"mystery-model", 42}})
 
 	meta := buildPricingMetadata(db, context.Background(), "created_at BETWEEN $1 AND $2", 10)
 
@@ -100,7 +61,7 @@ func TestBuildPricingMetadata_ShareAndModels(t *testing.T) {
 // the composed PricingAsOf line, so surfaces render `catalog:<version>
 // digest:<prefix>` without parsing the label.
 func TestBuildPricingMetadata_StructuredCatalogCitation(t *testing.T) {
-	db := queryMockDB(t, []interface{}{int(0)}, nil)
+	db := queryMockDB(t, 3, 0, nil)
 	meta := buildPricingMetadata(db, context.Background(), "1=1", 3)
 
 	prov := pricing.DefaultFilePricer().Provenance()
@@ -120,7 +81,7 @@ func TestBuildPricingMetadata_StructuredCatalogCitation(t *testing.T) {
 }
 
 func TestBuildPricingMetadata_ZeroRequestsNoDivisionByZero(t *testing.T) {
-	db := queryMockDB(t, []interface{}{int(0)}, nil)
+	db := queryMockDB(t, 0, 0, nil)
 	meta := buildPricingMetadata(db, context.Background(), "1=1", 0)
 	require.NotNil(t, meta.UnpricedShare)
 	assert.InDelta(t, 0, *meta.UnpricedShare, 0, "no requests → share must be 0, not NaN")
@@ -129,7 +90,7 @@ func TestBuildPricingMetadata_ZeroRequestsNoDivisionByZero(t *testing.T) {
 }
 
 func TestBuildPricingMetadata_AllPriced(t *testing.T) {
-	db := queryMockDB(t, []interface{}{int(0)}, nil)
+	db := queryMockDB(t, 7, 0, nil)
 	meta := buildPricingMetadata(db, context.Background(), "1=1", 7)
 	require.NotNil(t, meta.UnpricedShare)
 	assert.InDelta(t, 0, *meta.UnpricedShare, 0)
@@ -144,7 +105,7 @@ func TestBuildPricingMetadata_CoverageQueryFails_Degrades(t *testing.T) {
 	// leave the report looking like an unmarked success.
 	db := &mockDB{
 		queryRowFn: func(_ context.Context, _ string, _ ...interface{}) pgx.Row {
-			return &mockPGXScalarRow{val: int(3)}
+			return &mockPGXRow{data: [][]interface{}{{5, 3}}}
 		},
 		queryFn: func(_ context.Context, _ string, _ ...interface{}) (pgx.Rows, error) {
 			return nil, assert.AnError
@@ -165,13 +126,45 @@ func TestBuildPricingMetadata_CoverageQueryFails_Degrades(t *testing.T) {
 func TestBuildPricingMetadata_AllUnpricedIsUnknownCostShareStillMeasured(t *testing.T) {
 	// 100% unpriced: the measurement succeeded (share = 1) but the cost of
 	// the window is unknown — never a success-looking fully-priced report.
-	db := queryMockDB(t, []interface{}{int(5)}, [][]interface{}{{"ghost-model", 5}})
+	db := queryMockDB(t, 5, 5, [][]interface{}{{"ghost-model", 5}})
 	meta := buildPricingMetadata(db, context.Background(), "1=1", 5)
 	assert.Equal(t, CoverageUnknown, meta.CoverageStatus)
 	require.NotNil(t, meta.UnpricedShare)
 	assert.InDelta(t, 1, *meta.UnpricedShare, 0, "share stays measured at 1")
 	assert.Empty(t, meta.CoverageError, "this is unknown cost, not a measurement failure")
 	assert.Equal(t, []string{"ghost-model"}, meta.UnpricedModels)
+}
+
+func TestBuildPricingMetadata_PopulationChanged(t *testing.T) {
+	for _, population := range []int{0, 2} {
+		meta := buildPricingMetadata(queryMockDB(t, population, population, nil), context.Background(), "TRUE", 1)
+		require.Equal(t, CoverageUnknown, meta.CoverageStatus)
+		require.Equal(t, "coverage population changed", meta.CoverageError)
+		require.Nil(t, meta.UnpricedShare)
+		require.Empty(t, meta.UnpricedModels)
+	}
+}
+
+func TestBuildPricingMetadata_AggregationScope(t *testing.T) {
+	where := "org_id = $1 AND COALESCE(ab_group, '') <> 'shadow'"
+	db := &mockDB{
+		queryRowFn: func(_ context.Context, sql string, args ...interface{}) pgx.Row {
+			require.Contains(t, sql, "COUNT(*), COUNT(*) FILTER (WHERE model_used NOT IN (")
+			require.Contains(t, sql, "FROM request_logs WHERE "+where)
+			require.Equal(t, []interface{}{"org-1"}, args)
+			return &mockPGXRow{data: [][]interface{}{{2, 1}}}
+		},
+		queryFn: func(_ context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+			require.Contains(t, sql, "FROM request_logs WHERE "+where+" AND model_used NOT IN (")
+			require.Equal(t, []interface{}{"org-1"}, args)
+			return &mockPGXRows{data: [][]interface{}{{"unknown", 1}}}, nil
+		},
+	}
+	meta := buildPricingMetadata(db, context.Background(), where, 2, "org-1")
+	require.Equal(t, CoveragePartial, meta.CoverageStatus)
+	require.NotNil(t, meta.UnpricedShare)
+	require.InDelta(t, 0.5, *meta.UnpricedShare, 0)
+	require.Equal(t, []string{"unknown"}, meta.UnpricedModels)
 }
 
 func TestSavingsReportDTO_HasPricingField(t *testing.T) {

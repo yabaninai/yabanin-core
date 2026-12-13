@@ -176,11 +176,11 @@ func endpointUsageLateCase(t *testing.T, index int) {
 	}
 }
 
-// FuzzEndpointUsageParsers feeds changing bodies — well-formed, typed wrong
+// fuzzEndpointUsageParsers feeds changing bodies — well-formed, typed wrong
 // and torn — into the endpoint usage parsers and checks every output against
 // an independent re-derivation of the documented contract, never against the
 // parsers' own code path.
-func FuzzEndpointUsageParsers(f *testing.F) {
+func fuzzEndpointUsageParsers(f *fuzzSeedRegistrar) {
 	f.Add([]byte(`{"usage":{"prompt_tokens":7,"total_tokens":9}}`), []byte("abcd"))
 	f.Add([]byte(`{"usage":{"prompt_tokens":0,"total_tokens":9}}`), []byte("abcdefg"))
 	f.Add([]byte(`{"usage":{}}`), []byte("abcd"))
@@ -218,6 +218,7 @@ func FuzzEndpointUsageParsers(f *testing.F) {
 	f.Add([]byte(`[1,2]`), []byte(""))
 	f.Add([]byte(`torn`), []byte("abcd"))
 	f.Fuzz(func(t *testing.T, body []byte, input []byte) {
+		t.Helper()
 		// embeddingsUsage: a decodable non-null usage object wins with
 		// prompt_tokens (falling back to total_tokens); otherwise the
 		// estimate is ceil(len(input)/4) of the raw request bytes.

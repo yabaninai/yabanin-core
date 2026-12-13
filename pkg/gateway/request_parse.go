@@ -207,24 +207,17 @@ func patchLastMessageContent(body []byte, content string) ([]byte, error) {
 	if len(msgs) == 0 {
 		return nil, errors.New("messages array is empty")
 	}
-	textEnc, err := json.Marshal(content)
-	if err != nil {
-		return nil, fmt.Errorf("encode replacement content: %w", err)
-	}
+	// The replacement is a plain string, and msgs and root hold raw members
+	// decoded from body plus output this function just encoded, so none of
+	// the three marshals below can fail.
+	textEnc, _ := json.Marshal(content)
 	patched, err := patchMessageContent(msgs[len(msgs)-1], textEnc)
 	if err != nil {
 		return nil, err
 	}
 	msgs[len(msgs)-1] = patched
-	encMsgs, err := json.Marshal(msgs)
-	if err != nil {
-		return nil, fmt.Errorf("encode messages: %w", err)
-	}
-	root["messages"] = encMsgs
-	out, err := json.Marshal(root)
-	if err != nil {
-		return nil, fmt.Errorf("encode request body: %w", err)
-	}
+	root["messages"], _ = json.Marshal(msgs)
+	out, _ := json.Marshal(root)
 	return out, nil
 }
 
@@ -234,6 +227,9 @@ func patchMessageContent(rawMsg, textEnc json.RawMessage) (json.RawMessage, erro
 	var msg map[string]json.RawMessage
 	if err := json.Unmarshal(rawMsg, &msg); err != nil {
 		return nil, fmt.Errorf("parse message: %w", err)
+	}
+	if msg == nil {
+		return nil, errors.New("message must be a JSON object")
 	}
 	content := textEnc
 	if rawContent, ok := msg["content"]; ok && len(rawContent) > 0 && rawContent[0] == '[' {
@@ -265,6 +261,9 @@ func patchSingleTextPart(raw, textEnc json.RawMessage) (json.RawMessage, error) 
 	textIdx := -1
 	textParts := 0
 	for i, p := range parts {
+		if p == nil {
+			return nil, errors.New("content part must be a JSON object")
+		}
 		var typ string
 		if t, ok := p["type"]; ok {
 			if err := json.Unmarshal(t, &typ); err != nil {

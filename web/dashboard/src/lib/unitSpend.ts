@@ -1,4 +1,4 @@
-import type { UnitSpendLine } from '../api/currencies.ts'
+import type { UnitSpendLine, UnitSpendRollup } from '../api/currencies.ts'
 
 export function labelSpendLines(lines: UnitSpendLine[]) {
   let usdIndex = 0
@@ -16,6 +16,16 @@ export function labelSpendLines(lines: UnitSpendLine[]) {
     }
     return { line, labelKey, id: `${line.unit}-${index}` }
   })
+}
+
+export function isEmptyPricingWhatIf(
+  rollup: UnitSpendRollup,
+  line: UnitSpendLine,
+  labelKey: string | undefined,
+): boolean {
+  return rollup.pricing.coverage_status === 'empty' &&
+    labelKey === 'budgets.unitsSpend.counterfactualCost' &&
+    line.unit === 'USD' && line.amount === 0 && line.fidelity === 'exact'
 }
 
 export function formatUnitAmount(amount: number | null, locale: string): string | null {

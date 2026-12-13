@@ -17,11 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func FuzzUsageSettlementFacts(f *testing.F) {
+func fuzzUsageSettlementFacts(f *fuzzSeedRegistrar) {
 	for i, size := range []uint32{0, 1, 999, 1000, 1001, 2500, 4096, 64000} {
 		f.Add(uint8(i), size, int16(i-2))
 	}
 	f.Fuzz(func(t *testing.T, mode uint8, size uint32, count int16) {
+		t.Helper()
 		size &= 0x00ffffff // Keep generated quantities representable on 32-bit hosts.
 		// A millisecond of encoded audio per byte under the documented 8 kbit/s bound.
 		wantSeconds := math.Ceil(float64(size) / 1000)
@@ -156,7 +157,7 @@ func historyJSON(t *testing.T, value any) string {
 	return string(b)
 }
 
-func FuzzResponseHistoryDelivery(f *testing.F) {
+func fuzzResponseHistoryDelivery(f *fuzzSeedRegistrar) {
 	for mode := uint8(0); mode < 8; mode++ {
 		f.Add(mode, uint16(mode*3), "result ☕\nwith quotes \"")
 	}
@@ -166,6 +167,7 @@ func FuzzResponseHistoryDelivery(f *testing.F) {
 	// arm the single-fragment seeds never take).
 	f.Add(uint8(9), uint16(0), "tool call delivered in two delta fragments")
 	f.Fuzz(func(t *testing.T, mode uint8, split uint16, text string) {
+		t.Helper()
 		// Vary both the content and the SSE transport boundary independently.
 		text = strings.ToValidUTF8(text[:min(len(text), 384)], "�")
 		require.Empty(t, (*responseHistoryCapture)(nil).wire())

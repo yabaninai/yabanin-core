@@ -80,6 +80,17 @@ func (s *retentionCompatStore) GetRequestDetailRow(ctx context.Context, orgID st
 	return s.mockStore.GetRequestDetailRow(ctx, orgID, rowKey)
 }
 
+func (s *retentionCompatStore) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
+	setting, err := s.GetOrgOriginalRetention(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if !setting.Effective {
+		return nil, adminstore.ErrOriginalRetentionDisabled
+	}
+	return s.GetRequestDetailRow(ctx, orgID, rowKey)
+}
+
 // GetRequestDetailRowInCorrelation mirrors GetRequestDetail for the
 // inspector's correlation-scoped row-key read.
 func (s *retentionCompatStore) GetRequestDetailRowInCorrelation(ctx context.Context, orgID, requestID string, rowKey int64) (*adminstore.RequestDetail, error) {

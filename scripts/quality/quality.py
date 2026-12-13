@@ -33,11 +33,14 @@ PROFILES = {
                          "deps", "licenses", "policy", "tests", "int-modules",
                          "integration", "package", "image-scan"],
     "tests": ["self", "tests"],
-    # browser and journey are web-profile leaves, deliberately NOT part of
-    # `full`: the acceptance evidence (full) does not depend on the browser
-    # runtime, while web-profile runs and changed-file runs that touch
-    # e2e/** / e2e-journey/** get the gates.
-    "web": ["dashboard", "site", "design", "browser", "journey", "orgpresentation"],
+    # browser, journey and orgpresentation are web-profile leaves, deliberately
+    # NOT part of `full`: the acceptance evidence (full) does not depend on the
+    # browser runtime, while web-profile runs and changed-file runs that touch
+    # e2e/** / e2e-journey/** get the gates. dashboard-browser (the dashboard
+    # component suites in Chromium) is part of `full` instead: those suites
+    # are registered only in test:browser, so the scheduled run of `full` is
+    # what keeps them in scheduled CI. Its workflow installs Chromium.
+    "web": ["dashboard", "dashboard-browser", "site", "design", "browser", "journey", "orgpresentation"],
     "sdk": ["node-sdk", "python-sdk", "bridge", "go-sdk"],
     "docs": ["docs"],
     # Private planning data does not change the product. Keep its validator
@@ -48,7 +51,7 @@ PROFILES = {
     "integration": ["integration"],
     "int-modules": ["int-modules"],
     "full": ["self", "self-selector", "go-complexity", "ts-complexity", "go-policy", "critical-go", "static", "security", "tests", "routing", "guards",
-             "dashboard", "site", "design", "node-sdk", "python-sdk", "bridge",
+             "dashboard", "dashboard-browser", "site", "design", "node-sdk", "python-sdk", "bridge",
              "go-sdk", "docs", "nested-go", "int-modules",
              "secrets", "deps", "licenses", "policy", "package", "alerts", "dr"],
 }
@@ -109,6 +112,23 @@ def changed_paths(root, base=None):
     return sorted(paths), revision
 
 
+def base_commit(root, base, head_commit=None):
+    """Resolve a recorded base marker to one immutable commit: the literal
+    "HEAD" maps to head_commit, anything else must be a resolvable commit
+    reference. Returns None when the marker is unusable. Producer and
+    verifier share this so both agree on what a base denotes."""
+    if not isinstance(base, str) or not base.strip():
+        return None
+    base = base.strip()
+    if base == "HEAD":
+        return head_commit
+    try:
+        return git(root, "rev-parse", "--verify", "--end-of-options",
+                   base + "^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
 def snapshot(root):
     paths = names(git(root, "ls-files", "-z"))
     paths |= names(git(root, "ls-files", "--others", "--exclude-standard", "-z"))
@@ -144,6 +164,10 @@ def _selects_selector_suite(path):
 def classify(paths):
     reasons = classify_product_paths(paths)
     for path in paths:
+        if path in ("scripts/quality/tap_report.py", "scripts/quality/dashboard-browser.sh",
+                    "scripts/quality/dashboard_browser_runner.py", "scripts/quality/tests/test_tap_report.py",
+                    "scripts/quality/tests/test_dashboard_browser_gate.py"):
+            reasons.setdefault("dashboard-browser", []).append(path)
         if _selects_selector_suite(path):
             reasons.setdefault("self-selector", []).append(path)
         if path.endswith('.go') or Path(path).name in ('go.mod', 'go.sum'):
@@ -252,6 +276,14 @@ def classify_product_paths(paths):
             add(PROFILES["full"], path)
         elif path.startswith("web/dashboard/"):
             gates = ["dashboard", "design"]
+            if path == "web/dashboard/src/pages/rules/RuleFormDrawer.tsx":
+                add(["browser"], path)
+            # The Chromium component suites (npm run test:browser) mount real
+            # dashboard sources, so every source change runs them, as does a
+            # change to the fixtures a suite loads from outside src. The unit
+            # `npm test` list stays browser-free; see the README.
+            if path.startswith(("web/dashboard/src/", "web/dashboard/test-fixtures/")) or path == "web/dashboard/package.json":
+                gates.append("dashboard-browser")
             # Mirrors scripts/quality/complexity/ts/collect.mjs measured
             # extensions; manifests carry no function bodies.
             if path.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):
@@ -639,14 +671,22 @@ def gate_status(code, log=None):
     return "failed"
 
 
-def execute(command, root, log, timeout, process_registry=None, gate_name=None):
+def execute(command, root, log, timeout, process_registry=None, gate_name=None,
+            env=None):
+    """Run one gate command to completion inside its log file.
+
+    env is the exact environment the child receives; None inherits this
+    process. Callers pinning a gate's scope pass a per-child copy — never
+    mutate os.environ, so parallel lanes cannot race.
+    """
     started = time.monotonic()
     try:
         with log.open("wb") as output:
             if process_registry is not None and process_registry.cancelled.is_set():
                 return interrupted_result(started)
             proc = subprocess.Popen(command, cwd=root, stdout=output,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+                                    stderr=subprocess.STDOUT, start_new_session=True,
+                                    env=env)
             if process_registry is not None and not process_registry.register(proc, gate_name):
                 process_registry.record_cleanup_warning(gate_name, stop_process(proc))
                 return interrupted_result(started)
@@ -865,8 +905,13 @@ def evidence_chain(root, manifest):
         path = rerun_prior_path(root, report, path.parent)
 
 
-def verify_evidence(root, manifest, required):
+def verify_evidence(root, manifest, required, critical_base=None):
     """Validate a quality manifest as evidence for the required gates.
+
+    critical_base is the commit a changed-scope requirement must have been
+    compared with. Given, the effective critical-go record must have run the
+    differential against exactly that commit: a full-scope audit performs no
+    lost-baseline-coverage comparison, so it cannot stand in for one.
 
     QR-1: a manifest may extend a rerun chain (rerun_of links). The chain is
     valid when every link binds to the current source snapshot, every
@@ -912,6 +957,16 @@ def verify_evidence(root, manifest, required):
             return False
     if not set(required) <= names:
         return False
+    # The newest record is the effective one; a record carried from an
+    # earlier run is verified above to be a verbatim copy of what executed.
+    if critical_base is not None and "critical-go" in required:
+        command = links[0][2]["critical-go"].get("command")
+        if not isinstance(command, list) or "CRITICAL_GO_SCOPE=changed" not in command:
+            return False
+        pinned = [arg for arg in command
+                  if isinstance(arg, str) and arg.startswith("QUALITY_BASE=")]
+        if pinned != [f"QUALITY_BASE={critical_base}"]:
+            return False
     # A carried record must be a verbatim copy of the same gate's record in
     # the link it references, plus the log_source marker — inventing or
     # editing carried evidence is a tamper, not a carry.
@@ -919,6 +974,51 @@ def verify_evidence(root, manifest, required):
         for name, gate in links[index][2].items():
             prior = links[index + 1][2].get(name)
             if gate.get("log_source") == "prior" and gate != dict(prior, log_source="prior"):
+                return False
+    # Rerun base binding: each rerun link must measure the same resolved
+    # base as the link it extends (a non-HEAD current may neither claim HEAD
+    # nor switch scope), and every executed pass/skip claim of a non-HEAD
+    # rerun link must carry the matching quality_base anchor plus a make
+    # command pinning that same base exactly once. Fresh links are
+    # unconstrained; genuine HEAD chains, legacy v1 priors without a base,
+    # carried records and legitimate not_applicable results stay valid.
+    head_commit = current.get("commit")
+    for index in range(len(links) - 1):
+        cur_report, par_report = links[index][1], links[index + 1][1]
+        if not cur_report.get("rerun_of"):
+            continue
+        cur_raw, par_raw = cur_report.get("base"), par_report.get("base")
+        if cur_raw is None:
+            if cur_report.get("schema_version") == 2:
+                return False
+            cur_raw = "HEAD"
+        if par_raw is None:
+            if par_report.get("schema_version") == 2:
+                return False
+            par_raw = "HEAD"
+        cur_commit = base_commit(root, cur_raw, head_commit)
+        par_commit = base_commit(root, par_raw, head_commit)
+        if cur_commit is None or par_commit is None or cur_commit != par_commit:
+            return False
+        if cur_commit == head_commit:
+            continue
+        for gate in links[index][2].values():
+            if gate.get("log_source") == "prior" or gate.get("status") not in (
+                    "passed", "passed-seed-block-override", "skipped"):
+                continue
+            if gate.get("quality_base") != cur_commit:
+                return False
+            # Evidence consistency, not tamper-proof attestation: the
+            # recorded make command must pin the resolved base exactly once;
+            # a correct anchor beside a missing, conflicting or duplicated
+            # assignment is self-contradictory evidence.
+            command = gate.get("command")
+            if not isinstance(command, list):
+                return False
+            matches = [arg for arg in command
+                       if isinstance(arg, str)
+                       and arg.startswith("QUALITY_BASE=")]
+            if matches != [f"QUALITY_BASE={cur_commit}"]:
                 return False
 
     def log_dir(index, name):
@@ -1006,15 +1106,23 @@ def verify_evidence(root, manifest, required):
 
 
 def execute_gate(gate, command, root, log_path, timeout, report, directory,
-                 report_hook=None, process_registry=None):
+                 report_hook=None, process_registry=None, quality_base=None):
+    """Execute one gate. quality_base pins the gate's changed scope: the
+    child gets QUALITY_BASE via a per-child env copy (no os.environ
+    mutation) and the manifest record anchors it for verify_evidence."""
     gate["status"] = "running"
+    if quality_base:
+        gate["quality_base"] = quality_base
+        child_env = dict(os.environ, QUALITY_BASE=quality_base)
+    else:
+        child_env = None
     if report is not None:
         write_json(directory / "manifest.json", report)
     elif report_hook is not None:
         report_hook(gate)
     print(f"RUN {gate['name']} (log: {log_path})", flush=True)
     gate.update(execute(command, root, log_path, timeout, process_registry,
-                        gate.get("name")))
+                        gate.get("name"), env=child_env))
     if log_path.exists():
         gate["log_sha256"] = hashlib.sha256(log_path.read_bytes()).hexdigest()
         if gate["name"] == "tests":
@@ -1041,7 +1149,7 @@ LIMITATIONS = ["Reports are local evidence, not signed attestations.",
                "Go tests may skip external-service cases; consult logs."]
 
 
-def gate_entry(gate, directory):
+def gate_entry(gate, directory, critical_args=()):
     """Manifest entry for one gate; run-scoped outputs (coverage file,
     browser traces) are isolated inside this run's evidence directory."""
     entry = {"name": gate, "status": "pending",
@@ -1060,6 +1168,8 @@ def gate_entry(gate, directory):
         # Same receipt isolation for the CV-03 stand (stand-summary.json,
         # playwright.out, barrier state) in the evidence dir.
         entry["command"] = ["env", "CV03_ORG_PRESENTATION_OUT=" + str(directory / "orgpresentation")] + entry["command"]
+    elif gate == "critical-go":
+        entry["command"].extend(critical_args)
     return entry
 
 
@@ -1086,12 +1196,20 @@ def evidence_block(root):
             "absent_reason": "registry not present in this repository"}
 
 
+def critical_gate_args(profiles, revision):
+    if "full" in profiles:
+        return ["CRITICAL_GO_SCOPE=full"]
+    return ["CRITICAL_GO_SCOPE=changed", "QUALITY_BASE=" + revision]
+
+
 def run(root, gates, profiles, timeout, base=None, reasons=None, jobs=1):
     if not gates:
         # An empty gate set must never be reported as a successful run.
         raise ValueError("No gates selected for run")
     paths, revision = changed_paths(root, base)
     before = snapshot(root)
+    critical_base = before["commit"] if revision == "HEAD" else revision
+    critical_args = critical_gate_args(profiles, critical_base) if "critical-go" in gates else ()
     directory = new_run_directory(root)
     report = {"schema_version": 2, "evidence": evidence_block(root),
               "profiles": profiles, "started_at": timestamp(),
@@ -1099,7 +1217,7 @@ def run(root, gates, profiles, timeout, base=None, reasons=None, jobs=1):
               "changed_paths": paths, "reasons": reasons or {},
               "environment": {"platform": platform.platform(), "python": platform.python_version()},
               "limitations": LIMITATIONS,
-              "gates": [gate_entry(gate, directory) for gate in gates]}
+              "gates": [gate_entry(gate, directory, critical_args) for gate in gates]}
     return execute_report(root, report, directory, before, timeout, jobs)
 
 
@@ -1108,7 +1226,9 @@ def rerun(root, prior_arg, timeout, jobs=1):
     gates of a prior failed or interrupted run. Fresh results bind to the
     exact source snapshot recorded by the prior manifest; passed and skipped
     gates are carried over as prior-log evidence — the bytes are never
-    copied, the validator resolves them in the prior run's directory."""
+    copied, the validator resolves them in the prior run's directory.
+    Every re-executed gate receives the prior manifest's resolved base as
+    QUALITY_BASE (per-child env copy, race-free under --jobs)."""
     prior_path = Path(prior_arg)
     try:
         prior = json.loads(prior_path.read_text())
@@ -1140,6 +1260,26 @@ def rerun(root, prior_arg, timeout, jobs=1):
                          "flag or source_sha256 differs); a full run is "
                          "required — a rerun must not bind fresh results to "
                          "a changed source")
+    # Base binding: the prior manifest's base is the changed scope every
+    # re-executed gate must measure; spawned `make` children default to HEAD
+    # without explicit plumbing. v2 manifests always record a base — missing
+    # or malformed fails closed; legacy v1 defaults to HEAD.
+    prior_base = prior.get("base")
+    if prior_base is None:
+        if prior.get("schema_version") == 2:
+            raise ValueError(f"prior run {prior_id} records no base; a rerun "
+                             "must not silently substitute HEAD for the "
+                             "recorded changed scope")
+        prior_base = "HEAD"
+    if not isinstance(prior_base, str) or not prior_base.strip():
+        raise ValueError(f"prior run {prior_id} has a malformed base: "
+                         f"{prior_base!r}")
+    prior_base = prior_base.strip()
+    quality_base = base_commit(root, prior_base, before["commit"])
+    if quality_base is None:
+        raise ValueError(f"prior run {prior_id} base {prior_base!r} does "
+                         "not resolve to a commit; refusing to rerun "
+                         "against an ambiguous scope")
     rerun_names = {gate["name"] for gate in prior_gates
                    if gate["status"] not in ("passed", "passed-seed-block-override",
                                              "skipped")}
@@ -1152,9 +1292,17 @@ def rerun(root, prior_arg, timeout, jobs=1):
                          "resolve its policy findings with a fresh full run")
     directory = new_run_directory(root)
     gates = []
+    critical_args = critical_gate_args(prior.get("profiles", []), quality_base)
+    base_arg = f"QUALITY_BASE={quality_base}"
     for gate in prior_gates:
         if gate["name"] in rerun_names:
-            gates.append(gate_entry(gate["name"], directory))
+            entry = gate_entry(gate["name"], directory, critical_args)
+            # Command-line assignments beat inherited MAKEFLAGS definitions,
+            # so the recipe consumes quality_base even under a conflicting
+            # ambient MAKEFLAGS; the child env pins it as well.
+            if base_arg not in entry["command"]:
+                entry["command"].append(base_arg)
+            gates.append(entry)
         else:
             carried = dict(gate)
             # Mark prior-sourced records so the validator resolves their
@@ -1163,10 +1311,13 @@ def rerun(root, prior_arg, timeout, jobs=1):
             gates.append(carried)
     print(f"Rerun of {prior_id}: re-executing {', '.join(sorted(rerun_names))}; "
           f"carrying {len(gates) - len(rerun_names)} prior gate(s)", flush=True)
+    print(f"Rerun base binding: re-executed gates receive "
+          f"QUALITY_BASE={quality_base}", flush=True)
     report = {"schema_version": 2, "evidence": evidence_block(root),
               "profiles": prior.get("profiles", []), "started_at": timestamp(),
               "status": "running", "source": before,
-              "base": prior.get("base", "HEAD"),
+              # Other bases are recorded in resolved immutable commit form.
+              "base": prior_base if prior_base == "HEAD" else quality_base,
               "changed_paths": prior.get("changed_paths", []),
               "reasons": prior.get("reasons", {}),
               "environment": {"platform": platform.platform(), "python": platform.python_version()},
@@ -1176,7 +1327,8 @@ def rerun(root, prior_arg, timeout, jobs=1):
               "rerun_of_manifest": str(prior_path.resolve()),
               "rerun_gates": sorted(rerun_names),
               "gates": gates}
-    return execute_report(root, report, directory, before, timeout, jobs)
+    return execute_report(root, report, directory, before, timeout, jobs,
+                          quality_base=quality_base)
 
 
 def finalize(root, report, before, interrupted):
@@ -1210,9 +1362,12 @@ def finalize(root, report, before, interrupted):
                             "passed" if all_ok else "failed")
 
 
-def execute_report(root, report, directory, before, timeout, jobs=1):
+def execute_report(root, report, directory, before, timeout, jobs=1,
+                   quality_base=None):
     """Shared gate execution machinery for fresh runs and --rerun-failed;
-    finalizes the manifest and returns the process exit code."""
+    finalizes the manifest and returns the process exit code. quality_base
+    (rerun only) is delivered to every re-executed gate as QUALITY_BASE;
+    carried prior records are never re-executed and stay untouched."""
     manifest = directory / "manifest.json"
     write_json(manifest, report)
     print(f"Quality evidence: {manifest}", flush=True)
@@ -1232,7 +1387,8 @@ def execute_report(root, report, directory, before, timeout, jobs=1):
             return execute_gate(gate, gate["command"], root, directory / gate["log"],
                                 timeout, report if report_hook is None else None,
                                 directory, report_hook=report_hook,
-                                process_registry=process_registry)
+                                process_registry=process_registry,
+                                quality_base=quality_base)
 
     try:
         if jobs <= 1:
@@ -1384,11 +1540,16 @@ def _run_evidence(parser, root, args):
     if args.base and args.require != "changed":
         parser.error("evidence --base requires --require changed")
     if args.require == "changed":
-        paths, _ = changed_paths(root, args.base)
+        paths, revision = changed_paths(root, args.base)
         required = list(classify(paths))
+        # The run binds critical-go to the resolved base (HEAD resolves to
+        # the commit it ran at). An unresolvable base matches no record.
+        head = git(root, "rev-parse", "HEAD").decode().strip()
+        critical_base = head if revision == "HEAD" else (base_commit(root, revision, head) or "")
     else:
         required = expand([args.require])
-    valid = verify_evidence(root, args.manifest, required)
+        critical_base = None
+    valid = verify_evidence(root, args.manifest, required, critical_base)
     print("Evidence matches current source and logs" if valid else "Evidence failed, stale or modified")
     return 0 if valid else 1
 

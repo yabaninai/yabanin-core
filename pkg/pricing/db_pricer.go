@@ -30,7 +30,7 @@ type cachedPrice struct {
 // DBPricer loads pricing from models_pricing table with in-memory cache.
 type DBPricer struct {
 	pool    pricerDB
-	cache   map[string]cachedPrice // key = "provider:model"
+	cache   map[priceKey]cachedPrice
 	cacheMu sync.RWMutex
 	ttl     time.Duration
 }
@@ -39,7 +39,7 @@ type DBPricer struct {
 func NewDBPricer(pool *pgxpool.Pool) *DBPricer {
 	return &DBPricer{
 		pool:  pool,
-		cache: make(map[string]cachedPrice),
+		cache: make(map[priceKey]cachedPrice),
 		ttl:   5 * time.Minute,
 	}
 }
@@ -59,7 +59,7 @@ func (p *DBPricer) LookupContext(ctx context.Context, provider, model string) (P
 	if err := ctx.Err(); err != nil {
 		return Price{}, false
 	}
-	key := provider + ":" + model
+	key := priceKey{provider: provider, model: model}
 
 	// Check cache first — per-entry loadedAt (pattern: MarkupPricer.getOverride).
 	p.cacheMu.RLock()
@@ -120,5 +120,5 @@ func (p *DBPricer) IsKnown(provider, model string) bool {
 func (p *DBPricer) ClearCache() {
 	p.cacheMu.Lock()
 	defer p.cacheMu.Unlock()
-	p.cache = make(map[string]cachedPrice)
+	p.cache = make(map[priceKey]cachedPrice)
 }

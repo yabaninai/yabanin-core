@@ -79,10 +79,19 @@ selectable `file` provider in that factory. `aws` is a fail-closed placeholder.
 See [Security](security.md) for key handling.
 
 The `deploy/helm/yabanin` chart renders configuration from its `gateway` values.
-Review rendered manifests and the values schema before installation. Historical
-`values-sg.yaml`, `values-in.yaml` and `values-eu.yaml` files are sketches; their
-`env` map is not a substitute for the chart's `gateway.region` and
-`gateway.home_region` settings. The [on-premises guide](onprem/install-guide.md)
+Review rendered manifests and the values schema before installation. The
+regional overlays `values-sg.yaml`, `values-in.yaml` and `values-eu.yaml` set
+`gateway.region`, `gateway.home_region` and `gateway.kms_provider`, so each
+renders its own region. From a repository checkout,
+`make deploy REGION=<region> VERSION=<tag> NAMESPACE=<namespace>` passes the
+requested region and its home-region label the same way and applies the tag to
+the migration init container, gateway, admin and MCP images. It sets those
+values only; the replica, resource and image repository profile of an overlay
+is not applied. `REGION` accepts the shipped regions `sg`, `eu` and `in`; any
+other value stops with an error before Helm runs. GNU Make normalizes leading
+whitespace in a command-line `REGION` assignment before validation; leading
+whitespace preserved in an environment-provided `REGION` is rejected. `sg`,
+`latest` and `yabanin` remain the defaults. The [on-premises guide](onprem/install-guide.md)
 provides the separate on-premises installation workflow. Neither chart provisions
 a cross-region control plane, data replication, or an external edge router.
 

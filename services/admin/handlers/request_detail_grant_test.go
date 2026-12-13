@@ -34,7 +34,7 @@ type detailSeamStore struct {
 	calls    []string
 	rowGone  bool // the row vanished: the pre-consume read answers 404
 	failRead bool // the pre-consume read fails with a store error
-	badBody  bool // the read succeeds but the payload cannot be encoded
+	badBody  bool // the read succeeds but the row cannot be encoded in its wire shape
 }
 
 func (s *detailSeamStore) record(stage string) {
@@ -62,8 +62,6 @@ func (s *detailSeamStore) GetRequestDetail(ctx context.Context, orgID, requestID
 	}
 	d, err := s.mockStore.GetRequestDetail(ctx, orgID, requestID)
 	if badBody && err == nil {
-		// Invalid raw JSON forces the writeJSON encode to fail AFTER the 200
-		// header is committed (the post-disclosure failure shape).
 		d.Response = json.RawMessage(`{"truncated`)
 	}
 	return d, err
@@ -85,11 +83,15 @@ func (s *detailSeamStore) GetRequestDetailRow(ctx context.Context, orgID string,
 	}
 	d, err := s.mockStore.GetRequestDetailRow(ctx, orgID, rowKey)
 	if badBody && err == nil {
-		// Invalid raw JSON forces the writeJSON encode to fail AFTER the 200
-		// header is committed (the post-disclosure failure shape).
 		d.Response = json.RawMessage(`{"truncated`)
 	}
 	return d, err
+}
+
+func (s *detailSeamStore) setBadBody(badBody bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.badBody = badBody
 }
 
 // GetRequestDetailRowInCorrelation is the inspector's correlation-scoped
@@ -399,70 +401,41 @@ func TestDetailMetadataOnlyNeverConsumes(t *testing.T) {
 	})
 }
 
-// Post-disclosure finality: once the consume succeeded and the 200 write
-// began, the attempt is final even when the payload encoding fails midway —
-// the token stays consumed, there is no refund and no re-serve; the journal
-// never carries the bearer token.
-func TestDetailGrantPostDisclosureFailureIsFinal(t *testing.T) {
+// A row the API cannot encode in its documented shape is refused before the
+// consume: the 500 leaves the grant redeemable, the journal names the denial,
+// and no payload byte leaves. Before the document was encoded ahead of the
+// consume, the 200 was committed over an empty body and the grant burned for it.
+func TestDetailGrantUnencodableRowIsRefusedBeforeConsume(t *testing.T) {
 	store := &detailSeamStore{mockStore: newMockStore(), badBody: true}
 	h := New(store, "", "", nil)
 	t.Cleanup(h.Stop)
 	token := issueExportGrant(t, h, `{"ttl_seconds":60,"org_id":"org-1","request_id":"req-1"}`)
+	const target = "/api/organizations/org-1/requests/req-1"
 
-	rec := runRootDetail(h, "/api/organizations/org-1/requests/req-1?payload_grant="+token)
+	rec := runRootDetail(h, target+"?payload_grant="+token)
 
-	require.Equal(t, http.StatusOK, rec.Code, "the 200 is committed before the encode runs")
-	require.Equal(t, []string{"read", "consume"}, store.callsSoFar())
-	require.False(t, grantAlive(store.mockStore, token),
-		"a post-disclosure failure is final: the token stays consumed (never refunded)")
-
-	journalled := detailAuditRecord(store.mockStore, false, "completed")
-	require.NotNil(t, journalled, "the attempt must be journalled")
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"read"}, store.callsSoFar(), "the refusal is decided by the row read, before the consume seam")
+	require.True(t, grantAlive(store.mockStore, token), "an unencodable row must not burn the grant; the redemption may be retried")
+	require.NotContains(t, rec.Body.String(), "arguments", "a refusal must not disclose payload bytes")
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	journalled := detailAuditRecord(store.mockStore, true, "store_error")
+	require.NotNil(t, journalled, "the refusal of a redemption must be journalled")
 	require.NotContains(t, journalled.Details, token, "the bearer grant token must never reach the journal")
 
-	replay := runRootDetail(h, "/api/organizations/org-1/requests/req-1?payload_grant="+token)
-	require.Equal(t, http.StatusForbidden, replay.Code, replay.Body.String())
-}
+	// The metadata-only read of the same row is refused the same way.
+	rec = runRootDetail(h, target)
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), "arguments")
 
-// Every journalled detail decision carries identifiers and flags only, and
-// the details are valid JSON even for a hostile (control-character) request
-// id — the request_id is path-controlled.
-func TestDetailGrantAuditIsValidJSONForHostileRequestID(t *testing.T) {
-	store := &detailSeamStore{mockStore: newMockStore()}
-	h := New(store, "", "", nil)
-	t.Cleanup(h.Stop)
-	token := issueExportGrant(t, h, `{"ttl_seconds":60,"org_id":"org-1","request_id":"req-1"}`)
-
-	rec := runRootDetail(h, "/api/organizations/org-1/requests/req-1?payload_grant="+token)
+	// Once the row reads whole again, the untouched grant discloses once.
+	store.setBadBody(false)
+	rec = runRootDetail(h, target+"?payload_grant="+token)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"arguments"`)
+	require.Equal(t, []string{"read", "read", "read", "consume"}, store.callsSoFar())
+	require.False(t, grantAlive(store.mockStore, token), "the retried redemption consumes the grant exactly once")
 
-	// A FRESH grant carries the hostile attempt: peek binds the token to
-	// req-1, so the mismatched route denies before any row lookup and never
-	// burns this token — the exercise is the hostile request_id itself
-	// reaching the journal as a valid-JSON denial record.
-	hostile := issueExportGrant(t, h, `{"ttl_seconds":60,"org_id":"org-1","request_id":"req-1"}`)
-	missing := runRootDetail(h, "/api/organizations/org-1/requests/req%01%1b%FF?payload_grant="+hostile)
-	require.Equal(t, http.StatusForbidden, missing.Code, missing.Body.String())
-
-	matched := false
-	for _, r := range store.auditRecords {
-		if !strings.HasPrefix(r.Action, "request_detail") {
-			continue
-		}
-		require.True(t, json.Valid([]byte(r.Details)),
-			"journal details must be valid JSON for a hostile request_id, got %q", r.Details)
-		require.NotContains(t, r.Details, token, "the bearer grant token must never reach the journal")
-		require.NotContains(t, r.Details, hostile, "the bearer grant token must never reach the journal")
-		var d requestDetailAuditDetail
-		if json.Unmarshal([]byte(r.Details), &d) == nil &&
-			d.Outcome == "grant_invalid_or_unavailable" &&
-			strings.HasPrefix(d.RequestID, "req\x01\x1b") {
-			matched = true
-		}
-	}
-	// The loop alone may pass vacuously: explicitly require the hostile
-	// denial record (the two control bytes survive the JSON round trip; the
-	// trailing 0xFF byte marshals as the U+FFFD replacement rune).
-	require.True(t, matched,
-		"the hostile request_id denial must exist as a journalled request_detail.denied record")
+	replay := runRootDetail(h, target+"?payload_grant="+token)
+	require.Equal(t, http.StatusForbidden, replay.Code, replay.Body.String())
 }

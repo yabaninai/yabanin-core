@@ -123,6 +123,9 @@ func (s *Store) ImportCatalogPricing(ctx context.Context, catalog pricing.PriceF
 		var row PricingEntry
 		var buf pricingScanBuf
 		buf.entry = &row
+		// The journaled writes' scanner: an open-ended instant and an unset
+		// cache price (read as the zero the pricer charges) no longer fail
+		// this read, so the row is planned like any other open row.
 		err := tx.QueryRow(ctx, `
 			SELECT `+pricingReturningCols+`
 			FROM models_pricing

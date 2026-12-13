@@ -10,7 +10,7 @@
         "npm --prefix web/site ci",
         "npm --prefix sdks/node ci",
         "npm --prefix services/subscription-bridge ci",
-        "npx playwright install chromium",
+        "npm --prefix web/dashboard exec playwright install chromium",
         "make install-analysis-tools"
       ]
     },

@@ -34,6 +34,23 @@ The default state is under `~/.local/share/yabanin/quickstart/<compose-project>`
 or the equivalent `XDG_DATA_HOME` path. Retain this directory with the
 database volume and the quickstart environment file.
 
+### Inspect a stored request
+
+In Requests Explorer, open a request as a root operator. With Privacy mode off,
+choose **Show request body and response (audited)**. This uses a single-use,
+one-minute grant to display the stored request sent to the model *after*
+routing and policies, not the original client HTTP body. Original-text
+retention (Org Settings; off by default) matters at two moments. A request
+captured while retention was off has no stored upstream snapshot: enabling
+retention later cannot recover it, and a successful read shows the inspector's
+notice that no upstream request body was captured rather than a body. While
+retention is off at the moment of the read, the server refuses the grant's
+redemption (403) and the inspector states that the stored upstream request and
+response were not disclosed. When several stored rows share the request id,
+the grant is refused (409) even with one row selected. If no upstream body was
+captured (for example, on an exact cache hit), the inspector says so. Close
+the drawer to dismiss the disclosed content.
+
 ## A useful demonstration sequence
 
 1. Complete the quickstart through its smoke check. Keep the gateway API key

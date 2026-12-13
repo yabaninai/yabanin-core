@@ -14,17 +14,18 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
-// FuzzImagesGenerations_HappyPathPromptForwarding fuzzes the successful
+// fuzzImagesGenerations_HappyPathPromptForwarding fuzzes the successful
 // images-generations artifact path: arbitrary generated prompt text is sent
 // as a normal JSON string to the local mock upstream, which verifies the
 // exact forwarded model and UTF8-normalized prompt, returns the fixed PNG
 // fixture, and the passthrough response and accounting event are asserted
 // deterministically.
-func FuzzImagesGenerations_HappyPathPromptForwarding(f *testing.F) {
+func fuzzImagesGenerationsHappyPathPromptForwarding(f *fuzzSeedRegistrar) {
 	f.Add("a single red cube on a white background")
 	f.Add("青い球を白い背景に、枠なし ✓")
 
 	f.Fuzz(func(t *testing.T, prompt string) {
+		t.Helper()
 		want := "image: " + strings.ToValidUTF8(prompt, "�")
 
 		upstreamBody := `{"created":1790000000,"data":[{"b64_json":"` +

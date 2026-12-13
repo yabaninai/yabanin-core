@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -227,20 +228,21 @@ func (h *AdminHandlers) CacheAnalyticsHandler() http.HandlerFunc {
 		}
 		orgID := chi.URLParam(r, "org_id")
 
-		fromStr := r.URL.Query().Get("from")
-		toStr := r.URL.Query().Get("to")
-
-		from := time.Now().Add(-24 * time.Hour)
-		to := time.Now()
-		if fromStr != "" {
-			if t, err := time.Parse(time.RFC3339, fromStr); err == nil {
-				from = t
-			}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid query"})
+			return
 		}
-		if toStr != "" {
-			if t, err := time.Parse(time.RFC3339, toStr); err == nil {
-				to = t
-			}
+		now := time.Now()
+		from, err := cacheWindowBound(query, "from", now.Add(-24*time.Hour))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
+			return
+		}
+		to, err := cacheWindowBound(query, "to", now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
+			return
 		}
 
 		analytics, err := h.store.GetCacheAnalytics(r.Context(), orgID, from, to)
@@ -251,6 +253,21 @@ func (h *AdminHandlers) CacheAnalyticsHandler() http.HandlerFunc {
 
 		writeJSON(w, http.StatusOK, analytics)
 	}
+}
+
+func cacheWindowBound(query url.Values, name string, fallback time.Time) (time.Time, error) {
+	values, present := query[name]
+	if !present {
+		return fallback, nil
+	}
+	if len(values) != 1 {
+		return time.Time{}, fmt.Errorf("%s must occur once", name)
+	}
+	bound, err := parseWindowBound(name, values[0])
+	if err != nil {
+		return time.Time{}, err
+	}
+	return bound.storeBound(), nil
 }
 
 // experimentStore returns the wired A/B experiment store, or nil when the

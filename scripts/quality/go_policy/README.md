@@ -7,9 +7,14 @@ and Gremlins 0.6.0. Install via
 ```bash
 make analyze-go-policy QUALITY_BASE=<original-task-base>
 make analyze-critical-go QUALITY_BASE=<original-task-base>
+make analyze-critical-go CRITICAL_GO_SCOPE=full
 ```
 
 Both are selected by changed Go work and included in the full quality profile.
+`analyze-critical-go` requires an explicit base in changed mode. The full
+quality profile requests a strict audit of every production function compiled
+in the configured build modes, without a differential base or the temporary
+Preview2 seed-block override.
 Selection without `QUALITY_EXECUTE=1` is not executed evidence. Existing lint,
 security, race tests and differential complexity remain required. Tools run
 locally and use the same commands in CI; no coordination repository is needed.
@@ -45,10 +50,15 @@ for every invocation to preserve failed evidence.
 function change selects that function; test or domain-declaration changes select
 its package's production functions. Pure formatting/comment edits do not invent
 new executable behavior. Deletions with no remaining package are not fuzz targets.
+Moving a function between files or changing its build constraints selects it.
+A move that hides a previously compiled function from a build mode blocks.
 A declaration-only change with no executable consumer bound is blocked for an
 explicit coverage decision. Dependency-only edits still run policy/security and
 normal product tests; this runner does not pretend that unchanged functions were
 modified or that their missing historic fuzz tests are new-code violations.
+`report.json` retains the untouched seed-debt inventory for packages considered
+by the selector, including packages with no selected rows. Without a seed
+profile or an explicit applicability decision, that inventory is unassessed.
 
 Selection runs through the qualified conservative selector by default: changed
 declarations bind their real consumers — including baseline, relocated and
@@ -106,6 +116,8 @@ Baseline-coverage verification runs draw down the same per-package unit
 budget as the normal unit phase — one wall-clock budget per package, never a
 fresh one per verification subprocess — and a suite that outlives it is
 killed as a whole process group and reported as an exhausted unit budget.
+When no focused owner probe bounds the current side, the package's base and
+current full coverage runs are in flight together under that one deadline.
 The runner rejects any other budget instead of silently guessing; a legacy
 flat `seconds_per_package_and_kind` field is an error, not a fallback.
 Missing coverage, timeout or an unfinished run blocks. Extended campaigns
@@ -119,6 +131,9 @@ versioned in `critical.json` (schema 2):
   build mode (detected via `go test -list=^Fuzz`). Where targets exist, the
   strict requirement is unchanged: seed inputs must cover every statement
   block of the selected functions and actual fuzz executions must complete.
+  An empty function body must still have an executed entry counter.
+  A failed seed replay coverage check retains every uncovered block and any
+  function with no profile rows in that mode's `fuzz-seed-gaps.json`.
   A package without fuzz targets in a mode reports
   `skipped: no fuzz targets (N/A)` for that mode — visibly in the console
   output and in `report.json`; it is never counted as fuzz coverage.

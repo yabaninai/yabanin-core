@@ -92,6 +92,25 @@ function readHashQuery(): URLSearchParams {
   return new URLSearchParams(window.location.hash.split('?')[1] ?? '')
 }
 
+function readScopeOrg(hash: URLSearchParams): string {
+  const search = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search)
+  return hash.get('org') ?? search.get('org') ?? readLastOrg()
+}
+
+function scopePreset(hashPeriod: string | null, remembered: string | undefined): Exclude<PeriodPreset, 'custom'> {
+  if (isPreset(hashPeriod)) return hashPeriod
+  if (isPreset(remembered)) return remembered
+  return DEFAULT_PRESET
+}
+
+function readScopeWindow(q: URLSearchParams, remembered: string | undefined, now: Date): Pick<GlobalScopeState, 'period' | 'from' | 'to'> {
+  const from = q.get('from') ?? ''
+  const to = q.get('to') ?? ''
+  if (from && to) return { period: 'custom', from, to }
+  const period = scopePreset(q.get('period'), remembered)
+  return { period, ...presetRange(period, now) }
+}
+
 /**
  * Scope for the CURRENT location: explicit hash params first (deep-link
  * priority), remembered preset/tz next, defaults last. `from`/`to` are always
@@ -100,27 +119,9 @@ function readHashQuery(): URLSearchParams {
 export function readGlobalScope(now = new Date()): GlobalScopeState {
   const q = readHashQuery()
   const mem = readMemory()
-  const hashFrom = q.get('from') ?? ''
-  const hashTo = q.get('to') ?? ''
-  const hashPeriod = q.get('period') ?? ''
-  let period: PeriodPreset
-  if (hashFrom && hashTo) {
-    period = 'custom'
-  } else if (isPreset(hashPeriod)) {
-    period = hashPeriod
-  } else if (isPreset(mem.preset)) {
-    period = mem.preset
-  } else {
-    period = DEFAULT_PRESET
-  }
-  const range = period === 'custom'
-    ? { from: hashFrom, to: hashTo }
-    : presetRange(period, now)
   return {
-    org: q.get('org') ?? readLastOrg(),
-    period,
-    from: range.from,
-    to: range.to,
+    org: readScopeOrg(q),
+    ...readScopeWindow(q, mem.preset, now),
     tz: q.get('tz') ?? mem.tz ?? '',
   }
 }
@@ -141,13 +142,17 @@ export function scopeKey(s: GlobalScopeState): string {
  * («#analytics» → «##analytics» → …) and a reload then resolves the page id
  * to the bare overview.
  */
-export function writeGlobalScope(scope: GlobalScopeState): void {
+function writeOrgQuery(q: URLSearchParams, org: string, explicit: boolean): void {
+  if (org || explicit || q.has('org')) q.set('org', org)
+}
+
+export function writeGlobalScope(scope: GlobalScopeState, explicitOrg = false): void {
   if (typeof window === 'undefined') return
   try {
     const hash = window.location.hash
     const path = hash.split('?')[0].replace(/^#+/, '')
     const q = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '')
-    if (scope.org) q.set('org', scope.org); else q.delete('org')
+    writeOrgQuery(q, scope.org, explicitOrg)
     if (scope.period === 'custom') {
       q.set('from', scope.from)
       q.set('to', scope.to)
@@ -173,6 +178,8 @@ export function writeGlobalScope(scope: GlobalScopeState): void {
 // --- store -----------------------------------------------------------------
 
 let state: GlobalScopeState = readGlobalScope()
+let orgRevision = 0
+export function globalOrgRevision(): number { return orgRevision }
 const listeners = new Set<() => void>()
 let hashListenerBound = false
 
@@ -181,6 +188,7 @@ function emit(): void {
 }
 
 function setState(next: GlobalScopeState): void {
+  if (next.org !== state.org) orgRevision += 1
   state = next
   snapshot = makeSnapshot(next)
   emit()
@@ -228,7 +236,7 @@ export interface GlobalScopeApi extends GlobalScopeState {
   setTz: (tz: string) => void
 }
 
-function commit(patch: Partial<GlobalScopeState>): void {
+function commit(patch: Partial<GlobalScopeState>, explicitOrg = false): void {
   const next: GlobalScopeState = {
     ...state,
     ...patch,
@@ -239,7 +247,8 @@ function commit(patch: Partial<GlobalScopeState>): void {
     next.from = range.from
     next.to = range.to
   }
-  writeGlobalScope(next)
+  if (explicitOrg && next.org === state.org) orgRevision += 1
+  writeGlobalScope(next, explicitOrg)
   setState(next)
 }
 
@@ -263,7 +272,7 @@ function makeSnapshot(s: GlobalScopeState): GlobalScopeApi {
     from: s.from,
     to: s.to,
     tz: s.tz,
-    setOrg: org => commit({ org }),
+    setOrg: org => commit({ org }, true),
     setPeriod: period => commit({ period }),
     setRange: (from, to) => commit({ period: 'custom', from, to }),
     setTz: tz => commit({ tz }),

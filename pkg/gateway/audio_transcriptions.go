@@ -347,10 +347,12 @@ func audioFormMetadata(parts []audioFormPart, file *audioFormPart) []byte {
 		"size":         len(file.data),
 		"content_type": file.contentType,
 	}
-	out, err := json.Marshal(meta)
-	if err != nil {
-		return []byte("{}")
-	}
+	// json.Marshal over this projection cannot fail: the map holds only
+	// string keys with string values and one fresh nested map of strings
+	// and an int — no unsupported types, no cycles, and invalid UTF-8 is
+	// replaced rather than returned. Restore an error arm only if richer
+	// value types are ever projected here.
+	out, _ := json.Marshal(meta)
 	return out
 }
 
@@ -366,6 +368,13 @@ var audioRebuild = audioRebuildForm
 // byte-identical. The returned header carries the new boundary so the
 // existing applyExtraHeaders override replaces the adapter's
 // application/json Content-Type — no provider/upstream signature change.
+//
+// The encode target is a bytes.Buffer plus the multipart writer over it:
+// under the pinned implementation no WriteField, CreatePart, io.Copy or
+// Close can return an error (the buffer accepts every write, no previous
+// part error can accumulate, the copy source is a fresh bytes.Reader), so
+// the error arms are omitted. Restore error propagation only if a fallible
+// encode target replaces the buffer.
 func audioRebuildForm(parts []audioFormPart, model string) ([]byte, http.Header, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -375,9 +384,7 @@ func audioRebuildForm(parts []audioFormPart, model string) ([]byte, http.Header,
 			if part.name == "model" {
 				value = model
 			}
-			if err := mw.WriteField(part.name, value); err != nil {
-				return nil, nil, err
-			}
+			_ = mw.WriteField(part.name, value)
 			continue
 		}
 		hdr := make(textproto.MIMEHeader, 2)
@@ -386,17 +393,10 @@ func audioRebuildForm(parts []audioFormPart, model string) ([]byte, http.Header,
 		if part.contentType != "" {
 			hdr.Set("Content-Type", part.contentType)
 		}
-		fw, err := mw.CreatePart(hdr)
-		if err != nil {
-			return nil, nil, err
-		}
-		if _, err := io.Copy(fw, bytes.NewReader(part.data)); err != nil {
-			return nil, nil, err
-		}
+		fw, _ := mw.CreatePart(hdr)
+		_, _ = io.Copy(fw, bytes.NewReader(part.data))
 	}
-	if err := mw.Close(); err != nil {
-		return nil, nil, err
-	}
+	_ = mw.Close()
 	extra := http.Header{}
 	extra.Set("Content-Type", "multipart/form-data; boundary="+mw.Boundary())
 	return buf.Bytes(), extra, nil

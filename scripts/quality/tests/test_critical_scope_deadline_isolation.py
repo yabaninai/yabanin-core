@@ -2,6 +2,7 @@
 """Package unit budgets do not pay for another package's selector work."""
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -14,10 +15,13 @@ import source
 class PackageDeadlineIsolation(unittest.TestCase):
     def test_two_package_rebaseline_charges_only_owned_work(self):
         clock = {'now': 1000.0, 'events': []}
+        in_flight, started = {}, []
+        lock = threading.Lock()
 
         def advance(label, package, seconds):
-            clock['events'].append((label, package, seconds))
-            clock['now'] += seconds
+            with lock:
+                clock['events'].append((label, package, seconds))
+                clock['now'] += seconds
 
         def archive(_root, _base, _destination):
             advance('archive', 'shared', 10)
@@ -36,7 +40,13 @@ class PackageDeadlineIsolation(unittest.TestCase):
 
         def covered(_root, package, _mode, origin='current tree',
                     config=None):
-            advance(origin + '-coverage', package, 20)
+            # The base and current full runs of one package are in flight
+            # together under its one deadline: an engine that runs them one
+            # after the other never completes this barrier.
+            in_flight.setdefault(package, threading.Barrier(2)).wait(timeout=30)
+            started.append((package, origin))
+            if origin == 'base tree':
+                advance('coverage', package, 20)
             return []
 
         conservative.reset_selection()
@@ -71,24 +81,26 @@ class PackageDeadlineIsolation(unittest.TestCase):
         ):
             selected = scope.targets(Path('/fixture/current'), 'base', config)
             self.assertEqual(sorted(selected), ['pkg/a', 'pkg/b'])
+            self.assertEqual(sorted(started), [
+                ('pkg/a', 'base tree'), ('pkg/a', 'current tree'),
+                ('pkg/b', 'base tree'), ('pkg/b', 'current tree')])
             self.assertEqual(clock['events'], [
                 ('archive', 'shared', 10),
                 ('package-scan', 'pkg/a', 10),
                 ('package-scan', 'pkg/b', 10),
                 ('archive', 'shared', 10),
-                ('base tree-coverage', 'pkg/a', 20),
-                ('current tree-coverage', 'pkg/a', 20),
+                ('coverage', 'pkg/a', 20),
                 ('archive', 'shared', 10),
-                ('base tree-coverage', 'pkg/b', 20),
-                ('current tree-coverage', 'pkg/b', 20),
+                ('coverage', 'pkg/b', 20),
             ])
             # Each package pays the one shared archive (10s), its own scan
-            # (10s), its own baseline archive (10s), and its two coverage
-            # profiles (40s): 70s of its versioned 420s budget.
+            # (10s), its own baseline archive (10s) and the 20s joint span
+            # of its two overlapped coverage profiles: 50s of its versioned
+            # 420s budget.
             self.assertEqual(conservative.UNIT_REMAINDERS[
-                ('pkg/a', 'unit')], 350)
+                ('pkg/a', 'unit')], 370)
             self.assertEqual(conservative.UNIT_REMAINDERS[
-                ('pkg/b', 'unit')], 350)
+                ('pkg/b', 'unit')], 370)
             self.assertFalse(conservative.DEADLINES)
 
             # The normal unit phase resumes only its own bank; executing one
@@ -97,13 +109,13 @@ class PackageDeadlineIsolation(unittest.TestCase):
             self.assertEqual(
                 conservative.resume_unit_deadline('pkg/a', 420), deadline_a,
                 'repeated resume reset the active package deadline')
-            self.assertEqual(deadline_a - clock['now'], 350)
+            self.assertEqual(deadline_a - clock['now'], 370)
             clock['now'] += 20
             conservative.pause_unit_budget('pkg/a')
             self.assertEqual(conservative.UNIT_REMAINDERS[
-                ('pkg/a', 'unit')], 330)
+                ('pkg/a', 'unit')], 350)
             self.assertEqual(conservative.UNIT_REMAINDERS[
-                ('pkg/b', 'unit')], 350)
+                ('pkg/b', 'unit')], 370)
 
 
 if __name__ == '__main__':

@@ -155,3 +155,76 @@ For providers that support prompt caching (Anthropic):
 - The adapter detects `"cache_control"` keys in message content blocks
 - When present, the `anthropic-beta: prompt-caching-2024-07-31` header is automatically added by `PrepareRequest`
 - Cache tokens are parsed in `ParseUsage` and billed separately via `ComputeCost` in `pkg/pricing/`
+
+## Verified text chat for an organization
+
+This optional mode serves only organization models that have passed a live
+credential check. It is off by default. Install migration 0039 and deploy the
+same configuration on the admin service and all gateways. Use a separate
+installation for initial evaluation. Keep legacy clients on their existing
+installation until their routes and required capabilities have been checked.
+Mixed gateway versions or different endpoint settings are unsupported.
+
+In verified mode a policy `llm_judge` step returns a local error before
+model or credential lookup. The policy engine applies the configured
+`on_error` action. The default `fail_closed` denies the request. Review these
+policies before enabling this mode. No judge request reaches a provider.
+
+1. Connect every instance to the same primary PostgreSQL database. Configure
+   the same external `YABANIN_ENCRYPTION_KEY` on the admin service and gateways.
+   Enable `YABANIN_VERIFIED_CHAT_ONLY=true` and use organization-scoped API keys.
+2. For Z.AI, set `YABANIN_ZAI_CODING_ENABLED=true` and register the official
+   base URL `https://api.z.ai/api/coding/paas/v4`. For `openai`, `openai-compat`
+   or `anthropic`, configure exact HTTPS base URLs in `gateway.allowed_upstreams`.
+   With an empty list, only the configured provider URL is eligible for those
+   adapters. HTTP is limited to numeric loopback addresses for local fixtures.
+   Redirects are refused. Adding a new approved provider origin requires a
+   configuration rollout. Model changes on an existing origin do not.
+3. As root, open organization settings, select the organization and open
+   **Provider keys**. In **Verified chat models**, enter the exact model ID,
+   provider, approved base URL and key. Confirm the target and the organization.
+   Verification sends one potentially billable text prompt. The normalized
+   reply must contain the exact ID and a nonempty assistant message. Discovery
+   results never authorize traffic. A failed probe leaves the old route intact.
+   A chat probe does not verify data residency. A new or replaced binding
+   uses `GLOBAL`, so a policy requiring a specific region may reject it.
+   Reloading a changed route discards any unsaved provider, URL and key.
+4. With a scoped client key check `GET /v1/models`, `GET /v1/models/{id}` and
+   `POST /v1/chat/completions`. Supply `model` and text-only `messages` with
+   user, system or assistant roles. Optional fields are `max_tokens`,
+   `temperature`, `top_p` and `stream: false`. Other inference APIs, tools,
+   multimodal content and streaming are unavailable in this mode. Automatic
+   rerouting, retries, response caching, evaluation and shadow calls are off.
+   Existing access, residency, credit and accounting checks still apply.
+5. Replacing the key or endpoint requires another probe. Disable stops new
+   admissions and retains a revision. To restore a previous route, submit
+   its exact provider, URL and key against the current revision and verify it
+   again. Disable all verified routes before reverting to legacy mode or
+   rolling back migration 0039. Back up the database before a downgrade.
+
+### Root API
+
+Use the existing authenticated admin session and CSRF protection. Bind
+`X-Yabanin-Org-Id` to the organization UUID in the path. Send a nonsecret
+`X-Audit-Reason` for changes. The collection is
+`/api/orgs/{id}/verified-chat-models`.
+
+- GET returns `available` and, when enabled, `data` with the organization
+  model metadata, `key_version`, `enabled` and optional `chat_verified_at`.
+  A row without a verification timestamp cannot serve verified text chat.
+  Read responses omit credentials and may show the last four characters.
+- POST accepts `model_name`, `provider`, `upstream_url`, `upstream_api_key`
+  and integer `revision`. Use zero to create, or the observed `key_version`
+  to replace. Keep secrets out of URLs, shell history and logs.
+- DELETE `/{name}?revision=N` relative to the collection disables a verified
+  route. Both mutations return the resulting `revision`. Reload on 409.
+  A rejected probe or destination returns 422. Registry failure returns 503.
+  Successful mutations and failed probes use the `org_chat_model` audit resource.
+
+Each list, detail, resolution and final provider attempt reads the primary.
+The propagation bound is the first new request after commit on each gateway,
+with zero cache TTL. An already admitted upstream call can finish. This is
+a consistency guarantee independent of response latency. Existing exact
+global aliases require an enabled global target and a verified target of the
+same name for this organization. A local name, including a disabled one,
+takes precedence. Wildcard aliases and automatic model selection are excluded.

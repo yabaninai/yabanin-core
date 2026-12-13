@@ -24,18 +24,30 @@ import (
 
 // capsFixtures carries the raw aggregates the caps queries return.
 type capsFixtures struct {
-	budgetCents int64 // org_caps.monthly_budget_cents override (nil = default)
-	budgetSet   bool
-	monthSpend  float64 // OrgMonthSpendCents source sum (USD)
-	carbonGrams float64
-	carbonUnv   float64
-	unmodeled   int64
-	unverified  int64
-	usageRows   int64
-	carbonLimit *float64 // injected carbon limit
-	floorCents  *int64   // org override floor (nil = platform default)
-	hasWallet   bool
-	balance     int64
+	budgetCents    int64 // org_caps.monthly_budget_cents override (nil = default)
+	budgetSet      bool
+	monthSpend     float64 // OrgMonthSpendCents source sum (USD)
+	carbonGrams    float64
+	carbonUnv      float64
+	unmodeled      int64
+	unverified     int64
+	estimatedInput int64
+	usageRows      int64
+	missingUsage   int64
+	carbonLimit    *float64 // injected carbon limit
+	floorCents     *int64   // org override floor (nil = platform default)
+	hasWallet      bool
+	balance        int64
+}
+
+func TestCapsCarbonCombinedFidelity(t *testing.T) {
+	status := runCapsStatus(t, capsFixtures{carbonGrams: 4, unmodeled: 2, unverified: 1, estimatedInput: 3, usageRows: 6, carbonLimit: f64ptr(100)})
+	cap := status.Caps[1]
+	requireAmount(t, cap.Used, 4)
+	assert.Equal(t, FidelityEstimated, cap.Used.Fidelity)
+	assert.Contains(t, cap.Note, "2 rows without a carbon factor excluded")
+	assert.Contains(t, cap.Note, "1 modeled rows use unverified factors")
+	assert.Contains(t, cap.Note, "3 modeled rows use estimated usage")
 }
 
 func f64ptr(v float64) *float64 { return &v }
@@ -63,7 +75,7 @@ func newCapsStore(t *testing.T, fx capsFixtures) *Store {
 			}
 			return &mockPGXRow{data: [][]interface{}{{fx.balance, time.Now().UTC()}}}
 		case strings.Contains(sql, "carbon_factors"):
-			return &mockPGXRow{data: [][]interface{}{{fx.carbonGrams, fx.carbonUnv, fx.unmodeled, fx.unverified, fx.usageRows}}}
+			return &mockPGXRow{data: [][]interface{}{{fx.carbonGrams, fx.carbonUnv, fx.unmodeled, fx.unverified, fx.estimatedInput, fx.usageRows, fx.missingUsage}}}
 		case strings.Contains(sql, "SUM(cost_in_usd), 0) FROM request_logs"):
 			return &mockPGXRow{data: [][]interface{}{{fx.monthSpend}}}
 		case strings.Contains(sql, "IS NOT NULL"):
@@ -83,6 +95,25 @@ func newCapsStore(t *testing.T, fx capsFixtures) *Store {
 			return rowFor(sql)
 		},
 	}, newTestLogger(), nil)
+}
+
+func TestCarbonMissingUsageCaps(t *testing.T) {
+	for _, limit := range []*float64{nil, f64ptr(10)} {
+		missing := runCapsStatus(t, capsFixtures{missingUsage: 2, carbonLimit: limit}).Caps[1]
+		assert.Nil(t, missing.Used.Amount)
+		assert.Equal(t, FidelityUnknown, missing.Used.Fidelity)
+		assert.Equal(t, CapStatusUnknown, missing.Status)
+		assert.Contains(t, missing.Note, "2 rows without usage")
+		mixed := runCapsStatus(t, capsFixtures{carbonGrams: 4, usageRows: 1, missingUsage: 2, carbonLimit: limit}).Caps[1]
+		requireAmount(t, mixed.Used, 4)
+		assert.Equal(t, FidelityEstimated, mixed.Used.Fidelity)
+		assert.Contains(t, mixed.Note, "2 rows without usage")
+		if limit == nil {
+			assert.Equal(t, CapStatusUnknown, mixed.Status)
+		} else {
+			assert.Equal(t, CapStatusUnknown, mixed.Status, "a known subtotal cannot be compared when request usage is missing")
+		}
+	}
 }
 
 func runCapsStatus(t *testing.T, fx capsFixtures) *BudgetCapsStatus {
@@ -134,13 +165,16 @@ func TestBudgetCaps_USDMonthlyStatuses(t *testing.T) {
 // TestBudgetCaps_CarbonMatrix — the carbon cap is unknown unless BOTH the
 // injected limit and a measurable usage exist.
 func TestBudgetCaps_CarbonMatrix(t *testing.T) {
-	t.Run("no limit configured is unknown", func(t *testing.T) {
-		status := runCapsStatus(t, capsFixtures{carbonGrams: 500, usageRows: 10})
+	t.Run("no limit preserves measured fidelity explanation", func(t *testing.T) {
+		status := runCapsStatus(t, capsFixtures{
+			carbonGrams: 500, unmodeled: 2, unverified: 1, estimatedInput: 3, usageRows: 6,
+		})
 		cap := status.Caps[1]
 		assert.Nil(t, cap.Limit)
 		assert.Equal(t, CapStatusUnknown, cap.Status)
-		assert.Contains(t, cap.Note, "no carbon budget configured")
-		requireAmount(t, cap.Used, 500, "usage still measured with the limit absent")
+		requireAmount(t, cap.Used, 500, "usage remains measured with the limit absent")
+		assert.Equal(t, FidelityEstimated, cap.Used.Fidelity)
+		assert.Equal(t, "no carbon budget configured; 2 rows without a carbon factor excluded from the sum; 1 modeled rows use unverified factors; 3 modeled rows use estimated usage", cap.Note)
 	})
 	t.Run("limit present and measurable compares", func(t *testing.T) {
 		status := runCapsStatus(t, capsFixtures{carbonGrams: 900, usageRows: 10, carbonLimit: f64ptr(1000)})
@@ -149,6 +183,35 @@ func TestBudgetCaps_CarbonMatrix(t *testing.T) {
 		assert.InDelta(t, 1000, *cap.Limit, 1e-9)
 		assert.Equal(t, CapStatusNear, cap.Status, "90% of limit is near")
 		assert.Equal(t, FidelityExact, cap.Used.Fidelity)
+	})
+	t.Run("true empty window remains zero and ok", func(t *testing.T) {
+		cap := runCapsStatus(t, capsFixtures{carbonLimit: f64ptr(10)}).Caps[1]
+		requireAmount(t, cap.Used, 0)
+		assert.Equal(t, FidelityExact, cap.Used.Fidelity)
+		assert.Equal(t, CapStatusOK, cap.Status)
+	})
+	t.Run("complete coverage retains threshold boundaries", func(t *testing.T) {
+		for _, tc := range []struct {
+			grams  float64
+			status string
+		}{{8, CapStatusNear}, {10, CapStatusOver}} {
+			cap := runCapsStatus(t, capsFixtures{carbonGrams: tc.grams, usageRows: 1, carbonLimit: f64ptr(10)}).Caps[1]
+			assert.Equal(t, tc.status, cap.Status)
+		}
+	})
+	t.Run("covered estimated usage compares", func(t *testing.T) {
+		status := runCapsStatus(t, capsFixtures{carbonGrams: 900, estimatedInput: 10, usageRows: 10, carbonLimit: f64ptr(1000)})
+		cap := status.Caps[1]
+		requireAmount(t, cap.Used, 900)
+		assert.Equal(t, FidelityEstimated, cap.Used.Fidelity)
+		assert.Equal(t, CapStatusNear, cap.Status, "estimated usage with complete factor coverage remains comparable")
+	})
+	t.Run("partial factor subtotal is not comparable", func(t *testing.T) {
+		cap := runCapsStatus(t, capsFixtures{carbonGrams: 4, unmodeled: 1, usageRows: 2, carbonLimit: f64ptr(10)}).Caps[1]
+		requireAmount(t, cap.Used, 4, "retain the known subtotal")
+		assert.Equal(t, FidelityEstimated, cap.Used.Fidelity)
+		assert.Equal(t, CapStatusUnknown, cap.Status)
+		assert.Contains(t, cap.Note, "1 rows without a carbon factor excluded from the sum")
 	})
 	t.Run("limit present but usage unmeasurable is unknown", func(t *testing.T) {
 		status := runCapsStatus(t, capsFixtures{usageRows: 10, unmodeled: 10, carbonLimit: f64ptr(1000)})

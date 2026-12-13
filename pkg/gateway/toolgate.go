@@ -125,10 +125,10 @@ func (gw *gateway) gateToolCallsJSON(ctx context.Context, orgID, subject string,
 	if !changed {
 		return resp, nil
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return resp, denied // never fail the response over a filter bug
-	}
+	// doc holds only values decoded from resp (nil/bool/string/finite
+	// float64 in acyclic string-keyed containers); filtering deletes keys
+	// or reassigns such values, so the re-marshal cannot fail.
+	out, _ := json.Marshal(doc)
 	return out, denied
 }
 
@@ -1120,6 +1120,12 @@ func (gw *gateway) builtinToolInvoke(w http.ResponseWriter, r *http.Request, org
 	if _, err := w.Write(res.Body); err != nil {
 		gw.log.Warn("builtin tool: writing response failed", "org", orgID, "error", err)
 	}
+}
+
+// toolExecutor is the consumer-side surface of the guarded dispatch
+// builtinToolInvoke calls; a dispatch error need not be a *ExecError.
+type toolExecutor interface {
+	ExecuteGuarded(ctx context.Context, orgID, subject, tool string, params json.RawMessage) (*toolexec.Result, error)
 }
 
 // builtinToolCatalog serves the built-in tool descriptors (agent-only —

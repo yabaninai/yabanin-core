@@ -2,7 +2,7 @@
 // stays readable; the API query uses the server's parameter names.
 
 import { formatUsdMoney } from '../i18n/money.ts'
-import { quoteYqlValue } from './queryLang.ts'
+import { literalYqlClause, quoteYqlValue, YQL_MAX_LEN } from './queryLang.ts'
 
 // AUX-10 — the single metric glossary (plan "Глоссарий метрик"). One entry
 // per server metric (pkg/adminstore/analytics_query_sql.go `analyticsMetrics`)
@@ -461,12 +461,18 @@ const DRILLABLE_DIMS: Record<string, string> = {
 
 const MUTED_VALUES = new Set(['(none)', '(other)', '(untagged)'])
 
-function dimDrillClause(dim: string, value: string): string | null {
+function dimDrillClause(dim: string, value: string): string | null | undefined {
   const field = dim.startsWith('label:') ? `label.${dim.slice(6)}` : DRILLABLE_DIMS[dim]
-  if (!field) return null
+  if (!field) return undefined
   const v = value.trim()
-  if (!v || MUTED_VALUES.has(v)) return null
-  return `${field} = ${quoteYqlValue(v)}`
+  if (!v || MUTED_VALUES.has(v)) return undefined
+  return literalYqlClause(field, v)
+}
+
+function drillQuery(clauses: Array<string | null | undefined>, from: string, to: string): string | null {
+  if (clauses.includes(null)) return null
+  const query = [...clauses.filter((clause): clause is string => !!clause), ...drillTimeClause(from, to)].join(' and ')
+  return new TextEncoder().encode(query).length <= YQL_MAX_LEN ? query : null
 }
 
 /** End boundary of one granularity bucket starting at `startIso` ('' when unknown). */
@@ -498,13 +504,13 @@ export function rowDrillYql(
   result: AnalyticsResult,
   cells: Array<string | number | null>,
   params: Pick<AnalyticsParams, 'from' | 'to' | 'granularity'>,
-): string {
-  const clauses: string[] = []
+): string | null {
+  const clauses: Array<string | null | undefined> = []
   const timeIdx = result.columns.findIndex(c => c.type === 'time')
   result.columns.forEach((c, i) => {
     if (c.type === 'time' || c.type === 'number') return
     const clause = dimDrillClause(c.name, String(cells[i] ?? ''))
-    if (clause) clauses.push(clause)
+    clauses.push(clause)
   })
   let from = params.from
   let to = params.to
@@ -513,7 +519,7 @@ export function rowDrillYql(
     const end = bucketEndIso(start, params.granularity)
     if (start && end) { from = start; to = end }
   }
-  return [...clauses, ...drillTimeClause(from, to)].join(' and ')
+  return drillQuery(clauses, from, to)
 }
 
 /**
@@ -528,15 +534,14 @@ export function pointDrillYql(
   x: string,
   params: Pick<AnalyticsParams, 'from' | 'to' | 'granularity'>,
   useTime: boolean,
-): string {
+): string | null {
   const dimNames = result.columns.filter(c => c.type !== 'time' && c.type !== 'number').map(c => c.name)
-  const stripped = seriesKey.startsWith('cmp:') ? seriesKey.slice(4) : seriesKey
-  const sep = stripped.lastIndexOf(' · ')
-  const values = sep >= 0 ? stripped.slice(0, sep).split(' / ') : []
-  const clauses: string[] = []
+  const values = pointDimensions(result, seriesKey, x, useTime)
+  if (!values) return null
+  const clauses: Array<string | null | undefined> = []
   dimNames.forEach((name, i) => {
     const clause = dimDrillClause(name, values[i] ?? '')
-    if (clause) clauses.push(clause)
+    clauses.push(clause)
   })
   let from = params.from
   let to = params.to
@@ -544,5 +549,28 @@ export function pointDrillYql(
     const end = bucketEndIso(x, params.granularity)
     if (x && end) { from = x; to = end }
   }
-  return [...clauses, ...drillTimeClause(from, to)].join(' and ')
+  return drillQuery(clauses, from, to)
+}
+
+// A display key is not reversible: dimension values may contain its separators.
+// Only drill when the displayed point identifies one distinct source tuple.
+function pointDimensions(result: AnalyticsResult, seriesKey: string, x: string, useTime: boolean): string[] | null {
+  if (seriesKey.startsWith('cmp:')) return null
+  const key = seriesKey
+  const dimIndexes = result.columns.flatMap((c, i) => c.type !== 'time' && c.type !== 'number' ? [i] : [])
+  const timeIndex = result.columns.findIndex(c => c.type === 'time')
+  const metrics = result.columns.filter(c => c.type === 'number').map(c => c.name)
+  const matches = new Map<string, string[]>()
+  for (const row of result.rows) {
+    const values = dimIndexes.map(i => String(row[i] ?? ''))
+    const dim = values.filter(Boolean).join(' / ')
+    if (!matchesChartPoint(row, timeIndex, useTime, x, dim)) continue
+    if (!metrics.some(metric => (dim ? `${dim} · ${metric}` : metric) === key)) continue
+    matches.set(JSON.stringify(values), values)
+  }
+  return matches.size === 1 ? [...matches.values()][0] : null
+}
+
+function matchesChartPoint(row: Array<string | number | null>, timeIndex: number, useTime: boolean, x: string, dim: string): boolean {
+  return (useTime ? String(row[timeIndex] ?? '') : (dim || 'all')) === x
 }

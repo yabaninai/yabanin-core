@@ -39,15 +39,16 @@ const DYNAMIC_ALLOWLIST: Record<string, string> = {
   'components/astra/StateNotice.tsx': 'state descriptor titleKey from the states map',
   'lib/analyticsSummary.ts': 'metric labelKey from the metric registry',
   'lib/pricingCoverage.ts': 'note keys composed from the cost/overview copy namespace parameter',
+  'lib/routingWarnings.ts': 'warning-code label keys from the WARNING_LABEL_KEY lookup map over the server\'s closed routing-warning code vocabulary (ROUTING_WARNING_CODES)',
   'pages/AnalyticsExplorerPage.tsx': 'metric/dim/gran/chartKind/group keys built from runtime column names; saved-question titleKey',
   'pages/DashboardsPage.tsx': 'board and panel titleKey fields from board definitions',
   'pages/GuardrailsPage.tsx': 'surface titleKey/descKey fields and the access-reason key from the SURFACES registry',
+  'pages/keys/AgentKeysPanel.tsx': 'delegation permission labelKey from DELEGATION_PERMISSION_OPTIONS and the delegation row state labelKey (the server\'s closed DelegatablePermissions / state vocabularies, pinned to pkg/adminstore by agentDelegationModel.test.ts) + the TTL unit labelKey from TTL_UNITS (the closed minutes/hours/days vocabulary)',
   'pages/LineagePage.tsx': 'evidence key passed through the evidenceText helper',
   'pages/McpCredentialsPage.tsx': 'validation problem keys composed from the buildHeadersPayload/buildOauthPayload problem value',
   'pages/OrgSettingsPage.tsx': 'settings tab labels from the TAB_LABEL_KEYS map',
   'pages/RequestExplorerPage.tsx': 'evidence tier keys from the EXPLORER_EVIDENCE_KEYS map',
-  'pages/TasksPage.tsx': 'tasks.group_${groupBy} keys built from the runtime groupBy value',
-  'components/astra/RoutingGraph.tsx': 'warning-code / node-kind / edge-kind / lane-band label keys from the WARN_KEY / NODE_KIND_KEY / EDGE_KIND_KEY / BAND_KEY lookup maps over the server\'s closed code and kind vocabularies (CV-01)',
+  'components/astra/RoutingGraph.tsx': 'node-kind / edge-kind / lane-band label keys from the NODE_KIND_KEY / EDGE_KIND_KEY / BAND_KEY lookup maps over the closed kind and band vocabularies',
 }
 
 type Ctx = { kind: 'top' } | { kind: 'tplExpr'; depth: number }

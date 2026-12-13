@@ -92,7 +92,7 @@ func traceDeliveryEvent(t *testing.T, id, label string, scenario traceDeliverySc
 	return ev
 }
 
-func FuzzTraceEventDelivery(f *testing.F) {
+func fuzzTraceEventDelivery(f *fuzzSeedRegistrar) {
 	for i := range traceDeliveryCases {
 		f.Add(uint8(i), uint32(23+i), i%2 == 0)
 	}
@@ -104,6 +104,7 @@ func FuzzTraceEventDelivery(f *testing.F) {
 	f.Add(uint8(200), uint32(1), false)
 	f.Add(uint8(201), uint32(1), false)
 	f.Fuzz(func(t *testing.T, index uint8, request uint32, before bool) {
+		t.Helper()
 		if index == 200 || index == 201 {
 			// Reserved guard indices dispatch explicitly; every other
 			// value folds into the fixed scenario table as a legal pick,
@@ -122,7 +123,7 @@ func FuzzTraceEventDelivery(f *testing.F) {
 // request-scoped scenarios cannot reach — the reason-append bound with
 // its valid-id drop pin (202) and the bounded-envelope eviction loop
 // (203). Guards 200/201 stay pinned through the reserved fuzz seeds in
-// FuzzTraceEventDelivery. The guard facts are a fixed table, not a fuzz
+// fuzzTraceEventDelivery. The guard facts are a fixed table, not a fuzz
 // dispatch: mutations must never reach a refusal arm.
 func TestTraceStampGuardPins(t *testing.T) {
 	for _, index := range []int{202, 203} {

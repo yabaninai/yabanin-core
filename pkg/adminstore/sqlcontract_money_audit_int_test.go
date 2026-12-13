@@ -809,9 +809,18 @@ func TestSQLContractMoney_SpendAlerts(t *testing.T) {
 	settings, err = store.GetOrgSpendAlertSettings(ctx, fx.OrgA)
 	require.NoError(t, err)
 	require.Nil(t, settings.ThresholdUSD)
-	// The update is an unconditional UPDATE by contract: a missing org is a
-	// no-op success, not an error.
-	require.NoError(t, store.UpdateOrgSpendAlertSettings(ctx, missing, &threshold, nil))
+	// A missing org is reported without changing settings for existing orgs.
+	err = store.UpdateOrgSpendAlertSettings(ctx, missing, &threshold, nil)
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, pgx.ErrNoRows)
+	settings, err = store.GetOrgSpendAlertSettings(ctx, fx.OrgA)
+	require.NoError(t, err)
+	require.Nil(t, settings.ThresholdUSD)
+	require.Nil(t, settings.WebhookURL)
+	settings, err = store.GetOrgSpendAlertSettings(ctx, fx.OrgB)
+	require.NoError(t, err)
+	require.Nil(t, settings.ThresholdUSD)
+	require.Nil(t, settings.WebhookURL)
 
 	// Restore the fixture threshold so the alert listing sees org A again.
 	fixtureThreshold := 25.0

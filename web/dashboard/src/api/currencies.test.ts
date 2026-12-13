@@ -17,6 +17,26 @@ type Handler = (call: Call) => { status: number; body: unknown }
 const realFetch = globalThis.fetch
 const calls: Call[] = []
 
+function unitSpendBody(orgId = 'org-4') {
+  return {
+    org_id: orgId, window: { from: '2026-10-01T00:00:00Z', to: '2026-10-31T00:00:00Z' },
+    requests: 42,
+    lines: [
+      { amount: 0, unit: 'USD', family: 'money', fidelity: 'exact', provenance: 'internal:request_logs' },
+      { amount: 0, unit: 'USD', family: 'money', fidelity: 'exact', provenance: 'internal:request_logs' },
+      { amount: 0, unit: 'credits', family: 'money', fidelity: 'exact', provenance: 'ledger' },
+      { amount: null, unit: 'tokens', family: 'resource', fidelity: 'unknown', provenance: 'usage' },
+      { amount: 0, unit: 'gCO2e', family: 'impact', fidelity: 'exact', provenance: 'carbon' },
+    ],
+    credits_scale: '1 credit = 0.01 USD (wallet cents)',
+    pricing: {
+      pricing_as_of: '2026-11-01', coverage_status: 'empty', unpriced_share: 0,
+      pricing_catalog: { version: 'catalog-promoted-today', generated_at: '2026-11-01T00:00:00Z', digest: 'sha256:current-catalog' },
+    },
+    unknown_usage_rows: 0, unmodeled_carbon_rows: 0, legacy_cost_rows: 0,
+  }
+}
+
 function installFetch(handler: Handler): void {
   calls.length = 0
   globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -93,24 +113,136 @@ test('getRatesCatalog is session-scoped with no org query', async () => {
 test('getUnitSpendRollup builds the window query; empty window sends no from/to', async () => {
   installFetch(call => {
     assert.ok(call.url.startsWith('/api/units/spend?org_id=org-4'), `unexpected route: ${call.url}`)
-    return {
-      status: 200,
-      body: {
-        org_id: 'org-4', window: { from: '2026-10-01T00:00:00Z', to: '2026-10-31T00:00:00Z' },
-        requests: 42, lines: [], credits_scale: '1 credit = 0.01 USD (wallet cents)',
-        pricing: { pricing_as_of: '2026-11-01' },
-        unknown_usage_rows: 0, unmodeled_carbon_rows: 0, legacy_cost_rows: 0,
-      },
-    }
+    return { status: 200, body: unitSpendBody() }
   })
   const rollup = await getUnitSpendRollup('org-4', {
     from: '2026-10-01T00:00:00Z', to: '2026-11-01T00:00:00Z',
   })
   assert.equal(rollup.requests, 42)
   assert.equal(rollup.window.to, '2026-10-31T00:00:00Z', 'the SERVED window wins, not the request')
+  assert.equal(rollup.lines[0].provenance, 'internal:request_logs')
+  assert.equal(rollup.lines[1].provenance, 'internal:request_logs')
+  assert.equal(rollup.pricing.pricing_catalog?.version, 'catalog-promoted-today', 'the current catalog citation stays separate from historical USD provenance')
   await getUnitSpendRollup('org-4')
   assert.equal(calls[0].url, '/api/units/spend?org_id=org-4&from=2026-10-01T00%3A00%3A00Z&to=2026-11-01T00%3A00%3A00Z')
   assert.equal(calls[1].url, '/api/units/spend?org_id=org-4', 'no bounds -> server default window')
+})
+
+test('unit spend preserves effective fractional bounds and carbon coverage notes', async () => {
+  const note = '2 rows without usage excluded from the sum; 3 modeled rows use estimated usage; 4 modeled rows use unverified factors'
+  const body = unitSpendBody()
+  body.window = { from: '2026-10-01T00:00:00.000001Z', to: '2026-10-01T00:00:00.000009Z' }
+  body.requests = 9
+  body.lines[4] = { amount: 1, unit: 'gCO2e', family: 'impact', fidelity: 'estimated', provenance: 'carbon', note }
+  body.unknown_usage_rows = 2
+  installFetch(() => ({ status: 200, body }))
+  const rollup = await getUnitSpendRollup('org-4')
+  assert.equal(rollup.window.from, '2026-10-01T00:00:00.000001Z')
+  assert.equal(rollup.window.to, '2026-10-01T00:00:00.000009Z')
+  assert.equal(rollup.lines[4].note, note)
+  assert.equal(rollup.unknown_usage_rows, 2)
+  assert.equal(rollup.unmodeled_carbon_rows, 0)
+})
+
+test('units spend validates matching-org wire data while preserving optional future fields', async () => {
+  const body = { ...unitSpendBody(), future_server_field: { retained: true } }
+  body.requests = 42
+  body.unknown_usage_rows = 2
+  body.unmodeled_carbon_rows = 3
+  body.legacy_cost_rows = 4
+  installFetch(() => ({ status: 200, body }))
+  const rollup = await getUnitSpendRollup('org-4')
+  assert.equal(rollup.lines[0].amount, 0, 'known zero stays distinct from unknown')
+  assert.equal(rollup.lines[1].amount, 0, 'empty pricing coverage makes the counterfactual an exact zero')
+  assert.equal(rollup.requests, 42, 'the independently read request count can exceed the pricing count')
+  assert.equal(rollup.unknown_usage_rows, 2)
+  assert.equal(rollup.unmodeled_carbon_rows, 3)
+  assert.equal(rollup.legacy_cost_rows, 4)
+  assert.deepEqual(rollup.pricing, body.pricing)
+})
+
+test('units spend accepts producer coverage states, including zero-share list failures', async () => {
+  const states = [
+    { coverage_status: 'empty', unpriced_share: 0 },
+    { coverage_status: 'complete', unpriced_share: 0 },
+    { coverage_status: 'partial', unpriced_share: 0.25 },
+    { coverage_status: 'partial', unpriced_share: 0, coverage_error: 'unpriced model list query failed' },
+    { coverage_status: 'unknown', unpriced_share: null, coverage_error: 'coverage query failed' },
+    { coverage_status: 'unknown', unpriced_share: 1 },
+    { coverage_status: 'unknown', unpriced_share: 1, coverage_error: 'unpriced model list failed' },
+  ]
+  for (const pricing of states) {
+    const body = unitSpendBody()
+    body.pricing = { ...body.pricing, ...pricing }
+    if (pricing.coverage_status === 'complete' || pricing.coverage_status === 'partial') {
+      body.lines[1].fidelity = 'simulated'
+    } else if (pricing.coverage_status === 'unknown') {
+      body.lines[1].amount = null
+      body.lines[1].fidelity = 'unknown'
+    }
+    installFetch(() => ({ status: 200, body }))
+    assert.equal((await getUnitSpendRollup('org-4')).pricing.coverage_status, pricing.coverage_status)
+  }
+})
+
+test('units spend validates counterfactual values against coverage, not separately read counts', async () => {
+  const cases = [
+    { actual: { amount: 0, fidelity: 'exact' }, counterfactual: { amount: 0, fidelity: 'exact' }, status: 'empty', requests: 9 },
+    { actual: { amount: 4, fidelity: 'exact' }, counterfactual: { amount: 4, fidelity: 'simulated' }, status: 'complete', requests: 4 },
+    { actual: { amount: 7, fidelity: 'exact' }, counterfactual: { amount: null, fidelity: 'unknown' }, status: 'unknown', requests: 7 },
+    { actual: { amount: 4, fidelity: 'estimated' }, counterfactual: { amount: 6, fidelity: 'simulated' }, status: 'partial', requests: 3 },
+    { actual: { amount: 4, fidelity: 'estimated' }, counterfactual: { amount: null, fidelity: 'unknown' }, status: 'partial', requests: 3 },
+    { actual: { amount: 0, fidelity: 'exact' }, counterfactual: { amount: 0, fidelity: 'simulated' }, status: 'complete', requests: 2 },
+  ]
+  for (const item of cases) {
+    const body = unitSpendBody()
+    body.requests = item.requests
+    body.lines[0].amount = item.actual.amount
+    body.lines[0].fidelity = item.actual.fidelity
+    body.lines[1].amount = item.counterfactual.amount
+    body.lines[1].fidelity = item.counterfactual.fidelity
+    body.pricing = { ...body.pricing, coverage_status: item.status,
+      unpriced_share: item.status === 'empty' ? 0 : item.status === 'partial' ? 0.5 : item.status === 'complete' ? 0 : 1 }
+    installFetch(() => ({ status: 200, body }))
+    const rollup = await getUnitSpendRollup('org-4')
+    assert.equal(rollup.lines[0].amount, item.actual.amount)
+    assert.equal(rollup.lines[1].amount, item.counterfactual.amount)
+    assert.equal(rollup.requests, item.requests)
+  }
+})
+
+test('units spend rejects malformed successful responses as retryable API errors', async () => {
+  const malformed = [
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines.pop() },
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines.reverse() },
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines[0].amount = Number.POSITIVE_INFINITY },
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines[0].amount = 4; body.lines[0].fidelity = 'simulated' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines[1].amount = 4; body.lines[1].fidelity = 'exact' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.coverage_status = 'complete'; body.lines[1].fidelity = 'exact' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.coverage_status = 'unknown'; body.pricing.unpriced_share = 1; body.lines[1].amount = 0; body.lines[1].fidelity = 'exact' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.coverage_status = 'empty'; body.lines[1].amount = null; body.lines[1].fidelity = 'unknown' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines[0].fidelity = 'future-status' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.lines[0].fidelity = [] as unknown as string },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.unpriced_share = 1.5 },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.coverage_status = [] as unknown as string },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.coverage_status = 'complete'; body.pricing.unpriced_share = 0.5 },
+    (body: ReturnType<typeof unitSpendBody>) => { body.pricing.coverage_error = 'failed'; body.pricing.coverage_status = 'complete' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.unknown_usage_rows = -1 },
+    (body: ReturnType<typeof unitSpendBody>) => { body.window.to = 'not-a-date' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.window.to = '2026-10-31T24:00:00Z' },
+    (body: ReturnType<typeof unitSpendBody>) => { body.window.to = '2026-02-30T00:00:00Z' },
+    (body: ReturnType<typeof unitSpendBody>) => {
+      body.window.from = '2026-10-01T00:00:00.000001Z'
+      body.window.to = '2026-10-01T00:00:00.000000Z'
+    },
+  ]
+  for (const corrupt of malformed) {
+    const body = unitSpendBody()
+    corrupt(body)
+    installFetch(() => ({ status: 200, body }))
+    await assert.rejects(getUnitSpendRollup('org-4'), (error: unknown) =>
+      error instanceof Error && error.name === 'ApiError' && 'status' in error && error.status === 502)
+  }
 })
 
 const mutation = (call: Call): boolean => {

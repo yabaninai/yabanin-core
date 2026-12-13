@@ -45,7 +45,6 @@ package cli
 
 import (
 	"context"
-	crand "crypto/rand"
 	"encoding/binary"
 	"log/slog"
 	"sync/atomic"
@@ -157,7 +156,7 @@ func (w *guardPackWatcher) nextDelay() time.Duration {
 // correctness input — the contract bounds hold with any constant).
 func jitterFloat64() float64 {
 	var buf [8]byte
-	if _, err := crand.Read(buf[:]); err != nil {
+	if _, err := cryptorandRead(buf[:]); err != nil {
 		return 0.5
 	}
 	return float64(binary.LittleEndian.Uint64(buf[:])>>11) / (1 << 53)

@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -656,6 +657,14 @@ type mockStore struct {
 	experiments   map[string]*cache.Experiment
 	analytics     *adminstore.AnalyticsResult
 	pricingImport func(catalog pricing.PriceFile, mappings []adminstore.CatalogPriceMap, onlyMapped, apply bool, updatedBy string) (adminstore.CatalogImportResult, error)
+	// Stateful pricing rows (keyed by id) so handler tests can assert
+	// journal before/after values and that rejected writes never reach the
+	// store. pricingCalls counts mutations per verb; pricingUpdates records
+	// the parameters each journaled update handed to the store.
+	pricing        map[int64]*adminstore.PricingEntry
+	pricingNext    int64
+	pricingCalls   map[string]int
+	pricingUpdates []adminstore.UpdatePricingParams
 }
 
 func newMockStore() *mockStore {
@@ -679,6 +688,8 @@ func newMockStore() *mockStore {
 		keyWhitelist:       make(map[string][]*adminstore.WhitelistEntry),
 		teamWhitelist:      make(map[string][]*adminstore.WhitelistEntry),
 		requestLogStats:    &adminstore.RequestLogStats{TotalRequests: 100, SuccessRate: 0.95, AvgDurationMs: 42.5},
+		pricing:            make(map[int64]*adminstore.PricingEntry),
+		pricingCalls:       make(map[string]int),
 		topModels:          []adminstore.TopModelCount{{ModelName: "gpt-4", Count: 50}, {ModelName: "claude-3", Count: 30}},
 		topOrgs:            []adminstore.TopOrgCount{{OrgID: "org-1", Slug: "acme", Count: 80, TokensIn: 1000}},
 		timeSeries:         []adminstore.TimeSeriesPoint{{Time: "2024-01-01T00:00:00Z", Value: 10}, {Time: "2024-01-01T01:00:00Z", Value: 20}},
@@ -1759,6 +1770,10 @@ func (m *mockStore) listFixtureRows(f adminstore.RequestListFilters) ([]adminsto
 // GetRequestDetailRow serves the row-key pinned detail read (0031): the
 // fixture's bound row is (org-1, key 1); every other key does not exist. The
 // access-context contract of GetRequestDetail still applies via delegation.
+func (m *mockStore) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
+	return m.GetRequestDetailRow(ctx, orgID, rowKey)
+}
+
 func (m *mockStore) GetRequestDetailRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
 	if m.err != nil {
 		return nil, m.err
@@ -1836,23 +1851,14 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 	if requestID != "req-1" || orgID != "org-1" {
 		return nil, adminstore.ErrNotFound
 	}
-	if access, ok := adminstore.RequestPayloadAccessFromContext(ctx); ok {
-		if access.DenyOwnHistory && access.UserID == "subject-a" {
-			return nil, adminstore.ErrNotFound
-		}
-		// GAP-A1 (RV-1 audit): mirror the real store's detail contract for
-		// non-human subjects (pkg/adminstore/request_detail.go — a non-human
-		// subject owns nothing, so a row without a verified grant or org-wide
-		// metadata does not exist for it: 404, never a metadata-only 200).
-		human := access.SubjectType == "" || access.SubjectType == adminstore.RequestPayloadHuman
-		if !human && !access.Grant && !access.OrgWideMetadata {
-			return nil, adminstore.ErrNotFound
-		}
+	if access, ok := adminstore.RequestPayloadAccessFromContext(ctx); ok && mockDetailHidden(access) {
+		return nil, adminstore.ErrNotFound
 	}
 	detail := &adminstore.RequestDetail{
 		RequestID: "req-1", OrgID: orgID, ModelRequested: "gpt-4o-mini", ModelUsed: "gpt-4o-mini",
 		Method: "POST", StatusCode: 200, DurationMs: 42, TokensIn: 100, TokensOut: 50,
-		PromptHash: "sha256:abc", Response: json.RawMessage(`{"choices":[]}`),
+		CreatedAt: json.RawMessage(`"2026-11-12T10:00:00Z"`), PromptHash: "sha256:abc",
+		Response:         json.RawMessage(`{"choices":[]}`),
 		UpstreamRequest:  json.RawMessage(`{"messages":[{"content":"source"}]}`),
 		UpstreamResponse: json.RawMessage(`{"id":"upstream-response"}`),
 		TierUsed:         "easy", CostUSD: 0.002, HomeRegion: "us",
@@ -1865,6 +1871,25 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 			{Seq: 1, ToolName: "bash", Arguments: strPtr(`{"cmd":"git diff"}`)},
 		},
 	}
+	withholdMockPayload(detail, ctx)
+	return detail, nil
+}
+
+// mockDetailHidden mirrors the real store's post-load visibility boundary
+// for the fixture row (pkg/adminstore/request_detail.go).
+func mockDetailHidden(access adminstore.RequestPayloadAccess) bool {
+	if access.DenyOwnHistory && access.UserID == "subject-a" {
+		return true
+	}
+	// GAP-A1 (RV-1 audit): a non-human subject owns nothing, so a row
+	// without a verified grant or org-wide metadata does not exist for it:
+	// 404, never a metadata-only 200.
+	human := access.SubjectType == "" || access.SubjectType == adminstore.RequestPayloadHuman
+	return !human && !access.Grant && !access.OrgWideMetadata
+}
+
+// withholdMockPayload applies the caller's payload decision to the row.
+func withholdMockPayload(detail *adminstore.RequestDetail, ctx context.Context) {
 	if access, ok := adminstore.RequestPayloadAccessFromContext(ctx); ok && (access.DenyOwnHistory || (!access.Grant && access.UserID != "subject-a")) {
 		detail.Response = nil
 		detail.UpstreamRequest = nil
@@ -1879,7 +1904,6 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 		detail.UpstreamResponse = nil
 		detail.UpstreamURL = ""
 	}
-	return detail, nil
 }
 
 // strPtr is a test helper for nullable RequestDetail fields.
@@ -2151,25 +2175,179 @@ func (m *mockStore) GetSavingsReport(_ context.Context, _ string, _ int, _ strin
 		RoutingSavingsPct:  20.0,
 	}, nil
 }
+
+// The pricing mocks are stateful: create assigns ids, update/delete/get
+// operate on the stored rows, and every mutation is counted so tests can
+// prove rejected requests never reach the store.
 func (m *mockStore) CreatePricing(_ context.Context, p adminstore.CreatePricingParams) (*adminstore.PricingEntry, error) {
-	return &adminstore.PricingEntry{
-		ID:             1,
+	m.pricingCalls["create"]++
+	m.pricingNext++
+	entry := &adminstore.PricingEntry{
+		ID:             m.pricingNext,
 		Provider:       p.Provider,
 		Model:          p.Model,
 		InputPerM:      p.InputPerM,
 		OutputPerM:     p.OutputPerM,
 		CacheWritePerM: p.CacheWritePerM,
 		CacheReadPerM:  p.CacheReadPerM,
-	}, nil
+		Source:         p.Source,
+		SourceRef:      p.SourceRef,
+		UpdatedBy:      p.UpdatedBy,
+	}
+	m.pricing[entry.ID] = entry
+	out := *entry
+	return &out, nil
 }
 func (m *mockStore) UpdatePricing(_ context.Context, p adminstore.UpdatePricingParams) (*adminstore.PricingEntry, error) {
-	return &adminstore.PricingEntry{ID: p.ID}, nil
+	m.pricingCalls["update"]++
+	cur, ok := m.pricing[p.ID]
+	if !ok {
+		return nil, fmt.Errorf("pricing entry with id %d not found", p.ID)
+	}
+	if p.InputPerM != nil {
+		cur.InputPerM = *p.InputPerM
+	}
+	if p.OutputPerM != nil {
+		cur.OutputPerM = *p.OutputPerM
+	}
+	if p.CacheWritePerM != nil {
+		cur.CacheWritePerM = *p.CacheWritePerM
+	}
+	if p.CacheReadPerM != nil {
+		cur.CacheReadPerM = *p.CacheReadPerM
+	}
+	if p.EffectiveTo != nil {
+		cur.EffectiveTo = p.EffectiveTo
+	}
+	if p.Source != nil {
+		cur.Source = *p.Source
+	}
+	if p.SourceRef != nil {
+		cur.SourceRef = *p.SourceRef
+	}
+	if p.UpdatedBy != nil {
+		cur.UpdatedBy = *p.UpdatedBy
+	}
+	out := *cur
+	return &out, nil
 }
-func (m *mockStore) DeletePricing(_ context.Context, _ int64) error {
+func (m *mockStore) GetPricing(_ context.Context, id int64) (*adminstore.PricingEntry, error) {
+	if cur, ok := m.pricing[id]; ok {
+		out := *cur
+		return &out, nil
+	}
+	return nil, fmt.Errorf("pricing entry with id %d not found", id)
+}
+func (m *mockStore) DeletePricing(_ context.Context, id int64) error {
+	m.pricingCalls["delete"]++
+	if _, ok := m.pricing[id]; !ok {
+		return fmt.Errorf("pricing entry with id %d not found", id)
+	}
+	delete(m.pricing, id)
 	return nil
 }
 func (m *mockStore) ListPricing(_ context.Context, _ adminstore.ListPricingOptions) ([]adminstore.PricingEntry, error) {
 	return []adminstore.PricingEntry{}, nil
+}
+
+// The journaled pricing mocks mirror the store's contract: a journal that
+// cannot take the entry refuses the mutation before a row changes, a stored
+// result the response could not carry rolls the edit back, provenance is
+// stamped with the store's own helpers, and the journal record carries both
+// snapshots.
+func (m *mockStore) CreatePricingJournaled(ctx context.Context, p adminstore.CreatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
+	if err := m.journalDown(); err != nil {
+		return nil, err
+	}
+	adminstore.StampPricingCreate(&p, ev.AdminName)
+	entry, err := m.CreatePricing(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return entry, m.commitPricingAudit(adminstore.PricingActionCreate, ev, nil, entry)
+}
+
+func (m *mockStore) UpdatePricingJournaled(ctx context.Context, p adminstore.UpdatePricingParams, ev adminstore.PricingAudit) (*adminstore.PricingEntry, *adminstore.PricingEntry, error) {
+	if !p.HasEditableFields() {
+		return nil, nil, adminstore.ErrNoPricingFields
+	}
+	if err := m.journalDown(); err != nil {
+		return nil, nil, err
+	}
+	m.pricingUpdates = append(m.pricingUpdates, p)
+	cur, ok := m.pricing[p.ID]
+	if !ok {
+		return nil, nil, fmt.Errorf("pricing entry with id %d not found", p.ID)
+	}
+	before := *cur
+	adminstore.StampPricingEdit(&p, cur.Source, ev.AdminName)
+	after, err := m.UpdatePricing(ctx, p)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := after.Unrepresentable(); err != nil {
+		*cur = before // the refused edit rolls back, as the store's transaction does
+		return nil, nil, err
+	}
+	return &before, after, m.commitPricingAudit(adminstore.PricingActionUpdate, ev, &before, after)
+}
+
+func (m *mockStore) DeletePricingJournaled(ctx context.Context, id int64, ev adminstore.PricingAudit) (*adminstore.PricingEntry, error) {
+	if err := m.journalDown(); err != nil {
+		return nil, err
+	}
+	cur, ok := m.pricing[id]
+	if !ok {
+		return nil, fmt.Errorf("pricing entry with id %d not found", id)
+	}
+	before := *cur
+	if err := m.DeletePricing(ctx, id); err != nil {
+		return nil, err
+	}
+	return &before, m.commitPricingAudit(adminstore.PricingActionDelete, ev, &before, nil)
+}
+
+// journalDown reports a configured journal outage before a journaled mock
+// touches a row, standing in for the real transaction's rollback.
+func (m *mockStore) journalDown() error {
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	return m.insertAuditErr
+}
+
+// commitPricingAudit appends the journal record of one journaled mock
+// mutation to the captured audit records. Details name the row by id alone,
+// as the store's journal does.
+func (m *mockStore) commitPricingAudit(action string, ev adminstore.PricingAudit, before, after *adminstore.PricingEntry) error {
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	row := after
+	if row == nil {
+		row = before
+	}
+	m.auditSeq++
+	m.auditRecords = append(m.auditRecords, adminstore.AuditLogEntryRecord{
+		ID:        ev.ID,
+		Action:    action,
+		Resource:  adminstore.PricingResource,
+		Details:   fmt.Sprintf("id=%d", row.ID),
+		AdminID:   ev.AdminID,
+		AdminName: ev.AdminName,
+		IPAddress: ev.IPAddress,
+		CreatedAt: ev.CreatedAt,
+		Before:    pricingMockSnapshot(before),
+		After:     pricingMockSnapshot(after),
+		Reason:    ev.Reason,
+	})
+	return nil
+}
+
+func pricingMockSnapshot(e *adminstore.PricingEntry) string {
+	if e == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(e)
+	return string(raw)
 }
 func (m *mockStore) ImportCatalogPricing(_ context.Context, catalog pricing.PriceFile, mappings []adminstore.CatalogPriceMap, onlyMapped, apply bool, updatedBy string) (adminstore.CatalogImportResult, error) {
 	if m.pricingImport == nil {
@@ -2735,6 +2913,357 @@ func TestCreateModel(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
+// TestCreateModel_ValidChain pins the pass-through of a valid chain: the
+// handler hands fallback_model/failover_models/tier_pool to the store
+// unchanged and answers 201 with the created row. Whether a chain is valid
+// is the store's decision (pkg/adminstore); the real handler over the real
+// store is exercised by TestModelChainWrites_RealStore.
+func TestCreateModel_ValidChain(t *testing.T) {
+	store := newMockStore()
+	store.models["target-1"] = &adminstore.ModelRegistry{ID: "target-1", ModelName: "gpt-4o", Enabled: true}
+	store.models["target-2"] = &adminstore.ModelRegistry{ID: "target-2", ModelName: "claude-3", Enabled: true}
+	h := newTestAdminH(store)
+	body := strings.NewReader(`{
+		"model_name":"gpt-4","display_name":"GPT 4","tier":"premium",
+		"fallback_model":"gpt-4o","failover_models":["claude-3"],
+		"tier_pool":["easy","premium"]
+	}`)
+	req := httptest.NewRequestWithContext(context.Background(), "POST", "/api/models", body)
+	w := httptest.NewRecorder()
+	h.CreateModel()(w, req)
+
+	assert.Equal(t, http.StatusCreated, w.Code, "a valid chain must keep creating: %s", w.Body.String())
+	var created adminstore.ModelRegistry
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created), "201 body: %s", w.Body.String())
+	assert.Equal(t, "gpt-4", created.ModelName)
+	assert.Equal(t, "gpt-4o", derefString(created.FallbackModel))
+	assert.Equal(t, []string{"claude-3"}, created.FailoverModels)
+	assert.Equal(t, []string{"easy", "premium"}, created.TierPool)
+
+	stored, err := store.GetModelByName(context.Background(), "gpt-4")
+	require.NoError(t, err, "the created model must be readable by name")
+	assert.Equal(t, "gpt-4o", derefString(stored.FallbackModel))
+	assert.Equal(t, []string{"claude-3"}, stored.FailoverModels)
+	assert.Equal(t, []string{"easy", "premium"}, stored.TierPool)
+	assert.Equal(t, "gpt-4o", store.models["target-1"].ModelName, "a seeded target row must not be overwritten")
+}
+
+// chainGateStore is a mock store whose model mutations refuse exactly the
+// chain shape they are configured for: a request naming badTarget, or (with
+// selfRef set) the model itself, gets the matching ChainValidationError.
+// Any other request falls through to the mock and counts in writes, so a
+// handler test that trips the wrong request would observe the unwanted
+// 201/200. The gate's decision logic is covered in pkg/adminstore.
+type chainGateStore struct {
+	*mockStore
+	badTarget  string
+	selfRef    bool
+	writes     int
+	lastCreate *adminstore.CreateModelParams
+	lastUpdate *adminstore.UpdateModelParams
+}
+
+// targetRefusal names the field that carries the bad target.
+func (s *chainGateStore) targetRefusal(fallback *string, failover []string) error {
+	if s.badTarget == "" {
+		return nil
+	}
+	if fallback != nil && *fallback == s.badTarget {
+		return &adminstore.ChainValidationError{
+			Reason: adminstore.ChainReasonInvalidTargets, Field: "fallback_model", Targets: []string{s.badTarget},
+		}
+	}
+	for _, f := range failover {
+		if f == s.badTarget {
+			return &adminstore.ChainValidationError{
+				Reason: adminstore.ChainReasonInvalidTargets, Field: "failover_models", Targets: []string{s.badTarget},
+			}
+		}
+	}
+	return nil
+}
+
+// selfRefusal names the field that points back at the model itself.
+func (s *chainGateStore) selfRefusal(modelName string, fallback *string, failover []string) error {
+	if !s.selfRef {
+		return nil
+	}
+	if fallback != nil && *fallback == modelName {
+		return &adminstore.ChainValidationError{
+			Reason: adminstore.ChainReasonCycle, Field: "fallback_model", Targets: []string{modelName},
+		}
+	}
+	for _, f := range failover {
+		if f == modelName {
+			return &adminstore.ChainValidationError{
+				Reason: adminstore.ChainReasonCycle, Field: "failover_models", Targets: []string{modelName},
+			}
+		}
+	}
+	return nil
+}
+
+func (s *chainGateStore) refusal(modelName string, fallback *string, failover []string) error {
+	if err := s.targetRefusal(fallback, failover); err != nil {
+		return err
+	}
+	return s.selfRefusal(modelName, fallback, failover)
+}
+
+func (s *chainGateStore) CreateModelWithParams(ctx context.Context, p adminstore.CreateModelParams) (*adminstore.ModelRegistry, error) {
+	if err := s.refusal(p.ModelName, p.FallbackModel, p.FailoverModels); err != nil {
+		return nil, err
+	}
+	s.writes++
+	s.lastCreate = &p
+	return s.mockStore.CreateModelWithParams(ctx, p)
+}
+
+func (s *chainGateStore) UpdateModelWithParams(ctx context.Context, p adminstore.UpdateModelParams) error {
+	if err := s.refusal(p.ModelName, p.FallbackModel, p.FailoverModels); err != nil {
+		return err
+	}
+	s.writes++
+	s.lastUpdate = &p
+	return s.mockStore.UpdateModelWithParams(ctx, p)
+}
+
+// newChainGateAdminH builds handlers over a store that refuses the given
+// chain shape; the mock state and the fall-through count stay assertable.
+func newChainGateAdminH(store *mockStore, badTarget string, selfRef bool) (*testAdminHandlers, *chainGateStore) {
+	gate := &chainGateStore{mockStore: store, badTarget: badTarget, selfRef: selfRef}
+	return &testAdminHandlers{
+		AdminHandlers: New(gate, "", "", []string{}),
+		store:         store,
+	}, gate
+}
+
+// TestCreateModel_ChainValidation400 pins the wire shape of a store-side
+// chain rejection: 400 (not 500) with the reason code in error and the
+// structured reason/field/targets beside it, and no write and no row left
+// behind. The expected bodies are literal JSON, written out independently
+// of the struct that encodes them.
+func TestCreateModel_ChainValidation400(t *testing.T) {
+	cases := []struct {
+		name      string
+		badTarget string
+		selfRef   bool
+		body      string
+		want      string
+	}{
+		{"unknown target", "ghost", false,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"ghost"}`,
+			`{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"fallback_model","targets":["ghost"]}`},
+		{"self-referencing fallback", "", true,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"gpt-4"}`,
+			`{"error":"chain_cycle","reason":"chain_cycle","field":"fallback_model","targets":["gpt-4"]}`},
+		{"target with an escaped NUL byte", "nul\x00name", false,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","fallback_model":"nul\u0000name"}`,
+			`{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"fallback_model","targets":["nul\u0000name"]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			h, gate := newChainGateAdminH(store, tc.badTarget, tc.selfRef)
+			req := httptest.NewRequestWithContext(context.Background(), "POST", "/api/models", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			h.CreateModel()(w, req)
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500: %s", w.Body.String())
+			assert.JSONEq(t, tc.want, w.Body.String())
+			assert.NotContains(t, w.Body.String(), "\x00", "a NUL byte is escaped in the JSON body")
+			assert.Zero(t, gate.writes, "a rejected create must not reach the store write")
+			_, err := store.GetModelByName(context.Background(), "gpt-4")
+			assert.Error(t, err, "a rejected create must leave no model behind")
+		})
+	}
+}
+
+// TestUpdateModel_ChainValidation400 pins the update side: a rejected
+// failover write answers the structured 400, never reaches the store write
+// and leaves the very column it tried to change untouched; a failover the
+// gate accepts does reach the store and is stored.
+func TestUpdateModel_ChainValidation400(t *testing.T) {
+	store := newMockStore()
+	store.models["model-1"] = &adminstore.ModelRegistry{
+		ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"},
+	}
+	h, gate := newChainGateAdminH(store, "ghost", false)
+	put := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(context.Background(), "PUT", "/api/models/gpt-4", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+		return w
+	}
+
+	w := put(`{"failover_models":["ghost"]}`)
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a chain rejection is 400, not 500: %s", w.Body.String())
+	assert.JSONEq(t, `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":["ghost"]}`, w.Body.String())
+	assert.Zero(t, gate.writes, "a rejected update must not reach the store write")
+	unchanged, err := store.GetModelByName(context.Background(), "gpt-4")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b"}, unchanged.FailoverModels, "the column the rejected write targeted must stay as it was")
+	assert.Equal(t, "Old", unchanged.DisplayName)
+
+	w = put(`{"failover_models":["c"]}`)
+	assert.Equal(t, http.StatusOK, w.Code, "a failover the gate accepts must still be written: %s", w.Body.String())
+	assert.Equal(t, 1, gate.writes)
+	updated, err := store.GetModelByName(context.Background(), "gpt-4")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"c"}, updated.FailoverModels)
+}
+
+// TestModelWrites_NullListMember400 pins the wire boundary for a JSON null
+// inside a written list field. encoding/json decodes a repeated field in
+// place, so a null member of a later occurrence would keep the earlier
+// occurrence's element and read as a valid name. Every expected body is
+// literal JSON, and a rejected request must leave the store untouched,
+// whatever other fields it carries.
+func TestModelWrites_NullListMember400(t *testing.T) {
+	const wantFailover = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"failover_models","targets":[]}`
+	const wantTierPool = `{"error":"invalid_chain_targets","reason":"invalid_chain_targets","field":"tier_pool","targets":[]}`
+	cases := []struct {
+		name, method, body, want string
+	}{
+		{"create repeats tier_pool with a null member", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","tier_pool":["easy"],"tier_pool":[null]}`, wantTierPool},
+		{"create repeats failover_models with a null member", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c"],"failover_models":[null]}`, wantFailover},
+		{"create carries a null member in an overwritten occurrence", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":[null],"failover_models":["c"]}`, wantFailover},
+		{"create carries a null member beside a valid one", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c",null]}`, wantFailover},
+		{"create carries a single null member", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","tier_pool":[null]}`, wantTierPool},
+		{"update repeats failover_models with a null member", http.MethodPut,
+			`{"failover_models":["c"],"failover_models":[null]}`, wantFailover},
+		{"update repeats tier_pool with a null member beside another field", http.MethodPut,
+			`{"display_name":"Renamed","tier_pool":["easy"],"tier_pool":[null]}`, wantTierPool},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			h, gate := newChainGateAdminH(store, "", false)
+			if tc.method == http.MethodPut {
+				store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"}}
+			}
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			if tc.method == http.MethodPost {
+				h.CreateModel()(w, req)
+			} else {
+				wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+			}
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, "a null member is a 400 naming its field: %s", w.Body.String())
+			assert.JSONEq(t, tc.want, w.Body.String())
+			assert.Zero(t, gate.writes, "a rejected write must not reach the store")
+			row, err := store.GetModelByName(context.Background(), "gpt-4")
+			if tc.method == http.MethodPost {
+				assert.Error(t, err, "a rejected create must leave no model behind")
+				return
+			}
+			require.NoError(t, err)
+			// The mock mutates rows in place and GetModelByName returns that
+			// same pointer, so the seeded struct cannot be the oracle.
+			assert.Equal(t, "Old", row.DisplayName, "a rejected update must leave the row as it was")
+			assert.Equal(t, []string{"b"}, row.FailoverModels, "a rejected update must leave the row as it was")
+			assert.Empty(t, row.TierPool, "a rejected update must leave the row as it was")
+		})
+	}
+}
+
+// TestModelWrites_ListFieldBoundaries pins the list shapes that stay valid
+// and what the store receives for each: an absent or null field is not
+// written (nil), an empty list is a written clear, and a repeated field
+// keeps its last occurrence — a null whole field in an overwritten
+// occurrence is not a member. wantFailover / wantPool compare nil against
+// [] exactly.
+func TestModelWrites_ListFieldBoundaries(t *testing.T) {
+	cases := []struct {
+		name, method, body     string
+		wantStatus             int
+		wantFailover, wantPool []string
+	}{
+		{"create with valid lists", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c"],"tier_pool":["easy","premium"]}`,
+			http.StatusCreated, []string{"c"}, []string{"easy", "premium"}},
+		{"create with empty lists", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":[],"tier_pool":[]}`,
+			http.StatusCreated, []string{}, []string{}},
+		{"create with null fields", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":null,"tier_pool":null}`,
+			http.StatusCreated, nil, nil},
+		{"update clears the failover list", http.MethodPut, `{"failover_models":[]}`, http.StatusOK, []string{}, nil},
+		{"update clears the tier pool", http.MethodPut, `{"tier_pool":[]}`, http.StatusOK, nil, []string{}},
+		{"update with a null field writes nothing", http.MethodPut, `{"failover_models":null}`, http.StatusOK, nil, nil},
+		{"update keeps the last occurrence", http.MethodPut, `{"failover_models":["c"],"failover_models":["d"]}`, http.StatusOK, []string{"d"}, nil},
+		{"update with a null then a list occurrence", http.MethodPut, `{"failover_models":null,"failover_models":["d"]}`, http.StatusOK, []string{"d"}, nil},
+		{"update with a list then a null occurrence writes nothing", http.MethodPut, `{"failover_models":["c"],"failover_models":null}`, http.StatusOK, nil, nil},
+		{"create with a list then a null occurrence writes nothing", http.MethodPost,
+			`{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","tier_pool":["easy"],"tier_pool":null}`,
+			http.StatusCreated, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			if tc.method == http.MethodPut {
+				store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old", FailoverModels: []string{"b"}}
+			}
+			h, gate := newChainGateAdminH(store, "", false)
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			if tc.method == http.MethodPost {
+				h.CreateModel()(w, req)
+			} else {
+				wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+			}
+
+			assert.Equal(t, tc.wantStatus, w.Code, "a valid list shape must keep its status: %s", w.Body.String())
+			assert.Equal(t, 1, gate.writes, "a valid write must reach the store exactly once")
+			if tc.method == http.MethodPost {
+				require.NotNil(t, gate.lastCreate)
+				assert.Equal(t, tc.wantFailover, gate.lastCreate.FailoverModels, "failover_models handed to the store")
+				assert.Equal(t, tc.wantPool, gate.lastCreate.TierPool, "tier_pool handed to the store")
+				return
+			}
+			require.NotNil(t, gate.lastUpdate)
+			assert.Equal(t, tc.wantFailover, gate.lastUpdate.FailoverModels, "failover_models handed to the store")
+			assert.Equal(t, tc.wantPool, gate.lastUpdate.TierPool, "tier_pool handed to the store")
+		})
+	}
+}
+
+// TestModelWrites_NonStringListMemberIsInvalidBody pins that a list member
+// of another JSON type stays the generic malformed-body 400: an unquoted
+// number can never become a chain name.
+func TestModelWrites_NonStringListMemberIsInvalidBody(t *testing.T) {
+	cases := []struct{ name, method, body string }{
+		{"create", http.MethodPost, `{"model_name":"gpt-4","display_name":"GPT 4","tier":"premium","failover_models":["c",5]}`},
+		{"update", http.MethodPut, `{"tier_pool":["easy",1e3]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockStore()
+			if tc.method == http.MethodPut {
+				store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4", DisplayName: "Old"}
+			}
+			h, gate := newChainGateAdminH(store, "", false)
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/api/models/gpt-4", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			if tc.method == http.MethodPost {
+				h.CreateModel()(w, req)
+			} else {
+				wrapWithParams(h.UpdateModel(), "/api/models/{name}")(w, req)
+			}
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+			assert.JSONEq(t, `{"error":"invalid request body"}`, w.Body.String())
+			assert.Zero(t, gate.writes, "a malformed body must not reach the store")
+		})
+	}
+}
+
 func TestGetModelByName(t *testing.T) {
 	store := newMockStore()
 	store.models["model-1"] = &adminstore.ModelRegistry{ID: "model-1", ModelName: "gpt-4"}
@@ -2849,6 +3378,216 @@ func TestUpdateRoutingRuleEnabled(t *testing.T) {
 	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.False(t, rule.Enabled)
+}
+
+// A caller asserting the state it saw gets the toggle applied when that view
+// matches the stored state.
+func TestUpdateRoutingRuleEnabled_CAS_MatchApplies(t *testing.T) {
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	body := strings.NewReader(`{"enabled":false,"expected_enabled":true}`)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.False(t, rule.Enabled, "a matching precondition toggles the rule")
+}
+
+// A stale expected_enabled is answered with 409 + the rule's CURRENT state
+// and leaves the stored rule untouched: a stale view must never cancel a
+// newer decision (the audit rollback contract).
+func TestUpdateRoutingRuleEnabled_CAS_StaleConflict(t *testing.T) {
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	// The caller still believes enabled=false; the server holds true.
+	body := strings.NewReader(`{"enabled":false,"expected_enabled":false}`)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
+
+	assert.Equal(t, http.StatusConflict, w.Code)
+	var resp struct {
+		Error   string `json:"error"`
+		Current struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"current"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "conflict", resp.Error)
+	assert.Equal(t, "rule-1", resp.Current.ID)
+	assert.True(t, resp.Current.Enabled, "409 reports the stored state, not the caller's stale view")
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.True(t, rule.Enabled, "a failed CAS leaves no state change")
+}
+
+// A non-boolean expected_enabled is a 400 that names the field (a generic
+// "invalid request body" would hide which field broke) and changes no state.
+func TestUpdateRoutingRuleEnabled_ExpectedEnabledMustBeBoolean(t *testing.T) {
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	body := strings.NewReader(`{"enabled":false,"expected_enabled":"yes"}`)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", body)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "expected_enabled", "the 400 names the offending field")
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.True(t, rule.Enabled, "a rejected body leaves no state change")
+}
+
+// serveEnable PUTs body to the toggle of an ENABLED rule and returns the
+// status, the response body and the stored enabled bit.
+func serveEnable(t *testing.T, body string) (int, string, bool) {
+	t.Helper()
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	h := newTestAdminH(store)
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/rule-1/enable", strings.NewReader(body))
+	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	return w.Code, w.Body.String(), rule.Enabled
+}
+
+type enableCase struct {
+	name       string
+	body       string
+	wantStatus int
+	// The stored bit after the request: false means the toggle was applied.
+	wantStored bool
+	// Substring the response must carry: the named member for a field
+	// error, the generic message for a framing error, ok for an applied
+	// toggle, conflict for a stale precondition.
+	wantBody string
+}
+
+// assertEnableCase checks one toggle body against its status, its effect on
+// the stored bit and the error class it reports.
+func assertEnableCase(t *testing.T, tc enableCase) {
+	t.Helper()
+	status, body, stored := serveEnable(t, tc.body)
+	assert.Equal(t, tc.wantStatus, status, "body %s", body)
+	assert.Contains(t, body, tc.wantBody)
+	assert.Equal(t, tc.wantStored, stored, "stored enabled bit after %s", tc.body)
+}
+
+// The toggle body is a plain typed JSON decode. Framing and enabled type
+// errors are a generic 400; unknown members are ignored; keys match
+// case-insensitively and after JSON unescaping; expected_enabled must be
+// absent, null or a boolean. A rejected body never moves the stored bit.
+func TestUpdateRoutingRuleEnabled_BodyDecode(t *testing.T) {
+	cases := []enableCase{
+		{name: "empty_body", body: ``, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "truncated", body: `{"enabled":false,"expected_enabled":`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "array_body", body: `[]`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "literal_body", body: `true`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "invalid_literal", body: `{"enabled":false,"expected_enabled":TRUE}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "enabled_must_be_boolean", body: `{"enabled":"false"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "invalid request body"},
+		{name: "unknown_member_ignored", body: `{"enabled":false,"reason":"cleanup"}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "nested_member_is_not_the_field", body: `{"enabled":false,"meta":{"expected_enabled":"yes"}}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "null_body_is_zero_request", body: `null`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "null_is_unconditional", body: `{"enabled":false,"expected_enabled":null}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "escaped_key_bad", body: `{"enabled":false,"\u0065xpected_enabled":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "escaped_key_matching", body: `{"enabled":false,"\u0065xpected_enabled":true}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "upper_keys", body: `{"ENABLED":false,"EXPECTED_ENABLED":true}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "upper_key_bad_is_named", body: `{"ENABLED":false,"EXPECTED_ENABLED":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled must be a boolean"},
+		{name: "number", body: `{"enabled":false,"expected_enabled":1}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "negative_number", body: `{"enabled":false,"expected_enabled":-1}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "big_number", body: `{"enabled":false,"expected_enabled":1e3000}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "string_bool", body: `{"enabled":false,"expected_enabled":"true"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "object", body: `{"enabled":false,"expected_enabled":{}}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "array", body: `{"enabled":false,"expected_enabled":[]}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertEnableCase(t, tc)
+		})
+	}
+}
+
+// A field error names the member and never echoes the decoder's own message
+// (which quotes body characters and Go type names).
+func TestUpdateRoutingRuleEnabled_FieldErrorIsNamed(t *testing.T) {
+	status, body, stored := serveEnable(t, `{"enabled":false,"expected_enabled":"yes"}`)
+
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, body, "expected_enabled must be a boolean")
+	assert.NotContains(t, body, "cannot unmarshal")
+	assert.True(t, stored, "a rejected body leaves no state change")
+}
+
+// A repeated member follows encoding/json: the last occurrence wins as long
+// as every occurrence is well-typed. The earliest malformed one is reported
+// wherever it appears — a later duplicate cannot drop it, and an earlier
+// valid one cannot rescue it.
+func TestUpdateRoutingRuleEnabled_RepeatedMemberLastWins(t *testing.T) {
+	cases := []enableCase{
+		{name: "bad_then_null_rejected", body: `{"enabled":false,"expected_enabled":"yes","EXPECTED_ENABLED":null}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled must be a boolean"},
+		{name: "bad_then_good_rejected", body: `{"enabled":false,"expected_enabled":"yes","expected_enabled":true}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled must be a boolean"},
+		{name: "null_then_bad", body: `{"enabled":false,"EXPECTED_ENABLED":null,"expected_enabled":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "good_then_bad", body: `{"enabled":false,"expected_enabled":true,"expected_enabled":"yes"}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+		{name: "true_then_null_is_unconditional", body: `{"enabled":false,"expected_enabled":true,"EXPECTED_ENABLED":null}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "null_then_false_is_stale", body: `{"enabled":false,"expected_enabled":null,"EXPECTED_ENABLED":false}`, wantStatus: http.StatusConflict, wantStored: true, wantBody: `"conflict"`},
+		{name: "enabled_false_last", body: `{"enabled":true,"enabled":false}`, wantStatus: http.StatusOK, wantStored: false, wantBody: `"ok"`},
+		{name: "enabled_true_last", body: `{"enabled":false,"enabled":true}`, wantStatus: http.StatusOK, wantStored: true, wantBody: `"ok"`},
+		// Only the first JSON value is read; the second cannot rescue the first.
+		{name: "trailing_value_ignored", body: `{"enabled":false,"expected_enabled":"yes"} {"expected_enabled":true}`, wantStatus: http.StatusBadRequest, wantStored: true, wantBody: "expected_enabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertEnableCase(t, tc)
+		})
+	}
+}
+
+// A toggle of an unknown rule is a 404, never a silent no-op.
+func TestUpdateRoutingRuleEnabled_NotFound(t *testing.T) {
+	h := newTestAdminH(newMockStore())
+	w := serveHandlerWithParams(t, h.UpdateRoutingRuleEnabled(), "/api/rules/{id}/enable", "PUT", "/api/rules/missing/enable", strings.NewReader(`{"enabled":false}`))
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// The enable toggle is root-only END-TO-END. The requests carry a valid CSRF
+// double-submit pair so CSRFValidation passes and MustBeRoot is the gate
+// under test — a bare request would 403 at CSRF for every role.
+func TestRoutingRuleEnable_RootOnlyThroughRouter(t *testing.T) {
+	secret := rand.Text()
+	store := newMockStore()
+	store.rules["rule-1"] = &adminstore.RoutingRule{ID: "rule-1", OrgID: "org-1", Enabled: true}
+	router := New(store, secret, "", []string{}).SetupRouter()
+
+	send := func(isRoot bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPut,
+			"/api/rules/rule-1/enable", strings.NewReader(`{"enabled":false}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", "test-csrf")
+		req.AddCookie(makeSessionCookie(isRoot, secret))
+		req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: "test-csrf", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := send(false); w.Code != http.StatusForbidden {
+		t.Errorf("non-root toggle = %d, want 403 (body %s)", w.Code, w.Body.String())
+	}
+	// Read the state right after the denial: a 403 that also mutated the
+	// rule must fail here, before the allowed request rewrites the bit.
+	denied, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
+	require.NoError(t, err)
+	assert.True(t, denied.Enabled, "a denied toggle must leave the rule untouched")
+
+	if w := send(true); w.Code != http.StatusOK {
+		t.Errorf("root toggle = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	// The root request toggled the rule through the full stack.
 	rule, err := store.GetRoutingRuleByID(context.Background(), "rule-1")
 	require.NoError(t, err)
 	assert.False(t, rule.Enabled)

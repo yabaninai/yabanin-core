@@ -6,7 +6,7 @@
 #      services, published ports bind 127.0.0.1 only
 #   S2 canonical seed + documented first request (smoke.sh) on the clean stack
 #   S3 empty DB: every embedded migration applied on the fresh volume,
-#     against the pinned schema contract (head 0031, 30 pairs, 0023
+#     against the pinned schema contract (head 0039, 38 pairs, 0023
 #     reserved) — never a derived max()/count
 #   S3b/S3c managed beta views (frozen): exactly the seven views with
 #     content-minimized columns; per-org values pinned independently
@@ -76,6 +76,16 @@ integ_gw=28282 integ_adm=28286
 fail() { echo "REGRESSION FAIL: $*" >&2; exit 1; }
 step() { printf '\n=== %s ===\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
+
+# Pin the expected set independently of both SQL trees. Version 0023 stays reserved.
+SCHEMA_HEAD=39
+SCHEMA_UP_SET=$(printf '%04d ' {1..22} {24..39})
+SCHEMA_UP_SET=${SCHEMA_UP_SET% }
+
+python3 scripts/quickstart/check_schema.py "$SCHEMA_HEAD" "$SCHEMA_UP_SET"
+if [[ $# == 1 && $1 == --check-schema-only ]]; then
+  exit 0
+fi
 
 # S5 fixture networking. The broken fixture must coexist with the still
 # running `fixed` project — that coexistence IS the multi-project regression
@@ -619,14 +629,6 @@ code401=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $bogu
 [[ "$code401" == "401" ]] || fail "S2: bogus key got HTTP $code401, want 401"
 note "bogus key rejected with 401"
 
-# --- schema contract (pinned; migrations/README.md "Current schema and
-# numbering" + pkg/migrate numbering tests): head version 0031, exactly 30
-# up/down pairs 0001-0022 + 0024-0031, 0023 permanently reserved unused.
-# The expectation is pinned, never derived: deleting the head migration or
-# renumbering must FAIL here instead of silently lowering a max()/count.
-SCHEMA_HEAD=31
-SCHEMA_UP_SET="0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011 0012 0013 0014 0015 0016 0017 0018 0019 0020 0021 0022 0024 0025 0026 0027 0028 0029 0030 0031"
-
 migration_versions() { # <up|down>: sorted embedded migration version numbers
   ls pkg/migrate/migrations/*."$1".sql \
     | sed 's#.*/\([0-9]\{4\}\)_[^/]*$#\1#' | sort | tr '\n' ' ' | sed 's/ $//'
@@ -647,7 +649,7 @@ downs=$(migration_versions down)
 dbver=$(dbq "SELECT version FROM schema_migrations")
 dirty=$(dbq "SELECT dirty FROM schema_migrations")
 viol=$(schema_contract_violations "$dbver" "$dirty" "$ups" "$downs")
-[[ -z "$viol" ]] || fail "S3: schema contract violated (pinned head $SCHEMA_HEAD, 30 pairs, 0023 reserved): $viol"
+[[ -z "$viol" ]] || fail "S3: schema contract violated (pinned head $SCHEMA_HEAD, 38 pairs, 0023 reserved): $viol"
 counts=$(dbq "SELECT (SELECT count(*) FROM organizations)||'/'||(SELECT count(*) FROM api_keys)||'/'||(SELECT count(*) FROM admin_users)")
 [[ "$counts" == "1/1/1" ]] || fail "S3: seeded counts $counts != 1/1/1"
 credits=$(dbq "SELECT count(*) FROM org_credits WHERE balance_cents > 0")
@@ -656,12 +658,12 @@ credits=$(dbq "SELECT count(*) FROM org_credits WHERE balance_cents > 0")
 # catch (lowered head, missing head migration file, dirty state) — otherwise
 # the pinned check above could pass vacuously.
 neg_head=$(schema_contract_violations 28 f "$ups" "$downs")
-[[ "$neg_head" == *"28 != pinned head 31"* ]] || fail "S3: oracle missed lowered head: $neg_head"
-neg_missing=$(schema_contract_violations "$dbver" f "$(printf '%s ' $SCHEMA_UP_SET | sed 's/0031 //; s/ $//')" "$downs")
-[[ "$neg_missing" == *"up set mismatch"* ]] || fail "S3: oracle missed missing 0031: $neg_missing"
+[[ "$neg_head" == *"28 != pinned head $SCHEMA_HEAD"* ]] || fail "S3: oracle missed lowered head: $neg_head"
+neg_missing=$(schema_contract_violations "$dbver" f "${SCHEMA_UP_SET% *}" "$downs")
+[[ "$neg_missing" == *"up set mismatch"* ]] || fail "S3: oracle missed missing head migration: $neg_missing"
 neg_dirty=$(schema_contract_violations "$dbver" t "$ups" "$downs")
 [[ "$neg_dirty" == *"dirty=t"* ]] || fail "S3: oracle missed dirty schema_migrations: $neg_dirty"
-note "schema head=$dbver (pinned $SCHEMA_HEAD), dirty=f, 30 up/down pairs (0023 reserved); oracle catches lowered head / missing 0031 / dirty"
+note "schema head=$dbver (pinned $SCHEMA_HEAD), dirty=f, 38 up/down pairs (0023 reserved); oracle catches lowered head / missing head migration / dirty"
 
 # --- S3b managed beta views: seven names, content-minimized columns,
 # frozen per-org values, app-role reads (expectations pinned, never
@@ -813,13 +815,16 @@ grep -q "session secret rejected" <<<"$weak_out" \
 note "exit 1, message: session secret rejected (production posture)"
 
 step "S6b wrong secret: wrong YABANIN_ENCRYPTION_KEY fails closed on enc: credentials"
-enc_material=$(openssl rand -hex 24)
-enc_key_file="$BRK_TMP/enc-upstream.key"
-printf '%s' "$enc_material" > "$enc_key_file"
-enc_seed_out=$(run_bounded 300 "${FX[@]}" run --rm -T \
-  --volume "$enc_key_file:/tmp/enc-upstream.key:ro" \
-  seed --admin-email admin@localhost --profile provider --model enc-model \
-  --upstream-key-file /tmp/enc-upstream.key 2>&1) \
+# The image runs as its own UID. Generate the fixture under that UID so a
+# restrictive host umask never makes the key unreadable or requires chmod.
+enc_seed_out=$(run_bounded 300 "${FX[@]}" run --rm -T --entrypoint /bin/sh seed -ec '
+  umask 077
+  seed_key=$(mktemp /tmp/enc-upstream.XXXXXX)
+  trap "rm -f -- $seed_key" EXIT
+  head -c 24 /dev/urandom | base64 > "$seed_key"
+  /app/yabanin seed --admin-email admin@localhost --profile provider --model enc-model \
+    --upstream-key-file "$seed_key"
+' 2>&1) \
   || fail "S6b: provider-profile seed one-shot failed or stalled: $enc_seed_out"
 enc_row=$(dbq "SELECT count(*) FROM models_registry WHERE model_name='enc-model'")
 [[ "$enc_row" == "1" ]] || fail "S6b: provider-profile seed did not register enc-model: $enc_seed_out"
@@ -843,11 +848,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   sleep 2
 done
 [[ "$wk_up" -eq 1 ]] || { docker logs "$proj_fixed-wrongkey" 2>&1 | tail -20 >&2; fail "S6b: wrong-key gateway never became healthy"; }
-wk_body=$(curl -s -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+wk_code=$(curl -sS -o "$BRK_TMP/wrong-key.json" -w '%{http_code}' \
+  -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
   -d '{"model":"enc-model","stream":false,"messages":[{"role":"user","content":"ping"}]}' \
   "$wk_base/v1/chat/completions")
-grep -q "model_registry_unavailable" <<<"$wk_body" \
-  || fail "S6b: wrong-key response for enc-model not fail-closed: $wk_body"
+[[ "$wk_code" == "503" ]] || fail "S6b: wrong-key response HTTP $wk_code, want 503"
+python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["error"]["type"] != "model_registry_unavailable")' \
+  < "$BRK_TMP/wrong-key.json" || fail "S6b: expected model_registry_unavailable"
 wk_mock_code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" \
   -H 'Content-Type: application/json' \
   -d '{"model":"mock-model","stream":false,"messages":[{"role":"user","content":"ping"}]}' \
@@ -1051,7 +1058,7 @@ downs=$(migration_versions down)
 dbver=$(idbq "SELECT version FROM schema_migrations")
 dirty=$(idbq "SELECT dirty FROM schema_migrations")
 viol=$(schema_contract_violations "$dbver" "$dirty" "$ups" "$downs")
-[[ -z "$viol" ]] || fail "S9: schema contract violated on the empty DB (pinned head $SCHEMA_HEAD, 29 pairs, 0023 reserved): $viol"
+[[ -z "$viol" ]] || fail "S9: schema contract violated on the empty DB (pinned head $SCHEMA_HEAD, 38 pairs, 0023 reserved): $viol"
 counts=$(idbq "SELECT (SELECT count(*) FROM organizations)||'/'||(SELECT count(*) FROM api_keys)||'/'||(SELECT count(*) FROM admin_users)")
 [[ "$counts" == "0/0/0" ]] || fail "S9: wiped DB not empty: $counts"
 empty_code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" \

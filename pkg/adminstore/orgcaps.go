@@ -270,21 +270,32 @@ func (s *Store) UpdateOrgCaps(ctx context.Context, orgID string, u OrgCapsUpdate
 	return nil
 }
 
-// OrgMonthSpendCents returns the org's month-to-date spend in USD cents
-// (UTC month boundary, shadow traffic excluded — the same accounting window
-// the spend alerts use). Cents keep the enforcement comparison integer.
+// OrgMonthSpendCents returns the org's month-to-date spend in USD cents: the
+// current UTC month as [start, next start), shadow traffic excluded. Cents
+// keep the enforcement comparison integer.
 func (s *Store) OrgMonthSpendCents(ctx context.Context, orgID string) (int64, error) {
+	monthStart, monthEnd := budgetMonth(time.Now().UTC())
+	return s.orgSpendCentsIn(ctx, orgID, monthStart, monthEnd)
+}
+
+// budgetMonth is the UTC calendar month containing now, as [start, next start).
+func budgetMonth(now time.Time) (time.Time, time.Time) {
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return monthStart, monthStart.AddDate(0, 1, 0)
+}
+
+// orgSpendCentsIn sums an org's recorded cost over [from, to) in USD cents,
+// clamped to [0, OrgCapsMonthSpendMaxCents].
+func (s *Store) orgSpendCentsIn(ctx context.Context, orgID string, from, to time.Time) (int64, error) {
 	if s.db == nil {
 		return 0, fmt.Errorf("database not available")
 	}
-	now := time.Now().UTC()
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	var usd float64
 	if err := s.db.QueryRow(ctx, `
 		SELECT COALESCE(SUM(cost_in_usd), 0) FROM request_logs
-		WHERE org_id::text = $1 AND created_at >= $2
+		WHERE org_id::text = $1 AND created_at >= $2 AND created_at < $3
 		  AND COALESCE(ab_group, '') <> 'shadow'`,
-		orgID, monthStart,
+		orgID, from, to,
 	).Scan(&usd); err != nil {
 		return 0, fmt.Errorf("org month spend: %w", err)
 	}

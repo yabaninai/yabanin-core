@@ -111,6 +111,13 @@ func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slo
 	return reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(pool), l, mode, packRoot, sources, verifier)
 }
 
+// adoptStagedWithPrior re-anchors the idempotent adopt to the durable record.
+// In that branch the staged version equals the durable one and an unusable
+// previous pack degrades to an unrestorable adopt, so adoptWithPrior cannot
+// refuse there on its own; the indirection lets a seed prove a refused adopt
+// still refuses startup.
+var adoptStagedWithPrior = adoptWithPrior
+
 // reconcileGuardPackLifecycle stages the candidate sources and publishes
 // them through the policy store, rebasing the lifecycle's version identity
 // onto the durable record first (see the file comment for the full
@@ -133,7 +140,7 @@ func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStor
 		// Idempotent adopt: the durable record already names exactly this
 		// version (a restart with unchanged env, or a twin replica). The
 		// durable adapter refuses from == to, so the CAS must not run.
-		if err := adoptWithPrior(lifecycle, l, mode, packRoot, previous, verifier); err != nil {
+		if err := adoptStagedWithPrior(lifecycle, l, mode, packRoot, previous, verifier); err != nil {
 			return nil, err
 		}
 		l.Info("guard detector packs adopted from the durable policy state", "active_version", current, "mode", mode)

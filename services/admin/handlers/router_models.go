@@ -9,6 +9,7 @@ import (
 // mountModels registers the root-only model/routing surface on the root
 // CRUD group.
 func (h *AdminHandlers) mountModels(r chi.Router) {
+	h.mountVerifiedChat(r)
 	// Models
 	r.Get("/api/models", h.ListModels())
 	r.Post("/api/models", h.CreateModel())

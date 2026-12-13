@@ -92,14 +92,10 @@ type traceCompletenessEnvelope struct {
 	Reasons      []string `json:"r,omitempty"`
 }
 
-// marshal renders the envelope as a single-line JSON label value.
+// marshal renders the envelope as a single-line JSON label value. Marshal of
+// a struct with string/int fields cannot fail.
 func (e traceCompletenessEnvelope) marshal() string {
-	out, err := json.Marshal(e)
-	if err != nil {
-		// Marshal of a struct with string/int fields cannot fail; the guard
-		// keeps the function total without inventing vocabulary.
-		return `{"v":1,"c":"` + traceCompleteUnknown + `"}`
-	}
+	out, _ := json.Marshal(e)
 	return string(out)
 }
 

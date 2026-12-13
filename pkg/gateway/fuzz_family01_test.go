@@ -1,9 +1,9 @@
 // GW-COV-FAM01 behavioral fuzz family.
 //
-// Two halves in ONE fuzz target:
+// Two halves in ONE fuzz seed set:
 //
-//   - Registry replay: the sixteen frozen one-byte seeds 0x01..0x10 select
-//     ADMIN-01..04, ADMIT-01..09, HOP-01..03. The CI fuzz-seed gate replays
+//   - Registry replay: the seventeen frozen one-byte seeds 0x01..0x11 select
+//     ADMIN-01..04, ADMIT-01..09, HOP-01..04. The CI fuzz-seed gate replays
 //     exactly the seed corpus, so the expensive stands (testdb Postgres)
 //     live only here, in fixed seeds, gated on Docker.
 //
@@ -16,8 +16,9 @@
 //     projection rebuild, task default + spend skip + agent clean,
 //     fair success + no-hint shed + chat event, cap env contract,
 //     residency remap shapes + the RT-02 final gate)
-//     HOP-01..03    pkg/gateway/agent_hop_budget.go   (hop guards, settle
-//     oracles, §5 admission matrix off/shadow/enforce)
+//     HOP-01..04    pkg/gateway/agent_hop_budget.go   (hop guards, settle
+//     oracles, §5 admission matrix off/shadow/enforce, dispatch-local
+//     failures, wire read/translate arms, terminal commit ladder)
 //
 //   - Generated contract: every other payload — the empty one included,
 //     a real boundary whose expected behavior the ADMIN arm computes
@@ -57,23 +58,28 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/reireirei/yabanin/pkg/adminauth"
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/pkg/auth"
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/config"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
@@ -89,11 +95,12 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/router"
 	"github.com/reireirei/yabanin/pkg/testdb"
+	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// FuzzGatewayFamily01 dispatches the sixteen frozen one-byte registry seeds
-// 0x01..0x10 (ADMIN-01..04, ADMIT-01..09, HOP-01..03 in order) and routes
+// fuzzGatewayFamily01 dispatches the seventeen frozen one-byte registry seeds
+// 0x01..0x11 (ADMIN-01..04, ADMIT-01..09, HOP-01..04 in order) and routes
 // every other payload — including the empty one — into the generated
 // contract fam01Generated. The empty input is not skipped: the ADMIN arm
 // independently expects the empty bootstrap password to be refused, and the
@@ -107,15 +114,25 @@ var fam01Registry = map[byte]func(*testing.T){
 	9: fam01Hop01, 10: fam01Hop02, 11: fam01Hop03,
 	12: fam01Admit05, 13: fam01Admit06, 14: fam01Admit07,
 	15: fam01Admit08, 16: fam01Admit09,
+	17: fam01Hop04,
+	18: fam01NativeDecisionEdges,
+	19: fam01PolicyMergeEdges,
+	20: fam01UnresolvedCredential,
+	21: fam01PromptSerializationErrors,
 }
 
-func FuzzGatewayFamily01(f *testing.F) {
-	for i := byte(1); i <= 16; i++ {
+func fuzzGatewayFamily01(f *fuzzSeedRegistrar) {
+	for i := byte(1); i <= 17; i++ {
 		f.Add([]byte{i})
 	}
 	f.Add([]byte("custard-model-42"))
 	f.Add([]byte("custard-model-42\n"))
+	f.Add([]byte{18})
+	f.Add([]byte{19})
+	f.Add([]byte{20})
+	f.Add([]byte{21})
 	f.Fuzz(func(t *testing.T, seed []byte) {
+		t.Helper()
 		if len(seed) == 1 {
 			if run, ok := fam01Registry[seed[0]]; ok {
 				run(t)
@@ -124,6 +141,67 @@ func FuzzGatewayFamily01(f *testing.F) {
 		}
 		fam01Generated(t, seed)
 	})
+}
+
+func fam01PromptSerializationErrors(t *testing.T) {
+	t.Helper()
+	// The raw patch helpers must not return a partial document when a caller
+	// supplies an invalid replacement value.
+	replacement := json.RawMessage(`"unterminated`)
+	message, err := patchMessageContent(json.RawMessage(`{"content":"old"}`), replacement)
+	require.ErrorContains(t, err, "encode message:")
+	require.Nil(t, message)
+	parts, err := patchSingleTextPart(json.RawMessage(`[{"type":"text","text":"old"}]`), replacement)
+	require.ErrorContains(t, err, "encode content parts:")
+	require.Nil(t, parts)
+}
+
+func fam01UnresolvedCredential(t *testing.T) {
+	t.Helper()
+	// Whitespace reaches the resolver but produces neither an identity nor an error.
+	mw := NewAuthMiddleware(newGatewayConfig("header", "", ""), auth.NewResolver(nil, nil, 0, nil))
+	capture, rec := authcReq(t, mw, func(req *http.Request) {
+		req.Header.Set("Authorization", "Bearer \t")
+		authcSpoof(req)
+	})
+	authcAssertDeny(t, "unresolved credential", capture, rec, http.StatusUnauthorized, "invalid API key")
+}
+
+func fam01PolicyMergeEdges(t *testing.T) {
+	t.Helper()
+	body := []byte(`{"messages":[{"role":"user","content":"before"},{"role":"user","content":"keep"}],"extra":123}`)
+	before := []pipeline.Message{{Role: "user", Content: "before"}, {Role: "user", Content: "keep"}}
+	after := []pipeline.Message{{Role: "user", Content: "after"}, before[1]}
+	unchanged, err := mergePolicyMessageContent(body, before, before)
+	require.NoError(t, err)
+	require.Equal(t, body, unchanged)
+	result, err := mergePolicyMessageContent(body, before, after)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"messages":[{"role":"user","content":"after"},{"role":"user","content":"keep"}],"extra":123}`, string(result))
+	_, err = mergePolicyMessageContent(body, before, after[:1])
+	require.ErrorContains(t, err, "inconsistent message policy projection")
+	_, err = mergePolicyMessageContent([]byte(`{"messages":[]}`), before, after)
+	require.ErrorContains(t, err, "inconsistent message policy projection")
+	after[0].Role = "assistant"
+	_, err = mergePolicyMessageContent(body, before, after)
+	require.ErrorContains(t, err, "message no longer matches policy projection")
+}
+
+func fam01NativeDecisionEdges(t *testing.T) {
+	t.Helper()
+	_, ok := strictWireObject(json.RawMessage(`{"type":"text"]`), []string{"type"})
+	require.False(t, ok, "a mismatched closing delimiter is not an object")
+	require.Empty(t, nativeFoldedMember([]byte(`[]`), "type"), "arrays have no named members")
+	_, ok = nativeStopReason(json.RawMessage(`42`))
+	require.False(t, ok, "a numeric stop reason is not a wire string")
+	require.Equal(t, nativeLabelUnreadable, nativeDecidedLabel(""), "a deny without a matched row uses the bounded fallback")
+	gw := &gateway{toolPolicies: toolpolicy.NewEngine(&memLoader{}, time.Minute)}
+	denied, name, label, tool, err := gw.nativeBlockAllowed(t.Context(), "org-1", "*", json.RawMessage(`{"type":"tool_use","name":"calculator"}`))
+	require.NoError(t, err)
+	require.True(t, tool, "an omitted input does not hide the declaration")
+	require.False(t, denied, "the allowed tool with default empty arguments has no arguments to deny")
+	require.Equal(t, "calculator", name)
+	require.Empty(t, label)
 }
 
 // --- shared fixtures -------------------------------------------------
@@ -141,6 +219,30 @@ func fam01CaptureEvents(t *testing.T) (getter func() []*eventpub.Event, restore 
 func fam01FindEvent(evs []*eventpub.Event, typ string) *eventpub.Event {
 	for _, e := range evs {
 		if e != nil && e.EventType == typ {
+			return e
+		}
+	}
+	return nil
+}
+
+// fam01CountEvents counts events of typ emitted for one request id, so a
+// case can pin EXACTLY one completion instead of at-least-one.
+func fam01CountEvents(evs []*eventpub.Event, typ, requestID string) int {
+	n := 0
+	for _, e := range evs {
+		if e != nil && e.EventType == typ && e.RequestID == requestID {
+			n++
+		}
+	}
+	return n
+}
+
+// fam01FindEventFor selects the event of typ emitted for one request id,
+// so field assertions inspect the exact matched completion, never the
+// first event of that type.
+func fam01FindEventFor(evs []*eventpub.Event, typ, requestID string) *eventpub.Event {
+	for _, e := range evs {
+		if e != nil && e.EventType == typ && e.RequestID == requestID {
 			return e
 		}
 	}
@@ -1171,6 +1273,471 @@ func fam01Hop03(t *testing.T) {
 	require.Equal(t, string(budget.TerminationCompleted), evG.Termination, "the settled hop terminates completed")
 	require.Equal(t, int64(1), up.hits.Load()-hitsBefore, "exactly the funded hop reached the wire")
 	restoreG()
+
+	// (h) enforce + funded + key-resolve failure: the §5 reservation exists,
+	// the confirmed start never commits — Finalize returns the reserved
+	// bound at zero spend and nothing settles. The escrow proof snapshots
+	// LocalEscrow inside the failing key resolver (after the reservation):
+	// Reserve granted the bound AND held it inflight, so idle escrow is
+	// flat at the resolver; the release drops the inflight hold at zero
+	// spend, so idle rises by exactly the reserved bound — the expected
+	// bound is derived independently of the delta by re-planning the
+	// hop's own budget request (the same estimate Reserve copied into
+	// the reservation), and zero spend is pinned independently by the
+	// wallet balance and the empty wire.
+	// The wallet and no-dispatch checks stay independent facts.
+	orgH := fam01SeedOrg(t, pool, "enforce", true, 5000)
+	eventsH, restoreH := fam01CaptureEvents(t)
+	hitsH := up.hits.Load()
+	escrowAtKey := money.MicroUSD(-1)
+	hclient, hreq := newJudgeHopClient(t, up, func(c *budgetedJudgeClient) {
+		c.admission = priced
+		c.keys = llmjudge.KeyResolverFunc(func(context.Context, string, llmjudge.Target) (string, error) {
+			escrowAtKey = priced.LocalEscrow() // post-reserve: bound held in inflight
+			return "", errors.New("fam01-hop3-h: no judge key")
+		})
+	})
+	if orgH != "" {
+		hreq.Meta = judgeHopMeta(orgH)
+	}
+	// The expected release is derived independently of the measured
+	// delta: re-planning the hop's own budget request against the same
+	// admission yields the exact scope bounds Reserve copied into the
+	// reservation.
+	targetH, terr := hclient.resolveTarget(context.Background(), hreq.ModelRef)
+	require.NoError(t, terr)
+	planH, perr := priced.Plan(context.Background(), hclient.hopBudgetRequest(context.Background(), hreq, targetH))
+	require.NoError(t, perr)
+	var heldBound money.MicroUSD
+	for _, sb := range planH.Scopes {
+		heldBound += sb.Bound
+	}
+	require.Positive(t, int64(heldBound), "the fixture must reserve a positive bound")
+	escrowBefore := priced.LocalEscrow()
+	_, err = hclient.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop3-h")), hreq)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge key resolve")
+	require.GreaterOrEqual(t, int64(escrowAtKey), int64(0), "the key resolver must have observed the reserved escrow")
+	require.Equal(t, escrowBefore, escrowAtKey, "the live reservation granted and held its bound in inflight: idle escrow flat")
+	require.Equal(t, heldBound, priced.LocalEscrow()-escrowAtKey, "Finalize returned exactly the plan-derived reserved bound at zero spend")
+	require.Equal(t, hitsH, up.hits.Load(), "the never-dispatched hop must not reach the wire")
+	require.Nil(t, fam01FindEvent(eventsH(), "request.completed"), "an undispatched hop settles nothing")
+	restoreH()
+	sharedLoopBudget().Release("fam01-hop3-h")
+	var balance int64
+	require.NoError(t, pool.QueryRow(context.Background(),
+		`SELECT balance_cents FROM org_credits WHERE org_id = $1`, orgH).Scan(&balance))
+	require.Equal(t, int64(5000), balance, "the released reservation must not spend the wallet")
+}
+
+// --- HOP-04: dispatch-local failures, wire read/translate arms, terminal
+// commit ladder, zero-cost charge (hermetic) ---------------------------
+
+// fam01Hop04 drives the seams between admission and settlement that the
+// seed corpus could not reach before: never-dispatched releases (key
+// resolve failure, model-resolve failure with the §5 stage never
+// consulted, unwired upstream URL, failed durable start on a nil
+// invocation store), the wire connect failure against a test-owned
+// bound-but-not-listening socket (kernel ECONNREFUSED), a NaN
+// temperature the wire encoder refuses (the judge request encode arm),
+// a 200 body truncated under its declared Content-Length
+// (the judge upstream read arm), 200 bodies the provider adapter cannot
+// translate or parse into a verdict (the judge upstream translate
+// response arm over the anthropic decoder, plus the openai identity
+// shapes), the anthropic response_format rejection (the judge request
+// translate arm), the terminal-facts commit ladder (a deterministic
+// failure withholds the event after exactly one commit attempt; a
+// transient 40001 recommits after the backoff and settles exactly one
+// matching completion), the unwired-admission legacy proceed, the
+// nil-models literal target resolution, the zero-cost workload charge
+// that consumes no window, and the nil-meta team scope. Every wire case
+// is one JudgeChat round trip with literal expected effects — the caller
+// error, exactly one RequestID-matched request.completed event with its
+// termination, wire status and zero spend — and each episode releases
+// its shared-loop hop inline per the shared-fuzz-t contract. The settle
+// provider fallback (a target with no provider name priced as literal
+// "openai") and the nil-store terminal commit on an admitted identity
+// are exercised directly on the helper contracts JudgeChat structurally
+// shadows.
+//
+// Structural caps reported to the record: the nil-store arm of
+// commitHopTerminal is exercised directly on an admitted identity —
+// through JudgeChat the store is always wired before dispatch, so the
+// arm stays unreachable there — and the releaseUndispatched structural
+// sentinel is exercised directly on a zero client; JudgeChat's
+// never-dispatched path still always carries its callErr, so the
+// fallback stays unreachable through the transport, and the enforce-mode
+// never-dispatched release with a live reservation lives in fam01Hop03
+// (h) behind Docker.
+func fam01Hop04(t *testing.T) {
+	t.Helper()
+
+	// 1. Key resolve failure: the hop never dispatches, nothing settles.
+	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events, restore := fam01CaptureEvents(t)
+	client, req := newJudgeHopClient(t, up, func(c *budgetedJudgeClient) {
+		c.keys = llmjudge.KeyResolverFunc(func(context.Context, string, llmjudge.Target) (string, error) {
+			return "", errors.New("fam01-hop4: no judge key")
+		})
+	})
+	_, err := client.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-key")), req)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge key resolve")
+	require.Zero(t, up.hits.Load(), "a key-less hop must not reach the wire")
+	require.Nil(t, fam01FindEvent(events(), "request.completed"), "an undispatched hop settles nothing")
+	restore()
+	sharedLoopBudget().Release("fam01-hop4-key")
+
+	// 1b. Model-resolve failure: a resolver error fails the hop before
+	// the §5 stage — no plan, no reserve, no wire, no settlement.
+	up1b := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events1b, restore1b := fam01CaptureEvents(t)
+	loaderCalls := 0
+	admission1b := budget.NewAdmission(nil,
+		budget.ScopedRateSource{Base: budget.BaseRateSource{Pricer: fam01Pricer{}}},
+		nil, "fam01-hop4-model", budget.ModeEnforce,
+		func(context.Context, string) (budget.OrgSettings, error) {
+			loaderCalls++
+			return budget.OrgSettings{Mode: budget.ModeEnforce}, nil
+		}, budget.DefaultAdmissionConfig())
+	var sawRef string
+	modelErr := errors.New("fam01-hop4: model ref refused")
+	client1b, req1b := newJudgeHopClient(t, up1b, func(c *budgetedJudgeClient) {
+		c.admission = admission1b
+		c.models = llmjudge.ModelResolverFunc(func(_ context.Context, ref string) (llmjudge.Target, error) {
+			sawRef = ref
+			return llmjudge.Target{}, modelErr
+		})
+	})
+	_, err = client1b.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-model")), req1b)
+	require.Error(t, err)
+	require.ErrorIs(t, err, modelErr, "the resolver sentinel must propagate through the wrap chain")
+	require.Contains(t, err.Error(), "judge model resolve")
+	require.NotContains(t, err.Error(), "judge hop budget admission", "the failure predates the §5 stage")
+	require.Equal(t, "gpt-4o-mini", sawRef, "the resolver observed the hop's requested ModelRef")
+	require.Zero(t, loaderCalls, "the §5 stage never ran: no plan estimated, nothing reserved")
+	require.Zero(t, up1b.hits.Load(), "a model-less hop must not reach the wire")
+	require.Nil(t, fam01FindEvent(events1b(), "request.completed"), "an undispatched hop settles nothing")
+	restore1b()
+	sharedLoopBudget().Release("fam01-hop4-model")
+
+	// 2. Unwired upstream URL: the pool refuses it before any client.
+	up2 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events2, restore2 := fam01CaptureEvents(t)
+	client2, req2 := newJudgeHopClient(t, up2, func(c *budgetedJudgeClient) {
+		c.models = llmjudge.ModelResolverFunc(func(_ context.Context, m string) (llmjudge.Target, error) {
+			return llmjudge.Target{Model: m, Provider: "openai", UpstreamURL: "not-a-url"}, nil
+		})
+	})
+	_, err = client2.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-url")), req2)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge upstream client")
+	require.Zero(t, up2.hits.Load(), "an unroutable hop must not reach the wire")
+	require.Nil(t, fam01FindEvent(events2(), "request.completed"), "an undispatched hop settles nothing")
+	restore2()
+	sharedLoopBudget().Release("fam01-hop4-url")
+
+	// 3. Nil invocation store: the durable start fails closed BEFORE the
+	// wire — zero provider arrivals on an unaccounted hop.
+	up3 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events3, restore3 := fam01CaptureEvents(t)
+	client3, req3 := newJudgeHopClient(t, up3, func(c *budgetedJudgeClient) { c.invocations = nil })
+	_, err = client3.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-store")), req3)
+	require.ErrorIs(t, err, ErrInvocationStoreUnavailable)
+	require.Contains(t, err.Error(), "judge hop durable start")
+	require.Zero(t, up3.hits.Load(), "a hop without a durable start must not reach the wire")
+	require.Nil(t, fam01FindEvent(events3(), "request.completed"), "an undispatched hop settles nothing")
+	restore3()
+	sharedLoopBudget().Release("fam01-hop4-store")
+
+	// 4. Unwired admission: the legacy proceed — the hop succeeds
+	// unreserved and settles without reserve tuples.
+	up4 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events4, restore4 := fam01CaptureEvents(t)
+	client4, req4 := newJudgeHopClient(t, up4, func(c *budgetedJudgeClient) { c.admission = nil })
+	resp, err := client4.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-noadm")), req4)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"verdict":"allow"}`, resp.Content)
+	require.Equal(t, 1, fam01CountEvents(events4(), "request.completed", "fam01-hop4-noadm"))
+	ev4 := fam01FindEventFor(events4(), "request.completed", "fam01-hop4-noadm")
+	require.NotNil(t, ev4)
+	require.Empty(t, ev4.Reservations, "an unwired admission publishes no reserve tuples")
+	restore4()
+	sharedLoopBudget().Release("fam01-hop4-noadm")
+
+	// 5. Wire connect failure against a test-owned bound-but-not-listening
+	// socket: the fd is bound to an ephemeral loopback port and held open
+	// for the whole call, so nothing can listen there and the kernel
+	// answers ECONNREFUSED deterministically — the oracle never depends
+	// on a released port staying free. The durable start is already
+	// committed, so the hop settles its zero spend with the
+	// upstream_error termination.
+	guardFd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	require.NoError(t, err)
+	require.NoError(t, syscall.Bind(guardFd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	guardAddr, err := syscall.Getsockname(guardFd)
+	require.NoError(t, err)
+	refuseURL := fmt.Sprintf("http://127.0.0.1:%d", guardAddr.(*syscall.SockaddrInet4).Port)
+	t.Cleanup(func() { _ = syscall.Close(guardFd) })
+	up5 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events5, restore5 := fam01CaptureEvents(t)
+	client5, req5 := newJudgeHopClient(t, up5, func(c *budgetedJudgeClient) {
+		c.models = llmjudge.ModelResolverFunc(func(_ context.Context, m string) (llmjudge.Target, error) {
+			return llmjudge.Target{Model: m, Provider: "openai", UpstreamURL: refuseURL}, nil
+		})
+	})
+	_, err = client5.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-conn")), req5)
+	require.Error(t, err)
+	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	require.Contains(t, err.Error(), "judge upstream call")
+	ev5 := fam01FindEventFor(events5(), "request.completed", "fam01-hop4-conn")
+	require.NotNil(t, ev5, "a wire-failed hop still settles its zero spend")
+	require.Equal(t, 1, fam01CountEvents(events5(), "request.completed", "fam01-hop4-conn"))
+	require.Contains(t, ev5.Error, "judge upstream call")
+	require.Equal(t, string(budget.TerminationUpstreamErr), ev5.Termination)
+	require.Zero(t, ev5.EstimatedCostUSD)
+	restore5()
+	sharedLoopBudget().Release("fam01-hop4-conn")
+
+	// 6. A 200 body the adapter translates (identity) but that does not
+	// parse as a completion: the hop billed a zero-usage completion, the
+	// event settled completed, and the caller gets the parse error.
+	up6 := &judgeHopUpstream{t: t, status: http.StatusOK, body: "not json at all"}
+	events6, restore6 := fam01CaptureEvents(t)
+	client6, req6 := newJudgeHopClient(t, up6, nil)
+	_, err = client6.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-parse")), req6)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge upstream response parse")
+	ev6 := fam01FindEventFor(events6(), "request.completed", "fam01-hop4-parse")
+	require.NotNil(t, ev6)
+	require.Equal(t, 1, fam01CountEvents(events6(), "request.completed", "fam01-hop4-parse"))
+	require.Empty(t, ev6.Error, "the wire answered 200: the settle error stays empty")
+	require.Equal(t, string(budget.TerminationCompleted), ev6.Termination)
+	restore6()
+	sharedLoopBudget().Release("fam01-hop4-parse")
+
+	// 7. A 200 completion with no choices: same settled-zero shape, the
+	// caller gets the choices error.
+	up7 := &judgeHopUpstream{t: t, status: http.StatusOK, body: `{"choices":[]}`}
+	events7, restore7 := fam01CaptureEvents(t)
+	client7, req7 := newJudgeHopClient(t, up7, nil)
+	_, err = client7.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-choices")), req7)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge upstream response has no choices")
+	ev7 := fam01FindEventFor(events7(), "request.completed", "fam01-hop4-choices")
+	require.NotNil(t, ev7)
+	require.Equal(t, 1, fam01CountEvents(events7(), "request.completed", "fam01-hop4-choices"))
+	require.Equal(t, string(budget.TerminationCompleted), ev7.Termination)
+	restore7()
+	sharedLoopBudget().Release("fam01-hop4-choices")
+
+	// 8. Terminal facts deterministic failure: the ladder breaks after one
+	// attempt, logs, withholds the event, and surfaces the commit error.
+	up8 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events8, restore8 := fam01CaptureEvents(t)
+	detStore := &fakeInvocationStore{factsErr: errors.New("fam01-terminal-facts-deterministic-failure")}
+	client8, req8 := newJudgeHopClient(t, up8, func(c *budgetedJudgeClient) { c.invocations = detStore })
+	_, err = client8.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-det")), req8)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "fam01-terminal-facts-deterministic-failure")
+	require.Equal(t, 1, detStore.factsCalls, "a deterministic commit failure must not retry")
+	require.Nil(t, fam01FindEvent(events8(), "request.completed"), "a failed terminal commit withholds the event")
+	restore8()
+	sharedLoopBudget().Release("fam01-hop4-det")
+
+	// 9. Terminal facts transient 40001: the ladder recommits after the
+	// backoff and settles exactly one event.
+	up9 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events9, restore9 := fam01CaptureEvents(t)
+	trStore := &fakeInvocationStore{factsErrs: []error{&pgconn.PgError{Code: "40001"}, nil}}
+	client9, req9 := newJudgeHopClient(t, up9, func(c *budgetedJudgeClient) { c.invocations = trStore })
+	resp9, err := client9.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-retry")), req9)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"verdict":"allow"}`, resp9.Content)
+	require.Equal(t, 2, trStore.factsCalls, "the transient collision recommits exactly once")
+	ev9 := fam01FindEventFor(events9(), "request.completed", "fam01-hop4-retry")
+	require.NotNil(t, ev9, "the recommitted hop publishes its event")
+	require.Equal(t, 1, fam01CountEvents(events9(), "request.completed", "fam01-hop4-retry"), "exactly one matching completion despite the transient collision")
+	require.Equal(t, string(budget.TerminationCompleted), ev9.Termination)
+	restore9()
+	sharedLoopBudget().Release("fam01-hop4-retry")
+
+	// 10. Zero-usage priced completion: the workload charge is exactly zero
+	// and consumes no window — a second hop on the identity is admitted.
+	up10 := &judgeHopUpstream{t: t, status: http.StatusOK,
+		body: `{"choices":[{"message":{"content":"{\"verdict\":\"allow\"}"}}],` +
+			`"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`}
+	events10, restore10 := fam01CaptureEvents(t)
+	presetWorkloadLedger(t, 1)
+	defer workloadLedgerShared.Store(nil)
+	client10, req10 := newJudgeHopClient(t, up10, nil)
+	wctx := withLabels(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-zero")),
+		labels.Result{Labels: labels.Set{metaLabelWorkload: "wHop04"}})
+	_, err = client10.JudgeChat(wctx, req10)
+	require.NoError(t, err)
+	_, err = client10.JudgeChat(wctx, req10)
+	require.NoError(t, err, "a zero-charge hop consumes no workload window")
+	require.Equal(t, 2, fam01CountEvents(events10(), "request.completed", "fam01-hop4-zero"), "both zero-charge hops settle")
+	ev10 := fam01FindEventFor(events10(), "request.completed", "fam01-hop4-zero")
+	require.NotNil(t, ev10)
+	require.Zero(t, ev10.EstimatedCostUSD, "zero upstream usage prices to exactly zero")
+	require.Equal(t, int64(2), up10.hits.Load())
+	restore10()
+	sharedLoopBudget().Release("fam01-hop4-zero")
+
+	// 11. A 200 body shorter than its declared Content-Length: the client
+	// read fails with an unexpected EOF — the judge upstream read arm,
+	// staged deterministically with no port or timing dependence. The hop
+	// settles its zero spend with the upstream_error termination and the
+	// event carries the 200 wire status.
+	up11 := &judgeHopUpstream{t: t, status: http.StatusOK, raw: func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("x"))
+	}}
+	events11, restore11 := fam01CaptureEvents(t)
+	client11, req11 := newJudgeHopClient(t, up11, nil)
+	_, err = client11.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-read")), req11)
+	require.Error(t, err)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.Contains(t, err.Error(), "judge upstream read")
+	require.Equal(t, int64(1), up11.hits.Load())
+	ev11 := fam01FindEventFor(events11(), "request.completed", "fam01-hop4-read")
+	require.NotNil(t, ev11, "a truncated-body hop still settles its zero spend")
+	require.Equal(t, 1, fam01CountEvents(events11(), "request.completed", "fam01-hop4-read"))
+	require.Contains(t, ev11.Error, "judge upstream read")
+	require.Equal(t, string(budget.TerminationUpstreamErr), ev11.Termination)
+	require.Equal(t, int64(http.StatusOK), ev11.StatusCode, "the wire answered 200 before the body truncated")
+	require.Zero(t, ev11.EstimatedCostUSD)
+	restore11()
+	sharedLoopBudget().Release("fam01-hop4-read")
+
+	// 12. Provider anthropic, a 200 body that is no Anthropic Messages
+	// object: the adapter's real decoder fails inside the judge upstream
+	// translate response arm — reached through TranslateResponse, not the
+	// openai identity translation. The json_object guarantee is dropped
+	// for this hop so the request translation maps cleanly.
+	up12 := &judgeHopUpstream{t: t, status: http.StatusOK, body: "not json at all", provider: "anthropic"}
+	events12, restore12 := fam01CaptureEvents(t)
+	client12, req12 := newJudgeHopClient(t, up12, nil)
+	reqNoFormat := req12
+	reqNoFormat.ResponseJSON = false
+	_, err = client12.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-anth")), reqNoFormat)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge upstream translate response")
+	require.Contains(t, err.Error(), "decode anthropic response")
+	require.Equal(t, int64(1), up12.hits.Load())
+	ev12 := fam01FindEventFor(events12(), "request.completed", "fam01-hop4-anth")
+	require.NotNil(t, ev12, "an untranslatable 200 hop still settles its zero spend")
+	require.Equal(t, 1, fam01CountEvents(events12(), "request.completed", "fam01-hop4-anth"))
+	require.Contains(t, ev12.Error, "judge upstream translate response")
+	require.Equal(t, string(budget.TerminationUpstreamErr), ev12.Termination)
+	require.Equal(t, int64(http.StatusOK), ev12.StatusCode)
+	require.Zero(t, ev12.EstimatedCostUSD)
+	restore12()
+	sharedLoopBudget().Release("fam01-hop4-anth")
+
+	// 13. Provider anthropic with the JSON response guarantee: the adapter
+	// rejects response_format json_object at request translation — the
+	// judge request translate arm, a prepare-stage failure with zero
+	// provider arrivals and no settlement.
+	up13 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody, provider: "anthropic"}
+	events13, restore13 := fam01CaptureEvents(t)
+	client13, req13 := newJudgeHopClient(t, up13, nil)
+	_, err = client13.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-reqfmt")), req13)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge request translate")
+	// The wrapper alone would accept any translation failure: pin the
+	// adapter's own rejection of the unmapped JSON guarantee.
+	require.Contains(t, err.Error(), `response_format "json_object" has no equivalent`)
+	require.Equal(t, int64(0), up13.hits.Load(), "a request-translation failure never reaches the wire")
+	require.Equal(t, 0, fam01CountEvents(events13(), "request.completed", "fam01-hop4-reqfmt"))
+	restore13()
+	sharedLoopBudget().Release("fam01-hop4-reqfmt")
+
+	// 14. A NaN temperature: a fully marked, otherwise valid request the
+	// wire encoder refuses — json.Marshal rejects the float, so the
+	// marshal arm of prepareJudgeHop fails with the judge request encode
+	// wrap: a prepare-stage failure with zero provider arrivals, no
+	// settlement and no completions.
+	up14 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
+	events14, restore14 := fam01CaptureEvents(t)
+	client14, req14 := newJudgeHopClient(t, up14, nil)
+	reqNaN := req14
+	reqNaN.Temperature = math.NaN()
+	_, err = client14.JudgeChat(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-nan")), reqNaN)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "judge request encode")
+	var unsupported *json.UnsupportedValueError
+	require.ErrorAs(t, err, &unsupported)
+	require.Equal(t, int64(0), up14.hits.Load(), "an unencodable hop never reaches the wire")
+	require.Equal(t, 0, fam01CountEvents(events14(), "request.completed", "fam01-hop4-nan"))
+	restore14()
+	sharedLoopBudget().Release("fam01-hop4-nan")
+
+	// 15. Nil model resolver: the bare ref is the literal target.
+	lit, rerr := (&budgetedJudgeClient{}).resolveTarget(context.Background(), "fam01-ref")
+	require.NoError(t, rerr)
+	require.Equal(t, llmjudge.Target{Model: "fam01-ref"}, lit)
+
+	// 16. Nil meta carries no team scope.
+	require.Empty(t, hopTeamScope(nil))
+
+	// 17. The releaseUndispatched defensive sentinel, exercised directly
+	// on a zero client: JudgeChat's never-dispatched path always carries
+	// its callErr, so this validates the helper's separately documented
+	// fallback (a transport reporting success without dispatching), not a
+	// wire path.
+	sentinel := (&budgetedJudgeClient{}).releaseUndispatched(nil, nil)
+	require.EqualError(t, sentinel, "judge hop never dispatched")
+
+	// 18. The settle provider fallback: a target with no provider name is
+	// priced as literal "openai" before ComputeCost. The event fact is
+	// pinned against an independently computed openai quote — positive,
+	// while the same usage under an unnamed provider prices exactly zero,
+	// so the equality proves the fallback fired. Nil reservation and a
+	// request context without a workload label keep the call free of
+	// Finalize and workload charges; the hop settles completed with
+	// exactly one event and no error.
+	events18, restore18 := fam01CaptureEvents(t)
+	usage18 := provider.Usage{PromptTokens: 111, CompletionTokens: 37}
+	target18 := llmjudge.Target{Model: "gpt-4o-mini"}
+	expected18 := provider.ComputeCost(usage18, "openai", "gpt-4o-mini")
+	require.Positive(t, expected18.EstimatedCostUSD, "the fixture must price positive under the openai name")
+	require.Zero(t, provider.ComputeCost(usage18, "", "gpt-4o-mini").EstimatedCostUSD,
+		"an unnamed provider would price exactly zero: the equality below proves the fallback")
+	client18 := &budgetedJudgeClient{log: judgeHopLogger(t), now: time.Now}
+	err = client18.settle(requestid.NewContext(context.Background(), requestid.ID("fam01-hop4-prov")),
+		judgeHopRequest("gpt-4o-mini"), target18, time.Now(), usage18, http.StatusOK, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, fam01CountEvents(events18(), "request.completed", "fam01-hop4-prov"))
+	ev18 := fam01FindEventFor(events18(), "request.completed", "fam01-hop4-prov")
+	require.NotNil(t, ev18)
+	require.InDelta(t, expected18.EstimatedCostUSD, ev18.EstimatedCostUSD, 0,
+		"the settled cost must be the openai-quoted value, not the unnamed zero")
+	require.Equal(t, string(budget.TerminationCompleted), ev18.Termination, "a settled success completes")
+	require.Empty(t, ev18.Error)
+	require.Empty(t, ev18.Reservations, "a nil reservation publishes no reserve tuples")
+	restore18()
+
+	// 19. The nil-store terminal commit on an ADMITTED identity fails
+	// closed: the wrapped ErrInvocationStoreUnavailable names the exact
+	// invocation, the event stays unstamped and nothing publishes.
+	events19, restore19 := fam01CaptureEvents(t)
+	h19 := newInvocationIdentity("org-judge", "fam01-hop4-nostore", "sess", "key", "skey", "gpt-4o-mini")
+	require.NoError(t, h19.beginPaidDispatch(context.Background(), &fakeInvocationStore{}, invocationKindJudge))
+	require.True(t, h19.Admitted(), "the fixture must start from an admitted identity")
+	client19 := &budgetedJudgeClient{log: judgeHopLogger(t), now: time.Now}
+	ev19 := &eventpub.Event{}
+	err = client19.commitHopTerminal(context.Background(), h19, ev19)
+	require.ErrorIs(t, err, ErrInvocationStoreUnavailable)
+	require.Contains(t, err.Error(), "admitted invocation")
+	require.Contains(t, err.Error(), h19.ID(), "the wrap must name the exact invocation")
+	require.Contains(t, err.Error(), "nil store")
+	require.Zero(t, ev19.TS, "the nil store returns before the terminal stamp")
+	require.Nil(t, fam01FindEvent(events19(), "request.completed"), "a failed commit publishes nothing")
+	restore19()
 }
 
 // --- generated contract: varying-input oracles (hermetic, no Docker) ---
@@ -1321,4 +1888,43 @@ func fam01GeneratedHop(t *testing.T, ref string) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(gotBody), &wire))
 	require.Equal(t, ref, wire.Model, "the resolved target model must be the wire model")
+
+	// Preview3 seed-gate block demand: the conservative selector widens this
+	// package (the PR adds package-level state), so the constructor's
+	// nil-logger default — the "Span 131" branch — must be reachable from the
+	// SEED corpus itself. The gwcov unit test covers the branch, but the fuzz
+	// gate replays only this corpus, whose retained text seeds drive this arm
+	// deterministically. Build the client through the exported constructor
+	// with a NIL logger, pin the slog.Default() fallback, then settle one
+	// full hop on a fresh episode so the settle-path Debug runs under the
+	// process default logger without a nil-pointer panic. The option keeps
+	// this call site's opts-loop coverage; the first client above keeps its
+	// own non-nil logger and wire-shape oracles.
+	dlClient := NewBudgetedJudgeClient(
+		upstream.NewPool(upstream.Options{}),
+		llmjudge.ModelResolverFunc(func(_ context.Context, m string) (llmjudge.Target, error) {
+			return llmjudge.Target{Model: m, Provider: "openai", UpstreamURL: srv.URL}, nil
+		}),
+		llmjudge.KeyResolverFunc(func(context.Context, string, llmjudge.Target) (string, error) {
+			return "upstream-key", nil
+		}),
+		budget.NewAdmission(nil, budget.ScopedRateSource{}, nil, "fam01-gen-dl", budget.ModeOff, nil, budget.AdmissionConfig{}),
+		budget.NewLoopBudget(2, time.Minute),
+		nil, nil, nil, // NIL logger: the constructor must default to slog.Default()
+		WithJudgeInvocationStore(&fakeInvocationStore{}),
+	)
+	dlc, ok := dlClient.(*budgetedJudgeClient)
+	require.True(t, ok, "the constructor must return the package-local client")
+	require.Equal(t, slog.Default(), dlc.log, "a nil log argument must default to slog.Default()")
+
+	events, restore := fam01CaptureEvents(t)
+	dlResp, dlErr := dlClient.JudgeChat(
+		requestid.NewContext(context.Background(), requestid.ID("fam01-gen-hop-dl")),
+		judgeHopRequest(ref),
+	)
+	require.NoError(t, dlErr)
+	require.JSONEq(t, `{"verdict":"allow"}`, dlResp.Content)
+	restore()
+	require.NotNil(t, fam01FindEvent(events(), "request.completed"),
+		"the nil-logger hop must settle exactly one completion event")
 }

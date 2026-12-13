@@ -2,6 +2,6 @@ module github.com/reireirei/yabanin/sdks/go
 
 go 1.25
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require github.com/sashabaranov/go-openai v1.41.2

@@ -67,16 +67,15 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
   })
 
   it('tenant change clears the drawer before refetching', () => {
-    // The effect keyed on [inspectId, org] must reset record/detail/loading
-    // synchronously — a stale org's request can never linger in the drawer.
+    // Render-time selection gating precedes the effect that clears old data.
     assert.match(
       page,
-      /\}, \[inspectId, org, inspectRowKeys\]\)/,
+      /\}, \[inspectId, org, inspectRowKeys, inspectSelection\]\)/,
       'drawer data effect depends on both the request id and the org',
     )
-    const effect = page.slice(page.indexOf('setInspectRecord(null)'), page.indexOf('}, [inspectId, org, inspectRowKeys])'))
-    assert.ok(effect.includes('setInspectDetail(null)'), 'detail state is cleared on scope change')
-    assert.ok(effect.includes('setInspectorLoading(true)'), 'loading state is reset on scope change')
+    const effect = page.slice(page.indexOf('if (!inspectId) { setDetailResult(null)'), page.indexOf('}, [inspectId, org, inspectRowKeys, inspectSelection])'))
+    assert.ok(effect.includes('setDetailResult(null)'), 'detail state is cleared on scope change')
+    assert.match(page, /selectedDrawerDetail\(inspectSelection, detailResult\)/, 'render gates detail and loading on selection')
   })
 
   it('an unauthorized or unknown request id opened by URL is refused honestly', () => {
@@ -91,6 +90,11 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
       /getRequestDetail\(org, inspectId, undefined, rowKeys\)/,
       'the detail is fetched within the current org scope only, forwarding the URL selector values when present',
     )
+    assert.match(page, /failure === 'not-found'/, 'only classified 404s use the missing-row notice')
+    assert.match(page, /failure === 'failed'/, 'invalid selectors and other read failures use a distinct notice')
+    assert.match(page, /detailFailure\(error\)/, 'the raw transport error is classified before rendering')
+    assert.match(page, /drawerSupplement={<CorrelationDecisions key=\{inspectSelection\}/,
+      'the independent scoped decision preview stays mounted when request detail fails')
   })
 
   it('a malformed row selector is forwarded, never collapsed or silently retried', () => {
@@ -106,7 +110,7 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
     )
     assert.match(
       page,
-      /\[inspectId, org, inspectRowKeys\]/,
+      /\[inspectId, org, inspectRowKeys, inspectSelection\]/,
       'the detail effect identity is the full selector snapshot, so every selector mutation re-runs it',
     )
     assert.match(
@@ -125,5 +129,30 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
       'the lineage link embeds the actual request id',
     )
     assert.match(page, /decisionsLink/, 'the policy-decisions link is built from real ids')
+  })
+
+  it('lineage cannot replace request-log model, region, or timestamp', () => {
+    assert.match(page, /model: storedString\(detail\?\.model_used\)/)
+    assert.match(page, /regionClaim: storedString\(detail\?\.home_region\)/)
+    assert.match(page, /timing: storedString\(detail\?\.created_at\)/)
+  })
+
+  it('detail and raw-body disclosure are bound to the complete selection', () => {
+    assert.match(page, /JSON\.stringify\(\[org, inspectId, inspectRowKeys\]\)/)
+    assert.match(page, /selectedDrawerDetail\(inspectSelection, detailResult\)/)
+    assert.match(page, /detail\?\.request_id !== id \|\| detail\.org_id !== org/)
+    assert.match(page, /exchangeFields\(t, visibleInspectDetail/)
+    assert.match(page, /raw: privacy \? undefined : detail \?\? undefined/)
+    assert.doesNotMatch(page, /getLineage\(|listPolicyDecisions\(/)
+  })
+
+  it('the model-change indicator compares the requested model with captured upstream request', () => {
+    assert.match(page, /modelChanged\(d\.model_requested, d\.upstream_request\)/)
+    assert.doesNotMatch(page, /extractJSONModel\(d\.response\)/)
+  })
+
+  it('privacy mode masks recorded journey errors', () => {
+    assert.match(page, /privacy \? '•••' : j\.response\.error\.value/)
+    assert.match(page, /inspectorTimeline\(t, inspectorLoading, visibleInspectDetail, privacy, inspectorFailure\)/)
   })
 })

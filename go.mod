@@ -1,10 +1,10 @@
 module github.com/reireirei/yabanin
 
-go 1.27.4
+go 1.27.5
 
-// GO-2026-6809 (crypto/x509 distrust via loggerd S3 export) and
-// GO-2026-6859 / CVE-2026-97054 (net/http) are fixed in 1.27.4;
-// GOTOOLCHAIN=auto fetches this patch release.
+// GO-2026-7037, 7038, 7039, 7049, 7051 and 7052 (net/http, httputil,
+// mime/multipart, encoding/json) are fixed in 1.27.5; GOTOOLCHAIN=auto
+// fetches this patch release. GO-2026-7051/7052 also need x/net >= 0.64.0.
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.47.8
@@ -25,6 +25,7 @@ require (
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/mark3labs/mcp-go v1.5.0
 	github.com/mattn/go-sqlite3 v1.14.53
+	github.com/moby/moby/api v1.56.1
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
@@ -48,8 +49,8 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.1
 	go.starlark.net v0.0.0-20261021141710-4f4267fb140d
 	go.uber.org/automaxprocs v1.6.0
-	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
@@ -109,7 +110,6 @@ require (
 	github.com/mdelapenya/tlscert v0.2.0 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/go-archive v0.3.3 // indirect
-	github.com/moby/moby/api v1.56.1 // indirect
 	github.com/moby/moby/client v0.6.2 // indirect
 	github.com/moby/patternmatcher v0.6.1 // indirect
 	github.com/moby/sys/sequential v0.7.0 // indirect

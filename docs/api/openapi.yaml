@@ -253,7 +253,7 @@ components:
         error_file_id: {type: string}
         created_at: {type: integer, description: Unix seconds}
         expires_at: {type: integer, description: Unix seconds retention horizon}
-        completed_at: {type: integer, description: Unix seconds, terminal state only}
+        completed_at: {type: integer, description: "Unix seconds, terminal state only"}
         metadata: {type: object, additionalProperties: true}
 
     BatchListObject:
@@ -452,7 +452,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "403": {description: Model not allowed for this key, or team has no budget configured, $ref: "#/components/schemas/Error"}
+        "403": {description: "Model not allowed for this key, or team has no budget configured", $ref: "#/components/schemas/Error"}
         "429":
           description: "Team budget hard limit reached"
           content:

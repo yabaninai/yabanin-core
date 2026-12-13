@@ -95,6 +95,10 @@ func (h *AdminHandlers) auditLogActionDiff(r *http.Request, action, resource, de
 // recordAudit is the single journal write path: it stamps the entry (full
 // sanitized snapshots, reason, timestamp) and persists it (AF-10).
 func (h *AdminHandlers) recordAudit(ctx context.Context, r *http.Request, action, resource, details string, before, after json.RawMessage) {
+	h.recordAuditWithReason(ctx, r, action, resource, details, before, after, auditReason(r))
+}
+
+func (h *AdminHandlers) recordAuditWithReason(ctx context.Context, r *http.Request, action, resource, details string, before, after json.RawMessage, reason string) {
 	entry := AuditLogEntry{
 		ID:        generateID(),
 		Action:    action,
@@ -106,7 +110,7 @@ func (h *AdminHandlers) recordAudit(ctx context.Context, r *http.Request, action
 		Timestamp: time.Now().UTC(),
 		Before:    before,
 		After:     after,
-		Reason:    auditReason(r),
+		Reason:    reason,
 	}
 	h.persistAudit(ctx, entry)
 }

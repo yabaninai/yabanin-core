@@ -14,7 +14,7 @@ import (
 // Vertical is the interface every compliance vertical pack must implement.
 // It embeds policy.Pack for residency evaluation plus two extension points:
 //   - Transform: pre-upstream request mutation (e.g., PHI redaction, carbon-aware model swap).
-//   - Reporter: post-upstream compliance export (e.g., BRSR report generation, lineage attestation).
+//   - Reporter: post-upstream export (e.g., lineage attestation, carbon estimates).
 type Vertical interface {
 	policy.Pack
 
@@ -23,7 +23,7 @@ type Vertical interface {
 	// The returned context may carry transformed fields for downstream handlers.
 	Transform(ctx context.Context, in Request) (context.Context, Response, error)
 
-	// Report produces a compliance-ready export for the given time window.
+	// Report produces the vertical's export for the given time window.
 	// mode == "saas" or "onprem"; callers should use this to choose SSRF guard policy.
 	Report(ctx context.Context, orgID string, from, until string, mode string) ([]byte, error)
 }

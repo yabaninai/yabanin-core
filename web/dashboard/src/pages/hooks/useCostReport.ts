@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { fetchJSON, type PricingMetadata } from '../../api/client'
 import { deriveScreenState, useScopedQuery, type ScreenState } from '../../hooks/useScopedQuery'
+import { costReportForScope } from '../../lib/costReportScope'
 
 // The Cost screen read (org scope + window → GET /api/analytics/{org}/cost).
 // Both scope fields are real — the endpoint accepts org_id + provider
@@ -33,17 +34,26 @@ export function useCostReport(orgId: string, provider: string, days: number): {
       `/analytics/${encodeURIComponent(orgId)}/cost?days=${days}${provider ? `&provider=${encodeURIComponent(provider)}` : ''}`,
       { signal },
     ), [orgId, days, provider])
+  const key = `${orgId}|${days}|${provider}`
   const q = useScopedQuery<CostReport>({
-    key: `${orgId}|${days}|${provider}`,
+    key,
     org: orgId,
     enabled: !!orgId,
     fetcher,
   })
-  const state = deriveScreenState({
+  const visible = costReportForScope({
+    key,
+    appliedKey: q.appliedKey,
+    errorKey: q.errorKey,
+    report: q.data,
     error: q.error,
-    loading: q.loading,
-    hasResult: q.data != null,
-    resultHasContent: (q.data?.request_count ?? 0) > 0,
+    enabled: !!orgId,
   })
-  return { report: q.data, loading: q.loading, error: q.error, state, load: q.load }
+  const state = deriveScreenState({
+    error: visible.error,
+    loading: !!orgId && q.loading,
+    hasResult: visible.report != null,
+    resultHasContent: (visible.report?.request_count ?? 0) > 0,
+  })
+  return { report: visible.report, loading: !!orgId && q.loading, error: visible.error, state, load: q.load }
 }

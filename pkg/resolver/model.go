@@ -17,10 +17,13 @@ import (
 
 // ModelInfo holds a resolved model entry from models_registry.
 type ModelInfo struct {
-	ModelName   string
-	DisplayName string
-	Tier        string
-	UpstreamURL string
+	// VerifiedRevision binds an organization chat route to its probed credential.
+	VerifiedRevision int
+	VerifiedOrgID    string
+	ModelName        string
+	DisplayName      string
+	Tier             string
+	UpstreamURL      string
 	// UpstreamAPIKey is the decrypted plaintext key for the upstream provider.
 	// Empty when no per-model key is configured — caller falls back to a
 	// global default.
@@ -648,7 +651,7 @@ const orgModelSelect = `
 	       COALESCE(provider, ''), COALESCE(upstream_timeout_ms, 0),
 	       COALESCE(region, 'GLOBAL')
 	FROM org_custom_models
-	WHERE org_id = $1::uuid AND model_name = $2 AND enabled = true`
+	WHERE org_id = $1::uuid AND model_name = $2 AND enabled = true AND chat_verified_at IS NULL`
 
 // lookupOrgModel reads one enabled org model inside a transaction that pins
 // the org-isolation GUC, then applies the W-PROV fail-closed key policy to

@@ -241,14 +241,20 @@ func TestDimensionalComponents_TenantScopeDenial_Integration(t *testing.T) {
 	store := New(pool, slog.New(slog.DiscardHandler), nil)
 	ctx := context.Background()
 	orgA, orgB := dimensionalTestOrgs(t, ctx, pool)
-	// The shared tenant literal is the fixture's own embedded tenant_id
-	// (tenant is component data; the org is the server-selected scope):
-	// the same tenant id now exists under two orgs.
-	tenant := "tenant-frozen"
+	// Scope-less fixture counts must not include other rows sharing the
+	// frozen tenant label in separate organizations.
+	tenant := "tenant-frozen-" + orgA
+	var preexisting int64
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM dimensional_components WHERE tenant_id = $1`, tenant).Scan(&preexisting))
+	require.Zero(t, preexisting, "the organization-derived tenant fixture must be unique")
 
 	// org A gets the full frozen fixture through the store (the corrected
 	// fixture component resolves against the seeded predecessor).
 	comps := dimensionalFrozenComponents(t)
+	for i := range comps {
+		comps[i].TenantID = tenant
+	}
 	dimensionalSeedPredecessor(t, ctx, pool, orgA, tenant)
 	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, comps))
 

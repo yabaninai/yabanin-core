@@ -1,9 +1,7 @@
-// YQL (Yabanin Query Language) — the client mirror of pkg/adminstore/yql.go.
-// The server is the authority; this module exists purely for UX: instant
-// validation (no round-trip), removable chips, an add-filter builder and a
-// canonical serializer whose output the server re-parses identically.
+// YQL client-side parsing supports filter UX; pkg/adminstore/yql.go is authoritative.
+// Client validation is not a guarantee that the server accepts every expression.
 //
-// Grammar (kept in lockstep with the Go parser — divergence is a bug):
+// Supported grammar:
 //
 //   query   := orExpr ["order" "by" field [("asc"|"desc")]]
 //   orExpr  := andExpr ("or" andExpr)*
@@ -66,7 +64,7 @@ function labelField(raw: string): YqlFieldMeta | null {
   const lower = raw.toLowerCase()
   if (!lower.startsWith('label.')) return null
   const key = lower.slice('label.'.length)
-  if (!LABEL_KEY.test(key)) return null
+  if (key.length > 63 || !LABEL_KEY.test(key)) return null
   return { name: `label.${key}`, kind: 'text', nullable: true, orderable: false, aliases: [] }
 }
 
@@ -398,8 +396,16 @@ class Parser {
 // Serializer (canonical form — the string sent to the server)
 
 export function quoteYqlValue(raw: string): string {
-  if (raw !== '' && WORD_RE.test(raw)) return raw
-  return `"${raw.replace(/"/g, "'")}"`
+  if (raw !== '' && WORD_RE.test(raw) && !KEYWORDS.has(raw.toLowerCase())) return raw
+  // YQL has no escape syntax; using the other delimiter preserves a quote.
+  return raw.includes('"') && !raw.includes("'") ? `'${raw}'` : `"${raw}"`
+}
+
+/** Build a literal clause only when it round-trips and fits the server byte limit. */
+export function literalYqlClause(field: string, value: string): string | null {
+  const parsed = parseYQL(`${field} = ${quoteYqlValue(value)}`)
+  if (!parsed.ok || parsed.root?.kind !== 'clause' || parsed.root.values[0] !== value) return null
+  return new TextEncoder().encode(parsed.canonical).length <= YQL_MAX_LEN ? parsed.canonical : null
 }
 
 function clauseToString(cl: YqlClause): string {

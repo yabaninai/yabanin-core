@@ -1,11 +1,12 @@
 # Go multi-stage Dockerfile for yabanin services
 
 # The tag component documents the toolchain; the digest is the actual pin.
-# 1.27.4 carries stdlib fixes for GO-2026-6809 (crypto/x509 distrust,
-# CVE-2026-111943) and GO-2026-6859 (net/http, CVE-2026-97054), both
-# reachable via gateway/loggerd; go.mod declares go 1.27.4.
-ARG GO_VERSION=1.27.4
-FROM golang:${GO_VERSION}-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+# 1.27.5 carries the stdlib fixes for GO-2026-7037, 7038, 7039, 7049, 7051
+# and 7052 (net/http, httputil, mime/multipart, encoding/json); go.mod
+# declares go 1.27.5. alpine3.24 keeps the builder on the runtime's Alpine
+# line and apk pins; the plain -alpine tag moved to Alpine 3.25.
+ARG GO_VERSION=1.27.5
+FROM golang:${GO_VERSION}-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 
 # Release rebuilds override this with a frozen mirror containing the original
 # signed indices and every resolved APK, retained with a checksum manifest.
@@ -57,8 +58,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOFLAGS= GOWORK=off go build \
 # epoch). busybox touch -d @N parses the seconds-since-epoch form exactly.
 ARG SOURCE_DATE_EPOCH
 RUN case "${SOURCE_DATE_EPOCH:-}" in \
-        ''|*[!0-9]*) \
-            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
+        ''|*[!0-9]*|0[0-9]*) \
+            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp with no leading zero (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
             exit 1 ;; \
         esac
 # The payload ships as a tar installed by the final stage: a plain `COPY`
@@ -89,10 +90,12 @@ ARG APK_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 # fail the build instead of silently leaving wall-clock bytes in the OCI
 # layers. Always build with `--build-arg SOURCE_DATE_EPOCH=<integer>` (commit
 # time per plans/internal-delivery-program-2026-10-31/REPRODUCIBLE-BUILDS.md §2).
+# A leading zero is rejected too: the shell arithmetic below reads it as
+# octal, so the derived day would not be the one the decimal value names.
 ARG SOURCE_DATE_EPOCH
 RUN case "${SOURCE_DATE_EPOCH:-}" in \
-        ''|*[!0-9]*) \
-            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
+        ''|*[!0-9]*|0[0-9]*) \
+            echo "FAIL: SOURCE_DATE_EPOCH must be an integer unix timestamp with no leading zero (got: '${SOURCE_DATE_EPOCH:-}')" >&2; \
             exit 1 ;; \
         esac
 
@@ -135,8 +138,20 @@ RUN apk add --no-cache --logfile=no \
         -o -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o \
         -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
+# adduser records the wall-clock build day in the yabanin row of /etc/shadow,
+# so a rebuild on another day diverges. Derive that day from SOURCE_DATE_EPOCH;
+# only field 3 of that row changes (the locked `!` password stays). The
+# rewrite goes through cat in place to keep the file's Alpine mode and group.
+# Creating and removing the scratch file bumps /tmp to the wall clock, so the
+# mtime pass re-pins /tmp along with /etc and /home.
 RUN addgroup -S yabanin && adduser -S yabanin -G yabanin \
-    && find /etc /home \( -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o \
+    && awk -F: -v day="$((SOURCE_DATE_EPOCH / 86400))" \
+        'BEGIN { OFS = ":" } $1 == "yabanin" { $3 = day } { print }' \
+        /etc/shadow > /tmp/shadow.normalized \
+    && grep -q '^yabanin:!' /tmp/shadow.normalized \
+    && cat /tmp/shadow.normalized > /etc/shadow \
+    && rm /tmp/shadow.normalized \
+    && find /etc /home /tmp \( -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o \
         -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 WORKDIR /app

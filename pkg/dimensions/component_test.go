@@ -570,3 +570,177 @@ func TestSumExact_OverflowPropagates(t *testing.T) {
 		t.Errorf("overflow err = %v, want ErrOverflow", err)
 	}
 }
+
+func TestValidateIdentifier_AcceptsExactValues(t *testing.T) {
+	for _, s := range []string{"energy.grid", "Wh", "grid energy", "a\u00a0b", strings.Repeat("m", maxIDBytes)} {
+		if err := ValidateIdentifier("meter", s); err != nil {
+			t.Errorf("ValidateIdentifier(meter, %q) = %v, want nil: whitespace is only refused at the edges", s, err)
+		}
+	}
+}
+
+func TestValidateIdentifier_KeepsTheBaseRule(t *testing.T) {
+	for _, tc := range []struct{ name, value, want string }{
+		{"empty", "", "meter is required"},
+		{"too long", strings.Repeat("m", maxIDBytes+1), "meter exceeds 128 bytes"},
+		{"invalid UTF-8", "\xff", "meter is not valid UTF-8"},
+		{"control byte", "grid\tmeter", "meter must not contain control bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateIdentifier("meter", tc.value)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("ValidateIdentifier(meter, %q) = %v, want %q", tc.value, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateIdentifier_RefusesEdgeWhitespace(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"leading space", " Wh"},
+		{"trailing space", "Wh "},
+		{"whitespace only", "   "},
+		{"single space", " "},
+		{"leading no-break space", "\u00a0Wh"},
+		{"trailing no-break space", "Wh\u00a0"},
+		{"leading next line", "\u0085Wh"},
+		{"ideographic space only", "\u3000"},
+		{"max length ending in a space", strings.Repeat("m", maxIDBytes-1) + " "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateIdentifier("unit", tc.value)
+			if err == nil || !strings.Contains(err.Error(), "unit must not begin or end with whitespace") {
+				t.Errorf("ValidateIdentifier(unit, %q) = %v, want the edge-whitespace refusal", tc.value, err)
+			}
+		})
+	}
+}
+
+// TestComponent_CSVExternalIDIsStoredIdentityNotDeliveryMember: the ID is
+// validated by the identifier rule the CSV import files a row under, and it
+// is no member of the component's JSON form, so a delivery cannot assign it.
+func TestComponent_CSVExternalIDIsStoredIdentityNotDeliveryMember(t *testing.T) {
+	assertNoProblem(t, usdFixture(), func(c *Component) { c.CSVExternalID = "delivery-41" }, "csv_external_id")
+	assertProblem(t, usdFixture(), func(c *Component) { c.CSVExternalID = " delivery-41" },
+		`csv_external_id must not begin or end with whitespace, got " delivery-41"`)
+	assertProblem(t, usdFixture(), func(c *Component) { c.CSVExternalID = strings.Repeat("d", maxIDBytes+1) },
+		"csv_external_id exceeds 128 bytes")
+
+	wire, err := json.Marshal(func() Component { c := usdFixture(); c.CSVExternalID = "delivery-41"; return c }())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(wire), "csv_external_id") || strings.Contains(string(wire), "delivery-41") {
+		t.Errorf("the component's JSON form must not carry the stored CSV identity: %s", wire)
+	}
+}
+
+func TestJSONRepresentableInstant_MatchesWhatEncodingJSONWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		instant string
+		want    bool
+	}{
+		{"the first instant of year 0000", "0000-01-01T00:00:00Z", true},
+		{"the last instant of year 9999", "9999-12-31T23:59:59.999999999Z", true},
+		{"the last instant of year 0000 behind an offset", "0000-01-01T01:00:00+01:00", true},
+		{"the second before year 0000", "0000-01-01T00:59:59+01:00", false},
+		{"the second after year 9999", "9999-12-31T19:00:00-05:00", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at, err := time.Parse(time.RFC3339Nano, tc.instant)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.instant, err)
+			}
+			if got := JSONRepresentableInstant(at); got != tc.want {
+				t.Errorf("JSONRepresentableInstant(%s) = %v, want %v", tc.instant, got, tc.want)
+			}
+			// encoding/json is the oracle: the rule must agree with it.
+			if _, err := json.Marshal(at.UTC()); (err == nil) != tc.want {
+				t.Errorf("json.Marshal(UTC(%s)) error = %v, want encodable = %v", tc.instant, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateJSONInstants_NamesEachFieldOutsideTheJSONYears(t *testing.T) {
+	before, err := time.Parse(time.RFC3339Nano, "0000-01-01T00:59:59+01:00")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	inside, err := time.Parse(time.RFC3339Nano, "2026-11-24T10:15:30Z")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		c    Component
+		want string
+	}{
+		{"event_time", Component{EventTime: before, EffectiveTime: inside}, "event_time must fall in the years 0000 to 9999 of the UTC calendar"},
+		{"effective_time", Component{EventTime: inside, EffectiveTime: before}, "effective_time must fall in the years 0000 to 9999 of the UTC calendar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.c.ValidateJSONInstants()
+			var invalid *ValidationError
+			if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0] != tc.want {
+				t.Errorf("ValidateJSONInstants() = %v, want one problem %q", err, tc.want)
+			}
+		})
+	}
+	if err := (Component{EventTime: inside, EffectiveTime: inside}).ValidateJSONInstants(); err != nil {
+		t.Errorf("instants inside the JSON years must pass, got %v", err)
+	}
+}
+
+func TestValidate_KeepsTheWiderStorageDomain(t *testing.T) {
+	// The JSON read-back rule is deliberately not part of the component
+	// contract: a caller of the plain store may persist an instant that a
+	// JSON reader cannot send back.
+	outside, err := time.Parse(time.RFC3339Nano, "9999-12-31T19:00:00-05:00")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	quantity, err := ParseDecimal("1")
+	if err != nil {
+		t.Fatalf("parse decimal: %v", err)
+	}
+	c := Component{
+		ComponentID: "comp-energy", EventID: "evt-1", RequestID: "req-1", TenantID: "tenant-a",
+		Meter: "energy.grid", Unit: "Wh", Quantity: &quantity,
+		SourceKind: "telemetry", SourceRef: "node-meter", Method: "meter-read", FactorVersion: "ef-v1",
+		EventTime: outside, EffectiveTime: outside,
+		Boundary: BoundaryMeasurement, Precision: PrecisionExact, Lifecycle: LifecycleProvisional,
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil: the storage contract is wider than the JSON rule", err)
+	}
+	if err := c.ValidateJSONInstants(); err == nil {
+		t.Error("ValidateJSONInstants() = nil, want the read-back refusal")
+	}
+}
+
+func TestValidateWireInstant_LosslessProfileOnly(t *testing.T) {
+	for _, accepted := range []string{
+		"2026-11-24T10:15:30Z", "2026-11-24T10:15:30.5Z", "2026-11-24T10:15:30.123456789Z",
+		"2026-11-24T11:15:30.123456789+01:00", "2026-11-23T10:00:00+14:00", "2026-11-25T12:00:00-12:00",
+		"0000-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999Z",
+	} {
+		if err := ValidateWireInstant("event_time", accepted); err != nil {
+			t.Errorf("ValidateWireInstant(%q) = %v, want nil", accepted, err)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, accepted); err != nil {
+			t.Errorf("%q must stay parseable: %v", accepted, err)
+		}
+	}
+	for _, refused := range []string{
+		"2026-11-24T10:15:30.1234567891Z", "2026-11-24T10:15:30,5Z", "2026-11-24t10:15:30Z",
+		"2026-11-24T10:15:30+24:00", "2026-11-24T10:15:30+23:60", "2026-11-24T10:15:30-24:00",
+		"2026-11-24T10:15:30+01:60", "2026-11-24T1:00:00Z", "2026-11-24 10:15:30Z", "2026-11-24T10:15:30",
+	} {
+		err := ValidateWireInstant("event_time", refused)
+		if err == nil || !strings.Contains(err.Error(), "event_time must be an RFC3339 timestamp") {
+			t.Errorf("ValidateWireInstant(%q) = %v, want the profile refusal", refused, err)
+		}
+	}
+}

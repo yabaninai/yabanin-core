@@ -266,6 +266,8 @@ export function useAction(descriptor: ActionDescriptor) {
   const [reason, setReason] = useState('')
   const [toast, setToast] = useState<ToastState | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
 
   useEffect(
     () => () => {
@@ -314,7 +316,9 @@ export function useAction(descriptor: ActionDescriptor) {
     [clearToast, descriptor],
   )
 
-  const cancel = useCallback(() => setPending(null), [])
+  const cancel = useCallback(() => {
+    if (!busyRef.current) setPending(null)
+  }, [])
 
   const confirm = useCallback(async () => {
     if (!pending || busy) return

@@ -38,6 +38,7 @@ type unit struct {
 	End       int      `json:"end"`
 	Hash      string   `json:"hash"`
 	Kind      string   `json:"kind,omitempty"`
+	EmptyBody bool     `json:"empty_body,omitempty"`
 	Symbols   []string `json:"symbols,omitempty"`
 	Flags     []string `json:"flags,omitempty"`
 	Refs      []string `json:"refs,omitempty"`
@@ -210,6 +211,7 @@ func declaration(fs *token.FileSet, decl ast.Decl, table map[string]bool, res *r
 		item.Name = fn.Name.Name
 		item.Recv = canonicalRecv(res.perDecl[decl], receiverName(fn.Recv))
 		item.Kind = "func"
+		item.EmptyBody = fn.Body != nil && len(fn.Body.List) == 0
 		item.Symbols = []string{fn.Name.Name}
 		item.Flags, item.Lits = dispatchShape(fn)
 		copy := *fn
@@ -263,6 +265,9 @@ var dynamicSelectors = map[string]bool{
 // argument strings stay bindable; any other argument shape is unresolved and
 // makes the whole package conservative on name removal.
 func dispatchShape(fn *ast.FuncDecl) ([]string, []string) {
+	if fn.Body == nil {
+		return nil, nil
+	}
 	names, flags := map[string]bool{}, map[string]bool{}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {

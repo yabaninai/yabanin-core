@@ -1,13 +1,65 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 )
+
+// maxCostAnalyticsDays bounds the cost report window: a year plus the leap
+// day; anything wider is a bulk export, not a dashboard read.
+const maxCostAnalyticsDays = 366
+
+// defaultCostAnalyticsDays is the cost report window when `days` is absent
+// or is not a positive integer.
+const defaultCostAnalyticsDays = 7
+
+var errCostDaysTooLarge = fmt.Errorf("days must not exceed %d", maxCostAnalyticsDays)
+
+// costReportWindow resolves the `days` query value to a trailing window
+// ending now. The end is UTC so every surface that reads the per-org cost
+// report picks the same calendar-day start (local time shifts it across a
+// DST transition). A value that is not a decimal integer keeps the default;
+// a decimal integer above 366 is refused.
+func costReportWindow(daysRaw string) (time.Time, time.Time, error) {
+	days, err := strconv.Atoi(daysRaw)
+	switch {
+	case !isDecimalInteger(daysRaw):
+		days = defaultCostAnalyticsDays
+	case errors.Is(err, strconv.ErrRange) && days > 0:
+		// Atoi clamps an out-of-range value to its sign: a positive decimal
+		// too large for int is still an oversized request, not the default.
+		return time.Time{}, time.Time{}, errCostDaysTooLarge
+	case err != nil, days <= 0:
+		days = defaultCostAnalyticsDays
+	case days > maxCostAnalyticsDays:
+		return time.Time{}, time.Time{}, errCostDaysTooLarge
+	}
+	to := time.Now().UTC()
+	return to.AddDate(0, 0, -days), to, nil
+}
+
+// isDecimalInteger reports whether raw is an optionally signed decimal
+// integer: only such a value can name an oversized window, and Atoi reports
+// an overflowing digit run as a range error before it reaches a trailing
+// nondigit.
+func isDecimalInteger(raw string) bool {
+	digits := strings.TrimPrefix(strings.TrimPrefix(raw, "+"), "-")
+	if digits == "" {
+		return false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 // CostAnalyticsHandler returns per-org cost breakdown.
 func (h *AdminHandlers) CostAnalyticsHandler() http.HandlerFunc {
@@ -22,13 +74,11 @@ func (h *AdminHandlers) CostAnalyticsHandler() http.HandlerFunc {
 			return
 		}
 
-		days := 7 // default last 7 days
-		if d, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && d > 0 {
-			days = d
+		from, to, err := costReportWindow(r.URL.Query().Get("days"))
+		if err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
+			return
 		}
-
-		to := time.Now()
-		from := to.AddDate(0, 0, -days)
 
 		report, err := h.store.GetCostAnalytics(r.Context(), orgID, from, to, r.URL.Query().Get("provider"))
 		if err != nil {

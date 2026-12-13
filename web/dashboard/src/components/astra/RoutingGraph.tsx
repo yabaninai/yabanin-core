@@ -28,8 +28,11 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RoutingMap } from '../../api/routing'
-import { currentHashQuery, relatedListHref } from '../../lib/inspectUrl'
+import { currentHashQuery } from '../../lib/inspectUrl'
+import { useGlobalScope } from '../../hooks/useGlobalScope'
+import { requestsHref } from '../../pages/routingMapModel'
 import { edgeEndpoints, isBackEdge, nearestNode, type NavDir, type NodeBox } from '../../lib/routingGraph'
+import { warningDetail, warningLabel } from '../../lib/routingWarnings'
 import {
   buildTopology, focusTopology, layoutTopology, selectionPath, mountTopology,
   type TopoEdge, type TopoNode, type TopoNodeKind, type TopoBand, type TopologyView, type SelectionPath,
@@ -69,16 +72,6 @@ const NODE_KIND_KEY: Record<TopoNodeKind, string> = {
   provider: 'routingMap.colProvider',
   group: 'tasks.colGroup',
 }
-/** Stable warning code → localized label; unknown codes stay raw. */
-const WARN_KEY: Record<string, string> = {
-  chain_cycle: 'routingMap.warnCycle',
-  chain_target_missing: 'routingMap.warnTargetMissing',
-  alias_target_missing: 'routingMap.warnTargetMissing',
-  rule_target_missing: 'routingMap.warnTargetMissing',
-  chain_target_disabled: 'routingMap.warnTargetDisabled',
-  alias_target_disabled: 'routingMap.warnTargetDisabled',
-  rule_target_disabled: 'routingMap.warnTargetDisabled',
-}
 const NODE_GLYPH: Record<TopoNodeKind, string> = { model: 'M', alias: 'A', rule: 'R', missing: '?', provider: 'P', group: '+' }
 const BAND_KEY: Record<TopoBand, string> = {
   alias: 'routingMap.laneAliases',
@@ -91,7 +84,6 @@ const NAV: Record<string, NavDir> = { ArrowLeft: 'left', ArrowRight: 'right', Ar
 const STATUS_KINDS = new Set<TopoNodeKind>(['model', 'rule'])
 
 const safeId = (id: string) => id.replace(/[^A-Za-z0-9._-]+/g, '-')
-const warnLabel = (code: string, t: T) => (WARN_KEY[code] !== undefined ? t(WARN_KEY[code]) : code)
 const kindLabel = (kind: TopoNodeKind, t: T) => t(NODE_KIND_KEY[kind])
 const fitLabel = (label: string) => (label.length > 24 ? `${label.slice(0, 23)}…` : label)
 
@@ -159,7 +151,7 @@ function nodeAria(node: TopoNode, t: T): string {
     node.provider ?? '',
     nodeStatus(node, t),
     node.warningCodes.length > 0
-      ? `${t('routingMap.colWarnings')}: ${node.warningCodes.map(c => warnLabel(c, t)).join(', ')}`
+      ? `${t('routingMap.colWarnings')}: ${node.warningCodes.map(c => warningLabel(c, t)).join(', ')}`
       : '',
   ]
     .filter(part => part !== '')
@@ -606,8 +598,8 @@ function NodeWarnings({ map, node }: { map: RoutingMap; node: TopoNode }) {
       <ul className="flex flex-col gap-1">
         {rows.map((w, i) => (
           <li key={`${w.code}:${i}`} className="text-sm">
-            <span style={{ color: 'var(--astra-warning)' }}>▲ {warnLabel(w.code, t)}{w.target ? `: ${w.target}` : ''}</span>
-            <span className="block text-xs text-[color:var(--astra-text-muted)]">{w.message}</span>
+            <span style={{ color: 'var(--astra-warning)' }}>▲ {warningLabel(w.code, t)}{w.target ? `: ${w.target}` : ''}</span>
+            <span className="block text-xs text-[color:var(--astra-text-muted)]">{warningDetail(w, t)}</span>
           </li>
         ))}
       </ul>
@@ -629,7 +621,7 @@ function FlowRow({ edge, node, byId, labelOf }: {
   const out = flowOut(edge, node.id)
   const other = byId.get(out ? edge.to : edge.from)
   const warns = edge.warningCodes.length > 0
-    ? ` — ▲ ${edge.warningCodes.map(c => warnLabel(c, t)).join(', ')}`
+    ? ` — ▲ ${edge.warningCodes.map(c => warningLabel(c, t)).join(', ')}`
     : ''
   return (
     <li className="text-sm">
@@ -673,13 +665,15 @@ function GroupCounts({ group, t }: { group: GroupSummary; t: T }) {
 }
 
 /** The requests-explorer deep link for a real entry (a group has no single model to list). */
-function OpenRequestsLink({ node, t }: { node: TopoNode; t: T }) {
+function OpenRequestsLink({ node, org, t }: { node: TopoNode; org: string; t: T }) {
+  const scope = useGlobalScope()
+  const model = node.model?.model_name ?? node.alias?.target_model ?? node.rule?.target_model ?? node.label
+  const href = requestsHref({ model }, org, scope, currentHashQuery().get('locale'))
+  if (!href) return null
   return (
     <p className="mt-3">
       <a className="underline decoration-dotted underline-offset-2" data-testid={`routing-graph-requests-${safeId(node.id)}`}
-        href={relatedListHref('requests-explorer', currentHashQuery(), {
-          model: node.model?.model_name ?? node.alias?.target_model ?? node.rule?.target_model ?? node.label,
-        })}>
+        href={href}>
         {t('routingMap.openRequests')}
       </a>
     </p>
@@ -725,7 +719,7 @@ function NodeInspector({ map, view, node, labelOf, onClear }: {
 
       <Flows node={node} view={view} labelOf={labelOf} />
 
-      {node.kind !== 'group' && <OpenRequestsLink node={node} t={t} />}
+      {node.kind !== 'group' && node.kind !== 'provider' && <OpenRequestsLink node={node} org={map.org_id} t={t} />}
     </aside>
   )
 }

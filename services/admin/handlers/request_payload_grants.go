@@ -27,6 +27,8 @@ type requestPayloadGrantStore interface {
 // It is available only on the root-only route.
 func (h *AdminHandlers) apiRootRequestPayloadGrant() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The answer carries a bearer token: no cache may ever store it.
+		w.Header().Set("Cache-Control", "no-store")
 		if !h.requireStore(w, r) {
 			return
 		}
@@ -121,6 +123,12 @@ func respondRequestPayloadGrantList(w http.ResponseWriter, r *http.Request, stor
 func respondRequestPayloadGrantRevoke(w http.ResponseWriter, r *http.Request, store requestPayloadGrantStore, token string) bool {
 	if token == "" {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "payload_grant is required"})
+		return false
+	}
+	// The same rule as the redemption routes (readGrantCarrier): a spelling
+	// no grant can carry is refused before the store is asked.
+	if !adminstore.ValidRequestPayloadGrantToken(token) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid payload_grant: the grant is not spelled as issued"})
 		return false
 	}
 	if err := store.RevokeRequestPayloadGrant(token, requestUserID(r)); err != nil {

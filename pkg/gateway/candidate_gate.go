@@ -68,6 +68,18 @@ type gateResult struct {
 // and residency remaps all re-enter the same access contract the requested
 // model passed at admission.
 func (gw *gateway) gateCandidate(ctx context.Context, id candidateIdentity, requestedModel string, info resolver.ModelInfo) gateResult {
+	if access := gw.gateAccess(ctx, id, requestedModel, info); access.Outcome != gateAllowed {
+		return access
+	}
+	if gw.verified != nil {
+		return gw.checkVerified(ctx, id, info)
+	}
+	if res, blocked := zaiCodingViolation(gw.cfg.ZAICodingEnabled, info); blocked {
+		return res
+	}
+	return gateResult{Outcome: gateAllowed}
+}
+func (gw *gateway) gateAccess(ctx context.Context, id candidateIdentity, requestedModel string, info resolver.ModelInfo) gateResult {
 	if gw.wl != nil {
 		candidate := info.ModelName
 		if candidate == "" {
@@ -92,9 +104,7 @@ func (gw *gateway) gateCandidate(ctx context.Context, id candidateIdentity, requ
 			}
 		}
 	}
-	if res, blocked := zaiCodingViolation(gw.cfg.ZAICodingEnabled, requestedModel, info); blocked {
-		return res
-	}
+
 	return gateResult{Outcome: gateAllowed}
 }
 

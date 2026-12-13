@@ -6,7 +6,7 @@ Commands run from the repository root unless a different directory is shown.
 
 ## Prerequisites
 
-- Go matching the root `go.mod` directive (currently **1.27.4**). Check with
+- Go matching the root `go.mod` directive (currently **1.27.5**). Check with
   `go version`; a generic Go 1.27 installation may be older than required.
 - Git and make for source builds; dependency downloads need network access.
 - Docker Engine/Desktop and Compose v2 for the quickstart and container-based
@@ -84,6 +84,20 @@ The `-short` flag skips tests that explicitly honor it; it is not a guarantee
 that every package avoids external services. Read a failing test's dependency
 requirements instead of treating an environmental failure as a pass. SDKs have
 separate modules and test commands; see the [SDK matrix](clients/sdk-versions.md).
+
+### Spend-alert mounted PostgreSQL acceptance fixture
+
+The real-router spend-alert acceptance test normally uses the shared
+`testdb.Postgres` disposable Docker stand. This is the portable standalone path;
+the default testcontainers setup is unchanged. Run the real PostgreSQL-backed
+acceptance case with Docker available:
+
+```bash
+go test -count=1 ./services/admin/handlers -run '^TestSpendAlertPatchMountedPostgresAcceptance$'
+```
+
+This focused command exercises the real handler and PostgreSQL-backed fixture;
+it does not establish that the broader suite or release checks passed.
 
 Gateway integration tests need a reachable Docker daemon and pull their
 PostgreSQL/Redis dependencies through testcontainers:

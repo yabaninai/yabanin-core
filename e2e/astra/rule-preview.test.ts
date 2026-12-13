@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const dashboard = resolve(fileURLToPath(new URL('../../web/dashboard/', import.meta.url)))
+const require = createRequire(join(dashboard, 'package.json'))
+const source = join(dashboard, 'src')
+const component = join(source, 'pages/rules/RuleFormDrawer.tsx')
+const harness = `
+import React, { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import ${JSON.stringify(join(source, 'i18n/index.ts'))}
+import { RuleFormDrawer } from ${JSON.stringify(component)}
+window.pending = []
+window.fetch = (url, options) => {
+  if (String(url).includes('/auth/csrf')) return Promise.resolve(new Response(JSON.stringify({csrf_token:'token'})))
+  window.pending.push({ body: JSON.parse(options.body), org: new Headers(options.headers).get('X-Yabanin-Org-Id') })
+  return new Promise((resolve, reject) => { window.pending[window.pending.length - 1].resolve = resolve; window.pending[window.pending.length - 1].reject = reject })
+}
+window.answer = (i, target) => window.pending[i].resolve(new Response(JSON.stringify({results:[{matched:true,effective_model:target,terms:[]}]}), {status:200}))
+window.fail = i => window.pending[i].reject(new Error('stale failure'))
+window.flush = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+function App() {
+  const [open, setOpen] = useState(true)
+  const [org, setOrg] = useState('org-a')
+  return <><button id="org" onClick={() => setOrg('org-b')}>org</button><button id="open" onClick={() => setOpen(true)}>open</button>
+    <RuleFormDrawer open={open} editing={null} orgId={org} models={[]} onClose={() => setOpen(false)} onSaved={() => {}} /> </>
+}
+createRoot(document.getElementById('root')).render(<App />)
+`
+
+test('rule preview ignores delayed verdicts and errors across edits and drawer scope', async () => {
+  const esbuild = require('esbuild')
+  const { chromium } = require('@playwright/test')
+  const alias = { react: dirname(require.resolve('react/package.json')), 'react-dom': dirname(require.resolve('react-dom/package.json')) }
+  const control = process.env.RULE_PREVIEW_COMPONENT
+  const plugins = control ? [{ name: 'control', setup(build: any) {
+    build.onLoad({ filter: /RuleFormDrawer\.tsx$/ }, () => ({ contents: readFileSync(control, 'utf8'), loader: 'tsx', resolveDir: dirname(component) }))
+  } }] : []
+  const bundle = await esbuild.build({ stdin: { contents: harness, resolveDir: dashboard, loader: 'tsx' }, nodePaths: (process.env.NODE_PATH || '').split(':').filter(Boolean), alias, plugins, bundle: true, write: false, format: 'iife', platform: 'browser' })
+  const server = createServer((req, res) => {
+    if (req.url === '/bundle.js') { res.setHeader('content-type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    res.end('<!doctype html><div id="root"></div><script src="/bundle.js"></script>')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
+  try {
+    browser = await chromium.launch()
+    const page = await browser.newPage()
+    await page.goto(`http://127.0.0.1:${address.port}`)
+    await page.locator('#rf-expr').fill('model_requested == foo')
+    await page.locator('#rf-target').fill('model-a')
+    const check = page.getByRole('button', { name: /^(Check|Checking…)$/ })
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 1)
+    assert.equal(await check.isDisabled(), true)
+    assert.equal(await page.evaluate(() => (window as any).pending[0].org), 'org-a')
+    await page.locator('#rf-target').fill('model-b')
+    await page.locator('#rf-target').fill('model-a')
+    await page.evaluate(async () => { (window as any).answer(0, 'obsolete-target'); await (window as any).flush() })
+    await check.waitFor({ state: 'visible' })
+    assert.equal(await page.getByText('Matches the sample — routes to obsolete-target').count(), 0)
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 2)
+    await page.evaluate(() => (window as any).answer(1, 'fresh-target'))
+    await page.getByText('Matches the sample — routes to fresh-target').waitFor()
+
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 3)
+    await page.getByRole('textbox', { name: 'model_requested', exact: true }).fill('changed')
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 4)
+    await page.evaluate(async () => { (window as any).answer(2, 'stale-during-pending'); await (window as any).flush() })
+    assert.equal(await page.getByText('Matches the sample — routes to stale-during-pending').count(), 0)
+    assert.equal(await check.isDisabled(), true)
+    await page.evaluate(() => (window as any).answer(3, 'overlap-fresh'))
+    await page.getByText('Matches the sample — routes to overlap-fresh').waitFor()
+
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 5)
+    await page.getByRole('textbox', { name: 'model_requested', exact: true }).fill('newer sample')
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 6)
+    await page.evaluate(() => (window as any).answer(5, 'verdict-before-stale-completion'))
+    await page.getByText('Matches the sample — routes to verdict-before-stale-completion').waitFor()
+    await page.evaluate(async () => { (window as any).answer(4, 'stale-after-fresh'); await (window as any).flush() })
+    assert.equal(await page.getByText('Matches the sample — routes to verdict-before-stale-completion').count(), 1)
+    assert.equal(await page.getByText('Matches the sample — routes to stale-after-fresh').count(), 0)
+
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 7)
+    await page.getByRole('textbox', { name: 'session_id', exact: true }).fill('different')
+    await page.evaluate(async () => { (window as any).fail(6); await (window as any).flush() })
+    assert.equal(await page.getByText('stale failure').count(), 0)
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 8)
+    await page.evaluate(() => document.getElementById('org')!.click())
+    await page.evaluate(async () => { (window as any).answer(7, 'wrong-org'); await (window as any).flush() })
+    assert.equal(await page.getByText('Matches the sample — routes to wrong-org').count(), 0)
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 9)
+    assert.equal(await page.evaluate(() => (window as any).pending[8].org), 'org-b')
+    await page.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.locator('#open').click()
+    await page.evaluate(async () => { (window as any).answer(8, 'old-drawer'); await (window as any).flush() })
+    assert.equal(await page.getByText('Matches the sample — routes to old-drawer').count(), 0)
+  } finally {
+    await browser?.close()
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
+  }
+})

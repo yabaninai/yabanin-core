@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,4 +51,49 @@ type sliceLister struct {
 
 func (s sliceLister) ListEnabledModels(context.Context) ([]modelEntry, error) {
 	return s.entries, nil
+}
+
+func TestListModels_CodingPlanUsesResolvedTarget(t *testing.T) {
+	entries := fixedLister{
+		{ID: "other", Provider: "openai"},
+		{ID: "glm-5.3", Provider: "zai-coding"},
+		{ID: "team", AliasOf: "glm-5.3", Provider: "zai-coding"},
+		{ID: "unknown", Provider: "zai-coding"},
+		{ID: "glm-4.7", AliasOf: "unknown", Provider: "zai-coding"},
+	}
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		access  modelAccess
+		want    []string
+	}{
+		{"plan disabled", false, nil, []string{"other"}},
+		{"plan enabled", true, nil, []string{"other", "glm-5.3", "team"}},
+		{"target denied", true, allowExcept("glm-5.3"), []string{"other"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := modelsGateway(entries, tc.access)
+			gw.cfg.ZAICodingEnabled = tc.enabled
+			handler := modelsHTTP(gw)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, authed(t, http.MethodGet, "/v1/models"))
+			require.Equal(t, http.StatusOK, rec.Code)
+			var list openAIModelList
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+			ids := make([]string, 0, len(list.Data))
+			for _, row := range list.Data {
+				ids = append(ids, row.ID)
+			}
+			assert.Equal(t, tc.want, ids)
+			for _, entry := range entries {
+				detail := httptest.NewRecorder()
+				handler.ServeHTTP(detail, authed(t, http.MethodGet, "/v1/models/"+entry.ID))
+				want := http.StatusNotFound
+				if slices.Contains(tc.want, entry.ID) {
+					want = http.StatusOK
+				}
+				assert.Equal(t, want, detail.Code, entry.ID)
+			}
+		})
+	}
 }

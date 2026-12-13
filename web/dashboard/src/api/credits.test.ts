@@ -1,6 +1,65 @@
-import { afterEach, test } from 'node:test'
+import { afterEach, before, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createInstance } from 'i18next'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
+import type { ComponentType } from 'react'
 import { fetchCreditTransactions, fetchLowBalanceOrgs } from './credits.ts'
+import { fetchDimensionalComponents, hasNextDimensionalPage, type DimensionalPage } from './dimensions.ts'
+import { ApiError } from './transport.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const dashboardRoot = join(here, '..', '..')
+const dashboardRequire = createRequire(join(dashboardRoot, 'package.json'))
+let DimensionalComponentsResult: ComponentType<{
+  data: DimensionalPage
+  page: number
+  onPageChange: (page: number) => void
+}>
+
+before(async () => {
+  const esbuild = dashboardRequire('esbuild')
+  const result = await esbuild.build({
+    entryPoints: [join(here, '..', 'pages', 'DimensionalComponents.tsx')],
+    bundle: true,
+    packages: 'external',
+    format: 'esm',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+    logLevel: 'silent',
+  })
+  const dependencies = ['react', 'react-dom/server', 'react/jsx-runtime', 'react-i18next', 'i18next']
+  const moduleURLs = new Map(dependencies.map(dependency => [dependency, import.meta.resolve(dependency)]))
+  const code = result.outputFiles[0].text.replace(/from (["'])([^"']+)\1/g, (statement, _quote: string, dependency: string) => {
+    const url = moduleURLs.get(dependency)
+    return url ? `from ${JSON.stringify(url)}` : statement
+  })
+  const bundleURL = `data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`
+  ;({ DimensionalComponentsResult } = await import(bundleURL))
+})
+
+const renderI18n = createInstance()
+await renderI18n.use(initReactI18next).init({
+  lng: 'en',
+  resources: { en: { translation: {
+    dimensional: {
+      title: 'Dimensional observations', allRequests: 'All requests',
+      scope: 'Organization: {{org}} · Tenant: {{tenant}} · Request: {{request}}',
+      empty: 'No observations in this scope.',
+      emptyPage: 'This page has no observations, but {{total}} exist in this scope.',
+      page: 'Page {{page}}', request: 'Request', meter: 'Meter', value: 'Value', unit: 'Unit', precision: 'Precision',
+      previous: 'Previous page', next: 'Next page',
+    },
+    states: { noData: 'No data' },
+  } } },
+  interpolation: { escapeValue: false },
+  react: { useSuspense: false },
+})
 
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
@@ -35,4 +94,130 @@ test('missing or malformed lists do not become healthy empty results', async () 
   }
   response({ org_id: 'org', count: 1, txns: null })
   await assert.rejects(fetchCreditTransactions('org'), /Invalid credit transaction/)
+})
+
+const dimensionalOrg = 'aabbccdd-0011-2233-4455-66778899aabb'
+const foreignDimensionalOrg = 'bbccddaa-0011-2233-4455-66778899aabb'
+const dimensionalRow = {
+  event_id: 'e', component_id: 'c', request_id: 'req & 1', tenant_id: dimensionalOrg,
+  meter: 'energy', unit: 'kWh', quantity: '9007199254740993.000001', precision: 'exact',
+  source_kind: 'sensor', source_ref: 'sensor-1', method: 'measured', factor_version: 'v1',
+  event_time: '2026-12-01T00:00:00Z', effective_time: '2026-12-01T00:00:00Z',
+  boundary: 'measurement', lifecycle: 'final',
+}
+
+test('dimensional read sends the selected scope and preserves decimal text', async () => {
+  let actual = ''
+  globalThis.fetch = async input => {
+    actual = String(input)
+    const { quantity: _quantity, factor_version: _factor, ...unknown } = dimensionalRow
+    return Response.json({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, request_id: 'req & 1', total: 2, components: [
+      dimensionalRow, { ...unknown, event_id: 'f', component_id: 'd', precision: 'unknown' },
+    ] })
+  }
+  const page = await fetchDimensionalComponents(dimensionalOrg, 'req & 1', 2)
+  const url = new URL(actual, 'https://example.test')
+  assert.equal(url.pathname, '/api/admin/dimensions/components')
+  assert.equal(url.searchParams.get('org_id'), dimensionalOrg)
+  assert.equal(url.searchParams.get('request_id'), 'req & 1')
+  assert.equal(url.searchParams.has('tenant_id'), false)
+  assert.equal(url.searchParams.get('page_size'), '50')
+  assert.equal(url.searchParams.get('page'), '2')
+  assert.equal(page.tenant_id, dimensionalOrg)
+  assert.equal(page.components[0].quantity, '9007199254740993.000001')
+  assert.equal(page.components[1].quantity, undefined)
+})
+
+test('dimensional denial and malformed numeric quantities are not empty success', async () => {
+  globalThis.fetch = async () => new Response('', { status: 404 })
+  await assert.rejects(fetchDimensionalComponents(foreignDimensionalOrg, '', 1), error => error instanceof ApiError && error.status === 404)
+  response({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, total: 1, components: [{ ...dimensionalRow, quantity: 1 }] })
+  await assert.rejects(fetchDimensionalComponents(dimensionalOrg, '', 1), /Invalid dimensional component response/)
+  response({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, total: 0, components: [] })
+  assert.deepEqual((await fetchDimensionalComponents(dimensionalOrg, '', 1)).components, [])
+})
+
+test('dimensional pagination follows the snapshot total, including empty out-of-range pages', async () => {
+  for (const [total, page, expected] of [[0, 1, false], [50, 1, false], [51, 1, true], [51, 2, false], [51, 3, false]]) {
+    assert.equal(hasNextDimensionalPage(total, page), expected, `total=${total}, page=${page}`)
+  }
+  for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    response({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, total: invalid, components: [] })
+    await assert.rejects(fetchDimensionalComponents(dimensionalOrg, '', 1), /Invalid dimensional component response/)
+  }
+  response({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, total: 51, components: [] })
+  const outOfRange = await fetchDimensionalComponents(dimensionalOrg, '', 3)
+  assert.equal(outOfRange.total, 51)
+  assert.deepEqual(outOfRange.components, [])
+  assert.equal(hasNextDimensionalPage(outOfRange.total, 3), false)
+})
+
+function renderDimensionalResult(total: number, page: number, components = [dimensionalRow]) {
+  const data = { org_id: dimensionalOrg, tenant_id: dimensionalOrg, total, components }
+  return renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data, page, onPageChange: () => {} }),
+  ))
+}
+
+test('rendered dimensional pagination distinguishes 50 from 51 and empty-page from scope-empty', () => {
+  const atFifty = renderDimensionalResult(50, 1)
+  assert.match(atFifty, /<button[^>]*disabled="">Previous page<\/button>/)
+  assert.match(atFifty, /<button[^>]*disabled="">Next page<\/button>/)
+
+  const atFiftyOne = renderDimensionalResult(51, 1)
+  assert.match(atFiftyOne, /<button[^>]*disabled="">Previous page<\/button>/)
+  assert.match(atFiftyOne, /<button[^>]*>Next page<\/button>/)
+  assert.doesNotMatch(atFiftyOne, /<button[^>]*disabled="">Next page<\/button>/)
+
+  const emptyLaterPage = renderDimensionalResult(51, 2, [])
+  assert.match(emptyLaterPage, /This page has no observations, but 51 exist in this scope\./)
+  assert.doesNotMatch(emptyLaterPage, /No observations in this scope\./)
+  assert.match(emptyLaterPage, /<button type="button" class="btn-secondary">Previous page<\/button>/)
+  assert.doesNotMatch(emptyLaterPage, /<button type="button" class="btn-secondary" disabled="">Previous page<\/button>/)
+  assert.match(emptyLaterPage, /<button[^>]*disabled="">Next page<\/button>/)
+
+  const emptyScope = renderDimensionalResult(0, 1, [])
+  assert.match(emptyScope, /No observations in this scope\./)
+  assert.doesNotMatch(emptyScope, /This page has no observations/)
+  assert.match(emptyScope, /<button[^>]*disabled="">Previous page<\/button>/)
+  assert.match(emptyScope, /<button[^>]*disabled="">Next page<\/button>/)
+})
+
+test('dimensional response accepts UUID spelling variants only for the selected organization', async () => {
+  const selected = 'AABBCCDD00112233445566778899AABB'
+  const canonical = dimensionalOrg
+  response({ org_id: canonical, tenant_id: canonical, total: 0, components: [] })
+  assert.equal((await fetchDimensionalComponents(selected, '', 1)).org_id, canonical)
+  for (const foreign of [
+    foreignDimensionalOrg,
+    'aabbccdd-0011-2233-4455-66778899aabc',
+  ]) {
+    response({ org_id: foreign, tenant_id: foreign, total: 0, components: [] })
+    await assert.rejects(fetchDimensionalComponents(selected, '', 1), /Invalid dimensional component response/)
+  }
+  response({ org_id: canonical, tenant_id: foreignDimensionalOrg, total: 0, components: [] })
+  await assert.rejects(fetchDimensionalComponents(selected, '', 1), /Invalid dimensional component response/)
+})
+
+test('dimensional responses reject mismatched envelope or row scope', async () => {
+  const page = { org_id: dimensionalOrg, tenant_id: dimensionalOrg, request_id: 'req & 1', total: 1, components: [dimensionalRow] }
+  for (const invalid of [
+    { ...page, org_id: foreignDimensionalOrg },
+    { ...page, tenant_id: foreignDimensionalOrg },
+    { ...page, request_id: 'other' },
+    { ...page, request_id: undefined },
+    { ...page, components: [{ ...dimensionalRow, tenant_id: foreignDimensionalOrg }] },
+    { ...page, components: [{ ...dimensionalRow, tenant_id: undefined }] },
+    { ...page, components: [{ ...dimensionalRow, request_id: 'other' }] },
+    { ...page, components: [{ ...dimensionalRow, request_id: undefined }] },
+  ]) {
+    response(invalid)
+    await assert.rejects(fetchDimensionalComponents(dimensionalOrg, 'req & 1', 1), /Invalid dimensional component response/)
+  }
+  response(page)
+  await assert.rejects(fetchDimensionalComponents(dimensionalOrg, '', 1), /Invalid dimensional component response/)
+  response({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, total: 1, components: [dimensionalRow] })
+  assert.equal((await fetchDimensionalComponents(dimensionalOrg, '', 1)).components[0].request_id, 'req & 1')
+  response({ ...page, total: 0, components: [] })
+  assert.deepEqual((await fetchDimensionalComponents(dimensionalOrg, 'req & 1', 1)).components, [])
 })

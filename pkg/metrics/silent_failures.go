@@ -92,6 +92,32 @@ var silentFailurePlaces = map[string][]string{
 	// the event was skipped synchronously; "publish_failed" — the bounded
 	// retries against the stream (Redis) were exhausted (queue outage).
 	"event_publish": {"backlog_full", "publish_failed"},
+	// Native Messages SSE tool gate (pkg/gateway messages_native_toolgate.go):
+	// an ALLOWED tool_use run held for the args guard was discarded
+	// fail-closed, so a tool call the model issued never reached the
+	// client. "cap_*" — a bounded-hold limit tripped; a legitimate call can
+	// be lost this way, so a non-zero value warrants a cap review. Every
+	// other reason is an upstream protocol violation inside the open run
+	// (a malformed frame, overlapping blocks, a mismatched delta, a finish
+	// or terminal before the block stopped). Correlate the gateway Warn
+	// "native tool gate discarded a held tool_use" by request ID.
+	"native_toolgate_hold": {
+		"cap_args_bytes", "cap_frame_count", "cap_frame_bytes", "malformed_frame",
+		"overlapping_run", "delta_type_mismatch", "finish_inside_run", "terminal_inside_run",
+	},
+	// Native Messages SSE tool gate (pkg/gateway messages_native_toolgate.go):
+	// the gate ended the stream fail-closed because it could no longer
+	// track what it must withhold or renumber — an upstream pushing it past
+	// a per-stream bound. "deny_quarantine_full" — more decided-deny runs
+	// are open than the gate swallows; "removed_index_cap" — more
+	// tool_use blocks were removed than the gate renumbers;
+	// "unreadable_tool_use_index" — a tool_use declaration whose index
+	// cannot be read, so its trailing frames cannot be identified.
+	// Correlate the gateway Warn "native tool gate ended the stream
+	// fail-closed" by request ID.
+	"native_toolgate_stream_end": {
+		"deny_quarantine_full", "removed_index_cap", "unreadable_tool_use_index",
+	},
 }
 
 // silentFailureCounter is the lookup key → Counter child, built at init so

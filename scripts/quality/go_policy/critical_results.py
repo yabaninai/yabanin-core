@@ -109,18 +109,7 @@ def mutation_report(path, functions, package=None):
     return checked
 
 
-def coverage_rows(path):
-    rows = []
-    for line in Path(path).read_text().splitlines()[1:]:
-        match = re.fullmatch(r'(.+):(\d+)\.\d+,\d+\.\d+ (\d+) (\d+)', line)
-        if not match:
-            raise ValueError('Malformed seed coverage: ' + line)
-        if int(match[3]) > 0:
-            rows.append((match[1], int(match[2]), int(match[4])))
-    return rows
-
-
-def coverage_blocks(path):
+def coverage_blocks(path, *, statements_only=False):
     """All cover-profile blocks of a file, keeping unexecuted ones.
 
     Block-level verification needs the zero-count branches a rewrite no
@@ -131,6 +120,8 @@ def coverage_blocks(path):
         match = re.fullmatch(r'(.+):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)', line)
         if not match:
             raise ValueError('Malformed block coverage: ' + line)
+        if statements_only and int(match[6]) == 0:
+            continue
         spec = match[2] + '.' + match[3] + ',' + match[4] + '.' + match[5]
         # match[6] counts statements of the block; match[7] its executions.
         blocks.append((match[1], int(match[2]), int(match[7]), spec))
@@ -138,39 +129,28 @@ def coverage_blocks(path):
 
 
 def seed_coverage(path, functions):
-    rows = coverage_rows(path)
-    for fn in functions:
-        counts = [count for file, line, count in rows if hits(fn, file, line)]
-        if not counts or not all(count > 0 for count in counts):
-            raise ValueError('Fuzz seeds do not cover every changed-function block: ' + fn['file'] + ':' + fn['name'])
+    failures = seed_coverage_report(path, functions)
+    if failures:
+        raise ValueError(seed_coverage_error(failures[0]))
+
+
+def seed_coverage_error(failure):
+    return ('Fuzz seeds do not cover every changed-function block: '
+            + failure['file'] + ':' + failure['function'])
 
 
 def seed_coverage_report(path, functions):
-    """Uncovered-block evidence per seed-demanding function, without verdicts.
-
-    Mirrors the seed_coverage predicate exactly: a function fails when its
-    span holds no stmts>0 profile block at all or any block the replay
-    never executed. Blocks are identified by their full profile spec —
-    start lines alone can collide between sibling blocks — so counts stay
-    exact. A function whose span has no profile rows is reported with
-    profile_rows: 0; reporting zero uncovered blocks with no profile
-    evidence at all would not be a meaningful report. This parser keeps
-    the statement counts that coverage_blocks drops so the predicate
-    parity (stmts>0) is preserved. Used only by the Preview2 seed-block
-    override to record what it deferred; the default verdict and error
-    text stay untouched.
-    """
-    blocks = []
-    for line in Path(path).read_text().splitlines()[1:]:
-        match = re.fullmatch(r'(.+):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)', line)
-        if not match:
-            raise ValueError('Malformed block coverage: ' + line)
-        spec = match[2] + '.' + match[3] + ',' + match[4] + '.' + match[5]
-        blocks.append((match[1], int(match[2]), int(match[6]), int(match[7]), spec))
-    failing = []
+    """Require every statement block, or the entry counter of an empty body."""
+    blocks = ProfileIndex(coverage_blocks(path, statements_only=True))
+    failing, all_blocks = [], None
     for fn in functions:
-        in_range = [(count, spec) for file, line, stmts, count, spec in blocks
-                    if stmts > 0 and hits(fn, file, line)]
+        in_range = seed_blocks_in_span(blocks, fn)
+        if not in_range and fn.get('empty_body'):
+            # Go instruments empty bodies with zero statements. They still
+            # need a witnessed entry; a missing row or an unhit entry fails.
+            if all_blocks is None:
+                all_blocks = ProfileIndex(coverage_blocks(path))
+            in_range = seed_blocks_in_span(all_blocks, fn)
         uncovered = sorted(spec for count, spec in in_range if count == 0)
         if not in_range or uncovered:
             entry = {'file': fn['file'], 'function': fn['name'],
@@ -179,6 +159,11 @@ def seed_coverage_report(path, functions):
                 entry['profile_rows'] = 0
             failing.append(entry)
     return failing
+
+
+def seed_blocks_in_span(profile, fn):
+    return [(count, spec) for _, line, count, spec in profile.matched_rows(fn['file'])
+            if fn['start'] <= line <= fn['end']]
 
 
 def fuzz_executions(log):

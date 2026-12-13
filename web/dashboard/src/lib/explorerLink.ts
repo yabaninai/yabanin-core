@@ -10,7 +10,7 @@
 // Pure string building so node:test can cover it without a DOM, mirroring
 // lib/inspectUrl.ts / lib/globalScope.ts.
 
-import { quoteYqlValue } from './queryLang.ts'
+import { literalYqlClause } from './queryLang.ts'
 
 export interface ExplorerLinkSpec {
   /** Org scope carried into the explorer (blank → the explorer's own scope). */
@@ -59,5 +59,5 @@ const MUTED_DRILL_VALUES = new Set(['(none)', '(other)', '(untagged)'])
 export function drillClause(field: string, value: string): string | null {
   const v = value.trim()
   if (!v || MUTED_DRILL_VALUES.has(v)) return null
-  return `${field} = ${quoteYqlValue(v)}`
+  return literalYqlClause(field, v)
 }

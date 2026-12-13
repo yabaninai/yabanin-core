@@ -11,11 +11,12 @@ package cli
 //     single request.failed analytics event.//
 //   - TestWireStreamClientTCPCloseMidStreamSingleFailedEvent pins the
 //     mid-stream client hang-up on a real TCP connection served through the
-//     production server factory (newGatewayHTTPServer): the upstream is
-//     drained, exactly one analytics event records the death, and the server
-//     keeps serving.
+//     production server factory (newGatewayHTTPServer): the upstream request
+//     is canceled, exactly one analytics event records the failure, and the
+//     server keeps serving.
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"net/http/httputil"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,13 +129,12 @@ func wireStreamRequest(t *testing.T) []byte {
 
 // TestWireStreamClientTCPCloseMidStreamSingleFailedEvent: a client opens a
 // real TCP connection through the production server factory, reads two
-// complete SSE frames of a paced stream, then hangs up mid-stream (unread
-// buffered bytes make Close send an RST). The contract:
+// complete SSE frames, then resets the connection before the upstream
+// terminates the stream. The contract:
 //
-//  1. the upstream is drained — its paced handler observes the disconnect;
+//  1. the upstream handler observes the disconnect;
 //  2. exactly ONE analytics event records the killed request as
-//     request.failed (the write error and the context cancel race for the
-//     drain-failure classification; the event count is the wire contract);
+//     request.failed;
 //  3. the server stays healthy: a fresh connection streams a full request
 //     to completion, producing exactly one request.completed event.
 func TestWireStreamClientTCPCloseMidStreamSingleFailedEvent(t *testing.T) {
@@ -146,38 +147,14 @@ func TestWireStreamClientTCPCloseMidStreamSingleFailedEvent(t *testing.T) {
 		events = append(events, e)
 		mu.Unlock()
 	})
-	defer restore()
+	t.Cleanup(restore)
 
-	// upstreamReturned fires when the FIRST upstream handler returns — the
-	// killed request's. The follow-up request also runs this handler, so the
-	// close must be idempotent (a second close would panic inside the
-	// handler and abort the follow-up's upstream response mid-body).
-	upstreamReturned := make(chan struct{})
-	var closeUpstreamReturned sync.Once
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer closeUpstreamReturned.Do(func() { close(upstreamReturned) })
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher := w.(http.Flusher)
-		for i := 0; i < 400; i++ { // ~8s paced; the hang-up ends it far earlier
-			if _, err := fmt.Fprint(w, chunkFrame("1", fmt.Sprintf("chunk-%d", i))); err != nil {
-				return
-			}
-			flusher.Flush()
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(20 * time.Millisecond):
-			}
-		}
-		// A real OpenAI-compatible upstream terminates its SSE body with
-		// [DONE]; the gateway relays it rather than fabricating one.
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	defer up.Close()
-
+	up, upstreamCanceled := newWireResetUpstream(t)
 	gw := streamTestGateway(up.URL)
+	handlerDone := make(chan struct{}, 2) // one notification per raw request
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		defer func() { handlerDone <- struct{}{} }()
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "read body failed", http.StatusBadRequest)
@@ -198,50 +175,26 @@ func TestWireStreamClientTCPCloseMidStreamSingleFailedEvent(t *testing.T) {
 	go func() { _ = front.Serve(ln) }()
 	t.Cleanup(func() { _ = front.Close() })
 
-	killConn := func() {
-		d := &net.Dialer{Timeout: 2 * time.Second}
-		conn, err := d.DialContext(context.Background(), "tcp", ln.Addr().String())
-		require.NoError(t, err)
-		defer func() { _ = conn.Close() }()
-		require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
-		_, err = conn.Write(wireStreamRequest(t))
-		require.NoError(t, err)
+	resetWireStream(t, ln.Addr().String())
 
-		// Read until two complete SSE frames arrived, then hang up with
-		// the connection mid-stream.
-		buf := make([]byte, 16<<10)
-		var got []byte
-		for strings.Count(string(got), "\n\n") < 2 {
-			n, rerr := conn.Read(buf)
-			got = append(got, buf[:n]...)
-			if rerr != nil {
-				break
-			}
-		}
-		require.GreaterOrEqual(t, strings.Count(string(got), "\n\n"), 2,
-			"at least two complete frames must arrive before the hang-up, got:\n%s", got)
-		// Unread bytes in the kernel buffer force an RST on Close — the
-		// server's next write fails outright instead of draining cleanly.
-	}
-	killConn()
-
-	// (1) The upstream felt the hang-up: its paced handler returned.
+	// (1) The upstream felt the hang-up: its request was canceled.
 	select {
-	case <-upstreamReturned:
+	case <-upstreamCanceled:
 	case <-time.After(5 * time.Second):
 		t.Fatal("upstream handler did not observe the client disconnect within 5s — the gateway never closed the stream")
 	}
 
 	// (2) Exactly one event for the killed request, classified as failed.
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(events) >= 1
-	}, 5*time.Second, 10*time.Millisecond, "the killed request must publish its event")
+	select {
+	case <-handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway handler did not return after the client disconnect")
+	}
 	mu.Lock()
-	first := events[0]
+	failed := append([]*eventpub.Event(nil), events...)
 	mu.Unlock()
-	require.Equal(t, "request.failed", first.EventType)
+	require.Len(t, failed, 1, "the killed request must publish exactly one event")
+	require.Equal(t, "request.failed", failed[0].EventType)
 	// Termination is stamped only under an active reservation gate
 	// (reservation_gate_test pins that attach contract); this gateless wire
 	// harness pins the event count and class instead.
@@ -255,16 +208,46 @@ func TestWireStreamClientTCPCloseMidStreamSingleFailedEvent(t *testing.T) {
 	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
 	_, err = conn.Write(wireStreamRequest(t))
 	require.NoError(t, err)
+	// Reading through EOF also waits for the follow-up handler to return.
+	assertHealthyWireFollowup(t, conn)
 
-	buf := make([]byte, 16<<10)
-	var out []byte
-	for {
-		n, rerr := conn.Read(buf)
-		out = append(out, buf[:n]...)
-		if rerr != nil {
-			break // EOF: the server closes after answering a Connection: close request
-		}
-	}
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, events, 2,
+		"exactly one failed event for the killed request and one completed for the follow-up, got %d", len(events))
+	require.Equal(t, "request.completed", events[1].EventType)
+}
+
+func resetWireStream(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(t.Context(), "tcp", addr)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Write(wireStreamRequest(t))
+	require.NoError(t, err)
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	defer func() {
+		// Close the socket before closing the still-open body, which can drain.
+		_ = conn.Close()
+		_ = resp.Body.Close()
+	}()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	want := wireResetChunk(0) + wireResetChunk(1)
+	got := make([]byte, len(want))
+	_, err = io.ReadFull(resp.Body, got)
+	require.NoError(t, err)
+	require.Equal(t, want, string(got), "two content frames must arrive before the reset")
+	// Force a reset even when the two frames exhausted the receive buffer.
+	require.NoError(t, conn.(*net.TCPConn).SetLinger(0))
+}
+
+func assertHealthyWireFollowup(t *testing.T, conn net.Conn) {
+	t.Helper()
+	out, err := io.ReadAll(conn) // EOF follows the Connection: close response.
+	require.NoError(t, err)
 	// De-chunk exactly like a real HTTP client: the raw socket body carries
 	// chunked transfer framing around the SSE payload.
 	raw := string(out)
@@ -276,17 +259,40 @@ func TestWireStreamClientTCPCloseMidStreamSingleFailedEvent(t *testing.T) {
 	dechunked, err := io.ReadAll(httputil.NewChunkedReader(strings.NewReader(wire)))
 	require.NoError(t, err)
 	full := string(dechunked)
-	require.Contains(t, full, "data: [DONE]", "the healthy follow-up must complete, got:\n%s", full)
+	require.Equal(t, wireResetChunk(0)+wireResetChunk(1)+"data: [DONE]\n\n", full)
 	assertSingleTerminal(t, full, false)
+}
 
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(events) >= 2
-	}, 5*time.Second, 10*time.Millisecond, "the follow-up request must publish its completion event")
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, events, 2,
-		"exactly one failed event for the killed request and one completed for the follow-up, got %d", len(events))
-	require.Equal(t, "request.completed", events[1].EventType)
+func wireResetChunk(i int) string {
+	return chunkFrame("1", fmt.Sprintf("chunk-%d", i))
+}
+
+func newWireResetUpstream(t *testing.T) (*httptest.Server, <-chan struct{}) {
+	t.Helper()
+	canceled := make(chan struct{})
+	var requests atomic.Uint32
+	testCtx := t.Context()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first := requests.Add(1) == 1
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := range 2 {
+			if _, err := io.WriteString(w, wireResetChunk(i)); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+		if !first {
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		// Only the first stream waits for the gateway to propagate the reset.
+		// Test cancellation is an escape hatch for cleanup on failure.
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-testCtx.Done():
+		}
+	}))
+	t.Cleanup(up.Close)
+	return up, canceled
 }

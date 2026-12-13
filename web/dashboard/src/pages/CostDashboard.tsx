@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useGlobalScope } from '../hooks/useGlobalScope'
+import { globalOrgRevision } from '../lib/globalScope'
 import { BarChart, LineChart } from '../components/LazyCharts'
-import { ScopeBar } from '../components/ScopeBar'
+import { readScopeFromURL, ScopeBar } from '../components/ScopeBar'
 import { ChartCard } from '../components/astra/ChartCard'
 import { PageHeader } from '../components/astra/PageHeader'
 import { MetricStrip } from '../components/astra/MetricStrip'
@@ -14,6 +16,8 @@ import { formatMoney } from '../i18n/format'
 import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import type { MetricState } from '../components/astra/MetricStrip'
 import { useCostReport, type CostReport } from './hooks/useCostReport'
+import { DimensionalComponents } from './DimensionalComponents'
+import { costScopeChange } from './costScopeChange'
 
 // Pricing-coverage handling on the Cost screen: the shared derivation
 // (incomplete coverage ≠ ok semantics) lives in lib/pricingCoverage — an
@@ -42,21 +46,36 @@ function costPricingCoverage(
 
 export default function CostDashboard() {
   const { t } = useTranslation()
-  // Scope (org + provider) from the shared ScopeBar; URL-synced.
-  const [scope, setScope] = useState<{ orgId: string; provider: string }>({ orgId: '', provider: '' })
+  const globalScope = useGlobalScope()
+  const [provider, setProvider] = useState(() => readScopeFromURL().provider)
   const [days, setDays] = useState(30)
-  const orgId = scope.orgId
+  const orgId = globalScope.org
+  const revision = globalOrgRevision()
+  return <><CostScope key={JSON.stringify([revision, orgId, provider, days])}
+    orgId={orgId} provider={provider} days={days} setDays={setDays}
+    onChange={costScopeChange(revision, orgId, globalScope.setOrg, setProvider)}
+    title={t('cost.title')} purpose={t('cost.purpose')} />
+    {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
+  </>
+}
+
+function CostScope({ orgId, provider, days, setDays, onChange, title, purpose }: {
+  orgId: string; provider: string; days: number; setDays: (days: number) => void
+  onChange: (scope: { orgId: string; provider: string }) => void
+  title: string; purpose: string
+}) {
+  const { t } = useTranslation()
   const { currency, timezone } = useOrgPresentation(orgId || undefined)
   // The scoped read lifecycle (generation/abort/applied guards,
   // screen states) lives in useScopedQuery via the domain hook.
-  const { report, loading, error, state, load } = useCostReport(orgId, scope.provider, days)
+  const { report, loading, error, state, load } = useCostReport(orgId, provider, days)
 
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('cost.title')}
-        purpose={t('cost.purpose')}
+        title={title}
+        purpose={purpose}
       />
 
       {/* Org + provider scope (URL-synced). The per-org cost endpoint
@@ -65,10 +84,11 @@ export default function CostDashboard() {
           org_id + provider (+ days from the window select below;
           cost_handlers.go CostAnalyticsHandler). */}
       <ScopeBar
-        orgId={scope.orgId}
-        provider={scope.provider}
+        orgId={orgId}
+        provider={provider}
         loading={loading}
-        onChange={setScope}
+        onChange={onChange}
+        controlledInitialScope
         fields={['org', 'provider']}
       />
 
@@ -103,14 +123,6 @@ export default function CostDashboard() {
       {report && (state === 'ready' || state === 'stale') && (() => {
           // Resolve pricing coverage once for the KPI strip.
           // Unknown (all unpriced) cost is never shown as $0.0000.
-          const pc = costPricingCoverage(report.pricing, t)
-          const allUnpriced = pc.state === 'unknown'
-          const costState: MetricState = allUnpriced
-            ? 'unknown'
-            : pc.state === 'warning'
-              ? 'warning'
-              : 'ok'
-          const usd = (v: number) => (allUnpriced ? t('common.unknown') : formatMoney(v, currency))
           // time for both the chart and its accessible data table.
           const dailyTrend = sortByTime(
             report.by_day.map(d => ({ date: d.date, cost: d.total_cost })),
@@ -118,67 +130,7 @@ export default function CostDashboard() {
           )
           return (
         <>
-          {/* KPI strip */}
-          <MetricStrip
-            aria-label={t('cost.title')}
-            metrics={[
-              {
-                 label: t('cost.totalCost'),
-                 value: usd(report.total_cost_usd),
-                 unit: allUnpriced ? undefined : 'USD',
-                 state: costState,
-                 coverage: pc.note || undefined,
-                // The endpoint is per-org, so the caption names
-                // the applied org explicitly (not just the provider).
-                source: allUnpriced
-                  ? t('cost.sourceUnpriced')
-                  : t('cost.sourceRequestsScope', {
-                    requests: report.request_count,
-                    org: orgId,
-                    provider: scope.provider || t('overview.allProviders'),
-                  }),
-              },
-              {
-                 label: t('cost.counterfactual'),
-                 value: usd(report.counterfactual_cost),
-                 unit: allUnpriced ? undefined : 'USD',
-                 state: costState,
-                source: allUnpriced
-                  ? t('cost.sourceUnpriced')
-                  : t('cost.sourceCounterfactual'),
-              },
-               {
-                  label: t('cost.savings'),
-                  value: usd(report.savings_usd),
-                  // Values are USD by origin (no FX) — label the
-                 // honest unit, never the org's presentation code.
-                 unit: allUnpriced ? undefined : 'USD',
-                // Honest states: positive savings are good, zero is neutral
-                // (no optimization fired), negative means the optimizations
-                // COST money (e.g. routing upgraded to a pricier model) —
-                // that is a warning, not "no data".
-                source: allUnpriced
-                  ? t('cost.sourceUnpriced')
-                  : t('cost.sourceSavedPct', { pct: report.savings_percent.toFixed(1) }),
-                state: allUnpriced
-                  ? 'unknown'
-                  : report.savings_usd > 0
-                    ? 'ok'
-                    : report.savings_usd < 0
-                      ? 'warning'
-                      : 'unknown',
-              },
-              {
-                 label: t('cost.avgPerRequest'),
-                 value: usd(report.avg_cost_per_request),
-                 unit: allUnpriced ? undefined : 'USD',
-                 state: costState,
-                source: allUnpriced
-                  ? t('cost.sourceUnpriced')
-                  : t('cost.sourceAllModels'),
-              },
-            ]}
-          />
+          <CostMetrics report={report} orgId={orgId} provider={provider} currency={currency} />
 
           {/* By-model cost bar chart (heading lives in ChartCard) */}
           {report.by_model.length > 0 && (
@@ -202,21 +154,13 @@ export default function CostDashboard() {
             </div>
           )}
 
-          {/* Model breakdown table */}
           {report.by_model.length > 0 && (
             <div className="card overflow-x-auto">
               <h3 className="text-lg font-semibold mb-4">{t('cost.modelBreakdown')}</h3>
-              <CostModelTable
-                rows={report.by_model}
-                totalCostUsd={report.total_cost_usd}
-                currency={currency}
-                // The drill carries the exact applied window (the
-                // report is always fetched for the current `days` — a change
-                // refetches immediately) and the scoped org.
-                org={orgId}
+              <CostModelTable rows={report.by_model} totalCostUsd={report.total_cost_usd}
+                currency={currency} org={orgId}
                 from={new Date(Date.now() - days * 86_400_000).toISOString()}
-                to={new Date().toISOString()}
-              />
+                to={new Date().toISOString()} />
             </div>
           )}
         </>
@@ -224,6 +168,79 @@ export default function CostDashboard() {
         })()}
     </div>
   )
+}
+
+function savingsState(report: CostReport, allUnpriced: boolean): MetricState {
+  if (allUnpriced) return 'unknown'
+  if (report.savings_usd > 0) return 'ok'
+  if (report.savings_usd < 0) return 'warning'
+  return 'unknown'
+}
+
+function CostMetrics({ report, orgId, provider, currency }: {
+  report: CostReport; orgId: string; provider: string; currency: string
+}) {
+  const { t } = useTranslation()
+  const pc = costPricingCoverage(report.pricing, t)
+  const allUnpriced = pc.state === 'unknown'
+  const costState: MetricState = pc.state
+  const usd = (v: number) => allUnpriced ? t('common.unknown') : formatMoney(v, currency)
+  const unit = allUnpriced ? undefined : 'USD'
+  const unpricedSource = t('cost.sourceUnpriced')
+  return <MetricStrip
+            aria-label={t('cost.title')}
+            metrics={[
+              {
+                 label: t('cost.totalCost'),
+                 value: usd(report.total_cost_usd),
+                 unit,
+                 state: costState,
+                 coverage: pc.note || undefined,
+                // The endpoint is per-org, so the caption names
+                // the applied org explicitly (not just the provider).
+                source: allUnpriced
+                   ? unpricedSource
+                  : t('cost.sourceRequestsScope', {
+                    requests: report.request_count,
+                    org: orgId,
+                    provider: provider || t('overview.allProviders'),
+                  }),
+              },
+              {
+                 label: t('cost.counterfactual'),
+                 value: usd(report.counterfactual_cost),
+                 unit,
+                 state: costState,
+                source: allUnpriced
+                   ? unpricedSource
+                  : t('cost.sourceCounterfactual'),
+              },
+               {
+                  label: t('cost.savings'),
+                  value: usd(report.savings_usd),
+                  // Values are USD by origin (no FX) — label the
+                 // honest unit, never the org's presentation code.
+                  unit,
+                // Honest states: positive savings are good, zero is neutral
+                // (no optimization fired), negative means the optimizations
+                // COST money (e.g. routing upgraded to a pricier model) —
+                // that is a warning, not "no data".
+                source: allUnpriced
+                   ? unpricedSource
+                  : t('cost.sourceSavedPct', { pct: report.savings_percent.toFixed(1) }),
+                 state: savingsState(report, allUnpriced),
+              },
+              {
+                 label: t('cost.avgPerRequest'),
+                 value: usd(report.avg_cost_per_request),
+                 unit,
+                 state: costState,
+                source: allUnpriced
+                   ? unpricedSource
+                  : t('cost.sourceAllModels'),
+              },
+            ]}
+          />
 }
 
 // The model breakdown runs on DataTable v2 (client mode) — money by
@@ -247,7 +264,7 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
       header: t('cost.model'),
       type: 'text',
       mono: true,
-      render: m => (
+      render: m => drillClause('model', m.model_name) ? (
         <a
           href={explorerLink({ org, from, to, yql: drillClause('model', m.model_name) ?? undefined })}
           title={t('analytics.drillHint')}
@@ -255,7 +272,7 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
         >
           {m.model_name}
         </a>
-      ),
+      ) : m.model_name,
     },
     { key: 'total_cost', header: t('cost.cost'), type: 'money', unit: 'USD', align: 'right', render: m => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(m.total_cost, currency)}</span> },
     { key: 'request_count', header: t('cost.requests'), type: 'number', unit: 'count', align: 'right', render: m => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{m.request_count}</span> },
@@ -288,5 +305,3 @@ function CostModelTable({ rows, totalCostUsd, currency, org, from, to }: {
     />
   )
 }
-
-

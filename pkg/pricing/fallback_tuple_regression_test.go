@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 )
@@ -160,20 +161,44 @@ func TestValidatePriceFileTupleIdentity(t *testing.T) {
 	}
 }
 
+// These serial fixtures replace the embedded bytes and the lazily derived
+// refusal set together. Each pack starts cold, including the restored one.
+func useRegressionPack(t *testing.T, pack []byte) {
+	t.Helper()
+	old := bundledRefPackBytes
+	install := func(data []byte) {
+		bundledRefPackBytes = data
+		catalogRefusalKeys = nil
+		catalogRefusalOnce = sync.Once{}
+	}
+	t.Cleanup(func() { install(old) })
+	install(pack)
+}
+
 func TestDefaultBundledAllExpiredRefusesHistoricalFallback(t *testing.T) {
+	t.Run("expired pack", checkExpiredBundledFallback)
+	if !catalogRefused("nebius-token-factory", auditRetiredName) {
+		t.Fatal("restoring the bundled pack lost its retired model refusal")
+	}
+}
+
+func checkExpiredBundledFallback(t *testing.T) {
+	t.Helper()
 	m := regressionActiveModel(t)
 	m.Provider, m.Model, m.Aliases = "anthropic", "claude-3-opus-20240229", []string{"claude-3-5-sonnet-latest"}
 	m.VerifiedAt, m.EffectiveFrom = "2020-01-01", "2020-01-01"
 	pack := sealRegressionPack(t, []RefModel{m})
 	boundary := time.Date(2021, 3, 31, 0, 0, 0, 0, time.UTC)
-	oldBytes, oldFile, oldDefault := bundledRefPackBytes, DefaultFilePricer(), loadDefaultPricer()
+	oldFile, oldDefault := DefaultFilePricer(), loadDefaultPricer()
 	t.Cleanup(func() {
-		bundledRefPackBytes = oldBytes
 		SetDefaultFilePricer(oldFile)
 		SetDefaultPricer(oldDefault)
 		resetFilePricerOnce()
 	})
-	bundledRefPackBytes = pack
+	useRegressionPack(t, pack)
+	if catalogRefused("nebius-token-factory", auditRetiredName) {
+		t.Fatal("temporary pack retained the original refusal cache")
+	}
 	held, err := loadBundledRefServeAt(boundary)
 	if err != nil {
 		t.Fatal(err)
@@ -268,10 +293,8 @@ func TestBundledBadOrUnprojectablePackStillFails(t *testing.T) {
 	bad.VerifiedAt, bad.EffectiveFrom = "2020-01-01", "2020-01-01"
 	bad.Rates = bad.Rates[:1:1]
 	pack := sealRegressionPack(t, []RefModel{bad})
-	old := bundledRefPackBytes
-	t.Cleanup(func() { bundledRefPackBytes = old })
 	for _, data := range [][]byte{nil, []byte("broken"), pack} {
-		bundledRefPackBytes = data
+		useRegressionPack(t, data)
 		if _, err := loadBundledRefServeAt(time.Now()); err == nil {
 			t.Fatal("invalid or never-projectable pack accepted")
 		}

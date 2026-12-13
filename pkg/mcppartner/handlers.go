@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"math"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -33,16 +34,15 @@ func handleSpendReport(client *GatewayClient) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := req.GetArguments()
 		orgID, _ := args["org_id"].(string)
-		days := 7.0
-		if d, ok := args["days"].(float64); ok {
-			days = d
-		}
-
 		if orgID == "" {
 			return mcp.NewToolResultError("missing required argument: org_id"), nil
 		}
+		days, ok := spendReportDays(args)
+		if !ok {
+			return mcp.NewToolResultError("days must be an integer from 1 to 366"), nil
+		}
 
-		result, err := client.SpendReport(ctx, orgID, int(days))
+		result, err := client.SpendReport(ctx, orgID, days)
 		if err != nil {
 			return mcp.NewToolResultErrorf("spend report failed: %v", err), nil
 		}
@@ -50,6 +50,18 @@ func handleSpendReport(client *GatewayClient) server.ToolHandlerFunc {
 		body, _ := json.Marshal(result)
 		return mcp.NewToolResultText(string(body)), nil
 	}
+}
+
+func spendReportDays(args map[string]any) (int, bool) {
+	value, present := args["days"]
+	if !present {
+		return 7, true
+	}
+	days, ok := value.(float64)
+	if !ok || math.IsNaN(days) || days < 1 || days > 366 || math.Trunc(days) != days {
+		return 0, false
+	}
+	return int(days), true
 }
 
 func handleSetPolicy(client *GatewayClient) server.ToolHandlerFunc {

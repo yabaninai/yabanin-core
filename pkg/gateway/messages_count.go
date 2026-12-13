@@ -12,6 +12,13 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
+// closeUpstreamBody closes the passthrough's upstream response for its
+// deferred log. Every body net/http hands out but a protocol switch closes
+// with a nil error, so the close-failure log cannot run through a real
+// upstream; a test substitutes a failing close to prove the passthrough
+// still answers with the body it read.
+var closeUpstreamBody = func(resp *http.Response) error { return resp.Body.Close() }
+
 func (gw *gateway) countTokens(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -91,7 +98,7 @@ func (gw *gateway) countTokensPassthrough(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer func() {
-		if cerr := resp.Body.Close(); cerr != nil {
+		if cerr := closeUpstreamBody(resp); cerr != nil {
 			l.Debug("close upstream body", "error", cerr)
 		}
 	}()

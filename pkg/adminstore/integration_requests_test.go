@@ -26,6 +26,9 @@ import (
 
 func startStoreDB(t *testing.T) (*Store, string) {
 	t.Helper()
+	if loopbackNamespaceOptedIn(t.Name()) {
+		return startStoreDBLoopbackNamespace(t)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	container, err := testpostgres.Run(ctx, "pgvector/pgvector:pg16",

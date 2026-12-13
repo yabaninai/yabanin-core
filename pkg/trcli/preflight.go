@@ -53,7 +53,7 @@ var (
 // comparison, the failure detail and the fix hint (TP-20: they previously
 // disagreed with each other and with go.mod).
 var (
-	goVersionMinimum       = [3]int{1, 27, 1}
+	goVersionMinimum       = [3]int{1, 27, 5}
 	goVersionMinimumString = fmt.Sprintf("%d.%d.%d", goVersionMinimum[0], goVersionMinimum[1], goVersionMinimum[2])
 )
 
@@ -111,61 +111,50 @@ func tcpReachable(addr string, timeout time.Duration) bool {
 	return true
 }
 
-func buildPreflightChecks(p struct {
-	tool   func(bin string, args ...string) (string, bool, bool)
-	tcp    func(addr string, d time.Duration) bool
-	stat   func(path string) (os.FileInfo, error)
-	getenv func(string) string
-}) []preflightCheck {
+type appendPreflightCheck func(string, checkSeverity, probe, string)
+
+func buildPreflightChecks(p preflightProbes) []preflightCheck {
 	var checks []preflightCheck
 	add := func(name string, sev checkSeverity, pr probe, fix string) {
 		st, d := pr()
 		checks = append(checks, preflightCheck{Name: name, Severity: sev, Status: st, Detail: d, Fix: fix})
 	}
+	addToolchainChecks(add, p)
+	addDockerCheck(add, p)
+	addOptionalToolChecks(add, p)
+	addStandChecks(add, p)
+	return checks
+}
 
-	// --- Required: core toolchain for the quality gates. ---
-	add("go toolchain", severityRequired, func() (string, string) {
-		v, found, ran := p.tool("go", "version")
+func (p preflightProbes) requiredTool(bin, arg string, min [3]int, requirement string) probe {
+	return func() (string, string) {
+		v, found, ran := p.tool(bin, arg)
 		if !found {
-			return "fail", "go not found in PATH"
+			return "fail", bin + " not found in PATH"
 		}
 		if !ran {
-			return "fail", "go present but `go version` probe failed"
+			return "fail", bin + " present but `" + bin + " " + arg + "` probe failed"
 		}
-		if !versionAtLeast(v, goVersionMinimum) {
-			return "fail", v + " (go.mod requires >= " + goVersionMinimumString + ")"
-		}
-		return "ok", v
-	}, "install Go >= "+goVersionMinimumString+" yourself (preflight never changes the global toolchain)")
-
-	add("node runtime", severityRequired, func() (string, string) {
-		v, found, ran := p.tool("node", "--version")
-		if !found {
-			return "fail", "node not found in PATH"
-		}
-		if !ran {
-			return "fail", "node present but `node --version` probe failed"
-		}
-		if !versionAtLeast(v, [3]int{22, 13, 0}) {
-			return "fail", v + " (subscription-bridge requires >= 22.13)"
+		if !versionAtLeast(v, min) {
+			return "fail", v + " (" + requirement + ")"
 		}
 		return "ok", v
-	}, "install Node >= 22.13 yourself")
+	}
+}
 
-	add("python3 runtime", severityRequired, func() (string, string) {
-		v, found, ran := p.tool("python3", "--version")
-		if !found {
-			return "fail", "python3 not found in PATH"
-		}
-		if !ran {
-			return "fail", "python3 present but `python3 --version` probe failed"
-		}
-		if !versionAtLeast(v, [3]int{3, 9, 0}) {
-			return "fail", v + " (quality runner requires >= 3.9)"
-		}
-		return "ok", v
-	}, "install Python >= 3.9 yourself")
+func addToolchainChecks(add appendPreflightCheck, p preflightProbes) {
+	add("go toolchain", severityRequired,
+		p.requiredTool("go", "version", goVersionMinimum, "go.mod requires >= "+goVersionMinimumString),
+		"install Go >= "+goVersionMinimumString+" yourself (preflight never changes the global toolchain)")
+	add("node runtime", severityRequired,
+		p.requiredTool("node", "--version", [3]int{22, 13, 0}, "subscription-bridge requires >= 22.13"),
+		"install Node >= 22.13 yourself")
+	add("python3 runtime", severityRequired,
+		p.requiredTool("python3", "--version", [3]int{3, 9, 0}, "quality runner requires >= 3.9"),
+		"install Python >= 3.9 yourself")
+}
 
+func addDockerCheck(add appendPreflightCheck, p preflightProbes) {
 	add("docker daemon", severityRequired, func() (string, string) {
 		v, found, ran := p.tool("docker", "version", "--format", "{{.Server.Version}}")
 		if !found {
@@ -181,8 +170,9 @@ func buildPreflightChecks(p struct {
 		}
 		return "ok", "daemon " + v
 	}, "start Docker Desktop / the daemon")
+}
 
-	// --- Advisory: optional profiles. ---
+func addOptionalToolChecks(add appendPreflightCheck, p preflightProbes) {
 	add("golangci-lint (analysis tools)", severityAdvisory, func() (string, string) {
 		v, found, ran := p.tool("golangci-lint", "version")
 		if !found || !ran {
@@ -198,22 +188,26 @@ func buildPreflightChecks(p struct {
 		return "ok", v
 	}, "make install-analysis-tools")
 
-	add("playwright chromium (browser gate)", severityAdvisory, func() (string, string) {
-		cache := strings.TrimSpace(p.getenv("PLAYWRIGHT_BROWSERS_PATH"))
-		if cache == "" {
-			if h := os.Getenv("HOME"); h != "" {
-				cache = h + "/Library/Caches/ms-playwright"
-			}
-		}
-		if cache == "" {
-			return "skip", "no HOME to locate the playwright cache"
-		}
-		if _, err := p.stat(cache); err != nil {
-			return "warn", "no browser cache at " + cache + " (browser gate will exit 77/skip)"
-		}
-		return "ok", cache
-	}, "npx playwright install chromium")
+	add("playwright chromium (browser gate)", severityAdvisory, p.browserCache, "npm --prefix web/dashboard exec playwright install chromium")
+}
 
+func (p preflightProbes) browserCache() (string, string) {
+	cache := strings.TrimSpace(p.getenv("PLAYWRIGHT_BROWSERS_PATH"))
+	if cache == "" {
+		if h := os.Getenv("HOME"); h != "" {
+			cache = h + "/Library/Caches/ms-playwright"
+		}
+	}
+	if cache == "" {
+		return "skip", "no HOME to locate the playwright cache"
+	}
+	if _, err := p.stat(cache); err != nil {
+		return "warn", "no browser cache at " + cache + " (browser gate will exit 77/skip)"
+	}
+	return "ok", cache
+}
+
+func addStandChecks(add appendPreflightCheck, p preflightProbes) {
 	add("llama.cpp local model (:8081)", severityAdvisory, func() (string, string) {
 		if p.tcp("127.0.0.1:8081", 2*time.Second) {
 			return "ok", "reachable"
@@ -242,17 +236,21 @@ func buildPreflightChecks(p struct {
 			envFile := p.getenv("HOME") + "/.yabanin-opencode-stand/env"
 			//nolint:gosec // G304 false positive: fixed private stand path
 			// ($HOME + constant suffix), read-only, values never printed.
-			if data, err := os.ReadFile(envFile); err == nil && strings.Contains(string(data), env+"=") {
-				for _, line := range strings.Split(string(data), "\n") {
-					if strings.HasPrefix(line, env+"=") && strings.TrimSpace(line[len(env)+1:]) != "" {
-						return "ok", "set in " + envFile + " (value not inspected)"
-					}
-				}
+			if data, err := os.ReadFile(envFile); err == nil && hasStandSetting(string(data), env) {
+				return "ok", "set in " + envFile + " (value not inspected)"
 			}
 			return "warn", env + " not set — provider models not seeded"
 		}, "make opencode-remote-wire (YABANIN_GATEWAY_API_KEY)")
 	}
-	return checks
+}
+
+func hasStandSetting(data, env string) bool {
+	for _, line := range strings.Split(data, "\n") {
+		if value, ok := strings.CutPrefix(line, env+"="); ok && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // preflightProbes bundles the environment surface (same shape the tests
@@ -271,12 +269,7 @@ func defaultProbes() preflightProbes {
 // runPreflight is the testable core: writes the report, returns an error
 // when any required check failed.
 func runPreflight(p preflightProbes, asJSON bool, w io.Writer) error {
-	checks := buildPreflightChecks(struct {
-		tool   func(bin string, args ...string) (string, bool, bool)
-		tcp    func(addr string, d time.Duration) bool
-		stat   func(path string) (os.FileInfo, error)
-		getenv func(string) string
-	}{p.tool, p.tcp, p.stat, p.getenv})
+	checks := buildPreflightChecks(p)
 
 	failed := 0
 	for _, c := range checks {
@@ -385,7 +378,7 @@ func bootstrapSteps() []bootstrapStep {
 		{"site deps", "npm --prefix web/site ci"},
 		{"node sdk deps", "npm --prefix sdks/node ci"},
 		{"subscription-bridge deps", "npm --prefix services/subscription-bridge ci"},
-		{"playwright chromium", "npx playwright install chromium"},
+		{"playwright chromium", "npm --prefix web/dashboard exec playwright install chromium"},
 		{"analysis tools (golangci-lint -> GOBIN)", "make install-analysis-tools"},
 	}
 }

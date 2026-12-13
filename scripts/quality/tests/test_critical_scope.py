@@ -2112,11 +2112,11 @@ class ConservativeScopeControls(unittest.TestCase):
         self.assertEqual(self.names(), {'Allowed', 'Neighbor', 'Guarded'})
         self.assertIn('build directives changed', self.reasons()['Allowed'][0])
 
-    def test_move_within_package_stays_unselected(self):
+    def test_move_within_package_selects_moved_function(self):
         text = (self.pkg / 'auth.go').read_text()
         (self.pkg / 'auth.go').write_text(text.replace('func Guarded(n int) bool { return n > 0 }\n', ''))
         (self.pkg / 'moved.go').write_text('package auth\n\nfunc Guarded(n int) bool { return n > 0 }\n')
-        self.assertFalse(self.selected())
+        self.assertEqual(self.names(), {'Guarded'})
 
     def test_duplicated_function_selected(self):
         (self.pkg / 'moved.go').write_text(
@@ -4580,19 +4580,23 @@ class G8RSelectionRegressionControls(G8FollowupRepairControls):
         boundary-event ledger with recorded unit remainders.
         """
         code = r'''
-import json, sys, tempfile
+import json, sys, tempfile, threading
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import critical, critical_conservative as cc
 
 clock = {"now": 1000.0, "events": []}
+# The base and current coverage runs of one package are in flight together,
+# and each charges this clock in full: an upper bound on their joint span.
+clock_lock = threading.Lock()
 
 def advance(seconds, boundary, package, remaining=None):
     event = {"package": package, "boundary": boundary, "seconds": seconds}
     if remaining is not None:
         event["remaining"] = remaining
-    clock["events"].append(event)
-    clock["now"] += seconds
+    with clock_lock:
+        clock["events"].append(event)
+        clock["now"] += seconds
 
 def row(package):
     return {"file": package + "/a.go", "name": "Allowed", "recv": "",
@@ -5966,10 +5970,19 @@ class R2SelectorRepairControls(unittest.TestCase):
                                'ext01-gate-out-original')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertEqual(report['status'], 'failed')
+        gaps_path = self.root / 'ext01-gate-out-original/0/fuzz/0/fuzz-seed-gaps.json'
         self.assertEqual(
             report['error'],
             'Fuzz seeds do not cover every changed-function block: '
-            'pkg/auth/auth.go:Allowed')
+            'pkg/auth/auth.go:Allowed; 1/2 functions failed seed coverage; '
+            f'evidence: {gaps_path}')
+        gaps = json.loads(gaps_path.read_text())
+        self.assertEqual(gaps['package'], 'pkg/auth')
+        self.assertEqual(gaps['seed_selected'], 2)
+        self.assertEqual(gaps['failing_functions'], 1)
+        self.assertEqual([(fn['file'], fn['function'], fn['uncovered_blocks'])
+                          for fn in gaps['functions']],
+                         [('pkg/auth/auth.go', 'Allowed', 1)])
         entry = report['packages']['pkg/auth']
         self.assertEqual({(fn['name'], fn['seed'])
                           for fn in entry['functions']},
@@ -6606,10 +6619,7 @@ class R2SelectorRepairControls(unittest.TestCase):
                                 'rewrite no longer executes Guarded')
         self.assertEqual(counts.get(allowed_line, 0), 0,
                          'rewrite still executes Allowed')
-        # Fixed gate, direct selection first: critical.py computes this
-        # selection before it creates any report, so the CLI leg below
-        # can never carry report fields — the raise itself and the CLI
-        # error text are the evidence.
+        # Verify the selection error directly as well as in the CLI report.
         saved = {}
         for key, value in (('GOWORK', 'off'), ('GOFLAGS', ''),
                            ('GOTOOLCHAIN', 'go1.27.4'),
@@ -6669,21 +6679,17 @@ class R2SelectorRepairControls(unittest.TestCase):
                       if report_path.exists() else {})
             return run, report
 
-        # Fixed production gate: the raise happens inside the early
-        # targets() computation, before critical.py creates or writes
-        # any report — rc=2 with the exact error text and NO report
-        # file. Absence is asserted explicitly: never an invented
-        # failed report, never a pass.
+        # Selection fails before package checks run; the report must
+        # retain the exact failure rather than record a pass or a run.
         run, report = run_gate(
             Path(critical_conservative.__file__).parent / 'critical.py',
             'r4-dyn-out-fixed')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestBothPaths no '
                       'longer exercises Allowed', run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-dyn-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestBothPaths no longer exercises Allowed', report['error'])
         # Original pair and isolated dynamic-set splice: the selref
         # obligation is dropped — green gate, independently uncovered
         # Allowed, the end-to-end silent-loss negative.
@@ -6911,10 +6917,9 @@ class R2SelectorRepairControls(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestBothPaths no '
                       'longer exercises Leaf', run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-f1-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestBothPaths no longer exercises Leaf', report['error'])
         for leg, units_text, conservative_text in (
                 ('original', original_units, original_conservative),
                 ('isolated', self.helper.read_text(),
@@ -7078,10 +7083,9 @@ class R2SelectorRepairControls(unittest.TestCase):
                       'longer exercises Allowed', run.stdout + run.stderr)
         self.assertIn('helperAllowed no longer exercises Allowed',
                       run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-f2-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestBothPaths no longer exercises Allowed', report['error'])
         for leg, units_text, conservative_text in (
                 ('original', original_units, original_conservative),
                 ('isolated', self.helper.read_text(),
@@ -7326,8 +7330,10 @@ class R2SelectorRepairControls(unittest.TestCase):
                              (leg, run.stdout + run.stderr))
             self.assertEqual(report['status'], 'not_applicable',
                              (leg, report))
-            self.assertNotIn('pkg/auth', report.get('packages') or {},
-                             (leg, report))
+            entry = report['packages']['pkg/auth']
+            self.assertEqual(entry['status'], 'not_applicable', (leg, entry))
+            self.assertEqual(entry['functions'], [], (leg, entry))
+            self.assertEqual(set(entry['checks']), {'seed_debt'}, (leg, entry))
 
         # Pointer alias: owner red two. Same expectations, receiver
         # peeled through the alias to its named element type.
@@ -7516,17 +7522,18 @@ class R2SelectorRepairControls(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestSteady no '
                       'longer exercises Allowed', run.stdout + run.stderr)
-        self.assertEqual(report, {})
-        self.assertFalse(
-            (self.root / 'r4-f3-out-fixed' / 'report.json').exists(),
-            'early selection rejection must not write a report')
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestSteady no longer exercises Allowed', report['error'])
         run, report = self.r4_run_gate(
             Path(critical_conservative.__file__).parent / 'critical.py',
             direct_module, direct_base, env, gremlins, 'r4-f3-out-direct')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('lost_unit_coverage: pkg/auth: TestSteady no '
                       'longer exercises Allowed', run.stdout + run.stderr)
-        self.assertEqual(report, {})
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['packages'], {})
+        self.assertIn('TestSteady no longer exercises Allowed', report['error'])
         for leg, units_text, conservative_text in (
                 ('original', original_units, original_conservative),
                 ('isolated', self.helper.read_text(),
@@ -10736,6 +10743,56 @@ class R2SelectorRepairControls(unittest.TestCase):
                       f'elapsed={elapsed:.3f}s')
         self.budget_evidence(record)
 
+    def budget_qual_go_version(self, module, timed):
+        """The go toolchain one stage resolves in the fixture module:
+        go_env() for preparation; the run_unit_rows env shape, which
+        inherits the process GOTOOLCHAIN, for the timed production call."""
+        if timed:
+            env = dict(os.environ, GOWORK='off', GOFLAGS='',
+                       YABANIN_UNIT_REMAINING_NS='1')
+        else:
+            env = self.go_env()
+        proc = subprocess.run(['go', 'version'], cwd=module,
+                              capture_output=True, text=True, env=env,
+                              timeout=100)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.split()[2]
+
+    def budget_qual_pin_toolchain(self, module):
+        """Pin both stages to the preparation stage's resolved toolchain:
+        run_unit_rows copies the process environment, so the timed
+        production call inherits GOTOOLCHAIN through this pin. Fails when
+        the two stages would resolve different toolchains after it."""
+        pinned = self.budget_qual_go_version(module, timed=False)
+        saved = os.environ.get('GOTOOLCHAIN')
+
+        def restore_toolchain():
+            if saved is None:
+                os.environ.pop('GOTOOLCHAIN', None)
+            else:
+                os.environ['GOTOOLCHAIN'] = saved
+        self.addCleanup(restore_toolchain)
+        os.environ['GOTOOLCHAIN'] = pinned
+        resolved = self.budget_qual_go_version(module, timed=True)
+        self.assertEqual(
+            resolved, pinned,
+            f'timed stage resolved {resolved} while preparation used '
+            f'{pinned}: stages disagree on the toolchain')
+        return pinned
+
+    def budget_qual_warm_run(self, module, helpers):
+        """Warm the exact go run cache the timed legs hit: each helper
+        runs once under the pinned timed env with an empty request, so
+        it exits at once at readRequest while its compile and link land
+        in the cache — go build alone does not warm go run's action."""
+        env = dict(os.environ, GOWORK='off', GOFLAGS='')
+        for helper in helpers:
+            proc = subprocess.run(['go', 'run', str(helper)], cwd=module,
+                                  input='', capture_output=True, text=True,
+                                  env=env, timeout=180)
+            self.assertNotEqual(proc.returncode, 0,
+                                proc.stdout + proc.stderr)
+
     def test_budget01_shared_fifo_qualification(self):
         """BUDGET-SHARED-01 REAL-FIFO qualification, the product form of
         the independently accepted reproducer: ONE absolute shared
@@ -10763,6 +10820,11 @@ class R2SelectorRepairControls(unittest.TestCase):
         current_helper = self.deadline_copy(
             'budget-qual-current.go', budget_ms=8000,
             fifo=(self.BUDGET_DEP, str(fifo)), splices=[log_splice])
+        # One resolved toolchain for both stages, cache warm before the
+        # first timed leg; the pin control above fails loudly otherwise.
+        pinned_toolchain = self.budget_qual_pin_toolchain(module)
+        self.budget_qual_warm_run(
+            module, [baseline_helper, current_helper])
         helper_shas = ','.join(
             copy.name + '='
             + hashlib.sha256(copy.read_bytes()).hexdigest()[:12]
@@ -10772,7 +10834,8 @@ class R2SelectorRepairControls(unittest.TestCase):
         handoff_log = self.root / 'budget-qual.log'
         self.budget_go_wrapper(handoff_log)
         record = [f'helpers={helper_shas}',
-                  f'original-parent-sha256={original_sha}']
+                  f'original-parent-sha256={original_sha}',
+                  f'toolchain={pinned_toolchain}']
 
         def leg(name, caller, use_package, fresh_deadline=False):
             handoff_log.unlink(missing_ok=True)

@@ -16,8 +16,14 @@ var defaultLabelPolicy = compileDefaultPolicy()
 
 var labelSecretHook = guardhooks.New(guardhooks.ModeLog)
 
+// compileLabelPolicy is labels.Policy.Compile behind a package variable. The
+// shipped default policy compiles, so the fail-fast exit of
+// compileDefaultPolicy cannot run on its own; a test substitutes a refusal
+// to prove an uncompilable default still stops the process at init.
+var compileLabelPolicy = labels.Policy.Compile
+
 func compileDefaultPolicy() *labels.Compiled {
-	compiled, err := labels.DefaultPolicy().Compile()
+	compiled, err := compileLabelPolicy(labels.DefaultPolicy())
 	if err != nil {
 		panic(err)
 	}

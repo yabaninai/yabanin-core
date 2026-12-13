@@ -40,7 +40,8 @@ type gapPinA6SinkStore struct {
 }
 
 func (s *gapPinA6SinkStore) StreamRequestExport(ctx context.Context, filters adminstore.RequestListFilters, access adminstore.RequestPayloadAccess, maxRows int, emit func(*adminstore.RequestDetail) error) (int, error) {
-	d := &adminstore.RequestDetail{RequestID: "req-1", OrgID: filters.OrgID, HomeRegion: "us"}
+	d := &adminstore.RequestDetail{RequestID: "req-1", OrgID: filters.OrgID, HomeRegion: "us",
+		CreatedAt: json.RawMessage(`"2026-11-12T10:00:00Z"`)}
 	if s.oversize {
 		d.Response = json.RawMessage(`{"blob":"` + strings.Repeat("x", maxRequestExportBytes) + `"}`)
 		if err := emit(d); err != nil {

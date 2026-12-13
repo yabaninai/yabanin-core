@@ -2,6 +2,7 @@ package dimensions
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -153,6 +154,11 @@ type Component struct {
 	// exactly when lifecycle is corrected.
 	CorrectsComponentID string   `json:"corrects_component_id,omitempty"`
 	CoverageMeters      []string `json:"coverage_meters,omitempty"`
+	// CSVExternalID is the external ID a CSV import filed the stored
+	// observation under. It is read back with the row and is no delivery
+	// member: the import assigns it, so a JSON delivery that names it is
+	// refused as an unknown field.
+	CSVExternalID string `json:"-"`
 }
 
 // ValidationError aggregates every validation problem of one component so a
@@ -253,6 +259,11 @@ func validateIdentities(pc *problemCollector, c Component) {
 	validateOptionalID(pc, "task_id", c.TaskID)
 	validateOptionalID(pc, "formula", c.Formula)
 	validateOptionalID(pc, "allocation_basis", c.AllocationBasis)
+	if c.CSVExternalID != "" {
+		if err := ValidateIdentifier("csv_external_id", c.CSVExternalID); err != nil {
+			pc.add("%v", err)
+		}
+	}
 }
 
 func validateEnums(pc *problemCollector, c Component) {
@@ -276,6 +287,55 @@ func validateTimes(pc *problemCollector, c Component) {
 	if c.EffectiveTime.IsZero() {
 		pc.add("effective_time is required")
 	}
+}
+
+// The JSON wire form of an instant is RFC 3339 text with a four-digit
+// year, and these APIs write instants in UTC: encoding/json refuses any
+// instant whose UTC year is not 0000..9999. Such an instant is storable,
+// but a JSON reader could never send it back.
+var (
+	jsonInstantFloor   = time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)
+	jsonInstantCeiling = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// JSONRepresentableInstant reports whether encoding/json can write t.
+func JSONRepresentableInstant(t time.Time) bool {
+	return !t.Before(jsonInstantFloor) && t.Before(jsonInstantCeiling)
+}
+
+// wireInstantShape is the one spelling of an instant that converts to a
+// time.Time without loss: RFC 3339 with a four-digit year, an uppercase T,
+// at most nine fraction digits and Z or an offset whose hours are 00..23
+// and minutes 00..59. Go's parser also reads looser spellings, an offset
+// hour of 24 for example, and silently drops fraction digits beyond the
+// ninth, so the text is checked before it is converted.
+var wireInstantShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
+// ValidateWireInstant refuses s unless it is an instant of the lossless
+// wire profile; kind names the field in the message. The check is for the
+// API boundary; the storage domain of a component is wider.
+func ValidateWireInstant(kind, s string) error {
+	if !wireInstantShape.MatchString(s) {
+		return fmt.Errorf("%s must be an RFC3339 timestamp such as 2026-11-24T10:15:30.123456789Z (uppercase T, at most nine fraction digits, Z or ±HH:MM with offset hours 00 to 23 and minutes 00 to 59)", kind)
+	}
+	return nil
+}
+
+// ValidateJSONInstants refuses a component whose event_time or
+// effective_time has no JSON form. The storage domain of a component is
+// wider than this rule, so it is not part of Validate: it is the read-back
+// guarantee of an API that answers in JSON and is checked at admission.
+func (c Component) ValidateJSONInstants() error {
+	var pc problemCollector
+	for _, f := range []struct {
+		kind    string
+		instant time.Time
+	}{{"event_time", c.EventTime}, {"effective_time", c.EffectiveTime}} {
+		if !JSONRepresentableInstant(f.instant) {
+			pc.add("%s must fall in the years 0000 to 9999 of the UTC calendar", f.kind)
+		}
+	}
+	return pc.err()
 }
 
 func validateQuantity(pc *problemCollector, c Component) {
@@ -447,6 +507,21 @@ func checkSummable(c Component, meter, unit string, i int) error {
 	}
 	if c.Quantity == nil {
 		return fmt.Errorf("dimensions: %s: exact component has no quantity", where)
+	}
+	return nil
+}
+
+// ValidateIdentifier applies the registry identifier rule (1..128 bytes,
+// valid UTF-8, no control bytes, no leading or trailing whitespace) to one
+// free-form registry value such as a meter name, unit or source reference.
+// A value is refused rather than trimmed: observations must match it exactly,
+// so a padded name could only ever be replayed by the same typo.
+func ValidateIdentifier(kind, s string) error {
+	if msg := validateID(kind, s); msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	if strings.TrimSpace(s) != s {
+		return fmt.Errorf("%s must not begin or end with whitespace, got %q", kind, s)
 	}
 	return nil
 }

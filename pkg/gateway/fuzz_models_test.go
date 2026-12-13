@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func fuzzModelsGetRequest(id string) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 }
 
-func FuzzModelsCatalog(f *testing.F) {
+func fuzzModelsCatalog(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 26; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
 	}
@@ -75,7 +76,9 @@ func FuzzModelsCatalog(f *testing.F) {
 	// all-enabled two-model layout.
 	f.Add([]byte{0x00, 0x01, 0x80, 0x00, 0x00})
 	f.Add([]byte{0x40, 0x02, 0x02, 0x02})
+	f.Add([]byte{0x00, 0x01, 0x00, 0x00, 0x00}) // alias of a disabled model
 	f.Fuzz(func(t *testing.T, data []byte) {
+		t.Helper()
 		if len(data) == 1 && data[0] >= 1 && data[0] <= 26 {
 			fuzzMCCases[int(data[0])](t)
 			return
@@ -120,6 +123,21 @@ func mcGenCatalogFor(p [5]byte) mcGenCatalog {
 	return c
 }
 
+func mcExpectedIDs(c mcGenCatalog) map[string]bool {
+	known := map[string]bool{}
+	for _, n := range c.names {
+		if !c.disabled[n] {
+			known[n] = true
+		}
+	}
+	for a, target := range c.aliases {
+		if slices.Contains(c.names, target) && !c.disabled[target] {
+			known[a] = true
+		}
+	}
+	return known
+}
+
 // mcGenOracle holds the independent catalog invariants for generated rows:
 // a disabled model never appears in the listed ids, every listed id is one
 // the test inserted (enabled model or alias — no phantoms), the body is a
@@ -135,15 +153,7 @@ func mcGenOracle(t *testing.T, body []byte, c mcGenCatalog, gw *gateway) {
 	if err := json.Unmarshal(body, &doc); err != nil {
 		t.Fatalf("mc gen: list body not JSON: %v (%q)", err, body)
 	}
-	known := map[string]bool{}
-	for _, n := range c.names {
-		if !c.disabled[n] {
-			known[n] = true
-		}
-	}
-	for a := range c.aliases {
-		known[a] = true
-	}
+	known := mcExpectedIDs(c)
 	if doc.Object != "list" {
 		t.Fatalf("expected a list envelope, got %q", doc.Object)
 	}

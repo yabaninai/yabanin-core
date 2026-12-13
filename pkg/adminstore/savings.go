@@ -8,10 +8,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// Pricing coverage statuses (AF-07). Coverage is measured against the price
-// sources in effect when the report is built — the file-backed pricer
-// snapshot plus models_pricing/models_registry — and says nothing about the
-// historical prices that actually priced each row at request time.
+// Pricing coverage statuses (AF-07). Coverage measures current open
+// models_pricing rows using report provider matching; it does not include the
+// file pricer or the serving pricer's full resolution and says nothing about
+// which prices actually priced each historical row.
 const (
 	// CoverageComplete: every request in the window is priced
 	// (unpriced_share = 0).
@@ -26,14 +26,14 @@ const (
 	CoverageEmpty = "empty"
 )
 
-// PricingMetadata carries the as-of / completeness context of the price table
-// behind the USD figures in this report (A01). Downstream surfaces MUST NOT
+// PricingMetadata carries current database-coverage state and separate price
+// source citation for this report (A01). Downstream surfaces MUST NOT
 // present an unpriced share as free: actual_cost_usd = 0 can mean "the model
 // is not in the price table" — use coverage_status, unpriced_share and
 // unpriced_models to distinguish zero-cost from unknown-cost (AF-07).
 type PricingMetadata struct {
-	// PricingAsOf is the provenance label of the price source used to build
-	// this report (file-backed snapshot: source + date + SHA256). Since
+	// PricingAsOf cites file-pricer provenance (source + date + SHA256); it is
+	// separate from database coverage and historical spend. Since
 	// CORE-REF-04 the default source is the reference catalog, so the line
 	// reads `yabanin-catalog@<version> <date> sha256:<digest>`. It is NOT a
 	// freshness claim and NOT an as-of guarantee over the whole window: rows
@@ -41,9 +41,9 @@ type PricingMetadata struct {
 	// from this snapshot. It never carries failure markers — failures are
 	// reported via CoverageStatus/CoverageError.
 	PricingAsOf string `json:"pricing_as_of"`
-	// PricingCatalog is the structured citation of the reference catalog
-	// behind PricingAsOf when the report was computed against the catalog
-	// projection (CORE-REF-04); nil for legacy snapshot-backed reports.
+	// PricingCatalog is an optional structured citation from the file pricer.
+	// It is independent of report coverage computation and does not show that
+	// the report was computed against a catalog projection; it may be nil.
 	// Structured fields let surfaces render `catalog:<version>
 	// digest:<prefix>` without parsing the PricingAsOf line.
 	PricingCatalog *PricingCatalogInfo `json:"pricing_catalog,omitempty"`

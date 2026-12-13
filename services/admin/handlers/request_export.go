@@ -33,15 +33,8 @@ func (h *AdminHandlers) apiOrgRequestExport() http.HandlerFunc {
 		if !h.requireStore(w, r) {
 			return
 		}
-		orgID := chi.URLParam(r, "id")
-		filters, err := parseRequestListFilters(r, orgID)
-		if err != nil {
-			h.respondError(w, r, err, http.StatusBadRequest)
-			return
-		}
-		grantToken := requestPayloadGrantToken(r)
-		if grantToken != "" && filters.RequestID == "" {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "payload grants require request_id filter"})
+		orgID, filters, grantToken, ok := h.readExportRequest(w, r)
+		if !ok {
 			return
 		}
 		grantScope, ok := h.authorizeExportRequest(w, r, orgID, &filters, grantToken)
@@ -67,6 +60,27 @@ func (h *AdminHandlers) apiOrgRequestExport() http.HandlerFunc {
 		}
 		h.streamRequestExport(w, r, orgID, filters, grantScope, exportPayloadAccess(r, filters, grantScope))
 	}
+}
+
+// readExportRequest reads what the request names — its organization, its
+// filters and its grant — refusing a carrier that cannot be a grant, and a
+// grant with no request to redeem it for. ok is false once a refusal is written.
+func (h *AdminHandlers) readExportRequest(w http.ResponseWriter, r *http.Request) (orgID string, filters adminstore.RequestListFilters, grantToken string, ok bool) {
+	if writePayloadGrantRefusal(w, r) {
+		return "", filters, "", false
+	}
+	orgID = chi.URLParam(r, "id")
+	filters, err := parseRequestListFilters(r, orgID)
+	if err != nil {
+		h.respondError(w, r, err, http.StatusBadRequest)
+		return "", filters, "", false
+	}
+	grantToken = requestPayloadGrantToken(r)
+	if grantToken != "" && filters.RequestID == "" {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "payload grants require request_id filter"})
+		return "", filters, "", false
+	}
+	return orgID, filters, grantToken, true
 }
 
 // authorizeExportRequest runs the export authorization phases in order:
@@ -291,25 +305,8 @@ func (h *AdminHandlers) streamRequestExport(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Disposition", `attachment; filename="requests.jsonl"`)
 	w.Header().Add("Trailer", "X-Export-Error")
 	w.WriteHeader(http.StatusOK)
-	bw := bufio.NewWriter(w)
-	written := 0
-	emitted := 0
-	_, err := exporter.StreamRequestExport(r.Context(), filters, access, maxRequestExportRows, func(detail *adminstore.RequestDetail) error {
-		line, err := json.Marshal(detail)
-		if err != nil || written+len(line)+1 > maxRequestExportBytes {
-			w.Header().Set("X-Export-Error", "byte_limit")
-			return errors.New("request export byte limit exceeded")
-		}
-		line = append(line, '\n')
-		n, err := bw.Write(line)
-		written += n
-		if err != nil || bw.Flush() != nil {
-			w.Header().Set("X-Export-Error", "write_error")
-			return errors.New("request export write failed")
-		}
-		emitted++
-		return nil
-	})
+	rows := &exportRowWriter{header: w.Header(), writer: bufio.NewWriter(w)}
+	_, err := exporter.StreamRequestExport(r.Context(), filters, access, maxRequestExportRows, rows.write)
 	outcome := "completed"
 	if err != nil {
 		if errors.Is(err, adminstore.ErrRequestExportTooLarge) {
@@ -329,7 +326,38 @@ func (h *AdminHandlers) streamRequestExport(w http.ResponseWriter, r *http.Reque
 			outcome = w.Header().Get("X-Export-Error")
 		}
 	}
-	auditRequestExportDecision(h, r, orgID, filters, grantScope, true, outcome, emitted)
+	auditRequestExportDecision(h, r, orgID, filters, grantScope, true, outcome, rows.emitted)
+}
+
+// exportRowWriter writes the committed JSONL stream one encoded row at a
+// time. The stream is final once begun, so a row it cannot write only names
+// the reason in the X-Export-Error trailer.
+type exportRowWriter struct {
+	header  http.Header
+	writer  *bufio.Writer
+	written int
+	emitted int
+}
+
+// write encodes one row and writes it as a line.
+func (x *exportRowWriter) write(detail *adminstore.RequestDetail) error {
+	line, err := json.Marshal(detail)
+	if err != nil {
+		x.header.Set("X-Export-Error", "store_error")
+		return errors.New("request export row could not be encoded")
+	}
+	if x.written+len(line)+1 > maxRequestExportBytes {
+		x.header.Set("X-Export-Error", "byte_limit")
+		return errors.New("request export byte limit exceeded")
+	}
+	n, err := x.writer.Write(append(line, '\n'))
+	x.written += n
+	if err != nil || x.writer.Flush() != nil {
+		x.header.Set("X-Export-Error", "write_error")
+		return errors.New("request export write failed")
+	}
+	x.emitted++
+	return nil
 }
 
 // requestExportAuditDetail is the journal payload of one export decision.
@@ -378,11 +406,10 @@ func auditRequestExportDecision(h *AdminHandlers, r *http.Request, orgID string,
 	h.auditLogAction(r, action, "organization:"+orgID, string(details))
 }
 
+// requestPayloadGrantToken is the grant the request presents, once
+// writePayloadGrantRefusal has accepted the carriers.
 func requestPayloadGrantToken(r *http.Request) string {
-	if token := r.Header.Get("X-Request-Payload-Grant"); token != "" {
-		return token
-	}
-	return r.URL.Query().Get("payload_grant")
+	return readGrantCarrier(r).token
 }
 
 // authorizeRequestList applies the same content decision and row scoping used

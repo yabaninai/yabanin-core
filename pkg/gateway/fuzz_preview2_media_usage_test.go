@@ -7,17 +7,18 @@ import (
 	"github.com/reireirei/yabanin/pkg/provider"
 )
 
-// FuzzUsageAccounting covers real image, speech and reranking usage
+// fuzzUsageAccounting covers real image, speech and reranking usage
 // accounting in audioUsage, imagesUsage, rerankUsage and tokenUsageBlock
 // with six named fixture templates, bounded fuzzed int64 counts and
 // independently derived expectations.
-func FuzzUsageAccounting(f *testing.F) {
+func fuzzUsageAccounting(f *fuzzSeedRegistrar) {
 	names := []string{"audio-prompt-details", "speech-input-completion-cached",
 		"rerank-input-total-details", "image-cached-details", "usage-null", "malformed-body"}
 	for i, s := range [][3]int64{{120, 45, 8}, {9, 60, 5}, {300, 12, 40}, {77, 21, 9}, {1, 1, 0}, {2, 3, 1}} {
 		f.Add(uint8(i), s[0], s[1], s[2])
 	}
 	f.Fuzz(func(t *testing.T, pick uint8, r1, r2, r3 int64) {
+		t.Helper()
 		fixture := int(pick) % len(names)
 		name := names[fixture]
 		in := 1 + mod(r1, 4999)

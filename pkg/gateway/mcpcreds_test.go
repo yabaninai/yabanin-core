@@ -305,6 +305,8 @@ func TestMCPCredsSource_RefreshOAuth_Success(t *testing.T) {
 	assert.Empty(t, store.statuses, "a successful refresh must not flip the status")
 	require.Len(t, store.auditRows, 1)
 	assert.Equal(t, "mcp_user_credential_refresh", store.auditRows[0].Action)
+	assert.Contains(t, store.auditRows[0].Details, "kind=oauth,last4=-1",
+		"the refresh audit carries the credential mask in key=value form")
 	_ = refreshAuth
 }
 

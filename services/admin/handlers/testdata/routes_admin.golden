@@ -1,13 +1,18 @@
 # IMP-60 golden admin route inventory (fully-wired SetupRouter).
 # Format: <METHOD> <pattern> <chain>; chain classes: public|service|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.
 # Regenerate ONLY with: ROUTES_GOLDEN_UPDATE=1 go test ./services/admin/handlers/ -run TestAdminRoutesGolden
-# 299 routes
+# 307 routes
 GET / session+csrf+root
 GET /api/admin-users session+csrf+root+orgscope
 POST /api/admin-users session+csrf+root+orgscope
 DELETE /api/admin-users/{id} session+csrf+root+orgscope
 GET /api/admin-users/{id} session+csrf+root+orgscope
 PUT /api/admin-users/{id} session+csrf+root+orgscope
+GET /api/admin/dimensions/components session+csrf
+POST /api/admin/dimensions/import/csv session+csrf
+POST /api/admin/dimensions/observations session+csrf
+GET /api/admin/meters session+csrf
+POST /api/admin/meters session+csrf
 GET /api/agent-keys session+csrf+org
 POST /api/agent-keys session+csrf+org
 POST /api/agent-keys/delegate session+csrf+org
@@ -214,6 +219,9 @@ POST /api/orgs/{id}/provider-credentials/{credId}/test session+csrf+org
 GET /api/orgs/{id}/resale-pricing session+csrf+root+orgscope
 PUT /api/orgs/{id}/resale-pricing session+csrf+root+orgscope
 PUT /api/orgs/{id}/reservations-mode session+csrf
+GET /api/orgs/{id}/verified-chat-models session+csrf+root+orgscope
+POST /api/orgs/{id}/verified-chat-models session+csrf+root+orgscope
+DELETE /api/orgs/{id}/verified-chat-models/{name} session+csrf+root+orgscope
 GET /api/pricing session+csrf+root+orgscope
 POST /api/pricing session+csrf+root+orgscope
 GET /api/pricing/export.csv session+csrf+root+orgscope
