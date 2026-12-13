@@ -3,6 +3,13 @@ package handlers
 // A transport-helper call whose URL is computed cannot be inventoried from
 // its argument. It passes TestComputedURLCallsArePinned only when exactly one
 // reviewed pin names the documented operation it addresses.
+//
+// The gate finds calls by matching helper names in the text; it does not
+// parse TypeScript. Limits that remain: text the scan mistakes for an
+// unterminated comment (markers inside a regular-expression literal) ends
+// the scan of that file; obj.helper(…) and an aliased helper count by name;
+// and a pin holds for the call expression, not for what its helper functions
+// return.
 
 import (
 	"fmt"
@@ -15,9 +22,16 @@ import (
 )
 
 // computedURLHelpers are the transport helpers whose URL argument reaches the
-// admin API. fetch is left out: its runtime-built targets are inventoried in
-// the packet artifact, and scanFileActions keeps that exclusion.
+// admin API. fetch is left out: its targets are built at runtime and
+// inventoried in the packet artifact.
 var computedURLHelpers = []string{"fetchJSON", "readJSON", "postJSON", "sendMutation"}
+
+// initMethodLiteral and initMethodKey read the method property of an init
+// object literal at its top level; only the single-quoted value is read.
+var (
+	initMethodLiteral = regexp.MustCompile(`^method\s*:\s*'([A-Z]+)'$`)
+	initMethodKey     = regexp.MustCompile(`^(method|"method"|` + "`method`" + `)\s*:`)
+)
 
 // uiComputedURLPins names the documented operation that each reviewed
 // computed-URL call addresses. The key is helper, HTTP method and URL
@@ -29,10 +43,6 @@ var uiComputedURLPins = map[string]uiAction{
 	"postJSON POST route(org)": {Method: "POST", Path: "/api/orgs/{}/verified-chat-models"},
 	"postJSON DELETE path":     {Method: "DELETE", Path: "/api/orgs/{}/verified-chat-models/{}"},
 }
-
-// initMethodProperty matches a method property written in a form the
-// extractor does not read, such as a double-quoted verb or an identifier.
-var initMethodProperty = regexp.MustCompile(`\bmethod\s*:`)
 
 // findComputedURLCalls returns the transport-helper calls that the literal
 // inventory leaves out: a URL argument that is not one string literal, or an
@@ -49,7 +59,7 @@ func findComputedURLCalls(src string) []callSite {
 
 // computedCallWhy states why the literal inventory left the call out.
 func computedCallWhy(site callSite) string {
-	if site.unparsed {
+	if site.unparsed || site.argsOpen {
 		return "argument list the extractor cannot parse for " + site.helper
 	}
 	return "computed URL for " + site.helper + ": " + truncate(site.urlLiteral)
@@ -104,9 +114,9 @@ func computedURLCallsInTree(tb testing.TB) []uiDynamicCall {
 }
 
 // computedURLPinKey identifies a computed call by helper, HTTP method and
-// URL expression with runs of whitespace collapsed, so that a line shift or
-// new line breaks inside the argument do not stale a pin. ok is false when
-// the method cannot be established: such a call cannot be pinned.
+// URL expression with runs of whitespace collapsed, so that a line shift does
+// not stale a pin; a line break inserted inside a token does. ok is false
+// when the method cannot be established: such a call cannot be pinned.
 func computedURLPinKey(site callSite) (string, bool) {
 	method, ok := computedSiteMethod(site)
 	if !ok {
@@ -118,9 +128,10 @@ func computedURLPinKey(site callSite) (string, bool) {
 // computedSiteMethod returns the HTTP verb of a computed call as its literal
 // arguments and the default of its helper state it: postJSON without a
 // method argument is POST, the others are GET. ok is false when the verb
-// cannot be established.
+// cannot be established, which includes a call whose argument list was cut
+// short: its method argument may lie past the cut.
 func computedSiteMethod(site callSite) (string, bool) {
-	if site.unparsed {
+	if site.unparsed || site.argsOpen {
 		return "", false
 	}
 	switch site.helper {
@@ -129,31 +140,68 @@ func computedSiteMethod(site callSite) (string, bool) {
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return "POST", true
 		}
-		return unquotedVerb(strings.TrimSpace(args[1]))
+		return exactVerb(strings.TrimSpace(args[1]))
 	case "sendMutation":
 		return initMethod(site.restArgs)
 	}
 	return "GET", true
 }
 
-// initMethod returns the verb that the init object of a sendMutation call
-// states with a single-quoted method property, GET when it states none. ok
-// is false when it states the method in a form the extractor does not read.
-func initMethod(restArgs string) (string, bool) {
-	args := splitTopLevelArgs(restArgs)
-	if len(args) == 0 {
-		return "GET", true
-	}
-	if m := methodLiteral.FindStringSubmatch(args[0]); m != nil {
-		return m[1], true
-	}
-	if initMethodProperty.MatchString(args[0]) {
+// exactVerb returns the verb when arg is one quoted method literal and
+// nothing else. A conditional or concatenated expression can send another
+// verb, so its text does not establish one.
+func exactVerb(arg string) (string, bool) {
+	verb, ok := unquotedVerb(arg)
+	if !ok || strings.TrimSpace(arg[len(verb)+2:]) != "" {
 		return "", false
 	}
-	return "GET", true
+	return verb, true
 }
 
-// pinKeyMethod returns the HTTP method that a pin key names.
+// initMethod returns the verb that the init object of a sendMutation call
+// states: the single-quoted method property of an object literal, or GET
+// when there is none. ok is false when the method is stated any other way or
+// the init is not an object literal: a shorthand, a spread, a quoted or
+// computed key and a variable can carry any verb at runtime.
+func initMethod(restArgs string) (string, bool) {
+	init := strings.TrimSpace(splitTopLevelArgs(restArgs)[0])
+	switch {
+	case init == "":
+		return "GET", true
+	case !strings.HasPrefix(init, "{") || !strings.HasSuffix(init, "}"):
+		return "", false
+	}
+	method := "GET"
+	for _, prop := range splitTopLevelArgs(init[1 : len(init)-1]) {
+		verb, stated, readable := initPropertyMethod(prop)
+		if !readable {
+			return "", false
+		}
+		if stated {
+			method = verb
+		}
+	}
+	return method, true
+}
+
+// initPropertyMethod reads one property of an init object literal. stated is
+// true for a single-quoted method property; ok is false for any other
+// property that could state the method.
+func initPropertyMethod(prop string) (verb string, stated, ok bool) {
+	prop = strings.TrimSpace(prop)
+	switch {
+	case strings.HasPrefix(prop, "..."), strings.HasPrefix(prop, "["):
+		return "", false, false
+	case initMethodLiteral.MatchString(prop):
+		return initMethodLiteral.FindStringSubmatch(prop)[1], true, true
+	case initMethodKey.MatchString(prop), prop == "method":
+		return "", false, false
+	}
+	return "", false, true
+}
+
+// pinKeyMethod returns the HTTP method field of a pin key. The URL expression
+// is the third field and may itself contain spaces.
 func pinKeyMethod(key string) (string, bool) {
 	_, rest, ok := strings.Cut(key, " ")
 	if !ok {
@@ -202,7 +250,11 @@ func resolveComputedURLPins(calls []uiDynamicCall) (pinned []uiAction, unpinned 
 func TestComputedURLCallsArePinned(t *testing.T) {
 	pinned, unpinned, stale := resolveComputedURLPins(computedURLCallsInTree(t))
 	for _, d := range unpinned {
-		t.Errorf("dashboard call the literal inventory leaves out (%s): %s — pass a string literal, or pin the call in uiComputedURLPins with the documented operation it addresses", d.File, describeComputedCall(d))
+		advice := "pass a string literal, or pin the call in uiComputedURLPins with the documented operation it addresses"
+		if _, established := computedURLPinKey(d.site); !established {
+			advice = "write the URL and the HTTP method in a form the extractor reads before pinning the call"
+		}
+		t.Errorf("dashboard call the literal inventory leaves out (%s): %s — %s", d.File, describeComputedCall(d), advice)
 	}
 	for _, s := range stale {
 		t.Errorf("computed URL pin %s: a pin must cover exactly one dashboard call", s)
@@ -230,7 +282,8 @@ func TestComputedURLPinsAgreeWithTheirKeys(t *testing.T) {
 }
 
 // computedURLFixture holds the shapes of the shipped computed calls next to
-// the neighbors that must not count and the forms that once vanished.
+// the neighbors that must not count and the other shapes the scan must read.
+// Its line numbers count the element with the embedded newline as two lines.
 var computedURLFixture = strings.Join([]string{
 	"import { fetchJSON, postJSON } from './http.ts'",
 	"",
@@ -252,31 +305,64 @@ var computedURLFixture = strings.Join([]string{
 	"const arrow = fetchJSON<() => string>(phantom(org))",
 	"const spaced = fetchJSON <T>(phantom(org))",
 	"const noted = postJSON /* mutation */ (phantom(org), {}, 'POST')",
-	"const broken = postJSON(phantom(org) /* ( */, {}, 'POST')",
 	"export function* postJSON<T>(url: string) { yield url }",
 	"const anonymous = function (): string { return '' }",
 	"postJSON(phantom(org), {}, 'POST', undefined)",
+	"const text = `${await fetchJSON(phantom(org))}${readJSON('/api/orgs/zz-hole-literal')}`",
+	"void obj.function",
+	"fetchJSON('/api/me')",
+	"fetchJSON(phantom(org))",
+	"postJSON(route(org), {}, 'POST' === method ? 'DELETE' : 'PUT')",
+	"postJSON(route(org), {} /* ) */, 'DELETE')",
+	"fetchJSON<'<'>(phantom(org))",
+	"fetchJSON\r(\nphantom(org))",
+	"fetchJSON?.(phantom(org))",
+	"const broken = postJSON(phantom(org) /* ( */, {}, 'POST')",
 }, "\n")
 
+func fixtureLine(src string, offset int) int {
+	return 1 + strings.Count(src[:offset], "\n")
+}
+
 func TestFindComputedURLCalls(t *testing.T) {
-	var got []string
+	var got, literal []string
 	for _, site := range findComputedURLCalls(computedURLFixture) {
-		line := 1 + strings.Count(computedURLFixture[:site.argStart], "\n")
 		expression := "<unparsed>"
 		if !site.unparsed {
 			expression = strings.Join(strings.Fields(site.urlLiteral), " ")
 		}
-		got = append(got, fmt.Sprintf("%d %s %s", line, site.helper, expression))
+		got = append(got, fmt.Sprintf("%d %s %s", fixtureLine(computedURLFixture, site.argStart), site.helper, expression))
 	}
 	const want = "5 fetchJSON url|9 fetchJSON route(org)|13 postJSON path" +
 		"|17 postJSON phantom(org)|18 fetchJSON phantom(org)|19 fetchJSON phantom(org)" +
-		"|20 postJSON phantom(org)|21 postJSON <unparsed>|24 postJSON phantom(org)"
+		"|20 postJSON phantom(org)|23 postJSON phantom(org)|24 fetchJSON phantom(org)" +
+		"|27 fetchJSON phantom(org)|28 postJSON route(org)|29 postJSON route(org)" +
+		"|30 fetchJSON phantom(org)|31 fetchJSON phantom(org)|33 fetchJSON phantom(org)" +
+		"|34 postJSON <unparsed>"
 	if got := strings.Join(got, "|"); got != want {
 		t.Fatalf("calls left out by the literal inventory (line helper expression):\n got %s\nwant %s", got, want)
 	}
-	literal := findCallSites(computedURLFixture, append([]string{"fetch"}, computedURLHelpers...))
-	if len(literal) != 1 || literal[0].helper != "postJSON" || literal[0].urlLiteral != "/api/orgs/${org}/zz-literal-probe" {
-		t.Errorf("literal sites = %+v; want only the zz-literal-probe template", literal)
+	for _, site := range findCallSites(computedURLFixture, append([]string{"fetch"}, computedURLHelpers...)) {
+		literal = append(literal, fmt.Sprintf("%d %s %s", fixtureLine(computedURLFixture, site.argStart), site.helper, site.urlLiteral))
+	}
+	const wantLiteral = "14 postJSON /api/orgs/${org}/zz-literal-probe|24 readJSON /api/orgs/zz-hole-literal|26 fetchJSON /api/me"
+	if got := strings.Join(literal, "|"); got != wantLiteral {
+		t.Errorf("literal sites (line helper URL):\n got %s\nwant %s", got, wantLiteral)
+	}
+}
+
+func TestSkipDeclaration(t *testing.T) {
+	declarations := []string{"function fetchJSON(", "export default function *fetchJSON(", "function\n  fetchJSON("}
+	for _, src := range declarations {
+		next, ok := skipDeclaration(src, strings.Index(src, "function"))
+		if !ok || next != strings.Index(src, "(") {
+			t.Errorf("skipDeclaration(%q) = (%d, %v); want the declared name skipped", src, next, ok)
+		}
+	}
+	for _, src := range []string{"void obj.function", "obj?.function"} {
+		if next, ok := skipDeclaration(src, strings.Index(src, "function")); ok {
+			t.Errorf("skipDeclaration(%q) = (%d, %v); want a property name, not a declaration", src, next, ok)
+		}
 	}
 }
 
@@ -297,8 +383,15 @@ func TestScanFileComputedURLsKeysEachCall(t *testing.T) {
 		"api/fixture.ts:18 fetchJSON GET phantom(org)",
 		"api/fixture.ts:19 fetchJSON GET phantom(org)",
 		"api/fixture.ts:20 postJSON POST phantom(org)",
-		"api/fixture.ts:21 -",
-		"api/fixture.ts:24 postJSON POST phantom(org)",
+		"api/fixture.ts:23 postJSON POST phantom(org)",
+		"api/fixture.ts:24 fetchJSON GET phantom(org)",
+		"api/fixture.ts:27 fetchJSON GET phantom(org)",
+		"api/fixture.ts:28 -",
+		"api/fixture.ts:29 -",
+		"api/fixture.ts:30 fetchJSON GET phantom(org)",
+		"api/fixture.ts:31 fetchJSON GET phantom(org)",
+		"api/fixture.ts:33 fetchJSON GET phantom(org)",
+		"api/fixture.ts:34 -",
 	}
 	if got, want := strings.Join(got, "\n"), strings.Join(want, "\n"); got != want {
 		t.Fatalf("reported calls (site, pin key):\n got %s\nwant %s", got, want)
@@ -313,13 +406,24 @@ func TestComputedSiteMethod(t *testing.T) {
 		ok   bool
 	}{
 		{"fetchJSON is GET", callSite{helper: "fetchJSON"}, "GET", true},
+		{"sendMutation without an init object is GET", callSite{helper: "sendMutation"}, "GET", true},
 		{"sendMutation without a method property is GET", callSite{helper: "sendMutation", restArgs: " { body }"}, "GET", true},
+		{"sendMutation with a nested method property is GET", callSite{helper: "sendMutation", restArgs: "{ headers: { method: 'PUT' } }"}, "GET", true},
+		{"sendMutation with a single-quoted method", callSite{helper: "sendMutation", restArgs: "{ method: 'PUT', body }"}, "PUT", true},
+		{"sendMutation with a shorthand method is unknown", callSite{helper: "sendMutation", restArgs: "{ method }"}, "", false},
+		{"sendMutation with an identifier method value is unknown", callSite{helper: "sendMutation", restArgs: "{ method: verb }"}, "", false},
+		{"sendMutation with an identifier init is unknown", callSite{helper: "sendMutation", restArgs: "init"}, "", false},
+		{"sendMutation with a spread is unknown", callSite{helper: "sendMutation", restArgs: "{ body, ...init }"}, "", false},
+		{"sendMutation with a double-quoted method is unknown", callSite{helper: "sendMutation", restArgs: `{ "method": "DELETE", body }`}, "", false},
+		{"sendMutation with a computed key is unknown", callSite{helper: "sendMutation", restArgs: "{ [key]: 'DELETE' }"}, "", false},
 		{"postJSON without a method argument is POST", callSite{helper: "postJSON", restArgs: "body"}, "POST", true},
 		{"postJSON with an empty verb is unknown", callSite{helper: "postJSON", restArgs: "body, ''"}, "", false},
 		{"postJSON with a verb argument", callSite{helper: "postJSON", restArgs: "{}, 'DELETE', opts"}, "DELETE", true},
 		{"postJSON with an identifier method is unknown", callSite{helper: "postJSON", restArgs: "body, method"}, "", false},
-		{"sendMutation with a single-quoted method", callSite{helper: "sendMutation", restArgs: "{ method: 'PUT', body }"}, "PUT", true},
-		{"sendMutation with a double-quoted method is unknown", callSite{helper: "sendMutation", restArgs: `{ method: "DELETE", body }`}, "", false},
+		{"postJSON with a conditional verb is unknown", callSite{helper: "postJSON", restArgs: "body, 'POST' === method ? 'DELETE' : 'PUT'"}, "", false},
+		{"postJSON with a concatenated verb is unknown", callSite{helper: "postJSON", restArgs: "body, 'PO' + 'ST'"}, "", false},
+		{"postJSON with a verb followed by text is unknown", callSite{helper: "postJSON", restArgs: "body, 'POST' /* keep */ || 'PUT'"}, "", false},
+		{"a call whose argument list was cut inside a comment is unknown", callSite{helper: "postJSON", urlLiteral: "route(org)", restArgs: "{} /* ", argsOpen: true}, "", false},
 		{"an unparsed call is unknown", callSite{helper: "postJSON", unparsed: true}, "", false},
 	}
 	for _, tc := range cases {

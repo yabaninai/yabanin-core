@@ -325,6 +325,9 @@ type callSite struct {
 	argStart   int // offset of the helper name in the source (for line numbers)
 	literal    bool
 	unparsed   bool
+	// argsOpen: the raw argument text ends inside a comment or a string
+	// literal, so a bracket inside that construct cut the list short.
+	argsOpen bool
 }
 
 // skipNonCode moves past a comment or a string literal that starts at i.
@@ -376,7 +379,7 @@ func helperNameAt(src string, helpers []string, i int) string {
 }
 
 // isCallSpace reports the whitespace a call may put between its parts.
-func isCallSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
+func isCallSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
 // skipCallGap moves past the whitespace and comments that may separate a
 // helper name from its type arguments or from its "(".
@@ -393,11 +396,21 @@ func skipCallGap(src string, j int) int {
 	return j
 }
 
+// isPropertyName reports whether the word at i continues a member access,
+// as obj.function does: the word is then a property name, not the keyword.
+func isPropertyName(src string, i int) bool {
+	j := i
+	for j > 0 && isCallSpace(src[j-1]) {
+		j--
+	}
+	return j > 0 && src[j-1] == '.'
+}
+
 // skipDeclaration moves past a function declaration that starts at i, with
 // its name when it has one: that name is declared, not called. ok is false
 // when i is not the keyword.
 func skipDeclaration(src string, i int) (next int, ok bool) {
-	if !isKeywordAt(src, i, "function") {
+	if !isKeywordAt(src, i, "function") || isPropertyName(src, i) {
 		return i, false
 	}
 	j := skipCallGap(src, i+len("function"))
@@ -414,14 +427,21 @@ func skipDeclaration(src string, i int) (next int, ok bool) {
 }
 
 // skipTypeArgs moves past the generic type arguments (<…>) that follow a
-// helper name. The > of => inside a function type does not close them. ok is
-// false for an unterminated generic: the rest of the file cannot be scanned
-// reliably.
+// helper name. String-literal types and comments are skipped, and the > of
+// => inside a function type does not close them. ok is false for an
+// unterminated generic: the rest of the file cannot be scanned reliably.
 func skipTypeArgs(src string, j int) (next int, ok bool) {
 	if j >= len(src) || src[j] != '<' {
 		return j, true
 	}
 	for depth, j := 1, j+1; j < len(src); j++ {
+		if next, nonCode := skipNonCode(src, j); nonCode {
+			if next >= len(src) {
+				return len(src), false
+			}
+			j = next - 1
+			continue
+		}
 		switch {
 		case src[j] == '<':
 			depth++
@@ -452,6 +472,9 @@ func callArgsAt(src string, nameEnd int) (args string, next int, state callState
 		return "", len(src), notCall
 	}
 	j = skipCallGap(src, j)
+	if j+1 < len(src) && src[j] == '?' && src[j+1] == '.' {
+		j = skipCallGap(src, j+2) // an optional call, helper?.(…)
+	}
 	if j >= len(src) || src[j] != '(' {
 		return "", j, notCall
 	}
@@ -462,9 +485,37 @@ func callArgsAt(src string, nameEnd int) (args string, next int, state callState
 	return args, j + 1, parsed
 }
 
+// openCommentAt reports whether a comment starting at i never closes in text.
+func openCommentAt(text string, i int) bool {
+	return (strings.HasPrefix(text[i:], "//") && !strings.Contains(text[i:], "\n")) ||
+		(strings.HasPrefix(text[i:], "/*") && !strings.Contains(text[i+2:], "*/"))
+}
+
+// endsInNonCode reports whether text ends inside a comment or a string
+// literal. An argument list was then cut at a bracket inside that construct,
+// so its arguments were not read completely.
+func endsInNonCode(text string) bool {
+	for i := 0; i < len(text); {
+		if openCommentAt(text, i) {
+			return true
+		}
+		next, ok := skipNonCode(text, i)
+		if !ok {
+			i++
+			continue
+		}
+		if next == i+1 && (text[i] == '\'' || text[i] == '"' || text[i] == '`') {
+			return true
+		}
+		i = next
+	}
+	return false
+}
+
 // siteArguments fills the first argument of a parsed call: whether it is
 // exactly one '…', "…" or `…` literal, and otherwise its raw expression.
 func siteArguments(site *callSite, args string) {
+	site.argsOpen = endsInNonCode(args)
 	first, rest, _ := splitCallArgs(args)
 	site.urlLiteral, site.restArgs, site.literal = firstArgLiteral(first, rest)
 	if !site.literal {
@@ -474,12 +525,15 @@ func siteArguments(site *callSite, args string) {
 
 // findHelperCalls locates helper( … ) call sites with a string/comment-aware
 // scan. A call whose argument list does not parse is returned as unparsed.
-// Scanning resumes inside the parentheses, so helper calls nested in the
-// arguments are found as well.
+// Scanning resumes inside the parentheses and inside the ${…} holes of a
+// template literal, so helper calls nested there are found as well.
 func findHelperCalls(src string, helpers []string) []callSite {
 	var out []callSite
 	for i := 0; i < len(src); {
 		if next, ok := skipNonCode(src, i); ok {
+			if src[i] == '`' {
+				out = append(out, templateHoleCalls(src, i, next, helpers)...)
+			}
 			i = next
 			continue
 		}
@@ -503,6 +557,34 @@ func findHelperCalls(src string, helpers []string) []callSite {
 		}
 		out = append(out, site)
 		i = next
+	}
+	return out
+}
+
+// templateHoleCalls returns the helper calls inside the ${…} holes of the
+// template literal that spans src[start:end], at their offsets in src. The
+// template's text is not code; the expressions in its holes are.
+func templateHoleCalls(src string, start, end int, helpers []string) []callSite {
+	var out []callSite
+	for i := start + 1; i+1 < end; {
+		if src[i] == '\\' {
+			i += 2
+			continue
+		}
+		if src[i] != '$' || src[i+1] != '{' {
+			i++
+			continue
+		}
+		holeEnd, ok := scanTSExpr(src, i+2, 1)
+		if !ok {
+			return out
+		}
+		hole := findHelperCalls(src[i+2:holeEnd-1], helpers)
+		for k := range hole {
+			hole[k].argStart += i + 2
+		}
+		out = append(out, hole...)
+		i = holeEnd
 	}
 	return out
 }
@@ -624,8 +706,8 @@ func scanTSExpr(src string, start, braceDepth int) (int, bool) {
 }
 
 // scanCallArgs returns the raw text between the call's parentheses,
-// balancing (), [] and {} and skipping literals; comments are not expected
-// inside dashboard call arguments and abort the parse (no site).
+// balancing (), [] and {} and skipping literals. A comment is not skipped: a
+// bracket inside one ends the list there or aborts the parse.
 func scanCallArgs(src string, start int) (string, bool) {
 	depth := 0
 	i := start
