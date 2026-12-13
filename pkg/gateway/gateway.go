@@ -205,12 +205,8 @@ func newGatewayHTTPRouter(cfg config.Gateway, l *slog.Logger) (*chi.Mux, time.Du
 		streamIdleTimeout = 5 * time.Minute
 		l.Warn("invalid stream_idle_timeout, using 5m default", "value", cfg.StreamIdleTimeout)
 	}
-	// Providers whose streaming hops get stream_options.include_usage injected
-	// so usage (tokens, cost, budgets) is non-zero for streams. The documented
-	// unset-fallback applies here too — a programmatic Gateway struct with an
-	// unset provider list must not silently disable usage collection
-	// (N07-P01-T06 defect 1, 2026-11-03 acceptance record; config.Load's env
-	// parse already applies the same fallback).
+	// Apply the same defaults as config.Load for programmatic configurations.
+	// An empty provider set would silently disable streaming usage collection.
 	streamUsageProviders := streamUsageEnabled(config.StreamUsageProvidersOrDefault(cfg.StreamUsageProviders))
 	httpRouter.Use(httpmw.TimeoutByPrefix(requestTimeout, streamMaxDuration, "/v1/"))
 	// Ingress budget invariant: net/http bounds aggregate header bytes before
@@ -595,13 +591,9 @@ func buildMCPGatewayProxy(w *gatewayWiring, gw *gateway) {
 		return
 	}
 	mcpCfg := mcpagg.NewDefaultConfig()
-	// Audit every tool call to the loggerd stream (request_logs with task_id +
-	// agent_id). MCP-06: guard tool params with the gateway's guard hooks
-	// (off/log/redact/deny inherited from guard_mode); the adapter reads
-	// gw.guardHooks live. MC-2: the credential source resolves per-user →
-	// server-level upstream credentials; token-endpoint refreshes are held to
-	// the SAME SSRF allow-list as the server URLs (a credential never widens the
-	// egress surface).
+	// Audit tool calls with task and agent IDs. Use live guard hooks for arguments
+	// and prefer user credentials over server credentials. Token refreshes must
+	// respect the same egress allowlist as the upstream server.
 	var mcpVersions MCPCredsVersionStore
 	if w.rdb != nil {
 		mcpVersions = NewMCPCredsVersionStore(w.rdb, w.l.With("component", "mcpcreds-versions"))
@@ -849,7 +841,7 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	// (YABANIN_RESERVATIONS, default off) keeps the legacy admission path
 	// bit-for-bit; shadow accounts without deciding; enforce denies service at
 	// exhaustion. Per-org mode comes from organizations.reservations_mode
-	// clamped to this gate. N12-P01-T02: an armed history gate runs through the
+	// clamped to this gate. An armed history gate runs through the
 	// same controller even with reservations off — it is deployment-level and
 	// Plan consults it before the §9 modes (an org with reservations off still
 	// gets history-gated admission; the money leg itself stays off for a
@@ -1551,10 +1543,8 @@ func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway,
 		}
 	case <-ctx.Done():
 	}
-	// Readiness-first bounded drain (see drain_readiness.go). The old inline
-	// sequence shut one shared 5s ctx across every stage, so a saturated HTTP
-	// drain could starve the escrow-release budget; each stage now has its own
-	// bound, and readiness flips false before anything closes.
+	// Fail readiness first. Bound each stage separately so a slow HTTP drain
+	// cannot consume the time needed to release escrow.
 	//nolint:contextcheck // the drain derives fresh bounded contexts after ctx cancellation; the shutdown sequence must outlive the cancelled request context
 	gw.drainServers(srv, adminSrv, l)
 	return nil
@@ -1887,8 +1877,7 @@ type gatewayCompliance struct {
 	// do not carry their own X-Yabanin-Task header.
 	taskTag string
 
-	// The policy-pipeline runtime (nil = off — every hook is a nil-check no-op
-	// and behavior is bit-for-bit pre-OP-8).
+	// A nil runtime disables all policy hooks.
 	policyRuntime *PolicyRuntime
 }
 

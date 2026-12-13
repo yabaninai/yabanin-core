@@ -9,18 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Ported from the audit packet consumer_review_test.go
-// (TestReview_FailedDeductionMustNotBeMarkedComplete, reproductions.log F01),
-// rewritten to the contract after the fix. The pre-AF-06 Deductor set
-// its in-memory seenIDs marker BEFORE the store call, so a transient DB
-// outage permanently ate the charge (void semantics, unbounded map — RED:
-// "failed deduction is marked complete, preventing retry").
-//
-// Contract pinned here:
-//   - a failed store call surfaces as an error (retryable, never swallowed);
-//   - there is no completion marker: EVERY call re-attempts the charge and
-//     DB-level idempotency (credits.Store unique (org, request, 'usage'))
-//     decides — a committed charge stays one charge, a failed one retries.
+// Only the store can deduplicate committed charges. Marking a request complete
+// in memory before a successful write would prevent retries after an outage.
 func TestProcessDeduction_StoreErrorIsRetryableNotCompleted(t *testing.T) {
 	d := NewDeductor(credits.NewStore(nil, silentLogger()), silentLogger())
 	ctx := context.Background()

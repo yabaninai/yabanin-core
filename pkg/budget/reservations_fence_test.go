@@ -221,12 +221,8 @@ func (releasedRow) Scan(dest ...any) error {
 	return nil
 }
 
-// ctxHonoringTx is a holder tx whose every operation honors the context it
-// actually receives (review findings 1+2, s1-11 review 2026-10-28): the
-// earlier recordingTx ignored ctx entirely, so a regression from
-// WithTimeout(WithoutCancel(ctx), …) to WithTimeout(ctx, …) — or to one
-// shared budget covering both unlock and rollback — would still pass.
-// This fake makes both regressions observable.
+// ctxHonoringTx checks the context of each operation so tests detect both
+// request cancellation and a shared timeout for unlock and rollback.
 type ctxHonoringTx struct {
 	pgx.Tx
 	rolledBack  bool

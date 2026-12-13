@@ -565,9 +565,7 @@ func (gw *gateway) applyChatRuleOverrides(ctx context.Context, cc *chatContext) 
 		} else if len(rules) > 0 {
 			// Rules are compiled into an immutable per-org snapshot. A concurrent
 			// request from another org (or a rule replacement) cannot mutate the
-			// snapshot this request evaluates against. CORE-TRACE-04: EvaluateMatch also
-			// returns the matched rule's identity, stamped onto the decision before
-			// serialization.
+			// snapshot this request evaluates against.
 			target, match := gw.ruleSnapshot(orgID, rules).EvaluateMatch(evaluator.Context{
 				OrgID:          orgID,
 				ModelRequested: cc.requestedModel,

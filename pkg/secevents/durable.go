@@ -1,5 +1,3 @@
-// Durable sink (owner audit 2026-11-02).
-//
 // The in-memory Ingester deduplication (ingest.go) is per-instance: it
 // survives neither a process restart nor a second ingester instance, so a
 // sink that simply appends double-records redelivered events (reproduced on

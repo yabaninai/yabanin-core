@@ -230,7 +230,7 @@ const (
 			LIMIT $2
 		)`
 
-	// settledRetentionDeleteQuery (handed off by AF-06) removes one
+	// settledRetentionDeleteQuery removes one
 	// bounded batch of terminal 'settled' jobs past the retention window, so
 	// the durable work queue cannot grow without bound. ONLY 'settled' rows
 	// are removed: pending/retry/processing are live work, requires_attention
@@ -273,9 +273,8 @@ type SettlementConfig struct {
 	InboxCleanupEvery  time.Duration
 	InboxCleanupBatch  int64
 	InboxCleanupPasses int
-	// SettledRetention bounds 'settled' settlement_jobs age (handed
-	// off by AF-06); SettledCleanupEvery/Batch/Passes bound the cleanup the
-	// same way as the inbox retention. Non-settled states are never removed.
+	// SettledRetention applies only to settled jobs. Cleanup frequency, batch
+	// size and pass count bound the work per sweep.
 	SettledRetention     time.Duration
 	SettledCleanupEvery  time.Duration
 	SettledCleanupBatch  int64
@@ -288,7 +287,7 @@ type SettlementConfig struct {
 	WalletFloorSet   bool
 	// PendingPriceExpiry is how long an unknown-cost pending_price record
 	// stays visible before the expiry pass terminates it as 'unknown' (the
-	// durable never-billed end state; owner decision 2026-10-18: 24 hours).
+	// durable never-billed end state).
 	PendingPriceExpiry time.Duration
 }
 
@@ -1272,10 +1271,8 @@ func (w *SettlementWorker) cleanupInbox(ctx context.Context) {
 	}
 }
 
-// cleanupSettledJobs runs the bounded 'settled' settlement_jobs retention
-// (handed off by AF-06): deletes at most SettledCleanupBatch×Passes
-// terminal rows per pass, only every SettledCleanupEvery, and never touches
-// pending/retry/processing/requires_attention rows (durable work and debts).
+// cleanupSettledJobs limits each sweep to SettledCleanupBatch × SettledCleanupPasses
+// terminal settlements. Live jobs and unresolved debts must survive cleanup.
 func (w *SettlementWorker) cleanupSettledJobs(ctx context.Context) {
 	w.cleanupMu.Lock()
 	now := w.cleanupNower()

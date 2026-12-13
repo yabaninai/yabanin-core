@@ -196,13 +196,8 @@ func TestDurableSinkRejectsUnkeyedEvent(t *testing.T) {
 	require.Error(t, err)
 }
 
-// Acceptance invariant (E01.md:63) at the DURABLE layer: a
-// redelivery delivered with a skewed clock (late AND
-// future-dated producer timestamps) must leave the stored producer time
-// verbatim — never rebased to delivery time, never clamped — and an
-// unknown cost must survive into the durable document as {unknown, 0},
-// distinguishable from a known zero. recorded_at is delivery bookkeeping
-// only; skew semantics live with the producer timestamp.
+// Redelivery must preserve the producer timestamp regardless of clock skew.
+// Only recorded_at tracks delivery. An unknown cost must remain distinct from zero.
 func TestDurableSinkSkewVerbatimAndUnknownCost(t *testing.T) {
 	pool, sink, token := aud01Sink(t)
 

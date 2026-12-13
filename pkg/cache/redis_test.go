@@ -262,11 +262,8 @@ func TestRedisStore_PurgeExpired_KeepsPersistentAndLiveKeys(t *testing.T) {
 	assert.Equal(t, 0, deletedAgain)
 }
 
-// TestRedisStore_PurgeExpired_KeepsSubSecondLiveKey pins the PTTL fix: the
-// second-granular TTL command reports 0 for a sub-second remainder, which the
-// purge used to read as "expired" — UNLINKing a still-live key up to half a
-// second early. With millisecond-precision PTTL the purge must keep such a key
-// and let it expire naturally.
+// Redis TTL can round a live key down to zero seconds. Check milliseconds
+// before unlinking so the key remains available until expiry.
 func TestRedisStore_PurgeExpired_KeepsSubSecondLiveKey(t *testing.T) {
 	rdb := redisContainer(t)
 	store := NewRedisStore(rdb, time.Hour)

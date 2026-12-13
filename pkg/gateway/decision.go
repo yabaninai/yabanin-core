@@ -88,9 +88,8 @@ type routingDecision struct {
 	Rule *DecisionRuleRef `json:"rule,omitempty"`
 }
 
-// DecisionRuleRef is the rule-trace identity triple stamped onto a
-// rule_override decision. The vocabulary matches CORE-TRACE-05 (namespaces
-// policy/step/routing/tool-policy).
+// DecisionRuleRef identifies the rule behind a rule_override decision.
+// Namespaces distinguish policy, step, routing and tool-policy rules.
 type DecisionRuleRef struct {
 	Namespace string `json:"namespace"`
 	ID        string `json:"id"`

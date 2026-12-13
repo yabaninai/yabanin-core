@@ -383,9 +383,7 @@ export function ModelsPage() {
 
   const empty = !loading && models.length === 0
 
-  // DataTable v2 columns. Every column maps to an AUX-02 server
-  // allowlist entry (model_name/display_name/tier/enabled), so each header
-  // sorts server-side; type/unit metadata drives the typed comparator.
+  // Keep sortable column keys in sync with the server allowlist.
   const columns: DataTableColumn<ModelEntry>[] = [
     {
       key: 'model_name',

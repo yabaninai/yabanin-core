@@ -640,7 +640,7 @@ type batchExport struct {
 // verify the read-back when the store can read. Sessions batches additionally
 // archive the message cascade as a derived object (the DELETE cascades to
 // messages, so the cascade is captured, not destroyed). Any failure refuses
-// before the delete half runs (backlog card 03 AC). Returns ErrBatchApplied when
+// before the delete half runs. Returns ErrBatchApplied when
 // the batch was already fully applied in an earlier at-least-once execution.
 func (r *ArchiveRemoveHotRunner) archiveAndDelete(ctx context.Context, job *Job, batchIndex int, family Family, ids []string, store ColdStorage) (*batchExport, error) {
 	fetched, xmins, payloads, err := exportBatchRows(ctx, r.DB, job.OrgID, family, ids)

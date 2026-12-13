@@ -1,30 +1,7 @@
-// Caps core (batch B, card W03-C01): versioned installation
-// capability negotiation. The model document is
-// artifacts/enterprise-beta/E03-P01/caps-matrix.md; this file is the
-// contract.
-//
-// Laws (caps-matrix.md §2–§4, carried from the dispatch card):
-//   - versioned caps: the declared set rides behind a completed E01-P05
-//     handshake, with its OWN format version (a third vocabulary beside
-//     HandshakeFormatVersion and ModuleEntitlementVersion —
-//     pkg/license/handshake.go:41-46 documents that independence law);
-//   - отказ silent downgrade: an offered format version outside the
-//     supported matrix is REFUSED, never answered with a fallback — the
-//     mcpserver echo-or-latest precedent (version.go:57) is deliberately
-//     diverged from here, because a fallback would silently reinterpret a
-//     declared set under a vocabulary it was not written against;
-//   - the negotiated version is always one the core implements (matrix
-//     membership), and always exactly what the module offered;
-//   - empty declared set = upstream-empty («upstream-пустое»), a VALID
-//     declaration — not an error; emptiness is observable, never
-//     synthesized into a refusal;
-//   - unknown NAMES are never silently dropped: they surface visibly in
-//     NegotiatedCaps.Unsupported (the W04-C02 drift seam).
-//
-// Boundary posture (package law, identity.go): pure data + pure functions,
-// no clock/randomness/environment/I/O, no pkg/license import — the
-// handshake contract is consumed as documented plain-string vocabulary,
-// keeping the R-1 license boundary (pkg/license stays test-only for fleet).
+// Capability versions are independent of the handshake and entitlement formats.
+// Refuse unsupported versions to avoid reinterpreting a declaration. An empty set
+// is valid. Report unrecognized names in NegotiatedCaps.Unsupported.
+// Keep negotiation deterministic and independent of the license package.
 package fleet
 
 import (

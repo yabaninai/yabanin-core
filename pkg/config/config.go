@@ -897,21 +897,9 @@ func parseStreamUsageProviders() []string {
 	return StreamUsageProvidersOrDefault(strings.Split(val, ","))
 }
 
-// StreamUsageProvidersOrDefault applies the documented stream-usage provider
-// fallback to an already-parsed provider list (the Gateway.StreamUsageProviders
-// field as decoded from yaml or set programmatically). Blank entries are
-// skipped; an unset (nil) or all-empty list falls back to the default
-// OpenAI-compatible provider set — the same contract as the
-// YABANIN_STREAM_USAGE_PROVIDERS env parse: an empty list must not silently
-// disable usage collection. An explicit non-empty list wins verbatim.
-//
-// config.Load already applies this via parseStreamUsageProviders; boots that
-// assemble a Gateway struct programmatically MUST apply it too — the gateway
-// treats an empty provider set as "never inject stream_options.include_usage"
-// and then strips nothing, so usage (tokens, cost, budgets) silently zeroes
-// out on streamed hops (N07-P01-T06 defect 1, 2026-11-03 acceptance record).
-// The returned slice aliases the package default when the fallback applies;
-// treat it as read-only.
+// StreamUsageProvidersOrDefault trims names and drops blanks. An empty result
+// uses the shared OpenAI-compatible defaults so streaming usage stays enabled.
+// Treat the returned slice as read-only.
 func StreamUsageProvidersOrDefault(providers []string) []string {
 	out := make([]string, 0, len(providers))
 	for _, p := range providers {

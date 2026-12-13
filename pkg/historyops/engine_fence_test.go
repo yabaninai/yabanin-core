@@ -10,13 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The fence regression suite (audit ledger 2026-11-02): a worker
-// whose lease expired and whose job was taken over by another worker must
-// stop at the batch loop's reload WITHOUT executing the batch, checkpointing,
-// or touching the new owner's lease/error state — the store's hold() guard
-// alone cannot prevent the stale worker from using the NEW owner's worker id
-// in its release/finalize calls, because a reloaded job carries the new
-// owner's identity.
+// After takeover a reloaded job carries the new owner’s ID. A stale worker
+// must stop before executing a batch or using that ID to update the lease.
 
 // takeoverStore wraps the memory store: the Nth engine reload (JobByID)
 // simulates the full takeover timeline a slow reload races against — lease
