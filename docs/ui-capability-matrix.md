@@ -102,6 +102,21 @@ operation may differ between the two bases.
   establish current grants or page coverage for them and has no
   grant×page×endpoint mapping.
 
+### Corrections to three `ffc01005` records
+
+Three `capabilities` records say `none (API-only)` where the dashboard calls
+the operation. The calls exist at `ffc01005` as well. In the JSON,
+`rebinds[0].corrected` holds each record with its corrected `ui_surface` and
+`evidence.ui`; read it in place of the `capabilities` record with the same
+`capability_id`. The grants are unchanged. The other 286 `capabilities`
+records with the label `none (API-only)` were not rechecked.
+
+| capability | method | path | dashboard |
+|---|---|---|---|
+| `cap-180` | GET | `/api/organizations/{id}/spend-alert` | `budgets`, `exports` and `overview`, root only |
+| `cap-181` | PATCH | `/api/organizations/{id}/spend-alert` | `budgets` and `exports`, root only |
+| `cap-206` | GET | `/api/orgs/{id}/provider-credentials` | `org-settings` and `onboarding` |
+
 ## Drift register
 
 ### R1 — 15 admin operations absent from the frozen OpenAPI snapshot
