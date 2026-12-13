@@ -59,16 +59,13 @@ func streamTestGateway(upstreamURL string) *gateway {
 		fallback:    fallbackrouter.NewFallbackExecutor(nil, 3, nil),
 		retryPolicy: retry.Policy{MaxAttempts: 1}, // no retry by default in tests
 		log:         slog.Default(),
-		// Preview2 durable accounting: the production constructor wires
-		// NewPGInvocationStore(w.pool); isolated chat fixtures wire the
-		// fake so the fail-closed confirmed start admits.
+		// The production constructor wires NewPGInvocationStore(w.pool); isolated
+		// chat fixtures wire the fake so the fail-closed confirmed start admits.
 		invocations: &fakeInvocationStore{},
 	}
 }
 
 func testLogger() *slog.Logger { return slog.Default() }
-
-// --- Test 1: OpenAI passthrough via pool -------------------------------------
 
 func TestServeStream_PoolGetUsed_OpenAIPassthrough(t *testing.T) {
 	const sse = "data: {\"id\":\"1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n" +
@@ -107,8 +104,6 @@ func TestServeStream_PoolGetUsed_OpenAIPassthrough(t *testing.T) {
 	assert.Equal(t, "/v1/chat/completions", gotPath)
 	assert.NotEmpty(t, gotAuth, "Authorization header must be set")
 }
-
-// --- Test 2: Anthropic events translated to OpenAI chunks --------------------
 
 func TestServeStream_AnthropicEventsTranslated(t *testing.T) {
 	const anthropicSSE = "event: message_start\n" +
@@ -165,8 +160,6 @@ func TestServeStream_AnthropicEventsTranslated(t *testing.T) {
 	assert.Equal(t, "2023-06-01", gotAnthropicVer)
 }
 
-// --- Test 3: Fallback advances to second model when first returns 5xx --------
-
 func TestServeStream_FallbackAdvancesOnUpstream5xx(t *testing.T) {
 	var (
 		primaryHits  int32
@@ -222,8 +215,6 @@ func TestServeStream_FallbackAdvancesOnUpstream5xx(t *testing.T) {
 	assert.True(t, strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n"))
 }
 
-// --- Test 4: All upstreams fail → SSE error + [DONE] -------------------------
-
 func TestServeStream_AllUpstreamFails_EmitsSSEError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -250,8 +241,6 @@ func TestServeStream_AllUpstreamFails_EmitsSSEError(t *testing.T) {
 	assert.True(t, strings.HasSuffix(body, "data: [DONE]\n\n"),
 		"failed stream must still terminate with [DONE], got: %q", body)
 }
-
-// --- Test 5 (P3.14): Raw-body mode forwards client body verbatim ------------
 
 func TestServeStream_RawBodyUsed_WhenHeaderPresent(t *testing.T) {
 	// Simulate a client sending a request with extra/extended fields that
@@ -288,8 +277,6 @@ func TestServeStream_RawBodyUsed_WhenHeaderPresent(t *testing.T) {
 	assert.JSONEq(t, string(rawBody), gotBody,
 		"raw-body mode must forward body verbatim, got: %s", gotBody)
 }
-
-// --- Test 6 (P3.14): Raw-body mode disables fallback chain ------------------
 
 func TestServeStream_RawBodyFallbackDisabled(t *testing.T) {
 	var (
@@ -344,8 +331,6 @@ func TestServeStream_RawBodyFallbackDisabled(t *testing.T) {
 	assert.True(t, strings.HasSuffix(body, "data: [DONE]\n\n"))
 }
 
-// --- Test 7: Normal mode preserves extra client fields (regression) ---------
-
 func TestServeStream_NormalModePreservesExtraFields(t *testing.T) {
 	// Regression test for the original P3.14 bug: in normal (non-raw) mode,
 	// the old code rebuilt body from {model, messages, stream:true} only,
@@ -383,8 +368,6 @@ func TestServeStream_NormalModePreservesExtraFields(t *testing.T) {
 	assert.Equal(t, "gpt-4", got["model"])
 }
 
-// --- helpers -----------------------------------------------------------------
-
 // streamBody builds an OpenAI-shape request body for tests. The default
 // fixture sets stream=true so serveStream's path is exercised.
 func streamBody(t *testing.T, model, content string) []byte {
@@ -408,20 +391,14 @@ func (s stubModelResolver) Resolve(_ context.Context, name string) resolver.Mode
 	return resolver.ModelInfo{ModelName: name, Enabled: true}
 }
 
-// ResolveChecked satisfies the gateway's checked modelResolver (RT-06). The
-// stub has no I/O, so it never reports an unavailable registry; missing names
-// keep the legacy name-only shape.
+// ResolveChecked satisfies the gateway's checked modelResolver. The stub has
+// no I/O, so it never reports an unavailable registry; missing names keep
+// the legacy name-only shape.
 func (s stubModelResolver) ResolveChecked(ctx context.Context, name string) (resolver.ModelInfo, error) {
 	return s.Resolve(ctx, name), nil
 }
 
-// --- PO-05a: egress guards on the streaming surface --------------------------
-//
-// U1 debt: the pre-egress guard hooks were wired in chat.go (non-streaming and
-// the chatCompletions entry) but NOT on the streaming surface itself. serveStream
-// must run the guards before the first SSE byte so a deny emits a clean terminal
-// error frame + [DONE] instead of a half-open stream, and so any caller that
-// reaches serveStream directly is protected.
+// Streaming endpoints must run egress guards before dispatch.
 
 // TestServeStream_GuardDeny_EmitsSSEErrorAndDoesNotForward: with the guard
 // hooks in deny mode and a PAN-bearing body, serveStream writes a guard_denied

@@ -1,9 +1,7 @@
 package cli
 
-// A2A-01: the gateway-side /api/a2a/send endpoint — one message/send against
-// an org-registered external A2A agent (pkg/a2aagg). Mirrors mcpInvoke:
-// agent-principal (yag_) only, the org from the resolved key, identity
-// headers set by the auth middleware (client copies stripped on ingress).
+// The A2A endpoint trusts the org and agent resolved by authentication.
+// Ingress strips client-supplied identity headers.
 
 import (
 	"encoding/json"
@@ -41,7 +39,7 @@ func (gw *gateway) a2aSend(w http.ResponseWriter, r *http.Request) {
 			"malformed JSON body")
 		return
 	}
-	// TOOL-01: org tool policy gates the send (tool name "a2a:<agent>").
+	// Org tool policy gates the send (tool name "a2a:<agent>").
 	if gw.policyDeniesTool(w, r, orgID, agentID, "a2a:"+req.Agent) {
 		return
 	}

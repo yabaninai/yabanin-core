@@ -1,18 +1,7 @@
 package cli
 
-// A2A-16 dependency-boundary regression (critical-go seed-cover
-// correction): the a2aSend InvokeError switch's ErrCodeAgentOnly arm is
-// defensive — the real a2aagg.Proxy answers agent-only only for an empty
-// agent identity, which the handler's own agent-principal check rejects
-// before the proxy is called, so no real-proxy request reaches the arm.
-// The mapping stays (boundary defense for proxy-side triggers) and this
-// regression pins it at the seam: the stub answers Send with the proxy's
-// own InvokeError shape and the handler must map it to 403 agent_only
-// with exactly one boundary call. No zero-egress claim is made for the
-// stub legs — the stub replaces the handler's only outbound path, so
-// egress there is structural; the real-stack zero-egress contracts live
-// in a2a_effects_test.go. Frozen fuzzA2ASend corpus case 16 replays the
-// boundary leg so the seed profile covers every a2aSend block.
+// An empty agent identity is rejected before dispatch. Only a stub can
+// exercise the proxy's agent-only refusal at the handler boundary.
 
 import (
 	"context"
@@ -92,13 +81,13 @@ func a2aAgentOnlyMappingCase(t *testing.T) {
 	}
 }
 
-// TestA2ATypedNilProxyReturnsEmpty404 pins the A2A-01 feature-off contract
-// at the interface seam: fuzzA2AGateway(nil, …) must leave gw.a2aProxy the
-// nil INTERFACE — a typed nil *a2aagg.Proxy stored in the interface is
-// non-nil there, bypasses a2aSend's 404 and panics inside Send (the
-// independent a3532d3 seed replay). The isolated removal of the guard in
-// fuzzA2AGateway makes this test panic again: that panic is the negative
-// control for the guard.
+// TestA2ATypedNilProxyReturnsEmpty404 pins the feature-off contract at the
+// interface seam: fuzzA2AGateway(nil, …) must leave gw.a2aProxy the nil
+// INTERFACE — a typed nil *a2aagg.Proxy stored in the interface is non-nil
+// there, bypasses a2aSend's 404 and panics inside Send (the independent
+// a3532d3 seed replay). The isolated removal of the guard in fuzzA2AGateway
+// makes this test panic again: that panic is the negative control for the
+// guard.
 func TestA2ATypedNilProxyReturnsEmpty404(t *testing.T) {
 	gw := fuzzA2AGateway(nil, false)
 	w, r := fuzzA2ARequest(t, "org1", "yag_1", `{}`)

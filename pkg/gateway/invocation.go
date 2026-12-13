@@ -1,44 +1,13 @@
 package cli
 
-// invocation.go — Preview2 durable per-invocation accounting writer.
+// A server-minted invocation ID identifies paid work. The client request ID
+// is only for correlation. Commit admission before the first paid dispatch
+// so cache hits incur no durable charge. A lost acknowledgement or pending
+// void blocks all further hops on that identity.
 //
-// Every request that can spend paid provider quota gets a server-minted
-// invocation_id (canonical uuid, distinct from the client X-Request-ID,
-// which stays correlation-only). The identity is minted once per request;
-// the durable start (request_admissions row) commits at the FIRST PAID
-// DISPATCH — after the cache lookup, mirroring the reservation gate's
-// reserve() placement — so the free-cache identity path (cache hit:
-// minted uuid on the event, no admission row, no terminal facts) cannot
-// collide with paid accounting.
-//
-// Fail-closed posture (owner verdict, Preview2): an admission write
-// failure or lost ack refuses the request with the I40
-// history_unavailable 503 envelope and ZERO provider arrivals — retries
-// and fallbacks included. The store seam is explicit: production wiring
-// injects the pool-backed store, isolated tests inject a fake, and the
-// store itself NEVER no-ops on a missing pool — it fails closed.
-//
-// Terminal facts (request_terminal_facts) commit synchronously at
-// finalize, BEFORE the completion event is published, from the
-// coordinator's content-free projection (Event.TerminalAccountingFields —
-// validated identity/tenant/type, allowlisted scalars, re-encoded
-// reservation tuples, used_org_key preserved). On a facts-write failure
-// the event MUST NOT publish: usage already spent without durable facts
-// stays discoverable as an unresolved admission instead of silently
-// masquerading as durably accounted.
-//
-// Lifecycle race rules (all transitions serialized under the holder
-// mutex): dispatch is blocked from the first void ATTEMPT (a proven
-// never-dispatched start can never dispatch later, even while the void
-// row-write is retrying after a database error) AND from a failed
-// admission commit (outcome unknown — the SAME holder can never grant a
-// fallback hop; only a fresh client invocation, with a newly minted
-// identity, may retry); terminal facts cannot commit on a voided or
-// void-pending identity; void cannot commit after terminal facts (facts
-// are authoritative — the consumer reconciles from them). A terminal
-// re-commit is always re-verified against the durable row (never
-// short-circuited locally): an identical projection is a no-op win, a
-// changed one surfaces ErrTerminalFactsDivergent.
+// Commit terminal facts before publication. If that write fails, leave the
+// admission unresolved for reconciliation. Retrying a terminal write must
+// verify the same projection in storage.
 
 import (
 	"context"
@@ -364,8 +333,6 @@ func (h *invocationIdentity) commitInvocationTerminal(ctx context.Context, store
 	}
 	return h.recordTerminalFacts(ctx, store, fields)
 }
-
-// --- PostgreSQL store ---
 
 // pgInvocationStore is the production store over the gateway pool. A nil
 // pool fails every method closed — zero provider arrivals — instead of

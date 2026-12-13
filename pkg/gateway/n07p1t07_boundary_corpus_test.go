@@ -1,30 +1,5 @@
 package cli
 
-// N07-P01-T07 — boundary corpus, wire level (facets 1–3 and the effort
-// field, through the full gateway pipeline).
-//
-// Card action: «Построить boundary corpus для трёх аспектов; проверить
-// наблюдаемые ошибки и прежнее поведение». This file pins the end-to-end
-// boundaries on the OpenAI-compatible surface and the translated surface:
-//   - facet 3: extension values that abuse JSON representations (2^53+1
-//     integers, unicode/emoji keys, null values, empty objects) and
-//     per-message extensions on every role ride to the upstream verbatim —
-//     the pass-through guarantee must hold at value boundaries, not only
-//     for benign objects;
-//   - facet 1: SSE edge frames (keep-alive comment lines, a stream that
-//     ends without [DONE], a mid-stream error frame) pass byte-faithfully,
-//     with the exact prior ledger behavior pinned per case;
-//   - facets 2 + effort: the translated-surface boundary rejections
-//     (tool_choice value space — the T07 fix — plus response_format and
-//     effort refusals) render as typed 400s end-to-end, while the same
-//     unknown values forward verbatim on the OpenAI-compatible route
-//     (upstream-owned validation);
-//   - effort: the empty reasoning_effort is indistinguishable from absent.
-//
-// The adapter-level half of the corpus lives in
-// pkg/provider/n07p1t07_boundary_corpus_test.go; the pinned-SDK consumer
-// decode boundary lives in sdks/go/compat_joint_boundary_test.go.
-
 import (
 	"encoding/json"
 	"io"

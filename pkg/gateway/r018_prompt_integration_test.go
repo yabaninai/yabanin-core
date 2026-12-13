@@ -1,31 +1,5 @@
 package cli
 
-// the REAL consumer entry point — the production chat route (gw.routes over
-// chi + httptest) — against a disposable, fully migrated Postgres stand
-// (testcontainers). The runtime is wired exactly as buildPolicyRuntime wires
-// it (real adminstore prompt-studio sources via the structural assertion + the
-// real UpstreamJudgeClient riding the gateway's own upstream pool and
-// resolver/credential chain), so every claim here crosses the boundaries
-// production crosses: auth → policyPreUpstream → per-org compile over the
-// store → judge transport → upstream.
-//
-// Pinned through this boundary ( acceptance examples):
-//   - the packet criterion «Версия prompt соответствует реальному содержимому
-//     запроса»: the X-Policy-Judge-Version header value and the judge system
-//     prompt bytes on the wire always come from the same compiled candidate —
-//     a label re-promotion alone keeps the pinned pair; only the reload swaps
-//     header and bytes together;
-//   - partials substitution on the completions boundary rewrites the body
-//     actually forwarded upstream, and on the chat boundary propagates the
-//     substituted message text into the verdict of subsequent policies;
-//   - the negative scenarios — unknown ref, чужая org, циклический partial —
-//     through the same endpoints: unresolvable refs answer 503
-//     policy_configuration_unavailable before any upstream byte; a cyclic
-//     partial is inserted once, verbatim, and terminates;
-//   - foreign-org POSITIVE isolation (the contract's explicit gap): a prompt
-//     stored in org B resolves for org B and stays unresolvable for org D
-//     referencing the same name@label.
-
 import (
 	"context"
 	"encoding/json"

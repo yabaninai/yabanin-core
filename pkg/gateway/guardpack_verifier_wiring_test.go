@@ -1,11 +1,7 @@
 package cli
 
-// Guard pack-signature verifier wiring (N02-P08 T05, review F1 follow-up):
-// the verifier resolved once at startup from the three-state env config is
-// applied to EVERY load surface — startup reconciliation, durable prior /
-// hydration loads and the runtime watcher's materializations — and the admin
-// surface resolves its own instance from the same config. Locked semantics:
-//
+// Verify the same pack-signature rules at startup, hydration and live
+// adoption.
 //	verifier env            signed pack            unsigned pack
 //	----------------------  ---------------------  --------------------
 //	configured + valid      verifies + enforces    loads (free cycle)

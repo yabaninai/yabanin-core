@@ -1,11 +1,5 @@
 package cli
 
-// MC-2 contract test: the gateway renders the lazy-authorization error as
-// {"error":{"code":"mcp_auth_required","kind":...,"url":...}} with a 401 —
-// the shape agents (and the MC-3 flows) branch on. The error FLOW (proxy →
-// AuthRequiredError) is pinned in pkg/mcpagg; here the wire rendering and
-// the source-over-real-store integration are the subject.
-
 import (
 	"context"
 	"encoding/json"
@@ -53,8 +47,8 @@ func TestWriteMCPAuthRequired_Shape(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "secret", "no secret material on the wire")
 }
 
-// TestMCPCredsSource_OverRealStore_Integration wires the MC-2 source over
-// the real adminstore on the disposable Postgres: resolution order (user →
+// TestMCPCredsSource_OverRealStore_Integration wires the source over the
+// real adminstore on the disposable Postgres: resolution order (user →
 // server), the grant ceiling on the refresh path, and needs_reauth flipping
 // through the real SQL/RLS stack.
 func TestMCPCredsSource_OverRealStore_Integration(t *testing.T) {

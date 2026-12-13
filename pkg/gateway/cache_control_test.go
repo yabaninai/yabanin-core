@@ -1,13 +1,8 @@
 package cli
 
-// CACHE-01 regressions (DEEP-AUDIT 2026-10-31, P1): the cache opt-out
-// contract is a Cache-Control DIRECTIVE check, not a whole-header byte
-// comparison. Per RFC 9111 §5.2 directive names are case-insensitive and
-// the field value is a comma-separated list that may also arrive as several
-// header lines. Every no-store spelling below must keep the request out of
-// the cache on all three paths at once: no lookup, no write, no stream
-// recording — while a plain sibling request still populates and hits the
-// cache (the skips stay selective, not a dead path).
+// RFC 9111 §5.2 allows mixed-case directives, comma-separated lists and
+// repeated header lines. Every no-store spelling must bypass both reads and
+// writes.
 
 import (
 	"context"

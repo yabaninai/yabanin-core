@@ -1,13 +1,5 @@
 package cli
 
-// N06-P07-T03 unit acceptance for the budgeted internal-hop client: the
-// recursion contract holds, the per-episode loop cap and the G2 agent
-// budget block hops fail-closed BEFORE the wire, the §5 estimator answers
-// unpriced judge models in enforce mode, and every completed hop settles
-// exactly one request.completed event with EXACT upstream usage, computed
-// cost and the reservation tuples. The batch non-bypass pin and the
-// endpoint admission matrix live in endpoint_admission_matrix_test.go.
-
 import (
 	"context"
 	"io"
@@ -116,8 +108,8 @@ func newJudgeHopClient(t *testing.T, up *judgeHopUpstream, mut func(c *budgetedJ
 		log:       judgeHopLogger(t),
 		now:       time.Now,
 		admission: budget.NewAdmission(nil, budget.ScopedRateSource{}, nil, "test", budget.ModeOff, nil, budget.AdmissionConfig{}),
-		// Preview2 durable accounting: healthy store by default — a judge
-		// hop is a paid dispatch, so the client fails closed without one.
+		// Healthy store by default — a judge hop is a paid dispatch, so the client
+		// fails closed without one.
 		invocations: &fakeInvocationStore{},
 	}
 	if mut != nil {

@@ -185,10 +185,8 @@ func TestChatCompletions_SessionsWithoutIdentityNeverCanary(t *testing.T) {
 	assert.Equal(t, 0, h.loader.loads, "a sessionless request must not resolve rollouts")
 }
 
-// TestChatCompletions_CanaryFailoverToBaseBeforeStream: a canary-arm request
-// whose canary upstream fails 500 BEFORE any byte is streamed falls back to
-// the base model inside the same response (the contract's "до stream start");
-// the client still gets a 200 from base.
+// The base model can replace a failed canary only before the first streamed
+// byte.
 func TestChatCompletions_CanaryFailoverToBaseBeforeStream(t *testing.T) {
 	var canaryCalls, baseCalls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

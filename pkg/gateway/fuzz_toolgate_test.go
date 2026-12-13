@@ -1,10 +1,5 @@
 package cli
 
-// Fuzz seeds for the TOOL-02/03 surface (fuzz-seed infrastructure, task
-// gateway-fuzz-seeds). Case IDs and expected outcomes are frozen in
-// FROZEN-CASE-TABLE.md (TG-*); each seed asserts its documented outcome so
-// the gate's seed-mode run fails loudly on any drift.
-
 import (
 	"bytes"
 	"context"
@@ -25,10 +20,10 @@ import (
 // "secret_tool", org-args denies "forbidden" arguments on "safe_tool",
 // org-a2a denies "a2a:alpha", org-builtin denies "yabanin:web_fetch",
 // org-fetch keys the forbidden-argument guard to the builtin executor's
-// web_fetch, and org-name01 adds a weak allowed first name (shim_tool,
-// no argument rules) beside that strict executable web_fetch for the
-// SSE-NAME-01 conflicting-declaration legs. Every other org resolves to
-// no rows (implicit allow-all).
+// web_fetch, and org-name01 adds a weak allowed first name (shim_tool, no
+// argument rules) beside that strict executable web_fetch for the
+// conflicting-declaration legs. Every other org resolves to no rows
+// (implicit allow-all).
 type fuzzPolicyLoader struct{}
 
 func (fuzzPolicyLoader) ListEnabled(_ context.Context, orgID string) ([]toolpolicy.Policy, error) {
@@ -69,10 +64,9 @@ func (fuzzPolicyLoader) ListEnabled(_ context.Context, orgID string) ([]toolpoli
 				Rules: json.RawMessage(`{"args":{"deny_regex":["forbidden"]}}`)},
 		}, nil
 	case "org-name01":
-		// SSE-NAME-01: secret_tool denied (also the gate-activating marker),
-		// shim_tool allowed with no argument rules (weak first name), and
-		// web_fetch allowed with the forbidden-argument deny_regex (strict
-		// executable final name).
+		// Secret_tool denied (also the gate-activating marker), shim_tool allowed
+		// with no argument rules (weak first name), and web_fetch allowed with the
+		// forbidden-argument deny_regex (strict executable final name).
 		return []toolpolicy.Policy{
 			{ID: "m0", OrgID: orgID, Name: "deny-secret", Subject: "*", Server: "*",
 				Tool: "secret_tool", Action: toolpolicy.ActionDeny, Enabled: true},
@@ -111,8 +105,8 @@ func fuzzToolGateJSON(f *fuzzSeedRegistrar) {
 	// Generated-body seeds: mixed allowed/denied calls, and a raw-bytes body.
 	f.Add([]byte{0x00, 0x01, 0x00, 0x01})
 	f.Add([]byte{0x55, 0x01, 0x02})
-	// Critical-go seed extension: a nameless call bearing real arguments —
-	// an ambiguous wire declaration that filterToolCall must drop.
+	// A nameless call bearing real arguments — an ambiguous wire declaration
+	// that filterToolCall must drop.
 	f.Add([]byte{0x2C, 0x01})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		t.Helper()
@@ -247,8 +241,8 @@ func tgGenerated(t *testing.T, data []byte) {
 		t.Fatalf("tg gen: passthrough altered raw body: %q -> %q", body, out)
 	}
 	tgGenOracle(t, body, out, denied, rawMode && !json.Valid(body))
-	// Critical-go pin: the empty decision record renders as the empty
-	// payload (gateway_policy_test.go pins the same contract in unit land).
+	// The empty decision record renders as the empty payload
+	// (gateway_policy_test.go pins the same contract in unit land).
 	if got := marshalPolicyDecisions(nil); got != "" {
 		t.Fatalf("tg gen: empty policy decisions must marshal empty: %q", got)
 	}

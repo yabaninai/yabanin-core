@@ -1,12 +1,5 @@
 package cli
 
-// of either) must pass the CURRENT post-upstream content policy exactly like
-// a fresh upstream body — a deny answers the terminal content_policy_violation
-// envelope, a mutator rewrites what the client sees — so an entry created
-// before a policy change cannot replay past the live control. The tenant
-// boundary below the enforcement point stays the cache service's provenance
-// verification (RT-05): a foreign org's entry degrades to a miss.
-
 import (
 	"net/http"
 	"strings"
@@ -101,10 +94,6 @@ func TestR011_CacheHit_SemanticDeny_NeverServed(t *testing.T) {
 	assert.Equal(t, 0, u.totalCalls())
 }
 
-// TestR011_CacheHit_PolicyAddedAfterCaching_DenyApplies: the card's failure
-// scenario — the entry was already warm before the policy existed. The first
-// request serves it verbatim; after the org adds the deny policy (version
-// bump), the SAME warm entry is denied.
 func TestR011_CacheHit_PolicyAddedAfterCaching_DenyApplies(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, nil)

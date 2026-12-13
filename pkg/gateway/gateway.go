@@ -111,20 +111,9 @@ var osHostname = os.Hostname
 // seed prove that refusal still fails startup.
 var newGatewayAdminListener = newGatewayAdminServer
 
-// RunGatewayServer starts the gateway HTTP server with graceful shutdown.
-// km is the per-region KMS provider for envelope encryption (nil = AES-GCM fallback).
-//
-// AF-17: this function is HTTP composition only — middleware, per-request
-// timeouts and server lifecycle. Every dependency the request pipeline uses
-// is wired once in buildGateway (the composition root).
-//
-// OP-8: the optional policy wiring carries the env-resolved kill-switch and
-// callout allow-list (resolved in services/run; pkg/config stays untouched).
-// Zero/absent wiring = policy pipeline off — bit-for-bit pre-OP-8 behavior.
-//
-// the JWT→gateway-key path call RunGatewayServerWithJWT (Go allows one
-// variadic per signature and PolicyWiring already occupies it; the split
-// keeps every existing call site compiling unchanged).
+// RunGatewayServer starts the gateway HTTP server with graceful shutdown. A
+// nil km selects AES-GCM fallback. Omitted policy wiring disables the
+// pipeline. For JWT authentication use RunGatewayServerWithJWT.
 func RunGatewayServer(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, km kms.Provider, l *slog.Logger, ctx context.Context, policy ...PolicyWiring) error {
 	return RunGatewayServerWithJWT(cfg, rdb, pool, km, l, ctx, JWTWiring{}, CircuitScopeWiring{}, policy...)
 }
@@ -146,10 +135,8 @@ func RunGatewayServerWithJWT(cfg config.Gateway, rdb *redis.Client, pool *pgxpoo
 	gw.streamIdleTimeout = streamIdleTimeout
 	gw.streamUsageProviders = streamUsageProviders
 
-	// P6: DB-backed base costs for cost analytics. The process-global default
-	// pricer is installed exactly once, at server boot and before any request
-	// can be served — never in the buildGateway composition root, which tests
-	// execute without a server lifetime (w21-06 order-independence pin).
+	// Install the process-wide pricer once at server boot, before serving
+	// requests.
 	if gw.dbPricer != nil {
 		pricing.SetDefaultPricer(gw.dbPricer)
 	}
@@ -218,12 +205,12 @@ func newGatewayHTTPRouter(cfg config.Gateway, l *slog.Logger) (*chi.Mux, time.Du
 		streamIdleTimeout = 5 * time.Minute
 		l.Warn("invalid stream_idle_timeout, using 5m default", "value", cfg.StreamIdleTimeout)
 	}
-	// RM-03: providers whose streaming hops get stream_options.include_usage
-	// injected so usage (tokens, cost, budgets) is non-zero for streams.
-	// The documented unset-fallback applies here too — a programmatic
-	// Gateway struct with an unset provider list must not silently disable
-	// usage collection (N07-P01-T06 defect 1, 2026-11-03 acceptance record;
-	// config.Load's env parse already applies the same fallback).
+	// Providers whose streaming hops get stream_options.include_usage injected
+	// so usage (tokens, cost, budgets) is non-zero for streams. The documented
+	// unset-fallback applies here too — a programmatic Gateway struct with an
+	// unset provider list must not silently disable usage collection
+	// (N07-P01-T06 defect 1, 2026-11-03 acceptance record; config.Load's env
+	// parse already applies the same fallback).
 	streamUsageProviders := streamUsageEnabled(config.StreamUsageProvidersOrDefault(cfg.StreamUsageProviders))
 	httpRouter.Use(httpmw.TimeoutByPrefix(requestTimeout, streamMaxDuration, "/v1/"))
 	// Ingress budget invariant: net/http bounds aggregate header bytes before
@@ -274,19 +261,8 @@ func mountGatewayMetrics(httpRouter *chi.Mux, cfg config.Gateway, l *slog.Logger
 	l.Info("metrics enabled")
 }
 
-// buildGateway is the gateway composition root (AF-17): every dependency the
-// request pipeline uses — upstream pool, resolvers, breaker, cache, budgets,
-// classifier, residency, lineage, proxies — is wired here exactly once, with
-// each optional feature degrading explicitly (a nil field = feature off).
-// RunGatewayServer keeps the HTTP concerns; nothing here may touch routing or
-// middleware.
-//
-// config facets (egress, accounting, routing, compliance, observability).
-// They share one gatewayWiring; each fills its facet of the gateway struct.
-// The historical ordering is preserved: shared wiring first, then egress
-// proxies (mcpParamGuard must see the gw pointer and read guard hooks live at
-// scan time), accounting, routing, compliance hooks, and observability last
-// (it consumes the routing facet's ML classifier for calibration).
+// buildGateway constructs the dependencies shared by request pipelines.
+// Optional features must remain safe when their dependencies are absent.
 func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *slog.Logger, ctx context.Context, jwtw JWTWiring, circuits CircuitScopeWiring, policy ...PolicyWiring) (*gateway, error) {
 	var pw PolicyWiring
 	if len(policy) > 0 {
@@ -332,8 +308,8 @@ type gatewayWiring struct {
 	pub        *eventpub.RedisPublisher
 	dbPricer   pricing.Pricer
 	adminStore *adminstore.Store
-	// policy is the OP-8 env-resolved wiring (kill-switch mode + callout
-	// allow-list); zero value = pipeline off.
+	// policy is the env-resolved wiring (kill-switch mode + callout allow-list);
+	// zero value = pipeline off.
 	policy PolicyWiring
 	// JWT auth off.
 	jwt JWTWiring
@@ -369,19 +345,14 @@ func newGatewayWiring(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool,
 		l.Info("cache HMAC signer initialized")
 	}
 
-	// Per-gateway DB-backed pricing (P6): consumed locally by the reseller
-	// markup pricer and the budget base-rate source. The composition root
-	// deliberately does NOT touch the process-global default pricer — that
-	// install lives at server boot (RunGatewayServerWithJWT) so composing a
-	// gateway without serving it (tests) never mutates process state
-	// (w21-06: a leaked dead-pool DBPricer made bundled-only models price
-	// as unknown_price in later tests, order-dependent under -shuffle).
+	// Keep this pricer local. Constructing a gateway must not change how another
+	// gateway prices a request.
 	if pool != nil {
 		w.dbPricer = pricing.NewDBPricer(pool)
 	}
 
 	// The event publisher is shared by the request path and the MCP/A2A audit
-	// loggers (MCP-03) — all publish to the same loggerd stream.
+	// loggers — all publish to the same loggerd stream.
 	w.pub = eventpub.NewRedisPublisher(rdb, cfg.EventStream)
 
 	// adminstore is shared by the whitelist loader, key rate limits, the
@@ -516,36 +487,35 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 		)
 	}
 
-	// TOOL-01 + OP-6: ONE shared tool-policy engine (the chat-path tool
-	// gate, the built-in executor guard AND the MCP invoke guardrails).
-	// Zero rows = allow-all — the wiring is free. Built before the MCP
-	// proxy block so the proxy can attach the guardrails; the TOOL-01/03
-	// block below reuses the same engine (one cache, one Invalidate path).
+	// ONE shared tool-policy engine (the chat-path tool gate, the built-in
+	// executor guard AND the MCP invoke guardrails). Zero rows = allow-all — the
+	// wiring is free. Built before the MCP proxy block so the proxy can attach
+	// the guardrails; the block below reuses the same engine (one cache, one
+	// Invalidate path).
 	if w.pool != nil && gw.toolPolicies == nil {
 		gw.toolPolicies = toolpolicy.NewEngine(toolpolicy.NewStore(w.pool), 5*time.Second)
 	}
 
-	// MCP-02/03/06: build the MCP aggregator proxy AFTER gw exists, so the
-	// param guard (mcpParamGuard) can read gw.guardHooks live at Scan time
-	// (the hooks are initialized by the compliance facet builder). Nil when
-	// YABANIN_MCP_GATEWAY is not set or no DB pool — the /api/mcp/invoke route
-	// group is then not mounted.
+	// Build the MCP aggregator proxy AFTER gw exists, so the param guard
+	// (mcpParamGuard) can read gw.guardHooks live at Scan time (the hooks are
+	// initialized by the compliance facet builder). Nil when YABANIN_MCP_GATEWAY
+	// is not set or no DB pool — the /api/mcp/invoke route group is then not
+	// mounted.
 	if w.cfg.MCPGatewayEnabled {
 		buildMCPGatewayProxy(w, gw)
 	}
 
-	// A2A-01: build the A2A agent proxy with the same wiring discipline as
-	// the MCP aggregator (guard hook + audit to the loggerd stream). Nil
-	// when YABANIN_A2A_GATEWAY is not set or no DB pool — the /api/a2a/send
-	// route group is then not mounted.
+	// Build the A2A agent proxy with the same wiring discipline as the MCP
+	// aggregator (guard hook + audit to the loggerd stream). Nil when
+	// YABANIN_A2A_GATEWAY is not set or no DB pool — the /api/a2a/send route
+	// group is then not mounted.
 	if w.cfg.A2AGatewayEnabled {
 		buildA2AGatewayProxy(w, gw)
 	}
 
-	// TOOL-01/03: tool policies + the built-in server-side executor. The
-	// engine is built above (shared with the MCP invoke guardrails); the
-	// executor reuses the MCP SSRF allow-list so the deployment
-	// has ONE dial-out surface.
+	// Tool policies + the built-in server-side executor. The engine is built
+	// above (shared with the MCP invoke guardrails); the executor reuses the MCP
+	// SSRF allow-list so the deployment has ONE dial-out surface.
 	if w.pool != nil {
 		mcpAllow, mcpAllowErr := ssrf.NewAllowList(w.cfg.MCPAllowedUpstreams)
 		if mcpAllowErr != nil {
@@ -561,15 +531,15 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 		}
 	}
 
-	// MCP-04: resolve an agent-principal ID to its display name for the
-	// upstream X-Yabanin-Agent-Name header. Nil-safe in mcpInvoke (the
-	// header is simply omitted when this is unset or the agent is unknown).
-	// Only wired when the MCP proxy is active (it requires a pool).
+	// Resolve an agent-principal ID to its display name for the upstream
+	// X-Yabanin-Agent-Name header. Nil-safe in mcpInvoke (the header is simply
+	// omitted when this is unset or the agent is unknown). Only wired when the
+	// MCP proxy is active (it requires a pool).
 	if gw.mcpProxy != nil {
 		gw.mcpAgentName = mcpAgentNameResolver(w)
 	}
 
-	// W-BYOK-CORE: org credential (BYOK) resolution.
+	// Org credential (BYOK) resolution.
 	buildOrgCreds(w, gw)
 	return nil
 }
@@ -630,14 +600,13 @@ func buildMCPGatewayProxy(w *gatewayWiring, gw *gateway) {
 		return
 	}
 	mcpCfg := mcpagg.NewDefaultConfig()
-	// MCP-03: audit every tool call to the loggerd stream (request_logs
-	// with task_id + agent_id). MCP-06: guard tool params with the
-	// gateway's guard hooks (off/log/redact/deny inherited from
-	// guard_mode); the adapter reads gw.guardHooks live.
-	// MC-2: the credential source resolves per-user → server-level
-	// upstream credentials; token-endpoint refreshes are held to the
-	// SAME SSRF allow-list as the server URLs (a credential never
-	// widens the egress surface).
+	// Audit every tool call to the loggerd stream (request_logs with task_id +
+	// agent_id). MCP-06: guard tool params with the gateway's guard hooks
+	// (off/log/redact/deny inherited from guard_mode); the adapter reads
+	// gw.guardHooks live. MC-2: the credential source resolves per-user →
+	// server-level upstream credentials; token-endpoint refreshes are held to
+	// the SAME SSRF allow-list as the server URLs (a credential never widens the
+	// egress surface).
 	var mcpVersions MCPCredsVersionStore
 	if w.rdb != nil {
 		mcpVersions = NewMCPCredsVersionStore(w.rdb, w.l.With("component", "mcpcreds-versions"))
@@ -697,8 +666,8 @@ func buildA2AGatewayProxy(w *gatewayWiring, gw *gateway) {
 }
 
 // mcpAgentNameResolver resolves an agent-principal ID to the display name
-// behind the upstream X-Yabanin-Agent-Name header (MCP-04). An unknown or
-// unreadable agent yields "", and mcpInvoke then omits the header.
+// behind the upstream X-Yabanin-Agent-Name header. An unknown or unreadable
+// agent yields "", and mcpInvoke then omits the header.
 func mcpAgentNameResolver(w *gatewayWiring) func(context.Context, string) string {
 	return func(ctx context.Context, agentID string) string {
 		ak, err := w.adminStore.GetAgentKeyByID(ctx, agentID)
@@ -794,13 +763,8 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	gw.guardLifecycle = lifecycle
 	if lifecycle != nil {
 		gw.guardHooks = lifecycle.ActiveHook()
-		// FIX-03 runtime adoption: with a durable coordination point, a
-		// background watcher probes the guard_pack_state row on a jittered
-		// interval and atomically swaps the enforced hook when the durable
-		// version moves — already-running replicas adopt API activations
-		// and rollbacks without a restart (convergence contract in
-		// guardpack_watch.go). Without a pool there is nothing to adopt.
-		// The watcher materializes under the SAME verifier the startup used.
+		// Only a durable version source can propagate pack activations across
+		// replicas.
 		if w.pool != nil {
 			gw.guardWatch = newGuardPackWatcher(guardPackPolicyFor(w.pool), w.l, activeMode, packCfg.Dir, lifecycle.ActiveHook(), verifier)
 			go gw.guardWatch.Run(ctx)
@@ -835,19 +799,11 @@ func orgKeyResolver(s *adminstore.Store) (OrgKeyResolver, bool) {
 	return s, true
 }
 
-// buildGatewayAccounting wires the metering facet: the prepaid credits
-// store, DB-backed pricing with reseller markup, budget enforcers, durable
-// reservations, the semantic cache, whitelist access, opt-in key rate
-// limits, and per-task/session token budgets. All of it requires the DB
-// pool — without one the facet stays nil (historical gate) except the
-// N12-P01-T02 history admission gate, which is deployment-level and works
-// with Redis alone (history-only controller below).
+// buildGatewayAccounting wires DB-backed metering and budgets. A
+// history-only controller can still run without a DB pool.
 func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) error {
-	// N12-P01-T02 (owner decision 2026-11-04): durable request-history
-	// admission (N10-P04-T03 machinery, I40/I44). Default OFF — the knob
-	// pair YABANIN_HISTORY_ADMISSION / YABANIN_HISTORY_MODE arms the probe;
-	// an enabled knob with a missing dependency aborts startup (fail-closed,
-	// see buildHistoryAdmission).
+	// When history admission is enabled, an unverifiable stream must fail
+	// startup.
 	historyGate, err := buildHistoryAdmission(w.cfg, w.rdb, w.l)
 	if err != nil {
 		return err
@@ -906,15 +862,15 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	gw.unitPricer = unitPricer
 	w.l.Info("unit pricing catalog wired", "entries", unitPricer.Provenance().Entries)
 
-	// NEXT-18c: durable budget reservations (ADR-0001 §5/§9). The env gate
+	// Durable budget reservations (ADR-0001 §5/§9). The env gate
 	// (YABANIN_RESERVATIONS, default off) keeps the legacy admission path
-	// bit-for-bit; shadow accounts without deciding; enforce denies service
-	// at exhaustion. Per-org mode comes from organizations.reservations_mode
-	// clamped to this gate. N12-P01-T02: an armed history gate runs through
-	// the same controller even with reservations off — it is
-	// deployment-level and Plan consults it before the §9 modes (an org
-	// with reservations off still gets history-gated admission; the money
-	// leg itself stays off for a history-only deployment).
+	// bit-for-bit; shadow accounts without deciding; enforce denies service at
+	// exhaustion. Per-org mode comes from organizations.reservations_mode
+	// clamped to this gate. N12-P01-T02: an armed history gate runs through the
+	// same controller even with reservations off — it is deployment-level and
+	// Plan consults it before the §9 modes (an org with reservations off still
+	// gets history-gated admission; the money leg itself stays off for a
+	// history-only deployment).
 	if gateMode != budget.ModeOff || historyGate != nil {
 		historyOnly := gateMode == budget.ModeOff
 		var resStore *budget.ReservationStore
@@ -929,9 +885,7 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 			},
 			w.l, reservationReplicaID(), gateMode, reservationOrgLoader(w.pool), budget.DefaultAdmissionConfig())
 		if historyGate != nil {
-			// Arm BEFORE Start: Plan reads the field without a lock, and
-			// the armed gate owns the active history mode (N10-P04-T03
-			// single-vocabulary-owner contract).
+			// Arm before Start because Plan reads this field without a lock.
 			gw.admission.SetHistoryAdmission(historyGate)
 		}
 		gw.admission.Start(ctx)
@@ -945,14 +899,13 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		logHistoryAdmissionArmed(w, historyGate, gateMode)
 	}
 
-	// RATELIMIT-FALLBACK P3: opt-in per-replica fair admission (N09-P02
-	// FairAdmission surface). Default OFF: nothing is constructed and the
-	// request path stays bit-for-bit the legacy one — the same opt-in
-	// posture as YABANIN_KEY_RATE_LIMITS and the reservations gate above.
-	// A bound override of 0 keeps the library default so an operator can
-	// enable the feature first and tune bounds one knob at a time. The
-	// controller fails open internally on a misconfigured Capacity <= 0,
-	// so a bad override can never become a self-inflicted outage.
+	// Opt-in per-replica fair admission (N09-P02 FairAdmission surface). Default
+	// OFF: nothing is constructed and the request path stays bit-for-bit the
+	// legacy one — the same opt-in posture as YABANIN_KEY_RATE_LIMITS and the
+	// reservations gate above. A bound override of 0 keeps the library default
+	// so an operator can enable the feature first and tune bounds one knob at a
+	// time. The controller fails open internally on a misconfigured Capacity <=
+	// 0, so a bad override can never become a self-inflicted outage.
 	if w.cfg.FairAdmissionEnabled {
 		faCfg := router.DefaultFairAdmissionConfig()
 		if w.cfg.FairAdmissionCapacity > 0 {
@@ -982,10 +935,10 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	gw.wl = whitelist.NewLoader(w.adminStore, w.rdb, 60*time.Second, w.l)
 	w.l.Info("whitelist loader initialized")
 
-	// YABANIN_KEY_RATE_LIMITS (default OFF — no middleware, no Redis
-	// calls, no extra headers). Requires both the DB (limits source,
-	// migration 0027) and Redis (shared window state); without either
-	// the feature stays off — the OD-07 fail-open at wiring granularity.
+	// YABANIN_KEY_RATE_LIMITS (default OFF — no middleware, no Redis calls, no
+	// extra headers). Requires both the DB (limits source, migration 0027) and
+	// Redis (shared window state); without either the feature stays off — the
+	// fail-open at wiring granularity.
 	if keyRateLimitsFlagEnabled() {
 		if w.rdb == nil {
 			w.l.Warn("YABANIN_KEY_RATE_LIMITS is on but no redis is configured — key rate limits disabled (fail-open)")
@@ -995,11 +948,11 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		}
 	}
 
-	// W-CAPS: org-level beta caps (default 60 RPM / 200k TPM / $50 monthly
-	// budget, per-org overrides via the admin caps endpoint). Off by default;
-	// shadow measures, enforce denies — fail-closed on dependency errors.
-	// Shares the rate-limiter middleware mount (caps windows ride the same
-	// atomic admit/reconcile path), so it needs no separate r.Use.
+	// Org-level beta caps (default 60 RPM / 200k TPM / $50 monthly budget,
+	// per-org overrides via the admin caps endpoint). Off by default; shadow
+	// measures, enforce denies — fail-closed on dependency errors. Shares the
+	// rate-limiter middleware mount (caps windows ride the same atomic
+	// admit/reconcile path), so it needs no separate r.Use.
 	if capsMode := config.OrgCapsMode(); capsMode != config.OrgCapsOff {
 		if w.rdb == nil {
 			w.l.Warn("YABANIN_ORG_CAPS is on but no redis is configured — org caps disabled (fail-open)")
@@ -1115,25 +1068,18 @@ func wireCacheService(ctx context.Context, w *gatewayWiring, gw *gateway) error 
 	dbLoader := cache.NewDBPolicyLoader(w.pool, w.l.With("component", "cache-policy-loader"))
 	gw.cacheSvc.SetOrgPolicyLoader(dbLoader.Wrap())
 
-	// N03-P02-T03/T04: bind the cache identity to the tenant policy regime —
-	// lookups and writes compose the org's current policy fingerprint into
-	// the route identity, so warm entries from an earlier policy snapshot
-	// degrade to misses instead of replaying past a tightened policy. While
-	// enforcement is off or unverifiable for an org (empty fingerprint:
-	// unwired/unavailable runtime, policy mode off, failed snapshot load),
-	// the cache performs no lookup and no write for the org at all. The
-	// resolver reads gw.policyRuntime lazily, so boot order does not matter.
+	// Bind the cache identity to the tenant policy regime — lookups and writes
+	// compose the org's current policy fingerprint into the route identity, so
+	// warm entries from an earlier policy snapshot degrade to misses instead of
+	// replaying past a tightened policy. While enforcement is off or
+	// unverifiable for an org (empty fingerprint: unwired/unavailable runtime,
+	// policy mode off, failed snapshot load), the cache performs no lookup and
+	// no write for the org at all. The resolver reads gw.policyRuntime lazily,
+	// so boot order does not matter.
 	gw.cacheSvc.SetPolicyRegimeResolver(gw.policyCacheRegime)
 
-	// w23-06 (w22-06 review MEDIUM): with the effective policy mode off or
-	// unset (ResolvePolicyMode defaults "" to off), the armed regime resolver
-	// fail-safes to "" for every org — this freshly wired cache performs no
-	// lookup and no write at all (every op ticks
-	// CacheEnforcementOffSkippedTotal), so an operator enabling cache_enabled
-	// would otherwise own a silently inert cache. One-shot at startup
-	// (wireCacheService runs exactly once per boot from buildGatewayAccounting);
-	// this only logs — the accepted N03-P02-T04 fail-safe semantics are
-	// untouched, the gating stays exactly as it is.
+	// Warn when policy mode leaves the cache without a verifiable regime. In
+	// that state all reads and writes are skipped.
 	if w.policy.Mode == "" || w.policy.Mode == PolicyModeOff {
 		w.l.Warn("cache enabled but the policy mode is off/unset — the cache is fully gated (no lookups, no writes) for every org; set YABANIN_POLICY_MODE=shadow or enforce to serve it",
 			"policy_mode", string(w.policy.Mode))
@@ -1176,10 +1122,9 @@ func buildGatewayRouting(ctx context.Context, w *gatewayWiring, gw *gateway) (*c
 		res.UseAliases(resolver.NewAliasBook(0, func(ctx context.Context) (map[string]string, error) {
 			return resolver.QueryAliases(ctx, w.pool)
 		}, l2))
-		// W-BYOK-CORE: org custom models resolve against the same pool (the
-		// resolver pins the org-isolation GUC per lookup). Without this wire
-		// org_custom_models entries silently never match (global fallback
-		// substitution always stands).
+		// Org custom models resolve against the same pool (the resolver pins the
+		// org-isolation GUC per lookup). Without this wire org_custom_models entries
+		// silently never match (global fallback substitution always stands).
 		res.UseOrgModels(w.pool)
 		gw.res = res
 
@@ -1428,10 +1373,9 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		// PC2: register vertical compliance packs.
 		registerVerticalPacks(w, gw)
 
-		// ADL-01: CI task tag (YABANIN_TASK). A value that does not match the
-		// task-tag format is ignored (warn + off): the per-request header path
-		// validates its own value, and a mistyped deployment-wide tag must not
-		// 400 every request.
+		// CI task tag (YABANIN_TASK). A value that does not match the task-tag
+		// format is ignored (warn + off): the per-request header path validates its
+		// own value, and a mistyped deployment-wide tag must not 400 every request.
 		if w.cfg.TaskTag != "" {
 			if budget.ValidTaskID(w.cfg.TaskTag) {
 				gw.taskTag = w.cfg.TaskTag
@@ -1467,8 +1411,8 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		}
 
 	}
-	// OP-8: the policy-pipeline runtime (single gateway integration
-	// point). Build helper lives in gateway_policy.go.
+	// The policy-pipeline runtime (single gateway integration point). Build
+	// helper lives in gateway_policy.go.
 	buildPolicyRuntime(ctx, w, gw)
 
 	// PB1: Jurisdictional lineage attestation (best-effort, never blocks request).
@@ -1614,16 +1558,13 @@ func reservationReplicaID() string {
 	return fmt.Sprintf("%s-%d-%d", host, os.Getpid(), time.Now().UnixNano())
 }
 
-// startGatewayServers runs the main and (optional) admin listeners and blocks
-// until ctx cancellation, then drains gracefully (AF-17: server lifecycle
-// lives here, separate from composition and from the routes). The drain
-// sequence itself (readiness=false → bounded propagation → stop listeners →
-// bounded in-flight drain → lease release) lives in drain_readiness.go
-// (N12-P03-T03).
+// startGatewayServers runs the main and optional admin listeners until ctx
+// is canceled. Drain order matters for readiness propagation and lease
+// release (see drain_readiness.go).
 func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway, l *slog.Logger, ctx context.Context) error {
-	// N12-P03-T03: readiness knob parsed BEFORE any listener opens — an
-	// invalid YABANIN_READINESS_DRAIN_DELAY fails startup (fail-closed knob
-	// convention, same as YABANIN_HTTP_MAX_HEADER_BYTES / YABANIN_SHUTDOWN_GRACE).
+	// Readiness knob parsed BEFORE any listener opens — an invalid
+	// YABANIN_READINESS_DRAIN_DELAY fails startup (fail-closed knob convention,
+	// same as YABANIN_HTTP_MAX_HEADER_BYTES / YABANIN_SHUTDOWN_GRACE).
 	drain, err := NewDrainReadiness()
 	if err != nil {
 		return err
@@ -1650,10 +1591,10 @@ func startGatewayServers(gw *gateway, httpRouter chi.Router, cfg config.Gateway,
 		}
 	case <-ctx.Done():
 	}
-	// N12-P03-T03: readiness-first bounded drain (see drain_readiness.go).
-	// The old inline sequence shut one shared 5s ctx across every stage, so a
-	// saturated HTTP drain could starve the escrow-release budget; each stage
-	// now has its own bound, and readiness flips false before anything closes.
+	// Readiness-first bounded drain (see drain_readiness.go). The old inline
+	// sequence shut one shared 5s ctx across every stage, so a saturated HTTP
+	// drain could starve the escrow-release budget; each stage now has its own
+	// bound, and readiness flips false before anything closes.
 	//nolint:contextcheck // the drain derives fresh bounded contexts after ctx cancellation; the shutdown sequence must outlive the cancelled request context
 	gw.drainServers(srv, adminSrv, l)
 	return nil
@@ -1802,21 +1743,21 @@ type gatewayCore struct {
 	ruleStore      *rulestore.Store
 	eng            *evaluator.SnapshotCache
 	publisher      *eventpub.RedisPublisher
-	// invocations is the Preview2 durable-accounting store. Production
-	// wiring binds it to the request pool (NewPGInvocationStore); a nil
-	// store REFUSES paid dispatch (central binding: no production bypass)
-	// and the store itself fails closed on a nil pool.
+	// invocations is the durable accounting store. Production wiring binds it to
+	// the request pool (NewPGInvocationStore); a nil store REFUSES paid dispatch
+	// (central binding: no production bypass) and the store itself fails closed
+	// on a nil pool.
 	invocations invocationStore
 	// eventNote, when set, observes events before they are published. Tests only.
 	eventNote   func(*eventpub.Event)
 	retryPolicy retry.Policy
-	// unknownModelPolicy is "fallback" or "reject" (RM-09). Empty means fallback.
+	// unknownModelPolicy is "fallback" or "reject". Empty means fallback.
 	unknownModelPolicy string
 	// Stream idle watchdog: cancel the upstream body when no bytes arrive
 	// for this long (0 = disabled; serveStream arms it per stream).
 	streamIdleTimeout time.Duration
-	// streamUsageProviders (RM-03) gates stream_options.include_usage
-	// injection per provider name; nil = injection disabled (tests).
+	// streamUsageProviders gates stream_options.include_usage injection per
+	// provider name; nil = injection disabled (tests).
 	streamUsageProviders map[string]bool
 	dbPool               *pgxpool.Pool // DB pool for evalgate/feedback stores (P5.9+)
 	// dbPricer (P6) is the per-gateway handle to the DB-backed pricer. The
@@ -1836,9 +1777,9 @@ type gatewayCore struct {
 	// P1.1: whitelist enforcement loader — model access per API key / team
 	// (metering-adjacent; wired by the accounting facet builder).
 	wl modelAccess
-	// N12-P03-T03: drain/readiness gate. Nil until startGatewayServers wires
-	// it (test compositions never start the server) — nil reports ready, so
-	// /healthz keeps the pre-T03 shape there.
+	// Drain/readiness gate. Nil until startGatewayServers wires it (test
+	// compositions never start the server) — nil reports ready, so /healthz
+	// keeps the pre-T03 shape there.
 	drain *DrainReadiness
 }
 
@@ -1852,8 +1793,8 @@ type gatewayEgress struct {
 	// when circuits != nil.
 	circuitScope circuit.Scope
 
-	// MCP-02: MCP aggregator proxy (nil when YABANIN_MCP_GATEWAY is not set
-	// or no DB pool — the /api/mcp/invoke route group is not mounted).
+	// MCP aggregator proxy (nil when YABANIN_MCP_GATEWAY is not set or no DB
+	// pool — the /api/mcp/invoke route group is not mounted).
 	mcpProxy mcpProxy
 	// catalog reads through (same pool as the proxy; nil with the feature
 	// off).
@@ -1861,32 +1802,28 @@ type gatewayEgress struct {
 	// Wired with the proxy (it proxies into it); nil when the MCP feature
 	// is off — the /mcp routes are then not mounted.
 	mcpStreamable *mcpserver.Server
-	// MC-3: the credential flow source (submit/begin/callback mechanics over
-	// the adminstore + version store). Wired with the proxy; nil when the
-	// MCP feature is off (the flow routes then 404).
+	// The credential flow source (submit/begin/callback mechanics over the
+	// adminstore + version store). Wired with the proxy; nil when the MCP
+	// feature is off (the flow routes then 404).
 	mcpCredsSrc *mcpCredsSource
-	// A2A-01: external A2A agent proxy (nil when YABANIN_A2A_GATEWAY is not
-	// set or no DB pool — the /api/a2a/send route group is then not mounted).
+	// External A2A agent proxy (nil when YABANIN_A2A_GATEWAY is not set or no DB
+	// pool — the /api/a2a/send route group is then not mounted).
 	a2aProxy a2aProxy
-	// TOOL-01/03: tool policy engine (nil without a DB pool; zero policies
-	// = allow-all, no behavior change) and the built-in server-side tool
-	// executor (web_fetch et al; nil without a DB pool).
+	// Tool policy engine (nil without a DB pool; zero policies = allow-all, no
+	// behavior change) and the built-in server-side tool executor (web_fetch et
+	// al; nil without a DB pool).
 	toolPolicies *toolpolicy.Engine
 	toolExec     toolExecutor
 
-	// MCP-04: resolves an agent-principal ID to its display name so the
-	// upstream MCP call carries X-Yabanin-Agent-Name. Returns "" when the
-	// agent is unknown or no DB pool is available (the header is then simply
-	// omitted — the name is an attribution aid, not an auth input).
-	// Only wired when the MCP proxy is active (it requires a pool).
+	// Resolves an agent-principal ID to its display name so the upstream MCP
+	// call carries X-Yabanin-Agent-Name. Returns "" when the agent is unknown or
+	// no DB pool is available (the header is then simply omitted — the name is
+	// an attribution aid, not an auth input). Only wired when the MCP proxy is
+	// active (it requires a pool).
 	mcpAgentName func(ctx context.Context, agentID string) string
 
-	// W-BYOK-CORE: org credentials (BYOK). orgCreds is the request-path
-	// ResolveKey surface of the frozen W-BYOK-DB adminstore contract (nil =
-	// feature off — no org-key resolution, the pre-BYOK behavior); the
-	// concrete *adminstore.Store satisfies it structurally once the
-	// the (org, provider, endpoint) probes; orgCredsVersions is the shared
-	// credentials CRUD (see OrgCredsVersionStore).
+	// A nil orgCreds disables org-specific key resolution. Probes are scoped to
+	// (org, provider, endpoint).
 	orgCreds         OrgKeyResolver
 	orgCredsProbe    *orgCredsProbe
 	orgCredsVersions OrgCredsVersionStore
@@ -1944,8 +1881,8 @@ type gatewayAccounting struct {
 	agentEnforcer  agentBudgetChecker    // G2: per-agent daily budget (nil = not wired)
 	creditStore    *credits.Store        // prepaid credits wallet per org (nil when no DB)
 	markupPricer   *pricing.MarkupPricer // resale pricer with markup (nil when no DB)
-	// NEXT-18c: durable budget reservations controller (ADR-0001 §5/§9).
-	// nil = off — the legacy admission path runs untouched.
+	// Durable budget reservations controller (ADR-0001 §5/§9). nil = off — the
+	// legacy admission path runs untouched.
 	admission *budget.Admission
 	// T02: non-token unit rates (audio seconds / characters / images) from
 	// the pinned side-catalog. nil in hand-built test gateways — unit
@@ -1957,9 +1894,9 @@ type gatewayAccounting struct {
 	// YABANIN_KEY_RATE_LIMITS is off — the default — or no DB+Redis; nil
 	// means the middleware is not mounted and behavior is unchanged).
 	rateLimits *keyRateLimiter
-	// RATELIMIT-FALLBACK P3: per-replica fair admission controller in
-	// front of upstream dispatch (N09-P02 surface). nil = off — the
-	// default; the request path is bit-for-bit the legacy one.
+	// Per-replica fair admission controller in front of upstream dispatch
+	// (N09-P02 surface). nil = off — the default; the request path is
+	// bit-for-bit the legacy one.
 	fair *router.FairAdmission
 	// and /v1/batches endpoints then answer 503 and the executor is not
 	// started).
@@ -1977,9 +1914,9 @@ type gatewayCompliance struct {
 	// process lifetime).
 	guardHooks     *guardhooks.Hook
 	guardLifecycle *guardhooks.PackLifecycle
-	// FIX-03: durable guard-pack runtime adoption for running replicas.
-	// nil = off (no durable store / no pack root) — the lifecycle (or the
-	// built-in fallback) alone serves requests.
+	// Durable guard-pack runtime adoption for running replicas. nil = off (no
+	// durable store / no pack root) — the lifecycle (or the built-in fallback)
+	// alone serves requests.
 	guardWatch *guardPackWatcher
 	// PA.5: residency enforcement (nil when no DB pool is configured).
 	residencyEnforcer residencyChecker
@@ -1995,12 +1932,12 @@ type gatewayCompliance struct {
 	// PC2: vertical compliance packs registry.
 	verticalReg *verticals.Registry
 
-	// ADL-01: CI task tag (YABANIN_TASK). Valid at build time; applied to
-	// requests that do not carry their own X-Yabanin-Task header.
+	// CI task tag (YABANIN_TASK). Valid at build time; applied to requests that
+	// do not carry their own X-Yabanin-Task header.
 	taskTag string
 
-	// OP-8: the policy-pipeline runtime (nil = off — every hook is a
-	// nil-check no-op and behavior is bit-for-bit pre-OP-8).
+	// The policy-pipeline runtime (nil = off — every hook is a nil-check no-op
+	// and behavior is bit-for-bit pre-OP-8).
 	policyRuntime *PolicyRuntime
 }
 
@@ -2139,7 +2076,7 @@ func (gw *gateway) routes(r chi.Router) {
 			r.Post("/messages/count_tokens", gw.countTokens)
 		})
 	})
-	// AT-14: session keys. Auth only — label merge for mint is explicit.
+	// Session keys. Auth only — label merge for mint is explicit.
 	r.Route("/v1/yabanin", func(y chi.Router) {
 		y.Use(gw.authMiddlewareFunc)
 		y.Post("/session-keys", gw.mintSessionKey)
@@ -2150,35 +2087,24 @@ func (gw *gateway) routes(r chi.Router) {
 		y.Get("/label-policy", gw.sessionLabelPolicy)
 	})
 
-	// MCP-02: MCP aggregator invoke endpoint. Mounted ONLY when the proxy is
-	// wired (YABANIN_MCP_GATEWAY=1 + DB pool) — default OFF, zero behavior
-	// change otherwise. Agent-authenticated (same middleware as /v1): the
-	// org comes from the resolved key; the MCP-03 card narrows this to yag_
-	// agent keys + per-agent grants. Identity headers (X-Agent-Id, X-Team-Id)
-	// are set by the auth middleware from the verified principal — client
-	// copies are stripped there (R6).
-	//
-	// chi v5.4.0 note: this was Group()+Mount(); v5.4.0 (upstream #843)
-	// panics on mounting a Group because an inline mux shares the parent's
-	// routing tree. Route() mounts an independent subrouter. Auth is bound
-	// per endpoint with With() — matching the previous inline-chain semantics
-	// where middleware ran for matched routes only, so unknown subpaths stay
-	// flat 404s (they never execute auth or a handler).
+	// Mount an independent chi router because Group shares the parent's tree.
+	// Authenticate each matched endpoint individually so unknown subpaths remain
+	// 404s.
 	if gw.mcpProxy != nil {
 		r.Route("/api/mcp", func(r chi.Router) {
 			r.With(gw.authMiddlewareFunc).Post("/invoke", gw.mcpInvoke)
-			// TOOL-03: built-in executor discovery (agent-only; denied
-			// tools are hidden per org policy).
+			// Built-in executor discovery (agent-only; denied tools are hidden per org
+			// policy).
 			r.With(gw.authMiddlewareFunc).Get("/yabanin/tools", gw.builtinToolCatalog)
-			// MC-3: per-user lazy authorization (agent-authenticated; the
-			// grant on the server stays the ceiling).
+			// Per-user lazy authorization (agent-authenticated; the grant on the server
+			// stays the ceiling).
 			r.With(gw.authMiddlewareFunc).Post("/credentials/{server}", gw.mcpSubmitUserCredential)
 			r.With(gw.authMiddlewareFunc).Post("/auth/{server}/begin", gw.mcpOAuthBegin)
 		})
-		// MC-3: the oauth callback is browser-driven (the IdP redirects the
-		// human here — no agent key is present). Public on purpose; the flow
-		// state nonce is the capability and the org query param is only a
-		// routing hint (a wrong org finds no pending row).
+		// The oauth callback is browser-driven (the IdP redirects the human here —
+		// no agent key is present). Public on purpose; the flow state nonce is the
+		// capability and the org query param is only a routing hint (a wrong org
+		// finds no pending row).
 		r.Get("/api/mcp/auth/{server}/callback", gw.mcpOAuthCallback)
 	}
 
@@ -2199,9 +2125,9 @@ func (gw *gateway) routes(r chi.Router) {
 		})
 	}
 
-	// A2A-01: agent-to-agent send endpoint. Mounted ONLY when the proxy is
-	// wired (YABANIN_A2A_GATEWAY=1 + DB pool) — default OFF. Same middleware
-	// and identity contract as /api/mcp/invoke (yag_ principals only).
+	// Agent-to-agent send endpoint. Mounted ONLY when the proxy is wired
+	// (YABANIN_A2A_GATEWAY=1 + DB pool) — default OFF. Same middleware and
+	// identity contract as /api/mcp/invoke (yag_ principals only).
 	// Route()+With() for the same v5.4.0 and flat-404 reasons as /api/mcp.
 	if gw.a2aProxy != nil {
 		r.Route("/api/a2a", func(r chi.Router) {
@@ -2242,9 +2168,9 @@ func (gw *gateway) mcpInvoke(w http.ResponseWriter, r *http.Request) {
 			"org resolution failed")
 		return
 	}
-	// MCP-03: tool-calls are agent-principal (yag_) only. The middleware sets
-	// X-Agent-Id from the resolved principal and strips any client copy, so an
-	// empty value means a regular api_key — rejected with 403 before the proxy.
+	// Tool-calls are agent-principal (yag_) only. The middleware sets X-Agent-Id
+	// from the resolved principal and strips any client copy, so an empty value
+	// means a regular api_key — rejected with 403 before the proxy.
 	agentID := r.Header.Get("X-Agent-Id")
 	if agentID == "" {
 		apierrors.Write(w, http.StatusForbidden, "agent_only",
@@ -2267,34 +2193,35 @@ func (gw *gateway) mcpInvoke(w http.ResponseWriter, r *http.Request) {
 		RequestID: logctx.RequestID(r.Context()),
 		TaskID:    r.Header.Get("X-Yabanin-Task"),
 	}
-	// MCP-04: the agent display name rides upstream as X-Yabanin-Agent-Name.
-	// It is an attribution aid (read by the upstream MCP server), not an auth
-	// input — the agent ID is the auth fact. A lookup failure simply omits the
-	// name header (mcpAgentName is nil when there is no DB pool, which cannot
-	// happen here because the MCP proxy requires one).
+	// The agent display name rides upstream as X-Yabanin-Agent-Name. It is an
+	// attribution aid (read by the upstream MCP server), not an auth input — the
+	// agent ID is the auth fact. A lookup failure simply omits the name header
+	// (mcpAgentName is nil when there is no DB pool, which cannot happen here
+	// because the MCP proxy requires one).
 	if gw.mcpAgentName != nil {
 		id.AgentName = gw.mcpAgentName(r.Context(), agentID)
 	}
 
-	// TOOL-03: built-in server-side tools execute IN the gateway (the
-	// "yabanin" virtual server): egress happens from the gateway's network
-	// position, not the agent's machine.
+	// Built-in server-side tools execute IN the gateway (the "yabanin" virtual
+	// server): egress happens from the gateway's network position, not the
+	// agent's machine.
 	if req.Server == toolexec.BuiltinServerName {
 		gw.builtinToolInvoke(w, r, orgID, id, req)
 		return
 	}
 
-	// TOOL-01: org tool policy gates the call before the proxy egresses.
+	// Org tool policy gates the call before the proxy egresses.
 	if gw.policyDeniesTool(w, r, orgID, agentID, req.Tool) {
 		return
 	}
 
 	result, err := gw.mcpProxy.Invoke(r.Context(), orgID, id, req)
 	if err != nil {
-		// MC-2: lazy authorization — no usable credential (or a terminally
-		// rejected one) is a 401 carrying the flow pointer, not a generic
-		// upstream failure: {"error":{"code":"mcp_auth_required","kind":
-		// "oauth|headers","url":...}}.
+		// Lazy authorization — no usable credential (or a terminally rejected one)
+		// is a 401 carrying the flow pointer, not a generic upstream failure:
+		// {"error":{"code":"mcp_auth_required","kind": "oauth
+		//
+		// headers","url":...}}.
 		var authErr *mcpagg.AuthRequiredError
 		if errors.As(err, &authErr) {
 			writeMCPAuthRequired(w, authErr)
@@ -2335,11 +2262,11 @@ func (gw *gateway) mcpInvoke(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeMCPAuthRequired renders the MC-2 lazy-authorization error. It is a
+// writeMCPAuthRequired renders the lazy-authorization error. It is a
 // dedicated shape (not the OpenAI envelope): the agent branches on code and
 // surfaces kind + url to its human — the plan's contract for
 // {"error":{"code":"mcp_auth_required","kind":...,"url":...}}. No secret
-// material ever appears here; the URL is the MC-3 flow path on this origin.
+// material ever appears here; the URL is the flow path on this origin.
 func writeMCPAuthRequired(w http.ResponseWriter, authErr *mcpagg.AuthRequiredError) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -2489,17 +2416,10 @@ func isLocalhost(addr string) bool {
 	return host == "127.0.0.1" || host == "::1" || host == "localhost"
 }
 
-// buildVersion is the build marker for the gateway stand surface (incident
-// 2026-11-01: the stand exposed no way to tell whether it ran pre-fix code).
-// It is overridable at build time via
-// -ldflags "-X github.com/reireirei/yabanin/pkg/gateway.buildVersion=<short-commit>"
-// (the same vars-not-consts pattern services/admin/handlers uses for its
-// authenticated /api/version; pkg/gateway carries the public probe value).
-// The unstamped default is the honest "dev": a build without the marker says
-// so instead of leaking nothing or inventing a version. The value must stay
-// free of secrets, filesystem paths and topology details — it travels on the
-// unauthenticated /healthz response, the X-Yabanin-Build header and the
-// "gateway starting" log line.
+// buildVersion is public on /healthz and X-Yabanin-Build. Set it with
+// -ldflags "-X
+// github.com/reireirei/yabanin/pkg/gateway.buildVersion=<short-commit>".
+// Never include paths, topology or secrets. Unstamped builds report "dev".
 var buildVersion = "dev"
 
 func healthHandler(gw *gateway, r chi.Router, l *slog.Logger) {
@@ -2507,9 +2427,9 @@ func healthHandler(gw *gateway, r chi.Router, l *slog.Logger) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Yabanin-Build", buildVersion)
 
-		// N12-P03-T03: during drain answer not-ready immediately — no redis
-		// ping, no work — so load balancers and readiness probes stop routing
-		// here BEFORE the listener closes (readiness managed before stop).
+		// During drain answer not-ready immediately — no redis ping, no work — so
+		// load balancers and readiness probes stop routing here BEFORE the listener
+		// closes (readiness managed before stop).
 		if !gw.drain.Ready() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			if err := json.NewEncoder(w).Encode(map[string]string{"status": "draining"}); err != nil {

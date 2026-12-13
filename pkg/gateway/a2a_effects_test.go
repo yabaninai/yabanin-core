@@ -1,14 +1,7 @@
 package cli
 
-// N1-A2A-EFFECTS: upstream-effect oracles for the reviewer-required
-// zero-egress contracts. The frozen status cases (A2A-03 agent_only,
-// A2A-07 store error → 500 internal) pin the response contracts; these
-// prove the same paths send ZERO upstream bytes, measured by an
-// independent hit counter on a live loopback TLS upstream with a valid
-// agent row — never inferred from a closed port. Each test runs an
-// allowed control leg first through the identical stack (row, URL, proxy,
-// client) proving the upstream is reachable and the counter observes
-// hits when the operation is permitted.
+// A refusal alone cannot prove zero egress. A permitted request on the same
+// TLS upstream verifies the hit counter.
 
 import (
 	"errors"

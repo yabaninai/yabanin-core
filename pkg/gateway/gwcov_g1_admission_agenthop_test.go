@@ -1,19 +1,5 @@
 package cli
 
-// G1 coverage recovery (test-only): behavioral fault-injection tests for the
-// uncovered block spans recorded for pkg/gateway/admission.go and
-// pkg/gateway/agent_hop_budget.go. Every test drives the real function with
-// an independently derived expected effect; no shared helper here mutates
-// package state, and none of these tests may run in parallel (the event
-// observer and the shared loop budget are process-wide).
-//
-// One recorded span in agent_hop_budget.go is deliberately NOT covered:
-// hopTermination's final `return ""` (666) is dead defensive code — its two
-// guards only fall through when budget.ValidTermination rejects the
-// completion terminations, but completionTermination only ever returns
-// TerminationClientCancel or TerminationCompleted, both valid. Reaching it
-// would require a production edit (new termination class), not a test.
-
 import (
 	"context"
 	"errors"
@@ -99,11 +85,9 @@ func (s *g1BlockFactsStore) RecordTerminalFacts(ctx context.Context, rec termina
 	return s.fakeInvocationStore.RecordTerminalFacts(ctx, rec)
 }
 
-// --- admission.go spans ---
-
-// Span 211-216: a guarded body whose typed projection cannot be rebuilt is
-// answered 400 invalid_request_error with the rebuild failure surfaced,
-// and nothing else in the core runs.
+// A guarded body whose typed projection cannot be rebuilt is answered 400
+// invalid_request_error with the rebuild failure surfaced, and nothing else
+// in the core runs.
 func TestGWCovG1_AdmissionGuardsRebuildFailureAnswers400(t *testing.T) {
 	gw := &gateway{} // no guard hooks wired: applyEgressGuards passes the body through
 	rec := httptest.NewRecorder()
@@ -122,8 +106,8 @@ func TestGWCovG1_AdmissionGuardsRebuildFailureAnswers400(t *testing.T) {
 	require.Equal(t, in.Body, out.Body, "the pass-through guarded body is stamped before the rebuild")
 }
 
-// Span 413: an agent with a configured budget that checks clean passes the
-// G2 gate with no response written.
+// An agent with a configured budget that checks clean passes the G2 gate
+// with no response written.
 func TestGWCovG1_AgentBudgetPassWritesNothing(t *testing.T) {
 	gw := &gateway{agentEnforcer: fakeAgentBudget{}} // zero err: budget checks clean
 	rec := httptest.NewRecorder()
@@ -160,8 +144,8 @@ func TestGWCovG1_ResidencyRemapResolutionUnavailableAnswers503(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "model registry temporarily unavailable")
 }
 
-// Span 672: an allowed decision carrying a real pack stamps both residency
-// headers; the sentinel pack "none" never does.
+// An allowed decision carrying a real pack stamps both residency headers;
+// the sentinel pack "none" never does.
 func TestGWCovG1_ResidencyPackHeader(t *testing.T) {
 	newCase := func(pack string) (*httptest.ResponseRecorder, bool) {
 		gw := &gateway{
@@ -186,10 +170,8 @@ func TestGWCovG1_ResidencyPackHeader(t *testing.T) {
 	require.Empty(t, recNone.Header().Values("X-Residency-Pack"), "the none sentinel must not mint a pack header")
 }
 
-// --- agent_hop_budget.go spans ---
-
-// Span 131: a nil logger falls back to the process default, never a nil
-// pointer that would panic on the settle Debug.
+// A nil logger falls back to the process default, never a nil pointer that
+// would panic on the settle Debug.
 func TestGWCovG1_JudgeClientDefaultLogger(t *testing.T) {
 	c, ok := NewBudgetedJudgeClient(nil, nil, nil, nil, nil, nil, nil, nil).(*budgetedJudgeClient)
 	require.True(t, ok, "the constructor must return the package-local client")
@@ -271,8 +253,8 @@ func TestGWCovG1_JudgeTerminalFactsDeadlineAndPermanentFailure(t *testing.T) {
 	t.Run("permanent", permanentCase)
 }
 
-// Span 229: a 200 body without choices is a terminal verdict error after
-// settlement — the hop still settles its real usage.
+// A 200 body without choices is a terminal verdict error after settlement —
+// the hop still settles its real usage.
 func TestGWCovG1_JudgeNoChoicesVerdictFails(t *testing.T) {
 	const noChoices = `{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: noChoices}
@@ -292,8 +274,8 @@ func TestGWCovG1_JudgeNoChoicesVerdictFails(t *testing.T) {
 	require.Empty(t, ev.Error, "the wire call itself succeeded")
 }
 
-// Span 270: a failing judge model resolver fails the hop before any local
-// dispatch step.
+// A failing judge model resolver fails the hop before any local dispatch
+// step.
 func TestGWCovG1_JudgeModelResolveFailure(t *testing.T) {
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
 	client, req := g1JudgeClientOver(t, "", up.handler(), func(c *budgetedJudgeClient) {
@@ -340,8 +322,8 @@ func TestGWCovG1_JudgeReleaseUndispatchedContract(t *testing.T) {
 	})
 }
 
-// Span 449: an unknown provider name fails the pool adapter lookup before
-// any wire traffic.
+// An unknown provider name fails the pool adapter lookup before any wire
+// traffic.
 func TestGWCovG1_JudgePoolAdapterFailure(t *testing.T) {
 	client, req := g1JudgeClientAt(t, "g1-unknown-provider", "http://127.0.0.1:1", nil)
 
@@ -351,8 +333,8 @@ func TestGWCovG1_JudgePoolAdapterFailure(t *testing.T) {
 	require.Contains(t, err.Error(), "judge upstream client")
 }
 
-// Span 455: a payload that cannot be encoded (NaN temperature) fails the
-// hop locally, before the durable start and the wire.
+// A payload that cannot be encoded (NaN temperature) fails the hop locally,
+// before the durable start and the wire.
 func TestGWCovG1_JudgeRequestEncodeFailure(t *testing.T) {
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
 	client, req := g1JudgeClientOver(t, "", up.handler(), nil)
@@ -366,8 +348,8 @@ func TestGWCovG1_JudgeRequestEncodeFailure(t *testing.T) {
 	require.Equal(t, int64(0), up.hits.Load())
 }
 
-// Span 459: the judge payload's response_format contract is rejected by the
-// anthropic translator before any wire traffic.
+// The judge payload's response_format contract is rejected by the anthropic
+// translator before any wire traffic.
 func TestGWCovG1_JudgeRequestTranslateFailure(t *testing.T) {
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
 	client, req := g1JudgeClientOver(t, "anthropic", up.handler(), nil)
@@ -380,8 +362,8 @@ func TestGWCovG1_JudgeRequestTranslateFailure(t *testing.T) {
 	require.Equal(t, int64(0), up.hits.Load())
 }
 
-// Span 503: a failed durable start fails the hop closed at zero provider
-// arrivals and settles nothing.
+// A failed durable start fails the hop closed at zero provider arrivals and
+// settles nothing.
 func TestGWCovG1_JudgeDurableStartFailure(t *testing.T) {
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
 	client, req := g1JudgeClientOver(t, "", up.handler(), func(c *budgetedJudgeClient) {
@@ -401,8 +383,8 @@ func TestGWCovG1_JudgeDurableStartFailure(t *testing.T) {
 	require.Nil(t, ev, "a never-dispatched hop settles nothing")
 }
 
-// Span 509: a wire-level dial failure still settles exactly one event —
-// dispatched latched before the Do.
+// A wire-level dial failure still settles exactly one event — dispatched
+// latched before the Do.
 func TestGWCovG1_JudgeUpstreamDialFailureSettles(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	rawURL := srv.URL
@@ -423,8 +405,8 @@ func TestGWCovG1_JudgeUpstreamDialFailureSettles(t *testing.T) {
 	require.Equal(t, string(budget.TerminationUpstreamErr), ev.Termination)
 }
 
-// Span 521: a truncated 200 body fails the read after dispatch and settles
-// the upstream-error termination.
+// A truncated 200 body fails the read after dispatch and settles the
+// upstream-error termination.
 func TestGWCovG1_JudgeUpstreamTruncatedReadFails(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -449,8 +431,8 @@ func TestGWCovG1_JudgeUpstreamTruncatedReadFails(t *testing.T) {
 	require.Equal(t, string(budget.TerminationUpstreamErr), ev.Termination)
 }
 
-// Span 527: a 200 body the provider adapter cannot translate fails the hop
-// before the verdict parser ever sees it.
+// A 200 body the provider adapter cannot translate fails the hop before the
+// verdict parser ever sees it.
 func TestGWCovG1_JudgeResponseTranslateFailure(t *testing.T) {
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: `<<not-json>>`}
 	client, req := g1JudgeClientOver(t, "anthropic", up.handler(), nil)
@@ -468,8 +450,8 @@ func TestGWCovG1_JudgeResponseTranslateFailure(t *testing.T) {
 	require.NotNil(t, ev)
 }
 
-// Span 564: an empty provider name settles under the openai default — the
-// cost fact must equal the independently computed openai quote.
+// An empty provider name settles under the openai default — the cost fact
+// must equal the independently computed openai quote.
 func TestGWCovG1_JudgeSettleDefaultsProviderToOpenAI(t *testing.T) {
 	up := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
 	client, req := g1JudgeClientOver(t, "", up.handler(), nil) // resolver target leaves Provider empty
@@ -491,8 +473,8 @@ func TestGWCovG1_JudgeSettleDefaultsProviderToOpenAI(t *testing.T) {
 		"the empty provider must settle under the openai default, not an unpriced quote")
 }
 
-// Span 678: a client without a durable store fails the terminal commit
-// closed, naming the invocation.
+// A client without a durable store fails the terminal commit closed, naming
+// the invocation.
 func TestGWCovG1_JudgeTerminalFactsNilStoreFailsClosed(t *testing.T) {
 	c := &budgetedJudgeClient{log: judgeHopLogger(t), now: time.Now} // invocations nil
 	h := newInvocationIdentity("org-g1", "req-g1", "sess-g1", "key-g1", "skey-g1", "m")

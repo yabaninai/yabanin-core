@@ -8,33 +8,10 @@ import (
 	"sort"
 )
 
-// policyCacheRegime resolves the cache identity's tenant-policy fingerprint
-// for one org (N03-P02-T03: bind the cache identity to the tenant policy).
-// The fingerprint is derived from the org's currently compiled policy
-// snapshot — the policystore version (when known) plus every compiled plan's
-// identity — so any policy attach/update/tighten through the control plane
-// (which publishes the Redis version key) changes the fingerprint and
-// degrades warm entries stored under the earlier regime to misses on every
-// cache layer.
-//
-// The chat lookup path reaches this through the request-scoped policy
-// outcome, so on the hot path no extra store read happens beyond the one the
-// pre-upstream enforcement already made. The detached stream-write context
-// falls back to a version probe — the same read the enforcement path pays.
-//
-// "" means "enforcement off or unverifiable" (N03-P02-T04): the runtime is
-// unwired or cold-unavailable, it runs with policy mode off (no policy
-// checking at all — pre-upstream enforcement no-ops, so there is no snapshot
-// the cache could claim to be bound to), the org is empty, or no snapshot
-// could be loaded. The cache service answers with no lookup and no write for
-// the org at all: enforcement-off is preserved without reads and writes, not
-// "read and filter". This closes the bypass window where an untagged entry
-// written while off could be served by a later lookup whose regime
-// resolution transiently failed — a replay with no re-governance at all.
-// When enforcement runs (enforce and shadow both keep policy checking
-// active), the fingerprint binds entries to the governing snapshot and the
-// serve-time re-governance (policyPostUpstream) remains the governing
-// control — fail-safe, never permissive.
+// policyCacheRegime binds entries to the org's compiled plans and policy
+// version. An empty fingerprint means no verified snapshot, so the cache
+// must skip both lookup and write. Serving a hit still requires current
+// policy checks.
 func (gw *gateway) policyCacheRegime(ctx context.Context, orgID string) string {
 	rt := gw.policyRuntime
 	if rt == nil || rt.coldUnavailable || rt.mode == PolicyModeOff || orgID == "" {

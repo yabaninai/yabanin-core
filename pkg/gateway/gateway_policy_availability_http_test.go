@@ -364,8 +364,6 @@ func (p *policyAvailabilityProxy) Close() {
 	p.mu.Unlock()
 }
 
-// --- PostgreSQL store, an owned isolated container, and a private fault proxy.
-
 // policyAvailabilityClock is a controllable time source for the policy
 // runtime so the TTL boundary is crossed deterministically without sleeping.
 // It is only advanced between completed HTTP requests, never concurrently

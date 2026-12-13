@@ -1,8 +1,5 @@
 package cli
 
-// TOOL-02 tests: the JSON-surface gate and the SSE frame filter, over a
-// real toolpolicy engine with an in-memory loader.
-
 import (
 	"bytes"
 	"context"
@@ -226,9 +223,9 @@ func (l errLoader) ListEnabled(context.Context, string) ([]toolpolicy.Policy, er
 }
 
 // TestToolPolicyFailsOpenOnCancelledContext pins the tool-policy failure
-// mode (D-15): when the policy store is unreachable — including through a
-// cancelled request context — Decide fails OPEN. A client hanging up
-// mid-stream must never start denying tool calls.
+// mode: when the policy store is unreachable — including through a cancelled
+// request context — Decide fails OPEN. A client hanging up mid-stream must
+// never start denying tool calls.
 func TestToolPolicyFailsOpenOnCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -249,8 +246,8 @@ func (blockingCtxLoader) ListEnabled(ctx context.Context, _ string) ([]toolpolic
 
 // TestSSEToolGateWriteStopsWhenClientContextCancelled: while a stream is
 // gated, a client disconnect must stop the wait for Decide — a frame write
-// must not block on the policy store once the request context is cancelled
-// (D-15). The failure mode stays fail-open: the frame passes unmodified.
+// must not block on the policy store once the request context is cancelled.
+// The failure mode stays fail-open: the frame passes unmodified.
 func TestSSEToolGateWriteStopsWhenClientContextCancelled(t *testing.T) {
 	engine := toolpolicy.NewEngine(blockingCtxLoader{}, time.Minute)
 	rec := httptest.NewRecorder()

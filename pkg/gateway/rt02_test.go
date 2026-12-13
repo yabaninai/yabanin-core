@@ -217,8 +217,6 @@ func rt02Post(t *testing.T, gw *gateway, body string, headers map[string]string)
 
 const rt02CachedDoc = `{"id":"cached","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"from-cache"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
-// --- Allowed → allowed preserves the response (JSON and SSE) -----------------
-
 func TestRT02_Chat_AllowedCandidate_JSON_ResponsePreserved(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, &rt02Access{})
@@ -244,8 +242,6 @@ func TestRT02_Chat_AllowedCandidate_SSE_ResponsePreserved(t *testing.T) {
 	assert.True(t, strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n"))
 	assert.Equal(t, 1, u.totalCalls())
 }
-
-// --- Routing transformations that produce a denied candidate -----------------
 
 func rt02RuleOverrideGateway(t *testing.T, u *rt02Upstream, access *rt02Access) *gateway {
 	t.Helper()
@@ -423,8 +419,6 @@ func TestRT02_Chat_TimeDowngradeToDeniedTarget_403BeforeUpstream(t *testing.T) {
 	assert.Equal(t, 0, u.totalCalls(), "downgraded candidate must be gated before upstream")
 }
 
-// --- Warm cache: no response without the executed gate -----------------------
-
 func TestRT02_Chat_WarmCacheHit_Allowed_ServedAfterGate(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, nil)
@@ -462,8 +456,8 @@ func TestRT02_Chat_WarmCacheHit_DeniedCandidate_NeverServed(t *testing.T) {
 func TestRT02_Chat_WarmCacheHit_SSEReplay_AfterGate(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, nil)
-	// Stream lookups are gated by the W-STCACHE kill-switch; this test
-	// exercises the cached-stream replay path, so enable it explicitly.
+	// Stream lookups are gated by the kill-switch; this test exercises the
+	// cached-stream replay path, so enable it explicitly.
 	gw.cfg.CacheStreamEnabled = true
 	gw.cache = &rt02Cache{hit: &cache.CacheHit{Data: []byte(rt02CachedDoc), SourceType: "exact", Similarity: 1.0}}
 
@@ -475,8 +469,6 @@ func TestRT02_Chat_WarmCacheHit_SSEReplay_AfterGate(t *testing.T) {
 	assert.True(t, strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n"))
 	assert.Equal(t, 0, u.totalCalls())
 }
-
-// --- Alias behaves identically across chat and every non-chat endpoint ------
 
 type rt02EndpointCase struct {
 	name string
@@ -594,8 +586,6 @@ func TestRT02_Alias_UniformBehavior_AllEndpoints(t *testing.T) {
 	})
 }
 
-// --- Non-chat: unknown-model fallback and access-store outage ----------------
-
 func TestRT02_Completions_UnknownModelFallbackToDeniedTarget_403(t *testing.T) {
 	u := newRT02Upstream(t)
 	access := &rt02Access{deny: map[string]bool{"fb-model": true}}
@@ -623,8 +613,6 @@ func TestRT02_Completions_AccessStoreError_503(t *testing.T) {
 	assert.Equal(t, 0, u.totalCalls())
 }
 
-// --- Embeddings keep NoRemap --------------------------------------------------
-
 func TestRT02_Embeddings_RemapForbidden_EvenWhenAllowed(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02RouteGateway(t, u, nil, resolver.ModelInfo{ModelName: "m", Provider: "openai", UpstreamURL: u.srv.URL, Enabled: true}, false)
@@ -636,8 +624,6 @@ func TestRT02_Embeddings_RemapForbidden_EvenWhenAllowed(t *testing.T) {
 	assert.Equal(t, "residency_policy_violation", errorType(t, rec))
 	assert.Equal(t, 0, u.totalCalls(), "embeddings must never be remapped to another model")
 }
-
-// --- Spoofed identity headers cannot change the trusted identity -------------
 
 func TestRT02_SpoofedIdentityHeaders_TrustedIdentityWins(t *testing.T) {
 	u := newRT02Upstream(t)

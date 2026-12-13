@@ -149,13 +149,8 @@ func TestModelPackWire_ExplicitPackBoots(t *testing.T) {
 	}
 }
 
-// TestModelPackWire_PackDirWithoutConsumerIsNotVerified pins the documented
-// consumer-gated verification boundary (; review finding 2)
-// verification runs only at the point a consumer (semantic cache, classifier
-// service) would use the weights. A pack dir with NO enabled consumer is
-// never verified — even a deliberately broken pack cannot refuse or block a
-// minimal deployment; the consumer-on side verifies eagerly, before any
-// serving, regardless of the embedder toggle.
+// A deployment without a model consumer should never load or validate model
+// weights.
 func TestModelPackWire_PackDirWithoutConsumerIsNotVerified(t *testing.T) {
 	brokenPackDir := func(t *testing.T) string {
 		t.Helper()

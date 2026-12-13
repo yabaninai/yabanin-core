@@ -672,8 +672,6 @@ func TestPolicyMessageEditReachesNativeMessagesUpstream(t *testing.T) {
 	}
 }
 
-// --- builtin/compress composition --------------------------------------------
-
 // compressStepYAML is builtin/compress with its defaults: both targets, and
 // the providers it marks unless params name others.
 const compressStepYAML = "  - id: hint\n    mutator: builtin/compress\n"

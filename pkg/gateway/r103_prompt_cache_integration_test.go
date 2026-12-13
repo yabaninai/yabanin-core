@@ -1,20 +1,5 @@
 package cli
 
-// prompt-cache scope exercised END-TO-END through the real chat boundary —
-// not via direct helper calls:
-//
-//   - cache identity separation with a STORE-BACKED response cache: the
-//     hinted and unhinted bodies of the SAME prompt resolve to distinct
-//     cache keys (no cross-mode collision: the second mode still goes
-//     upstream), while a hinted repeat HITS the entry its identity wrote;
-//   - the stream path (D6): hinted bodies forward the markers through the
-//     streaming translate, and the provider-reported cache tokens flow into
-//     the stream drain's request.completed accounting event.
-//
-// Stand: in-process httptest mock-openai/anthropic upstream, DB-free
-// resolver, fake policy store — the isolated synthetic stand of the card;
-// no live model, no client data. Config and limits are recorded in
-
 import (
 	"context"
 	"encoding/json"

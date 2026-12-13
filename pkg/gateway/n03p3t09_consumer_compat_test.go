@@ -1,30 +1,5 @@
 package cli
 
-// N03-P03-T09 consumer-compatibility evidence for the safe streaming
-// mutation (streams/N03.md): the old (kill-switch off) and new (stream
-// policies attached) configurations exercised through the real supported
-// consumers, and the explicit refusal for the one surface that cannot honor
-// stream policies.
-//
-// Covered here:
-//   - the legacy /v1/completions stream refuses with an explicit 400 when an
-//     enforce-mode org attaches a stream policy to its endpoint (the policy
-//     seam lives only in the chat serveStream) — fixed in this card;
-//   - the refusal is endpoint-scoped (a "chat"-attached policy leaves
-//     completions alone) and shadow mode never refuses;
-//   - a mutated chat stream still validates as OpenAI SSE
-//     (apiformat.ValidateChatStream over the gateway wire);
-//   - the Anthropic-shape /v1/messages consumer sees a valid translated
-//     stream under mutation (apiformat.ValidateAnthropicStream) and a valid
-//     error-closed stream under a prefix-deny abort;
-//   - two pre-existing unsupported behaviors are PINNED as documented
-//     findings, not silently fixed: stream policies attached to endpoint
-//     "messages" are never queried (dead configuration — follow-up
-//     candidate), and an upstream that terminates mid-event glues "[DONE]"
-//     into the dangling SSE event the client receives (the T08 handoff
-//     hazard — relay-layer behavior that predates the seam, candidate
-//     follow-up card).
-
 import (
 	"encoding/json"
 	"fmt"
@@ -96,8 +71,6 @@ func n03p3t09MessagesGateway(t *testing.T, upstreamURL string, rt *PolicyRuntime
 func n03p3t09MessagesBody() string {
 	return `{"model":"m","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
 }
-
-// --- explicit refusal: stream policies on the completions surface -------------
 
 // TestN03P3T09_CompletionsStream_StreamPolicyAttached_Refused pins the T09
 // defect fix: the /v1/completions stream cannot honor the stream_prefix /
@@ -182,8 +155,6 @@ func TestN03P3T09_CompletionsStream_RefusalIsScopedAndModeAware(t *testing.T) {
 	}
 }
 
-// --- the supported chat consumer: canonical OpenAI SSE over a mutated stream ---
-
 // TestN03P3T09_ChatMutatedStream_ValidatesAsChatSSE runs a pseudonymizing
 // stream_prefix policy under the real serveStream path and validates the
 // client wire with the canonical OpenAI SSE consumer validator: mutation
@@ -211,8 +182,6 @@ func TestN03P3T09_ChatMutatedStream_ValidatesAsChatSSE(t *testing.T) {
 		t.Fatalf("terminator count = %d, want exactly 1:\n%s", got, body)
 	}
 }
-
-// --- the supported Anthropic-shape consumer: /v1/messages ----------------------
 
 // TestN03P3T09_MessagesStream_MutatedContent_ValidAnthropicStream drives the
 // full /v1/messages router with a chat-attached pseudonymize policy and
@@ -294,8 +263,6 @@ func TestN03P3T09_MessagesStream_PrefixDeny_ClosesWithAnthropicError(t *testing.
 	}
 }
 
-// --- pinned findings (documented, deliberately NOT fixed here) -----------------
-
 // TestN03P3T09_MessagesAttachedStreamPolicy_NotEnforced_KnownGap pins the
 // known gap: the stream policy seam queries stream plans for the "chat"
 // endpoint only (newStreamPolicyWriter), so a stream policy attached to
@@ -328,18 +295,8 @@ func TestN03P3T09_MessagesAttachedStreamPolicy_NotEnforced_KnownGap(t *testing.T
 	}
 }
 
-// TestN03P3T09_MidEventDoneTermination_RelayedGlued_KnownHazard pins the
-// relay-level hazard handed off by T08 (success-path variant): when the
-// upstream terminates the stream by writing "data: [DONE]\n\n" while the
-// previous data line is still missing its blank-line separator, the two
-// lines assemble into ONE SSE event whose payload is
-// "{partial-json}\n[DONE]". For the client the terminator is swallowed: no
-// standalone "data: [DONE]" event is ever delivered and the glued event is
-// not a valid OpenAI chunk. The seam path relays the glued event verbatim
-// (splitSSEData takes the first line, whose JSON is valid, so nothing
-// flags it), and the kill-switch path produces byte-identical client
-// output — the behavior predates the streaming-policy seam and belongs in
-// the relay layer (candidate follow-up card). NOT fixed in this card.
+// Without the separating blank line, the client can parse [DONE] as part of
+// the unfinished data event.
 func TestN03P3T09_MidEventDoneTermination_RelayedGlued_KnownHazard(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -376,12 +333,8 @@ func TestN03P3T09_MidEventDoneTermination_RelayedGlued_KnownHazard(t *testing.T)
 		}
 	}
 
-	// Re-pinned at batch-B integration (FIX-11 fused-DONE fix): on the
-	// policy-seam path the documented hazard NO LONGER EXISTS — the
-	// unfinished event's bytes are dropped (not re-framed, not glued) and
-	// the stream ends at exactly one standalone [DONE] (see
-	// TestFix11_FusedDone_SuccessPathStandaloneTerminal for the owning
-	// contract). The kill-switch path keeps the original glued hazard.
+	// With policy processing enabled the unfinished bytes are discarded and a
+	// standalone [DONE] survives. Passthrough retains the glued event.
 	t.Run("policy seam on", func(t *testing.T) {
 		gw := withUpstream(streamPolicyGateway(t, PolicyModeEnforce, streamDenyFinalYAML("never-matches")), srv.URL)
 		rec := streamPolicyPost(t, gw, streamRequestBody)

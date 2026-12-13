@@ -10,20 +10,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// guardHook resolves the CURRENT enforce hook for one request (audit CA-02 /
-// card FIX-03): the hook must never be captured once at startup, or an
-// already-running replica keeps enforcing a superseded version after an
-// activation. Resolution order:
-//  1. the runtime watcher's atomic snapshot when durable-version adoption is
-//     wired (one atomic load; the watcher is the single runtime writer);
-//  2. the startup lifecycle read live — ActiveHook is RLock-guarded and the
-//     lifecycle supports concurrent readers, so a same-process
-//     Activate/Rollback is visible to the next request (C1);
-//  3. the construction-time built-in hook (mode off / no packs configured —
-//     immutable after startup).
-//
-// Hook values are immutable and safe for concurrent Apply, so every request
-// enforces exactly one valid version — never torn state between versions.
+// guardHook takes one immutable snapshot per request. Keeping a startup hook
+// here would miss activations on running replicas.
 func (gw *gateway) guardHook() *guardhooks.Hook {
 	if gw.guardWatch != nil {
 		if h := gw.guardWatch.currentHook(); h != nil {

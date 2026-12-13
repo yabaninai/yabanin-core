@@ -1,44 +1,7 @@
 package cli
 
-// CP-C02-03 acceptance controls: actual protocol faults on the native
-// Claude Code Messages path (/v1/messages, provider anthropic), each driven
-// by a local test upstream. Mockup distinction: the provider upstream is an
-// httptest fixture and the tool executor is a hermetic fixed-output map —
-// the real Claude Code binary is NOT exercised (acceptance leaf CP-C02-04);
-// every byte the client speaks and parses here is the real Anthropic SSE
-// contract.
-//
-// Fault classes and their expected effects (oracles written from the fault,
-// independent of the implementation):
-//
-//  1. Denied tool: the denied tool_use never reaches the client, the
-//     stranded tool_use finish rewrites to end_turn so the client loop
-//     terminates, zero tool actions execute, zero tool_result blocks ever
-//     reach the upstream, exactly one upstream request, one
-//     request.completed row billing the original usage.
-//  2. Upstream 429: exactly ONE upstream dispatch per client request (the
-//     gateway never retries internally); status, body and retry headers
-//     (Retry-After, x-should-retry, anthropic-ratelimit-unified-*) relay
-//     byte-identically with no SSE fabrication; one request.failed row with
-//     zero usage. The client — the retry owner — resends: one more upstream
-//     dispatch, the success round bills once.
-//  3. Malformed SSE: undecodable data payloads relay byte-identically, the
-//     decodable frames still finish the stream exactly once, billing counts
-//     only decodable usage.
-//  4. Truncated SSE after a complete tool_use: the delivered tool block
-//     stays verbatim, the synthesized error tail closes the stream with no
-//     second content_block_stop for the closed block and no fabricated
-//     message_stop; the interrupted round bills its partial usage once;
-//     exactly one upstream dispatch per client request; the client-owned
-//     retry regenerates the call and the tool action executes exactly once.
-//  5. Unknown event names / members: forward-compat passthrough
-//     byte-identical; known members still drive lifecycle and billing.
-//  6. Timeout after acceptance: the idle watchdog cancels the stalled
-//     upstream; the client keeps the relayed prefix verbatim, gets a
-//     synthesized content_block_stop for the OPEN tool block plus the
-//     terminal error, never a message_stop; partial usage bills once; one
-//     upstream dispatch. With the tool gate active the held allowed run is
-//     discarded on cancel; no unchecked tool arguments reach the client.
+// The upstream and tool executor are local fixtures. These cases exercise
+// native Messages protocol failures independently of the Claude Code binary.
 
 import (
 	"encoding/json"

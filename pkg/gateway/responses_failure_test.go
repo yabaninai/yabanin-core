@@ -1,11 +1,5 @@
 package cli
 
-// failure/boundary matrix for /v1/responses: the named negative
-// scenarios (continuation ids, tools, stream break) plus the
-// native-vs-adapted parity pins the contract §6 examples rely on. Every
-// case reproduces a refusal or break SAFELY against a local mock upstream
-// and asserts the observable outcome (status, header, SSE bytes, event).
-
 import (
 	"fmt"
 	"io"

@@ -43,10 +43,8 @@ func (gw *gateway) responsesNative(w http.ResponseWriter, r *http.Request, body 
 		return
 	}
 
-	// OP-8: unified policy-pipeline run point (pre-upstream, before the
-	// reservation and the forward). One call site for both branches of this
-	// endpoint (streaming hooks arrive with OP-4); the decision record rides
-	// rctx into the finisher's event.
+	// Run policy before reserving credit or forwarding either branch. The
+	// finisher includes the decision in the request event.
 	guarded, policyEvent, ok := gw.policyPreUpstream(w, r, "responses", admitted.Info.ModelName, admitted.Info.Provider, admitted.Body)
 	if !ok {
 		return
@@ -75,7 +73,7 @@ func (gw *gateway) responsesNative(w http.ResponseWriter, r *http.Request, body 
 		return
 	}
 	if probe.Stream {
-		// W-TIMEOUT: streams carry no whole-request deadline; the transport's
+		// Streams carry no whole-request deadline; the transport's
 		// ResponseHeaderTimeout plus the idle watchdog below bound them.
 		gw.responsesNativeStream(w, r, rctx, gate, admitted, client, upstreamBody, apiKey, upstreamURL, started)
 		return
@@ -108,9 +106,9 @@ func (gw *gateway) responsesNativeJSON(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	usage := parseResponsesUsage(limited)
-	// OP-8: post-upstream policy hook. Usage was parsed from the ORIGINAL
-	// body (the tokens were consumed); a mask replaces what the client and
-	// the finisher see; a deny answers 400 instead of the upstream body.
+	// Post-upstream policy hook. Usage was parsed from the ORIGINAL body (the
+	// tokens were consumed); a mask replaces what the client and the finisher
+	// see; a deny answers 400 instead of the upstream body.
 	if gw.policyRuntime != nil {
 		masked, postEvent, denied := gw.policyPostUpstream(r, "responses", admitted.Info.ModelName, admitted.Info.Provider, limited)
 		if postEvent != "" {
@@ -133,8 +131,8 @@ func (gw *gateway) responsesNativeJSON(w http.ResponseWriter, r *http.Request, r
 		writeTerminalAccountingFailure(w)
 		return
 	}
-	// N03-P06-T02: same provider-derived transparency the OpenAI-compat
-	// JSON path reports (finalizeChatJSON); before WriteHeader below.
+	// Same provider-derived transparency the OpenAI-compat JSON path reports
+	// (finalizeChatJSON); before WriteHeader below.
 	setPromptCacheHeader(w, usage)
 	copyResponsesPassthrough(w.Header(), resp.Header)
 	if resp.Header.Get("Content-Type") == "" {
@@ -186,18 +184,17 @@ func (gw *gateway) responsesNativeStream(w http.ResponseWriter, r *http.Request,
 		defer idle.Stop()
 		body = idle
 	}
-	// The relay writes through the terminal hold into the tail tracker:
-	// a torn last event is closed before the response.failed frame
-	// composes (chat F2 canon) and the success terminal is ordered after
-	// the terminal-facts commit (Preview2 central binding, the chat
-	// drain's doneWatch canon).
+	// The relay writes through the terminal hold into the tail tracker: a torn
+	// last event is closed before the response.failed frame composes (chat F2
+	// canon) and the success terminal is ordered after the terminal-facts commit
+	// (central binding, the chat drain's doneWatch canon).
 	hold := gw.armNativeTerminalHold(w, rctx, nativeEventName, respNativeSuccessTerminals, respNativeFailureTerminals)
 	tail := &ssePassthroughTail{w: hold}
 	usage, terminal, relayErr := relayResponsesSSE(tail, body)
-	// N03-P06-T02: SSE headers are already committed; the provider
-	// prompt-cache outcome rides the HTTP trailer. Covers both ends: the
-	// completed branch and the failure branch (the partial usage parsed
-	// before the break is still the real upstream usage).
+	// SSE headers are already committed; the provider prompt-cache outcome rides
+	// the HTTP trailer. Covers both ends: the completed branch and the failure
+	// branch (the partial usage parsed before the break is still the real
+	// upstream usage).
 	setPromptCacheTrailer(w, usage)
 	// A delivered terminal is authoritative: once the relay passed
 	// response.completed/incomplete/failed downstream the stream ended on
@@ -610,9 +607,9 @@ func (gw *gateway) finishResponsesNative(w http.ResponseWriter, ctx context.Cont
 		},
 		info: admitted.Info,
 		resp: resp,
-		// NEXT-18c: settle the reservation and stamp tuples + termination
-		// (§5.3 Finalize). No resale on this pipeline; the wallet actual
-		// falls back to the base quote — the consumer's own rule.
+		// Settle the reservation and stamp tuples + termination (§5.3 Finalize). No
+		// resale on this pipeline; the wallet actual falls back to the base quote —
+		// the consumer's own rule.
 		termination: term,
 		eventNote:   true,
 	}, nil)

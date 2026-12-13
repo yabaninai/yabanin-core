@@ -1,11 +1,6 @@
 package cli
 
-// FIX-02 (CA-04) durable regressions: a lifecycle hydrated from the durable
-// record must load the previous pack too, so a rollback restores the REAL
-// previous detector chain. A rollback that only swaps the version label
-// while the active hook falls back to the built-ins is a false enforcement
-// claim. A missing or corrupt previous pack fails closed: explicit error,
-// no durable CAS write, and the active pack keeps enforcing.
+// Rollback after restart needs the previous pack as well as the active one.
 
 import (
 	"context"

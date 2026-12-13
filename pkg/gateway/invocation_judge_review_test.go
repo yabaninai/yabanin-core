@@ -1,12 +1,7 @@
 package cli
 
-// Owner-review regression (judge-boundary-review, result2.log): under race,
-// a local KeyResolver failure produced one paid durable admission with ZERO
-// HTTP arrivals — the confirmed start committed before the hop's fallible
-// local setup. The start now commits inside call, immediately before the
-// actual upstream Do; a never-dispatched local failure records no admission,
-// no facts, and releases the reservation at zero spend. The healthy twin
-// pins the paid contract: one admission, one same-ID facts row, 11/7 tokens.
+// A local key lookup failure must release escrow without leaving a paid
+// admission, since no upstream request was sent.
 
 import (
 	"context"

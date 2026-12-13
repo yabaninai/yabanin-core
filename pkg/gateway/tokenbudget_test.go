@@ -97,8 +97,6 @@ func TestTokenBudget_Eviction(t *testing.T) {
 	assert.LessOrEqual(t, len(b.task), 10)
 }
 
-// --- gateway helpers (check/record) ---
-
 func TestCheckTokenBudget_Disabled(t *testing.T) {
 	gw := &gateway{tokenBudget: nil}
 	w := httptest.NewRecorder()

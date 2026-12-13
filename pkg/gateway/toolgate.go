@@ -1,13 +1,8 @@
 package cli
 
-// TOOL-02: model-response tool-call gating. When a tool-policy engine is
-// wired AND the org defines at least one deny policy, tool_calls the model
-// declares in its response are checked against the policy BEFORE the client
-// sees them: denied calls are stripped (JSON surface) or suppressed frame
-// by frame (SSE surface), so a client-side executor never receives them.
-// Denied calls are counted per tool (metrics) and logged — the response
-// itself no longer contains them, so the metrics counter is the tracking
-// surface for policy denials.
+// Check declared tool calls before clients can execute them. Strip denied
+// calls from JSON and withhold unresolved SSE fragments until a decision is
+// possible.
 
 import (
 	"bytes"
@@ -136,11 +131,10 @@ func (gw *gateway) gateToolCallsJSON(ctx context.Context, orgID, subject string,
 // tool_call for the args guard. The OpenAI wire carries them as a
 // JSON-encoded string; some providers send a plain object — both normalize
 // to raw JSON (a malformed string is guarded as-is: it fails any schema and
-// deny_regex still scans it). Any other JSON value (array, number,
-// boolean) serializes as the consumer receives it: a synthetic "{}" would
-// hide content the deny rules must see (SSE-DECL-01). Absent, null and
-// blank-string arguments normalize to "{}" (the engine's GuardArgs does
-// the same).
+// deny_regex still scans it). Any other JSON value (array, number, boolean)
+// serializes as the consumer receives it: a synthetic "{}" would hide
+// content the deny rules must see. Absent, null and blank-string arguments
+// normalize to "{}" (the engine's GuardArgs does the same).
 func declaredArgs(fn map[string]any) json.RawMessage {
 	v, present := fn["arguments"]
 	if !present || v == nil {
@@ -185,9 +179,9 @@ type sseToolGateWriter struct {
 	orgID   string
 	subject string
 	// ctx is the request context: a client disconnect (or the /v1 stream
-	// ceiling) must stop the wait for Decide mid-stream (D-15). On ctx
-	// error the policy store is unreachable and Decide fails OPEN — the
-	// failure mode is pinned by TestToolPolicyFailsOpenOnCancelledContext.
+	// ceiling) must stop the wait for Decide mid-stream. On ctx error the policy
+	// store is unreachable and Decide fails OPEN — the failure mode is pinned by
+	// TestToolPolicyFailsOpenOnCancelledContext.
 	ctx context.Context
 
 	buf     []byte
@@ -198,9 +192,9 @@ type sseToolGateWriter struct {
 	seenChoice map[int]bool
 	keptChoice map[int]bool
 	// executing tracks the choices whose allowed calls may still be
-	// accumulating (SSE-REL-01): a finish_reason completes only the choice
-	// that carries it, so a sibling's finish must not evaluate and release
-	// another choice's still-partial arguments.
+	// accumulating: a finish_reason completes only the choice that carries it,
+	// so a sibling's finish must not evaluate and release another choice's
+	// still-partial arguments.
 	executing map[int]bool
 	denied    int
 	active    bool
@@ -328,17 +322,16 @@ func (g *sseToolGateWriter) writeFrame(frame []byte) {
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(payload, &doc); err != nil {
-		// A malformed end discards still-unresolved executable calls: their
-		// partial arguments were never guardable (SSE-REL-01e).
+		// A malformed end discards still-unresolved executable calls: their partial
+		// arguments were never guardable.
 		g.release(true)
 		_, _ = g.w.Write(frame)
 		return
 	}
-	// A finish_reason completes only the choice that carries it
-	// (SSE-REL-01): a completed choice's held fragments evaluate and
-	// stream WITHOUT waiting for every unfinished sibling (R4-1a), and an
-	// ambiguous finish completes nothing — it must not release unresolved
-	// fragments (R4-1b).
+	// A finish_reason completes only the choice that carries it: a completed
+	// choice's held fragments evaluate and stream WITHOUT waiting for every
+	// unfinished sibling (R4-1a), and an ambiguous finish completes nothing — it
+	// must not release unresolved fragments (R4-1b).
 	res := g.frameResolution(doc)
 	hold, touch := g.absorb(doc, res)
 	if g.holding || (hold && !g.failOpen()) {
@@ -425,10 +418,10 @@ func (g *sseToolGateWriter) absorbCall(ci int, call map[string]any) bool {
 	case nil, string:
 		// absent/null normalizes to absent; string chunks accumulate below
 	default:
-		// A non-string, non-null argument form cannot accumulate under the
-		// wire's string-chunk contract. Refusing the identity fail-closed
-		// keeps the guard from inspecting a synthetic "{}" while the
-		// consumer receives the value (SSE-DECL-01); sticky like a deny.
+		// A non-string, non-null argument form cannot accumulate under the wire's
+		// string-chunk contract. Refusing the identity fail-closed keeps the guard
+		// from inspecting a synthetic "{}" while the consumer receives the value;
+		// sticky like a deny.
 		g.verdict[key] = false
 		return false
 	}
@@ -465,8 +458,8 @@ func (g *sseToolGateWriter) decideName(key callKey, name string) {
 	}
 	if allowed {
 		if prior, tracked := g.declName[key]; tracked && prior != name {
-			// SSE-NAME-01: conflicting declaration — see the comment
-			// above. The identity is refused fail-closed, sticky.
+			// Conflicting declaration — see the comment above. The identity is refused
+			// fail-closed, sticky.
 			g.verdict[key] = false
 			return
 		}
@@ -729,10 +722,9 @@ func (g *sseToolGateWriter) dropSetGuarded(skipExecuting bool) map[callKey]bool 
 	}
 	for key := range g.declArgs {
 		if _, named := g.declName[key]; !named {
-			// Accumulated arguments that never faced a name decision: a
-			// nameless call carrying content is an ambiguous executable
-			// declaration — refuse fail-closed rather than release it
-			// unguarded (SSE-DECL-01).
+			// Accumulated arguments that never faced a name decision: a nameless call
+			// carrying content is an ambiguous executable declaration — refuse
+			// fail-closed rather than release it unguarded.
 			drop[key] = true
 		}
 	}
@@ -746,8 +738,8 @@ func (g *sseToolGateWriter) nameDenied(ci int, idx int) bool {
 	return seen && !allowed
 }
 
-// failOpen reports the D-15 posture: a dead request context means the
-// policy store is unreachable — the surface fails open and nothing is held.
+// failOpen reports the posture: a dead request context means the policy
+// store is unreachable — the surface fails open and nothing is held.
 func (g *sseToolGateWriter) failOpen() bool {
 	return g.ctx != nil && g.ctx.Err() != nil
 }
@@ -838,14 +830,14 @@ func frameTerminal(doc map[string]any) bool {
 	return false
 }
 
-// completeChoices records the frame's completions and reports whether
-// every held call can release (SSE-REL-01): a finish_reason completes
-// only the choice that carries it, so a sibling's finish never evaluates
-// and releases another choice's still-accumulating arguments — the args
-// guard only ever runs on complete accumulations. An ambiguous finished
-// member cannot be attributed to a choice: it completes NOTHING and
-// releases nothing (R4-1b) — the still-executing siblings keep the hold
-// until their own finish, [DONE], a malformed frame or the final flush.
+// completeChoices records the frame's completions and reports whether every
+// held call can release: a finish_reason completes only the choice that
+// carries it, so a sibling's finish never evaluates and releases another
+// choice's still-accumulating arguments — the args guard only ever runs on
+// complete accumulations. An ambiguous finished member cannot be attributed
+// to a choice: it completes NOTHING and releases nothing (R4-1b) — the
+// still-executing siblings keep the hold until their own finish, [DONE], a
+// malformed frame or the final flush.
 func (g *sseToolGateWriter) completeChoices(doc map[string]any, res frameRes) bool {
 	choices, _ := doc["choices"].([]any)
 	for pos, c := range choices {

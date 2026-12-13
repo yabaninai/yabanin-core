@@ -1,21 +1,7 @@
 package cli
 
-// Gateway-seam pins for the saw-terminal contract: a stream that ends
-// without its provider terminal event (OpenAI [DONE], anthropic
-// message_stop, bedrock metadata) is indistinguishable from a complete one
-// downstream of the handler: the anthropic and bedrock handlers synthesize
-// `data: [DONE]` + nil on EOF-without-terminal and the OpenAI passthrough
-// never tracks [DONE] at all. serveStream then caches the truncated prefix
-// (the cache gate only checks drainErr == nil) and the SSE replay re-serves
-// the truncated document forever (TTL).
-//
-// These pins anchor the GATEWAY-SEAM half of the fix (erratum obligation):
-// (a) a truncated provider stream must never be cached — the control proves
-// complete streams still are; (b) the replay seam must refuse documents
-// whose choices carry no finish_reason — exactly what a truncated
-// accumulator produces (the finish chunk is the last frame a truncation
-// loses). All assertions here use pre-fix APIs only, so this file compiles
-// and runs RED on the pre-addendum baseline.
+// Without a provider terminal event, EOF alone cannot establish that the
+// response is safe to cache.
 
 import (
 	"context"
@@ -63,8 +49,6 @@ func h3Gateway(t *testing.T, upstreamURL string) (*gateway, *rt05Cache) {
 	gw.cfg.CacheStreamEnabled = true
 	return gw, c
 }
-
-// --- (a) truncated stream must never be cached --------------------------------
 
 func TestH3_TruncatedAnthropicStreamIsNotCached(t *testing.T) {
 	// message_start + one content delta, then EOF — no message_stop.
@@ -114,8 +98,6 @@ func TestH3_TruncatedOpenAIStreamIsNotCached(t *testing.T) {
 		200*time.Millisecond, 10*time.Millisecond,
 		"a passthrough stream that ended without [DONE] must not be cached")
 }
-
-// --- control: complete streams are still cached --------------------------------
 
 func TestH3_CompleteStreamsStillCached(t *testing.T) {
 	t.Run("anthropic", func(t *testing.T) {

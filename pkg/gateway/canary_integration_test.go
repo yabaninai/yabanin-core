@@ -2,23 +2,6 @@
 
 package cli
 
-// the canary rollout lifecycle through the PRODUCTION wiring shapes —
-// adminstore.Store over a fully migrated Postgres, the Redis version-key
-// cache both the store bumps and the gateway resolver reads, and the
-// canarySnapshotLoader projection the production gateway uses
-// (gateway.go wires exactly these three pieces).
-//
-//     resolvers converge on an activation within one resolve; a Redis-less
-//     gateway converges after its TTL fallback;
-//   - split accuracy over N sessions against the real snapshot, with
-//     cross-gateway stickiness and monotone ramping;
-//   - rollback atomicity: enabled=false + version bump flips both
-//     gateways, history intact, re-enable restores instantly, and an
-//     in-flight HTTP request completes on its pinned model;
-//   - decision fields end-to-end: header arm/rollout_id/rollout_version/
-//     canary_percent join-keyed to the real store row, plus the
-//     canary_arm_total metric.
-
 import (
 	"context"
 	"encoding/json"

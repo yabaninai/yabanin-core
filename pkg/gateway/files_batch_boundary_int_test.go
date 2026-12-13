@@ -1,13 +1,5 @@
 package cli
 
-// boundary matrix (DB-gated, skips in -short): the named negative
-// scenarios at their exact edges — the 413 size cap at the byte boundary,
-// malformed batch JSONL with line-number precision, executor crash resume
-// with partial results preserved and re-execution not re-billed, and the
-// retention sweep observed through the HTTP surface. Complements the -02
-// suites (CRUD/isolation/submit-validation/cancel) with the boundary cases
-// the failure card must reproduce.
-
 import (
 	"context"
 	"encoding/json"

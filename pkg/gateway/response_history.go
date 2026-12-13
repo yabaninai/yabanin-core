@@ -1,25 +1,9 @@
 package cli
 
-// FIX-20 RESPONSE-HISTORY: the processed, client-facing response capture.
-//
-// The gateway records what the client actually received — post tool gate,
-// post policy — as a self-describing JSON envelope carried on the analytics
-// event (eventBase.ProcessedResponse → wire field processed_response →
-// request_logs.response). The envelope never replaces the raw provider
-// captures (upstream_payload / upstream_response); it is the PROCESSED
-// content class: scrubbed of inline media, dropped under the metadata-only
-// profile, kept under original-retention OFF.
-//
-// Streaming capture rides the client-bound writer chain between the policy
-// writer and the tool gate, so the recorded bytes are exactly the frames the
-// client received after every mutating layer. The JSON path and cache hits
-// parse the served completion document directly — no writer is involved.
-//
-// Contract (RESPONSE-HISTORY-FIX-20261101.md): full content + tool calls
-// reassembled from ALL fragments (no 4000-char shortcut), an explicit
-// completeness status with a reason on every partial outcome, and honest
-// absence — a request whose content was never served (policy denial) or
-// never parsed carries NO envelope rather than a fabricated one.
+// Processed history must match what the client received after tool and
+// policy filtering. Capture the served document or reassemble the visible
+// stream. Mark incomplete captures explicitly and omit the envelope when
+// nothing was served or parsed.
 
 import (
 	"bytes"
@@ -48,7 +32,7 @@ const (
 )
 
 // Envelope reasons: why the status is partial (open set, documented in the
-// FIX-20 record and the admin API delta).
+// record and the admin API delta).
 const (
 	responseHistoryReasonCaptureLimit    = "capture_limit"
 	responseHistoryReasonClientCancel    = "client_cancel"
@@ -301,8 +285,8 @@ func (c *responseHistoryCapture) finishEnvelope(status, reason string) *response
 			status = responseHistoryStatusPartial
 			reason = responseHistoryReasonCaptureLimit
 		}
-		// STREAM-02: the FIX-20 envelope schema is defined over the primary
-		// choice (index 0) — non-primary choices stay a stream-cache concern.
+		// The envelope schema is defined over the primary choice (index 0) —
+		// non-primary choices stay a stream-cache concern.
 		pc := c.acc.primary()
 		c.envelope = newResponseHistoryEnvelope(c.acc.model, pc.content, pc.reasoning, pc.tools, pc.finish, status, reason, truncated)
 	}

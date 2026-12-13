@@ -1,23 +1,7 @@
 package cli
 
-// Fuzz seed corpus for pkg/gateway/audio_transcriptions.go (task
-// CORE-P3-SEED-AUDIO-TRANSCRIPTIONS-01). One bounded target drives every
-// deterministic scenario the transcription handler and its form helpers
-// expose: served-path settlement variants, every pre-dispatch and
-// post-payment refusal, the form-parser failure family, and direct unit
-// exercises of audioFieldValue/audioFilePart/audioFormMetadata/audioRebuildForm.
-//
-// The mode token selects the scenario; unknown tokens skip, so live fuzzing
-// stays bounded (the 64 MiB oversize and 10 MiB limit payloads only exist
-// under their exact mode tokens).
-//
-// The five formerly-zero defensive error arms (audioFormMetadata's marshal
-// fallback and audioRebuildForm's WriteField/CreatePart/io.Copy/Close error
-// returns) were proven unreachable under the pinned toolchain by independent
-// review and removed from production; the seed corpus now leaves zero
-// statement-bearing blocks uncovered in audio_transcriptions.go. The
-// handler-level rebuild failure stays reachable through the pre-existing
-// audioRebuild seam and is covered by the "rebuildfail" mode.
+// Only exact mode tokens may allocate the 64 MiB and 10 MiB boundary
+// payloads.
 
 import (
 	"bufio"

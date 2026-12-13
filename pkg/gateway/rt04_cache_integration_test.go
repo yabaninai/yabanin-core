@@ -2,16 +2,6 @@
 
 package cli
 
-// RT-04 integration evidence: the cache input is the guarded+patched payload.
-// After guard redaction and a vertical prompt mask, a second identical request
-// must be served from the exact cache (proving the cache key is derived from
-// the guarded+masked bytes), while a lookup keyed by the pre-guard client body
-// must miss — the secret-bearing bytes never enter the cache input.
-//
-// Run: go test -tags integration -run 'RT04_CacheInput' ./pkg/gateway
-// (requires Docker; excluded from -short and default runs, matching
-// sessionkeys_integration_test.go).
-
 import (
 	"context"
 	"io"

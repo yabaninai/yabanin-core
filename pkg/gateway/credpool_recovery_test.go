@@ -1,17 +1,5 @@
 package cli
 
-// N08-P05-T08 recovery corpus for the gateway credential pool selector:
-// the fail-closed EXIT paths at the serving boundary. T00–T07 pinned the
-// quarantine entry, the all-quarantined refusal and the single-member
-// midnight edge; this file pins the recovery journey — a fully
-// quarantined endpoint leaves fail-closed one credential at a time as
-// deadlines lapse, on the HELD snapshot (no store round trip), with the
-// exact round-robin continuation; and an in-flight use whose feedback
-// arrives after its quarantine already lapsed re-quarantines on the
-// report-time horizon (the new UTC day), with the operator reset as the
-// immediate exit. Deterministic: one shared mutable clock for the pool
-// and the store eligibility check, no real time, no goroutines.
-
 import (
 	"context"
 	"net/http"

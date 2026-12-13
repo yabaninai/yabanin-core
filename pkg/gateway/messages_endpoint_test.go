@@ -181,18 +181,8 @@ func postMessages(t *testing.T, gw *gateway, body string) *httptest.ResponseReco
 	return rec
 }
 
-// N07-P01-T02 (INCLUDE, owner decision 2026-10-30): the ADAPTED /v1/messages
-// SSE branch must deliver the provider prompt-cache outcome as an HTTP
-// trailer, exactly like the native relay twin
-// (TestPromptCache_MessagesNativeSSE_Trailer). The chat pipeline writes the
-// trailer into the AnthropicStreamWriter's private header map after the
-// stream committed; before the writer forwarded late entries at Finish, the
-// trailer never reached the client (N07-P02-T01 scope §4.2.1).
-//
-// These tests ride an openai-routed (non-anthropic) upstream so the adapted
-// branch serves the request; the trailing chat usage chunk carries
-// prompt_tokens_details.cached_tokens, the same provider field the native
-// JSON twins assert on.
+// The adapted Messages stream must report prompt-cache usage in a trailer
+// just like native Messages.
 
 func messagesAdaptedPromptCacheUpstream(t *testing.T, usageChunk string) *httptest.Server {
 	t.Helper()
@@ -292,21 +282,10 @@ func TestMessages_AdaptedStream_PromptCacheTrailer_RealRoundtrip(t *testing.T) {
 	assert.Contains(t, string(raw), "data: {\"type\":\"message_stop\"}", "stream shape unchanged: %s", raw)
 }
 
-// TestMessages_AdaptedStream_PromptCacheTrailer_DrainFailure completes the
-// adapted /v1/messages trailer parity matrix (N07-P02-T02): an upstream
-// mid-stream transport break (no [DONE], no in-band error chunk) reaches the
-// drain-failure branch, and the partial provider usage parsed before the
-// break still rides the real HTTP trailer — the adapted twin of the native
-// precedents TestPromptCache_ResponsesNativeSSE_DrainFailure_Trailer and the
-// native relay's unconditional end-of-relay trailer (messages_native.go).
-// The client keeps a valid Anthropic stream: the open text block is closed
-// before the terminal error (D2), no message_stop is fabricated (D1 adapted
-// asymmetry), and the request settles exactly once as request.failed with
-// the partial usage — half delivery must not break the client or double-bill.
 func TestMessages_AdaptedStream_PromptCacheTrailer_DrainFailure(t *testing.T) {
 	upstream := breakServer(t,
-		// Usage-only chunk: parsed for accounting, suppressed from the
-		// client bytes (RM-03); cached_tokens drives the "hit" outcome.
+		// Usage-only chunk: parsed for accounting, suppressed from the client bytes;
+		// cached_tokens drives the "hit" outcome.
 		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"total_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":5}}}\n\n"+
 			"data: {\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"par\"}}]}\n\n")
 	gw := responsesTestGateway(t, upstream.URL)

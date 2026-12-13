@@ -1,13 +1,5 @@
 package cli
 
-// G4 owner decision 2026-11-04 — producer-side trace_completeness stamp.
-// The arms pin the owner-binding vocabulary semantics: any drop ⇒ partial;
-// truncation ⇒ partial + reason; no instrumentation ⇒ unknown (never full);
-// declared+published ⇒ full; declared and nothing landed ⇒ absent. The
-// negative pin (CORE-TRACE-05) keeps the tag surface content-free: closed
-// reason enums only, the stamp value grammar-bounded JSON, and a
-// client-attributed stamp key overridden at the funnel.
-
 import (
 	"context"
 	"encoding/json"
@@ -216,8 +208,8 @@ func envReasonsOf(env traceCompletenessEnvelope, prefix string) []string {
 }
 
 // TestTraceStampReasonVocabularyClosed: every reason code is a bounded,
-// content-free slug (CORE-TRACE-05) — the enum set itself must satisfy the
-// consumer's grammar so the two sides can never drift apart silently.
+// content-free slug — the enum set itself must satisfy the consumer's
+// grammar so the two sides can never drift apart silently.
 func TestTraceStampReasonVocabularyClosed(t *testing.T) {
 	pattern := regexp.MustCompile(`^[a-z0-9_]{1,32}(:[a-z0-9_]{1,32}){0,2}$`)
 	require.NotEmpty(t, traceStampReasonVocabulary)
@@ -329,10 +321,10 @@ func TestTraceStampEventSkipsRequestlessEvents(t *testing.T) {
 // split.
 var traceStampHostileSKLive = "sk-liv" + "e-0123456789abcdef"
 
-// TestTraceStampNoSecretsInTags is the tag-surface negative pin
-// (CORE-TRACE-05): hostile strings presented through every observation
-// channel are rejected — the reason list accepts closed-enum codes only,
-// so no request content or credential material can enter the stamp.
+// TestTraceStampNoSecretsInTags is the tag-surface negative pin: hostile
+// strings presented through every observation channel are rejected — the
+// reason list accepts closed-enum codes only, so no request content or
+// credential material can enter the stamp.
 func TestTraceStampNoSecretsInTags(t *testing.T) {
 	hostile := []string{
 		"Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig",

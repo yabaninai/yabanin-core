@@ -9,9 +9,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/provider"
 )
 
-// N03-P06-T03: the wallet/resale surface must follow the real provider usage
-// — cache read/write subsets of the canonical PromptTokens bill at their own
-// per-M prices exactly once, never also at the full input rate. The gateway
+// The wallet/resale surface must follow the real provider usage — cache
+// read/write subsets of the canonical PromptTokens bill at their own per-M
+// prices exactly once, never also at the full input rate. The gateway
 // forwards provider.Usage verbatim to the markup pricer (events.go
 // resaleCostUSD), so the end-to-end wallet quote must carry the discount.
 func TestResaleCostUSD_CacheSubsetsNotDoubleCounted(t *testing.T) {
@@ -49,8 +49,7 @@ func TestResaleCostUSD_CacheSubsetsNotDoubleCounted(t *testing.T) {
 		t.Fatalf("resale %.12f, want %.12f (cache subsets billed once at their own rates)", got, want)
 	}
 
-	// The pre-fix quote billed the whole prompt at InputPerM in addition to
-	// the cache rates; the discount must actually show up on the wallet bill.
+	// The wallet charge must include the cache discount.
 	doubleCounted := 1.15 * (float64(usage.PromptTokens)/1_000_000*p.InputPerM +
 		float64(usage.CompletionTokens)/1_000_000*p.OutputPerM +
 		float64(usage.CacheCreationTokens)/1_000_000*p.CacheWritePerM +

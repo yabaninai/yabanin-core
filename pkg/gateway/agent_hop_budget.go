@@ -1,34 +1,9 @@
 package cli
 
-// N06-P07-T03: policy-invoked detector hops and internal model/tool loops
-// ride the SAME budget as interactive traffic. The packaged
-// llmjudge.UpstreamJudgeClient dials upstream.Pool directly — no §5
-// admission, no reservation, no settlement event — so judge spend was
-// invisible to the wallet, the budget areas and the consumer. Gateways wire
-// budgetedJudgeClient instead (see gw.newBudgetedJudgeClient and the
-// buildPolicyRuntime handoff note): every judge hop is
-//
-//  1. loop-bounded   — one external request cannot trigger internal model
-//     hops past budget.LoopBudget's per-episode cap (fail-closed),
-//  2. agent-budget checked — the same G2 CheckAgentBudget admissionCore
-//     runs for interactive traffic (fail-closed),
-//  3. §5-admitted    — Admission.Plan + Reserve against the same scopes
-//     (wallet/team/agent/session) with the same estimator bounds,
-//  4. settled        — exactly one request.completed event per hop carrying
-//     EXACT upstream usage, the computed cost and the Finalize tuples, so
-//     the consumer charges it like any other usage.
-//
-// Denials surface as judge-step errors, so the policy's on_error mode
-// governs the request outcome (the engine default fail_closed denies; the
-// recommended fail_open+flag serves with a flagged finding).
-//
-// The transport below intentionally mirrors llmjudge.UpstreamJudgeClient's
-// wire behavior (judge-marker refusal, ModelResolver/KeyResolver, judge
-// header, per-target timeout, SSRF-guarded pool client) and adds usage
-// capture: llmjudge.ChatResponse carries only the verdict content, and
-// pkg/pipeline is outside this card's write scope, so exact-usage settlement
-// requires this client to own the round trip. If the packaged client gains a
-// usage-bearing response, this reimplementation can shrink onto it.
+// A judge hop spends the caller's budget. The gateway owns the round trip
+// because the verdict alone lacks usage for settlement. Apply the loop cap,
+// normal admission and reservation before dispatch. Settle each hop once.
+// Denials follow the policy's on_error mode.
 
 import (
 	"context"
@@ -66,10 +41,8 @@ const (
 	agentHopMaxRespBody  = 4 << 20
 )
 
-// defaultLoopBudget is the process-wide internal-loop budget used when the
-// wiring does not inject one. It lives here (not on the gateway struct)
-// because the gateway facets are outside this card's write scope; the
-// sync.Once keeps the constructor race-free under parallel policy loads.
+// defaultLoopBudget supplies a process-wide loop budget when none is
+// injected.
 var (
 	defaultLoopBudgetOnce sync.Once
 	defaultLoopBudget     *budget.LoopBudget
@@ -101,10 +74,10 @@ type budgetedJudgeClient struct {
 	// reservations off for this deploy (legacy behavior for the hop too).
 	admission *budget.Admission
 
-	// invocations is the Preview2 durable request-accounting store. nil =
-	// fail closed: a judge hop is a paid provider dispatch, so an
-	// unbindable durable start refuses the hop outright (the central
-	// gateway binding's posture — no ungated internal traffic).
+	// invocations is the durable request-accounting store. nil = fail closed: a
+	// judge hop is a paid provider dispatch, so an unbindable durable start
+	// refuses the hop outright (the central gateway binding's posture — no
+	// ungated internal traffic).
 	invocations invocationStore
 
 	// agentEnforcer mirrors admissionCore's G2 per-agent check. nil-safe.
@@ -116,16 +89,12 @@ type budgetedJudgeClient struct {
 	now func() time.Time
 }
 
-// NewBudgetedJudgeClient builds the judge client gateways wire into
-// llmjudge.SetDefaultDeps. pool is required; models/keys may be nil for
-// plain openai-compatible key-less endpoints; admission/loop/agentEnforcer
-// and publisher are nil-safe and disable their respective accounting.
+// NewBudgetedJudgeClient builds a judge for llmjudge.SetDefaultDeps. Supply
+// a pool and an invocation store option. A missing store blocks paid hops.
+// Keyless OpenAI-compatible endpoints can omit the model and key resolvers.
 //
-// Preview2 durable accounting: the store is NOT a positional parameter
-// (an internal interface must not sit in the required signature slot —
-// upstream callers compile unchanged). Without the additive option a nil
-// store fails every hop closed: a judge hop is a paid dispatch, so it
-// mirrors the central binding (no unrecorded paid starts).
+// Nil admission, loop, agent enforcer or publisher dependencies disable
+// their respective accounting.
 func NewBudgetedJudgeClient(pool *upstream.Pool, models llmjudge.ModelResolver, keys llmjudge.KeyResolver, admission *budget.Admission, loop *budget.LoopBudget, agentEnforcer agentBudgetChecker, publisher *eventpub.RedisPublisher, log *slog.Logger, opts ...BudgetedJudgeClientOption) llmjudge.JudgeClient {
 	if log == nil {
 		log = slog.Default()
@@ -191,13 +160,7 @@ func (c *budgetedJudgeClient) JudgeChat(ctx context.Context, req llmjudge.ChatRe
 		return llmjudge.ChatResponse{}, err
 	}
 
-	// 4b. Preview2 durable accounting: mint the hop's invocation identity
-	// here so settlement can close it, but commit the confirmed start only
-	// inside call — immediately before the actual upstream Do, after every
-	// fallible local step (key lookup, client setup, translation, method
-	// and header prep). A purely local failure must never strand a paid
-	// durable admission for a hop that never dispatched: those paths
-	// release the reservation at zero spend below and settle nothing.
+	// Mint the invocation ID before settlement can run.
 	holder := newInvocationIdentity(req.Meta.Org, logctx.RequestID(ctx), "", req.Meta.Key, agentHopSessionKey(ctx), req.ModelRef)
 	ctx = withInvocationIdentity(ctx, holder)
 
@@ -254,11 +217,7 @@ func (c *budgetedJudgeClient) admitJudgeHop(ctx context.Context, req llmjudge.Ch
 		}
 	}
 
-	// 2b. Workload cap (N06-P07-T04): the hop rides the parent request's
-	// workload identity (the label admissionCore stamped on the context)
-	// under the same opt-in per-replica cap, namespaced by the parent's org
-	// (req.Meta.Org — the same identity channel hopBudgetRequest uses) so
-	// that identical workload names across orgs never share a window.
+	// The hop counts against its parent request's workload cap.
 	if err := sharedWorkloadLedger().Admit(req.Meta.Org, hopWorkloadScope(ctx), 0); err != nil {
 		return llmjudge.Target{}, nil, fmt.Errorf("judge workload budget: %w", err)
 	}
@@ -490,15 +449,8 @@ func (c *budgetedJudgeClient) call(ctx context.Context, req llmjudge.ChatRequest
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Preview2 durable accounting: the confirmed start commits immediately
-	// BEFORE the actual paid dispatch — every fallible local step (key
-	// lookup, client setup, translation, method/header prep) has run in
-	// prepareJudgeHop, so a local failure never strands a durable
-	// admission for a hop that never dispatched. Fail closed: an
-	// unwritten start (write error, timeout or lost ACK — outcome
-	// unknown) fails the hop with ZERO provider arrivals; the caller
-	// releases the reserved escrow at zero spend and the hop identity
-	// never dispatches later under this id.
+	// Commit admission only after all local preparation succeeds. An unconfirmed
+	// commit must prevent every paid dispatch, including fallback.
 	if err := holder.beginPaidDispatch(ctx, c.invocations, invocationKindJudge); err != nil {
 		return false, nil, provider.Usage{}, 0, fmt.Errorf("judge hop durable start: %w", err)
 	}
@@ -585,11 +537,11 @@ func (c *budgetedJudgeClient) settle(ctx context.Context, req llmjudge.ChatReque
 		slog.Int64("tokens_out", usage.CompletionTokens),
 	)
 
-	// Preview2 durable accounting: stamp the hop's identity and commit the
-	// terminal facts BEFORE the publish — the finishRequest funnel order.
-	// A commit failure withholds the event entirely (never a published
-	// completion without its facts row); the escrow above already settled,
-	// and the reconciler's grace sweep owns the admitted row.
+	// Stamp the hop's identity and commit the terminal facts BEFORE the publish
+	// — the finishRequest funnel order. A commit failure withholds the event
+	// entirely (never a published completion without its facts row); the escrow
+	// above already settled, and the reconciler's grace sweep owns the admitted
+	// row.
 	if h := invocationIdentityFrom(ctx); h != nil {
 		ev.InvocationID = h.ID()
 		if h.Admitted() {
@@ -636,13 +588,7 @@ func (c *budgetedJudgeClient) hopSettleEvent(ctx context.Context, req llmjudge.C
 	return ev
 }
 
-// chargeHopWorkload applies the workload chargeback (N06-P07-T04): the
-// hop's settled actual counts against its workload's windowed cap,
-// namespaced by the parent's org (org) exactly like the Admit check in
-// admitJudgeHop. Same quote rule as the consumer: positive or
-// exactly-zero quotes charge; unknown quotes contribute nothing. The
-// settle event already carries the workload label, so the durable
-// attribution does not depend on this in-memory ledger.
+// chargeHopWorkload charges the settled hop to its parent workload.
 func chargeHopWorkload(ctx context.Context, org string, costUSD float64) {
 	workload := hopWorkloadScope(ctx)
 	if workload == "" {

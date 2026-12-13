@@ -1,21 +1,5 @@
 package cli
 
-// RT-07 end-to-end routing matrix. The per-card fixes (RT-01..RT-06) each have
-// focused regressions; this file combines their dimensions into single flows
-// through the REAL production handlers (chatCompletions / serveStream /
-// gw.routes), a mock provider, a mock DB rule store and an in-memory cache
-// double that reproduces the production seal/open contract — no local lambdas.
-//
-// Matrix coverage per test:
-//
-//	Identity      1  (org A/B interleave + same session ID + key/team + cache/affinity isolation)
-//	Selection     2,3 (rule → time downgrade → residency remap; unknown-model policy)
-//	Policy        4  (allowed → denied → lookup error, policy change after warm cache)
-//	Execution     7  (permitted fallback, denied fallback SSE, cancel between hops)
-//	Payload/cache 5,6 (guard + vertical + unknown fields, guarded cache input, exact/semantic, no-store)
-//	Attribution   2,3,6,7 (requested/selected/used distinct and consistent end to end)
-//	Endpoints     8  (allowed happy path for every endpoint, native and adapted)
-
 import (
 	"context"
 	"encoding/json"
@@ -115,8 +99,8 @@ func rt07IdentityGateway(t *testing.T, u *rt07Upstream, access *rt02Access, rule
 }
 
 // TestRT07_Matrix_Identity_OrgAB_SameSession_RulesCacheAffinity: one shared
-// session ID, two organizations, simultaneously. Each org's rules snapshot and
-// sticky affinity stay isolated (RT-01), and a warm cache entry of org A is
+// session ID, two organizations, simultaneously. Each org's rules snapshot
+// and sticky affinity stay isolated, and a warm cache entry of org A is
 // never served to org B (RT-05 route identity).
 func TestRT07_Matrix_Identity_OrgAB_SameSession_RulesCacheAffinity(t *testing.T) {
 	const session = "sess-shared"
@@ -246,10 +230,10 @@ func TestRT07_Matrix_Selection_RuleThenDowngradeThenRemap_AllowedChain(t *testin
 	assert.NotEqual(t, ev.ModelRequested, ev.ModelUsed, "requested and used must stay distinguishable")
 }
 
-// TestRT07_Matrix_UnknownModelPolicy_AttributedFallbackOrReject: the RM-09
-// unknown-model contract end to end — the configured fallback candidate serves
-// under its own name (fallback header + honest attribution), or the reject
-// policy stops the request before routing.
+// TestRT07_Matrix_UnknownModelPolicy_AttributedFallbackOrReject: the
+// unknown-model contract end to end — the configured fallback candidate
+// serves under its own name (fallback header + honest attribution), or the
+// reject policy stops the request before routing.
 func TestRT07_Matrix_UnknownModelPolicy_AttributedFallbackOrReject(t *testing.T) {
 	t.Run("fallback policy serves and attributes the fallback candidate", func(t *testing.T) {
 		u := newRT02Upstream(t)
@@ -360,8 +344,8 @@ func TestRT07_Matrix_PolicyChange_AfterWarmCache_AllowThenDenyThenError(t *testi
 
 // TestRT07_Matrix_GuardVertical_CacheInputGuarded_NoStoreNeverWritten: guard
 // redaction + vertical masking + unknown fields survive to the provider, the
-// cache key is the actual guarded+masked payload (RT-04), and a no-store
-// request is neither served from nor written to the cache (JSON and SSE).
+// cache key is the actual guarded+masked payload, and a no-store request is
+// neither served from nor written to the cache (JSON and SSE).
 func TestRT07_Matrix_GuardVertical_CacheInputGuarded_NoStoreNeverWritten(t *testing.T) {
 	cap := &rt04Capture{}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -412,7 +396,7 @@ func TestRT07_Matrix_GuardVertical_CacheInputGuarded_NoStoreNeverWritten(t *test
 		"two requests whose guarded payloads coincide must share the cache entry")
 	assert.Equal(t, 1, cap.count(), "the hit must not touch the provider")
 
-	// 3) no-store JSON: served fresh, and — the RT-07 leftover — NOT written.
+	// 3) no-store JSON: served fresh, and — the leftover — NOT written.
 	rec = rt05PostAs(t, gw, "org-1", withSecret('q'),
 		map[string]string{"Cache-Control": "no-store"})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

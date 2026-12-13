@@ -1,32 +1,7 @@
-// OP-8 (OUTPLAY-PLAN-2026-10-06 §2.1/§3): the gateway policy-pipeline
-// middleware — the SINGLE integration point that runs pkg/pipeline over
-// gateway traffic.
-//
-// Shape:
-//
-//   - PolicyRuntime compiles an org's enabled policystore pipelines once per
-//     version and executes the ones attached to the request's
-//     (endpoint, model, key label) on the hook the caller asks for. The
-//     per-org cache is keyed by the policystore version key
-//     ("policystore:ver:<orgID>", adminstore.PolicyVersionKeyPrefix) with a
-//     hard TTL fallback (policyCacheTTL) when Redis is unreachable — the same
-//     mechanics as the org-credential probe (upstream.go).
-//   - Global kill-switch (YABANIN_POLICY_MODE, resolved in services/run and
-//     carried here as PolicyMode): off = the runtime is never built and every
-//     hook is a nil-check no-op (bit-for-bit pre-OP-8 behavior); shadow =
-//     every policy is downgraded to shadow at compile time (never mutates,
-//     never raises the verdict); enforce = policies run in their stored mode.
-//   - Internal judge payloads whose meta passes llmjudge.IsJudgeMeta are the
-//     supported recursion signal. An inbound HTTP judge header — any value,
-//     empty or duplicated included — is untrusted and rejected (400
-//     judge_reentry_unsupported) at the shared pre-upstream boundary, with
-//     the existing cold-enforce 503 precedence.
-//   - Hook sites (minimal call sites, one per path): chat.go JSON path
-//     (pre/post), messages_native.go, completions_endpoint.go,
-//     responses_native.go (pre/post). The SSE path (stream.go) carries only
-//     the OP-4 stubs — stream_prefix/stream_final wiring lands with the
-//   - Decisions travel to the event stream in Event.Policy (the OP-9
-//     contract — see the field comment in pkg/eventpublisher).
+// Compile policies per org and version. A hard TTL bounds stale snapshots
+// when Redis is unavailable. Shadow mode must never alter a request or raise
+// a verdict. Only internal judge metadata is trusted for recursion
+// detection.
 package cli
 
 import (
@@ -105,7 +80,7 @@ const (
 type PolicyColdFailureMode string
 
 // Kill-switch modes. off is the default: the runtime is not built and the
-// request paths keep their exact pre-OP-8 behavior.
+// request paths keep their exact default behavior.
 const (
 	PolicyModeOff     PolicyMode = "off"
 	PolicyModeShadow  PolicyMode = "shadow"
@@ -391,16 +366,11 @@ func newUnavailablePolicyRuntime(mode PolicyMode, coldMode PolicyColdFailureMode
 	return &PolicyRuntime{mode: mode, coldFailureMode: coldMode, coldUnavailable: true, log: l, orgs: make(map[string]*orgPolicyEntry)}
 }
 
-// builtins (OP-1), callout (OP-2, only when an allow-list is configured),
-// llm_judge (OP-3), toolpolicy (OP-6), the decide/route_hint seam steps, and
-// all three condition engines (OP-7: expr, lua, starlark).
+// Register expr first, but require policies to specify when_engine when
+// multiple condition engines are registered.
 //
-// TODO(owner, OP-7 spike): expr is registered FIRST as the intended default
-// when_engine. The pkg/pipeline core currently treats a single registered
-// engine as the default and requires an explicit when_engine once several are
-// registered — the owner decision must add a default-engine mechanism to the
-// core (or policies must pin when_engine) before mixed-engine deployments
-// rely on implicit defaults.
+// TODO(owner): Decide whether mixed-engine deployments should default to
+// expr.
 func newPolicyEngine(calloutAllowHosts []string, l *slog.Logger) (*pipeline.Engine, error) {
 	return newPolicyEngineWithJudgeDeps(calloutAllowHosts, llmjudge.DefaultDeps(), l)
 }
@@ -412,13 +382,11 @@ func newPolicyEngine(calloutAllowHosts []string, l *slog.Logger) (*pipeline.Engi
 // holds the name.
 var newPolicyPipelineEngine = pipeline.NewEngine
 
-// newPolicyEngineWithJudgeDeps is newPolicyEngine with the judge deps made
-// prompts) so org-scoped prompt resolution binds at step-compile time. The
-// registries produced for the same inputs are identical otherwise.
+// newPolicyEngineWithJudgeDeps injects org-scoped prompt resolution at step
+// compilation.
 func newPolicyEngineWithJudgeDeps(calloutAllowHosts []string, judgeDeps llmjudge.Deps, l *slog.Logger) (*pipeline.Engine, error) {
 	eng := newPolicyPipelineEngine()
 
-	// Condition engines (OP-7). expr first — see the TODO above.
 	exprEng := scriptexpr.New()
 	eng.Scripts().MustRegister(exprEng.Name(), exprEng.Compile)
 	luaEng := scriptlua.New()
@@ -426,16 +394,16 @@ func newPolicyEngineWithJudgeDeps(calloutAllowHosts []string, judgeDeps llmjudge
 	starlarkEng := scriptstarlark.New()
 	eng.Scripts().MustRegister(starlarkEng.Name(), starlarkEng.Compile)
 
-	// Builtins (OP-1).
+	// Builtins.
 	for name, factory := range builtins.Registry() {
 		if err := eng.Steps().Register(name, factory); err != nil {
 			return nil, fmt.Errorf("policy engine: register %s: %w", name, err)
 		}
 	}
 
-	// Callout (OP-2). Requires an explicit operator allow-list; without one
-	// the factories stay unregistered and callout policies fail at LOAD
-	// (never silent egress).
+	// Callout. Requires an explicit operator allow-list; without one the
+	// factories stay unregistered and callout policies fail at LOAD (never
+	// silent egress).
 	if len(calloutAllowHosts) > 0 {
 		rt, err := callout.New(callout.Deps{AllowHosts: calloutAllowHosts})
 		if err != nil {
@@ -446,15 +414,15 @@ func newPolicyEngineWithJudgeDeps(calloutAllowHosts []string, judgeDeps llmjudge
 		}
 	}
 
-	// llm_judge (OP-3). Deps are passed by the caller: the shared engine
-	// gets the process-wide defaults installed by the wiring that owns the
-	// judge client (buildGatewayCompliance); an org-scoped engine gets the
-	// org's prompt source added on top of the same client.
+	// Llm_judge. Deps are passed by the caller: the shared engine gets the
+	// process-wide defaults installed by the wiring that owns the judge client
+	// (buildGatewayCompliance); an org-scoped engine gets the org's prompt
+	// source added on top of the same client.
 	if err := llmjudge.Register(eng.Steps(), judgeDeps); err != nil {
 		return nil, fmt.Errorf("policy engine: %w", err)
 	}
 
-	// Toolpolicy (OP-6).
+	// Toolpolicy.
 	if err := toolpolicy.RegisterStepFactory(eng.Steps()); err != nil {
 		return nil, fmt.Errorf("policy engine: %w", err)
 	}
@@ -479,8 +447,6 @@ func newPolicyEngineWithJudgeDeps(calloutAllowHosts []string, judgeDeps llmjudge
 		"steps", eng.Steps().Names(), "condition_engines", eng.Scripts().Names())
 	return eng, nil
 }
-
-// --- per-org cache -----------------------------------------------------------
 
 // entry returns the org's cached plans, probing the version key on every
 // call (a bump drops the cache immediately — that is the point of the
@@ -857,8 +823,6 @@ func (rt *PolicyRuntime) evictLocked(now time.Time) {
 	}
 }
 
-// --- matching ----------------------------------------------------------------
-
 // policyQuery is the per-request attachment selector.
 type policyQuery struct {
 	endpoint  string
@@ -1019,10 +983,8 @@ func principalKeyLabels(ctx context.Context) []string {
 	return out
 }
 
-// --- evaluation --------------------------------------------------------------
-
 // policyFinding is one decision-record finding (category/severity only —
-// never payload content; the OP-9 contract shape).
+// never payload content; the contract shape).
 type policyFinding struct {
 	Step     string `json:"step"`
 	Category string `json:"category"`
@@ -1146,11 +1108,11 @@ func (rt *PolicyRuntime) evaluateFromOutcome(ctx context.Context, orgID string, 
 		guardrailVerdict := policyGuardrailVerdict(res.Verdict)
 		effectiveHash := effectivePolicyHash(pl)
 		shadow := pl.compiled.Policy.Mode == pipeline.ModeShadow
-		// CORE-TRACE-05: effective vs applied. Shadow policies report their
-		// would-have action (engine ShadowVerdict) and stay applied at allow;
-		// enforce applied is the action that actually took effect (a mask
-		// verdict with no mutation degraded the traffic to flag-level
-		// observation — recorded honestly, not as a mutation).
+		// Effective vs applied. Shadow policies report their would-have action
+		// (engine ShadowVerdict) and stay applied at allow; enforce applied is the
+		// action that actually took effect (a mask verdict with no mutation degraded
+		// the traffic to flag-level observation — recorded honestly, not as a
+		// mutation).
 		effective := res.Verdict
 		if shadow {
 			effective = res.ShadowAction()
@@ -1361,8 +1323,6 @@ func appendPolicyEvents(base, add string) string {
 	return string(out)
 }
 
-// --- gateway hooks -----------------------------------------------------------
-
 type policyEventCtxKey struct{}
 
 // withPolicyEvent stamps the decision-record JSON onto the request context so
@@ -1403,13 +1363,8 @@ func policyMeta(orgID, keyID, model, provider string) *pipeline.RequestMeta {
 	return &pipeline.RequestMeta{Org: orgID, Key: keyID, Model: model, Provider: provider}
 }
 
-// metaLabelTeamScope is the meta-label key policyMetaWithTeam stamps with
-// the auth-resolved team identity. The judge hop reads it back through
-// hopTeamScope (agent_hop_budget.go): the hop context carries the request
-// principal but never the team identity, so this label — carried onto the
-// hop meta by llmjudge's judgeMeta (parent-label propagation landed in the
-// T03 wave-17 addendum) — is the channel through which team-scoped judge
-// hops attribute and budget.
+// metaLabelTeamScope carries the authenticated team to judge hops for budget
+// checks. The hop context only carries the principal.
 const metaLabelTeamScope = "team"
 
 // metaLabelWorkload is the meta-label key carrying the request's workload
@@ -1424,16 +1379,9 @@ const metaLabelTeamScope = "team"
 // hop inherits the parent request's context.
 const metaLabelWorkload = "workload"
 
-// policyMetaWithTeam is policyMeta plus the team scope and the explicit
-// workload identity. The gateway auth middleware deletes any client-sent
-// X-Team-Id and re-sets it from the API key resolution (auth.go), so the
-// header here is the trusted identity; the workload header is validated
-// downstream by admissionCore (invalid → 400), so stamping it here only
-// ever carries a well-formed value onto payloads the request still owns.
-// Teamless, workloadless traffic keeps Labels nil — meta stays
-// byte-identical to policyMeta's. The live stream-stage gate still uses
-// policyMeta (out of this card's file scope) — that gap is a documented
-// follow-up.
+// policyMetaWithTeam adds the authenticated team and workload identity.
+// Middleware replaces client-supplied team headers. Admission separately
+// validates workload syntax.
 func policyMetaWithTeam(r *http.Request, orgID, model, provider string) *pipeline.RequestMeta {
 	meta := policyMeta(orgID, r.Header.Get("X-API-Key-Id"), model, provider)
 	metaLabels := map[string]string{}
@@ -1873,26 +1821,10 @@ func (gw *gateway) policyPostUpstream(r *http.Request, endpoint, model, provider
 	return body, payloadJSON, false
 }
 
-// policyReplayStreamCheck re-governs a cached replay served to a STREAMING
-// client with the CURRENT stream-stage policies: stream_prefix over the
-// replayed content text and stream_final over the replay document — the same
-// payload kinds, queries and meta a live stream would have fed them
-// (newStreamPolicyWriter, stream.go). It closes the warm-cache bypass for
-// stream-attached policies: policyPostUpstream only evaluates the
-// post_upstream hook, so a deny attached to a stream stage and tightened
-// after the response was cached would otherwise let the replay serve
-// forbidden content (N03-P02-T02).
-//
-// Deny semantics: a replay has issued no bytes, so unlike a live stream —
-// whose stream_final deny degrades to a flag after issuance
-// (streamPolicyRunner.final) — the deny stays terminal here.
-// stream_final mutations are recorded but not applied, matching live
-// semantics; a stream_prefix mutation replaces the replayed
-// choices[0].message.content (the live gate ingests delta.content,
-// frameDeltaContent — content only). No-op when the runtime is off, the org
-// is unset, or no plans are attached (rt.evaluate short-circuits on an empty
-// plan set, so unconfigured orgs pay no extra work and no store reads — the
-// request-scoped outcome is reused).
+// policyReplayStreamCheck evaluates current stream_prefix and stream_final
+// policies on cached content. The post_upstream hook alone would miss
+// stream-only rules. Since no bytes have been delivered, even a final denial
+// is terminal. Only prefix mutations alter the replay.
 func (gw *gateway) policyReplayStreamCheck(r *http.Request, endpoint, model, providerName string, doc []byte) ([]byte, string, bool) {
 	rt := gw.policyRuntime
 	if rt == nil {
@@ -1990,7 +1922,7 @@ func spliceReplayContent(doc []byte, text string) ([]byte, bool) {
 }
 
 // publishPolicyDenial emits the request.invalid event carrying the decision
-// record (the OP-9 source of truth for pre-upstream denials — the normal
+// record (the source of truth for pre-upstream denials — the normal
 // completion event never fires on this path). Payload stays empty on this
 // event: the denied content must not enter the log stream.
 func (gw *gateway) publishPolicyDenial(r *http.Request, endpoint, model, policyJSON, message string) {
@@ -2009,13 +1941,11 @@ func (gw *gateway) publishPolicyDenial(r *http.Request, endpoint, model, policyJ
 	}.build())
 }
 
-// --- judge wiring (OP-3 deps over the gateway's own machinery) ---------------
-
 // Each gateway must capture its own judge in the shared policy engine.
 // Serialize installation and construction, never policy evaluation.
 var policyJudgeWiringMu sync.Mutex
 
-// buildPolicyRuntime wires the OP-8 runtime into the gateway (called from the
+// buildPolicyRuntime wires the runtime into the gateway (called from the
 // compliance facet builder). off-mode or no-DB deployments stay nil: every
 // hook then short-circuits on the nil check and behavior is bit-for-bit
 // pre-OP-8. A construction failure disables the pipeline loudly (Error log),

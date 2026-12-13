@@ -276,8 +276,8 @@ func TestShadowGuardAuditSeparatesDetectionsFromEvaluationFailures(t *testing.T)
 	}{
 		{name: "detection", hook: guardhooks.New(guardhooks.ModeDeny), want: "guard detection (shadow)", omit: "guard evaluation failed"},
 		{name: "failure", hook: failingGuardHook(t), want: "guard evaluation failed", omit: "guard detection (shadow)"},
-		// A log-mode hook reports detector failures with err == nil; the audit
-		// must still fire (review finding: shadow + log mode was silent).
+		// Log-mode detectors can fail with a nil error. Their failures still need an
+		// audit record.
 		{name: "log-mode failure", hook: failingGuardHookMode(t, guardhooks.ModeLog), want: "guard evaluation failed", omit: "guard detection (shadow)"},
 		{name: "redact-mode failure", hook: failingGuardHookMode(t, guardhooks.ModeRedact), want: "guard evaluation failed", omit: "guard detection (shadow)"},
 	} {
@@ -511,8 +511,6 @@ func TestMCPParamGuardShadowAuditsLogModeDetectorFailure(t *testing.T) {
 		t.Fatalf("audit leaked inspected content: %q", output)
 	}
 }
-
-// ---- MCP-06: mcpParamGuard (tool-call params) --------------------------------
 
 func TestMCPParamGuard_OffIsNoop(t *testing.T) {
 	gw := &gateway{guardHooks: guardhooks.New(guardhooks.ModeOff), log: testLogger()}

@@ -1,30 +1,5 @@
 package cli
 
-// N03-P01-T07: boundary corpus for the packet's three aspects — chunk
-// splitting × SSE contract × prior-behavior pins. The corpus exists so every
-// named boundary has a stable ID (N03P1T07-…), a committed golden, a
-// validator verdict and an analytics observable, and can be re-executed
-// without re-deriving expectations. Sibling records this corpus builds on
-// (no duplication): T02 terminal watch shapes (stream_terminal_test.go),
-// T04 cancel/close exactly-once (stream_cancel_close_test.go), T05 split
-// property + late-error wire (stream_chunk_split_test.go,
-// stream_late_error_wire_test.go), T06 joint concurrent scenario
-// (n03p1t06_joint_scenario_test.go).
-//
-// Aspect map:
-//   - N03P1T07-CS-*  chunk splitting: per-boundary GOLDEN bytes under split
-//     compositions for fixtures T05's generic property does not carry
-//     (CRLF upstream, field-line frames, no-space frames, usage
-//     suppression, multi-byte content, anthropic reference).
-//   - N03P1T07-SC-*  SSE contract: whole-stream shapes and their observable
-//     errors (empty upstream, data after [DONE], [DONE] in comments or in
-//     content, transport reset, anthropic EOF / translate-error / no-space
-//     data loss), each pinned with exact client bytes, the
-//     pkg/apiformat verdict and exactly one terminal.
-//   - N03P1T07-PB-*  prior-behavior pins: the finisher error-frame wordings
-//     (I45 honest-unknown, idle, transport interrupt, breaker) as exact
-//     byte goldens — previously asserted only via Contains.
-
 import (
 	"context"
 	"errors"
@@ -90,7 +65,7 @@ const (
 // n03p1t07Drain drains the fixture through the production relay (same field
 // set as drainSplit) but returns the raw outcome instead of requiring
 // success, exposes the usage verdict and honors clientWantsUsage so the
-// RM-03 suppression path is drivable at the split boundary.
+// suppression path is drivable at the split boundary.
 func n03p1t07Drain(t *testing.T, fixture []byte, providerName, model string, cuts []int, clientWantsUsage bool) (string, provider.Usage, error) {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -614,11 +589,8 @@ func TestN03P1T07_AnthropicContractCorpus(t *testing.T) {
 	})
 
 	t.Run("N03P1T07-SC-09-anthropic-no-space-lines-dropped", func(t *testing.T) {
-		// SSE-legal no-space field lines (`event:X`, `data:{…}`) do not match
-		// the handler's spaced prefixes: every event is silently skipped and
-		// the fabricated [DONE] closes an EMPTY translation — the content is
-		// lost. Pinned as prior behavior; pkg/provider is outside this
-		// card's entry paths, so the fix is handed off in the T07 record.
+		// The handler expects a space after each SSE field name. Valid compact lines
+		// can therefore lose content during translation.
 		noSpace := strings.ReplaceAll(n03p1t07AnthropicStart+n03p1t07AnthropicDelta, ": ", ":")
 		require.NotContains(t, noSpace, "data: ", "fixture precondition: compact form only")
 		srv := n03p1t07SSEUpstream(t, func(w http.ResponseWriter) {

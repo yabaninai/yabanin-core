@@ -25,14 +25,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/router"
 )
 
-// modelResolver is the resolution surface the gateway wires. Request paths
-// use ResolveChecked (RT-06): err != nil means the registry is unavailable or
-// the request context ended — terminal, never treated as "model missing"
-// (RM-09) and never routed around. The legacy Resolve remains on the surface
-// because the fallback chain builder (router.FallbackExecutor) synthesises
-// candidates from failover names and cannot fail a hop on resolution; its
-// policy correctness is owned by the RT-03 per-attempt gate.
-// *resolver.Resolver satisfies it in production.
+// modelResolver exposes ResolveChecked for request paths. Registry errors
+// and cancellation are terminal. Only a genuine miss may route to the
+// default model.
 type modelResolver interface {
 	Resolve(ctx context.Context, modelName string) resolver.ModelInfo
 	ResolveChecked(ctx context.Context, modelName string) (resolver.ModelInfo, error)
@@ -80,11 +75,11 @@ type admitted struct {
 	WorkloadID     string
 	SessionID      string
 	RequestID      string
-	// Invocation is the Preview2 durable-accounting holder minted by the
-	// shared admission core. Endpoints that dispatch paid provider quota
-	// bind it to their request context (withInvocationIdentity) so the
-	// confirmed-start and terminal-facts funnel attributes this request;
-	// families that opted out of minting-on-context keep it inert.
+	// Invocation is the durable accounting holder minted by the shared admission
+	// core. Endpoints that dispatch paid provider quota bind it to their request
+	// context (withInvocationIdentity) so the confirmed-start and terminal-facts
+	// funnel attributes this request; families that opted out of
+	// minting-on-context keep it inert.
 	Invocation *invocationIdentity
 }
 
@@ -121,11 +116,10 @@ type admissionCore struct {
 	TaskID       string
 	WorkloadID   string
 
-	// Invocation is the Preview2 durable-accounting holder minted here —
-	// the §5 choke point every paid pipeline crosses — and stashed on the
-	// request context for the first paid dispatch site and the
-	// finishRequest terminal funnel. Cache-hit paths mint too (identity on
-	// the wire without an admission row).
+	// Invocation is the durable accounting holder minted here — the §5 choke
+	// point every paid pipeline crosses — and stashed on the request context for
+	// the first paid dispatch site and the finishRequest terminal funnel.
+	// Cache-hit paths mint too (identity on the wire without an admission row).
 	Invocation *invocationIdentity
 	// FairTicket is the release handle for the admitted fair-admission slot
 	// (nil when the feature is off or the request was shed). RATELIMIT-FALLBACK
@@ -259,27 +253,10 @@ func (gw *gateway) resolveAdmissionModel(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// resolveAdmissionTasking validates and derives the chargeback dimensions:
-// the task tag (with the ADL-01 deployment-level default for requests that
-// carry no X-Yabanin-Task header of their own — an explicit header always
-// wins) and the workload key.
-//
-// N06-P07-T04: X-Yabanin-Workload is a CALLER-ASSERTED attribution label,
-// not a verified identity: any well-formed key is accepted and rides the
-// caller's own org namespace in the cap ledger. It gates spend attribution,
-// never authorization. Because explicit keys are taken verbatim, an explicit
-// key shaped like a derived form ("team:x", "agent:y") lands in the same
-// window as the derivation that would produce it — deliberate (one naming
-// scheme, one window per shape), and safe because the org component keeps
-// it inside the caller's own tenant.
-//
-// An explicit header wins; otherwise the key is derived from the
-// agent/team/task identity the request already carries, so every request —
-// batch lines included, which synthesize only X-Yabanin-Task — is
-// attributable and cannot bypass the dimension. A malformed explicit key is
-// a 400, the same shape as the task tag. The resolved key rides the
-// request's label context (metaLabelWorkload), which is how it reaches every
-// settle event downstream — the durable chargeback record.
+// resolveAdmissionTasking prefers explicit task and workload headers. A
+// workload is caller-asserted attribution, never authorization. Explicit and
+// derived keys share a window within the caller's org. Derive a missing key
+// from agent, team or task so batch lines also count.
 func (gw *gateway) resolveAdmissionTasking(w http.ResponseWriter, r *http.Request, out *admissionCore) bool {
 	taskID := r.Header.Get("X-Yabanin-Task")
 	if !budget.ValidTaskID(taskID) {
@@ -304,12 +281,11 @@ func (gw *gateway) resolveAdmissionTasking(w http.ResponseWriter, r *http.Reques
 }
 
 // checkAdmissionWhitelist enforces P1.1 model access before cache/routing.
-// Fail-closed: a datastore error must NOT admit a request whose model may
-// be restricted. The whitelist sees the alias-aware registry name (RT-02):
-// an alias is checked as its canonical target, matching chat.go and the
-// non-chat endpoints — the same alias must not behave differently per
-// endpoint. The RT-02 final gate re-checks the candidate after residency
-// remap.
+// Fail-closed: a datastore error must NOT admit a request whose model may be
+// restricted. The whitelist sees the alias-aware registry name: an alias is
+// checked as its canonical target, matching chat.go and the non-chat
+// endpoints — the same alias must not behave differently per endpoint. The
+// final gate re-checks the candidate after residency remap.
 func (gw *gateway) checkAdmissionWhitelist(w http.ResponseWriter, r *http.Request, l *slog.Logger, in admissionCoreInput, out *admissionCore) bool {
 	if gw.wl != nil {
 		allowed, err := gw.wl.Check(r.Context(), out.APIKeyID, out.TeamID, whitelistModel(out.Info, in.Model))
@@ -413,13 +389,13 @@ func (gw *gateway) checkAgentBudget(w http.ResponseWriter, r *http.Request, out 
 	return true
 }
 
-// checkWorkloadCap enforces the N06-P07-T04 workload cap (opt-in,
-// per-replica). Fail-closed over cap → 429, the same refusal shape as the
-// team/agent budget areas; a disabled ledger or an unattributable request
-// is a no-op. The window is namespaced by the AUTHENTICATED org
-// (out.OrgID, as set by the auth middleware — NEXT-02/F02 precedent):
-// identical workload names across orgs never share a counter, so one
-// tenant's charges can never 429 another tenant.
+// checkWorkloadCap enforces the workload cap (opt-in, per-replica).
+// Fail-closed over cap → 429, the same refusal shape as the team/agent
+// budget areas; a disabled ledger or an unattributable request is a no-op.
+// The window is namespaced by the AUTHENTICATED org (out.OrgID, as set by
+// the auth middleware — NEXT-02/F02 precedent): identical workload names
+// across orgs never share a counter, so one tenant's charges can never 429
+// another tenant.
 func (gw *gateway) checkWorkloadCap(w http.ResponseWriter, out *admissionCore) bool {
 	if err := sharedWorkloadLedger().Admit(out.OrgID, out.WorkloadID, 0); err != nil {
 		apierrors.Write(w, http.StatusTooManyRequests, "workload_budget_exceeded",
@@ -508,8 +484,6 @@ func (c admissionCore) budgetEventUser(chatShape bool) string {
 	return ""
 }
 
-// --- workload chargeback wiring (N06-P07-T04) ---
-
 // WorkloadBudgetEnvUSD names the opt-in per-workload daily cap (USD) for the
 // shared workload ledger. Unset, unparsable or non-positive values keep the
 // ledger disabled — admission then only attributes (labels) and never caps,
@@ -521,15 +495,8 @@ var (
 	workloadLedgerShared atomic.Pointer[budget.WorkloadLedger]
 )
 
-// sharedWorkloadLedger returns the process-wide workload ledger. It lives
-// here (not on the gateway struct) because the gateway facets are outside
-// this card's write scope — the same placement the shared loop budget uses
-// (agent_hop_budget.go). Tests pre-set workloadLedgerShared (atomic Store)
-// to inject a capped instance; a non-nil preset wins over the lazy build.
-// The pointer is atomic because admissionCore consults the ledger on EVERY
-// request — the fast-path read must synchronize with both the lazy build
-// and a concurrent test preset (a plain read next to Once.Do is a data
-// race the race detector catches under concurrent load).
+// sharedWorkloadLedger shares workload caps across all gateways in this
+// process.
 func sharedWorkloadLedger() *budget.WorkloadLedger {
 	if l := workloadLedgerShared.Load(); l != nil {
 		return l
@@ -617,11 +584,11 @@ func (gw *gateway) admit(w http.ResponseWriter, r *http.Request, in admitInput) 
 		return admitted{}, false
 	}
 
-	// RT-02: final-candidate policy gate. Non-chat paths do not run the
-	// classifier or org rules, but an alias target, an unknown-model fallback
-	// and a residency remap can each replace the resolved candidate; it is
-	// re-checked here under the same access + ZAI/data-boundary contracts as
-	// chat. Deny/unavailable are terminal — no upstream attempt follows.
+	// Final-candidate policy gate. Non-chat paths do not run the classifier or
+	// org rules, but an alias target, an unknown-model fallback and a residency
+	// remap can each replace the resolved candidate; it is re-checked here under
+	// the same access + ZAI/data-boundary contracts as chat. Deny/unavailable
+	// are terminal — no upstream attempt follows.
 	if !gw.enforceFinalCandidateGate(w, r, candidateIdentity{OrgID: out.OrgID, TeamID: out.TeamID, APIKeyID: out.APIKeyID}, in.Model, out.Info) {
 		return admitted{}, false
 	}

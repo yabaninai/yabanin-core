@@ -1,22 +1,5 @@
 package cli
 
-// N07-P05-T04: media-history accounting — pricing/usage verified paths and
-// the I62 logging default.
-//
-// Owner decision I62 refines I26 for media files: request history retains
-// only metadata and references for input and generated media — inline
-// media bytes, base64/data URLs and multipart file contents must never be
-// retained indirectly in JSON payload logs or persistent history buffers.
-// The media rule is profile-independent: it holds under the legacy
-// full-content default (which keeps TEXT and tool-call content, I26) and
-// under metadata-only alike.
-//
-// The wire pins lock that boundary on the media surfaces of the five
-// agreed capabilities (I61): image input (vision), PDF input, image
-// generation, speech recognition, speech synthesis — plus the
-// expired-link negative (a data[].url reference is never dereferenced and
-// never promises a reproducible file).
-
 import (
 	"encoding/base64"
 	"io"

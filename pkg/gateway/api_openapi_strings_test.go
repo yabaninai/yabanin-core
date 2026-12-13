@@ -1,20 +1,7 @@
 package cli
 
-// An unquoted description inside a flow mapping is cut at its first comma:
-// `{ description: a, b }` parses as the description "a" plus an empty
-// entry b. The guard parses docs/api/openapi.yaml and judges the node tree,
-// never the source text, so quoting styles and block scalars are left to
-// the parser. It looks for the damage a cut leaves behind; it is not
-// schema validation, and a remainder that parses as a field, as structure
-// or as data stays invisible (the limit rows of TestGatewayOpenAPIStringFields).
-//
-// Rules. A text field (description, summary, title, operationId) must be a
-// string scalar, and no field may be null. A scalar << tagged !!merge is a
-// merge key as it is written, before an alias is followed: an alias to one
-// is the member name "<<", as a quoted "<<" is. A scalar key written twice
-// in one mapping is reported at that mapping, in every mapping of the first
-// YAML document, data included. Merged members are judged where they are
-// written, not as the effective merged object.
+// YAML flow mappings split an unquoted description at the first comma.
+// Parsing can succeed while silently introducing extra keys.
 
 import (
 	"fmt"

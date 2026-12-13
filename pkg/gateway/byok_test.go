@@ -1,9 +1,5 @@
 package cli
 
-// W-BYOK-CORE: org credential (BYOK) upstream-key resolution, org custom
-// model resolution, and the used_org_key event attribution. The org
-// credential store is the frozen W-BYOK-DB contract; these tests stub it
-
 import (
 	"context"
 	"encoding/json"
@@ -290,9 +286,9 @@ func TestBYOK_SecondOrgCannotResolveForeignOrgModel(t *testing.T) {
 
 // TestBYOK_FailClosedOnCredentialStoreOutage: when the org holds a
 // credential for the endpoint but the store is unreachable, the request must
-// NOT silently fall back to the global key (the W-PROV leak-hazard class).
-// The key fetch runs per request (per-request decrypt), so an outage fails
-// closed immediately.
+// NOT silently fall back to the global key (the leak-hazard class). The key
+// fetch runs per request (per-request decrypt), so an outage fails closed
+// immediately.
 func TestBYOK_FailClosedOnCredentialStoreOutage(t *testing.T) {
 	up := newByokUpstream(t, false)
 	keys := &stubOrgKeys{keys: map[string]string{

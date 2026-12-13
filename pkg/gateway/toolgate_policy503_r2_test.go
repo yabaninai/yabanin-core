@@ -1,10 +1,5 @@
 package cli
 
-// TOOL-DEGRADED-01 (Astra R2 follow-up): the invoke path's indeterminate
-// policy verdict must surface as an actual HTTP 503 response carrying the
-// documented policy_unavailable code, and the tool sink must never be
-// reached - an unresolved permit never dispatches.
-
 import (
 	"context"
 	"encoding/json"

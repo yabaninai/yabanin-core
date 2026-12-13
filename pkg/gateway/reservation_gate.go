@@ -1,10 +1,7 @@
 package cli
 
-// Gateway-side reservation embedding (NEXT-18c, ADR-0001 rev. 3 §5.1): the
-// endpoint pipelines call reservationPlan (pre-check, before any cache
-// lookup), reservationGate.reserve (after a cache miss), and the finalize
-// helpers at every request end. The gate rides the request context so
-// serveStream and the native finishers pick it up without signature churn.
+// Plan before cache lookup but reserve only after a miss. Keep the
+// reservation on the request context through finalization (ADR-0001 §5.1).
 
 import (
 	"context"
@@ -68,11 +65,11 @@ func reservationScopeLabel(scope budget.ScopeKind) string {
 }
 
 // writeReservationDenial answers an enforce-mode refusal with the §9
-// envelope: 402 for the wallet, 429 for budget areas, 403 model_unpriced
-// for unpriced chains (I3), fail-closed 403 for missing capacity rows
-// (D14), 503 when the reservation store itself is unavailable — and 503
-// history_unavailable for the N10-P04-T03 durable-history outage (I40),
-// which is a deployment-level condition, not a wallet or budget refusal.
+// envelope: 402 for the wallet, 429 for budget areas, 403 model_unpriced for
+// unpriced chains (I3), fail-closed 403 for missing capacity rows (D14), 503
+// when the reservation store itself is unavailable — and 503
+// history_unavailable for the durable-history outage (I40), which is a
+// deployment-level condition, not a wallet or budget refusal.
 func writeReservationDenial(w http.ResponseWriter, d *budget.Denial) {
 	switch {
 	case d == nil:

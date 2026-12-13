@@ -1,32 +1,5 @@
 package cli
 
-// Live-replica acceptance for runtime guard-pack adoption (FIX-03, audit
-// CA-02) on real Postgres (testdb posture, guard_pack_state migration 0013).
-//
-// Unlike guardpack_durable_int_test.go — which proves adoption by STARTING
-// new replicas with aligned env — this test starts the admin surface and TWO
-// gateway replicas ONCE and never restarts them and never rewrites their env
-// (both replicas boot with env pack "golden" and keep it for the whole test).
-// The rule changes are proven through the replicas' real request path
-// (applyEgressGuards) while the durable row moves underneath:
-//
-//  1. activate A→B through the admin-handler activation shape
-//     (Stage + Activate over the hydrated lifecycle — the exact body the
-//     /api/guard-packs/activate route executes) ⇒ BOTH running replicas
-//     flip their enforced regex within the convergence bound;
-//  2. an activation whose pack is NOT loadable on the replicas (it only
-//     exists in the admin's own pack root — the "sync has not arrived yet"
-//     posture) ⇒ replicas keep the last known-good version enforcing while
-//     the probes fail;
-//  3. the pack arrives on the replicas' root ⇒ they converge without any
-//     further API action;
-//  4. rollback through the admin route shape ⇒ both replicas flip back.
-//
-// The store-down failure posture (C3/C4 with an unreadable coordination
-// point) is pinned deterministically against the scripted store in
-// guardpack_watch_test.go — a real pooled Postgres cannot be taken down
-// mid-test without renting the whole stand.
-
 import (
 	"context"
 	"log/slog"

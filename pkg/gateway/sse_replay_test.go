@@ -263,8 +263,8 @@ func TestSSEReplayFrames_ToolCallsPreserved(t *testing.T) {
 }
 
 func TestSSEReplayFrames_RefusalPreserved(t *testing.T) {
-	// N07-P01-T03: a cached refusal must replay the refusal text and the
-	// content_filter finish, not a completed-looking plain answer.
+	// A cached refusal must replay the refusal text and the content_filter
+	// finish, not a completed-looking plain answer.
 	completion := map[string]any{
 		"id":      "resp-refusal",
 		"created": int64(1700000004),

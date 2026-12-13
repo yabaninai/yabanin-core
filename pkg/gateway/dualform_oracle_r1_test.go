@@ -1,15 +1,7 @@
 package cli
 
-// DUALFORM-ORACLE-01 (auth/SSE correction packet, case 10): the two forms
-// of tool-policy refusal for built-in tools are SEPARATE surfaces with
-// their own exact documented status and structured type, asserted by
-// JSON-decoding the envelope — never by substring. The gateway pre-check
-// (policyDeniesTool → Decide) refuses with 403 / "policy_denied"; the
-// executor refusal (toolexec.ExecuteGuarded → GuardArgs) surfaces after
-// the pre-check PASSED, as 400 / "mcp_tool_blocked" in the mounted
-// route's invoke vocabulary. Within-form allow requires a successful
-// payload from a counting sink; the mask-only positive control actually
-// masks. Expected addresses are literal constants below.
+// Invoke and declaration refusals have distinct status and envelope
+// contracts.
 
 import (
 	"context"
@@ -31,8 +23,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
-// Dualform org addresses — literal, per the packet: no helper computes
-// or shares these strings.
+// Use literal org addresses to keep expected values independent of the
+// helper.
 const (
 	dualformOrgPre      = "org-dualform-pre"      // pre-check deny form
 	dualformOrgExec     = "org-dualform-exec"     // executor args-deny form

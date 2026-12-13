@@ -1,10 +1,5 @@
 package cli
 
-// fairness (D-2), version-scoped quarantine on 401/429 until the end of the
-// current UTC day (D-3), per-request pinning so active attempts survive a
-// rotation-out, stale-pin recovery, fail-closed store errors, the negative
-// load guard, version-based invalidation, and the masked D-4 ref.
-
 import (
 	"context"
 	"encoding/json"
@@ -276,10 +271,7 @@ func TestCredPool_RoundRobinFairness(t *testing.T) {
 	assert.Equal(t, 1, store.lists(), "the snapshot serves all picks within the TTL")
 }
 
-// TestCredPool_QuarantineOn401: a 401 outcome quarantines the credential
-// that authenticated the attempt until the START of the next UTC day (D-3:
-// "до конца суток", at most 24h), bumps the org version, and every later
-// pick moves to the siblings.
+// A 401 quarantines the credential until the next UTC midnight.
 func TestCredPool_QuarantineOn401(t *testing.T) {
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	k1 := "11111111-aaaa-4aaa-8aaa-000000000001"
@@ -346,7 +338,7 @@ func TestCredPool_QuarantineOn429AndIgnoredStatuses(t *testing.T) {
 	pool.recordOutcome(ctx, "org-a", "openai-compat", use1, http.StatusTooManyRequests)
 	calls := store.quarantineLog()
 	require.Len(t, calls, 1)
-	// 23:30 UTC → 30 minutes to the day boundary (still "до конца суток").
+	// At 23:30 UTC only 30 minutes remain in the quarantine window.
 	assert.Equal(t, time.Date(2026, 10, 17, 0, 0, 0, 0, time.UTC), calls[0].until)
 }
 
@@ -383,8 +375,8 @@ func TestCredPool_QuarantineExpiryAndRotationReturn(t *testing.T) {
 	assert.Equal(t, k1, use1b.credID, "an expired quarantine must return the credential to rotation")
 	assert.Equal(t, "sk-pool-key-00000001", plain1b)
 
-	// Fresh quarantine + rotation: the version bump must lift it and serve
-	// the NEW key (the card's rotation acceptance).
+	// Quarantine follows the credential version, so rotation makes the new key
+	// eligible.
 	pool.recordOutcome(ctx, "org-a", "openai-compat", use1b, http.StatusUnauthorized)
 	store.rotate(k1, "sk-pool-key-ROTATED-0011")
 	pool.invalidate("org-a", "openai-compat", "https://ep.test/v1")
@@ -420,10 +412,6 @@ func TestCredPool_ActiveSurvivesRotationOut(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, k1, use1.credID)
 
-	// Mid-flight: the key is quarantined (another request's 401) and even
-	// rotated underneath. The in-flight attempt's resolved plaintext is a
-	// plain string nobody can revoke — it must still be exactly what was
-	// resolved (активные доживают).
 	pool.recordOutcome(ctx, "org-a", "openai-compat", use1, http.StatusUnauthorized)
 	store.rotate(k1, "sk-pool-key-ROTATED-0011")
 	assert.Equal(t, "sk-pool-key-00000001", inFlight,
@@ -572,9 +560,9 @@ func TestCredPool_VersionInvalidation(t *testing.T) {
 	assert.Equal(t, 2, store.lists(), "a version bump must re-list the snapshot")
 }
 
-// TestCredPool_RefMasking: the D-4 attribution ref carries only the first 8
-// id characters and the last-4 mask — never key material — and serializes
-// away when unused.
+// TestCredPool_RefMasking: the attribution ref carries only the first 8 id
+// characters and the last-4 mask — never key material — and serializes away
+// when unused.
 func TestCredPool_RefMasking(t *testing.T) {
 	assert.Empty(t, orgCredentialUse{}.ref())
 	assert.Empty(t, orgCredentialUse{used: true}.ref())
@@ -589,8 +577,8 @@ func TestCredPool_RefMasking(t *testing.T) {
 	assert.NotContains(t, string(raw), "org_credential_ref", "empty ref must stay off the wire")
 }
 
-// TestCredPool_QuarantineDeadlineBound: the D-3 horizon is the next UTC
-// midnight — at most 24h from any moment of the day.
+// TestCredPool_QuarantineDeadlineBound: the horizon is the next UTC midnight
+// — at most 24h from any moment of the day.
 func TestCredPool_QuarantineDeadlineBound(t *testing.T) {
 	for _, tc := range []struct {
 		now   time.Time

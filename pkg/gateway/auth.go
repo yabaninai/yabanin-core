@@ -57,15 +57,15 @@ func (a *AuthMiddleware) ServeHTTP(next http.Handler) http.Handler {
 		r.Header.Del("X-Org-Id")
 		r.Header.Del("X-API-Key-Id")
 		r.Header.Del("X-Team-Id")
-		// MCP-03: X-Agent-Id is set ONLY from the resolved yag_ principal
-		// below (G1). A client-supplied copy must not survive — otherwise a
-		// regular api_key could claim an agent identity and pass the
-		// agent-only MCP tool-call gate (or spoof agent attribution).
+		// X-Agent-Id is set ONLY from the resolved yag_ principal below (G1). A
+		// client-supplied copy must not survive — otherwise a regular api_key could
+		// claim an agent identity and pass the agent-only MCP tool-call gate (or
+		// spoof agent attribution).
 		r.Header.Del("X-Agent-Id")
-		// RM-44: X-User-Id is set only from the resolved personal key. A
-		// client-supplied value must not attribute spend to another user.
+		// X-User-Id is set only from the resolved personal key. A client-supplied
+		// value must not attribute spend to another user.
 		r.Header.Del("X-User-Id")
-		// AT-14: X-Session-Key-Id is set only from a resolved ybs_ key.
+		// X-Session-Key-Id is set only from a resolved ybs_ key.
 		r.Header.Del("X-Session-Key-Id")
 
 		authHeader := canonicalAuthorization(r.Header)

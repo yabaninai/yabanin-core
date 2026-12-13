@@ -46,9 +46,9 @@ func imagesTestGateway(t *testing.T, info resolver.ModelInfo, upstreamURL string
 		auth: NewAuthMiddleware(config.Gateway{AuthMode: "strict", APIKey: "test-key"}, newTestResolver("org-images", nil)),
 		res:  stubModelResolver{"m": info},
 		pool: upstream.NewPool(upstream.Options{}),
-		// Preview2 durable accounting: isolated tests wire an explicit
-		// fake store so the fail-closed confirmed start admits; tests
-		// scripting admission/facts faults replace this after construction.
+		// Isolated tests wire an explicit fake store so the fail-closed confirmed
+		// start admits; tests scripting admission/facts faults replace this after
+		// construction.
 		invocations: &fakeInvocationStore{},
 	}
 }

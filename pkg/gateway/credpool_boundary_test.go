@@ -1,11 +1,5 @@
 package cli
 
-// boundary matrix (unit level): the failure and edge horizons of
-// the multi-credential pool — the all-quarantined fail-closed verdict, the
-// quarantine expiry boundary at the next UTC midnight, the single-credential
-// pool (no sibling to rotate to), the store-round-trip bound while
-// all-quarantined, and the log-record redaction guard (mutation anchor for
-
 import (
 	"context"
 	"log/slog"

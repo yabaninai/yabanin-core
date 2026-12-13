@@ -61,11 +61,7 @@ func TestRouteHintRegression_HighestPriorityHintWins(t *testing.T) {
 	}
 }
 
-// Kill-switch baseline (the observable pre-fix shape): with the policy
-// runtime off, no hint reaches the routing call site and the chain runs in
-// declaration order. This is exactly the behavior a regression to the no-op
-// placeholder would produce — the steer checks above are what distinguish it
-// from the fixed behavior.
+// With policy disabled the chain must retain its configured order.
 func TestRouteHintRegression_RuntimeOffKeepsDeclarationOrder(t *testing.T) {
 	store := newFakePolicyStore()
 	store.add(testOrg, adminstore.PolicyPipeline{
@@ -123,10 +119,10 @@ func TestRouteHintRegression_HintBeyondMaxHopsRefused(t *testing.T) {
 	assert.Empty(t, calls, "no provider may be dialed for a hint outside the hop bound")
 }
 
-// User-access violation (the RT-03 whitelist gate, distinct from the region
-// case): the hint moves the hinted candidate to the front, but the API key's
-// model whitelist is re-checked per attempt. A hinted candidate the key may
-// not call is a TERMINAL 403 permission_denied refusal — the hint must never
+// User-access violation (the whitelist gate, distinct from the region case):
+// the hint moves the hinted candidate to the front, but the API key's model
+// whitelist is re-checked per attempt. A hinted candidate the key may not
+// call is a TERMINAL 403 permission_denied refusal — the hint must never
 // route around the denial onto an allowed candidate.
 func TestRouteHintRegression_HintedCandidateWhitelistDeniedIsTerminal(t *testing.T) {
 	rt := newTestRuntime(t, newFakePolicyStore(), &fakePolicyVersions{}, PolicyModeEnforce)
@@ -157,7 +153,7 @@ func TestRouteHintRegression_HintedCandidateWhitelistDeniedIsTerminal(t *testing
 	assert.Equal(t, []string{"secondary"}, checked, "only the hinted candidate is whitelist-checked — no routing around the denial")
 	assert.Equal(t, []string{"secondary"}, gated)
 	assert.Empty(t, dials, "the denied candidate must not be called")
-	// The denied candidate surfaces as one failed, terminal attempt (RT-03).
+	// The denied candidate surfaces as one failed, terminal attempt.
 	require.Len(t, attempts, 1)
 	assert.Equal(t, "anthropic", attempts[0].Provider)
 	assert.False(t, attempts[0].Success)

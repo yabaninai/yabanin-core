@@ -1,24 +1,5 @@
 package cli
 
-// N07-P06-T02 confirmation matrix: the supported OpenAI-compatible
-// rerank/moderation adapters and their usage/error semantics, consolidated
-// from the per-cell wire pins into one executable table (scope note —
-// the confirmed remainder was exactly this matrix; no wire change).
-//
-// The compat admission decision (openai-compat option A) admits exactly the
-// openAICompatProvider vocabulary (embeddings_endpoint.go) to the non-chat
-// transport surface. Every other pkg/provider factory adapter is refused
-// before any upstream call with a machine-readable reason: zai-coding by the
-// RT-02 data-boundary gate, everything else by the D2 gate itself — nothing
-// is silently accepted, and upstream-only Vertex/Bedrock translators never
-// auto-declare client-facing rerank/moderation/realtime support (I49/I50/
-// I51; T01 §1.4/§2). Usage follows D3: provider tokens when reported
-// (either token vocabulary), honest none/no_usage when not, unknown_price
-// without price rows — never a fabricated estimate.
-//
-// Evidence level: offline httptest fixtures — NOT a live-client or
-// live-upstream run; a fixture must never be cited as live.
-
 import (
 	"encoding/json"
 	"io"
@@ -43,9 +24,9 @@ import (
 var n07p6t02CompatVocabulary = []string{"openai", "openai-compat", "", "vllm", "ollama", "llamacpp", "mistral"}
 
 // n07p6t02NonCompatAdapters enumerates every other adapter the provider
-// factory can build (factory.go) — names that must stay OUTSIDE the
-// non-chat transport matrix. zai-coding is asserted separately below: its
-// refusal is owned by the RT-02 data-boundary gate, not the D2 gate.
+// factory can build (factory.go) — names that must stay OUTSIDE the non-chat
+// transport matrix. zai-coding is asserted separately below: its refusal is
+// owned by the data-boundary gate, not the D2 gate.
 var n07p6t02NonCompatAdapters = []string{
 	"anthropic", "vertex", "bedrock", "azure-openai", "tgi",
 	"yandex", "sber", "sakana", "sarvam", "krutrim", "naver", "falcon", "jais",
@@ -73,14 +54,6 @@ func n07p6t02ErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return env.Error.Code
 }
 
-// TestN07P6T02_SupportedAdapterMatrix walks the whole D2 vocabulary through
-// rerank and moderations: every admitted adapter reaches the OpenAI-compat
-// upstream exactly once with the canonical model, the response passes
-// through byte-identically, and usage accounting matches the endpoint
-// contract — rerank bills provider tokens under either token vocabulary
-// (input_tokens here) at unknown_price (no rerank price rows, D3);
-// moderations carries no usage block and stays none/no_usage, never a
-// fabricated estimate.
 func TestN07P6T02_SupportedAdapterMatrix(t *testing.T) {
 	const rerankResponse = `{"id":"rr","model":"rr-canon","results":[{"index":1,"relevance_score":0.9}],"usage":{"input_tokens":8,"output_tokens":2,"total_tokens":10}}`
 	const moderationsResponse = `{"id":"mod","model":"mod-canon","results":[{"flagged":false,"categories":{},"category_scores":{}}]}`
@@ -172,14 +145,6 @@ func TestN07P6T02_SupportedAdapterMatrix(t *testing.T) {
 	}
 }
 
-// TestN07P6T02_UnsupportedAdapterRefusedBeforeUpstream walks every factory
-// adapter outside the D2 vocabulary through all three non-chat transports:
-// each is refused with its exact machine-readable reason and ZERO upstream
-// calls — the D2 gate's <feature>_not_supported_for_provider for the plain
-// non-compat adapters (including upstream-only vertex/bedrock translators,
-// which never auto-declare client-facing support), and the RT-02
-// data-boundary gate for zai-coding while the plan is disabled. No
-// unsupported transport is silently accepted.
 func TestN07P6T02_UnsupportedAdapterRefusedBeforeUpstream(t *testing.T) {
 	rows := []struct {
 		feature    string
@@ -238,12 +203,6 @@ func TestN07P6T02_UnsupportedAdapterRefusedBeforeUpstream(t *testing.T) {
 	})
 }
 
-// TestN07P6T02_CompatSeamVocabularyPinned pins the single admission seam
-// itself: openAICompatProvider admits exactly the documented D2 vocabulary
-// and nothing else. Extending the allowlist is an owner decision recorded
-// with the compat matrix — any silent drift of the seam fails here
-// first, including near-miss names that must never re-introduce a deferred
-// client-facing surface (e.g. gemini, I50).
 func TestN07P6T02_CompatSeamVocabularyPinned(t *testing.T) {
 	for _, name := range n07p6t02CompatVocabulary {
 		if !openAICompatProvider(name) {

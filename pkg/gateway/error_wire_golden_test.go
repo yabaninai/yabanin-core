@@ -1,8 +1,5 @@
 package cli
 
-// endpoint error body (status, body, headers). Written before the
-// pkg/apierrors consolidation and must pass unchanged after it.
-
 import (
 	"encoding/json"
 	"net/http"

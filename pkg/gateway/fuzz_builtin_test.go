@@ -1,11 +1,5 @@
 package cli
 
-// Fuzz seeds for the built-in executor surface (task gateway-fuzz-seeds).
-// Case IDs and expected outcomes are frozen in FROZEN-CASE-TABLE.md
-// (BT-*). Upstreams are loopback httptest servers reached through the
-// pinned 127.0.0.1 allow-list; the executor's validate closure is the same
-// execURLGuard the production wiring uses.
-
 import (
 	"context"
 	"encoding/json"

@@ -1,32 +1,9 @@
 package cli
 
-// N1-ROWS-ERR: deterministic mid-result-set interruption for
-// queryEnabledModels over the REAL disposable PostgreSQL stand. MC-26
-// documented this arm as having "no deterministic seam on a healthy stand";
-// rowsErrProxy is that seam: a real loopback TCP proxy that speaks the
-// PostgreSQL v3 wire protocol, forwards startup/auth/queries untouched, and
-// after forwarding exactly ONE DataRow message on the first connection closes
-// both directions — pgx sees the result stream die before CommandComplete
-// and before the remaining rows. Later connections forward cleanly, so a
-// variant that suppresses rows.Err() cannot hide behind a dead pool: its
-// alias query opens another proxy connection and is directly observable.
-//
-// Instrumentation contract (owner dispatch on the r3 review): every
-// connection is classified INDEPENDENTLY in both directions — query-class
-// client->server messages ('Q' simple Query / 'P' Parse) with SQL-table
-// booleans (models_registry / model_aliases), and server->client DataRow /
-// CommandComplete counts — so the report can explicitly show whether any
-// later connection repeats the enabled-models query, sends the alias query,
-// or is an otherwise idle reconnect. Raw bytes, SQL text and
-// startup/authentication material are NEVER printed or persisted beyond the
-// live test process: analysis reduces each direction to counts and booleans.
-//
-// FROZEN INVARIANT under interruption: non-nil error (type logged), NO
-// partial-success list (length logged), NO alias query after the interrupted
-// first result. Extra physical connections are diagnostic evidence, never an
-// asserted production contract by themselves. Coverage closure for the
-// EXISTING rows.Err() check: current production is expected to pass; the
-// isolated broken variant must fail behaviorally.
+// Drop the first PostgreSQL connection after one DataRow but before
+// CommandComplete. Allow later connections so an alias query exposes any
+// ignored rows.Err(). Count protocol messages without retaining SQL or
+// credentials.
 
 import (
 	"context"

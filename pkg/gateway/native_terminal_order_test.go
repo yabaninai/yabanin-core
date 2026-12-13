@@ -35,15 +35,6 @@ type nativeTerminalOrderCase struct {
 	upstream                             func(w io.Writer)
 }
 
-// TestNativeTerminalOrder pins the Preview2 central binding on the real
-// native stream handlers: the client must never see the stream's success
-// terminal before the durable terminal-facts commit succeeds, a failed
-// commit replaces it with the accounting failure terminal, and exactly
-// one provider invocation serves the request. Both protocols carry
-// their genuine pre-terminal traffic — a message_delta carrying
-// stop_reason and usage for /v1/messages, a response.output_text.delta
-// for /v1/responses — so nonterminal frames are proven to flush through
-// the seam while the terminal waits.
 func TestNativeTerminalOrder(t *testing.T) {
 	for _, tc := range []nativeTerminalOrderCase{
 		{

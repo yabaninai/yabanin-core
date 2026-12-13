@@ -1,11 +1,5 @@
 package cli
 
-// N05-P02-T02 (I54) credential-mode matrix for the gateway source: the
-// connection configuration's credential_mode selects which credential layer
-// may authorize an invoke — service never consults the user layer, delegated
-// NEVER silently escalates a user miss to the service credential, auto is
-// the legacy chain, and a mode-lookup failure is fail-closed.
-
 import (
 	"context"
 	"errors"

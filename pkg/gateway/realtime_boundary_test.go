@@ -1,12 +1,5 @@
 package cli
 
-// boundary stage — realtime failure/boundary rows from the
-// contract's negative decomposition: mid-stream upstream break settles the
-// consumed prefix (G3 — the cancel twin for provider-side breaks), the
-// relay byte cap aborts instead of truncating, the idle watchdog reuses the
-// stream.go semantics, oversized request bodies answer 413, and a gateway
-// without a pool refuses 502.
-
 import (
 	"context"
 	"net/http"
@@ -29,11 +22,6 @@ func contextWithGateAndCancel(gate *reservationGate) (context.Context, context.C
 	return withReservationGate(ctx, gate), cancel
 }
 
-// TestRealtime_UpstreamBreakMidStreamSettlesPrefix (negative scenario
-// "разрыв потока"): the upstream dies mid-session after a usage-bearing
-// event — the gateway answers a terminal SSE error frame, bills the consumed
-// prefix and publishes request.failed with upstream_error (the prefix is
-// never lost, G3 parity with the drain-failure contract).
 func TestRealtime_UpstreamBreakMidStreamSettlesPrefix(t *testing.T) {
 	prefixSent := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

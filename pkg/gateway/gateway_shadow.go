@@ -61,12 +61,12 @@ func (gw *gateway) fireShadow(ctx context.Context, body []byte, model, orgID, te
 		return
 	}
 
-	// RT-03: the shadow target is a real provider call paid by the gateway —
-	// it is gated like every other secondary candidate under the request's
-	// trusted identity. A denied/unavailable shadow candidate makes no call,
-	// emits no shadow event, and is counted under its own skip reason.
-	// RT-06: resolution runs under the request context; an unavailable
-	// registry skips the optional shadow entirely (no degraded candidate).
+	// The shadow target is a real provider call paid by the gateway — it is
+	// gated like every other secondary candidate under the request's trusted
+	// identity. A denied/unavailable shadow candidate makes no call, emits no
+	// shadow event, and is counted under its own skip reason. RT-06: resolution
+	// runs under the request context; an unavailable registry skips the optional
+	// shadow entirely (no degraded candidate).
 	sc := gw.cfg.Shadow
 	shadowInfo, resErr := gw.resolveModelInfo(ctx, sc.Model)
 	if resErr != nil {

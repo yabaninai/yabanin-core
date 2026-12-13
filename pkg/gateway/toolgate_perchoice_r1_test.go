@@ -1,36 +1,6 @@
 package cli
 
-// SSE-REL-01 (auth/SSE/tool-policy correction, pinned contract): release
-// is scoped per choice. A finish_reason on one
-// choice must not evaluate and release ANOTHER choice's still-streaming
-// tool call: the args guard must see the call's COMPLETE accumulated
-// arguments, so a call denied only by its final chunks is dropped whole
-// instead of leaking its early fragments when a sibling choice finishes
-// first. Frozen legs:
-//
-//	SSE-REL-01a  choice 0 finishes early while choice 1's call is still
-//	             streaming - the denied choice-1 call must be absent
-//	             WHOLE (name and every fragment), the choice-0 finish
-//	             frame and [DONE] must survive
-//	SSE-REL-01b  solo baseline (no sibling finish) - same denied call is
-//	             dropped whole already (negative control: the interleave
-//	             is the only cause)
-//	SSE-REL-01c  interleave with ALLOWED args - the complete safe_tool
-//	             call must survive the sibling finish (no
-//	             over-suppression)
-//	SSE-REL-01d  mirror of a with the denied call on choice 0 and the
-//	             early finish on choice 1 - scoping keys on the WIRE
-//	             index, not the array position
-//	SSE-REL-01e  a malformed termination discards still-unresolved
-//	             executable calls (partial arguments never stream
-//	             unchecked); the malformed frame itself passes through
-//	SSE-REL-01f  argument denial is sticky for the response lifetime: a
-//	             late continuation after the call's own finish never
-//	             re-opens a call whose accumulated arguments were denied
-//
-// Under any-choice global release legs a and d fail: the early sibling
-// finish releases the denied choice's partial arguments before the deny
-// materializes.
+// Finishing one choice must not release another choice's pending arguments.
 
 import (
 	"context"

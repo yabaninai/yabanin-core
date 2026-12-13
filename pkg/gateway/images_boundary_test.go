@@ -1,14 +1,5 @@
 package cli
 
-// images endpoint failure/boundary stage. Every test here pins a
-// refusal or boundary from the contract's negative decomposition:
-// invalid mime/type (upstream-owned, surfaced via MapUpstreamStatus),
-// payload size (request-side 10 MiB MaxBody cap, response-side
-// imagesResponseLimit), SSRF-risky links (never dereferenced, D5), and the
-// error/recovery invariants (no completed event on failure — a partial or
-// unknown state must never read as success; no retry that could double-charge
-// an image generation; error envelopes never echo prompt/image bytes).
-
 import (
 	"context"
 	"encoding/json"

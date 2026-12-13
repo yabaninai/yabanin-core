@@ -1,12 +1,5 @@
 package cli
 
-// W-CAPS acceptance coverage for the org-caps enforcement layer: RPM/TPM
-// over-limit answers 429 with Retry-After, the hard monthly budget answers
-// 402 budget_exceeded, a Redis outage in enforce mode fails CLOSED (503)
-// while shadow mode passes, key-level windows bind before org-level, and the
-// enforced caps are the requesting org's own (never another org's overrides).
-// The Redis window semantics live in ratelimit_int_test.go on a real Redis.
-
 import (
 	"context"
 	"errors"

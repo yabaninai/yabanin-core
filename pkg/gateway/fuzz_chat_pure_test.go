@@ -17,10 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Critical-go wave 3 facts: the chat-path pure helpers — header identity,
-// bounded sampling, whitelist resolution, upstream error extraction, the
-// Retry-After client hint, the unknown-outcome refusal, the chat retry
-// classifier and the cache document contract (FIX-10 read probe).
 func TestChatPureHelpers(t *testing.T) {
 	for i := range uint8(12) {
 		if i < 6 {
@@ -143,8 +139,8 @@ func chatPureLateCase(t *testing.T, index int) {
 		require.Positive(t, cachedUsageCounterfactual(withUsage, "openai", "gpt-4o"))
 		require.Zero(t, cachedUsageCounterfactual(withUsage, "openai", "no-such-model"))
 	case 10:
-		// comparableResponseText (TP-04): only a full non-empty text answer
-		// is judgeable; tool-only or empty answers are not.
+		// comparableResponseText: only a full non-empty text answer is judgeable;
+		// tool-only or empty answers are not.
 		text, ok := comparableResponseText([]byte(`{"choices":[{"message":{"content":"answer"}}]}`))
 		require.True(t, ok)
 		require.Equal(t, "answer", text)

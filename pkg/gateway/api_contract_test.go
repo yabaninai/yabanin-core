@@ -1,11 +1,5 @@
 package cli
 
-// NEXT-19: API contract pack — machine-checked invariants every SDK and
-// client may rely on: the error envelope, success-body nullability, SSE
-// chunk/error shapes, and unit naming. These tests run against the real
-// handler with a mock upstream (same harness as decision tests); the admin
-// pagination contract lives in its own package's tests.
-
 import (
 	"bufio"
 	"bytes"
@@ -21,8 +15,6 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/errors"
 )
-
-// --- Error envelope ---
 
 func TestContract_ErrorEnvelopeShape(t *testing.T) {
 	gw := decisionTestGateway("http://127.0.0.1:1") // unreachable upstream
@@ -59,8 +51,6 @@ func TestContract_ErrorEnvelopeShape(t *testing.T) {
 	}
 }
 
-// --- Success body nullability/units ---
-
 func TestContract_SuccessBodyShape(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -96,8 +86,6 @@ func TestContract_SuccessBodyShape(t *testing.T) {
 	_, isFloat := usage["total_tokens"].(float64)
 	require.True(t, isFloat, "usage tokens are JSON numbers")
 }
-
-// --- SSE contract ---
 
 func TestContract_SSEStreamShapes(t *testing.T) {
 	sse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

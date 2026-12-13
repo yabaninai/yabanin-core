@@ -1,41 +1,8 @@
 package cli
 
-// OBS-02 reproduction (FIX-07 input) — the evalgate judge-prompt retention
-// resolution drifts from the retention-policy seam.
-//
-// OBS-02 variant suite. Technical provenance: identical to
-// pkg/gateway/evalgate_retention_policy_drift_test.go @ 25b9b14b apart from
-// this header and the two HEAD-drift fingerprint assertions marked below.
-// Failing-before on HEAD (43cdf5cf) was confirmed with the pristine file
-// before the fix; post-fix the matrix below must PASS and the fingerprints
-// encode the unified-seam contract.
-//
-// Claim under test: the PRODUCER boundary (RedisPublisher.Publish) resolves
-// original retention through the T04 seam (installed RetentionPolicyResolver
-// first, boolean default otherwise — eventpublisher.ResolveOriginalRetention),
-// but the in-process evalgate call point (chat.go InsertVerdict, via
-// gw.originalRetentionEnabled) consulted ONLY the boolean resolver
-// (RedisPublisher.OriginalRetention — the getter's own doc calls this the
-// "recorded remainder"). With the org boolean ON and an installed custom
-// policy answering DENY, the wire strips the captures while the evalgate
-// judge-prompt persistence stores the PRE-MASK ORIGINAL prompt anyway.
-//
-// The tests below use the RetentionPolicyResolver seam with test doubles
-// (the same stand-in pattern pkg/eventpublisher/retention_policy_test.go
-// uses for the Enterprise module) and an unreachable Redis client: the
-// detached publish goroutine still consults the installed policy before the
-// XADD (the resolution precedes the wire write), so the policy/boolean call
-// split is observable without a live Redis. The judge-goroutine prompt
-// argument is captured by a recording verdictStore.
-//
-// Failing-before matrix on HEAD (43cdf5cf) — PASSING-after the FIX-07 seam
-// unification:
-//   - TestOBS02_BooleanOnCustomPolicyDeny_EvalgateMustNotPersistOriginalPrompt — FAIL (prompt persisted)
-//   - TestOBS02_PolicyFlipBetweenPublisherAndEvalgateCallPoints — FAIL (post-flip prompt persisted)
-//   - TestOBS02_ResolverErrorAtEvalgate/store_error_under_installed_policy_ALLOW — FAIL (prompt withheld: broken boolean overrides healthy policy)
-//   - TestOBS02_ResolverErrorAtEvalgate/store_error_under_policy_DENY — PASS (the safe direction already holds)
-//   - TestOBS02_StrictProfilePolicyDeny_StrictWinsAtWireButEvalgateStillPersists — FAIL (prompt persisted under strict + DENY;
-//     strict wins structurally at the producer — the policy is never consulted there)
+// The publisher and evalgate must agree on original-prompt retention. The
+// publisher resolves policy before XADD, so the test can observe that
+// decision even with Redis unreachable.
 
 import (
 	"context"
@@ -55,8 +22,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/evalgate"
 	"github.com/reireirei/yabanin/pkg/eventpublisher"
 )
-
-// --- OBS-02 test doubles -----------------------------------------------------
 
 // obs02PromptStore is a verdictStore that records the prompt argument of
 // every InsertVerdict (the value the retention gate is supposed to govern).
@@ -225,15 +190,6 @@ func runObs02ChatRequest(t *testing.T, gw *gateway, orgID, prompt string) *httpt
 	return w
 }
 
-// --- the reproduction --------------------------------------------------------
-
-// TestOBS02_BooleanOnCustomPolicyDeny_EvalgateMustNotPersistOriginalPrompt:
-// the base case. Org boolean retention ON + an installed custom policy that
-// answers DENY for everything. The publisher consults the installed policy
-// (authoritative DENY — captures stripped pre-XADD), but the evalgate call
-// point consults only the boolean and persists the PRE-MASK ORIGINAL judge
-// prompt. Post-fix contract: the evalgate persistence must route through the
-// same seam and withhold the prompt.
 func TestOBS02_BooleanOnCustomPolicyDeny_EvalgateMustNotPersistOriginalPrompt(t *testing.T) {
 	var judgeHits int32
 	judgeSrv, judgeHit, _ := judgeHitServer(t, &judgeHits)
@@ -269,10 +225,7 @@ func TestOBS02_BooleanOnCustomPolicyDeny_EvalgateMustNotPersistOriginalPrompt(t 
 		t.Fatalf("sanity: the installed policy never answered DENY")
 	}
 
-	// Seam fingerprint (FIX-07): behind an installed policy NO call point
-	// consults the boolean store. (On HEAD this read "want 1" — the drift
-	// fingerprint of the evalgate call point being the only boolean consumer;
-	// the unified seam decision replaced that boolean-only lookup.)
+	// An installed policy takes precedence over the boolean store.
 	if got := boolean.lookupCalls(); got != 0 {
 		t.Fatalf("boolean store lookups = %d, want 0 (behind an installed policy the seam answers at both call points)", got)
 	}
@@ -289,13 +242,8 @@ func TestOBS02_BooleanOnCustomPolicyDeny_EvalgateMustNotPersistOriginalPrompt(t 
 	}
 }
 
-// TestOBS02_PolicyFlipBetweenPublisherAndEvalgateCallPoints: the installed
-// policy is resolved on every boundary call and owns its caching (T04 seam
-// contract) — so flipping its answer between the publisher's resolution and
-// the evalgate call point MUST flip the evalgate persistence decision too.
-// On HEAD it does not: the evalgate call point never consults the policy, so
-// the flip is unobservable there and the original prompt keeps flowing after
-// the policy turned DENY.
+// A changed policy must take effect between publication and evalgate
+// persistence.
 func TestOBS02_PolicyFlipBetweenPublisherAndEvalgateCallPoints(t *testing.T) {
 	var judgeHits int32
 	judgeSrv, _, _ := judgeHitServer(t, &judgeHits)
@@ -312,8 +260,6 @@ func TestOBS02_PolicyFlipBetweenPublisherAndEvalgateCallPoints(t *testing.T) {
 	policy := newObs02PolicyDouble(true)                        // round 1: the policy answers ALLOW
 	attachObs02Retention(gw, boolean, policy)
 
-	// Round 1 — policy ALLOW: the prompt may persist (correct on HEAD and
-	// post-fix alike; the boolean agrees).
 	if w := runObs02ChatRequest(t, gw, "org-obs02", "OBS-02 round one: "+mediumPrompt); w.Code != http.StatusOK {
 		t.Fatalf("round 1 status = %d, want 200", w.Code)
 	}
@@ -344,17 +290,6 @@ func TestOBS02_PolicyFlipBetweenPublisherAndEvalgateCallPoints(t *testing.T) {
 	}
 }
 
-// TestOBS02_ResolverErrorAtEvalgate pins which source the evalgate call point
-// trusts when the boolean resolver breaks.
-//
-//   - store error under an installed policy ALLOW: the policy is the
-//     authoritative source and answers retain — the publisher keeps captures
-//     while the evalgate call point (boolean-only) fails closed on the store
-//     error and withholds the prompt. Not a leak, but the drift in the
-//     availability direction: a broken boolean overrides a healthy policy.
-//     Post-fix the prompt must persist (the installed policy answers ALLOW).
-//   - store error under a policy DENY: the safe direction — withheld on HEAD
-//     and post-fix alike (guard half, must keep passing).
 func TestOBS02_ResolverErrorAtEvalgate(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -405,11 +340,7 @@ func TestOBS02_ResolverErrorAtEvalgate(t *testing.T) {
 			store.waitFor(t, 1)
 			waitPolicyResolutions(t, policy, 1)
 
-			// Seam authority fingerprint (FIX-07): behind an installed
-			// policy the seam is authoritative — the errored boolean store
-			// is never consulted and the healthy policy decides (V3a).
-			// (On HEAD this read "want 1": the evalgate call point consulted
-			// the errored boolean store as the only source it trusted.)
+			// A healthy policy remains authoritative when the boolean store fails.
 			if got := boolean.lookupCalls(); got != 0 {
 				t.Fatalf("boolean store lookups = %d, want 0 (the installed policy is authoritative; the errored boolean store must not be consulted)", got)
 			}
@@ -435,17 +366,6 @@ func TestOBS02_ResolverErrorAtEvalgate(t *testing.T) {
 	}
 }
 
-// TestOBS02_StrictProfilePolicyDeny_StrictWinsAtWireButEvalgateStillPersists:
-// the strict-profile interplay. Under the metadata-only local profile the
-// content-profile contract drops captures upstream of any retention decision
-// ("strict wins over ANY policy" — proven at the publisher in
-// pkg/eventpublisher). The same request shows the split: the wire event is
-// strict-sanitized (empty payload, profile stamped), while the evalgate call
-// point — which consults neither the strict profile nor the installed policy,
-// only the boolean — persists the PRE-MASK ORIGINAL prompt anyway. The code's
-// own contract language (chat.go N02-P06 T06) classes the judge prompt as
-// "the PRE-MASK original … retention-gated like every other original
-// capture", so a DENY policy must withhold it here too.
 func TestOBS02_StrictProfilePolicyDeny_StrictWinsAtWireButEvalgateStillPersists(t *testing.T) {
 	t.Setenv("YABANIN_LOG_CONTENT_PROFILE", string(config.LogContentProfileMetadataOnly))
 	// Sanity: the strict profile is actually in force for this process.

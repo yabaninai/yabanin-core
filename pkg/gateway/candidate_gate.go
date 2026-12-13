@@ -13,27 +13,10 @@ import (
 	"github.com/reireirei/yabanin/pkg/router"
 )
 
-// RT-02: shared final-candidate policy gate.
-//
-// Pre-routing admission (chatCompletions head, admit) checks the model the
-// CLIENT named. Classifier/tier routing, org rule overrides, time-window
-// downgrade, unknown-model fallback and residency remap may each replace that
-// candidate afterwards. gateCandidate re-checks the candidate that will
-// actually be called, under the trusted identity the auth middleware resolved
-// (it strips client copies of the identity headers before injecting the
-// resolved key's org/team/key id — never read a client-supplied identity here).
-//
-// Contract:
-//   - pure with respect to HTTP: never writes a response, never touches the
-//     upstream. Callers translate the outcome into exactly one terminal error.
-//   - gateDenied  → 403 before upstream; terminal: no retry, no fallback hop.
-//   - gateUnavailable (access/policy store failure) → 503; terminal as well —
-//     a degraded policy store must not be routed around.
-//   - Existing contracts preserved: whitelist alias semantics (an alias is
-//     checked as its canonical target), residency ZAI/data-boundary rules.
-//   - Optional shadow/evalgate work sits strictly after the first upstream
-//     byte; a denied/unavailable gate returns before them, so they are
-//     skipped with the logged reason and never produce a call or verdict.
+// Routing can replace the model checked at admission. Recheck the actual
+// candidate under the authenticated identity before dispatch. Denial (403)
+// and store failure (503) are terminal to prevent bypass through retries or
+// fallback.
 
 // candidateIdentity is the trusted request identity (auth middleware output).
 type candidateIdentity struct {
@@ -138,22 +121,9 @@ func writeGateDenial(w http.ResponseWriter, res gateResult) {
 	apierrors.Write(w, res.Status, res.ErrType, res.Message)
 }
 
-// gateAttemptCandidate is the RT-03 per-provider-attempt gate: it re-runs the
-// shared final-candidate gate (access whitelist + ZAI/data-boundary) plus the
-// residency contract for ONE concrete candidate about to be called — a
-// fallback hop, or an optional secondary call (shadow target, evalgate
-// premium comparison). The policy that allowed the primary never
-// automatically allows the next candidate.
-//
-// Returns the candidate that must actually be called. A residency remap on a
-// secondary attempt is followed (and the remapped candidate re-gated), so the
-// caller never sends traffic to a model the enforcer rejected; the loop is
-// bounded and production wiring is deny-only (no remap pool).
-//
-// A non-nil *router.PolicyError is chain-terminal: no transport retry, no
-// next candidate, no secondary call. Cancellation is NOT handled here —
-// callers must check ctx.Err() before gating so a dead context is not
-// misreported as a policy-store outage.
+// gateAttemptCandidate checks each fallback, shadow or comparison hop
+// independently. Approval of the primary never implies approval of a
+// secondary. Call the returned candidate so residency remaps take effect.
 func (gw *gateway) gateAttemptCandidate(ctx context.Context, id candidateIdentity, requestedModel string, mi resolver.ModelInfo) (resolver.ModelInfo, *router.PolicyError) {
 	for hops := 0; ; hops++ {
 		res := gw.gateCandidate(ctx, id, requestedModel, mi)

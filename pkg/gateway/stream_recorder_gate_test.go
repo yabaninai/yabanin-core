@@ -1,14 +1,5 @@
 package cli
 
-// STREAM-01 regressions (DEEP-AUDIT 2026-10-31): the stream-cache recorder
-// must not exist when the cache cannot use it, and must not grow without
-// bound when it does. wrapWriters allocated the RecordingWriter from
-// `cache != nil && orgID != "" && !cacheDisabled` alone — the
-// cache.stream_enabled kill-switch was only consulted after the stream
-// finished (writeStreamCacheAsync) — so every killed-switch stream carried a
-// full passenger copy of the response for nothing, and an enabled stream
-// retained every frame of an arbitrarily long upstream response in memory.
-
 import (
 	"net/http/httptest"
 	"strings"

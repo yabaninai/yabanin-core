@@ -1,13 +1,5 @@
 package cli
 
-// regression corpus for the pool selector's boundaries, complementary to
-// credpool_test.go (behavior battery), credpool_boundary_test.go (baseline:
-// all-quarantined fail-close, eligibility edge, single-member pool, log
-// redaction) and credpool_failure_test.go (E2E failure legs). Pins: the
-// round-robin cursor arithmetic over a SHRUNK eligible set, the immediate
-// fail-closed resolve-error path, the resolved-empty-plaintext observation,
-// and the outcome-classification extremes at the integer boundaries.
-
 import (
 	"context"
 	"errors"
@@ -125,16 +117,9 @@ func TestCredPoolRegression_ResolveErrorFailsClosedImmediately(t *testing.T) {
 		"the recovered resolve serves the pinned credential's own plaintext")
 }
 
-// TestCredPoolRegression_EmptyPlaintextPinnedStarvesEndpoint pins OBSERVED
-// BEHAVIOR (documented in the T07 record; no production change on this
-// card): a pinned credential whose resolve returns ("", true, nil) — the
-// stale-key signal — exhausts BOTH pickAndResolve attempts on itself,
-// because the snapshot refresh resets the round-robin cursor to the store
-// order head. Healthy siblings are never reached within the request, the
-// outcome is indistinguishable from a routing miss (ok=false, nil error),
-// and every later request repeats the same shape until the row is fixed
-// store-side. The pool never self-quarantines on a resolve result: the
-// empty key is the caller's signal, not the selector's.
+// An empty resolved key can starve healthy siblings. Refresh resets the
+// cursor, so both attempts can select the same stale row without triggering
+// quarantine.
 func TestCredPoolRegression_EmptyPlaintextPinnedStarvesEndpoint(t *testing.T) {
 	k1 := "11111111-aaaa-4aaa-8aaa-000000000001"
 	k2 := "11111111-aaaa-4aaa-8aaa-000000000002"

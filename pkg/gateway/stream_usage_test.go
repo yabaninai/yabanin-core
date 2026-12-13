@@ -22,8 +22,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
-// --- RM-03: ensureStreamUsage -------------------------------------------------
-
 func TestEnsureStreamUsage(t *testing.T) {
 	enabled := streamUsageEnabled([]string{"openai", "openai-compat", "vllm"})
 	require.NotNil(t, enabled)
@@ -110,8 +108,6 @@ func TestStreamUsageEnabled(t *testing.T) {
 	assert.True(t, m["openai-compat"])
 	assert.False(t, m["anthropic"])
 }
-
-// --- RM-03: serveStream end-to-end --------------------------------------------
 
 // usageSSEFixture is an upstream stream that honours include_usage: content
 // chunk, then the trailing usage-only chunk (with cached tokens), then [DONE].
@@ -279,11 +275,8 @@ func TestServeStream_DisabledProvider_NoInjection(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "\"prompt_tokens\":42", "without injection there is nothing to suppress")
 }
 
-// toolUsageSSEFrames is the canonical OpenCode-shaped upstream stream for the
-// packet's main scenario (tools + streaming + usage in ONE stream), as its
-// five SSE frames: role+tool fragment (index 0, id+name), two argument
-// fragments sharing index 0, finish_reason:"tool_calls", the usage-only chunk
-// an injected stream_options.include_usage produces, then [DONE].
+// toolUsageSSEFrames splits the tool arguments across frames and includes
+// usage in the same stream.
 var toolUsageSSEFrames = []string{
 	"data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_r\",\"type\":\"function\",\"function\":{\"name\":\"apply_patch\",\"arguments\":\"\"}}]}}]}\n\n",
 	"data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"input\\\":\\\"*** Begin Patch\\\"}\"}}]}}]}\n\n",
@@ -418,8 +411,6 @@ func TestServeStream_ToolCalls_UsageUnderSuppression(t *testing.T) {
 		assert.InDelta(t, 7.0, testutil.ToFloat64(metrics.UpstreamTokensTotal.WithLabelValues("", "tools-ask-model", "completion")), 0.0001)
 	})
 }
-
-// ---: error & boundary fixtures (contract §9, §8.2, §8.5) -------------
 
 // ceil4 mirrors provider estimatedStreamUsage's ceil(bytes/4) prompt/completion
 // estimate so gateway fixtures can pin the recorded token counts exactly.
@@ -615,13 +606,8 @@ func runToolGateStream(t *testing.T, policies []toolpolicy.Policy) string {
 	return rec.Body.String()
 }
 
-// TestServeStream_ToolGateDenial_ClientObservableMatrix (§9 finish reason +
-// tool delta): identical upstream tool stream, identical request body — the
-// only variable is the org's deny policy. This pair is the negative proof the
-// card asks for: the observable client outcome distinguishes gated from
-// ungated behavior (broken = stranded finish_reason/denied args, fixed =
-// suppressed delta + normalized stop), and the ungated arm pins that the
-// gate never touches orgs without deny policies.
+// Keep request and upstream bytes identical so only the policy changes the
+// client's view.
 func TestServeStream_ToolGateDenial_ClientObservableMatrix(t *testing.T) {
 	t.Run("no_deny_policy_byte_identical_passthrough", func(t *testing.T) {
 		out := runToolGateStream(t, nil)

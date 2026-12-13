@@ -1,10 +1,5 @@
 package cli
 
-// ratified contract: categories/scores passthrough, input form validation
-// (string or array ≤256), explicit unsupported provider (D2), honest no_usage
-// without a usage block (D3), and residency refusal before any upstream call
-// (tenant isolation, contract example 3).
-
 import (
 	"encoding/json"
 	"io"

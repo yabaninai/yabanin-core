@@ -1,12 +1,5 @@
 package cli
 
-// RT-04 regression: the guarded raw JSON body is the single source of truth
-// for everything downstream of the egress guard. The typed projection must be
-// rebuilt from the guarded body, and vertical prompt patches must be applied
-// to the raw JSON so that (a) secrets the guard removed never re-enter the
-// upstream payload via a stale pre-guard projection, and (b) unknown provider
-// fields, tools and multimodal content survive end-to-end.
-
 import (
 	"context"
 	"encoding/json"
@@ -460,8 +453,6 @@ func TestRT04_NonChatGuardPath_EmbeddingsNoSecretUpstream(t *testing.T) {
 	assert.Contains(t, sent, "keep-me",
 		"non-chat guard path must preserve unknown fields")
 }
-
-// --- patchLastMessageContent unit tests (RT-04 raw-JSON patch helper) ---
 
 func TestRT04Patch_ReplacesLastMessageAndPreservesRest(t *testing.T) {
 	body := []byte(`{"model":"m","messages":[` +

@@ -1,10 +1,5 @@
 //go:build integration
 
-// N06-P07-T03 live-Postgres acceptance for internal judge hops: in enforce
-// mode a judge hop RESERVES through the same §5 controller as interactive
-// traffic, settles its reservation on the hop's completion event (tuples +
-// termination), and an exhausted org's hop is refused fail-closed BEFORE any
-// upstream traffic.
 package cli
 
 import (

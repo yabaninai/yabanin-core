@@ -154,8 +154,6 @@ func rt03Pair(t *testing.T) (*rt03Upstream, *rt03Upstream) {
 
 const rt03ChatBody = `{"model":"m1","messages":[{"role":"user","content":"rt03"}]}`
 
-// --- 503 primary → allowed fallback succeeds ---------------------------------
-
 func TestRT03_Chat_Primary503_AllowedFallbackSucceeds(t *testing.T) {
 	primary, healthy := rt03Pair(t)
 	gw := rt03Gateway(t, primary.srv.URL, stubModelResolver{
@@ -175,8 +173,6 @@ func TestRT03_Chat_Primary503_AllowedFallbackSucceeds(t *testing.T) {
 	assert.Equal(t, "Bearer test-key", primary.callAt(0).Auth,
 		"the primary uses the documented global default when it has no per-model key")
 }
-
-// --- Candidate data comes from mi, not from the previous hop ------------------
 
 func TestRT03_Chat_PrimaryKeyNeverReachesSecondUpstream(t *testing.T) {
 	// Two different provider/URL fixtures: the primary carries a per-model
@@ -235,8 +231,6 @@ func TestRT03_Chat_TimeoutComesFromCandidateNotPrimary(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "ok-from-f1")
 	})
 }
-
-// --- Denied / unavailable fallback is terminal --------------------------------
 
 func TestRT03_Chat_DeniedFallback_Terminal403_JSON(t *testing.T) {
 	primary, healthy := rt03Pair(t)
@@ -315,8 +309,6 @@ func (f rt03Residency) Enforce(_ context.Context, _, model string, region policy
 	return policy.Decision{Allowed: true, Region: "SG"}
 }
 
-// --- Unknown failover entry: gated, not transport-retried ----------------------
-
 func TestRT03_Chat_UnknownFailoverEntry_NotExecutedWithoutGate(t *testing.T) {
 	primary, healthy := rt03Pair(t)
 	// ghost-x is unknown; the resolver maps it to the registry fallback
@@ -336,8 +328,6 @@ func TestRT03_Chat_UnknownFailoverEntry_NotExecutedWithoutGate(t *testing.T) {
 	_, _, models := access.seen()
 	assert.Contains(t, models, "fb-model", "the unknown entry was evaluated by the gate, not skipped silently")
 }
-
-// --- Cancellation between hops ------------------------------------------------
 
 func TestRT03_Chat_CancelBetweenHops_ZeroNextAttempts(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -361,8 +351,6 @@ func TestRT03_Chat_CancelBetweenHops_ZeroNextAttempts(t *testing.T) {
 	assert.Equal(t, 1, primary.totalCalls())
 	assert.Equal(t, 0, healthy.totalCalls(), "a canceled request makes zero further attempts")
 }
-
-// --- Spend admission is not repeated per hop -----------------------------------
 
 type rt03BudgetCounter struct {
 	mu     sync.Mutex
@@ -397,8 +385,6 @@ func TestRT03_Chat_BudgetCheckedOncePerRequest_AcrossHops(t *testing.T) {
 	assert.Equal(t, 2, primary.totalCalls()+healthy.totalCalls(), "two hops were taken")
 	assert.Equal(t, 1, budget.count(), "spend admission runs once per request, not per hop")
 }
-
-// --- Evalgate premium comparison is gated --------------------------------------
 
 func TestRT03_Evalgate_PremiumDenied_NoCallNoVerdict(t *testing.T) {
 	var judgeHits int32
@@ -503,8 +489,6 @@ func TestRT03_Evalgate_PremiumAllowed_VerdictStillProduced(t *testing.T) {
 	}
 	require.Len(t, ids, 3, "each paid call requires its own durable start (primary=%d premium=%d judge=%d)", primaryOK.totalCalls(), premium.totalCalls(), judgeHits)
 }
-
-// --- Shadow target is gated -----------------------------------------------------
 
 func rt03ShadowGateway(t *testing.T, primaryURL, shadowURL string) *gateway {
 	t.Helper()

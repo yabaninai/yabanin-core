@@ -145,9 +145,9 @@ func rt01Gateway(t *testing.T, db *rt01RuleDB, log *slog.Logger) (*gateway, *rt0
 	u := newRT01Upstream(t)
 	gw := streamTestGateway(u.srv.URL)
 	gw.ruleStore = rulestore.New(db, nil, 0, nil, slog.New(slog.DiscardHandler))
-	// RT-01: gw.eng (snapshot cache) is left nil on purpose — the request
-	// path must fall back to compiling a fresh per-org snapshot, which keeps
-	// the handler test independent of cache wiring.
+	// Gw.eng (snapshot cache) is left nil on purpose — the request path must
+	// fall back to compiling a fresh per-org snapshot, which keeps the handler
+	// test independent of cache wiring.
 	if log != nil {
 		gw.log = log
 	}

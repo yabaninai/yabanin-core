@@ -1,13 +1,5 @@
 package cli
 
-//   - contract example 1 working path with its full observable set, including
-//     the X-Residency-Region admit-pipeline header (admission.go:352) and
-//     verbatim n/size passthrough (upstream-owned semantics);
-//   - a NON-zero input_tokens_details.cached_tokens mapping to the event's
-//     cache_read_tokens (all earlier fixtures exercised cached=0/absent);
-//   - a multi-image data[] response (n>1 shape, upstream-owned) delivered
-//     verbatim with the single provider usage block accounted exactly once.
-
 import (
 	"encoding/base64"
 	"io"

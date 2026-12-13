@@ -1,19 +1,5 @@
 package cli
 
-// gwcov_g4_endpoints_test.go — TEST-ONLY coverage recovery (task G4).
-//
-// Independent behavioral and fault-injection tests for the five OpenAI-compat
-// paid endpoints (completions, embeddings, images, moderations, rerank),
-// covering the block spans listed in the G4 assignment. Every test drives the
-// REAL route handler through the production router (auth middleware + routes)
-// and asserts the externally visible contract (status, envelope, durable
-// side effects in the fake invocation store, zero-provider-arrival posture),
-// never a mock's own echo.
-//
-// Shared fixtures from the package (fakeInvocationStore, stubModelResolver,
-// newTestResolver, newFakePolicyStore, newTestRuntime, chatAttachment-style
-// attachments) are reused read-only; all G4-local helpers carry the g4 prefix.
-
 import (
 	"bufio"
 	"context"
@@ -39,8 +25,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/router"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
-
-// --- g4 fixtures -------------------------------------------------------------
 
 // g4ErrReader fails every Read: injects the client-body read failure the
 // legacy completions parser answers with plain 400.
@@ -145,8 +129,6 @@ func g4PostDenyYAML(name, word string) string {
 // only http/https schemes are admitted, so client construction fails.
 const g4BadURL = "ftp://upstream.invalid"
 
-// --- completions: client-shape refusals (33, 38, 42, 95) ---------------------
-
 func TestGWCovG4_Completions_ParseRefusals(t *testing.T) {
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "fim", Provider: "openai", UpstreamURL: "http://127.0.0.1:9", Enabled: true})
 
@@ -168,8 +150,6 @@ func TestGWCovG4_Completions_ParseRefusals(t *testing.T) {
 	require.Empty(t, store.admitted, "a refused parse must leave no durable trace")
 }
 
-// --- completions: unsupported provider (107) ---------------------------------
-
 func TestGWCovG4_Completions_UnsupportedProviderRefused(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "claude-x", Provider: "anthropic", UpstreamURL: up.URL, Enabled: true})
@@ -182,8 +162,6 @@ func TestGWCovG4_Completions_UnsupportedProviderRefused(t *testing.T) {
 	require.Zero(t, hits.Load(), "an unsupported provider must never be dialed")
 	require.Empty(t, store.admitted)
 }
-
-// --- completions: foreign route hint refused before reservation (65) ---------
 
 func TestGWCovG4_Completions_ForeignRouteHintRefused(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
@@ -201,8 +179,6 @@ func TestGWCovG4_Completions_ForeignRouteHintRefused(t *testing.T) {
 	require.Empty(t, store.admitted, "no reservation may settle escrow for a refused hint")
 }
 
-// --- completions: reservation denial (127) ------------------------------------
-
 func TestGWCovG4_Completions_ReserveDeniedUnpricedModel(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "fim", Provider: "openai", UpstreamURL: up.URL, Enabled: true})
@@ -217,8 +193,6 @@ func TestGWCovG4_Completions_ReserveDeniedUnpricedModel(t *testing.T) {
 	require.Empty(t, store.admitted)
 }
 
-// --- completions: upstream client init failure (132) --------------------------
-
 func TestGWCovG4_Completions_UpstreamClientInitFails(t *testing.T) {
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "fim", Provider: "openai", UpstreamURL: g4BadURL, Enabled: true})
 
@@ -228,8 +202,6 @@ func TestGWCovG4_Completions_UpstreamClientInitFails(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "failed to initialise upstream client")
 	require.Empty(t, store.admitted, "the pool refusal precedes the durable start")
 }
-
-// --- completions: non-flusher stream refusal (135) ----------------------------
 
 func TestGWCovG4_Completions_StreamNonFlusherRefused(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
@@ -243,8 +215,6 @@ func TestGWCovG4_Completions_StreamNonFlusherRefused(t *testing.T) {
 	require.Zero(t, hits.Load(), "a refused stream must have zero provider arrivals")
 	require.Empty(t, store.admitted, "the refusal lands before the durable start")
 }
-
-// --- completions: post-upstream policy deny (212, 215, 221) -------------------
 
 func TestGWCovG4_Completions_PostUpstreamPolicyDeny(t *testing.T) {
 	const trigger = "g4-forbidden-token"
@@ -274,8 +244,6 @@ func TestGWCovG4_Completions_PostUpstreamPolicyDeny(t *testing.T) {
 	require.Len(t, store.facts, 1, "the denial still settles terminal facts durably")
 }
 
-// --- completions: denial settle failure still answers the envelope (219) ------
-
 func TestGWCovG4_Completions_PolicyDeniedFactsCommitFailure(t *testing.T) {
 	const trigger = "g4-forbidden-token"
 	up, _ := g4JSONUpstream(t, http.StatusOK,
@@ -301,8 +269,6 @@ func TestGWCovG4_Completions_PolicyDeniedFactsCommitFailure(t *testing.T) {
 	require.Empty(t, store.facts, "the failed commit leaves no facts row")
 }
 
-// --- completions: stream dial failure (265) -----------------------------------
-
 func TestGWCovG4_Completions_StreamUpstreamDialFails(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
@@ -320,8 +286,6 @@ func TestGWCovG4_Completions_StreamUpstreamDialFails(t *testing.T) {
 	require.Empty(t, store.facts, "a failed dial settles no completed facts")
 }
 
-// --- completions: stream status != 200 (272) ----------------------------------
-
 func TestGWCovG4_Completions_StreamUpstreamStatusNotOK(t *testing.T) {
 	up, _ := g4JSONUpstream(t, http.StatusInternalServerError, `{"error":{"message":"model overloaded"}}`)
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "fim", Provider: "openai", UpstreamURL: up.URL, Enabled: true})
@@ -334,8 +298,6 @@ func TestGWCovG4_Completions_StreamUpstreamStatusNotOK(t *testing.T) {
 	require.Len(t, store.admitted, 1)
 	require.Empty(t, store.facts)
 }
-
-// --- completions: idle watchdog wired (279) ------------------------------------
 
 func TestGWCovG4_Completions_StreamIdleWatchdogWired(t *testing.T) {
 	const content = "data: {\"choices\":[{\"text\":\"hi\"}]}\n\n"
@@ -358,8 +320,6 @@ func TestGWCovG4_Completions_StreamIdleWatchdogWired(t *testing.T) {
 	require.Len(t, store.admitted, 1)
 	require.Len(t, store.facts, 1, "the watched stream still settles exactly once")
 }
-
-// --- completions: client cancellation → client_cancel termination (331) -------
 
 func TestGWCovG4_Completions_StreamClientCancelSettlesClientCancel(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -426,8 +386,6 @@ func TestGWCovG4_Completions_StreamClientCancelSettlesClientCancel(t *testing.T)
 	require.Empty(t, store.facts, "a cancelled drain settles the escrow with no completed facts (client_cancel)")
 }
 
-// --- embeddings: client-shape refusals (46, 50, 54) ---------------------------
-
 func TestGWCovG4_Embeddings_ParseRefusals(t *testing.T) {
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "emb", Provider: "openai", UpstreamURL: "http://127.0.0.1:9", Enabled: true})
 
@@ -451,8 +409,6 @@ func TestGWCovG4_Embeddings_ParseRefusals(t *testing.T) {
 	require.Empty(t, store.admitted)
 }
 
-// --- embeddings: reservation denial (84) ---------------------------------------
-
 func TestGWCovG4_Embeddings_ReserveDeniedUnpricedModel(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "emb", Provider: "openai", UpstreamURL: up.URL, Enabled: true})
@@ -466,8 +422,6 @@ func TestGWCovG4_Embeddings_ReserveDeniedUnpricedModel(t *testing.T) {
 	require.Empty(t, store.admitted)
 }
 
-// --- embeddings: upstream client init failure (88) -----------------------------
-
 func TestGWCovG4_Embeddings_UpstreamClientInitFails(t *testing.T) {
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "emb", Provider: "openai", UpstreamURL: g4BadURL, Enabled: true})
 
@@ -477,8 +431,6 @@ func TestGWCovG4_Embeddings_UpstreamClientInitFails(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "failed to initialise upstream client")
 	require.Empty(t, store.admitted)
 }
-
-// --- embeddings: dial failure (125) ---------------------------------------------
 
 func TestGWCovG4_Embeddings_UpstreamDialFails(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -494,8 +446,6 @@ func TestGWCovG4_Embeddings_UpstreamDialFails(t *testing.T) {
 	require.Len(t, store.admitted, 1, "the dispatch was durably started before the dial")
 	require.Empty(t, store.facts)
 }
-
-// --- embeddings: interrupted body read (135) -----------------------------------
 
 func TestGWCovG4_Embeddings_InterruptedBodyRead(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -515,8 +465,6 @@ func TestGWCovG4_Embeddings_InterruptedBodyRead(t *testing.T) {
 	require.Empty(t, store.facts, "a truncated payload cannot establish completed usage")
 }
 
-// --- images: reservation denial (105) ------------------------------------------
-
 func TestGWCovG4_Images_ReserveDeniedUnpricedModel(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "img", Provider: "openai", UpstreamURL: up.URL, Enabled: true})
@@ -530,8 +478,6 @@ func TestGWCovG4_Images_ReserveDeniedUnpricedModel(t *testing.T) {
 	require.Empty(t, store.admitted)
 }
 
-// --- images: media dispatch client init failure (110) --------------------------
-
 func TestGWCovG4_Images_MediaDispatchClientInitFails(t *testing.T) {
 	gw, store := g4Gateway(t, resolver.ModelInfo{ModelName: "img", Provider: "openai", UpstreamURL: g4BadURL, Enabled: true})
 
@@ -541,8 +487,6 @@ func TestGWCovG4_Images_MediaDispatchClientInitFails(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "failed to initialise upstream client")
 	require.Empty(t, store.admitted, "the dispatch refusal precedes the durable start")
 }
-
-// --- images: durable start refused (115) ---------------------------------------
 
 func TestGWCovG4_Images_ConfirmPaidStartRefused(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{"data":[{"url":"https://img/x.png"}]}`)
@@ -556,8 +500,6 @@ func TestGWCovG4_Images_ConfirmPaidStartRefused(t *testing.T) {
 	require.Zero(t, hits.Load(), "an unwritten durable start refuses with zero provider arrivals")
 	require.Empty(t, store.admitted)
 }
-
-// --- images: terminal facts failure withholds the reply (211) ------------------
 
 func TestGWCovG4_Images_TerminalFactsFailureWithholdsReply(t *testing.T) {
 	const payload = `{"data":[{"url":"https://img/x.png"}]}`
@@ -575,8 +517,6 @@ func TestGWCovG4_Images_TerminalFactsFailureWithholdsReply(t *testing.T) {
 	require.Len(t, store.admitted, 1)
 	require.Empty(t, store.facts)
 }
-
-// --- moderations (88, 92, 138) ---------------------------------------------------
 
 func TestGWCovG4_Moderations_ReserveDeniedUnpricedModel(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)
@@ -618,8 +558,6 @@ func TestGWCovG4_Moderations_InterruptedBodyRead(t *testing.T) {
 	require.Len(t, store.admitted, 1)
 	require.Empty(t, store.facts)
 }
-
-// --- rerank (89, 93, 139) ---------------------------------------------------------
 
 func TestGWCovG4_Rerank_ReserveDeniedUnpricedModel(t *testing.T) {
 	up, hits := g4JSONUpstream(t, http.StatusOK, `{}`)

@@ -1,12 +1,5 @@
 package cli
 
-// hold under every refusal shape the packet names — a policy store outage, a
-// canceled control evaluation, a repeated denied hit, a corrupt cached
-// document, the shadow-mode kill switch and the tenant boundary. An unknown
-// or partial control state never counts as success: enforce+fail-closed
-// answers 503 before the warm document is consulted, and recovery re-enters
-// the live control on the very next hit.
-
 import (
 	"context"
 	"errors"

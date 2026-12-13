@@ -1,10 +1,5 @@
 package cli
 
-// Fuzz seeds for the SSE tool-call gate surface (task gateway-fuzz-seeds).
-// Case IDs and expected outcomes are frozen in FROZEN-CASE-TABLE.md
-// (SSE-*). Frames are driven through Write in the same split-write pattern
-// the providers produce.
-
 import (
 	"bytes"
 	"context"
@@ -44,13 +39,9 @@ func fuzzSSEToolGate(f *fuzzSeedRegistrar) {
 	f.Add([]byte("\x80\x80% "))
 	f.Add([]byte("000 000"))
 	f.Add([]byte("10000010101\x8f"))
-	// Critical-go seed extensions (arm table in sseGenFrames): identity
-	// conflict, hold/discard lifecycles, ambiguous identities, nameless and
-	// object-argument calls, plus inactive-stream payloads that fail JSON
-	// decoding at different stages. Byte shapes follow the arm table: bit 0
-	// picks the name (0x80 set for values ≥ 0x80), 0x04/0x08/0x10/0x20 are the
-	// call-shape arms, 0x40 on the FIRST byte selects the inactive org, and
-	// c[3] carries the frame-shape arms.
+	// In sseGenFrames, bit 0 picks the name and 0x04/0x08/0x10/0x20 select call
+	// shapes. On the first byte, 0x40 selects the inactive org. c[3] selects the
+	// frame shape.
 	f.Add([]byte{129, 0, 0, 0, 130, 0, 0, 0})                        // decideName conflict on one call key
 	f.Add([]byte{129, 1, 0, 0, 128, 0, 0, 0x04})                     // held call, then malformed payload → discard
 	f.Add([]byte{129, 0, 0, 0, 129, 1, 0, 0, 129, 0, 0, 0x10, 0x80}) // two held choices, terminal #0, ambiguous index-less finish
@@ -67,11 +58,6 @@ func fuzzSSEToolGate(f *fuzzSeedRegistrar) {
 	// An ambiguous choice, then the first resolvable denied call of that
 	// identity: skipped before any decision, so the later call is counted.
 	f.Add([]byte{0x30, 0, 0, 0, 0x00, 0, 0, 0})
-	// Critical-go wave-2 frozen pins (SSE-19..SSE-24): the passthrough tail
-	// tracker, the stream identity shim, the SSE error frame, held-frame
-	// passthrough for unparseable payloads, and the streaming-policy state /
-	// writer delegation cluster. These are direct unit pins — no SSE frames
-	// are driven.
 	f.Fuzz(func(t *testing.T, data []byte) {
 		t.Helper()
 		if len(data) > 0 && data[0] >= 1 && data[0] <= 24 {
@@ -279,10 +265,10 @@ func fuzzSSEGenerated(t *testing.T, data []byte) {
 	active := len(p) == 0 || p[0]&0x40 == 0
 	engine := fuzzToolEngine()
 	w := httptest.NewRecorder()
-	// SSE-REV-01: the inactive variant models an org WITHOUT deny rows —
-	// applicability refresh finds none and the stream stays untouched.
-	// (A false snapshot over an org that HAS denies is the corrected
-	// transient state, pinned by fuzzSSE01's second half.)
+	// The inactive variant models an org WITHOUT deny rows — applicability
+	// refresh finds none and the stream stays untouched. (A false snapshot over
+	// an org that HAS denies is the corrected transient state, pinned by
+	// fuzzSSE01's second half.)
 	org := "org-deny"
 	if !active {
 		org = "org-none"
@@ -295,8 +281,8 @@ func fuzzSSEGenerated(t *testing.T, data []byte) {
 	if !active && w.Body.String() != stream {
 		t.Fatalf("sse gen: inactive writer altered the stream: %q != %q", w.Body.String(), stream)
 	}
-	// Critical-go pin: a choice that is not an object can never carry a
-	// terminal finish reason, whatever the surrounding payload shape.
+	// A choice that is not an object can never carry a terminal finish reason,
+	// whatever the surrounding payload shape.
 	if frameTerminal(map[string]any{"choices": []any{nil}}) {
 		t.Fatal("sse gen: nil choice must not count as a terminal frame")
 	}

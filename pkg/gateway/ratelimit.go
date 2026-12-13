@@ -22,38 +22,16 @@ import (
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 )
 
-// ---------------------------------------------------------------------------
-// the gateway data plane behind YABANIN_KEY_RATE_LIMITS (default OFF — with
-// the flag unset gw.rateLimits stays nil and the middleware is not mounted,
-// so behavior is byte-for-byte identical to before).
-//
-// Design:
-//   - Limits come from adminstore (migration 0027, admin CRUD) — every
-//     enabled row matching the request's key/team/org is enforced against its
-//     own Redis window; the strictest remaining value binds and labels the
-//     headers.
-//   - Redis holds the window state (sliding window per dimension, one Lua
-//     EVAL per request), so every replica pointed at the same Redis enforces
-//     one shared limit. Time comes from the Redis server (TIME) so skewed
-//     replica clocks agree.
-//   - TPM reserves the INPUT estimate (body bytes/4, the same estimator the
-//     completions endpoint uses for its fallback usage) before the upstream
-//     call and is corrected to the actual usage after the response
-//     (reconcileRateLimitTokens), so a stream counts by fact, not estimate.
-//   - A denied request records nothing: with concurrent requests racing on
-//     the limit, exactly the first N admissions pass.
-//   - Redis (or limits-source) unavailability fails OPEN per OD-07: the
-//     request proceeds, the fallback counter increments and a WARN is
-//     throttled to one per warnEvery. Metrics never carry raw key
-//     identifiers in labels (only the dimension "rpm"/"tpm").
-// ---------------------------------------------------------------------------
+// Each matching key, team or org limit has its own Redis window. Evaluate
+// windows atomically against Redis time to prevent oversubscription across
+// replicas. Reserve estimated input tokens before dispatch and reconcile
+// actual usage afterwards. Legacy key limits fail open on dependency errors.
 
 // rateLimitsWindow is the fixed sliding-window span for both dimensions:
 // RPM and TPM are per-minute limits.
 const rateLimitsWindow = time.Minute
 
-// keyRateLimitsFlagEnabled reports whether the card's feature flag is set.
-// at wiring time and defaults to off.
+// keyRateLimitsFlagEnabled defaults to off and is evaluated at wiring time.
 func keyRateLimitsFlagEnabled() bool {
 	return config.KeyRateLimitsEnabled()
 }
@@ -581,9 +559,9 @@ func (rl *keyRateLimiter) middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// W-CAPS: resolve the org's effective caps and answer the hard
-		// monthly budget before the windows (an over-budget org hears 402,
-		// not a rate-limit retry that could never succeed).
+		// Resolve the org's effective caps and answer the hard monthly budget before
+		// the windows (an over-budget org hears 402, not a rate-limit retry that
+		// could never succeed).
 		var capsScopes []rateLimitScopeRef
 		if rl.caps != nil && orgID != "" {
 			caps, deny := rl.caps.precheck(w, r, orgID)
@@ -647,10 +625,9 @@ func (rl *keyRateLimiter) middleware(next http.Handler) http.Handler {
 
 		res, admitErr := rl.admitErr(r.Context(), admitScopes, est)
 		if admitErr != nil {
-			// W-CAPS: with org caps enforcing, a limiter dependency failure
-			// must fail CLOSED — an unavailable window cannot admit an
-			// unbounded request. Without caps (or in shadow) the OD-07
-			// fail-open stands, counted as a would-deny.
+			// With org caps enforcing, a limiter dependency failure must fail CLOSED —
+			// an unavailable window cannot admit an unbounded request. Without caps (or
+			// in shadow) the fail-open stands, counted as a would-deny.
 			if rl.caps != nil {
 				if rl.caps.enforce() {
 					orgCapsDeniedTotal.WithLabelValues(orgCapsKindDependency).Inc()
@@ -714,9 +691,9 @@ func capsOTPMOn(scopes []rateLimitScopeRef) bool {
 }
 
 // admit runs the atomic window check+record for all scopes in one EVAL.
-// Redis errors fail open (OD-07): the request proceeds, the fallback metric
-// counts and the WARN is throttled. The caps-aware middleware uses admitErr
-// to decide fail-closed instead.
+// Redis errors fail open: the request proceeds, the fallback metric counts
+// and the WARN is throttled. The caps-aware middleware uses admitErr to
+// decide fail-closed instead.
 func (rl *keyRateLimiter) admit(ctx context.Context, scopes []rateLimitScopeRef, est int64) admitDecision {
 	dec, err := rl.admitErr(ctx, scopes, est)
 	if err != nil {
@@ -1010,8 +987,6 @@ func capsScopeRef(caps *adminstore.EffectiveOrgCaps, orgID string) rateLimitScop
 func keyCapsScopeRef(caps *adminstore.EffectiveOrgCaps, keyID string) rateLimitScopeRef {
 	return rateLimitScopeRef{scope: "orgcapskey", id: keyID, tpm: caps.KeyTPM}
 }
-
-// cached fetch helpers -------------------------------------------------------
 
 func (c *orgCapsEnforcer) fetchCaps(ctx context.Context, orgID string) (capsCacheEntry, error) {
 	c.mu.Lock()

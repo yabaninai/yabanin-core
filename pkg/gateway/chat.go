@@ -49,11 +49,11 @@ type responseCache interface {
 	Write(ctx context.Context, ri cache.RouteIdentity, promptJSON, response json.RawMessage, tokensIn, tokensOut int) error
 }
 
-// chatContext carries one request through the pipeline stages (AF-17). The
-// stages run strictly in the documented order — normalize/transform →
-// candidate → policy → cache/execute → account/event — and every field below
-// is written by exactly one stage and only read by later ones, so the order
-// of the old monolithic handler is preserved verbatim.
+// chatContext carries one request through the pipeline stages. The stages
+// run strictly in the documented order — normalize/transform → candidate →
+// policy → cache/execute → account/event — and every field below is written
+// by exactly one stage and only read by later ones, so the order of the old
+// monolithic handler is preserved verbatim.
 type chatContext struct {
 	w     http.ResponseWriter
 	r     *http.Request
@@ -70,8 +70,8 @@ type chatContext struct {
 	orgID, teamID, apiKeyID            string
 	sessionID, taskID, agentID, userID string
 
-	// invocation is the Preview2 durable-accounting holder minted at the
-	// shared admission core; stashed on the request context below.
+	// invocation is the durable accounting holder minted at the shared admission
+	// core; stashed on the request context below.
 	invocation *invocationIdentity
 
 	// Candidate state: what the client asked for and what will be called.
@@ -94,9 +94,9 @@ type chatContext struct {
 	// P4: a client no-store skips the cache entirely (lookup AND write).
 	cacheDisabled bool
 
-	// OP-8: the decision-record JSON of this request's policy runs (pre +
-	// post merged; "" when the pipeline is off or nothing matched). Stamped
-	// on the analytics events (Event.Policy, the OP-9 contract).
+	// The decision-record JSON of this request's policy runs (pre + post merged;
+	// "" when the pipeline is off or nothing matched). Stamped on the analytics
+	// events (Event.Policy, the contract).
 	policyEvent string
 
 	// RATELIMIT-FALLBACK F1: release handle for the admitted fair-admission
@@ -176,8 +176,8 @@ func (gw *gateway) confirmChatDispatch(ctx context.Context, cc *chatContext, gat
 
 func (gw *gateway) dispatchChatCompletion(ctx context.Context, cc *chatContext) {
 	if cc.req.Stream {
-		// Cache hits (including for streaming clients) were served in the
-		// RT-05 cache branch above; here the request always goes upstream.
+		// Cache hits (including for streaming clients) were served in the cache
+		// branch above; here the request always goes upstream.
 		gw.serveStream(cc.w, ctx, cc.info, cc.body, isRawBody(cc.r), cc.sessionID, cc.orgID, cc.teamID, cc.taskID, cc.reqID, cc.l, cc.dec, cc.classifierClass, cc.classifierConfidence, cc.tierUsed, cc.classifierSource, agentSubject(cc.r), cc.cacheDisabled)
 		return
 	}
@@ -194,11 +194,11 @@ func headerSessionKeyID(r *http.Request) string {
 	return r.Header.Get("X-Session-Key-Id")
 }
 
-// policyPreChat is the OP-8 pre-upstream hook for the chat JSON path: run the
+// policyPreChat is the pre-upstream hook for the chat JSON path: run the
 // pre_upstream policies, adopt a masked body as the payload every downstream
-// consumer sees (RT-04), and stamp the decision record for the events. A
-// false result means the request was answered terminally (the hook wrote the
-// 400 content_policy_violation envelope).
+// consumer sees, and stamp the decision record for the events. A false
+// result means the request was answered terminally (the hook wrote the 400
+// content_policy_violation envelope).
 func (gw *gateway) policyPreChat(_ context.Context, cc *chatContext) bool {
 	body, policyEvent, ok := gw.policyPreUpstream(cc.w, cc.r, "chat", cc.model, cc.info.Provider, cc.body)
 	if !ok {
@@ -417,8 +417,8 @@ func (gw *gateway) routeChatCandidate(ctx context.Context, cc *chatContext) bool
 	// enabled) carried on the analytics event.
 
 	// P5: Classify prompt complexity and route to appropriate model tier.
-	// Populated by the routing pipeline below; the RT-05 cache branch (after
-	// the gate) carries them on cache-hit events like every other path.
+	// Populated by the routing pipeline below; the cache branch (after the gate)
+	// carries them on cache-hit events like every other path.
 
 	if gw.classifier != nil && gw.tierRouter != nil && orgID != "" {
 		// Per-org routing_mode check (P5.5): load mode + threshold, decide behavior.
@@ -578,11 +578,11 @@ func (gw *gateway) applyChatRuleOverrides(ctx context.Context, cc *chatContext) 
 			// must be visible in logs.
 			l.Error("rule load failed, degrading without rule overrides", "org_id", orgID, "error", err)
 		} else if len(rules) > 0 {
-			// RT-01: rules are compiled into an immutable per-org snapshot.
-			// A concurrent request from another org (or a rule replacement)
-			// cannot mutate the snapshot this request evaluates against.
-			// CORE-TRACE-04: EvaluateMatch also returns the matched rule's
-			// identity, stamped onto the decision before serialization.
+			// Rules are compiled into an immutable per-org snapshot. A concurrent
+			// request from another org (or a rule replacement) cannot mutate the
+			// snapshot this request evaluates against. CORE-TRACE-04: EvaluateMatch also
+			// returns the matched rule's identity, stamped onto the decision before
+			// serialization.
 			target, match := gw.ruleSnapshot(orgID, rules).EvaluateMatch(evaluator.Context{
 				OrgID:          orgID,
 				ModelRequested: cc.requestedModel,
@@ -645,12 +645,12 @@ func (gw *gateway) applyChatRuleOverrides(ctx context.Context, cc *chatContext) 
 	return true
 }
 
-// enforceChatPolicy (stage 3) runs the post-routing policy chain:
-// residency enforcement (fail-closed, may remap the model) and the RT-02
-// final-candidate gate (whitelist/ZAI re-check of the candidate that will
-// actually be called — JSON and SSE share this point). Then the v18 R1
-// decision header is emitted before any response bytes. A false result means
-// the request was answered terminally inside the stage.
+// enforceChatPolicy (stage 3) runs the post-routing policy chain: residency
+// enforcement (fail-closed, may remap the model) and the final-candidate
+// gate (whitelist/ZAI re-check of the candidate that will actually be called
+// — JSON and SSE share this point). Then the v18 R1 decision header is
+// emitted before any response bytes. A false result means the request was
+// answered terminally inside the stage.
 func (gw *gateway) enforceChatPolicy(ctx context.Context, cc *chatContext) bool {
 	r, w, l := cc.r, cc.w, cc.l
 	orgID, model, info := cc.orgID, cc.model, cc.info
@@ -687,12 +687,12 @@ func (gw *gateway) enforceChatPolicy(ctx context.Context, cc *chatContext) bool 
 		}
 	}
 
-	// RT-02: final-candidate policy gate. Classifier/tier routing, org rule
-	// overrides, time-window downgrade, unknown-model fallback and residency
-	// remap may each have replaced the model after the pre-routing whitelist;
-	// the candidate that will actually be called is re-checked here. JSON and
-	// SSE share this point, and the ZAI/data-boundary contract stays applied
-	// (it moved inside the gate).
+	// Final-candidate policy gate. Classifier/tier routing, org rule overrides,
+	// time-window downgrade, unknown-model fallback and residency remap may each
+	// have replaced the model after the pre-routing whitelist; the candidate
+	// that will actually be called is re-checked here. JSON and SSE share this
+	// point, and the ZAI/data-boundary contract stays applied (it moved inside
+	// the gate).
 	if !gw.enforceFinalCandidateGate(w, r, candidateIdentity{OrgID: cc.orgID, TeamID: cc.teamID, APIKeyID: cc.apiKeyID}, cc.req.Model, cc.info) {
 		return false
 	}
@@ -806,11 +806,11 @@ func chatRetryPolicy(base retry.Policy) retry.Policy {
 }
 
 // executeChatJSON (stage 4a) runs the circuit-breaker-gated upstream
-// execution for non-streaming requests: per-model retry against one upstream,
-// then the fallback chain across failover_models. Every actual attempt
-// re-passes the RT-03 shared gate (a policy denial is chain-terminal and is
-// answered here with the gate envelope — the transport must not route around
-// a policy decision). A false result means the request was answered
+// execution for non-streaming requests: per-model retry against one
+// upstream, then the fallback chain across failover_models. Every actual
+// attempt re-passes the shared gate (a policy denial is chain-terminal and
+// is answered here with the gate envelope — the transport must not route
+// around a policy decision). A false result means the request was answered
 // terminally inside the stage.
 func (gw *gateway) executeChatJSON(ctx context.Context, cc *chatContext) (*chatExecution, bool) {
 	w, l := cc.w, cc.l
@@ -880,9 +880,8 @@ func (gw *gateway) executeChatJSON(ctx context.Context, cc *chatContext) (*chatE
 			RetryCount:           ex.totalRetries,
 			Labels:               labelsFrom(ctx),
 		}
-		// NEXT-18c: the reserve tuples ride the failure event (§5.3
-		// Finalize); no usage accrued — the worker bills nothing and the
-		// idle return sweeps the escrow.
+		// The reserve tuples ride the failure event (§5.3 Finalize); no usage
+		// accrued — the worker bills nothing and the idle return sweeps the escrow.
 		gw.finishRequestLogged(ctx, cc.l, requestFinish{
 			base:        errBase,
 			attestModel: finalInfo.ModelName,
@@ -891,9 +890,9 @@ func (gw *gateway) executeChatJSON(ctx context.Context, cc *chatContext) (*chatE
 		})
 
 		httpStatus, errType, errCode, errMsg := gw.mapProviderUpstream(finalInfo.Provider, lastCode, lastErr)
-		// RATELIMIT-FALLBACK P2: on a decision-bearing upstream rate limit,
-		// surface the provider's own Retry-After hint to the caller (whole
-		// seconds). Unknown hints omit the header — never fabricated.
+		// On a decision-bearing upstream rate limit, surface the provider's own
+		// Retry-After hint to the caller (whole seconds). Unknown hints omit the
+		// header — never fabricated.
 		if secs := clientRetryAfterSeconds(lastCode, lastErr); secs > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
@@ -916,9 +915,9 @@ func (gw *gateway) tryChatModel(ctx context.Context, cc *chatContext, mi resolve
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	// RT-03: every actual provider attempt re-passes the shared gate. A
-	// policy denial/unavailable is chain-terminal (router.PolicyError) —
-	// the transport fallback must not route around a policy decision.
+	// Every actual provider attempt re-passes the shared gate. A policy
+	// denial/unavailable is chain-terminal (router.PolicyError) — the transport
+	// fallback must not route around a policy decision.
 	mi, pol := gw.gateAttemptCandidate(ctx, candidateIdentity{OrgID: cc.orgID, TeamID: cc.teamID, APIKeyID: cc.apiKeyID}, cc.req.Model, mi)
 	if pol != nil {
 		return pol.Status, pol
@@ -933,12 +932,11 @@ func (gw *gateway) tryChatModel(ctx context.Context, cc *chatContext, mi resolve
 		openRejections.Add(1)
 		return http.StatusServiceUnavailable, berr
 	}
-	// W-BYOK-CORE: request path resolves the credential in priority
-	// order — org credential (BYOK) → this candidate's per-model
-	// upstream_api_key → global default (see resolveUpstreamKey). An
-	// infrastructure failure while the org plausibly holds a credential
-	// for this endpoint is fail-closed (never route the GLOBAL key to an
-	// org-registered endpoint).
+	// Request path resolves the credential in priority order — org credential
+	// (BYOK) → this candidate's per-model upstream_api_key → global default (see
+	// resolveUpstreamKey). An infrastructure failure while the org plausibly
+	// holds a credential for this endpoint is fail-closed (never route the
+	// GLOBAL key to an org-registered endpoint).
 	key, use, kerr := gw.resolveUpstreamKey(ctx, cc.orgID, mi)
 	if kerr != nil {
 		return 0, kerr
@@ -1012,21 +1010,17 @@ func chatRetryError(ferr error) retry.Result {
 	case result.StatusCode > 0 || retry.DefinitelyNotSent(ferr):
 		result.Safety = retry.OutcomeNotExecuted
 	case provider.IsUnsupportedFeature(ferr):
-		// N07-P05-T02: a deterministic pre-flight capability
-		// rejection (image part / unmapped content-part type).
-		// Proof of non-execution, but never same-candidate
-		// retryable (the answer cannot change) — keep the typed
-		// error unwrapped so the terminal handler answers an
-		// explicit 400 unsupported_feature instead of the opaque
-		// upstream_outcome_unknown 502.
+		// A deterministic pre-flight capability rejection (image part / unmapped
+		// content-part type). Proof of non-execution, but never same-candidate
+		// retryable (the answer cannot change) — keep the typed error unwrapped so
+		// the terminal handler answers an explicit 400 unsupported_feature instead
+		// of the opaque upstream_outcome_unknown 502.
 	case retry.IsRequestNotSent(ferr):
-		// Translate-layer refusal (N07-P01-T05): typed proof the
-		// request never left this process. Safety intentionally
-		// stays Unknown — MayRepeat forbids repeating Unknown
-		// attempts (a deterministic refusal must not be retried),
-		// while the router classifier still sees NotExecuted via
-		// retry.Classify and advances the fallback chain. The
-		// error stays unwrapped so the terminal render can
+		// Translate-layer refusal: typed proof the request never left this process.
+		// Safety intentionally stays Unknown — MayRepeat forbids repeating Unknown
+		// attempts (a deterministic refusal must not be retried), while the router
+		// classifier still sees NotExecuted via retry.Classify and advances the
+		// fallback chain. The error stays unwrapped so the terminal render can
 		// errors.As the typed proof and surface the exact reason.
 	default:
 		result.Err = unknownOutcomeError(ferr)
@@ -1060,10 +1054,9 @@ func (gw *gateway) finishChatHop(url string, res retry.Result, use orgCredential
 		ex.usedOrgKey, ex.orgCredRef = use.used, use.ref()
 		return res.StatusCode, nil
 	}
-	// endpoint the chain touches (per-endpoint scope; no-op in global).
-	// A translate-layer refusal (N07-P01-T05) never contacted the
-	// endpoint — counting it as an endpoint failure would trip the
-	// breaker on a client-side request problem.
+	// endpoint the chain touches (per-endpoint scope; no-op in global). A
+	// translate-layer refusal never contacted the endpoint — counting it as an
+	// endpoint failure would trip the breaker on a client-side request problem.
 	if !retry.IsRequestNotSent(res.Err) {
 		gw.recordEndpointFailure(url)
 	}
@@ -1094,12 +1087,11 @@ func (gw *gateway) rejectChatAttempt(ctx context.Context, cc *chatContext, lastE
 			unsupportedFeatureErr.Error(), apierrors.CodeUnsupportedFeature)
 		return true
 	}
-	// N07-P01-T05: a translate-layer refusal is a client-side request
-	// problem — the request never reached any endpoint, so the exact
-	// reason (which modeled field was lost, and why) renders as 400
-	// invalid_request_error, never disguised as a generic upstream
-	// failure (I51: no silent drop, and no misleading status). Typed
-	// unsupported-feature refusals are matched by the dedicated branch
+	// A translate-layer refusal is a client-side request problem — the request
+	// never reached any endpoint, so the exact reason (which modeled field was
+	// lost, and why) renders as 400 invalid_request_error, never disguised as a
+	// generic upstream failure (I51: no silent drop, and no misleading status).
+	// Typed unsupported-feature refusals are matched by the dedicated branch
 	// above.
 	var notSentErr *retry.RequestNotSentError
 	if errors.As(lastErr, &notSentErr) {
@@ -1107,10 +1099,10 @@ func (gw *gateway) rejectChatAttempt(ctx context.Context, cc *chatContext, lastE
 		apierrors.Write(w, http.StatusBadRequest, apierrors.ErrorCodeInvalidRequest, notSentErr.Error())
 		return true
 	}
-	// RT-03: a terminal policy outcome from a fallback hop ends the
-	// request with the gate envelope. The denied candidate was never
-	// called, so this is not an upstream failure: no provider error
-	// mapping and no circuit-breaker penalty.
+	// A terminal policy outcome from a fallback hop ends the request with the
+	// gate envelope. The denied candidate was never called, so this is not an
+	// upstream failure: no provider error mapping and no circuit-breaker
+	// penalty.
 	var policyErr *router.PolicyError
 	var unknownErr *unknownOutcomeErrorType
 	if errors.As(lastErr, &unknownErr) {
@@ -1123,8 +1115,8 @@ func (gw *gateway) rejectChatAttempt(ctx context.Context, cc *chatContext, lastE
 		return true
 	}
 	if errors.As(lastErr, &policyErr) {
-		// NEXT-18c: no analytics event is published on this path — settle
-		// the local escrow (zero spend, in-flight bound released).
+		// No analytics event is published on this path — settle the local escrow
+		// (zero spend, in-flight bound released).
 		reservationGateFrom(ctx).finalizeNoEvent(budget.TerminationPolicyDenied)
 		writeGateDenial(w, gateResultFromPolicy(policyErr))
 		return true
@@ -1199,15 +1191,14 @@ func (gw *gateway) serveChatCache(ctx context.Context, cc *chatContext) bool {
 // terminal deny never reaches this point, so corruption cannot bypass
 // enforcement and a denial does not trigger an upstream refetch.
 func validateChatCacheReplay(l *slog.Logger, orgID string, hit *cache.CacheHit, stream bool) (sseBody []byte, ok bool) {
-	// N03-P02-T08: the entry survived governance and is about to be served —
-	// it must decode as a completion document. A torn cache value (sealed
-	// envelope and provenance intact, completion document truncated or
-	// corrupted inside) never serves broken bytes.
-	// FIX-10 (N03-P02-T10): the probe uses the shared usable-completion
-	// contract, so a document that decodes but carries no choices
-	// (`{}`, `{"choices":[]}`) degrades to a miss on the nonstream path
-	// exactly like the streaming replay always did — never served with
-	// X-Cache attribution.
+	// The entry survived governance and is about to be served — it must decode
+	// as a completion document. A torn cache value (sealed envelope and
+	// provenance intact, completion document truncated or corrupted inside)
+	// never serves broken bytes. FIX-10: the probe uses the shared
+	// usable-completion contract, so a document that decodes but carries no
+	// choices (`{}`, `{"choices":[]}`) degrades to a miss on the nonstream path
+	// exactly like the streaming replay always did — never served with X-Cache
+	// attribution.
 	if _, probeErr := cachedCompletionUsable(hit.Data); probeErr != nil {
 		l.Warn("cache hit is not a usable completion document — serving from upstream",
 			"error", probeErr, "org_id", orgID)
@@ -1230,11 +1221,8 @@ func validateChatCacheReplay(l *slog.Logger, orgID string, hit *cache.CacheHit, 
 	return sseBody, true
 }
 
-// chatCacheEligible is the cache lookup gate: no cache service, no org
-// tenant, an org that disabled caching, or — W-STCACHE — a streaming request
-// while cache_stream_enabled is off (streaming must never be answered from
-// possibly stale, pre-fix stream-cache entries; non-stream lookups are
-// unaffected).
+// chatCacheEligible requires an enabled tenant cache. Streaming lookups also
+// require cache_stream_enabled.
 func (gw *gateway) chatCacheEligible(cc *chatContext) bool {
 	return gw.cache != nil && cc.orgID != "" && !cc.cacheDisabled &&
 		(!cc.req.Stream || gw.cfg.CacheStreamEnabled)
@@ -1265,10 +1253,9 @@ func (gw *gateway) governChatCacheHit(ctx context.Context, cc *chatContext, hit 
 	if cc.req.Stream {
 		// Stream-attached policies (stream_prefix/stream_final) never run at
 		// post_upstream — re-govern the replay with them before any frame is
-		// converted, or a deny tightened after the entry was cached would
-		// serve forbidden content (N03-P02-T02). A replay has issued no
-		// bytes, so a stream_final deny stays terminal here (live streams
-		// can only flag after issuance).
+		// converted, or a deny tightened after the entry was cached would serve
+		// forbidden content. A replay has issued no bytes, so a stream_final deny
+		// stays terminal here (live streams can only flag after issuance).
 		streamServed, streamEvents, streamDenied := gw.policyReplayStreamCheck(cc.r, "chat", cc.model, cc.info.Provider, hit.Data)
 		if streamEvents != "" {
 			cc.policyEvent = appendPolicyEvents(cc.policyEvent, streamEvents)
@@ -1340,8 +1327,8 @@ func (gw *gateway) finishChatCacheHit(ctx context.Context, cc *chatContext, hit 
 			RequestID: cc.reqID,
 			SessionID: cc.sessionID,
 			Payload:   string(cc.body),
-			// FIX-20: the served document IS the processed response on a
-			// cache hit (stream replay and JSON alike) — envelope from it.
+			// The served document IS the processed response on a cache hit (stream
+			// replay and JSON alike) — envelope from it.
 			ProcessedResponse:     envelopeFromCompletionDoc(hit.Data, modelUsed).marshal(),
 			OrgID:                 orgID,
 			TeamID:                cc.teamID,
@@ -1440,8 +1427,8 @@ func (gw *gateway) finalizeChatJSON(ctx context.Context, cc *chatContext, ex *ch
 	usage := chatUsageAdapter(finalInfo, l).ParseUsage(resp)
 	ext := provider.ComputeCost(usage, finalInfo.Provider, finalModelName)
 
-	// OP-8: post-upstream policy hook — a deny answers 400 and finishes the
-	// request with the spend accounted (see applyChatPostUpstreamPolicy).
+	// Post-upstream policy hook — a deny answers 400 and finishes the request
+	// with the spend accounted (see applyChatPostUpstreamPolicy).
 	resp, handled := gw.applyChatPostUpstreamPolicy(ctx, cc, ex, usage, ext, resp)
 	if handled {
 		return
@@ -1463,11 +1450,11 @@ func (gw *gateway) finalizeChatJSON(ctx context.Context, cc *chatContext, ex *ch
 	// Compute resale cost with markup for reseller billing.
 	resaleCostUSD := gw.resaleCostUSD(ctx, orgID, finalInfo.Provider, finalModelName, usage)
 
-	// TOOL-02: strip tool_calls the org policy denies BEFORE the client (or
-	// the cache) sees them. No deny policies → one cached bool, zero parsing.
-	// FIX-20: the gate runs above the event build so the processed-response
-	// envelope captures the POST-gate body — the envelope must describe what
-	// the client receives, and denied tool calls never reach it.
+	// Strip tool_calls the org policy denies BEFORE the client (or the cache)
+	// sees them. No deny policies → one cached bool, zero parsing. FIX-20: the
+	// gate runs above the event build so the processed-response envelope
+	// captures the POST-gate body — the envelope must describe what the client
+	// receives, and denied tool calls never reach it.
 	resp = gw.gateChatToolCalls(ctx, r, l, orgID, resp)
 
 	// P5.9: Evalgate sampling hook (see buildEvalgateHook). Built after the
@@ -1490,9 +1477,9 @@ func (gw *gateway) finalizeChatJSON(ctx context.Context, cc *chatContext, ex *ch
 		Payload:          string(cc.body),
 		UpstreamPayload:  boundedSample(ex.sent, upstreamCaptureLimit),
 		UpstreamResponse: boundedSample(ex.body, upstreamCaptureLimit),
-		// FIX-20: the processed client-facing response — parsed from the
-		// post-gate body; "" when it does not parse as a completion document
-		// (honest absence, never a fabricated answer).
+		// The processed client-facing response — parsed from the post-gate body; ""
+		// when it does not parse as a completion document (honest absence, never a
+		// fabricated answer).
 		ProcessedResponse:     envelopeFromCompletionDoc(resp, finalModelName).marshal(),
 		OrgID:                 orgID,
 		TeamID:                cc.teamID,
@@ -1582,13 +1569,13 @@ func chatUsageAdapter(finalInfo resolver.ModelInfo, l *slog.Logger) provider.Pro
 	return adapter
 }
 
-// applyChatPostUpstreamPolicy runs the OP-8 post-upstream hook. Usage was
-// parsed from the ORIGINAL upstream body (the tokens were consumed
-// regardless of the verdict); a mask replaces the body every downstream
-// consumer sees (client, cache, tool gate); a deny answers 400 instead of the
-// upstream body while the accounting still records the spend that left the
-// org (finishPolicyDeniedJSON carries that terminal path). Returns the
-// governed body and whether the request was answered terminally.
+// applyChatPostUpstreamPolicy runs the post-upstream hook. Usage was parsed
+// from the ORIGINAL upstream body (the tokens were consumed regardless of
+// the verdict); a mask replaces the body every downstream consumer sees
+// (client, cache, tool gate); a deny answers 400 instead of the upstream
+// body while the accounting still records the spend that left the org
+// (finishPolicyDeniedJSON carries that terminal path). Returns the governed
+// body and whether the request was answered terminally.
 func (gw *gateway) applyChatPostUpstreamPolicy(ctx context.Context, cc *chatContext, ex *chatExecution, usage provider.Usage, ext provider.ExtendedUsage, resp []byte) ([]byte, bool) {
 	if gw.policyRuntime == nil {
 		return resp, false
@@ -1663,9 +1650,9 @@ func (gw *gateway) maybeEvalgateSample(ctx context.Context, cc *chatContext, fin
 	// Check if this request matches sampling criteria: Medium class, low confidence
 	isMediumLowConf := classLabel == "medium" && conf < 0.7
 	if isMediumLowConf && evalgateSample(gw.cfg.EvalgateSampleRate) {
-		// TP-04: a judge pair needs the cheap answer as full comparable
-		// text. Tool-only, empty or unparseable bodies must not produce a
-		// fabricated verdict — skip judging and record why.
+		// A judge pair needs the cheap answer as full comparable text. Tool-only,
+		// empty or unparseable bodies must not produce a fabricated verdict — skip
+		// judging and record why.
 		cheapAnswer, ok := comparableResponseText(resp)
 		if !ok {
 			l.Debug("evalgate: cheap response unavailable (tool-only, empty or unparseable), judge skipped",
@@ -1694,8 +1681,8 @@ func (gw *gateway) maybeEvalgateSample(ctx context.Context, cc *chatContext, fin
 		// Mark as sampled synchronously to avoid data race with publishEvent.
 		ev.EvalgateSampled = true
 
-		// RT-03: the optional premium comparison runs under the same
-		// trusted identity as the main chain (captured once here).
+		// The optional premium comparison runs under the same trusted identity as
+		// the main chain (captured once here).
 		gateID := candidateIdentity{OrgID: cc.orgID, TeamID: cc.teamID, APIKeyID: cc.apiKeyID}
 
 		// Run judge evaluation asynchronously (non-blocking).
@@ -1711,10 +1698,10 @@ func (gw *gateway) evalgateJudge(ctx context.Context, cc *chatContext, gateID ca
 	judgeCtx, jcancel := context.WithTimeout(ctx, 15*time.Second)
 	defer jcancel()
 
-	// RT-03: the optional premium comparison is a real provider attempt —
-	// gate it like every other candidate. A denied/unavailable premium
-	// target makes no call and no verdict (nothing is fabricated from a
-	// missing response — the TP-03/04 contract is preserved).
+	// The optional premium comparison is a real provider attempt — gate it like
+	// every other candidate. A denied/unavailable premium target makes no call
+	// and no verdict (nothing is fabricated from a missing response — the
+	// contract is preserved).
 	premiumInfo, perr2 := gw.resolveModelInfo(judgeCtx, premiumModelName)
 	if perr2 != nil {
 		l.Debug("evalgate: premium model resolution failed", "error", perr2)
@@ -1748,13 +1735,8 @@ func (gw *gateway) evalgateJudge(ctx context.Context, cc *chatContext, gateID ca
 		return
 	}
 
-	// Store verdict (including ShouldUpgrade flag for calibration).
-	// N02-P06 T06: the judge prompt is the PRE-MASK original — its
-	// persistence is retention-gated like every other original capture
-	// (fail-closed OFF stores the verdict metadata without the prompt
-	// text). The gate routes through the retention-policy seam (gw's one
-	// in-process boundary decision: strict profile first, then the
-	// installed policy / boolean default — FIX-07/OBS-02).
+	// The judge sees the original prompt before masking. When retention is off,
+	// store the verdict without the prompt.
 	storedPrompt := prompt
 	if !gw.originalRetentionEnabled(judgeCtx, orgID) {
 		storedPrompt = ""
@@ -2100,8 +2082,7 @@ func whitelistModel(info resolver.ModelInfo, requested string) string {
 // comparableResponseText reports whether a non-stream completion body
 // carries a full comparable text answer for the evalgate judge. Tool-only
 // responses (content null/empty with tool_calls), empty or unparseable
-// bodies must not be judged: they would fabricate a calibration pair
-// (TP-04).
+// bodies must not be judged: they would fabricate a calibration pair.
 func comparableResponseText(body []byte) (string, bool) {
 	var doc struct {
 		Choices []struct {

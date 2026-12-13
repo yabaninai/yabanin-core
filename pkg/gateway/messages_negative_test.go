@@ -1,12 +1,5 @@
 package cli
 
-// Negative-scenario pins for the packet's half tool JSON / cancel facets on
-// /v1/messages: a client cancel that lands inside a streaming tool_use JSON
-// fragment, and an upstream in-band error event arriving after a half-written
-// tool_use block. Each pin counts every analytics event the endpoint
-// publishes — exactly one billed finish, partial usage, no second billing —
-// and checks the client never sees fabricated terminal frames.
-
 import (
 	"context"
 	"net/http"

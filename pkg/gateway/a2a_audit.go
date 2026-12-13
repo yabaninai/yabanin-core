@@ -1,9 +1,7 @@
 package cli
 
-// a2aAuditLogger adapts a2aagg.AuditEvent to the loggerd request-event
-// stream — the exact mapping of mcpAuditLogger: ok → request.completed,
-// anything else → request.failed, with the a2a: label pair in model_used
-// so the analytics surfaces distinguish A2A sends from model traffic.
+// The a2a: model label distinguishes agent sends from model traffic in
+// loggerd.
 
 import (
 	"context"

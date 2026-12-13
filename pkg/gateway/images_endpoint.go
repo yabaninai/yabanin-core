@@ -192,15 +192,9 @@ func (gw *gateway) finishImagesGeneration(rctx context.Context, w http.ResponseW
 		},
 		info: admitted.Info,
 		resp: resp,
-		// NEXT-18c: settle the reservation and stamp tuples + termination
-		// (§5.3 Finalize). No resale on this pipeline; the wallet actual
-		// falls back to the base quote — the consumer's own rule.
-		// N3 + owner review 0574aa1: the provider fully served and was paid
-		// for its 200 (an interrupted read returned above with no fabricated
-		// usage). Whether the client transport is still alive only picks the
-		// termination outcome (completionTermination → client_cancel) and
-		// whether success bytes are written below — the KNOWN usage settles
-		// durably either way (terminal facts ride the WithoutCancel funnel).
+		// The wallet uses the base quote because this path has no resale. Settle
+		// known provider usage even if the client disconnects before the response is
+		// written.
 		termination: completionTermination(rctx),
 		eventNote:   true,
 	}, nil)

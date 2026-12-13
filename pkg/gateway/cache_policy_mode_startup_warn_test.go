@@ -1,17 +1,7 @@
 package cli
 
-// w23-06 (w22-06 review MEDIUM): the production default ResolvePolicyMode("")
-// → PolicyModeOff means a deployment that sets cache_enabled but leaves
-// YABANIN_POLICY_MODE unset boots a cache whose regime resolver fail-safes to
-// "" for every org (the accepted N03-P02-T04 semantics) — no lookups, no
-// writes, every op silently ticked into CacheEnforcementOffSkippedTotal. The
-// remediation is observability only: a one-shot startup WARN from
-// wireCacheService — the single boot locus where the cache is fully wired and
-// the effective policy mode is known. These pins freeze the warn contract:
-// exactly one warn when the cache is enabled and the effective mode is off or
-// unset, none when the mode is shadow/enforce or the cache is disabled. The
-// fail-safe gating itself must never change (a semantic revert here fails
-// N03-P02-T04 acceptance, not just this pin).
+// With the cache enabled and policy mode off, every org lacks a verifiable
+// regime. Warn at startup because requests will silently bypass the cache.
 
 import (
 	"context"

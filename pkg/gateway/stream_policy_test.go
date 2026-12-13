@@ -1,12 +1,5 @@
 package cli
 
-// OP-4/OP-8 streaming-policy seam regressions (OUTPLAY-PLAN-2026-10-06
-// §2.2 п.5): the PrefixGate hold-back releases or aborts BEFORE any buffered
-// byte reaches the client, the chunk carry-map mutates the rest of the
-// stream before the RT-05 cache record, a post-issuance stream_final deny
-// degrades to a flag event, the kill-switch keeps the relay bit-for-bit, and
-// the pseudonym carry label never leaves the pipeline payload.
-
 import (
 	"context"
 	"encoding/json"
@@ -28,8 +21,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
-
-// --- harness -----------------------------------------------------------------
 
 // syncRecorder serializes recorder access: the prefix deadline timer
 // goroutine writes concurrently with the drain goroutine.
@@ -235,8 +226,6 @@ steps:
 
 const streamRequestBody = `{"model":"m1","stream":true,"messages":[{"role":"user","content":"stream-policy-probe"}]}`
 
-// --- prefix deny ---------------------------------------------------------------
-
 // TestStreamPolicy_PrefixDeny_AbortsBeforeFirstByte: a stream_prefix deny
 // terminates the stream with the canonical AbortFrame before any buffered
 // byte reaches the client, cancels the upstream, and emits request.failed
@@ -296,8 +285,6 @@ func TestStreamPolicy_PrefixDeny_AbortsBeforeFirstByte(t *testing.T) {
 	}
 }
 
-// --- prefix mutator + cache consistency -----------------------------------------
-
 // TestStreamPolicy_PrefixMutator_ClientAndCacheMutated: the kinds-less default
 // mutates the prefix released to the client and RT-05 cache, the carry-map
 // rewrites later chunks, and the pseudonym carrier label stays internal.
@@ -323,7 +310,7 @@ func TestStreamPolicy_PrefixMutator_ClientAndCacheMutated(t *testing.T) {
 	assert.NotContains(t, body, "ypp.pseudonyms.v1", "the carry label must not reach the client")
 	assert.Contains(t, body, "data: [DONE]\n\n", "the stream completes normally")
 
-	// RT-05: the cache entry holds the MUTATED text, not the upstream raw.
+	// The cache entry holds the MUTATED text, not the upstream raw.
 	require.Eventually(t, func() bool { return c.writeCount() == 1 }, 2*time.Second, 10*time.Millisecond)
 	hit, err := c.LookupWithResult(context.Background(),
 		rt05WarmRI(gw, testOrg, "m1"), []byte(streamRequestBody)) // H1: pinned lookup identity
@@ -354,8 +341,6 @@ func TestStreamPolicy_PrefixMutator_ClientAndCacheMutated(t *testing.T) {
 		}
 	}
 }
-
-// --- final flag ------------------------------------------------------------------
 
 // TestStreamPolicy_FinalDeny_DegradesToFlagEvent: a stream_final deny after
 // issuance cannot recall delivered bytes — the client keeps the full content
@@ -395,17 +380,15 @@ func TestStreamPolicy_FinalDeny_DegradesToFlagEvent(t *testing.T) {
 		assert.Equal(t, "flag", decisions[0].Verdict, "the payload records the effective post-issuance verdict")
 		require.NotEmpty(t, decisions[0].Findings)
 		assert.Equal(t, "deny", decisions[0].Findings[0].Action, "the true deny stays visible in the finding")
-		// CORE-TRACE-05: the degrade is explicit, not to be inferred from
-		// finding actions — applied says what happened (flag: recorded and
-		// delivered), effective keeps what the policy wanted (deny).
+		// The degrade is explicit, not to be inferred from finding actions — applied
+		// says what happened (flag: recorded and delivered), effective keeps what
+		// the policy wanted (deny).
 		assert.Equal(t, "deny", decisions[0].EffectiveAction, "effective_action keeps the policy's demand")
 		assert.Equal(t, "flag", decisions[0].AppliedAction, "applied_action records the post-issuance degrade")
 		assert.Equal(t, "stream_final", decisions[0].Hook, "the record names its hook")
 	}
 	assert.True(t, completed)
 }
-
-// --- kill-switch + TTFB ----------------------------------------------------------
 
 // TestStreamPolicy_KillSwitchOff_BitForBit: with the runtime off the relay is
 // byte-identical to the upstream stream — no writer, no hold, no frames.

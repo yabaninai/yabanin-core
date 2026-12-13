@@ -9,9 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Critical-go wave 3 facts: the SSE prefix-gate rewrite helpers — fused
-// [DONE] splitting, chunk identity memory, delta-content ingest, the policy
-// prefix parameter resolution and the diff-based replacement carry map.
 func TestStreamPolicyRewrite(t *testing.T) {
 	for i := range uint8(7) {
 		if i < 4 {

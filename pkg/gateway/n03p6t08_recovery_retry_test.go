@@ -1,43 +1,7 @@
 package cli
 
-// N03-P06-T08 — interruptions / retry / resume recovery corpus for the
-// provider prompt-cache & usage packet (entry path pkg/gateway). T06 pinned
-// single-call billing; T07 pinned contract-boundary billing; this file pins
-// what happens when a request does NOT reach the provider cleanly exactly
-// once:
-//
-//   - JSON retry (executeChatJSON): a retryable upstream failure (503, no
-//     usage) is retried against the same model; ONLY the winning attempt's
-//     usage reaches the event and the bill — retried-away response bodies are
-//     never parsed, never summed (both the OpenAI read discount and the
-//     Anthropic write premium bill exactly once). RetryCount/AttemptCount
-//     carry the attempt accounting.
-//   - Ambiguous outcome (200 committed upstream, body lost mid-read): the
-//     gateway refuses BOTH to auto-retry and to bill — the caller gets
-//     502 upstream_outcome_unknown, no analytics event exists, and the
-//     upstream saw exactly one call. (An ambiguous attempt may have consumed
-//     provider cache-writes; billing it blind on a guess is exactly-once by
-//     refusal.)
-//   - SSE retry at the connection phase (serveStream): a 503 before any SSE
-//     byte is retried transparently; the usage chunk of the winning
-//     connection bills once.
-//   - Drain interruption + explicit client resume: the broken stream's
-//     partial provider usage bills on its own request.failed event (no loss);
-//     the resumed request bills only its own usage under its own
-//     X-Request-ID identity (no duplication, no token summation across
-//     requests).
-//   - Fallback chain: the winning hop's provider contract and price table
-//     govern the bill — the failed primary contributes zero usage; the
-//     chain transition is fallback accounting (AttemptCount counts hops),
-//     not an intra-model retry (RetryCount).
-//   - Exhausted retries: exactly one request.failed event, usage_source
-//     "none", a true zero bill — no usage is invented for attempts that
-//     never produced a body.
-//
-// Billing oracles are the T06 hand formulas (rates from pkg/pricing
-// bundled.json); every cost pin is exact at 1e-15. The D1 negative-fields
-// defect pin (T07) is deliberately NOT touched — every scenario here uses
-// non-negative provider fields.
+// A failed attempt without usage must not contribute to the successful
+// retry's bill.
 
 import (
 	"encoding/json"
@@ -58,8 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// --- scripted upstream --------------------------------------------------------
 
 // n03p6t08Step is one scripted upstream response. Two broken-write modes:
 //
@@ -161,8 +123,6 @@ func n03p6t08SSEUsageChunk(prompt, completion, cached int) string {
 		",\"completion_tokens\":" + strconv.Itoa(completion) + ",\"total_tokens\":" + strconv.Itoa(prompt+completion) +
 		",\"prompt_tokens_details\":{\"cached_tokens\":" + strconv.Itoa(cached) + "}}}\n\n"
 }
-
-// --- clause 1: JSON retry bills only the winning attempt -----------------------
 
 // TestN03P6T08_JSONRetry_WinningAttemptUsageBillsExactlyOnce: a 503 (the
 // contract-accurate retryable failure — no usage block) is retried against
@@ -277,8 +237,6 @@ func n03p6t08ChatBody(model string) string {
 	return `{"model":"` + model + `","messages":[{"role":"user","content":"summarize"}]}`
 }
 
-// --- clause 2: ambiguous outcome — never retried, never billed ------------------
-
 // TestN03P6T08_UnknownOutcome_NeverRetriedNeverBilled: the upstream committed
 // a 200 but the body is lost mid-read. The outcome is ambiguous (the provider
 // may already have written cache entries / counted usage): the gateway
@@ -306,8 +264,6 @@ func TestN03P6T08_UnknownOutcome_NeverRetriedNeverBilled(t *testing.T) {
 	require.Empty(t, cap.all(),
 		"no analytics event and no bill may exist for an attempt whose outcome the gateway cannot vouch for")
 }
-
-// --- clause 3: SSE connection-phase retry --------------------------------------
 
 // TestN03P6T08_StreamRetry_ConnectionPhase_BillsWinningUsageOnce: a 503
 // before any SSE byte is a proven not-executed outcome — serveStream retries
@@ -348,8 +304,6 @@ func TestN03P6T08_StreamRetry_ConnectionPhase_BillsWinningUsageOnce(t *testing.T
 	disc := n03p6t06OpenAIDiscount(300)          // 0.000375
 	n03p6t06AssertBilled(t, "stream-retry", ev, billed, full, disc)
 }
-
-// --- clause 4: drain interruption + explicit resume -----------------------------
 
 // TestN03P6T08_DrainInterruption_PartialBillThenResume_NoLossNoDuplication:
 // the stream breaks after the provider's usage chunk was relayed — the
@@ -420,8 +374,6 @@ func TestN03P6T08_DrainInterruption_PartialBillThenResume_NoLossNoDuplication(t 
 	assert.InDelta(t, interruptedBill+resumedBill,
 		failed.EstimatedCostUSD+completed.EstimatedCostUSD, 1e-15)
 }
-
-// --- clause 5: fallback chain — the winning hop governs -------------------------
 
 // TestN03P6T08_FallbackChain_WinningHopGovernsCacheBilling: the primary hop
 // fails retryably (503, no usage) and the fallback chain (production wiring:
@@ -495,8 +447,6 @@ func TestN03P6T08_FallbackChain_WinningHopGovernsCacheBilling(t *testing.T) {
 		"sanity: the primary-provider mispricing differs from the pinned winner-priced bill")
 }
 
-// --- clause 6: retries exhausted — one failed event, zero invented usage -------
-
 // TestN03P6T08_RetriesExhausted_OneFailedEvent_NoUsageInvented: every attempt
 // fails retryably with no usage block; exactly ONE request.failed event is
 // published with usage_source "none" and a true zero bill, the attempt
@@ -534,13 +484,11 @@ func TestN03P6T08_RetriesExhausted_OneFailedEvent_NoUsageInvented(t *testing.T) 
 		"attempts that never produced a body must never invent usage or a bill")
 }
 
-// --- guard: the corpus must not silently drift into the D1 defect ---------------
-
 // n03p6t08AssertUsageNonNegative parses the JSON payload (a full completion
 // body or one SSE data frame), finds every "usage" object and asserts each
 // numeric leaf is >= 0 — the T07 D1 defect pin (negative provider cache
-// fields billed verbatim) is owned by the W-PROV lease and must never leak
-// into this recovery corpus.
+// fields billed verbatim) is owned by the lease and must never leak into
+// this recovery corpus.
 func n03p6t08AssertUsageNonNegative(t *testing.T, label, payload string) {
 	t.Helper()
 	var doc map[string]any
@@ -563,12 +511,6 @@ func n03p6t08AssertUsageNonNegative(t *testing.T, label, payload string) {
 	walk("usage", usage)
 }
 
-// TestN03P6T08_CorpusIsolation_NoNegativeFields: documents that every
-// recovery scenario above deliberately uses non-negative provider usage
-// fields so the D1 defect pin (negative provider cache fields billed
-// verbatim, owned by the W-PROV pkg/provider lease) stays byte-stable across
-// this delivery. If a future editor introduces a negative-field fixture
-// here, the card's D1 non-fix contract is violated — move it to W-PROV.
 func TestN03P6T08_CorpusIsolation_NoNegativeFields(t *testing.T) {
 	n03p6t08AssertUsageNonNegative(t, "openai-hit-json", n03p6t06OpenAIHitJSON)
 	n03p6t08AssertUsageNonNegative(t, "anthropic-hit-json", n03p6t06AnthropicHitJSON)

@@ -1,13 +1,5 @@
 package cli
 
-// SSE tool-gate hold/release regressions, written against the original
-// defects: (1) the release-time drop decision must honor the per-call-index
-// name verdicts — a name-denied call sharing its first frame with an allowed
-// call opened the hold but was never dropped at release; (2) a frame that
-// carries both a denied call and finish_reason "tool_calls" deleted the call
-// and stranded the consumer's tool loop. Deterministic scripted streams over
-// a real toolpolicy engine with an in-memory loader — no live dependencies.
-
 import (
 	"context"
 	"encoding/json"

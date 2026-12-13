@@ -1,9 +1,5 @@
 package cli
 
-// NEXT-18c unit tests for the gateway reservation embedding: the D4 input
-// profile, the §9 denial mapping, the finalize actuals (mirroring the
-// consumer's charge resolution) and the off/nil safety of the gate.
-
 import (
 	"context"
 	"errors"

@@ -1,10 +1,5 @@
 package cli
 
-// MC-2 tests for the gateway credential source: header building, the
-// resolution order + probe cache polarity, the oauth force-refresh round
-// against a mock token endpoint, the sticky needs_reauth marking, the
-// server-level no-refresh posture, and the Redis version store.
-
 import (
 	"bytes"
 	"context"

@@ -8,8 +8,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/pricing"
 )
 
-// T02 unit pricing (N06-P07): non-token metering for audio and image
-// workloads. Reservation bounds and settlement costs resolve rates from an
+// T02 unit pricing: non-token metering for audio and image workloads.
+// Reservation bounds and settlement costs resolve rates from an
 // operator-supplied unit pricer. No unit price dataset is bundled. A missing
 // non-token rate stays unpriced and keeps the fail-closed behavior; no rate
 // is invented from token prices.

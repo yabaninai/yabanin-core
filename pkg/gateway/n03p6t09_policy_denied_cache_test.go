@@ -1,38 +1,7 @@
 package cli
 
-// N03-P06-T09 — independent review of the N03-P06 packet (T05–T08 pins and
-// evidence) plus the fix the review surfaced. Card contract: "actionable
-// findings исправляются до принятия".
-//
-// D-T09-1 (new defect found by this review, FIXED in this delivery): the two
-// CHAT policy-denial finishers billed the cache-discounted spend but DROPPED
-// the cache token columns from the analytics event:
-//
-//   - pkg/gateway/chat.go finishPolicyDeniedJSON: EstimatedCostUSD comes from
-//     ComputeCost(usage, …) with CacheReadTokens billed at the cached rate,
-//     yet CacheReadTokens/CacheCreationTokens were not copied into the
-//     eventBase (contrast the completed path in finalizeChatJSON).
-//   - pkg/gateway/stream.go finishStreamPolicyDenied: ext := ComputeCost(usage,
-//     …) billed at the cached rate, cache columns omitted likewise (contrast
-//     finishDrainFailure and finishSuccess).
-//
-//   That violated the packet's own invariant documented at
-// pkg/gateway/completions_endpoint.go:295–299 (N03-P06-T05): a discounted
-// EstimatedCostUSD with zero CacheReadTokens makes the analytics ledger
-// irreproducible from its own fields — the cost cannot be recomputed from the
-// event's token columns, and Σ(cache_read_tokens) undercounts. The
-// completions/native-messages/native-responses denial paths share the ONE
-// builder with the columns; only the chat JSON and chat stream denials
-// diverged. Both finishers now copy usage.CacheReadTokens/CacheCreationTokens
-// into the event; the tests below pin the corrected contract — the bill AND
-// its explaining columns ride every policy_denied event.
-//
-// Claim verification: the T07 record (§2, волна-24 errata п.6) quotes the
-// OpenAI overflow magnitude ≈1.15e13 USD. The anthropic twin is pinned in
-// TestN03P6T07_OverflowBoundary_NeverNegativeBill; the OpenAI figure had no
-// pin — TestN03P6T09_OpenAIOverflowClaim_Pinned closes that gap at the
-// ComputeCost contract level (non-cache input clamps to 0, cached tokens bill
-// at 1.25 $/1M gpt-4o, result positive and finite, no negative bill).
+// A post-dispatch denial must preserve both the billed amount and the
+// provider's cache usage.
 
 import (
 	"math"

@@ -1,9 +1,5 @@
 package cli
 
-// Fair distribution across keys (D-2), quarantine-on-401 with sibling
-// takeover (D-3), masked credential attribution on the analytics event
-// (D-4), and the no-secrets-on-the-wire invariant.
-
 import (
 	"context"
 	"encoding/json"
@@ -327,17 +323,6 @@ func TestCredPoolE2E_NoSecretsOnTheWire(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "sk-pool-key-", "no key leaks to the client either")
 }
 
-// TestCredPoolE2E_JointUserScenario is the packet's joint user scenario
-// (N08-P05-T06): ONE continuous organization journey over the chat path that
-// chains every delivered behavior — fair round-robin serve with masked
-// attribution, the invalid key's 401 quarantine, the throttled key's 429
-// quarantine, sibling takeover, typed fail-closed when all keys are out,
-// org isolation (a second org is untouched), and the operator reset that
-// returns the recovered key to rotation. This is the MOCK environment:
-// in-memory stub store, httptest upstream, synthetic keys, live clock. The
-// REAL leg (real Postgres store, RLS, version rows) is the integration-tag
-// build in credpool_integration_test.go and is explicitly NOT exercised
-// here.
 func TestCredPoolE2E_JointUserScenario(t *testing.T) {
 	up := newPoolUpstream(t, "", false)
 	store := newStubCredPoolStore(poolCreds3()...)
@@ -391,8 +376,7 @@ func TestCredPoolE2E_JointUserScenario(t *testing.T) {
 	assert.Positive(t, versions.versions["org-a"], "org version bump")
 	verAfter401 := versions.versions["org-a"]
 
-	// Phase 3 — the throttled key: 429 quarantines the sibling the same way
-	// (the Retry-After hint is deliberately not parsed — packet policy).
+	// Quarantine on 429 ignores Retry-After.
 	up.mu.Lock()
 	up.rejectStatus = http.StatusTooManyRequests
 	up.retryAfter = "3600"

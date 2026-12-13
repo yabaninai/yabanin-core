@@ -1,33 +1,7 @@
 package cli
 
-// N08-P05-T09 [compatibility] — the credential pool over the OLD and the
-// NEW configuration, walked through the real supported consumer (the
-// serving chain of resolveUpstreamKey), with explicit rejection for the
-// unsupported shapes:
-//
-//   - OLD wiring (the frozen W-BYOK-DB legacy posture): org credential
-//     resolution is wired (probe + newest-first ResolveKey) while the pool
-//     surface is absent (credPool == nil — the historical wiring shape).
-//     Pinned: the org key authenticates, the event carries used_org_key
-//     without a masked ref, a 401 writes NO quarantine feedback, and the
-//     invalid key IS sent again (no rotation).
-//   - NEW wiring: the same single-credential (old-shape) org authenticates
-//     with the SAME plaintext under the pool (migration parity), the 401
-//     feeds the quarantine, and the invalid key is NOT repeated (typed
-//     fail-closed refusal).
-//   - Unsupported downgrade: with every held credential quarantined, the
-//     per-model upstream_api_key and the global key are NOT silently sent
-//     to the org-registered endpoint (the W-PROV leak-hazard posture, I51's
-//     reject-with-exact-reason) — while an org WITHOUT a held credential on
-//     the same model shape keeps its correct per-model fall-through.
-//
-// The recovered-key-without-race acceptance rides the pinned T08 recovery
-// corpora (credpool_recovery_test.go: staged lapse exit, late-feedback
-// re-quarantine, reset arc) and is not re-pinned here. Companion surfaces:
-// credpool_test.go (selector battery), credpool_byok_test.go (serve E2E),
-// credpool_failure_test.go (fail-closed legs), credpool_boundary_test.go /
-// credpool_regression_test.go (T07/T04). Deterministic; exercised under
-// -race -shuffle.
+// Without the pool, a 401 leaves the org key eligible. With the pool,
+// quarantine must never expose a model or global key to an org endpoint.
 
 import (
 	"encoding/json"
@@ -97,7 +71,6 @@ func TestCredPoolCompat_OldWiringLegacyServeAndNewWiringParity(t *testing.T) {
 		return nil
 	}
 
-	// --- OLD wiring: probe + newest-first ResolveKey, no pool surface. ---
 	oldStore := singleCred()
 	gwOld := legacyWiredGateway(t, up.srv.URL, oldStore, versions)
 
@@ -125,7 +98,6 @@ func TestCredPoolCompat_OldWiringLegacyServeAndNewWiringParity(t *testing.T) {
 	assert.Equal(t, []string{"sk-pool-key-00000001"}, up.keysFor("old-repeat2"),
 		"old wiring: the invalid key is repeated (newest-first, no rotation)")
 
-	// --- NEW wiring: the same old-shape org through the pool. ---
 	up.setReject("")
 	newStore := singleCred()
 	gwNew := credPoolGateway(t, up.srv.URL, newStore, versions)

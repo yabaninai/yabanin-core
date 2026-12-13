@@ -1,15 +1,7 @@
 package cli
 
-// Fuzz seeds for gateway FAMILY-02: JWT bearer auth (auth_jwt.go), the
-// legacy auth middleware (auth.go), and the session-key API surface
-// (sessionkeys_api.go) — task gateway-corpus-fam02. Case IDs and expected
-// outcomes are frozen below (F02-*); upstreams are loopback httptest JWKS
-// servers; DB rows and SQL oracles come from f02RecordingDB (a recording
-// wrapper over the established scriptDB fixture).
-//
-// Frozen case table (mirrors the FROZEN-CASE-TABLE.md convention of the
-// A2A/toolgate seeds — the table lives in this comment):
-//
+// JWKS uses loopback servers. The recording database observes the SQL issued
+// by session-key handlers.
 //	F02-01 JW-VALID        valid RS256+ES256 → 200; X-Org-Id; locked key-label
 //	                        source; key-label claim shapes; metric ok; wiring
 //	                        disabled → nil authenticator
@@ -123,8 +115,6 @@ import (
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 	"github.com/reireirei/yabanin/pkg/labels"
 )
-
-// --- fixtures -------------------------------------------------------------------
 
 // f02Stmt is one recorded statement (SQL + args) against the session DB.
 type f02Stmt struct {
@@ -444,11 +434,6 @@ func (s *f02LastUsedStore) Exec(_ context.Context, sql string, args ...any) (pgc
 	return pgconn.NewCommandTag("UPDATE 1"), nil
 }
 
-// --- response oracles -----------------------------------------------------------
-// Named response helpers keep each frozen case a linear scenario. Every
-// assertion below is the same check the inline bodies made, with only the
-// case label parameterized.
-
 // f02expectJWTError asserts err is the typed *jwtAuthError with exactly the
 // expected HTTP status and machine reason.
 func f02expectJWTError(t *testing.T, label string, err error, wantStatus int, wantReason string) {
@@ -521,8 +506,6 @@ func f02callExpect(t *testing.T, r chi.Router, method, path, body string, p prin
 	return rec
 }
 
-// --- fuzz seed set ----------------------------------------------------------------
-
 func fuzzFamily02AuthSessionKeys(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 18; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
@@ -566,8 +549,6 @@ var fuzzF02Cases = map[int]func(*testing.T){
 	17: fuzzF0217,
 	18: fuzzF0218,
 }
-
-// --- generated-input behavior -------------------------------------------------------
 
 // f02GenJWT is the lazily built fixture for the generated JWT space: two
 // orgs with the same kid and subject but distinct key material and issuer
@@ -695,8 +676,6 @@ func f02Generated(t *testing.T, data []byte, g *f02GenJWT) {
 			op, pIdx, ids[idSel], want, rec2.Code, rec2.Body.String())
 	}
 }
-
-// --- frozen cases -------------------------------------------------------------------
 
 // f02KeySourceCapture records the key label source observed downstream.
 type f02KeySourceCapture struct {

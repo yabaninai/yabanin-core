@@ -1,18 +1,5 @@
 package cli
 
-// REQID — production request-ID wiring (unit tier: no Docker, no Redis, no
-// DB). The mock-browser symptom this pins: after the budget precondition
-// expires the gateway answers HTTP 200, but the response X-Request-ID is
-// null for a client-supplied ID. Root cause: the production chain mounted
-// chi's middleware.RequestID, which never writes the response header, and
-// pkg/requestid.Inject — the package that owns the contract (echo the
-// client's X-Request-ID verbatim, carry it in the context for upstream
-// propagation and event persistence, generate req_<hex> only when absent) —
-// was never mounted outside tests. Test harnesses that re-declare their own
-// chi router cannot see that; these tests mount the REAL production chain
-// (newGatewayHTTPRouter, the single place RunGatewayServerWithJWT mounts
-// it) and drive it with a real HTTP client.
-
 import (
 	"fmt"
 	"io"

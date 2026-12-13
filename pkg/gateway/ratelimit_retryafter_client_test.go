@@ -16,12 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RATELIMIT-FALLBACK P2: the exhausted decision-bearing render must surface
-// the provider's own Retry-After hint to the caller — only on a legitimate
-// upstream rate limit (last upstream status 429), only from the captured
-// attempt headers, in whole seconds, never fabricated. A missing or garbage
-// hint means the header is OMITTED, so the frozen response envelope is
-// unchanged for every provider that does not send hints.
+// The exhausted decision-bearing render must surface the provider's own
+// Retry-After hint to the caller — only on a legitimate upstream rate limit
+// (last upstream status 429), only from the captured attempt headers, in
+// whole seconds, never fabricated. A missing or garbage hint means the
+// header is OMITTED, so the frozen response envelope is unchanged for every
+// provider that does not send hints.
 
 func hintHeader(k, v string) http.Header {
 	h := http.Header{}
