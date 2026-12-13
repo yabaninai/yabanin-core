@@ -224,8 +224,11 @@ describe('OnboardingPage structure (source-level pins)', () => {
   })
 
   it('a completed organization keeps the optional feature step reachable', () => {
-    const completed = pageSource.slice(pageSource.indexOf('{alreadyCompleted ? ('), pageSource.indexOf(') : (', pageSource.indexOf('{alreadyCompleted ? (')))
-    assert.ok(completed.includes('<FeatureChoicesStep key={org} org={org} access={features} revisit />'), 'the completed view must still offer the step')
+    // One list and one position serve both layouts, so the step keeps its state
+    // when a completion mark lands; the browser test of the page proves that.
+    assert.ok(pageSource.includes('<FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />'), 'the completed view must still offer the step')
+    assert.equal(pageSource.split('<FeatureChoicesStep ').length - 1, 1, 'the step is rendered once')
+    assert.ok(pageSource.includes('<AllSetPanel isRoot={isRoot} evidence={evidence} />'), 'the completed panel stays')
   })
 
   it('keeps the original three steps and adds profiles, defaults, review', () => {

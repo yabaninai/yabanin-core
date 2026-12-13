@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listAPIKeys } from '../api/keys'
 import { getOrgOnboarding, markOrgOnboarding, type OrgOnboarding } from '../api/onboarding'
@@ -49,6 +49,54 @@ import { useSetupRequestEvidence } from './onboarding/useSetupRequestEvidence'
 // composes them and owns the org scope, the flag and the live step signals.
 
 type FlagState = 'loading' | 'ready' | 'unavailable'
+
+// The ordered flow stands on both sides of the feature step, which keeps one
+// position in the list so its state survives a completion mark. Each side
+// decides its own visibility; a completed organization sees no ordered flow.
+function OrderedSteps({ completed, org, signals, evidence, client, setClient }: {
+  completed: boolean
+  org: string
+  signals: OnboardingSignals
+  evidence: ReactNode
+  client: OnboardingClient
+  setClient: (next: OnboardingClient) => void
+}): ReactNode {
+  if (completed) return null
+  return <OnboardingSteps org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
+}
+
+function OrderedWizardSteps({ completed, blocked, wizard, signals }: {
+  completed: boolean
+  blocked: boolean
+  wizard: ReturnType<typeof useOnboardingWizard>
+  signals: OnboardingSignals
+}): ReactNode {
+  if (completed) return null
+  return (
+    <>
+      <WizardProfilesStep
+        wizardRootBlocked={blocked}
+        profilesDone={wizard.profilesDone}
+        wizard={wizard.wizard}
+        setWizard={wizard.setWizard}
+        onResidencyChange={wizard.onResidencyChange}
+        presetHint={wizard.presetHint}
+      />
+      <WizardDefaultsStep wizardRootBlocked={blocked} presets={wizard.presets} wizard={wizard.wizard} />
+      <WizardReviewStep
+        wizardRootBlocked={blocked}
+        wizard={wizard.wizard}
+        signals={signals}
+        wizardSignals={wizard.wizardSignals}
+        wizardPlanItems={wizard.wizardPlanItems}
+        reviewDone={wizard.reviewDone}
+        applyOutcomes={wizard.applyOutcomes}
+        applyingWizard={wizard.applyingWizard}
+        applyWizardPlan={wizard.applyWizardPlan}
+      />
+    </>
+  )
+}
 
 export function OnboardingPage() {
   const { t } = useTranslation()
@@ -224,34 +272,9 @@ export function OnboardingPage() {
           mark lands. A completed org reopens the choices without the ordered
           flow. */}
       <ol className="space-y-4" aria-label={t('welcome.title')}>
-        {!alreadyCompleted && (
-          <OnboardingSteps org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
-        )}
+        <OrderedSteps completed={alreadyCompleted} org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
         <FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />
-        {!alreadyCompleted && (
-          <>
-            <WizardProfilesStep
-              wizardRootBlocked={wizardRootBlocked}
-              profilesDone={wizard.profilesDone}
-              wizard={wizard.wizard}
-              setWizard={wizard.setWizard}
-              onResidencyChange={wizard.onResidencyChange}
-              presetHint={wizard.presetHint}
-            />
-            <WizardDefaultsStep wizardRootBlocked={wizardRootBlocked} presets={wizard.presets} wizard={wizard.wizard} />
-            <WizardReviewStep
-              wizardRootBlocked={wizardRootBlocked}
-              wizard={wizard.wizard}
-              signals={signals}
-              wizardSignals={wizard.wizardSignals}
-              wizardPlanItems={wizard.wizardPlanItems}
-              reviewDone={wizard.reviewDone}
-              applyOutcomes={wizard.applyOutcomes}
-              applyingWizard={wizard.applyingWizard}
-              applyWizardPlan={wizard.applyWizardPlan}
-            />
-          </>
-        )}
+        <OrderedWizardSteps completed={alreadyCompleted} blocked={wizardRootBlocked} wizard={wizard} signals={signals} />
       </ol>
     </div>
   )
