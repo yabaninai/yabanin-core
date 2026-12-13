@@ -25,9 +25,10 @@ import (
 	"github.com/reireirei/yabanin/pkg/router"
 )
 
-// modelResolver exposes ResolveChecked for request paths. Registry errors
-// and cancellation are terminal. Only a genuine miss may route to the
-// default model.
+// modelResolver exposes ResolveChecked for requests. Registry errors and
+// cancellation are terminal. Only a genuine miss may use the default model.
+// Resolve lets the fallback executor build candidates that the gateway
+// rechecks before dispatch.
 type modelResolver interface {
 	Resolve(ctx context.Context, modelName string) resolver.ModelInfo
 	ResolveChecked(ctx context.Context, modelName string) (resolver.ModelInfo, error)
@@ -129,17 +130,10 @@ type admissionCore struct {
 	FairTicket *router.FairTicket
 }
 
-// admissionCore is the pre-routing guard sequence shared by admit() (every
-// common admission core instead of its own copy). The ORDER is the contract,
-// preserved verbatim from both call sites:
-//
-//	egress guards → (projection rebuild) → model resolution → unknown-model
-//	policy → task tag → whitelist → team budget → agent budget → token/session
-//	budgets.
-//
-// A false result means the request was answered terminally inside the core.
-// Residency and the RT-02 final-candidate gate stay with the callers: chat
-// runs them after routing, non-chat immediately after the core.
+// admissionCore runs the shared guards in order. Resolve the model and
+// workload before checking access and spend, then acquire a fair admission
+// slot. A false result means the response has already been written. Callers
+// still check residency and the final candidate after routing.
 func (gw *gateway) admissionCore(w http.ResponseWriter, r *http.Request, l *slog.Logger, in admissionCoreInput) (admissionCore, bool) {
 	out := gw.newAdmissionIdentity(r, in.Model)
 	if !gw.applyAdmissionGuards(w, l, in, &out) {
@@ -502,8 +496,7 @@ func sharedWorkloadLedger() *budget.WorkloadLedger {
 		return l
 	}
 	workloadLedgerOnce.Do(func() {
-		// CAS keeps a preset (landed before or during the build) winning
-		// over the lazy build — the semantics the nil check used to give.
+		// Preserve any ledger installed while the default was being built.
 		workloadLedgerShared.CompareAndSwap(nil, budget.NewWorkloadLedger(workloadCapFromEnv(), 0))
 	})
 	return workloadLedgerShared.Load()

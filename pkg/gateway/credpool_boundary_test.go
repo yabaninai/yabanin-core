@@ -182,8 +182,8 @@ func TestCredPoolBoundary_SingleCredentialPool(t *testing.T) {
 	assert.False(t, ok3, "a disabled credential leaves the pool as a plain miss")
 }
 
-// capturingHandler is an slog handler that keeps every record's message and
-// log records must never carry key material).
+// capturingHandler records messages and attributes so tests can check both
+// for leaked credentials.
 type capturingHandler struct {
 	mu      sync.Mutex
 	records []string

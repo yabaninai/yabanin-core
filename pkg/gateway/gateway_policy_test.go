@@ -1489,8 +1489,8 @@ func partialsSubstituteYAML(name string) string {
 	return "apiVersion: ypp/v1\nkind: Policy\nname: " + name + "\nmode: enforce\nhooks:\n  - pre_upstream\nsteps:\n  - id: partials\n    mutator: builtin/partials-substitute\n    params:\n      on_missing: error\n"
 }
 
-// stub judge client installed (as buildPolicyRuntime does when the structural
-// assertion passes). The store is the reader interface so snapshot-reading
+// wiredRuntime supplies the org prompt sources and judge client used during
+// policy compilation.
 func wiredRuntime(t *testing.T, store PolicyPipelineReader, versions PolicyVersionReader, studio *fakePromptStudio, judge llmjudge.JudgeClient) *PolicyRuntime {
 	t.Helper()
 	rt := newTestRuntime(t, store, versions, PolicyModeEnforce)
@@ -1499,7 +1499,6 @@ func wiredRuntime(t *testing.T, store PolicyPipelineReader, versions PolicyVersi
 	return rt
 }
 
-// wiredRuntimeLogged is wiredRuntime over a buffered slog logger, for
 func wiredRuntimeLogged(t *testing.T, store PolicyPipelineReader, versions PolicyVersionReader, studio *fakePromptStudio, judge llmjudge.JudgeClient, buf *bytes.Buffer) *PolicyRuntime {
 	t.Helper()
 	rt, err := NewPolicyRuntime(store, versions, PolicyModeEnforce, nil, slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -1644,9 +1643,8 @@ func TestPolicyRuntimePartialsSourceInjected(t *testing.T) {
 	}
 }
 
-// default on_missing=skip the NoopPartials stub resolves nothing, so partials
-// tokens pass through verbatim; nothing denied, nothing mutated. (With an
-// explicit on_missing=error the CURRENT unwired behavior is a fail-closed
+// With no partials source, the default on_missing=skip must preserve
+// unresolved tokens verbatim.
 func TestPolicyRuntimePartialsUnwiredStaysNoop(t *testing.T) {
 	store := newFakePolicyStore()
 	store.add(testOrg, adminstore.PolicyPipeline{

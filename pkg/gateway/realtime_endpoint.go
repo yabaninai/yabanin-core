@@ -358,9 +358,8 @@ func (gw *gateway) finishRealtimeSession(s realtimeSettle, hold *realtimeTermina
 	}, nil)
 	if ferr != nil {
 		if !hold.armed {
-			// Defensive only: an unarmed stream never dispatches under (the durable
-			// start fails closed), and nothing was withheld — never append a terminal
-			// after a live stream.
+			// An unarmed stream should fail before dispatch. If it did stream, no
+			// terminal event was withheld, so appending one could duplicate it.
 			s.l.Error("terminal facts commit failed on unarmed stream", "error", ferr)
 			return
 		}

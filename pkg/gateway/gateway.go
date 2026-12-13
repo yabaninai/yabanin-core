@@ -311,9 +311,9 @@ type gatewayWiring struct {
 	// policy is the env-resolved wiring (kill-switch mode + callout allow-list);
 	// zero value = pipeline off.
 	policy PolicyWiring
-	// JWT auth off.
+	// JWT authentication is off by default.
 	jwt JWTWiring
-	// zero value = per-endpoint scope.
+	// Circuit breakers are scoped per endpoint by default.
 	circuits CircuitScopeWiring
 }
 
@@ -406,8 +406,8 @@ func newGatewaySkeleton(ctx context.Context, w *gatewayWiring) *gateway {
 		w.l.Info("org resolver initialized", "cache_ttl_seconds", resolverTTL)
 	}
 
-	// workers; at most one UPDATE per key per minute, never on the request
-	// path. Nil when there is no DB pool.
+	// Record last use in the background so the request never waits on a database
+	// write.
 	var lastUsedTracker *auth.LastUsedTracker
 	if w.pool != nil {
 		// Detached from the server lifetime: queued samples must flush even
@@ -458,15 +458,11 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 	if err := loadGuardHooks(ctx, w, gw); err != nil {
 		return err
 	}
-	// Build the upstream client pool. P3.1: pool keeps one *Client per
-	// unique URL; for now we still route everything through cfg.Provider,
-	// but the indirection lets P3.2 forward per-model upstream_url without
-	// touching the gateway struct again.
+	// Pool clients by upstream URL so models can use distinct endpoints.
 	gw.pool = upstream.NewPool(gatewayUpstreamOptions(w.cfg))
 
-	// default — one independent breaker per normalized scheme://host endpoint,
-	// LRU-bounded; YABANIN_CIRCUIT_SCOPE=global restores the single shared
-	// breaker). Thresholds stay deployment-wide for every breaker.
+	// Each endpoint has its own breaker by default. YABANIN_CIRCUIT_SCOPE=global
+	// shares one breaker across all endpoints. Thresholds are deployment-wide.
 	if w.cfg.CircuitEnabled {
 		openTimeout, _ := time.ParseDuration(w.cfg.CircuitOpenTimeout)
 		window, _ := time.ParseDuration(w.cfg.CircuitWindow)
@@ -525,8 +521,7 @@ func buildGatewayEgress(ctx context.Context, w *gatewayWiring, gw *gateway) erro
 				return execURLGuard(urlStr, mcpAllow)
 			}
 			gw.toolExec = toolexec.NewExecutor(toolexec.NewDefaultConfig(), execValidate, &mcpParamGuard{gw: gw}).
-				// executor path too — per-tool AND per-argument permissions
-				// on the same engine the MCP invoke path uses.
+				// Apply the same tool and argument rules as the MCP invoke path.
 				WithToolGuard(gw.toolPolicies)
 		}
 	}
@@ -623,10 +618,8 @@ func buildMCPGatewayProxy(w *gatewayWiring, gw *gateway) {
 		&mcpAuditLogger{publisher: w.pub, log: w.l.With("component", "mcp-audit")}).
 		WithToolGuard(gw.toolPolicies).
 		WithCredsSource(mcpCredsSrc)
-	// aggregator: the catalog reads the registry through the
-	// store, tools/call re-enters the proxy (full guard chain),
-	// sessions are stateless HMAC ids (a fresh per-process key —
-	// a restart rotates them and clients re-initialize).
+	// Tool calls re-enter the proxy for policy checks. Session IDs use a
+	// per-process HMAC key, so clients must reinitialize after a restart.
 	gw.mcpStore = mcpagg.NewStore(w.pool)
 	sessionSecret := make([]byte, 32)
 	if _, err := cryptorandRead(sessionSecret); err != nil {
@@ -773,12 +766,8 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	return nil
 }
 
-// additive pool surface (ListActiveOrgCredentials / ResolveKeyEntry /
-// QuarantineOrgCredential). A nil store is feature-off: resolveUpstreamKey
-// keeps the legacy newest-first ResolveKey path bit-for-bit.
-//
-// *adminstore.Store carries the pool surface: the return statement below
-// would not compile otherwise, so no runtime assertion is needed.
+// orgCredsPoolStore reports whether a rotation store is available. An absent
+// store must stay nil when converted to the interface.
 func orgCredsPoolStore(s *adminstore.Store) (OrgCredsPoolStore, bool) {
 	if s == nil {
 		return nil, false
@@ -786,12 +775,8 @@ func orgCredsPoolStore(s *adminstore.Store) (OrgCredsPoolStore, bool) {
 	return s, true
 }
 
-// orgKeyResolver reports whether the concrete adminstore carries the frozen
-// W-BYOK-DB request-path surface. A nil store (no database configured) is
-// feature-off, exactly like the other pool-gated facets.
-//
-// *adminstore.Store carries that surface: the return statement below would
-// not compile otherwise, so no runtime assertion is needed.
+// orgKeyResolver returns a nil interface when no database is configured. A
+// typed nil would incorrectly enable org key resolution.
 func orgKeyResolver(s *adminstore.Store) (OrgKeyResolver, bool) {
 	if s == nil {
 		return nil, false
@@ -827,10 +812,8 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		return nil
 	}
 
-	// D2 bytea payloads, D4 billing through the admission pipeline — the
-	// line runner rides gw.chatCompletions below). The executor is a
-	// background worker like the cache cleaner; without a DB pool the
-	// endpoints answer 503 and nothing is mounted.
+	// Batch lines go through the chat handler so each one receives the same
+	// admission and billing checks as a direct request.
 	gw.batchStore = batchstore.NewStore(w.pool, w.l.With("component", "batchstore"))
 	go batchstore.NewExecutor(gw.batchStore, gw.batchLineRunner, w.l.With("component", "batch-executor")).Start(ctx)
 	w.l.Info("batch/files store + executor initialized",
@@ -925,13 +908,10 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 			"wait_timeout", faCfg.WaitTimeout.String())
 	}
 
-	// P4: semantic cache (separate helper — this builder stays under the
-	// aborts startup: return early — nothing after this point is wired.
 	if err := wireCacheService(ctx, w, gw); err != nil {
 		return err
 	}
 
-	// P1.1: whitelist enforcement loader — checks model access per API key / team.
 	gw.wl = whitelist.NewLoader(w.adminStore, w.rdb, 60*time.Second, w.l)
 	w.l.Info("whitelist loader initialized")
 
@@ -978,13 +958,9 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	return nil
 }
 
-// scoped to the DISTRIBUTION claim: when the embedder runs on the shipped
-// default model (operator did NOT set YABANIN_EMBEDDER_MODEL), startup
-// hard-refuses unless that model has a confirmed provenance manifest — the
-// distribution gate stops being test-only. An explicitly configured external
-// model is the operator's own supply chain: it boots with a provenance
-// notice, never a refusal (integration wire tests and operator environments
-// legitimately pin synthetic/external embedder ids).
+// embedderProvenanceGate requires a confirmed manifest for the default
+// model. Operators own the provenance of explicitly configured models, so a
+// missing manifest for one of those models only produces a notice.
 func embedderProvenanceGate(cfg config.EmbedderConfig, l *slog.Logger) error {
 	if !cfg.Enabled || cfg.BaseURL == "" || cfg.Model == "" {
 		return nil // nothing enabled — nothing to gate
@@ -1035,9 +1011,7 @@ func wireCacheService(ctx context.Context, w *gatewayWiring, gw *gateway) error 
 	}
 
 	embCfg := cacheEmbedderConfig(w.cfg)
-	// versioned model pack (YABANIN_ML_PACK_DIR) is verified on disk before
-	// anything is served from it; with no pack dir set nothing changes —
-	// minimal mode stays NoopClient/rule-tier with zero download.
+	// Verify the configured local pack before serving any request.
 	if err := attachModelPack(w, embCfg); err != nil {
 		return err
 	}
@@ -1099,14 +1073,9 @@ func wireCacheService(ctx context.Context, w *gatewayWiring, gw *gateway) error 
 	return nil
 }
 
-// buildGatewayRouting wires the model-selection facet: the model resolver
-// (with alias book) and fallback executor, the classifier suite, the tier
-// router, effort/session/time routing policies, the org routing-mode loader,
-// the classifier A/B assigner, and the PB2 region router + failover
-// evaluator. Returns the ML classifier (nil without a classifier service
-// URL) for the observability facet's calibration refresher, and a
-// attached pack that fails on-disk verification aborts startup). The resolver
-// suite is wired inside the historical DB-pool gate; the A/B assigner and
+// buildGatewayRouting sets up model selection and returns the optional ML
+// classifier for calibration. Model resolution and classification require a
+// database pool. Fallback and A/B assignment can run without one.
 func buildGatewayRouting(ctx context.Context, w *gatewayWiring, gw *gateway) (*classifier.MLClassifier, error) {
 	var mlClassifier *classifier.MLClassifier
 	if w.pool != nil {
@@ -1137,8 +1106,7 @@ func buildGatewayRouting(ctx context.Context, w *gatewayWiring, gw *gateway) (*c
 		dbLoader := router.NewDBModelLoader(w.pool, w.l.With("component", "tier-router"))
 		gw.tierRouter = router.NewTierRouter(dbLoader, w.rdb)
 
-		// (read-only adapter; only owner-approved snapshots surface). Unset
-		// dir = quality routing unwired — off by default deployment-wide.
+		// Quality routing can use only approved snapshots from this directory.
 		if dir := w.cfg.QualityResultsDir; dir != "" {
 			approvals := w.cfg.QualityApprovalsPath
 			if approvals == "" {
@@ -1281,22 +1249,15 @@ func canarySnapshotLoader(s *adminstore.Store) router.CanaryRolloutLoader {
 	})
 }
 
-// wireClassifier wires the P5 classifier suite: rule tier, the optional ML
-// classifier behind a circuit breaker + health checker, the registry with
-// its Redis/pgvector cache variants, and the PC3 drift detector. Requires a
-// DB pool (the historical gate). Returns the ML classifier — nil when no
-// classifier service URL is configured — and a startup-refusal error from
-// enabled AND a pack dir is configured; without a service URL the behavior
-// is unchanged).
+// wireClassifier uses the rule tier alone when no ML service is configured.
+// With a service URL, a configured model pack must pass verification before
+// the classifier starts.
 func wireClassifier(ctx context.Context, w *gatewayWiring, gw *gateway) (*classifier.MLClassifier, error) {
-	// P5: Classifier + tier router — smart model routing by prompt complexity.
 	ruleTier := classifier.NewRuleTier()
 
-	// P5.7/P5.14: ML classifier with circuit breaker and rule-tier fallback.
 	var primaryClassifier classifier.Classifier = ruleTier
 	var mlClassifier *classifier.MLClassifier
 	if w.cfg.ClassifierServiceURL != "" {
-		// before the ML classifier is enabled; a refusal aborts startup.
 		if packDir := w.cfg.MLPack().Dir; packDir != "" {
 			pack, err := mlpack.AttachDir(packDir)
 			if err != nil {
@@ -1308,7 +1269,6 @@ func wireClassifier(ctx context.Context, w *gatewayWiring, gw *gateway) (*classi
 		}
 		mlClassifier = classifier.NewMLClassifier(w.cfg.ClassifierServiceURL, w.l.With("component", "ml-classifier"))
 
-		// P5.14: Circuit breaker — 3 consecutive failures → 30s open (fast-fail to fallback).
 		var cb *classifier.CircuitBreaker
 		if w.cfg.ClassifierCircuitEnabled {
 			openTimeout, _ := time.ParseDuration(w.cfg.ClassifierCircuitTimeout)
@@ -1796,11 +1756,9 @@ type gatewayEgress struct {
 	// MCP aggregator proxy (nil when YABANIN_MCP_GATEWAY is not set or no DB
 	// pool — the /api/mcp/invoke route group is not mounted).
 	mcpProxy mcpProxy
-	// catalog reads through (same pool as the proxy; nil with the feature
-	// off).
+	// The catalog shares the proxy's database pool.
 	mcpStore *mcpagg.Store
-	// Wired with the proxy (it proxies into it); nil when the MCP feature
-	// is off — the /mcp routes are then not mounted.
+	// A nil server leaves the native /mcp routes unmounted.
 	mcpStreamable *mcpserver.Server
 	// The credential flow source (submit/begin/callback mechanics over the
 	// adminstore + version store). Wired with the proxy; nil when the MCP
@@ -1827,9 +1785,8 @@ type gatewayEgress struct {
 	orgCreds         OrgKeyResolver
 	orgCredsProbe    *orgCredsProbe
 	orgCredsVersions OrgCredsVersionStore
-	// credentials: round-robin, version-scoped quarantine on 401/429 and
-	// per-credential event attribution. nil = the store carries only the
-	// frozen surface (legacy newest-first path) or BYOK is off.
+	// credPool rotates keys and quarantines the attempted credential version on
+	// 401 or 429. A nil pool leaves org key selection to ResolveKey.
 	credPool *orgCredsPool
 }
 
@@ -1845,7 +1802,7 @@ type gatewayRouting struct {
 	tierRouter *router.TierRouter
 	// Per-org routing mode (auto/manual) loader; lookup failures default to auto.
 	routingModeLoader func(ctx context.Context, orgID string) *adminstore.OrgRoutingSettings
-	// (nil = quality routing off everywhere; D2 owner-approved snapshots only).
+	// A nil source disables quality routing.
 	qualitySource router.QualitySource
 	// KV-cache-aware routing (v15 K2): per-session sticky model (nil when
 	// session affinity is disabled).
@@ -1884,22 +1841,16 @@ type gatewayAccounting struct {
 	// Durable budget reservations controller (ADR-0001 §5/§9). nil = off — the
 	// legacy admission path runs untouched.
 	admission *budget.Admission
-	// T02: non-token unit rates (audio seconds / characters / images) from
-	// the pinned side-catalog. nil in hand-built test gateways — unit
-	// pricing off, the legacy fail-closed behavior stands.
+	// A nil unitPricer disables pricing by audio duration, characters or images.
 	unitPricer pricing.UnitPricer
-	// G3: per-task / per-session token budgets (nil when both caps are 0 /
-	// off).
+	// A nil budget disables task and session token caps.
 	tokenBudget *TokenBudget
-	// YABANIN_KEY_RATE_LIMITS is off — the default — or no DB+Redis; nil
-	// means the middleware is not mounted and behavior is unchanged).
+	// Rate limiting requires YABANIN_KEY_RATE_LIMITS, a database and Redis.
 	rateLimits *keyRateLimiter
-	// Per-replica fair admission controller in front of upstream dispatch
-	// (N09-P02 surface). nil = off — the default; the request path is
-	// bit-for-bit the legacy one.
+	// Fair admission is per replica and disabled by default.
 	fair *router.FairAdmission
-	// and /v1/batches endpoints then answer 503 and the executor is not
-	// started).
+	// Without a database pool the batch executor stays off. File and batch
+	// routes remain registered and return 503.
 	batchStore *batchstore.Store
 }
 
@@ -2057,7 +2008,6 @@ func (gw *gateway) routes(r chi.Router) {
 			r.Post("/realtime", gw.realtime)
 			r.Get("/models", gw.listModels)
 			r.Get("/models/{id}", gw.getModel)
-			// DB pool → the handlers answer 503).
 			r.Post("/files", gw.filesUpload)
 			r.Get("/files", gw.filesList)
 			r.Get("/files/{id}", gw.filesGet)
@@ -2108,11 +2058,9 @@ func (gw *gateway) routes(r chi.Router) {
 		r.Get("/api/mcp/auth/{server}/callback", gw.mcpOAuthCallback)
 	}
 
-	// directly as to any MCP server (initialize/tools/list/tools/call over
-	// JSON-RPC 2.0). Mounted ONLY when the proxy is wired (same gate as the
-	// invoke group above). Agent auth is the same middleware as invoke; the
-	// server-initiated SSE stream) and DELETE are served by the handler
-	// itself (405 / 204) per the Streamable HTTP transport spec.
+	// The native MCP endpoint uses the same agent authentication as invoke.
+	// Route GET and DELETE to the server so it can return the transport's
+	// method-specific responses.
 	if gw.mcpStreamable != nil {
 		r.Group(func(r chi.Router) {
 			r.Use(gw.authMiddlewareFunc)

@@ -98,7 +98,6 @@ func (u *poolUpstream) dials() int {
 	return n
 }
 
-// then also the second).
 func (u *poolUpstream) setReject(key string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -120,9 +119,8 @@ func (s *stubCredPoolStore) ResolveKey(_ context.Context, orgID, provider, baseU
 	return "", false, nil
 }
 
-// credPoolGateway wires a gateway whose org-credential resolution runs
-// exercised by the adminstore integration tests; here the structural
-// surface is the contract).
+// credPoolGateway uses the real rotation pool with a stub store. One attempt
+// per hop makes each key selection observable upstream.
 func credPoolGateway(t *testing.T, upstreamURL string, store *stubCredPoolStore, versions *stubOrgVersions) *gateway {
 	t.Helper()
 	gw := streamTestGateway(upstreamURL)

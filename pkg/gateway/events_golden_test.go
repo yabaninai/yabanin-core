@@ -117,12 +117,8 @@ func goldenEvent(t *testing.T, name string, got, want *eventpub.Event, volatile 
 	}
 }
 
-// FIX-20 (2026-11-02): the events gained the processed, client-facing
-// response envelope (eventBase.ProcessedResponse → wire processed_response)
-// — a deliberate, documented behavior change, not a silent golden edit.
-// The expectations below are derived from the SAME production helpers the
-// handlers use (envelopeFromCompletionDoc for JSON/cache-hit bodies,
-// responseHistoryCapture for SSE), so producer drift still fails here.
+// The expected processed_response uses the production envelope helpers.
+// These tests check which document or stream the handlers capture.
 
 func goldenProcessedFromDoc(t *testing.T, doc []byte, model string) string {
 	t.Helper()

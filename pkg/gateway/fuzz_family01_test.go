@@ -51,15 +51,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// fuzzGatewayFamily01 dispatches the seventeen frozen one-byte registry seeds
-// 0x01..0x11 (ADMIN-01..04, ADMIT-01..09, HOP-01..04 in order) and routes
-// every other payload — including the empty one — into the generated
-// contract fam01Generated. The empty input is not skipped: the ADMIN arm
-// independently expects the empty bootstrap password to be refused, and the
-// ADMIT/HOP arms fold it to their constant fallback name. The retained seed
-// "custard-model-42" is a non-seed accepted input: it proves the generated
-// branch executes (and can fail) even under the CI fuzz-seed gate, which
-// replays exactly the seed corpus.
+// fam01Registry maps single-byte seeds to fixed scenarios. All other inputs,
+// including empty input, exercise fam01Generated. Keep a multi-byte seed so
+// corpus replay also runs that path.
 var fam01Registry = map[byte]func(*testing.T){
 	1: fam01Admin01, 2: fam01Admin02, 3: fam01Admin03, 4: fam01Admin04,
 	5: fam01Admit01, 6: fam01Admit02, 7: fam01Admit03, 8: fam01Admit04,
@@ -1251,42 +1245,11 @@ func fam01Hop03(t *testing.T) {
 // --- HOP-04: dispatch-local failures, wire read/translate arms, terminal
 // commit ladder, zero-cost charge (hermetic) ---------------------------
 
-// fam01Hop04 drives the seams between admission and settlement that the
-// seed corpus could not reach before: never-dispatched releases (key
-// resolve failure, model-resolve failure with the §5 stage never
-// consulted, unwired upstream URL, failed durable start on a nil
-// invocation store), the wire connect failure against a test-owned
-// bound-but-not-listening socket (kernel ECONNREFUSED), a NaN
-// temperature the wire encoder refuses (the judge request encode arm),
-// a 200 body truncated under its declared Content-Length
-// (the judge upstream read arm), 200 bodies the provider adapter cannot
-// translate or parse into a verdict (the judge upstream translate
-// response arm over the anthropic decoder, plus the openai identity
-// shapes), the anthropic response_format rejection (the judge request
-// translate arm), the terminal-facts commit ladder (a deterministic
-// failure withholds the event after exactly one commit attempt; a
-// transient 40001 recommits after the backoff and settles exactly one
-// matching completion), the unwired-admission legacy proceed, the
-// nil-models literal target resolution, the zero-cost workload charge
-// that consumes no window, and the nil-meta team scope. Every wire case
-// is one JudgeChat round trip with literal expected effects — the caller
-// error, exactly one RequestID-matched request.completed event with its
-// termination, wire status and zero spend — and each episode releases
-// its shared-loop hop inline per the shared-fuzz-t contract. The settle
-// provider fallback (a target with no provider name priced as literal
-// "openai") and the nil-store terminal commit on an admitted identity
-// are exercised directly on the helper contracts JudgeChat structurally
-// shadows.
-//
-// Structural caps reported to the record: the nil-store arm of
-// commitHopTerminal is exercised directly on an admitted identity —
-// through JudgeChat the store is always wired before dispatch, so the
-// arm stays unreachable there — and the releaseUndispatched structural
-// sentinel is exercised directly on a zero client; JudgeChat's
-// never-dispatched path still always carries its callErr, so the
-// fallback stays unreachable through the transport, and the enforce-mode
-// never-dispatched release with a live reservation lives in fam01Hop03
-// (h) behind Docker.
+// fam01Hop04 checks settlement against the request ID and wire outcome.
+// Release each episode's loop budget immediately to isolate the next case.
+// Exercise the nil-store and missing-error cases directly because JudgeChat
+// requires a store before dispatch and supplies an error for undispatched
+// hops.
 func fam01Hop04(t *testing.T) {
 	t.Helper()
 

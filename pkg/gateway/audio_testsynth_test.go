@@ -13,10 +13,8 @@ import (
 // form type, one 16-byte fmt chunk (PCM) and the data chunk header.
 const wavHeaderLen = 44
 
-// synthWAV builds a deterministic 16-bit mono 8000 Hz RIFF/PCM WAV of
-// exactly wavHeaderLen + 2*samples bytes. The payload is a fixed integer
-// ramp (no float math — identical bytes on every platform and run); the
-// tests pin the retired fixture geometry with synthWAV(800) → 1644 bytes.
+// synthWAV builds a deterministic 16-bit mono 8000 Hz WAV. The integer ramp
+// gives identical bytes on every platform.
 func synthWAV(samples int) []byte {
 	const (
 		sampleRate = 8000 // Hz — matches the retired hello.wav geometry
@@ -50,14 +48,9 @@ func synthWAV(samples int) []byte {
 // no padding: 144*128000/44100 = 417 bytes.
 const mpegFrameLen = 417
 
-// synthMPEG1L3 builds frames MPEG-1 Layer III audio frames. Each frame is
-// the 4-byte header FF FB 90 04 — frame sync, MPEG-1, Layer III, no CRC;
-// bitrate index 9 (128 kbit/s), sample-rate index 0 (44.1 kHz), no padding,
-// stereo — followed by mpegFrameLen-4 zero payload bytes (silence).
-// synthMPEG1L3(20) reproduces the retired hello.mp3's exact 8340-byte size.
-// The bytes carry valid MPEG framing (format sniffers identify MPEG ADTS
-// Layer III) but they are not an encoder's output; nothing in the product
-// decodes them.
+// synthMPEG1L3 builds MPEG-1 Layer III frames with a zeroed payload. FF FB
+// 90 04 specifies 128 kbit/s at 44.1 kHz in stereo, without padding or CRC.
+// The gateway passes the bytes through without decoding them.
 func synthMPEG1L3(frames int) []byte {
 	b := make([]byte, frames*mpegFrameLen)
 	for f := 0; f < frames; f++ {
@@ -70,7 +63,9 @@ func synthMPEG1L3(frames int) []byte {
 	return b
 }
 
-// audioFixtureBytes synthesizes a fixture for the requested format.
+// audioFixtureBytes preserves the byte counts used by
+// transcriptionReservationSeconds. At 1000 bytes per second, rounding up
+// reserves two seconds for WAV and nine for MP3.
 func audioFixtureBytes(t *testing.T, name string) []byte {
 	t.Helper()
 	switch name {

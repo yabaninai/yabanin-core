@@ -1,46 +1,8 @@
 package cli
 
-// Boot the production server on loopback to exercise cancellation and
-// shutdown.
-//	F02-19 BOOT-LIFECYCLE strict static-key boot on a free loopback port;
-//	                        /healthz 200 {"status":"ok","redis":"skipped"} +
-//	                        X-Yabanin-Build; HEAD /api/hello 200 unauth;
-//	                        chat without/with wrong key -> 401; cancel ->
-//	                        nil error; listener closed after shutdown
-//	F02-20 BOOT-AUTHORIZED authorized chat through the booted server:
-//	                        200 parseable JSON; upstream hit EXACTLY once
-//	                        (zero unintended upstream effects incl. a later
-//	                        denied request); exact X-Request-ID receipt
-//	                        upstream; spoofed X-Org-Id stripped upstream;
-//	                        upstream credential = exact cfg.APIKey fallback
-//	                        (documented chain, gateway.go wiring); degraded
-//	                       health visible (503 redis down) while serving;
-//	                       served request durably admitted with bound terminal facts
-//	                       (0028); the duplicate-correlation repeat admits and
-//	                       dispatches again (client_request_id is correlation-only)
-//	F02-21 BOOT-NEGATIVE  Validate wrap ("invalid gateway config" +
-//	                        auth_mode / event_stream texts); buildGateway
-//	                        passthrough (invalid encryption_key, NOT the
-//	                        Validate wrap); occupied listen port ->
-//	                        "gateway listen failed"; every negative errors
-//	                        (no silent skip)
-//	F02-22 BOOT-ADMIN     admin listener + metrics + CORS + shadow + tracing
-//	                        + pprof boot: /debug/vars 200 (localhost Bearer
-//	                        cfg.APIKey, config echo), /metrics 200, CORS
-//	                        preflight echoes AllowedOrigins, denied request
-//	                        through the traced router, upstream hits 0
-//	                        (no completion -> no shadow mirror, no publish)
-//	F02-23 BOOT-JWT       JWTWiring boot against a loopback JWKS: valid
-//	                        RS256 -> 200, upstream org identity hop exactly
-//	                        absent, outbound credential exactly the fixture
-//	                        fallback (never the presented token), token org
-//	                        durably admitted (0028); static gateway key
-//	                        still accepted (dual mode); expired/garbage
-//	                        tokens -> 401
-// Boots that complete requests need a Redis client even with no server.
-// Point it at a closed loopback port so XAdd fails quickly instead of
-// panicking in a detached goroutine. Paid requests also need a migrated
-// database.
+// Boot the production server on loopback. The detached publisher requires a
+// Redis client even when Redis is unavailable. A closed loopback port makes
+// XAdd fail quickly. Paid requests also require a migrated database.
 
 import (
 	"context"

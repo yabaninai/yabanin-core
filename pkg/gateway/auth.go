@@ -23,12 +23,10 @@ type AuthMiddleware struct {
 	apiKey      string
 	fallbackKey string
 	resolver    *auth.Resolver
-	// lastUsed optionally records api_keys.last_used_at asynchronously
-	// (). Nil = feature off. Touch is throttled and non-blocking, so
-	// the hot path never waits on the database for it.
+	// lastUsed records api_keys.last_used_at asynchronously so requests never
+	// wait for the database update.
 	lastUsed *auth.LastUsedTracker
-	// accounts without static keys). Nil = feature off; the legacy API-key
-	// path below is then bit-for-bit unchanged.
+	// A nil jwt leaves all tokens on the API key path.
 	jwt *JWTAuthenticator
 }
 
@@ -77,13 +75,9 @@ func (a *AuthMiddleware) ServeHTTP(next http.Handler) http.Handler {
 
 		token := bearerToken(authHeader)
 
-		// optional JWT path. Recognition is by FORM only (three base64url
-		// segments plus a kid JOSE header) and only while the JWT path is
-		// wired — see tokenLooksLikeJWT for the collision contract. Gateway
-		// API keys (yag_/ypk_/ybs_ + hex) never contain dots, so no real key
-		// is ever mistaken for a JWT; conversely a JWT-shaped token never
-		// falls through to the resolver (no legacy fallback for JWTs).
-		// With jwt == nil this is one nil check: bit-for-bit legacy behavior.
+		// When JWT is enabled, a JWT-shaped token must pass JWT verification.
+		// Falling back to the API key resolver would bypass that check.
+		// Gateway-issued keys contain no dots, so their format is unambiguous.
 		if a.jwt != nil && tokenLooksLikeJWT(token) {
 			a.serveJWT(w, r, next, token)
 			return

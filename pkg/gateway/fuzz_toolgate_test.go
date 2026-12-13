@@ -64,9 +64,8 @@ func (fuzzPolicyLoader) ListEnabled(_ context.Context, orgID string) ([]toolpoli
 				Rules: json.RawMessage(`{"args":{"deny_regex":["forbidden"]}}`)},
 		}, nil
 	case "org-name01":
-		// Secret_tool denied (also the gate-activating marker), shim_tool allowed
-		// with no argument rules (weak first name), and web_fetch allowed with the
-		// forbidden-argument deny_regex (strict executable final name).
+		// Deny secret_tool to activate the gate. A call renamed from shim_tool to
+		// web_fetch must face the stricter argument rule for its final name.
 		return []toolpolicy.Policy{
 			{ID: "m0", OrgID: orgID, Name: "deny-secret", Subject: "*", Server: "*",
 				Tool: "secret_tool", Action: toolpolicy.ActionDeny, Enabled: true},

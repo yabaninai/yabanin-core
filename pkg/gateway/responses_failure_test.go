@@ -365,9 +365,7 @@ func TestResponsesNative_StreamIdleTimeout(t *testing.T) {
 	}
 }
 
-// TestResponsesNative_StreamCleanEOF_IsSuccess guards the other side of the
-// break boundary: a stream that ends with clean EOF after its terminal
-// response.completed event stays a success (chat canon: EOF is not a drain
+// A clean EOF after response.completed must leave the stream successful.
 func TestResponsesNative_StreamCleanEOF_IsSuccess(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

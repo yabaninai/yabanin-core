@@ -207,9 +207,8 @@ type PolicyRuntime struct {
 	// calloutAllowHosts is carried so per-org engine rebuilds (below) match
 	// the shared engine's registries exactly.
 	calloutAllowHosts []string
-	// unwired — org: refs fail policy load — and partials keep the
-	// both fields after construction (buildPolicyRuntime); they are
-	// read-only afterwards.
+	// buildPolicyRuntime sets these fields before serving requests. With no org
+	// sources, compilation uses the shared engine.
 	sources      promptStudioSources
 	orgJudgeDeps llmjudge.Deps
 
@@ -277,13 +276,9 @@ func (gw *gateway) executeFallback(ctx context.Context, primary resolver.ModelIn
 	return gw.fallback.ExecuteWithProviderHint(ctx, primary, routehint.HintFrom(ctx), fn)
 }
 
-// without a fallback chain (the native endpoints): there is nothing to
-// reorder, so an enforce-mode route hint naming any provider other than the
-// one serving the request is unsatisfiable and must fail explicitly — 400
-// route_hint_unsatisfiable, written here — instead of being silently ignored
-// off) and a hint matching the serving provider proceed. Call sites invoke
-// this right after policyPreUpstream, before any reservation, so a refusal
-// never creates or settles escrow.
+// enforceSingularRouteHint rejects a hint for another provider when the
+// endpoint has no fallback chain to reorder. Run this before reservation so
+// an unsatisfiable hint returns 400 without creating escrow.
 func (gw *gateway) enforceSingularRouteHint(w http.ResponseWriter, r *http.Request, providerName string) bool {
 	hint := routehint.HintFrom(r.Context())
 	if hint == "" || hint == providerName {
@@ -303,10 +298,8 @@ type orgPolicyEntry struct {
 	version  int64
 	haveVer  bool
 	loadedAt time.Time
-	// judgeVersion is the first judge prompt/template version identifier
-	// header; "" when the runtime is unwired or no judge template
-	// resolved). Compile order is deterministic (plan priority), so the
-	// "first" pick is stable across reloads of the same snapshot.
+	// judgeVersion is the first resolved judge prompt version in plan priority
+	// order. An empty value leaves the response header unset.
 	judgeVersion string
 }
 
@@ -322,11 +315,9 @@ type policyPlan struct {
 	judgeVersion string
 }
 
-// NewPolicyRuntime builds the runtime with the full step/condition registry.
-// A registration failure is a construction error — the caller logs it and
-// leaves the runtime nil (feature off) rather than booting with a partial
-// pipeline registry. The llmjudge default deps (judge client) must be
-// installed with llmjudge.SetDefaultDeps BEFORE this call.
+// NewPolicyRuntime builds the step and condition registries. Set the default
+// judge dependencies with llmjudge.SetDefaultDeps before construction. A
+// registration error rejects the entire runtime.
 func NewPolicyRuntime(store PolicyPipelineReader, versions PolicyVersionReader, mode PolicyMode, calloutAllowHosts []string, l *slog.Logger) (*PolicyRuntime, error) {
 	if store == nil {
 		return nil, errors.New("policy runtime: policy store is required")
@@ -427,18 +418,13 @@ func newPolicyEngineWithJudgeDeps(calloutAllowHosts []string, judgeDeps llmjudge
 		return nil, fmt.Errorf("policy engine: %w", err)
 	}
 
-	// decide: the verdict step the sovereign-default pack uses. The registry
-	// name is reserved by the core contract; the implementation is
-	// registration glue owned here (see internal/policydecide).
+	// The gateway supplies the implementation of the reserved decide step.
 	if err := eng.Steps().Register(policydecide.FactoryName, policydecide.Factory); err != nil {
 		return nil, fmt.Errorf("policy engine: %w", err)
 	}
-	// the request-scoped sink policyPreUpstream installs; the routing call
-	// sites then prefer hinted-provider candidates via the fallback executor
-	// enforce-mode hint that cannot influence the route is an explicit
-	// refusal — unmatched hints on chained pipelines (executeFallback) and
-	// hints foreign to the serving provider on chainless native endpoints
-	// (enforceSingularRouteHint) return 400 route_hint_unsatisfiable.
+	// policyPreUpstream captures the hint for the fallback executor. An
+	// enforce-mode hint that cannot match any eligible candidate must return 400
+	// route_hint_unsatisfiable.
 	if err := eng.Steps().Register(routehint.FactoryName, routehint.Factory); err != nil {
 		return nil, fmt.Errorf("policy engine: %w", err)
 	}
@@ -621,19 +607,11 @@ func (r *promptVersionRecorder) Load(ctx context.Context, ref string) (llmjudge.
 	return p, nil
 }
 
-// load compiles the org's enabled, attached, versioned pipelines as one
-// candidate. An invalid active member rejects the entire candidate, so a
-// partial set can never replace the last known-good snapshot.
-//
-// compiles against a fresh org-scoped registry — the judge factory is
-// llmjudge.FactoryWith over the org's PromptSource and every
-// builtin/partials-substitute step receives the org's PartialsSource.
-// Engine construction is registry-only and cheap, and Engine.Run consults no
-// registries (compiled steps are self-contained), so the plans still execute
-// on the shared rt.engine. nil sources = feature-off: the shared engine and
-// judge version is recorded — the D2 header stays absent when unwired).
-//
-// The second return is the judge prompt version identifier resolved for this
+// load compiles the org's policies as a single candidate. A failed compile
+// must leave the last good snapshot intact. Org-specific prompts and
+// partials bind at compile time, so the shared engine can execute the
+// resulting plans. The second result is the first resolved judge version in
+// priority order.
 func (rt *PolicyRuntime) load(ctx context.Context, orgID string, previousEntries ...*orgPolicyEntry) ([]policyPlan, string, error) {
 	var previous *orgPolicyEntry
 	if len(previousEntries) > 0 {
@@ -775,12 +753,9 @@ func (rt *PolicyRuntime) load(ctx context.Context, orgID string, previousEntries
 	return plans, judgeVersion, nil
 }
 
-// injectPartialsSource binds the org partials source into every
-// seam; the source rides step params at compile time — YAML cannot carry
-// one). A step whose stored params already declare "source" is left alone:
-// under strict YAML such a value can only be a non-source scalar, and
-// NewPartialsSubstitute must keep rejecting it rather than being silently
-// overwritten.
+// injectPartialsSource binds the org source at compile time because YAML
+// cannot supply a live lookup. Leave an explicit source untouched so
+// NewPartialsSubstitute can reject invalid values.
 func injectPartialsSource(pp *pipeline.Policy, src builtins.PartialsSource) {
 	for i := range pp.Steps {
 		s := &pp.Steps[i]
@@ -891,16 +866,13 @@ func (rt *PolicyRuntime) requestOutcome(ctx context.Context, orgID string) polic
 	return outcome
 }
 
-// judgeVersionHeaderKey is the chat response header carrying the resolved
-// runtime is off/unwired, the org has no snapshot, or no judge template
-// resolved for the org's compiled candidate.
+// judgeVersionHeaderKey identifies the optional judge prompt version on chat
+// responses.
 const judgeVersionHeaderKey = "X-Policy-Judge-Version"
 
-// judgePromptVersion reports the judge prompt/template version identifier
-// observability; "" when none). Availability semantics follow the request-
-// scoped outcome contract: on the chat path the outcome is stamped into the
-// request before this runs, so this never triggers an extra store read
-// there. Never gates — the value is diagnostic only.
+// judgePromptVersion reads the diagnostic version from the request's policy
+// snapshot. Chat reuses its existing outcome to avoid another store read. An
+// unavailable snapshot yields an empty version.
 func (rt *PolicyRuntime) judgePromptVersion(ctx context.Context, orgID string) string {
 	if rt == nil || rt.coldUnavailable || orgID == "" {
 		return ""
@@ -952,9 +924,8 @@ func matchModelPattern(pattern, model string) bool {
 	return pattern == model
 }
 
-// matchKeyLabel reports whether the attachment's key-label scope covers the
-// request. Empty scope = every key. v1 semantics: a non-empty scope matches
-// when any key-source label KEY or VALUE equals it (the attachment grammar
+// matchKeyLabel accepts every key for an empty scope. Otherwise the scope
+// must equal a key-source label name or value.
 func matchKeyLabel(scope string, keyLabels []string) bool {
 	if scope == "" {
 		return true
@@ -1514,7 +1485,7 @@ func (gw *gateway) policyPreUpstream(w http.ResponseWriter, r *http.Request, end
 		return nil, "", false
 	}
 	meta := policyMetaWithTeam(r, orgID, model, providerName)
-	// a recorded hint rides the request context to the routing call sites.
+	// Keep the hint local to this evaluation until the policy permits routing.
 	sink := &routehint.Sink{}
 	original := policyRequestPayload(endpoint, body, meta)
 	decisions, mutated, denied := rt.evaluateWithOutcome(routehint.WithSink(r.Context(), sink), orgID, q, original)
@@ -1972,8 +1943,7 @@ func buildPolicyRuntime(ctx context.Context, w *gatewayWiring, gw *gateway) {
 		return
 	}
 
-	// policyPipelineReader pattern below). nil/unasserted = feature-off:
-	// org judge prompts stay unwired (org: refs fail policy load) and
+	// Org prompt references require a prompt source to compile.
 	promptStudio, hasPromptStudio := promptStudioSourcesFrom(w.adminStore)
 
 	var versions PolicyVersionReader
@@ -2017,12 +1987,9 @@ func policyPipelineReader(s *adminstore.Store) (PolicyPipelineReader, bool) {
 	return s, true
 }
 
-// promptStudioSources is the gateway-local structural seam over the
-// pattern): org-scoped judge prompts and partial bodies consumed by the
-// per-org policy compile in rt.load. The PartialsLookup return type is the
-// adminstore-side twin interface — structurally identical to
-// builtins.PartialsSource, so its values ride the step "source" param
-// directly.
+// promptStudioSources supplies org-scoped prompts and partials during
+// compilation. adminstore.PartialsSource also satisfies
+// builtins.PartialsSource, so the compiler can pass it directly to the step.
 type promptStudioSources interface {
 	JudgePromptSource(orgID string) llmjudge.PromptSource
 	PartialsLookup(orgID string) adminstore.PartialsSource

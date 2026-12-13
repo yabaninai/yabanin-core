@@ -44,27 +44,9 @@ const (
 	streamCacheRecordMaxFrames = 4096
 )
 
-// serveStream handles streaming chat completions with provider-aware
-// translation (P3.13a), fallback chains (P3.13b), and retry logic (P3.13c).
-//
-// The supplied body is forwarded to the upstream with only the "model" field
-// rewritten per fallback hop — every other client-provided field (temperature,
-// tools, response_format, ...) is preserved. In raw-body mode (P3.14) the
-// body is forwarded completely as-is: model rewriting is skipped, schema
-// translation is bypassed (caller signals the body is already in the
-// upstream's native format), and the fallback chain is disabled because a
-// provider-specific body cannot be safely re-targeted at a different provider.
-//
-// Retry and fallback operate ONLY at the connection-setup phase. Once a 200
-// response is received from upstream we commit to that stream and drain it
-// directly to the client via the provider's StreamHandler — no buffering.
-// Mid-stream errors emit a terminal SSE error event + [DONE] to the client
-// (partial data has already been flushed so we cannot retry transparently).
-//
-// boundedBuffer accumulates at most limit bytes then stops copying (the
-// stream keeps flowing untouched). SSE capture for the explorer.
-// firstAt records when the first upstream byte arrived — the time-to-first-
-// token sample (observability parity: Bifrost first-token latency).
+// boundedBuffer samples upstream bytes for the explorer and records
+// first-byte latency. Reaching the sample limit must never interrupt the
+// stream.
 type boundedBuffer struct {
 	buf     [16 * 1024]byte
 	n       int
@@ -111,10 +93,9 @@ func (b *boundedBuffer) firstTokenMs(start time.Time) (int64, bool) {
 	return d.Milliseconds(), true
 }
 
-// streamRun carries the per-request state across the serveStream phases
-// (connection setup, drain, finalization). Grouping it in one struct lets
-// each phase stay a small function without a positional parameter list
-// pre-split implementation.
+// streamRun holds one request's state through connection setup, draining and
+// settlement. Retry and fallback stop once the connection succeeds because
+// replay could duplicate frames the client has already received.
 type streamRun struct {
 	gw  *gateway
 	w   http.ResponseWriter
@@ -216,13 +197,12 @@ type streamRun struct {
 	sentBody         []byte // the body actually sent upstream (final chain hop)
 	clientWantsUsage bool
 	totalRetries     int
-	// number of attempts, every candidate's circuit is open (finishConnect
-	// failure then mirrors the admit-time 503 frame).
+	// If openHops equals the attempt count, no endpoint was dialed.
 	openHops atomic.Int32
 	// usedOrgKey reports whether the WINNING hop authenticated with an org
 	// credential (BYOK); set by dialAttempt on the hop that won.
 	usedOrgKey bool
-	// ("" when the winning hop used no org credential).
+	// orgCredRef is empty when the winning hop used no org credential.
 	orgCredRef string
 }
 
@@ -256,17 +236,8 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 		clientWantsUsage:     true,
 	}
 
-	// The stream gets its own cancel so the idle watchdog (armed on the
-	// upstream body during drain) can abort a stalled upstream without
-	// touching the parent request context; the parent deadline (the /v1/
-	// stream ceiling) still applies.
-	//
-	// OP-4/OP-8: the streaming policy hooks (stream_prefix buffer gate →
-	// per-chunk FrameProcessor → stream_final aggregate, pkg/pipeline/
-	// streaming) ride the writer chain built in wrapWriters; the per-stream
-	// state lives in r.streamPolicy. With the runtime off, no org, or no
-	// attached stream policy, the seam is not built and the relay is
-	// bit-for-bit the pre-OP-8 passthrough.
+	// The idle watchdog must be able to cancel the upstream without canceling
+	// the parent request. The parent deadline still bounds the stream.
 	r.streamCtx, r.cancelStream = context.WithCancel(ctx)
 	defer r.cancelStream()
 
@@ -375,20 +346,14 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 		return pol.Status, pol
 	}
 	url := r.gw.upstreamURL(mi)
-	// breaker (no-op in global scope — the admit checkBreaker gate rules).
-	// A tripped circuit fails this hop retryably so the chain can advance to
-	// a candidate on another endpoint.
+	// A tripped endpoint breaker skips this hop so another endpoint can serve
+	// the stream. Global mode checks the circuit at admission.
 	if berr := r.gw.allowEndpoint(url); berr != nil {
 		r.openHops.Add(1)
 		return http.StatusServiceUnavailable, berr
 	}
-	// W-BYOK-CORE (one-block consistency edit to the W-PROV-merged chain,
-	// coordinated per the merge note): the credential priority order — org
-	// credential (BYOK) → this candidate's per-model upstream_api_key →
-	// global default — lives in resolveUpstreamKey, shared with the JSON
-	// path. An infrastructure failure while the org plausibly holds a
-	// credential for this endpoint is fail-closed (never route the GLOBAL
-	// key to an org-registered endpoint).
+	// Use the same credential order as JSON requests. A failed org lookup must
+	// never send a global key to an org-registered endpoint.
 	key, use, kerr := r.gw.resolveUpstreamKey(ctx, r.orgID, mi)
 	if kerr != nil {
 		return 0, kerr
@@ -500,9 +465,8 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	r.gw.recordOrgCredOutcome(ctx, r.orgID, mi.Provider, use, res.StatusCode)
 
 	if res.Err != nil {
-		// scope; no-op in global scope). A translate-layer refusal never contacted
-		// the endpoint — counting it as an endpoint failure would trip the breaker
-		// on a client-side request problem.
+		// A translation refusal never reached the endpoint. Counting it as a
+		// provider failure could open the circuit on a client error.
 		if !retry.IsRequestNotSent(res.Err) {
 			r.gw.recordEndpointFailure(url)
 		}
@@ -513,8 +477,8 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	r.clientWantsUsage = hopWantsUsage
 	r.usedOrgKey = use.used
 	r.orgCredRef = use.ref()
-	// is the breaker-verdict boundary here — exactly like the global scope,
-	// where drain failures never touch the breaker either.
+	// The breaker tracks connection setup. A later drain failure cannot change
+	// its verdict.
 	r.gw.recordEndpointSuccess(url)
 	return http.StatusOK, nil
 }
@@ -672,9 +636,8 @@ func (r *streamRun) finishConnectFailure() {
 		return
 	}
 
-	// parity of the admit-time rejection: the same 503 SSE frame, no
-	// analytics event, the escrow settles locally. No endpoint was dialed,
-	// so this is not an upstream failure to record.
+	// When all candidate circuits were open, no endpoint was dialed. Settle
+	// locally and return the same 503 frame as an admission rejection.
 	if allCircuitsOpen(r.lastCode, int(r.openHops.Load()), len(r.attempts)) {
 		r.gate.finalizeNoEvent(budget.TerminationPolicyDenied)
 		r.gw.voidUndispatchedInvocation(r.ctx, r.l)
@@ -747,16 +710,9 @@ func (r *streamRun) finishConnectFailure() {
 	writeSSEError(r.w, errType, errMsg)
 }
 
-// wrapWriters layers the optional response wrappers over the raw writer and
-// returns the flusher of the final wrapper: P4's RecordingWriter captures SSE
-// chunks for future cache writes (only when caching is enabled AND the
-// stream-cache kill-switch is on — STREAM-01: the switch was previously
-// consulted only after the stream finished, so killed-switch streams carried
-// a full passenger copy of the response for nothing), and TOOL-02 gates
-// tool-call fragments per policy. RT-07: a no-store request must not
-// populate the cache either — the lookup guard in chatCompletions skips the
-// serve, this guard skips the record, so a response the client forbade
-// storing never lands in the shared cache.
+// wrapWriters places the tool and policy filters before cache recording. A
+// no-store request must skip recording as well as lookup. When stream
+// caching is disabled, avoid retaining a copy of the response.
 func (r *streamRun) wrapWriters() http.Flusher {
 	var flusher http.Flusher
 	// The terminal watch rides INNERMOST, over the raw response writer: every

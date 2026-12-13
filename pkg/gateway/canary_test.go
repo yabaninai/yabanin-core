@@ -1,8 +1,7 @@
 package cli
 
-// selection, the decision header/event carry the arm, the manual rollback
-// never touches an already-routed request, and a failing canary upstream
-// the stream starts, never).
+// Rollbacks affect future selections. A request that has already started
+// streaming must keep its chosen model.
 
 import (
 	"context"

@@ -19,12 +19,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
-// OrgKeyResolver is the request-path slice of the frozen W-BYOK-DB contract
-// depends ONLY on ResolveKey: the request path never lists or mutates
-// credentials, and the signature uses builtin types only, so the concrete
-// *adminstore.Store (wired at the merge) satisfies it structurally without a
-// type-level coupling in either direction. Plaintext returned by ResolveKey
-// is used for exactly one provider attempt and never cached or logged.
+// OrgKeyResolver limits the request path to reading one org credential. The
+// gateway must never cache or log the plaintext returned for an attempt.
 type OrgKeyResolver interface {
 	ResolveKey(ctx context.Context, orgID, provider, baseURL string) (plaintext string, ok bool, err error)
 }
@@ -166,7 +162,7 @@ func (gw *gateway) resolveUpstreamKey(ctx context.Context, orgID string, mi reso
 			candidates = append(candidates, alt)
 		}
 		for _, candidate := range candidates {
-			// feedback (recordOrgCredOutcome at the attempt call sites).
+			// Keep the selected credential identity for outcome reporting.
 			if gw.credPool != nil {
 				u, plain, ok, perr := gw.credPool.pickAndResolve(ctx, orgID, mi.Provider, candidate)
 				if perr != nil {
@@ -378,19 +374,9 @@ func (gw *gateway) getUpstreamAPIKey() string {
 	return gw.cfg.FallbackKey
 }
 
-//
-// Two scopes share one circuit.Map:
-//
-//     (checkBreaker) rejects everything when the single shared breaker is
-//     open; the final success/failure of a request is recorded on that one
-//     breaker (recordBreakerSuccess/recordBreakerFailure).
-//   - per-endpoint (default, W-VER fix): the entry gate is inert; each
-//     fallback hop gates itself on ITS endpoint breaker (allowEndpoint) and
-//     records its own outcome (recordEndpointSuccess/recordEndpointFailure),
-//     so a flapping provider opens only its own circuit and candidates on
-//     other endpoints stay reachable. When every candidate's breaker is open
-//     the chain exhausts and the request fails with 503 — the same terminal
-//     envelope as before.
+// In global mode the breaker tracks the final request outcome. By default
+// each hop updates only its endpoint's breaker so a failing provider cannot
+// block healthy fallback candidates.
 
 // checkBreaker gates the request entry. Global scope only: in per-endpoint
 // scope no single breaker may reject the request before the chain has had

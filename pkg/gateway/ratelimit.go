@@ -129,7 +129,7 @@ type keyRateLimiter struct {
 	mu       sync.Mutex
 	cache    map[string]rateLimitsCacheEntry
 	cacheTTL time.Duration
-	// lazily built — the limiter works without a priority source).
+	// Cache the default priority too when the source lacks priority lookup.
 	priorities map[string]priorityCacheEntry
 }
 
@@ -150,10 +150,8 @@ func newKeyRateLimiter(rdb rateLimitScripter, source rateLimitsSource, logger *s
 	}
 }
 
-// window and admits the request only when all of them have capacity; a denied
-// request records nothing, so exactly N concurrent requests pass an N limit.
-// A window is touched only when its limit > 0 (an off dimension never has
-// members to clean).
+// admitScript checks all enabled windows atomically. A rejected request must
+// consume no capacity, even in scopes that still have room.
 //
 //	KEYS    — per scope i (0-based): [rpm zset, tpm zset, tpm weights hash,
 //	          itpm zset, itpm weights hash, otpm zset, otpm weights hash]
@@ -163,17 +161,15 @@ func newKeyRateLimiter(rdb rateLimitScripter, source rateLimitsSource, logger *s
 //	ARGV[4] — input-token estimate for this request
 //	ARGV[5+4i]..ARGV[8+4i] — scope i's rpm / tpm / itpm / otpm limit
 //
-// TPM/ITPM reserve the input estimate before the upstream call; OTPM cannot
-// know its output upfront, so it admits against the ACCUMULATED output of
-// completed requests and records the member with weight 0 for the reconcile
-// to credit the actual completion tokens (post-fact accounting — one
-// in-flight request can overshoot its own window; documented semantic).
+// TPM and ITPM reserve estimated input. OTPM counts completed output, with
+// zero weight for a new request until reconciliation. Concurrent completions
+// can therefore exceed the output limit.
 //
 // Returns {allowed, rpmRemaining, rpmLimit, rpmResetMs, tpmRemaining,
 // tpmLimit, tpmResetMs, retryMs, dimension} where the remaining/reset values
 // describe the strictest window (the binding limit; -1 remaining / 0 limit
 // when a dimension has no limits at all) and dimension names the binding
-// dimension on a denial (” when allowed).
+// dimension on a denial (empty when allowed).
 var admitScript = `
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
@@ -973,8 +969,8 @@ func (c *orgCapsEnforcer) eval(ctx context.Context, script string, keys []string
 	return c.rdb.Eval(ec, script, keys, args...).Result()
 }
 
-// scopeRef renders the caps as one admit-script scope (distinct "orgcaps"
-// OTPM windows ride the same scope (0 = off — the org did not opt in).
+// capsScopeRef keeps org caps in a separate namespace from ordinary limits.
+// A zero limit disables that dimension.
 func capsScopeRef(caps *adminstore.EffectiveOrgCaps, orgID string) rateLimitScopeRef {
 	return rateLimitScopeRef{
 		scope: "orgcaps", id: orgID,
@@ -982,8 +978,7 @@ func capsScopeRef(caps *adminstore.EffectiveOrgCaps, orgID string) rateLimitScop
 	}
 }
 
-// (namespace "orgcapskey", one window per API key of the org; 0 = off — no
-// per-key cap configured).
+// keyCapsScopeRef uses a separate TPM window per API key.
 func keyCapsScopeRef(caps *adminstore.EffectiveOrgCaps, keyID string) rateLimitScopeRef {
 	return rateLimitScopeRef{scope: "orgcapskey", id: keyID, tpm: caps.KeyTPM}
 }

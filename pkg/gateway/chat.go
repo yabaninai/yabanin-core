@@ -86,9 +86,8 @@ type chatContext struct {
 	classifierConfidence float64
 	classifierSource     string
 	tierUsed             string
-	// selected model is pinned here — a later activation/rollback changes
-	// only NEW requests; an already-routed request (stream included) keeps
-	// its arm and model to completion.
+	// Pin the arm and model for the entire request, including its stream.
+	// Rollout changes apply only to future requests.
 	canary router.CanaryDecision
 
 	// P4: a client no-store skips the cache entirely (lookup AND write).
@@ -374,26 +373,15 @@ func applyChatVerticalResult(w http.ResponseWriter, cc *chatContext, transformed
 func (gw *gateway) routeChatCandidate(ctx context.Context, cc *chatContext) bool {
 	r, req, l := cc.r, cc.req, cc.l
 
-	// P4/CACHE-01: skip the cache entirely if the client sent a Cache-Control
-	// no-store directive — in any directive-list position, any letter case
-	// and across several header lines (RFC 9111 §5.2). This one gate covers
-	// lookup, stream recording and the post-upstream write symmetrically; a
-	// single Header.Get byte comparison used to leak every non-verbatim
-	// spelling into the shared cache.
+	// Honor no-store across all Cache-Control header lines, regardless of case
+	// or directive order. It disables lookup, stream recording and writes.
 	cc.cacheDisabled = clientNoStore(r)
 
 	orgID, sessionID, model := cc.orgID, cc.sessionID, cc.model
 
-	// W-BYOK-CORE: org custom models. A model the global registry does not
-	// know (admission resolved a fallback substitution) may be the org's own
-	// org_custom_models entry — the org sees global models plus its own.
-	// Tier routing and rule overrides are skipped for a matched org model
-	// (beta contract: org models are explicit-only and never enter tier
-	// pools), while the downstream policy gate still applies.
-	// NOTE: resolve by the CLIENT's raw model name (req.Model), not
-	// cc.requestedModel — for an unknown model the resolver has already
-	// substituted the fallback name into Info.ModelName, so requestedModel
-	// can never name an org model.
+	// Use req.Model for org lookup because the global resolver may already have
+	// substituted the fallback name. An explicit org model bypasses tier routing
+	// and rule overrides but still passes the policy gate.
 	if cc.info.Fallback && orgID != "" && req.Model != "" {
 		nfo, matched, nerr := gw.resolveOrgModelInfo(ctx, orgID, req.Model)
 		if nerr != nil {
@@ -508,17 +496,14 @@ func (gw *gateway) routeChatCandidate(ctx context.Context, cc *chatContext) bool
 			metrics.ClassifierLatencySeconds.WithLabelValues(cc.classifierSource).Observe(time.Since(start).Seconds())
 
 			if classResult.Confidence >= routingThreshold {
-				// KV-cache-aware routing (v15 K2): prefer this session's warm
-				// model when it exists. always_premium/always_cheap above use
-				// no preferred model on purpose — they must stay non-sticky.
-				// sticky, applied inside SelectModelForSession).
+				// Prefer the session's warm model only for classified routing. The
+				// always_premium and always_cheap paths deliberately ignore affinity.
 				preferred := ""
 				if gw.sessionAffinity != nil && orgID != "" && sessionID != "" {
 					preferred = gw.sessionAffinity.Preferred(ctx, orgID, sessionID)
 				}
-				// (canary-aware) unless the org is in routing_mode=quality
-				// with a wired, owner-approved snapshot (quality_routing.go);
-				// residency/RT-02/reservation still run afterwards, unchanged.
+				// An approved quality snapshot can change the ranking. The selected model
+				// must still pass residency, access and reservation checks.
 				selected, qOutcome, canaryDec, selErr := gw.selectTierModel(ctx, classResult.Class, orgID, preferred, sessionID, routingMode)
 				if selErr == nil && selected.Name != "" {
 					l.Debug("tier routing", "class", classResult.Class, "original_model", model, "selected_model", selected.Name, "confidence", classResult.Confidence, "threshold", routingThreshold)
@@ -713,8 +698,8 @@ func (gw *gateway) enforceChatPolicy(ctx context.Context, cc *chatContext) bool 
 	return true
 }
 
-// policyJudgeVersion reports the judge prompt/template version identifier
-// runtime is off/unwired, the org has no snapshot, or no judge resolved.
+// policyJudgeVersion returns an empty string if the runtime or the request's
+// judge version is unavailable.
 func (gw *gateway) policyJudgeVersion(ctx context.Context, orgID string) string {
 	rt := gw.policyRuntime
 	if rt == nil || orgID == "" {
@@ -723,9 +708,8 @@ func (gw *gateway) policyJudgeVersion(ctx context.Context, orgID string) string 
 	return rt.judgePromptVersion(ctx, orgID)
 }
 
-// D2). Observability only: it never gates the response and stays absent when
-// no judge template resolved. Called once per chat request, before any
-// response bytes.
+// setJudgeVersionHeader exposes the resolved version for diagnostics. Omit
+// the header when no template resolved.
 func (gw *gateway) setJudgeVersionHeader(ctx context.Context, w http.ResponseWriter, orgID string) {
 	if v := gw.policyJudgeVersion(ctx, orgID); v != "" {
 		w.Header().Set(judgeVersionHeaderKey, v)
@@ -749,7 +733,7 @@ type chatExecution struct {
 	// usedOrgKey reports whether the WINNING hop authenticated with an
 	// org credential (BYOK) instead of a per-model or global key.
 	usedOrgKey bool
-	// ("" when the winning hop used no org credential).
+	// orgCredRef is empty when the winning hop used no org credential.
 	orgCredRef string
 }
 
@@ -923,11 +907,8 @@ func (gw *gateway) tryChatModel(ctx context.Context, cc *chatContext, mi resolve
 		return pol.Status, pol
 	}
 	url := gw.upstreamURL(mi)
-	// breaker. An open primary circuit fails this hop immediately
-	// (retryable) so the chain advances to a candidate on another
-	// endpoint, whose breaker is independent; only when every candidate's
-	// breaker is open does the request terminate with 503. In global
-	// scope this is a no-op (the entry checkBreaker gate rules).
+	// In per-endpoint mode, an open circuit skips this candidate so the chain
+	// can try another endpoint. In global mode the entry check already ran.
 	if berr := gw.allowEndpoint(url); berr != nil {
 		openRejections.Add(1)
 		return http.StatusServiceUnavailable, berr
@@ -1047,16 +1028,14 @@ func (gw *gateway) recordChatAttemptMetrics(client *upstream.Client, mi resolver
 
 func (gw *gateway) finishChatHop(url string, res retry.Result, use orgCredentialUse, ex *chatExecution) (int, error) {
 	if res.Err == nil && res.StatusCode < 500 {
-		// (per-endpoint scope; no-op in global scope).
 		gw.recordEndpointSuccess(url)
 		ex.body = res.Body
 		ex.headers = res.Headers
 		ex.usedOrgKey, ex.orgCredRef = use.used, use.ref()
 		return res.StatusCode, nil
 	}
-	// endpoint the chain touches (per-endpoint scope; no-op in global). A
-	// translate-layer refusal never contacted the endpoint — counting it as an
-	// endpoint failure would trip the breaker on a client-side request problem.
+	// A translation refusal never reached the endpoint. Counting it as a
+	// provider failure could open the circuit on a client error.
 	if !retry.IsRequestNotSent(res.Err) {
 		gw.recordEndpointFailure(url)
 	}
@@ -1122,9 +1101,8 @@ func (gw *gateway) rejectChatAttempt(ctx context.Context, cc *chatContext, lastE
 		return true
 	}
 
-	// parity of the global-scope entry rejection: same 503 envelope, no
-	// analytics event, the escrow settles locally. No endpoint was
-	// dialed, so this is not an upstream failure to record.
+	// When every candidate circuit was open, no endpoint was dialed. Settle
+	// locally and use the same 503 as a global rejection.
 	if allCircuitsOpen(lastCode, openRejections, attemptCount) {
 		reservationGateFrom(ctx).finalizeNoEvent(budget.TerminationPolicyDenied)
 		gw.voidUndispatchedInvocation(ctx, l)
@@ -1191,14 +1169,8 @@ func (gw *gateway) serveChatCache(ctx context.Context, cc *chatContext) bool {
 // terminal deny never reaches this point, so corruption cannot bypass
 // enforcement and a denial does not trigger an upstream refetch.
 func validateChatCacheReplay(l *slog.Logger, orgID string, hit *cache.CacheHit, stream bool) (sseBody []byte, ok bool) {
-	// The entry survived governance and is about to be served — it must decode
-	// as a completion document. A torn cache value (sealed envelope and
-	// provenance intact, completion document truncated or corrupted inside)
-	// never serves broken bytes. FIX-10: the probe uses the shared
-	// usable-completion contract, so a document that decodes but carries no
-	// choices (`{}`, `{"choices":[]}`) degrades to a miss on the nonstream path
-	// exactly like the streaming replay always did — never served with X-Cache
-	// attribution.
+	// Even a valid cache envelope can contain a damaged completion. Treat it as
+	// a miss before writing any response bytes or cache attribution.
 	if _, probeErr := cachedCompletionUsable(hit.Data); probeErr != nil {
 		l.Warn("cache hit is not a usable completion document — serving from upstream",
 			"error", probeErr, "org_id", orgID)
@@ -1450,11 +1422,8 @@ func (gw *gateway) finalizeChatJSON(ctx context.Context, cc *chatContext, ex *ch
 	// Compute resale cost with markup for reseller billing.
 	resaleCostUSD := gw.resaleCostUSD(ctx, orgID, finalInfo.Provider, finalModelName, usage)
 
-	// Strip tool_calls the org policy denies BEFORE the client (or the cache)
-	// sees them. No deny policies → one cached bool, zero parsing. FIX-20: the
-	// gate runs above the event build so the processed-response envelope
-	// captures the POST-gate body — the envelope must describe what the client
-	// receives, and denied tool calls never reach it.
+	// Filter denied tool calls before building the event or writing to the
+	// cache. Both must reflect the body the client receives.
 	resp = gw.gateChatToolCalls(ctx, r, l, orgID, resp)
 
 	// P5.9: Evalgate sampling hook (see buildEvalgateHook). Built after the
@@ -1928,15 +1897,8 @@ var errEmptyCachedCompletion = errors.New("cache hit document has no choices")
 // same shape so such an entry is never stored in the first place.
 var errTruncatedCachedCompletion = errors.New("cache hit document has no finish_reason (truncated stream refused)")
 
-// cachedCompletionUsable decodes hit.Data under the shared FIX-10 cache
-// contract (N03-P02-T09/T10): a cacheable/servable completion document is
-// decodable JSON that carries at least one choice. The write gate
-// (shouldCache) and the read probe both enforce this minimal shape, and the
-// streaming replay already rejected empty choices — one contract, three
-// consistent paths.
-//
-// H3: the contract also refuses the truncated-stream shape (choices without
-// finish_reason) — see errTruncatedCachedCompletion.
+// cachedCompletionUsable rejects empty choices and incomplete streams. Each
+// choice must have a finish_reason before the document can be served.
 func cachedCompletionUsable(data []byte) (cachedCompletion, error) {
 	var doc cachedCompletion
 	if err := json.Unmarshal(data, &doc); err != nil {
