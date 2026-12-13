@@ -203,11 +203,10 @@ export function featureDone(draft: FeatureDraft, saved: FeatureSaved, access: Fe
 export type FeatureApplyOutcome = WizardApplyOutcome
 
 /** Read-back after a reload. An ok outcome counts only while the server
-    still shows that target saved (a later external change or a disagreeing
-    read drops it, so the box becomes a retryable write again). Of the failed
-    writes only one whose reply was lost can be the write that saved a target
-    the server now shows; a rejected or never-sent one is dropped without
-    credit, because the value came from elsewhere. */
+    still shows that target; a disagreeing read makes the box a pending write
+    again. Of the failed writes only one whose reply was lost can be the write
+    that saved a target the server now shows; any other is dropped without
+    credit, because its value came from elsewhere. */
 export function featureReconcileOutcomes(
   outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): Record<string, FeatureApplyOutcome> {

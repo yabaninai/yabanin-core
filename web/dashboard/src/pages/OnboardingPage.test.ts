@@ -191,7 +191,7 @@ test('a late completion for the previous org never lands on the org shown now', 
     assert.equal(await page.getByTestId('welcome-allset').count(), 0)
 
     // Org B settles first; org A's mark stays parked, so what follows is org A's late completion alone.
-    await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll(':orgB'))
+    await page.evaluate(() => (globalThis as unknown as { __releaseAll: (suffix?: string) => void }).__releaseAll(':orgB'))
     await until('org B steps settle', async () => (await stateWord(page, 'provider')) === 'To do')
     assert.equal(await page.getByTestId('welcome-allset').count(), 0)
     assert.deepEqual((await page.state()).held, ['mark:orgA'])

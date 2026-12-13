@@ -543,3 +543,24 @@ test('(15) a write still waiting for its CSRF token when its scope retires never
     assert.deepEqual(await mutations(page), [{ org: 'orgB', path: 'original-retention', method: 'PATCH', body: { enabled: true } }])
   } finally { await page.close() }
 })
+
+test('(16) a rights change shows nothing of the previous rights while the replacement read is in flight', async () => {
+  const page = await openPage('#onboarding?org=orgC&role=root&lang=en')
+  try {
+    await settled(page)
+    await box(page, 'cache').uncheck()
+    assert.equal(await page.getByTestId('welcome-feature-apply').count(), 1, 'a cache write is pending under the root role')
+    await armHold(page, 'globalThis.__holdRead = true')
+    // Same org, root narrowed to retention-only while that scope's retention read is outstanding.
+    await page.evaluate(() => { location.hash = '#onboarding?org=orgC&role=orgadmin&lang=en' })
+    await held(page)
+    await assertBox(page, 'retention', false, false)
+    assert.equal(await page.getByTestId('welcome-feature-apply').count(), 0, 'the pending write of the previous rights is not offered')
+    await release(page)
+    await settled(page)
+    await assertBox(page, 'retention', true, true)
+    await assertBox(page, 'cache', false, false)
+    assert.equal(await page.getByTestId('welcome-feature-apply').count(), 0, 'nothing of the previous draft is pending')
+    assert.deepEqual(await mutations(page), [], 'the cache write of the previous rights is never sent')
+  } finally { await page.close() }
+})

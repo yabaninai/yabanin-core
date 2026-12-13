@@ -39,9 +39,9 @@ async function patchFeatureItem(
 }
 
 // One write through the existing api module only, after `live()` said the
-// scope that planned it is still current. Its abort signal stops a write that
-// has not reached the route when the scope retires. A cache pair changed
-// elsewhere is reported, never overwritten.
+// scope that planned it is still current. Its abort signal stops a request
+// that has not started when the scope retires. A cache pair changed elsewhere
+// is reported, never overwritten.
 async function sendFeatureWrite(
   org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean, signal: AbortSignal,
 ): Promise<WriteResult | null> {
@@ -80,23 +80,19 @@ const emptyState = (ticket: Scope): ChoiceState => ({
 
 // A write result joins the state of the scope that sent it. A conflict is
 // not a write attempt: it records no outcome and nothing was changed. Only a
-// write that reached the route counts as attempted.
+// write whose PATCH call was made counts as attempted.
 function recordWrite(s: ChoiceState, result: WriteResult): ChoiceState {
   const outcomes = result.conflict ? s.outcomes : { ...s.outcomes, [featureItemKey(result.item)]: result.outcome }
   const attempted = result.dispatched ? [...new Set([...s.attempted, result.item.kind])] : s.attempted
   return { ...s, outcomes, conflict: s.conflict || result.conflict, attempted }
 }
 
-// State machine of the first-run feature step. Every state belongs to one
-// scope = (org, retention right, cache right), identified by a fresh ticket
-// each time the scope is entered: a render under another scope sees the
-// empty state, so the previous org/role never shows through, and returning
-// to the same org/role later is a new scope. Every async phase — each PATCH,
-// the read before a cache PATCH, the follow-up reads — is bound to that scope
-// by its abort signal and re-checks it after each await before it dispatches
-// or commits. A write already sent for a retired scope completes on that
-// org; its result is dropped here and the saved state is re-read on the next
-// visit.
+// State machine of the first-run feature step. Each state belongs to one
+// scope = (org, retention right, cache right), entered with a fresh ticket, so
+// a render under another scope sees the empty state. Every async phase carries
+// that scope's abort signal and re-checks the owner after each await before it
+// dispatches or commits; a write already sent for a retired scope may complete
+// on that org, and its result is dropped here.
 export function useFeatureChoices(org: string, access: FeatureAccess): {
   saved: FeatureSaved
   draft: FeatureDraft
@@ -125,8 +121,8 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     return () => { alive.current = false }
   }, [])
   // Committed synchronously with the render, before any awaiting phase runs.
-  // Replacing the owner first makes every continuation of the old scope see
-  // itself retired, whatever the abort rejection's timing.
+  // The cleanup aborts the scope that owned the ticket, so its continuations
+  // then see another owner whatever the abort rejection's timing.
   useLayoutEffect(() => {
     const own: Scope = { ticket, controller: new AbortController() }
     scope.current = own
@@ -161,7 +157,9 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     void load(org, access.canRetain, access.canCache)
   }, [org, access.canRetain, access.canCache, load])
 
-  const live = state.ticket === scope.current ? state : emptyState(scope.current)
+  // The owner ref changes in a layout effect, which does not render, so state
+  // is exposed only for the render's own ticket.
+  const live = state.ticket.ticket === ticket ? state : emptyState(scope.current)
   const changes = featureChanges(live.draft, live.saved)
   const failedReads = featureFailedReads(live.saved, access)
   const unconfirmed = featureUnconfirmed(live.attempted, live.saved)
@@ -174,6 +172,9 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     const todo = changes.filter(item => live.outcomes[featureItemKey(item)]?.ok !== true)
     if (live.applying || todo.length === 0) return
     const owner = scope.current
+    // The plan belongs to this render's scope; a click after another scope
+    // replaced it plans nothing.
+    if (owner.ticket !== ticket) return
     const current = () => alive.current && scope.current === owner
     const { saved } = live
     edit(owner, s => ({ ...s, applying: true, conflict: false }))
@@ -191,7 +192,7 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
       // owns the state now.
       if (current()) edit(owner, s => ({ ...s, applying: false }))
     })()
-  }, [access.canCache, access.canRetain, changes, edit, live, load, org])
+  }, [access.canCache, access.canRetain, changes, edit, live, load, org, ticket])
 
   const reload = useCallback(() => { void load(org, access.canRetain, access.canCache) },
     [access.canCache, access.canRetain, load, org])
