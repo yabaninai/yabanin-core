@@ -308,23 +308,41 @@ func TestPreflightDockerProbeTriState(t *testing.T) {
 	}
 }
 
-// TP-20 acceptance: the Go minimum matches go.mod (1.27.1) in every message,
+func TestPreflightGoMinimumMatchesModule(t *testing.T) {
+	mod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(mod), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "go" {
+			if fields[1] != goVersionMinimumString {
+				t.Fatalf("preflight requires Go %s, go.mod requires %s", goVersionMinimumString, fields[1])
+			}
+			return
+		}
+	}
+	t.Fatal("go.mod has no go directive")
+}
+
+// TP-20 acceptance: the Go minimum matches go.mod in every message,
 // and suffix/devel version strings never produce a false success.
 func TestPreflightGoMinimumAndSuffixParsing(t *testing.T) {
-	min := [3]int{1, 27, 1}
+	min := goVersionMinimum
 	cases := []struct {
 		in   string
 		want bool
 	}{
-		{"go version go1.27.1 darwin/arm64", true},
-		{"go version go1.27.2 linux/amd64", true},
+		{"go version go1.27.5 darwin/arm64", true},
+		{"go version go1.27.6 linux/amd64", true},
+		{"go version go1.27.4 linux/amd64", false},
 		{"go version go1.27.0 linux/amd64", false}, // equal minor, below patch
 		{"go version go1.26.9 linux/amd64", false},
 		{"1.27", false}, // two-part form means 1.27.0
 		{"go version go1.26.9-dev linux/amd64", false}, // -dev suffix must not bump
 		{"go version go1.26.0rc1 linux/amd64", false},  // rc must not bump
 		{"devel go1.28-215dbf2e01 Tue Sep 30", true},   // devel above minimum passes
-		{"go version go1.26.0 X:go1.27.1", false},      // binary version, not the toolchain hint
+		{"go version go1.26.0 X:go1.27.5", false},      // binary version, not the toolchain hint
 	}
 	for _, c := range cases {
 		if got := versionAtLeast(c.in, min); got != c.want {
@@ -342,7 +360,7 @@ func TestPreflightGoMinimumAndSuffixParsing(t *testing.T) {
 	}{
 		func(bin string, _ ...string) (string, bool, bool) {
 			if bin == "go" {
-				return "go version go1.26.0 linux/amd64", true, true
+				return "go version go1.27.4 linux/amd64", true, true
 			}
 			return "stub", true, true
 		},
@@ -357,10 +375,12 @@ func TestPreflightGoMinimumAndSuffixParsing(t *testing.T) {
 		if c.Status != "fail" {
 			t.Fatalf("below-minimum go = %s, want fail", c.Status)
 		}
-		if !strings.Contains(c.Detail, ">= 1.27.1") || !strings.Contains(c.Fix, "1.27.1") {
+		if !strings.Contains(c.Detail, ">= 1.27.5") || !strings.Contains(c.Fix, "1.27.5") {
 			t.Errorf("messages must name the go.mod minimum: detail=%q fix=%q", c.Detail, c.Fix)
 		}
+		return
 	}
+	t.Fatal("missing go toolchain check")
 }
 
 func TestTCPReachable(t *testing.T) {

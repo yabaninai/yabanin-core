@@ -53,7 +53,7 @@ var (
 // comparison, the failure detail and the fix hint (TP-20: they previously
 // disagreed with each other and with go.mod).
 var (
-	goVersionMinimum       = [3]int{1, 27, 1}
+	goVersionMinimum       = [3]int{1, 27, 5}
 	goVersionMinimumString = fmt.Sprintf("%d.%d.%d", goVersionMinimum[0], goVersionMinimum[1], goVersionMinimum[2])
 )
 
