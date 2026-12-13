@@ -1,12 +1,7 @@
 package cli
 
-// Producer-side drop visibility (N12-P02, owner decision I40): an event
-// that never leaves the gateway is the start of a history gap. publishEvent
-// answers both drop classes with a silent-failure count — backlog_full when
-// the in-process publish semaphore is saturated, publish_failed when the
-// bounded retries against the stream are exhausted — so a queue/Redis
-// outage is observable on /metrics and in Warn-level logs instead of a
-// silent drop.
+// A dropped event never reaches the consumer. Only producer metrics and
+// warning logs can reveal the loss.
 
 import (
 	"bytes"

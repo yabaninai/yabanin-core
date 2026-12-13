@@ -281,10 +281,9 @@ func (gw *gateway) batchesGet(w http.ResponseWriter, r *http.Request) {
 	writeBatchObject(w, b)
 }
 
-// batchesCancel handles POST /v1/batches/{id}/cancel. Idempotency contract
-// (ratified «повтор cancel»): cancelling/cancelled return the same object
-// with no second side effect; terminal completed/failed/expired batches
-// answer 409 with an explicit terminal-state error.
+// batchesCancel handles POST /v1/batches/{id}/cancel. Repeating cancellation
+// returns the current object without another side effect. Other terminal
+// states return 409.
 func (gw *gateway) batchesCancel(w http.ResponseWriter, r *http.Request) {
 	store, orgID, ok := gw.batchesStoreOr503(w, r)
 	if !ok {
@@ -364,18 +363,8 @@ func (rec *batchLineRecorder) Flush()               {}
 // event carries the deterministic per-line request id so crash-retried
 // lines settle exactly once.
 func (gw *gateway) batchLineRunner(ctx context.Context, b *batchstore.Batch, ln batchstore.Line) batchstore.LineResult {
-	// The deterministic per-line request id rides the context (settlement
-	// idempotency across crash retries).
-	//
-	// RATELIMIT-FALLBACK F1 (review 2026-11-02): the per-line cancel is
-	// mandatory. requestid.NewContext is WithValue-only, so without it the
-	// synthesized request's context never ends (the executor ctx is
-	// long-lived), and fair admission anchors ticket release to the request
-	// context (context.AfterFunc in admissionCore) — every processed batch
-	// line would permanently occupy one admission slot, shedding all
-	// traffic at Capacity. Real HTTP requests get this cancellation from
-	// net/http on ServeHTTP return; the batch path is the only direct
-	// ServeHTTP caller, so it must end its own context with the line.
+	// Keep the line ID stable across retries for settlement. A direct ServeHTTP
+	// caller must cancel each line's context to release its admission slot.
 	lineCtx, cancelLine := context.WithCancel(requestid.NewContext(ctx, requestid.ID(ln.RequestID)))
 	defer cancelLine()
 	// A constant method and URL over a bytes.Reader body cannot fail to build.

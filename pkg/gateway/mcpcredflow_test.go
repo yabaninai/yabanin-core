@@ -1,10 +1,5 @@
 package cli
 
-// MC-3 tests: the lazy-authorization endpoints and the full per-user flow —
-// no credential → mcp_auth_required+URL → submit → resolve — over the real
-// adminstore on the disposable Postgres, plus the oauth begin/callback
-// round-trip against a mock IdP (the grant stays the ceiling everywhere).
-
 import (
 	"context"
 	"encoding/json"
@@ -27,8 +22,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
 
-// serveMCPFlow mounts the MC-3 routes on a chi router (the production
-// pattern: the authed group handlers; the callback is public).
+// serveMCPFlow mounts the routes on a chi router (the production pattern:
+// the authed group handlers; the callback is public).
 func serveMCPFlow(gw *gateway) http.Handler {
 	r := chi.NewRouter()
 	r.Post("/api/mcp/credentials/{server}", gw.mcpSubmitUserCredential)
@@ -101,13 +96,12 @@ func TestMCPCallback_ParameterContract(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "state", "the failure must not echo flow material")
 }
 
-// TestMCPUserCredFlow_E2E_Integration is the MC-3 acceptance chain over the
-// real adminstore + RLS-posture Postgres:
-//  1. no credential → the resolver misses (the invoke path answers
-//     mcp_auth_required — pinned in pkg/mcpagg);
-//  2. the agent SUBMITS headers via the endpoint → active row;
-//  3. the resolver now serves exactly the submitted header — the invoke
-//     proxy applies it (Bearer e2e pinned in pkg/mcpagg).
+// TestMCPUserCredFlow_E2E_Integration is the acceptance chain over the real
+// adminstore + RLS-posture Postgres: 1. no credential → the resolver misses
+// (the invoke path answers mcp_auth_required — pinned in pkg/mcpagg); 2. the
+// agent SUBMITS headers via the endpoint → active row; 3. the resolver now
+// serves exactly the submitted header — the invoke proxy applies it (Bearer
+// e2e pinned in pkg/mcpagg).
 func TestMCPUserCredFlow_E2E_Integration(t *testing.T) {
 	pool := testdb.Postgres(t)
 	enc := encryption.MustNew(encryption.EncodeKey())

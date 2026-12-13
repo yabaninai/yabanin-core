@@ -1,13 +1,7 @@
 package cli
 
-// N06-P07-T04 unit acceptance: the workload dimension lives in the shared
-// admission funnel, so every endpoint that admits (the T03 matrix proves
-// they all do) validates, derives and labels the workload identity; a
-// malformed explicit key is a 400, an over-cap workload is a fail-closed
-// 429, and the derived key rides the request's label context — the channel
-// every settle event publishes through. Batch lines synthesize only
-// X-Yabanin-Task, so their derived task:<id> workload is pinned here: the
-// dimension cannot be bypassed by dropping headers.
+// Batch lines supply only a task tag. Their derived workload must still be
+// capped.
 
 import (
 	"encoding/json"

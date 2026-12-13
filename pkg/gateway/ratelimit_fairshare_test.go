@@ -1,12 +1,5 @@
 package cli
 
-// fair-share acceptance coverage: the split ITPM/OTPM org-caps windows
-// (input reserved from the estimate and corrected by the reconcile, output
-// credited post-fact), the light per-key TPM caps override and its window
-// isolation, shadow/enforce inheritance for every new dimension, and the
-// priority-scaled Retry-After (reject-policy fairness, not a scheduler).
-// Real-Redis window semantics live in ratelimit_int_test.go.
-
 import (
 	"context"
 	"net/http"

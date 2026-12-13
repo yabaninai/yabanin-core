@@ -1,11 +1,8 @@
 package cli
 
-// credential pool selector. D-1 pool granularity (org, provider, base_url);
-// D-2 round-robin; D-3 version-scoped quarantine on upstream 401/429 until
-// the end of the current UTC day, with per-request key pinning so active
-// attempts survive a rotation-out; D-5 pool state in the DB (RLS) via the
-// additive adminstore surface; D-6 additive to the frozen W-BYOK-DB
-// OrgCredentialStore (ResolveKey stays the legacy newest-first path).
+// Round-robin pools are scoped by org, provider and base URL. A 401 or 429
+// quarantines that credential version until UTC midnight. Pin the key per
+// request so rotation cannot interrupt an active attempt.
 
 import (
 	"context"
@@ -31,9 +28,9 @@ type OrgCredsPoolStore interface {
 }
 
 // orgCredentialUse reports WHICH org credential served one provider attempt:
-// billing attribution (D-4, masked ref) and the feedback pin for the pool
-// (D-3). used=false (zero value) when the attempt authenticated with a
-// per-model or global key instead.
+// billing attribution (D-4, masked ref) and the feedback pin for the pool.
+// used=false (zero value) when the attempt authenticated with a per-model or
+// global key instead.
 type orgCredentialUse struct {
 	used    bool
 	credID  string // credential id (attribution + quarantine feedback)
@@ -147,12 +144,12 @@ func earliestQuarantineReturn(entries []adminstore.OrgCredentialPoolEntry) time.
 	return earliest
 }
 
-// advanceLocked is the single selection site of the round-robin (D-2):
-// among the snapshot's eligible entries (store order, quarantine evaluated
-// at now) it returns entries[cursor % len(eligible)] and advances the
-// cursor. ok=false with nil error is the negative miss (the org holds no
-// enabled credential for the endpoint); errOrgCredsAllQuarantined when the
-// org holds credentials but none is eligible. Caller holds p.mu.
+// advanceLocked is the single selection site of the round-robin: among the
+// snapshot's eligible entries (store order, quarantine evaluated at now) it
+// returns entries[cursor % len(eligible)] and advances the cursor. ok=false
+// with nil error is the negative miss (the org holds no enabled credential
+// for the endpoint); errOrgCredsAllQuarantined when the org holds
+// credentials but none is eligible. Caller holds p.mu.
 func (p *orgCredsPool) advanceLocked(st *orgCredsPoolState, now time.Time) (adminstore.OrgCredentialPoolEntry, bool, error) {
 	eligible := make([]adminstore.OrgCredentialPoolEntry, 0, len(st.entries))
 	for _, e := range st.entries {
@@ -173,12 +170,12 @@ func (p *orgCredsPool) advanceLocked(st *orgCredsPoolState, now time.Time) (admi
 	return eligible[sel], true, nil
 }
 
-// pick returns the next credential by round-robin (D-2). ok=false (nil
-// error) when the org holds no enabled credential for the endpoint — a
-// normal routing miss, cached negative like the probe does. A store error
-// OR errOrgCredsAllQuarantined is fail-closed: the caller must not fall
-// through to the global key while the org plausibly holds credentials for
-// this endpoint.
+// pick returns the next credential by round-robin. ok=false (nil error) when
+// the org holds no enabled credential for the endpoint — a normal routing
+// miss, cached negative like the probe does. A store error OR
+// errOrgCredsAllQuarantined is fail-closed: the caller must not fall through
+// to the global key while the org plausibly holds credentials for this
+// endpoint.
 func (p *orgCredsPool) pick(ctx context.Context, orgID, provider, baseURL string) (adminstore.OrgCredentialPoolEntry, bool, error) {
 	mapKey := orgID + "\x00" + provider + "\x00" + baseURL
 	now := p.now()
@@ -269,11 +266,11 @@ func (p *orgCredsPool) pickAndResolve(ctx context.Context, orgID, provider, base
 	return orgCredentialUse{}, "", false, nil
 }
 
-// recordOutcome feeds one attempt's upstream status back to the pool (D-3).
-// 401 (invalid/revoked key) and 429 (per-key throttle) quarantine the
-// CREDENTIAL until the end of the current UTC day — the per-endpoint circuit
-// serving. In-flight attempts are unaffected: they already hold their
-// resolved plaintext. Quarantine is bookkeeping: a write failure is logged
+// recordOutcome feeds one attempt's upstream status back to the pool. 401
+// (invalid/revoked key) and 429 (per-key throttle) quarantine the CREDENTIAL
+// until the end of the current UTC day — the per-endpoint circuit serving.
+// In-flight attempts are unaffected: they already hold their resolved
+// plaintext. Quarantine is bookkeeping: a write failure is logged
 // (credential id + mask only) and never fails the request.
 func (p *orgCredsPool) recordOutcome(ctx context.Context, orgID, provider string, use orgCredentialUse, statusCode int) {
 	if p == nil || !use.used {
@@ -390,8 +387,8 @@ func (p *orgCredsPool) evictLocked(now time.Time) {
 	}
 }
 
-// quarantineDeadline is the D-3 horizon: the start of the next UTC day —
-// "until the end of the current day", at most 24h from now.
+// quarantineDeadline is the horizon: the start of the next UTC day — "until
+// the end of the current day", at most 24h from now.
 func quarantineDeadline(now time.Time) time.Time {
 	u := now.UTC()
 	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)

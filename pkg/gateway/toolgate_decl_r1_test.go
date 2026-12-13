@@ -252,10 +252,10 @@ func declSinkPaths(s *declSink) []string {
 	return append([]string(nil), s.paths...)
 }
 
-// SSE-DECL-01a: object-valued arguments on a held call must be refused
-// fail-closed. On the unfixed surface the gate would inspect "{}" while the
-// consumer receives the object, and a forbidden URL in object form becomes
-// a real client-side dispatch.
+// Object-valued arguments on a held call must be refused fail-closed. On the
+// unfixed surface the gate would inspect "{}" while the consumer receives
+// the object, and a forbidden URL in object form becomes a real client-side
+// dispatch.
 func TestSSEDecl_ObjectFormArgsRefused(t *testing.T) {
 	sink, srv := declSinkServer(t)
 	exec := toolexec.NewExecutor(toolexec.NewDefaultConfig(), nil, nil)
@@ -279,8 +279,8 @@ func TestSSEDecl_ObjectFormArgsRefused(t *testing.T) {
 	}
 }
 
-// SSE-DECL-01b: a nameless call carrying argument content is an ambiguous
-// executable declaration and must not reach the consumer unguarded.
+// A nameless call carrying argument content is an ambiguous executable
+// declaration and must not reach the consumer unguarded.
 func TestSSEDecl_NamelessContentRefused(t *testing.T) {
 	sink, srv := declSinkServer(t)
 	exec := toolexec.NewExecutor(toolexec.NewDefaultConfig(), nil, nil)

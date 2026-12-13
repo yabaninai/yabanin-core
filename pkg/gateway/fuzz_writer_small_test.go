@@ -13,9 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Critical-go wave 3 facts: the small writer/helper facts — the batch line
-// recorder, guard hit rendering, MCP creds version parsing, PKCE S256, the
-// session budget event keys and the label middleware helpers.
 func TestWriterSmallFacts(t *testing.T) {
 	for i := range uint8(13) {
 		if i < 7 {

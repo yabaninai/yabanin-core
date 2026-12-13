@@ -242,9 +242,9 @@ func tpMAdmitWithCapture(t *testing.T, rl *keyRateLimiter, keyID string, bodyLen
 	return gotCtx
 }
 
-// TestKeyRateLimiter_FailOpenWhenRedisDown verifies the OD-07 degradation
-// contract on the data plane: Redis unavailability never denies a request,
-// every fallback increments gateway_key_ratelimit_fallback_total.
+// TestKeyRateLimiter_FailOpenWhenRedisDown verifies the degradation contract
+// on the data plane: Redis unavailability never denies a request, every
+// fallback increments gateway_key_ratelimit_fallback_total.
 func TestKeyRateLimiter_FailOpenWhenRedisDown(t *testing.T) {
 	addr := keyRLRedisAddr(t)
 	rdb := keyRLRedisClient(t, addr)

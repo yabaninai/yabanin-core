@@ -1,33 +1,5 @@
 package cli
 
-// N07-P01-T04 — extensions explicit pass-through (facet 3 of the packet
-// scope, artifacts/internal-delivery-program/N07-P01/T01-scope-2026-10-30.md §4).
-//
-// The RT-04 guarantee says the guarded raw JSON body is the single source of
-// truth downstream of the egress guard. rt04_guard_vertical_test.go already
-// codifies that unknown fields SURVIVE (Contains-level). This file pins the
-// remaining half of the guarantee at value fidelity:
-//
-//   - every consumer/extension field reaches the upstream with its exact
-//     JSON value bytes — including integers beyond float64's 2^53 precision
-//     window, which the legacy map[string]interface{} model-override
-//     round-trip silently corrupts (9007199254740993 → …92);
-//   - upstream RESPONSE extensions (unknown top-level keys, unknown keys
-//     inside choices/messages/usage) reach the client verbatim on both the
-//     JSON and SSE surfaces;
-//   - the card negative ("unsupported field not silently lost") is scoped to
-//     this OpenAI pass-through surface: an unmodeled request field is
-//     observable at the upstream capture. Cross-API adapter surfaces
-//     intentionally do not carry unmodeled fields (apiformat translate +
-//     precise-rejection hooks, T03/I51) and are documented exceptions, not
-//     pass-through failures.
-//
-// Same harness as rt04_guard_vertical_test.go (rt04Gateway / rt04Capture /
-// boolJSON). No secret is embedded in these bodies, so ModeRedact guard
-// no-ops; the only permitted rewrite chain is model override → optional
-// effort injection → stream_options injection, each of which must stay
-// value-faithful.
-
 import (
 	"bytes"
 	"context"
@@ -184,10 +156,10 @@ func TestN07T04_EffortInjection_PreservesValueFidelity(t *testing.T) {
 	})
 }
 
-// TestN07T04_UnknownFieldsValueFidelity_GuardVertical codifies the RT-04
-// contract at value fidelity: with guard redaction and an active vertical
-// mask in the chain, every extension field still reaches the upstream with
-// its exact value bytes while the content patches apply.
+// TestN07T04_UnknownFieldsValueFidelity_GuardVertical codifies the contract
+// at value fidelity: with guard redaction and an active vertical mask in the
+// chain, every extension field still reaches the upstream with its exact
+// value bytes while the content patches apply.
 func TestN07T04_UnknownFieldsValueFidelity_GuardVertical(t *testing.T) {
 	cap := &rt04Capture{}
 	resp := []byte(`{"id":"cmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
@@ -282,12 +254,6 @@ func TestN07T04_ResponseExtensionsForwardedVerbatim_SSE(t *testing.T) {
 	assert.Contains(t, out, done, "client stream must terminate")
 }
 
-// TestN07T04_UnsupportedFieldObservableUpstream is the card negative
-// ("unsupported field not silently lost"), explicitly scoped per T01 scope
-// §6 to the OpenAI pass-through surface: a field the gateway does not model
-// is observable at the upstream capture on both surfaces. Cross-API adapter
-// surfaces intentionally do not carry unmodeled fields; there the packet's
-// precise-rejection contract (I51) applies instead of silent pass-through.
 func TestN07T04_UnsupportedFieldObservableUpstream(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
 		cap := &rt04Capture{}

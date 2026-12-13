@@ -25,8 +25,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// --- fakes -------------------------------------------------------------------
-
 // fakePolicyStore is an in-memory PolicyPipelineReader.
 type fakePolicyStore struct {
 	mu           sync.Mutex
@@ -175,7 +173,7 @@ func captureEvents(t *testing.T) func() []*eventpub.Event {
 	}
 }
 
-// parseDecisions decodes an Event.Policy payload (the OP-9 contract shape).
+// parseDecisions decodes an Event.Policy payload (the contract shape).
 func parseDecisions(t *testing.T, raw string) []policyDecision {
 	t.Helper()
 	if raw == "" {
@@ -189,8 +187,6 @@ func parseDecisions(t *testing.T, raw string) []policyDecision {
 }
 
 const testOrg = "org-1"
-
-// --- kill-switch resolution ---------------------------------------------------
 
 func TestResolvePolicyMode(t *testing.T) {
 	cases := []struct {
@@ -215,8 +211,6 @@ func TestResolvePolicyMode(t *testing.T) {
 		}
 	}
 }
-
-// --- engine registries ---------------------------------------------------------
 
 func TestNewPolicyEngine_Registries(t *testing.T) {
 	eng, err := newPolicyEngine(nil, testLogger())
@@ -260,8 +254,6 @@ func TestNewPolicyEngine_CalloutRequiresAllowList(t *testing.T) {
 		t.Fatal("callout factory must be absent without an allow-list (no silent egress)")
 	}
 }
-
-// --- the sovereign-default pack (the shipped artifact) -------------------------
 
 // loadPack reads the shipped declaration and extracts its policy document.
 // The second document is reconcile metadata, not part of the policy stored by
@@ -674,7 +666,7 @@ func TestPolicyRuntime_DecisionEnvelopeContract(t *testing.T) {
 }
 
 // TestDecisionEnvelopeBounds: the producer clips bounded lists with honest
-// totals — a truncated list never reads as the full one (CORE-TRACE-05).
+// totals — a truncated list never reads as the full one.
 func TestDecisionEnvelopeBounds(t *testing.T) {
 	findings := make([]pipeline.Finding, policyMaxDecisionFindings+3)
 	for i := range findings {
@@ -743,8 +735,8 @@ func TestPolicyRuntime_RecursionExemption(t *testing.T) {
 	}
 }
 
-// TestPolicyRuntime_KillSwitchOff: runtime nil = every hook is a no-op and the
-// body passes through untouched (bit-for-bit pre-OP-8 behavior).
+// TestPolicyRuntime_KillSwitchOff: runtime nil = every hook is a no-op and
+// the body passes through untouched (default behavior).
 func TestPolicyRuntime_KillSwitchOff(t *testing.T) {
 	gw := testHookGateway(nil)
 	orig := []byte(`{"messages":[{"role":"user","content":"give me the forbidden-secret"}]}`)
@@ -1291,8 +1283,6 @@ func TestPolicyRuntime_BrokenPolicySkipped(t *testing.T) {
 	}
 }
 
-// --- decide DSL -----------------------------------------------------------------
-
 func decideStep(t *testing.T, src string) pipeline.Step {
 	t.Helper()
 	st, err := policydecide.Factory(map[string]any{"expr": src})
@@ -1344,7 +1334,7 @@ func TestPolicyDecide_FactoryErrors(t *testing.T) {
 	}
 }
 
-// TestEventPolicyContractShape pins the OP-9 contract: the Event.Policy field
+// TestEventPolicyContractShape pins the contract: the Event.Policy field
 // decodes as a JSON array of decision objects.
 func TestEventPolicyContractShape(t *testing.T) {
 	raw := marshalPolicyDecisions([]policyDecision{{
@@ -1368,8 +1358,6 @@ func TestEventPolicyContractShape(t *testing.T) {
 		t.Errorf("appendPolicyEvents must degrade to the newer payload: %s", got)
 	}
 }
-
-// --- YAML helpers ----------------------------------------------------------------
 
 func denyWordYAML(name, word string) string {
 	return "apiVersion: ypp/v1\nkind: Policy\nname: " + name + "\nmode: enforce\nhooks:\n  - pre_upstream\nsteps:\n  - id: word\n    detector: builtin/contains\n    params:\n      words: [\"" + word + "\"]\n      action: deny\n"
@@ -1501,8 +1489,8 @@ func partialsSubstituteYAML(name string) string {
 	return "apiVersion: ypp/v1\nkind: Policy\nname: " + name + "\nmode: enforce\nhooks:\n  - pre_upstream\nsteps:\n  - id: partials\n    mutator: builtin/partials-substitute\n    params:\n      on_missing: error\n"
 }
 
-// stub judge client installed (as buildPolicyRuntime does when the structural
-// assertion passes). The store is the reader interface so snapshot-reading
+// wiredRuntime supplies the org prompt sources and judge client used during
+// policy compilation.
 func wiredRuntime(t *testing.T, store PolicyPipelineReader, versions PolicyVersionReader, studio *fakePromptStudio, judge llmjudge.JudgeClient) *PolicyRuntime {
 	t.Helper()
 	rt := newTestRuntime(t, store, versions, PolicyModeEnforce)
@@ -1511,7 +1499,6 @@ func wiredRuntime(t *testing.T, store PolicyPipelineReader, versions PolicyVersi
 	return rt
 }
 
-// wiredRuntimeLogged is wiredRuntime over a buffered slog logger, for
 func wiredRuntimeLogged(t *testing.T, store PolicyPipelineReader, versions PolicyVersionReader, studio *fakePromptStudio, judge llmjudge.JudgeClient, buf *bytes.Buffer) *PolicyRuntime {
 	t.Helper()
 	rt, err := NewPolicyRuntime(store, versions, PolicyModeEnforce, nil, slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -1656,9 +1643,8 @@ func TestPolicyRuntimePartialsSourceInjected(t *testing.T) {
 	}
 }
 
-// default on_missing=skip the NoopPartials stub resolves nothing, so partials
-// tokens pass through verbatim; nothing denied, nothing mutated. (With an
-// explicit on_missing=error the CURRENT unwired behavior is a fail-closed
+// With no partials source, the default on_missing=skip must preserve
+// unresolved tokens verbatim.
 func TestPolicyRuntimePartialsUnwiredStaysNoop(t *testing.T) {
 	store := newFakePolicyStore()
 	store.add(testOrg, adminstore.PolicyPipeline{

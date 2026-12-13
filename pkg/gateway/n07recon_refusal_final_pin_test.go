@@ -40,15 +40,6 @@ func n07reconNoRefusalRetryPolicy(t *testing.T, counter *atomic.Int64) retry.Pol
 	}
 }
 
-// N07-RECON F3 pin: an adapter refusal riding the terminal capability
-// carrier (400 invalid_request_error + capability_not_supported, proven
-// before any byte left the process) is FINAL — the per-model retry loop must
-// not re-invoke the attempt. Before the chatRetryPolicy guard the carrier
-// fell through to DefaultClassifier (err != nil → retryable), so the loop
-// re-armed the classifier three times under MaxAttempts: 3 and recomputed the
-// identical refusal (w4c-04 review finding F3: the CONTRACT §1 "no retry"
-// invariant was vacuous — nothing observed it; network, failover and
-// accounting stayed correct, the refusal result was simply recomputed).
 func TestN07Recon_RefusalCarrier_IsFinal_NoSameModelRetry(t *testing.T) {
 	srv, calls, _ := t02JSONUpstream(t)
 	gw := streamTestGateway(srv.URL)

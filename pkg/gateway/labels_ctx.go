@@ -11,7 +11,7 @@ type labelsCtxKey struct{}
 type principalLabelsCtxKey struct{}
 type principalCtxKey struct{}
 
-// principal is the trusted key identity for later endpoints (AT-14).
+// principal is the trusted key identity for later endpoints.
 type principal struct {
 	APIKeyID          string
 	AgentID           string
@@ -21,9 +21,9 @@ type principal struct {
 	SessionMaxTokens  *int64
 	SessionMaxCostUSD *float64
 	SessionExpiresAt  time.Time
-	// KeyExpiresAt mirrors auth.ResolveResult.KeyExpiresAt (AUTH-03): the
-	// effective parent-key expiry. Session minting must not create a key
-	// that outlives it. Zero means no expiry.
+	// KeyExpiresAt mirrors auth.ResolveResult.KeyExpiresAt: the effective
+	// parent-key expiry. Session minting must not create a key that outlives it.
+	// Zero means no expiry.
 	KeyExpiresAt time.Time
 }
 

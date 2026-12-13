@@ -1,55 +1,7 @@
-// GW-COV-FAM01 behavioral fuzz family.
-//
-// Two halves in ONE fuzz seed set:
-//
-//   - Registry replay: the seventeen frozen one-byte seeds 0x01..0x11 select
-//     ADMIN-01..04, ADMIT-01..09, HOP-01..04. The CI fuzz-seed gate replays
-//     exactly the seed corpus, so the expensive stands (testdb Postgres)
-//     live only here, in fixed seeds, gated on Docker.
-//
-//     ADMIN-01..04  pkg/gateway/admin_create_user.go  (CLI happy/dup, flag+env
-//     password arms, password-file arms, connectDB parse/ping)
-//     ADMIT-01..09  pkg/gateway/admission.go          (resolution outage,
-//     unknown/reject+event, fallback resolve, task/workload tag
-//     validation, whitelist, team/agent budgets, workload cap,
-//     token budget, fair shed, dead-context silence, guard deny +
-//     projection rebuild, task default + spend skip + agent clean,
-//     fair success + no-hint shed + chat event, cap env contract,
-//     residency remap shapes + the RT-02 final gate)
-//     HOP-01..04    pkg/gateway/agent_hop_budget.go   (hop guards, settle
-//     oracles, §5 admission matrix off/shadow/enforce, dispatch-local
-//     failures, wire read/translate arms, terminal commit ladder)
-//
-//   - Generated contract: every other payload — the empty one included,
-//     a real boundary whose expected behavior the ADMIN arm computes
-//     independently (the empty bootstrap password must be refused) —
-//     drives fam01Generated: three hermetic varying-input oracles that
-//     derive their input purely from the payload, decide the expected
-//     behavior independently of the implementation, and pin it with
-//     literal expectations (see fam01Generated). The retained non-seed
-//     seed "custard-model-42" keeps that half green under plain seed
-//     replay.
-//
-// Generated-oracle mutation controls (each isolated mutant must fail its
-// arm): M1 readAdminPassword drops its line-ending trim — ADMIN arm fails
-// on trailing newlines; M2 the invalid-model event carries anything but the
-// exact requested name — ADMIT arm fails; M3 the hop request body stops
-// echoing the resolved target model — HOP arm fails.
-//
-// Structural caps reported to the record: the os.Exit arm of
-// AddAdminCreateUserCommand (MarkFlagRequired failure) and the puddle
-// MaxSize<1 arm of connectDB are unreachable in-process by design.
-//
-// Shared-fuzz-t contract: ONE *testing.T serves every case, so no helper
-// here may register per-case t.Cleanup for state that later cases depend
-// on (the reused untagged helpers that do — presetWorkloadLedger,
-// newJudgeHopClient — only accumulate servers/ledger restores that are
-// inert for later cases). Ledger and loop-budget state is released
-// explicitly at the end of each arm that mutates it, and the generated
-// arms own all of their state per call (local loop budget, local event
-// observer, throwaway upstream server closed before returning), so a -fuzz
-// campaign bounded by the installed 300s package/kind budget cannot leak
-// into later iterations. No selector or gate policy is changed here.
+// Seeds 0x01 through 0x11 select fixed scenarios, including Docker-backed
+// Postgres. Other inputs exercise isolated fixtures. Cases share a
+// testing.T, so each must release ledger and loop-budget state before
+// returning.
 package cli
 
 import (
@@ -99,15 +51,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// fuzzGatewayFamily01 dispatches the seventeen frozen one-byte registry seeds
-// 0x01..0x11 (ADMIN-01..04, ADMIT-01..09, HOP-01..04 in order) and routes
-// every other payload — including the empty one — into the generated
-// contract fam01Generated. The empty input is not skipped: the ADMIN arm
-// independently expects the empty bootstrap password to be refused, and the
-// ADMIT/HOP arms fold it to their constant fallback name. The retained seed
-// "custard-model-42" is a non-seed accepted input: it proves the generated
-// branch executes (and can fail) even under the CI fuzz-seed gate, which
-// replays exactly the seed corpus.
+// fam01Registry maps single-byte seeds to fixed scenarios. All other inputs,
+// including empty input, exercise fam01Generated. Keep a multi-byte seed so
+// corpus replay also runs that path.
 var fam01Registry = map[byte]func(*testing.T){
 	1: fam01Admin01, 2: fam01Admin02, 3: fam01Admin03, 4: fam01Admin04,
 	5: fam01Admit01, 6: fam01Admit02, 7: fam01Admit03, 8: fam01Admit04,
@@ -203,8 +149,6 @@ func fam01NativeDecisionEdges(t *testing.T) {
 	require.Equal(t, "calculator", name)
 	require.Empty(t, label)
 }
-
-// --- shared fixtures -------------------------------------------------
 
 // fam01CaptureEvents observes the sanitized event stream; the getter
 // snapshots the events seen so far, restore re-enables the previous
@@ -321,9 +265,9 @@ func (r fam01OutageResolver) ResolveChecked(_ context.Context, name string) (res
 
 // fam01SelectiveAccess answers its allow-table and denies everything else.
 // It drives the admission/final-gate asymmetry: the admission whitelist
-// checks the REQUESTED name (whitelistModel on a non-alias) while the
-// RT-02 final gate re-checks the RESOLVED candidate, so a key allowed for
-// "m" must not admit a renamed candidate it never saw.
+// checks the REQUESTED name (whitelistModel on a non-alias) while the final
+// gate re-checks the RESOLVED candidate, so a key allowed for "m" must not
+// admit a renamed candidate it never saw.
 type fam01SelectiveAccess struct{ allowed map[string]bool }
 
 func (f fam01SelectiveAccess) Check(_ context.Context, _, _, model string) (bool, error) {
@@ -405,8 +349,6 @@ func fam01AdmissionFor(pool *pgxpool.Pool, priced bool) *budget.Admission {
 	return budget.NewAdmission(store, rates, nil, "fam01-replica-"+uuid.NewString()[:8],
 		budget.ModeEnforce, reservationOrgLoader(pool), budget.DefaultAdmissionConfig())
 }
-
-// --- ADMIN-01: CLI happy path, duplicate refusal, stdin arm (Docker) ---
 
 func fam01Admin01(t *testing.T) {
 	t.Helper()
@@ -495,8 +437,6 @@ func fam01Admin01(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// --- ADMIN-02: flag/env password and PG-env arms (no Docker) ----------
-
 func fam01Admin02(t *testing.T) {
 	t.Helper()
 	// Missing --email: cobra's required-flag guard fires before RunE.
@@ -546,8 +486,6 @@ func fam01Admin02(t *testing.T) {
 	require.Contains(t, err.Error(), "YABANIN_PG_URI or YABANIN_GATEWAY_PG_URI environment variable is required")
 }
 
-// --- ADMIN-03: YABANIN_ADMIN_PASSWORD_FILE arms (no Docker) -----------
-
 func fam01Admin03(t *testing.T) {
 	t.Helper()
 	// Unreadable/missing file.
@@ -582,8 +520,6 @@ func fam01Admin03(t *testing.T) {
 	require.Contains(t, err.Error(), "connect to database")
 }
 
-// --- ADMIN-04: connectDB parse and ping arms (no Docker) --------------
-
 func fam01Admin04(t *testing.T) {
 	t.Helper()
 	_, err := connectDB("://missing-scheme")
@@ -594,8 +530,6 @@ func fam01Admin04(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ping database")
 }
-
-// --- ADMIT-01: resolution, tags, whitelist, residency ------------------
 
 func fam01Admit01(t *testing.T) {
 	t.Helper()
@@ -679,8 +613,6 @@ func fam01Admit01(t *testing.T) {
 	require.Equal(t, "residency_policy_violation", errorType(t, rec8))
 }
 
-// --- ADMIT-02: team budget gates --------------------------------------
-
 func fam01Admit02(t *testing.T) {
 	t.Helper()
 	// X-Team-Id is an auth-stamped identity header (client copies are
@@ -718,8 +650,6 @@ func fam01Admit02(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rec3.Code, rec3.Body.String())
 	require.Equal(t, "budget_check_unavailable", errorType(t, rec3))
 }
-
-// --- ADMIT-03: agent budget gates + dead-context silence ---------------
 
 func fam01Admit03(t *testing.T) {
 	t.Helper()
@@ -765,8 +695,6 @@ func fam01Admit03(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec4.Code, "nothing was written")
 	require.Empty(t, rec4.Body.String())
 }
-
-// --- ADMIT-04: workload cap, token budget, fair shed -------------------
 
 func fam01Admit04(t *testing.T) {
 	t.Helper()
@@ -817,12 +745,10 @@ func fam01Admit04(t *testing.T) {
 	require.Contains(t, rec3.Body.String(), "gateway capacity reached")
 }
 
-// --- ADMIT-05: guard-hook deny + chat projection rebuild ----------------
-
 // fam01Admit05 covers the shared guard sequence's refusal arms: the U1
-// egress guard hooks in deny mode (a refusal before any resolution, with
-// no upstream traffic) and the RT-04 typed-projection rebuild failing on a
-// guarded body that is not a valid chat completion request.
+// egress guard hooks in deny mode (a refusal before any resolution, with no
+// upstream traffic) and the typed-projection rebuild failing on a guarded
+// body that is not a valid chat completion request.
 func fam01Admit05(t *testing.T) {
 	t.Helper()
 
@@ -856,8 +782,6 @@ func fam01Admit05(t *testing.T) {
 	require.Contains(t, rec2.Body.String(), "malformed JSON")
 }
 
-// --- ADMIT-06: task default, spend skip, clean agent budget -------------
-
 // fam01Admit06 covers the admitted-side arms of the tasking and spend
 // stages: the deployment-level task default for untagged requests, the
 // count_tokens spend opt-out bypassing a budget that would deny, and a
@@ -889,8 +813,6 @@ func fam01Admit06(t *testing.T) {
 		map[string]string{"X-Agent-Id": "a1"})
 	require.True(t, ok3, "an agent within its budget is admitted")
 }
-
-// --- ADMIT-07: fair success, no-hint shed, chat budget event ------------
 
 // fam01Admit07 covers the fair-admission success path (the ticket rides
 // the admitted core), the no-hint shed shape (a controller without a
@@ -958,8 +880,6 @@ func fam01Admit07(t *testing.T) {
 	restore4()
 }
 
-// --- ADMIT-08: workload cap environment contract ------------------------
-
 // fam01Admit08 pins workloadCapFromEnv: unparsable, non-positive and
 // out-of-range quotes select the disabled ledger, a valid quote converts
 // exactly. The env variable is unset again before the arm returns so no
@@ -990,8 +910,6 @@ func fam01Admit08(t *testing.T) {
 	require.Equal(t, int64(want), int64(workloadCapFromEnv()),
 		"a valid quote converts exactly")
 }
-
-// --- ADMIT-09: residency remap shapes + the RT-02 final gate ------------
 
 // fam01Admit09 drives admit() directly (residency and the final-candidate
 // gate live in the admit wrapper, not the shared core): the NoRemap
@@ -1059,9 +977,9 @@ func fam01Admit09(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rec3.Code, rec3.Body.String())
 	require.Equal(t, "model_registry_unavailable", errorType(t, rec3))
 
-	// RT-02: the admission whitelist checked the REQUESTED name while the
-	// final gate re-checks the RESOLVED candidate — a key allowed for "m"
-	// must not admit a renamed candidate it never saw.
+	// The admission whitelist checked the REQUESTED name while the final gate
+	// re-checks the RESOLVED candidate — a key allowed for "m" must not admit a
+	// renamed candidate it never saw.
 	gw4, _, _ := newAdmissionMatrixGateway(t)
 	gw4.wl = fam01SelectiveAccess{allowed: map[string]bool{"m": true}}
 	gw4.res = fam01SelectiveResolver{known: map[string]resolver.ModelInfo{
@@ -1075,8 +993,6 @@ func fam01Admit09(t *testing.T) {
 	require.Equal(t, "permission_denied_error", errorType(t, rec4))
 	require.Contains(t, rec4.Body.String(), "renamed")
 }
-
-// --- HOP-01: budgeted judge client guards ------------------------------
 
 func fam01Hop01(t *testing.T) {
 	t.Helper()
@@ -1128,8 +1044,6 @@ func fam01Hop01(t *testing.T) {
 	require.Contains(t, err.Error(), "judge agent budget")
 	require.Equal(t, int64(1), up.hits.Load(), "a budget-denied hop must not reach the wire")
 }
-
-// --- HOP-02: settle oracles -------------------------------------------
 
 func fam01Hop02(t *testing.T) {
 	t.Helper()
@@ -1200,8 +1114,6 @@ func fam01Hop02(t *testing.T) {
 	require.Equal(t, int64(1), up3.hits.Load(), "the refused hop must not reach the wire again")
 	sharedLoopBudget().Release("fam01-hop2-wl")
 }
-
-// --- HOP-03: §5 admission matrix over live Postgres (Docker) ----------
 
 func fam01Hop03(t *testing.T) {
 	t.Helper()
@@ -1333,42 +1245,11 @@ func fam01Hop03(t *testing.T) {
 // --- HOP-04: dispatch-local failures, wire read/translate arms, terminal
 // commit ladder, zero-cost charge (hermetic) ---------------------------
 
-// fam01Hop04 drives the seams between admission and settlement that the
-// seed corpus could not reach before: never-dispatched releases (key
-// resolve failure, model-resolve failure with the §5 stage never
-// consulted, unwired upstream URL, failed durable start on a nil
-// invocation store), the wire connect failure against a test-owned
-// bound-but-not-listening socket (kernel ECONNREFUSED), a NaN
-// temperature the wire encoder refuses (the judge request encode arm),
-// a 200 body truncated under its declared Content-Length
-// (the judge upstream read arm), 200 bodies the provider adapter cannot
-// translate or parse into a verdict (the judge upstream translate
-// response arm over the anthropic decoder, plus the openai identity
-// shapes), the anthropic response_format rejection (the judge request
-// translate arm), the terminal-facts commit ladder (a deterministic
-// failure withholds the event after exactly one commit attempt; a
-// transient 40001 recommits after the backoff and settles exactly one
-// matching completion), the unwired-admission legacy proceed, the
-// nil-models literal target resolution, the zero-cost workload charge
-// that consumes no window, and the nil-meta team scope. Every wire case
-// is one JudgeChat round trip with literal expected effects — the caller
-// error, exactly one RequestID-matched request.completed event with its
-// termination, wire status and zero spend — and each episode releases
-// its shared-loop hop inline per the shared-fuzz-t contract. The settle
-// provider fallback (a target with no provider name priced as literal
-// "openai") and the nil-store terminal commit on an admitted identity
-// are exercised directly on the helper contracts JudgeChat structurally
-// shadows.
-//
-// Structural caps reported to the record: the nil-store arm of
-// commitHopTerminal is exercised directly on an admitted identity —
-// through JudgeChat the store is always wired before dispatch, so the
-// arm stays unreachable there — and the releaseUndispatched structural
-// sentinel is exercised directly on a zero client; JudgeChat's
-// never-dispatched path still always carries its callErr, so the
-// fallback stays unreachable through the transport, and the enforce-mode
-// never-dispatched release with a live reservation lives in fam01Hop03
-// (h) behind Docker.
+// fam01Hop04 checks settlement against the request ID and wire outcome.
+// Release each episode's loop budget immediately to isolate the next case.
+// Exercise the nil-store and missing-error cases directly because JudgeChat
+// requires a store before dispatch and supplies an error for undispatched
+// hops.
 func fam01Hop04(t *testing.T) {
 	t.Helper()
 
@@ -1740,8 +1621,6 @@ func fam01Hop04(t *testing.T) {
 	restore19()
 }
 
-// --- generated contract: varying-input oracles (hermetic, no Docker) ---
-
 // fam01SafeName folds arbitrary seed bytes into a bounded identifier that is
 // safe to interpolate into JSON wire bodies and registry lookups. Bytes
 // outside [A-Za-z0-9._-] are dropped; the name caps at 64 runes; an empty
@@ -1872,8 +1751,8 @@ func fam01GeneratedHop(t *testing.T, ref string) {
 		budget.NewAdmission(nil, budget.ScopedRateSource{}, nil, "fam01-gen", budget.ModeOff, nil, budget.AdmissionConfig{}),
 		budget.NewLoopBudget(2, time.Minute),
 		nil, nil, judgeHopLogger(t),
-		// Preview2 durable accounting (additive option — the positional
-		// signature stays source-compatible).
+		// Durable accounting (additive option — the positional signature stays
+		// source-compatible).
 		WithJudgeInvocationStore(&fakeInvocationStore{}),
 	)
 	req := judgeHopRequest(ref)
@@ -1889,17 +1768,8 @@ func fam01GeneratedHop(t *testing.T, ref string) {
 	require.NoError(t, json.Unmarshal([]byte(gotBody), &wire))
 	require.Equal(t, ref, wire.Model, "the resolved target model must be the wire model")
 
-	// Preview3 seed-gate block demand: the conservative selector widens this
-	// package (the PR adds package-level state), so the constructor's
-	// nil-logger default — the "Span 131" branch — must be reachable from the
-	// SEED corpus itself. The gwcov unit test covers the branch, but the fuzz
-	// gate replays only this corpus, whose retained text seeds drive this arm
-	// deterministically. Build the client through the exported constructor
-	// with a NIL logger, pin the slog.Default() fallback, then settle one
-	// full hop on a fresh episode so the settle-path Debug runs under the
-	// process default logger without a nil-pointer panic. The option keeps
-	// this call site's opts-loop coverage; the first client above keeps its
-	// own non-nil logger and wire-shape oracles.
+	// Exercise the constructor with a nil logger to verify the slog.Default
+	// fallback.
 	dlClient := NewBudgetedJudgeClient(
 		upstream.NewPool(upstream.Options{}),
 		llmjudge.ModelResolverFunc(func(_ context.Context, m string) (llmjudge.Target, error) {

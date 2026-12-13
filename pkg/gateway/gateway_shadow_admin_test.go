@@ -46,8 +46,6 @@ func mountShadowAdmin(t *testing.T, gw *gateway) chi.Router {
 	return r
 }
 
-// --- status --------------------------------------------------------------------
-
 func TestShadowAdmin_Status_RequiresKey(t *testing.T) {
 	r := mountShadowAdmin(t, newShadowTestGateway(t, "", true)) // no key configured
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/admin/shadow/status", nil)
@@ -93,8 +91,6 @@ func TestShadowAdmin_Status_WrongKey(t *testing.T) {
 		t.Errorf("wrong-key status = %d, want 403", w.Code)
 	}
 }
-
-// --- toggle --------------------------------------------------------------------
 
 func TestShadowAdmin_Toggle_FlipsState(t *testing.T) {
 	gw := newShadowTestGateway(t, "k", true)
@@ -157,8 +153,6 @@ func TestShadowAdmin_NotConfigured_409(t *testing.T) {
 		t.Errorf("unconfigured status = %d, want 409", w.Code)
 	}
 }
-
-// --- concurrency: toggles and status reads race-clean ----------------------------
 
 func TestShadowAdmin_ConcurrentToggleAndStatus(t *testing.T) {
 	gw := newShadowTestGateway(t, "k", true)

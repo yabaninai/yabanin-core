@@ -1,9 +1,5 @@
 package cli
 
-// grant/policy catalog assembly, flat-name splitting, and the reuse of the
-// mcpagg invoke path with its error vocabulary. The store/proxy are
-// narrowed to function seams so no DB is needed.
-
 import (
 	"context"
 	"encoding/json"
@@ -134,10 +130,10 @@ func TestBackendToolsDeadUpstreamSkipped(t *testing.T) {
 	}
 }
 
-// AUTH-02: the native MCP catalog must apply the delegation-chain ceiling —
-// the same fact the invoke path enforces — so discovery cannot leak a tool
-// that a parent restriction (or a missing ancestor grant) would reject at
-// call time.
+// The native MCP catalog must apply the delegation-chain ceiling — the same
+// fact the invoke path enforces — so discovery cannot leak a tool that a
+// parent restriction (or a missing ancestor grant) would reject at call
+// time.
 func TestBackendTools_DelegationChainCeiling(t *testing.T) {
 	// Child's OWN grant on knowledge is unrestricted; only the chain ceiling
 	// (parent search-only) narrows the catalog.
@@ -164,8 +160,8 @@ func TestBackendTools_DelegationChainCeiling(t *testing.T) {
 	}
 }
 
-// AUTH-02: a server the delegation chain has no access to (an ancestor
-// holds no enabled grant) must not appear in the catalog at all.
+// A server the delegation chain has no access to (an ancestor holds no
+// enabled grant) must not appear in the catalog at all.
 func TestBackendTools_DelegationChainHidesServer(t *testing.T) {
 	b := backendWith(t, func(b *mcpServerBackend) {
 		b.listGrants = func(context.Context, string, string) ([]*mcpagg.Grant, error) {
@@ -413,8 +409,8 @@ func TestMCPStreamableEndToEnd(t *testing.T) {
 }
 
 // newMCPBackendTwoServers builds a backend whose catalog carries the same
-// bare tool name from two granted servers (the AUDIT-P1-02 collision
-// scenario). The invoke seam records every (server, tool) it receives.
+// bare tool name from two granted servers (the collision scenario). The
+// invoke seam records every (server, tool) it receives.
 func newMCPBackendTwoServers(t *testing.T) (mcpServerBackend, *[]mcpagg.InvokeRequest) {
 	t.Helper()
 	gw := testGatewayForMCP(t)
@@ -509,11 +505,10 @@ func TestBackendCallBareNameAmbiguous(t *testing.T) {
 	}
 }
 
-// AUDIT-P1-02: a bare name the catalog hides (org deny policy) resolves to
-// not_found — hidden, never policy_denied — and never reaches the proxy;
-// the namespaced form of the same denied tool keeps the documented
-// pre-invoke policy_denied refusal; both paths are pinned by regression
-// tests above.
+// A bare name the catalog hides (org deny policy) resolves to not_found —
+// hidden, never policy_denied — and never reaches the proxy; the namespaced
+// form of the same denied tool keeps the documented pre-invoke policy_denied
+// refusal; both paths are pinned by regression tests above.
 func TestBackendCallBareNamePolicyHidden(t *testing.T) {
 	b, calls := newMCPBackendTwoServers(t)
 	b.decide = func(_ context.Context, _, _, server, tool string) toolpolicy.Decision {
@@ -557,12 +552,12 @@ func mcpPost(t *testing.T, handler *mcpserver.Server, body string) *httptest.Res
 	return rec
 }
 
-// TestMCPStreamableEndToEndAdvertisedName is the AUDIT-P1-02 acceptance
-// probe: tools/list through the REAL protocol handler, then tools/call of
-// the EXACT name string the listing returned (parsed from the wire, not
-// hardcoded) — the call must succeed and reach the invoke seam exactly once
-// with the owning (server, tool). Before the fix this exact scenario
-// answered not_found with zero upstream traffic.
+// TestMCPStreamableEndToEndAdvertisedName is the acceptance probe:
+// tools/list through the REAL protocol handler, then tools/call of the EXACT
+// name string the listing returned (parsed from the wire, not hardcoded) —
+// the call must succeed and reach the invoke seam exactly once with the
+// owning (server, tool). Before the fix this exact scenario answered
+// not_found with zero upstream traffic.
 func TestMCPStreamableEndToEndAdvertisedName(t *testing.T) {
 	gw := testGatewayForMCP(t)
 	backend := mcpServerBackend{gw: gw}

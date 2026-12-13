@@ -1,9 +1,6 @@
 //go:build integration
 
-// ACC — accounting cancellation/recovery integration cases against the
-// real gateway, real Postgres, real Redis and the real consumer/settlement
-// workers. Oracle of record is SQL over credit_transactions / org_credits /
-// settlement_jobs / request_logs — never the service's own accounting API.
+// Check settlement through SQL, independently of the accounting API.
 //
 //	ACC-R1a  A client write failure mid-stream (first content chunk
 //	         delivered, second write fails) must bill the byte-estimated
@@ -450,8 +447,6 @@ func (e *accEnv) requireUpstreamTeardown(t *testing.T) {
 		"gateway did not drop the upstream connection after client cancel")
 }
 
-// --- SQL oracle (reads the services' own tables; independent assertions) ---
-
 func (e *accEnv) usageDebits(t *testing.T, reqID string) []int64 {
 	t.Helper()
 	rows, err := e.pool.Query(context.Background(),
@@ -574,8 +569,6 @@ func (e *accEnv) findStreamMessage(t *testing.T, reqID string) map[string]interf
 	}
 	return nil
 }
-
-// --- ACC-R1a --------------------------------------------------------------
 
 // Frozen ACC-R1a script bytes. The client disconnect is selected by
 // payload, not timing: whichever stream write carries accR1aFailMarker is
@@ -717,8 +710,6 @@ func TestAccR1aClientWriteFailureBillsEstimatedPrefixOnce(t *testing.T) {
 		"ACC-R1a violated: second debit after reserve release — %s", e.evidence(t, reqID))
 }
 
-// --- ACC-R1b --------------------------------------------------------------
-
 func TestAccR1bClientCancelAfterUsageBillsDeliveredPrefixOnce(t *testing.T) {
 	e := accNewEnv(t, []string{accContentChunk, accUsageChunk}, true)
 	reqID := "acc-r1b-" + uuid.NewString()[:8]
@@ -759,8 +750,6 @@ func TestAccR1bClientCancelAfterUsageBillsDeliveredPrefixOnce(t *testing.T) {
 		"second debit after release — %s", e.evidence(t, reqID))
 }
 
-// --- ACC-R2 ---------------------------------------------------------------
-
 func TestAccR2SettlementRestartNoLossNoDouble(t *testing.T) {
 	// Settlement worker DOWN during delivery.
 	e := accNewEnv(t, []string{accContentChunk, accUsageChunk}, false)
@@ -795,8 +784,6 @@ func TestAccR2SettlementRestartNoLossNoDouble(t *testing.T) {
 		"ACC-R2 violated: double charge after second restart — %s", e.evidence(t, reqID))
 	require.Equal(t, 1, e.jobCount(t, reqID), "duplicate jobs after restart — %s", e.evidence(t, reqID))
 }
-
-// --- ACC-R3 ---------------------------------------------------------------
 
 func TestAccR3ConcurrentAndReplaySingleDebitPerRequest(t *testing.T) {
 	e := accNewEnv(t, []string{accContentChunk, accUsageChunk}, true)

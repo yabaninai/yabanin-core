@@ -1,8 +1,7 @@
 package cli
 
-// MC-3 (MCP-CREDENTIALS-PLAN-2026-10-05): the per-user lazy-authorization
-// endpoints on the gateway data plane (agent-authenticated, yag_ keys):
-//
+// The OAuth callback is public. The state nonce authorizes the redirect and
+// the org is only a routing hint.
 //	POST /api/mcp/credentials/{server}   headers submit/rotate (grant ceiling)
 //	POST /api/mcp/auth/{server}/begin    oauth: consent URL + pending row
 //	GET  /api/mcp/auth/{server}/callback oauth: code exchange (PUBLIC — the

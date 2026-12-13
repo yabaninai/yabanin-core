@@ -96,11 +96,7 @@ func fuzzTraceEventDelivery(f *fuzzSeedRegistrar) {
 	for i := range traceDeliveryCases {
 		f.Add(uint8(i), uint32(23+i), i%2 == 0)
 	}
-	// The two wave-2 guard seeds stay reserved with their baseline
-	// arguments: 200 pins the cheap no-op arms, 201 the registry eviction
-	// bound. The exact-index dispatch keeps the expensive 201 saturation
-	// reachable only through its reserved seed — never a whole range of
-	// folded mutations.
+	// Only seed 201 should trigger the expensive registry saturation case.
 	f.Add(uint8(200), uint32(1), false)
 	f.Add(uint8(201), uint32(1), false)
 	f.Fuzz(func(t *testing.T, index uint8, request uint32, before bool) {
@@ -119,23 +115,16 @@ func fuzzTraceEventDelivery(f *fuzzSeedRegistrar) {
 	})
 }
 
-// TestTraceStampGuardPins pins the wave-3 trace-stamp guard arms the
-// request-scoped scenarios cannot reach — the reason-append bound with
-// its valid-id drop pin (202) and the bounded-envelope eviction loop
-// (203). Guards 200/201 stay pinned through the reserved fuzz seeds in
-// fuzzTraceEventDelivery. The guard facts are a fixed table, not a fuzz
-// dispatch: mutations must never reach a refusal arm.
 func TestTraceStampGuardPins(t *testing.T) {
 	for _, index := range []int{202, 203} {
 		traceStampGuardCase(t, index)
 	}
 }
 
-// traceStampGuardCase pins the trace-stamp guard arms (critical-go wave 2):
-// empty request ids and reasons outside the closed enum are honest no-ops,
-// a context without a request id never marks policy truncation, and the
-// bounded registry evicts its oldest slot cyclically when the 4097th
-// request registers.
+// traceStampGuardCase pins the trace-stamp guard arms: empty request ids and
+// reasons outside the closed enum are honest no-ops, a context without a
+// request id never marks policy truncation, and the bounded registry evicts
+// its oldest slot cyclically when the 4097th request registers.
 func traceStampGuardCase(t *testing.T, index int) {
 	t.Helper()
 	switch index {
@@ -178,10 +167,8 @@ func traceStampGuardCase(t *testing.T, index int) {
 		require.Nil(t, traceStampClaim(victim))
 		require.NotNil(t, traceStampClaim("evict-newest"))
 	case 202:
-		// The reason append is deduplicating and bounded: at the cap the
-		// marker is appended once, further reasons are dropped. A valid-id
-		// drop is stored per reason in call order (wave-3 explicit pin for
-		// the observe-drop path the scenarios only reach via emit).
+		// The reason cap admits one truncation marker. Later reasons must be
+		// dropped.
 		one := traceStampAppendUnique(nil, traceStampDropPublishFailed)
 		require.Equal(t, []string{traceStampDropPublishFailed}, one)
 		require.Len(t, traceStampAppendUnique(one, traceStampDropPublishFailed), 1)

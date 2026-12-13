@@ -1,13 +1,5 @@
 package cli
 
-// failure/boundary tests for the gateway credential source
-// a cancelled or failing resolve must fail closed WITHOUT poisoning the
-// probe cache (a partial/unknown state never reads as "no credential" or
-// "credential"), an interrupted needs_reauth marking must not flip sticky
-// state, and malformed stored payloads must produce diagnosable errors that
-// carry no key material. (Foreign-tenant denies, rotation races and
-// cancel-on-the-real-stack live in mcpcreds_boundary_int_test.go.)
-
 import (
 	"context"
 	"errors"

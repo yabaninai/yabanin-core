@@ -2,45 +2,6 @@
 
 package cli
 
-// N03-P02-T06 acceptance: enforcement on exact semantic replay as one JOINT
-// user scenario on the agreed environment — the same shape a tenant actually
-// experiences, not per-leg fragments.
-//
-// Real plumbing: migrated Postgres + Redis containers, the real adminstore
-// with the real Redis policy version bumper, the real PolicyRuntime, the
-// production auth middleware (header mode + real key resolver), and a real
-// cache service whose regime resolver is wired exactly like production
-// (gw.cacheSvc.SetPolicyRegimeResolver(gw.policyCacheRegime), the
-// wireCacheService parity the T01 stand predates). The scenario walks one
-// continuous timeline: warm replays without any policy (json and SSE, each
-// under its own prompt shape — normalization deliberately keeps the stream
-// marker, so stream entries carry their own exact key), a per-org tighten,
-// warm replay rejection with refetch + live denial, tenant isolation of both
-// the tighten and the warm entries, warming UNDER a tightened regime, a
-// second tighten, and the enforcement-off window (production-shaped: the
-// nil runtime an off-mode deployment boots with) with its observability
-// counter — then defense restored.
-//
-// Mock seams (explicit): the upstream model provider is a synthetic stand
-// whose answer depends on the prompt ("benign" prompts get clean content,
-// everything else gets marker content) — provider output was never the
-// system under test. The rollback binding test uses a scripted regime
-// resolver over the same real backends, because the real control plane can
-// tighten (version + plan set both change) but cannot return to a previous
-// exact fingerprint: the digest includes the store version, so a rolled-back
-// plan set under a newer version is a NEW regime by construction. The
-// scripted resolver exercises the binding contract itself.
-//
-// Live-stream scoping fact (observed, by design): post_upstream policies do
-// not run on a fresh live stream (only stream_prefix/stream_final do), so
-// after a tighten a degraded SSE entry becomes a miss whose fresh stream is
-// relayed under the live stream control. The terminal denial story in this
-// scenario therefore rides the JSON path; denial of an SSE replay that still
-// hits (semantic-mode stands) is T01's coverage.
-//
-// The active OpenCode stand is never contacted; only disposable Docker
-// stands are touched.
-
 import (
 	"context"
 	"fmt"
@@ -197,9 +158,8 @@ func n03p2t06ITSetup(t *testing.T) *n03p2t06ITEnv {
 		upstream: up, server: server, client: client}
 }
 
-// n03p2t06Org is one synthetic org on the exact-only cache mode: the card's
-// subject is the exact replay path; the semantic layer's governance is T01's
-// coverage.
+// n03p2t06Org uses exact cache mode to isolate replay from semantic
+// matching.
 type n03p2t06Org struct {
 	id        string
 	slug      string
@@ -296,34 +256,8 @@ func n03p2t06ChatStream(content string) string {
 	return fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":%q}]}`, n03p2t06Model, content)
 }
 
-// TestN03P2T06_JointScenario_RegimeEnforcementOnExactReplay walks one
-// continuous tenant timeline on real plumbing. Phases:
-//
-//  0. No policies: both orgs warm their own entry for the same question and
-//     replay it verbatim from the real exact layer — json replays under the
-//     json prompt shape, the SSE replay under the stream prompt shape.
-//  1. Tighten org-a (deny the leak token, real attach + real bump): org-a's
-//     json warm replay degrades to a miss, refetches upstream and is denied
-//     by the live post-upstream control — twice, proving a denial is never
-//     cached and cannot be replayed either. The warm SSE entry degrades too:
-//     its replay is a miss served fresh under the live stream control.
-//     org-b's warm entries are untouched (per-org regimes): still EXACT.
-//  2. org-a warms a clean entry UNDER the tightened regime and replays it
-//     EXACT — a tighten is a regime change, not a blanket flush. A second
-//     tighten then degrades that entry too: replay misses, refetches, and
-//     the fresh answer is denied by the new rule.
-//  3. Enforcement-off window: swapping in the production off-shape (a nil
-//     runtime, exactly what buildPolicyRuntime leaves for off-mode
-//     deployments) gates the cache on every operation (counter +2 per
-//     request: one lookup, one write) and the control no-ops, so the marker
-//     answer is served fresh —
-//     twice, proving nothing is cached while off. Restoring the enforce
-//     runtime restores the denial: the off-phase answers never landed in any
-//     cache layer.
-//
-// The audit trail mirrors the timeline: every denial is a request.failed
-// with the deny verdict; every warm serve and off-window fresh serve is a
-// request.completed.
+// Use one continuous timeline to distinguish invalidation within the changed
+// tenant from eviction of the other tenant's entry.
 func TestN03P2T06_JointScenario_RegimeEnforcementOnExactReplay(t *testing.T) {
 	env := n03p2t06ITSetup(t)
 	orgA := n03p2t06NewOrg(t, env, "orga")

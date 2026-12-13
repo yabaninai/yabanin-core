@@ -1,20 +1,5 @@
 package cli
 
-// N03-P01-T05 (review F1, deliverables 1 and 3b): the remaining late-error
-// flavour and the real-transport boundary.
-//
-//   - TestServeStream_UpstreamDisconnectAfterDoneNoSecondTerminal covers the
-//     read-error flavour the idle test (T02) and the cancel test (T04) do
-//     not: the upstream transport dies (connection reset mid-chunked-body)
-//     AFTER the [DONE] terminator was relayed, with the idle watchdog
-//     disabled. The wire must end at the first [DONE]; the failure stays a
-//     single request.failed analytics event.//
-//   - TestWireStreamClientTCPCloseMidStreamSingleFailedEvent pins the
-//     mid-stream client hang-up on a real TCP connection served through the
-//     production server factory (newGatewayHTTPServer): the upstream request
-//     is canceled, exactly one analytics event records the failure, and the
-//     server keeps serving.
-
 import (
 	"bufio"
 	"context"

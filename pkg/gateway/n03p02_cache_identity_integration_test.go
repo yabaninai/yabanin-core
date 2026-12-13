@@ -2,20 +2,8 @@
 
 package cli
 
-// N03-P02-T03 acceptance on real plumbing: the tenant policy regime binds the
-// cache route identity, so a warm entry stored under an earlier policy
-// snapshot degrades to a real miss after the policy tightens — on the exact
-// layer AND on the semantic (pgvector) layer — while foreign-org entries and
-// unchanged-regime entries keep serving. The tighten goes through the REAL
-// control plane (adminstore mutations + the real Redis version bumper) and
-// the fingerprint through a real PolicyRuntime over that store, with the
-// regime resolver armed on the real CacheService exactly like the production
-// wiring (wireCacheService → SetPolicyRegimeResolver(gw.policyCacheRegime)).
-//
-// The identity layer is exercised through the production CacheService entry
-// points (LookupWithResult/Write); serve-time re-governance on top of a
-// served hit is covered by the existing cache-integration suite. All stands
-// here are disposable per-test Docker containers.
+// A policy change must invalidate both exact and semantic hits, even when
+// the prompt is unchanged.
 
 import (
 	"context"

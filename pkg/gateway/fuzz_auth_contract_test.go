@@ -145,8 +145,6 @@ func fuzzSeedAuthContract(f *fuzzSeedRegistrar) {
 	})
 }
 
-// --- ServeHTTP capture helpers ---------------------------------------------------
-
 // authcSpoof plants client-supplied copies of every trusted header; the
 // middleware must overwrite them with the resolved identity or remove them.
 func authcSpoof(r *http.Request) {
@@ -276,8 +274,6 @@ func authcAssertPrincipal(t *testing.T, tag string, cap *authcCapture, want prin
 	assert.Equal(t, want, cap.principal, "%s: principal", tag)
 	assert.Equal(t, sources, cap.sources, "%s: label sources", tag)
 }
-
-// --- fake resolver plumbing (local to this file) ---------------------------------
 
 // authcRow is a pgx.Row double with a declared destination shape: kinds
 // lists one tag per SELECT column in scan order (s *string, S **string,
@@ -604,8 +600,6 @@ func (s *authcExecStore) batches() [][]string {
 	return out
 }
 
-// --- scripted JWKS double --------------------------------------------------------
-
 // authcFailingTransport fails every request at the transport level, so a
 // client.Do failure path does not depend on a closed ephemeral port
 // staying unused.
@@ -829,8 +823,6 @@ func authcAssertInstalled(t *testing.T, c *jwksCache, want string) {
 	}
 	assert.ElementsMatch(t, []string{want}, kids, "installed JWKS kids after the refresh")
 }
-
-// --- auth.go scenarios -----------------------------------------------------------
 
 // authcScenarioStrictFallback: strict mode accepts the fallback key when
 // the primary does not match; boundary oracles: primary key accepted, an
@@ -1322,8 +1314,6 @@ func authcScenarioDefaultResolveFail(t *testing.T) {
 		t.Fatalf("default-mode resolve-fail body: %s", rec.Body.String())
 	}
 }
-
-// --- auth_jwt.go scenarios -------------------------------------------------------
 
 // authcScenarioJWTParseFailAfterKeys: with the key set cached (keys()
 // succeeds), a compact token whose signature segment is not base64url

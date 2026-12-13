@@ -1,14 +1,6 @@
 package cli
 
-//
-// N01-P01 T06 — route×auth-contract matrix for the gateway data plane and
-// the gateway debug/admin listener.
-//
-// TestGatewayRoutesGolden records the walked router ↔ golden inventory.
-// This matrix is the ENFORCEMENT gate: every published gateway route must
-// map to one DECLARED auth contract derived from the router declaration
-// (chi middleware chains on the walk-safe mirror):
-//
+// Each registered route must match one of these authentication contracts.
 //	inference     /v1/* (except /v1/yabanin/*)  agent API key or agent JWT,
 //	              tenant bound by the resolver (X-Org-Id is set only by the
 //	              auth middleware), policy attachment = labels + CreditGuard
@@ -156,8 +148,6 @@ func TestGatewayRouteAuthContractMatrix(t *testing.T) {
 	}
 	t.Logf("gateway route×contract matrix: %d routes over %v", len(routes), perContract)
 }
-
-// --- gateway admin/debug listener ---------------------------------------------
 
 // adminListenerRouter mirrors the router startGatewayServers builds for
 // cfg.AdminListen (metrics + shadow kill-switch + gated pprof). The gates

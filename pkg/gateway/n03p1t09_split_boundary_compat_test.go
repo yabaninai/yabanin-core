@@ -1,38 +1,5 @@
 package cli
 
-// N03-P01-T09 «Контракт SSE и границы сообщений: Совместимость потребителей»
-// — the any-chunk-split acceptance through the NEW configuration. The
-// consumer-compat corpus (n03p1t09_consumer_compat_corpus_test.go) walks the
-// real consumers with the upstream emitting whole frames; the drain-level
-// split property (stream_chunk_split_test.go) runs without policies; the
-// joint scenario (n03p1t06_joint_scenario_test.go) runs the full gateway in
-// the old configuration. This file closes the remaining cell: the FULL
-// gateway with the policy writer chain active (PolicyModeEnforce +
-// stream_prefix), upstream bytes torn at every awkward offset, judged by the
-// same contract oracle.
-//
-// Boundary map:
-//   SM-01 hold-to-end prefix policy: any upstream chunk composition (whole,
-//         halves, event-boundary and data-line tears, byte-by-byte,
-//         fixed-seed random) must deliver the byte-exact consumer wire for
-//         the OpenCode-shaped and the Cline-shaped merge-by-index fixtures —
-//         valid UTF-8, valid chat stream, exactly one [DONE], last frame.
-//   SM-02 immediate-release prefix policy (the threshold fires on the first
-//         content frame): the same split property through the mid-stream
-//         hold→release→passthrough switch.
-//   SM-03 transport death AFTER the complete stream with the hold active:
-//         the end-of-stream release stays byte-exact, no second terminal is
-//         appended (the terminal watch rides the outermost writer, so the
-//         held [DONE] marks the delivery), and the drain failure stays a
-//         ledger matter (request.failed, upstream_error, provider usage).
-//   SM-04 watchdog abort mid-stream with the hold active: the unflushed gate
-//         fail-closes on the dead stream context — the unverified held
-//         buffer is dropped, the client sees the canonical idle-abort error
-//         frame plus exactly one [DONE].
-//   SM-05 deny word torn across the hold boundary: the end-of-stream
-//         evaluation joins the buffered prefix and denies — the refusal wire
-//         is the canonical abort frame plus one [DONE], zero content bytes.
-
 import (
 	"fmt"
 	"math/rand"
@@ -49,8 +16,6 @@ import (
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 	"github.com/reireirei/yabanin/pkg/pipeline/streaming"
 )
-
-// --- split-composition builders -------------------------------------------------
 
 // t09BoundaryCuts cuts between the two LFs of every "\n\n" event boundary and
 // right after every "data: " field name, so chunks tear events apart at the
@@ -152,8 +117,6 @@ func t09HijackDeathUpstream(t *testing.T, fixture string, cuts []int) *httptest.
 	return srv
 }
 
-// --- SM-01/SM-02: the any-chunk-split property under the new configuration ------
-
 // TestN03P1T09_SM01_HoldToEnd_AnyChunkSplitByteExact: with a hold-to-end
 // stream_prefix policy, every upstream chunk composition — including
 // byte-by-byte delivery — yields the byte-exact consumer wire for both the
@@ -244,8 +207,6 @@ func TestN03P1T09_SM02_ReleasedPrefix_AnyChunkSplitByteExact(t *testing.T) {
 	}
 }
 
-// --- SM-03: transport death after the complete stream, hold active ---------------
-
 // TestN03P1T09_SM03_TransportDeathAfterDone_HoldReleaseByteExact: the
 // upstream delivers the complete stream (torn into pieces) and then dies
 // without the terminal chunked-encoding zero block, while the hold-to-end
@@ -284,8 +245,6 @@ func TestN03P1T09_SM03_TransportDeathAfterDone_HoldReleaseByteExact(t *testing.T
 	assert.Equal(t, int64(7), ev.TokensIn)
 	assert.Equal(t, int64(3), ev.TokensOut)
 }
-
-// --- SM-04: watchdog abort mid-stream, hold active --------------------------------
 
 // TestN03P1T09_SM04_WatchdogAbort_HoldFailClose_SingleTerminal: the upstream
 // stalls past the idle watchdog while the hold-to-end gate is still
@@ -328,8 +287,6 @@ func TestN03P1T09_SM04_WatchdogAbort_HoldFailClose_SingleTerminal(t *testing.T) 
 	require.Len(t, failed, 1)
 	assert.Equal(t, "upstream stream idle timeout", failed[0].Error)
 }
-
-// --- SM-05: deny word torn across the hold boundary --------------------------------
 
 // TestN03P1T09_SM05_DenyWordTornAcrossHold_EndOfStreamDenial: the denied
 // word never appears inside one frame — the hold-back boundary tears it —

@@ -1,23 +1,5 @@
 package cli
 
-// N07-P06-T09 — compatibility pins: real supported consumers of the packet
-// surfaces are the legacy OpenAI-shaped clients (old request bodies without
-// any packet-era fields, old SDK error models). Pins:
-//
-//   - legacy minimal rerank/moderations bodies (no top_n, string input)
-//     keep working verbatim on the new gateway;
-//   - legacy chat bodies (no tools/stream fields) keep working on a
-//     compat provider;
-//   - refusal envelopes stay legacy-parseable: error.type + error.message
-//     are present and sufficient for an old SDK error struct; the packet's
-//     machine `code` is additive only (unknown fields ignorable).
-//
-// Supported-consumer inventory (grep evidence, T01 §2): in-repo sdks/go is
-// exercised by its own suite (run recorded in the T09 record); dashboard
-// (web/) and sdks/node+python do not call rerank/moderations/realtime —
-// nothing to break there. Unsupported cases carry explicit errors by the
-// T02/T04/T05/T06 pins (never silent).
-
 import (
 	"encoding/json"
 	"net/http"
@@ -29,8 +11,7 @@ import (
 
 // t06Gateway/t06CountingUpstream are defined in n07p6t06_refusal_consistency_test.go.
 
-// t09LegacyError mirrors a pre-packet SDK error struct: type+message only,
-// no knowledge of the `code` field.
+// t09LegacyError represents clients that decode only type and message.
 type t09LegacyError struct {
 	Error struct {
 		Type    string `json:"type"`
@@ -38,8 +19,6 @@ type t09LegacyError struct {
 	} `json:"error"`
 }
 
-// TestN07P6T09_LegacyBodiesOnPacketSurfaces: minimal pre-packet request
-// bodies (no packet-era fields) succeed verbatim on rerank and moderations.
 func TestN07P6T09_LegacyBodiesOnPacketSurfaces(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -67,9 +46,6 @@ func TestN07P6T09_LegacyBodiesOnPacketSurfaces(t *testing.T) {
 	}
 }
 
-// TestN07P6T09_LegacyChatBodyOnCompatProvider: a chat body with only the
-// historical fields (model+messages, no tools/tool_choice/stream) succeeds
-// on a compat provider — packet additions are opt-in, not breaking.
 func TestN07P6T09_LegacyChatBodyOnCompatProvider(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, &rt02Access{})
@@ -88,10 +64,6 @@ func TestN07P6T09_LegacyChatBodyOnCompatProvider(t *testing.T) {
 	}
 }
 
-// TestN07P6T09_RefusalEnvelopeLegacyParseable: the packet refusal envelope
-// decoded by a legacy SDK struct yields type+message; the machine `code`
-// rides along as an ignorable extra field (old error rendering keeps
-// working; new consumers get the precise code).
 func TestN07P6T09_RefusalEnvelopeLegacyParseable(t *testing.T) {
 	server, _ := t06CountingUpstream(t)
 	gw := t06Gateway(t, server.URL, "strict")

@@ -1,16 +1,5 @@
 package cli
 
-// CROSSWALK-ORACLE-R1 — ordinary fixture/oracle coverage for the CI
-// crosswalk (regular-vs-seeds.json, sha256 123c19d5…): of the 681
-// pkg/gateway functions untouched by the default installed-seed replay,
-// 651 are already reached by regular tests (reuse, do not duplicate);
-// this file pins 13 of the 30 reached by NEITHER, at the current
-// integrated-source function names (line spans in the crosswalk refer to
-// head 0e32ff48 and drift after integration — targets are name-keyed).
-// These are ordinary tests, NOT dedicated fuzz proof; the installed
-// fuzz-seed validation with populated profiles and a real 300s budget
-// remains a separate coordinator-side gate.
-
 import (
 	"context"
 	"errors"

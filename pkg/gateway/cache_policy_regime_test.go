@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// N03-P02-T03: the cache identity's tenant-policy fingerprint. The digest
-// must be deterministic and stable for an unchanged snapshot, must change on
-// any material snapshot change (store version bump, plan set change, plan
+// The cache identity's tenant-policy fingerprint. The digest must be
+// deterministic and stable for an unchanged snapshot, must change on any
+// material snapshot change (store version bump, plan set change, plan
 // version change, judge change), and the gateway resolver must degrade to ""
 // (binding off) whenever the runtime cannot vouch for a snapshot.
 
@@ -137,12 +137,11 @@ func TestGatewayPolicyCacheRegime_DisarmedCases(t *testing.T) {
 		"an empty org must not fingerprint")
 }
 
-// N03-P02-T04: the resolver's "" answer means "enforcement off or
-// unverifiable" and the cache service then performs no lookup and no write
-// for the org. The gateway must answer "" whenever policy checking is off —
-// including a runtime explicitly configured with policy mode off — while
-// shadow mode (checking active, denies converted) keeps the cache
-// regime-bound.
+// The resolver's "" answer means "enforcement off or unverifiable" and the
+// cache service then performs no lookup and no write for the org. The
+// gateway must answer "" whenever policy checking is off — including a
+// runtime explicitly configured with policy mode off — while shadow mode
+// (checking active, denies converted) keeps the cache regime-bound.
 func TestGatewayPolicyCacheRegime_OffAndShadowModes(t *testing.T) {
 	ctx := context.Background()
 	store := newFakePolicyStore()

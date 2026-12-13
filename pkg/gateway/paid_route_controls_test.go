@@ -29,21 +29,6 @@ type paidRouteControl struct {
 	wantTokensOut  string
 }
 
-// TestPreview2PaidRouteControls pins the Preview2 durable admission gate on
-// every newly wired inference route — embeddings, legacy completions (JSON
-// and SSE), moderations and rerank (realtime rides
-// TestRealtime_TerminalBoundaryHoldShapes). Three controls per route:
-//
-//   - healthy: exactly one admission and one terminal-facts row joined by
-//     invocation id, billing the real upstream usage (7 in / 3 out where
-//     the route reports completions);
-//   - unconfirmed start (admitErr): 503 history_unavailable naming the
-//     refused dispatch BEFORE any provider arrival and with no durable rows;
-//   - terminal write failure (factsErr) after a dispatched call: the
-//     upstream answer never surfaces as a payable success — buffered routes
-//     withhold the body behind a 500 accounting_commit_failed with
-//     X-Should-Retry: false, the SSE route replaces the held [DONE] with
-//     the accounting error frame and [DONE].
 func TestPreview2PaidRouteControls(t *testing.T) {
 	cases := []paidRouteControl{
 		{"embeddings", "/v1/embeddings", `{"model":"m","input":"hello"}`,

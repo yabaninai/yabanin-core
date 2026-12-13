@@ -1,9 +1,5 @@
 package cli
 
-// a2aAuditEvent mapping tests (mirrors mcp_audit_test.go): ok →
-// request.completed, failures → request.failed with the a2a: outcome label,
-// redacted params in the payload.
-
 import (
 	"encoding/json"
 	"testing"

@@ -23,14 +23,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/router"
 )
 
-// consumer entry point (the full chatCompletions / messages handlers), not a
-// direct helper call. Each test drives the complete stage pipeline —
-// normalize → route → policy gate → policyPreUpstream (route_hint step) →
-// hint stamp → executeChatJSON → fallback chain → a synthetic upstream over
-// real HTTP — so the packet criterion ("Hint влияет на допустимый маршрут
-// либо получает явный отказ") is observed at the wire boundary: which
-// provider endpoint is actually dialed, or the explicit 400 refusal envelope
-// with zero dials.
+// Observe which upstream receives the request. A refusal must reach neither.
 
 // r017IntUpstream is one synthetic provider endpoint. It records every
 // dialed model and answers an OpenAI-shaped completion whose id names the

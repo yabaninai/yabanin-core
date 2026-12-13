@@ -2,51 +2,9 @@
 
 package cli
 
-// N03-P02-T07 boundary corpus: regression pins for the edges of
-// "Enforcement на exact semantic replay" that the packet's earlier legs do
-// not cover. The card acceptance ("Warm cache после ужесточения policy не
-// отдаёт запрещённый ответ") and its negative ("Cache чужой org или старой
-// policy не даёт bypass") are pinned end-to-end by T01/T06 on real plumbing;
-// this corpus walks the BOUNDARIES of those guarantees:
-//
-//	loosen direction      — disabling a policy through the real control plane
-//	                        is a regime change too: entries from every earlier
-//	                        regime degrade, none resurrect (the real-control-
-//	                        plane analog of T06's scripted rollback binding);
-//	hook scope vs regime  — a stream-stage-only tighten changes the org's
-//	                        whole cache identity, not just the tightened hook:
-//	                        warm json entries degrade as well (identity is
-//	                        org-regime-wide; hook scope governs enforcement
-//	                        only — T02 pinned the enforcement side);
-//	version-key loss      — deleting the org's Redis version key (the (0,nil)
-//	                        missing-key contract) must not roll enforcement
-//	                        back to a pre-tighten snapshot: the deny reloads
-//	                        from the store and the system self-heals;
-//	privacy-off boundary  — the production disable sequence (settings row +
-//	                        InvalidateOrgAll flush) stops serving the org's
-//	                        OWN warm entry, an org born off neither reads nor
-//	                        writes, and NEITHER ticks the enforcement-off
-//	                        counter (privacy-off is not enforcement-off — two
-//	                        different "off" concepts the observability must
-//	                        not conflate); the neighbor org is untouched;
-//	enforcement-off × streams — a nil-runtime off window gates the DETACHED
-//	                        stream writes too (T06 pinned the json path), and
-//	                        a live stream may relay what post_upstream would
-//	                        deny, but its re-warmed entry can never REPLAY
-//	                        past the restored control (live relay is not a
-//	                        replay license);
-//	cache-mode isolation  — an exact-mode org is never served through the
-//	                        semantic layer even when its own pgvector row
-//	                        would match (mode boundary; the semantic-mode
-//	                        control proves the stand would serve semantic).
-//
-// Environment parity with T06: migrated Postgres + Redis containers, the
-// real adminstore with the real Redis policy version bumper, the real
-// PolicyRuntime, the production auth middleware, and the real cache service
-// with the production regime-resolver wiring. The upstream model stand is
-// synthetic (benign prompts get clean content, everything else marker
-// content); only disposable Docker stands are touched and the active
-// OpenCode stand is never contacted.
+// Do not conflate privacy-off with enforcement-off. Both suppress cache
+// operations, but only missing enforcement increments the enforcement-off
+// counter.
 
 import (
 	"context"
@@ -400,25 +358,6 @@ func TestN03P2T07_Boundary_VersionKeyLoss_SelfHealsNoRollbackBypass(t *testing.T
 	assert.Equal(t, 4, completed)
 }
 
-// TestN03P2T07_Boundary_CacheModeOff_GatewayIsolationAndCounterDistinction
-// pins the privacy-off boundary at the gateway on real plumbing, along the
-// production mutation contract (UpdateOrgCacheSettings + InvalidateOrgAll —
-// services/admin/handlers/cache_handlers.go):
-//   - the control-plane disable sequence kills the org's own warm entries
-//     immediately (the disable flush), so the next request misses and
-//     refetches. Within the gateway's per-org policy-memo TTL (60s) a
-//     refetched answer may be re-written — documented bounded staleness;
-//     the flush is what makes existing entries die now;
-//   - an org born off (its policy memo loads PrivacyDisabled on first
-//     touch) gets no read and no write on the gateway path end-to-end;
-//   - NEITHER axis ticks CacheEnforcementOffSkippedTotal: privacy-off
-//     short-circuits before the regime gate (LookupWithResult/Write), and
-//     the observability must not conflate the two "off" concepts;
-//   - the neighbor org's warm entry is untouched throughout.
-//
-// (The cache-level no-read/no-write pin lives in
-// pkg/cache/off_regression_test.go; this pin walks the consumer path
-// end-to-end.)
 func TestN03P2T07_Boundary_CacheModeOff_GatewayIsolationAndCounterDistinction(t *testing.T) {
 	env := n03p2t06ITSetup(t)
 	orgA := n03p2t07NewOrg(t, env, "offctl", "exact")
@@ -496,18 +435,6 @@ func TestN03P2T07_Boundary_CacheModeOff_GatewayIsolationAndCounterDistinction(t 
 	}
 }
 
-// TestN03P2T07_Boundary_EnforcementOffStreamWrites_NoStaleReplayAfterRestore
-// pins the enforcement-off boundary on the streaming surface (T06 pinned the
-// json path): during a nil-runtime off window — the production off-shape —
-// live streams relay unfiltered (documented fail-open) and the DETACHED
-// stream cache writes are regime-gated like every other operation, so no
-// stream entry lands. After defense is restored: the governed warm entry
-// from before the window still replays (the window neither evicted nor
-// bypassed it), the off-window stream prompt misses and refetches, and the
-// re-warmed stream entry — whose document carries marker content, because a
-// live stream never passes post_upstream — is DENIED on its SSE replay: a
-// live relay is not a replay license. The denial is deterministic (the
-// same-regime entry stays warm and denies again without a refetch).
 func TestN03P2T07_Boundary_EnforcementOffStreamWrites_NoStaleReplayAfterRestore(t *testing.T) {
 	env := n03p2t06ITSetup(t)
 	orgA := n03p2t07NewOrg(t, env, "offstream", "exact")

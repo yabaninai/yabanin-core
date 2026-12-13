@@ -25,12 +25,12 @@ func (gw *gateway) upstreamURL(mi resolver.ModelInfo) string {
 }
 
 // zaiCodingViolation is the non-writing Z.AI Coding Plan / data-boundary
-// contract, applied by the RT-02 final-candidate gate (candidate_gate.go) on
-// every path — chat JSON/SSE and all non-chat endpoints — after routing has
-// chosen the candidate. blocked is false when the candidate is allowed;
-// otherwise the gateResult carries the exact pre-existing wire contract
-// (403 provider_not_authorized when the plan is disabled, 400
-// unsupported_feature when the model is outside the allowlist).
+// contract, applied by the final-candidate gate (candidate_gate.go) on every
+// path — chat JSON/SSE and all non-chat endpoints — after routing has chosen
+// the candidate. blocked is false when the candidate is allowed; otherwise
+// the gateResult carries the exact pre-existing wire contract (403
+// provider_not_authorized when the plan is disabled, 400 unsupported_feature
+// when the model is outside the allowlist).
 func zaiCodingViolation(enabled bool, info resolver.ModelInfo) (gateResult, bool) {
 	if info.Provider != zaiCodingProvider {
 		return gateResult{Outcome: gateAllowed}, false

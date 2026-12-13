@@ -84,14 +84,8 @@ func TestReviewPaidChatHTTP(t *testing.T) {
 	}
 }
 
-// TestReviewPaidChatTransientPGRecovery is acceptance leaf 38c441b and the
-// physical oracle 29e5434 at the real handler: the first terminal INSERT
-// fails AFTER the provider already answered with 7+3 usage — with a
-// wrapped PG 40001 serialization error, or the session-kill classes
-// pg_terminate_backend actually surfaces (57P01 admin_shutdown, 08xxx
-// connection_exception) — and the bounded independent retry recovers the
-// SAME invocation (one facts row, one admit, exactly one provider
-// arrival) and only then the client succeeds.
+// The provider has already spent seven input and three output tokens when
+// the first terminal insert fails.
 func TestReviewPaidChatTransientPGRecovery(t *testing.T) {
 	for _, fault := range []error{
 		fmt.Errorf("driver: %w", &pgconn.PgError{Code: "40001"}),

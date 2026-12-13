@@ -1,17 +1,8 @@
 package cli
 
-// Reasoning (thinking) tool-use relay pins for the native /v1/messages
-// branch: thinking blocks and their deltas relay byte-identically alongside
-// tool_use blocks; partial usage from message_start plus message_delta is
-// billed exactly once with cumulative-merge semantics (the last cumulative
-// value wins, never a sum of the deltas); a cut that lands inside an open
-// thinking block, or after a closed thinking block but inside a half-written
-// tool_use JSON, closes the still-open blocks before the terminal error.
-//
-// ValidateAnthropicStream is deliberately NOT used on the complete thinking
-// streams: its delta-matching table knows text and tool_use only, so a
-// compliant thinking_delta on a thinking block would be rejected there. The
-// assertions below check the frames manually instead.
+// Check thinking_delta frames directly because ValidateAnthropicStream only
+// matches text and tool_use deltas. Cumulative usage is replaced on each
+// update, never summed.
 
 import (
 	"net/http"

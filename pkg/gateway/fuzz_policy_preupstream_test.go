@@ -73,8 +73,6 @@ func policySeedGenerated(t *testing.T, seed []byte) {
 	requireRefusedBeforeUpstream(t, w, nil)
 }
 
-// --- fixtures -----------------------------------------------------------------
-
 // policyHookRequest is a chat request of org-a for the shared pre-upstream hook.
 func policyHookRequest(body string) (*httptest.ResponseRecorder, *http.Request) {
 	w, r := policyRequest(body)
@@ -163,8 +161,6 @@ func appliedActions(decisions []policyDecision) []string {
 	}
 	return out
 }
-
-// --- frozen seeds -------------------------------------------------------------
 
 const policySeedToolRequest = `{"model":"m","messages":[{"role":"tool","tool_call_id":"call_1","content":"badge-123"}]}`
 

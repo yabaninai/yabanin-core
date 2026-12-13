@@ -1,13 +1,5 @@
 package cli
 
-// through the REAL toolpolicy engine — the server-aware pre-gate (decider →
-// DecideTool) must hide a denied tool family from tools/list, refuse its
-// tools/call BEFORE the invoke seam (zero downstream calls), and let the
-// allowed tool of the same server execute exactly once. This is the
-// mutation anchor for the G3 mechanism: falling back to the chat-path
-// Decide (server-blind) must surface the denied tool and pass the denied
-// call through to the invoke seam (see
-
 import (
 	"context"
 	"encoding/json"

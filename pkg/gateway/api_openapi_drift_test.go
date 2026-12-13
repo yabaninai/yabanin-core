@@ -1,23 +1,7 @@
 package cli
 
-//
-// docs/api/openapi.yaml is the public contract of the gateway surface: spec
-// paths are relative to the /v1 server base (root servers), and /healthz
-// carries its own gateway path-level servers without the /v1 suffix. This
-// test walks the REAL gateway router — the same walk that pins
-// testdata/routes_gateway.golden (TestGatewayRoutesGolden) — and asserts:
-//
-//   - forward: every /v1 operation the router serves (plus GET /healthz)
-//     is documented in the public spec, with a summary;
-//   - reverse: every spec operation served by the gateway servers exists
-//     on the walked router — a documented-but-unserved operation is stale.
-//
-// Admin control-plane operations in the same file (path-level admin
-// servers) are outside this gate; they are cross-checked against the admin
-// router by services/admin/handlers.TestGatewayOpenAPIRoutesExist. The
-// non-/v1 gateway infrastructure routes (/mcp, /api/mcp/*, /api/a2a/send
-// and /api/hello) are transport surfaces outside the public REST spec and
-// are skipped deliberately.
+// OpenAPI paths are relative to /v1 except /healthz. Compare the mounted
+// REST routes only. MCP, A2A and hello use separate transports.
 
 import (
 	"net/http"

@@ -1,12 +1,5 @@
 package cli
 
-// N03-P01-T02: the SSE terminal contract — exactly one terminal event per
-// stream. A late drain failure after the client already received the [DONE]
-// terminator must not emit a second terminal event (an error frame plus a
-// duplicate [DONE] after [DONE] is an invalid stream per
-// pkg/apiformat.ValidateChatStream); a mid-stream failure before any [DONE]
-// still yields the error frame followed by a single [DONE].
-
 import (
 	"context"
 	"fmt"
@@ -47,10 +40,7 @@ func TestSSETerminalWatch_DetectsTerminatorShapes(t *testing.T) {
 		{"bare line (openai passthrough)", [][]byte{[]byte(chunk), []byte("data: [DONE]")}, true},
 		{"whole frame (anthropic/policy writers)", [][]byte{[]byte(chunk), []byte("data: [DONE]\n\n")}, true},
 		{"frame split across writes", [][]byte{[]byte("data: [DONE]"), []byte("\n\n")}, true},
-		// N03-P01 review: ValidateChatStream (pkg/apiformat) accepts the
-		// no-space form (`data:` prefix, payload after trimming at most one
-		// space), so a no-space terminator must mark the delivery too — the
-		// openai passthrough relays upstream bytes verbatim.
+		// SSE permits data:[DONE] without a space. Count it as a delivered terminal.
 		{"no-space bare line", [][]byte{[]byte(chunk), []byte("data:[DONE]")}, true},
 		{"no-space whole frame", [][]byte{[]byte(chunk), []byte("data:[DONE]\n\n")}, true},
 		{"no-space frame split across writes", [][]byte{[]byte("data:[DONE]"), []byte("\n\n")}, true},
@@ -87,13 +77,6 @@ func TestSSETerminalWatch_FlushPassthrough(t *testing.T) {
 	require.NotPanics(t, func() { bare.Flush() }, "a writer without Flusher must not panic on Flush")
 }
 
-// TestServeStream_LateErrorAfterDoneEmitsNoSecondTerminal is the card's
-// negative acceptance: "поздняя ошибка не выдаёт второй terminal event".
-// The upstream delivers its [DONE] and only then stalls past the idle
-// watchdog, so HandleStream returns a drain error AFTER the terminator
-// reached the client. The gateway must not append an error frame or a
-// second [DONE]: the client's stream ends at the first [DONE] and
-// validates cleanly; the failure stays a log/accounting/event matter.
 func TestServeStream_LateErrorAfterDoneEmitsNoSecondTerminal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -129,13 +112,6 @@ func TestServeStream_LateErrorAfterDoneEmitsNoSecondTerminal(t *testing.T) {
 		"the client's stream must validate cleanly")
 }
 
-// TestServeStream_LateErrorAfterNoSpaceDoneEmitsNoSecondTerminal pins the
-// N03-P01 review gap: ValidateChatStream accepts the no-space
-// `data:[DONE]` terminator, and the openai passthrough relays upstream
-// bytes verbatim — so a late failure after a NO-SPACE terminator must stay
-// silent exactly like after the spaced one. Before the widened watch this
-// produced an error frame + duplicate [DONE] after [DONE], a stream
-// ValidateChatStream rejects ("duplicate [DONE]").
 func TestServeStream_LateErrorAfterNoSpaceDoneEmitsNoSecondTerminal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

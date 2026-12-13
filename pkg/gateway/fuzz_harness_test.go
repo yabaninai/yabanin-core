@@ -1,10 +1,5 @@
 package cli
 
-// Shared hermetic harness for the gateway fuzz-seed targets (task
-// gateway-fuzz-seeds). Everything here is deterministic: static policy
-// sets, resolver-backed SSRF allow-lists, loopback upstreams, injectable
-// clocks. No external network beyond 127.0.0.1 dial-outs.
-
 import (
 	"context"
 	"log/slog"

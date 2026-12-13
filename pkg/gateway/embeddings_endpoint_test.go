@@ -197,9 +197,8 @@ func TestEmbeddings_BodyTooLargeThroughMaxBody(t *testing.T) {
 	}
 }
 
-// Owner decision 2026-10-13: an upstream response above embeddingsResponseLimit
-// is refused as 502 (upstream error), never silently truncated — parity with
-// images (the gateway never delivers a partial embeddings payload).
+// An oversized embeddings response must fail with 502. Truncating it could
+// silently omit vectors.
 func TestEmbeddings_OversizedResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

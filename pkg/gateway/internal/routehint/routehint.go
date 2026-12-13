@@ -1,37 +1,7 @@
-// connects the declarative route_hint step to the gateway's real provider
-// selection. The registry name is reserved by the pkg/pipeline contract (the
-// core's route_hint kind resolves to it with the reserved "target" param);
-// the implementation lives here because pkg/pipeline is import-only for the
-//
-// for hints that cannot influence the route):
-//
-//   - The step runs inside a pre_upstream policy and records its target (a
-//     provider name, e.g. "anthropic") into the request-scoped Sink that the
-//     gateway installs before policy evaluation. Shadow-mode policies never
-//     record (a shadow observation must not change routing) and a request
-//     without a Sink (other hooks, runtime off) leaves the step a no-op.
-//   - The first recorded hint wins: policies compose in attachment-priority
-//     order (org → key → model), so the highest-priority hint is applied and
-//     later hints cannot silently override it. The run stays deterministic.
-//   - After evaluation the gateway moves the collected hint onto the request
-//     context; the fallback executor reorders the candidate chain so
-//     hinted-provider candidates are attempted first (pkg/router
-//     ExecuteWithProviderHint). The hint only reorders already-allowed
-//     candidates: it never adds providers and every candidate still passes
-//     the per-attempt policy gate, so region and access decisions are
-//     untouched.
-//     route fails explicitly with 400 route_hint_unsatisfiable instead of
-//     being silently ignored — an unmatched hint on a chained pipeline
-//     (router.HintRefusal before any dial) or a hint foreign to the serving
-//     provider on a chainless native endpoint (gateway
-//     enforceSingularRouteHint). Region and access refusals stay with the
-//     per-attempt gate: a hinted candidate the identity may not use is a
-//     terminal gate denial, never routed around.
-//
-// Each applied run appends an allow-ranked finding (category "route_hint") so
-// the OP-9 decision record shows which hint a request carried. Evaluation is
-// pure and goroutine-safe; the Sink is mutex-guarded (parallel groups are
-// possible).
+// Package routehint records the first provider hint in attachment priority
+// order. Shadow policies cannot affect routing. A hint may reorder eligible
+// candidates but never add one or bypass per-attempt checks. An
+// unsatisfiable hint fails before dispatch.
 package routehint
 
 import (
@@ -48,7 +18,7 @@ import (
 const FactoryName = "route_hint"
 
 // FindingCategory is the finding category the step records; the decision
-// record (OP-9) uses it to surface an applied hint.
+// record uses it to surface an applied hint.
 const FindingCategory = "route_hint"
 
 // Factory builds one route_hint step from the merged params. The reserved

@@ -1,24 +1,9 @@
 package cli
 
-// N07-P08-T04: fixtures from anonymized REAL client protocols.
-//
-// The files under testdata/compat/real are anonymized derivatives of wire
-// bodies actually sent by real client binaries (opencode 1.19.5,
-// codex-cli 0.166.0, captured 2026-11-03 against a loopback capture
-// server). Anonymization is a security boundary: request headers were
-// never recorded (no key can leak), machine paths and all client-generated
-// session identifiers were replaced with fixed placeholders, and the rest
-// of each body is byte-for-byte the captured protocol shape — so gateway
-// behavior against the fixture is behavior against the real client
-// request. The manifest subtest pins the card acceptance (every fixture
-// carries tested version, capture date, endpoint and limitations), and the
-// anonymization subtest re-runs the scrub scan so a future fixture that
-// leaks identifiers fails loud here instead of entering the repository.
-//
-// These fixtures do NOT refresh the live-binary e2e rows in
-// docs/compatibility.md: a fixture-level capture pins the wire shape of
-// exactly the recorded client version (client_version + captured_at); a
-// client update invalidates the row until it is recaptured.
+// testdata/compat/real contains anonymized loopback requests from OpenCode
+// 1.19.5 and codex-cli 0.166.0 captured on 2026-11-03. No headers were
+// recorded. Paths and session IDs are placeholders. The fixtures establish
+// wire compatibility only for the captured versions.
 
 import (
 	"encoding/json"
@@ -157,17 +142,8 @@ func realFixtureScrubRules() []scrubRule {
 	}
 }
 
-// TestClientCompatRealProtocolFixtures drives anonymized real-protocol
-// captures through the gateway and pins the matrix metadata contract.
-// Slack bot-token teeth-row fixtures, assembled at RUNTIME from fragments:
-// the public-export gate's source secret scan (scripts/public-export-gate.sh
-// section b) greps exported source text for the Slack bot-token prefix with
-// no suffix requirement, so the assembled shape must never appear as a
-// contiguous literal in this file — the class label included. The repo-side
-// scan and gosec G101 note in the planted table below applies to every
-// other prefixed family the same way (suffix-required patterns are safe as
-// fragments). Runtime values are byte-identical to the literals they
-// replace; TestCompatSlackTeethRowGolden pins both with independent splits.
+// Assemble synthetic credentials from fragments. Even a bare contiguous
+// Slack token prefix trips the source scanner.
 var (
 	compatXoxbRowClass  = "xox" + "b- Slack bot token"
 	compatXoxbRowSample = `"token":"xox` + "b-" + strings.Repeat("a0Z9-", 4) + `"`
@@ -230,16 +206,8 @@ func TestClientCompatRealProtocolFixtures(t *testing.T) {
 	})
 
 	t.Run("scrubber_teeth", func(t *testing.T) {
-		// Per-class defeat teeth. Every row plants one class that a
-		// rule-deletion mutation proved the previous 11-rule scanner
-		// passed silently: ghp_/AKIA/xoxb_ token families, JWT eyJ...
-		// shapes, bare IPv4 literals, /Users/ and /root path fragments,
-		// machine-local absolute path residues (/opt, /var, /mnt);
-		// plus one row per pre-existing
-		// rule, and requires the named violation from the SAME rules the
-		// corpus scan uses. If a rule is deleted or narrowed, this
-		// subtest goes RED — the scanner cannot silently pass a planted
-		// class again without failing here first.
+		// Each sample isolates a single class of data that must stay out of the
+		// captured fixtures.
 		rules := realFixtureScrubRules()
 		// Credential-shaped samples are assembled at runtime: the SOURCE
 		// must never carry a literal token shape, or the repo-side

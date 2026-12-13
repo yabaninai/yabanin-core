@@ -43,9 +43,9 @@ func newAudioGateway(t *testing.T, info resolver.ModelInfo) *gateway {
 		auth: NewAuthMiddleware(config.Gateway{AuthMode: "strict", APIKey: "test-key"}, nil),
 		res:  stubModelResolver{"m": info, "tts": info},
 		pool: upstream.NewPool(upstream.Options{}),
-		// Preview2 durable accounting: isolated tests wire an explicit
-		// fake store so the fail-closed confirmed start admits; tests
-		// scripting admission/facts faults replace this after construction.
+		// Isolated tests wire an explicit fake store so the fail-closed confirmed
+		// start admits; tests scripting admission/facts faults replace this after
+		// construction.
 		invocations: &fakeInvocationStore{},
 	}
 }

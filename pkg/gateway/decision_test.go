@@ -16,8 +16,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/resolver"
 )
 
-// --- decision.go unit tests -------------------------------------------------
-
 func TestRoutingDecision_JSONDeterministicAndCompact(t *testing.T) {
 	d := routingDecision{
 		Source:     decisionSourceTierRouter,
@@ -81,9 +79,9 @@ func TestRoutingDecision_QualityEvalFields(t *testing.T) {
 	assert.NotContains(t, string(b), "quality_version")
 }
 
-// CORE-TRACE-04: the optional rule identity rides the decision payload as a
-// nested rule ref (namespace routing / id / content version). It must be
-// present exactly when stamped and compact on the wire.
+// The optional rule identity rides the decision payload as a nested rule ref
+// (namespace routing / id / content version). It must be present exactly
+// when stamped and compact on the wire.
 func TestRoutingDecision_RuleRef(t *testing.T) {
 	d := routingDecision{
 		Source: decisionSourceRuleOverride,
@@ -123,8 +121,6 @@ func TestRoutingDecision_RuleOmittedWithoutRef(t *testing.T) {
 	assert.NotContains(t, hdr, `"rule":`)
 }
 
-// --- gateway decisionJSON flag tests -----------------------------------------
-
 func TestDecisionJSON_Enabled(t *testing.T) {
 	gw := &gateway{cfg: config.Gateway{DecisionEventEnabled: true}}
 	got := gw.decisionJSON(decisionSourceTierRouter, routingDecision{Source: decisionSourceTierRouter, Class: "hard"})
@@ -140,8 +136,6 @@ func TestDecisionJSON_DisabledOrEmptySource(t *testing.T) {
 	gwOn := &gateway{cfg: config.Gateway{DecisionEventEnabled: true}}
 	assert.Empty(t, gwOn.decisionJSON("", routingDecision{Source: "x"}))
 }
-
-// --- header tests (full chatCompletions path, passthrough branch) ------------
 
 // decisionTestPool makes the resolver fall back to the requested model name
 // (no DB row) so the request goes through the plain passthrough branch —
@@ -216,8 +210,6 @@ func TestChatCompletions_DecisionHeaderDisabled(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Empty(t, rec.Header().Get(decisionHeaderKey), "header must be absent when disabled")
 }
-
-// --- stream surface: decision header + event field ----------------------------
 
 // TestServeStream_DecisionHeaderAndEvent: the SSE surface must carry the
 // machine-readable routing decision exactly like the non-streaming path —

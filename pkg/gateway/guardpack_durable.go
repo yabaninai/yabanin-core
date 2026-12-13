@@ -1,36 +1,9 @@
 package cli
 
-// Durable guard-pack coordination: ONE reconciliation semantic shared by the
-// semantic shared by the gateway startup (loadGuardHooks) and the admin
-// runner (services/run → HydrateGuardPackLifecycle).
-//
-// The gateway process and the admin process each hold their OWN lifecycle
-// instance — in-memory hook chains cannot be shared across processes — and
-// that is safe by construction: the durable guard_pack_state row (migration
-// 0013, one-statement CAS) is the coordination point. Every activation or
-// rollback in either process goes through the same compare-and-swap, so
-// exactly one concurrent writer wins and every other process reads the
-// winner's version from the row.
-//
-// Startup semantics (durable store, env-configured packs):
-//   - record absent             → Activate bootstraps the row (from "core").
-//   - staged == durable active  → idempotent adopt, no CAS (a restart or a
-//     twin replica re-staging the active version; the durable adapter
-//     refuses from == to, so re-running the CAS would fail the start).
-//   - staged != durable active  → Activate re-asserts the env packs through
-//     the CAS (the historical posture: env-based startup activation keeps
-//     working; the transition is recorded durably). On a CAS conflict — an
-//     admin-API activation or another replica won the race between our read
-//     and our CAS — the loser reads the winner's version and ADOPTS it when
-//     it is loadable from the pack root; otherwise the lifecycle keeps the
-//     built-in hook chain (loud warning, the same posture as a missing pack
-//     root) while its version identity stays rebased on the durable truth.
-//
-// The admin runner reconciles READ-ONLY: it never re-asserts env packs at
-// startup (startup activation belongs to the gateway, the data plane); it
-// rebases its version identity onto the durable record and hydrates the
-// durable active packs so activate/rollback CAS from live versions
-// immediately after a restart.
+// Each process owns its hook chain. The durable guard_pack_state row
+// arbitrates activation and rollback by compare-and-swap. A losing gateway
+// adopts the winner when loadable. Admin startup only hydrates the durable
+// state.
 
 import (
 	"context"

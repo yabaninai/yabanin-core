@@ -10,9 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Critical-go wave 3 facts: the admission/rate-limit surface facts — fair
-// shed hints, budget event attribution, the workload cap knob, and the
-// OpenAI-style rate-limit header rendering.
 func TestAdmissionLimitFacts(t *testing.T) {
 	for i := range uint8(9) {
 		if i < 5 {

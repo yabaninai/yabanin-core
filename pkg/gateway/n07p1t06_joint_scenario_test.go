@@ -1,35 +1,5 @@
 package cli
 
-// N07-P01-T06 — the packet's joint user scenario on the MOCK surface.
-//
-// Card acceptance: «Совместный пользовательский сценарий пакета выполнен на
-// согласованной среде; реальные и mock проверки явно различены» —
-// compatibility proven on pinned SDK versions, with REAL and MOCK checks
-// explicitly distinguished. This file is the explicitly-MOCK leg: the full
-// gateway pipeline (guard → route → effort inject → upstream client →
-// adapter translate → render → analytics) on one gateway instance with a
-// stubbed resolver and a hermetic upstream. The REAL leg (production server
-// factory, real DB/Redis auth, real escrow, real event stream) lives in
-// services/gateway/integration/n07p1t06_joint_scenario_int_test.go (build
-// tag `integration`); the pinned-SDK consumer leg lives in
-// sdks/go/compat_joint_scenario_test.go (recorded gateway bytes, also MOCK).
-//
-// The story integrates the packet's facets on their surfaces, in one
-// session narrative:
-//   - facet 3 (T04): unknown client extensions (top-level + per-message)
-//     reach the upstream verbatim and response extensions ride back;
-//   - facet 2 (T03): structured-output and tool fields forward verbatim; a
-//     refusal and tool_calls decode untouched on the client;
-//   - effort (T05): reasoning_effort is honored verbatim on the
-//     OpenAI-compatible route and refused with the exact reason (400, no
-//     dial, no analytics event) on the translated route;
-//   - facet 1 (T02): SSE streams stay byte-faithful with the usage chunk
-//     and one [DONE]; the RM-03 usage asymmetry is pinned both ways
-//     (usage-only chunk suppressed when the client did not ask for usage,
-//     passed verbatim with stream_options.include_usage);
-//   - the analytics ledger is exact: one request.completed per successful
-//     leg, nothing for refusals (escrow settles without an event).
-
 import (
 	"encoding/json"
 	"io"

@@ -132,8 +132,6 @@ func newTestAuthMiddleware(cfg config.Gateway, resolver *auth.Resolver) *AuthMid
 	return NewAuthMiddleware(cfg, resolver)
 }
 
-// --- X-Org-Id sanitization tests ---
-
 func TestGatewayAuthMiddleware_XOrgIdDeletedAtEntry(t *testing.T) {
 	cfg := newGatewayConfig("header", "valid-key", "")
 	mw := newTestAuthMiddleware(cfg, nil)
@@ -246,8 +244,6 @@ func TestGatewayAuthMiddleware_MultipleOrgIdHeadersSanitized(t *testing.T) {
 	mw.ServeHTTP(handler).ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
-
-// --- Token validation tests (timing-safe comparison verification) ---
 
 func TestGatewayAuthMiddleware_HeaderMode_ValidKey(t *testing.T) {
 	cfg := newGatewayConfig("header", "my-api-key", "")
@@ -563,8 +559,6 @@ func TestGatewayAuthMiddleware_NoResolverDropsClientUserID(t *testing.T) {
 	})).ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
-
-// --- P0.2 Debug vars auth bypass regression tests ---
 
 func TestDebugVars_LocalhostWithValidKey(t *testing.T) {
 	cfg := newGatewayConfig("header", "admin-key", "")

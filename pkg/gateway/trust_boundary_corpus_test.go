@@ -1,30 +1,5 @@
 package cli
 
-//
-// N01-P01 T07 — boundary corpus for the gateway data plane, three aspects.
-// The route contract comes from TestGatewayRouteAuthContractMatrix; this
-// file attacks it from outside:
-//
-//   (a) unknown route — an unknown path (and every obfuscated variant of a
-//       known one) never reaches a handler or the upstream: chi answers a
-//       flat 404, forged identity headers change nothing, and a valid key
-//       gets the same 404 (no 401-leak for an authenticated caller). The
-//       admin control plane funnel (uniform anon 401 on the protected
-//       surface) is pinned in services/admin/handlers; the gateway is a
-//       public API surface where chi's flat 404 for unknown paths is the
-//       documented design — the invariant here is "nothing behind it".
-//   (b) internal header injection — X-Org-Id, X-API-Key-Id, X-Team-Id,
-//       X-Agent-Id, X-User-Id, X-Session-Key-Id plus X-Forwarded-For /
-//       X-Real-Ip from the client never elevate: the auth middleware strips
-//       the identity headers before resolution, so no/bad credentials still
-//       get 401 on every route class, and a valid static key with a forged
-//       agent identity never passes the agent-only tooling gates.
-//   (c) method/path confusion — the n01t78 wire corpus pattern
-//       (TestWireURLNormalizationCannotReclassifyCap) re-applied at the auth
-//       layer: with VALID credentials, obfuscated paths must not route (404,
-//       zero upstream calls) and a wrong method must not yield 2xx.
-//
-
 import (
 	"context"
 	"fmt"

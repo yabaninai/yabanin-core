@@ -1,14 +1,5 @@
 package cli
 
-// images recovery boundary: the two upstream-failure shapes the images
-// endpoint can hit that were not yet pinned at wire level. Both pin the
-// same honesty contract — a broken or retried attempt must never read as
-// success (no request.completed event, escrow settled locally), no partial
-// upstream payload may reach the client, and the gateway itself never
-// auto-retries a charged generation (one upstream call per attempt).
-// Client-driven retry after a surfaced failure is safe and bills exactly
-// once for the one attempt that actually succeeded.
-
 import (
 	"encoding/base64"
 	"encoding/json"

@@ -1,18 +1,5 @@
 package cli
 
-// §4, each pinned the way pkg/mcpagg/proxy_guard_test.go pins the invoke
-// path — a denied call must never reach the executor/upstream, proven by a
-// zero request counter.
-//
-//   - G1: builtin yabanin:* executor guardrails (per-tool AND per-argument
-//     permissions on the second half of the egress surface).
-//   - G2: the chat response surface gates the DECLARED ARGUMENTS of
-//     model-declared tool_calls, not only their names (JSON + SSE).
-//   - G3: the native MCP catalog/pre-gate decides SERVER-AWARE
-//     (DecideTool with the server from the flat name), so server-scoped
-//     deny rows hide tools and block calls instead of only the inner
-//     invoke path denying them later.
-
 import (
 	"context"
 	"encoding/json"
@@ -59,8 +46,8 @@ func newBuiltinUpstreamBody(t *testing.T, body string) *builtinUpstream {
 	return u
 }
 
-// rulesRow is an enabled allow row carrying args guard rules (the OP-6
-// wire shape stored in tool_policies.rules).
+// rulesRow is an enabled allow row carrying args guard rules (the wire shape
+// stored in tool_policies.rules).
 func rulesRow(name, server, tool, rules string) toolpolicy.Policy {
 	return toolpolicy.Policy{OrgID: "org-1", Name: name, Subject: "*",
 		Server: server, Tool: tool, Action: toolpolicy.ActionAllow,
@@ -171,8 +158,6 @@ func mkBuiltinReq() *http.Request {
 	return r
 }
 
-// --- G2: the chat response surface must gate DECLARED ARGUMENTS ------------
-
 func declaredCall(name, args string) string {
 	return `{"id":"1","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[` +
 		`{"id":"c1","type":"function","function":{"name":"` + name + `","arguments":` + args + `}}]},` +
@@ -274,8 +259,6 @@ func TestSSEToolGate_ArgsAllowStreamsKept(t *testing.T) {
 		t.Fatalf("denied count = %d, want 0", g.DeniedCount())
 	}
 }
-
-// --- G3: the native MCP catalog/pre-gate must be server-aware --------------
 
 // TestBackendServerScopedDenyHidesAndBlocks: a Server='github' deny row is
 // INVISIBLE to the old chat-path Decide — the catalog listed the tool and

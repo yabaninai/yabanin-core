@@ -38,11 +38,8 @@ func (v *boundaryCanaryVersions) GetCanaryVersion(context.Context, string) (int6
 }
 
 func TestChatCompletions_Canary_ActivationDuringInflightRequest(t *testing.T) {
-	// Reproduction of the packet negative "вес применяется несогласованно
-	// между gateway" at its most adversarial: the NEW version activates
-	// while THIS request is still being answered by the upstream. The
-	// in-flight response must complete on the model pinned at routing time
-	// with the v1 decision fields; only requests routed afterwards see v2.
+	// Activating a new canary while a request is in flight must not change that
+	// request's decision.
 	arrived := make(chan string, 1) // upstream received the call (routing is done)
 	release := make(chan struct{})  // let the upstream answer
 	var servedModel string

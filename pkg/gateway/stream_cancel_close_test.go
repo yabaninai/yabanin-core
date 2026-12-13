@@ -1,29 +1,5 @@
 package cli
 
-// N03-P01-T04: the cancel-path writer contract — "закрыть writer ровно один
-// раз при cancel", proven on the wire. These tests pin the end-to-end
-// behaviour that makes the existing code exactly-once safe without a product
-// change:
-//
-//   - the upstream response body is closed by exactly one owner (the single
-//     `defer r.streamResp.Body.Close()` in serveStream; Client.Stream closes
-//     non-200 bodies itself, so no second closer exists), and the drain that
-//     owns it stops at client cancel;
-//   - a mid-stream client cancel yields a VALID stream: complete chunk
-//     frames only, one error frame, exactly one `data: [DONE]`;
-//   - a cancel that lands after the [DONE] terminator must not append a
-//     second terminal event (the cancel-flavour complement of the idle-
-//     flavour TestServeStream_LateErrorAfterDoneEmitsNoSecondTerminal);
-//   - a stream split into sub-frame pieces upstream still reaches the client
-//     as complete frames whose prefix matches the original byte stream;
-//   - the tool gate, when a late drain failure arrives while it holds
-//     frames, releases the held frames exactly once on [DONE] — the error
-//     frame joins the release order, no duplicate terminator;
-//   - the idle watchdog's Stop disarms the timer so a finished drain can
-//     never cause a late cancel (Fired stays false).
-//
-// No production code changed for this card: the tests are the deliverable.
-
 import (
 	"context"
 	"fmt"
@@ -179,12 +155,8 @@ func TestServeStream_ClientCancelAfterDoneNoSecondTerminal(t *testing.T) {
 	assertSingleTerminal(t, rec.Body.String(), false)
 }
 
-// TestServeStream_CancelUnderSplitChunksValidPrefix: the upstream splits its
-// frames into sub-frame pieces (the harness's own streamBody-style handlers
-// always write whole frames; real proxies don't). The line-buffered relay
-// must still deliver only complete frames, and the bytes received before the
-// cancel must be a byte-prefix of the original stream (the card's acceptance
-// "клиенты читают валидный поток при любом разбиении чанков", under cancel).
+// The client can cancel between fragments of a single SSE frame. Only the
+// complete prefix may be visible.
 func TestServeStream_CancelUnderSplitChunksValidPrefix(t *testing.T) {
 	var full strings.Builder
 	for i := 0; i < 30; i++ {

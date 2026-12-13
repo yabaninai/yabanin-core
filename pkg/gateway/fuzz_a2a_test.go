@@ -1,9 +1,7 @@
 package cli
 
-// Fuzz seeds for the A2A handler and audit adapter (task
-// gateway-fuzz-seeds). Case IDs and expected outcomes are frozen in
-// FROZEN-CASE-TABLE.md (A2A-*). Upstreams are TLS loopback servers with a
-// pinned 127.0.0.1 allow-list; DB rows come from fuzzA2ADB.
+// Only loopback TLS upstreams are allowed. Database responses come from
+// fuzzA2ADB.
 
 import (
 	"context"

@@ -2,14 +2,6 @@
 
 package cli
 
-// entry point (gateway chat handler) on a REAL, fully migrated Postgres
-// stand — the concrete adminstore.Store behind OrgCredsPoolStore, not the
-// in-memory stub. Acceptance legs per card: 2+ credentials of one endpoint,
-// upstream 401 → persisted quarantine row + the second key continues
-// serving, masked org_credential_ref attribution on the analytics events
-// end-to-end, all-quarantined fail-closed, rotation return. Synthetic data
-// only; nothing is published and no live provider is called.
-
 import (
 	"context"
 	"encoding/json"

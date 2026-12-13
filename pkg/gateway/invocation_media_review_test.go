@@ -20,14 +20,8 @@ import (
 // projects 7/3 usage on every family.
 const reviewMediaResult = `{"text":"ok","usage":{"prompt_tokens":7,"output_tokens":3,"input_tokens":7,"output_tokens_total":3,"total_tokens":10}}`
 
-// TestReviewMediaKnownUsageAfterDisconnect is the owner's post-read
-// cancel regression (review 0574aa1, media-post-read recheck): when the
-// real transport reports the connection reusable (PutIdleConn with no
-// error) after the provider's 200 was fully read, a deterministic cancel
-// must NOT discard the observable paid usage. The KNOWN usage settles
-// durably (facts row bound to the single admission), the cancellation is
-// preserved as the terminal outcome, and no success bytes reach the dead
-// client. Connected runs pin the healthy twin on the same code path.
+// A successful PutIdleConn signals that the complete provider response
+// arrived. Cancelling after that boundary must preserve paid usage.
 func TestReviewMediaKnownUsageAfterDisconnect(t *testing.T) {
 	for _, family := range []string{"speech", "transcriptions", "images"} {
 		for _, timing := range []string{"connected", "after_read"} {
@@ -131,12 +125,8 @@ func requireReviewMediaClientOutcome(t *testing.T, timing string, rec *httptest.
 	require.True(t, bytes.Equal([]byte(reviewMediaResult), rec.Body.Bytes()), "media response changed on the wire")
 }
 
-// TestReviewMediaInterruptedReadNoFabricatedUsage is the other half of
-// the owner review contract: a provider connection that dies BEFORE the
-// 200 body reaches EOF is an interrupted read — no known usage exists, so
-// nothing may be fabricated into durable accounting. The escrow settles
-// empty (finalized without an event) and the client sees a 502; the
-// reconciler's grace sweep owns the admitted-without-facts row.
+// If the body never reached EOF, settlement must not invent usage. The
+// reconciler handles the unresolved admission.
 func TestReviewMediaInterruptedReadNoFabricatedUsage(t *testing.T) {
 	for _, family := range []string{"speech", "transcriptions", "images"} {
 		t.Run(family, func(t *testing.T) {

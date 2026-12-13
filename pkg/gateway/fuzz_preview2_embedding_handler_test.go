@@ -42,7 +42,6 @@ func fuzzEmbeddingsHappyPathForwarding(f *fuzzSeedRegistrar) {
 	f.Add(uint8(0), "hello")
 	f.Add(uint8(1), "fuzz seed two")
 	f.Add(uint8(2), strings.Repeat("QUJD", 100))
-	// Critical-go wave-2 frozen pins (input-independent contracts).
 	f.Add(uint8(3), "")
 	f.Add(uint8(4), "")
 
@@ -205,11 +204,10 @@ func TestCompletionTerminationClassification(t *testing.T) {
 }
 
 // fuzzAffinityAccounted executes the session-affinity recording arm of
-// accountUsage on the fuzz path (critical-go wave 2: seed coverage counts
-// only work executed inside fuzz iterations). The embeddings pipeline never
-// sets affinityModel on its usageRecord, so the arm only fires for a
-// non-empty model; the probe lowers the min-token gate to 1 so its cache-
-// read count sticks the model as the session preference.
+// accountUsage on the fuzz path. The embeddings pipeline never sets
+// affinityModel on its usageRecord, so the arm only fires for a non-empty
+// model; the probe lowers the min-token gate to 1 so its cache- read count
+// sticks the model as the session preference.
 func fuzzAffinityAccounted(t *testing.T) {
 	t.Helper()
 
@@ -239,10 +237,10 @@ type finishEventFacts struct {
 }
 
 // fuzzFinishCompletionTerminated executes finishCompletion over a canceled
-// request context on the fuzz path (critical-go wave 2): §5.3 Finalize must
-// classify the dead context as a client cancel, the provider-reported usage
-// reaches the finisher event, and the hook order stays eventNote → publish.
-// The reservation gate is nil on this bare gateway, so finalize is the
+// request context on the fuzz path: §5.3 Finalize must classify the dead
+// context as a client cancel, the provider-reported usage reaches the
+// finisher event, and the hook order stays eventNote → publish. The
+// reservation gate is nil on this bare gateway, so finalize is the
 // attach-only no-op (the wired settle path is integration-pinned) and the
 // termination stamp never reaches the event.
 func fuzzFinishCompletionTerminated(t *testing.T) {

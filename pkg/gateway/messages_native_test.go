@@ -114,9 +114,6 @@ func TestMessagesNative_RateLimitPassthrough(t *testing.T) {
 	}
 }
 
-// TestMessagesNative_ToolRoundtrip is the packet criterion end to end: tools
-// in, streamed tool_use out, then the tool_result replay round-trips through
-// the gateway untouched.
 func TestMessagesNative_ToolRoundtrip(t *testing.T) {
 	const toolSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"bash\",\"input\":{}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"input_tokens\":12,\"output_tokens\":9}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	const finalSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":21,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a.go\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":21,\"output_tokens\":3}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
@@ -262,10 +259,8 @@ func TestMessagesNative_StreamClientCancel(t *testing.T) {
 	}
 }
 
-// TestMessagesNative_EventAsymmetry_CutStream pins the D1 owner decision
-// (DECISIONS.md 2026-10-14): the same client-visible mid-stream cut records
-// request.completed with billed partial usage on the native path, but
-// request.failed on the adapted path.
+// A cut native stream can still carry billable usage. Its completion event
+// differs from the failure event on the adapted path.
 func TestMessagesNative_EventAsymmetry_CutStream(t *testing.T) {
 	t.Run("native completed", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -372,9 +367,9 @@ func TestMessages_AdaptedStreamClientCancel(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
-		// Leading usage-only chunk: parsed for accounting (RM-03) but
-		// suppressed from the client bytes, so the billed usage is fixed
-		// before the first client-visible delta regardless of cancel timing.
+		// Leading usage-only chunk: parsed for accounting but suppressed from the
+		// client bytes, so the billed usage is fixed before the first client-visible
+		// delta regardless of cancel timing.
 		_, _ = io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n")
 		flusher.Flush()
 		for i := 0; ; i++ {

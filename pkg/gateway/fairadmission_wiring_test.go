@@ -20,13 +20,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RATELIMIT-FALLBACK P3: the N09-P02 FairAdmission surface is wired into the
-// gateway's single admission site — OFF by default (bit-for-bit legacy
-// path), and when enabled it bounds per-replica in-flight concurrency with
-// per-tenant isolation, bounded queueing, and shed backpressure (429 +
-// Retry-After in the same seconds form as every other gateway hint). The
-// ticket is anchored to the request context, so no handler changes and no
-// slot can leak past ServeHTTP return.
+// The N09-P02 FairAdmission surface is wired into the gateway's single
+// admission site — OFF by default (bit-for-bit legacy path), and when
+// enabled it bounds per-replica in-flight concurrency with per-tenant
+// isolation, bounded queueing, and shed backpressure (429 + Retry-After in
+// the same seconds form as every other gateway hint). The ticket is anchored
+// to the request context, so no handler changes and no slot can leak past
+// ServeHTTP return.
 
 const n07rlOKCompletion = `{"id":"chatcmpl-rl","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
@@ -328,18 +328,8 @@ func TestFairAdmission_ReleaseFreesSlotSequentially(t *testing.T) {
 	}
 }
 
-// TestFairAdmission_BatchLineReleasesSlotPerLine is the batch-path mirror of
-// TestFairAdmission_ReleaseFreesSlotSequentially and pins the F1 fix
-// (RATELIMIT-FALLBACK lane review 2026-11-02): the executor synthesizes each
-// line's request over its long-lived context, so the line must end both of
-// its release anchors — the per-line context cancel in batchLineRunner
-// (AfterFunc backstop) and chatCompletions' synchronous ticket Release on
-// return. The sync anchor is mandatory: context.AfterFunc fires in its own
-// goroutine, which cannot order the release before the next line's Admit in
-// the tight executor loop. Capacity 1 with no queue: three back-to-back
-// lines (N > Capacity) must all be admitted, and an interactive request
-// after the batch keeps headroom. Before the fix, line 1 held its slot
-// forever and line 2 shed with 429.
+// A batch line calls ServeHTTP directly. Its admission slot must be reusable
+// by the next line.
 func TestFairAdmission_BatchLineReleasesSlotPerLine(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

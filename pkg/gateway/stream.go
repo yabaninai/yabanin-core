@@ -33,38 +33,20 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// STREAM-01: bounds of the stream-cache capture (pkg/cache RecordingWriter).
-// The recorder sits in the hot response path; a long-lived SSE stream must
-// never be retained in gateway memory without a ceiling. 1 MiB / 4096 frames
-// comfortably cover the replayable chat completions the cache exists for;
-// a larger stream latches an overflow and is simply not cached (the client
+// Bounds of the stream-cache capture (pkg/cache RecordingWriter). The
+// recorder sits in the hot response path; a long-lived SSE stream must never
+// be retained in gateway memory without a ceiling. 1 MiB / 4096 frames
+// comfortably cover the replayable chat completions the cache exists for; a
+// larger stream latches an overflow and is simply not cached (the client
 // bytes are unaffected either way).
 const (
 	streamCacheRecordMaxBytes  = 1 << 20
 	streamCacheRecordMaxFrames = 4096
 )
 
-// serveStream handles streaming chat completions with provider-aware
-// translation (P3.13a), fallback chains (P3.13b), and retry logic (P3.13c).
-//
-// The supplied body is forwarded to the upstream with only the "model" field
-// rewritten per fallback hop — every other client-provided field (temperature,
-// tools, response_format, ...) is preserved. In raw-body mode (P3.14) the
-// body is forwarded completely as-is: model rewriting is skipped, schema
-// translation is bypassed (caller signals the body is already in the
-// upstream's native format), and the fallback chain is disabled because a
-// provider-specific body cannot be safely re-targeted at a different provider.
-//
-// Retry and fallback operate ONLY at the connection-setup phase. Once a 200
-// response is received from upstream we commit to that stream and drain it
-// directly to the client via the provider's StreamHandler — no buffering.
-// Mid-stream errors emit a terminal SSE error event + [DONE] to the client
-// (partial data has already been flushed so we cannot retry transparently).
-//
-// boundedBuffer accumulates at most limit bytes then stops copying (the
-// stream keeps flowing untouched). SSE capture for the explorer.
-// firstAt records when the first upstream byte arrived — the time-to-first-
-// token sample (observability parity: Bifrost first-token latency).
+// boundedBuffer samples upstream bytes for the explorer and records
+// first-byte latency. Reaching the sample limit must never interrupt the
+// stream.
 type boundedBuffer struct {
 	buf     [16 * 1024]byte
 	n       int
@@ -111,10 +93,9 @@ func (b *boundedBuffer) firstTokenMs(start time.Time) (int64, bool) {
 	return d.Milliseconds(), true
 }
 
-// streamRun carries the per-request state across the serveStream phases
-// (connection setup, drain, finalization). Grouping it in one struct lets
-// each phase stay a small function without a positional parameter list
-// pre-split implementation.
+// streamRun holds one request's state through connection setup, draining and
+// settlement. Retry and fallback stop once the connection succeeds because
+// replay could duplicate frames the client has already received.
 type streamRun struct {
 	gw  *gateway
 	w   http.ResponseWriter
@@ -143,8 +124,8 @@ type streamRun struct {
 
 	start time.Time
 	gate  *reservationGate
-	// gateID is the RT-03 trusted identity captured once — every stream hop
-	// is gated under the same identity.
+	// gateID is the trusted identity captured once — every stream hop is gated
+	// under the same identity.
 	gateID candidateIdentity
 	// requestedModel is RT-03's requested model for the per-attempt gate:
 	// dec.From (the client's original request) or the candidate name when
@@ -181,18 +162,18 @@ type streamRun struct {
 	sseTee     *boundedBuffer
 	streamIdle *idleReader
 
-	// history is the FIX-20 processed-response capture (nil in hand-assembled
-	// test chains that skip wrapWriters): it records the client-bound frames
-	// after every mutating layer and freezes the envelope JSON at the finish
-	// sites. Same-goroutine discipline as clientSawDone: written during
-	// drain, read by the finishers.
+	// history is the processed-response capture (nil in hand-assembled test
+	// chains that skip wrapWriters): it records the client-bound frames after
+	// every mutating layer and freezes the envelope JSON at the finish sites.
+	// Same-goroutine discipline as clientSawDone: written during drain, read by
+	// the finishers.
 	history *responseHistoryCapture
 
 	// clientSawDone records whether the terminal "data: [DONE]" frame was
-	// already delivered to the client during the drain (N03-P01): a late
-	// drain failure after the terminator must not emit a second terminal
-	// event. Fed by doneWatch (innermost, installed in wrapWriters) and
-	// read by the finishers on the same goroutine.
+	// already delivered to the client during the drain: a late drain failure
+	// after the terminator must not emit a second terminal event. Fed by
+	// doneWatch (innermost, installed in wrapWriters) and read by the finishers
+	// on the same goroutine.
 	clientSawDone bool
 	// clientTerminalDelivered reads the watch live: the streaming-policy
 	// seam releases its held prefix after drain returns (finishStream),
@@ -216,25 +197,23 @@ type streamRun struct {
 	sentBody         []byte // the body actually sent upstream (final chain hop)
 	clientWantsUsage bool
 	totalRetries     int
-	// number of attempts, every candidate's circuit is open (finishConnect
-	// failure then mirrors the admit-time 503 frame).
+	// If openHops equals the attempt count, no endpoint was dialed.
 	openHops atomic.Int32
 	// usedOrgKey reports whether the WINNING hop authenticated with an org
 	// credential (BYOK); set by dialAttempt on the hop that won.
 	usedOrgKey bool
-	// ("" when the winning hop used no org credential).
+	// orgCredRef is empty when the winning hop used no org credential.
 	orgCredRef string
 }
 
 //nolint:contextcheck // publishEvent creates its own timeout context internally — standard pattern in gateway
 //nolint:gocritic // the trailing classifier parameters are an established positional call style shared by chat.go and the test suite
 func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info resolver.ModelInfo, body []byte, rawBodyMode bool, sessionID string, orgID string, teamID string, taskID string, reqID string, l *slog.Logger, dec routingDecision, classifierClass string, classifierConfidence float64, tierUsed string, classifierSource string, agentID string, cacheDisabled bool) {
-	// clientWantsUsage (RM-03): whether the CLIENT asked for
+	// clientWantsUsage: whether the CLIENT asked for
 	// stream_options.include_usage. dialAttempt clears it after
-	// ensureStreamUsage injected the flag on the winning hop — then the
-	// trailing usage-only chunk is suppressed client-side (usage still
-	// parsed). Raw-body mode never rewrites the body, so it stays true
-	// there.
+	// ensureStreamUsage injected the flag on the winning hop — then the trailing
+	// usage-only chunk is suppressed client-side (usage still parsed). Raw-body
+	// mode never rewrites the body, so it stays true there.
 	r := &streamRun{
 		gw:                   gw,
 		w:                    w,
@@ -257,17 +236,8 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 		clientWantsUsage:     true,
 	}
 
-	// The stream gets its own cancel so the idle watchdog (armed on the
-	// upstream body during drain) can abort a stalled upstream without
-	// touching the parent request context; the parent deadline (the /v1/
-	// stream ceiling) still applies.
-	//
-	// OP-4/OP-8: the streaming policy hooks (stream_prefix buffer gate →
-	// per-chunk FrameProcessor → stream_final aggregate, pkg/pipeline/
-	// streaming) ride the writer chain built in wrapWriters; the per-stream
-	// state lives in r.streamPolicy. With the runtime off, no org, or no
-	// attached stream policy, the seam is not built and the relay is
-	// bit-for-bit the pre-OP-8 passthrough.
+	// The idle watchdog must be able to cancel the upstream without canceling
+	// the parent request. The parent deadline still bounds the stream.
 	r.streamCtx, r.cancelStream = context.WithCancel(ctx)
 	defer r.cancelStream()
 
@@ -275,9 +245,9 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 		return
 	}
 
-	// NEXT-18c: the reservation gate rides the request context (§5.1) —
-	// every end-of-request path below settles the local escrow and stamps
-	// the reserve tuples + termination on its analytics event.
+	// The reservation gate rides the request context (§5.1) — every
+	// end-of-request path below settles the local escrow and stamps the reserve
+	// tuples + termination on its analytics event.
 	r.start = time.Now()
 	r.gate = reservationGateFrom(ctx)
 	r.gateID = candidateIdentity{OrgID: orgID, TeamID: teamID, APIKeyID: eventKeyID(ctx)}
@@ -312,11 +282,11 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 			Observe(float64(ttftMs) / 1000)
 	}
 
-	// OP-4/OP-8: end-of-stream policy boundary. The hold-back prefix is
-	// released (or the stream aborted — a policy deny intercepted before any
-	// buffered byte reached the client), the FrameProcessor tail flushes, and
-	// the stream_final policies audit the aggregate of the frames the client
-	// received. A post-issuance deny degrades to a flag on the event.
+	// End-of-stream policy boundary. The hold-back prefix is released (or the
+	// stream aborted — a policy deny intercepted before any buffered byte
+	// reached the client), the FrameProcessor tail flushes, and the stream_final
+	// policies audit the aggregate of the frames the client received. A
+	// post-issuance deny degrades to a flag on the event.
 	if r.streamPolicy != nil {
 		r.streamPolicy.finishStream()
 		if r.streamPolicy.policyAborted() {
@@ -368,28 +338,22 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	// RT-03: every actual provider attempt re-passes the shared gate. A
-	// policy denial/unavailable is chain-terminal (router.PolicyError) —
-	// it never starts the next, forbidden stream hop.
+	// Every actual provider attempt re-passes the shared gate. A policy
+	// denial/unavailable is chain-terminal (router.PolicyError) — it never
+	// starts the next, forbidden stream hop.
 	mi, pol := r.gw.gateAttemptCandidate(ctx, r.gateID, r.requestedModel, mi)
 	if pol != nil {
 		return pol.Status, pol
 	}
 	url := r.gw.upstreamURL(mi)
-	// breaker (no-op in global scope — the admit checkBreaker gate rules).
-	// A tripped circuit fails this hop retryably so the chain can advance to
-	// a candidate on another endpoint.
+	// A tripped endpoint breaker skips this hop so another endpoint can serve
+	// the stream. Global mode checks the circuit at admission.
 	if berr := r.gw.allowEndpoint(url); berr != nil {
 		r.openHops.Add(1)
 		return http.StatusServiceUnavailable, berr
 	}
-	// W-BYOK-CORE (one-block consistency edit to the W-PROV-merged chain,
-	// coordinated per the merge note): the credential priority order — org
-	// credential (BYOK) → this candidate's per-model upstream_api_key →
-	// global default — lives in resolveUpstreamKey, shared with the JSON
-	// path. An infrastructure failure while the org plausibly holds a
-	// credential for this endpoint is fail-closed (never route the GLOBAL
-	// key to an org-registered endpoint).
+	// Use the same credential order as JSON requests. A failed org lookup must
+	// never send a global key to an org-registered endpoint.
 	key, use, kerr := r.gw.resolveUpstreamKey(ctx, r.orgID, mi)
 	if kerr != nil {
 		return 0, kerr
@@ -400,17 +364,17 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	reqBody := r.body
 	hopWantsUsage := true
 	if !r.rawBodyMode {
-		// OverrideModelRaw (not the legacy map round-trip): extension values
-		// must reach the upstream with exact JSON literals — a float64
-		// re-encode corrupts integers beyond 2^53 (N07-P01-T04).
+		// OverrideModelRaw (not the legacy map round-trip): extension values must
+		// reach the upstream with exact JSON literals — a float64 re-encode corrupts
+		// integers beyond 2^53.
 		reqBody = upstream.OverrideModelRaw(r.body, mi.ModelName)
 		// Reasoning-effort injection (v15 E1, opt-in): per-model body,
 		// after the cache lookup, so the cache key is unchanged.
 		reqBody = r.gw.maybeInjectEffort(reqBody, mi, classifier.Class(r.classifierClass))
-		// RM-03: ask OpenAI-compatible upstreams for stream usage
-		// (tokens/cost/budgets are zero otherwise). Computed once per
-		// hop, outside the retry closure — re-running it on a retried
-		// attempt would mistake our own injection for a client request.
+		// Ask OpenAI-compatible upstreams for stream usage (tokens/cost/budgets are
+		// zero otherwise). Computed once per hop, outside the retry closure —
+		// re-running it on a retried attempt would mistake our own injection for a
+		// client request.
 		reqBody, hopWantsUsage = ensureStreamUsage(reqBody, mi.Provider, r.gw.streamUsageProviders)
 	}
 
@@ -449,18 +413,17 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 			case result.StatusCode > 0 || retry.DefinitelyNotSent(serr):
 				result.Safety = retry.OutcomeNotExecuted
 			case provider.IsUnsupportedFeature(serr):
-				// N07-P05-T02: deterministic pre-flight capability
-				// rejection — keep the typed error unwrapped so the terminal
-				// handler answers an explicit 400 unsupported_feature SSE
-				// frame instead of the opaque upstream_outcome_unknown 502.
+				// Deterministic pre-flight capability rejection — keep the typed error
+				// unwrapped so the terminal handler answers an explicit 400
+				// unsupported_feature SSE frame instead of the opaque
+				// upstream_outcome_unknown 502.
 			case retry.IsRequestNotSent(serr):
-				// Translate-layer refusal (N07-P01-T05): typed proof the
-				// request never left this process. Safety stays Unknown —
-				// MayRepeat forbids repeating Unknown attempts (a
-				// deterministic refusal must not be retried) — while
-				// retry.Classify still reports NotExecuted to the fallback
-				// chain. The error stays unwrapped so the terminal render
-				// can errors.As the typed proof and surface the exact reason.
+				// Translate-layer refusal: typed proof the request never left this process.
+				// Safety stays Unknown — MayRepeat forbids repeating Unknown attempts (a
+				// deterministic refusal must not be retried) — while retry.Classify still
+				// reports NotExecuted to the fallback chain. The error stays unwrapped so
+				// the terminal render can errors.As the typed proof and surface the exact
+				// reason.
 			default:
 				result.Err = unknownOutcomeError(serr)
 			}
@@ -502,10 +465,8 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	r.gw.recordOrgCredOutcome(ctx, r.orgID, mi.Provider, use, res.StatusCode)
 
 	if res.Err != nil {
-		// scope; no-op in global scope). A translate-layer refusal
-		// (N07-P01-T05) never contacted the endpoint — counting it as an
-		// endpoint failure would trip the breaker on a client-side request
-		// problem.
+		// A translation refusal never reached the endpoint. Counting it as a
+		// provider failure could open the circuit on a client error.
 		if !retry.IsRequestNotSent(res.Err) {
 			r.gw.recordEndpointFailure(url)
 		}
@@ -516,18 +477,17 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	r.clientWantsUsage = hopWantsUsage
 	r.usedOrgKey = use.used
 	r.orgCredRef = use.ref()
-	// is the breaker-verdict boundary here — exactly like the global scope,
-	// where drain failures never touch the breaker either.
+	// The breaker tracks connection setup. A later drain failure cannot change
+	// its verdict.
 	r.gw.recordEndpointSuccess(url)
 	return http.StatusOK, nil
 }
 
 // admit is the pre-connection phase: SSE response headers, the routing
 // decision header, the flusher capability check, the U1 egress guards, the
-// RT-03 requested-model resolution, and the circuit-breaker check. On
-// rejection it has already written the error response (JSON when no SSE byte
-// could be written, structured SSE error frame otherwise) and returns
-// ok=false.
+// requested-model resolution, and the circuit-breaker check. On rejection it
+// has already written the error response (JSON when no SSE byte could be
+// written, structured SSE error frame otherwise) and returns ok=false.
 func (r *streamRun) admit(info resolver.ModelInfo) (flusher http.Flusher, ok bool) {
 	r.w.Header().Set("Content-Type", "text/event-stream")
 	r.w.Header().Set("Cache-Control", "no-cache")
@@ -568,9 +528,9 @@ func (r *streamRun) admit(info resolver.ModelInfo) (flusher http.Flusher, ok boo
 	}
 	r.body = guarded
 
-	// RT-03: the requested model for the per-attempt gate. dec.From is the
-	// client's original request in production; direct callers that pass an
-	// empty decision fall back to the candidate name.
+	// The requested model for the per-attempt gate. dec.From is the client's
+	// original request in production; direct callers that pass an empty decision
+	// fall back to the candidate name.
 	r.requestedModel = r.dec.From
 	if r.requestedModel == "" {
 		r.requestedModel = info.ModelName
@@ -619,12 +579,12 @@ func (r *streamRun) connect(info resolver.ModelInfo) {
 // have been written to the client yet, so the structured SSE error frame is
 // the contract.
 func (r *streamRun) finishConnectFailure() {
-	// N07-P05-T02: a media-capability rejection (image part on an adapter
-	// without image input, unmapped content-part type) is a CLIENT format
-	// error the adapter raised before any byte left the gateway. The
-	// structured SSE frame carries the adapter's exact reason with status
-	// 400 — never an opaque 5xx, no breaker penalty, and no analytics event
-	// (the escrow settles locally; parity with the policy-denial path).
+	// A media-capability rejection (image part on an adapter without image
+	// input, unmapped content-part type) is a CLIENT format error the adapter
+	// raised before any byte left the gateway. The structured SSE frame carries
+	// the adapter's exact reason with status 400 — never an opaque 5xx, no
+	// breaker penalty, and no analytics event (the escrow settles locally;
+	// parity with the policy-denial path).
 	var unsupportedFeatureErr *provider.UnsupportedFeatureError
 	if errors.As(r.lastErr, &unsupportedFeatureErr) {
 		r.gate.finalizeNoEvent(budget.TerminationPolicyDenied)
@@ -637,16 +597,14 @@ func (r *streamRun) finishConnectFailure() {
 			apierrors.CodeUnsupportedFeature, unsupportedFeatureErr.Error())
 		return
 	}
-	// RT-03: a terminal policy outcome from a fallback hop. The denied
-	// candidate was never called, so this is not a provider failure for the
-	// circuit breaker.
+	// A terminal policy outcome from a fallback hop. The denied candidate was
+	// never called, so this is not a provider failure for the circuit breaker.
 	var policyErr *router.PolicyError
 	var unknownErr *unknownOutcomeErrorType
-	// N07-P01-T05: a translate-layer refusal is a client-side request
-	// problem — the request never reached any endpoint, so the exact reason
-	// (which modeled field was lost, and why) renders as a terminal 400
-	// invalid_request_error SSE frame, never disguised as a generic upstream
-	// failure (I51).
+	// A translate-layer refusal is a client-side request problem — the request
+	// never reached any endpoint, so the exact reason (which modeled field was
+	// lost, and why) renders as a terminal 400 invalid_request_error SSE frame,
+	// never disguised as a generic upstream failure (I51).
 	var notSentErr *retry.RequestNotSentError
 	if errors.As(r.lastErr, &notSentErr) {
 		r.gate.finalizeNoEvent(budget.TerminationUpstreamErr)
@@ -665,12 +623,11 @@ func (r *streamRun) finishConnectFailure() {
 		return
 	}
 	if errors.As(r.lastErr, &policyErr) {
-		// NEXT-18c: no analytics event on this path — settle the local
-		// escrow (zero spend, in-flight bound released). A client-shaped
-		// policy denial (adapters rejecting a capability the model chain
-		// cannot serve) reports its own status before the SSE bytes are
-		// written, keeping the streaming transport at parity with the
-		// JSON path instead of an implicit 200.
+		// No analytics event on this path — settle the local escrow (zero spend,
+		// in-flight bound released). A client-shaped policy denial (adapters
+		// rejecting a capability the model chain cannot serve) reports its own
+		// status before the SSE bytes are written, keeping the streaming transport
+		// at parity with the JSON path instead of an implicit 200.
 		r.gate.finalizeNoEvent(budget.TerminationPolicyDenied)
 		if policyErr.Status >= http.StatusBadRequest {
 			r.w.WriteHeader(policyErr.Status)
@@ -679,9 +636,8 @@ func (r *streamRun) finishConnectFailure() {
 		return
 	}
 
-	// parity of the admit-time rejection: the same 503 SSE frame, no
-	// analytics event, the escrow settles locally. No endpoint was dialed,
-	// so this is not an upstream failure to record.
+	// When all candidate circuits were open, no endpoint was dialed. Settle
+	// locally and return the same 503 frame as an admission rejection.
 	if allCircuitsOpen(r.lastCode, int(r.openHops.Load()), len(r.attempts)) {
 		r.gate.finalizeNoEvent(budget.TerminationPolicyDenied)
 		r.gw.voidUndispatchedInvocation(r.ctx, r.l)
@@ -730,8 +686,8 @@ func (r *streamRun) finishConnectFailure() {
 		},
 		attestModel: r.finalInfo.ModelName,
 		info:        r.finalInfo,
-		// NEXT-18c: tuples + upstream_error termination ride the failure
-		// event (§5.3 Finalize); no usage accrued on the connection phase.
+		// Tuples + upstream_error termination ride the failure event (§5.3
+		// Finalize); no usage accrued on the connection phase.
 		termination: budget.TerminationUpstreamErr,
 	}, nil)
 	// The client's stream already ended in an error envelope — its held
@@ -744,64 +700,52 @@ func (r *streamRun) finishConnectFailure() {
 	}
 
 	_, errType, _, errMsg := r.gw.mapProviderUpstream(r.finalInfo.Provider, r.lastCode, r.lastErr)
-	// RATELIMIT-FALLBACK P2: on a decision-bearing upstream rate limit,
-	// surface the provider's own Retry-After hint before the SSE error
-	// frames (nothing is flushed yet on the connect-phase exhaustion path,
-	// so the header is still settable). Unknown hints omit it — never
-	// fabricated.
+	// On a decision-bearing upstream rate limit, surface the provider's own
+	// Retry-After hint before the SSE error frames (nothing is flushed yet on
+	// the connect-phase exhaustion path, so the header is still settable).
+	// Unknown hints omit it — never fabricated.
 	if secs := clientRetryAfterSeconds(r.lastCode, r.lastErr); secs > 0 {
 		r.w.Header().Set("Retry-After", strconv.Itoa(secs))
 	}
 	writeSSEError(r.w, errType, errMsg)
 }
 
-// wrapWriters layers the optional response wrappers over the raw writer and
-// returns the flusher of the final wrapper: P4's RecordingWriter captures SSE
-// chunks for future cache writes (only when caching is enabled AND the
-// stream-cache kill-switch is on — STREAM-01: the switch was previously
-// consulted only after the stream finished, so killed-switch streams carried
-// a full passenger copy of the response for nothing), and TOOL-02 gates
-// tool-call fragments per policy. RT-07: a no-store request must not
-// populate the cache either — the lookup guard in chatCompletions skips the
-// serve, this guard skips the record, so a response the client forbade
-// storing never lands in the shared cache.
+// wrapWriters places the tool and policy filters before cache recording. A
+// no-store request must skip recording as well as lookup. When stream
+// caching is disabled, avoid retaining a copy of the response.
 func (r *streamRun) wrapWriters() http.Flusher {
 	var flusher http.Flusher
-	// The terminal watch rides INNERMOST, over the raw response writer:
-	// every wrapper above may rewrite client-bound bytes (the policy seam
-	// reframes fused terminators into a standalone [DONE], the tool gate
-	// drops denied fragments, the passthrough tail appends separator
-	// bytes), so only a watch below all of them records exactly the
-	// terminals the client actually received (N03-P01).
+	// The terminal watch rides INNERMOST, over the raw response writer: every
+	// wrapper above may rewrite client-bound bytes (the policy seam reframes
+	// fused terminators into a standalone [DONE], the tool gate drops denied
+	// fragments, the passthrough tail appends separator bytes), so only a watch
+	// below all of them records exactly the terminals the client actually
+	// received.
 	r.doneWatch = newSSETerminalWatch(r.w)
 	r.w = r.doneWatch
 	recordCache := r.gw.cache != nil && r.orgID != "" && !r.cacheDisabled && r.gw.cfg.CacheStreamEnabled
 	if recordCache {
-		// STREAM-01: the capture is bounded — an arbitrarily long upstream
-		// stream must not be retained frame by frame in gateway memory.
+		// The capture is bounded — an arbitrarily long upstream stream must not be
+		// retained frame by frame in gateway memory.
 		r.rec = cache.NewRecordingWriterCapped(r.w, streamCacheRecordMaxBytes, streamCacheRecordMaxFrames)
 		r.w = r.rec
 	}
 
-	// FIX-20: the processed-response capture sits between the cache recorder
-	// and the streaming-policy seam — downstream of every mutating layer
-	// (tool-gate drops, stream_final rewrites) upstream of the cache record,
-	// so the envelope matches what the client receives byte-for-byte. It is
-	// also correct when the cache/policy/tool layers are all absent: the
-	// capture then wraps the raw writer and sees the handler's own output.
-	// The wrap is unconditional, so the first live flusher derivation is the
-	// one below (the capture forwards Flush to the layer it wraps).
+	// The processed-response capture sits between the cache recorder and the
+	// streaming-policy seam — downstream of every mutating layer (tool-gate
+	// drops, stream_final rewrites) upstream of the cache record, so the
+	// envelope matches what the client receives byte-for-byte. It is also
+	// correct when the cache/policy/tool layers are all absent: the capture then
+	// wraps the raw writer and sees the handler's own output. The wrap is
+	// unconditional, so the first live flusher derivation is the one below (the
+	// capture forwards Flush to the layer it wraps).
 	r.history = newResponseHistoryCapture(r.w)
 	r.w = r.history
 	flusher, _ = r.w.(http.Flusher)
 
-	// OP-4/OP-8: the streaming-policy seam sits between the tool gate and
-	// the cache RecordingWriter — a mutation happens BEFORE the cache record
-	// (RT-05: client and cache observe the same mutated bytes) and the final
-	// aggregate audits the frames the tool gate passes on. nil unless the
-	// policy runtime is on and a stream_prefix/stream_final policy is
-	// attached: the relay then stays bit-for-bit the pre-OP-8 passthrough
-	// (no writer, no prefix hold, no TTFB budget).
+	// Apply policy after the tool gate and before cache recording so the client
+	// and cache see identical bytes. Only streams with a prefix or final policy
+	// need a writer.
 	if pw := r.newStreamPolicyWriter(); pw != nil {
 		r.streamPolicy = pw
 		r.w = pw
@@ -823,10 +767,10 @@ func (r *streamRun) wrapWriters() http.Flusher {
 		flusher = tw
 	}
 
-	// TOOL-02: SSE-surface tool-call gating. Wraps the (possibly recording)
-	// writer with a frame filter: a name-bearing first fragment of a call
-	// decides per policy for that call index; denied fragments never reach
-	// the client. Orgs without deny policies pay one cached bool lookup.
+	// SSE-surface tool-call gating. Wraps the (possibly recording) writer with a
+	// frame filter: a name-bearing first fragment of a call decides per policy
+	// for that call index; denied fragments never reach the client. Orgs without
+	// deny policies pay one cached bool lookup.
 	if r.gw.toolPolicies != nil {
 		r.w = newSSEToolGateWriter(r.ctx, r.w, r.gw.toolPolicies, r.orgID, r.agentID, r.gw.toolPolicies.HasDenyPolicies(r.ctx, r.orgID))
 		flusher, _ = r.w.(http.Flusher)
@@ -1138,23 +1082,22 @@ func (r *streamRun) drain(flusher http.Flusher) (usage provider.Usage, drainErr 
 	r.sseTee = &sseTee
 	r.streamIdle = streamIdle
 
-	// RM-03: when the gateway injected include_usage on the client's behalf
-	// (clientWantsUsage == false), suppress the trailing usage-only chunk
-	// from the client bytes; usage is still parsed for tokens/cost/budgets.
-	// The terminal watch (doneWatch, innermost in wrapWriters) records
-	// every producer's [DONE] — passthrough, translation, policy flush.
-	// Paths that assemble streamRun directly (split-drain units, legacy
-	// endpoints) skip wrapWriters; drain guarantees the watch exists the
-	// same way, wrapping the writer it was handed.
+	// When the gateway injected include_usage on the client's behalf
+	// (clientWantsUsage == false), suppress the trailing usage-only chunk from
+	// the client bytes; usage is still parsed for tokens/cost/budgets. The
+	// terminal watch (doneWatch, innermost in wrapWriters) records every
+	// producer's [DONE] — passthrough, translation, policy flush. Paths that
+	// assemble streamRun directly (split-drain units, legacy endpoints) skip
+	// wrapWriters; drain guarantees the watch exists the same way, wrapping the
+	// writer it was handed.
 	if r.doneWatch == nil {
 		r.doneWatch = newSSETerminalWatch(r.w)
 		r.w = r.doneWatch
 	}
-	// Central binding (Preview2 durable accounting): an admitted
-	// invocation holds the client-facing [DONE] until its terminal facts
-	// commit in finishSuccess — release happens exactly once after the
-	// durable write; a failed write drops the terminator and surfaces the
-	// typed accounting error frame instead.
+	// Central binding (durable accounting): an admitted invocation holds the
+	// client-facing [DONE] until its terminal facts commit in finishSuccess —
+	// release happens exactly once after the durable write; a failed write drops
+	// the terminator and surfaces the typed accounting error frame instead.
 	if h := invocationIdentityFrom(r.ctx); h != nil && h.Admitted() && r.gw.invocations != nil {
 		r.doneWatch.armDoneHold()
 	}
@@ -1224,23 +1167,10 @@ func (tc *streamToolCallAcc) merge(f streamToolCallFragment) {
 	tc.args.WriteString(f.Function.Arguments)
 }
 
-// streamCompletionAcc assembles the synthetic chat.completion document a
-// cache hit replays from the recorded chat.completion.chunk frames: message
-// content (and reasoning content) concatenated from the deltas, tool calls
-// merged by index, the last finish_reason seen, and the usage object carried
-// over from the final frame when present (OpenAI-compatible streams put
-// usage only on the last chunk).
-//
-// FIX-20: the same accumulator powers the processed-response capture with a
-// byte budget (budget > 0) — text past the budget is not accumulated and the
-// capture marks itself truncated. budget == 0 (the cache path) is unlimited
-// and byte-identical to the pre-FIX-20 behavior.
-//
-// STREAM-02: every choice aggregates independently (n>1 streams used to
-// collapse to choice 0, so cached multi-choice completions replayed with
-// half their answers missing). The budget stays a single shared ceiling over
-// the combined bytes of ALL choices — per-choice budgets would multiply the
-// retention ceiling with n.
+// streamCompletionAcc rebuilds each choice independently from deltas and
+// merges tool calls by index. The response-history byte budget applies
+// across all choices to keep retention bounded as n grows. Cache
+// reconstruction uses an unlimited budget.
 type streamCompletionAcc struct {
 	sawChunk bool
 	id       string
@@ -1279,8 +1209,8 @@ func (a *streamCompletionAcc) choice(index int) *streamChoiceAcc {
 }
 
 // primary returns choice 0's accumulator, creating it when the stream never
-// referenced it (the FIX-20 envelope schema is defined over the primary
-// choice, exactly like the pre-STREAM-02 behavior).
+// referenced it (the envelope schema is defined over the primary choice,
+// exactly like the default behavior).
 func (a *streamCompletionAcc) primary() *streamChoiceAcc {
 	return a.choice(0)
 }
@@ -1459,10 +1389,10 @@ func (r *streamRun) writeStreamCacheAsync(usage provider.Usage) {
 	if !r.gw.cfg.CacheStreamEnabled {
 		return
 	}
-	// STREAM-01: a bounded capture that overflowed is a prefix of the real
-	// stream — writing it would store a truncated answer that replays as if
-	// complete. The next identical request repopulates from a full stream
-	// (or overflows again, and simply stays uncached).
+	// A bounded capture that overflowed is a prefix of the real stream — writing
+	// it would store a truncated answer that replays as if complete. The next
+	// identical request repopulates from a full stream (or overflows again, and
+	// simply stays uncached).
 	if r.rec.Overflowed() {
 		slog.Debug("stream cache write skipped, capture overflowed",
 			"max_bytes", streamCacheRecordMaxBytes, "max_frames", streamCacheRecordMaxFrames)
@@ -1502,9 +1432,8 @@ func (r *streamRun) writeStreamCacheAsync(usage provider.Usage) {
 		// doc holds only strings, ints and containers built from decoded
 		// chunks, so the marshal cannot fail.
 		respJSON, _ := json.Marshal(doc)
-		// RT-05: store under the identity of the model that
-		// ACTUALLY streamed the response (the winning fallback
-		// hop), never under the primary — a fallback response
+		// Store under the identity of the model that ACTUALLY streamed the response
+		// (the winning fallback hop), never under the primary — a fallback response
 		// must only ever be served by a route to that same model.
 		ri := cache.RouteIdentity{
 			OrgID:     r.orgID,
@@ -1882,8 +1811,8 @@ func cachedChoiceDelta(i int, ch cachedChoice) (cachedChunkDelta, error) {
 		delta.Content = &content
 	}
 	if ch.Message.Refusal != "" {
-		// N07-P01-T03: a cached refusal must replay as a refusal —
-		// dropping the field would stream a completed-looking answer.
+		// A cached refusal must replay as a refusal — dropping the field would
+		// stream a completed-looking answer.
 		refusal := ch.Message.Refusal
 		delta.Refusal = &refusal
 	}

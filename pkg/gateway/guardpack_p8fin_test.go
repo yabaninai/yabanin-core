@@ -1,17 +1,7 @@
 package cli
 
-// N02-P08 T04/T08 behavioral pins:
-//
-//   - T08 interruption: a durable CAS that won while the activating process
-//     died mid-materialization converges on the next admin hydration /
-//     gateway restart WITHOUT a second CAS write (no double-activation side
-//     effects); an interrupted watcher probe (cancelled context) keeps the
-//     last known-good hook enforcing, counts the failure, and converges when
-//     the interruption clears.
-//   - T04 false-positive feedback: repeated findings surface on the
-//     audit/log surface (and metrics), and NEVER mutate policy state — no
-//     durable CAS write, no re-stage, no auto activation, in shadow and in
-//     enforce mode.
+// A process can die after the durable version changes but before its local
+// hooks are installed. Restart must recover the committed version.
 
 import (
 	"bytes"

@@ -2,52 +2,6 @@
 
 package cli
 
-// N03-P02-T09 acceptance: consumer compatibility of the exact semantic
-// replay, walked through the REAL consumer entry point — a live chi-served
-// gateway behind the production auth middleware, real adminstore, real cache
-// service with production-parity regime wiring, and a real async pgvector
-// writer. Every supported consumer shape (JSON chat completion, SSE stream)
-// must receive exactly its own shape on replay, under the OLD configuration
-// (cache stream caching off — the default kill-switch position) and the NEW
-// one (on), and unsupported shapes must be explicitly refused rather than
-// served as cache garbage.
-//
-// Axes:
-//   A — new configuration (stream caching on): the JSON consumer replays
-//       its completion document byte-stable, the SSE consumer replays a
-//       valid framed event stream terminated by [DONE], and the two shapes
-//       are separate cache entries — a JSON client asking the same prompt
-//       text without "stream":true is served a JSON document, never the
-//       stream-shaped bytes.
-//   B — old configuration (stream caching off): the JSON consumer is
-//       unaffected (warm replays continue), the stream consumer is
-//       explicitly refused cache service on every attempt (empty X-Cache,
-//       fresh live relay), and NO stream entry is written while the
-//       kill-switch is off (it gates the write, not only the read).
-//       Flipping to the new configuration mid-suite follows the production
-//       seam (both gates read cfg per request): nothing stale resurrects —
-//       the first stream request relays live and warms the entry, the next
-//       replays EXACT.
-//   C — residual (accepted, pinned): the gateway's coarse write-side probe
-//       (shouldCache, see the unit pins) admits an upstream 200 with an
-//       unparseable body, but the cache service's provenance seal fails
-//       closed on it (an envelope cannot wrap non-JSON bytes) — nothing is
-//       written to any layer, the consumer keeps getting the live relay it
-//       already saw, and the first parseable refetch warms the key.
-//   D — residual (accepted, pinned): a degenerate choices-less document
-//       serves a JSON consumer with live parity (the JSON serve guard only
-//       requires the document to decode), while the SSE replay twin
-//       explicitly refuses the same document — a stream consumer can never
-//       be handed a choices-less document. Planted at a stream prompt's
-//       key, it degrades to a miss, the live relay warms a good entry over
-//       it, and the next replay is EXACT.
-//
-// Mock seams (explicit): only the upstream model provider — a scripted
-// stand that can answer JSON or SSE per request kind, and one planted
-// sealed entry in the real Redis store (axis D). Redis/Postgres are real
-// containers; the configuration flip is the cfg field both production
-// gates read per request.
-
 import (
 	"context"
 	"encoding/json"
@@ -298,8 +252,6 @@ func n03p2t09RedisKeys(t *testing.T, env *n03p2t09ITEnv, orgID string) int {
 	return keys
 }
 
-// --- axis A: new configuration, both consumer shapes replay exactly -----------
-
 // TestN03P2T09_NewConfig_BothConsumerShapesReplayExact proves that with
 // stream caching ON both supported consumers get exactly their own shape
 // from the cache: the JSON consumer replays its completion document
@@ -366,17 +318,6 @@ func TestN03P2T09_NewConfig_BothConsumerShapesReplayExact(t *testing.T) {
 	require.Equal(t, int64(3), env.upstream.calls.Load())
 }
 
-// --- axis B: old configuration refuses stream consumers, transition is clean --
-
-// TestN03P2T09_OldConfig_StreamRefusedThenCleanTransition walks the old and
-// new stream-cache configurations: with the kill-switch OFF (the old default)
-// JSON consumers keep their exact replays while stream consumers are
-// explicitly refused cache service (fresh live relay, empty X-Cache, stable
-// across attempts) and NO stream entry is written — the switch gates the
-// write, not only the read. Flipping to ON through the same cfg field the
-// production gates read per request leaves nothing stale to resurrect: the
-// first stream request relays live and warms the entry, the next replays
-// EXACT.
 func TestN03P2T09_OldConfig_StreamRefusedThenCleanTransition(t *testing.T) {
 	env := n03p2t09ITSetup(t, false,
 		[]n03p2t09Step{{body: n03p2t09Completion(n03p2t09Answer)}},
@@ -437,8 +378,6 @@ func TestN03P2T09_OldConfig_StreamRefusedThenCleanTransition(t *testing.T) {
 	require.Equal(t, int64(4), env.upstream.calls.Load())
 }
 
-// --- axis C: residual — unparseable upstream entry degrades to a miss --------
-
 // TestN03P2T09_Residual_UnparseableUpstream_NeverCached_ServesFresh pins the
 // accepted write-side residual end-to-end: an upstream 200 with an
 // unparseable body is admitted by the coarse shouldCache probe, but the
@@ -461,9 +400,9 @@ func TestN03P2T09_Residual_UnparseableUpstream_NeverCached_ServesFresh(t *testin
 	assert.Empty(t, bad.header.Get("X-Cache"))
 	require.Equal(t, int64(1), env.upstream.calls.Load())
 
-	// Residual pinned: the gateway probe admitted the body (shouldCache is
-	// true for it), but the RT-05 seal fails closed — no queue job, no
-	// persisted write, no cache artifact in any layer.
+	// Residual pinned: the gateway probe admitted the body (shouldCache is true
+	// for it), but the seal fails closed — no queue job, no persisted write, no
+	// cache artifact in any layer.
 	queued, dropped, written := env.cacheSvc.WriterStats()
 	assert.Equal(t, int64(0), queued, "an unsealable response is never enqueued")
 	assert.Equal(t, int64(0), dropped)
@@ -488,17 +427,6 @@ func TestN03P2T09_Residual_UnparseableUpstream_NeverCached_ServesFresh(t *testin
 	assert.Equal(t, 1, n03p2t09RedisKeys(t, env, org.id), "one key per prompt")
 }
 
-// --- axis D: residual — degenerate document: JSON parity, SSE twin refuses ----
-
-// TestN03P2T09_Residual_EmptyChoices_JSONParity_SSETwinRefuses pins the
-// accepted serve-guard asymmetry end-to-end. A degenerate choices-less
-// document cached from a real upstream 200 serves the JSON consumer with
-// live parity (the JSON serve guard only requires the document to decode —
-// exactly what the upstream itself served live). The same document planted
-// at a STREAM prompt's key is refused by the SSE replay twin: the stream
-// consumer degrades to a live relay, the good stream entry is written over
-// the planted value, and the next replay is EXACT — a stream consumer can
-// never be handed a choices-less document.
 func TestN03P2T09_Residual_EmptyChoices_JSONParity_SSETwinRefuses(t *testing.T) {
 	env := n03p2t09ITSetup(t, true,
 		[]n03p2t09Step{{body: `{}`}, {body: n03p2t09Completion(n03p2t09Answer)}},

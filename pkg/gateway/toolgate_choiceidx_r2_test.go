@@ -1,29 +1,7 @@
 package cli
 
-// SSE-IDX-01 R2 (Astra review sha 4842bf56..., REQUEST_CHANGES): identity
-// ambiguity must not borrow a sibling permit. A frame that omits
-// choice.index after the stream has carried explicit indexes, a
-// fractional choice.index, or two occurrences resolving to the same
-// choice index within one frame cannot identify WHICH call a fragment
-// belongs to - such fragments must never accumulate under, nor be
-// released through, a sibling's allowed verdict: they fail closed, while
-// consistently unindexed (positional) streams keep their legacy behavior
-// and valid sparse/reordered indexed streams keep theirs. Frozen legs:
-//
-//	SSE-IDX-01R2a  denied wire-1 continuation omitting choice.index at
-//	               stable position 0 - borrows allowed (0,0) and leaks
-//	SSE-IDX-01R2b  fractional index 0.5 - int() truncation borrows (0,0)
-//	SSE-IDX-01R2c  duplicate index 0 twice in one frame - shared key
-//	               merges the denied continuation into the allowed call
-//	SSE-IDX-01R2d  argument-dependent verdict (org-args deny_regex): the
-//	               borrowed key MERGES arguments, so the forbidden chunk
-//	               suppresses the allowed wire-0 call - accumulation, not
-//	               output filtering
-//	SSE-IDX-01R2e  consistently unindexed dense stream (control): legacy
-//	               positional gating still holds (passes before and after)
-//
-// Under position-fallback identity the leak legs fail with denied bytes
-// (a, b, c) or a suppressed allowed call (d) on the wire.
+// Once choices are sparse or reordered, a missing index cannot safely fall
+// back to array position.
 
 import (
 	"context"

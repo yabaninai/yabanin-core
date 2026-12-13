@@ -1,27 +1,5 @@
 package cli
 
-// R4 CORRECTIONS (astra-auth-sse-r4-verdict.txt, sha256 f34dd40b…):
-// the five REQUEST_CHANGES items, each with original/fixed/isolated
-// evidence. This file pins the REQUIRED behavior; at the time it was
-// written the production surface fails every test here (original
-// evidence), because:
-//
-//   R4-1a a finished choice is held behind every unfinished sibling
-//         (choicesComplete's len(executing)==0) and an ambiguous finish
-//         releases unresolved fragments (choicesComplete returns true);
-//   R4-2  the refresh and filter key off literal "tool_calls" bytes and a
-//         literal "data: " prefix: `data:` without a space passes the
-//         gate unfiltered and escaped member names (\u0074ool_calls)
-//         never activate it;
-//   R4-3  resolveIdentities mutates g.indexed while walking, so a member
-//         missing its index BEFORE the first explicit index borrows a
-//         sibling's key (argument merge, sticky deny) and the replay
-//         after g.indexed changed cannot undo it.
-//
-// Events are read with r4Events — an INDEPENDENT SSE event reader that
-// parses data fields with and without the optional space and decodes
-// JSON member names, never literal prefixes.
-
 import (
 	"context"
 	"encoding/json"
@@ -33,8 +11,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolexec"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
-
-// ---- independent event reader (R4-2: no literal prefix dependence) ----
 
 type r4CallFrag struct {
 	Index    *int `json:"index"`
@@ -111,8 +87,6 @@ func r4Names(docs []r4EventDoc) []string {
 	}
 	return names
 }
-
-// ---- fixtures ----
 
 // r4Loader serves fixed rows; web_fetch is denied outright, time_now is
 // allowed (the benign sibling).
@@ -240,8 +214,8 @@ func TestR4_PerChoiceReleaseBeforeSiblingArgsComplete(t *testing.T) {
 	}
 }
 
-// ---- R4-1b: an ambiguous finish completes no choice and must not
-// release unresolved fragments. ----
+// R4-1b: an ambiguous finish completes no choice and must not release
+// unresolved fragments.
 
 func TestR4_AmbiguousFinishReleasesNothing(t *testing.T) {
 	zero, one := 0, 1
@@ -286,8 +260,6 @@ func TestR4_AmbiguousFinishReleasesNothing(t *testing.T) {
 		}
 	}
 }
-
-// ---- R4-2a: `data:` without a space is consumer-readable SSE. ----
 
 func TestR4_DataFieldWithoutSpaceIsGated(t *testing.T) {
 	zero := 0

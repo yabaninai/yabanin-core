@@ -1,18 +1,5 @@
 package cli
 
-// N06-P07-T06 joint user scenario (MOCK stand): one org runs ONE agent
-// workload through a complete multimodal job — a transcription, an image
-// batch and a speech synthesis leg (T02 unit-priced admission + settle), an
-// internal judge hop (T03) that charges the SAME org-namespaced cap window
-// (T04), and then the window saturates and every endpoint — chat and
-// non-chat alike — refuses fail-closed BEFORE any upstream traffic.
-//
-// This is the composition pin: each seam has its own unit/live corpus
-// (unit_pricing_test.go, agent_hop_budget_test.go, admission_workload_test.go,
-// workload_hop_test.go); nothing here re-proves those pins, it proves the
-// seams hold together as one user story. The REAL (live Postgres) twin of
-// this scenario lives in n06p7t06_joint_scenario_int_test.go.
-
 import (
 	"encoding/base64"
 	"log/slog"
@@ -162,14 +149,11 @@ func jointUnitRate(t *testing.T, gw *gateway, providerName, model, unit string) 
 	return entry.Rate
 }
 
-// TestN06P7T06_JointUnitWorkloadScenario_Mock is the packet's user story on
-// the mock stand; see the file comment for the narrative.
 func TestN06P7T06_JointUnitWorkloadScenario_Mock(t *testing.T) {
 	up, hits := jointScenarioUpstream(t)
 	ledger := presetWorkloadLedger(t, jointWLCap)
 	gw, events := jointGateway(t, up)
 
-	// ---- Leg 1: the fleet transcribes a briefing tape (STT, per-second). --
 	wav := audioFixtureBytes(t, "hello.wav")
 	form, ctype := buildAudioMultipart(t,
 		map[string]string{"model": "whisper", "response_format": "verbose_json"},
@@ -186,7 +170,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Mock(t *testing.T) {
 	require.InDelta(t, whisperRate*8, stt.EstimatedCostUSD, 0, "billed actuals are 8 upstream seconds at the catalog rate")
 	require.Equal(t, "priced", stt.CostStatus)
 
-	// ---- Leg 2: the fleet renders a two-image storyboard (per image). ----
 	rec = postJoint(t, gw, gw.imagesGenerations, "/v1/images/generations",
 		"application/json", `{"model":"img","prompt":"a single red cube on a white background","n":2}`, jointWLOrg, jointWLKey)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -199,7 +182,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Mock(t *testing.T) {
 	require.InDelta(t, imgRate*2, imgEv.EstimatedCostUSD, 0, "n=2 bills two images")
 	require.Equal(t, "priced", imgEv.CostStatus)
 
-	// ---- Leg 3: the fleet voices its report (TTS, per character). --------
 	rec = postJoint(t, gw, gw.audioSpeech, "/v1/audio/speech",
 		"application/json", `{"model":"tts","input":"hello","voice":"alloy"}`, jointWLOrg, jointWLKey)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -218,7 +200,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Mock(t *testing.T) {
 	require.Equal(t, money.MicroUSD(0), ledger.Spent(jointWLOrg, jointWLKey),
 		"interactive unit legs label the window without charging it")
 
-	// ---- Leg 4: the agent loop runs an internal judge hop that CHARGES. --
 	up2 := &judgeHopUpstream{t: t, status: http.StatusOK, body: judgeHopOKBody}
 	hopClient, hopReq := newJudgeHopClient(t, up2, nil)
 	hopReq.Meta.Org = jointWLOrg
@@ -240,7 +221,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Mock(t *testing.T) {
 		"only the story's own workload window moves")
 	sharedLoopBudget().Release("req-joint-hop")
 
-	// ---- Saturation: the batch backlog burns the rest of the window. ------
 	ledger.Charge(jointWLOrg, jointWLKey, money.MicroUSD(jointWLCap))
 
 	denied := []struct {
@@ -282,7 +262,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Mock(t *testing.T) {
 	require.Equal(t, int64(1), up2.hits.Load(), "a capped hop never reaches the wire")
 	sharedLoopBudget().Release("req-joint-hop-denied")
 
-	// ---- Control: the cap is per window, not per org or per process. -----
 	rec = postJoint(t, gw, gw.chatCompletions, "/v1/chat/completions",
 		"application/json", `{"model":"chat-m","messages":[{"role":"user","content":"hi"}]}`, jointWLOrg, "media-fleet-2")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String(),

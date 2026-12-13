@@ -1,14 +1,5 @@
 package cli
 
-// end-to-end failure legs: every boundary of the multi-credential
-// pool ON THE REAL REQUEST PATH — all credentials quarantined fails closed
-// per path (chat JSON and SSE stream) with NO global-key fall-through, the
-// pool store outage fails closed the same way, a mid-flight
-// quarantine+rotation never breaks the in-flight attempt (per-request pin),
-// and a 429 with a Retry-After header still quarantines day-granular
-// (D-3: until the next UTC midnight; Retry-After is deliberately not
-// parsed — pinned here as the documented behavior).
-
 import (
 	"errors"
 	"net/http"
@@ -119,12 +110,8 @@ func TestCredPoolFailureE2E_StoreErrorFailsClosed(t *testing.T) {
 	assert.Equal(t, dialsBefore, up.dials(), "the store outage must not leak a global-key dial to the org endpoint")
 }
 
-// TestCredPoolFailureE2E_InFlightRotationPinSurvives: while a request is IN
-// FLIGHT (the upstream handler is running), its credential is quarantined
-// AND rotated underneath. The in-flight attempt keeps its already-resolved
-// plaintext and completes 200; only NEW attempts move to the rotated key /
-// the sibling. The card's negative scenario — "вывод из ротации рвёт
-// активные запросы" — must NOT reproduce.
+// Quarantine and rotation may affect the next request but cannot revoke the
+// key already in flight.
 func TestCredPoolFailureE2E_InFlightRotationPinSurvives(t *testing.T) {
 	up := newPoolUpstream(t, "", false)
 	store := newStubCredPoolStore(poolCreds3()...)

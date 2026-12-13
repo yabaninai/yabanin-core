@@ -13,22 +13,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 )
 
-// SSE-REV-01 (packet case 5): a stream opened before a deny is installed
-// must not pass a newly denied tool declaration after the revocation
-// bound. The stream stage resolves HasDenyPolicies once at open: an org
-// without deny rows at open ran the whole in-flight response unfiltered,
-// so a deny installed mid-stream never gated it. The fix refreshes
-// applicability on live tool-bearing output — the first tool-bearing
-// frame of an inactive gate re-consults the engine (whose org cache the
-// admin edit invalidates) and activates one-way.
-//
-// The revocation bound is modeled exactly as the admin path performs it:
-// the row becomes visible in the loader AND the engine's org cache is
-// invalidated. The engine TTL is one minute, so no natural expiry can
-// explain the fixed behavior. The legs drive a genuinely in-flight
-// response — writes span the bound with real delay — and assert through
-// the counting consumer (consumer-readable SSE framing), never by
-// regexing the source.
+// A stream opened before a policy edit must still block newly denied tool
+// declarations after the revocation bound.
 
 // revLoader is a mutable policy loader: rows change after the stream
 // opens, modeling the admin CRUD bound.
@@ -115,10 +101,10 @@ func revConsume(t *testing.T, stream string, exec *toolexec.Executor) (calls []d
 	return calls, ok
 }
 
-// SSE-REV-01a: the pure post-bound declaration — the stream opens before
-// the deny exists, the whole tool declaration arrives after the bound.
-// On the unfixed surface the open-time snapshot runs the response
-// unfiltered and the counting consumer fetches the revoked tool's URL.
+// The pure post-bound declaration — the stream opens before the deny exists,
+// the whole tool declaration arrives after the bound. On the unfixed surface
+// the open-time snapshot runs the response unfiltered and the counting
+// consumer fetches the revoked tool's URL.
 func TestSSERev_PostBoundDeclarationRefused(t *testing.T) {
 	e, l := newRevEngine(t)
 	g, w := revWriter(t, e)
@@ -146,12 +132,11 @@ func TestSSERev_PostBoundDeclarationRefused(t *testing.T) {
 	}
 }
 
-// SSE-REV-01b: the name fragment was already flushed before the bound
-// (nothing can recall flushed SSE bytes); the argument fragments arrive
-// after it. Activation on the live tool-bearing output holds and drops
-// them fail-closed — the consumer is left a name without arguments and
-// cannot dispatch. On the unfixed surface the arguments flow too and the
-// revoked tool executes.
+// The name fragment was already flushed before the bound (nothing can recall
+// flushed SSE bytes); the argument fragments arrive after it. Activation on
+// the live tool-bearing output holds and drops them fail-closed — the
+// consumer is left a name without arguments and cannot dispatch. On the
+// unfixed surface the arguments flow too and the revoked tool executes.
 func TestSSERev_PreBoundNamePostBoundArgsRefused(t *testing.T) {
 	e, l := newRevEngine(t)
 	g, w := revWriter(t, e)
@@ -182,10 +167,10 @@ func TestSSERev_PreBoundNamePostBoundArgsRefused(t *testing.T) {
 	}
 }
 
-// SSE-REV-01c: the delayed in-flight response with a valid allowed
-// sibling — the refusal is scoped to the revoked tool. time_now stays
-// allowed across the bound, assembles, dispatches successfully, and
-// keeps the choice's tool loop finish_reason tool_calls.
+// The delayed in-flight response with a valid allowed sibling — the refusal
+// is scoped to the revoked tool. time_now stays allowed across the bound,
+// assembles, dispatches successfully, and keeps the choice's tool loop
+// finish_reason tool_calls.
 func TestSSERev_SiblingSurvivesRevocation(t *testing.T) {
 	e, l := newRevEngine(t)
 	g, w := revWriter(t, e)

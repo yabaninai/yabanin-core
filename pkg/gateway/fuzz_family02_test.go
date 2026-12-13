@@ -1,100 +1,10 @@
 package cli
 
-// Fuzz seeds for gateway FAMILY-02: JWT bearer auth (auth_jwt.go), the
-// legacy auth middleware (auth.go), and the session-key API surface
-// (sessionkeys_api.go) — task gateway-corpus-fam02. Case IDs and expected
-// outcomes are frozen below (F02-*); upstreams are loopback httptest JWKS
-// servers; DB rows and SQL oracles come from f02RecordingDB (a recording
-// wrapper over the established scriptDB fixture).
-//
-// Frozen case table (mirrors the FROZEN-CASE-TABLE.md convention of the
-// A2A/toolgate seeds — the table lives in this comment):
-//
-//	F02-01 JW-VALID        valid RS256+ES256 → 200; X-Org-Id; locked key-label
-//	                        source; key-label claim shapes; metric ok; wiring
-//	                        disabled → nil authenticator
-//	F02-02 JW-INVALID      expired/nbf/aud/iss/missing-exp/org-claim rejections
-//	                        → 401 reason + metric per reason
-//	F02-03 JW-MALFORMED    2/4-segment, empty segment, bad base64, non-JSON
-//	                        header, header without kid → 401 form; middleware
-//	                        renders legacy 401; missing header; non-Bearer
-//	F02-04 JW-ALGCONFUSION alg none + HS256 → 401 alg BEFORE any JWKS fetch
-//	                        (fetch count 0); ES256 token vs RSA-only kid → 401
-//	                        signature
-//	F02-05 JW-TENANT       two orgs, same kid + same sub, distinct key
-//	                        material AND distinct issuer policy: own-org 200
-//	                        with own org id; cross-org 401 signature; same
-//	                        material + foreign issuer → 401 issuer
-//	F02-06 JW-BURST        cold concurrent JWKS burst (24 goroutines): all
-//	                        authenticated, EXACTLY ONE fetch; jittered
-//	                        refreshDue == fetchedAt + ttl + 10% jitter
-//	F02-07 JW-FAILCLOSED   JWKS down: warm cache + unknown kid → 401
-//	                        unknown_kid; empty cache → 503; aged past
-//	                        max-stale → 503 (middleware status + JSON envelope)
-//	F02-08 JW-ALGLESS-KEYS JWKS keys without explicit alg: RSA type switch
-//	                        verifies RS256; EC P-256 verifies ES256; use:"enc"
-//	                        key skipped → 401 signature
-//	F02-09 SK-MINT         mint happy: 201 ybs_ key; expires window; INSERT
-//	                        args oracle (own org + parent + labels jsonb, no
-//	                        reserved keys); rate counter consumed; logs never
-//	                        contain the secret
-//	F02-10 SK-MINT-DENIED  no CanMintSessions / agent / session principal →
-//	                        403; invalid ttl/name/limits/unknown field → 400;
-//	                        expired parent key → 400 parent_key_expired;
-//	                        rate-limited → 429
-//	F02-11 SK-REVOKE       revoke own → 204 + one UPDATE (revoked_at IS NULL)
-//	                        + one cache Del; idempotent second revoke → 204
-//	                        with NO second UPDATE/Del (no stale cache);
-//	                        foreign/unknown → 404; exec failure → 500
-//	F02-12 SK-FINISH       finish own → 204 with outcome/exit/duration args +
-//	                        finished_at + revoked_at COALESCE; second finish →
-//	                        204 without a second UPDATE; invalid status → 400;
-//	                        foreign → 404
-//	F02-13 SK-USAGE        usage own → 200 totals + by_model rows; SQL oracle
-//	                        `org_id = $1 AND session_key_id = $2` with own
-//	                        tenant args; Complete=false; foreign/unknown → 404;
-//	                        lookup store failure → 503 usage_unavailable (not
-//	                        404); totals or by-model query/row failure → 503
-//	                        usage_unavailable, no totals leaked
-//	F02-14 SK-OWNUSAGE     without CanReadUsage → 403; with flag → 200 +
-//	                        api_key-scoped SQL oracle + label filter args;
-//	                        bad from/to, >31d span, invalid label key → 400;
-//	                        group_by=bogus → 400; group_by=model SQL recorded;
-//	                        group_by=label:team → quoteLiteral labels->>'team';
-//	                        totals/group/by-model read failure → 503
-//	                        usage_unavailable, no totals leaked; NULL group
-//	                        value renders "" at 200; empty groups omitted
-//	F02-15 SK-UNAVAILABLE  no DB: all five endpoints 501 session_keys_unavailable;
-//	                        label policy → 200 default policy JSON (query
-//	                        recorded); empty org → 401
-//	F02-16 SK-LIFECYCLE    mint → revoke → use on the minted id: INSERT hook
-//	                        registers the row; revoke 204 + purge Del exactly
-//	                        once; usage rows carry ONLY the minting tenant's
-//	                        org + session id; foreign → 404
-//	F02-17 AUTH-LEGACY     strict/header modes; client-spoofed identity
-//	                        headers stripped; x-api-key promotion; resolver
-//	                        sets X-Org-Id/X-API-Key-Id + principal; expired
-//	                        key → 401 code key_expired; SetLastUsedTracker
-//	                        flushes the async UPDATE; authMiddlewareFunc wiring
-//	F02-18 BROKEN-CONTROL  deliberately broken variants must be caught by the
-//	                        oracles: cross-tenant wiring, tampered payload,
-//	                        corrupted session principal (oracle discrimination)
-//	F02-19..23 BOOT         real-server lifecycle / authorized / negative /
-//	                        admin-surface / JWT boots live in
-//	                        fuzz_family02_boot_test.go
-//	                        (fuzzFamily02BootLifecycle); binding notes there.
-//
-// Generated-input behavior (else branch of the dispatch): JWT space
-// (org × signer × mutation) and session space (op × principal × id) drive
-// the real handlers; the expected status is derived independently in
-// f02jwtGenExpect/f02sessGenExpect from the fixture contract only.
-
-// Documented-unreachable singles (kept honest, not hidden): the mint
-// crypto/rand and INSERT-returning failures, fetch's mid-stream read error is
-// driven via truncation (F02-07), the validateClaims default arm,
-// serveJWT's non-typed-error fallback, claimsString with an unset OrgClaim
-// (the constructor defaults it), and sessions()' dbPool fallback (needs a
-// live Postgres; the nil-pool boot shape is F02-19).
+// JWKS uses loopback servers. The recording database observes SQL from the
+// session-key handlers. f02jwtGenExpect and f02sessGenExpect derive expected
+// statuses from fixture inputs independently of the handlers.
+// The database stub bypasses the live pool fallback. Truncating the JWKS
+// response exercises a read failure after the headers arrive.
 
 import (
 	"bytes"
@@ -123,8 +33,6 @@ import (
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 	"github.com/reireirei/yabanin/pkg/labels"
 )
-
-// --- fixtures -------------------------------------------------------------------
 
 // f02Stmt is one recorded statement (SQL + args) against the session DB.
 type f02Stmt struct {
@@ -444,11 +352,6 @@ func (s *f02LastUsedStore) Exec(_ context.Context, sql string, args ...any) (pgc
 	return pgconn.NewCommandTag("UPDATE 1"), nil
 }
 
-// --- response oracles -----------------------------------------------------------
-// Named response helpers keep each frozen case a linear scenario. Every
-// assertion below is the same check the inline bodies made, with only the
-// case label parameterized.
-
 // f02expectJWTError asserts err is the typed *jwtAuthError with exactly the
 // expected HTTP status and machine reason.
 func f02expectJWTError(t *testing.T, label string, err error, wantStatus int, wantReason string) {
@@ -521,8 +424,6 @@ func f02callExpect(t *testing.T, r chi.Router, method, path, body string, p prin
 	return rec
 }
 
-// --- fuzz seed set ----------------------------------------------------------------
-
 func fuzzFamily02AuthSessionKeys(f *fuzzSeedRegistrar) {
 	for id := 1; id <= 18; id++ {
 		f.Add([]byte{byte(id)}) // frozen regression corpus
@@ -566,8 +467,6 @@ var fuzzF02Cases = map[int]func(*testing.T){
 	17: fuzzF0217,
 	18: fuzzF0218,
 }
-
-// --- generated-input behavior -------------------------------------------------------
 
 // f02GenJWT is the lazily built fixture for the generated JWT space: two
 // orgs with the same kid and subject but distinct key material and issuer
@@ -695,8 +594,6 @@ func f02Generated(t *testing.T, data []byte, g *f02GenJWT) {
 			op, pIdx, ids[idSel], want, rec2.Code, rec2.Body.String())
 	}
 }
-
-// --- frozen cases -------------------------------------------------------------------
 
 // f02KeySourceCapture records the key label source observed downstream.
 type f02KeySourceCapture struct {

@@ -114,11 +114,6 @@ func fuzzSeedPromptExtraction(f *fuzzSeedRegistrar) {
 	})
 }
 
-// Critical-go wave 3 facts: the request-body parser contract pins the raw-body
-// opt-in, the client no-store directive spellings, the cache write gate, the
-// message extraction/estimation helpers, the RT-04 raw patch and the reasoning
-// effort injection. Every seed exercises observable facts, no production code
-// is changed.
 func TestRequestParseShapes(t *testing.T) {
 	for i := range uint8(13) {
 		if i < 6 {
@@ -150,8 +145,8 @@ func requestParseEarlyCase(t *testing.T, index int) {
 		r.Header.Del("Content-Type")
 		require.False(t, isRawBody(r))
 	case 1:
-		// CACHE-01: the directive name is case-insensitive, may carry
-		// parameters, may split across lines; "x-no-store" never matches.
+		// The directive name is case-insensitive, may carry parameters, may split
+		// across lines; "x-no-store" never matches.
 		r := httptest.NewRequestWithContext(context.Background(), "POST", "/v1/chat/completions", nil)
 		require.False(t, clientNoStore(r))
 		r.Header.Set("Cache-Control", "no-store")
@@ -256,8 +251,8 @@ func requestParseLateCase(t *testing.T, index int) {
 		require.Error(t, badErr)
 		require.Nil(t, bad)
 	case 8:
-		// RT-04: only the last message's content changes; sibling messages
-		// and unrelated fields keep their exact values.
+		// Only the last message's content changes; sibling messages and unrelated
+		// fields keep their exact values.
 		body := []byte(`{"model":"m","temperature":7,"messages":[` +
 			`{"role":"system","content":"sys"},` +
 			`{"role":"user","content":[{"type":"text","text":"q"}]}]}`)
@@ -355,9 +350,9 @@ func fuzzRequestParseContract(f *fuzzSeedRegistrar) {
 	})
 }
 
-// expectedCacheGate re-derives the FIX-10 write contract: only a decodable
-// JSON object without an error field and with at least one choice — every
-// choice an object carrying a non-null finish_reason — may be written.
+// expectedCacheGate re-derives the write contract: only a decodable JSON
+// object without an error field and with at least one choice — every choice
+// an object carrying a non-null finish_reason — may be written.
 func expectedCacheGate(t *testing.T, body []byte) bool {
 	t.Helper()
 	if len(body) == 0 {

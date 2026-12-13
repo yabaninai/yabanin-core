@@ -1,34 +1,5 @@
 package cli
 
-// N03-P06-T06 — joint user scenario for provider prompt cache and usage/
-// billing: a user sends real traffic (caching and non-caching providers,
-// hits and misses, hints present and absent) and the console savings plus
-// the billing ledger must follow the provider-reported usage and nothing
-// else. The four card clauses pinned here:
-//
-//  1. provider-reported cache hit/miss → displayed savings and billed cost
-//     use exactly those numbers (no double counting, no invented savings),
-//     on the anthropic-style and the OpenAI-style provider contract, in
-//     JSON and SSE shapes;
-//  2. a cache hint the provider does not (yet) honor → the request still
-//     succeeds with the full body, no error, and NO discount is applied or
-//     displayed;
-//  3. mixed traffic → per-request and aggregate savings reconcile to
-//     Σ(provider-reported cached tokens × rate deltas), and billed Σ
-//     matches the per-request provider-usage formulas exactly;
-//  4. a provider-reported hit on a request that asked for NO caching still
-//     shows the real savings — the provider is the only source of truth.
-//
-// The fakes are contract-accurate: an anthropic-style upstream reports
-// input_tokens EXCLUDING cache tokens plus cache_read_input_tokens /
-// cache_creation_input_tokens; an OpenAI-style upstream reports
-// prompt_tokens INCLUDING cached_tokens via prompt_tokens_details. Billing
-// expectations are hand-computed from pkg/pricing list rates
-// (anthropic:claude-sonnet-4-5 = 3/15/3.75/0.3, openai:gpt-4o =
-// 2.5/10/0/1.25 $/1M), never read back from ComputeCost on the same shape
-// the code path uses (that would be tautological) — the hand formulas below
-// are the independent oracle.
-
 import (
 	"io"
 	"net/http"
@@ -44,8 +15,6 @@ import (
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/pricing"
 )
-
-// --- contract-accurate upstream fixtures -------------------------------------
 
 const n03p6t06AnthropicHitJSON = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5",` +
 	`"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",` +
@@ -100,8 +69,6 @@ const n03p6t06OpenAIStreamPlainBody = `{"model":"gpt-4o","stream":true,"messages
 const n03p6t06AnthropicStreamPlainBody = `{"model":"claude-sonnet-4-5","max_tokens":64,"stream":true,` +
 	`"messages":[{"role":"user","content":"summarize"}]}`
 
-// --- independent billing oracle (hand-computed list-rate formulas) -----------
-
 // n03p6t06AnthropicBilled prices an anthropic-style request by hand:
 // nonCacheInput×3 + out×15 + create×3.75 + read×0.3, all $/1M → USD.
 // nonCacheInput is the upstream input_tokens (anthropic excludes cache).
@@ -137,8 +104,6 @@ func n03p6t06OpenAIFullList(prompt, out float64) float64 {
 func n03p6t06OpenAIDiscount(cached float64) float64 {
 	return cached * (2.5 - 1.25) / 1e6
 }
-
-// --- harness ------------------------------------------------------------------
 
 // n03p6t06PricedDefault builds the deterministic default pricer the billing
 // oracles in this packet assume: a small file snapshot pinning the exact
@@ -273,8 +238,6 @@ func n03p6t06AssertBilled(t *testing.T, name string, ev *eventpub.Event, billed,
 	}
 }
 
-// --- clause 1: provider-reported usage bills exactly (both contracts) --------
-
 func TestN03P6T06_ProviderReportedCache_BillsExactly(t *testing.T) {
 	t.Run("anthropic-json", func(t *testing.T) {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -396,8 +359,6 @@ func TestN03P6T06_ProviderReportedCache_BillsExactly(t *testing.T) {
 	})
 }
 
-// --- clause 2: unsupported hint → success, full body, no discount -------------
-
 func TestN03P6T06_UnsupportedHint_NoDiscountNoBreak(t *testing.T) {
 	t.Run("hint-to-provider-without-cache-support", func(t *testing.T) {
 		// An OpenAI-style upstream that never reports cached tokens (no
@@ -454,8 +415,6 @@ func TestN03P6T06_UnsupportedHint_NoDiscountNoBreak(t *testing.T) {
 	})
 }
 
-// --- clause 4: provider-reported hit without any client hint -------------------
-
 func TestN03P6T06_ProviderHitWithoutClientHint_SavingsFollowProvider(t *testing.T) {
 	t.Run("anthropic-auto-cache", func(t *testing.T) {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -507,8 +466,6 @@ func TestN03P6T06_ProviderHitWithoutClientHint_SavingsFollowProvider(t *testing.
 			n03p6t06OpenAIDiscount(300))
 	})
 }
-
-// --- clause 3: mixed traffic reconciles per request and in aggregate ----------
 
 func TestN03P6T06_MixedTraffic_ReconcilesPerRequestAndAggregate(t *testing.T) {
 	// One user, one session, six requests: both provider contracts, hits and

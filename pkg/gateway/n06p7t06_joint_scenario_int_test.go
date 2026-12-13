@@ -1,17 +1,5 @@
 //go:build integration
 
-// N06-P07-T06 joint user scenario (REAL stand: live Postgres + the real §5
-// reservation controller in enforce mode). The same narrative as the mock
-// twin (n06p7t06_joint_scenario_test.go), but every seam runs over its
-// production wiring: unit-priced bounds RESERVE through the estimator's T02
-// branch, completions settle actuals with reserve tuples + termination, the
-// judge hop reserves through §5 and charges its settled actual into the
-// org-namespaced workload window, and a saturated window refuses chat and
-// every non-chat endpoint fail-closed BEFORE §5 — the wallet stays funded,
-// proving the workload dimension composes on top of the credit gate.
-//
-// Per-seam live pins (NEXT-18c, agent_hop_budget_int_test.go,
-// workload_hop_int_test.go) are not repeated; this is the composition.
 package cli
 
 import (
@@ -69,7 +57,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Live(t *testing.T) {
 	})
 	defer restore()
 
-	// ---- Leg 1: STT reserves per audio second and settles actuals. --------
 	wav := audioFixtureBytes(t, "hello.wav")
 	form, ctype := buildAudioMultipart(t,
 		map[string]string{"model": "whisper", "response_format": "verbose_json"},
@@ -87,7 +74,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Live(t *testing.T) {
 	require.NotEmpty(t, stt.Reservations, "the unit-priced leg reserved through the real §5 controller")
 	require.Equal(t, string(budget.TerminationCompleted), stt.Termination)
 
-	// ---- Leg 2: imagegen reserves per image (n=2). ------------------------
 	rec = postJoint(t, gw, gw.imagesGenerations, "/v1/images/generations",
 		"application/json", `{"model":"img","prompt":"a single red cube on a white background","n":2}`, org, jointWLKey)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -101,7 +87,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Live(t *testing.T) {
 	require.NotEmpty(t, imgEv.Reservations)
 	require.Equal(t, string(budget.TerminationCompleted), imgEv.Termination)
 
-	// ---- Leg 3: TTS reserves per input character. -------------------------
 	rec = postJoint(t, gw, gw.audioSpeech, "/v1/audio/speech",
 		"application/json", `{"model":"tts","input":"hello","voice":"alloy"}`, org, jointWLKey)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -144,7 +129,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Live(t *testing.T) {
 	require.Equal(t, int64(1), hopHits.Load(), "the allowed hop reaches the judge wire exactly once")
 	sharedLoopBudget().Release("req-joint-hop-live")
 
-	// ---- Saturation: the batch backlog burns the window, wallet stays. ----
 	ledger.Charge(org, jointWLKey, money.MicroUSD(liveWLCap))
 
 	formDenied, ctypeDenied := buildAudioMultipart(t,
@@ -188,7 +172,6 @@ func TestN06P7T06_JointUnitWorkloadScenario_Live(t *testing.T) {
 	require.Equal(t, beforeHopHits, hopHits.Load(), "a capped hop never reaches the wire")
 	sharedLoopBudget().Release("req-joint-hop-denied-live")
 
-	// ---- Control: the cap is per window; another workload still runs. -----
 	rec = postJoint(t, gw, gw.chatCompletions, "/v1/chat/completions",
 		"application/json", `{"model":"stub-model","messages":[{"role":"user","content":"hi"}]}`, org, "media-fleet-2")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String(),

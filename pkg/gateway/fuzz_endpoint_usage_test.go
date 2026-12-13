@@ -12,9 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Critical-go wave 3 facts: endpoint-level usage extraction and response
-// shaping — embeddings/moderations usage, the realtime SSE usage relay, the
-// Responses error envelope and its dropped-field header.
 func TestEndpointUsageFacts(t *testing.T) {
 	for i := range uint8(10) {
 		if i < 5 {

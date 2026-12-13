@@ -36,8 +36,8 @@ func TestCostStatus_Priced(t *testing.T) {
 	}
 }
 
-// N03-P06-T03: a provider prompt-cache hit still bills real money (the cache
-// read at CacheReadPerM), so it must surface as "priced" with cost fields —
+// A provider prompt-cache hit still bills real money (the cache read at
+// CacheReadPerM), so it must surface as "priced" with cost fields —
 // "cache_hit" is reserved for gateway semantic-cache rows that carry no
 // upstream usage. The hourly rollup sums cost_in_usd only from
 // priced/cache_hit/legacy rows; collapsing provider cache reads into

@@ -1,21 +1,5 @@
 package cli
 
-// TEST-ONLY coverage recovery (critical-go gate, round G7): closes the last
-// count=0 blocks the G1-G6 leaves proved unreachable by test-only means.
-// Each production change backing these tests landed with its own proof in
-// the same commit; this file adds only the behavioral pins:
-//
-//	audio_transcriptions.go  138.3,141.1  defensive encode arm through the
-//	                                      audioRebuild seam (502, no upstream,
-//	                                      no terminal facts)
-//	responses_native.go      58.3,59.1    openai default compensating a
-//	                                      provider lost between the two
-//	                                      registry lookups one native
-//	                                      request performs
-//	agent_hop_budget.go      hopTermination total three-way settle
-//	                                      classification after the dead
-//	                                      fallthrough removal
-
 import (
 	"context"
 	"errors"

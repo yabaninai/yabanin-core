@@ -1,19 +1,5 @@
 package cli
 
-// N07-P01-T05 — negative-surface wire corpus for translated (cross-API)
-// routes. The card's negative criterion: a modeled request field the target
-// API cannot express must not be silently dropped. Before this card the
-// Anthropic/Bedrock/Vertex adapters ignored `reasoning_effort`, so the
-// client received a default-effort answer while the wire said 200 OK.
-// After the card the translate layer refuses with the exact reason (I51:
-// reject modeled-unsupported fields instead of silently losing them), the
-// refusal is the typed request-not-sent proof, and the client-facing render
-// is 400 invalid_request_error carrying that reason.
-//
-// Companion asymmetry pin: on the OpenAI-compatible route the same field is
-// not translated at all — the raw body (with `reasoning_effort`) reaches
-// the upstream verbatim, which is why only translated routes may reject.
-
 import (
 	"io"
 	"net/http"

@@ -1,13 +1,5 @@
 package cli
 
-// e2e for the client-confirmed criterion): a REAL Codex CLI binary drives
-// the gateway end to end — the CLI's own Responses client (config.toml
-// wire_api="responses", env_key auth) talks to /v1/responses on a live
-// port, the gateway translates to the mock chat upstream behind it, and
-// the CLI must print the mock's answer. Skips are LOUD (binary/short-mode
-// absence is an explicit prerequisite, never a green mask); the evidence
-// file records the exact binary and versions.
-
 import (
 	"bytes"
 	"context"
@@ -174,30 +166,8 @@ wire_api = "responses"
 	t.Logf("real codex CLI loop confirmed: upstream hits=%d, final=%q", upstreamHits.Load(), strings.TrimSpace(string(final)))
 }
 
-// --- N07-P03-T04: real pinned Codex CLI, tools + capability errors + cancel ---
-//
-// The baseline loop above proves relay + translation. This card pins the
-// harder scenarios on the real installed binary at a pinned version:
-//   - the tool loop (exec_command executed by the CLI, output riding the
-//     stateless full-history resend through the gateway);
-//   - capability errors (an unsupported tool call surfaced verbatim, never
-//     swallowed into a fake success);
-//   - client cancel (SIGINT mid-stream: honest CLI death, exactly one
-//     terminal gateway event, upstream relay torn down);
-//   - the wire contract the real client actually speaks (store=false,
-//     previous_response_id null, reasoning.effort downgrade disclosed via
-//     X-Yabanin-Unsupported), and the minted-id refusal on a real session id.
-//
-// Evidence base (2026-11-03, codex-cli 0.166.0; re-verified 2026-11-09 on
-// 0.167.0 with request-order capture): store=false and
-// previous_response_id=null on every turn with a custom provider; no config
-// lever exists in 0.166.0 to force previous_response_id on custom providers;
-// the CLI advertises exec_command (not the legacy shell tool) and feeds an
-// unregistered tool call back verbatim as "unsupported call: <name>"; SIGINT
-// exits 1 fast with no last-message file.
-
-// codexExpectedVersion is the version this card's evidence was gathered on.
-// Bumping the pin requires re-running the scenarios and updating the record.
+// codexExpectedVersion identifies the CLI version used for the live protocol
+// checks.
 const codexExpectedVersion = "0.167.0"
 
 // requirePinnedCodex resolves the real binary and gates it on the pinned

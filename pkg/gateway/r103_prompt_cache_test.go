@@ -1,12 +1,5 @@
 package cli
 
-// wire-boundary regressions for the ratified MINIMAL prompt-cache
-// scope (2026-10-16): opt-in hint injection through the real policy pipeline
-// (builtin/compress), x-yabanin-prompt-cache transparency from provider
-// usage, billing of provider-reported cache tokens, and the pinned ordering
-// — the policy mutation lands on cc.body BEFORE the reservation plan, the
-// cache lookup/write and the upstream forward all consume it.
-
 import (
 	"context"
 	"encoding/json"
@@ -205,7 +198,7 @@ func TestR103_CacheHint_Enabled_MutationBeforeCacheAndUpstream(t *testing.T) {
 	assert.Equal(t, int64(2), completed.CacheCreationTokens, "D5: cache_creation_input_tokens must reach the accounting event")
 	assert.Equal(t, int64(16), completed.TokensIn, "canonical prompt tokens include cache reads and writes")
 
-	// The policy decision record surfaces the applied hint (OP-9).
+	// The policy decision record surfaces the applied hint.
 	foundHint := false
 	for _, ev := range events() {
 		if ev.EventType != "request.completed" {
@@ -391,8 +384,6 @@ func TestR103_CacheHint_StackedStepsSingleMarkerWire(t *testing.T) {
 	}
 	assert.Equal(t, 1, hintFindings, "only the applying step reports its hint")
 }
-
-// --- N03-P06-T05: savings surfaces and the translation-route hint gate -------
 
 // TestR103_Metrics_CacheReadCounterFollowsProviderUsageOnly pins the metrics
 // surface of the savings promise: the gw_upstream_tokens_total{direction=

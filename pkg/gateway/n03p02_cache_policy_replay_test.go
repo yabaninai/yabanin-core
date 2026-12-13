@@ -1,15 +1,7 @@
 package cli
 
-// N03-P02-T02: a warm cache replay served to a streaming client must pass the
-// CURRENT stream-stage policies (stream_prefix over the replayed content
-// text, stream_final over the replay document) exactly like a live stream —
-// policyPostUpstream only evaluates the post_upstream hook, so a deny
-// attached to a stream stage and tightened after the response was cached
-// would otherwise replay forbidden content. A replay has issued no bytes, so
-// a stream_final deny stays terminal here (a live stream can only flag after
-// issuance). The tenant boundary below the enforcement point stays the cache
-// service's provenance verification (RT-05, pkg/cache/provenance_test.go): a
-// foreign org's entry degrades to a miss.
+// Streaming cache hits must pass the current stream policies even when the
+// cached completion was allowed at write time.
 
 import (
 	"net/http"
@@ -64,10 +56,6 @@ func TestN03P02_CacheHit_StreamFinalDeny_TerminalBeforeFrames(t *testing.T) {
 	assert.Equal(t, 1, failed, "exactly one request.failed event expected")
 }
 
-// TestN03P02_CacheHit_StreamPolicyTightenedAfterCaching_DenyApplies: the
-// card's failure scenario on the stream surface — the entry was already warm
-// before the stream policy existed; after the org attaches the deny (version
-// bump), the SAME warm entry is denied on replay.
 func TestN03P02_CacheHit_StreamPolicyTightenedAfterCaching_DenyApplies(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, nil)

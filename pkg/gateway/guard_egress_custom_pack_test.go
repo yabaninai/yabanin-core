@@ -1,10 +1,5 @@
 package cli
 
-// FIX-01 (CA-01) gateway-egress integration: a loaded custom guard pack must
-// actually redact egress bodies through the real applyEgressGuards path (not
-// only guardhooks.Hook), and an unsafe pack span must fail closed instead of
-// forwarding a body that still carries the secret or was corrupted.
-
 import (
 	"bytes"
 	"context"

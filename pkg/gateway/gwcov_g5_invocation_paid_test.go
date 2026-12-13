@@ -1,14 +1,5 @@
 package cli
 
-// G5 coverage recovery: independent behavioral and fault-injection tests for
-// the zero-coverage blocks of pkg/gateway/invocation.go (nil-store and
-// nil-identity fail-closed arms, terminal-facts retry boundaries),
-// paid_route_common.go (body read, plan/reserve denials, upstream client
-// refusal), gateway_shadow.go (job build and call arms) and gateway_policy.go
-// (orgless pre-upstream arm). Each case asserts the externally visible
-// contract (status code, error identity, side-effect-free posture), not just
-// branch execution.
-
 import (
 	"bytes"
 	"context"
@@ -35,8 +26,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
-// --- g5 helpers -------------------------------------------------------------
-
 // g5DiscardLogger keeps failure logging out of test output.
 func g5DiscardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
@@ -61,8 +50,6 @@ func (p g5UnitPricer) LookupUnit(providerName, model string) (pricing.UnitEntry,
 func g5EnforceOrgs(context.Context, string) (budget.OrgSettings, error) {
 	return budget.OrgSettings{Mode: budget.ModeEnforce}, nil
 }
-
-// --- invocation.go ----------------------------------------------------------
 
 // TestGWCovG5NilInvocationStoreArms pins the fail-closed posture of every
 // durable-seam entry point when the store is unwired: each refuses with
@@ -209,8 +196,6 @@ func TestGWCovG5_ShouldRetryTerminalCommitDivergentIsFatal(t *testing.T) {
 		"serialization_failure retries")
 }
 
-// --- paid_route_common.go ---------------------------------------------------
-
 // TestGWCovG5ReadRouteBodyReadFailureAnswers400 pins the read-failure
 // contract of the paid routes: a generic body read error answers 400; the
 // gateway's MaxBytes cap answers the 413 payload-size refusal.
@@ -341,8 +326,6 @@ func TestGWCovG5_PaidUpstreamClientPoolFailure(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "failed to initialise upstream client")
 }
 
-// --- gateway_shadow.go ------------------------------------------------------
-
 // TestGWCovG5BuildShadowJobUnmarshalFallsBackToEmptyMap pins the degraded
 // body rewrite: a non-object JSON body degrades to the forced model/stream
 // job instead of failing or leaking the client's malformed structure.
@@ -427,8 +410,6 @@ func TestGWCovG5_ShadowParseUsageWithoutAdapter(t *testing.T) {
 		require.Equal(t, int64(5), job.ParseUsage(payload).PromptTokens)
 	})
 }
-
-// --- gateway_policy.go ------------------------------------------------------
 
 // TestGWCovG5PolicyPreUpstreamOrgless pins the orgless arm: with a live
 // policy runtime and no org header, the pre-upstream hook passes the body

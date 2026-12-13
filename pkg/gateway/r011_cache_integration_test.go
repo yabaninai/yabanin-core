@@ -2,22 +2,6 @@
 
 package cli
 
-// through the REAL consumer entry point — a live chi-served gateway behind
-// the production auth middleware (header mode + real key resolver over
-// Postgres/Redis), a real adminstore with the real Redis policy version
-// bumper, and a real cache service backed by pgvector + Redis with the
-// production DBPolicyLoader parity wiring (SetOrgPolicyLoader + embed cache
-// + experiment store). No harness fakes sit between the HTTP client and the
-// enforcement decision, so the acceptance "a cache hit does not bypass the
-// actual control and tenant boundary" is demonstrated on production-shaped
-// plumbing: exact hits, semantic hits (real pgvector ANN lookup), and the
-// SSE replay of both, including entries cached BEFORE the governing policy
-// existed and entries warmed by a DIFFERENT organization.
-//
-// Upstream model output is synthetic; only disposable Docker stands
-// (testdb.Postgres/testdb.Redis) are touched. The active OpenCode stand is
-// never contacted.
-
 import (
 	"context"
 	"fmt"
@@ -258,14 +242,6 @@ func r011ITWaitCacheWrite(t *testing.T, env *r011ITEnv, baseline int64) {
 	t.Fatalf("cache writer did not persist a semantic entry within 30s (baseline %d)", baseline)
 }
 
-// TestR011_Integration_CacheHitEntryGovernedAfterPolicyChange is the card's
-// failure scenario on real plumbing: org-a warms an exact entry and replays
-// it verbatim (json + SSE) BEFORE any policy exists; the deny policy is then
-// attached through the real store (real Redis bump) and the SAME warm entry
-// is answered with the terminal envelope through the live gateway — json and
-// stream alike — with zero upstream refetch. org-b proves both halves of the
-// tenant boundary: org-a's warm entry is not served to org-b (provenance
-// miss, fresh upstream call) and org-a's new policy does not govern org-b.
 func TestR011_Integration_CacheHitEntryGovernedAfterPolicyChange(t *testing.T) {
 	env := r011ITSetup(t, r011ITMarker)
 	orgA := r011ITNewOrg(t, env, "orga", "semantic")

@@ -1,11 +1,5 @@
 package cli
 
-// Dockerless tests for runtime guard-pack adoption (FIX-03, audit CA-02):
-// the per-request hook snapshot (no torn state, same-process transitions
-// visible) and the durable-version watcher (adopt / last-known-good /
-// converge) driven by the scripted coordination surface. The real-Postgres
-// live-replica acceptance lives in guardpack_live_int_test.go.
-
 import (
 	"bytes"
 	"context"

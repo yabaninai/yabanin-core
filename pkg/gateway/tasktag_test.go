@@ -14,20 +14,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/budget"
 )
 
-// ADL-01: CI task tag (YABANIN_TASK). The gateway applies the deployment-level
-// task tag to requests that carry no X-Yabanin-Task header of their own, so an
-// agent running inside CI attributes all of its model calls to the current
-// task without per-request headers. The per-request header always wins.
-//
-// The effective task id flows into:
-//   - the analytics event's TaskID (chat.go), which loggerd persists into
-//     request_logs.task_id — what the dashboard Tasks screen and
-//     GET /api/analytics/tasks group by;
-//   - the token-budget scope (chat.go, both surfaces) — the same value the
-//     per-task budget is charged against.
-//
-// The token-budget scope is directly observable in a gateway test (no Redis
-// needed), so that is what these assertions pin.
+// An explicit task header overrides YABANIN_TASK. An invalid deployment
+// default must never invalidate every untagged request.
 
 // newTaskTagGateway builds a passthrough gateway with a capture-free budget so
 // the effective task id (the one charged) is observable after a request.
@@ -38,8 +26,6 @@ func newTaskTagGateway(t *testing.T, upstreamURL string, taskTag string) *gatewa
 	gw.taskTag = taskTag
 	return gw
 }
-
-// --- YABANIN_TASK fallback behavior -----------------------------------------
 
 func TestChatCompletions_TaskTagAppliedToTokenBudget(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -114,8 +100,6 @@ func TestChatCompletions_NoTaskTag_NoChange(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code, "no task tag → zero behavior change: %s", rec.Body.String())
 }
-
-// --- invalid YABANIN_TASK is ignored (never 400s every request) --------------
 
 // The build wiring (gateway.go) gates gw.taskTag on budget.ValidTaskID, so an
 // invalid YABANIN_TASK never reaches the field (off). This pins the format

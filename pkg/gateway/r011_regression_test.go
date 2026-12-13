@@ -1,11 +1,5 @@
 package cli
 
-// to every warm-entry shape the packet names — exact, semantic, and the SSE
-// replay of either — with observable client behavior, and an entry sealed
-// before a policy change must be governed on the replay path exactly like on
-// the real production handler; zero upstream calls prove the control is
-// applied at the cache seam, not delegated to a refetch.
-
 import (
 	"net/http"
 	"strings"
@@ -17,12 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestR011_Regression_EffectivePolicyMatrix_ExactSemanticAndReplay walks the
-// full fixture matrix the card names: warm source {exact, semantic} × client
-// shape {json, sse replay} × post-upstream control {deny word, redact
-// mutator}. Deny answers the terminal 400 envelope with no cached byte and no
-// X-Cache attribution; a mutator rewrites exactly the matched secret while the
-// hit stays attributed. No scenario may touch upstream.
 func TestR011_Regression_EffectivePolicyMatrix_ExactSemanticAndReplay(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -96,12 +84,6 @@ func TestR011_Regression_EffectivePolicyMatrix_ExactSemanticAndReplay(t *testing
 	}
 }
 
-// TestR011_Regression_EntrySealedBeforePolicy_ReplayGoverned: the card's
-// failure scenario on the replay path — the entry was warm before any policy
-// existed and a streaming client replays it. While unregulated the replay
-// serves verbatim; after the org attaches the deny policy (version bump) the
-// SAME warm entry answers the terminal envelope with no SSE frame, and the
-// request.failed event attributes the decision to the semantic cache hit.
 func TestR011_Regression_EntrySealedBeforePolicy_ReplayGoverned(t *testing.T) {
 	u := newRT02Upstream(t)
 	gw := rt02ChatGateway(t, u, nil)

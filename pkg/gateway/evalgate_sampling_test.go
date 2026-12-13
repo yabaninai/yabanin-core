@@ -98,9 +98,8 @@ func evalgateTestGateway(t *testing.T, primaryURL, judgeURL string, store verdic
 		log:         slog.Default(),
 		judge:       evalgate.NewJudge(judgeURL, nil),
 		evalStore:   store,
-		// Preview2 durable accounting: the production constructor wires
-		// NewPGInvocationStore(w.pool); isolated chat fixtures wire the
-		// fake so the fail-closed confirmed start admits.
+		// The production constructor wires NewPGInvocationStore(w.pool); isolated
+		// chat fixtures wire the fake so the fail-closed confirmed start admits.
 		invocations: &fakeInvocationStore{},
 	}
 	reg := classifier.NewRegistry(classifier.NewRuleTier())
@@ -160,7 +159,7 @@ const mediumPrompt = "Tell me about AI"
 
 // TestTP04_NonStreamValidResponseStillJudged: a medium/low-confidence
 // non-stream request with a full comparable text answer keeps producing a
-// judge verdict — the TP-04 skip must not break valid evaluations.
+// judge verdict — the skip must not break valid evaluations.
 func TestTP04_NonStreamValidResponseStillJudged(t *testing.T) {
 	var judgeHits int32
 	judgeSrv, _, judgeBody := judgeHitServer(t, &judgeHits)
@@ -350,9 +349,10 @@ func (s *recordingVerdictStore) count() int {
 
 // TestTP03_JudgeErrorSkipsInsertVerdict: a judge that FAILS (non-200 →
 // Evaluate returns an error, not a malformed-verdict case) must stop before
-// InsertVerdict — the store stays empty and the client response is unaffected.
-// This is the store-side half of the TP-03 error contract, complementing
-// pkg/evalgate TestTP03_JudgeVerdictValidation (which covers Evaluate only).
+// InsertVerdict — the store stays empty and the client response is
+// unaffected. This is the store-side half of the error contract,
+// complementing pkg/evalgate TestTP03_JudgeVerdictValidation (which covers
+// Evaluate only).
 func TestTP03_JudgeErrorSkipsInsertVerdict(t *testing.T) {
 	var judgeHits int32
 	judgeHit := make(chan struct{}, 1)

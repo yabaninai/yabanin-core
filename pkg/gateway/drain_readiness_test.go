@@ -1,15 +1,5 @@
 package cli
 
-//
-// N12-P03-T03 — readiness managed before stop (drain sequence tests).
-//
-// Deterministic by construction: no real signals (the outer force-exit path
-// is services/run's awaitShutdownExit suite, N12-P03-T02), no wall-clock
-// budgets (the sequence takes injected millisecond budgets), controlled
-// in-flight requests (handler blocks on a test channel). Order assertions use
-// the gate state and per-stage event records, never sleeps.
-//
-
 import (
 	"context"
 	"encoding/json"
@@ -31,8 +21,6 @@ import (
 func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
-
-// --- env knob -------------------------------------------------------------
 
 func TestReadinessDrainDelay(t *testing.T) {
 	t.Run("unset and blank fall back to the default", func(t *testing.T) {
@@ -86,8 +74,6 @@ func TestReadinessDrainDelay(t *testing.T) {
 		assert.Contains(t, err.Error(), "YABANIN_READINESS_DRAIN_DELAY")
 	})
 }
-
-// --- gate ------------------------------------------------------------------
 
 func TestDrainReadinessGate(t *testing.T) {
 	t.Run("nil gate is always ready (pre-T03 compositions keep working)", func(t *testing.T) {
@@ -143,8 +129,6 @@ func TestDrainReadinessGate(t *testing.T) {
 		}
 	})
 }
-
-// --- drain sequence --------------------------------------------------------
 
 // drainEvents records the observed stage order; all fake stages append here.
 type drainEvents struct {
@@ -354,8 +338,6 @@ func waitWG(t *testing.T, wg *sync.WaitGroup) {
 	}
 }
 
-// --- the acceptance shape: readiness observable BEFORE stop, under load ----
-
 func TestGatewayDrain_ReadinessFlipsBeforeListenersCloseUnderLoad(t *testing.T) {
 	gate := &DrainReadiness{delay: 150 * time.Millisecond}
 
@@ -439,8 +421,6 @@ func TestGatewayDrain_ReadinessFlipsBeforeListenersCloseUnderLoad(t *testing.T) 
 	_, err = http.Get(baseURL + "/healthz") //nolint:noctx,bodyclose // controlled test request; resp is nil on the expected connection error
 	require.Error(t, err, "listener must be closed after the drain")
 }
-
-// --- /healthz contract ------------------------------------------------------
 
 func TestHealthHandlerDrainStates(t *testing.T) {
 	cases := []struct {

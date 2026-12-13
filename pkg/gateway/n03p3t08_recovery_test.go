@@ -1,25 +1,5 @@
 package cli
 
-// N03-P03-T08 interruption/retry/resume recovery — the gateway relay seam
-// (the primitives live in pkg/pipeline/streaming/n03p3t08_recovery_test.go).
-// The relay owns the event assembly buffer (sseStreamPolicyWriter) and the
-// end-of-stream ordering (finishStream → drain-failure notification), so the
-// broken-stream scenarios are pinned here at the wire level:
-//
-//   - a drain failure while the assembly buffer holds a dangling partial
-//     event (the upstream stalled between a data line and its blank
-//     separator, the idle watchdog aborted): the termination notification
-//     must compose WELL-FORMED events — the dangling partial is never glued
-//     to the error frame into one multi-data-line event, and its never-
-//     processed bytes never reach the client (they passed no policy stage);
-//   - a client cancel mid-stream keeps enforcing on every byte that still
-//     traverses the chain (no raw span rides any captured frame) and still
-//     terminates well-formed;
-//   - the retry after an interrupted delivery reconstructs the control
-//     stream byte-for-byte (no duplicates, no losses, fresh pipeline state);
-//   - a replayed forbidden prefix re-denies in a fresh request — cancel and
-//     retry cannot bypass the future-token check (the packet negative).
-
 import (
 	"context"
 	"encoding/json"

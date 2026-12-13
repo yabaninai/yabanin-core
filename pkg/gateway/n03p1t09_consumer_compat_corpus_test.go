@@ -1,44 +1,5 @@
 package cli
 
-// N03-P01-T09 «Контракт SSE и границы сообщений: Совместимость потребителей».
-//
-// The card walks the REAL supported consumers of the SSE streaming surface
-// (docs/compatibility.md tested rows) through the OLD configuration
-// (streaming-policy runtime in kill-switch OFF mode — the pre-OP4 posture,
-// bit-for-bit relay) and the NEW configuration (PolicyModeEnforce with
-// stream_prefix/stream_final attachments), and pins the explicit refusals
-// for unsupported shapes (wrong-typed stream flag, unsupported HTTP method,
-// policy denial, malformed policy params). Every consumer-facing wire is
-// judged by the pkg/apiformat chat-stream oracle: every data line JSON,
-// exactly one [DONE], [DONE] last.
-//
-// Corpus boundaries:
-//   CC-01 OpenCode-shaped /v1/chat/completions, old config — byte-exact contract.
-//   CC-02 OpenCode-shaped, new config — the prefix pseudonymize mutator keeps
-//         the chunk contract valid for the client.
-//   CC-03 Cline-shaped (tools + stream_options.include_usage + fragment
-//         merge-by-index), old config — fragment order and usage chunk survive.
-//   CC-04 Cline-shaped, new config — the prefix hold-back releases the
-//         fragmented tool stream byte-exact at end-of-stream.
-//   CC-05 Continue-shaped legacy /v1/completions FIM streaming — the legacy
-//         consumer contract is identical under both configurations (the
-//         streaming hooks are chat-surface only).
-//   UR-01 wrong-typed "stream" field → explicit JSON 400 BEFORE any upstream
-//         dial; no phantom SSE bytes.
-//   UR-02 unsupported HTTP method on the streaming route → explicit 405,
-//         no upstream dial.
-//   UR-03 policy prefix deny composed with the richest consumer → the refusal
-//         wire is the canonical abort frame + [DONE] only, zero tool bytes.
-//   UR-04 malformed prefix policy params → loud degrade (warn logged), the
-//         consumer stream stays contract-valid (defaults, byte-exact).
-//
-// Distinctness: stream_policy_test.go pins the policy mechanics (deny, mutate,
-// final flag, kill-switch, TTFB, hold) for a plain content consumer;
-// stream_usage_test.go pins the RM-03 injection/suppression shapes;
-// n03p1t08_* pins interruption/retry/resume. This corpus composes the SAME
-// accepted surface with consumer shapes and configuration flips and judges
-// the client wire with the contract oracle — it adds no new policy semantics.
-
 import (
 	"context"
 	"io"
@@ -61,8 +22,6 @@ import (
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
-
-// --- t09 helpers ----------------------------------------------------------------
 
 // t09Wire is the exact SSE wire newStreamPolicyUpstream emits for frames.
 func t09Wire(frames ...string) string {
@@ -88,7 +47,7 @@ func t09Chunk(id, choiceJSON string) string {
 	return `{"id":"` + id + `","object":"chat.completion.chunk","created":1700000000,"model":"m1","choices":[` + choiceJSON + `]}`
 }
 
-// t09UsageChunk renders the RM-03 usage-only terminal chunk (empty choices).
+// t09UsageChunk renders the usage-only terminal chunk (empty choices).
 func t09UsageChunk(id string) string {
 	return `{"id":"` + id + `","object":"chat.completion.chunk","created":1700000000,"model":"m1","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}`
 }
@@ -209,8 +168,6 @@ func (c *t09LogCapture) contains(sub string) bool {
 	}
 	return false
 }
-
-// --- supported consumers × configuration matrix ----------------------------------
 
 // TestN03P1T09_CC01_OpenCodeShape_OldConfig_ByteExactContract: an
 // OpenCode-shaped chat streaming consumer under the OLD configuration
@@ -411,8 +368,6 @@ func TestN03P1T09_CC05_ContinueShape_LegacySurface_OldAndNewConfig(t *testing.T)
 	}
 }
 
-// --- explicit refusals for unsupported shapes ------------------------------------
-
 // TestN03P1T09_UR01_UnsupportedStreamType_ExplicitJSON400: a wrong-typed
 // "stream" field (string instead of bool) on the streaming route is refused
 // with an explicit JSON 400 BEFORE anything else — no upstream dial, no SSE
@@ -527,8 +482,6 @@ func TestN03P1T09_UR04_MalformedPrefixParams_LoudDegradeValidStream(t *testing.T
 	require.Len(t, completed, 1)
 	assert.Equal(t, "completed", completed[0].Termination)
 }
-
-// --- fixtures --------------------------------------------------------------------
 
 // t09ClineFixtureFrames is the Cline-shaped stream fixture: an assistant
 // preamble, tool-call fragments split for a merge-by-index client (one index,
