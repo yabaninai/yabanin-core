@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,11 +14,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type countingEntryStore struct{ puts atomic.Int32 }
+// countingEntryStore also keeps the last persisted entry, so the test can
+// check the vector the worker carried and not only that a write happened.
+type countingEntryStore struct {
+	mu   sync.Mutex
+	last *Entry
+	puts atomic.Int32
+}
 
-func (s *countingEntryStore) Put(context.Context, *Entry) (string, error) {
+func (s *countingEntryStore) Put(_ context.Context, e *Entry) (string, error) {
+	s.mu.Lock()
+	s.last = e
+	s.mu.Unlock()
 	s.puts.Add(1)
 	return "id", nil
+}
+
+func (s *countingEntryStore) lastEntry() *Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
 }
 
 // Without an embedding service the gateway wires NoopClient: the exact layer
@@ -42,14 +58,19 @@ func TestCacheService_NoopEmbedderWritesExactLayerOnly(t *testing.T) {
 	assert.JSONEq(t, string(response), string(hit.Data))
 	assert.Equal(t, "exact", hit.SourceType)
 
-	// Control: a real embedder keeps queueing the pgvector copy.
-	real := NewCacheService(ctx, nil, rdb, &embeddings.StaticClient{Embedding: makeTestEmbedding(384, 0.1)}, slog.New(slog.DiscardHandler), false)
+	// Control: a real embedder keeps queueing the pgvector copy, and the
+	// persisted entry still carries that embedder's vector.
+	vector := makeTestEmbedding(384, 0.1)
+	real := NewCacheService(ctx, nil, rdb, &embeddings.StaticClient{Embedding: vector}, slog.New(slog.DiscardHandler), false)
 	t.Cleanup(func() { real.writer.StopWithTimeout(5 * time.Second) })
 	store := &countingEntryStore{}
 	real.writer.store = store
 	require.NoError(t, real.Write(ctx, RouteIdentity{OrgID: "real-org", Model: "m", Version: "1"}, prompt, response, 1, 1))
 	waitFor(t, func() bool { _, _, written := real.writer.Stats(); return written == 1 }, 5*time.Second)
 	assert.Equal(t, int32(1), store.puts.Load())
+	stored := store.lastEntry()
+	require.NotNil(t, stored, "the worker persisted the entry")
+	assert.Equal(t, vector, stored.Embedding, "the configured embedding reached the store")
 
 	// The store's vector validation is untouched: a vectorless entry is refused.
 	_, err = NewStore(nil).Put(ctx, &Entry{OrgID: "o", ModelTier: "m", PromptHash: "h", Response: response})

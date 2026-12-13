@@ -848,10 +848,11 @@ func (cs *CacheService) partitionLookup(ctx context.Context, key string, ri Rout
 	return &CacheHit{Data: unsealed, SourceType: "exact", Similarity: 1.0, ModelUsed: prov.ModelUsed}, false
 }
 
-// Write stores a response in both Redis and pgvector under the given route
-// identity. The stored bytes carry the identity as provenance, so later
-// lookups can verify model used, org, namespace version and generation
-// parameters before serving the entry.
+// Write stores a response in the Redis exact layer under the given route
+// identity and queues the pgvector copy only when an embedder is configured
+// (see pgVectorSupported). The stored bytes carry the identity as provenance,
+// so later lookups can verify model used, org, namespace version and
+// generation parameters before serving the entry.
 func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON, response json.RawMessage, tokensIn, tokensOut int) error {
 	ri = ri.Resolved()
 	// Normalize once here so the synchronous Redis hash, the queued pgvector
@@ -885,8 +886,6 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 		return err
 	}
 
-	// Without an embedder the queued job can only fail at Store.Put (see
-	// pgVectorSupported), so only the exact layer is written.
 	if cs.pgVectorSupported() {
 		cs.submitWriterJob(ri, promptJSON, response, tokensIn, tokensOut)
 	}
@@ -901,11 +900,11 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 	return cs.exact.Put(ctx, ri.OrgID, ri.Model, hash, sealed)
 }
 
-// pgVectorSupported reports whether this service's embedder can produce the
-// vector the pgvector layer requires. The gateway wires NoopClient when no
-// embedder is configured: that job can only fail at Store.Put (which refuses
-// a vectorless entry). A configured embedder that fails keeps the real
-// failure observable in the writer.
+// pgVectorSupported reports whether to queue the pgvector copy. It skips
+// only the gateway's NoopClient, wired when no embedding service is
+// configured: that job could only fail at Store.Put, which refuses a
+// vectorless entry. A configured client is always queued because its
+// failures must remain visible to the writer.
 func (cs *CacheService) pgVectorSupported() bool {
 	_, noop := cs.embedder.(*embeddings.NoopClient)
 	return !noop
