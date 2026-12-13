@@ -357,11 +357,9 @@ func newUnavailablePolicyRuntime(mode PolicyMode, coldMode PolicyColdFailureMode
 	return &PolicyRuntime{mode: mode, coldFailureMode: coldMode, coldUnavailable: true, log: l, orgs: make(map[string]*orgPolicyEntry)}
 }
 
-// Register expr first, but require policies to specify when_engine when
-// multiple condition engines are registered.
-//
-// TODO(owner): Decide whether mixed-engine deployments should default to
-// expr.
+// TODO(owner, OP-7 spike): expr is registered FIRST as the intended default
+// when_engine. Keep the choice explicit in policies until the engine
+// supports a default with multiple registered languages.
 func newPolicyEngine(calloutAllowHosts []string, l *slog.Logger) (*pipeline.Engine, error) {
 	return newPolicyEngineWithJudgeDeps(calloutAllowHosts, llmjudge.DefaultDeps(), l)
 }
