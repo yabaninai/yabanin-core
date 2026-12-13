@@ -316,13 +316,15 @@ func stripQuerySuffixHole(raw string) (string, bool) {
 // callSite is one parsed call: the helper name, the first argument, the raw
 // text of the remaining arguments (method extraction) and the offset of the
 // helper name. urlLiteral is the literal's value when literal is true and the
-// raw expression of the first argument otherwise.
+// raw expression of the first argument otherwise; both are empty for a call
+// whose argument list does not parse.
 type callSite struct {
 	helper     string
 	urlLiteral string
 	restArgs   string
 	argStart   int // offset of the helper name in the source (for line numbers)
 	literal    bool
+	unparsed   bool
 }
 
 // skipNonCode moves past a comment or a string literal that starts at i.
@@ -349,38 +351,81 @@ func skipNonCode(src string, i int) (next int, ok bool) {
 	return i, false
 }
 
-// helperNameAt returns the helper whose name starts at i, or "" when no
-// helper does: part of a longer identifier is not the helper.
+// isKeywordAt reports whether word starts at i as a whole word: a longer
+// identifier is not the word.
+func isKeywordAt(src string, i int, word string) bool {
+	if !strings.HasPrefix(src[i:], word) {
+		return false
+	}
+	end := i + len(word)
+	before := byte(0)
+	if i > 0 {
+		before = src[i-1]
+	}
+	return !isIdentPart(before) && (end >= len(src) || !isIdentPart(src[end]))
+}
+
+// helperNameAt returns the helper whose name starts at i, or "" when none does.
 func helperNameAt(src string, helpers []string, i int) string {
 	for _, h := range helpers {
-		if !strings.HasPrefix(src[i:], h) {
-			continue
+		if isKeywordAt(src, i, h) {
+			return h
 		}
-		end := i + len(h)
-		if end < len(src) && (isIdentPart(src[end]) || i > 0 && isIdentPart(src[i-1])) {
-			continue
-		}
-		return h
 	}
 	return ""
 }
 
-// isCallSpace reports the whitespace that may separate a helper name from
-// its type arguments and its "(".
+// isCallSpace reports the whitespace a call may put between its parts.
 func isCallSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
 
-// skipTypeArgs moves past the generic type arguments (<…>) that may follow a
-// helper name. ok is false for an unterminated generic: nothing after it can
-// be scanned reliably.
+// skipCallGap moves past the whitespace and comments that may separate a
+// helper name from its type arguments or from its "(".
+func skipCallGap(src string, j int) int {
+	for j < len(src) {
+		if next, ok := skipNonCode(src, j); ok {
+			j = next
+		} else if !isCallSpace(src[j]) {
+			break
+		} else {
+			j++
+		}
+	}
+	return j
+}
+
+// skipDeclaration moves past a function declaration that starts at i, with
+// its name when it has one: that name is declared, not called. ok is false
+// when i is not the keyword.
+func skipDeclaration(src string, i int) (next int, ok bool) {
+	if !isKeywordAt(src, i, "function") {
+		return i, false
+	}
+	j := skipCallGap(src, i+len("function"))
+	if j < len(src) && src[j] == '*' {
+		j = skipCallGap(src, j+1)
+	}
+	if j >= len(src) || !isIdentPart(src[j]) {
+		return j, true
+	}
+	for j < len(src) && isIdentPart(src[j]) {
+		j++
+	}
+	return j, true
+}
+
+// skipTypeArgs moves past the generic type arguments (<…>) that follow a
+// helper name. The > of => inside a function type does not close them. ok is
+// false for an unterminated generic: the rest of the file cannot be scanned
+// reliably.
 func skipTypeArgs(src string, j int) (next int, ok bool) {
 	if j >= len(src) || src[j] != '<' {
 		return j, true
 	}
-	depth := 0
-	for ; j < len(src); j++ {
-		if src[j] == '<' {
+	for depth, j := 1, j+1; j < len(src); j++ {
+		switch {
+		case src[j] == '<':
 			depth++
-		} else if src[j] == '>' {
+		case src[j] == '>' && src[j-1] != '=':
 			depth--
 			if depth == 0 {
 				return j + 1, true
@@ -390,35 +435,55 @@ func skipTypeArgs(src string, j int) (next int, ok bool) {
 	return len(src), false
 }
 
-// callArgsAt returns the raw text between the parentheses of the call whose
-// helper name ends at nameEnd, and the offset to scan next. ok is false when
-// no call follows; next then resumes after the part that looked like a call.
-func callArgsAt(src string, nameEnd int) (args string, next int, ok bool) {
-	j, ok := skipTypeArgs(src, nameEnd)
+// callState is what follows a helper name.
+type callState int
+
+const (
+	notCall  callState = iota // no "(" follows: a reference, not a call
+	parsed                    // the argument list was read
+	unparsed                  // "(" follows, but the argument list does not parse
+)
+
+// callArgsAt reads the call whose helper name ends at nameEnd and returns the
+// raw text between its parentheses and the offset to scan next.
+func callArgsAt(src string, nameEnd int) (args string, next int, state callState) {
+	j, ok := skipTypeArgs(src, skipCallGap(src, nameEnd))
 	if !ok {
-		return "", j, false
+		return "", len(src), notCall
 	}
-	for j < len(src) && isCallSpace(src[j]) {
-		j++
-	}
+	j = skipCallGap(src, j)
 	if j >= len(src) || src[j] != '(' {
-		return "", j, false
+		return "", j, notCall
 	}
 	args, ok = scanCallArgs(src, j+1)
 	if !ok {
-		return "", j, false
+		return "", j, unparsed
 	}
-	return args, j + 1, true
+	return args, j + 1, parsed
+}
+
+// siteArguments fills the first argument of a parsed call: whether it is
+// exactly one '…', "…" or `…` literal, and otherwise its raw expression.
+func siteArguments(site *callSite, args string) {
+	first, rest, _ := splitCallArgs(args)
+	site.urlLiteral, site.restArgs, site.literal = firstArgLiteral(first, rest)
+	if !site.literal {
+		site.urlLiteral, site.restArgs = strings.TrimSpace(first), rest
+	}
 }
 
 // findHelperCalls locates helper( … ) call sites with a string/comment-aware
-// scan and reports for each whether its first argument is exactly one '…',
-// "…" or `…` literal. Any other first argument is returned too, with literal
-// false and urlLiteral holding the raw expression.
+// scan. A call whose argument list does not parse is returned as unparsed.
+// Scanning resumes inside the parentheses, so helper calls nested in the
+// arguments are found as well.
 func findHelperCalls(src string, helpers []string) []callSite {
 	var out []callSite
 	for i := 0; i < len(src); {
 		if next, ok := skipNonCode(src, i); ok {
+			i = next
+			continue
+		}
+		if next, ok := skipDeclaration(src, i); ok {
 			i = next
 			continue
 		}
@@ -427,26 +492,24 @@ func findHelperCalls(src string, helpers []string) []callSite {
 			i++
 			continue
 		}
-		args, next, ok := callArgsAt(src, i+len(helper))
-		if !ok {
+		args, next, state := callArgsAt(src, i+len(helper))
+		if state == notCall {
 			i = next
 			continue
 		}
-		first, rest, _ := splitCallArgs(args)
-		urlLiteral, restArgs, literal := firstArgLiteral(first, rest)
-		if !literal {
-			urlLiteral, restArgs = strings.TrimSpace(first), rest
+		site := callSite{helper: helper, argStart: i, unparsed: state == unparsed}
+		if state == parsed {
+			siteArguments(&site, args)
 		}
-		out = append(out, callSite{helper: helper, urlLiteral: urlLiteral, restArgs: restArgs, argStart: i, literal: literal})
+		out = append(out, site)
 		i = next
 	}
 	return out
 }
 
 // findCallSites returns the call sites whose first argument is one complete
-// '…', "…" or `…` literal. A computed first argument produces no site here;
-// findComputedURLCalls reports those, and scanFileActions keeps dynamic
-// fetch targets out of scope.
+// '…', "…" or `…` literal. The others are left to findComputedURLCalls, and
+// scanFileActions keeps dynamic fetch targets out of scope.
 func findCallSites(src string, helpers []string) []callSite {
 	var out []callSite
 	for _, site := range findHelperCalls(src, helpers) {
