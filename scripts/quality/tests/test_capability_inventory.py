@@ -39,17 +39,17 @@ func (h *AdminHandlers) mountGuard(r chi.Router) {
 }
 '''
 
-LOOKUP = '''package handlers
+LOOKUP = """package handlers
 
 func (h *AdminHandlers) lookup(w http.ResponseWriter, r *http.Request) {
-\torgID := r.Header.Get(OrgHeader)
-\tpage := r.URL.Query().Get("page")
-\titem, err := h.widgets.Get(r.Context(), orgID)
-\tlast, err := h.widgets.Delete(r.Context(), orgID)
-\tnote := ` + "`" + `r.Get("/api/in-a-string", h.notARoute())` + "`" + `
-\t_ = item; _ = last; _ = err; _ = page; _ = orgID; _ = note
+	orgID := r.Header.Get(OrgHeader)
+	page := r.URL.Query().Get("page")
+	item, err := h.widgets.Get(r.Context(), orgID)
+	last, err := h.widgets.Delete(r.Context(), orgID)
+	note := `r.Get("/api/in-a-string", h.notARoute())`
+	_ = item; _ = last; _ = err; _ = page; _ = orgID; _ = note
 }
-'''
+"""
 
 NESTED = '''package handlers
 
@@ -297,7 +297,7 @@ class CapabilityInventoryTests(unittest.TestCase):
         self.inventory = {"capabilities": {}, "rebinds": []}
         self.refuses("inventory field 'capabilities' must be a JSON array")
         self.inventory = {"capabilities": [], "rebinds": ""}
-        self.refuses("whose `rebinds` is an array")
+        self.refuses("whose `rebinds` is an array of objects")
         self.inventory = {"capabilities": [{"method": "GET", "path": 7, "state": "verified"}]}
         self.refuses("an inventory record needs string method, path and state")
 
@@ -309,9 +309,9 @@ class CapabilityInventoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("no handler files under", result.stderr)
 
-    def test_unterminated_function_is_refused(self):
+    def test_function_without_its_closing_brace_is_refused(self):
         self.substitute("nested.go", "h.head())\n}\n", "h.head())\n")
-        self.refuses("unterminated function")
+        self.refuses("unbalanced braces")
 
     def test_computed_path_is_reported_instead_of_dropped(self):
         line = '\tr.Get("/api/added", h.addedWidget())\n'
@@ -381,8 +381,79 @@ class CapabilityInventoryTests(unittest.TestCase):
     def test_router_name_mounted_at_two_paths_is_reported(self):
         self.substitute("nested.go", "\tr.Mount(\"/auth\", authR)\n",
                         "\tr.Mount(\"/auth\", authR)\n\tr.Mount(\"/other\", authR)\n")
-        self.control(1, unresolved=[{"file": "nested.go", "line": 18,
+        self.control(1, unresolved=[{"file": "nested.go", "line": 17,
                                      "reason": "router name authR is mounted at two paths"}])
+
+    def test_raw_literal_path_on_an_undeclared_receiver_is_reported(self):
+        self.substitute("lookup.go", "\t_ = item;", "\t_, _ = h.widgets.Get(`/api/raw`, out)\n\t_ = item;")
+        self.control(1, unresolved=[{"file": "lookup.go", "line": 9,
+                                     "reason": "receiver h is not declared as a router"}])
+
+    def test_grouped_var_shadowing_a_const_is_not_resolved(self):
+        self.substitute("guard.go", "\tr.Get(path, h.byConst())\n",
+                        "\t{\n\t\tvar (\n\t\t\tpath = \"/api/grouped\"\n\t\t)\n\t\tr.Get(path, h.byConst())\n\t}\n")
+        report = self.control(1)
+        self.assertEqual([(entry["line"], entry["reason"]) for entry in report["unresolved"]],
+                         [(9, PATH_UNRESOLVED)])
+
+    def test_const_text_inside_a_raw_string_is_not_a_declaration(self):
+        self.sources["note.go"] = ('package handlers\n\nfunc (h *AdminHandlers) mountNote(r chi.Router) {\n'
+                                   '\tnote := `\nconst path = "/api/fake"\n`\n\tr.Get(path, h.fake())\n\t_ = note\n}\n')
+        self.control(1, unresolved=[{"file": "note.go", "line": 7, "reason": PATH_UNRESOLVED}])
+
+    def test_flow_style_path_item_is_refused(self):
+        self.substitute("spec", "components:\n",
+                        '  /api/flow: {get: {responses: {"200": {description: OK}}}}\ncomponents:\n')
+        self.refuses("path item in flow style is not supported in admin.openapi.yaml: /api/flow")
+
+    def test_operation_that_opens_a_scalar_is_refused(self):
+        self.substitute("spec", "      operationId: listWidgets\n", "      42\n")
+        self.refuses("operation GET /api/widgets does not open a mapping in admin.openapi.yaml")
+
+    def test_comment_after_an_operation_key_is_accepted(self):
+        self.substitute("spec", "    get:\n      operationId: listWidgets\n",
+                        "    get: # comment\n      operationId: listWidgets\n")
+        self.control(0, openapi_operations=4)
+
+    def test_guard_that_admits_another_method_does_not_make_a_get(self):
+        self.substitute("guard.go", "http.MethodGet, http.MethodHead", "http.MethodGet, http.MethodPost")
+        self.control(1, unresolved=[{"file": "guard.go", "line": 7,
+                                     "reason": "Handle registration has no inventoried HTTP method"}])
+
+    def test_handle_func_is_reported(self):
+        self.substitute("guard.go", "\tr.Get(path, h.byConst())\n",
+                        "\tr.Get(path, h.byConst())\n\tr.HandleFunc(\"/api/func\", h.byFunc())\n")
+        self.control(1, unresolved=[{"file": "guard.go", "line": 6,
+                                     "reason": "HandleFunc registration has no inventoried HTTP method"}])
+
+    def test_derived_router_keeps_the_prefix_of_its_group(self):
+        self.sources["derived.go"] = ('package handlers\n\nfunc (h *AdminHandlers) mountDerived(r chi.Router) {\n'
+                                      '\tr.Route("/api/derived", func(outer chi.Router) {\n'
+                                      '\t\tinner := outer.With(h.readOnly())\n'
+                                      '\t\tinner.Get("/inner", h.inner())\n\t})\n}\n')
+        self.inventory["rebinds"][0]["added"].append(record(20, "GET", "/api/derived/inner"))
+        self.control(0, route_registration_sites=19, inventory_records=20)
+
+    def test_mount_of_a_router_mounted_later_keeps_both_prefixes(self):
+        self.sources["order.go"] = ('package handlers\n\nfunc (h *AdminHandlers) mountOrder(r chi.Router) {\n'
+                                    '\ta := chi.NewRouter()\n\ta.Mount("/b", b)\n\tb.Get("/child", h.child())\n'
+                                    '\tr.Mount("/a", a)\n}\n')
+        self.inventory["rebinds"][0]["added"].append(record(20, "GET", "/a/b/child"))
+        self.control(0, route_registration_sites=19, inventory_records=20)
+
+    def test_router_name_shadowed_in_a_block_is_reported(self):
+        self.substitute("nested.go", "\tr.Mount(\"/auth\", authR)\n",
+                        "\tr.Mount(\"/auth\", authR)\n\t{ var r kv; r.Get(\"/api/ghost\", h.ghost()) }\n")
+        self.control(1, unresolved=[{"file": "nested.go", "line": 18,
+                                     "reason": "receiver r is shadowed here"}])
+
+    def test_one_line_function_at_the_end_of_a_file_is_read(self):
+        self.sources["marker.go"] = "package handlers\n\nfunc marker() {}"
+        self.control(0)
+
+    def test_rebind_entry_that_is_not_an_object_is_refused(self):
+        self.inventory["rebinds"] = [None]
+        self.refuses("whose `rebinds` is an array of objects")
 
 
 if __name__ == "__main__":

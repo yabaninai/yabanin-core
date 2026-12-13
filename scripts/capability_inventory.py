@@ -7,15 +7,17 @@ Read-only: prints counts and differences as JSON and writes nothing. It
 compares (method, path) pairs and their counts with the inventory; it does not
 validate a record's state, operation ID, UI evidence or permissions. --check
 exits 1 when the inventory and the source disagree or a registration cannot be
-resolved, and 2 when an input is missing or has an unexpected shape. Without
---check the exit status is 0 even for differences and unresolved calls.
+resolved, and 2 with a message on stderr and no JSON when an input is missing,
+has an unexpected shape or uses syntax this reader does not support. Without
+--check the exit status is 0 even for differences and unresolved calls. A pair
+registered or recorded twice appears twice in the differences.
 
-A call on a router whose path is neither a string literal nor a const with an
-unambiguous binding is listed under "unresolved" instead of being dropped, as
-is a verb the inventory does not record or a methodless Handle without the
-GET/HEAD guard that makes /metrics a GET. A router assembled in one file and
-mounted from another is counted from its own root. Dashboard client calls are
-not read.
+A registration whose receiver is not declared as a router in its file, whose
+path is neither a string literal nor a const with an unambiguous binding, whose
+verb the inventory does not record, or which is methodless without the exact
+GET/HEAD guard that makes /metrics a GET is listed under "unresolved" instead
+of being counted. A router assembled in one file and mounted from another is
+counted from its own root. Dashboard client calls are not read.
 """
 import argparse
 import json
@@ -32,24 +34,33 @@ HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 METHOD_CONSTS = {f"http.Method{name}": name.upper() for name in
                  ("Get", "Post", "Put", "Patch", "Delete", "Head", "Options")}
 UNINVENTORIED = ("Head", "Options", "Connect", "Trace")
+METHODLESS = ("Handle", "HandleFunc")
 PATH_ITEM_KEYS = ("$ref", "summary", "description", "servers", "parameters")
 RECORD_FIELDS = ("method", "path", "state")
 # Differences that fail --check. A registered but undocumented route is only
-# listed: the inventory records it as `partial`, which this count cannot check.
+# listed, whatever state its record claims.
 CHECKED = ("unresolved", "registered_absent_from_inventory",
            "inventory_absent_from_source", "openapi_not_registered")
 
-VERB_CALL = re.compile(r"\.\s*(Get|Post|Put|Patch|Delete|Head|Options|Connect|Trace|Method|MethodFunc|Handle)\s*\(")
+VERB_CALL = re.compile(r"\.\s*(Get|Post|Put|Patch|Delete|Head|Options|Connect|Trace"
+                       r"|Method|MethodFunc|Handle|HandleFunc)\s*\(")
 MOUNT = re.compile(r"\.\s*Mount\s*\(")
 GROUP = re.compile(r"\.\s*Route\s*\(")
 FUNC = re.compile(r"(?m)^func\b")
 PARAM_LIST = re.compile(r"\bfunc\s*(?:\(\s*[^)]*\)\s*)?\w*\s*\(")
-CONST = re.compile(r'^\s*const\s+(\w+)\s*=\s*"(/[^"\\]*)"$', re.M)
-ASSIGNED = (re.compile(r"(\w+(?:\s*,\s*\w+)*)\s*:="), re.compile(r"\bvar\s+(\w+(?:\s*,\s*\w+)*)"))
+# Applied to the copy with string contents blanked: the literal is all spaces.
+CONST = re.compile(r'(?m)^\s*const\s+(\w+)\s*=\s*"(\s*)"$')
+SHORT = re.compile(r"(\w+(?:\s*,\s*\w+)*)\s*:=")
+VAR = re.compile(r"\bvar\s+(\w+)")
+GROUPED = re.compile(r"\b(?:var|const|type)\s*\(")
 ROUTER_TYPE = re.compile(r"\b(\w+)\s+chi\.Router\b")
-ROUTER_VALUE = re.compile(r"\b(\w+)\s*:?=\s*(?:chi\.NewRouter\(\)|[\w.]+\.(?:Route|With|Group)\()")
+NEW_ROUTER = re.compile(r"\b(\w+)\s*:?=\s*chi\.NewRouter\(\)")
+ROUTER_VALUE = re.compile(r"\b(\w+)\s*:?=\s*([\w.]+)\.(Route|With|Group|NewRoute)\(")
+# chi's Handle is methodless; /metrics counts as GET only behind this guard.
+METRICS_GUARD = re.compile(r"\bhttpmw\.MethodGuard\(\s*http\.MethodGet\s*,\s*http\.MethodHead\s*\)")
 NAMED_PATH = re.compile(r'^(\w+)(?:\s*\+\s*"([^"\\]*)")?$')
 CLOSURE = re.compile(r"^func\s*\(\s*(\w+)")
+KEY_LINE = re.compile(r"^\s*[^\s#-][^:]*:(\s|$)")
 NOT_A_ROUTE = object()
 
 
@@ -100,9 +111,9 @@ def blanked(text):
     return "".join(code), "".join(plain)
 
 
-def arguments(text, opening):
-    """Top-level arguments of the parenthesized list whose '(' is text[opening]."""
-    args, start, depth, index = [], opening + 1, 0, opening + 1
+def argument_spans(text, opening):
+    """[(start, end)] of the top-level arguments of the list whose '(' is text[opening]."""
+    spans, start, depth, index = [], opening + 1, 0, opening + 1
     while depth or text[index] != ")":
         char = text[index]
         if char in "\"'`":
@@ -113,11 +124,17 @@ def arguments(text, opening):
         elif char in ")]}":
             depth -= 1
         elif not depth and char == ",":
-            args.append(text[start:index].strip())
+            spans.append((start, index))
             start = index + 1
         index += 1
-    args.append(text[start:index].strip())
-    return [arg for arg in args if arg]
+    spans.append((start, index))
+    return spans
+
+
+def arguments(text, opening):
+    """The top-level arguments of the list whose '(' is text[opening], stripped."""
+    return [text[start:end].strip() for start, end in argument_spans(text, opening)
+            if text[start:end].strip()]
 
 
 def opening_paren(text, close):
@@ -127,6 +144,19 @@ def opening_paren(text, close):
         if text[index] == ")":
             depth += 1
         elif text[index] == "(":
+            depth -= 1
+            if not depth:
+                return index
+    raise ValueError("unbalanced parentheses")
+
+
+def closing_paren(text, opening):
+    """Index of the ')' that matches the '(' at text[opening]."""
+    depth = 0
+    for index in range(opening, len(text)):
+        if text[index] == "(":
+            depth += 1
+        elif text[index] == ")":
             depth -= 1
             if not depth:
                 return index
@@ -147,7 +177,7 @@ def closing_brace(text, opening):
 
 
 def enclosing_block(text, offset):
-    """(start, end) of the innermost block that contains text[offset]."""
+    """(start, end) of the innermost block that contains text[offset], or None."""
     depth = 0
     for index in range(offset - 1, -1, -1):
         if text[index] == "}":
@@ -156,56 +186,86 @@ def enclosing_block(text, offset):
             return index, closing_brace(text, index)
         elif text[index] == "{":
             depth -= 1
-    raise ValueError("declaration outside every block")
+    return None
 
 
-def function_ranges(code):
-    """(start, end) offsets of the top-level functions. A body ends at the first
-    closing brace of its own nesting that begins a line."""
-    ranges = []
-    for func in FUNC.finditer(code):
-        depth = 0
-        for index in range(func.start(), len(code)):
-            if code[index] in "([{":
-                depth += 1
-            elif code[index] in ")]}":
-                depth -= 1
-                if code[index] == "}" and not depth and code[index - 1] == "\n":
-                    ranges.append((func.start(), index + 1))
-                    break
-        else:
-            raise ValueError(f"unterminated function at offset {func.start()}")
-    return ranges
+def function_body(text, start):
+    """(opening, end) of the body of the function whose signature starts at
+    text[start]. The opening brace is the first one outside the signature
+    parentheses whose closing brace ends the function, not a type."""
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == "(":
+            depth += 1
+        elif text[index] == ")":
+            depth -= 1
+        elif text[index] == "{" and not depth:
+            end = closing_brace(text, index)
+            if not text[end:] or re.match(r"\s*(\n|[),}])", text[end:]):
+                return index, end
+    return None
 
 
 def receiver(code, dot):
     """(base name, chain start) of the `name.part(...).part` chain that ends at
-    code[dot]; the base is None when the text before the dot is not such a chain."""
+    code[dot]; the base is None when the chain does not begin with a name."""
     index, base = dot, None
     while True:
+        index = len(code[:index].rstrip())
         if code[index - 1:index] == ")":
-            index = opening_paren(code, index)
+            index = len(code[:opening_paren(code, index)].rstrip())
         name = re.search(r"[A-Za-z_]\w*$", code[:index])
         if not name:
             return base, index
         base, index = name[0], name.start()
+        index = len(code[:index].rstrip())
         if code[index - 1:index] != ".":
             return base, index
         index -= 1
 
 
-def bound_names(code):
-    """Names that a short declaration, a var declaration or a function parameter
-    can bind in `code`: each can shadow a const of the same name."""
-    names = set()
-    for pattern in ASSIGNED:
-        names.update(name for group in pattern.findall(code) for name in re.findall(r"\w+", group))
+def declaration_bindings(code):
+    """(name, declaration, scope start, scope end) of the names that short, var,
+    const and type declarations bind: each lasts to the end of its innermost block."""
+    declarations = [(match.start(1), re.findall(r"\w+", match[1])) for match in SHORT.finditer(code)]
+    declarations += [(match.start(1), [match[1]]) for match in VAR.finditer(code)]
+    for match in GROUPED.finditer(code):
+        end = closing_paren(code, match.end() - 1)
+        names = re.finditer(r"(?m)^\s*([A-Za-z_]\w*)", code[match.end():end])
+        declarations += [(match.end() + name.start(1), [name[1]]) for name in names]
+    found = []
+    for position, names in declarations:
+        block = enclosing_block(code, position)
+        if block:
+            found += [(name, position, block[0], block[1]) for name in names]
+    return found
+
+
+def parameter_bindings(code):
+    """(name, declaration, scope start, scope end) of the names that function
+    parameters and results bind: each lasts over the function body."""
+    found = []
     for match in PARAM_LIST.finditer(code):
-        for part in arguments(code, match.end() - 1):
-            name = re.match(r"\s*(\w+)", part)
+        after = closing_paren(code, match.end() - 1) + 1
+        after += len(code[after:]) - len(code[after:].lstrip())
+        openings = [match.end() - 1]
+        if code[after:after + 1] == "(":
+            openings.append(after)
+            after = closing_paren(code, after) + 1
+        body = function_body(code, match.start())
+        if body is None or code[after:body[0]].strip():
+            continue
+        opening, end = body
+        for start, _ in [span for opening_ in openings for span in argument_spans(code, opening_)]:
+            name = re.match(r"\s*(\w+)", code[start:])
             if name:
-                names.add(name[1])
-    return names
+                found.append((name[1], start + name.start(1), opening, end))
+    return found
+
+
+def bound_names(code):
+    """The names bound in `code`; each can shadow a const of the same name."""
+    return {name for name, *_ in declaration_bindings(code) + parameter_bindings(code)}
 
 
 def call_shape(verb, args):
@@ -236,18 +296,39 @@ class HandlerFile:
         self.name = name
         self.code, self.plain = blanked(text)
         self.package = Package()
-        self.declared = set(ROUTER_TYPE.findall(self.code)) | set(ROUTER_VALUE.findall(self.code))
-        self.routers = set(self.declared)
+        self.own = {}
+        for pattern in (ROUTER_TYPE, NEW_ROUTER):
+            for match in pattern.finditer(self.code):
+                self.own.setdefault(match[1], set()).add(match.start(1))
+        self.derived = {}
+        for match in ROUTER_VALUE.finditer(self.code):
+            args = arguments(self.plain, match.end() - 1)
+            pattern = args[0] if match[2] == "Route" and args else None
+            self.derived[match[1]] = (match[2].split(".")[0], pattern, match.start(1))
+            self.own.setdefault(match[1], set()).add(match.start(1))
+        self.bindings = declaration_bindings(self.code) + parameter_bindings(self.code)
+        self.routers = set(self.own)
         self.mounts, self.groups, self.issues = {}, [], []
         self.shared_consts, self.local_consts = [], []
-        ranges = function_ranges(self.code)
-        for const in CONST.finditer(self.plain):
+        self.collect_consts()
+
+    def collect_consts(self):
+        """File the const declarations: one inside a function is visible only inside
+        its innermost block; the others are offered to the package."""
+        ranges = []
+        for func in FUNC.finditer(self.code):
+            body = function_body(self.code, func.start())
+            if body is None:
+                raise ValueError(f"unterminated function at offset {func.start()}")
+            ranges.append((func.start(), body[1]))
+        for const in CONST.finditer(self.code):
+            value = self.plain[const.start(2):const.end(2)]
             inside = next((f for f in ranges if f[0] <= const.start() < f[1]), None)
             if inside is None:
-                self.shared_consts.append((const[1], const[2]))
+                self.shared_consts.append((const[1], value))
                 continue
             start, end = enclosing_block(self.code, const.start())
-            self.local_consts.append((const[1], const[2], const.start(), end, bound_names(self.code[start:end])))
+            self.local_consts.append((const[1], value, const.start(), end, bound_names(self.code[start:end])))
 
     def line(self, offset):
         return self.code.count("\n", 0, offset) + 1
@@ -273,58 +354,90 @@ class HandlerFile:
         value = self.const(named[1], offset)
         return None if value is None else value + (named[2] or "")
 
+    def shadowed(self, name, offset):
+        """Whether a binding other than the router's own declaration is in scope
+        at `offset`."""
+        return any(bound == name and position not in self.own.get(name, ()) and start <= offset < end
+                   for bound, position, start, end in self.bindings)
+
     def collect_groups(self):
         """Record each `router.Route("/prefix", func(param chi.Router) {` closure."""
         for match in GROUP.finditer(self.code):
-            args = arguments(self.plain, match.end() - 1)
+            spans = argument_spans(self.plain, match.end() - 1)
+            args = [self.plain[start:end].strip() for start, end in spans]
             closure = CLOSURE.match(args[1]) if len(args) == 2 else None
             if not closure:
                 self.issues.append((self.line(match.start()), "route group has an unrecognized shape"))
                 continue
-            body = self.code.index("{", match.end() - 1)
+            body = self.code.index("{", spans[1][0])
             base, _ = receiver(self.code, match.start())
             self.groups.append((closure[1], args[0], base, match.start(), body, closing_brace(self.code, body) - 1))
             self.routers.add(closure[1])
+            declared = spans[1][0] + re.match(r"\s*(\w+)", self.code[spans[1][0]:]).start(1)
+            self.own.setdefault(closure[1], set()).add(declared)
 
     def collect_mounts(self):
-        for match in MOUNT.finditer(self.code):
-            args = arguments(self.plain, match.end() - 1)
-            path, name = self.mounted_path(match.start(), args)
+        """Resolve every `router.Mount("/prefix", name)`. A router mounted before the
+        router that mounts it needs an earlier pass to be known."""
+        calls = list(MOUNT.finditer(self.code))
+        for _ in range(max(len(calls) - 1, 0)):
+            self.resolve_mounts(calls, report=False)
+        self.resolve_mounts(calls, report=True)
+
+    def resolve_mounts(self, calls, report):
+        seen = {}
+        for match in calls:
+            path, name = self.mounted_path(match.start(), arguments(self.plain, match.end() - 1))
             if path is None:
-                self.issues.append((self.line(match.start()), "mount has an unrecognized shape or an unresolvable prefix"))
-            elif self.mounts.setdefault(name, path) != path:
-                self.issues.append((self.line(match.start()), f"router name {name} is mounted at two paths"))
-            else:
-                self.routers.add(name)
+                if report:
+                    self.issues.append((self.line(match.start()), "mount has an unrecognized shape or an unresolvable prefix"))
+                continue
+            self.routers.add(name)
+            seen.setdefault(name, (self.line(match.start()), set()))[1].add(path)
+            self.mounts[name] = path
+        if report:
+            self.issues += [(first, f"router name {name} is mounted at two paths")
+                            for name, (first, paths) in seen.items() if len(paths) > 1]
 
     def mounted_path(self, offset, args):
         """(mounted path, router name) of a Mount call, or (None, name)."""
         if len(args) != 2 or not re.fullmatch(r"\w+", args[1]):
             return None, None
-        outer, reason = self.prefix(receiver(self.code, offset)[0], offset)
-        inner = self.resolve(args[0], offset)
-        if outer is None or inner is None or not inner.startswith("/"):
-            return None, args[1]
-        return join(outer, inner), args[1]
+        base, _ = receiver(self.code, offset)
+        path, _ = self.mounted_on(base, offset, args[0], (), "mount prefix cannot be resolved")
+        return path, args[1]
 
     def prefix(self, name, offset, seen=()):
         """(mounted path, reason) of the router `name` at `offset`."""
         groups = [g for g in self.groups if g[0] == name and g[4] < offset < g[5]]
-        if not groups:
-            return self.mounts.get(name, ""), None
         if len(groups) > 1 or name in seen:
-            return None, f"router name {name} is bound by two route groups"
-        _, expression, base, at, _, _ = groups[0]
-        outer, reason = self.prefix(base, at, seen + (name,))
+            return None, f"router name {name} is bound twice"
+        if groups:
+            _, expression, base, at, _, _ = groups[0]
+            return self.mounted_on(base, at, expression, seen + (name,), "route group prefix cannot be resolved")
+        derived = self.derived.get(name)
+        if derived and derived[2] < offset:
+            return self.mounted_on(derived[0], derived[2], derived[1], seen + (name,), "router prefix cannot be resolved")
+        return self.mounts.get(name, ""), None
+
+    def mounted_on(self, base, at, expression, seen, reason):
+        """(path, reason) of a router prefix: the prefix of `base` at `at`, then the
+        pattern `expression` when the router has one."""
+        outer, why = self.prefix(base, at, seen)
+        if outer is None:
+            return None, reason
+        if expression is None:
+            return outer, None
         inner = self.resolve(expression, at)
-        if outer is None or inner is None or not inner.startswith("/"):
-            return None, "route group prefix cannot be resolved"
+        if inner is None or not inner.startswith("/"):
+            return None, reason
         return join(outer, inner), None
 
     def unrouted(self, base, expression):
-        """A call on something not declared as a router is request or store access,
-        unless its first argument is shaped like a route pattern."""
-        if expression.startswith('"/') or NAMED_PATH.fullmatch(expression):
+        """A registration-arity call on something the file does not declare as a router
+        is request or store access only when its first argument cannot carry a route
+        pattern: no literal in it and not a bare name."""
+        if re.search(r'["`]', expression) or NAMED_PATH.fullmatch(expression):
             return f"receiver {base} is not declared as a router"
         return NOT_A_ROUTE
 
@@ -332,10 +445,8 @@ class HandlerFile:
         """(HTTP method, reason) of a registration verb."""
         if verb in ("Method", "MethodFunc"):
             method = METHOD_CONSTS.get(method)
-        elif verb == "Handle":
-            # chi's Handle is methodless; the inventory counts the /metrics
-            # handler as GET because a GET/HEAD guard precedes it.
-            method = "GET" if "MethodGuard(http.MethodGet" in chain else None
+        elif verb in METHODLESS:
+            method = "GET" if METRICS_GUARD.search(chain) else None
         else:
             method = method.upper()
         if method is None or verb in UNINVENTORIED:
@@ -359,6 +470,8 @@ class HandlerFile:
             return NOT_A_ROUTE
         if base not in self.routers:
             return self.unrouted(base, shape[1])
+        if self.shadowed(base, match.start()):
+            return f"receiver {base} is shadowed here"
         method, reason = self.method(match[1], shape[0], chain)
         path, problem = self.path(shape[1], match.start())
         reason = reason or problem
@@ -414,11 +527,13 @@ def indent_of(line):
 
 
 def mapping_key(line):
-    """(indent, key, value) of a `key: value` line."""
+    """(indent, key, value) of a `key: value` line; a value that is only a comment
+    counts as empty."""
     match = re.match(r"^(\s*)([^\s#][^:]*?):(.*)$", line)
     if not match:
         raise ValueError(f"unreadable line in admin.openapi.yaml paths: {line.strip()!r}")
-    return len(match[1]), match[2].strip(), match[3].strip().strip("#").strip()
+    value = match[3].strip()
+    return len(match[1]), match[2].strip(), "" if not value or value.startswith("#") else value
 
 
 def path_block(text):
@@ -435,7 +550,8 @@ def path_block(text):
 
 
 def path_items(text):
-    """[(path, [lines under it])]: every path key of the `paths:` mapping sits at one indent."""
+    """[(path, [lines under it])]: every path key of the `paths:` mapping sits at one
+    indent and opens a block-style path item."""
     lines = path_block(text)
     if not lines:
         raise ValueError("`paths:` has no path items in admin.openapi.yaml")
@@ -446,17 +562,22 @@ def path_items(text):
                 raise ValueError("admin.openapi.yaml `paths:` starts with an indented line")
             items[-1][1].append(line)
             continue
-        name = mapping_key(line)[1]
+        _, name, value = mapping_key(line)
         if not name.startswith("/"):
             raise ValueError(f"unexpected path key in admin.openapi.yaml: {line.strip()!r}")
+        if value:
+            raise ValueError(f"path item in flow style is not supported in admin.openapi.yaml: {name}")
         items.append((name, []))
     return items
 
 
 def refuse_nested(line, path):
     """Refuse an operation or path key indented under another one: it would be lost."""
-    key = re.match(r"\s*(\S+?)\s*:(\s|$)", line)
-    if key and (key[1] in HTTP_METHODS or key[1].startswith("/")):
+    key = re.match(r"^\s*(\S+?)\s*:\s*(.*)$", line)
+    if not key:
+        return
+    value = key[2].strip()
+    if key[1].startswith("/") or key[1] in HTTP_METHODS and (not value or value[0] in "{#"):
         raise ValueError(f"nested key under {path} in admin.openapi.yaml: {line.strip()!r}")
 
 
@@ -484,8 +605,8 @@ def item_operations(path, lines):
         if not operation_key(name, value, path, line):
             continue
         following = lines[position + 1] if position + 1 < len(lines) else ""
-        if not value and indent_of(following) <= key_indent:
-            raise ValueError(f"operation {name.upper()} {path} has no content in admin.openapi.yaml")
+        if not value and (indent_of(following) <= key_indent or not KEY_LINE.match(following)):
+            raise ValueError(f"operation {name.upper()} {path} does not open a mapping in admin.openapi.yaml")
         operations.append((name.upper(), path))
     return operations
 
@@ -506,9 +627,14 @@ def array(holder, key):
 def inventory_records(root):
     """Every record of the inventory, in document order."""
     document = json.loads((root / INVENTORY).read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or not isinstance(document.get("rebinds", []), list):
-        raise ValueError("the inventory must be a JSON object whose `rebinds` is an array")
-    groups = [array(document, "capabilities")] + [array(rebind, "added") for rebind in document.get("rebinds", [])]
+    rebinds = document.get("rebinds", []) if isinstance(document, dict) else None
+    if not isinstance(rebinds, list) or not all(isinstance(rebind, dict) for rebind in rebinds):
+        raise ValueError("the inventory must be a JSON object whose `rebinds` is an array of objects")
+    return typed_records([array(document, "capabilities")] + [array(rebind, "added") for rebind in rebinds])
+
+
+def typed_records(groups):
+    """The records of the inventory groups; each needs a string method, path and state."""
     records = []
     for group in groups:
         for record in group:
