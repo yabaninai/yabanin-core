@@ -107,14 +107,13 @@ operation may differ between the two bases.
 ### Corrections to three `ffc01005` records
 
 Three `capabilities` records say `none (API-only)` where the dashboard calls
-the operation. The calls exist at `ffc01005` as well. In the JSON, each entry
-in `rebinds[0].corrected` holds the corrected `record`; read it in place of
-the `capabilities` record with the same `capability_id`. The `grant_scope`
-string is inherited from the audited record, not re-established: for the two
-GET records `session+CSRF` names the middleware group, and GET requests are
-exempt from CSRF validation (`pkg/adminauth/auth.go:561`). Line numbers are
-for `10845803`. No replacement UI evidence is supplied for the other 286
-`capabilities` records with the label `none (API-only)`.
+the operation. The calls exist at `ffc01005` as well. The `grant_scope` string
+of each corrected record is inherited from the audited record, not
+re-established: for the two GET records `session+CSRF` names the middleware
+group, and GET requests are exempt from CSRF validation
+(`pkg/adminauth/auth.go:561`). Line numbers are for `10845803`. No replacement
+UI evidence is supplied for the other 286 `capabilities` records with the
+label `none (API-only)`.
 
 | capability | method | path | dashboard |
 |---|---|---|---|
@@ -129,10 +128,7 @@ for `10845803`. No replacement UI evidence is supplied for the other 286
   request, only on that tab of a nonempty organization once permission loading
   has finished, for root or a null `perms.me` (`OrgSettingsPage.tsx:94-95`,
   `:123`, `:869`); `onboarding` requests the list for the organization in its
-  URL without a permission check (`OnboardingPage.tsx:105`). The server gate
-  passes root; to any other caller it answers 404 when no role resolves for
-  the organization and 403 when that role lacks `keys.manage`
-  (`org_credentials.go:236-253`).
+  URL without a permission check (`OnboardingPage.tsx:105`).
 
 ## Drift register
 

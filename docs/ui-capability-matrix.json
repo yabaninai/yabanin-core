@@ -4918,12 +4918,12 @@
       "handler": "h.UpdateOrgSpendAlertSettings()",
       "handler_ref": "services/admin/handlers/router_billing.go:59",
       "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-      "ui_surface": "budgets [budgets.ts:60]; exports [budgets.ts:60]",
+      "ui_surface": "budgets [budgets.ts:59]; exports [budgets.ts:59]",
       "state": "verified",
       "evidence": {
        "registration": "services/admin/handlers/router_billing.go:59 (mountBillingRoot)",
        "openapi": "updateOrgSpendAlertSettings",
-       "ui": "budgets.ts:60; called by BudgetsPage.tsx:482, 498, 511 and 514 and by ExportsPage.tsx:100, 118, 131 and 134 (threshold, webhook, disable and undo), initiated from controls in the root-only alerts section of each page"
+       "ui": "budgets.ts:59; called by BudgetsPage.tsx:482, 498, 511 and 514 and by ExportsPage.tsx:100, 118, 131 and 134 (threshold, webhook, disable and undo), initiated from controls in the root-only alerts section of each page"
       },
       "next_leaf": null
      }
@@ -4941,12 +4941,12 @@
       "handler": "h.orgCreds.handleList",
       "handler_ref": "services/admin/handlers/org_credentials.go:268",
       "grant_scope": "session+CSRF+org:keys.manage (BYOK variant)",
-      "ui_surface": "org-settings [providerCredentials.ts:83]; onboarding [providerCredentials.ts:83]",
+      "ui_surface": "org-settings [providerCredentials.ts:82]; onboarding [providerCredentials.ts:82]",
       "state": "verified",
       "evidence": {
        "registration": "services/admin/handlers/org_credentials.go:268 (mountOrgCredentials)",
        "openapi": "listOrgCredentials",
-       "ui": "providerCredentials.ts:83; called by pages/orgsettings/ProviderKeysSection.tsx:40 (the provider-keys tab, OrgSettingsPage.tsx:869) and by OnboardingPage.tsx:105"
+       "ui": "providerCredentials.ts:82; called by pages/orgsettings/ProviderKeysSection.tsx:40 (the provider-keys tab, OrgSettingsPage.tsx:869) and by OnboardingPage.tsx:105"
       },
       "next_leaf": null
      }
