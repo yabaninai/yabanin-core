@@ -4729,5 +4729,157 @@
    },
    "next_leaf": "same as cap-u03"
   }
+ ],
+ "rebinds": [
+  {
+   "task": "CUI-00-01",
+   "date": "2026-12-13",
+   "task_base": "10845803286fa5541a8314e3753dfbeb28ea85c7",
+   "calibration_base": "ffc01005dfde91953161ea02b96feae8756c0e1c",
+   "route_registrations_raw": 311,
+   "route_registrations_unique_method_path": 309,
+   "route_registrations_with_non_literal_path": 3,
+   "openapi_operations": 281,
+   "openapi_paths": 189,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "ui_hash_routes_in_dashboard": 36,
+   "dashboard_route_ids_added_or_removed": 0,
+   "capability_records": 315,
+   "states": {
+    "verified": 256,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r01-get-api-admin-meters",
+     "method": "GET",
+     "path": "/api/admin/meters",
+     "handler": "h.DimensionalMetersList()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:9",
+     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:9 (mountDimensions)",
+      "openapi": "listDimensionalMeters"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r02-post-api-admin-meters",
+     "method": "POST",
+     "path": "/api/admin/meters",
+     "handler": "h.DimensionalMetersRegister()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:10",
+     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:10 (mountDimensions)",
+      "openapi": "registerDimensionalMeter"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r03-post-api-admin-dimensions-observations",
+     "method": "POST",
+     "path": "/api/admin/dimensions/observations",
+     "handler": "h.DimensionalObservationsIngest()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:11",
+     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:11 (mountDimensions)",
+      "openapi": "ingestDimensionalObservations"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r04-post-api-admin-dimensions-import-csv",
+     "method": "POST",
+     "path": "/api/admin/dimensions/import/csv",
+     "handler": "h.DimensionalCSVImport()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:12",
+     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:12 (mountDimensions)",
+      "openapi": "importDimensionalObservationsCSV"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r05-get-api-admin-dimensions-components",
+     "method": "GET",
+     "path": "/api/admin/dimensions/components",
+     "handler": "h.DimensionalComponentsQuery()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:13",
+     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
+     "ui_surface": "dimensional-components [dimensions.ts:68]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:13 (mountDimensions)",
+      "openapi": "queryDimensionalComponents",
+      "ui": "dimensions.ts:68"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r06-get-api-orgs-id-verified-chat-models",
+     "method": "GET",
+     "path": "/api/orgs/{id}/verified-chat-models",
+     "handler": "h.listVerifiedChat",
+     "handler_ref": "services/admin/handlers/verified_chat.go:42",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01); registered only when SetVerifiedChat is wired with VerifiedChatOnly",
+     "ui_surface": "orgsettings verified chat [verifiedChat.ts:27]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/verified_chat.go:42 (mountVerifiedChat, path from a const)",
+      "openapi": "listVerifiedChatModels",
+      "ui": "verifiedChat.ts:27"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r07-post-api-orgs-id-verified-chat-models",
+     "method": "POST",
+     "path": "/api/orgs/{id}/verified-chat-models",
+     "handler": "h.verifyChat",
+     "handler_ref": "services/admin/handlers/verified_chat.go:43",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01); registered only when SetVerifiedChat is wired with VerifiedChatOnly",
+     "ui_surface": "orgsettings verified chat [verifiedChat.ts:31]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/verified_chat.go:43 (mountVerifiedChat, path from a const)",
+      "openapi": "activateVerifiedChatModel",
+      "ui": "verifiedChat.ts:31"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r08-delete-api-orgs-id-verified-chat-models-name",
+     "method": "DELETE",
+     "path": "/api/orgs/{id}/verified-chat-models/{name}",
+     "handler": "h.disableVerifiedChat",
+     "handler_ref": "services/admin/handlers/verified_chat.go:44",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01); registered only when SetVerifiedChat is wired with VerifiedChatOnly",
+     "ui_surface": "orgsettings verified chat [verifiedChat.ts:35]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/verified_chat.go:44 (mountVerifiedChat, path from a const)",
+      "openapi": "disableVerifiedChatModel",
+      "ui": "verifiedChat.ts:35"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "not_rebound": "capabilities, the family totals and the grant\u00d7page\u00d7endpoint mapping stay at the calibration base"
+  }
  ]
 }

@@ -4,6 +4,8 @@ Static reconciliation of every route registration on the Yabanin admin service
 against the published OpenAPI snapshot and the dashboard client surface.
 The authoritative full record set is `docs/ui-capability-matrix.json`;
 this file is the human-readable summary and the drift register.
+The audit below describes task base `ffc01005`; the rebind section records
+every later change.
 
 ## Sources and method
 
@@ -44,6 +46,50 @@ operationIds and cover all 273 distinct snapshot operations exactly, except
 `GET /api/me`, which two mounts cover (R4). The remaining 10 `protocol_only`
 entries (metrics, OIDC×2, SAML×5, EE session, `/v1/feedback`) and 18 `partial` pairs are
 registered but undocumented.
+
+## Rebind to main `10845803` (December 13)
+
+The extraction in "Sources and method" was repeated at
+`10845803286fa5541a8314e3753dfbeb28ea85c7`. Run at `ffc01005` it reproduces
+this audit exactly: 303 sites, 301 pairs, the per-method counts and the same
+28 undocumented pairs.
+
+| metric | `ffc01005` | `10845803` |
+|---|---|---|
+| route registration sites | 303 | 311 |
+| unique method+path pairs | 301 | 309 |
+| OpenAPI operations (paths) | 273 (183) | 281 (189) |
+| registered but absent from `admin.openapi.yaml` | 28 | 28 (the same set) |
+| snapshot operations without a registration | 0 | 0 |
+| dashboard route `id` literals in `App.tsx` | 41 | 41 (the same set) |
+
+Eight operations were added and none removed. Each is registered and
+documented, so its source-level state is `verified`; the JSON `rebinds` entry
+holds one record per operation (`cap-r01` to `cap-r08`).
+
+| method | path | registration | permission on `org_id` | `operationId` | dashboard |
+|---|---|---|---|---|---|
+| GET | `/api/admin/meters` | `router_dimensions.go:9` | `analytics.read` | `listDimensionalMeters` | none |
+| POST | `/api/admin/meters` | `router_dimensions.go:10` | `budgets.manage` | `registerDimensionalMeter` | none |
+| POST | `/api/admin/dimensions/observations` | `router_dimensions.go:11` | `budgets.manage` | `ingestDimensionalObservations` | none |
+| POST | `/api/admin/dimensions/import/csv` | `router_dimensions.go:12` | `budgets.manage` | `importDimensionalObservationsCSV` | none |
+| GET | `/api/admin/dimensions/components` | `router_dimensions.go:13` | `analytics.read` | `queryDimensionalComponents` | `DimensionalComponents.tsx` (`dimensions.ts:68`) |
+| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root only (S01) | `listVerifiedChatModels` | `VerifiedChatSection.tsx` (`verifiedChat.ts:27`) |
+| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root only (S01) | `activateVerifiedChatModel` | `verifiedChat.ts:31` |
+| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root only (S01) | `disableVerifiedChatModel` | `verifiedChat.ts:35` |
+
+- The dimension routes sit on the session+CSRF group with the organization
+  gate inside each handler: root, or a role holding the listed permission.
+- The verified-chat routes are mounted through `mountModels` (root-only, S01)
+  and exist only when `SetVerifiedChat` is wired with `VerifiedChatOnly`. Their
+  paths come from a `const`, which the literal extraction does not see; they
+  are the only three such registrations in `services/admin/handlers`.
+- `admin.openapi.yaml` is no longer a byte-frozen 273-operation snapshot. The
+  R1 and R2 lists are unchanged; "frozen" describes `ffc01005` only.
+- Not rebound: the per-record `capabilities` array, the family totals and the
+  grant×page×endpoint mapping (CUI-00-02). With the eight added records the
+  inventory holds 315 records: `verified` 256, `partial` 19, `protocol_only`
+  36, `unavailable` 4.
 
 ## Drift register
 
