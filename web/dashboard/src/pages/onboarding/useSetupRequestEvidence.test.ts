@@ -43,8 +43,27 @@ g.__requestsFetches = []
 g.__failNext = 0
 g.__holdNext = false
 g.__release = null
+g.__unread = 0
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+// A released reply counts as unread until the page first uses it.
+class Released extends Response {
+  private used = false
+  private use(): void {
+    if (this.used) return
+    this.used = true
+    g.__unread = (g.__unread as number) - 1
+  }
+  get ok(): boolean { this.use(); return super.ok }
+  get status(): number { this.use(); return super.status }
+  json(): Promise<unknown> { this.use(); return super.json() }
+  text(): Promise<string> { this.use(); return super.text() }
+}
+const track = (res: Response): Response => {
+  g.__unread = (g.__unread as number) + 1
+  return new Released(res.body, { status: res.status, statusText: res.statusText, headers: res.headers })
+}
 const row = (org: string) => ({ request_id: 'r1', org_id: org, model_used: 'm', status_code: 200, cost_usd: 0, tokens_in: 0, tokens_out: 0, duration_ms: 1, created_at: '2026-01-01T00:00:00Z' })
 
 window.fetch = (async (input: RequestInfo | URL) => {
@@ -61,7 +80,7 @@ window.fetch = (async (input: RequestInfo | URL) => {
     if (g.__holdNext === true) {
       g.__holdNext = false
       return new Promise<Response>(resolve => {
-        g.__release = () => resolve(json(200, { data: [row(org)], pagination: { page: 1, page_size: 1, total: 1, total_pages: 1 } }))
+        g.__release = () => resolve(track(json(200, { data: [row(org)], pagination: { page: 1, page_size: 1, total: 1, total_pages: 1 } })))
       })
     }
     const rows = org === 'orgA' && requestId === 'r1' ? [row(org)] : []
@@ -166,6 +185,14 @@ const typeAndVerify = async (page: Page, id: string) => {
   await page.getByTestId('welcome-setup-request-input').fill(id)
   await page.getByTestId('welcome-setup-request-verify').click()
 }
+// Released replies have in-memory bodies: once the page has used each one, a
+// render turn lets its continuation and React show any stale effect.
+const afterRelease = async (page: Page) => {
+  await page.waitForFunction(() => (globalThis as unknown as { __unread: number }).__unread === 0)
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)))
+  }))
+}
 
 test('(1) a failed lookup is unavailable — never not-found — and the same id retries healthy through the existing control', async () => {
   const page = await openPage('#onboarding?org=orgA&lang=en')
@@ -245,7 +272,7 @@ test('(3) a stale response never commits an identity for a view that moved on', 
     // only NOW the stale orgA response resolves with a matching row — it
     // must not resurrect the identity for the orgB view
     await page.evaluate(() => { (globalThis as unknown as { __release: () => void }).__release() })
-    await new Promise(resolve => setTimeout(resolve, 400))
+    await afterRelease(page)
     ev = await page.evaluate(() => (JSON.parse(document.querySelector('#ev')!.textContent!) as EvState))
     assert.equal(ev.state, 'invalid', 'the stale response must not flip the state')
     assert.equal(ev.evidence, null, 'the stale response must not commit its identity')

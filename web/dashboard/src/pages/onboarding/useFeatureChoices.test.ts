@@ -50,8 +50,27 @@ g.__lose = false
 g.__csrfLoads = 0
 g.__failCsrfAt = 0
 g.__release = null
+g.__unread = 0
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+// A released reply counts as unread until the page first uses it.
+class Released extends Response {
+  private used = false
+  private use(): void {
+    if (this.used) return
+    this.used = true
+    g.__unread = (g.__unread as number) - 1
+  }
+  get ok(): boolean { this.use(); return super.ok }
+  get status(): number { this.use(); return super.status }
+  json(): Promise<unknown> { this.use(); return super.json() }
+  text(): Promise<string> { this.use(); return super.text() }
+}
+const track = (res: Response): Response => {
+  g.__unread = (g.__unread as number) + 1
+  return new Released(res.body, { status: res.status, statusText: res.statusText, headers: res.headers })
+}
 
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(typeof input === 'string' ? input : (input as Request).url)
@@ -61,7 +80,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (g.__failCsrfAt === g.__csrfLoads) throw new TypeError('Failed to fetch')
     if (g.__holdCsrf === true) {
       g.__holdCsrf = false
-      return new Promise<Response>(resolve => { g.__release = () => resolve(json(200, { csrf_token: 'tok' })) })
+      return new Promise<Response>(resolve => { g.__release = () => resolve(track(json(200, { csrf_token: 'tok' }))) })
     }
     return json(200, { csrf_token: 'tok' })
   }
@@ -79,7 +98,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if ((g.__failRead as Record<string, boolean>)[key]) return json(503, { error: 'unavailable' })
     if (g.__holdRead === true) {
       g.__holdRead = false
-      return new Promise<Response>(resolve => { g.__release = () => resolve(answer()) })
+      return new Promise<Response>(resolve => { g.__release = () => resolve(track(answer())) })
     }
     return answer()
   }
@@ -106,7 +125,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Promise<Response>((resolve, reject) => {
       g.__release = () => {
         if (g.__lose === true && !deny) { commit(); reject(new TypeError('Failed to fetch')); return }
-        resolve(write())
+        resolve(track(write()))
       }
     })
   }
@@ -197,12 +216,29 @@ async function assertBox(page: Page, kind: string, checked: boolean, enabled: bo
   assert.equal(await box(page, kind).isEnabled(), enabled, `${kind} box enabled`)
 }
 
-// Every stubbed call resolves in-page; a few frames let an awaited chain run.
-const quiet = (page: Page) => page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 300)))
 const held = (page: Page) => page.waitForFunction(() => (globalThis as unknown as { __release: unknown }).__release !== null)
+// One release per parked reply: a second call must fail, not answer the old one again.
 const release = (page: Page) => page.evaluate(() => {
-  ;((globalThis as unknown as { __release: () => void }).__release)()
+  const g = globalThis as unknown as { __release: (() => void) | null }
+  const parked = g.__release
+  g.__release = null
+  if (!parked) throw new Error('release: no reply is parked')
+  parked()
 })
+// Released replies have in-memory bodies: once the page has used each one, a
+// render turn lets its continuation and React show any stale effect.
+const afterRelease = async (page: Page) => {
+  await page.waitForFunction(() => (globalThis as unknown as { __unread: number }).__unread === 0)
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)))
+  }))
+}
+// `applying` turned true on the click, so false again means the read-back that ends the apply has settled.
+const applyEnded = (page: Page) =>
+  page.waitForFunction(() => {
+    const el = document.querySelector('#ev')
+    return !!el && el.textContent !== '' && (JSON.parse(el.textContent!) as Ev).applying === false
+  })
 const armHold = (page: Page, setup: string) => page.evaluate(setup)
 const serverState = (page: Page, org: keyof Omit<Server, never>) =>
   page.evaluate((id) => (globalThis as unknown as { __server: Server }).__server[id as keyof Server], org)
@@ -333,7 +369,7 @@ test('(6) a stale reply from the previous org never lands in the new org view', 
     await page.evaluate(() => {
       ;((globalThis as unknown as { __release: () => void }).__release)()
     })
-    await new Promise(resolve => setTimeout(resolve, 400))
+    await afterRelease(page)
     await assertBox(page, 'retention', false, true)
     assert.equal(await box(page, 'cache').isChecked(), true, 'orgA\'s held reply must not re-seed orgB')
     assert.match((await savedWord(page, 'cache')) ?? '', /exact/)
@@ -418,7 +454,7 @@ test('(9) the right lost while the first PATCH is in flight stops every unsent w
     await page.evaluate(() => { location.hash = '#onboarding?org=orgA&role=none&lang=en' })
     await page.getByText('These choices need the root role (response cache) or the org.update permission (original content). Nothing changes for this organization until someone with that access applies them.').waitFor()
     await release(page)
-    await quiet(page)
+    await afterRelease(page)
     assert.deepEqual(await mutations(page), [{ org: 'orgA', path: 'original-retention', method: 'PATCH', body: { enabled: true } }], 'the already-sent write completes; the cache PATCH is never sent')
     assert.deepEqual((await settingsReads(page)).map(r => `${r.org}:${r.path}`), ['orgA:original-retention', 'orgA:cache-settings'], 'the old role launches no read after the right is gone')
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'no stale confirmation')
@@ -448,7 +484,7 @@ test('(10) an org switch during the first PATCH sends nothing more to the old or
     await page.evaluate(() => { location.hash = '#onboarding?org=orgB&role=root&lang=en' })
     await settled(page)
     await release(page)
-    await quiet(page)
+    await afterRelease(page)
     const calls = await page.evaluate(() => (globalThis as unknown as { __calls: Call[] }).__calls)
     assert.deepEqual(calls.map(c => `${c.org}:${c.method}:${c.path}`), [
       'orgA:GET:original-retention', 'orgA:GET:cache-settings',
@@ -529,7 +565,7 @@ test('(14) rights lost during the final read-back: the scope that replaced the a
     await page.getByText(NO_ACCESS).waitFor()
     assert.equal((await settled(page)).status, 'settled', 'the role without rights settles on its own')
     await release(page)
-    await quiet(page)
+    await afterRelease(page)
     const after = await page.evaluate(() => (JSON.parse(document.querySelector('#ev')!.textContent!) as Ev))
     assert.equal(after.status, 'settled', 'the retired read-back does not put the current scope back into loading')
     assert.ok(await page.getByText(NO_ACCESS).isVisible(), 'the current scope keeps its own view')
@@ -549,7 +585,7 @@ test('(15) a write still waiting for its CSRF token when its scope retires never
     await page.evaluate(() => { location.hash = '#onboarding?org=orgB&role=none&lang=en' })
     await page.getByText(NO_ACCESS).waitFor()
     await release(page)
-    await quiet(page)
+    await afterRelease(page)
     assert.deepEqual(await mutations(page), [], 'no PATCH leaves the retired scope once the token arrives')
     assert.deepEqual(await serverState(page, 'orgB'), ORG_B_SAVED, 'the organization is unchanged')
     // Control: the same apply under a live scope does send its write.
@@ -600,7 +636,7 @@ test('(17) a write that never left the browser gets no credit from a matching re
     await held(page)
     await setServer(page, 'orgD', 'retention', SAVED_ELSEWHERE)
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
     assert.deepEqual((await mutations(page)).map(m => `${m.path}:${m.body && 'enabled' in m.body ? m.body.enabled : 'pair'}`),
       ['cache-settings:pair'], 'the retention PATCH never reached the stub')
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'a value saved elsewhere is not this apply\'s save')
@@ -621,7 +657,7 @@ test('(18) an item switched off elsewhere after its write is a pending write aga
     await held(page)
     await setServer(page, 'orgD', 'retention', { enabled: false, effective_enabled: false, inherited: false })
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'the cache success does not stand for the retention write')
     assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
     assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /unsaved/)
@@ -640,7 +676,7 @@ test('(19) a rejected write stays failed while the server shows its target', asy
     await held(page)
     await setServer(page, 'orgD', 'cache', CACHE_ON)
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'the retention success does not stand for the rejected cache write')
     assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
     assert.match((await page.getByTestId('welcome-feature-failed-cache').textContent()) ?? '', /500/)
@@ -664,7 +700,7 @@ test('(20) an inherited value read back after a write leaves that write unsaved'
     await held(page)
     await setServer(page, 'orgA', 'retention', { enabled: null, effective_enabled: false, inherited: true })
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
     assert.equal(await page.getByTestId('welcome-feature-failed-retention').count(), 1, 'inheriting is not the explicit Off this page wrote')
     assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /unsaved/)
     assert.match((await savedWord(page, 'retention')) ?? '', /platform default/)
@@ -689,13 +725,6 @@ test('(21) a failed read after a dispatched write is an unconfirmed result, what
 })
 
 const NOTHING_CHANGED = 'The saved choices could not be read. Nothing has been changed.'
-// The apply ended: its click already rendered `applying` true, so false means
-// the last read-back settled (no fixed sleep).
-const applyEnded = (page: Page) =>
-  page.waitForFunction(() => {
-    const el = document.querySelector('#ev')
-    return !!el && el.textContent !== '' && (JSON.parse(el.textContent!) as Ev).applying === false
-  })
 // The saved line shows an explicit off once a recovery read settled.
 const savedLine = (page: Page, kind: string) =>
   page.waitForFunction((k) => document.querySelector(`[data-testid="welcome-feature-saved-${k}"]`)?.textContent === 'off', kind)
@@ -711,7 +740,7 @@ test('(22) a rejected CSRF attempt whose replay never loaded a token gets no cre
     await held(page)
     await setServer(page, 'orgD', 'retention', SAVED_ELSEWHERE)
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
     assert.deepEqual((await mutations(page)).map(m => m.path), ['original-retention', 'cache-settings'], 'the replayed retention PATCH never reached the stub')
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'a known CSRF rejection is not saved by a value set elsewhere')
     assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /not-sent/)
@@ -767,7 +796,7 @@ test('(25) a write in flight already counts as sent for the unread notice', asyn
     assert.equal(await page.getByText(NOTHING_CHANGED).count(), 0, 'no denied write while the PATCH is outstanding')
     await page.getByText(CONFIRM_FAILED).waitFor()
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
   } finally { await page.close() }
 })
 
