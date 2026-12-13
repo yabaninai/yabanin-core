@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listAPIKeys } from '../api/keys'
 import { getOrgOnboarding, markOrgOnboarding, type OrgOnboarding } from '../api/onboarding'
@@ -10,10 +10,12 @@ import { StateNotice } from '../components/astra/StateNotice'
 import { useHashParam } from '../hooks/useHashParam'
 import { usePermissions } from '../hooks/usePermissions'
 import {
-  allStepsDone, dashboardHomeLink, firstRequestState, gatewayKeyState, providerKeyState,
-  type OnboardingClient, type OnboardingSignals,
+  NO_SIGNALS, allStepsDone, dashboardHomeLink, firstRequestState, forOrg, gatewayKeyState, providerKeyState,
+  type OnboardingClient, type OnboardingSignals, type OrgBox,
 } from '../lib/onboarding'
+import { featureAccess } from '../lib/onboardingFeatures'
 import { AllSetPanel } from './onboarding/AllSetPanel'
+import { FeatureChoicesStep } from './onboarding/FeatureChoicesStep'
 import { OnboardingSteps } from './onboarding/OnboardingSteps'
 import { SetupRequestEvidence } from './onboarding/SetupRequestEvidence'
 import { WizardDefaultsStep, WizardProfilesStep, WizardReviewStep } from './onboarding/WizardSteps'
@@ -24,7 +26,8 @@ import { useSetupRequestEvidence } from './onboarding/useSetupRequestEvidence'
 // deep link to the provider-keys tab of organization settings), (2) create a
 // gateway key (deep link to the API-keys screen), (3) point the client at
 // the gateway (copy blocks verbatim from docs/clients/{opencode,claude-code,
-// codex}.md). Steps 4–6 extend it with the profiles/defaults/review wizard.
+// codex}.md). Step 4 adds the first-run feature choices (original-content
+// retention + response cache) and steps 5–7 the profiles/defaults/review wizard.
 //
 // Contract facts this screen is built on:
 //  - step completion is DERIVED LIVE (provider-credentials list, api-keys
@@ -57,11 +60,19 @@ export function OnboardingPage() {
   const perms = usePermissions(org || undefined)
   const isRoot = perms.isRoot
 
-  const [flag, setFlag] = useState<OrgOnboarding | null>(null)
-  const [flagState, setFlagState] = useState<FlagState>('loading')
-  const [signals, setSignals] = useState<OnboardingSignals>({ providerKey: null, gatewayKey: null, firstRequest: null })
+  // The flag and the step signals are boxed by org: a switch shows unknown
+  // values until the new org's own answers land, never the previous org's.
+  const [flagFor, setFlagFor] = useState<OrgBox<OrgOnboarding | null>>({ org: '', value: null })
+  const [flagStateFor, setFlagStateFor] = useState<OrgBox<FlagState>>({ org: '', value: 'loading' })
+  const [signalsFor, setSignalsFor] = useState<OrgBox<OnboardingSignals>>({ org: '', value: NO_SIGNALS })
+  const flag = forOrg(flagFor, org, null)
+  const flagState = forOrg(flagStateFor, org, 'loading')
+  const signals = forOrg(signalsFor, org, NO_SIGNALS)
   const [client, setClient] = useState<OnboardingClient>('opencode')
-  const [skipping, setSkipping] = useState(false)
+  const [skippingOrg, setSkippingOrg] = useState('')
+  const skipping = skippingOrg === org
+  const shownOrg = useRef(org)
+  useLayoutEffect(() => { shownOrg.current = org }, [org])
   // The auto-complete mark fires at most once per org (a ref, not state:
   // re-renders from the detection settles must not re-post).
   const completedMarkedFor = useRef('')
@@ -75,29 +86,29 @@ export function OnboardingPage() {
   // arbitrates either way.
   const wizardRootBlocked = !perms.loading && perms.me !== null && !isRoot
   const wizard = useOnboardingWizard(org, isRoot)
+  // Step 4 access mirrors the two server route gates: org.update for
+  // original retention, root for cache settings (the server arbitrates).
+  const features = featureAccess(perms)
 
   // ----- org flag (completed / skipped) -----
   useEffect(() => {
     if (!org) return
     let cancelled = false
-    setFlag(null)
-    setFlagState('loading')
+    setFlagFor({ org, value: null })
+    setFlagStateFor({ org, value: 'loading' })
     void (async () => {
       const state = await getOrgOnboarding(org)
       if (cancelled) return
-      if (state === null) {
-        setFlagState('unavailable') // old backend / capability off / failed read
-      } else {
-        setFlag(state)
-        setFlagState('ready')
-      }
+      setFlagFor({ org, value: state })
+      // null = old backend / capability off / failed read.
+      setFlagStateFor({ org, value: state === null ? 'unavailable' : 'ready' })
     })()
     return () => { cancelled = true }
   }, [org])
 
   // ----- step detection (live, per org; TP-06 scope epoch discipline) -----
   useEffect(() => {
-    setSignals({ providerKey: null, gatewayKey: null, firstRequest: null })
+    setSignalsFor({ org, value: NO_SIGNALS })
     completedMarkedFor.current = ''
     if (!org) return
     let cancelled = false
@@ -108,10 +119,13 @@ export function OnboardingPage() {
         requestStats({ orgId: org }),
       ])
       if (cancelled) return
-      setSignals({
-        providerKey: providerKeyState(creds),
-        gatewayKey: gatewayKeyState(keys),
-        firstRequest: firstRequestState(stats),
+      setSignalsFor({
+        org,
+        value: {
+          providerKey: providerKeyState(creds),
+          gatewayKey: gatewayKeyState(keys),
+          firstRequest: firstRequestState(stats),
+        },
       })
     })()
     return () => { cancelled = true }
@@ -125,18 +139,22 @@ export function OnboardingPage() {
     completedMarkedFor.current = org
     void (async () => {
       const ok = await markOrgOnboarding(org, { completed: true })
-      if (ok) setFlag(prev => (prev ? { ...prev, completed: true } : prev))
+      // A late mark may only complete the org it was asked for.
+      if (ok) setFlagFor(prev => (prev.org === org && flag ? { ...prev, value: { ...flag, completed: true } } : prev))
     })()
   }, [org, flag, flagState, signals])
 
   const skip = useCallback(() => {
     if (!org || skipping) return
-    setSkipping(true)
+    setSkippingOrg(org)
     void (async () => {
       await markOrgOnboarding(org, { skipped: true })
+      setSkippingOrg(current => (current === org ? '' : current))
       // Degrade honestly: whether or not the mark persisted, the operator
-      // asked to move on. An unpersisted skip resurfaces next login.
-      window.location.hash = dashboardHomeLink(isRoot)
+      // asked to move on. An unpersisted skip resurfaces next login. The
+      // mark belongs to the org it was asked for, so leaving is only right
+      // while that org is still the one shown.
+      if (shownOrg.current === org) window.location.hash = dashboardHomeLink(isRoot)
     })()
   }, [isRoot, org, skipping])
 
@@ -195,10 +213,18 @@ export function OnboardingPage() {
       )}
 
       {alreadyCompleted ? (
-        <AllSetPanel isRoot={isRoot} evidence={evidence} />
+        <>
+          <AllSetPanel isRoot={isRoot} evidence={evidence} />
+          {/* The optional step stays reachable: a completed org can revisit
+              its retention and cache choices instead of losing them. */}
+          <ol className="space-y-4" aria-label={t('welcome.title')}>
+            <FeatureChoicesStep key={org} org={org} access={features} revisit />
+          </ol>
+        </>
       ) : (
         <ol className="space-y-4" aria-label={t('welcome.title')}>
           <OnboardingSteps org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
+          <FeatureChoicesStep key={org} org={org} access={features} />
           <WizardProfilesStep
             wizardRootBlocked={wizardRootBlocked}
             profilesDone={wizard.profilesDone}

@@ -13,7 +13,7 @@ type Translate = ReturnType<typeof useTranslation>['t']
 // The honest per-item failure classification: which write failed and the
 // server's status class (never a silent skip; never success). A network
 // failure is classified as such.
-function errorStatusClass(err: unknown): string {
+export function errorStatusClass(err: unknown): string {
   return typeof err === 'object' && err !== null && 'status' in err
     ? String((err as { status?: unknown }).status)
     : 'network'

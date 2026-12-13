@@ -31,6 +31,44 @@ a per-browser preference. `GET /api/me/onboarding?org_id=<id>` reads it;
 `skipped`. These endpoints require an admin session and membership in the
 target organization (reader or above; root bypasses the role gate).
 
+### First-run feature choices
+
+The welcome flow also offers one optional settings step, **Keep original
+content and reuse responses**. It stays available after the flow is
+completed, so the choices can be revisited. Nothing is saved until **Apply
+choices** is clicked, and only boxes that differ from the saved values are
+written:
+
+- **Original-content retention**
+  (`PATCH /api/organizations/{id}/original-retention`, requires `org.update`).
+  An organization that inherits the platform default has no recorded choice,
+  and the step shows a checked draft for it. Inheriting is not itself a
+  first-run signal (an operator can restore it on purpose), so the draft
+  becomes an explicit choice only through Apply. A choice that was saved as
+  off stays off when the flow is reopened.
+- **Response cache** (`PATCH /api/organizations/{id}/cache-settings`,
+  root-only). The box always shows the saved flag: an existing opt-out is
+  never reversed by this step. The request replaces both the flag and the
+  mode, so the console re-reads the settings immediately before writing and
+  refuses the write as a conflict when either value changed since the page
+  was loaded. That check narrows the race but does not remove it: the API has
+  no version or precondition, so a mode changed between that read and the
+  write can still be overwritten. Avoid editing the same organization's cache
+  settings from two sessions at once.
+
+A failed save keeps the successful part and retries only the failed one.
+**Choices saved** is shown only after the server's state has been read back;
+when a value cannot be read, the step says so instead of reporting a match.
+Switching organization or losing the role stops every write and re-read that
+was not sent yet, and the step re-reads when access returns.
+
+Original content and tool arguments can include sensitive data. Turning
+retention on does not grant access: reading stored originals still requires
+the separate `requests.read_originals` permission, and limits still apply.
+These are organization settings only. Responses are reused and original
+content is kept only when the deployment itself enables the cache and
+full-content logging; the console does not show that deployment status.
+
 ## Bootstrap administrator and request visibility
 
 Platform-root access to administrative endpoints does not automatically create

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   ONBOARDING_CLIENTS, allStepsDone, budgetsLink, clientConfigBlock, dashboardHomeLink,
   firstRequestLink, firstRequestState, gatewayKeyState, gatewayKeysLink, isOnboardingClient, isRequestStats,
-  providerKeyState, providerKeysLink,
+  providerKeyState, providerKeysLink, forOrg,
   type OnboardingSignals,
 } from './onboarding.ts'
 
@@ -129,4 +129,13 @@ test('isRequestStats: only objects carrying both numeric fields count', () => {
   assert.equal(isRequestStats({ total_requests: '1', success_rate: 1 }), false, 'string totals are drift')
   assert.equal(isRequestStats(null), false)
   assert.equal(isRequestStats('stats'), false)
+})
+
+test('an org-boxed value is shown only for the org it was loaded for', () => {
+  const ready = { org: 'orgA', value: 'ready' }
+  assert.equal(forOrg(ready, 'orgA', 'loading'), 'ready')
+  // The frame between an org switch and the new org's answer shows unknown,
+  // never the previous org's answer.
+  assert.equal(forOrg(ready, 'orgB', 'loading'), 'loading')
+  assert.equal(forOrg(ready, '', 'loading'), 'loading')
 })

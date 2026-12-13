@@ -53,7 +53,7 @@ function RadioGroup<V extends string>({ name, legend, value, onChange, options }
   )
 }
 
-// Step 4 — profiles: sequential privacy / security / deployment radio
+// Step 5 — profiles: sequential privacy / security / deployment radio
 // presets. Privacy maps to the residency endpoints, security to the
 // tool-policy preset endpoint, deployment is checklist-only (infra is
 // not dashboard-mutable, ratified D1). No writes happen on this step.
@@ -68,7 +68,7 @@ export function WizardProfilesStep({ wizardRootBlocked, profilesDone, wizard, se
   const { t } = useTranslation()
   return (
     <li className="card space-y-3 p-4" data-testid="welcome-step-profiles">
-      <StepHeader testid="welcome-step-profiles-title" doneState={profilesDone} index={4} title={t('welcome.wizardStepProfiles')} />
+      <StepHeader testid="welcome-step-profiles-title" doneState={profilesDone} index={5} title={t('welcome.wizardStepProfiles')} />
       <p className="text-sm text-[color:var(--astra-text-muted)]">{t('welcome.wizardStepProfilesDesc')}</p>
       {wizardRootBlocked ? (
         <StateNotice state="partial" message={t('welcome.wizardRootOnly')} />
@@ -116,7 +116,7 @@ export function WizardProfilesStep({ wizardRootBlocked, profilesDone, wizard, se
   )
 }
 
-// Step 5 — policy defaults: the concrete preset/pack the chosen profile
+// Step 6 — policy defaults: the concrete preset/pack the chosen profile
 // implies, straight from the existing presets endpoints (server
 // descriptions, canonical pack ids).
 export function WizardDefaultsStep({ wizardRootBlocked, presets, wizard }: {
@@ -127,7 +127,7 @@ export function WizardDefaultsStep({ wizardRootBlocked, presets, wizard }: {
   const { t } = useTranslation()
   return (
     <li className="card space-y-3 p-4" data-testid="welcome-step-defaults">
-      <StepHeader testid="welcome-step-defaults-title" doneState={presets !== null} index={5} title={t('welcome.wizardStepDefaults')} />
+      <StepHeader testid="welcome-step-defaults-title" doneState={presets !== null} index={6} title={t('welcome.wizardStepDefaults')} />
       <p className="text-sm text-[color:var(--astra-text-muted)]">{t('welcome.wizardStepDefaultsDesc')}</p>
       {wizardRootBlocked ? (
         <StateNotice state="partial" message={t('welcome.wizardRootOnly')} />
@@ -283,7 +283,7 @@ function WizardReviewSummary({ wizard, signals }: { wizard: WizardSelection; sig
   )
 }
 
-// Step 6 — review before apply: the full configuration visible before
+// Step 7 — review before apply: the full configuration visible before
 // anything mutates; Apply runs the plan items in order with per-item
 // outcomes and retry (a partial failure leaves completed parts done and
 // never marks the org completed).
@@ -301,7 +301,7 @@ export function WizardReviewStep({ wizardRootBlocked, wizard, signals, wizardPla
   const { t } = useTranslation()
   return (
     <li className="card space-y-3 p-4" data-testid="welcome-step-review">
-      <StepHeader testid="welcome-step-review-title" doneState={reviewDone} index={6} title={t('welcome.wizardStepReview')} />
+      <StepHeader testid="welcome-step-review-title" doneState={reviewDone} index={7} title={t('welcome.wizardStepReview')} />
       <p className="text-sm text-[color:var(--astra-text-muted)]">{t('welcome.wizardStepReviewDesc')}</p>
       {wizardRootBlocked ? (
         <StateNotice state="partial" message={t('welcome.wizardRootOnly')} />

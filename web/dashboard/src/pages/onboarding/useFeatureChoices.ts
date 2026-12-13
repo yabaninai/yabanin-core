@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { getOrgCacheSettings, getOrgOriginalRetention, updateOrgCacheSettings, updateOrgOriginalRetention } from '../../api/orgSettings'
+import {
+  featureCacheWrite, featureChanges, featureClaim, featureDenied, featureFailedReads, featureItemKey, featureReconcileOutcomes,
+  featureSavedFromReads, featureSeedDraft, featureUnconfirmed,
+  type FeatureAccess, type FeatureApplyOutcome, type FeatureCacheWrite, type FeatureDraft, type FeatureItem, type FeatureKind,
+  type FeatureSaved, type FeatureTouched,
+} from '../../lib/onboardingFeatures'
+import { errorStatusClass } from './useOnboardingWizard'
+
+type WriteResult = { item: FeatureItem; outcome: FeatureApplyOutcome; conflict: boolean; stop: boolean }
+
+// The pair a cache PATCH must carry, read right before the write (checked
+// against the pair this page loaded by featureCacheWrite). Retention is a
+// single-field write and needs no pre-read. null = the scope retired.
+async function writePlan(
+  org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean,
+): Promise<FeatureCacheWrite | null> {
+  if (item.kind !== 'cache') return { state: 'send', mode: undefined }
+  if (!live()) return null
+  const plan = featureCacheWrite(saved.cache, await getOrgCacheSettings(org).catch(() => null))
+  return live() ? plan : null
+}
+
+async function patchFeatureItem(org: string, item: FeatureItem, mode: string | undefined): Promise<FeatureApplyOutcome> {
+  try {
+    if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next)
+    else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' })
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, detail: errorStatusClass(err) }
+  }
+}
+
+// One write through the existing api module only, after `live()` said the
+// scope that planned it is still current — checked again before every
+// dispatch. A cache pair changed elsewhere is reported, never overwritten.
+async function sendFeatureWrite(
+  org: string, item: FeatureItem, saved: FeatureSaved, live: () => boolean,
+): Promise<WriteResult | null> {
+  const plan = await writePlan(org, item, saved, live)
+  if (plan === null || !live()) return null
+  if (plan.state === 'conflict') return { item, outcome: { ok: false }, conflict: true, stop: true }
+  if (plan.state === 'unknown') return { item, outcome: { ok: false, detail: 'unknown' }, conflict: false, stop: true }
+  const outcome = await patchFeatureItem(org, item, plan.mode)
+  return { item, outcome, conflict: false, stop: featureDenied(outcome) }
+}
+
+interface ChoiceState {
+  ticket: object
+  saved: FeatureSaved
+  draft: FeatureDraft
+  touched: FeatureTouched
+  status: 'loading' | 'settled'
+  outcomes: Record<string, FeatureApplyOutcome>
+  /** Kinds whose PATCH was dispatched in this scope (ok, failed or lost). */
+  attempted: FeatureKind[]
+  applying: boolean
+  conflict: boolean
+}
+
+const emptyState = (ticket: object): ChoiceState => ({
+  ticket,
+  saved: { retention: null, cache: null },
+  draft: { retention: null, cache: null },
+  touched: { retention: false, cache: false },
+  status: 'loading',
+  outcomes: {},
+  attempted: [],
+  applying: false,
+  conflict: false,
+})
+
+// A write result joins the state of the scope that sent it. A conflict is
+// not a write attempt: it records no outcome and nothing was changed.
+function recordWrite(s: ChoiceState, result: WriteResult): ChoiceState {
+  const outcomes = result.conflict ? s.outcomes : { ...s.outcomes, [featureItemKey(result.item)]: result.outcome }
+  const attempted = result.conflict ? s.attempted : [...new Set([...s.attempted, result.item.kind])]
+  return { ...s, outcomes, conflict: s.conflict || result.conflict, attempted }
+}
+
+// State machine of the first-run feature step. Every state belongs to one
+// scope = (org, retention right, cache right), identified by a fresh ticket
+// each time the scope is entered: a render under another scope sees the
+// empty state, so the previous org/role never shows through, and returning
+// to the same org/role later is a new scope. Every async phase — each PATCH,
+// the read before a cache PATCH, the follow-up reads — re-checks its ticket
+// before it dispatches or commits. A write already sent for a retired scope
+// completes on that org; its result is dropped here and the saved state is
+// re-read on the next visit.
+export function useFeatureChoices(org: string, access: FeatureAccess): {
+  saved: FeatureSaved
+  draft: FeatureDraft
+  setChoice: (kind: FeatureKind, next: boolean) => void
+  status: 'loading' | 'settled'
+  failedReads: FeatureKind[]
+  changes: FeatureItem[]
+  outcomes: Record<string, FeatureApplyOutcome>
+  applying: boolean
+  conflict: boolean
+  unconfirmed: FeatureKind[]
+  claim: { match: boolean; saved: boolean }
+  apply: () => void
+  reload: () => void
+} {
+  const scopeKey = `${org}\u0000${access.canRetain}\u0000${access.canCache}`
+  const [ticket, setTicket] = useState(() => ({ scopeKey }))
+  // React re-renders immediately, so no frame shows the previous scope.
+  if (ticket.scopeKey !== scopeKey) setTicket({ scopeKey })
+  const [state, setState] = useState<ChoiceState>(() => emptyState(ticket))
+  const alive = useRef(true)
+  const scope = useRef(ticket)
+  const epoch = useRef(0)
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
+  // Committed synchronously with the render, before any awaiting phase runs.
+  useLayoutEffect(() => { scope.current = ticket }, [ticket])
+
+  // Callers re-check their ticket right before editing, so a stored state
+  // from another ticket is always an OLDER scope: the edit starts fresh.
+  const edit = useCallback((owner: object, change: (s: ChoiceState) => ChoiceState) => {
+    setState(s => change(s.ticket === owner ? s : emptyState(owner)))
+  }, [])
+
+  // Only endpoints the caller's role may use are read; the rest stay unknown.
+  const load = useCallback(async (orgId: string, canRetain: boolean, canCache: boolean): Promise<FeatureSaved | null> => {
+    const owner = scope.current
+    const seen = ++epoch.current
+    const [retention, cache] = await Promise.allSettled([
+      canRetain ? getOrgOriginalRetention(orgId) : Promise.resolve('not-permitted'),
+      canCache ? getOrgCacheSettings(orgId) : Promise.resolve('not-permitted'),
+    ])
+    if (!alive.current || scope.current !== owner || epoch.current !== seen) return null
+    const next = featureSavedFromReads(retention, cache)
+    edit(owner, s => ({
+      ...s, saved: next, draft: featureSeedDraft(s.draft, s.touched, next), status: 'settled',
+      outcomes: featureReconcileOutcomes(s.outcomes, next),
+    }))
+    return next
+  }, [edit])
+
+  useEffect(() => {
+    void load(org, access.canRetain, access.canCache)
+  }, [org, access.canRetain, access.canCache, load])
+
+  const live = state.ticket === ticket ? state : emptyState(ticket)
+  const changes = featureChanges(live.draft, live.saved)
+  const failedReads = featureFailedReads(live.saved, access)
+  const unconfirmed = featureUnconfirmed(live.attempted, live.saved)
+  const settled = live.status === 'settled'
+
+  // Retry rides the same path: items already applied in this session are
+  // skipped, so only failed or never-run writes are sent. The apply ends
+  // with an authoritative read-back; nothing is claimed before it settles.
+  const apply = useCallback(() => {
+    const todo = changes.filter(item => live.outcomes[featureItemKey(item)]?.ok !== true)
+    if (live.applying || todo.length === 0) return
+    const owner = scope.current
+    const current = () => alive.current && scope.current === owner
+    const { saved } = live
+    edit(owner, s => ({ ...s, applying: true, conflict: false }))
+    void (async () => {
+      for (const item of todo) {
+        const result = await sendFeatureWrite(org, item, saved, current)
+        // The write may have finished after its scope retired: drop it.
+        if (!result || !current()) return
+        edit(owner, s => recordWrite(s, result))
+        if (result.stop) break
+      }
+      if (current()) await load(org, access.canRetain, access.canCache)
+      edit(owner, s => ({ ...s, applying: false }))
+    })()
+  }, [access.canCache, access.canRetain, changes, edit, live, load, org])
+
+  const reload = useCallback(() => { void load(org, access.canRetain, access.canCache) },
+    [access.canCache, access.canRetain, load, org])
+
+  const setChoice = useCallback((kind: FeatureKind, next: boolean) => {
+    edit(scope.current, s => ({ ...s, draft: { ...s.draft, [kind]: next }, touched: { ...s.touched, [kind]: true } }))
+  }, [edit])
+
+  return {
+    saved: live.saved, draft: live.draft, setChoice, status: live.status, failedReads, changes,
+    outcomes: live.outcomes, applying: live.applying, conflict: live.conflict, unconfirmed,
+    claim: featureClaim({
+      changes, outcomes: live.outcomes, failedReads, unconfirmed, conflict: live.conflict, applying: live.applying, settled,
+    }),
+    apply, reload,
+  }
+}
