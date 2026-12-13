@@ -1,7 +1,5 @@
-// Every list request signs its page_size, so the server slices exactly what the
-// page labels promise (the builder's own reason is in api/http.ts). The wrapper
-// tests pin that each list function routes through that builder instead of
-// adding its own query string.
+// These list functions sign page_size through listQuery (the builder's reason
+// is in api/http.ts). The wrapper tests assert the request each one sends.
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { listQuery, listOrganizations, listAPIKeys, listAuditLogs, listAdminUsers } from '../api/client.ts'
@@ -34,7 +32,7 @@ test('listQuery defaults: page=1 with the server page size (50)', () => {
   assert.equal(q.get('dir'), null)
 })
 
-// ---- wrapper level: every list endpoint routes through listQuery --------
+// ---- wrapper level: the four list functions send the signed range --------
 
 const realFetch = globalThis.fetch
 let lastUrl = ''
