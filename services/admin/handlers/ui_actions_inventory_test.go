@@ -35,6 +35,9 @@ func (a uiAction) key() string { return a.Method + " " + a.Path }
 type uiDynamicCall struct {
 	File string // "file:line"
 	Why  string
+	// site is the call when its URL argument is computed. It is the zero
+	// value for a literal that cannot be parsed, which no pin may satisfy.
+	site callSite
 }
 
 // templateHole matches a ${…} hole of a TypeScript template literal (no
@@ -310,108 +313,146 @@ func stripQuerySuffixHole(raw string) (string, bool) {
 	return raw, false
 }
 
-// callSite is one parsed call: the helper name, the raw first-argument
-// literal and the raw text of the remaining arguments (method extraction).
+// callSite is one parsed call: the helper name, the first argument, the raw
+// text of the remaining arguments (method extraction) and the offset of the
+// helper name. urlLiteral is the literal's value when literal is true and the
+// raw expression of the first argument otherwise.
 type callSite struct {
 	helper     string
 	urlLiteral string
 	restArgs   string
 	argStart   int // offset of the helper name in the source (for line numbers)
+	literal    bool
 }
 
-// findCallSites locates helper( … ) and fetch( … ) call sites with a
-// string/comment-aware scan. The first argument must be a complete '…',
-// "…" or `…` literal; anything else produces no site here (helpers) and the
-// caller's completeness checks keep dynamic fetch targets out of scope.
+// skipNonCode moves past a comment or a string literal that starts at i.
+// ok is false when i is at neither, so the caller reads the character as code.
+func skipNonCode(src string, i int) (next int, ok bool) {
+	switch {
+	case strings.HasPrefix(src[i:], "//"):
+		if j := strings.Index(src[i:], "\n"); j >= 0 {
+			return i + j, true
+		}
+		return len(src), true
+	case strings.HasPrefix(src[i:], "/*"):
+		if j := strings.Index(src[i:], "*/"); j >= 0 {
+			return i + j + 2, true
+		}
+		return len(src), true
+	}
+	if q := src[i]; q == '\'' || q == '"' || q == '`' {
+		if _, end, lit := scanTSLiteral(src, i); lit {
+			return end, true
+		}
+		return i + 1, true
+	}
+	return i, false
+}
+
+// helperNameAt returns the helper whose name starts at i, or "" when no
+// helper does: part of a longer identifier is not the helper.
+func helperNameAt(src string, helpers []string, i int) string {
+	for _, h := range helpers {
+		if !strings.HasPrefix(src[i:], h) {
+			continue
+		}
+		end := i + len(h)
+		if end < len(src) && (isIdentPart(src[end]) || i > 0 && isIdentPart(src[i-1])) {
+			continue
+		}
+		return h
+	}
+	return ""
+}
+
+// isCallSpace reports the whitespace that may separate a helper name from
+// its type arguments and its "(".
+func isCallSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
+
+// skipTypeArgs moves past the generic type arguments (<…>) that may follow a
+// helper name. ok is false for an unterminated generic: nothing after it can
+// be scanned reliably.
+func skipTypeArgs(src string, j int) (next int, ok bool) {
+	if j >= len(src) || src[j] != '<' {
+		return j, true
+	}
+	depth := 0
+	for ; j < len(src); j++ {
+		if src[j] == '<' {
+			depth++
+		} else if src[j] == '>' {
+			depth--
+			if depth == 0 {
+				return j + 1, true
+			}
+		}
+	}
+	return len(src), false
+}
+
+// callArgsAt returns the raw text between the parentheses of the call whose
+// helper name ends at nameEnd, and the offset to scan next. ok is false when
+// no call follows; next then resumes after the part that looked like a call.
+func callArgsAt(src string, nameEnd int) (args string, next int, ok bool) {
+	j, ok := skipTypeArgs(src, nameEnd)
+	if !ok {
+		return "", j, false
+	}
+	for j < len(src) && isCallSpace(src[j]) {
+		j++
+	}
+	if j >= len(src) || src[j] != '(' {
+		return "", j, false
+	}
+	args, ok = scanCallArgs(src, j+1)
+	if !ok {
+		return "", j, false
+	}
+	return args, j + 1, true
+}
+
+// findHelperCalls locates helper( … ) call sites with a string/comment-aware
+// scan and reports for each whether its first argument is exactly one '…',
+// "…" or `…` literal. Any other first argument is returned too, with literal
+// false and urlLiteral holding the raw expression.
+func findHelperCalls(src string, helpers []string) []callSite {
+	var out []callSite
+	for i := 0; i < len(src); {
+		if next, ok := skipNonCode(src, i); ok {
+			i = next
+			continue
+		}
+		helper := helperNameAt(src, helpers, i)
+		if helper == "" {
+			i++
+			continue
+		}
+		args, next, ok := callArgsAt(src, i+len(helper))
+		if !ok {
+			i = next
+			continue
+		}
+		first, rest, _ := splitCallArgs(args)
+		urlLiteral, restArgs, literal := firstArgLiteral(first, rest)
+		if !literal {
+			urlLiteral, restArgs = strings.TrimSpace(first), rest
+		}
+		out = append(out, callSite{helper: helper, urlLiteral: urlLiteral, restArgs: restArgs, argStart: i, literal: literal})
+		i = next
+	}
+	return out
+}
+
+// findCallSites returns the call sites whose first argument is one complete
+// '…', "…" or `…` literal. A computed first argument produces no site here;
+// findComputedURLCalls reports those, and scanFileActions keeps dynamic
+// fetch targets out of scope.
 func findCallSites(src string, helpers []string) []callSite {
 	var out []callSite
-	i := 0
-	for i < len(src) {
-		// Skip comments so documented names never parse as calls.
-		switch {
-		case strings.HasPrefix(src[i:], "//"):
-			if j := strings.Index(src[i:], "\n"); j >= 0 {
-				i += j
-				continue
-			}
-			i = len(src)
-			continue
-		case strings.HasPrefix(src[i:], "/*"):
-			if j := strings.Index(src[i:], "*/"); j >= 0 {
-				i += j + 2
-				continue
-			}
-			i = len(src)
-			continue
+	for _, site := range findHelperCalls(src, helpers) {
+		if site.literal {
+			out = append(out, site)
 		}
-		if q := src[i]; q == '\'' || q == '"' || q == '`' {
-			// Skip over any literal so names inside strings never match.
-			if _, next, ok := scanTSLiteral(src, i); ok {
-				i = next
-				continue
-			}
-			i++
-			continue
-		}
-		matched := ""
-		for _, h := range helpers {
-			if strings.HasPrefix(src[i:], h) {
-				before := byte(0)
-				if i > 0 {
-					before = src[i-1]
-				}
-				if i+len(h) < len(src) && (isIdentPart(before) || isIdentPart(src[i+len(h)])) {
-					continue // longer identifier, not the helper
-				}
-				matched = h
-				break
-			}
-		}
-		if matched == "" {
-			i++
-			continue
-		}
-		j := i + len(matched)
-		// Optional generic type arguments <…> between the name and "(".
-		if j < len(src) && src[j] == '<' {
-			depth := 0
-			for ; j < len(src); j++ {
-				if src[j] == '<' {
-					depth++
-				} else if src[j] == '>' {
-					depth--
-					if depth == 0 {
-						j++
-						break
-					}
-				}
-			}
-			if depth != 0 {
-				return out // unterminated generic: stop scanning this file
-			}
-		}
-		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n') {
-			j++
-		}
-		if j >= len(src) || src[j] != '(' {
-			i = j
-			continue
-		}
-		args, ok := scanCallArgs(src, j+1)
-		if !ok {
-			i = j
-			continue
-		}
-		first, rest, hasFirst := splitCallArgs(args)
-		if !hasFirst {
-			i = j
-			continue
-		}
-		urlLit, restArgs, litOK := firstArgLiteral(first, rest)
-		if litOK {
-			out = append(out, callSite{helper: matched, urlLiteral: urlLit, restArgs: restArgs, argStart: i})
-		}
-		i = j + 1
 	}
 	return out
 }
