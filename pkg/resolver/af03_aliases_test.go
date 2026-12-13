@@ -44,10 +44,8 @@ func af03Pool() *mockPool {
 	}}
 }
 
-// af03CheckOutcome classifies one ResolveChecked result against the
-// contract: either the alias target, or an explicit unavailable error. A
-// successful resolution to any other model (in particular the default) with
-// or without the Fallback flag is the defect this card closes.
+// af03CheckOutcome requires the alias target or an explicit unavailable error.
+// Returning the default is a silent fallback even when Fallback is false.
 func af03CheckOutcome(t *testing.T, out af03Outcome) {
 	t.Helper()
 	if out.err != nil {

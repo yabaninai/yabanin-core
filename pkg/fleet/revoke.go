@@ -1,19 +1,5 @@
-// Revocation (E03-P01 card W02-C02, batch A): the packet's revocation law
-// over the in-memory registry. Precedent: the license CRL
-// (pkg/license/crl.go:11 RevokeIntermediate, :37 IsRevoked) — revocation is
-// set membership, addition is idempotent, membership is a pure lookup. The
-// registry form drops the CRL's filesystem I/O (persistence arrives with
-// migration 0024_fleet_registry, W03-C03 batch B) and keeps the semantics.
-//
-// PACKET LAW (DISPATCH §3 W02-C02, identity-model.md §2): a revoked
-// installation receives NO secrets — the refusal is one of ISSUANCE, never
-// one of storage. The registry stores no key material at all; there is no
-// secret to withdraw, only issuance decisions to refuse. KMS integration
-// is explicitly out of scope (DISPATCH §2 anchor table).
-//
-// Determinism: revocation takes the clock as an injected parameter (for
-// the audit trail) and consults NO time value in any membership decision —
-// a clock rollback therefore cannot un-revoke (the W02-C03 arm).
+// Revocation is terminal and idempotent. Secret issuance checks registry
+// membership directly, independent of the wall clock.
 package fleet
 
 import (
@@ -102,18 +88,8 @@ func (r *Registry) Lookup(deploymentID string) (Installation, bool) {
 	return *ins, true
 }
 
-// AuthorizeSecretIssuance is the packet law as an enforceable seam: may
-// this installation be ISSUED secrets right now?
-//
-//   - revoked → ErrRevoked: the issuance is refused. (The registry holds no
-//     secrets; the refusal happens at issuance time, by design.)
-//   - not enrolled → ErrNotEnrolled: unknown identities receive nothing
-//     (fail-closed default).
-//   - live (enrolled/active/stale) → nil. Stale installations remain
-//     issuable in batch A: staleness is an EXPLICIT health status (W04's
-//     law «устаревший статус явно видим»), not a revocation, and silently
-//     coupling it to issuance here would pre-empt W04's window policy —
-//     disclosed in the card record, decided where the window lives.
+// AuthorizeSecretIssuance refuses unknown and revoked installations.
+// A stale heartbeat alone does not revoke access.
 func (r *Registry) AuthorizeSecretIssuance(deploymentID string) error {
 	_, _, err := r.authorizeIssuanceSnapshot(deploymentID)
 	return err

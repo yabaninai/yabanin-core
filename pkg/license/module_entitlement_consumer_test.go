@@ -1,23 +1,7 @@
 package license
 
-// consumer-agreement pins, data layer (adjacent tests-only card;
-// T03/T04 helpers and fixtures consumed, no fork, zero production changes).
-// The card's integration scenario, pinned at the DTO boundary:
-//
-//   1. the wire format is a STABLE agreement: the issued payload JSON carries
-//      exactly the shipped key set (additive-only evolution; sig never leaks
-//      into a decoded grant);
-//   2. issuance is deterministic — the same document under the same key
-//      yields byte-identical tokens (reproducible offline audit trail), and
-//      only real document changes (nonce, key) change the bytes;
-//   3. the grant surface carries NO limit/count input and NO edition
-//      concept: no numeric field can count consumption, verification takes
-//      exactly (token, key, deployment) — no account/limit parameter — and
-//      the entitlement path never mentions an "edition" (I22: core has no
-//      edition split; the run right is the signed module list).
-//
-// Fixed anchors only (moduleEntitlementNow / maintenanceFixture). No wall
-// clock; no external server — every pin runs pure-offline.
+// Issuance must be reproducible with a fixed key. A decoded grant carries
+// neither its signature nor consumption limits.
 
 import (
 	"encoding/base64"

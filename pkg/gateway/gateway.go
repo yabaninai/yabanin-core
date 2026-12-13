@@ -874,13 +874,8 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		logHistoryAdmissionArmed(w, historyGate, gateMode)
 	}
 
-	// Opt-in per-replica fair admission (N09-P02 FairAdmission surface). Default
-	// OFF: nothing is constructed and the request path stays bit-for-bit the
-	// legacy one — the same opt-in posture as YABANIN_KEY_RATE_LIMITS and the
-	// reservations gate above. A bound override of 0 keeps the library default
-	// so an operator can enable the feature first and tune bounds one knob at a
-	// time. The controller fails open internally on a misconfigured Capacity <=
-	// 0, so a bad override can never become a self-inflicted outage.
+	// Zero overrides keep the library defaults. Nonpositive capacity would
+	// disable enforcement inside the controller.
 	if w.cfg.FairAdmissionEnabled {
 		faCfg := router.DefaultFairAdmissionConfig()
 		if w.cfg.FairAdmissionCapacity > 0 {

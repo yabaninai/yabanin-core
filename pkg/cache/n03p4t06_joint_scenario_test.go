@@ -77,10 +77,8 @@ func n03p4t06SwapEntities(s, a, b string) string {
 	return strings.Replace(step2, "@@A@@", b, 1)
 }
 
-// n03p4t06Corpus returns the frozen joint corpus: 30 pairs across seven
-// classes — 3 true-dup, 20 structural should-miss, 7 documented-residual
-// should-miss. Written once from the card's axis definition and the dc2
-// review's class list; extended only, never tuned against outcomes.
+// Freeze expected matches independently of the cache. Extend the corpus
+// without tuning the original pairs to its results.
 func n03p4t06Corpus() []n03p4t06Pair {
 	enReliability := "Our platform reliability review is scheduled for Thursday. Please pull the availability dashboard for the checkout service, summarize the incident timeline from last week, and list the action items still owned by the infrastructure group."
 	enOnCall := "Prepare the weekly on-call summary for the payments team: how many pages fired, which alerts were the noisiest, and whether the escalation policy needs tuning before the next rotation starts."

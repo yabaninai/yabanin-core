@@ -6,9 +6,8 @@
 //
 // litellm_settings
 //
-// general_settings are parsed, classified and reported BEFORE anything is
-// applied (owner decision I65: report of transferable settings, semantic
-// differences and unsupported capabilities; PRODUCT-CONTRACT.md §14).
+// Report transferable settings, semantic differences and unsupported fields
+// before applying general_settings (PRODUCT-CONTRACT.md §14).
 //
 // Invariants pinned here and enforced by the walker:
 //   - every input field gets an explicit disposition from the compatibility
@@ -205,8 +204,7 @@ var litellmModeCapabilities = map[string]string{
 	"image_generation":    "image_generation",
 }
 
-// litellmFieldRule is one row of the field-by-field compatibility matrix
-// (owner decision I65): what happens to a known source field.
+// litellmFieldRule records the migration disposition for a known source field.
 type litellmFieldRule struct {
 	Disposition string // LiteLLMTransfer / LiteLLMDecision / LiteLLMConflict / LiteLLMRefused
 	Kind        string

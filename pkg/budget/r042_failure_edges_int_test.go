@@ -1,14 +1,7 @@
 //go:build integration
 
-// Failure-boundary tests on a disposable live Postgres (owner
-// decisions 2026-10-18 ratified D1–D3): the startup self-reap sweep is
-// safe at its edges — an empty database is a clean no-op, concurrent
-// restarts (two replacement processes booting at once, plus a racing
-// reconcile pass) drain every crashed own-family row exactly once, and
-// foreign hosts are never touched, including the dashed-prefix boundary
-// (a host named gwbox-extra is NOT of the gwbox family even though a
-// naive LIKE 'gwbox-%' would match it — found by this card, fixed with
-// the anchored ^prefix-[0-9]+-[0-9]+$ family pattern).
+// A LIKE pattern for gwbox-% also matches gwbox-extra. Only the anchored
+// numeric suffix identifies hosts in the same family.
 package budget
 
 import (

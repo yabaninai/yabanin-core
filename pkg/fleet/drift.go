@@ -1,27 +1,5 @@
-// Version and caps drift (E03-P01 card W04-C02, batch B): comparing what
-// a deployment currently REPORTS against what the registry REMEMBERS,
-// and making every difference VISIBLE. Drift is observability — it
-// surfaces in the read API (W04-C03) and never refuses anything: only
-// revocation blocks issuance (identity.go law), staleness and drift
-// inform operators.
-//
-// Laws:
-//   - nil-safe form (modelcatalog.go:374 precedent): a nil remembered
-//     installation reports zero values, consistent with "nothing
-//     remembered" — never a panic, never a fabricated baseline;
-//   - «пустая версия = upstream-пустое»: an empty upstream version is
-//     its own EXPLICIT verdict (upstream-empty), not a guess about
-//     being behind or ahead;
-//   - «N/A где несравнимо»: versions are ordered by the KNOWN matrix
-//     (caps.go); an upstream token outside the matrix, or nothing
-//     remembered, is honestly incomparable — visible as n/a, never
-//     coerced into a fake ordering;
-//   - caps vocabularies are compared only within the same format
-//     version: comparing name sets across versions is meaningless (the
-//     version verdict already tells that story), so caps drift is n/a
-//     unless the versions are equal.
-//
-// Determinism: pure functions, injected inputs, no clock, no I/O.
+// Drift compares a deployment report with the registry. It is diagnostic only
+// and cannot change admission or secret issuance.
 package fleet
 
 import (

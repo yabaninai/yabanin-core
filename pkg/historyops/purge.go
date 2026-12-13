@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-07 (CARD 2) — purge: the hard-delete operation for selected
+// Purge permanently removes rows from selected
 // history families. Unlike redact_content (content columns rewritten in
 // place), purge removes whole rows and is therefore bound to the strictest
 // gates in the operation set:
@@ -9,11 +9,7 @@ package historyops
 //     digest. The digest is scope+schema bound (digest.go), so echoing it
 //     proves the operator saw exactly this scope over exactly this schema.
 //     Single-use replay protection comes from the forced idempotency key:
-//     the (org, digest) pair can enqueue exactly one purge job, ever. A
-//     durable single-use hashed-token store with a short TTL would need an
-//     additional table (card: "the migration belongs to this card"); the
-//     stateless digest echo satisfies the observable token contract without
-//     DDL (bound to the digest, single use, missing/mismatched refused).
+//     the (org, digest) pair can enqueue exactly one purge job.
 //     See the record for the deferred durable store.
 //   - Protection (AC-2): requests under live payload grants are skipped into
 //     protected (preview parity); the op refuses active_grant when ALL

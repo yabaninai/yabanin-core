@@ -236,9 +236,7 @@ func newTestCredPool(store OrgCredsPoolStore, versions OrgCredsVersionStore, now
 	}
 }
 
-// TestCredPool_RoundRobinFairness: with 3 eligible credentials, 30 picks
-// distribute exactly 10/10/10 (D-2; the card's fairness acceptance as a
-// deterministic selector property — no key monopolizes the traffic).
+// Three equally eligible credentials must each receive ten of thirty requests.
 func TestCredPool_RoundRobinFairness(t *testing.T) {
 	store := newStubCredPoolStore(
 		stubPoolCred{id: "11111111-aaaa-4aaa-8aaa-000000000001", last4: "0001", key: "sk-pool-key-00000001", enabled: true, version: 1},

@@ -1,13 +1,6 @@
 package inbox
 
-// Acceptance battery for the scoring law (scoring.go).
-//
-// The card's two acceptance criteria are pinned here explicitly:
-//
-//  1. Semantics are not interchangeable — severity and confidence move on
-//     disjoint input axes (verdict words vs grouping-quality signals).
-//  2. An incident from a single event has deterministic values of BOTH
-//     fields: its verdict, and exactly 0.7 confidence.
+// Severity and confidence measure different properties. Exercise each independently.
 
 import (
 	"errors"

@@ -68,12 +68,7 @@ func TestHandshakeRequestValidation(t *testing.T) {
 	}
 }
 
-// TestHandshakeUnknownClientVersionIsStructurallyValid pins the card's
-// unknown-client-version cell AT THE CONTRACT LAYER: "3" is not a format
-// version this core has ever spoken, but it is a well-formed version token —
-// structural validation passes and the decision moves to the negotiation
-// layer (which answers matrix-or-latest and never echoes the unknown value;
-// pinned in handshake_negotiate_test.go).
+// A well-formed version can pass structural validation even if negotiation will reject it.
 func TestHandshakeUnknownClientVersionIsStructurallyValid(t *testing.T) {
 	r := HandshakeRequest{
 		FormatVersion:      "3",

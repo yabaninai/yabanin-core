@@ -57,14 +57,7 @@ func mustDocMutator(t *testing.T, pairs map[string]string) *DocumentMutator {
 	return dm
 }
 
-// TestDocumentMutator_AdversarialSplitsMatchClientStream is the card's
-// acceptance, carried to the cache document: for every adversarial chunk
-// split of the T02 corpus, the document produced by the write-seam
-// composition (DocumentMutator over the concatenated ORIGINAL text) equals
-// — at the text level and at the no-forbidden-span level — the bytes the
-// client received from the frame-by-frame application (FrameProcessor).
-// A cache entry built from either composition can therefore never leak a
-// forbidden span the client stream did not.
+// Cached output must match the client stream regardless of chunk boundaries.
 func TestDocumentMutator_AdversarialSplitsMatchClientStream(t *testing.T) {
 	secret := [2]string{testSecretTrigger, testSecretMask}
 	rows := []struct {
@@ -317,13 +310,7 @@ func TestDocumentMutator_SecondChoiceUntouched(t *testing.T) {
 	}
 }
 
-// TestDocumentMutator_NoCrossCallState encodes the card's negative: the
-// mutator checks exactly the document it is given and keeps no state across
-// calls — there is no "future token" it has seen, held or promised to
-// inspect. A fresh processor per call also means the apply-once hazard is
-// visible instead of hidden: re-feeding an already-mutated document through
-// a self-referential map double-applies it, which is why production wiring
-// must abstain on already-mutated payloads (see the type contract).
+// A fresh document cannot complete a match started in a previous call.
 func TestDocumentMutator_NoCrossCallState(t *testing.T) {
 	dm := mustDocMutator(t, map[string]string{"a": "ab"})
 

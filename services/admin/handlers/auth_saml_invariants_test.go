@@ -502,11 +502,7 @@ func samlAssertNoSession(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// TestSAMLNegative_WrappedAndUnsignedYieldNoSession is the card's negative:
-// signature-wrapping and unsigned assertions never yield a session, and a
-// wrapping replay after redemption yields nothing. Every cell pins the
-// refusal layer through the log marker and re-proves with an honest control
-// that the refusal came from the document, not from a wedged SP.
+// Unsigned assertions and signature wrapping must never create a session, even on replay.
 func TestSAMLNegative_WrappedAndUnsignedYieldNoSession(t *testing.T) {
 	t.Run("wrapped_extra_assertion_breaks_document_signature", func(t *testing.T) {
 		p := newFakeSAMLIdP(t)

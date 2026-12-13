@@ -523,15 +523,7 @@ func TestBedrockContractMatrix_StreamShapes(t *testing.T) {
 // Negative refusal matrix (card NEGATIVE packet).
 // ————————————————————————————————————————————————————————————————
 
-// TestBedrockContractMatrix_NegativeRefusals proves the card's negative
-// packet end-to-end through the production pool/client: throttling,
-// credential expiry, denied region (and the adjacent validation/model/5xx
-// rows) surface as the TYPED *upstream.Error with the exact status and the
-// provider's refusal body unrewritten (I51), and their STATUS-LEVEL
-// retryability through both shared classifiers matches the pinned policy:
-// 429 throttling retryable; 403 auth/region and 400/404 final by policy
-// (500 final per-model, chain-advancing on fallback — the documented
-// divergence between the two classifiers).
+// Exercise refusals through the pool and client to catch errors lost at either boundary.
 func TestBedrockContractMatrix_NegativeRefusals(t *testing.T) {
 	bedrockStubEnv(t) // sequential: process-global env
 

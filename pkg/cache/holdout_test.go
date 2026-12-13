@@ -192,11 +192,8 @@ func holdoutAnswer(id string) string {
 	return fmt.Sprintf(`{"id":"cmpl-holdout-%s","choices":[{"message":{"content":"answer for %s"}}]}`, id, id)
 }
 
-// holdoutCorpus returns the frozen holdout: 20 pairs across the six classes.
-// The corpus is independent of the code under test: it was written once, from
-// the card's axis definition (different date / number / access / entity,
-// true duplicates, cross-language), and must only be extended, never tuned
-// against outcomes.
+// Keep the six holdout classes independent of observed results. Extend the
+// corpus without tuning the existing pairs.
 func holdoutCorpus() []holdoutPair {
 	enQBR := "Our quarterly business review is tomorrow at 15:00. Please summarize the coverage ratio for the platform team for the sprint that ended on 2025-03-31, list the three largest unfinished epics, and note any flaky end-to-end tests that blocked the release candidate last week."
 	ruSupport := "Собери, пожалуйста, статистику по обращениям в поддержку за март 2025 года: сколько тикетов открыто, сколько закрыто, среднее время первого ответа и топ-5 самых частых тем обращений. Сводка нужна к ежемесячному отчёту перед советом директоров."
@@ -727,16 +724,8 @@ func TestHoldoutConfusionMatrix(t *testing.T) {
 		}
 	}
 
-	// CARD NOTE: with the decisive-content admission guard in
-	// the path, false hits on the decisive-content axis are a HARD guarantee
-	// (require.Zero) — T04 measured 10/14 there, every one now degrades to a
-	// self-healing miss. The accepted residue on the miss side is exactly the
-	// td-ru-ws formatting pair (TestHoldoutFormattingPairGeometry): a true
-	// duplicate whose normalized JSON bytes legitimately differ, measured
-	// below the threshold — the guard correctly leaves it alone (equal
-	// stamps), and the path recomputes instead of serving. Both error
-	// directions would still be reported loudly if they reappeared; the
-	// counts above are the reproducible source for the T05 record.
+	// A decisive difference must prevent a hit. The only allowed false miss is
+	// the td-ru-ws pair, whose normalized JSON preserves a formatting difference.
 	require.Zero(t, total.falseHit,
 		"false hits on the decisive-content axis must be zero under the T05 guard (T04 measured 10)")
 	require.Equal(t, 1, total.falseMiss,

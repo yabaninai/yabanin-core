@@ -50,8 +50,8 @@ func charEchoUpstream(t *testing.T) (*httptest.Server, func() []string) {
 	}
 }
 
-// The OP-6 args guard (stage 2c) runs BEFORE the hook scan (stage 4):
-// when both would deny, the caller sees mcp_tool_blocked, not denied. (The
+// The argument guard runs before the hook scan. If
+// both would deny, the caller sees mcp_tool_blocked, not denied. (The
 // hook-only outcome is frozen by TestInvokeChar_HookDenySurfacesWhenNoGuard.)
 func TestInvokeChar_GuardArgsDenyOutranksHookDeny(t *testing.T) {
 	up, sawArgs := charEchoUpstream(t)

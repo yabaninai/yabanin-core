@@ -1,21 +1,5 @@
-// Identity verification battery (E03-P01 card W01-C03, batch A): the
-// end-to-end hands of identity-model.md §5 — derivation of a fleet
-// identity from a REAL vendor-signed entitlement, the fail-closed
-// verify-then-derive ordering, and the upstream refusal arms (mismatch
-// deployment, forged document, empty upstream). This file imports
-// pkg/license TEST-ONLY to pin the derivation anchor
-// (PaidModuleEntitlement.DeploymentID, module_entitlement.go:98); product
-// code in pkg/fleet stays stdlib-only.
-//
-// N/A network branches, justified in-file per the card row («N/A сетевых
-// веток (offline by design)»): there is no network code to exercise. The
-// whole identity path is pure Ed25519 + SHA-256 over local bytes — the
-// entitlement verifier contacts no server (module_entitlement.go:213–225
-// documents the offline posture) and the fleet identity layer adds no I/O
-// of its own (no dial, no DNS, no HTTP, no filesystem). Reachability of a
-// network branch is therefore vacuously false; the arms below assert the
-// offline property instead: a full derive-and-verify cycle runs with the
-// network stack entirely unused.
+// Verify the signed entitlement before deriving the identity from its deployment ID.
+// Keep the license dependency confined to tests.
 package fleet
 
 import (
@@ -183,12 +167,7 @@ func TestIdentityVerify_EmptyUpstream(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestIdentityVerify_OfflineByConstruction — pins the offline posture the
-// N/A justification relies on: the full derive cycle (issue → verify →
-// NewIdentity → Fingerprint) runs without any network machinery, and the
-// fleet identity path performs no I/O (pure computation over local bytes).
-// There is no reachable network branch to cover — the justification above
-// and this arm together close the card's N/A row.
+// TestIdentityVerify_OfflineByConstruction exercises local verification without network access.
 func TestIdentityVerify_OfflineByConstruction(t *testing.T) {
 	const deployment = "deploy-acme-prod-01"
 	token, pub := idvEntitlement(t, deployment)

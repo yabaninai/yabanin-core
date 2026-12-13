@@ -203,12 +203,7 @@ func (h *AdminHandlers) ListInventory(store InventoryLister) http.HandlerFunc {
 	}
 }
 
-// --- E02-P01 W03-C02 (batch B): model/provider catalog import -------------
-//
-// Same SPI-first posture as the batch A sections above: the route is delta-
-// documented in docs/api/OPENAPI-DELTA.md (admin.openapi.yaml stays FROZEN
-// for the window) and mounted by the wiring card. Discrepancy is data, not
-// an error: a registry_only/reference_only flag never fails the pass.
+// Model and provider catalog import.
 
 // InventoryModelImporter runs a model/provider import pass for one org
 // (satisfied by *inventory.ModelImportRunner; narrow seam for testing).

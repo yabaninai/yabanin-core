@@ -316,9 +316,7 @@ func TestInventoryImport_RunError_500(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "inventory import failed")
 }
 
-// --- E02-P01 W03-C02 (batch B): model/provider import handler battery ---
-// Disjoint additions to the batch A file (the shared-anchor rule): only new
-// functions, no edits to the sections above.
+// Model and provider catalog import.
 
 type fakeInventoryModelImporter struct {
 	report  *inventory.ModelImportReport

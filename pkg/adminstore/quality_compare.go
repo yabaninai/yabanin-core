@@ -61,8 +61,7 @@ type QualityRecommendation struct {
 	Justification     string  `json:"justification"` // data + window
 }
 
-// QualityReport is the quality closed-loop payload for the CMP-01
-// screen.
+// QualityReport groups the results of a quality comparison.
 type QualityReport struct {
 	OrgID           string                  `json:"org_id"`
 	Period          string                  `json:"period"`

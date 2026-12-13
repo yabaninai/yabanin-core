@@ -1,5 +1,5 @@
-// Package toolpolicy implements TOOL-01 and the tool-call guardrails:
-// the org-scoped tool-call policy engine. A policy binds a subject (an
+// Package toolpolicy implements organization-scoped tool-call policies.
+// A policy binds a subject (an
 // agent key id, or '*' = every agent of the org), optionally an MCP server
 // pattern, and a tool pattern (exact name, trailing-'*' wildcard, or '*')
 // to an action (allow/deny) and optional guard rules (args JSON-schema /

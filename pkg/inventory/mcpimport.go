@@ -9,8 +9,7 @@ package inventory
 // The upstream seams are narrow interfaces: ServerSource is satisfied by
 // *mcpagg.Store.List, ToolSource by an adapter over
 // *mcpagg.Proxy.ListServerTools (the live-HTTP call needs an Identity and
-// grant posture, so its wiring is deferred to the runner card W02-C02;
-// tests use fixtures). This keeps the import logic testable without a
+// grants, so tests use fixtures). This keeps the import logic testable without a
 // database or an upstream MCP server.
 
 import (

@@ -4,8 +4,7 @@ package handlers_test
 // the S01 role×route matrix (authz_test.go) with the org A/B dimension and
 // the routes that take a client-supplied org id.
 //
-// Findings surfaced here are registered as separate cards (per the card
-// contract: found defects are NOT fixed in this card):
+// Known limitations of the authorization boundary follow.
 //
 //   - FINDING NEXT-15-F1: the analytics group is session-only (any
 //     authenticated admin, non-root included) and takes org_id as a plain

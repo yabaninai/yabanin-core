@@ -721,8 +721,7 @@ func captureEnvWarnings(t *testing.T) *[]string {
 	return &msgs
 }
 
-// Default (non-strict) mode warns on stderr and keeps the fallback — the
-// historical silent default is the defect this card closes.
+// A malformed integer in non-strict mode must warn before using the default.
 func TestEnvInt_MalformedWarnsWithVarName(t *testing.T) {
 	t.Setenv("YABANIN_CONFIG_STRICT", "")
 	t.Setenv("YABANIN_TEST_THRESHOLD", "abc")

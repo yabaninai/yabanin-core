@@ -1,9 +1,4 @@
-// Expiry machine battery (E01-P05 card W04-C01, batch B): the packet law
-// «истечение не открывает запрещённых действий и не блокирует экспорт
-// данных/core» pinned over the total phase partition, the boundary
-// instants, the served-State derivation and the entitlement delegates.
-// Adversarial inputs (clock rollback monotonicity, recomputation
-// idempotence) are W04-C03's expiry_adversarial_test.go.
+// Expiry must keep export and Core available without granting restricted actions.
 package license
 
 import (

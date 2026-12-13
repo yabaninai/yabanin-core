@@ -471,11 +471,7 @@ func TestN03P04T07_ThresholdAndVersionEdges(t *testing.T) {
 	})
 
 	t.Run("cross-epoch identity (mid-rollout threshold deployment) misses", func(t *testing.T) {
-		// The card's threshold-change edge at admitted geometry: an entry
-		// admitted under the CURRENT default epoch must not answer once a
-		// deployment resolves a different admission rule — no retroactive
-		// bypass in either direction. (White-box override of the service's
-		// resolved epoch: exactly what a mid-rollout replica carries.)
+		// An entry admitted under one threshold epoch cannot serve a different epoch.
 		org := n03p4t07SeedOrg(ctx, t, pool, "n03p4t07-cross-epoch")
 		base, q := n03p4t07EdgeVecs(holdoutDim, 0.9501)
 		n03p4t07PlantVec(t, ctx, store, org, embedVerModel, verPrompt, base, "emb-space-edge", SemanticAdmissionVersion())

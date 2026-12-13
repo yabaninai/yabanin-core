@@ -1,7 +1,5 @@
-// Package approvals provides the durable approval-operation store for
-// human-approved tool executions (packet N05-P04 «Durable подтверждения
-// через UI и API», card N05-P04-T02): a Postgres-backed implementation of the
-// frozen pkg/agentloop ApprovalSPI seam (spi.go:575-606).
+// Package approvals implements agentloop.ApprovalSPI in PostgreSQL for
+// tool executions that require human approval.
 //
 // The store composes the SPI contract — it does not extend or reinterpret
 // it. In particular it inherits, and is bound by:

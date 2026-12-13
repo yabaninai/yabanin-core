@@ -384,12 +384,7 @@ func TestAdversarial_PrefixDeny_SplitTriggerNeverReveals(t *testing.T) {
 	}
 }
 
-// TestAdversarial_PostRelease_NoFutureTokenPromise codifies the card's
-// negative: the prefix stage cannot promise checking future tokens before
-// they arrive. Once the gate has released, late deltas are neither retained
-// nor re-inspected (the decision stays fixed), and the only backstop for a
-// forbidden span issued afterwards is the final flag — the delivered bytes
-// are not rewritten and the effective action is flag, not deny.
+// A prefix check cannot inspect tokens that arrive after release.
 func TestAdversarial_PostRelease_NoFutureTokenPromise(t *testing.T) {
 	// Phase 1 — the gate releases a clean prefix and never looks again.
 	g := NewPrefixGate(PrefixConfig{Runner: advDenyRunner(t)})

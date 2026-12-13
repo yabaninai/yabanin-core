@@ -1,25 +1,7 @@
 package provider
 
-// Recovery corpus (packet N08-P03 — «Повтор и восстановление»):
-// interruption/retry/resume and recovery WITHOUT duplicate work and WITHOUT
-// losses, over the packet surfaces. The ADC legs continue aspect 3 of the
-// boundary corpus (vertex_regression_test.go) on the recovery paths the
-// earlier corpora pinned only sequentially or only on the happy path:
-//
-//   - cooldown lapse → CONCURRENT re-admission (T07 pinned the sequential
-//     lapse): N callers arriving at a lapsed park produce exactly ONE
-//     recovery exchange and all receive the fresh token;
-//   - transient non-429 outage (HTTP 500): the failing exchange is
-//     singleflight-deduplicated (no retry storm), parks NO cooldown (only a
-//     429 may park — immediate retry stays permitted), caches nothing, and
-//     a healed endpoint admits exactly one recovery exchange;
-//
-// The stream/leg and the remaining ADC legs join in later commits; see the
-// work record for the full duplication map against T03–T07.
-//
-// Determinism: exact counters and token identities; delays only widen the
-// singleflight window (the established 80ms pattern) and every assertion
-// runs after wg.Wait, so nothing depends on the schedule.
+// Concurrent callers must share a single token exchange. Only a 429 can park
+// a cooldown, so a transient 500 must permit immediate recovery.
 
 import (
 	"encoding/json"

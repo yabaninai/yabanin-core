@@ -1,8 +1,4 @@
-// Health battery (E03-P01 card W04-C01, batch B): the heartbeat envelope
-// and the fatigue window against the card's four arms — fresh heartbeat,
-// EXPLICIT stale (window expired), resumption after stale, forged
-// heartbeat rejected — plus the domain-separation, replay, terminality,
-// monotone-liveness and pure-status arms of the packet law.
+// Use a fixed clock to distinguish a stale heartbeat from recovery and revocation.
 package fleet
 
 import (

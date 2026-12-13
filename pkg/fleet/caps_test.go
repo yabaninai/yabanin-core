@@ -1,14 +1,4 @@
-// Caps core battery (E03-P01 card W03-C01, batch B): the four card checks
-// — negotiated caps (exact echo + visible Unsupported), unknown version
-// refused, downgrade attempt fail-closed (no fallback answer), empty
-// declared set = upstream-empty not an error — plus the structural law of
-// envelopes and core descriptors. All inputs are fixed literals:
-// deterministic by construction (no clock, no randomness, no environment).
-//
-// The pkg/license import below is TEST-ONLY (the package's R-1 boundary
-// law, identity.go header): it pins the third-vocabulary layering of
-// CapsFormatVersion on the handshake contract without the product
-// code ever importing pkg/license.
+// Unknown formats must be refused without a downgrade. An empty capability set is valid.
 package fleet
 
 import (

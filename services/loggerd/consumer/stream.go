@@ -1234,7 +1234,7 @@ type scopeCharge struct {
 // tuples (§5.3 Finalize) are authoritative when present: they name the
 // exact area, key, period and allocation for every scope the request
 // reserved. Legacy events (off mode, no tuples) fall back to the
-// attribution fields exactly as before this card. The wallet area bills the
+// attribution fields. The wallet area bills the
 // resale charge (only a positive quote produces an amount); every budget
 // area bills the BASE cost quote — including a genuine zero, which keeps
 // the scope visible as a zero-cost counting entry instead of vanishing
@@ -1399,11 +1399,8 @@ func (c *StreamConsumer) handleRequestCompleteProfile(ctx context.Context, msg r
 		statusCode = 200
 	}
 
-	// Mandatory monetary side effects are computed up front and persisted as
-	// durable settlement work items inside the SAME transaction as the
-	// request log. The AF-06 settlement worker executes these
-	// intents (lease/retry/idempotency); nothing is charged directly on the
-	// delivery path anymore.
+	// Commit settlement intents with the request log so a delivery cannot be
+	// acknowledged without its charges. The worker handles retries and deduplication.
 	_, chargeState, plan := c.terminalChargePlan(ev)
 	// Unknown usage with a reserve: the bound is never billed and never
 	// reported as zero; reconcile releases it (ADR-0001 §6). The
@@ -2178,29 +2175,8 @@ func resaleDeductionMicro(cost, resale money.MicroUSD, costState, resaleState mo
 	return 0, money.QuoteUnknown
 }
 
-// insertScopeIntent persists the durable work item for one scope charge
-// inside the delivery transaction (AF-04; executed by the settlement
-// worker, NEXT-18d batch). The gates mirror the legacy per-kind call sites:
-//   - wallet (resale_deduction): requires a configured credit store and a
-//     positive charge — the intent exists exactly when a charge would be
-//     attempted today; exact micro-USD amount (AF-05), sub-cent prices keep
-//     their intent instead of rounding to zero.
-//   - team_month / agent_day / session: every attributed request is counted
-//
-// A reserve link additionally lands in the payload and the
-// settlement_jobs.allowance_id column for the settle-time reserve decrement.
-// A failure fails the whole delivery transaction: committing the request log
-// without the mandatory charge intent is exactly the silent-loss bug AF-04
-// fixes.
-//
-// Conflicting re-delivery (same identity, different amount): the first
-// amount stays authoritative, the second is never charged — the conflict is
-// reported (warn log + metric) instead of silently ignored.
-// scopeIntentEligible reports whether this scope's intent exists at all:
-// the wallet charge exists exactly when a deduction would be attempted
-// today (positive charge, identified request, credit store configured);
-// agent spend needs a configured spender and its key; every other scope
-// needs its key. An unknown kind warns and skips — never a silent drop.
+// scopeIntentEligible checks whether a charge has the identifiers and backend
+// required for settlement. A wallet deduction also requires a positive amount.
 func (c *StreamConsumer) scopeIntentEligible(sc scopeCharge, orgID, requestID string) bool {
 	if orgID == "" {
 		return false

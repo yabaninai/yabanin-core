@@ -135,9 +135,7 @@ func n03p3t06Chain(runner Runner, repl map[string]string, head string, chunks []
 	return decoded.String(), wire, nil
 }
 
-// n03p3t06AssertNoLeak checks the card's core acceptance for one consumer
-// result: no forbidden span anywhere — decoded (after mutation) or raw wire
-// (before mutation).
+// n03p3t06AssertNoLeak checks both the raw wire and the decoded result for forbidden spans.
 func n03p3t06AssertNoLeak(t *testing.T, name, decoded string, wire []byte, repl map[string]string) {
 	t.Helper()
 	for pat := range repl {

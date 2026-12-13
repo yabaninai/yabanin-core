@@ -44,7 +44,7 @@ type aliasSnapshot struct {
 // AliasBook caches alias → target mappings and reloads them at most once per
 // TTL.
 //
-// Lookup contract (revised for the initial load by AF-03):
+// Lookup contract:
 //   - warm reads never block on I/O: a lookup serves the current snapshot
 //     and, when it is expired, triggers a bounded non-blocking refresh —
 //     at most one refresh runs at a time (refreshMu.TryLock), a caller that

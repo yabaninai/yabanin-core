@@ -60,11 +60,8 @@ func orgSettingsRequest(r chi.Router, userID string, root bool, method, target, 
 	return rec
 }
 
-// ---- mockStore capability methods (mockStore satisfies StoreInterface in
-// handler_test.go; the methods live here with the card that needs
-// them). The org check mirrors the SQL gate: unknown org → ErrNotFound.
-// Settings state rides package-level maps because mockStore's struct lives
-// in another test file; package tests run sequentially (no t.Parallel). ----
+// These mockStore methods share settings maps. Keep their tests sequential
+// and return ErrNotFound for unknown organizations, as the SQL store does.
 
 var (
 	orgSettingsGraceFloors = map[string]int64{}

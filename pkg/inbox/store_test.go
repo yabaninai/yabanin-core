@@ -1,21 +1,7 @@
 package inbox
 
-// Acceptance battery for the incident store and the reader→store projection
-// against the REAL migration 0027 table (house-RLS org_isolation with the::uuid
-// GUC cast) on a real stand, under the real yabanin_app role — mirroring the
-// W01-C01 battery shape for the inbox's own table:
-//
-//   - the full Trigger ② path: durable events → org-bound reader →
-//     projection → incidents (one row per finding class, folded counts);
-//   - fold invariants: out-of-order delivery, operator state preserved
-//     across folds, replay merges (never a second incident);
-//   - the RLS battery: cross-org write refused, unbound session sees
-//     nothing, cross-org reads invisible, nil-org refused before any
-//     statement;
-//   - empty org: an inbox with no events is an empty list, not an error.
-//
-// Deterministic: fixed anchor timestamps, per-run org rows so concurrent
-// suites coexist on the shared stand, no sleeps.
+// Use the application role on the migrated table to exercise tenant isolation.
+// Replaying events must preserve operator state without duplicating incidents.
 
 import (
 	"context"

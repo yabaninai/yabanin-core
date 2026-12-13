@@ -8,10 +8,8 @@ package consumer
 // ±1µs reader boundaries are in n06p6t07_boundary_real_pg_test.go.
 //
 //   - Aspect A (parse): the full ±int64 micro-USD lattice of
-//     ParseInvoiceUSDMicro. The negative endpoint MinInt64 was REJECTED
-//     before this card (the bound checked only the positive side) although
-//     the documented contract errors only on values that do not fit int64 —
-//     fixed here and pinned on both sides of both endpoints.
+//     ParseInvoiceUSDMicro. MinInt64 is valid even though its
+//     magnitude exceeds MaxInt64. Check both sides of each endpoint.
 //   - Aspect B (zoned bucketing): exact absolute instants of DST days,
 //     half-open window membership at exact-touch boundaries (day ending at
 //     From, day starting at To, sub-day window around the spring-forward

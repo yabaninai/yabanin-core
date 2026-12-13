@@ -162,16 +162,7 @@ func writeScratchFile(t *testing.T, path, content string) {
 	}
 }
 
-// TestGoModTidyDiffRider is the card's `go mod tidy -diff` rider: the
-// committed go.mod/go.sum must be exactly what tidy would produce (exit 0,
-// empty output — go1.27 semantics: drift prints a diff and exits 1). This
-// lane fences go.mod/go.sum to zero edits; the rider turns that fence into
-// a regression pin, and it is the same instrument that decides whether a
-// dependency used only under build tags stays required (depcheck platform
-// scope, scripts/quality/depcheck.py) — so tagged-only dependency creep
-// cannot land silently next to the tag matrix. A scratch-module negative
-// control pins the drift contract itself: unused require ⇒ rc!=0 with the
-// diff on stdout.
+// TestGoModTidyDiffRider checks both the exit status and output of go mod tidy -diff.
 func TestGoModTidyDiffRider(t *testing.T) {
 	root := findModuleRoot(t)
 	goTool, err := exec.LookPath("go")

@@ -1,12 +1,7 @@
 package upstream
 
-// The packet's joint user scenario on the credential-pool
-// engine: one continuous organization journey across the T03 (pool),
-// T04 (attribution) and T05 (negative battery) semantics. Deterministic and
-// hermetic: fixed test clocks, in-memory plaintext sources, no DB, no
-// network — the REAL-store leg is the integration-tagged RealPostgres suite
-// (pkg/gateway/credpool_integration_test.go, build tag `integration`); the
-// two environments are explicitly distinct per the card's stage acceptance.
+// These checks use a fake credential store. PostgreSQL coverage runs in
+// pkg/gateway/credpool_integration_test.go with the integration tag.
 
 import (
 	"context"

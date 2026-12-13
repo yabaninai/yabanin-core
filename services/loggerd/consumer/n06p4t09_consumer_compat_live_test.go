@@ -192,9 +192,7 @@ func TestN06P4T09Live_OldModeRefusesNewShapeChargesButKeepsBoundsVisible(t *test
 		`SELECT count(*) FROM request_logs WHERE org_id = $1 AND request_id = $2`, n18dOrg, "req-t09-off").Scan(&logRows))
 	assert.Equal(t, int64(1), logRows, "the refusal still delivers the analytics row")
 
-	// The repeated event (same stream entry id redelivered) claims nothing,
-	// re-counts nothing and writes no second analytics row — the card's
-	// negative scenario on the real DB.
+	// Redelivery of the same stream ID must not duplicate charges or analytics.
 	require.NoError(t, c.processMessage(ctx, failed))
 	assert.Equal(t, int64(0), n18dJobCount(ctx, t, pool, n18dOrg))
 	for _, scope := range []string{"wallet", "team_month", "agent_day", "session"} {
@@ -227,13 +225,8 @@ func TestN06P4T09Live_OldModeRefusesNewShapeChargesButKeepsBoundsVisible(t *test
 	}
 }
 
-// TestN06P4T09Live_NewConfigCancelSettlesOnceAndLateUsageClaimsNothing —
-// NEW configuration × NEW event shape, the card's acceptance sentence:
-// cancel and late usage complete ONE operation. The priced cancel settles
-// the consumed prefix once per scope; the late request.completed usage of
-// the same request (full completed quotes, same identities) claims nothing
-// anywhere — the settlement identities the cancel created refuse it, and
-// no uncharged bound is re-counted by the billed plan.
+// A priced cancellation settles the consumed prefix once per scope. Late usage
+// for the same operation must not charge it again.
 func TestN06P4T09Live_NewConfigCancelSettlesOnceAndLateUsageClaimsNothing(t *testing.T) {
 	ctx, pool, rdb := newNext18dEnv(t)
 	fx := seedNext18dWorld(ctx, t, pool, n18dOrgEnf, 1000)

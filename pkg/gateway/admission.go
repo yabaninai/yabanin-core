@@ -383,13 +383,8 @@ func (gw *gateway) checkAgentBudget(w http.ResponseWriter, r *http.Request, out 
 	return true
 }
 
-// checkWorkloadCap enforces the workload cap (opt-in, per-replica).
-// Fail-closed over cap → 429, the same refusal shape as the team/agent
-// budget areas; a disabled ledger or an unattributable request is a no-op.
-// The window is namespaced by the AUTHENTICATED org (out.OrgID, as set by
-// the auth middleware — NEXT-02/F02 precedent): identical workload names
-// across orgs never share a counter, so one tenant's charges can never 429
-// another tenant.
+// checkWorkloadCap scopes per-replica counters to the authenticated organization.
+// The same workload name in another tenant must not consume this quota.
 func (gw *gateway) checkWorkloadCap(w http.ResponseWriter, out *admissionCore) bool {
 	if err := sharedWorkloadLedger().Admit(out.OrgID, out.WorkloadID, 0); err != nil {
 		apierrors.Write(w, http.StatusTooManyRequests, "workload_budget_exceeded",

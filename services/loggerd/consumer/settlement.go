@@ -73,9 +73,8 @@ import (
 //     which enforces it; insufficiency becomes durable debt, not an
 //     overdraft-free force-through.
 //
-// This card does NOT make concurrent in-flight admission cost bounded —
-// durable settlement keeps the debt and retries, the billing hard cap
-// remains NEXT-18 (reservations) and is not claimed here.
+// Settlement preserves debt for retry. Only reservations can bound
+// concurrent in-flight spend at admission.
 
 // ErrPoisonJob marks a settlement job whose payload or charge kind violates
 // the intent contract: it can never succeed, so it goes to

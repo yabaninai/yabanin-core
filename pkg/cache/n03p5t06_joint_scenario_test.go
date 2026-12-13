@@ -49,7 +49,7 @@ import (
 // confirmed active (leader gated upstream, base crowd joined) — the wave
 // clients then necessarily join as waiters, never as the leader.
 //
-// Real and mock checks are explicitly distinguished (the card's acceptance):
+// Mock coverage uses a refused Redis connection.
 // the tests below are MOCK checks — refused-Redis partition, a gated
 // embedder stub and a stub invalidator over the refused backend; they run
 // without Docker and are -short safe. The REAL counterpart

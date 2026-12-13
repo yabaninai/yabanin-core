@@ -70,13 +70,7 @@ func TestNegative_SilenceIsNeverProofOfNonExecution(t *testing.T) {
 	}
 }
 
-// TestNegative_PartialStreamNeverBecomesSafeReplay is the card's
-// partial-streaming negative at the retry gate: an attempt that visibly
-// started executing (stream produced bytes, answer arrived but was unusable)
-// is reported with the executed evidence class and must stay terminal no
-// matter how wide the retry policy is, and a declining dedup contract must
-// not change that. The outcome is final: no replayed call, the cause stays
-// reachable, no false successful status.
+// A partial stream exposes execution to the caller. Never classify it as a safe replay.
 func TestNegative_PartialStreamNeverBecomesSafeReplay(t *testing.T) {
 	t.Parallel()
 

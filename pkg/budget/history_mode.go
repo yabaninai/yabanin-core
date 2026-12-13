@@ -1,45 +1,7 @@
-// I40/I44/I45 history-profile wiring at the admission layer.
-//
-// Owner decisions in force:
-//
-//   - I40: request-history persistence first goes to the bounded durable
-//     buffer (the Redis stream events:queue, guarded by the consumer-side
-//     HistoryBufferGate, N10-P04-T02). When history cannot be accepted even
-//     into the buffer — saturated, or the capacity cannot be verified — new
-//     requests are REJECTED by default. The continue-serving option is an
-//     explicit, separately configured mode; it is never entered
-//     automatically when the buffer fills.
-//   - I44: acknowledged accounting, authorization and audit records have
-//     RPO=0. The loss mode below relaxes ONLY the request-history record;
-//     it never skips or downgrades the money leg.
-//   - I45: an attempt whose outcome is recorded is never blindly replayed —
-//     the attempt ledger returns the recorded outcome (refusals replay as
-//     refusals, admissions refuse their duplicates) instead of
-//     re-evaluating or re-reserving.
-//   - I36: mandatory authorization checks stay fail-closed in every profile
-//     — the money leg (Plan/Reserve) runs unchanged in both modes.
-//
-// Mode vocabulary (REVISE R1 reconciliation): there is ONE history-mode
-// concept in this package — HistoryMode, HistoryModeReject,
-// HistoryModeAllowLoss and ResolveHistoryMode, declared in
-// admission_history.go. This card's earlier
-// "accept-with-history-loss" profile is folded into that type as the
-// HistoryModeAllowLoss opt-in ("allow_loss"); the string vocabulary never
-// forks. The enforcement layers are composed, not stacked: CheckHistory
-// delegates to the armed HistoryAdmission when one is wired (see
-// SetHistoryAdmission) and uses the HistoryCapacityCheck seam only when no
-// policy object is armed, so a request's history leg is evaluated exactly
-// once no matter which wiring a deployment chose.
-//
-// Layering: the consumer-side backpressure gate lives in
-// services/loggerd/consumer and that package imports pkg/budget, so the
-// seam here is the HistoryCapacityCheck func type — the deployment adapter
-// is one line at the wiring site
-// (`adm.SetHistoryCapacity(gate.Evaluate)`; Evaluate's nil / wrapped
-// ErrHistoryBufferFull results satisfy the contract exactly, including its
-// fail-closed probe semantics). A nil check (the default) leaves admission
-// ungated: an unmeasurable buffer must not fabricate a saturation signal,
-// so deployments without the signal keep their exact legacy behavior.
+// CheckHistory prefers the configured admission policy to the capacity probe
+// so each request is checked once. With neither configured, history is ungated.
+// An armed gate rejects an unverifiable or full buffer unless loss is explicitly
+// allowed. Accounting, authorization and audit remain mandatory.
 package budget
 
 import (
@@ -52,15 +14,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// The HistoryMode type, its values (HistoryModeReject / HistoryModeAllowLoss)
-// and the fail-safe ResolveHistoryMode resolver are declared in
-// admission_history.go — this card reuses them verbatim so
-// callers see one history-mode concept. HistoryModeAllowLoss is the explicit
-// keep-serving opt-in this card calls the loss profile: keep serving when
-// the durable buffer cannot accept history, with a visible loss marker on
-// every admission decision (HistoryDecision.Loss / the history_loss_accepted
-// state). It relaxes ONLY request history: the authorization/spend leg still
-// runs and still refuses (I44 RPO=0 for money, rights and audit).
+// HistoryModeAllowLoss marks lost request history explicitly. Authorization
+// and spending checks still run, even when the buffer cannot accept history.
 
 // ErrHistoryCapacity is the root sentinel of an I40 admission refusal: the
 // durable history buffer cannot accept more history (saturated, or its
@@ -466,12 +421,8 @@ func (a *Admission) AdmitWithHistory(ctx context.Context, req Request, attemptKe
 
 	dec = a.CheckHistory(ctx)
 	if !dec.Admitted() {
-		// The refusal keeps the buffer's verdict IN the error chain (%w,
-		// guarded): under a delegated N10-P04-T03 gate the chain then
-		// carries ErrHistoryUnavailable/typed outage beside this card's
-		// ErrHistoryCapacity, so callers of either layer match; under the
-		// seam it carries the check's own sentinel (e.g. the consumer
-		// gate's ErrHistoryBufferFull).
+		// Keep the buffer error in the chain so callers can match either
+		// ErrHistoryCapacity or the underlying outage.
 		if dec.Reason != nil {
 			err = fmt.Errorf("%w: profile %q: %w", ErrHistoryCapacity, dec.Mode, dec.Reason)
 		} else {

@@ -1,8 +1,4 @@
-// Signed enrollment battery (E03-P01 card W02-C01, batch A): the card's
-// mandatory variants — валидное зачисление; повтор (replay) отказ; forged
-// подпись; cross-org попытка отказана; пустой org = отказ — plus the
-// freshness window and registry-composition arms. Fixed seed, fixed clock:
-// deterministic (determinism law; no time.Now/rand/env anywhere here).
+// Use a fixed clock and signing key to isolate replay, freshness and tenant checks.
 package fleet
 
 import (

@@ -1,11 +1,6 @@
 package budget
 
-// negative-path proof for the workload chargeback ledger: the
-// failure modes must be observable and fail-closed, never silently absorbed.
-// Covers the card's negative classes at the ledger seam — unknown/missing
-// org namespaces, malformed usage records, eviction-boundary refusals, and
-// the adversarial ≥2-orgs never-share-ledger invariant (including the
-// concatenation-aliasing probe the workloadKey struct must defeat).
+// Missing attribution must not let two organizations share a chargeback ledger.
 
 import (
 	"fmt"

@@ -1,16 +1,5 @@
-// Caps battery (E03-P01 card W03-C02, batch B): the FULL intersection
-// matrix of caps negotiation — every offered × known subset combination
-// over a fixed three-name universe (the 8 × 8 cross product), plus the
-// named card arms (partial intersection, empty) and the determinism law
-// over every matrix cell. All inputs are fixed literals and exhaustive
-// enumerations: deterministic by construction.
-//
-// N/A branches (in-file justification, per the card's «Обязательные
-// варианты» rule): arms requiring a LIVE installation — a persisted caps
-// set surviving a registry round-trip, cross-org isolation of stored caps,
-// negotiation fed by a real module connection — need the W03-C03 store
-// and the W05 integration cards; this battery pins the pure negotiation
-// semantics they consume. No network, no clock, no environment by design.
+// These checks cover negotiation over in-memory declarations. Persistence
+// and tenant isolation require the registry tests.
 package fleet
 
 import (

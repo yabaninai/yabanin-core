@@ -1,18 +1,5 @@
-// Joint recovery scenario for packet N09-P02 (T08): interruption, retry
-// and resume across the composed stack, ending in recovered results
-// without duplicates or losses. Where T06's joint scenarios pinned
-// saturation isolation and the outage lockout, this scenario pins the
-// full outage→lockout→recovery wave with a genuinely retrying client:
-// bounded retry.Do loops against a scripted upstream, a refusal lockout
-// that keeps every storm retry pre-upstream, and a recovery wave in which
-// every dispatch is delivered exactly once with its final status intact.
-//
-// Real vs mock split follows the T06 harness: REAL — FairAdmission,
-// TenantMap/Breaker state machines, retry.Do loops, contexts/goroutines;
-// MOCK — the scripted upstream (in-process, no network) and the scaled
-// backoff cap. Deterministic: scripted serving order, bounded polls with
-// hard horizons, label-delta ledger assertions (shuffle-safe), all
-// goroutines joined.
+// A scripted outage forces retries. Lockout must stop them before dispatch,
+// and recovery must deliver each request once with its final status intact.
 package router
 
 import (

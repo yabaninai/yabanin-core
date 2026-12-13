@@ -30,8 +30,7 @@ import (
 // On an OpenAI chat-shaped body (system inside role=system messages) the
 // "system" target is a deliberate no-op: the translate path renders system as
 // a joined plain string, so a parts-array system (the only shape that can
-// carry cache_control) would be corrupted into literal JSON text — the card's
-// negative scenario. The system prompt is never touched there.
+// carry cache_control) would be corrupted into literal JSON text.
 //
 // Idempotency: a target that already carries any cache_control marker is
 // skipped, so stacked policies or re-runs never double-mark (Anthropic

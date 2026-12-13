@@ -10,12 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// AF-16 (handed off by AF-06): the durable settlement queue gets a bounded
-// retention for terminal 'settled' rows. This is a money-adjacent DELETE (the
-// settled row is the exactly-once authority for the agent-spend side effect),
-// so the contract is pinned at unit level here and by live acceptance in
-// af16_retention_live_test.go: only settled rows past the window, bounded
-// batches, cadence-gated, errors never fatal.
+// Only settled jobs can expire. Pending work and unresolved debts must survive cleanup.
 
 func TestDefaultSettlementConfig_SettledRetentionDefaults(t *testing.T) {
 	cfg := DefaultSettlementConfig()

@@ -355,11 +355,7 @@ func TestN06P6T06RealPG_JointReportingScenario(t *testing.T) {
 		t.Error("recomputation from identical facts produced a different report")
 	}
 
-	// REAL-stand property (the real/mock asymmetry this card documents):
-	// every day label the reader produced is a parseable local day whose
-	// bucket intersects the window — the reader cannot emit out-of-window
-	// or malformed rows, so day_outside_period violations defend only
-	// against caller-assembled facts (pinned on the mock stand below).
+	// The real reader emits only local days whose buckets intersect the window.
 	for _, label := range []string{rep.Days[0].Day, rep.Days[1].Day} {
 		day, err := budget.DayReportPeriod(label, n06p6t06Zone)
 		require.NoError(t, err)
@@ -448,9 +444,7 @@ func TestN06P6T06RealPG_LateUnknownCostFailsClosed(t *testing.T) {
 	n06p6t05AssertDetailSumsToTotals(t, rep)
 }
 
-// TestN06P6T06Mock_JointComposition — MOCK stand (no Docker): the joint
-// composition edges that the real reader cannot produce, documented as the
-// real/mock split of this card.
+// The mock supplies composition edge cases the real reader cannot produce.
 func TestN06P6T06Mock_JointComposition(t *testing.T) {
 	t.Run("dst_month_full_packet", func(t *testing.T) {
 		// T03×T02×T04 composed across a DST boundary: America/New_York

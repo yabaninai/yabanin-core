@@ -60,10 +60,7 @@ func TestHandshakeNegotiationMatrix(t *testing.T) {
 	}
 }
 
-// TestHandshakeUnknownVersionRejectedWithoutSilentDowngrade is the card's
-// negative cell: an unknown requested format is never echoed and never
-// claimed — the answer is always the core's latest matrix member, so a
-// module cannot proceed under the false belief that its version is spoken.
+// A successful negotiation must never claim support for an unknown version.
 func TestHandshakeUnknownVersionRejectedWithoutSilentDowngrade(t *testing.T) {
 	for _, requested := range []string{"0", "2", "3", "99", "garbage", "1.0", "v1", " 1", "1 "} {
 		resp, err := Handshake(HandshakeRequest{

@@ -1,7 +1,6 @@
 package inventory
 
-// Folding security events (pkg/secevents, E01-P03) into
-// the observation plane.
+// Map security events to observed assets.
 //
 // Identity mapping over the secevents IDRef block (known/unknown/absent —
 // the distinction is the point):

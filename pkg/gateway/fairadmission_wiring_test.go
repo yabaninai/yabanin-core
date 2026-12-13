@@ -20,13 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The N09-P02 FairAdmission surface is wired into the gateway's single
-// admission site — OFF by default (bit-for-bit legacy path), and when
-// enabled it bounds per-replica in-flight concurrency with per-tenant
-// isolation, bounded queueing, and shed backpressure (429 + Retry-After in
-// the same seconds form as every other gateway hint). The ticket is anchored
-// to the request context, so no handler changes and no slot can leak past
-// ServeHTTP return.
+// Fair admission is opt-in and scoped to a replica. A saturated tenant must
+// receive backpressure without exhausting another tenant’s allowance.
 
 const n07rlOKCompletion = `{"id":"chatcmpl-rl","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 

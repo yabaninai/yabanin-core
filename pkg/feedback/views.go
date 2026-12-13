@@ -10,14 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Beta metrics SQL views (card W-FEED).
+// Beta metrics SQL views.
 //
 // created/replaced idempotently (CREATE OR REPLACE VIEW) by the migration
 // runner after a successful up-migration (pkg/migrate.Run) — never by a
 // migration file and never by the app role, which PG16 bars from CREATE on
 // the public schema. Every statement is safe to re-run.
 //
-// Scoping model (mirrors the card's clarification): the consumers are the
+// The consumers are the
 // root-only owner surfaces (Grafana beta dashboard, admin plane), so the
 // views stay plain default-definer views over request_logs / organizations /
 // org_custom_models / models_registry and expose org_id as a column; every

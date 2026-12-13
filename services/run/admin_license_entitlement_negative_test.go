@@ -1,22 +1,6 @@
 package run
 
-// negative-semantics pins at the admin entry point seam
-// (adjacent tests-only card; T03/T04 wiring helpers consumed, no fork, zero
-// production changes). The card's negative scenario, made reproducible at
-// the wiring layer:
-//
-//   1. a maintenance date that already ended — stacked with an already
-//      ended trial — must neither fail startup (false failure) nor fake
-//      success: the paid modules keep running and the single startup line
-//      reports the honest renewal/trial states;
-//   2. the activation chain (a DIFFERENT document class with its own 7d
-//      GracePeriod clock) is never consulted by the module-entitlement
-//      resolver: a stale/hard-expired activation environment cannot
-//      substitute for, revoke, or create a paid-module entitlement (I24).
-//
-// Day-scale margins around time.Now() follow the shipped wiring pattern
-// (production reads the wall clock at resolve/report time; assertions are
-// clock-free or carry multi-day margins). No wall-clock anchors.
+// The admin response must distinguish lapsed maintenance from loss of a paid entitlement.
 
 import (
 	"bytes"
@@ -30,16 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestModuleEntitlementNegative_MaintenanceAndTrialEnded_ReportedHonestly
-// reproduces the card's headline negative at the entry point: the contour's
-// maintenance ended 40 days ago AND its evaluation trial ended 10 days ago.
-// Expected results, pinned verbatim:
-//   - startup succeeds (a maintenance date is never a startup failure — I24);
-//   - every previously-paid module (protection / internal loop / history)
-//     stays granted, the unsigned pack stays ungranted;
-//   - the report says maintenance_ended=true, updates_entitled=false (no
-//     false success), trial_active=false (explicit signed end state) and
-//     still counts all four paid modules (never a silent drop).
+// Use expired trial and maintenance dates together so neither can mask the other.
 func TestModuleEntitlementNegative_MaintenanceAndTrialEnded_ReportedHonestly(t *testing.T) {
 	pinEntitlementEnvClean(t)
 	pub, priv := entitlementWiringKeys(t)

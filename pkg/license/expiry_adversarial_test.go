@@ -1,10 +1,4 @@
-// Adversarial battery for the expiry machine (E01-P05 card W04-C03):
-// monotonicity (once closed, enterprise never reopens), clock rollback
-// (the machine is a pure function — a rolled-back clock yields an
-// earlier-or-equal verdict, never a forbidden opening), idempotent
-// recomputation, and adversarial ExpiresAt inputs (zero time, far past,
-// far future). Boundary exactness and the packet-law sweep live in
-// expiry_test.go; this file attacks, it does not restate.
+// Exercise rollback and extreme timestamps separately from exact phase boundaries.
 package license
 
 import (

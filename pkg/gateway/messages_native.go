@@ -229,7 +229,7 @@ func (gw *gateway) messagesNativeStream(w http.ResponseWriter, r *http.Request, 
 		defer idle.Stop()
 		body = idle
 	}
-	// TOOL-02 native twin (SSE): the frame gate transforms the stream the relay
+	// The SSE frame gate transforms the stream the relay
 	// consumes — denied tool_use blocks are suppressed whole, indices stay
 	// contiguous, and a stranded stop_reason is repaired. Activation is lazy:
 	// without deny policies the frames pass byte-identically. The gate reads

@@ -316,7 +316,7 @@ func (env *delegateEnv) showReviewBundle(cmd *cobra.Command, id string) error {
 	return nil
 }
 
-// printEvidenceStatus renders the tamper check. TP-18: a failed
+// printEvidenceStatus renders the tamper check. A failed
 // verification (missing binding, unreadable registry, envelope/state
 // mismatch) must also fail the command; "none written yet" stays a soft
 // display note. One exception: a recorded review decision or cancel

@@ -61,7 +61,7 @@ func (s *streamPolicyState) payloadJSON() string {
 	return marshalPolicyDecisions(s.decisions)
 }
 
-// streamPolicyRunner adapts the OP-8 PolicyRuntime to the streaming Runner
+// streamPolicyRunner adapts PolicyRuntime to the streaming Runner
 // seam. Unlike streaming.EngineRunner it routes the run through
 // PolicyRuntime.evaluate, so every attached policy keeps its per-policy
 // decision record and the gateway_policy_* metrics — the same observability

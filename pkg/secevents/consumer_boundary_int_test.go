@@ -62,13 +62,7 @@ func cbFixture(t *testing.T) (su, app *pgxpool.Pool, orgA, orgB string, idsA []s
 	return su, app, orgA, orgB, idsA, idB
 }
 
-// TestConsumerBoundary_WritePathRegressionUnderBoundary pins the card's
-// primary regression: the pkg/secevents write path — direct RecordContext
-// AND the full Ingester → DurableSink front door — stays green when it runs
-// on the app-role pool under the real 0026 posture. The writer GUC pin must
-// admit the org-scoped insert, and a redelivery after a restart-shaped fresh
-// ingester must converge to exactly one durable row (exactly-once), reported
-// as DurableAlreadyPresent by the sink.
+// Check both RecordContext and the ingester path with the database boundary enforced.
 func TestConsumerBoundary_WritePathRegressionUnderBoundary(t *testing.T) {
 	su, app, orgA, _, _, _ := cbFixture(t)
 	ctx := context.Background()

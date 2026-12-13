@@ -89,10 +89,8 @@ func requireNoPurgeAdvisoryLock(t *testing.T, ctx context.Context, pool *pgxpool
 	assert.Equal(t, 0, held, "advisory purge lock leaked")
 }
 
-// TestStore_PurgeExpiredWithLock_CancelLeavesNoLock is the card's negative
-// acceptance: a cancelled cleanup fails, and the xact advisory lock must be
-// released with the rolled-back transaction — a fresh cleanup immediately
-// acquires it.
+// Cancellation must roll back the transaction and release the advisory lock
+// so the next cleanup can start immediately.
 func TestStore_PurgeExpiredWithLock_CancelLeavesNoLock(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping testcontainers (Postgres) test in -short mode")

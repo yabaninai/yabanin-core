@@ -144,9 +144,7 @@ func poolCreds3() []stubPoolCred {
 	}
 }
 
-// TestCredPoolE2E_FairDistribution: 30 requests over 3 eligible keys
-// authenticate 10/10/10 (measurable and fair — the card's acceptance; no
-// key monopolizes the traffic) and every event attributes its credential.
+// With three eligible keys and thirty requests, each key must authenticate ten.
 func TestCredPoolE2E_FairDistribution(t *testing.T) {
 	up := newPoolUpstream(t, "", false)
 	store := newStubCredPoolStore(poolCreds3()...)

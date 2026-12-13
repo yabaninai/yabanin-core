@@ -262,14 +262,7 @@ func TestN06P6T05DegenerateWindowsFailClosed(t *testing.T) {
 	})
 }
 
-// TestN06P6T05LateEventWithViolationsNeverRewritesHistory: the card's
-// negative, in its hardest form — one recompute that BOTH appends valid
-// late facts AND carries rejected facts (an out-of-window settlement day, a
-// malformed invoice line). The valid late day appends (refundless: nothing
-// anywhere is subtracted or restated), every previously emitted day row and
-// exported byte stays identical, totals grow by exactly the valid late
-// amounts, and the rejected facts are visible as violations without leaking
-// into any number.
+// Valid late facts may be appended alongside rejected inputs without rewriting history.
 func TestN06P6T05LateEventWithViolationsNeverRewritesHistory(t *testing.T) {
 	in1 := n06p6t04SettlementInput()
 	r1 := ReconcileSpend(in1)

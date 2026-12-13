@@ -896,10 +896,7 @@ func TestApplyOverrides(t *testing.T) {
 	})
 }
 
-// TestApplyOverridesAntiResurrection is the card's negative scenario at the
-// merge layer: an override can narrow a vendor window but never widen it.
-// A model the vendor delisted stays retired even when a stale or hostile
-// custom override still claims a later end of life.
+// An override may narrow a vendor window. It cannot restore a delisted model.
 func TestApplyOverridesAntiResurrection(t *testing.T) {
 	base := mustCatalog(t, sampleSpec()) // gpt-test retires at t2024
 

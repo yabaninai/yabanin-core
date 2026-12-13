@@ -1,37 +1,4 @@
-// Offline proof battery (E01-P05 card W03-C03, batch B): the executable
-// form of the packet criterion «верификация лицензии работает offline — нет
-// обязательного внешнего license call» against the design
-// artifacts/enterprise-beta/E01-P05/offline-verification-design.md §6.
-//
-// Three layers:
-//
-//  1. The chain plane (VerifyLicenseChain, verify.go:20) is proven with
-//     witnesses made ONLY of local files and runtime-generated Ed25519
-//     keys: the valid-chain vector passes, and every failure class of the
-//     taxonomy (§3) fails closed — expired intermediate (F6), expired
-//     token (F4), revoked intermediate (F9, with the CRL soft-skip
-//     posture documented side by side), tampered token (F10), malformed
-//     JSON (F3).
-//
-//  2. Fixed clocks (§4): the pure (document, now) predicates — the
-//     maintenance gates and the trial state — are proven at fixed
-//     past/present/future instants and at the EXACT boundary instants
-//     (inclusive boundaries are part of the contract), with recomputation
-//     idempotent: the verdict is a function of the inputs, never of the
-//     wall clock or of evaluation order.
-//
-//  3. No network by construction: a source-level red pin — the offline
-//     verify path must not gain an outbound-network capability. go/parser
-//     walks the package's non-test sources: no file may import net/*
-//     except server.go, whose net/http is the LOCAL /healthz serving
-//     surface (an inbound handler, never an outbound license call). Any
-//     new net import anywhere else turns this proof red.
-//
-// N/A network branches: there is no branch in the verification path where a
-// network call could substitute for a local input — the witness set (§2 of
-// the design) is files + embedded/parameter keys + clock, all local; the
-// proofs below therefore have no offline/online fork to cover, which is the
-// point being pinned.
+// License verification must work with local material and no mandatory network calls.
 package license
 
 import (

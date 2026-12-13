@@ -23,10 +23,8 @@ func busyGroupCmd(ctx context.Context) *redis.StatusCmd {
 	return cmd
 }
 
-// TestN03P5T07_ConsumerRestart_TransientErrorDoesNotKillSecondTerm pins
-// leader re-acquisition: after a restart, the consume loop must survive
-// transient Redis errors and keep polling — a silently dead consumer behind
-// a held leader lock is exactly the "stale lock residue" this card hunts.
+// A consumer that stops polling on transient Redis errors can retain the
+// leader lock and block recovery after restart.
 func TestN03P5T07_ConsumerRestart_TransientErrorDoesNotKillSecondTerm(t *testing.T) {
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()

@@ -21,9 +21,8 @@ package inventory
 //     fragment (never sent on the wire) is dropped. A URL that fails the
 //     guard treatment has no stable identity and yields no key — the
 //     caller drops that one identity, never the whole event (the
-//     validKeyPart precedent). Rows written by the W04 observation plane
-//     before this card are NOT rewritten: the registry never deletes,
-//     and convergence is forward-looking (W01 law).
+//     validKeyPart precedent). Normalization applies to new observations.
+//     Existing registry rows retain their keys.
 //
 //  3. CONVERGENCE (model) — a wire model name carries no provider
 //     (eventpublisher ModelRequested/ModelUsed). When the reference

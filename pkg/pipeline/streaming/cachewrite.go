@@ -65,8 +65,7 @@ import "encoding/json"
 // DocumentMutator is immutable and safe for concurrent use: every Mutate
 // call builds a fresh ChunkProcessor, so no match state ever crosses calls
 // and the mutator promises nothing about bytes outside the document passed
-// in (the card's negative — no checking of "future tokens" — encoded by
-// test: NoCrossCallState in cachewrite_test.go).
+// in.
 type DocumentMutator struct {
 	replacements map[string]string
 }

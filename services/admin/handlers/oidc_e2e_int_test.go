@@ -12,8 +12,7 @@ package handlers
 // Postgres container (pkg/testdb), the same composition services/run/admin.go
 // wires: the OIDC client is enabled purely by the config tuple, with NO
 // license or EntitlementSource anywhere in the admin plane — the flows below
-// succeed with zero entitlement configuration, which is the card's
-// "works without enterprise entitlement" check.
+// succeed with zero entitlement configuration.
 //
 // The fake IdP follows the loopback-provider pattern of oidc_test.go and
 // completes it with the pieces a real browser round trip needs: an
