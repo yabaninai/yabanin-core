@@ -404,30 +404,35 @@ func TestUpdatePricingJournaled_BoundaryDecisionIsZoneIndependent(t *testing.T) 
 		for _, format := range wireFormats {
 			for _, tc := range cases {
 				t.Run(zone.name+" "+format.name+" "+tc.name, func(t *testing.T) {
-					stored := pricingRowValues()
-					stored[11] = tc.stored
-					result := append([]any(nil), stored...)
-					result[3] = 3.0
-					f := newJournalFixture(func(sql string) pgx.Row {
-						values := result
-						if strings.Contains(sql, "FOR UPDATE") {
-							values = stored
-						}
-						return pgPricingRow{values: values, format: format.code, scanLocation: zone.loc}
-					})
-
-					_, _, err := f.store.UpdatePricingJournaled(context.Background(),
-						UpdatePricingParams{ID: 7, InputPerM: ptr64(3)}, pricingAuditEvent())
-
-					if tc.refused {
-						require.ErrorIs(t, err, ErrPricingUnrepresentable)
-						assert.False(t, f.tx.committed, "the refused edit is not committed")
-						return
-					}
-					require.NoError(t, err)
-					assert.True(t, f.tx.committed, "an encodable end date does not block the edit")
+					assertPricingBoundary(t, tc.stored, tc.refused, format.code, zone.loc)
 				})
 			}
 		}
 	}
+}
+
+func assertPricingBoundary(t *testing.T, end time.Time, refused bool, format int16, loc *time.Location) {
+	t.Helper()
+	stored := pricingRowValues()
+	stored[11] = end
+	result := append([]any(nil), stored...)
+	result[3] = 3.0
+	f := newJournalFixture(func(sql string) pgx.Row {
+		values := result
+		if strings.Contains(sql, "FOR UPDATE") {
+			values = stored
+		}
+		return pgPricingRow{values: values, format: format, scanLocation: loc}
+	})
+
+	_, _, err := f.store.UpdatePricingJournaled(context.Background(),
+		UpdatePricingParams{ID: 7, InputPerM: ptr64(3)}, pricingAuditEvent())
+
+	if refused {
+		require.ErrorIs(t, err, ErrPricingUnrepresentable)
+		assert.False(t, f.tx.committed, "the refused edit is not committed")
+		return
+	}
+	require.NoError(t, err)
+	assert.True(t, f.tx.committed, "an encodable end date does not block the edit")
 }

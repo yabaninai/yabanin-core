@@ -532,3 +532,52 @@ func repoRoot(t *testing.T) string {
 	t.Fatal("repo root not found")
 	return ""
 }
+
+func TestPreflightStandSettingExactLine(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want bool
+	}{
+		{"", false},
+		{"OTHER_KEY=one\n KEY=two\nKEY_EXTRA=three", false},
+		{"KEY= \t\r\n", false},
+		{"KEY=\nKEY= nonempty\r\n", true},
+		{"OTHER=one\nKEY=with=equals", true},
+	} {
+		if got := hasStandSetting(tc.data, "KEY"); got != tc.want {
+			t.Errorf("presence in %q = %t, want %t", tc.data, got, tc.want)
+		}
+	}
+}
+
+func TestPreflightRuntimeDetails(t *testing.T) {
+	for _, tc := range []struct {
+		bin, version   string
+		found, ran     bool
+		status, detail string
+	}{
+		{"node", "", false, false, "fail", "node not found in PATH"},
+		{"node", "", true, false, "fail", "node present but `node --version` probe failed"},
+		{"node", "v22.12.9", true, true, "fail", "v22.12.9 (subscription-bridge requires >= 22.13)"},
+		{"node", "v22.13.0", true, true, "ok", "v22.13.0"},
+		{"python3", "Python 3.8.9", true, true, "fail", "Python 3.8.9 (quality runner requires >= 3.9)"},
+		{"python3", "Python 3.9.0", true, true, "ok", "Python 3.9.0"},
+	} {
+		p := brokenProbes()
+		p.tool = func(bin string, args ...string) (string, bool, bool) {
+			if bin == tc.bin && len(args) == 1 && args[0] == "--version" {
+				return tc.version, tc.found, tc.ran
+			}
+			return "", false, false
+		}
+		var status, detail string
+		addToolchainChecks(func(name string, _ checkSeverity, run probe, _ string) {
+			if name == tc.bin+" runtime" {
+				status, detail = run()
+			}
+		}, p)
+		if status != tc.status || detail != tc.detail {
+			t.Errorf("%s = %q, %q, want %q, %q", tc.bin, status, detail, tc.status, tc.detail)
+		}
+	}
+}

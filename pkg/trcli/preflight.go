@@ -126,48 +126,32 @@ func buildPreflightChecks(p preflightProbes) []preflightCheck {
 	return checks
 }
 
+func (p preflightProbes) requiredTool(bin, arg string, min [3]int, requirement string) probe {
+	return func() (string, string) {
+		v, found, ran := p.tool(bin, arg)
+		if !found {
+			return "fail", bin + " not found in PATH"
+		}
+		if !ran {
+			return "fail", bin + " present but `" + bin + " " + arg + "` probe failed"
+		}
+		if !versionAtLeast(v, min) {
+			return "fail", v + " (" + requirement + ")"
+		}
+		return "ok", v
+	}
+}
+
 func addToolchainChecks(add appendPreflightCheck, p preflightProbes) {
-	add("go toolchain", severityRequired, func() (string, string) {
-		v, found, ran := p.tool("go", "version")
-		if !found {
-			return "fail", "go not found in PATH"
-		}
-		if !ran {
-			return "fail", "go present but `go version` probe failed"
-		}
-		if !versionAtLeast(v, goVersionMinimum) {
-			return "fail", v + " (go.mod requires >= " + goVersionMinimumString + ")"
-		}
-		return "ok", v
-	}, "install Go >= "+goVersionMinimumString+" yourself (preflight never changes the global toolchain)")
-
-	add("node runtime", severityRequired, func() (string, string) {
-		v, found, ran := p.tool("node", "--version")
-		if !found {
-			return "fail", "node not found in PATH"
-		}
-		if !ran {
-			return "fail", "node present but `node --version` probe failed"
-		}
-		if !versionAtLeast(v, [3]int{22, 13, 0}) {
-			return "fail", v + " (subscription-bridge requires >= 22.13)"
-		}
-		return "ok", v
-	}, "install Node >= 22.13 yourself")
-
-	add("python3 runtime", severityRequired, func() (string, string) {
-		v, found, ran := p.tool("python3", "--version")
-		if !found {
-			return "fail", "python3 not found in PATH"
-		}
-		if !ran {
-			return "fail", "python3 present but `python3 --version` probe failed"
-		}
-		if !versionAtLeast(v, [3]int{3, 9, 0}) {
-			return "fail", v + " (quality runner requires >= 3.9)"
-		}
-		return "ok", v
-	}, "install Python >= 3.9 yourself")
+	add("go toolchain", severityRequired,
+		p.requiredTool("go", "version", goVersionMinimum, "go.mod requires >= "+goVersionMinimumString),
+		"install Go >= "+goVersionMinimumString+" yourself (preflight never changes the global toolchain)")
+	add("node runtime", severityRequired,
+		p.requiredTool("node", "--version", [3]int{22, 13, 0}, "subscription-bridge requires >= 22.13"),
+		"install Node >= 22.13 yourself")
+	add("python3 runtime", severityRequired,
+		p.requiredTool("python3", "--version", [3]int{3, 9, 0}, "quality runner requires >= 3.9"),
+		"install Python >= 3.9 yourself")
 }
 
 func addDockerCheck(add appendPreflightCheck, p preflightProbes) {
@@ -204,21 +188,23 @@ func addOptionalToolChecks(add appendPreflightCheck, p preflightProbes) {
 		return "ok", v
 	}, "make install-analysis-tools")
 
-	add("playwright chromium (browser gate)", severityAdvisory, func() (string, string) {
-		cache := strings.TrimSpace(p.getenv("PLAYWRIGHT_BROWSERS_PATH"))
-		if cache == "" {
-			if h := os.Getenv("HOME"); h != "" {
-				cache = h + "/Library/Caches/ms-playwright"
-			}
+	add("playwright chromium (browser gate)", severityAdvisory, p.browserCache, "npm --prefix web/dashboard exec playwright install chromium")
+}
+
+func (p preflightProbes) browserCache() (string, string) {
+	cache := strings.TrimSpace(p.getenv("PLAYWRIGHT_BROWSERS_PATH"))
+	if cache == "" {
+		if h := os.Getenv("HOME"); h != "" {
+			cache = h + "/Library/Caches/ms-playwright"
 		}
-		if cache == "" {
-			return "skip", "no HOME to locate the playwright cache"
-		}
-		if _, err := p.stat(cache); err != nil {
-			return "warn", "no browser cache at " + cache + " (browser gate will exit 77/skip)"
-		}
-		return "ok", cache
-	}, "npm --prefix web/dashboard exec playwright install chromium")
+	}
+	if cache == "" {
+		return "skip", "no HOME to locate the playwright cache"
+	}
+	if _, err := p.stat(cache); err != nil {
+		return "warn", "no browser cache at " + cache + " (browser gate will exit 77/skip)"
+	}
+	return "ok", cache
 }
 
 func addStandChecks(add appendPreflightCheck, p preflightProbes) {
@@ -250,16 +236,21 @@ func addStandChecks(add appendPreflightCheck, p preflightProbes) {
 			envFile := p.getenv("HOME") + "/.yabanin-opencode-stand/env"
 			//nolint:gosec // G304 false positive: fixed private stand path
 			// ($HOME + constant suffix), read-only, values never printed.
-			if data, err := os.ReadFile(envFile); err == nil && strings.Contains(string(data), env+"=") {
-				for _, line := range strings.Split(string(data), "\n") {
-					if strings.HasPrefix(line, env+"=") && strings.TrimSpace(line[len(env)+1:]) != "" {
-						return "ok", "set in " + envFile + " (value not inspected)"
-					}
-				}
+			if data, err := os.ReadFile(envFile); err == nil && hasStandSetting(string(data), env) {
+				return "ok", "set in " + envFile + " (value not inspected)"
 			}
 			return "warn", env + " not set — provider models not seeded"
 		}, "make opencode-remote-wire (YABANIN_GATEWAY_API_KEY)")
 	}
+}
+
+func hasStandSetting(data, env string) bool {
+	for _, line := range strings.Split(data, "\n") {
+		if value, ok := strings.CutPrefix(line, env+"="); ok && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // preflightProbes bundles the environment surface (same shape the tests

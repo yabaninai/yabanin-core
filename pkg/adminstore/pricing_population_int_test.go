@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,33 +18,7 @@ func TestPricingPopulationChangedPostgres(t *testing.T) {
 	orgIDs := make([]string, 0, 2)
 	var logIDs []int64
 	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		if len(logIDs) > 0 {
-			result, err := pool.Exec(cleanupCtx, "DELETE FROM request_logs WHERE id = ANY($1)", logIDs)
-			if err != nil {
-				t.Errorf("clean up pricing population request logs %v: %v", logIDs, err)
-			} else if result.RowsAffected() != int64(len(logIDs)) {
-				t.Errorf("clean up pricing population request logs %v: deleted %d rows, want %d", logIDs, result.RowsAffected(), len(logIDs))
-			}
-		}
-		for _, orgID := range orgIDs {
-			result, err := pool.Exec(cleanupCtx, "DELETE FROM org_credits WHERE org_id = $1", orgID)
-			if err != nil {
-				t.Errorf("clean up pricing population wallet for org %s: %v", orgID, err)
-			} else if result.RowsAffected() != 1 {
-				t.Errorf("clean up pricing population wallet for org %s: deleted %d rows, want 1", orgID, result.RowsAffected())
-			}
-		}
-		for _, orgID := range orgIDs {
-			result, err := pool.Exec(cleanupCtx, "DELETE FROM organizations WHERE id = $1", orgID)
-			if err != nil {
-				t.Errorf("clean up pricing population org %s: %v", orgID, err)
-			} else if result.RowsAffected() != 1 {
-				t.Errorf("clean up pricing population org %s: deleted %d rows, want 1", orgID, result.RowsAffected())
-			}
-		}
+		cleanupPricingPopulation(t, pool, orgIDs, logIDs)
 	})
 	createOrg := func(label string) string {
 		t.Helper()
@@ -86,4 +61,35 @@ func TestPricingPopulationChangedPostgres(t *testing.T) {
 	require.NotNil(t, matched.UnpricedShare)
 	require.InDelta(t, 1, *matched.UnpricedShare, 0)
 	require.ElementsMatch(t, models, matched.UnpricedModels)
+}
+
+func cleanupPricingPopulation(t *testing.T, pool *pgxpool.Pool, orgIDs []string, logIDs []int64) {
+	t.Helper()
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if len(logIDs) > 0 {
+		result, err := pool.Exec(cleanupCtx, "DELETE FROM request_logs WHERE id = ANY($1)", logIDs)
+		if err != nil {
+			t.Errorf("clean up pricing population request logs %v: %v", logIDs, err)
+		} else if result.RowsAffected() != int64(len(logIDs)) {
+			t.Errorf("clean up pricing population request logs %v: deleted %d rows, want %d", logIDs, result.RowsAffected(), len(logIDs))
+		}
+	}
+	for _, orgID := range orgIDs {
+		result, err := pool.Exec(cleanupCtx, "DELETE FROM org_credits WHERE org_id = $1", orgID)
+		if err != nil {
+			t.Errorf("clean up pricing population wallet for org %s: %v", orgID, err)
+		} else if result.RowsAffected() != 1 {
+			t.Errorf("clean up pricing population wallet for org %s: deleted %d rows, want 1", orgID, result.RowsAffected())
+		}
+	}
+	for _, orgID := range orgIDs {
+		result, err := pool.Exec(cleanupCtx, "DELETE FROM organizations WHERE id = $1", orgID)
+		if err != nil {
+			t.Errorf("clean up pricing population org %s: %v", orgID, err)
+		} else if result.RowsAffected() != 1 {
+			t.Errorf("clean up pricing population org %s: deleted %d rows, want 1", orgID, result.RowsAffected())
+		}
+	}
 }

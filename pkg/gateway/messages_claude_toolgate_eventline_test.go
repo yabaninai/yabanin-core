@@ -214,15 +214,20 @@ func TestMessagesNative_ToolPolicySSEFinishTypedBlockLineWithholdsDeniedRun(t *t
 
 				body := ccSSEBody(t, gw, ccStreamRequest)
 
-				for _, marker := range []string{"bash", "toolu_1", "DENIED-DELTA", "input_json_delta"} {
-					if strings.Contains(body, marker) {
-						t.Fatalf("a denied run's %s must not reach the client on a block event line under the finish type (%q found):\n%s", f.name, marker, body)
-					}
-				}
+				ccAssertNoDeniedFinishMarkers(t, body, f.name)
 				parsed := ccNativeFrames(t, body)
 				ccAssertSSESingleFinish(t, parsed)
 				ccAssertSSEStopReason(t, parsed, "end_turn")
 			})
+		}
+	}
+}
+
+func ccAssertNoDeniedFinishMarkers(t *testing.T, body, name string) {
+	t.Helper()
+	for _, marker := range []string{"bash", "toolu_1", "DENIED-DELTA", "input_json_delta"} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("a denied run's %s must not reach the client on a block event line under the finish type (%q found):\n%s", name, marker, body)
 		}
 	}
 }

@@ -31,28 +31,29 @@ func TestEngineHasResponseGates(t *testing.T) {
 		return Policy{OrgID: "o", Name: "row", Subject: "*", Tool: "*", Action: ActionAllow, Enabled: true, Rules: rules}
 	}
 
-	t.Run("no rows", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{}, time.Minute)
-		if e.HasResponseGates(ctx, "o") {
-			t.Fatal("an org with no rows has no gates")
-		}
-	})
-
-	t.Run("plain allow row", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{policies: []Policy{allowRow(nil)}}, time.Minute)
-		if e.HasResponseGates(ctx, "o") {
-			t.Fatal("a plain allow row is not a gate")
-		}
-	})
-
-	t.Run("deny row", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{policies: []Policy{{
-			OrgID: "o", Name: "d", Subject: "*", Tool: "*", Action: ActionDeny, Enabled: true,
-		}}}, time.Minute)
-		if !e.HasResponseGates(ctx, "o") {
-			t.Fatal("a deny row is a gate")
-		}
-	})
+	withRow := func(row Policy) gatesLoader { return gatesLoader{policies: []Policy{row}} }
+	deny := Policy{OrgID: "o", Name: "d", Subject: "*", Tool: "*", Action: ActionDeny, Enabled: true}
+	for _, tc := range []struct {
+		name    string
+		loader  gatesLoader
+		want    bool
+		failure string
+	}{
+		{"no rows", gatesLoader{}, false, "an org with no rows has no gates"},
+		{"plain allow row", withRow(allowRow(nil)), false, "a plain allow row is not a gate"},
+		{"deny row", withRow(deny), true, "a deny row is a gate"},
+		{"allow row with max_bytes only", withRow(allowRow(json.RawMessage(`{"args":{"max_bytes":10}}`))), true, "a max_bytes rule is a gate"},
+		{"allow row with schema only", withRow(allowRow(json.RawMessage(`{"args":{"schema":{"type":"object"}}}`))), true, "a schema rule is a gate"},
+		{"compile-error row", withRow(allowRow(json.RawMessage(`{"args":{"deny_regex":["["]}}`))), true, "a row whose rules fail to compile is a gate (fail-closed)"},
+		{"loader outage fails open", gatesLoader{err: errors.New("store down")}, false, "a loader outage must report no gates (fail open)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEngine(&tc.loader, time.Minute)
+			if e.HasResponseGates(ctx, "o") != tc.want {
+				t.Fatal(tc.failure)
+			}
+		})
+	}
 
 	t.Run("allow row with args deny_regex", func(t *testing.T) {
 		e := NewEngine(&gatesLoader{policies: []Policy{
@@ -66,37 +67,4 @@ func TestEngineHasResponseGates(t *testing.T) {
 		}
 	})
 
-	t.Run("allow row with max_bytes only", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{policies: []Policy{
-			allowRow(json.RawMessage(`{"args":{"max_bytes":10}}`)),
-		}}, time.Minute)
-		if !e.HasResponseGates(ctx, "o") {
-			t.Fatal("a max_bytes rule is a gate")
-		}
-	})
-
-	t.Run("allow row with schema only", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{policies: []Policy{
-			allowRow(json.RawMessage(`{"args":{"schema":{"type":"object"}}}`)),
-		}}, time.Minute)
-		if !e.HasResponseGates(ctx, "o") {
-			t.Fatal("a schema rule is a gate")
-		}
-	})
-
-	t.Run("compile-error row", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{policies: []Policy{
-			allowRow(json.RawMessage(`{"args":{"deny_regex":["["]}}`)),
-		}}, time.Minute)
-		if !e.HasResponseGates(ctx, "o") {
-			t.Fatal("a row whose rules fail to compile is a gate (fail-closed)")
-		}
-	})
-
-	t.Run("loader outage fails open", func(t *testing.T) {
-		e := NewEngine(&gatesLoader{err: errors.New("store down")}, time.Minute)
-		if e.HasResponseGates(ctx, "o") {
-			t.Fatal("a loader outage must report no gates (fail open)")
-		}
-	})
 }

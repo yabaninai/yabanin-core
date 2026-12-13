@@ -42,18 +42,23 @@ func newSpendIsolationFixture(t *testing.T, pool *pgxpool.Pool) *spendIsolationF
 				t.Errorf("catalog cleanup: deleted %d, want 1", result.RowsAffected())
 			}
 		}
-		for _, org := range f.orgs {
-			for _, query := range []string{"DELETE FROM org_credits WHERE org_id = $1", "DELETE FROM organizations WHERE id = $1"} {
-				result, err := pool.Exec(ctx, query, org)
-				if err != nil {
-					t.Errorf("cleanup %s for %s: %v", query, org, err)
-				} else if result.RowsAffected() != 1 {
-					t.Errorf("cleanup %s for %s: deleted %d, want 1", query, org, result.RowsAffected())
-				}
-			}
-		}
+		f.deleteOrganizations(t, ctx)
 	})
 	return f
+}
+
+func (f *spendIsolationFixture) deleteOrganizations(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for _, org := range f.orgs {
+		for _, query := range []string{"DELETE FROM org_credits WHERE org_id = $1", "DELETE FROM organizations WHERE id = $1"} {
+			result, err := f.pool.Exec(ctx, query, org)
+			if err != nil {
+				t.Errorf("cleanup %s for %s: %v", query, org, err)
+			} else if result.RowsAffected() != 1 {
+				t.Errorf("cleanup %s for %s: deleted %d, want 1", query, org, result.RowsAffected())
+			}
+		}
+	}
 }
 
 func (f *spendIsolationFixture) deleteIDs(t *testing.T, ctx context.Context, table string, ids []int64) {

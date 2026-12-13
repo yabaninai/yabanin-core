@@ -32,45 +32,47 @@ type dimensionalCSVInputRowResponse struct {
 // DimensionalCSVImport imports one bounded CSV batch into the authenticated
 // organization's selected tenant. The existing decoder owns the CSV schema.
 func (h *AdminHandlers) DimensionalCSVImport() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !h.requireStore(w, r) {
-			return
-		}
-		values, orgID, ok := h.dimensionalCSVScope(w, r)
-		if !ok {
-			return
-		}
-		tenantID, err := dimensionalCSVImportTenant(values, orgID)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "tenant_id must be supplied once and non-empty"})
-			return
-		}
-		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "text/csv" {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "Content-Type must be text/csv"})
-			return
-		}
-		rows, err := decodeDimensionalCSV(r.Body, tenantID)
-		if err != nil {
-			writeDimensionalCSVSyntaxError(w, err)
-			return
-		}
-		if len(rows) == 0 {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid dimensional CSV batch"})
-			return
-		}
-		store, ok := h.store.(dimensionalCSVBatchStore)
-		if !ok {
-			h.respondError(w, r, fmt.Errorf("dimensional CSV store not available"), http.StatusNotImplemented)
-			return
-		}
-		batch := dimensionalCSVBatchRows(rows)
-		if err := store.StoreDimensionalCSVBatch(r.Context(), orgID, tenantID, batch); err != nil {
-			writeDimensionalCSVStoreError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, dimensionalCSVImportResponse{Imported: len(batch)})
+	return h.importDimensionalCSV
+}
+
+func (h *AdminHandlers) importDimensionalCSV(w http.ResponseWriter, r *http.Request) {
+	if !h.requireStore(w, r) {
+		return
 	}
+	values, orgID, ok := h.dimensionalCSVScope(w, r)
+	if !ok {
+		return
+	}
+	tenantID, err := dimensionalCSVImportTenant(values, orgID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "tenant_id must be supplied once and non-empty"})
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "text/csv" {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "Content-Type must be text/csv"})
+		return
+	}
+	rows, err := decodeDimensionalCSV(r.Body, tenantID)
+	if err != nil {
+		writeDimensionalCSVSyntaxError(w, err)
+		return
+	}
+	if len(rows) == 0 {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid dimensional CSV batch"})
+		return
+	}
+	store, ok := h.store.(dimensionalCSVBatchStore)
+	if !ok {
+		h.respondError(w, r, fmt.Errorf("dimensional CSV store not available"), http.StatusNotImplemented)
+		return
+	}
+	batch := dimensionalCSVBatchRows(rows)
+	if err := store.StoreDimensionalCSVBatch(r.Context(), orgID, tenantID, batch); err != nil {
+		writeDimensionalCSVStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dimensionalCSVImportResponse{Imported: len(batch)})
 }
 
 func (h *AdminHandlers) dimensionalCSVScope(w http.ResponseWriter, r *http.Request) (url.Values, string, bool) {

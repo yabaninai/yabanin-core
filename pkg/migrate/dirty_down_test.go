@@ -28,13 +28,7 @@ func TestDownNoopDecision(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			noop, err := downNoopDecision(tt.current, tt.dirty, tt.target)
 			if tt.wantDirty {
-				var dirtyErr migrate.ErrDirty
-				if !errors.As(err, &dirtyErr) {
-					t.Fatalf("want typed ErrDirty, got %v", err)
-				}
-				if dirtyErr.Version != int(tt.current) {
-					t.Fatalf("ErrDirty version = %d, want %d", dirtyErr.Version, tt.current)
-				}
+				assertDirtyVersion(t, err, tt.current)
 				return
 			}
 			if err != nil {
@@ -44,5 +38,16 @@ func TestDownNoopDecision(t *testing.T) {
 				t.Fatalf("no-op = %t, want %t", noop, tt.wantNoop)
 			}
 		})
+	}
+}
+
+func assertDirtyVersion(t *testing.T, err error, current int64) {
+	t.Helper()
+	var dirtyErr migrate.ErrDirty
+	if !errors.As(err, &dirtyErr) {
+		t.Fatalf("want typed ErrDirty, got %v", err)
+	}
+	if dirtyErr.Version != int(current) {
+		t.Fatalf("ErrDirty version = %d, want %d", dirtyErr.Version, current)
 	}
 }
