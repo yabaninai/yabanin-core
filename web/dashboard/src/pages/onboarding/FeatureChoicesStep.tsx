@@ -41,8 +41,9 @@ function SavedLine({ kind, label, word }: { kind: FeatureKind; label: string; wo
   )
 }
 
-// One choice box. Disabled = the role cannot write it, or its saved state is
-// unknown (a default must never stand in for an unread value).
+// One choice box. Disabled = the role cannot write it, its saved state is
+// unknown (a default must never stand in for an unread value), or an apply
+// is in flight.
 function FeatureBox({ kind, label, hint, checked, disabled, reason, onChange }: {
   kind: FeatureKind
   label: string
@@ -163,9 +164,8 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
   const { t } = useTranslation()
   const loading = model.status === 'loading'
   const readFailed = model.status === 'settled' && model.failedReads.length > 0
-  // The notice follows the whole write history of this scope: once any write
-  // went out, an unread value is an unconfirmed result, never "nothing changed".
-  const afterApply = model.attempted.length > 0
+  // The notice follows the whole write history of this scope.
+  const afterApply = model.afterWrite
   const cacheModeOff = access.canCache && model.saved.cache?.cache_mode === 'off'
   return (
     <div className="flex flex-col gap-3">
@@ -188,7 +188,7 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
         label={t('welcome.featuresRetentionLabel')}
         hint={t('welcome.featuresRetentionHint')}
         checked={model.draft.retention === true}
-        disabled={!access.canRetain || model.draft.retention === null}
+        disabled={!access.canRetain || model.draft.retention === null || model.applying}
         reason={access.canRetain ? undefined : t('welcome.featuresNeedsOrgUpdate')}
         onChange={next => model.setChoice('retention', next)}
       />
@@ -197,7 +197,7 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
         label={t('welcome.featuresCacheLabel')}
         hint={t('welcome.featuresCacheHint')}
         checked={model.draft.cache === true}
-        disabled={!access.canCache || model.draft.cache === null}
+        disabled={!access.canCache || model.draft.cache === null || model.applying}
         reason={access.canCache ? undefined : t('welcome.featuresNeedsRoot')}
         onChange={next => model.setChoice('cache', next)}
       />
@@ -219,7 +219,7 @@ export function FeatureChoicesStepView({ model, access, revisit = false }: {
     <li className="card space-y-3 p-4" data-testid="welcome-step-features">
       <StepHeader
         testid="welcome-step-features-title"
-        doneState={featureDone(model.draft, model.saved, access)}
+        doneState={featureDone(model.draft, model.saved, access, model.changes)}
         index={revisit ? null : 4}
         title={t('welcome.featuresStepTitle')}
       />

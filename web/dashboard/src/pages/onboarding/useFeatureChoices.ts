@@ -26,22 +26,22 @@ async function writePlan(
   return live() ? plan : null
 }
 
-// The transport reports the moment the PATCH is handed to fetch. Only a
-// failure after that can be a lost reply; one before it never left the
-// browser, whatever the error looks like.
+// The transport reports every attempt of the PATCH. Only a failure of an
+// attempt that reached fetch can be a lost reply; one that stopped earlier
+// never left the browser, whatever the error looks like.
 async function patchFeatureItem(
   org: string, item: FeatureItem, mode: string | undefined, signal: AbortSignal,
 ): Promise<{ outcome: FeatureApplyOutcome; dispatched: boolean }> {
-  const sent = { dispatched: false }
-  const opts = { signal, onDispatch: (): void => { sent.dispatched = true } }
+  const last = { dispatched: false }
+  const opts = { signal, onAttempt: (dispatched: boolean): void => { last.dispatched = dispatched } }
   try {
     if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next, opts)
     else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' }, opts)
     return { outcome: { ok: true }, dispatched: true }
   } catch (err) {
     const detail = errorStatusClass(err)
-    const notSent = !sent.dispatched && detail === 'network'
-    return { outcome: { ok: false, detail: notSent ? 'not-sent' : detail }, dispatched: sent.dispatched }
+    const notSent = !last.dispatched && detail === 'network'
+    return { outcome: { ok: false, detail: notSent ? 'not-sent' : detail }, dispatched: last.dispatched }
   }
 }
 
@@ -119,6 +119,8 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   unconfirmed: FeatureKind[]
   /** Kinds whose PATCH the transport dispatched in this scope. */
   attempted: FeatureKind[]
+  /** A write of this scope is in flight or was sent. */
+  afterWrite: boolean
   claim: { match: boolean; saved: boolean }
   apply: () => void
   reload: () => void
@@ -192,8 +194,8 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     if (owner.ticket !== ticket) return
     const current = () => alive.current && scope.current === owner
     const { saved } = live
-    // A submitted box is the operator's choice from now on: a later read
-    // no longer re-seeds it.
+    // A submitted box is the operator's choice: a later read no longer
+    // re-seeds it while its saved state is known.
     const planned = Object.fromEntries(todo.map(item => [item.kind, true])) as FeatureTouched
     edit(owner, s => ({ ...s, applying: true, conflict: false, touched: { ...s.touched, ...planned } }))
     void (async () => {
@@ -215,8 +217,10 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   const reload = useCallback(() => { void load(org, access.canRetain, access.canCache) },
     [access.canCache, access.canRetain, load, org])
 
+  // A box cannot change while its apply is in flight: a late result would
+  // otherwise bring back a target the operator no longer sees.
   const setChoice = useCallback((kind: FeatureKind, next: boolean) => {
-    edit(scope.current, s => ({
+    edit(scope.current, s => (s.applying ? s : {
       ...s, draft: { ...s.draft, [kind]: next }, touched: { ...s.touched, [kind]: true }, outcomes: withoutKind(s.outcomes, kind),
     }))
   }, [edit])
@@ -224,6 +228,9 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   return {
     saved: live.saved, draft: live.draft, setChoice, status: live.status, failedReads, changes,
     outcomes: live.outcomes, applying: live.applying, conflict: live.conflict, unconfirmed, attempted: live.attempted,
+    // A write of this scope is in flight or was sent: an unread value is an
+    // unconfirmed result from the click on, never "nothing changed".
+    afterWrite: live.applying || live.attempted.length > 0,
     claim: featureClaim({
       changes, outcomes: live.outcomes, failedReads, unconfirmed, conflict: live.conflict, applying: live.applying, settled,
     }),

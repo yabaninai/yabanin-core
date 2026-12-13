@@ -169,12 +169,12 @@ describe('saved / matching claims need an authoritative read-back', () => {
 })
 
 describe('outcome reconciliation and step badge', () => {
-  it('an ok outcome is dropped once the server no longer shows that target', () => {
+  it('an outcome counts only while the server shows its target', () => {
     const ok = { 'cache:true': { ok: true }, 'retention:true': { ok: false, detail: '500' } }
     const kept = featureReconcileOutcomes(ok, { retention: retentionRow(false), cache: cacheRow(true) })
     assert.deepEqual(kept, ok, 'the ok target is still saved and the failed one is kept')
-    const dropped = featureReconcileOutcomes(ok, { retention: retentionRow(false), cache: cacheRow(false) })
-    assert.deepEqual(dropped, { 'retention:true': { ok: false, detail: '500' } }, 'a stale ok becomes a retryable pending write; failures are kept')
+    const moved = featureReconcileOutcomes(ok, { retention: retentionRow(false), cache: cacheRow(false) })
+    assert.deepEqual(moved, { 'cache:true': { ok: false, detail: 'unsaved' }, 'retention:true': { ok: false, detail: '500' } }, 'a target no longer saved is recorded as unsaved; failures are kept')
     // Response lost after the commit: the read-back, not the PATCH reply, decides.
     assert.deepEqual(featureReconcileOutcomes({ 'cache:true': { ok: false, detail: 'network' } }, { retention: retentionRow(false), cache: cacheRow(true) }), { 'cache:true': { ok: true } })
     // An unknown read-back neither confirms nor refutes.
@@ -187,7 +187,7 @@ describe('outcome reconciliation and step badge', () => {
     }
     // An inherited override is known and matches no explicit target.
     const inherited = { retention: INHERITED, cache: cacheRow(true) }
-    assert.deepEqual(featureReconcileOutcomes({ 'retention:false': { ok: true } }, inherited), {}, 'the explicit Off is no longer saved')
+    assert.deepEqual(featureReconcileOutcomes({ 'retention:false': { ok: true } }, inherited), { 'retention:false': { ok: false, detail: 'unsaved' } }, 'the explicit Off is no longer saved')
     assert.deepEqual(featureReconcileOutcomes({ 'retention:false': { ok: false, detail: 'network' } }, inherited), { 'retention:false': { ok: false, detail: 'network' } })
     assert.deepEqual(featureReconcileOutcomes({ 'retention:true': { ok: false, detail: 'network' } }, inherited), { 'retention:true': { ok: false, detail: 'network' } }, 'inheritance is not a saved On either')
   })
@@ -200,6 +200,7 @@ describe('outcome reconciliation and step badge', () => {
     assert.deepEqual(featureRows([], failed, known), [{ kind: 'retention', next: false }], 'listed although the server shows the target')
     assert.deepEqual(featureRows([], failed, { retention: null, cache: cacheRow(true) }), [], 'nothing is offered for an unread value')
     assert.deepEqual(featureRows([], { 'cache:true': { ok: true } }, known), [], 'a saved write leaves the list')
+    assert.deepEqual(featureRows([{ kind: 'retention', next: true }], failed, known), [{ kind: 'retention', next: true }], 'a pending write of the same box replaces its older result')
   })
 
   it('done only when every readable choice is explicit and saved', () => {
@@ -211,6 +212,7 @@ describe('outcome reconciliation and step badge', () => {
     const orgAdmin = { ready: true, canRetain: true, canCache: false }
     assert.equal(featureDone({ retention: false, cache: null }, { retention: retentionRow(false), cache: null }, orgAdmin), true, 'an unreadable cache does not block the badge')
     assert.equal(featureDone({ retention: null, cache: null }, UNKNOWN, { ready: true, canRetain: false, canCache: false }), null)
+    assert.equal(featureDone({ retention: false, cache: false }, savedOff, ROOT, [{ kind: 'cache', next: true }]), false, 'a listed failed write keeps the step open')
   })
 })
 

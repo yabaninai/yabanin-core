@@ -148,7 +148,8 @@ function pendingWrite(next: boolean | null, saved: boolean | null, fresh: boolea
 }
 
 /** The ordered writes Apply performs: only boxes that differ from the saved
-    explicit choice (on a fresh setup: every seeded box). */
+    explicit choice. On a fresh setup the retention box is written explicitly,
+    even when it equals the platform default. */
 export function featureChanges(draft: FeatureDraft, saved: FeatureSaved): FeatureItem[] {
   const fresh = featureFresh(saved)
   const items: FeatureItem[] = []
@@ -190,24 +191,27 @@ export function featureItemKey(item: FeatureItem): string {
 }
 
 /** Step badge: true only when every readable choice is saved and nothing is
-    pending; null while anything is unknown or the caller can read neither. */
-export function featureDone(draft: FeatureDraft, saved: FeatureSaved, access: FeatureAccess): boolean | null {
+ * pending or failed; null while anything is unknown or the caller can read
+ * neither. `rows` is the Apply list. */
+export function featureDone(
+  draft: FeatureDraft, saved: FeatureSaved, access: FeatureAccess, rows: FeatureItem[] = featureChanges(draft, saved),
+): boolean | null {
   const retentionKnown = !access.canRetain || saved.retention !== null
   const cacheKnown = !access.canCache || saved.cache !== null
   if (!access.canRetain && !access.canCache) return null
   if (!retentionKnown || !cacheKnown || featureFresh(saved) === null) return null
-  return featureChanges(draft, saved).length === 0
+  return rows.length === 0
 }
 
 /** Per-item apply outcome, same shape as the wizard's (outcome-authoritative). */
 export type FeatureApplyOutcome = WizardApplyOutcome
 
-/** Read-back after a reload. An ok outcome counts only while the server
- * still shows that target. Of the failed writes only one whose reply was
-    lost can be the write that saved a target the server now shows; every
-    other failure stays recorded until a retry succeeds, so no other item's
-    success stands for it. An inherited override is a known value that
-    matches no explicit target. */
+/** Read-back after a reload. An outcome counts only while the server shows
+ * that target: one that stopped matching is recorded as unsaved, whether its
+ * write had answered ok or failed, so no other item's success stands for it.
+ * Of the failed writes only one whose reply was lost can be the write that
+ * saved a target the server now shows. An inherited override is a known
+ * value that matches no explicit target. */
 export function featureReconcileOutcomes(
   outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): Record<string, FeatureApplyOutcome> {
@@ -219,26 +223,21 @@ export function featureReconcileOutcomes(
   }
   for (const [key, outcome] of Object.entries(next)) {
     const value = now[key.slice(0, key.indexOf(':')) as FeatureKind]
-    if (value === undefined) continue
-    const settled = reconciled(outcome, value !== null && value === key.endsWith(':true'))
-    if (settled === undefined) delete next[key]
-    else next[key] = settled
+    if (value !== undefined) next[key] = reconciled(outcome, value !== null && value === key.endsWith(':true'))
   }
   return next
 }
 
-// What a read-back leaves of one outcome for a known value: undefined drops
-// it, so the box becomes a pending write again.
-function reconciled(outcome: FeatureApplyOutcome, matches: boolean): FeatureApplyOutcome | undefined {
-  if (outcome.ok) return matches ? outcome : undefined
-  if (matches && outcome.detail === 'network') return { ok: true }
-  return outcome
+function reconciled(outcome: FeatureApplyOutcome, matches: boolean): FeatureApplyOutcome {
+  if (matches) return outcome.ok ? outcome : outcome.detail === 'network' ? { ok: true } : outcome
+  return outcome.ok ? { ok: false, detail: 'unsaved' } : outcome
 }
 
 /** The rows of the Apply list: the pending writes plus every write whose
  * outcome is not ok. A failed write stays listed, with its own result and a
  * retry, even when the server already shows its target — but not while that
- * value is unread, because nothing is planned against an unknown state. */
+ * value is unread, because nothing is planned against an unknown state. A
+ * pending write of the same box replaces an older result. */
 export function featureRows(
   changes: FeatureItem[], outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): FeatureItem[] {
@@ -248,8 +247,8 @@ export function featureRows(
       const [kind, target] = key.split(':') as [FeatureKind, string]
       return { kind, next: target === 'true' }
     })
-  const listed = new Set(changes.map(featureItemKey))
-  return [...changes, ...failed.filter(item => !listed.has(featureItemKey(item)))]
+  const listed = new Set(changes.map(item => item.kind))
+  return [...changes, ...failed.filter(item => !listed.has(item.kind))]
 }
 
 /** Attempted writes whose saved state is still unknown after read-back. */
