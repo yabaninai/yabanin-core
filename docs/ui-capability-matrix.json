@@ -4732,10 +4732,9 @@
  ],
  "rebinds": [
   {
-   "task": "CUI-00-01",
-   "date": "2026-12-13",
    "task_base": "10845803286fa5541a8314e3753dfbeb28ea85c7",
    "calibration_base": "ffc01005dfde91953161ea02b96feae8756c0e1c",
+   "compares": "method, path and operationId only",
    "route_registrations_raw": 311,
    "route_registrations_unique_method_path": 309,
    "route_registrations_with_non_literal_path": 3,
@@ -4744,7 +4743,7 @@
    "registered_not_in_openapi": 28,
    "openapi_ops_without_registration": 0,
    "ui_hash_routes_in_dashboard": 36,
-   "dashboard_route_ids_added_or_removed": 0,
+   "dashboard_hash_routes_added_or_removed": 0,
    "capability_records": 315,
    "states": {
     "verified": 256,
@@ -4820,7 +4819,7 @@
      "handler": "h.DimensionalComponentsQuery()",
      "handler_ref": "services/admin/handlers/router_dimensions.go:13",
      "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
-     "ui_surface": "dimensional-components [dimensions.ts:68]",
+     "ui_surface": "cost [dimensions.ts:68]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/router_dimensions.go:13 (mountDimensions)",
@@ -4835,13 +4834,14 @@
      "path": "/api/orgs/{id}/verified-chat-models",
      "handler": "h.listVerifiedChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:42",
-     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01); registered only when SetVerifiedChat is wired with VerifiedChatOnly",
-     "ui_surface": "orgsettings verified chat [verifiedChat.ts:27]",
+     "grant_scope": "session+CSRF+root(MustBeRoot); X-Yabanin-Org-Id, if sent, must equal the path org",
+     "ui_surface": "org-settings [verifiedChat.ts:27]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/verified_chat.go:42 (mountVerifiedChat, path from a const)",
       "openapi": "listVerifiedChatModels",
-      "ui": "verifiedChat.ts:27"
+      "ui": "verifiedChat.ts:27",
+      "availability": "always registered; without VerifiedChatOnly and a store, GET answers available:false and POST and DELETE answer 404"
      },
      "next_leaf": null
     },
@@ -4851,13 +4851,14 @@
      "path": "/api/orgs/{id}/verified-chat-models",
      "handler": "h.verifyChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:43",
-     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01); registered only when SetVerifiedChat is wired with VerifiedChatOnly",
-     "ui_surface": "orgsettings verified chat [verifiedChat.ts:31]",
+     "grant_scope": "session+CSRF+root(MustBeRoot); X-Yabanin-Org-Id, if sent, must equal the path org",
+     "ui_surface": "org-settings [verifiedChat.ts:31]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/verified_chat.go:43 (mountVerifiedChat, path from a const)",
       "openapi": "activateVerifiedChatModel",
-      "ui": "verifiedChat.ts:31"
+      "ui": "verifiedChat.ts:31",
+      "availability": "always registered; without VerifiedChatOnly and a store, GET answers available:false and POST and DELETE answer 404"
      },
      "next_leaf": null
     },
@@ -4867,19 +4868,20 @@
      "path": "/api/orgs/{id}/verified-chat-models/{name}",
      "handler": "h.disableVerifiedChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:44",
-     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01); registered only when SetVerifiedChat is wired with VerifiedChatOnly",
-     "ui_surface": "orgsettings verified chat [verifiedChat.ts:35]",
+     "grant_scope": "session+CSRF+root(MustBeRoot); X-Yabanin-Org-Id, if sent, must equal the path org",
+     "ui_surface": "org-settings [verifiedChat.ts:35; verifiedChat.ts:36]",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/verified_chat.go:44 (mountVerifiedChat, path from a const)",
       "openapi": "disableVerifiedChatModel",
-      "ui": "verifiedChat.ts:35"
+      "ui": "verifiedChat.ts:35; verifiedChat.ts:36",
+      "availability": "always registered; without VerifiedChatOnly and a store, GET answers available:false and POST and DELETE answer 404"
      },
      "next_leaf": null
     }
    ],
    "removed": [],
-   "not_rebound": "capabilities, the family totals and the grant\u00d7page\u00d7endpoint mapping stay at the calibration base"
+   "not_rebound": "source references of the 307 earlier records were not refreshed; the grant\u00d7page\u00d7endpoint mapping is not part of this inventory"
   }
  ]
 }

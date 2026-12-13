@@ -4,8 +4,8 @@ Static reconciliation of every route registration on the Yabanin admin service
 against the published OpenAPI snapshot and the dashboard client surface.
 The authoritative full record set is `docs/ui-capability-matrix.json`;
 this file is the human-readable summary and the drift register.
-The audit below describes task base `ffc01005`; the rebind section records
-every later change.
+The audit describes task base `ffc01005`; the section "Inventory at
+`10845803`" lists what changed since.
 
 ## Sources and method
 
@@ -47,12 +47,12 @@ operationIds and cover all 273 distinct snapshot operations exactly, except
 entries (metrics, OIDC×2, SAML×5, EE session, `/v1/feedback`) and 18 `partial` pairs are
 registered but undocumented.
 
-## Rebind to main `10845803` (December 13)
+## Inventory at `10845803`
 
-The extraction in "Sources and method" was repeated at
-`10845803286fa5541a8314e3753dfbeb28ea85c7`. Run at `ffc01005` it reproduces
-this audit exactly: 303 sites, 301 pairs, the per-method counts and the same
-28 undocumented pairs.
+Counts and record evidence are for `ffc01005` unless this section says
+otherwise. For `10845803286fa5541a8314e3753dfbeb28ea85c7`, read the 307
+`capabilities` records together with the eight in `rebinds[0].added` of the
+JSON; none was removed.
 
 | metric | `ffc01005` | `10845803` |
 |---|---|---|
@@ -61,35 +61,38 @@ this audit exactly: 303 sites, 301 pairs, the per-method counts and the same
 | OpenAPI operations (paths) | 273 (183) | 281 (189) |
 | registered but absent from `admin.openapi.yaml` | 28 | 28 (the same set) |
 | snapshot operations without a registration | 0 | 0 |
-| dashboard route `id` literals in `App.tsx` | 41 | 41 (the same set) |
+| dashboard hash routes (the `Page` union in `App.tsx`) | 36 | 36 (the same set) |
 
-Eight operations were added and none removed. Each is registered and
-documented, so its source-level state is `verified`; the JSON `rebinds` entry
-holds one record per operation (`cap-r01` to `cap-r08`).
+The comparison covers method, path and `operationId`; other parts of an
+operation may differ between the two bases.
 
-| method | path | registration | permission on `org_id` | `operationId` | dashboard |
+| method | path | registration | grant and org selector | `operationId` | dashboard |
 |---|---|---|---|---|---|
-| GET | `/api/admin/meters` | `router_dimensions.go:9` | `analytics.read` | `listDimensionalMeters` | none |
-| POST | `/api/admin/meters` | `router_dimensions.go:10` | `budgets.manage` | `registerDimensionalMeter` | none |
-| POST | `/api/admin/dimensions/observations` | `router_dimensions.go:11` | `budgets.manage` | `ingestDimensionalObservations` | none |
-| POST | `/api/admin/dimensions/import/csv` | `router_dimensions.go:12` | `budgets.manage` | `importDimensionalObservationsCSV` | none |
-| GET | `/api/admin/dimensions/components` | `router_dimensions.go:13` | `analytics.read` | `queryDimensionalComponents` | `DimensionalComponents.tsx` (`dimensions.ts:68`) |
-| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root only (S01) | `listVerifiedChatModels` | `VerifiedChatSection.tsx` (`verifiedChat.ts:27`) |
-| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root only (S01) | `activateVerifiedChatModel` | `verifiedChat.ts:31` |
-| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root only (S01) | `disableVerifiedChatModel` | `verifiedChat.ts:35` |
+| GET | `/api/admin/meters` | `router_dimensions.go:9` | root, or `analytics.read` on `org_id` | `listDimensionalMeters` | none |
+| POST | `/api/admin/meters` | `router_dimensions.go:10` | root, or `budgets.manage` on `org_id` | `registerDimensionalMeter` | none |
+| POST | `/api/admin/dimensions/observations` | `router_dimensions.go:11` | root, or `budgets.manage` on `org_id` | `ingestDimensionalObservations` | none |
+| POST | `/api/admin/dimensions/import/csv` | `router_dimensions.go:12` | root, or `budgets.manage` on `org_id` | `importDimensionalObservationsCSV` | none |
+| GET | `/api/admin/dimensions/components` | `router_dimensions.go:13` | root, or `analytics.read` on `org_id` | `queryDimensionalComponents` | `cost` (`dimensions.ts:68`) |
+| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root; org header, if sent, must equal `{id}` | `listVerifiedChatModels` | `org-settings` (`verifiedChat.ts:27`) |
+| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root; org header, if sent, must equal `{id}` | `activateVerifiedChatModel` | `org-settings` (`verifiedChat.ts:31`) |
+| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root; org header, if sent, must equal `{id}` | `disableVerifiedChatModel` | `org-settings` (`verifiedChat.ts:35-36`) |
 
-- The dimension routes sit on the session+CSRF group with the organization
-  gate inside each handler: root, or a role holding the listed permission.
-- The verified-chat routes are mounted through `mountModels` (root-only, S01)
-  and exist only when `SetVerifiedChat` is wired with `VerifiedChatOnly`. Their
-  paths come from a `const`, which the literal extraction does not see; they
-  are the only three such registrations in `services/admin/handlers`.
-- `admin.openapi.yaml` is no longer a byte-frozen 273-operation snapshot. The
-  R1 and R2 lists are unchanged; "frozen" describes `ffc01005` only.
-- Not rebound: the per-record `capabilities` array, the family totals and the
-  grant×page×endpoint mapping (CUI-00-02). With the eight added records the
-  inventory holds 315 records: `verified` 256, `partial` 19, `protocol_only`
-  36, `unavailable` 4.
+- All eight sit on the session+CSRF group and are documented in
+  `admin.openapi.yaml`.
+- "None" means no client in this repository outside tests.
+- The dimension routes take the organization in the `org_id` query parameter
+  and check root or the role's permission inside each handler.
+- The verified-chat routes are always mounted. Without `VerifiedChatOnly` and
+  a store, GET answers `available: false` and POST and DELETE answer 404.
+- The verified-chat paths are registered from a `const`, which a literal scan
+  does not see; they are the only three such registrations in
+  `services/admin/handlers`.
+- R1 and R2 are unchanged. The 273-operation count and the "frozen"
+  description apply to `ffc01005` only.
+- With the eight added records the inventory holds 315: `verified` 256,
+  `partial` 19, `protocol_only` 36, `unavailable` 4. Source references of the
+  earlier records, the family totals and the grant×page×endpoint mapping are
+  not refreshed here.
 
 ## Drift register
 
