@@ -659,7 +659,8 @@ test('(20) an inherited value read back after a write leaves that write unsaved'
     await setServer(page, 'orgA', 'retention', { enabled: null, effective_enabled: false, inherited: true })
     await release(page)
     await quiet(page)
-    assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /unsaved/, 'inheriting is not the explicit Off this page wrote')
+    assert.equal(await page.getByTestId('welcome-feature-failed-retention').count(), 1, 'inheriting is not the explicit Off this page wrote')
+    assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /unsaved/)
     assert.match((await savedWord(page, 'retention')) ?? '', /platform default/)
     assert.equal(await page.getByTestId('welcome-feature-apply').isEnabled(), true)
   } finally { await page.close() }
