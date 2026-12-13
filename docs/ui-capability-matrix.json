@@ -4758,7 +4758,7 @@
      "path": "/api/admin/meters",
      "handler": "h.DimensionalMetersList()",
      "handler_ref": "services/admin/handlers/router_dimensions.go:9",
-     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
+     "grant_scope": "admin session; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
      "ui_surface": "none (API-only)",
      "state": "verified",
      "evidence": {
@@ -4773,7 +4773,7 @@
      "path": "/api/admin/meters",
      "handler": "h.DimensionalMetersRegister()",
      "handler_ref": "services/admin/handlers/router_dimensions.go:10",
-     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "grant_scope": "admin session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
      "ui_surface": "none (API-only)",
      "state": "verified",
      "evidence": {
@@ -4788,7 +4788,7 @@
      "path": "/api/admin/dimensions/observations",
      "handler": "h.DimensionalObservationsIngest()",
      "handler_ref": "services/admin/handlers/router_dimensions.go:11",
-     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "grant_scope": "admin session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
      "ui_surface": "none (API-only)",
      "state": "verified",
      "evidence": {
@@ -4803,7 +4803,7 @@
      "path": "/api/admin/dimensions/import/csv",
      "handler": "h.DimensionalCSVImport()",
      "handler_ref": "services/admin/handlers/router_dimensions.go:12",
-     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "grant_scope": "admin session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
      "ui_surface": "none (API-only)",
      "state": "verified",
      "evidence": {
@@ -4818,7 +4818,7 @@
      "path": "/api/admin/dimensions/components",
      "handler": "h.DimensionalComponentsQuery()",
      "handler_ref": "services/admin/handlers/router_dimensions.go:13",
-     "grant_scope": "session+CSRF; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
+     "grant_scope": "admin session; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
      "ui_surface": "cost [dimensions.ts:68]",
      "state": "verified",
      "evidence": {
@@ -4834,7 +4834,7 @@
      "path": "/api/orgs/{id}/verified-chat-models",
      "handler": "h.listVerifiedChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:42",
-     "grant_scope": "session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
+     "grant_scope": "admin session+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
      "ui_surface": "org-settings [verifiedChat.ts:27]",
      "state": "verified",
      "evidence": {
@@ -4851,7 +4851,7 @@
      "path": "/api/orgs/{id}/verified-chat-models",
      "handler": "h.verifyChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:43",
-     "grant_scope": "session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
+     "grant_scope": "admin session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
      "ui_surface": "org-settings [verifiedChat.ts:31]",
      "state": "verified",
      "evidence": {
@@ -4868,7 +4868,7 @@
      "path": "/api/orgs/{id}/verified-chat-models/{name}",
      "handler": "h.disableVerifiedChat",
      "handler_ref": "services/admin/handlers/verified_chat.go:44",
-     "grant_scope": "session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
+     "grant_scope": "admin session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
      "ui_surface": "org-settings [verifiedChat.ts:35; verifiedChat.ts:36]",
      "state": "verified",
      "evidence": {
