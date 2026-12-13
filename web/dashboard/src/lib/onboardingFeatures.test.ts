@@ -9,8 +9,8 @@ import { describe, it } from 'node:test'
 
 import {
   ORG_UPDATE_PERMISSION, featureAccess, featureChanges, featureDone, featureDraft, featureFresh, featureItemKey,
-  featureCacheWrite, featureClaim, featureDenied, featureReconcileOutcomes, featureSavedFromReads, featureSeedDraft,
-  featureUnconfirmed,
+  featureCacheWrite, featureClaim, featureDenied, featureReconcileOutcomes, featureRows, featureSavedFromReads,
+  featureSeedDraft, featureUnconfirmed,
   type FeatureSaved,
 } from './onboardingFeatures.ts'
 
@@ -179,11 +179,27 @@ describe('outcome reconciliation and step badge', () => {
     assert.deepEqual(featureReconcileOutcomes({ 'cache:true': { ok: false, detail: 'network' } }, { retention: retentionRow(false), cache: cacheRow(true) }), { 'cache:true': { ok: true } })
     // An unknown read-back neither confirms nor refutes.
     assert.deepEqual(featureReconcileOutcomes(ok, { retention: null, cache: null }), ok)
-    // A rejected or never-sent write gets no credit for a value set elsewhere.
+    // A rejected or never-sent write keeps its own failure for a value set elsewhere:
+    // no credit, and no other item's success can stand for it.
     const elsewhere = { retention: retentionRow(false), cache: cacheRow(true) }
-    for (const detail of ['403', '500', 'unknown']) {
-      assert.deepEqual(featureReconcileOutcomes({ 'cache:true': { ok: false, detail } }, elsewhere), {}, detail)
+    for (const detail of ['403', '500', 'unknown', 'not-sent']) {
+      assert.deepEqual(featureReconcileOutcomes({ 'cache:true': { ok: false, detail } }, elsewhere), { 'cache:true': { ok: false, detail } }, detail)
     }
+    // An inherited override is known and matches no explicit target.
+    const inherited = { retention: INHERITED, cache: cacheRow(true) }
+    assert.deepEqual(featureReconcileOutcomes({ 'retention:false': { ok: true } }, inherited), {}, 'the explicit Off is no longer saved')
+    assert.deepEqual(featureReconcileOutcomes({ 'retention:false': { ok: false, detail: 'network' } }, inherited), { 'retention:false': { ok: false, detail: 'network' } })
+    assert.deepEqual(featureReconcileOutcomes({ 'retention:true': { ok: false, detail: 'network' } }, inherited), { 'retention:true': { ok: false, detail: 'network' } }, 'inheritance is not a saved On either')
+  })
+
+  it('the Apply list keeps a failed write until retried, unless its value is unread', () => {
+    const pending = [{ kind: 'cache', next: true }] as const
+    const failed = { 'retention:false': { ok: false, detail: '500' }, 'cache:true': { ok: true } }
+    const known = { retention: retentionRow(false), cache: cacheRow(true) }
+    assert.deepEqual(featureRows([...pending], failed, known), [{ kind: 'cache', next: true }, { kind: 'retention', next: false }])
+    assert.deepEqual(featureRows([], failed, known), [{ kind: 'retention', next: false }], 'listed although the server shows the target')
+    assert.deepEqual(featureRows([], failed, { retention: null, cache: cacheRow(true) }), [], 'nothing is offered for an unread value')
+    assert.deepEqual(featureRows([], { 'cache:true': { ok: true } }, known), [], 'a saved write leaves the list')
   })
 
   it('done only when every readable choice is explicit and saved', () => {

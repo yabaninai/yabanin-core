@@ -203,23 +203,24 @@ export function featureDone(draft: FeatureDraft, saved: FeatureSaved, access: Fe
 export type FeatureApplyOutcome = WizardApplyOutcome
 
 /** Read-back after a reload. An ok outcome counts only while the server
-    still shows that target; a disagreeing read makes the box a pending write
-    again. Of the failed writes only one whose reply was lost can be the write
-    that saved a target the server now shows; any other is dropped without
-    credit, because its value came from elsewhere. */
+ * still shows that target. Of the failed writes only one whose reply was
+    lost can be the write that saved a target the server now shows; every
+    other failure stays recorded until a retry succeeds, so no other item's
+    success stands for it. An inherited override is a known value that
+    matches no explicit target. */
 export function featureReconcileOutcomes(
   outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): Record<string, FeatureApplyOutcome> {
   const next = { ...outcomes }
-  const savedNow: Record<FeatureKind, boolean | null> = {
-    retention: saved.retention?.enabled ?? null,
-    cache: saved.cache?.cache_enabled ?? null,
+  // undefined = unread; null = inherited.
+  const now: Record<FeatureKind, boolean | null | undefined> = {
+    retention: saved.retention === null ? undefined : saved.retention.enabled,
+    cache: saved.cache === null ? undefined : saved.cache.cache_enabled,
   }
   for (const [key, outcome] of Object.entries(next)) {
-    const kind = key.slice(0, key.indexOf(':')) as FeatureKind
-    const now = savedNow[kind]
-    if (now === null) continue
-    const settled = reconciled(outcome, now === key.endsWith(':true'))
+    const value = now[key.slice(0, key.indexOf(':')) as FeatureKind]
+    if (value === undefined) continue
+    const settled = reconciled(outcome, value !== null && value === key.endsWith(':true'))
     if (settled === undefined) delete next[key]
     else next[key] = settled
   }
@@ -227,11 +228,28 @@ export function featureReconcileOutcomes(
 }
 
 // What a read-back leaves of one outcome for a known value: undefined drops
-// it, so the box becomes a pending write again or needs none.
+// it, so the box becomes a pending write again.
 function reconciled(outcome: FeatureApplyOutcome, matches: boolean): FeatureApplyOutcome | undefined {
-  if (!matches) return outcome.ok ? undefined : outcome
-  if (outcome.ok) return outcome
-  return outcome.detail === 'network' ? { ok: true } : undefined
+  if (outcome.ok) return matches ? outcome : undefined
+  if (matches && outcome.detail === 'network') return { ok: true }
+  return outcome
+}
+
+/** The rows of the Apply list: the pending writes plus every write whose
+ * outcome is not ok. A failed write stays listed, with its own result and a
+ * retry, even when the server already shows its target — but not while that
+ * value is unread, because nothing is planned against an unknown state. */
+export function featureRows(
+  changes: FeatureItem[], outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
+): FeatureItem[] {
+  const failed = Object.keys(outcomes)
+    .filter(key => outcomes[key].ok !== true && saved[key.slice(0, key.indexOf(':')) as FeatureKind] !== null)
+    .map(key => {
+      const [kind, target] = key.split(':') as [FeatureKind, string]
+      return { kind, next: target === 'true' }
+    })
+  const listed = new Set(changes.map(featureItemKey))
+  return [...changes, ...failed.filter(item => !listed.has(featureItemKey(item)))]
 }
 
 /** Attempted writes whose saved state is still unknown after read-back. */
@@ -239,9 +257,9 @@ export function featureUnconfirmed(attempted: FeatureKind[], saved: FeatureSaved
   return attempted.filter(kind => saved[kind] === null)
 }
 
-/** What the Apply area may claim. Nothing reads as saved or as matching
-    while a value is unknown, a write is unconfirmed by read-back, something
-    is pending or failed, or an apply is still running. */
+/** What the Apply area may claim over its rows. Nothing reads as saved or as
+ * matching while a value is unknown, a write is unconfirmed by read-back,
+ * something is pending or failed, or an apply is still running. */
 export function featureClaim(model: {
   changes: FeatureItem[]
   outcomes: Record<string, FeatureApplyOutcome>

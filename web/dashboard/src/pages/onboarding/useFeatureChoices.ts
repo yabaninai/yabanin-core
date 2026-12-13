@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getOrgCacheSettings, getOrgOriginalRetention, updateOrgCacheSettings, updateOrgOriginalRetention } from '../../api/orgSettings'
 import {
   featureCacheWrite, featureChanges, featureClaim, featureDenied, featureFailedReads, featureItemKey, featureReconcileOutcomes,
-  featureSavedFromReads, featureSeedDraft, featureUnconfirmed,
+  featureRows, featureSavedFromReads, featureSeedDraft, featureUnconfirmed,
   type FeatureAccess, type FeatureApplyOutcome, type FeatureCacheWrite, type FeatureDraft, type FeatureItem, type FeatureKind,
   type FeatureSaved, type FeatureTouched,
 } from '../../lib/onboardingFeatures'
@@ -26,15 +26,22 @@ async function writePlan(
   return live() ? plan : null
 }
 
+// The transport reports the moment the PATCH is handed to fetch. Only a
+// failure after that can be a lost reply; one before it never left the
+// browser, whatever the error looks like.
 async function patchFeatureItem(
   org: string, item: FeatureItem, mode: string | undefined, signal: AbortSignal,
-): Promise<FeatureApplyOutcome> {
+): Promise<{ outcome: FeatureApplyOutcome; dispatched: boolean }> {
+  const sent = { dispatched: false }
+  const opts = { signal, onDispatch: (): void => { sent.dispatched = true } }
   try {
-    if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next, { signal })
-    else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' }, { signal })
-    return { ok: true }
+    if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next, opts)
+    else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' }, opts)
+    return { outcome: { ok: true }, dispatched: true }
   } catch (err) {
-    return { ok: false, detail: errorStatusClass(err) }
+    const detail = errorStatusClass(err)
+    const notSent = !sent.dispatched && detail === 'network'
+    return { outcome: { ok: false, detail: notSent ? 'not-sent' : detail }, dispatched: sent.dispatched }
   }
 }
 
@@ -49,8 +56,8 @@ async function sendFeatureWrite(
   if (plan === null || !live()) return null
   if (plan.state === 'conflict') return { item, outcome: { ok: false }, conflict: true, stop: true, dispatched: false }
   if (plan.state === 'unknown') return { item, outcome: { ok: false, detail: 'unknown' }, conflict: false, stop: true, dispatched: false }
-  const outcome = await patchFeatureItem(org, item, plan.mode, signal)
-  return { item, outcome, conflict: false, stop: featureDenied(outcome), dispatched: true }
+  const { outcome, dispatched } = await patchFeatureItem(org, item, plan.mode, signal)
+  return { item, outcome, conflict: false, stop: featureDenied(outcome), dispatched }
 }
 
 interface ChoiceState {
@@ -80,11 +87,16 @@ const emptyState = (ticket: Scope): ChoiceState => ({
 
 // A write result joins the state of the scope that sent it. A conflict is
 // not a write attempt: it records no outcome and nothing was changed. Only a
-// write whose PATCH call was made counts as attempted.
+// write the transport dispatched counts as attempted.
 function recordWrite(s: ChoiceState, result: WriteResult): ChoiceState {
   const outcomes = result.conflict ? s.outcomes : { ...s.outcomes, [featureItemKey(result.item)]: result.outcome }
   const attempted = result.dispatched ? [...new Set([...s.attempted, result.item.kind])] : s.attempted
   return { ...s, outcomes, conflict: s.conflict || result.conflict, attempted }
+}
+
+// Write results of one feature; a new choice for that box retires them.
+function withoutKind(outcomes: Record<string, FeatureApplyOutcome>, kind: FeatureKind): Record<string, FeatureApplyOutcome> {
+  return Object.fromEntries(Object.entries(outcomes).filter(([key]) => !key.startsWith(`${kind}:`)))
 }
 
 // State machine of the first-run feature step. Each state belongs to one
@@ -99,11 +111,14 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   setChoice: (kind: FeatureKind, next: boolean) => void
   status: 'loading' | 'settled'
   failedReads: FeatureKind[]
+  /** The Apply list: pending writes and writes that failed in this scope. */
   changes: FeatureItem[]
   outcomes: Record<string, FeatureApplyOutcome>
   applying: boolean
   conflict: boolean
   unconfirmed: FeatureKind[]
+  /** Kinds whose PATCH the transport dispatched in this scope. */
+  attempted: FeatureKind[]
   claim: { match: boolean; saved: boolean }
   apply: () => void
   reload: () => void
@@ -160,7 +175,7 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   // The owner ref changes in a layout effect, which does not render, so state
   // is exposed only for the render's own ticket.
   const live = state.ticket.ticket === ticket ? state : emptyState(scope.current)
-  const changes = featureChanges(live.draft, live.saved)
+  const changes = featureRows(featureChanges(live.draft, live.saved), live.outcomes, live.saved)
   const failedReads = featureFailedReads(live.saved, access)
   const unconfirmed = featureUnconfirmed(live.attempted, live.saved)
   const settled = live.status === 'settled'
@@ -177,7 +192,10 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     if (owner.ticket !== ticket) return
     const current = () => alive.current && scope.current === owner
     const { saved } = live
-    edit(owner, s => ({ ...s, applying: true, conflict: false }))
+    // A submitted box is the operator's choice from now on: a later read
+    // no longer re-seeds it.
+    const planned = Object.fromEntries(todo.map(item => [item.kind, true])) as FeatureTouched
+    edit(owner, s => ({ ...s, applying: true, conflict: false, touched: { ...s.touched, ...planned } }))
     void (async () => {
       for (const item of todo) {
         const result = await sendFeatureWrite(org, item, saved, current, owner.controller.signal)
@@ -198,12 +216,14 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
     [access.canCache, access.canRetain, load, org])
 
   const setChoice = useCallback((kind: FeatureKind, next: boolean) => {
-    edit(scope.current, s => ({ ...s, draft: { ...s.draft, [kind]: next }, touched: { ...s.touched, [kind]: true } }))
+    edit(scope.current, s => ({
+      ...s, draft: { ...s.draft, [kind]: next }, touched: { ...s.touched, [kind]: true }, outcomes: withoutKind(s.outcomes, kind),
+    }))
   }, [edit])
 
   return {
     saved: live.saved, draft: live.draft, setChoice, status: live.status, failedReads, changes,
-    outcomes: live.outcomes, applying: live.applying, conflict: live.conflict, unconfirmed,
+    outcomes: live.outcomes, applying: live.applying, conflict: live.conflict, unconfirmed, attempted: live.attempted,
     claim: featureClaim({
       changes, outcomes: live.outcomes, failedReads, unconfirmed, conflict: live.conflict, applying: live.applying, settled,
     }),

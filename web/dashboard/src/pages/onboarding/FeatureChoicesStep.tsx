@@ -163,9 +163,9 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
   const { t } = useTranslation()
   const loading = model.status === 'loading'
   const readFailed = model.status === 'settled' && model.failedReads.length > 0
-  // After a write was sent, an unread value is an unconfirmed result, not
-  // "nothing changed": the notice must not deny the write that went out.
-  const afterApply = model.unconfirmed.length > 0
+  // The notice follows the whole write history of this scope: once any write
+  // went out, an unread value is an unconfirmed result, never "nothing changed".
+  const afterApply = model.attempted.length > 0
   const cacheModeOff = access.canCache && model.saved.cache?.cache_mode === 'off'
   return (
     <div className="flex flex-col gap-3">

@@ -407,6 +407,29 @@ test('mutation: an already-aborted caller starts nothing — no token load, no r
   assert.equal(calls.length, 0, 'neither the token load nor the mutation was requested')
 })
 
+test('mutation: onDispatch runs once per attempt that reaches fetch — never for a failed token load, an abort or a read', async () => {
+  let loads = 0
+  let sent = 0
+  const onDispatch = (): void => { sent++ }
+  installFetch(async call => {
+    if (call.url === csrfRoute) {
+      loads++
+      return loads === 1 ? jsonResponse(503, {}, 'Service Unavailable') : csrfOk('t-ok')
+    }
+    return sent === 1 ? { status: 403, ok: false, statusText: 'Forbidden', text: async () => 'forbidden' } : jsonResponse(200, { ok: 1 })
+  })
+  await assert.rejects(sendMutation('/api/things', { method: 'POST' }, { onDispatch }))
+  assert.equal(sent, 0, 'a failed token load dispatches nothing')
+  const outcome = await sendMutation('/api/things', { method: 'POST' }, { onDispatch })
+  assert.ok(outcome.ok)
+  assert.equal(sent, 2, 'the CSRF rejection and its replay each reached fetch once')
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(sendMutation('/api/things', { method: 'POST' }, { onDispatch, signal: controller.signal }))
+  await readJSON('/api/things', { onDispatch })
+  assert.equal(sent, 2, 'an aborted caller and a read dispatch nothing')
+})
+
 test('mutation: an abort landing between the token await and the dispatch dispatches nothing (cached token)', async () => {
   // The token is cached, so the await resolves without consulting the
   // signal; the abort is queued ahead of that continuation.

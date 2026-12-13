@@ -44,12 +44,15 @@ export class ApiError extends Error {
 // automatically (undefined → default 30s for reads, none for mutations;
 // 0 disables the timer). `headers` carries extra request headers,
 // e.g. X-Audit-Reason; the CSRF token is still set by the client and cannot
-// be overridden here.
+// be overridden here. `onDispatch` runs right before a mutation request is
+// handed to fetch, so a caller can tell a request that left from a failure
+// that happened earlier (for example a CSRF token load).
 export interface RequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   headers?: Record<string, string>
   cache?: RequestCache
+  onDispatch?: () => void
 }
 
 /** Documented default read timeout — armed even when no options are passed. */
@@ -280,6 +283,7 @@ async function mutationAttempt<T>(
   // signal was never consulted: nothing is dispatched for a departed caller.
   signal?.throwIfAborted()
   const scope = createScope(signal, mutationTimeout(opts))
+  opts?.onDispatch?.()
   try {
     const res = await fetch(url, { ...init, credentials: 'include', headers, signal: scope.signal })
     // First attempt only: a replayed 401 is reported as a plain error like

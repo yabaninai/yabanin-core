@@ -45,6 +45,7 @@ g.__holdRead = false
 g.__holdWrite = {}
 g.__denyWrite = {}
 g.__lose = false
+g.__failCsrf = false
 g.__release = null
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -52,6 +53,11 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(typeof input === 'string' ? input : (input as Request).url)
   if (url === '/auth/csrf') {
+    // One-shot: the next token load fails like a dropped connection.
+    if (g.__failCsrf === true) {
+      g.__failCsrf = false
+      throw new TypeError('Failed to fetch')
+    }
     if (g.__holdCsrf === true) {
       g.__holdCsrf = false
       return new Promise<Response>(resolve => { g.__release = () => resolve(json(200, { csrf_token: 'tok' })) })
@@ -562,5 +568,109 @@ test('(16) a rights change shows nothing of the previous rights while the replac
     await assertBox(page, 'cache', false, false)
     assert.equal(await page.getByTestId('welcome-feature-apply').count(), 0, 'nothing of the previous draft is pending')
     assert.deepEqual(await mutations(page), [], 'the cache write of the previous rights is never sent')
+  } finally { await page.close() }
+})
+
+const setServer = (page: Page, org: keyof Server, path: 'retention' | 'cache', value: unknown) =>
+  page.evaluate(([id, field, next]) => {
+    ;((globalThis as unknown as { __server: Server }).__server[id as keyof Server] as Record<string, unknown>)[field as string] = next
+  }, [org, path, value] as const)
+const rowText = (page: Page, kind: string) => page.getByTestId(`welcome-feature-pending-${kind}`).textContent()
+const SAVED_ELSEWHERE = { enabled: true, effective_enabled: true, inherited: false }
+const CACHE_ON = { cache_enabled: true, cache_mode: 'exact' }
+
+test('(17) a write that never left the browser gets no credit from a matching read-back', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__failCsrf = true; globalThis.__holdWrite = { 'orgD:cache-settings': true }")
+  try {
+    await settled(page)
+    await box(page, 'cache').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await setServer(page, 'orgD', 'retention', SAVED_ELSEWHERE)
+    await release(page)
+    await quiet(page)
+    assert.deepEqual((await mutations(page)).map(m => `${m.path}:${m.body && 'enabled' in m.body ? m.body.enabled : 'pair'}`),
+      ['cache-settings:pair'], 'the retention PATCH never reached the stub')
+    assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'a value saved elsewhere is not this apply\'s save')
+    assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
+    assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /not-sent/)
+  } finally { await page.close() }
+})
+
+test('(18) an item switched off elsewhere after its write is a pending write again, never a saved one', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__holdWrite = { 'orgD:cache-settings': true }")
+  try {
+    await settled(page)
+    await box(page, 'cache').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    // The read-back parks on its first read (retention); the cache read answers with the committed pair.
+    await armHold(page, 'globalThis.__holdRead = true')
+    await release(page)
+    await held(page)
+    await setServer(page, 'orgD', 'retention', { enabled: false, effective_enabled: false, inherited: false })
+    await release(page)
+    await quiet(page)
+    assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'the cache success does not stand for the retention write')
+    assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
+    const row = (await rowText(page, 'retention')) ?? ''
+    assert.ok(!row.includes('✓') && !row.includes('✕'), `the retention write is pending again: ${row}`)
+    await assertBox(page, 'retention', true, true)
+    assert.equal(await page.getByTestId('welcome-feature-apply').isEnabled(), true, 'the operator\'s choice is kept for a retry')
+  } finally { await page.close() }
+})
+
+test('(19) a rejected write stays failed while the server shows its target', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__holdWrite = { 'orgD:cache-settings': true }; globalThis.__denyWrite = { 'orgD:cache-settings': 500 }")
+  try {
+    await settled(page)
+    await box(page, 'cache').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await setServer(page, 'orgD', 'cache', CACHE_ON)
+    await release(page)
+    await quiet(page)
+    assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'the retention success does not stand for the rejected cache write')
+    assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
+    assert.match((await page.getByTestId('welcome-feature-failed-cache').textContent()) ?? '', /500/)
+    await armHold(page, 'globalThis.__denyWrite = {}')
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-saved-ok').waitFor()
+    assert.equal(await page.getByTestId('welcome-feature-failed-cache').count(), 0)
+  } finally { await page.close() }
+})
+
+test('(20) an inherited value read back after a write is not that write\'s target', async () => {
+  const page = await openPage('#onboarding?org=orgA&role=root&lang=en', "globalThis.__holdWrite = { 'orgA:original-retention': true }")
+  try {
+    await settled(page)
+    await box(page, 'retention').uncheck()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await armHold(page, 'globalThis.__holdRead = true')
+    await release(page)
+    await held(page)
+    await setServer(page, 'orgA', 'retention', { enabled: null, effective_enabled: false, inherited: true })
+    await release(page)
+    await quiet(page)
+    const row = (await rowText(page, 'retention')) ?? ''
+    assert.ok(!row.includes('✓'), `the explicit Off is not shown as saved: ${row}`)
+    assert.match((await savedWord(page, 'retention')) ?? '', /platform default/)
+    assert.equal(await page.getByTestId('welcome-feature-apply').isEnabled(), true)
+  } finally { await page.close() }
+})
+
+test('(21) a failed read after a dispatched write is an unconfirmed result, whatever box is unread', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en')
+  try {
+    await settled(page)
+    await box(page, 'cache').check()
+    await armHold(page, "globalThis.__failRead = { 'orgD:cache-settings': true }")
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByText(CONFIRM_FAILED).waitFor()
+    assert.equal(await page.getByText('The saved choices could not be read. Nothing has been changed.').count(), 0, 'the notice does not deny the write that went out')
+    assert.deepEqual((await mutations(page)).map(m => m.path), ['original-retention'], 'no cache PATCH leaves without its pair')
+    assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0)
+    assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
   } finally { await page.close() }
 })

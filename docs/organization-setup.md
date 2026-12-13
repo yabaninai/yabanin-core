@@ -56,11 +56,16 @@ written:
   write can still be overwritten. Avoid editing the same organization's cache
   settings from two sessions at once.
 
-A failed save keeps the successful part and retries only the failed one.
-**Choices saved** is shown only after the server's state has been read back
-and only for a write that was sent; when a value cannot be read, the step says
-so instead of reporting a match, and a value that someone else saved is
-reported as a match, not as this step's save. Switching organization or
+A failed save keeps the successful part and retries only the failed one. A
+submitted box keeps its own result until a retry succeeds or the box is
+changed: a failed write stays listed as failed, even when the server already
+shows the chosen value, and a saved target that a later read no longer shows
+becomes a pending write again. **Choices saved** is shown only after the
+server's state has been read back and only for a write that was sent. A write
+that never left the browser is reported as not sent and gets no credit for a
+value that is saved meanwhile; an inherited retention setting matches neither
+on nor off. When a value cannot be read after a write was sent, the step says
+so instead of reporting a match. Switching organization or
 losing a right stops every write and re-read of that scope that has not been
 dispatched, and the step re-reads when access returns. Rights come from the
 identity loaded with the page: the server enforces a role change at once, and
