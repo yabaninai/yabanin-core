@@ -45,15 +45,17 @@ export class ApiError extends Error {
 // 0 disables the timer). `headers` carries extra request headers,
 // e.g. X-Audit-Reason; the CSRF token is still set by the client and cannot
 // be overridden here. `onAttempt` reports each attempt of a mutation: false
-// when it starts, true right before its request is handed to fetch. A caller
-// can so tell a request that left from a failure that happened earlier (for
-// example a CSRF token load); a replayed attempt starts over.
+// when it starts, true right before its request is handed to fetch, and the
+// status once the server answered it with a rejection. A caller can so tell a
+// request that left from a failure that happened earlier (for example a CSRF
+// token load), and a rejection from a lost reply even when the error body
+// cannot be read; a replayed attempt starts over.
 export interface RequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   headers?: Record<string, string>
   cache?: RequestCache
-  onAttempt?: (dispatched: boolean) => void
+  onAttempt?: (dispatched: boolean, rejectedWith?: number) => void
 }
 
 /** Documented default read timeout — armed even when no options are passed. */
@@ -291,7 +293,11 @@ async function mutationAttempt<T>(
     // First attempt only: a replayed 401 is reported as a plain error like
     // every other non-2xx of the final response (the historical contract).
     if (res.status === 401 && firstAttempt) throw unauthorized()
-    if (!res.ok) return { ok: false, status: res.status, error: await toApiError(res) }
+    if (!res.ok) {
+      // Reported before the body read, which may itself fail (toApiError).
+      opts?.onAttempt?.(true, res.status)
+      return { ok: false, status: res.status, error: await toApiError(res) }
+    }
     if (res.status === 204) return { ok: true, status: res.status }
     return { ok: true, status: res.status, body: (await res.json()) as T }
   } finally {

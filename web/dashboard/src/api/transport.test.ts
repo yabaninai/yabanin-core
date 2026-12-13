@@ -407,7 +407,7 @@ test('mutation: an already-aborted caller starts nothing — no token load, no r
   assert.equal(calls.length, 0, 'neither the token load nor the mutation was requested')
 })
 
-test('mutation: onAttempt reports false at the start of every attempt and true right before a request reaches fetch', async () => {
+test('mutation: onAttempt reports false at the start of every attempt, true right before a request reaches fetch and again for a rejection', async () => {
   let loads = 0
   let patches = 0
   const report: boolean[] = []
@@ -424,12 +424,21 @@ test('mutation: onAttempt reports false at the start of every attempt and true r
   assert.deepEqual(report, [false], 'a failed token load starts an attempt that never reaches fetch')
   const outcome = await sendMutation('/api/things', { method: 'POST' }, opts)
   assert.ok(outcome.ok)
-  assert.deepEqual(report, [false, false, true, false, true], 'the CSRF rejection and its replay each reached fetch once')
+  assert.deepEqual(report, [false, false, true, true, false, true], 'the CSRF rejection and its replay each reached fetch once')
   const controller = new AbortController()
   controller.abort()
   await assert.rejects(sendMutation('/api/things', { method: 'POST' }, { ...opts, signal: controller.signal }))
   await readJSON('/api/things', opts)
-  assert.deepEqual(report, [false, false, true, false, true, false], 'an aborted attempt and a read report no dispatch')
+  assert.deepEqual(report, [false, false, true, true, false, true, false], 'an aborted attempt and a read report no dispatch')
+})
+
+test('mutation: a rejection whose error body cannot be read is reported with the status the transport received', async () => {
+  const report: Array<[boolean, number | undefined]> = []
+  const opts = { onAttempt: (dispatched: boolean, status?: number): void => { report.push([dispatched, status]) } }
+  installFetch(async call => (call.url === csrfRoute ? csrfOk('t-ok')
+    : { status: 403, ok: false, statusText: 'Forbidden', text: async () => { throw new TypeError('Failed to fetch') } }))
+  await assert.rejects(sendMutation('/api/things', { method: 'PATCH' }, opts))
+  assert.deepEqual(report, [[false, undefined], [true, undefined], [true, 403]], 'the rejection is known by its status before the body read fails')
 })
 
 test('mutation: a CSRF replay whose token load fails reports an attempt that never reached fetch', async () => {
@@ -444,7 +453,7 @@ test('mutation: a CSRF replay whose token load fails reports an attempt that nev
     return { status: 403, ok: false, statusText: 'Forbidden', text: async () => 'forbidden' }
   })
   await assert.rejects(sendMutation('/api/things', { method: 'POST' }, { onAttempt: d => { report.push(d) } }))
-  assert.deepEqual(report, [false, true, false], 'the last report belongs to the replay, which stopped before fetch')
+  assert.deepEqual(report, [false, true, true, false], 'the rejection is reported; the last report belongs to the replay, which stopped before fetch')
 })
 
 test('mutation: an abort landing between the token await and the dispatch dispatches nothing (cached token)', async () => {

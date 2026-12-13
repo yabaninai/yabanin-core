@@ -65,15 +65,20 @@ describe('default checked on a fresh setup; saved values (incl. false) load on r
     assert.deepEqual(featureDraft({ retention: null, cache: cacheRow(false) }), { retention: null, cache: null })
   })
 
-  it('a reload re-seeds untouched boxes; a touched box keeps its value only while its state is known', () => {
+  it('a reload re-seeds untouched boxes; a touched box keeps its value, across an unread answer included', () => {
     const untouched = { retention: false, cache: false }
     const touched = { retention: false, cache: true }
     // Untouched: the draft follows the fresh read, never the earlier seed.
     assert.deepEqual(featureSeedDraft({ retention: true, cache: true }, untouched, { retention: INHERITED, cache: cacheRow(false) }), { retention: true, cache: false })
     assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, untouched, { retention: retentionRow(false), cache: cacheRow(true) }), { retention: false, cache: true })
-    // Touched: the operator's value survives, an unknown answer makes it unwritable.
+    // Touched: the operator's value survives an unknown answer and a recovery
+    // that shows another value; nothing is written against an unknown state.
     assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, touched, { retention: retentionRow(true), cache: cacheRow(true) }), { retention: true, cache: false })
-    assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, touched, { retention: retentionRow(true), cache: null }), { retention: true, cache: null })
+    assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, touched, { retention: retentionRow(true), cache: null }), { retention: true, cache: false })
+    assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, touched, UNKNOWN), { retention: null, cache: false }, 'the untouched box is re-seeded to unknown, the submitted one keeps its value')
+    const bothTouched = { retention: true, cache: true }
+    assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, bothTouched, { retention: retentionRow(false), cache: cacheRow(true) }), { retention: true, cache: false }, 'the submitted choice is not replaced by a disagreeing recovery')
+    assert.deepEqual(featureSeedDraft({ retention: true, cache: false }, bothTouched, { retention: INHERITED, cache: cacheRow(true) }), { retention: true, cache: false }, 'inheritance after an unread answer is not a fresh setup for a submitted box')
   })
 })
 
@@ -213,6 +218,7 @@ describe('outcome reconciliation and step badge', () => {
     assert.equal(featureDone({ retention: false, cache: null }, { retention: retentionRow(false), cache: null }, orgAdmin), true, 'an unreadable cache does not block the badge')
     assert.equal(featureDone({ retention: null, cache: null }, UNKNOWN, { ready: true, canRetain: false, canCache: false }), null)
     assert.equal(featureDone({ retention: false, cache: false }, savedOff, ROOT, [{ kind: 'cache', next: true }]), false, 'a listed failed write keeps the step open')
+    assert.equal(featureDone({ retention: false, cache: false }, savedOff, ROOT, [], true), false, 'a read-back still outstanding has confirmed nothing')
   })
 })
 

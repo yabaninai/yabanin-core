@@ -56,19 +56,25 @@ from the saved values:
   write can still be overwritten. Avoid editing the same organization's cache
   settings from two sessions at once.
 
-A failed save keeps the successful part and retries only the failed one; a
-retried box is written again even when the server already shows the chosen
-value. A submitted box keeps its own result until a retry succeeds or the box
-is changed: a failed write stays listed as failed, and a saved target that a
-later read no longer shows is recorded as unsaved. Boxes cannot change while
-an apply is in flight. **Choices saved** is shown only after the server's
-state has been read back and only for a write whose request left the
-browser. A write that stopped before its request was sent is reported as not
-sent when the cause was a connection failure (another token error shows its
-status) and gets no credit for a value that is saved meanwhile; an inherited
+A failed save keeps the successful part; Retry sends the failed writes and
+the ones a stopped apply never reached, and a retried box is written again
+even when the server already shows the chosen value. A submitted box keeps
+the operator's value and its own result until a retry succeeds or the box is
+changed: a failed write stays listed as failed while its value is readable
+(an unread one is listed again once it can be read), and a saved target that
+a later read no longer shows is recorded as unsaved. Boxes cannot change
+while an apply is in flight, and the step is complete only after the
+read-back of the last write has settled. **Choices saved** is shown only
+after the server's state has been read back and only for a write whose
+request was handed to the browser's network layer. A write that stopped
+before that is reported as not sent when the cause was a connection failure
+(another token error shows its status) and gets no credit for a value that
+is saved meanwhile. A rejection the server answered keeps its status even
+when its error body cannot be read; only a request that was handed over and
+got no answer can be confirmed by a matching read-back. An inherited
 retention setting matches neither on nor off. When a value cannot be read
-after a write was sent or is in flight, the step says so instead of reporting
-a match. Switching organization or
+after a write was handed over or is in flight, the step says so instead of
+reporting a match. Switching organization or
 losing a right stops every write and re-read of that scope that has not been
 dispatched, and the step re-reads when access returns. Rights come from the
 identity loaded with the page: the server enforces a role change at once, and

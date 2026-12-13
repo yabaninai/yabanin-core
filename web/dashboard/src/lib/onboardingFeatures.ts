@@ -128,13 +128,12 @@ export function featureDraft(saved: FeatureSaved): FeatureDraft {
 }
 
 /** A reload re-seeds every box the operator did not touch (a seeded value
-    must never outlive the read it came from). A touched box keeps its value
-    so a failed write stays visible and retryable — but only while its saved
-    state is known: an unread value is never writable. */
+ * must never outlive the read it came from). A touched box keeps the
+ * operator's own value, across an unread answer included: the saved state
+ * alone decides whether it can be written (featureChanges, featureRows). */
 export function featureSeedDraft(draft: FeatureDraft, touched: FeatureTouched, saved: FeatureSaved): FeatureDraft {
   const seed = featureDraft(saved)
-  const keep = (kind: FeatureKind): boolean | null =>
-    touched[kind] && draft[kind] !== null && seed[kind] !== null ? draft[kind] : seed[kind]
+  const keep = (kind: FeatureKind): boolean | null => (touched[kind] && draft[kind] !== null ? draft[kind] : seed[kind])
   return { retention: keep('retention'), cache: keep('cache') }
 }
 
@@ -191,16 +190,20 @@ export function featureItemKey(item: FeatureItem): string {
 }
 
 /** Step badge: true only when every readable choice is saved and nothing is
- * pending or failed; null while anything is unknown or the caller can read
- * neither. `rows` is the Apply list. */
+ * pending, failed or still unconfirmed by the read-back of an apply; null
+ * while anything is unknown or the caller can read neither. `rows` is the
+ * Apply list. */
 export function featureDone(
   draft: FeatureDraft, saved: FeatureSaved, access: FeatureAccess, rows: FeatureItem[] = featureChanges(draft, saved),
+  applying = false,
 ): boolean | null {
   const retentionKnown = !access.canRetain || saved.retention !== null
   const cacheKnown = !access.canCache || saved.cache !== null
   if (!access.canRetain && !access.canCache) return null
   if (!retentionKnown || !cacheKnown || featureFresh(saved) === null) return null
-  return rows.length === 0
+  // A read-back still outstanding has confirmed nothing yet.
+  if (applying || rows.length > 0) return false
+  return true
 }
 
 /** Per-item apply outcome, same shape as the wizard's (outcome-authoritative). */
@@ -229,8 +232,9 @@ export function featureReconcileOutcomes(
 }
 
 function reconciled(outcome: FeatureApplyOutcome, matches: boolean): FeatureApplyOutcome {
-  if (matches) return outcome.ok ? outcome : outcome.detail === 'network' ? { ok: true } : outcome
-  return outcome.ok ? { ok: false, detail: 'unsaved' } : outcome
+  if (outcome.ok) return matches ? outcome : { ok: false, detail: 'unsaved' }
+  // Only a lost reply is confirmed by the read; a rejection stays rejected.
+  return matches && outcome.detail === 'network' ? { ok: true } : outcome
 }
 
 /** The rows of the Apply list: the pending writes plus every write whose
@@ -251,9 +255,9 @@ export function featureRows(
   return [...changes, ...failed.filter(item => !listed.has(item.kind))]
 }
 
-/** Attempted writes whose saved state is still unknown after read-back. */
-export function featureUnconfirmed(attempted: FeatureKind[], saved: FeatureSaved): FeatureKind[] {
-  return attempted.filter(kind => saved[kind] === null)
+/** Writes that reached fetch whose saved state is still unknown after read-back. */
+export function featureUnconfirmed(sent: FeatureKind[], saved: FeatureSaved): FeatureKind[] {
+  return sent.filter(kind => saved[kind] === null)
 }
 
 /** What the Apply area may claim over its rows. Nothing reads as saved or as

@@ -8,7 +8,7 @@ import {
 } from '../../lib/onboardingFeatures'
 import { errorStatusClass } from './useOnboardingWizard'
 
-type WriteResult = { item: FeatureItem; outcome: FeatureApplyOutcome; conflict: boolean; stop: boolean; dispatched: boolean }
+type WriteResult = { item: FeatureItem; outcome: FeatureApplyOutcome; conflict: boolean; stop: boolean; sent: boolean }
 // One owner per scope. Retiring the scope aborts its signal, so a write that
 // has not reached the route yet (for example one waiting for the CSRF token)
 // is never sent.
@@ -26,22 +26,35 @@ async function writePlan(
   return live() ? plan : null
 }
 
-// The transport reports every attempt of the PATCH. Only a failure of an
-// attempt that reached fetch can be a lost reply; one that stopped earlier
-// never left the browser, whatever the error looks like.
+// The transport reports every attempt of the PATCH. `sent` is the write's
+// dispatch history: true once any attempt reached fetch, and a replay that
+// stops earlier does not erase it. Only the last attempt classifies a
+// failure: one that never reached fetch did not leave the browser, and one
+// the server rejected is a rejection even when its error body could not be
+// read. A failure is a lost reply only when fetch was reached and no answer
+// arrived.
 async function patchFeatureItem(
   org: string, item: FeatureItem, mode: string | undefined, signal: AbortSignal,
-): Promise<{ outcome: FeatureApplyOutcome; dispatched: boolean }> {
-  const last = { dispatched: false }
-  const opts = { signal, onAttempt: (dispatched: boolean): void => { last.dispatched = dispatched } }
+): Promise<{ outcome: FeatureApplyOutcome; sent: boolean }> {
+  const last = { dispatched: false, status: undefined as number | undefined }
+  let sent = false
+  const opts = {
+    signal,
+    onAttempt: (dispatched: boolean, status?: number): void => {
+      last.dispatched = dispatched
+      last.status = status
+      if (dispatched) sent = true
+    },
+  }
   try {
     if (item.kind === 'retention') await updateOrgOriginalRetention(org, item.next, opts)
     else await updateOrgCacheSettings(org, { cache_enabled: item.next, cache_mode: mode as 'off' | 'exact' | 'semantic' }, opts)
-    return { outcome: { ok: true }, dispatched: true }
+    return { outcome: { ok: true }, sent }
   } catch (err) {
     const detail = errorStatusClass(err)
+    const rejected = last.status !== undefined
     const notSent = !last.dispatched && detail === 'network'
-    return { outcome: { ok: false, detail: notSent ? 'not-sent' : detail }, dispatched: last.dispatched }
+    return { outcome: { ok: false, detail: rejected ? String(last.status) : notSent ? 'not-sent' : detail }, sent }
   }
 }
 
@@ -54,10 +67,10 @@ async function sendFeatureWrite(
 ): Promise<WriteResult | null> {
   const plan = await writePlan(org, item, saved, live, signal)
   if (plan === null || !live()) return null
-  if (plan.state === 'conflict') return { item, outcome: { ok: false }, conflict: true, stop: true, dispatched: false }
-  if (plan.state === 'unknown') return { item, outcome: { ok: false, detail: 'unknown' }, conflict: false, stop: true, dispatched: false }
-  const { outcome, dispatched } = await patchFeatureItem(org, item, plan.mode, signal)
-  return { item, outcome, conflict: false, stop: featureDenied(outcome), dispatched }
+  if (plan.state === 'conflict') return { item, outcome: { ok: false }, conflict: true, stop: true, sent: false }
+  if (plan.state === 'unknown') return { item, outcome: { ok: false, detail: 'unknown' }, conflict: false, stop: true, sent: false }
+  const { outcome, sent } = await patchFeatureItem(org, item, plan.mode, signal)
+  return { item, outcome, conflict: false, stop: featureDenied(outcome), sent }
 }
 
 interface ChoiceState {
@@ -67,8 +80,8 @@ interface ChoiceState {
   touched: FeatureTouched
   status: 'loading' | 'settled'
   outcomes: Record<string, FeatureApplyOutcome>
-  /** Kinds whose PATCH was dispatched in this scope (ok, failed or lost). */
-  attempted: FeatureKind[]
+  /** Kinds whose PATCH reached fetch in this scope, in any attempt. */
+  sent: FeatureKind[]
   applying: boolean
   conflict: boolean
 }
@@ -80,18 +93,19 @@ const emptyState = (ticket: Scope): ChoiceState => ({
   touched: { retention: false, cache: false },
   status: 'loading',
   outcomes: {},
-  attempted: [],
+  sent: [],
   applying: false,
   conflict: false,
 })
 
 // A write result joins the state of the scope that sent it. A conflict is
-// not a write attempt: it records no outcome and nothing was changed. Only a
-// write the transport dispatched counts as attempted.
+// not a write attempt: it records no outcome and nothing was changed. The
+// dispatch history is the write's own: a PATCH the server rejected stays a
+// sent write when its replay fails before dispatch.
 function recordWrite(s: ChoiceState, result: WriteResult): ChoiceState {
   const outcomes = result.conflict ? s.outcomes : { ...s.outcomes, [featureItemKey(result.item)]: result.outcome }
-  const attempted = result.dispatched ? [...new Set([...s.attempted, result.item.kind])] : s.attempted
-  return { ...s, outcomes, conflict: s.conflict || result.conflict, attempted }
+  const sent = result.sent ? [...new Set([...s.sent, result.item.kind])] : s.sent
+  return { ...s, outcomes, sent, conflict: s.conflict || result.conflict }
 }
 
 // Write results of one feature; a new choice for that box retires them.
@@ -117,9 +131,9 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   applying: boolean
   conflict: boolean
   unconfirmed: FeatureKind[]
-  /** Kinds whose PATCH the transport dispatched in this scope. */
-  attempted: FeatureKind[]
-  /** A write of this scope is in flight or was sent. */
+  /** Kinds whose PATCH reached fetch in this scope, whatever came of it. */
+  sent: FeatureKind[]
+  /** A write of this scope is in flight or reached fetch. */
   afterWrite: boolean
   claim: { match: boolean; saved: boolean }
   apply: () => void
@@ -179,7 +193,7 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
   const live = state.ticket.ticket === ticket ? state : emptyState(scope.current)
   const changes = featureRows(featureChanges(live.draft, live.saved), live.outcomes, live.saved)
   const failedReads = featureFailedReads(live.saved, access)
-  const unconfirmed = featureUnconfirmed(live.attempted, live.saved)
+  const unconfirmed = featureUnconfirmed(live.sent, live.saved)
   const settled = live.status === 'settled'
 
   // Retry rides the same path: items already applied in this session are
@@ -227,10 +241,10 @@ export function useFeatureChoices(org: string, access: FeatureAccess): {
 
   return {
     saved: live.saved, draft: live.draft, setChoice, status: live.status, failedReads, changes,
-    outcomes: live.outcomes, applying: live.applying, conflict: live.conflict, unconfirmed, attempted: live.attempted,
-    // A write of this scope is in flight or was sent: an unread value is an
-    // unconfirmed result from the click on, never "nothing changed".
-    afterWrite: live.applying || live.attempted.length > 0,
+    outcomes: live.outcomes, applying: live.applying, conflict: live.conflict, unconfirmed, sent: live.sent,
+    // A write of this scope is in flight or reached fetch: an unread value is
+    // an unconfirmed result from the click on, never "nothing changed".
+    afterWrite: live.applying || live.sent.length > 0,
     claim: featureClaim({
       changes, outcomes: live.outcomes, failedReads, unconfirmed, conflict: live.conflict, applying: live.applying, settled,
     }),

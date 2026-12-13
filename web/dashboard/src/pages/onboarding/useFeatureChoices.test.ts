@@ -45,6 +45,7 @@ g.__holdRead = false
 g.__holdWrite = {}
 g.__denyWrite = {}
 g.__csrfReject = {}
+g.__unreadableReject = {}
 g.__lose = false
 g.__csrfLoads = 0
 g.__failCsrfAt = 0
@@ -87,6 +88,11 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if ((g.__csrfReject as Record<string, boolean>)[key]) {
     delete (g.__csrfReject as Record<string, boolean>)[key]
     return new Response('forbidden', { status: 403 })
+  }
+  // One-shot: the next write gets rejection headers whose body cannot be read.
+  if ((g.__unreadableReject as Record<string, boolean>)[key]) {
+    delete (g.__unreadableReject as Record<string, boolean>)[key]
+    return { status: 403, ok: false, statusText: 'Forbidden', text: () => Promise.reject(new TypeError('Failed to fetch')) } as unknown as Response
   }
   const deny = (g.__denyWrite as Record<string, number>)[key]
   const commit = () => {
@@ -683,6 +689,10 @@ test('(21) a failed read after a dispatched write is an unconfirmed result, what
 })
 
 const NOTHING_CHANGED = 'The saved choices could not be read. Nothing has been changed.'
+// The saved line shows an explicit off once a recovery read settled.
+const savedLine = (page: Page, kind: string) =>
+  page.waitForFunction((k) => document.querySelector(`[data-testid="welcome-feature-saved-${k}"]`)?.textContent === 'off', kind)
+const retentionPatches = (page: Page) => mutations(page).then(ms => ms.filter(m => m.path === 'original-retention'))
 
 test('(22) a rejected CSRF attempt whose replay never loaded a token gets no credit from a matching read-back', async () => {
   const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__failCsrfAt = 2; globalThis.__csrfReject = { 'orgD:original-retention': true }")
@@ -712,7 +722,9 @@ test('(23) a target that stopped matching after an unread read-back stays record
     await setServer(page, 'orgD', 'retention', { enabled: false, effective_enabled: false, inherited: false })
     await armHold(page, 'globalThis.__failRead = {}')
     await page.getByRole('button', { name: 'Retry' }).first().click()
-    await page.getByTestId('welcome-feature-failed-retention').waitFor()
+    // The recovery milestone is the saved line, not the row this test judges.
+    await savedLine(page, 'retention')
+    assert.equal(await page.getByTestId('welcome-feature-failed-retention').count(), 1, 'the write whose target stopped matching is recorded as unsaved, not dropped')
     assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /unsaved/)
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'the cache success does not stand for the reverted retention write')
     assert.equal(await page.getByTestId('welcome-feature-no-changes').count(), 0)
@@ -749,5 +761,113 @@ test('(25) a write in flight already counts as sent for the unread notice', asyn
     await page.getByText(CONFIRM_FAILED).waitFor()
     await release(page)
     await quiet(page)
+  } finally { await page.close() }
+})
+
+test('(26) a rejection whose error body cannot be read stays a rejection: no credit from a matching read, no later write', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__unreadableReject = { 'orgD:original-retention': true }")
+  try {
+    await settled(page)
+    await box(page, 'retention').check()
+    await box(page, 'cache').check()
+    await armHold(page, 'globalThis.__holdRead = true')
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await setServer(page, 'orgD', 'retention', SAVED_ELSEWHERE)
+    await release(page)
+    await quiet(page)
+    assert.deepEqual((await mutations(page)).map(m => m.path), ['original-retention'], 'a denied write stops the unsent write of the same apply')
+    assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'a received rejection is not a lost reply that a matching read confirms')
+    assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /403/)
+    assert.equal(((await title0(page)) ?? '').includes('Setup complete'), false)
+  } finally { await page.close() }
+})
+
+test('(27) a submitted On survives an unread read-back: checkbox, row target and Retry payload agree', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__holdWrite = { 'orgD:original-retention': true }")
+  try {
+    await settled(page)
+    await box(page, 'cache').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await armHold(page, "globalThis.__failRead = { 'orgD:original-retention': true }")
+    await release(page)
+    await page.getByText(CONFIRM_FAILED).waitFor()
+    await assertBox(page, 'retention', true, false)
+    assert.equal(await page.getByTestId('welcome-feature-pending-retention').count(), 0, 'nothing is listed against an unread value')
+    // Another operator switched the saved setting off while it was unread here.
+    await setServer(page, 'orgD', 'retention', { enabled: false, effective_enabled: false, inherited: false })
+    await armHold(page, 'globalThis.__failRead = {}')
+    await page.getByRole('button', { name: 'Retry' }).first().click()
+    await savedLine(page, 'retention')
+    assert.equal(await page.getByTestId('welcome-feature-failed-retention').count(), 1, 'the submitted write is recorded as unsaved')
+    await assertBox(page, 'retention', true, true)
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-saved-ok').waitFor()
+    assert.deepEqual(await retentionPatches(page).then(ms => ms.map(m => m.body)), [{ enabled: true }, { enabled: true }], 'Retry sends the submitted On, the value the checkbox shows')
+    assert.equal(await page.getByTestId('welcome-feature-apply').count(), 0, 'a recovered value no longer offers a write back')
+    assert.equal(await page.getByTestId('welcome-feature-pending-retention').count(), 0)
+  } finally { await page.close() }
+})
+
+test('(28) a submitted Off stays Off when the recovery shows inheritance again', async () => {
+  const page = await openPage('#onboarding?org=orgA&role=root&lang=en', "globalThis.__holdWrite = { 'orgA:original-retention': true }")
+  try {
+    await settled(page)
+    await box(page, 'retention').uncheck()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await armHold(page, "globalThis.__failRead = { 'orgA:original-retention': true }")
+    await release(page)
+    await page.getByText(CONFIRM_FAILED).waitFor()
+    await setServer(page, 'orgA', 'retention', { enabled: null, effective_enabled: false, inherited: true })
+    await armHold(page, 'globalThis.__failRead = {}')
+    await page.getByRole('button', { name: 'Retry' }).first().click()
+    await page.waitForFunction(() => document.querySelector('[data-testid="welcome-feature-saved-retention"]')?.textContent === 'Off (platform default)')
+    assert.equal(await page.getByTestId('welcome-feature-pending-retention').count(), 1, 'the failed Off row is listed, not hidden by a seeded On')
+    assert.match((await rowText(page, 'retention')) ?? '', /Original content: off/, 'the row names the submitted Off')
+    await assertBox(page, 'retention', false, true)
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-saved-ok').waitFor()
+    assert.deepEqual(await retentionPatches(page).then(ms => ms.map(m => m.body)), [{ enabled: false }, { enabled: false }], 'Retry sends the submitted Off, never the fresh-setup default')
+  } finally { await page.close() }
+})
+
+test('(29) a PATCH that reached fetch stays in the write history when its replay fails before dispatch', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en',
+    "globalThis.__failRead = { 'orgD:cache-settings': true }; globalThis.__csrfReject = { 'orgD:original-retention': true }; globalThis.__failCsrfAt = 2")
+  try {
+    await settled(page)
+    await box(page, 'retention').check()
+    await page.getByText(NOTHING_CHANGED).waitFor()
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-failed-retention').waitFor()
+    await quiet(page)
+    assert.equal(await page.getByText(NOTHING_CHANGED).count(), 0, 'a dispatched PATCH is not denied by the notice after a failed read')
+    assert.ok(await page.getByText(CONFIRM_FAILED).isVisible())
+    assert.deepEqual(await mutations(page).then(ms => ms.map(m => m.path)), ['original-retention'], 'the rejected PATCH reached the route once; its replay did not')
+    assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /not-sent/)
+  } finally { await page.close() }
+})
+
+test('(30) the badge waits for the read-back that follows a retried write', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__holdWrite = { 'orgD:original-retention': true }; globalThis.__denyWrite = { 'orgD:original-retention': 500 }")
+  try {
+    await settled(page)
+    await box(page, 'retention').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await setServer(page, 'orgD', 'retention', SAVED_ELSEWHERE)
+    await release(page)
+    await page.getByTestId('welcome-feature-failed-retention').waitFor()
+    assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /500/)
+    await armHold(page, "globalThis.__denyWrite = {}; globalThis.__holdRead = true")
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-pending-retention').waitFor({ state: 'detached' })
+    assert.equal(((await title0(page)) ?? '').includes('Setup complete'), false, 'the retried write is unconfirmed while its read-back is outstanding')
+    assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0)
+    await release(page)
+    await page.getByTestId('welcome-feature-saved-ok').waitFor()
+    assert.match((await title0(page)) ?? '', /Setup complete/, 'the settled read-back completes the step')
   } finally { await page.close() }
 })

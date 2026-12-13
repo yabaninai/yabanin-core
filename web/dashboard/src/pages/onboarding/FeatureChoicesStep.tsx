@@ -41,9 +41,13 @@ function SavedLine({ kind, label, word }: { kind: FeatureKind; label: string; wo
   )
 }
 
-// One choice box. Disabled = the role cannot write it, its saved state is
-// unknown (a default must never stand in for an unread value), or an apply
-// is in flight.
+// One choice box. Disabled = the role cannot write it, its value or saved
+// state is unknown (a default must never stand in for an unread value, and
+// a kept choice is not offered against it), or an apply is in flight.
+function boxDisabled(model: FeatureModel, access: FeatureAccess, kind: FeatureKind): boolean {
+  const writable = kind === 'retention' ? access.canRetain : access.canCache
+  return !writable || model.draft[kind] === null || model.saved[kind] === null || model.applying
+}
 function FeatureBox({ kind, label, hint, checked, disabled, reason, onChange }: {
   kind: FeatureKind
   label: string
@@ -156,6 +160,20 @@ function ApplyArea({ model }: { model: FeatureModel }): ReactNode {
   )
 }
 
+// The saved state could not be read. Once a write of this scope went out,
+// that is an unconfirmed result; before any write it denies nothing that
+// was sent.
+function UnreadNotice({ model }: { model: FeatureModel }): ReactNode {
+  const { t } = useTranslation()
+  return (
+    <StateNotice
+      state="error"
+      message={t(model.afterWrite ? 'welcome.featuresConfirmFailed' : 'welcome.featuresLoadFailed')}
+      action={{ label: t('common.retry'), onClick: model.reload }}
+    />
+  )
+}
+
 // Step 4 — the first-run feature choices. The saved state is always shown
 // next to the boxes; the deployment note keeps an organization setting from
 // reading as a runtime guarantee (the console cannot see the deployment's
@@ -164,17 +182,10 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
   const { t } = useTranslation()
   const loading = model.status === 'loading'
   const readFailed = model.status === 'settled' && model.failedReads.length > 0
-  const afterApply = model.afterWrite
   const cacheModeOff = access.canCache && model.saved.cache?.cache_mode === 'off'
   return (
     <div className="flex flex-col gap-3">
-      {readFailed && (
-        <StateNotice
-          state="error"
-          message={t(afterApply ? 'welcome.featuresConfirmFailed' : 'welcome.featuresLoadFailed')}
-          action={{ label: t('common.retry'), onClick: model.reload }}
-        />
-      )}
+      {readFailed && <UnreadNotice model={model} />}
       <dl className="grid gap-2 text-sm md:grid-cols-2" data-testid="welcome-feature-saved">
         <SavedLine kind="retention" label={t('welcome.featuresRetentionName')} word={savedWord(t, loading, retentionWord(t, model.saved.retention, access))} />
         <SavedLine kind="cache" label={t('welcome.featuresCacheName')} word={savedWord(t, loading, cacheWord(t, model.saved.cache, access))} />
@@ -187,7 +198,7 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
         label={t('welcome.featuresRetentionLabel')}
         hint={t('welcome.featuresRetentionHint')}
         checked={model.draft.retention === true}
-        disabled={!access.canRetain || model.draft.retention === null || model.applying}
+        disabled={boxDisabled(model, access, 'retention')}
         reason={access.canRetain ? undefined : t('welcome.featuresNeedsOrgUpdate')}
         onChange={next => model.setChoice('retention', next)}
       />
@@ -196,7 +207,7 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
         label={t('welcome.featuresCacheLabel')}
         hint={t('welcome.featuresCacheHint')}
         checked={model.draft.cache === true}
-        disabled={!access.canCache || model.draft.cache === null || model.applying}
+        disabled={boxDisabled(model, access, 'cache')}
         reason={access.canCache ? undefined : t('welcome.featuresNeedsRoot')}
         onChange={next => model.setChoice('cache', next)}
       />
@@ -218,7 +229,7 @@ export function FeatureChoicesStepView({ model, access, revisit = false }: {
     <li className="card space-y-3 p-4" data-testid="welcome-step-features">
       <StepHeader
         testid="welcome-step-features-title"
-        doneState={featureDone(model.draft, model.saved, access, model.changes)}
+        doneState={featureDone(model.draft, model.saved, access, model.changes, model.applying)}
         index={revisit ? null : 4}
         title={t('welcome.featuresStepTitle')}
       />
