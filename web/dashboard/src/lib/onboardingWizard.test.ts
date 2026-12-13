@@ -227,7 +227,7 @@ describe('OnboardingPage structure (source-level pins)', () => {
     // One list and one position serve both layouts, so the step keeps its state
     // when a completion mark lands; the browser test of the page proves that.
     assert.ok(pageSource.includes('<FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />'), 'the completed view must still offer the step')
-    assert.equal(pageSource.split('<FeatureChoicesStep ').length - 1, 1, 'the step is rendered once')
+    assert.equal(pageSource.match(/<FeatureChoicesStep\s/g)?.length, 1, 'the step is rendered once')
     assert.ok(pageSource.includes('<AllSetPanel isRoot={isRoot} evidence={evidence} />'), 'the completed panel stays')
   })
 

@@ -266,11 +266,6 @@ export function OnboardingPage() {
       )}
 
       {alreadyCompleted && <AllSetPanel isRoot={isRoot} evidence={evidence} />}
-      {/* One list and one position for the feature step in both layouts: the
-          step keeps its own state (a submitted choice, its rows and results)
-          only while its parent and position stay the same when a completion
-          mark lands. A completed org reopens the choices without the ordered
-          flow. */}
       <ol className="space-y-4" aria-label={t('welcome.title')}>
         <OrderedSteps completed={alreadyCompleted} org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
         <FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />

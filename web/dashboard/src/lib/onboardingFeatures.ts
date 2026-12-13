@@ -238,16 +238,23 @@ function reconciled(outcome: FeatureApplyOutcome, matches: boolean): FeatureAppl
   return matches && outcome.detail === 'network' ? { ok: true } : outcome
 }
 
+/** Whether featureChanges can plan a write of this kind against `saved`: the
+ * kind's own value is known and, for the cache, so is the freshness. */
+export function featurePlannable(kind: FeatureKind, saved: FeatureSaved): boolean {
+  return saved[kind] !== null && (kind === 'retention' || saved.retention !== null)
+}
+
 /** The rows of the Apply list: the pending writes plus every write whose
  * outcome is not ok. A failed write stays listed, with its own result and a
- * retry, even when the server already shows its target — but not while that
- * value is unread, because nothing is planned against an unknown state. A
- * pending write of the same box replaces an older result. */
+ * retry, even when the server already shows its target — but only while a
+ * write of its kind can be planned (featurePlannable), because nothing is
+ * offered against a state that cannot be written. A pending write of the same
+ * box replaces an older result. */
 export function featureRows(
   changes: FeatureItem[], outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): FeatureItem[] {
   const failed = Object.keys(outcomes)
-    .filter(key => outcomes[key].ok !== true && saved[key.slice(0, key.indexOf(':')) as FeatureKind] !== null)
+    .filter(key => outcomes[key].ok !== true && featurePlannable(key.slice(0, key.indexOf(':')) as FeatureKind, saved))
     .map(key => {
       const [kind, target] = key.split(':') as [FeatureKind, string]
       return { kind, next: target === 'true' }

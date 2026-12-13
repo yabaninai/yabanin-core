@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { StateNotice } from '../../components/astra/StateNotice'
 import { wizardItemDisplayState } from '../../lib/onboarding'
 import {
-  featureDone, featureFresh, featureItemKey,
+  featureDone, featureFresh, featureItemKey, featurePlannable,
   type FeatureAccess, type FeatureApplyOutcome, type FeatureCacheSaved, type FeatureItem, type FeatureKind,
   type FeatureRetentionSaved,
 } from '../../lib/onboardingFeatures'
@@ -41,15 +41,13 @@ function SavedLine({ kind, label, word }: { kind: FeatureKind; label: string; wo
   )
 }
 
-// One choice box. Disabled = the role cannot write it, no write could be
-// planned for it now (its saved state is unknown, and for the cache so is
-// the setup's freshness, exactly as featureChanges decides), or an apply is
-// in flight. A submitted choice stays visible but is not offered against an
-// unread state.
+// One choice box. Disabled = the role cannot write it, no write of its kind
+// can be planned now (featurePlannable, the rule the Apply list shares), or
+// an apply is in flight. A submitted choice stays visible but is not offered
+// against a state that cannot be written.
 function boxDisabled(model: FeatureModel, access: FeatureAccess, kind: FeatureKind): boolean {
   const writable = kind === 'retention' ? access.canRetain : access.canCache
-  const plannable = model.saved[kind] !== null && (kind === 'retention' || model.saved.retention !== null)
-  return !writable || !plannable || model.applying
+  return !writable || !featurePlannable(kind, model.saved) || model.applying
 }
 function FeatureBox({ kind, label, hint, checked, disabled, reason, onChange }: {
   kind: FeatureKind

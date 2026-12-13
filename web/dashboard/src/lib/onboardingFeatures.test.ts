@@ -10,7 +10,7 @@ import { describe, it } from 'node:test'
 import {
   ORG_UPDATE_PERMISSION, featureAccess, featureChanges, featureDone, featureDraft, featureFresh, featureItemKey,
   featureCacheWrite, featureClaim, featureDenied, featureReconcileOutcomes, featureRows, featureSavedFromReads,
-  featureSeedDraft, featureUnconfirmed,
+  featurePlannable, featureSeedDraft, featureUnconfirmed,
   type FeatureSaved,
 } from './onboardingFeatures.ts'
 
@@ -197,7 +197,7 @@ describe('outcome reconciliation and step badge', () => {
     assert.deepEqual(featureReconcileOutcomes({ 'retention:true': { ok: false, detail: 'network' } }, inherited), { 'retention:true': { ok: false, detail: 'network' } }, 'inheritance is not a saved On either')
   })
 
-  it('the Apply list keeps a failed write until retried, unless its value is unread', () => {
+  it('the Apply list keeps a failed write until retried, only while its kind can be written', () => {
     const pending = [{ kind: 'cache', next: true }] as const
     const failed = { 'retention:false': { ok: false, detail: '500' }, 'cache:true': { ok: true } }
     const known = { retention: retentionRow(false), cache: cacheRow(true) }
@@ -205,6 +205,17 @@ describe('outcome reconciliation and step badge', () => {
     assert.deepEqual(featureRows([], failed, known), [{ kind: 'retention', next: false }], 'listed although the server shows the target')
     assert.deepEqual(featureRows([], failed, { retention: null, cache: cacheRow(true) }), [], 'nothing is offered for an unread value')
     assert.deepEqual(featureRows([], { 'cache:true': { ok: true } }, known), [], 'a saved write leaves the list')
+    // A failed write is offered only while a write of its kind can be planned.
+    const cacheFailed = { 'cache:true': { ok: false, detail: '500' } }
+    assert.deepEqual(featureRows([], cacheFailed, known), [{ kind: 'cache', next: true }], 'a failed cache write is offered for a retry once it can be planned')
+    assert.deepEqual(featureRows([], cacheFailed, { retention: null, cache: cacheRow(true) }), [], 'no cache retry while the freshness is unknown, although the cache pair is readable')
+    assert.deepEqual(featureRows([], failed, { retention: INHERITED, cache: null }), [{ kind: 'retention', next: false }], 'a retention retry needs only its own value')
+    for (const state of [known, UNKNOWN, { retention: null, cache: cacheRow(true) }, { retention: INHERITED, cache: null }, { retention: retentionRow(true), cache: cacheRow(true) }]) {
+      const both = { retention: true, cache: true }
+      for (const kind of ['retention', 'cache'] as const) {
+        assert.equal(featureChanges(both, state).some(item => item.kind === kind), featurePlannable(kind, state) && state[kind === 'retention' ? 'retention' : 'cache'][kind === 'retention' ? 'enabled' : 'cache_enabled'] !== true, `${kind} is planned exactly when it is plannable and differs`)
+      }
+    }
     assert.deepEqual(featureRows([{ kind: 'retention', next: true }], failed, known), [{ kind: 'retention', next: true }], 'a pending write of the same box replaces its older result')
   })
 

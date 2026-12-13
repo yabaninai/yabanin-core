@@ -859,6 +859,31 @@ test('(29) a PATCH that reached fetch stays in the write history when its replay
   } finally { await page.close() }
 })
 
+test('(31) a failed cache write is not retried while the freshness is unknown, although its pair is readable', async () => {
+  const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__holdWrite = { 'orgD:cache-settings': true }; globalThis.__denyWrite = { 'orgD:cache-settings': 500 }")
+  try {
+    await settled(page)
+    await box(page, 'cache').check()
+    await page.getByTestId('welcome-feature-apply').click()
+    await held(page)
+    await armHold(page, "globalThis.__failRead = { 'orgD:original-retention': true }")
+    await release(page)
+    await page.getByText(CONFIRM_FAILED).waitFor()
+    await applyEnded(page)
+    assert.equal(await page.getByTestId('welcome-feature-pending-cache').count(), 0, 'no failed cache row is offered while no cache write can be planned')
+    assert.equal(await page.getByTestId('welcome-feature-apply').count(), 0, 'nothing can be applied')
+    assert.equal(await box(page, 'cache').isDisabled(), true)
+    assert.deepEqual(await mutations(page).then(ms => ms.map(m => m.path)), ['original-retention', 'cache-settings'], 'no retry left before the retention value could be read')
+    await armHold(page, "globalThis.__failRead = {}; globalThis.__denyWrite = {}")
+    await page.getByRole('button', { name: 'Retry' }).first().click()
+    await page.getByTestId('welcome-feature-failed-cache').waitFor()
+    assert.match((await page.getByTestId('welcome-feature-failed-cache').textContent()) ?? '', /500/)
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-saved-ok').waitFor()
+    assert.deepEqual(await mutations(page).then(ms => ms.map(m => m.path)), ['original-retention', 'cache-settings', 'cache-settings'], 'the retry left only after the recovery read')
+  } finally { await page.close() }
+})
+
 test('(30) the badge waits for the read-back that follows a retried write', async () => {
   const page = await openPage('#onboarding?org=orgD&role=root&lang=en', "globalThis.__holdWrite = { 'orgD:original-retention': true }; globalThis.__denyWrite = { 'orgD:original-retention': 500 }")
   try {
