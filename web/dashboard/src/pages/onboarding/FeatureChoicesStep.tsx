@@ -164,7 +164,6 @@ function FeatureChoicesBody({ model, access }: { model: FeatureModel; access: Fe
   const { t } = useTranslation()
   const loading = model.status === 'loading'
   const readFailed = model.status === 'settled' && model.failedReads.length > 0
-  // The notice follows the whole write history of this scope.
   const afterApply = model.afterWrite
   const cacheModeOff = access.canCache && model.saved.cache?.cache_mode === 'off'
   return (

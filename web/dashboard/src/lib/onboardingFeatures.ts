@@ -206,12 +206,12 @@ export function featureDone(
 /** Per-item apply outcome, same shape as the wizard's (outcome-authoritative). */
 export type FeatureApplyOutcome = WizardApplyOutcome
 
-/** Read-back after a reload. An outcome counts only while the server shows
- * that target: one that stopped matching is recorded as unsaved, whether its
- * write had answered ok or failed, so no other item's success stands for it.
- * Of the failed writes only one whose reply was lost can be the write that
- * saved a target the server now shows. An inherited override is a known
- * value that matches no explicit target. */
+/** Read-back after a reload. An ok outcome counts only while the server shows
+ * that target; one that stopped matching is recorded as unsaved instead of
+ * being dropped, so no other item's success stands for it. A failed write
+ * keeps its own failure, except that one whose reply was lost is confirmed
+ * when the server shows its target. An inherited override is a known value
+ * that matches no explicit target. */
 export function featureReconcileOutcomes(
   outcomes: Record<string, FeatureApplyOutcome>, saved: FeatureSaved,
 ): Record<string, FeatureApplyOutcome> {
