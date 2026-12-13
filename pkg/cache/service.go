@@ -903,8 +903,8 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 // pgVectorSupported reports whether to queue the pgvector copy. It skips
 // only the gateway's NoopClient, wired when no embedding service is
 // configured: that job could only fail at Store.Put, which refuses a
-// vectorless entry. A configured client is always queued because its
-// failures must remain visible to the writer.
+// vectorless entry. A configured client still goes through the writer, so
+// its failures remain visible.
 func (cs *CacheService) pgVectorSupported() bool {
 	_, noop := cs.embedder.(*embeddings.NoopClient)
 	return !noop

@@ -90,7 +90,7 @@ graph TB
 | Mode | Lookup | Write | Description |
 |------|--------|-------|-------------|
 | `off` | ❌ | ❌ | No caching at all |
-| `exact` | ✅ (Redis only) | ✅ (Redis; pgvector when an embedder is configured) | Only exact-key matching |
+| `exact` | ✅ (Redis; optional pgvector exact fallback) | ✅ (Redis; pgvector when an embedder is configured) | Only exact-key matching |
 | `semantic` | ✅ (Redis + pgvector) | ✅ (Redis; pgvector when an embedder is configured) | Full semantic cache |
 
 Toggle is admin-only with audit logging. Changes trigger automatic cache invalidation for the affected org. Without an embedding service the gateway wires a no-op embedder, so no pgvector job is queued and only the Redis exact layer is written.
