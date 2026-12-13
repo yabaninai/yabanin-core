@@ -439,6 +439,11 @@ test('mutation: a rejection whose error body cannot be read is reported with the
     : { status: 403, ok: false, statusText: 'Forbidden', text: async () => { throw new TypeError('Failed to fetch') } }))
   await assert.rejects(sendMutation('/api/things', { method: 'PATCH' }, opts))
   assert.deepEqual(report, [[false, undefined], [true, undefined], [true, 403]], 'the rejection is known by its status before the body read fails')
+  report.length = 0
+  installFetch(async call => (call.url === csrfRoute ? csrfOk('t-ok')
+    : { status: 401, ok: false, statusText: 'Unauthorized', text: async () => '' }))
+  await assert.rejects(sendMutation('/api/things', { method: 'PATCH' }, opts), (err: unknown) => err instanceof ApiError && err.status === 401)
+  assert.deepEqual(report, [[false, undefined], [true, undefined], [true, 401]], 'a first-attempt 401 is reported with its status before the session notification')
 })
 
 test('mutation: a CSRF replay whose token load fails reports an attempt that never reached fetch', async () => {

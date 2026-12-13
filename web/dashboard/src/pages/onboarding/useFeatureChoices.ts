@@ -31,8 +31,8 @@ async function writePlan(
 // stops earlier does not erase it. Only the last attempt classifies a
 // failure: one that never reached fetch did not leave the browser, and one
 // the server rejected is a rejection even when its error body could not be
-// read. A failure is a lost reply only when fetch was reached and no answer
-// arrived.
+// read. A failure is a lost reply only when fetch was reached and no usable
+// success response came back.
 async function patchFeatureItem(
   org: string, item: FeatureItem, mode: string | undefined, signal: AbortSignal,
 ): Promise<{ outcome: FeatureApplyOutcome; sent: boolean }> {

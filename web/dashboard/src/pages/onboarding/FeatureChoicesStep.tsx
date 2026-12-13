@@ -41,12 +41,15 @@ function SavedLine({ kind, label, word }: { kind: FeatureKind; label: string; wo
   )
 }
 
-// One choice box. Disabled = the role cannot write it, its value or saved
-// state is unknown (a default must never stand in for an unread value, and
-// a kept choice is not offered against it), or an apply is in flight.
+// One choice box. Disabled = the role cannot write it, no write could be
+// planned for it now (its saved state is unknown, and for the cache so is
+// the setup's freshness, exactly as featureChanges decides), or an apply is
+// in flight. A submitted choice stays visible but is not offered against an
+// unread state.
 function boxDisabled(model: FeatureModel, access: FeatureAccess, kind: FeatureKind): boolean {
   const writable = kind === 'retention' ? access.canRetain : access.canCache
-  return !writable || model.draft[kind] === null || model.saved[kind] === null || model.applying
+  const plannable = model.saved[kind] !== null && (kind === 'retention' || model.saved.retention !== null)
+  return !writable || !plannable || model.applying
 }
 function FeatureBox({ kind, label, hint, checked, disabled, reason, onChange }: {
   kind: FeatureKind

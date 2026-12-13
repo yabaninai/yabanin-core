@@ -689,6 +689,13 @@ test('(21) a failed read after a dispatched write is an unconfirmed result, what
 })
 
 const NOTHING_CHANGED = 'The saved choices could not be read. Nothing has been changed.'
+// The apply ended: its click already rendered `applying` true, so false means
+// the last read-back settled (no fixed sleep).
+const applyEnded = (page: Page) =>
+  page.waitForFunction(() => {
+    const el = document.querySelector('#ev')
+    return !!el && el.textContent !== '' && (JSON.parse(el.textContent!) as Ev).applying === false
+  })
 // The saved line shows an explicit off once a recovery read settled.
 const savedLine = (page: Page, kind: string) =>
   page.waitForFunction((k) => document.querySelector(`[data-testid="welcome-feature-saved-${k}"]`)?.textContent === 'off', kind)
@@ -775,7 +782,7 @@ test('(26) a rejection whose error body cannot be read stays a rejection: no cre
     await held(page)
     await setServer(page, 'orgD', 'retention', SAVED_ELSEWHERE)
     await release(page)
-    await quiet(page)
+    await applyEnded(page)
     assert.deepEqual((await mutations(page)).map(m => m.path), ['original-retention'], 'a denied write stops the unsent write of the same apply')
     assert.equal(await page.getByTestId('welcome-feature-saved-ok').count(), 0, 'a received rejection is not a lost reply that a matching read confirms')
     assert.match((await page.getByTestId('welcome-feature-failed-retention').textContent()) ?? '', /403/)
@@ -795,6 +802,8 @@ test('(27) a submitted On survives an unread read-back: checkbox, row target and
     await page.getByText(CONFIRM_FAILED).waitFor()
     await assertBox(page, 'retention', true, false)
     assert.equal(await page.getByTestId('welcome-feature-pending-retention').count(), 0, 'nothing is listed against an unread value')
+    // No cache write can be planned while the setup's freshness is unknown.
+    assert.equal(await box(page, 'cache').isDisabled(), true, 'a box is enabled only when a write could be planned for it')
     // Another operator switched the saved setting off while it was unread here.
     await setServer(page, 'orgD', 'retention', { enabled: false, effective_enabled: false, inherited: false })
     await armHold(page, 'globalThis.__failRead = {}')
@@ -842,7 +851,7 @@ test('(29) a PATCH that reached fetch stays in the write history when its replay
     await page.getByText(NOTHING_CHANGED).waitFor()
     await page.getByTestId('welcome-feature-apply').click()
     await page.getByTestId('welcome-feature-failed-retention').waitFor()
-    await quiet(page)
+    await applyEnded(page)
     assert.equal(await page.getByText(NOTHING_CHANGED).count(), 0, 'a dispatched PATCH is not denied by the notice after a failed read')
     assert.ok(await page.getByText(CONFIRM_FAILED).isVisible())
     assert.deepEqual(await mutations(page).then(ms => ms.map(m => m.path)), ['original-retention'], 'the rejected PATCH reached the route once; its replay did not')

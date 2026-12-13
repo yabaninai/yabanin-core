@@ -71,7 +71,8 @@ before that is reported as not sent when the cause was a connection failure
 (another token error shows its status) and gets no credit for a value that
 is saved meanwhile. A rejection the server answered keeps its status even
 when its error body cannot be read; only a request that was handed over and
-got no answer can be confirmed by a matching read-back. An inherited
+brought back no usable success response can be confirmed by a matching
+read-back. An inherited
 retention setting matches neither on nor off. When a value cannot be read
 after a write was handed over or is in flight, the step says so instead of
 reporting a match. Switching organization or
