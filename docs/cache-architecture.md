@@ -83,7 +83,7 @@ graph TB
 ### Write Path (after successful upstream response)
 1. Check `shouldCache()` — skip error responses, empty bodies, no-store orgs
 2. **Redis exact write** — synchronous; latency depends on Redis availability and network
-3. **Async pgvector write** — 4-worker pool, computes embedding, upserts into cache_entries
+3. **Async pgvector write** — 4-worker pool, computes embedding, upserts into cache_entries; skipped when no embedding service is configured, since only the Redis exact layer can be written
 
 ## Privacy Model
 

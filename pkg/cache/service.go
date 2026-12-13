@@ -885,8 +885,35 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 		return err
 	}
 
-	// Enqueue for async write to pgvector. The worker re-seals from the job's
-	// identity fields (defense in depth); the exact layer stores `sealed`.
+	// Without an embedder the queued job can only fail at Store.Put (see
+	// pgVectorSupported), so only the exact layer is written.
+	if cs.pgVectorSupported() {
+		cs.submitWriterJob(ri, promptJSON, response, tokensIn, tokensOut)
+	}
+
+	// Write to Redis synchronously for fast exact lookups.
+	hash := ComputePromptHash(promptJSON)
+	// N03-P05-T04: publish to partition waiters BEFORE the Put — under a
+	// Redis partition the Put fails, yet the coalesced waiters must still
+	// receive the leader's response. On a healthy backend this is a no-op
+	// (no active flight for the key).
+	cs.partition.publish(MakeKey(ri.OrgID, ri.Model, hash), sealed)
+	return cs.exact.Put(ctx, ri.OrgID, ri.Model, hash, sealed)
+}
+
+// pgVectorSupported reports whether this service's embedder can produce the
+// vector the pgvector layer requires. The gateway wires NoopClient when no
+// embedder is configured: that job can only fail at Store.Put (which refuses
+// a vectorless entry). A configured embedder that fails keeps the real
+// failure observable in the writer.
+func (cs *CacheService) pgVectorSupported() bool {
+	_, noop := cs.embedder.(*embeddings.NoopClient)
+	return !noop
+}
+
+// submitWriterJob queues the pgvector copy; the worker re-seals from the
+// job's identity fields (defense in depth).
+func (cs *CacheService) submitWriterJob(ri RouteIdentity, promptJSON, response json.RawMessage, tokensIn, tokensOut int) {
 	queued := cs.writer.Submit(writerJob{
 		orgID:      ri.OrgID,
 		modelTier:  ri.Model,
@@ -910,15 +937,6 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 	// Update queue size gauge.
 	q, _, _ := cs.writer.Stats()
 	RecordWriteQueueSize(q)
-
-	// Write to Redis synchronously for fast exact lookups.
-	hash := ComputePromptHash(promptJSON)
-	// N03-P05-T04: publish to partition waiters BEFORE the Put — under a
-	// Redis partition the Put fails, yet the coalesced waiters must still
-	// receive the leader's response. On a healthy backend this is a no-op
-	// (no active flight for the key).
-	cs.partition.publish(MakeKey(ri.OrgID, ri.Model, hash), sealed)
-	return cs.exact.Put(ctx, ri.OrgID, ri.Model, hash, sealed)
 }
 
 // Delete removes a cache entry from both backends. The prompt is normalized
