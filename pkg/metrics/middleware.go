@@ -29,7 +29,7 @@ func PrometheusMiddleware() func(http.Handler) http.Handler {
 
 			duration := time.Since(start).Seconds()
 
-			// AF-16: the label must stay a bounded route pattern. The raw
+			// The label must stay a bounded route pattern. The raw
 			// URL path would let any unmatched request (e.g. scanner noise
 			// against unknown paths) mint a permanent new label value and
 			// grow the series cardinality without bound.

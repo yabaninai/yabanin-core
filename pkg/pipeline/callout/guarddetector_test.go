@@ -115,7 +115,7 @@ func TestGuardDetector_ConstructionValidation(t *testing.T) {
 }
 
 // TestGuardDetector_ForeignHostPayloadNeverSent is the packet's negative
-// scenario (N02-P04-T05): a secret never reaches an unapproved host, with an
+// scenario: a secret never reaches an unapproved host, with an
 // observable error — at the construction boundary (foreign host refused
 // before anything can be sent) and at the dial boundary (an approved hostname
 // resolving to a reserved IP refuses the connection and never dials).
@@ -175,12 +175,18 @@ func TestGuardDetector_ForeignHostPayloadNeverSent(t *testing.T) {
 	})
 }
 
-// TestGuardDetector_JointContract is the shared-contract scenario
-// (N02-P04-T06): deny / allow / timeout / malformed / recovery all flow
-// through ONE path — the real adapter (real HTTP server) for the network
-// rows and an explicitly-labeled mock stub for the verdict rows — and every
-// probe failure maps through the same FailureOutcome contract (enforce ⇒
-// deny+blocked, shadow ⇒ audit-only+not blocked), never to a silent allow.
+// TestGuardDetector_JointContract is the shared-contract scenario: deny
+//
+// allow
+//
+// timeout
+//
+// malformed
+//
+// recovery all flow through ONE path — the real adapter (real HTTP server) for
+// the network rows and an explicitly-labeled mock stub for the verdict rows —
+// and every probe failure maps through the same FailureOutcome contract (enforce
+// ⇒ deny+blocked, shadow ⇒ audit-only+not blocked), never to a silent allow.
 func TestGuardDetector_JointContract(t *testing.T) {
 	ctx := context.Background()
 
@@ -329,10 +335,10 @@ func TestGuardDetector_JointContract(t *testing.T) {
 	})
 }
 
-// TestGuardDetector_BoundaryCorpus is the reusable boundary corpus
-// (N02-P04-T07): malformed responses, oversized payloads and timeouts on the
-// adapter path — every row ends in an observable error (or the documented
-// prior behavior), and nothing is forwarded on failure.
+// TestGuardDetector_BoundaryCorpus is the reusable boundary corpus: malformed
+// responses, oversized payloads and timeouts on the adapter path — every row
+// ends in an observable error (or the documented prior behavior), and nothing is
+// forwarded on failure.
 func TestGuardDetector_BoundaryCorpus(t *testing.T) {
 	ctx := context.Background()
 
@@ -413,7 +419,7 @@ func TestGuardDetector_BoundaryCorpus(t *testing.T) {
 	})
 }
 
-// TestGuardDetector_NoRetryNoDuplicateEffects (N02-P04-T08): the adapter is
+// TestGuardDetector_NoRetryNoDuplicateEffects: the adapter is
 // one-shot — a failure is attempted exactly once (no transport or client
 // retry), concurrent identical calls share ONE upstream send (singleflight),
 // and an interrupted call is never re-driven by the adapter: the next call is
@@ -516,7 +522,7 @@ func TestGuardDetector_RequestEnvelopeMinimal(t *testing.T) {
 	}
 }
 
-// TestGuardDetector_UnsupportedSpecVersionsLoud (N02-P04-T09): old and new
+// TestGuardDetector_UnsupportedSpecVersionsLoud: old and new
 // configuration alike ends in a loud, explicit refusal — an invocation
 // carrying an unsupported runtime version never reaches the network, and a
 // detector answering with an unsupported protocol version is an error.
@@ -543,8 +549,6 @@ func TestGuardDetector_UnsupportedSpecVersionsLoud(t *testing.T) {
 		t.Fatalf("new response version err = %v, want loud refusal", err)
 	}
 }
-
-// --- helpers -----------------------------------------------------------------
 
 // stubFromFindings wraps a static finding list in a VersionedDetector (the
 // explicitly-labeled MOCK path of the joint contract).

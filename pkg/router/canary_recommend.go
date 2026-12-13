@@ -1,6 +1,6 @@
 package router
 
-// N09-P04-T03 — evidence-only automatic rollback recommendation.
+// evidence-only automatic rollback recommendation.
 //
 // The advisor computes a recommendation from measured canary-vs-baseline
 // outcomes, but the only rollback that exists is the MANUAL one (PUT

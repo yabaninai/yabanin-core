@@ -1,13 +1,6 @@
 package credits
 
-// Per-org grace floor resolution (ADR-0001 §8) at unit level. The floor
-// resolver is pure, so the override precedence — explicit 0 wins over a
-// negative platform floor (AF-01 zero preserved), NULL falls back to the
-// store-level floor — is pinned without a database. The admission decision
-// itself is authoritative (fresh snapshot per decision): its behavior is
-// covered DB-backed in admission_floor_int_test.go and
-// admission_config_test.go; seeding the display cache cannot gate admission
-// by contract, so the former cache-fed audit fixtures were converted.
+// An explicit zero overrides a negative grace floor.
 
 import "testing"
 

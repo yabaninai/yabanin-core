@@ -105,7 +105,7 @@ func TestResolve(t *testing.T) {
 		r := NewResolver(pool, "smart-model", time.Minute, nil)
 		got := r.Resolve(ctx, "auto")
 		assert.Equal(t, "smart-model", got.ModelName)
-		// RT-06: the default candidate carries the registry row's provider/
+		// The default candidate carries the registry row's provider/
 		// region data so the shared final-candidate gate sees consistent data.
 		assert.Equal(t, "openai", got.Provider)
 		assert.Equal(t, "EU", got.Region)

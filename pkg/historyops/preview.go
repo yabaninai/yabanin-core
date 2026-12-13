@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-03 — preview counts: the dry-run answer to "what would this
+// Preview counts: the dry-run answer to "what would this
 // operation affect" (02-PREVIEW-OPERATION-DESIGN §3), computed with the exact
 // predicates a real operation would plan with.
 //
@@ -75,7 +75,7 @@ type PreviewRequest struct {
 }
 
 // ResponseViewCounts classifies request_logs.response values in the
-// selection — the FIX-20 reader buckets, counted:
+// selection — the reader buckets, counted:
 //   - Envelope: v1 model_response envelopes (ParseResponseEnvelope != nil,
 //     status complete|partial).
 //   - Legacy: anything else non-empty (pre-FIX-20 payload snapshots,

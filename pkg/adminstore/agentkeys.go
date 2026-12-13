@@ -33,7 +33,7 @@ type AgentKey struct {
 }
 
 // agentKeyCols is the canonical column list used to read an agent_keys row
-// (incl. the ADL-03 delegation columns). Kept as one constant so the read and
+// (incl. the delegation columns). Kept as one constant so the read and
 // the scan stay in sync.
 const agentKeyCols = `id::text, key_hash, org_id::text, name, active, created_at, revoked_at,
 	parent_id::text, expires_at, daily_limit_cents`
@@ -76,7 +76,7 @@ type AgentKeyCreateParams struct {
 }
 
 // CreateAgentKeyDelegated inserts an agent key, optionally as a CHILD of a
-// parent (ADL-03). The caller is responsible for enforcing the delegation
+// parent. The caller is responsible for enforcing the delegation
 // invariants (parent exists + is a root; grants ⊆ parent; budget ≤ parent
 // residual) — this method only persists the row with the delegation fields.
 func (s *Store) CreateAgentKeyDelegated(ctx context.Context, p AgentKeyCreateParams) (*AgentKey, error) {

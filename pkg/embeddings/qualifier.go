@@ -4,7 +4,7 @@ import (
 	"unicode"
 )
 
-// N03-P04-T03: multilingual domain and context qualifier separation.
+// Multilingual domain and context qualifier separation.
 //
 // A semantic cache that embeds prompts from mixed-language traffic compares
 // cosine distances across scripts: a Russian near-duplicate of an English
@@ -93,7 +93,7 @@ func ScriptQualifier(text string) string {
 }
 
 // QualifierInputPrefix returns the prefix that must precede an embedding
-// input qualified with the given tag (N03-P04-T03). Empty for an empty tag,
+// input qualified with the given tag. Empty for an empty tag,
 // so unqualified inputs are byte-identical to the pre-T03 behavior. The
 // prefix mirrors the QueryPrefix mechanism: it conditions the vector on the
 // qualifier in addition to separating the space identity, and both the cache
@@ -106,7 +106,7 @@ func QualifierInputPrefix(tag string) string {
 }
 
 // QualifiedSpaceVersion binds a base embedding-space version (see
-// SpaceVersioner) to a qualifier tag (N03-P04-T03). An empty tag returns the
+// SpaceVersioner) to a qualifier tag. An empty tag returns the
 // base unchanged, so qualifier-blind embedders and pre-T03 entries keep
 // their exact T02 identity. A non-empty tag yields a distinct space:
 // cache.Provenance.SpaceMatch compares versions with strict equality, so an
@@ -121,7 +121,7 @@ func QualifiedSpaceVersion(base, tag string) string {
 }
 
 // InputQualifier is implemented by embedders that separate multilingual
-// domains and context qualifiers (N03-P04-T03). The semantic cache type-
+// domains and context qualifiers. The semantic cache type-
 // asserts its embedder to this interface on both the write and the lookup
 // path; embedders that do not implement it are qualifier-blind (empty tag)
 // and keep the exact pre-T03 identity and input bytes.

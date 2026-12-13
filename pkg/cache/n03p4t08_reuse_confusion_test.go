@@ -1,39 +1,6 @@
 package cache
 
-// Recovery × admission intersection for the semantic cache: the repeat &
-// recovery axis of n03p4t08_repeat_recovery_test.go crossed with the
-// near-miss admission corpus frozen by n03p4t06_joint_scenario_test.go and
-// n03p4t07_boundary_corpus_test.go. The existing repeat/recovery pins cover
-// SAME-prompt retry/resume; this file pins what happens when the retried
-// write or the resumed lookup is a DIFFERENT prompt — one decisive field
-// apart (a date, a number, an access marker):
-//
-//   - a retried write with a CORRECTED prompt must not resurrect, overwrite
-//     or be absorbed by the interrupted original: the outage heals exactly
-//     one row for the original, the corrected prompt misses on the
-//     decisive-content guard and lands its own row, and afterwards each
-//     prompt is served its own answer through the semantic path;
-//   - a NEAR-MISS lookup resumed while the interrupted original's detached
-//     embedding flight is still parked must open its OWN flight (distinct
-//     normalized hashes are distinct flight keys), be rejected by the
-//     decisive-content guard, and leave no poisoned flights behind — while
-//     the original's entry stays intact and servable;
-//   - a full write-outage recovery must preserve provenance (qualified
-//     space stamp, admission epoch, decisive fingerprint) and reproduce the
-//     corpus confusion split on the recovery axis: structural pairs stay
-//     guard-owned misses and the seven documented dc2-blind reuses still
-//     manifest, with the examples the packet report needs.
-//
-// REAL/MOCK split (honest, same seams as the repeat/recovery file): REAL =
-// Postgres/pgvector + Redis through the testdb containers and the real
-// Write/LookupWithResult seams; MOCK = the embedder only (qualified flaky /
-// gated wrappers around the deterministic holdout stub). Unlike the
-// version-blind wrappers of the repeat/recovery file, these wrappers embed
-// holdoutEmbedder, so SpaceVersion() and InputQualifierTag() resolve exactly
-// as on the healthy path: every row carries the qualified space stamp the
-// lookups SpaceMatch against, and a miss is attributable to the
-// decisive-content guard — never to a space mismatch or a threshold
-// artifact.
+// A retry must preserve admission decisions as well as recover stored entries.
 
 import (
 	"context"

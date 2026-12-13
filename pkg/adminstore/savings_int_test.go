@@ -1,6 +1,6 @@
 package adminstore
 
-// AF-14: behavior contract of GetSavingsReport after the SQL optimization
+// Behavior contract of GetSavingsReport after the SQL optimization
 // (typed UUID predicate, single FILTER aggregate, uncorrelated pricing
 // coverage predicate). Real Postgres — the sums, denominators, shadow
 // exclusion, provider scope and AF-07 coverage contract must be byte-for-byte
@@ -177,7 +177,7 @@ func TestStore_SavingsReport_Integration(t *testing.T) {
 	assert.Equal(t, 1, rep.RoutedRequests)
 	assert.InDelta(t, (0.60-0.10)/0.60*100, rep.RoutingSavingsPct, 1e-9)
 
-	// AF-07 coverage: 1 of 7 unpriced → explicit partial, mystery listed.
+	// coverage: 1 of 7 unpriced → explicit partial, mystery listed.
 	p := rep.Pricing
 	require.Equal(t, CoveragePartial, p.CoverageStatus)
 	require.NotNil(t, p.UnpricedShare)

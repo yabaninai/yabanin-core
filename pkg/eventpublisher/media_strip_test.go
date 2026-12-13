@@ -1,6 +1,6 @@
 package eventpublisher
 
-// N07-P05-T04 unit pins for StripInlineMedia — the I62 media-history rule:
+// Unit pins for StripInlineMedia — the I62 media-history rule:
 // only metadata/references of media persist; inline base64 bytes never do.
 // The rule must be idempotent, byte-preserving for non-media text, and
 // explicit (a visible marker, never a silent edit).

@@ -14,19 +14,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/sovereign"
 )
 
-// N09-P05-T05 negative-scenario battery (packet kind=negative). Two teeth:
-//
-//  1. ACCEPTANCE «Denied region не используется даже при outage основного
-//     маршрута» — pinned as a TEMPORAL regression: health flips between
-//     decision phases, and a policy-denied region is never selected at ANY
-//     phase (an outage cannot resurrect it, and restoration cannot leak it).
-//     T04's tests pin static topologies; this battery pins the transitions.
-//
-//  2. NEGATIVE criterion «Country endpoint не выдаётся за юридическую
-//     гарантию residency» — pinned as a cross-package process control: every
-//     routing surface that names a country-bound endpoint or a country-
-//     scoped exclusion (regionrouter + sovereign + router) carries the exact
-//     canonical non-claim sentence and never an affirmative guarantee claim.
+// Neither an outage nor recovery may reintroduce a denied region. An endpoint's
+// country does not establish legal residency.
 
 // healthToggleServer is an httptest peer whose /health answers according to
 // an atomic toggle, so a battery can flip the health snapshot between
@@ -169,7 +158,7 @@ func TestN09P5T05_OutageTransitionNeverResurrectsDeniedRegion(t *testing.T) {
 }
 
 // TestN09P5T05_CrossSurface_NonClaimGuard is the verifiable process control
-// for the packet negative criterion: EVERY routing surface that names a
+// for the negative case: EVERY routing surface that names a
 // country-bound endpoint or a country-scoped exclusion — across
 // regionrouter, sovereign and router — must (a) carry the exact canonical
 // non-claim sentence, (b) never make an affirmative guarantee claim (every

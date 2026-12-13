@@ -2,30 +2,7 @@
 
 package adminauth_test
 
-// N04-P01 T09 — consumer-compatibility matrix against the REAL local
-// Keycloak stand (owner decision 2026-10). The mock- and unit-level compat
-// evidence lives in services/admin/handlers (routes goldens, guard-chain
-// tests, oidc_test.go); this file closes the live remainder: what happens
-// when old and new consumers share one realm and one console base.
-//
-//   1. old config (password-only community build): every unmounted SSO
-//      route is indistinguishable from any other unknown route (no oracle)
-//      and never issues a session, the password flow still works;
-//   2. new config (admin OIDC + portal on ONE console base, ONE realm, two
-//      per-consumer clients): both consumers log in, neither leaks into the
-//      other — flow cookies are path-scoped, callback replays fail closed,
-//      codes and tokens are audience-bound;
-//   3. groups mapping (ENT/SSO rules) stay scoped to the OIDC consumer:
-//      SAML and portal logins NEVER reconcile org memberships while the
-//      same realm user with the same groups claims is reconciled by OIDC;
-//   4. token material: per-consumer audiences, key rotation adoption,
-//      retired-key rejection and a real foreign-issuer (master realm) token
-//      are rejected by every realm consumer.
-//
-// Everything here is real: real discovery/JWKS, real RS256 tokens, real
-// Keycloak login forms, real Postgres (except test 4, which needs no store).
-// Skip discipline follows KeycloakLiveStand: a missing Docker daemon is an
-// explicit SKIP, never a silent pass.
+// Use the same Keycloak realm to compare old and new consumer configurations.
 
 import (
 	"context"

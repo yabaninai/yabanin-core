@@ -1,4 +1,4 @@
-// Package starlark is the OP-7 Starlark condition engine (challenger #1):
+// Package starlark is the Starlark condition engine:
 // go.starlark.net, the Bazel configuration language, in expression mode.
 //
 // SANDBOX MODEL:
@@ -80,7 +80,7 @@ type Engine struct {
 	mu    sync.Mutex
 	cache map[[sha256.Size]byte]*starlark.Program
 
-	// evalProbe is a test-only hook (FIX-13): when non-nil it is invoked
+	// evalProbe is a test-only hook: when non-nil it is invoked
 	// synchronously while the evaluation slot is held — once with
 	// probeAcquired right after acquisition and once with probeReleased just
 	// before release. Production code never sets it; tests use it to make

@@ -1,30 +1,7 @@
 package mcpagg
 
-// E01-P04-W02-C02: enforcement NEGATIVE tests at the seam level —
-// cross-org reject and privilege-escalation attempts against the REAL
-// decision seams named by the W01 inventory: grantAllowsAction
-// (grantcheck.go) and Proxy.authorizeGrant (grantcheck.go), the check both
-// Invoke (proxy.go) and ListServerTools (catalog.go) route through.
-//
-// FAKE-VS-REAL DOCTRINE (boundary-fixture precedent, E01-P02 W05 —
-// fixtures-negative/README.md): every test below is labeled.
-//
-//   - MODELED: the org-aware fake store (orgAwareFake) MIRRORS the real SQL
-//     predicates (store.go GetEnabled `WHERE org_id = $1 AND name = $2 AND
-//     enabled`; GetEnabledGrant `WHERE org_id = $1 AND agent_id = $2 AND
-//     server_name = $3 AND enabled`). The pre-existing mcpMockDB harness is
-//     org-BLIND (it returns rows regardless of the org argument — that gap
-//     is what forced this file); a mirror is a model, not proof. The REAL
-//     cross-org fact — the org predicate lives in SQL — is proven only by
-//     the integration tests (REAL, disposable migrated Postgres under the
-//     application posture via testdb.Postgres/PostgresApp; skipped in
-//     -short, hard-failing outside it when Docker is down).
-//
-// Mandatory variants (W01-C02 matrix, design doc §7): allowed baseline,
-// empty/unavailable upstream state, rights-denial + cross-org,
-// replay-after-revoke; rollback is N/A at this seam (no durable state is
-// created by a read-only authorization path; migration 0020's own down is
-// structural and untouched here) — recorded per test.
+// Exercise the grant check separately from the proxy so a later refusal cannot
+// mask a scope error.
 
 import (
 	"context"

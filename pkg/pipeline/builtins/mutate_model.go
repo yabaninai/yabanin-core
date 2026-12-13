@@ -14,7 +14,7 @@ import (
 // TRACE NOTE (mandatory): the engine owns Result.Trace and steps must not
 // write it, so the rewrite is recorded as a FLAG finding
 // (Category "model_rewrite", Severity low, Evidence "<old> → <new>",
-// content-free routing data). Decision-log (OP-9) and the admin UI surface
+// content-free routing data). Decision-log and the admin UI surface
 // it through the ordinary findings channel; a rewrite without its note is a
 // contract violation, never a silent model swap.
 //

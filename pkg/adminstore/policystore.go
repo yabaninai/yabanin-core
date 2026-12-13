@@ -181,7 +181,7 @@ type PolicyVersionBumper interface {
 	SetPolicyVersion(ctx context.Context, orgID string, version int64) error
 }
 
-// PolicyVersionKeyPrefix is the Redis key namespace of the OP-8 version-key
+// PolicyVersionKeyPrefix is the Redis key namespace of the version-key
 // pkg/gateway orgcreds:ver: / mcpcreds:ver:):
 //
 //   - KEY:   "policystore:ver:<orgID>" (this exact prefix + the org id);
@@ -191,7 +191,7 @@ type PolicyVersionBumper interface {
 //   - TTL:   7 days, refreshed on every Set (abandoned orgs do not
 //     accumulate keys); a MISSING key reads as version 0, not an error.
 //
-// The gateway (OP-8) reads the key to drop compiled-pipeline caches; with an
+// The gateway reads the key to drop compiled-pipeline caches; with an
 // unreachable Redis it degrades to its own hard TTL instead.
 const PolicyVersionKeyPrefix = "policystore:ver:"
 

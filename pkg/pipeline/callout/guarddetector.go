@@ -11,10 +11,10 @@ import (
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 )
 
-// GuardDetector is the approved remote guard detector adapter
-// (N02-P04-T03/T04): a guardhooks.VersionedDetector that speaks the versioned
-// guardrails.http.v1 protocol through the Runtime's shared one-shot callout
-// path, so a pack-declared HTTP detector inherits exactly the OP-2 bounds —
+// GuardDetector is the approved remote guard detector adapter: a
+// guardhooks.VersionedDetector that speaks the versioned guardrails.http.v1
+// protocol through the Runtime's shared one-shot callout path, so a
+// pack-declared HTTP detector inherits exactly the bounds —
 //
 //   - compile-time egress allow-list (construction refuses any host outside
 //     Deps.AllowHosts; a policy or pack can never widen egress),

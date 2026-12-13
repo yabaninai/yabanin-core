@@ -24,8 +24,6 @@ func quietLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
-// --- helpers ----------------------------------------------------------------
-
 // newLoginTestHandlers wires a store with a real bcrypt hash + a quiet logger
 // so failed logins do not spam test output. The login user gets its own email
 // (the mock store seeds others) so the by-email lookup is deterministic.
@@ -88,8 +86,6 @@ func loginPOST(t *testing.T, h *AdminHandlers, form url.Values, csrf *http.Cooki
 	h.HandleLogin()(w, req)
 	return w
 }
-
-// --- next: open redirect matrix ----------------------------------------------
 
 func TestSafeRedirectTarget(t *testing.T) {
 	cases := []struct {
@@ -253,8 +249,6 @@ func TestLogin_UnknownUser_SameGenericHTML401(t *testing.T) {
 	}
 }
 
-// --- localization -------------------------------------------------------------
-
 func TestNegotiateLoginLocale(t *testing.T) {
 	cases := []struct {
 		header, want string
@@ -344,8 +338,6 @@ func TestLogin_HTMLErrorResponse_CountsTowardLoginRateLimit(t *testing.T) {
 	}
 }
 
-// --- logout -------------------------------------------------------------------
-
 func mountLogoutHotPatch(h *AdminHandlers) http.Handler {
 	r := chi.NewRouter()
 	r.Get("/auth/logout", h.HandleLogout())
@@ -417,8 +409,6 @@ func TestLogoutGET_BackwardCompatible(t *testing.T) {
 		t.Fatalf("GET logout did not clear both cookies: %v", cleared)
 	}
 }
-
-// --- login page base rendering --------------------------------------------------
 
 func TestLoginPage_PaperOliveTokensEmbedded(t *testing.T) {
 	h, _ := newLoginTestHandlers(t)

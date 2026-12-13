@@ -56,7 +56,7 @@ func TestBridgeExecutor_FakeSidecar(t *testing.T) {
 	}
 }
 
-// TP-19: the bridge never follows redirects — a 3xx from the sidecar must
+// The bridge never follows redirects — a 3xx from the sidecar must
 // fail the request with zero payloads delivered to the destination, whether
 // the Location points at another loopback port or somewhere external. The
 // capture server records every hit; only the redirecting source may see

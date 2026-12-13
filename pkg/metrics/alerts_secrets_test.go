@@ -1,51 +1,7 @@
 package metrics_test
 
-// N13-P04-T05 part 2 — the no-secrets-in-alert-message invariant.
-//
-// Alert annotations (summary + description) are exactly what Alertmanager
-// delivers to pagers, chat channels and email. This file locks the
-// invariant that no attacker-controlled or secret-shaped material can reach
-// them, by three cumulative mechanisms over the REAL rules file:
-//
-//  1. Template allowlist — every `{{ ... }}` action across all annotations
-//     must be one of: `$value` (optionally piped through humanize /
-//     humanizePercentage / humanizeDuration, prefix or pipe form), or
-//     `$labels.<name>` for a name on the declared-safe list. Every safe
-//     label's VALUE source is documented and bounded: closed enums
-//     (place/reason from the silent-failure registry, op from the
-//     regionrouter set, scope_kind from the pkg/budget ScopeKind
-//     constants) or operator-fed config (upstream url, scrape instance).
-//     Nothing else — never path-like request identifiers, never query
-//     strings, never header material, never .CommonLabels/query/env.
-//
-//  2. Canary poisoning — for every alert, the fired-vector label space is
-//     poisoned with canary credential-shaped material on every label the
-//     templates do NOT reference (attacker-influenceable vectors: path,
-//     query, method, status, model, org, ids, authorization-style names),
-//     while the referenced labels hold their real bounded values. The
-//     rendered messages must contain neither the canary nor any generic
-//     secret shape. The alert value itself is typed float64, so textual
-//     canary material cannot enter through $value at all — renders with
-//     NaN/±Inf/huge values pin that down.
-//
-//  3. Closed-space enumeration — for the alerts whose messages interpolate
-//     closed-enum labels, EVERY reachable message is rendered and scanned:
-//     all 31 registered silent-failure (place, reason) pairs (each driven
-//     through the real closed registry — an unregistered pair panics, so
-//     removals are caught mechanically), both regionrouter ops, and all
-//     four pkg/budget ScopeKind constants.
-//
-// Plus a static scan: the rules file's own annotations must not carry
-// secret-shaped literals (hardcoded credentials would ship to every
-// notification channel).
-//
-// Disclosed deltas vs the real Alertmanager template engine: the renderer
-// below accepts exactly the allowlisted actions — it IS the enforcement of
-// mechanism 1 — and its number formatting approximates prometheus humanize
-// with Go %g; formatting fidelity is irrelevant to the invariant (the scans
-// look for credential-shaped TEXT, and $value is typed float64). What is
-// exact: the rejection of every non-allowlisted action, and the value
-// sources of every interpolated label.
+// Alertmanager forwards annotations to external recipients. Secret-shaped or
+// attacker-controlled values must stay out of rendered messages.
 
 import (
 	"context"

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// E06-P01 W02-C03: grouping knob boundaries. Exactly-on-the-boundary
+// Grouping knob boundaries. Exactly-on-the-boundary
 // behavior is PINNED here — the merge window splits at its edge, the size
 // cap splits when the row is at the cap, and the severity split is
 // deterministic both as a decision and at the key/row level.

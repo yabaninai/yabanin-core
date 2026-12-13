@@ -1,26 +1,7 @@
 package consumer
 
-// N06-P07 T08 — repeat and recovery on the durable settlement paths of
-// non-chat and agent workload events, at the real StreamConsumer seam
-// (mockDB at the pool boundary, mirroring the N06-P04 files):
-//
-//   - a unit-priced interactive leg (images.generation, usage_source none)
-//     that fails mid-delivery converges on retry to exactly one durable
-//     charge intent and one analytics row, and a replay of the committed
-//     entry id is refused whole — no duplicate, no loss;
-//   - two judge hops of ONE request (the normal multi-hop agent shape,
-//     one request.completed event per hop) arrive as separate events
-//     sharing the parent request id: the first hop's amount lands as the
-//     authoritative intent, the second hop's delivery succeeds but its
-//     identity conflicts — the conflicting hop amount is reported as a
-//     diagnostic, never a second charge, and each hop keeps its own
-//     analytics row.
-//
-// Already pinned elsewhere (cited, not duplicated): chat failed/completed
-// redelivery + same-identity-new-message first-amount-wins →
-// n06p4_dup_delivery_test.go; live-PG interruption/resume corpus →
-// n06p4t08_recovery_resume_test.go; the in-process cap and hop retry arcs
-// → pkg/budget (agent_test.go, n06p7t08_repeat_recovery_test.go).
+// The pool is mocked. Repeat deliveries still pass through the consumer's
+// durable settlement logic.
 
 import (
 	"context"

@@ -33,7 +33,7 @@ type aliasQuerier interface {
 
 // aliasSnapshot is an immutable alias → target mapping. Readers work on one
 // snapshot pointer and never block on a reload: a refresh atomically replaces
-// the pointer, so warm lookups are pure in-memory map reads (RT-06: no DB I/O
+// the pointer, so warm lookups are pure in-memory map reads (no DB I/O
 // can be reached while holding a lock the read path needs).
 type aliasSnapshot struct {
 	exact    map[string]string
@@ -44,7 +44,7 @@ type aliasSnapshot struct {
 // AliasBook caches alias → target mappings and reloads them at most once per
 // TTL.
 //
-// Lookup contract (RT-06, revised for the initial load by AF-03):
+// Lookup contract (revised for the initial load by AF-03):
 //   - warm reads never block on I/O: a lookup serves the current snapshot
 //     and, when it is expired, triggers a bounded non-blocking refresh —
 //     at most one refresh runs at a time (refreshMu.TryLock), a caller that
@@ -139,7 +139,7 @@ func QueryAliases(ctx context.Context, q aliasQuerier) (map[string]string, error
 }
 
 // Lookup returns the target model for an exact alias or the longest matching
-// trailing-star prefix. The outcome is explicit (AF-03):
+// trailing-star prefix. The outcome is explicit:
 //
 //   - (target, nil): the name is an alias for target;
 //   - ("", nil): the book is loaded and the name is authoritatively not an
@@ -205,7 +205,7 @@ const aliasLoadAttempts = 4
 // aliasWaitSlack extends the per-attempt wait beyond the load timeout: an
 // announced attempt always settles within loadTimeout (its own context
 // deadline), so a longer wait means the attempt was lost and the caller
-// retries the announcement instead of waiting forever (AF-03: no request
+// retries the announcement instead of waiting forever (no request
 // waits unbounded, even with a background context).
 const aliasWaitSlack = 5 * time.Second
 
@@ -300,7 +300,7 @@ func (b *AliasBook) runLoad(trigger context.Context, done chan struct{}) {
 		// Error policy: keep serving the previous snapshot (if any) and back
 		// off until the next TTL; a first load that failed leaves the book
 		// without a snapshot, so lookups report an explicit unavailable until
-		// the next TTL retries the load (AF-03) — an outage must never look
+		// the next TTL retries the load — an outage must never look
 		// like an authoritative "no aliases".
 		if cur := b.snap.Load(); cur != nil {
 			b.snap.Store(&aliasSnapshot{exact: cur.exact, prefixes: cur.prefixes, loadedAt: b.now()})

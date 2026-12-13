@@ -1,24 +1,6 @@
 package consumer
 
-// N10-P04-T02 tests for the durable history buffer (owner decisions I40/I44).
-//
-// The Redis stream IS the bounded durable buffer that survives restart; XACK
-// after the durable Postgres commit is the explicit acknowledgement; the
-// HistoryBufferGate's XLEN probe is the backpressure signal. These tests pin:
-//
-//   - saturation -> ErrHistoryBufferFull + exactly one loud log transition
-//     (hysteresis: no flapping, no per-iteration log spam);
-//   - probe failure (store seam: full disk / unreachable Redis) -> fail-closed
-//     ErrHistoryBufferFull, never a quiet all-clear;
-//   - disarmed (nil gate / nil prober / non-positive bound / mocks without
-//     XLen) -> zero behavior change, zero probes, zero logs;
-//   - bounded probing: exactly one probe per Evaluate, no goroutines;
-//   - the consume loop evaluates the gate every iteration but never gates
-//     consumption itself (admission wiring is deliberately N10-P04-T03);
-//   - restart semantics: entries acked after their durable persist are never
-//     re-consumed (consumer-group last-delivered-id), and an entry whose
-//     store write failed stays unacked and recoverable in the PEL — a full
-//     store outage never becomes a quiet successful save.
+// The bounded history buffer must survive restart.
 
 import (
 	"bytes"
@@ -358,7 +340,7 @@ func (g *groupStateRedis) XLen(ctx context.Context, stream string) *redis.IntCmd
 // Eventually poller in TestConsume_EvaluatesGateWithoutGatingConsumption
 // reads it while the consumer goroutine keeps probing, so the observation
 // must share the double's mutex with the XLen increment — a direct field
-// read races with it (BASE-FIX-6, caught by -race under load).
+// read races with it (caught by -race under load).
 func (g *groupStateRedis) probeCalls() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -1,4 +1,4 @@
-// Persistent store for the observable asset registry (E02-P01 W01-C02).
+// Persistent store for the observable asset registry.
 //
 // The production home of the table DDL is migration
 // 0022_inventory_assets (migrations/ and pkg/migrate/migrations/);

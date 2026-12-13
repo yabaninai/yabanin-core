@@ -343,7 +343,7 @@ func TestE2E_JudgeMarkerNeverReentersPipeline(t *testing.T) {
 	// Full-path check: the mock (a stand-in for any pipeline-aware hop,
 	// including a judge model served by this very gateway) sees the wire
 	// marker, and the synthetic meta the step hands to the client passes
-	// IsJudgeMeta — the check the gateway middleware (OP-8) must use to
+	// IsJudgeMeta — the check the gateway middleware must use to
 	// exempt judge traffic from every pipeline.
 	mock := &judgeMock{t: t, content: `{"findings":[]}`}
 	srv := httptest.NewServer(http.HandlerFunc(mock.handler))

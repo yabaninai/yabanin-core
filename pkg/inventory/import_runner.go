@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W02-C02: the import runner — incremental MCP registry import.
+// The import runner — incremental MCP registry import.
 // Incrementality is registry-state-driven: the last imported server
 // payload already carries config_version and allowed_tools, so a pass
 // re-lists a server's tools only when that server's configuration moved

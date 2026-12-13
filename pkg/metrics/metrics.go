@@ -279,7 +279,7 @@ var (
 	)
 
 	// SettlementJobsTotal counts durable settlement job executions by charge
-	// kind and result (AF-06). result labels: settled, retry,
+	// kind and result. result labels: settled, retry,
 	// requires_attention. A transient execution error is retry, never
 	// settled — money side effects are only counted settled after commit.
 	SettlementJobsTotal = promauto.NewCounterVec(
@@ -307,8 +307,8 @@ var (
 	)
 
 	// SettlementBacklog gauges the settlement backlog by state so a growing
-	// pending/retry/requires_attention population is observable (AF-06:
-	// durable pending rows must never be an invisible, unbounded queue).
+	// pending/retry/requires_attention population is observable (durable pending
+	// rows must never be an invisible, unbounded queue).
 	SettlementBacklog = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "",

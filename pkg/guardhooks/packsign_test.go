@@ -433,7 +433,7 @@ func TestLoadDetectorPackRehashClosesTOCTOUWindow(t *testing.T) {
 }
 
 // TestLoadDetectorPackSymlinkedRootUsesOneResolvedPath pins the other half
-// of review F1: a symlinked pack root is resolved once and the SAME resolved
+// of a symlinked pack root is resolved once and the SAME resolved
 // directory serves file verification and the detector.json read — a valid
 // signed pack keeps loading through a symlinked root.
 func TestLoadDetectorPackSymlinkedRootUsesOneResolvedPath(t *testing.T) {

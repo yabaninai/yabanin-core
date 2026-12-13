@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPublish_routingDecisionRidesTheStreamWire pins the CORE-TRACE-04
+// TestPublish_routingDecisionRidesTheStreamWire pins the
 // producer→wire field — the exact field the loggerd consumer validates and
 // stores into request_logs.routing_decision — for the EXTENDED payload
 // carrying the routing rule identity ref. The event schema change is none:

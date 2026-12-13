@@ -1,8 +1,8 @@
 //go:build integration
 
-// NEXT-17: budget-overshoot measurement. These tests MEASURE the current
+// budget-overshoot measurement. These tests MEASURE the current
 // admission architecture (gateway check-then-serve, async deduction in
-// loggerd) and pin the invariants that any reservation scheme (NEXT-18)
+// loggerd) and pin the invariants that any reservation scheme
 // must preserve. Numbers land in the work record and ADR-0001.
 package credits
 

@@ -1,33 +1,6 @@
 //go:build integration
 
-// Independent invariant verification for the credits wallet crash
-// reconciliation (real-PG pattern, ADR-0001 §10). The compatibility suite
-// pins consumer behavior; this file verifies the invariants underneath it
-// from four independent angles:
-//
-//   - rights: the whole recovery path — grant, two-sided settle, crash
-//     backdating, sweep, verdict, deduction — runs unchanged on a
-//     production-shaped pool whose every connection is downgraded to the
-//     non-owner yabanin_app role, and the database CHECK constraints
-//     backstop the money invariants even against that role's raw DML
-//     rights;
-//   - resource limits: the wallet-scope grant capacity is an exact edge —
-//     balance minus sub-cent remainder plus the grace-floor overdraft
-//     headroom — where the exact-fit grant succeeds and one micro-USD more
-//     is refused without touching the frozen reserve;
-//   - data: the reconcile remainder math tolerates settlement_jobs rows
-//     with non-object payloads (legacy/malformed writes contribute zero,
-//     never invent or destroy money);
-//   - negative scenarios: a settle naming a foreign organization fails
-//     loudly (reserved-underflow) and moves nothing, negative settle
-//     amounts clamp to a no-op, unknown allowances and unknown or empty
-//     replica verdicts are explicit refusals.
-//
-// Shared-stand discipline mirrors crash_reconcile_compat_int_test.go: one
-// Postgres container per test binary, per-run token identifiers, cleanup
-// removes exactly the seeded rows, and the fixture restores the production
-// wallet shape before seeding because other tests in this package may have
-// dropped the tables into a legacy shape under -shuffle.
+// Reconcile wallet effects independently of the worker's completion status.
 package credits
 
 import (

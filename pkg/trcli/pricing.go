@@ -77,7 +77,7 @@ func pricingImportLiteLLMCmd() *cobra.Command {
 // supported layout/modes, provider aliases, pinned upstream commit, the
 // non-token unit modes and the field-by-field mapping with explicit
 // refusals. This is the report-before-apply data for the price/unit slice
-// of the LiteLLM migration wizard (N16-P02); it carries no file input and
+// of the LiteLLM migration wizard; it carries no file input and
 // no credentials — the pin refuses credential fields by contract.
 func pricingLiteLLMFormatCmd() *cobra.Command {
 	return &cobra.Command{

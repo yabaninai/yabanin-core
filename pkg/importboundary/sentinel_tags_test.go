@@ -1,49 +1,7 @@
 package importboundary
 
-// Sentinel build-tag matrix (E01-P05-W01-C03, trigger ③ of the E01-P04
-// entry obligations): the standing sentinel (sentinel_test.go) closes the
-// import graph over ONE build configuration — the tagless closure that
-// `go list -deps -json ./...` reports. That closure has a known blind spot:
-// a file guarded by a build constraint the host platform does not satisfy
-// (the trigger's example: `//go:build plan9`) is INVISIBLE to the tagless
-// listing, so a designated-path import living only in such a file would
-// smuggle itself past the boundary check. This file closes that gap three
-// ways:
-//
-//  1. TestSentinelTagMatrixClosuresClean re-runs the standing boundary law
-//     over a TAG MATRIX — the tagless baseline plus every sentinel tag
-//     (today: plan9) — against the real module, so a tagged designated
-//     import can no longer escape an unchecked closure.
-//  2. TestPlan9TaggedImportEscapesTaglessClosure pins the escape
-//     deterministically on a scratch module built in t.TempDir() (never in
-//     the repository tree, no residue): tagless the import is invisible
-//     (the gap, reproduced red-by-construction), under the sentinel tag the
-//     violation IS caught with a witness chain (the red hand under the tag,
-//     deterministic on every run).
-//  3. TestGoModTidyDiffRider is the card's tidy rider: `go mod tidy -diff`
-//     at the module root must report NO drift (exit 0, empty output) —
-//     go.mod/go.sum stay exactly as committed. The rider catches any
-//     accidental dependency drift the tagged files could introduce, using
-//     the same tool `go mod tidy` uses to decide whether a tagged-only
-//     dependency is still required.
-//
-// Mandatory variants for this card:
-//   - allowed: both matrix closures of the real module are clean;
-//   - empty/unavailable upstream: unreadable policy / broken module layout
-//     hard-fail (standing sentinel semantics, reused here);
-//   - rights/cross-org: N/A — a static import-boundary check has no
-//     principal, credential or org dimension; the org-scoping law lives in
-//     pkg/secevents (schema.go org_id validation) and is pinned there;
-//   - replay/delay: deterministic by construction — the matrix enumeration
-//     is a pure function of the tree (idempotent re-runs pinned in the
-//     scratch arm by asserting both closures twice);
-//   - rollback: N/A — additive test-only file; reverting the card is
-//     deleting it, no product or migration state exists.
-//
-// N/A cross-tree branches (card text): the sentinel walks the Go import
-// graph of the SINGLE module — there is no second import tree to coordinate
-// (the pkg/migrate/migrations mirror tree is SQL-only and outside the
-// import graph), so no cross-tree arm exists for this package.
+// A tagless dependency walk misses imports guarded by build constraints. Check
+// the supported tag combinations separately.
 
 import (
 	"bufio"

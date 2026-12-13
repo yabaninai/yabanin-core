@@ -1,6 +1,6 @@
 package run
 
-// N11-P05-T05 negative-semantics pins at the admin entry point seam
+// negative-semantics pins at the admin entry point seam
 // (adjacent tests-only card; T03/T04 wiring helpers consumed, no fork, zero
 // production changes). The card's negative scenario, made reproducible at
 // the wiring layer:

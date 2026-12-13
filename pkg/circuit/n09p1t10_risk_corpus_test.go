@@ -1,6 +1,6 @@
 package circuit
 
-// N09-P01-T10 [risk] — resource-bound verification for pkg/circuit.
+// resource-bound verification for pkg/circuit.
 // Test-only card: zero production changes.
 //
 //	resources — an identity storm (thousands of distinct endpoint keys,

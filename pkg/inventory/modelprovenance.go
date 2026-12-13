@@ -1,32 +1,8 @@
 package inventory
 
-// E02-P01 W03-C02: reference provenance, discrepancy surfacing and the
-// org-scoped model import runner.
-//
-// Provenance: every reference-side observation quotes the exact snapshot it
-// came from — the model catalog's Version/Source and the pricing refpack's
-// Version/GeneratedAt/Digest (pricing.Catalog.Digest is recomputed by
-// LoadRefPack over actual content, never trusted from the envelope). The
-// block is fixed on each model/provider asset and repeated in the pass
-// report, so any later read can answer "which versions produced this row".
-//
-// Re-import stability: an import pass over the same upstream snapshot with
-// a fixed clock yields Created=0/Updated=0/Unchanged=N — the payload bytes
-// are a pure function of (upstream snapshot, versions, clock). A version
-// bump (new catalog Version or new pack Version/Digest) changes payloads
-// and counts as Updated — the report journal records which versions ran.
-//
-// Discrepancy trigger: BuildModelAssets flags each pair known to exactly
-// one side (registry_only / reference_only, modelimport.go); this file
-// carries the flag through to the report so the admin surface can surface
-// drift without a second read of the assets. Flags never block the import:
-// a disagreement between the deployment registry and the reference side is
-// an observation, not an error.
-//
-// Empty-org refusal (obligation ②, E01-P04 trigger context; binding at the
-// wiring/mount card per the batch A review, seams carrying it meanwhile):
-// Run refuses an empty org the way Store.ListAssets does (store.go:255) —
-// org materialization is explicit, never a global write.
+// Bind imported observations to the catalog version and verified pricing digest.
+// Report one-sided entries without blocking import. Even though the catalogs are
+// global, writes require an explicit organization.
 
 import (
 	"context"

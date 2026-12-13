@@ -158,7 +158,7 @@ func requireRootForRates(w http.ResponseWriter, r *http.Request) bool {
 // Pack is the full sealed pack JSON (the chain-verified artifact, currently
 // ~2.3 MB raw / ~2.6 MB JSON-escaped for the committed reference set). The
 // router mounts httpmw.MaxBodyByPrefix with a 16 MiB ceiling for the
-// /api/rates/ prefix (AUDIT-P1-04), so full-size promotion bodies pass
+// /api/rates/ prefix, so full-size promotion bodies pass
 // while the global admin API keeps its 1 MiB limit.
 type ratesPackBody struct {
 	Pack   string `json:"pack"`
@@ -505,7 +505,7 @@ func (h *AdminHandlers) RatesCatalogDiff() http.HandlerFunc {
 
 // RatesCatalogPromote handles POST /api/rates/promote — the root-only,
 // reason-mandatory, audited pricer swap. With the rates-catalog store wired
-// the promotion is durable (AUDIT-P1-04): one transaction writes the
+// the promotion is durable: one transaction writes the
 // active-of-record row and materializes models_pricing, so every process
 // serves the promoted prices (within the DBPricer TTL) and restarts keep
 // them; the store-side PromoteRefCatalogDurable runs chain verification

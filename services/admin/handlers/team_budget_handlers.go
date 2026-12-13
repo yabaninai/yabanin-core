@@ -35,7 +35,7 @@ func (h *AdminHandlers) GetTeamBudget() http.HandlerFunc {
 // UpsertTeamBudget handles PUT /api/teams/{id}/budget.
 // Body: {"monthly_limit_usd": 500.0, "hard_limit": true}
 //
-// AF-09: an optional expected {absent, monthly_limit_usd, hard_limit} turns
+// An optional expected {absent, monthly_limit_usd, hard_limit} turns
 // the upsert into an atomic compare-and-set for the audit rollback path; a
 // stale rollback conflicts with 409 + current state and never overwrites a
 // newer limit.
@@ -100,7 +100,7 @@ func (h *AdminHandlers) UpsertTeamBudget() http.HandlerFunc {
 			return
 		}
 
-		// AUX-14b: journal the previous budget config (nil when none was
+		// Journal the previous budget config (nil when none was
 		// configured) so the audit page can offer the reverse call.
 		var before any
 		if prev, prevErr := h.store.GetTeamSpendSummary(r.Context(), teamID); prevErr == nil && prev != nil && prev.MonthlyLimitUSD > 0 {
@@ -142,7 +142,7 @@ func teamBudgetCurrent(teamID string, tb *adminstore.TeamBudget) map[string]any 
 
 // DeleteTeamBudget handles DELETE /api/teams/{id}/budget.
 //
-// AF-09: an optional expected {monthly_limit_usd, hard_limit} makes the
+// An optional expected {monthly_limit_usd, hard_limit} makes the
 // delete conditional — the rollback of an audited budget creation removes
 // the row only while it still carries the created values.
 func (h *AdminHandlers) DeleteTeamBudget() http.HandlerFunc {
@@ -186,7 +186,7 @@ func (h *AdminHandlers) DeleteTeamBudget() http.HandlerFunc {
 			return
 		}
 
-		// AUX-14b: journal the removed budget config so the audit page can
+		// Journal the removed budget config so the audit page can
 		// offer to restore it (a safe reverse PUT).
 		var before any
 		if prev, prevErr := h.store.GetTeamSpendSummary(r.Context(), teamID); prevErr == nil && prev != nil && prev.MonthlyLimitUSD > 0 {

@@ -1,7 +1,7 @@
 package run
 
-// N11-P05-T04 verification layer at the admin entry point seam, on top of
-// the N11-P05-T03 wiring tests: renewal and document rollback as pure
+// Verification layer at the admin entry point seam, on top of
+// the wiring tests: renewal and document rollback as pure
 // offline file swaps, backup contour identity (I23), the local-sink-only
 // status report (no mandatory telemetry), and a source audit of the wiring
 // file itself (no phone-home surface, no clock on the enforcement path).

@@ -1,4 +1,4 @@
-// Package lua is the OP-7 Lua condition engine (the owner's candidate):
+// Package lua is the Lua condition engine:
 // github.com/yuin/gopher-lua, a pure-Go Lua 5.1 VM, sandboxed for policy
 // `when` conditions.
 //

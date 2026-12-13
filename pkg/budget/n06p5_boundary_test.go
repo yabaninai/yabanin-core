@@ -1,4 +1,4 @@
-// N06-P05-T07 boundary corpus, unit side (no database): the exact fence
+// Boundary corpus, unit side (no database): the exact fence
 // instants the T04 unit file deliberately left open. Expired() at the TTL
 // deadline itself — equality belongs to the expired side, fail-closed — and
 // the fenced-verdict rejection at that instant (explicit error, zero

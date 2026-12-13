@@ -80,8 +80,8 @@ func TestStaticPricer_UsesBundledFile(t *testing.T) {
 	require.True(t, ok)
 	assert.InDelta(t, 4.2, onlyFile.InputPerM, 1e-9)
 
-	// The fallback keeps serving catalog-UNKNOWN legacy-table rows
-	// (AUD-PRICE-01); catalog-draft openai names refuse instead.
+	// The fallback keeps serving catalog-UNKNOWN legacy-table rows; catalog-draft
+	// openai names refuse instead.
 	fromTable, ok := StaticPricer().Lookup("anthropic", "claude-3-opus-20240229")
 	require.True(t, ok)
 	assert.InDelta(t, 15.0, fromTable.InputPerM, 1e-9)

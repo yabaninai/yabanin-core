@@ -1,52 +1,7 @@
 package cache
 
-// N03-P04-T07: boundary corpus for semantic-cache quality — three aspects.
-//
-// The card freezes a REUSABLE boundary corpus for the three quality axes of
-// the semantic cache and pins every case with exact numbers and an
-// OBSERVABLE outcome (a real hit/miss through the decision path), never a
-// vacuous assertion:
-//
-//	(A) thresholds/versions — exact similarity edges at the admission
-//	    boundary (cos = 0.95 ± 1e-4, crafted vectors), embedding-space
-//	    identity edges and threshold-epoch edges at ADMITTED geometry
-//	    (sim ≈ 1.0), so exactly one identity guard decides each case;
-//	(B) multilingual/qualifiers — translation pairs (same meaning,
-//	    different script) recorded FACTUALLY with numbers (qualifier tags,
-//	    qualified and blind-embedder geometry), and the qualifier on/off
-//	    boundary: the same base space with and without a qualifier tag must
-//	    never share rows in either direction;
-//	(C) near-miss false hits — the T06 confusion corpus's 23 near-* pairs
-//	    (9 date, 6 number, 3 access, 5 entity; 7 of them the documented
-//	    dc2-residual subset) replayed PER-PAIR, each pinned with its exact
-//	    stub similarity vs the 0.95 threshold and its observable outcome:
-//	    structural pairs MISS with the decisive guard owning the decision
-//	    (geometry alone would admit), residual pairs HIT as documented
-//	    erroneous reuses (dc2 class named, served answer proven to be the
-//	    pair's own).
-//
-// DISTINCTNESS vs T06 (n03p4t06_joint_scenario_test.go): T06 owns the JOINT
-// scenario — all 30 pairs share ONE org so every lookup sees a 30-row ANN
-// candidate set (cross-pair leakage, guard order under realistic density).
-// This corpus owns the BOUNDARY edges T06 cannot express: pairs at the
-// exact threshold boundary, version-identity edges, the qualifier on/off
-// edge, and per-pair one-row-org replay where attribution is unambiguous
-// by construction. The pair definitions and the whole harness are REUSED
-// from T04/T05/T06 (n03p4t06Corpus, holdoutEmbedder, holdoutAttribute); no
-// T06 test is duplicated or weakened.
-//
-// REAL/MOCK split (honest): REAL = Postgres/pgvector + Redis through
-// testdb containers and the real CacheService decision path (exact →
-// pg_exact → semantic ANN → Provenance.SpaceMatch → DecisiveMatch). MOCK =
-// the embedding function — the deterministic holdout n-gram stub
-// (documented geometry model) and crafted vectors for the exact-boundary
-// cases. No live embedding service is needed BY DESIGN: the corpus must
-// stay runnable and byte-reproducible.
-//
-// The semantic search seam lives entirely in pkg/cache (SemanticCache.Lookup
-// plus the CacheService lookup branch); pkg/gateway only surfaces
-// hit.Similarity (X-Cache-Similarity header, events) and has no
-// search-decision logic, so the corpus pins the seam at its home.
+// Check hit and miss decisions as well as scores. A threshold alone cannot
+// detect a qualifier mismatch.
 
 import (
 	"context"

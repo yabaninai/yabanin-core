@@ -784,7 +784,7 @@ func TestStream_TranslateRequestError(t *testing.T) {
 	assert.ErrorContains(t, err, "translate stream request")
 }
 
-// TestForwardJSON_TranslateRequestErrorIsTypedNotSent (N07-P01-T05): a
+// TestForwardJSON_TranslateRequestErrorIsTypedNotSent: a
 // translate-layer refusal is the typed proof the request never left this
 // process — no dial, no bytes, no outcome ambiguity. Wrapping it at the
 // seam keeps the exact adapter reason (I51) visible in Error() while making

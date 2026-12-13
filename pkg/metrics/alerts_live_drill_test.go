@@ -1,63 +1,8 @@
 package metrics_test
 
-// N13-P04-T06 part 2 — the REAL half: live Telegram sink drill on the owner
-// bot (card «Алерты и runbooks: Совместный пользовательский сценарий»).
-//
-// The card's stage acceptance requires the joint packet scenario to run on
-// an agreed environment with REAL and MOCK checks explicitly distinguished.
-// This file is the real leg; it is env-gated (T06_LIVE=1) and skips loudly
-// in routine gate passes — the deterministic carry is
-// alerts_live_sink_test.go (mock wire contract + token-redaction error
-// paths), TestN13P04T06_GoldenBuilder_FormatPins below, and the N13-P04-T05
-// battery (alerts_negative_test.go, alerts_secrets_test.go).
-//
-// What the armed drill does (ONE execution, ≤5 real messages, all labeled
-// "TEST drill"):
-//
-//  1. Loads owner-approved credentials from a 0600 env file
-//     (T06_LIVE_ENV, default /tmp/opencode/t06-live.env):
-//     T06_TELEGRAM_BOT_TOKEN + CHAT_ID. Armed-but-missing credentials FAIL
-//     loudly — never a skip.
-//  2. Starts the pinned alertmanager (same digest as
-//     deploy/docker-compose.prod.yml) with the VERBATIM compose entrypoint
-//     render script (sed placeholders → env) and the prod posture
-//     (read-only rootfs, user 65534, cap-drop ALL, no-new-privileges,
-//     tmpfs /tmp + /data), on the host network with an ephemeral loopback
-//     web port, and ALERT_WEBHOOK_URL pointed at a drill-local webhook
-//     listener — so the webhook integration succeeds and the group can
-//     never re-notify at group_interval (real-message budget protection).
-//  3. POSTs four synthetic alerts to /api/v2/alerts: three critical
-//     "TEST drill" alerts (routing: severity=critical fan-out = webhook +
-//     telegram) and one warning (routing contrast: webhook receiver only —
-//     no telegram send may appear for it).
-//  4. Waits for the alertmanager debug log line "Telegram message
-//     successfully published message_id=N chat_id=M" — alertmanager's
-//     parsing of the Telegram API response — exactly 3 times; every chat_id
-//     must equal the owner chat. Log lines are redacted in memory: only
-//     message ids survive into test output.
-//  5. Proves the render pipeline live: amtool check-config OK on the
-//     rendered config and zero unrendered __ALERT_*__ placeholders (the
-//     T04 machine check, now executed inside the drill container).
-//  6. Sends the golden-format message DIRECTLY through the same client the
-//     mock battery pins: the alertmanager v0.27.0 telegram.default.message
-//     template, embedded byte-exact and executed through html/template
-//     (notify.TmplHTML semantics — ExecuteHTMLString contextual escaping),
-//     over sorted pairs (alertname first, per template.KV.SortedPairs).
-//     The API echo must equal the html-unescaped golden with message_id > 0
-//     and chat.id == owner chat: same template path, same wire format,
-//     real vs mock distinguished by construction.
-//  7. Tears the container down before resolve_timeout (5m) so no resolved
-//     messages exist. Real-message budget: full mode (default) = 3
-//     alertmanager-driven + 1 direct golden send = 4; minimal mode
-//     (T06_LIVE_MINIMAL=1, for re-runs on a partially-consumed budget)
-//     = 1 alertmanager-driven + 1 direct golden send = 2. Both modes keep
-//     the routing contrast (critical fans out, warning stays webhook-only).
-//
-// Secrets fence: the bot token and the chat id never appear in repo files,
-// records, log lines, test output or error strings (the client redacts the
-// token; chat ids are compared, never printed). Evidence JSON (message ids,
-// counts, booleans — no secrets) goes to
-// /tmp/opencode/t06-live-drill-evidence.json, outside the repository.
+// T06_LIVE=1 sends real Telegram messages. Use only an approved chat and a
+// mode-0600 T06_LIVE_ENV file. Keep the drill within five messages and never log
+// credentials.
 
 import (
 	"bytes"

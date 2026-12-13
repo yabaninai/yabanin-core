@@ -1,6 +1,6 @@
 package provider
 
-// N08-P03-T07 regression corpus: boundary pins for the packet's three
+// Regression corpus: boundary pins for the packet's three
 // aspects, so the observable errors and previous behavior delivered by
 // T03–T06 stay fixed:
 //

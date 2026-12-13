@@ -102,7 +102,7 @@ func (e *AgentEnforcer) CheckAgentBudget(ctx context.Context, agentID string) er
 		return fmt.Errorf("%w: spent %d of %d cents limit", ErrAgentBudgetExceeded, spend, b.dailyLimitCents)
 	}
 
-	// AUDIT-P1-03: the delegation invariant is enforced on the real spend
+	// The delegation invariant is enforced on the real spend
 	// path too, not only at delegation time — a pre-gate child (or a parent
 	// cap lowered after delegation) can never overspend its parent.
 	return e.checkAncestorBudgets(ctx, agentID, day)
@@ -210,7 +210,7 @@ func (e *AgentEnforcer) agentSubtreeSpendCents(ctx context.Context, ancestorID, 
 // floored at 0; tokens are accumulated additively. Called by the loggerd
 // consumer after inserting a request log that carries an agent_id.
 //
-// DEPRECATED for mandatory accounting (AF-06): this call is NOT idempotent —
+// DEPRECATED for mandatory accounting: this call is NOT idempotent —
 // replaying the same request would add its cost twice, and the amount is
 // cent-rounded. It remains for callers that have no durable work item
 // (compatibility paths); the settlement worker uses RecordAgentSpendExact.
@@ -369,8 +369,6 @@ func (e *AgentEnforcer) ClearCache(agentID string) {
 	delete(e.cache, agentID)
 }
 
-// --- internal model/tool loop accounting (N06-P07-T03) ---
-
 // ErrLoopBudgetExceeded is returned by LoopBudget.Admit when an external
 // request's internal model/tool loop (policy-invoked detector calls, agent
 // loops) exhausted its per-episode hop allowance. Callers must treat it as
@@ -397,7 +395,7 @@ type loopEpisode struct {
 }
 
 // LoopBudget bounds the INTERNAL model hops a single external request may
-// spend (N06-P07-T03). Interactive traffic is bounded per request by §5
+// spend. Interactive traffic is bounded per request by §5
 // admission; the hops a policy detector or an agent tool loop triggers
 // INSIDE one external request previously had no loop-level bound. The
 // budget is in-memory and best-effort by design — exactly one bound per

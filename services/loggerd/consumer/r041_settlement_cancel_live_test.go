@@ -16,7 +16,7 @@ import (
 )
 
 // 2026-10-18 ratified D1–D3), disposable PG+Redis, same stand contract as
-// the NEXT-18d live tests:
+// the live tests:
 //
 //   - D1 (no refund): a priced cancel bills the consumed prefix exactly
 //     once — never the un-consumed part of the bound, never a second time
@@ -29,7 +29,7 @@ import (
 //     charge intents in ANY mode (enforce included); the would-be cost is
 //     exported to absorbed_upstream_error_micro_usd.
 
-// r041CancelMsg clones the NEXT-18d completed-event fixture as a priced
+// r041CancelMsg clones the completed-event fixture as a priced
 // client cancel whose partial usage is known: base cost 0.004 (the consumed
 // prefix), resale price 0.008, bound 0.012 per scope.
 func r041CancelMsg(entryID, requestID, org string, fx n18dFixture) redis.XMessage {

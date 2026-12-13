@@ -76,7 +76,7 @@ func (w *gapPinA6FailWriter) WriteHeader(code int)       { w.code = code }
 func (w *gapPinA6FailWriter) Flush()                     {}
 func (w *gapPinA6FailWriter) trailer(name string) string { return w.header.Get(name) }
 
-// GAP-A6: the export guards' wire shapes.
+// The export guards' wire shapes.
 func TestGapPinExportGuardWireShapes(t *testing.T) {
 	t.Run("400 grant without request_id filter", func(t *testing.T) {
 		store := newMockStore()
@@ -157,7 +157,7 @@ func TestGapPinExportGuardWireShapes(t *testing.T) {
 	})
 }
 
-// GAP-A7: the L1 middleware cell for the export and archive-search routes.
+// The L1 middleware cell for the export and archive-search routes.
 // A sessioned human with NO role on the target org is 403'd by
 // RequireOrgPermission(PermRequestsRead) before any handler logic runs —
 // the same no-membership shape rm42 pins for the LIST route.

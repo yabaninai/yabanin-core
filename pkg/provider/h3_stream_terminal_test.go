@@ -45,8 +45,6 @@ func h3HandleStream(t *testing.T, h StreamHandler, body []byte) (Usage, *bytes.B
 	return usage, buf, err
 }
 
-// --- OpenAI passthrough -------------------------------------------------------
-
 func TestH3_OpenAIHandler_ReportsMissingDoneTerminator(t *testing.T) {
 	const truncated = "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"
 
@@ -99,8 +97,6 @@ func TestH3_IsDoneDataLine(t *testing.T) {
 	}
 }
 
-// --- Anthropic translation ----------------------------------------------------
-
 const h3AnthropicTruncated = "event: message_start\n" +
 	"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n" +
 	"event: content_block_delta\n" +
@@ -129,8 +125,6 @@ func TestH3_AnthropicHandler_MessageStopIsComplete(t *testing.T) {
 	_, _, err := h3HandleStream(t, h, []byte(complete))
 	require.NoError(t, err, "a stream that carried message_stop is complete")
 }
-
-// --- Bedrock eventstream ------------------------------------------------------
 
 // h3BedrockEvent is one ConverseStream eventstream frame (same shape the
 // external wire tests use; duplicated here because this file is the internal

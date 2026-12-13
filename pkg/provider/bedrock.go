@@ -57,7 +57,7 @@ const (
 	bedrockConverseStreamSuffix = "/converse-stream"
 )
 
-// Bedrock is the native Amazon Bedrock adapter (N08-P02). Stateful like
+// Bedrock is the native Amazon Bedrock adapter. Stateful like
 // AzureOpenAI/Sber: the upstream Pool shares one instance per
 // (provider, URL); the AWS DefaultChain config is resolved lazily once and
 // cached, while credentials keep resolving per request with SDK-side caching

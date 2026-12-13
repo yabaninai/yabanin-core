@@ -533,7 +533,7 @@ func (f *poisonDBOps) Exec(ctx context.Context, query string, args ...any) (pgco
 }
 
 // BeginTx satisfies consumer.DBOps: a failing write path cannot open the
-// delivery transaction either — the AF-04 inbox claim fails closed and the
+// delivery transaction either — the inbox claim fails closed and the
 // event follows the same DLQ path as before the transactional writer.
 func (f *poisonDBOps) BeginTx(_ context.Context) (consumer.InboxTx, error) {
 	return nil, os.ErrInvalid

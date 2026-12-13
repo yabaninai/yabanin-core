@@ -1,4 +1,4 @@
-// Per-example content-policy application tests (N14-P01-T04): tenant pin,
+// Per-example content-policy application tests: tenant pin,
 // originals rights, metadata-only media default, delete semantics and the
 // provenance policy flags that record the outcome per admitted history read.
 package datasets

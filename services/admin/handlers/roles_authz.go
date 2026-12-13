@@ -9,7 +9,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// ENT-02: RBAC — server-side role checks for org-scoped admin access.
+// RBAC — server-side role checks for org-scoped admin access.
 //
 // S01 enforced a binary matrix (root operator vs everyone-else 403). This adds
 // the membership dimension: a NON-root admin may act on an org only if they hold

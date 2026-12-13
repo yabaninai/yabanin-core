@@ -1,6 +1,6 @@
 package budget
 
-// N06-P07-T05 negative-path proof for the workload chargeback ledger: the
+// negative-path proof for the workload chargeback ledger: the
 // failure modes must be observable and fail-closed, never silently absorbed.
 // Covers the card's negative classes at the ledger seam — unknown/missing
 // org namespaces, malformed usage records, eviction-boundary refusals, and

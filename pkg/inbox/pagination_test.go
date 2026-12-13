@@ -1,27 +1,7 @@
 package inbox
 
-// E06-P01 W05-C02: acceptance battery for keyset pagination against the
-// REAL migration 0027 table under the real yabanin_app role:
-//
-//   - the house clamp (50/100, sub-1 → default) holds in
-//     NewPageRequest AND inside SearchPage (raw structs cannot smuggle
-//     an unbounded fetch);
-//   - nil org / invalid filters / malformed cursor are refused before
-//     any statement (the refusing fake);
-//   - a full cursor walk serves every row exactly once in the keyset
-//     order (last_seen DESC, id ASC), including a same-last_seen tie
-//     split across a page boundary;
-//   - the walk is stable under concurrent inserts: a row inserted after
-//     page 1 is served (it is newer than the cursor position) or held
-//     for the next fresh walk (it is newer than the walk head) — it can
-//     NEVER re-serve or skip rows already positioned before the cursor
-//     (the OFFSET failure mode this card exists to kill);
-//   - filters compose with the cursor (a paged, filtered walk);
-//   - empty result → empty page, nil cursor, never an error.
-//
-// Fixture rows are written by the superuser stand (search_test.go
-// precedent). Deterministic: fixed anchor timestamps, per-run org
-// tokens, no sleeps.
+// Use the application role for every page. An elevated connection can mask a
+// cross-organization cursor leak.
 
 import (
 	"context"

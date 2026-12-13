@@ -62,7 +62,7 @@ func (s *stubStore) CreateAdminUser(ctx context.Context, email, displayName, pas
 	return nil, errStub
 }
 
-// GetAdminUserByID answers session revalidation (TP-02): the stub user is
+// GetAdminUserByID answers session revalidation: the stub user is
 // always active, and its role is derived from the fixture user ID ("test-root"
 // vs "test-admin") so one store instance can serve both matrix rows. Every
 // other store surface keeps returning errStub (the 500 path).

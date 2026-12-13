@@ -583,7 +583,7 @@ type stubPricePricer struct{ p pricing.Price }
 
 func (s stubPricePricer) Lookup(_, _ string) (pricing.Price, bool) { return s.p, true }
 
-// N03-P06-T03: the pre-request bound (§4.3) prices the whole estimated input
+// The pre-request bound (§4.3) prices the whole estimated input
 // at the full input rate — provider cache prices are post-execution facts and
 // must never LOWER the reservation. The read discount would under-reserve;
 // the Anthropic write premium (CacheWritePerM > InputPerM) is a known §4.3

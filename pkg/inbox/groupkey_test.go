@@ -13,7 +13,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// E06-P01 W02-C01: the group-key collision battery. Every law from
+// The group-key collision battery. Every law from
 // groupkey.go's documentation is pinned here: same finding ⇒ same key;
 // different finding ⇒ different key; raw content never enters; the key
 // carries no org (isolation is the store's (org_id, group_key) row + RLS).

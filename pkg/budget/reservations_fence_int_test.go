@@ -1,6 +1,6 @@
 //go:build integration
 
-// N06-P05-T04 acceptance on a disposable live Postgres (ADR-0001 §10):
+// Acceptance on a disposable live Postgres (ADR-0001 §10):
 // the fencing lease serializes crash-recovery verdicts, the safety-window
 // override only works under a held fence, a stale or expired verdict is
 // rejected explicitly without moving money, and the old-owner-pause →

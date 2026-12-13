@@ -1,25 +1,7 @@
 package consumer
 
-// Live cross-org session scope controls (review of 1bb4d94): the sessions
-// RLS posture is region isolation only, so tenant safety must be observable
-// in the committed rows, not assumed from policies. Every control delivers
-// real events through the full consumer and observes:
-//
-//   - committed request_logs rows with a non-NULL session_id,
-//   - one distinct stable sessions registry row per org (same raw id),
-//   - independent wallet attribution (each org debited exactly its own
-//     request, never the sibling org's).
-//
-// Expected registry ids are read back from SQL after delivery
-// (sscopeRegistryID) — the production mapping never supplies an expected
-// database identity here. The legacy pre-0032 mapping id in the
-// preservation control is a fixed literal (frozen nsRequestLogs namespace,
-// uuid5("6f9d2c1e-8b47-4a9b-9d3a-5e2f7c4b1a00", "ses_sscope-preexisting")).
-//
-// The deliveries use the legacy completed shape unless stated otherwise (no
-// invocation binding), so charging goes through the resale-deduction
-// settlement path exactly like the AF-05 live battery; the session registry
-// is the system under test.
+// Session RLS isolates regions. Reusing one client session ID across
+// organizations must create distinct session rows and wallet charges.
 
 import (
 	"context"

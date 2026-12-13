@@ -1,6 +1,6 @@
 package adminstore
 
-// AF-09: atomic compare-and-set variants for the audited mutation families
+// Atomic compare-and-set variants for the audited mutation families
 // (label, enable, budget, allowlist). The audit journal's rollback replays a
 // recorded reverse call; without a server-side precondition that replay can
 // overwrite a newer state (10→20→100, rollback of the first → 10 wins).

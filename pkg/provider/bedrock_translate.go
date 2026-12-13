@@ -1,4 +1,4 @@
-// Package provider — Bedrock request/response translation (N08-P02-T02).
+// Package provider — Bedrock request/response translation.
 //
 // OpenAI ChatCompletion ⇄ Bedrock Converse JSON. The internal envelope
 // {"model":…,"converse":{…}} carries the modelId from TranslateRequest to
@@ -113,7 +113,7 @@ var errBedrockUnsupportedTools = &CapabilityError{
 }
 
 // errBedrockUnsupportedMedia is returned for image content parts (I61 media
-// deferred — explicit reject, no silent downgrade). Typed (N07-P05-T02): the
+// deferred — explicit reject, no silent downgrade). Typed: the
 // gateway answers 400 unsupported_feature with this exact reason text.
 var errBedrockUnsupportedMedia = &UnsupportedFeatureError{
 	Provider: "bedrock",
@@ -121,7 +121,7 @@ var errBedrockUnsupportedMedia = &UnsupportedFeatureError{
 }
 
 // errBedrockUnsupportedReasoningEffort is returned for the modeled
-// reasoning_effort field (N07-P01-T05): Converse has no reasoning-effort
+// reasoning_effort field: Converse has no reasoning-effort
 // control mapped yet — loud refuse instead of a silent default-effort
 // answer (I51).
 var errBedrockUnsupportedReasoningEffort = errors.New("bedrock adapter: reasoning_effort is not mapped yet (Converse has no reasoning-effort control); refusing instead of silently dropping (I51)")
@@ -159,7 +159,7 @@ func chatToBedrockConverse(body []byte) ([]byte, string, error) {
 	if len(req.Tools) > 0 || req.ToolChoice != nil {
 		return nil, "", errBedrockUnsupportedTools
 	}
-	// N07-P01-T03: Converse has no JSON-mode guarantee — json_object /
+	// Converse has no JSON-mode guarantee — json_object /
 	// json_schema would silently lose the schema contract. Reject loudly.
 	if err := rejectUnmappedResponseFormat("bedrock", req.ResponseFormat); err != nil {
 		return nil, "", err

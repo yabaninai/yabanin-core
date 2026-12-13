@@ -103,7 +103,7 @@ func NewHistoryBufferGate(prober BufferProber, stream string, maxEntries int64, 
 // Evaluate probes the buffer depth once and returns ErrHistoryBufferFull
 // while the gate is saturated. It never blocks consumption and never fails:
 // the consume loop calls it every iteration and ignores the result — the
-// signal exists for the admission policy (N10-P04-T03) and operations.
+// signal exists for the admission policy and operations.
 func (g *HistoryBufferGate) Evaluate(ctx context.Context) error {
 	if g == nil || g.prober == nil || g.maxEntries <= 0 {
 		return nil // disarmed

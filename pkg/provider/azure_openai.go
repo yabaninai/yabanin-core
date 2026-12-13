@@ -271,7 +271,7 @@ func azureDeploymentFromBody(body []byte) (string, error) {
 // It deliberately excludes the client secret: the key names the tenant+client
 // pair, never secret material.
 //
-// N08-P01-T03 verification: over the credential space admitted by
+// verification: over the credential space admitted by
 // ParseAzureEntraCredentials (no '|' inside tenant_id/client_id) the joined
 // form contains exactly one separator, so its split is unique and the key is
 // injective — tenant1|client1 == tenant2|client2 implies

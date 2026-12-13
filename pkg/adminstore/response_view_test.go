@@ -1,6 +1,6 @@
 package adminstore
 
-// Contract tests for the FIX-20 processed-response envelope parser. The
+// Contract tests for the processed-response envelope parser. The
 // JSON literals pin the WIRE contract (what pkg/gateway marshals and the
 // mapper stores), not a Go struct, so a producer-side shape change that
 // breaks readers fails here.

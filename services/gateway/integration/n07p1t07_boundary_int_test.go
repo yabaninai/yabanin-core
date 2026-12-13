@@ -2,7 +2,7 @@
 
 package integration
 
-// N07-P01-T07 — boundary corpus, REAL leg.
+// Boundary corpus, REAL leg.
 //
 // The MOCK legs of the corpus live in pkg/provider, pkg/gateway and
 // sdks/go (adapter rejections, wire-level boundaries, consumer decode).

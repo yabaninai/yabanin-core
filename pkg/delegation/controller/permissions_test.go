@@ -18,9 +18,6 @@ func selfExe(t *testing.T) string {
 	return os.Args[0]
 }
 
-// NEXT-11 adversarial coverage: the boundary is enforced by construction,
-// and these tests attack it.
-
 // TestScrubbedEnvDropsHostSecretsAndSockets: secrets, sockets and credential
 // helpers set in the parent env must be ABSENT in any child env — the
 // boundary is structural (allowlist), not an instruction.

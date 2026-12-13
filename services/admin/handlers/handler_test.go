@@ -616,15 +616,15 @@ type mockStore struct {
 	rules           map[string]*adminstore.RoutingRule
 	keyWhitelist    map[string][]*adminstore.WhitelistEntry
 	teamWhitelist   map[string][]*adminstore.WhitelistEntry
-	// AF-09: budget state the budget mocks read and write, so precondition
+	// Budget state the budget mocks read and write, so precondition
 	// (CAS) semantics can be exercised at handler level. teamSpends carries
 	// GetTeamSpendSummary (stored budget + spend; absent row fail-closed).
 	teamBudgets  map[string]*adminstore.TeamBudget
 	teamSpends   map[string]float64
 	agentBudgets map[string]*adminstore.AgentBudget
-	// AUDIT-P1-03: one-shot error for the checked delegation-budget calls.
+	// one-shot error for the checked delegation-budget calls.
 	delegationErr error
-	// AUTH-01: platform-level global roles (admin_users.global_role). The
+	// platform-level global roles (admin_users.global_role). The
 	// global audit gate must consult ONLY this — never org memberships.
 	globalRoles   map[string]string
 	globalRoleErr error
@@ -639,7 +639,7 @@ type mockStore struct {
 	errorBreakdown     []adminstore.ErrorBreakdownEntry
 	latencyPercentiles *adminstore.LatencyPercentile
 	recentErrors       []adminstore.RecentErrorLog
-	// AF-10: durable audit capability state. insertAuditErr/enqueueOutboxErr
+	// Durable audit capability state. insertAuditErr/enqueueOutboxErr
 	// simulate store failures for the no-durable-success tests.
 	auditMu            sync.Mutex
 	auditRecords       []adminstore.AuditLogEntryRecord
@@ -697,7 +697,7 @@ func newMockStore() *mockStore {
 		latencyPercentiles: &adminstore.LatencyPercentile{P50: 30.0, P90: 80.0, P95: 120.0, P99: 200.0},
 		recentErrors:       []adminstore.RecentErrorLog{{ID: 1, OrgID: "org-1", ModelUsed: "gpt-4", StatusCode: 500, DurationMs: 100, Error: "timeout"}},
 	}
-	// TP-02: session revalidation resolves the cookie's user in the store, so
+	// Session revalidation resolves the cookie's user in the store, so
 	// the fixture users referenced by makeSessionCookie must exist here.
 	m.adminUsers["admin-root"] = &adminstore.AdminUser{ID: "admin-root", Email: "root@example.com", DisplayName: "Root", IsRoot: true, Active: true}
 	m.adminUsers["admin-1"] = &adminstore.AdminUser{ID: "admin-1", Email: "test@example.com", DisplayName: "Admin", IsRoot: false, Active: true}
@@ -1065,7 +1065,7 @@ func (m *mockStore) UpdateAPIKeyActive(_ context.Context, id string, active bool
 	return nil
 }
 
-// AF-09: CAS semantics mirror the SQL statement — the expectation is checked
+// CAS semantics mirror the SQL statement — the expectation is checked
 // against the stored row and only a matching row is mutated.
 func (m *mockStore) UpdateAPIKeyActivePreconditioned(_ context.Context, id string, active bool, expectActive *bool) (*bool, error) {
 	k, ok := m.apiKeys[id]
@@ -1206,7 +1206,7 @@ func (m *mockStore) DeleteAgentBudget(_ context.Context, agentID string) error {
 	return nil
 }
 
-// AF-09: agent budget CAS against the mock's stored rows.
+// Agent budget CAS against the mock's stored rows.
 func (m *mockStore) UpsertAgentBudgetPreconditioned(_ context.Context, agentID string, cents int64, expect *adminstore.AgentBudgetExpectation) (*adminstore.AgentBudget, error) {
 	cur, ok := m.agentBudgets[agentID]
 	if expect != nil {
@@ -1582,7 +1582,7 @@ func (m *mockStore) DeleteTeamWhitelist(_ context.Context, teamID, modelName str
 	return fmt.Errorf("whitelist entry not found")
 }
 
-// AF-09: allowlist CAS. The restore-add requires the entry to be absent; the
+// Allowlist CAS. The restore-add requires the entry to be absent; the
 // rollback-removal requires the stored allowed value to match.
 func (m *mockStore) AddKeyWhitelistPreconditioned(_ context.Context, apiKeyID, modelName string, allowed bool) (*adminstore.WhitelistEntry, error) {
 	if current := findWhitelistEntry(m.keyWhitelist[apiKeyID], modelName); current != nil {
@@ -2404,7 +2404,7 @@ func (m *mockStore) UpsertTeamBudget(_ context.Context, teamID string, monthlyLi
 	return nil
 }
 
-// AF-09: team budget CAS against the mock's stored rows.
+// Team budget CAS against the mock's stored rows.
 func (m *mockStore) UpsertTeamBudgetPreconditioned(_ context.Context, teamID string, monthlyLimit float64, hardLimit bool, expect *adminstore.TeamBudgetExpectation) (*adminstore.TeamBudget, error) {
 	cur, ok := m.teamBudgets[teamID]
 	if expect != nil {
@@ -2529,8 +2529,6 @@ func wrapWithParams(handlerFunc http.HandlerFunc, routePattern string) http.Hand
 		handlerFunc(w, r)
 	}
 }
-
-// ---- CRUD Organization Tests ----
 
 func TestCreateOrganization(t *testing.T) {
 	h := newTestAdminH(newMockStore())
@@ -2680,8 +2678,6 @@ func TestDeleteOrganization_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-// ---- CRUD Team Tests ----
-
 func TestCreateTeam(t *testing.T) {
 	store := newMockStore()
 	store.orgs["org-1"] = &adminstore.Organization{ID: "org-1"}
@@ -2762,9 +2758,7 @@ func TestDeleteTeam_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-// ---- CRUD API Key Tests ----
-
-// NEXT-01: no team_id in the payload — the handler rejects it (the mock
+// No team_id in the payload — the handler rejects it (the mock
 // store used to accept what the real NOT NULL schema never could). The
 // full create→resolve→rotate path with a real team lives in
 // keys_onboarding_int_test.go.
@@ -2777,12 +2771,12 @@ func TestCreateAPIKey(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.CreateAPIKey()(w, req)
 
-	// NEXT-01 owner decision 2026-09-18: default-team fallback — an omitted
+	// Default-team fallback — an omitted
 	// team_id resolves to the org's default team, so this now succeeds.
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
-// NEXT-01 owner decision 2026-09-18: default-team fallback. A request
+// Default-team fallback. A request
 // without team_id resolves to the org's default team (slug='default',
 // created on first use). In the mock store, the default team always
 // resolves, so the create succeeds — the real-DB no-org case is covered
@@ -2859,7 +2853,7 @@ func TestDeleteAPIKey_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-// PO-04: request detail endpoint. The mock returns a row for org-1/req-1 and
+// Request detail endpoint. The mock returns a row for org-1/req-1 and
 // ErrNotFound otherwise, so this also pins the org-scoped 404 behavior.
 func TestRequestDetail_Found(t *testing.T) {
 	h := newTestAdminH(newMockStore())
@@ -2899,8 +2893,6 @@ func TestRequestDetail_Unknown_NotFound(t *testing.T) {
 	w := serveHandlerWithParams(t, h.apiOrgRequestDetail(), "/api/organizations/{id}/requests/{request_id}", "GET", "/api/organizations/org-1/requests/nope", nil)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
-
-// ---- CRUD Model Tests ----
 
 func TestCreateModel(t *testing.T) {
 	store := newMockStore()
@@ -3332,8 +3324,6 @@ func TestDeleteModel_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-// ---- CRUD Routing Rule Tests ----
-
 func TestCreateRoutingRule(t *testing.T) {
 	store := newMockStore()
 	store.orgs["org-1"] = &adminstore.Organization{ID: "org-1"}
@@ -3597,13 +3587,11 @@ func TestDeleteRoutingRule_NotFound(t *testing.T) {
 	h := newTestAdminH(newMockStore())
 	w := serveHandlerWithParams(t, h.DeleteRoutingRule(), "/api/rules/{id}", "DELETE", "/api/rules/nonexistent", nil)
 
-	// RT-06: the delete handler resolves the rule (for the org-scoped cache
+	// The delete handler resolves the rule (for the org-scoped cache
 	// invalidation) before deleting, so a missing id is an explicit 404 —
 	// previously the silent no-op surfaced as 500.
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
-
-// ---- Whitelist Tests ----
 
 func TestAddKeyWhitelist(t *testing.T) {
 	store := newMockStore()
@@ -3667,8 +3655,6 @@ func TestDeleteTeamWhitelist_NotFound(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
-
-// ---- Analytics Tests ----
 
 func TestGetRequestLogStats(t *testing.T) {
 	store := newMockStore()

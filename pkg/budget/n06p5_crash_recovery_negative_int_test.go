@@ -1,24 +1,7 @@
 //go:build integration
 
-// N06-P05-T05 negative-clause evidence on a disposable live Postgres
-// (real-PG pattern, ADR-0001 §10): crash reconciliation and abandoned
-// replica recovery stay exactly-once under the adversarial interleavings
-// the periodic sweeps cannot rule out — two concurrent verdicts after a
-// fence holder crash, a mid-pass lease expiry, recovery aimed at a live
-// renewed reservation (including the between-renewals window), bounded
-// multi-shape convergence, and the mixed fenced×unfenced×periodic×settle
-// race on an in-window orphan. T02 covered the reconciler×settle and
-// live-sibling races; T04 covered the fence policy sequentially. This file
-// covers the remaining negative space (contract
-// artifacts/internal-delivery-program/N06-P05/contract.md, card N06-P05-T05).
-//
-// Shared-stand discipline: every test in the package shares one Postgres
-// container, one pool and one process-global metrics registry, and
-// ReleasePass is a global pass over all orgs. Lapsed shapes here therefore
-// stay INSIDE the §14 safety window, where a foreign pass is legally
-// refused and only this test's fenced verdicts (30-min override) can
-// close; summary asserts fold only replica-scoped verdict results, and
-// the process-global release counter is asserted with GreaterOrEqual.
+// Interleave recovery with periodic sweeps to expose duplicate effects hidden by
+// sequential reconciliation.
 package budget
 
 import (

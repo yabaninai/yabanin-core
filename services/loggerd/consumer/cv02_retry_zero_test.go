@@ -100,7 +100,7 @@ func TestAttributedCountFields(t *testing.T) {
 	}
 }
 
-// Direct parser-boundary pin (CV-02): the attribution helpers only ever
+// Direct parser-boundary pin: the attribution helpers only ever
 // bind positive counters, so a nil result there cannot distinguish
 // "below the float64 minimum boundary" from a merely negative value.
 // parseCountField itself must accept exactly -2^63 — the last

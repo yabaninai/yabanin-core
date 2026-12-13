@@ -1,6 +1,6 @@
 package handlers
 
-// N04-P01: the login-time SSO group → local-role mapping, driven through the
+// The login-time SSO group → local-role mapping, driven through the
 // REAL OIDC callback (fake provider issues id_tokens with a `groups` claim)
 // against the mock store's migration-0012 semantics. Covers the remainder's
 // acceptance matrix: org-level declared rules applied on login, deny-wins

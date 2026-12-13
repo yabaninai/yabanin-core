@@ -22,7 +22,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// E06-P01 W01-C03: read-only security-inbox endpoints for the admin API.
+// read-only security-inbox endpoints for the admin API.
 //
 // GET /api/organizations/{id}/security-inbox            list, newest first
 //   ?severity=low|medium|high          exact-match filter (W03-C02)

@@ -218,7 +218,6 @@ func TestMetricsViews_Numbers_Integration(t *testing.T) {
 	assert.Equal(t, 1, byProvider[fx.OrgA+"|(unknown)"].requests)
 	assert.Equal(t, 1, byProvider[fx.OrgB+"|anthropic"].requests)
 
-	// --- errors per provider ---------------------------------------------
 	type errRow struct {
 		org, provider string
 		requests      int
@@ -245,7 +244,6 @@ func TestMetricsViews_Numbers_Integration(t *testing.T) {
 	assert.InDelta(t, 1.0, byErr[fx.OrgA+"|zai-coding"].rate, 1e-9)
 	assert.Equal(t, 0, byErr[fx.OrgB+"|anthropic"].errors)
 
-	// --- p95 latency -------------------------------------------------------
 	type latRow struct {
 		org      string
 		p50, p95 float64
@@ -269,7 +267,6 @@ func TestMetricsViews_Numbers_Integration(t *testing.T) {
 	assert.InDelta(t, 500.0, latByOrg[fx.OrgB].p50, 1e-9)
 	assert.InDelta(t, 500.0, latByOrg[fx.OrgB].p95, 1e-9)
 
-	// --- cache hit rate ----------------------------------------------------
 	type cacheRow struct {
 		org  string
 		hits int

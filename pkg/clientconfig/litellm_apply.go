@@ -1,10 +1,6 @@
-// Reviewed apply step for the LiteLLM proxy-config migration (N16-P02-T04,
-// owner decisions I65/I12, PRODUCT-CONTRACT.md §14). This file owns the only
-// path from a dry-run report to configuration state: the apply consumes a
-// *LiteLLMMigrationReport produced by LiteLLMDryRun — never the raw proxy
-// config — and the dry-run engine (litellm_migrate*.go) never mutates
-// configuration. Only the functions in this file write, under the invariants
-// pinned here:
+// Apply consumes the reviewed dry-run report. Raw proxy configuration
+// cannot enter the write path.
+//
 //   - verified semantics are the only entry: every plan entry is re-verified
 //     against the report itself (schema, summary consistency, source-path
 //     linkage to transfer findings, catalog vocabulary) before anything is

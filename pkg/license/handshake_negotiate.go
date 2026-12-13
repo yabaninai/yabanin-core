@@ -1,6 +1,6 @@
 package license
 
-// Handshake version negotiation (E01-P05-W01-C02): resolves which handshake
+// Handshake version negotiation: resolves which handshake
 // envelope format a connection speaks, on the exact precedent of the MCP
 // protocol-version negotiation (pkg/mcpserver/version.go:32/:44/:57 —
 // matrix, membership, echo-or-latest):

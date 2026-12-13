@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// FuzzExprCondition is the OP-7 DoS target: arbitrary condition sources must
+// FuzzExprCondition is the DoS target: arbitrary condition sources must
 // either fail compilation or evaluate immediately (no loop constructs exist).
 func FuzzExprCondition(f *testing.F) {
 	seeds := []string{

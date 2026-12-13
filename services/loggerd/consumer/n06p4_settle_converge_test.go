@@ -1,28 +1,7 @@
 package consumer
 
-// N06-P04 T05 — negative settlement convergence for cancel-partial and
-// errors, at the real SettlementWorker seam (fakes only at the tx
-// boundary): a resale job whose settle transaction fails — a transient
-// exec error on the settle mark, or a lost lease (the mark finds the job
-// no longer 'processing') — commits NOTHING on the interrupted pass and
-// converges on the retry to exactly ONE reserve release with its
-// reconcile key; and the release is bounded by the reservation, so a
-// cancel-partial whose delivered prefix priced ABOVE the admission bound
-// releases exactly the bound, never overdrafting the reserve.
-//
-// Already pinned elsewhere (cited, not duplicated):
-//   - the agent-spend interruption window (spend + settle in ONE
-//     transaction, lease loss, rollback whole) →
-//     TestSettlementInterruptionRetryIdempotency (n06p3_corpus_test.go);
-//   - the committed-charge replay guard (payload reconcile key) and the
-//     released-allowance ledger-only settle →
-//     TestSettle_ResaleReplayIsNoOpWithoutDecrement,
-//     TestSettle_ResaleReleasedAllowanceIsLedgerOnly;
-//   - the real-DB crash window where the charge stays committed and the
-//     replayed DeductMicro is an idempotent no-op →
-//     TestImp99R1Live_ResaleCrashWindowAppliesMissedRelease;
-//   - the remainder-of-bound return after settle → pkg/budget reconcile
-//     and settlement-batch tests.
+// Losing a lease or failing the final settlement write must leave the job
+// recoverable without a second charge.
 
 import (
 	"context"

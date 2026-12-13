@@ -2,36 +2,8 @@
 
 package consumer
 
-// N01-P02 T06 — THE joint two-org tenant-isolation matrix (the packet
-// deliverable). ONE scenario — org A and org B provisioned, each "writing"
-// requests through the real worker boundary — asserted at every layer on
-// real stands (disposable testdb Postgres + Redis, no mocks):
-//
-//	worker: one StreamConsumer instance processes A's and B's events; each
-//	        request_logs / tool_calls / policy_decisions row lands under its
-//	        own org (no cross-tenant envelope mixing); the poison A/B pair
-//	        extends the DLQ matrix on the REAL Redis DLQ stream (the previous
-//	        A/B DLQ regression used a recording mock; the live test covered a
-//	        single strict poison event).
-//	db:     A's org-scoped queries never return B rows (explicit org
-//	        predicates), and the org_isolation FORCE RLS posture of
-//	        policy_decisions is verified under the real application role
-//	        (yabanin_app + app.current_org GUC). request_logs carries a
-//	        region_isolation RLS policy by design — its org dimension is the
-//	        explicit predicate, which this matrix pins at both postures.
-//	api:    A's session cannot list/read/export/archive-search B's requests
-//	        (the merged n04rights2 explorer endpoints), and the existence
-//	        oracle is absent: B's real request id through A's own-org path
-//	        returns the byte-identical 404 of a nonexistent id. Negative
-//	        packet result: «угаданный ID чужой org не раскрывает данные или
-//	        existence».
-//	cache:  org-keyed caches are isolated on real Redis + real org policy
-//	        rows — A's exact-cache answer is never served to B for the same
-//	        prompt, and per-org cache policies never cross-contaminate.
-//
-// The handlers package is imported TEST-ONLY to drive the real admin API
-// surface over the same store; production code in this package never
-// imports it (no cycle, verified: handlers does not import loggerd).
+// Write requests for both organizations through the worker. Seeding only one
+// organization could hide a missing scope filter.
 
 import (
 	"context"

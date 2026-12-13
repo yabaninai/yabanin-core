@@ -1,6 +1,6 @@
 package adminstore
 
-// N10-P04-T04 unit tests that need no database: the nil-db store surface
+// Unit tests that need no database: the nil-db store surface
 // (audit disabled) of the outbox status/recovery read model.
 
 import (

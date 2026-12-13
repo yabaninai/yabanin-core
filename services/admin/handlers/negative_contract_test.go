@@ -1,16 +1,7 @@
 package handlers
 
-// N07-P07-T05 — negative-contract probes. The packet acceptance names three
-// negative scenarios that block acceptance: a hidden UI-only endpoint, a
-// privileged API shortcut, and a mismatched archived-original payload
-// prohibition. Each probe below drives the REAL comparators (the extracted
-// routeInventoryProblems / permissionProblems detectors and the live HTTP
-// handler boundary) with a deliberately violated input and asserts the
-// violation is reported — and that the clean state reports nothing, so a
-// probe cannot pass by false success in either direction. The committed
-// record documents the same detections executed end-to-end against the
-// shipped gates by temporarily mutating the sources (RED) and restoring
-// them (GREEN).
+// Inject route, permission and payload violations so a comparator that silently
+// accepts every input cannot pass.
 
 import (
 	"context"

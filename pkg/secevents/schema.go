@@ -1,6 +1,5 @@
-// Package secevents implements the common security-events schema (packet
-// E01-P03). It is the single definition of the enterprise-facing security
-// event contract:
+// Package secevents implements the common security-events schema. It is the
+// single definition of the enterprise-facing security event contract:
 //
 //   - typed agent/session/task/tool identifiers with explicit
 //     known/unknown/absent states (E01-P03-W01),
@@ -15,7 +14,7 @@
 //     (E01-P03-W04, adapter.go),
 //
 //   - an idempotent ingest path whose replay, skew and cost semantics are
-//     the packet acceptance invariant (E01-P03-W05, ingest.go):
+//     the replay contract in ingest.go:
 //
 //     redelivery does not double-count events; timestamp skew and
 //     unknown cost never collapse into success or zero.
@@ -42,7 +41,7 @@ import (
 )
 
 // SchemaVersion is the current security-event schema version. Producers
-// MUST stamp it on every event. Decode rules (E01-P03-W02):
+// MUST stamp it on every event. Decode rules:
 //
 //   - a missing or zero schema_version is a protocol violation (an
 //     unversioned record must not be guessed into the current schema),
@@ -69,7 +68,7 @@ var (
 )
 
 // IDState distinguishes the three security-relevant states of an
-// identifier (E01-P03-W01). The distinction is the point: an UNKNOWN tool
+// identifier. The distinction is the point: an UNKNOWN tool
 // (present, value not determinable — e.g. stripped by redaction) must not
 // be conflated with an ABSENT tool (no tool was involved), and neither may
 // be reported as a known identifier.
@@ -122,7 +121,7 @@ func (r *IDRef) normalize(what string) error {
 }
 
 // Identity is the agent/session/task/tool identifier block of a security
-// event (E01-P03-W01). Agent references the issuing agent principal,
+// event. Agent references the issuing agent principal,
 // Session the conversation session, Task the client task tag, Tool the
 // tool involved in the security signal (absent for non-tool events).
 type Identity struct {
@@ -228,7 +227,7 @@ func init() {
 	}
 }
 
-// Event is one security event (E01-P03). Constructed events must set
+// Event is one security event. Constructed events must set
 // SchemaVersion = SchemaVersion; Validate enforces it. Events decoded from
 // the wire additionally carry unknown fields, which Encode re-emits so a
 // redelivered event re-decodes byte-faithfully (lossless replay).
@@ -240,7 +239,7 @@ type Event struct {
 	// nested holds the unknown keys of the schema's structured
 	// sub-objects (identity, its IDRefs, cost, evidence elements),
 	// retained verbatim by Decode — nested schema evolution must not be
-	// silently dropped (AUD-EVENT-02). nil when there is nothing to
+	// silently dropped. nil when there is nothing to
 	// retain, so clean events keep their exact pre-fix wire form.
 	nested *nestedUnknown
 }
@@ -287,7 +286,7 @@ type DecodeReport struct {
 	// NestedUnknownFields lists the unknown keys of the schema's
 	// structured sub-objects as sorted dotted paths — "identity.<key>",
 	// "identity.<ref>.<key>", "cost.<key>", "evidence[<i>].<key>". Their
-	// values are likewise retained and re-emitted (AUD-EVENT-02): nested
+	// values are likewise retained and re-emitted: nested
 	// evolution is tolerated, reported and retained, never silently
 	// dropped. Top-level keys stay in UnknownFields only.
 	NestedUnknownFields []string

@@ -1,25 +1,5 @@
-// Negative-contract tests for the LiteLLM migration (N16-P02-T05). Each
-// test reproduces one packet negative scenario end-to-end at the library
-// level and pins cause → expected result, so the dry-run can never report
-// a false success:
-//
-//	N1  unsupported limit/route-shaped fields are never silently skipped;
-//	    they are reported unsupported, never enter the plan, and are never
-//	    cited by a plan entry (so the apply gate would refuse them);
-//	N2  limit values that would silently change meaning (zero, negative,
-//	    non-integer) are conflicts and exclude the deployment from the plan;
-//	N3  the import never promises user, log or financial-history transfer:
-//	    the scope statement is carried by every report in both renderers and
-//	    the plan DTO has no field that could carry such entities;
-//	N4  a source with nothing verified to transfer yields zero plan entries
-//	    and the apply refuses instead of reporting success;
-//	N5  secret-shaped fields are refused and redacted wherever they appear —
-//	    including names outside the pinned matrix — and no renderer emits
-//	    their values.
-//
-// The scenarios deliberately use inline YAML constants (not testdata files)
-// so the quality classifier never falls back to the full battery on a new
-// non-Go file (T04 run-3 lesson).
+// A dry run must reject unsupported migrations before presenting a successful
+// report.
 package clientconfig
 
 import (

@@ -1,13 +1,6 @@
 package guardhooks
 
-// NF-1 (REPRO-2) regressions: the two-slot activation history must stay REAL
-// across consecutive rollbacks. Rollback keeps the deactivated chain as the
-// prior of the version the swap writes into previous, so a second rollback
-// restores that version's actual detectors and the durable row never names a
-// version the active hook does not enforce. Before the fix, the second
-// rollback dropped to the built-in chain while the CAS claimed the previous
-// pack's version label (TestRepro2SecondRollbackTwoSlotToggle pins the
-// reported symptom; these tests pin the acceptance semantics).
+// A second rollback needs the deactivated chain from the first rollback.
 
 import (
 	"context"

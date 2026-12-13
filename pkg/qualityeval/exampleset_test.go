@@ -170,8 +170,6 @@ func TestBuildSetBundleRejectsUnvettedArtifacts(t *testing.T) {
 	}
 }
 
-// --- import: strict rejection matrix -------------------------------------
-
 func TestReadSetBundleRejectionMatrix(t *testing.T) {
 	base := string(goodBundleBytes(t))
 	digest := mustBuild(t, testPrepared(t, "eval-demo")).ContentSHA256

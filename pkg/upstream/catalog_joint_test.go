@@ -1,26 +1,7 @@
 package upstream
 
-// The joint user scenario of the model-catalog drift packet: end-to-end
-// walks that compose the delivered layers the way an installation
-// experiences them — vendor documents are parsed, validated and materialized
-// into runtime snapshots, operator overrides are merged on top, and every
-// consumer view (static-name reconcile, lifecycle report, per-key picker
-// filter, pricing key routing) must agree on the same drift/retirement
-// facts.
-//
-// Real and mock checks are kept explicitly distinct, per the card's stage
-// acceptance:
-//   - real: the production code paths (byte-level document parse, SHA256
-//     provenance, strict snapshot validation, merged-space re-validation,
-//     the production price-file parser and immutable price store);
-//   - mock: synthetic vendor documents with fixed absolute instants standing
-//     in for wall-clock time (deterministic, no network, no sleeps).
-//
-// Test-only: this file changes no production behavior. It composes the
-// pkg/upstream document layer, the pkg/provider runtime layer and the
-// pricing store adjacency that T04 delivered; pkg/shadow and pkg/lineage
-// have no catalog surface (verified: zero references) and stay regression
-// neighbors only, as in the T04 evidence.
+// Exercise operator overrides on a materialized catalog. Parsing a vendor
+// document alone cannot establish the effective model settings.
 
 import (
 	"bytes"

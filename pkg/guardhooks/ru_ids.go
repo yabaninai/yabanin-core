@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// Russian identifier detectors (RM-61). Checksum-confirmed INN and SNILS are
+// Russian identifier detectors. Checksum-confirmed INN and SNILS are
 // confidence 1.0. A SNILS whose first nine digits are at most 001001998 is
 // accepted on format alone at 0.9. Any other format-only INN or SNILS is 0.6,
 // below the Scan threshold, so the existing innsnils regex keeps its recall.

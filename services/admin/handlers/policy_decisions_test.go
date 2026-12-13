@@ -1,6 +1,6 @@
 package handlers_test
 
-// OP-9: routing contract for the policy decision-log surface, asserted
+// Routing contract for the policy decision-log surface, asserted
 // through the FULL SetupRouter (session auth + CSRF chain, exactly like
 // policy_pipelines_test.go) — the org-permission gate lives in the mount:
 //
@@ -270,7 +270,7 @@ func TestPolicyDecisions_RoutingContract(t *testing.T) {
 	})
 }
 
-// CORE-TRACE-01: the findings wire contract is the HTTP shape, asserted as
+// The findings wire contract is the HTTP shape, asserted as
 // parsed JSON exactly as a typed client sees it:
 //   - findings is ALWAYS a JSON array of content-free {step, category,
 //     severity, span?, action} objects (never the stored base64/[]byte form
@@ -390,7 +390,7 @@ func TestPolicyDecisions_FindingsWireShape(t *testing.T) {
 		}
 	})
 
-	// CORE-TRACE-05: the envelope read model. The consumer stores decisions
+	// The envelope read model. The consumer stores decisions
 	// as versioned envelope objects; the read surface exposes the evaluation
 	// contract (hook, matched, effective/applied split, bounded steps,
 	// completeness) with absence-is-unknown semantics.
@@ -486,7 +486,7 @@ func TestPolicyDecisions_FindingsWireShape(t *testing.T) {
 	})
 }
 
-// CORE-TRACE-02: the two-way search contract. entity=requests answers "which
+// The two-way search contract. entity=requests answers "which
 // requests did this rule touch": one row per DISTINCT request behind the
 // filtered decisions, totals/pagination counted in REQUESTS (a request with
 // three evaluations is one row with evaluations=3, never three), decisions

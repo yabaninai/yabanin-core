@@ -4,7 +4,7 @@
 // the shadow call fires, so shadow errors, timeouts, panics and a dead shadow
 // provider are invisible to the client (mandatory passthrough).
 //
-// Design constraints (see docs/plans/QWEN27B_TASK_PLAN_9.md):
+// Design constraints:
 //   - fire-and-forget: the dispatcher never blocks or fails the primary path
 //   - bounded: concurrency semaphore + per-call timeout + optional daily budget
 //   - accounting: each completed shadow call emits one "request.shadow_completed"
@@ -47,7 +47,7 @@ const (
 	SkipSampling        = "sampling"
 	SkipBudget          = "budget"
 	SkipBudgetExhausted = "budget_exhausted"
-	// SkipPolicy (RT-03): the shadow candidate failed the shared per-attempt
+	// SkipPolicy: the shadow candidate failed the shared per-attempt
 	// policy gate (access whitelist / ZAI / residency) — no call is made.
 	SkipPolicy = "policy_denied"
 )

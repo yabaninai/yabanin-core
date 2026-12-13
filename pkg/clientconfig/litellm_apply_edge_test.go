@@ -1,6 +1,6 @@
 package clientconfig
 
-// Edge-branch tests for the reviewed apply (N16-P02-T04): top-level guards,
+// Edge-branch tests for the reviewed apply: top-level guards,
 // gate name/path problems, stat/read/commit failure branches (ENOTDIR tricks
 // and the rename seam), rollback under read-only directories, renderer
 // branches and the direct merge of presence-only capabilities.

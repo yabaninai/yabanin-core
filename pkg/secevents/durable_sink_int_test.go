@@ -1,19 +1,7 @@
 package secevents
 
-// AUD-EVENT-01 acceptance tests (owner audit 2026-11-02): the durable sink
-// contract — persist-then-error and retry paths must neither lose nor
-// duplicate an event, and two concurrent ingesters plus a process restart
-// must converge to EXACTLY ONE durable JSON document per (org, event_id).
-//
-// Baseline evidence: with an append-only sink the in-memory Ingester dedup
-// loses the redelivery race across instances/restarts (2 durable copies;
-// artifacts/imp/audit-event/RED-baseline-evidence.log). These tests pin the
-// fix: the exactly-once decision lives in the database (INSERT ... ON
-// CONFLICT DO NOTHING), not in any single process.
-//
-// Deterministic: fixed anchors (anchorOcc), per-run org/event tokens so
-// runs coexist on a shared stand, no sleeps, real PG via the testdb stand
-// (Docker required; skips under -short like every Docker-backed helper).
+// Losing an acknowledgement after a successful write must not cause a retry to
+// duplicate the event.
 
 import (
 	"context"
@@ -208,7 +196,7 @@ func TestDurableSinkRejectsUnkeyedEvent(t *testing.T) {
 	require.Error(t, err)
 }
 
-// E01-P03 acceptance invariant (E01.md:63) at the DURABLE layer: a
+// Acceptance invariant (E01.md:63) at the DURABLE layer: a
 // redelivery delivered with a skewed clock (late AND
 // future-dated producer timestamps) must leave the stored producer time
 // verbatim — never rebased to delivery time, never clamped — and an

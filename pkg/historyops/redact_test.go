@@ -1,6 +1,6 @@
 package historyops
 
-// Unit coverage for the redact_content runner's pure logic (ENT-HIST-04):
+// Unit coverage for the redact_content runner's pure logic:
 // plan-id encoding, batch chunking, config defaults, and the checkpoint
 // defenses that fire before any database access. Database behavior is pinned
 // in redact_int_test.go on a real PostgreSQL stand.

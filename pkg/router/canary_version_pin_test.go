@@ -1,13 +1,6 @@
 package router
 
-// N09-P04-T03 tests — session→version pin layer.
-//
-// Deterministic: the pin clock is injected (fixed epoch + explicit advance),
-// the rollout snapshot is switched by hand with version-key bumps, and every
-// concurrent test uses synchronized doubles with bounded iteration counts.
-// The recurring invariant (requireNoSilentMix): whatever the rollback/promote
-// race does, a decision always names the version that governed it, and a
-// released pin never keeps serving the canary model.
+// Advance a fixed clock so sampling and expiry decisions are reproducible.
 
 import (
 	"context"
@@ -220,8 +213,6 @@ func TestCanaryVersionPins_EvictsOldestHalfOverCap(t *testing.T) {
 	_, state = p.lookup("org-1", "s5")
 	assert.Equal(t, pinLive, state, "the newest pins must survive")
 }
-
-// --- resolution: the acceptance bound -------------------------------------------
 
 func TestSelectModelForSession_PinHoldsBaseArmAcrossPercentRamp(t *testing.T) {
 	// THE ACCEPTANCE: a session pinned by v1 keeps v1's semantics when v2
@@ -667,8 +658,6 @@ func TestSelectModelForSession_ConcurrentRollbackPromote_NoSilentMix(t *testing.
 	}
 	assert.Equal(t, 2, pins.Len())
 }
-
-// --- decision rendering ----------------------------------------------------------
 
 func TestCanaryDecisionString_PinStatuses(t *testing.T) {
 	// No pin involvement: byte-identical to the pre-pin rendering.

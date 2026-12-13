@@ -84,7 +84,7 @@ type PrefixOutcome struct {
 	// (Result.Mutated). Empty on abort — denied content never leaves.
 	Text string
 	// Result is the full engine result (findings, trace, verdict) for the
-	// decision-log (OP-9) and the gateway metrics (OP-8).
+	// decision-log and the gateway metrics.
 	Result *pipeline.Result
 	// Err carries an infrastructure failure (dead ctx, missing runner).
 	// Non-nil implies Decision == abort (fail-closed).

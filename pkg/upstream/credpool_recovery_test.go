@@ -1,6 +1,6 @@
 package upstream
 
-// N08-P05-T08 recovery corpus: the fail-closed EXIT paths of the
+// Recovery corpus: the fail-closed EXIT paths of the
 // credential pool engine. T00–T07 pinned the entry into quarantine and
 // single-member expiry; this file pins the recovery journey as a whole —
 // a pool that is fully out of rotation (fail closed) must leave that state

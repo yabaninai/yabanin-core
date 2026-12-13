@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests for the local probe executor (N08-P04-T03): the network half of the
+// Tests for the local probe executor: the network half of the
 // discovery / availability / health split. Every server is an httptest
 // loopback stand-in for a local runtime — no external network, fully
 // deterministic.

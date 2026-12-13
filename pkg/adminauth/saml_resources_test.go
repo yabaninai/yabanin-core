@@ -1,16 +1,7 @@
 package adminauth
 
-// N04-P02-T10 independent verification corpus (test-only): SAML resource
-// bounds at the unit level.
-//
-// REPLAY CAP — the assertion replay cache never prunes a fresh entry (a
-// fresh entry guards a still-valid assertion: pruning one would re-admit a
-// replay), and its documented growth beyond the soft cap is linear in
-// verified logins, exactly once per assertion ID under concurrency.
-// REFRESH CONCURRENCY — failed refresh storms (HTTP 500 and descriptor-free
-// documents) leave the cached ServiceProvider pointer untouched while
-// concurrent readers keep seeing a consistent view; a successful refresh
-// storm swaps the pointer atomically and readers never observe a torn state.
+// The replay cap is soft. Evicting a fresh entry would allow an assertion to be
+// replayed.
 
 import (
 	"context"

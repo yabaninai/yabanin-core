@@ -1,4 +1,4 @@
-// Nested unknown-field retention (AUD-EVENT-02, owner audit 2026-11-02).
+// Nested unknown-field retention (owner audit 2026-11-02).
 //
 // The schema's structured sub-objects — identity, the four identity IDRefs,
 // cost and each evidence element — evolve strictly additively within a

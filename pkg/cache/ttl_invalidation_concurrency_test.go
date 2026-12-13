@@ -1,22 +1,7 @@
 package cache
 
-// N03-P05-T03: TTL eviction and distributed invalidation under concurrency.
-//
-// Pins the concurrency contracts the card asks to verify:
-//   - expired pg entries are never served by either lookup path, even in the
-//     lazy-expiry window before the cleaner purges them;
-//   - a cancelled cleanup leaves no advisory lock behind (the card's negative
-//     acceptance: cancelling one client must not leave the lock held);
-//   - invalidate × write × lookup racing on pgvector has a defined winner:
-//     no pre-invalidate write survives a completed InvalidateOrgAll, and
-//     every entry served during the storm is unexpired;
-//   - invalidation is distributed: an org flush done through one Redis client
-//     (gateway instance) is observed by a second client on the same Redis;
-//   - the policy-cache eviction × invalidation × in-flight-load corner: an
-//     eviction that removes the generation guard while a post-invalidation
-//     flight is pending must not publish that flight's result — the caller
-//     converges to a fresh reload instead (pins the publishLocked safety
-//     argument for the reachable state where the guard is evictable).
+// Expired entries must remain invisible even when lookup races with
+// invalidation.
 
 import (
 	"context"

@@ -143,10 +143,10 @@ func (h *Hook) Apply(text string) ([]byte, []Hit, error) {
 	// runs on the mutated text for credential-keyed values (key-preserving,
 	// MC-2) and sub-threshold formats. An unsafe span set fails closed: the
 	// request is denied rather than forwarded with a reported-but-unredacted
-	// secret (FIX-01, CA-01).
+	// secret.
 	mutateText := text
 	if h.mode == ModeRedact {
-		// MC-2 (owner decision 2026-10-24): a credential-category finding the
+		// A credential-category finding the
 		// built-in key-value mutator cannot fully address would otherwise ship
 		// under a credential:redact hit. Fail closed — deny the whole request,
 		// never forward a reported-but-unredacted secret.
@@ -228,7 +228,7 @@ func (h *Hook) Redact(text string) string {
 	text = redactValidated(text, egNINRe, validateEGNIN, redactions[CatEG])
 	text = secretRe.ReplaceAllString(text, redactions[CatSecret])
 	text = pemRe.ReplaceAllString(text, redactions[CatSecret])
-	// MC-2: credential-keyed values keep their key, lose their value.
+	// credential-keyed values keep their key, lose their value.
 	text = redactCredentialKeys(text)
 	text = injectionRe.ReplaceAllString(text, redactions[CatInjection])
 	return text

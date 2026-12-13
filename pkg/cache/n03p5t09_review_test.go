@@ -1,6 +1,6 @@
 package cache
 
-// N03-P05-T09 independent review pins.
+// Independent review pins.
 //
 // Finding (dissolve-after-publish race): runLease's select can pick the TTL
 // timer after publish already closed f.done. On the pre-fix code dissolve

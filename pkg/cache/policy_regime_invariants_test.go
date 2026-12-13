@@ -1,35 +1,7 @@
 package cache
 
-// Independent invariant verification for the policy-regime enforcement seam
-// (N03-P02-T10): permissions, resource limits, data integrity and negative
-// scenarios, verified against the seam as delivered by T03–T09 rather than
-// against any single corpus.
-//
-// The invariants pinned here close the verification gaps the independent
-// review found in the existing coverage:
-//
-//  1. Resource: the resolver runs EXACTLY once per cache operation — one
-//     consultation covers a full multi-layer lookup (exact miss → semantic
-//     ANN hit) and one covers a write including its async pgvector landing
-//     (the worker re-seals from the job's composed identity fields and never
-//     re-resolves). No operation can pay two resolutions or observe two
-//     different regimes inside one operation.
-//  2. Resource: a refused (enforcement-off) operation pays no embedding
-//     cost — the gate runs before the semantic section, so a silenced org
-//     never triggers the expensive upstream embed call.
-//  3. Negative: regime entries refuse across the full rollback lifecycle in
-//     BOTH directions — a tighten applied across a disarm window rejects the
-//     earlier regime's bytes, a later rollback to the earlier regime rejects
-//     the tightened regime's bytes, and every entry stays byte-intact at its
-//     own key so each regime remains recoverable without a rewrite.
-//
-// The permissions and data invariants verified by review (already pinned
-// elsewhere, cited in the delivery record): every serve path re-verifies the
-// sealed provenance against the composed identity (exact: OpenEntry+Matches;
-// pg exact: same; semantic: same, after an org-scoped SQL ANN query), stale
-// regime data is bounded by TTL on Redis and expires_at + the cleaner on pg,
-// and the binding is wired exactly once at startup (production never disarms
-// at runtime).
+// Check cache admission independently of the mechanism that selects a policy
+// regime.
 
 import (
 	"context"

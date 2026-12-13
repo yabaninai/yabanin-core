@@ -1,28 +1,5 @@
-// Upgrade/downgrade pairwise battery (E01-P05 card W05-C02, batch C).
-//
-// Card variants, all pinned below:
-//
-//   - every pair old→new: the matrix walks each OLD state (the signed corpus
-//     members plus runtime states) against each transition KIND, asserting
-//     for every pair either a verified, successor-legal next document or the
-//     exact refusal class (version / stale / renewal-gated / inexact delta);
-//   - downgrade: NEW claims against an OLD verifier fail closed — the
-//     standing v2 verifier refuses a manually signed v3 successor and the
-//     v1 legacy vector alike, the issue API refuses to produce either, and
-//     NextEntitlement refuses to derive a v2 successor from a v1
-//     predecessor (never half-accepted);
-//   - stale token: after an accepted transition the consumer holds the
-//     successor; re-presenting the OLD token (or any earlier step of the
-//     chain, or the held document itself) is refused;
-//   - maintenance-ended upgrade refused: every ended-term old state × every
-//     kind is refused with the renewal-gated error, and the near-term-end
-//     old pins the exact-instant boundary (strictly before the term end is
-//     the last expressible transition instant).
-//
-// Determinism: one runtime vendor keypair stands in for the vendor across
-// the whole battery (old and new tokens verify against the SAME public key —
-// the not-re-issued secret law at battery scale); all instants are fixed
-// offsets from the corpus anchor; no wall clock, no environment reads.
+// The v2 verifier must reject both legacy and future claim formats even when
+// signatures are valid.
 package license
 
 import (

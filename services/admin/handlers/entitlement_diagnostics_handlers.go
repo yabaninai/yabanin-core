@@ -8,7 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// E01-P05 W04-C02: root-only entitlement diagnostics for the admin API.
+// root-only entitlement diagnostics for the admin API.
 //
 //	GET /api/entitlement/diagnostics
 //

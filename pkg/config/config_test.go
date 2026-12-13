@@ -81,7 +81,7 @@ func TestGatewayStreamTimeouts(t *testing.T) {
 }
 
 func TestGatewayStreamUsageProviders(t *testing.T) {
-	// RM-03: default list covers every OpenAI-compatible provider; env
+	// Default list covers every OpenAI-compatible provider; env
 	// narrows it; an all-blank value falls back to the default (usage
 	// collection must not be disabled by a typo).
 	wantDefault := []string{"openai", "openai-compat", "vllm", "ollama", "llamacpp", "mistral", "zai-coding"}
@@ -1201,7 +1201,7 @@ func TestFairAdmissionConfig(t *testing.T) {
 	}
 }
 
-// TestGatewayHistoryAdmissionDefaults pins the N12-P01-T02 knob defaults
+// TestGatewayHistoryAdmissionDefaults pins the knob defaults
 // (I40/I44): arming is an explicit deployment step (off by default), the
 // empty mode resolves to reject, and the probe depth bound matches the
 // loggerd producer bound (pairing pinned cross-package in the external

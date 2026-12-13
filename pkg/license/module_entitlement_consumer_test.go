@@ -1,6 +1,6 @@
 package license
 
-// N11-P05-T06 consumer-agreement pins, data layer (adjacent tests-only card;
+// consumer-agreement pins, data layer (adjacent tests-only card;
 // T03/T04 helpers and fixtures consumed, no fork, zero production changes).
 // The card's integration scenario, pinned at the DTO boundary:
 //

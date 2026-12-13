@@ -7,7 +7,7 @@
 //
 // The pkg/license import below is TEST-ONLY (the package's R-1 boundary
 // law, identity.go header): it pins the third-vocabulary layering of
-// CapsFormatVersion on the E01-P05 handshake contract without the product
+// CapsFormatVersion on the handshake contract without the product
 // code ever importing pkg/license.
 package fleet
 
@@ -190,7 +190,7 @@ func TestCapsCore_StructuralLaw(t *testing.T) {
 
 func TestCapsCore_ThirdVocabularyLayering(t *testing.T) {
 	// The handshake layering law (caps-matrix.md §1): CapsFormatVersion
-	// is a THIRD vocabulary, beside the E01-P05 handshake's own two —
+	// is a THIRD vocabulary, beside the handshake's own two —
 	// it evolves on its own schedule, and a caps bump must never be
 	// confused with a handshake or entitlement-document bump. Pinned
 	// here against the license contract constants (test-only import).

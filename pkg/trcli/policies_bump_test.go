@@ -1,13 +1,6 @@
 package trcli
 
-// gateway's policy version key (policystore:ver:<orgID>, the OP-0b → OP-8
-// contract) for every org it converged — so a running gateway reloads its
-// compiled pipelines immediately instead of waiting out its probe TTL.
-// Covered here over a recording bumper: apply bumps per affected org with a
-// fresh UnixNano value, in-sync orgs and dry-runs never bump, a failed apply
-// never bumps, and a failed/unreachable bump is a WARNING (the gateway's TTL
-// fallback bounds staleness), never a reconcile failure. The Redis half —
-// exact key/value/TTL over the real store — is policies_bump_int_test.go.
+// Reconciliation must notify running gateways to refresh their compiled policy.
 
 import (
 	"context"

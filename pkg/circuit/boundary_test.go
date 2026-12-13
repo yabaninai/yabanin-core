@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// N09-P02-T07 boundary corpus, aspect pkg/circuit: the breaker state machine
+// Boundary corpus, aspect pkg/circuit: the breaker state machine
 // pinned at its configuration and transition boundaries. Every case pins
 // prior behavior at an exact edge — below/at/above a threshold, the degenerate
 // minimum configuration, the hint floor and the jitter endpoints — so a future

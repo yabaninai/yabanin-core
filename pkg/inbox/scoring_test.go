@@ -1,6 +1,6 @@
 package inbox
 
-// E06-P01 W03-C01: acceptance battery for the scoring law (scoring.go).
+// Acceptance battery for the scoring law (scoring.go).
 //
 // The card's two acceptance criteria are pinned here explicitly:
 //

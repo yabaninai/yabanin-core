@@ -1,4 +1,4 @@
-// Deadline/cancellation-coherence tests for FairAdmission (N09-P02-T04):
+// Deadline/cancellation-coherence tests for FairAdmission:
 // a request that can never run must never consume a slot or a queue place,
 // and a grant must never be delivered to — or displaced by — a waiter whose
 // context has already ended.

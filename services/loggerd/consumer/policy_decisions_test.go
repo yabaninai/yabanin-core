@@ -1,6 +1,6 @@
 package consumer
 
-// OP-9 acceptance:
+// acceptance:
 //   - unit: the `policy` field parser — absent/empty is the legacy shape
 //     (skip), a malformed payload skips counted, BOTH payload shapes decode
 //     legacy single object lands one row; evidence is STRIPPED from findings
@@ -478,7 +478,7 @@ func TestPurgePolicyDecisions_Live(t *testing.T) {
 	assert.Zero(t, keepAlive, "expired rows are purged in every org")
 }
 
-// Event.Policy shape (pkg/eventpublisher/publisher.go, the OP-8 array
+// Event.Policy shape (pkg/eventpublisher/publisher.go, the array
 // execution order, the first carrying finding evidence that must NEVER land.
 const goldenPolicyArray = `[{"policy_id":"55555555-5555-5555-5555-555555555555","name":"sovereign-default","version":2,` +
 	`"mode":"shadow","verdict":"allow","duration_ms":3,"findings":[` +

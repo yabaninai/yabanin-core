@@ -1,5 +1,5 @@
-// Package fleet is the managed-installation registry core (E03-P01,
-// batch A): installation identity, signed enrollment and revocation.
+// Package fleet is the managed-installation registry core: installation
+// identity, signed enrollment and revocation.
 //
 // Laws carried from the packet dispatch (DISPATCH-2026-11-07.md §1):
 //   - the registry is an open SPI in core-Apache territory; it stores NO

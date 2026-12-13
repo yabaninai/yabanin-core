@@ -1,6 +1,6 @@
 package auth
 
-// AUTH-03 integration: the resolveSession SQL must deny a session key whose
+// integration: the resolveSession SQL must deny a session key whose
 // PARENT api_key has expired (or is inactive), not merely the session's own
 // expiry. Proven against a real migrated Postgres because the guard lives in
 // the SQL predicate, not in Go code.

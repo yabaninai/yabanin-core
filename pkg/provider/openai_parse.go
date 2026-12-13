@@ -6,7 +6,7 @@ import "encoding/json"
 // OpenAI-compatible: Sakana/Sarvam/Mistral/...) non-streaming response body.
 // Shared by all OpenAI-compat adapters — sovereign and local — so usage
 // parsing stays in one place and every adapter parses back the same fields
-// the provider actually sends (N03-P06-T04: billing must follow real usage).
+// the provider actually sends (billing must follow real usage).
 //
 // Cache-read sources, mirroring the SSE parser (stream.go RM-03):
 //   - prompt_tokens_details.cached_tokens — OpenAI, DeepSeek (current),

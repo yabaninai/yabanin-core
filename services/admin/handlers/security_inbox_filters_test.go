@@ -1,6 +1,6 @@
 package handlers
 
-// E06-P01 W03-C02: acceptance battery for the list endpoint's filter/sort
+// Acceptance battery for the list endpoint's filter/sort
 // query surface (severity exact match, inclusive confidence range, sort
 // dictionary). Every invalid value must fail loud with 400; absent params
 // keep the pre-W03-C02 behavior byte-for-byte.

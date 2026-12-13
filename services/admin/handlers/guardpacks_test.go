@@ -1,22 +1,7 @@
 package handlers_test
 
-// N02-P04/P08 guard detector-pack lifecycle routes (guardpacks.go).
-//
-// Locked contract (fast, Dockerless: in-memory CAS + real PackLifecycle +
-// real on-disk pack fixtures):
-//
-//	route chain       root-only: anon 401, non-root session 403, root 200
-//	unwired           503 (routes mounted, lifecycle not configured)
-//	unknown pack      404 (missing manifest) — fail-closed
-//	unknown version   404 (manifest version ≠ requested) — fail-closed
-//	bad grammar       400 (pack_id not a single path component / empty body)
-//	broken pack       409 (manifest/detector verification fails; nothing changed)
-//	CAS conflict      409 + the LIVE durable state (writeConflict parity)
-//	store failure     500, pack state unchanged (durable row AND local hook)
-//	rollback          restores prior enforcement; without an active pack 409
-//	no restart        activate via API ⇒ the SAME lifecycle enforces the new
-//	                  detectors on the next evaluation
-//	replica race      exactly one concurrent activate wins; the loser 409s
+// Use the production pack lifecycle and disk fixtures with an in-memory
+// compare-and-swap store.
 
 import (
 	"context"

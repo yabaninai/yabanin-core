@@ -1,8 +1,8 @@
 package trcli
 
-// Integration tests for the LiteLLM migration consumer surface
-// (N16-P02-T06). The T04 lifecycle tests in litellm_migrate_test.go cover
-// the command mechanics; these tests pin the packet's integration contract:
+// Integration tests for the LiteLLM migration consumer surface. The T04
+// lifecycle tests in litellm_migrate_test.go cover the command mechanics; these
+// tests pin the packet's integration contract:
 //
 //	I1  the operator sees the report and the write-free preview BEFORE any
 //	    apply executes — and a preview writes nothing anywhere in the

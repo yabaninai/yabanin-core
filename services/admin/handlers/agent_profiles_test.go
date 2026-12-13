@@ -12,8 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// --- Agent role profiles (ADL-06) ---
-
 // seedOrgServers registers the named MCP servers for an org (the grant ceiling).
 func seedOrgServers(db *mcpTestStore, orgID string, names ...string) {
 	for _, n := range names {
@@ -116,8 +114,6 @@ func TestDeleteAgentProfile(t *testing.T) {
 	_, ok := store.agentProfiles["profile-1"]
 	assert.False(t, ok, "profile must be removed")
 }
-
-// --- Key issuance inheritance (ADL-06) ---
 
 func TestCreateAgentKey_OnProfile_Inherits(t *testing.T) {
 	store := newMockStore()

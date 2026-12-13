@@ -314,7 +314,7 @@ func TestDeductor_ErrorsReturnedToCaller(t *testing.T) {
 	d := NewDeductor(credits.NewStore(nil, slog.Default()), slog.Default())
 	ctx := context.Background()
 
-	// AF-06: failures are returned for the settlement worker to classify —
+	// Failures are returned for the settlement worker to classify —
 	// they are never swallowed into a fake success.
 	assert.Error(t, d.ProcessDeduction(ctx, "org-12", "test-model", "req-no-propagate", money.MustFromCents(50), money.QuotePositive, 0, 0))
 }

@@ -1,6 +1,6 @@
 package circuit
 
-// N09-P01-T08 recovery corpus — the per-endpoint breaker (pkg/circuit).
+// Recovery corpus — the per-endpoint breaker (pkg/circuit).
 //
 // The lifecycle transitions and the probe-slot accounting are pinned by
 // breaker_test.go (TestHalfOpen_ProbeSlotsResetPerEpoch,

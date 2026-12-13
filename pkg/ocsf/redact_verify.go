@@ -7,7 +7,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// Export-boundary redaction verification (packet E07-P01, card W05-C01).
+// Export-boundary redaction verification (card W05-C01).
 //
 // The secevents pipeline already scrubs at its own durable boundaries
 // (pkg/redact doc); this file closes the EXPORT boundary of the

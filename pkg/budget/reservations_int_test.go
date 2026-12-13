@@ -1,6 +1,6 @@
 //go:build integration
 
-// NEXT-18a acceptance tests on a disposable live Postgres (ADR-0001 §10,
+// Acceptance tests on a disposable live Postgres (ADR-0001 §10,
 // heavy runs under the machine semaphore): grant/renew/settle/return/
 // reconcile primitives, the admission invariant reserved + Δ ≤ L, atomic
 // multi-scope refusal, late-settle-after-release, 100-goroutine grant
@@ -887,7 +887,7 @@ func TestN06P05Live_CloseAbandonedReplicaClosesOrphansSafely(t *testing.T) {
 	require.Zero(t, s.Closed)
 	require.Equal(t, int64(1), s.SkippedLive)
 	require.Equal(t, int64(550_000), walletState(t, pool, org))
-	// N06-P05-T04: the explicit short window is the deliberate override —
+	// The explicit short window is the deliberate override —
 	// but only under the fencing lease. Unfenced, any window shorter than
 	// the §14 default is floored back up (fail-closed: a stale or
 	// mis-configured caller can never release a renewing reserve), so 30m

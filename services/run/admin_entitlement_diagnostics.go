@@ -7,7 +7,7 @@ import (
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
 
-// E01-P05 W04-C02: admin entitlement diagnostics — the ONLY place the
+// Admin entitlement diagnostics — the ONLY place the
 // license Server meets the admin API. The admin plane sees the narrow
 // snapshot interface (license_boundary_test.go stays green: the handlers
 // package never imports pkg/license).

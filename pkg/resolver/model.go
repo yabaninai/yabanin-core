@@ -63,7 +63,7 @@ type Decrypter interface {
 // the answer arrived, or the row's encrypted upstream key is unusable under
 // the fail-closed key policy (W-PROV). It is deliberately distinct from a
 // genuine not-found — RT-06: an unavailable registry must never be treated
-// as "model missing" (RM-09), must never continue routing, and must never be
+// as "model missing", must never continue routing, and must never be
 // cached as either a success or a negative result.
 var ErrModelUnavailable = errors.New("model registry unavailable")
 
@@ -81,7 +81,7 @@ func allowKeyFallback() bool {
 	}
 }
 
-// Defaults for the AF-13 cache bounds and the shared loader. They can be
+// Defaults for the cache bounds and the shared loader. They can be
 // narrowed in tests by setting the unexported fields directly (the package
 // owns its tests); production wiring uses these defaults.
 const (
@@ -94,7 +94,7 @@ const (
 	// misses of well-known names, not to pin unknown names for the full TTL.
 	af13NegativeTTL = 30 * time.Second
 	// af13LoadTimeout bounds one shared miss load. The load runs detached
-	// from any single caller (AF-03: one cancelled request must not abort
+	// from any single caller (one cancelled request must not abort
 	// the load for everybody else), so an explicit timeout is what keeps a
 	// hung registry DB from holding the flight forever.
 	af13LoadTimeout = 30 * time.Second
@@ -119,7 +119,7 @@ type Resolver struct {
 	// gen increments on Invalidate/InvalidateAll. A loader publishes its
 	// result only when the generation it started under is still current, so
 	// an invalidation can never be overwritten by a load that began before
-	// it (AF-13: invalidate/TTL expiry must not publish stale results).
+	// it (invalidate/TTL expiry must not publish stale results).
 	gen      atomic.Uint64
 	dbPool   pgxpool
 	fallback string
@@ -291,7 +291,7 @@ func (r *Resolver) defaultCandidate(ctx context.Context) (ModelInfo, error) {
 // Waiting is context-aware: every caller waits for the shared load within
 // its own context, so one cancelled waiter gets its own context error while
 // the load (and every other waiter) continues. The load itself is detached
-// from the triggering request and bounded by loadTimeout — the AF-03
+// from the triggering request and bounded by loadTimeout — the
 // policy: a cancelled caller must not abort the shared load, and no caller
 // holds I/O or a lock while waiting.
 //
@@ -359,7 +359,7 @@ func (r *Resolver) waitFlight(ctx context.Context, modelName string, f *flight) 
 // load for the others, bounded by loadTimeout so a hung registry DB cannot
 // hold the flight forever, and settles the flight exactly once. A result is
 // published into the cache only when no invalidation happened mid-load and
-// only on success: a DB error is an outage, not a not-found (RT-06/AF-03),
+// only on success: a DB error is an outage, not a not-found,
 // and is never cached in either direction.
 func (r *Resolver) runFlight(trigger context.Context, modelName string, f *flight) {
 	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(trigger), r.loadTimeout)
@@ -387,7 +387,7 @@ func (r *Resolver) runFlight(trigger context.Context, modelName string, f *fligh
 // front. Negative entries (genuine not-found substitutions, Fallback=true)
 // expire at min(ttl, negativeTTL); positives at ttl. Insertion evicts
 // least-recently-used entries while the cache exceeds maxEntries, so
-// arbitrary unknown names cannot grow the map without bound (AF-13).
+// arbitrary unknown names cannot grow the map without bound.
 func (r *Resolver) setSlotLocked(modelName string, info ModelInfo) {
 	horizon := r.ttl
 	if info.Fallback && r.negativeTTL < horizon {
@@ -486,7 +486,7 @@ func (r *Resolver) lookupDBChecked(ctx context.Context, modelName string) (Model
 	switch {
 	case encryptedKey == "":
 		// No per-model key: the caller falls back to the documented global
-		// default key (RT-03).
+		// default key.
 	case r.enc == nil && !allowKeyFallback():
 		// Fail closed (W-PROV): the model owns an (encrypted) key we cannot
 		// decrypt. Silently routing the GLOBAL key to this model's
@@ -535,7 +535,7 @@ func (r *Resolver) lookupDBChecked(ctx context.Context, modelName string) (Model
 // fallbackCandidate substitutes the configured fallback model for a
 // genuinely missing/disabled requested model. The fallback name is itself
 // resolved through the registry so the substituted candidate keeps
-// provider/region/URL data for the policy gate (RT-06); when the fallback has
+// provider/region/URL data for the policy gate; when the fallback has
 // no registry row either, the legacy name-only shape is returned. A registry
 // failure while resolving the fallback propagates as unavailable — an outage
 // must not look like a successful fallback.

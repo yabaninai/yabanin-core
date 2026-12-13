@@ -1,6 +1,6 @@
 package circuit
 
-// N09-P01-T09 [compatibility] — old/new configuration walk for pkg/circuit.
+// old/new configuration walk for pkg/circuit.
 //
 // The walk proves by behaviour (never by reading struct defaults) that the
 // historical configuration shapes keep working through the real consumers:

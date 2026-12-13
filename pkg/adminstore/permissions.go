@@ -44,7 +44,7 @@ const (
 	PermLineageVerify         Permission = "lineage.verify"
 	PermAuditRead             Permission = "audit.read"
 	PermSecurityRead          Permission = "security.read"
-	// PermSecurityManage is the operator write on the E06-P01 security
+	// PermSecurityManage is the operator write on the security
 	// inbox (status transitions, assignment). Deliberately org_admin-only:
 	// the write surface is narrower than the read surface (security_auditor
 	// keeps read-only). W04-C02.

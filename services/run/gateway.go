@@ -29,7 +29,7 @@ import (
 // hard failure: callers handle it explicitly instead of treating it as fatal.
 var errNoDatabaseConfigured = errors.New("no pg_uri configured: gateway running in resolver-fallback-only mode")
 
-// policyWiringFromEnv resolves the OP-8 policy-pipeline knobs. The env is read
+// policyWiringFromEnv resolves the policy-pipeline knobs. The env is read
 // HERE (wiring), deliberately not in pkg/config: the kill-switch is a
 //
 //   - YABANIN_POLICY_MODE = off | shadow | enforce (default off — the pipeline
@@ -159,7 +159,7 @@ func isLoopbackHost(host string) bool {
 }
 
 const (
-	// envShutdownGrace bounds the whole gateway shutdown drain (N12-P03-T02):
+	// envShutdownGrace bounds the whole gateway shutdown drain:
 	// after the stop request, in-flight streams, jobs and the audit/event
 	// flush get exactly this window to finish before the process force-exits.
 	// The default covers the inner drain worst case (pkg/gateway: ~5s HTTP
@@ -241,7 +241,7 @@ func awaitShutdownExit(errCh <-chan error, quit <-chan os.Signal, grace time.Dur
 // delegate here, so their startup and shutdown behavior — and therefore their
 // logs — are identical by construction.
 //
-// The no-database sentinel (errNoDatabaseConfigured) and the NEXT-24
+// The no-database sentinel (errNoDatabaseConfigured) and the
 // zombie-guard (exit immediately when the server goroutine reports a startup
 // error instead of waiting for a signal) live only in this unified path;
 // per-binary mains must not re-implement them.
@@ -251,7 +251,7 @@ func Gateway(parentCtx context.Context) error {
 		return err
 	}
 
-	// N12-P03-T02: the bounded shutdown-drain window; resolved at the top so
+	// The bounded shutdown-drain window; resolved at the top so
 	// an invalid YABANIN_SHUTDOWN_GRACE fails startup before any I/O.
 	shutdownGrace, err := shutdownGraceFromEnv()
 	if err != nil {
@@ -297,7 +297,7 @@ func Gateway(parentCtx context.Context) error {
 	l := logging.New(cfg.Gateway.LogLevel, cfg.Gateway.LogFormat)
 	rdb := redisutil.NewClient(cfg.Gateway.RedisAddr)
 
-	// OP-8: the policy-pipeline kill-switch + callout allow-list (env knobs,
+	// The policy-pipeline kill-switch + callout allow-list (env knobs,
 	// resolved in this wiring file by policyWiringFromEnv).
 	// here by jwtWiringFromEnv). Zero wiring = JWT path off.
 	jwtWiring := jwtWiringFromEnv(l)
@@ -356,7 +356,7 @@ func Gateway(parentCtx context.Context) error {
 	l.Info("shutting down gateway...", "grace", shutdownGrace.String())
 	cancel()
 
-	// N12-P03-T02: bounded drain — wait for the server goroutine (streams,
+	// Bounded drain — wait for the server goroutine (streams,
 	// jobs, audit/event flush happen inside its shutdown) at most
 	// shutdownGrace; a second signal or the grace expiring force-exits
 	// instead of hanging forever on a stuck drain.

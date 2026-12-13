@@ -2,23 +2,8 @@
 
 package handlers
 
-// N01-P02 T07 — boundary corpus for the two-org isolation matrix, over the
-// REAL store (disposable, fully migrated Postgres): org-id edge cases, IDOR
-// guesses on every explorer surface, and ownership-transfer attempts. Each
-// case pins the OBSERVABLE error and the previous behavior; nothing here
-// leaks data or org existence (the packet's negative result: «угаданный ID
-// чужой org не раскрывает данные или existence»).
-//
-// Documented previous behavior (intentional, pinned — not defects):
-//   - a member probing an org id they hold no membership for gets exactly
-//     403, byte-shape equal for existing-foreign, malformed, numeric and
-//     case-variant ids — no org existence oracle;
-//   - a privileged root reaching the store with a NON-uuid org id gets a
-//     generic 500 (the invalid uuid hits the SQL cast; the response body is
-//     the generic "internal server error", the value is never echoed);
-//   - membership matching is text-exact: a case-variant of the org uuid is
-//     denied for members (PG uuid equality is case-insensitive, so root
-//     resolves it — both shapes are non-leaking).
+// Exercise malformed and cross-organization identifiers against the migrated
+// database.
 
 import (
 	"context"

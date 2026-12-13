@@ -190,17 +190,17 @@ func (c *StreamConsumer) toolFactInvocationSchemaTx(ctx context.Context, tx Inbo
 	return false, nil
 }
 
-// insertToolCalls persists one row per distinct tool name the model requested
-// in this response, plus one tool_call_invocations row per occurrence with
-// the reassembled arguments (0014). Runs inside the delivery transaction
-// (AF-04). An insert error is returned, not swallowed: PostgreSQL aborts
-// the whole transaction on the first failed statement (later statements
-// would only collect 25P02), so "fail-soft inside the tx" cannot exist —
-// the honest contract is a failed delivery (rollback, no ack, redelivery),
-// and convergence on replay is structural: post-0030 every entry carries
-// its own ON CONFLICT arbiter so a partially written prior attempt cannot
-// suppress missing names or occurrences, and pre-0030 the rollback left no
-// rows behind for the coarse probe to trip over.
+// insertToolCalls persists one row per distinct tool name the model requested in
+// this response, plus one tool_call_invocations row per occurrence with the
+// reassembled arguments (0014). Runs inside the delivery transaction. An insert
+// error is returned, not swallowed: PostgreSQL aborts the whole transaction on
+// the first failed statement (later statements would only collect 25P02), so
+// "fail-soft inside the tx" cannot exist — the honest contract is a failed
+// delivery (rollback, no ack, redelivery), and convergence on replay is
+// structural: post-0030 every entry carries its own ON CONFLICT arbiter so a
+// partially written prior attempt cannot suppress missing names or occurrences,
+// and pre-0030 the rollback left no rows behind for the coarse probe to trip
+// over.
 //
 // invocationValue is the delivery's own invocation identity (nil for legacy
 // events). When present and the schema carries the 0030 shape, both tables

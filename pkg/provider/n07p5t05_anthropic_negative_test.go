@@ -1,11 +1,11 @@
 package provider
 
-// N07-P05-T05: the anthropic adapter must fail closed on media-bearing
+// The anthropic adapter must fail closed on media-bearing
 // request shapes it cannot map. Unknown content-part types, nil/empty or
 // unmappable image URLs and non-base64 data URLs used to be silently
 // skipped in contentBlocks — a client that sent such a part received a
 // text-only answer pretending the part never existed (a false success on a
-// negative scenario). Like bedrock/vertex (N07-P05-T02), the adapter now
+// negative scenario). Like bedrock/vertex, the adapter now
 // raises the typed UnsupportedFeatureError before any byte leaves the
 // gateway; the gateway answers an explicit 400 unsupported_feature.
 

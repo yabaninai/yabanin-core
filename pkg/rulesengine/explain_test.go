@@ -2,7 +2,7 @@ package evaluator
 
 import "testing"
 
-// AUX-19: the rules-preview helpers share the parser and comparison semantics
+// The rules-preview helpers share the parser and comparison semantics
 // with the snapshot compiler — these tests pin the contract the admin console
 // relies on (parse validity is explicit; clause traces describe, never rule).
 

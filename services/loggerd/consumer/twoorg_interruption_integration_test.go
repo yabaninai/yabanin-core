@@ -2,28 +2,8 @@
 
 package consumer
 
-// N01-P02 T08 — interruption/retry/resume of the ONE two-org scenario on
-// real stands (disposable testdb Postgres + Redis, no mocks for the stores):
-// each org's completed event is driven through the real worker boundary and
-// the delivery is interrupted at the exact windows a killed loggerd process
-// produces, then resumed by a FRESH consumer instance (a restart).
-//
-//	Pinned exactly-once per org:
-//	  - committed-but-unACKed (Redis state lost): the durable event_inbox
-//	    claim is the only dedupe authority; the restart replay adds no
-//	    second request_logs / tool_calls / policy_decisions / settlement_jobs
-//	    row and never re-attributes an org;
-//	  - transient Postgres outage (first insert of each org fails): the
-//	    failure stays retry-budget work (never archived to the DLQ), the
-//	    replay persists exactly one row per org;
-//	  - poison retry budget resumes ACROSS a consumer restart: attempts
-//	    spent before the crash are not re-granted, the archive happens
-//	    exactly once, and a healthy org delivered by the restarted worker
-//	    is untouched by the poisoned org's loop.
-//
-// The interruption windows are modelled deterministically at the exact
-// boundary (same harness contract as inbox_live_test.go); every replay runs
-// through a fresh StreamConsumer, not a reused one.
+// Interrupt delivery after writing for both organizations. Recovery must
+// preserve the same isolation as the initial write.
 
 import (
 	"context"

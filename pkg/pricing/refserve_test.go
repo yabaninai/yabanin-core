@@ -38,7 +38,7 @@ func TestRefServeEmbedMatchesCommitted(t *testing.T) {
 		t.Fatalf("embedded reference pack drifted from %s", committedRefPackRel)
 	}
 	// The envelope chain pin: pack_sha256 is the self-referential envelope
-	// digest (REF-03), verified by the loader — assert the field explicitly
+	// digest, verified by the loader — assert the field explicitly
 	// so the pin documents both layers (file bytes above, envelope chain here).
 	pack, _, err := LoadRefPack(bundledRefPackBytes)
 	if err != nil {

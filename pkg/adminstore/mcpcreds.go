@@ -686,7 +686,7 @@ func (s *Store) SetMCPUserCredentialStatus(ctx context.Context, orgID, serverNam
 	return nil
 }
 
-// OrphanMCPUserCredentials is the grant-revocation hook (MC-3): every live
+// OrphanMCPUserCredentials is the grant-revocation hook: every live
 // credential of the (server, agent) pair becomes orphaned — runtime no
 // longer sees it, and the row is preserved for the restore path.
 func (s *Store) OrphanMCPUserCredentials(ctx context.Context, orgID, serverName, agentKeyID string) error {
@@ -696,7 +696,7 @@ func (s *Store) OrphanMCPUserCredentials(ctx context.Context, orgID, serverName,
 		MCPUserCredStatusOrphaned)
 }
 
-// RestoreMCPUserCredentials is the grant-return hook (MC-3): orphaned
+// RestoreMCPUserCredentials is the grant-return hook: orphaned
 // credentials of the (server, agent) pair reactivate. A headers credential
 // returns to active; an oauth credential returns to active only when token
 // material is present, otherwise back to pending (the flow never finished).

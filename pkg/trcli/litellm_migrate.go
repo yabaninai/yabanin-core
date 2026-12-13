@@ -1,6 +1,6 @@
 package trcli
 
-// The migrate-litellm command family (N16-P02-T04): reviewed dry-run,
+// The migrate-litellm command family: reviewed dry-run,
 // preview-gated apply and byte-identical rollback over a LiteLLM
 // proxy-config migration. The apply consumes only a reviewed dry-run
 // report — never raw LiteLLM configuration — and refuses before writing

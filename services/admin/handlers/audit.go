@@ -12,13 +12,13 @@ type contextKey string
 // AuditLogEntry is the persisted-entry type in adminstore, so the API, the in-memory legacy
 // buffer, and the DB read path share one representation.
 //
-// AUX-14b: Before/After carry JSON snapshots of the entity state around a
+// Before/After carry JSON snapshots of the entity state around a
 // mutating action and Reason carries the operator-supplied motive
 // (X-Audit-Reason header). Snapshots are sanitized at write time — secret-like
 // fields (key_hash, password_hash, tokens, …) never leave the handler
 // (audit_snapshot.go).
 //
-// AF-10: with a durable audit journal (AuditJournalStore) the full sanitized
+// With a durable audit journal (AuditJournalStore) the full sanitized
 // record — snapshots and reason included — is persisted synchronously into
 // the hash-chained admin_audit_logs table, and ListAuditLogs reads it back
 // from the DB. The per-process buffer remains only as the legacy path for

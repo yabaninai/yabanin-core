@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// AF-16: Stats must never issue the blocking KEYS command. The count comes
+// Stats must never issue the blocking KEYS command. The count comes
 // from an incremental bounded SCAN, ignores foreign namespaces, and reports
 // a partial (lower-bound) count with ErrStatsIncomplete when its budget is
 // exhausted.

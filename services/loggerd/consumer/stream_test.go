@@ -124,7 +124,7 @@ type mockDB struct {
 	// than the pool (e.g. schema probes under MaxConns=1).
 	BeginTxFn func(ctx context.Context) (InboxTx, error)
 
-	// Transactional event_inbox model (AF-04): claims are visible inside
+	// Transactional event_inbox model: claims are visible inside
 	// their own transaction, become globally visible on Commit and are
 	// discarded on Rollback — the exactly-once contract the real unique
 	// constraint provides. Like a real unique index, only one transaction

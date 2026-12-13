@@ -33,8 +33,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
 
-// --- fault injection ---------------------------------------------------------
-
 // errRow is a pgx.Row whose Scan always fails.
 type errRow struct{ err error }
 
@@ -312,8 +310,6 @@ func TestR040_ReconcileDBError_NoReleaseAndRecovery(t *testing.T) {
 	assert.EqualValues(t, 0, walletState(t, pool, org))
 }
 
-// --- D2 decrease edges -------------------------------------------------------
-
 // TestR040_DecreaseExactlyAtSpendPlusReserved: the exactly-at boundary of
 // D2. A limit decreased to EXACTLY spend+reserved (free = 0) denies every
 // positive bound but still admits costless (zero-bound) work with a zero
@@ -469,8 +465,6 @@ func TestR040_ConcurrentLimitDecrease_CapacityPredicateDefends(t *testing.T) {
 	require.NoError(t, tx.Rollback(ctx))
 	assert.EqualValues(t, 0, scopeReserve(t, pool, ScopeTeamMonth, team, period), "nothing reserved past the new limit")
 }
-
-// --- escrow-expiry boundaries -------------------------------------------------
 
 // TestR040_EscrowExpirySafetyWindowBoundary: the reconcile release edge is
 // strict — a lease lapsed but still INSIDE the safety window keeps the money

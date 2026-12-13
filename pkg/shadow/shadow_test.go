@@ -37,8 +37,6 @@ func mustValidate(t *testing.T, c Config) Config {
 	return vc
 }
 
-// --- Config -------------------------------------------------------------------
-
 func TestConfigValidate_HardErrorEnabledWithoutModel(t *testing.T) {
 	c := DefaultConfig()
 	c.Enabled = true
@@ -81,8 +79,6 @@ func TestConfigValidate_NaN(t *testing.T) {
 	}
 }
 
-// --- NewDispatcher validation ---------------------------------------------------
-
 // TestNewDispatcher_ClampsInvalidConfig pins the W-SHADOW fix: a raw, never
 // validated Config used to build a zero-capacity semaphore (MaxConcurrent=0 =
 // unbuffered channel), so every Run blocked past the 250ms grace window,
@@ -121,8 +117,6 @@ func TestNewDispatcher_ClampsInvalidConfig(t *testing.T) {
 		t.Error("Call skipped on a clamped dispatcher — semaphore never usable")
 	}
 }
-
-// --- ShouldMirror gates ---------------------------------------------------------
 
 func TestShouldMirror_AllGates(t *testing.T) {
 	// Note: there is no "streaming" gate. The primary's transport is not part
@@ -174,8 +168,6 @@ func TestShouldMirror_AllGates(t *testing.T) {
 		})
 	}
 }
-
-// --- Run: outcomes ---------------------------------------------------------------
 
 func okJob(d *Dispatcher) Job {
 	return Job{
@@ -271,8 +263,6 @@ func TestRun_DisabledIsNoop(t *testing.T) {
 		t.Error("Call executed while disabled")
 	}
 }
-
-// --- Concurrency cap ---------------------------------------------------------------
 
 func TestRun_SemaphoreBoundsInFlight(t *testing.T) {
 	c := baseConfig()
@@ -374,8 +364,6 @@ func TestRun_SemaphoreCapacitySurvivesGraceTimeouts(t *testing.T) {
 	}
 }
 
-// --- Event status code -----------------------------------------------------------
-
 // TestRun_EventStatusCodeReportsOutcome pins the W-SHADOW status fix: the
 // shadow event carries the upstream status the job actually reported; only a
 // job without a reported status falls back to the completed-call 200.
@@ -402,8 +390,6 @@ func TestRun_EventStatusCodeReportsOutcome(t *testing.T) {
 		})
 	}
 }
-
-// --- Budget --------------------------------------------------------------------------
 
 func TestRun_BudgetExhaustionSkips(t *testing.T) {
 	c := baseConfig()
@@ -587,8 +573,6 @@ func TestStatus_NoAPIKey(t *testing.T) {
 		t.Errorf("status JSON leaked the API key: %s", b)
 	}
 }
-
-// --- Runtime toggle ---------------------------------------------------------------------
 
 func TestSetEnabled_TogglesState(t *testing.T) {
 	d := NewDispatcher(mustValidate(t, baseConfig()), testLogger())

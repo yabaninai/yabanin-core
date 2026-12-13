@@ -120,7 +120,6 @@ func TestChaosLive_DBOutageDeliversEverythingWithoutDLQ(t *testing.T) {
 		return chaosCount(t, ctx, pool, `SELECT count(*) FROM request_logs WHERE request_id='req-chaos-200-0'`) == 1
 	}, 10*time.Second, 50*time.Millisecond, "event A must log on the healthy path")
 
-	// --- full DB outage ---
 	outage.Store(true)
 	chaosEvent(t, rdb, stream, "200-1", 0)
 	chaosEvent(t, rdb, stream, "200-2", 0)
@@ -154,7 +153,6 @@ func TestChaosLive_DBOutageDeliversEverythingWithoutDLQ(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, dlqLen, "reclaimed outage failures must not dead-letter either")
 
-	// --- recovery ---
 	outage.Store(false)
 
 	require.Eventually(t, func() bool {

@@ -12,7 +12,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/pipeline/streaming"
 )
 
-// The response-mutator seam (N03-P03-T03): a mutator installed via
+// The response-mutator seam: a mutator installed via
 // SetResponseMutator rewrites the response document before it is sealed and
 // persisted, so the stored bytes are exactly what the writer vouches the
 // client received. These tests exercise the full write path — mutator, seal,
@@ -170,7 +170,7 @@ func TestWriter_ResponseMutator_MutatesBeforeSealing(t *testing.T) {
 }
 
 // TestWriter_ResponseMutator_RefusalSkipsWrite: a mutator that refuses the
-// payload (error) must leave nothing behind — the RT-05 fail-closed shape:
+// payload (error) must leave nothing behind — the fail-closed shape:
 // the job resolves to the skipped outcome, never to written or failed.
 func TestWriter_ResponseMutator_RefusalSkipsWrite(t *testing.T) {
 	cs := &captureStore{}

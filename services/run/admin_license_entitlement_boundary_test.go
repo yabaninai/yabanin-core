@@ -1,6 +1,6 @@
 package run
 
-// N11-P05-T07 boundary corpus, wiring layer: the file-envelope boundary at
+// Boundary corpus, wiring layer: the file-envelope boundary at
 // the admin entry point. The corpus CONFIRMS the previously supported
 // contract (shipped N11-P05-T03..T06 behavior) — every row documents
 // behavior that already holds; zero production changes.

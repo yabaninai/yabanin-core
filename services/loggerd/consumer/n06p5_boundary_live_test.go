@@ -1,6 +1,6 @@
 //go:build integration
 
-// N06-P05-T07 boundary corpus at the consumer boundary (disposable PG+Redis,
+// Boundary corpus at the consumer boundary (disposable PG+Redis,
 // contract artifacts/internal-delivery-program/N06-P05/contract.md). The T05 consumer
 // file covered recovery-vs-settle as adversarial races; this file freezes
 // the SETTLEMENT-EDGE boundaries of the same §7.1 remainder formula without

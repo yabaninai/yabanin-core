@@ -28,7 +28,7 @@ package handlers
 //	                                semantics — findings only, no action,
 //	                                no state change).
 //
-// Honesty contract (N02-P08-T06): this surface never fabricates runtime
+// Honesty contract: this surface never fabricates runtime
 // telemetry. The durable row is the REQUESTED version; the per-replica
 // APPLIED version and the watch-failure counter live in the gateway process
 // (its /metrics and adoption logs) and are not restated here — the status

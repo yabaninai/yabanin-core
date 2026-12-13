@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/lineage"
 )
 
-// RM-42: each moved route is allowed for a member who holds the permission,
+// Each moved route is allowed for a member who holds the permission,
 // hidden from the same user on another org, forbidden without the permission,
 // and still allowed for root.
 

@@ -60,7 +60,7 @@ func affinityMapKey(orgID, sessionID string) string {
 // of cached input. cacheReadTokens >= minTokens sets/refreshes the model;
 // a lower value still refreshes lastSeen (session alive, model remembered).
 // The context is accepted for the shared AffinityStore surface; the in-memory
-// store performs no I/O, so there is nothing to cancel (RT-06).
+// store performs no I/O, so there is nothing to cancel.
 func (a *SessionAffinity) Record(_ context.Context, orgID, sessionID, model string, cacheReadTokens int64) {
 	if orgID == "" || sessionID == "" || model == "" {
 		return
@@ -85,7 +85,7 @@ func (a *SessionAffinity) Record(_ context.Context, orgID, sessionID, model stri
 // Preferred returns orgID's sticky model for the session, or "" when absent,
 // expired (lazy delete on read) — or when the org/session is empty: an empty
 // org must never read another org's entry. The context is accepted for the
-// shared AffinityStore surface; the in-memory store performs no I/O (RT-06).
+// shared AffinityStore surface; the in-memory store performs no I/O.
 func (a *SessionAffinity) Preferred(_ context.Context, orgID, sessionID string) string {
 	if orgID == "" || sessionID == "" {
 		return ""

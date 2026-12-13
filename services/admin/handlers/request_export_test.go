@@ -324,7 +324,7 @@ func grantAlive(store *mockStore, token string) bool {
 }
 
 // NEGATIVE: an agent/CI subject can never export, and a denied redemption must
-// not burn the root's one-time token (N04-P05: history is closed to agents/CI
+// not burn the root's one-time token (history is closed to agents/CI
 // by default; a bearer grant is a root self-grant, never a delegation).
 func TestRequestExportDeniedForAgentSubjectAndGrantNotConsumed(t *testing.T) {
 	store := newMockStore()

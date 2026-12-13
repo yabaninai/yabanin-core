@@ -7,7 +7,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/historyarchive"
 )
 
-// N10-P02-T02: the per-org history-archive tier read model. It resolves the
+// The per-org history-archive tier read model. It resolves the
 // one org-dependent input of the archive contract (the original-text opt-in,
 // I63) and joins it with the pinned package-level constants (90-day hot
 // threshold, metadata-only media policy) into the single struct the transfer

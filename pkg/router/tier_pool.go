@@ -61,7 +61,7 @@ type TierRouter struct {
 	// feature is unwired and SelectModelForSession is exactly
 	// SelectModelWithAffinity (zero-overhead path).
 	canaries *CanaryRolloutCache
-	// pins is the session→rollout-version stickiness bound (N09-P04-T03);
+	// pins is the session→rollout-version stickiness bound;
 	// nil = layer off, resolution is the plain D2 hash (see
 	// WithCanaryVersionPins).
 	pins *CanaryVersionPins

@@ -1,4 +1,4 @@
-// Package dataclass — the offline builtin classifier (E04-P01-W03-C02).
+// Package dataclass — the offline builtin classifier.
 //
 // BuiltinClassifier is the local, zero-transport implementation of the
 // SPI: guardhooks detectors are the evidence source, the org taxonomy

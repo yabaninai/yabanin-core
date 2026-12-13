@@ -1,20 +1,7 @@
 package handlers
 
-// AF-09 (audit F07): a stale rollback must never overwrite a newer state.
-// The audit page replays the recorded reverse call on the existing mutation
-// route; without a server-side atomic precondition that replay blindly
-// restores the recorded before value and cancels every later decision
-// (10→20→100, rollback of the first → 10 wins, 100 is lost).
-//
-// The rollback request therefore carries the entry's recorded AFTER state as
-// an expectation; the store compares it in the same atomic statement and the
-// handler answers 409 {"error":"conflict","current":{…}} on divergence.
-//
-// The first two tests are the red reproduction: they are written against the
-// pre-fix behavior and fail (200 + overwritten state) until the CAS
-// precondition exists. Unknown JSON fields are currently ignored, so the
-// expectation below is silently dropped by the old handler — the rollback
-// succeeds where it must conflict.
+// Exercise rollback through the original mutation route so the recorded
+// precondition is checked again.
 
 import (
 	"context"

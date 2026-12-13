@@ -1,6 +1,6 @@
 package clientconfig
 
-// Reviewed apply tests (N16-P02-T04): gate refusals, insert/update
+// Reviewed apply tests: gate refusals, insert/update
 // idempotency, vendor-field preservation, byte-identical rollback, IO
 // failure recovery through the rename seam, and the secret-never-leak
 // guarantee across every rendered surface. Determinism is asserted by

@@ -19,13 +19,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Identity is the verified agent principal the proxy forwards upstream
-// (MCP-04). It comes from the gateway auth middleware (X-Agent-Id et al.,
-// set from the resolved yag_ principal) — never from client-supplied values
-// (those headers are stripped on ingress, docs/mcp-gateway.md §6 R6).
+// Identity is the verified agent principal the proxy forwards upstream. It comes
+// from the gateway auth middleware (X-Agent-Id et al., set from the resolved
+// yag_ principal) — never from client-supplied values (those headers are
+// stripped on ingress, docs/mcp-gateway.md §6 R6).
 //
 // RequestID/TaskID carry the per-request observability context so the audit
-// trail (MCP-03) can join a tool call to its request_logs row and tag spend
+// trail can join a tool call to its request_logs row and tag spend
 // by task. They are set by the gateway handler, not the client.
 type Identity struct {
 	AgentID   string
@@ -35,7 +35,7 @@ type Identity struct {
 	TaskID    string
 }
 
-// Hook is the pre-egress parameter guard (MCP-06). Scan receives the raw
+// Hook is the pre-egress parameter guard. Scan receives the raw
 // tool params and returns the (possibly redacted) params to send, a deny
 // reason (non-empty = drop the call), and the mode that applied. When nil
 // the proxy sends params untouched (mode "off").
@@ -43,7 +43,7 @@ type Hook interface {
 	Scan(ctx context.Context, params []byte) (out []byte, denyReason string, mode string)
 }
 
-// ToolGuard is the OP-6 tool-call guardrail surface: pre-egress args
+// ToolGuard is the tool-call guardrail surface: pre-egress args
 // guards (deny decision + schema / max-size / deny_regex) and post-egress
 // result checks (secrets / regex, flag|mask|deny). Satisfied by the shared
 // *toolpolicy.Engine the gateway builds once over the real policy store
@@ -59,7 +59,7 @@ type ToolGuard interface {
 	GuardResult(ctx context.Context, orgID, subject, server, tool string, result json.RawMessage) toolpolicy.ResultReport
 }
 
-// AuditLogger records one tool invocation (MCP-03). Called after the
+// AuditLogger records one tool invocation. Called after the
 // upstream response is complete (or the call was dropped pre-egress), with
 // the redacted params. Implementations must not block the response path for
 // long; the proxy treats a returning error as "audit dropped" and counts it.
@@ -80,7 +80,7 @@ type AuditEvent struct {
 	LatencyMS      int64
 	Outcome        string
 	UpstreamStatus int
-	// MCP-03: per-request context for the audit trail (request_logs join +
+	// per-request context for the audit trail (request_logs join +
 	// task tagging) and the upstream target (logged, not the params).
 	RequestID    string
 	TaskID       string
@@ -98,10 +98,10 @@ const (
 	OutcomeSSRFBlocked   = "ssrf_blocked"
 	OutcomeNotFound      = "not_found"
 	OutcomeDisabled      = "disabled"
-	// MC-2: the call ended in the lazy-authorization error (no usable
+	// The call ended in the lazy-authorization error (no usable
 	// credential, or the stored one was terminally rejected).
 	OutcomeAuthRequired = "auth_required"
-	// OP-6: the call (or its result) was blocked by the toolpolicy
+	// The call (or its result) was blocked by the toolpolicy
 	// guardrails (deny policy, args rules or a result post-check).
 	OutcomeToolBlocked = "tool_blocked"
 	// N05-P02-T04: the call was refused by the credential-mode policy —
@@ -131,20 +131,20 @@ type Proxy struct {
 	nowFn      func() time.Time
 	// testAllowHTTP is a unit-test seam (Config.testAllowHTTP), copied at build
 	testAllowHTTP bool // unit-test seam (Config.testAllowHTTP), copied at build
-	// MCP-05: OTel tracer for per-tool-call spans. Sourced from the global
+	// OTel tracer for per-tool-call spans. Sourced from the global
 	// tracer provider (tracing.Tracer) so it is a no-op when tracing is not
 	// initialized; overridable in tests via testTracer.
 	tracer trace.Tracer
 }
 
-// WithCredsSource attaches the credential resolver (MC-2). Nil (default)
+// WithCredsSource attaches the credential resolver. Nil (default)
 // keeps the pre-credential behavior: calls go out unauthenticated.
 func (p *Proxy) WithCredsSource(cs CredSource) *Proxy {
 	p.creds = cs
 	return p
 }
 
-// WithToolGuard attaches the OP-6 guardrails (toolpolicy engine). Nil
+// WithToolGuard attaches the guardrails (toolpolicy engine). Nil
 // (default) keeps the pre-guardrail behavior: no deny decisions, no args
 // guards, no result post-checks.
 func (p *Proxy) WithToolGuard(g ToolGuard) *Proxy {
@@ -152,7 +152,7 @@ func (p *Proxy) WithToolGuard(g ToolGuard) *Proxy {
 	return p
 }
 
-// WithCredModePolicy attaches the N05-P02-T04 credential-mode selector
+// WithCredModePolicy attaches the credential-mode selector
 // (the toolpolicy engine via NewToolpolicyCredModes). Nil (default) keeps
 // the connection-config credential mode bit-for-bit. With a selector wired,
 // every constrained call also requires a LevelAwareCredSource — a source
@@ -231,7 +231,7 @@ const (
 func (p *Proxy) Invoke(ctx context.Context, orgID string, id Identity, req InvokeRequest) (json.RawMessage, error) {
 	start := p.nowFn()
 
-	// MCP-05: one span per tool call. The outcome attribute is set on the
+	// One span per tool call. The outcome attribute is set on the
 	// way out (each stage returns its outcome label); the span ends when
 	// Invoke returns (defer), so every path — including pre-egress denials —
 	// is traced. When tracing is not initialized the tracer is a no-op
@@ -339,7 +339,7 @@ func (p *Proxy) invokeAuthorize(ctx context.Context, c *invokeCall) (string, err
 	return "", nil
 }
 
-// invokeChainCheck enforces the AUTH-02 chain-wide tool ceiling: the agent
+// invokeChainCheck enforces the chain-wide tool ceiling: the agent
 // AND every ancestor in its delegation chain must hold an enabled grant on
 // this server, and the requested tool must pass the chain-wide allowance —
 // the parent's scope applies at invoke time even if the child's stored
@@ -367,7 +367,7 @@ func (p *Proxy) invokeChainCheck(ctx context.Context, c *invokeCall) (string, er
 	return "", nil
 }
 
-// invokeGuardArgs runs the OP-6 toolpolicy guardrails, pre-egress: the
+// invokeGuardArgs runs the toolpolicy guardrails, pre-egress: the
 // server-aware deny decision plus the org's args rules (JSON-schema /
 // max-size / deny_regex) over the params (defaulted to {} first). It runs
 // BEFORE any network work — the SSRF re-check then saves its DNS work when
@@ -417,7 +417,7 @@ func (p *Proxy) invokeSSRFCheck(ctx context.Context, c *invokeCall) (string, err
 	return "", nil
 }
 
-// invokeHookScan runs the pre-egress param guard (MCP-06). The guard may
+// invokeHookScan runs the pre-egress param guard. The guard may
 // redact params (they are then what egress AND what the audit records) or
 // deny the call with a reason.
 func (p *Proxy) invokeHookScan(ctx context.Context, c *invokeCall) (string, error) {
@@ -433,8 +433,8 @@ func (p *Proxy) invokeHookScan(ctx context.Context, c *invokeCall) (string, erro
 	return "", nil
 }
 
-// invokePrepareCredential selects the policy credential mode (N05-P02-T04)
-// and resolves the outbound credential (MC-2). Under a constrained mode the
+// invokePrepareCredential selects the policy credential mode
+// and resolves the outbound credential. Under a constrained mode the
 // source must be level-aware and the resolved layer must match the pin — a
 // mismatch refuses BEFORE egress: a delegated pin never silently runs on
 // the org's (stronger) service credential and a service pin never leaks
@@ -557,7 +557,7 @@ func (p *Proxy) invokeUpstream(ctx context.Context, c *invokeCall) (json.RawMess
 }
 
 // invokeCallFailure translates an upstream/refresh failure into the caller
-// error and its audit/span outcome. The lazy-authorization error (MC-2)
+// error and its audit/span outcome. The lazy-authorization error
 // rides its own outcome — it is not a generic upstream failure (the
 // handler renders mcp_auth_required with kind + url from it); a
 // credential-mode refusal from the retry round gets the same loud
@@ -592,7 +592,7 @@ func (p *Proxy) invokeCallFailure(ctx context.Context, c *invokeCall, callErr er
 	return outcome, &InvokeError{Code: ErrCodeUpstream, Message: callErr.Error()}
 }
 
-// invokeGuardResult runs the OP-6 result post-check: the org's result
+// invokeGuardResult runs the result post-check: the org's result
 // rules (secrets / deny_regex via pkg/guardhooks detectors) over the
 // SERIALIZED upstream result. deny drops the result (the call already ran
 // — the agent never sees it); mask returns the redacted result; flag
@@ -745,7 +745,7 @@ func (p *Proxy) metricCredMode(serverName, mode, outcome string) {
 // callUpstream posts a JSON-RPC tools/call to the MCP server and returns the
 // result content. MCP streamable HTTP: POST JSON-RPC; the response is either
 // application/json (single result) or text/event-stream (the result as the
-// last data frame). Both are handled. credHeaders (MC-2) carries the
+// last data frame). Both are handled. credHeaders carries the
 // resolved credential headers — nil sends the legacy identity-only request.
 func (p *Proxy) callUpstream(ctx context.Context, srv *Server, tool string, params json.RawMessage, id Identity, credHeaders map[string][]string) (json.RawMessage, int, error) {
 	rpcParams := map[string]any{
@@ -759,7 +759,7 @@ func (p *Proxy) callUpstream(ctx context.Context, srv *Server, tool string, para
 // upstream MCP server and returns the decoded "result" member plus the HTTP
 // status. MCP streamable HTTP: the response is either application/json
 // (single result) or text/event-stream (the result as the last data frame);
-// both are handled. credHeaders (MC-2) carries the resolved credential
+// both are handled. credHeaders carries the resolved credential
 // headers — nil sends the legacy identity-only request.
 func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcParams any, id Identity, credHeaders map[string][]string) (json.RawMessage, int, error) {
 	body, err := json.Marshal(map[string]any{
@@ -778,13 +778,13 @@ func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcP
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
-	// MC-2: the resolved credential headers. The payload is store-validated
+	// The resolved credential headers. The payload is store-validated
 	// at write time; the copy is fail-closed on malformed input and never
 	// logged.
 	if err := applyCredHeaders(httpReq, credHeaders); err != nil {
 		return nil, 0, err
 	}
-	// MCP-04: identity headers from the verified principal (never from the
+	// Identity headers from the verified principal (never from the
 	// client — the gateway strips inbound copies).
 	if id.AgentID != "" {
 		httpReq.Header.Set("X-Yabanin-Agent-Id", id.AgentID)
@@ -921,7 +921,7 @@ func isTimeout(err error) bool {
 // (redacted when the hook redacted) — the original client params never reach
 // the audit trail.
 func (p *Proxy) auditDone(ctx context.Context, orgID string, id Identity, serverName, tool string, params json.RawMessage, outcome string, status int, latencyMS int64, start time.Time, upstreamURL string) {
-	// MCP-05: count every tool call by server/tool/outcome — this is
+	// Count every tool call by server/tool/outcome — this is
 	// observability and must be recorded even when no audit logger is wired
 	// (p.audit == nil), so it runs BEFORE the nil-audit early return.
 	// serverName is empty on the pre-lookup denials (agent_only); label it "-"

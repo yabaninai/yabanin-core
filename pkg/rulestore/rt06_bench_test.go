@@ -18,7 +18,7 @@ import (
 // RT-06 benchmarks: rulestore DB call counts on warm and empty rule sets.
 // dbq/op reports DB queries per GetByOrg call over the whole benchmark run —
 // identical fixtures for baseline and post-change runs. The empty-rules set is
-// the RT-06 optimization target (cached "[]" with TTL instead of a DB query
+// the optimization target (cached "[]" with TTL instead of a DB query
 // per request).
 
 // rt06BenchCache is a minimal in-memory cacheOps double with TTL semantics.

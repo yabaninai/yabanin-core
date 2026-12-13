@@ -1,20 +1,7 @@
 package consumer
 
-// N06-P06-T04 — the reporting dimension of unresolved and estimated usage:
-// UNRESOLVED usage (late / unknown-priced events: settlement_jobs
-// pending_price/unknown visibility rows plus the request_logs unpriced
-// class already reported) and ESTIMATED usage (in-flight charge intents
-// not yet settled, and the point-in-time reservation holds) appear as
-// separate, clearly labelled columns/lines — never folded into settled
-// totals, never hidden — under the T03 detail/total discipline:
-//
-//   - detail rows sum EXACTLY to totals per column, including the new
-//     columns (the T03 TOTAL pin, extended);
-//   - rounding stays once per row (the new columns are exact passthrough
-//     and introduce no new rounding surface);
-//   - negative: a late event appends without rewriting history, and a
-//     price change never rewrites already-reported rows (byte stability;
-//     new rows reflect the price at event time, refundless semantics).
+// Unknown prices remain pending. They must not be folded into estimated spend as
+// zero.
 
 import (
 	"bytes"

@@ -178,7 +178,7 @@ func TestR041Failure_ExpiryRaceWithLatePricedPromotion(t *testing.T) {
 	var totalRows, totalMicro int64
 	for i := 0; i < iterations; i++ {
 		// Fresh reservation world per request: each request owns its full
-		// bound in every scope (the shared-fixture shape the NEXT-18d
+		// bound in every scope (the shared-fixture shape the
 		// harness defines — one in-flight request per seeded bound).
 		fx := seedNext18dWorld(ctx, t, pool, n18dOrg, 1000)
 		req := fmt.Sprintf("req-r041-race-%d", i)

@@ -1,32 +1,7 @@
 package mcpserver
 
-// AUDIT-P2-09 regression probes (2026-11-04, Codex independent audit of
-// ba80021b, confirmed probe: deterministic exit 1 under -race -shuffle).
-//
-// The audited defect: validate() decided freshness OUTSIDE the registry
-// lock (via verify) and consulted the revocation set in a SECOND, separate
-// locked step. With the registry at capacity, a pressure-pruner could run
-// in the gap: verify read the clock at exactly the expiry second (still
-// fresh under the now > expiry predicate), the pruner saw expiry+1 and
-// DELETED the cancelled id's record, and the subsequent lookup had nothing
-// left to reject — a cancelled AND strictly expired id validated. A
-// logical TOCTOU between two individually mutex-consistent steps, not a
-// data race.
-//
-// The fix pinned here: ONE coherent checkpoint — validate re-checks
-// freshness and looks up the record inside a single s.mu.RLock critical
-// section, the same mutex pruneLocked takes for writing, so a read section
-// never overlaps the pruner's write section and the two decisions cannot
-// interleave with a delete.
-//
-// The deterministic probe reproduces the audited interleave single-goroutine
-// (no sleeps, no scheduling luck) by letting the injected clock play the
-// "other goroutine": the instant validate's fast path captures its time
-// reading, the world advances past expiry and the REAL pressure path
-// (maybePrune → pruneLocked at capacity) deletes the record. On the
-// pre-fix layout this script ends with validate ACCEPTING the cancelled id
-// (the locked lookup misses); the repaired in-lock freshness re-check
-// rejects it — that is the discriminating assertion.
+// Session freshness and revocation must be observed together. Pruning between
+// the checks can make a revoked session appear valid.
 
 import (
 	"sync"

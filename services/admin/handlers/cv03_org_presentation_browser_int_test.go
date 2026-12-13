@@ -2,75 +2,8 @@
 
 package handlers
 
-// CV-03 org-presentation browser acceptance stand (MANDATORY quality command).
-//
-// Boots the REAL admin router (dbRBACRouter wiring) over the REAL disposable
-// migrated Postgres (testdb.Postgres), seeds the presentation corpus — one
-// CHF/Europe-Zurich org deliberately created FIRST so the created_at DESC
-// directory listing pushes it beyond page 1 (54 fillers occupy page 1), one
-// JPY/Asia-Tokyo org owned by an ordinary operator member (the least
-// privileged standard role the W-CRED wallet read allows), one
-// EUR/Europe-Berlin org owned by a READER (analytics explorer is that
-// role's presentation-bearing surface; its wallet read stays denied), a
-// root operator, and wallet rows whose updated_at instants are fixed AND
-// DISTINCT PER OR so a wrong-row read cannot pass a different formatter —
-// serves the REAL built dashboard artifact (web/dashboard/dist) at the SAME
-// origin as the API, writes a fixture whose expected values are raw SQL
-// read-backs plus API probes (the independent store oracle for the browser
-// suite), and runs the REGISTERED npm command (test:orgpresentation) as a
-// subprocess, enforcing its results.
-//
-// This stand deliberately EXTENDS the CV-02 stand family instead of
-// duplicating it: it reuses the same artifact/fingerprint, static-site,
-// Playwright-report parsing and git-state helpers, and adds its own barrier
-// (parks exactly the root-only single-org GET /api/organizations/{id} — the
-// directory listing, wallet reads and analytics queries pass through), its
-// own fixture shape and its own FROZEN case registry. The eleven CV-02
-// journey cases and their checks are untouched.
-//
-// MANDATORY semantics (same contract as CV-02): this command NEVER skips; a
-// missing built dashboard fails immediately and a stale one fails the
-// browser-build.sh verifier; the registered preflight is
-// `make _quality-orgpresentation`. The run enforces the FROZEN registry
-// below (every required case exactly once and passed; missing, skipped,
-// duplicate or unknown IDs FAIL acceptance). The receipt
-// (stand-summary.json) binds the verdict to the dist fingerprint + content
-// hash, the barrier evidence and the repo state.
-//
-// Artifact freshness is verified on EVERY path, including overrides: an
-// isolated negative control sets CV03_DIST_DIR to a build of the pre-fix
-// source AND CV03_CONTROL_REPO to that source tree — the stand then runs
-// the SAME browser-build.sh verifier from the control tree, so the served
-// artifact is provably current for the source it claims (a stale override
-// fails exactly like a stale default). The control run records
-// mode=control plus the control repo/note in the receipt; the pre-fix
-// build must FAIL AC-OP-SHARE (the remounted view receives a resolved null
-// from the dead mount's marker and stays on USD/UTC defaults) while the
-// member and reader cases still pass.
-//
-// The AC-OP-SHARE case uses the stand barrier: while armed, the single-org
-// GET for the page-2 target org is parked mid-flight and forwarded only on
-// release, so the dashboard route can be unmounted and remounted while the
-// lookup is genuinely outstanding — the remounted view must share that one
-// in-flight request (exactly one GET) and, once released, render the
-// authoritative CHF/Europe-Zurich presentation instead of USD/UTC defaults.
-// The barrier counts honest per-request outcomes (parked/flushed/cancelled/
-// timed_out): a parked request that dies with its context or times out is
-// NEVER counted as released, so the stand's post-run assertion — exactly
-// one parked, flushed via release, zero cancelled, zero timed out — proves
-// the single GET genuinely stayed outstanding until release and was served
-// through it; the spec's post-release render assertion proves the
-// remounted view awaited exactly that response. The /_cv03/barrier*
-// control endpoints are stand test surface, not product API.
-//
-// MANDATORY command (repo root):
-//
-//	go test -tags integration -run TestCV03OrgPresentationBrowserAcceptance \
-//	  ./services/admin/handlers/ -count=1 -timeout 15m
-//
-// Artifacts land in <repo>/artifacts/cv03-org-presentation/<run/>
-// (CV03_ORG_PRESENTATION_OUT overrides the artifacts root). Docker must be
-// reachable for testdb.Postgres.
+// Create the Swiss organization first so newest-first pagination puts it beyond
+// page one.
 
 import (
 	"context"

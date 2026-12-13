@@ -1,13 +1,7 @@
 package retry
 
-// N09-P01-T10 [risk] — internal probes for the Retry-After bound. Test-only
-// card: zero production changes. delayFor is unexported, so the Do-level
-// corpus (package retry_test) pins the wall clock; these probes pin the
-// computed durations exactly, including one documented observation the
-// Do-level test cannot observe: a MaxDelay of zero disables the clamp, so a
-// server-controlled far-future HTTP-date is trusted as-is. Flagged in the
-// card record for a policy-owner decision (recommended: clamp to the
-// package default even when the policy leaves MaxDelay unset).
+// The public retry loop cannot expose the exact delay selected by the unexported
+// delayFor helper.
 
 import (
 	"net/http"

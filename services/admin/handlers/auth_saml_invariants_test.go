@@ -1,6 +1,6 @@
 package handlers
 
-// N04-P02-T10 independent verification corpus (test-only): SAML rights,
+// Independent verification corpus (test-only): SAML rights,
 // data protection and resource bounds at the HTTP boundary.
 //
 // RIGHTS — the pre-auth SAML surface is exactly the five read-only /
@@ -34,8 +34,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminauth"
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
-
-// ---- rights -------------------------------------------------------------------
 
 // samlInvariantsRouter wires the full production router (mock store) so the
 // probes below exercise chi routing, middleware and mounting, not handlers
@@ -165,8 +163,6 @@ func TestSAMLRights_SSOStartBudgetEnforcedThroughRouter(t *testing.T) {
 	router.ServeHTTP(recOther, other)
 	require.Equal(t, http.StatusFound, recOther.Code, "a second IP must keep its own budget")
 }
-
-// ---- data protection ----------------------------------------------------------
 
 // syncBuffer is a concurrency-safe io.Writer for the JSON log handler.
 type syncBuffer struct {

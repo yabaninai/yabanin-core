@@ -1,23 +1,5 @@
-// Caps store battery (E03-P01 card W03-C03, batch B): the persistence
-// acceptance arms against the REAL migration 0024 table (house-RLS
-// org_isolation, TEXT-org NULLIF form) on a real stand, under the real
-// yabanin_app role — mirroring the E06 inbox store battery shape:
-//
-//   - org-scoped write/read: a negotiated caps document round-trips
-//     (capabilities AND unsupported survive), a new row is born enrolled,
-//     a refresh moves only the caps document and its stamp;
-//   - cross-org isolation: another org's scope sees nothing (Get
-//     not-found, List empty), the policy refuses a cross-org write, an
-//     unbound session sees nothing (fail-closed NULLIF shape);
-//   - empty org: refused BEFORE any statement (refusing fake);
-//   - revoked is terminal at the persistence layer: a caps refresh on a
-//     revoked installation is refused, the document never moves;
-//   - down.sql cleanly rolls back: the table, the policy and the RLS
-//     posture drop together and the re-up leaves a working registry.
-//
-// Deterministic: fixed anchor timestamps, per-run org tokens so
-// concurrent suites coexist, no sleeps. Docker-backed stands skip under
-// -short like every disposable stand (testdb law).
+// Exercise the migrated table as yabanin_app so elevated privileges cannot
+// bypass row isolation.
 package fleet
 
 import (

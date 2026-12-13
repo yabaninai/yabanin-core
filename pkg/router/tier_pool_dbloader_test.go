@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// PO-05b: the tier-pool DB model loader must be NULL-safe on upstream_url.
+// The tier-pool DB model loader must be NULL-safe on upstream_url.
 //
 // A models_registry row whose upstream_url is NULL used to fail
 // ListModels with "cannot scan NULL into string", which aborted the whole

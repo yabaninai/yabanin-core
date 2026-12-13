@@ -19,7 +19,7 @@ type Policy struct {
 	ExcludedCountries []string
 	BuyerJurisdiction string
 	CNAllowed         bool
-	// Egress binds a country profile per egress kind (N09-P05-T02). A nil
+	// Egress binds a country profile per egress kind. A nil
 	// map means no per-kind rules; org-wide ExcludedCountries still apply
 	// to every kind via CheckEgress. Serialized into the PolicyStore Redis
 	// cache; entries written before this field existed decode with
@@ -37,7 +37,7 @@ func DefaultPolicy() Policy {
 
 // Allows reports whether a model satisfies the policy. Defined in
 // provider.go, where it delegates to AllowsExplain — the same boolean with
-// a structured exclusion reason (N09-P05-T04).
+// a structured exclusion reason.
 
 // PolicyStore loads a Policy from Postgres with a Redis cache (60s TTL).
 // Cache misses fall back to DefaultPolicy; cache writes are best-effort.

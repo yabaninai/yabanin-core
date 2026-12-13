@@ -1,22 +1,6 @@
 package handlers
 
-// N04-P02-T08 [recovery] mock corpus: interruption / retry / resume of the
-// SAML admin-SSO flow must recover its results without duplicates and
-// without losses. Four invariants, each paired with a live cell in
-// pkg/adminauth/keycloak_live_saml_recovery_test.go:
-//
-//  1. a replay storm (N racing attempts on one captured exchange) yields
-//     exactly ONE session and exactly ONE audit login entry — the
-//     per-process assertion replay guard is the duplicate breaker;
-//  2. a failed ACS (signature from an unpublished key) leaves no session,
-//     no audit entry and nothing sticky; a fresh login recovers instantly;
-//  3. a flow interrupted before the ACS post never wedges the browser: a
-//     fresh login supersedes it, the abandoned (response, flow cookie)
-//     pair stays redeemable EXACTLY once, and every login mints a distinct
-//     session identity;
-//  4. metadata refresh churn concurrent with full logins never tears the
-//     trust state: every refresh succeeds and every login succeeds (race
-//     pin for the atomic currentSP swap).
+// Resuming an interrupted SAML login must not duplicate its effects.
 
 import (
 	"context"
@@ -33,8 +17,6 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/adminauth"
 )
-
-// ---- recovery helpers --------------------------------------------------------
 
 // samlAuditLoginCount counts durable login entries in the mock journal
 // (recovery means "no duplicate audit rows and no lost successes").
@@ -146,8 +128,6 @@ func samlTryFullLogin(h *testAdminHandlers, p *fakeSAMLIdP) (int, error) {
 	h.SAMLACS()(w, req)
 	return w.Code, nil
 }
-
-// ---- tests -------------------------------------------------------------------
 
 // TestSAMLRecovery_ReplayStorm_SingleSessionAndAudit races N attempts at one
 // captured (response, flow cookie) exchange with no prior redemption: the

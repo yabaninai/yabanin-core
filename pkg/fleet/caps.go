@@ -1,4 +1,4 @@
-// Caps core (E03-P01, batch B, card W03-C01): versioned installation
+// Caps core (batch B, card W03-C01): versioned installation
 // capability negotiation. The model document is
 // artifacts/enterprise-beta/E03-P01/caps-matrix.md; this file is the
 // contract.

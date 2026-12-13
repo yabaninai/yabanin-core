@@ -21,10 +21,10 @@ package adminstore
 // against):
 //   - RenderTemplate: the pure single-pass renderer for prompt templates
 //     ({{var}} + {{partials.name}}; missing names are render errors).
-//   - Store.PartialsLookup(orgID): satisfies the OP-5 builtins.PartialsSource
+//   - Store.PartialsLookup(orgID): satisfies the builtins.PartialsSource
 //     seam structurally (pkg/pipeline/builtins/mutate_partials.go) — the
 //     gateway passes it as the step's "source" param at wiring time.
-//   - Store.JudgePromptSource(orgID): satisfies the OP-3 llmjudge.PromptSource
+//   - Store.JudgePromptSource(orgID): satisfies the llmjudge.PromptSource
 //     seam (pkg/pipeline/llmjudge/prompt.go); refs "org:<name>@<label>" resolve
 //     through the label bindings, everything else delegates to the embedded
 //     judges. The llmjudge import is one-directional (storage → judge lib);
@@ -61,7 +61,7 @@ var promptLabels = map[string]bool{
 
 // OrgPromptRefPrefix marks an org prompt reference inside a policy
 // prompt_ref ("org:<name>@<label>"). Everything else keeps the embedded
-// "judges/<name>@<version>" grammar (OP-3).
+// "judges/<name>@<version>" grammar.
 const OrgPromptRefPrefix = "org:"
 
 // Prompt is one org-scoped named prompt (migration 0010).
@@ -828,7 +828,7 @@ func scanPartialDests(p *Partial) []any {
 
 // ─── Render (pure; no SQL) ──────────────────────────────────────────────
 
-// PartialsSource is the adminstore-side twin of the OP-5 seam
+// PartialsSource is the adminstore-side twin of the seam
 // (pkg/pipeline/builtins.PartialsSource): identical method set, so values of
 // either interface type are mutually assignable without either package
 // importing the other. found=false means the partial does not exist; err
@@ -1050,8 +1050,6 @@ func (l partialsLookup) get(ctx context.Context, name string) (string, bool, err
 	return p.Body, true, nil
 }
 
-// ─── OP-3 seam: org prompts as judge prompts ────────────────────────────
-
 // JudgePromptSource returns the store-backed llmjudge.PromptSource for one
 // org. Ref grammar (documented difference from the embedded source):
 //
@@ -1081,7 +1079,7 @@ type orgJudgePrompts struct {
 	orgID string
 }
 
-// compile-time guard: the adapter satisfies the OP-3 seam.
+// compile-time guard: the adapter satisfies the seam.
 var _ llmjudge.PromptSource = orgJudgePrompts{}
 
 // Load resolves one prompt ref (PromptSource contract).

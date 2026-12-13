@@ -2,30 +2,8 @@
 
 package consumer
 
-// N02-P06 T06 — the joint toggle/read scenario over the real consumer
-// boundary and the real read surfaces. One seam of truth per assertion: the
-// event is delivered through the real handleMessage boundary (NewRedisOps +
-// NewDBOps over disposable testdb stands, AdminOriginalRetentionStore over
-// the real adminstore), and every read goes through the store layer the
-// merged HTTP endpoints use (list, detail, export, archive search) with the
-// same RequestPayloadAccess matrix and the real one-time grant machinery.
-//
-// Matrix proven here end-to-end:
-//   - toggle OFF (org with no explicit setting): processed-only visible on
-//     EVERY read surface — even a caller holding originals access sees no
-//     original, because none was stored;
-//   - toggle ON + originals grant: originals stored AND readable through
-//     the grant-gated surfaces; a real payload.read_originals grant is
-//     issued and consumed exactly once against the stored originals;
-//   - toggle ON, no originals grant: originals stored but denied on read
-//     (the DTO drops them) — stored-but-denied is the contract;
-//   - toggle flip mid-journey: no retroactive rewrite; new deliveries
-//     persist processed-only, previously stored originals stay read-gated.
-//
-// DTO/permission/edition consistency: all four surfaces flow through the
-// same adminstore predicates; the simple toggle itself is FREE-core (the
-// org settings API/dashboard carry no edition gate — the Enterprise
-// boundary is only the T04 resolver seam, which core never installs).
+// Observe retained data through the read path after delivery. The write response
+// alone cannot establish what remains visible.
 
 import (
 	"context"

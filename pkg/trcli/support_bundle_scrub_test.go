@@ -1,6 +1,6 @@
 package trcli
 
-// Unit tests for the support-bundle scrub-by-profile layer (N13-P05-T03).
+// Unit tests for the support-bundle scrub-by-profile layer.
 // Fixtures use recognizable sentinels for customer content and PII; the
 // egress guard proves scrubbing never turns collection into a network
 // action; every profile boundary and counter is pinned exactly.

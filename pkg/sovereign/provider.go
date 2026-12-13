@@ -55,7 +55,7 @@ const (
 // It is the explainable payload behind Policy.AllowsExplain, FilterMeta and
 // the router fallback-chain filter: logs, admin surfaces and metrics can
 // render region/country/kind/rule-grade explanations from it instead of a
-// bare refusal (N09-P05-T04).
+// bare refusal.
 type ProviderDenial struct {
 	// ModelName is the registry model that was excluded ("" when unknown).
 	ModelName string
@@ -137,7 +137,7 @@ func (p Policy) Allows(m ModelMeta) bool {
 }
 
 // FilterMeta splits a candidate metadata pool into permitted entries and
-// per-provider exclusion records (N09-P05-T04). Order of both outputs
+// per-provider exclusion records. Order of both outputs
 // follows the input order — deterministic for admin surfaces and tests.
 func FilterMeta(pol Policy, metas []ModelMeta) (kept []ModelMeta, denied []ProviderDenial) {
 	kept = make([]ModelMeta, 0, len(metas))
@@ -154,7 +154,7 @@ func FilterMeta(pol Policy, metas []ModelMeta) (kept []ModelMeta, denied []Provi
 
 // ErrProvidersExcluded reports that providers were excluded from routing by
 // the org's sovereignty policy, carrying one structured record per excluded
-// provider so logs and admin surfaces can explain the refusal (N09-P05-T04).
+// provider so logs and admin surfaces can explain the refusal.
 // The message always carries ResidencyDisclosure: a country-scoped exclusion
 // is a technical routing control, not a legal residency guarantee.
 type ErrProvidersExcluded struct {

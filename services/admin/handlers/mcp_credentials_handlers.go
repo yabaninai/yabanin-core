@@ -27,7 +27,7 @@ import (
 )
 
 // MCPCredentialStore is the narrow server-level capability the handlers
-// consume (exactly the MC-1 contract; *adminstore.Store satisfies it).
+// consume (exactly the contract; *adminstore.Store satisfies it).
 type MCPCredentialStore interface {
 	UpsertMCPServerCredential(ctx context.Context, orgID, serverName, kind, plaintextSecret string) (adminstore.MCPServerCredential, error)
 	GetMCPServerCredential(ctx context.Context, orgID, serverName string) (adminstore.MCPServerCredential, error)
@@ -38,7 +38,7 @@ type MCPCredentialStore interface {
 // compile pin: the production store implements the narrow capability.
 var _ MCPCredentialStore = (*adminstore.Store)(nil)
 
-// MCPUserCredLifecycle is the grant-CRUD hook surface (MC-3): a per-user
+// MCPUserCredLifecycle is the grant-CRUD hook surface: a per-user
 // credential of a (server, agent) pair is ORPHANED when the grant is
 // revoked/disabled and RESTORED when the grant returns. *adminstore.Store
 // implements it (compile pin).
@@ -57,7 +57,7 @@ func (h *AdminHandlers) SetMCPUserCredLifecycle(l MCPUserCredLifecycle) {
 	h.mcp.userCredLifecycle = l
 }
 
-// MCPCredsVersionBumper is the gateway cache-invalidation hook (MC-2): after
+// MCPCredsVersionBumper is the gateway cache-invalidation hook: after
 // a successful credential CRUD the handlers bump the org's version so the
 // gateway drops its cached resolver decisions immediately.
 type MCPCredsVersionBumper interface {

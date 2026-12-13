@@ -7,24 +7,7 @@ import (
 	"time"
 )
 
-// N09-P02-T08 recovery corpus, aspect pkg/circuit: the recovery side of the
-// breaker state machine. Where T07 pinned the transition boundaries and T04
-// the cancellation discipline, this corpus pins what recovery reports and
-// what stray terminals after recovery cannot corrupt: recovery callbacks
-// fire exactly once (no duplicate recovery events), duplicate or late
-// terminal records stay inert without driving the probe counter negative,
-// a refusal storm during Open never postpones the outage window (the
-// negative criterion at the breaker layer), and a recovered breaker hands
-// callers an immediate resume with no stuck backpressure. All cases are
-// deterministic: the open window is backdated through openAt, no probe
-// outcome depends on goroutine timing.
-//
-// TestBreaker_RecoveryCallbacksFireExactlyOnce pins event exactly-once
-// across a full trip→recover cycle: OnOpen fires once per trip (extra
-// failures while Open are ignored, not re-reported), OnRecover fires once
-// when the success threshold closes the circuit, and a duplicate terminal
-// record after recovery cannot re-fire it — consumers observing these
-// callbacks (alerting, hint propagation) must see one event per episode.
+// A late result from a previous breaker epoch must not undo recovery.
 func TestBreaker_RecoveryCallbacksFireExactlyOnce(t *testing.T) {
 	var opens, recovers atomic.Int32
 	cfg := DefaultConfig()

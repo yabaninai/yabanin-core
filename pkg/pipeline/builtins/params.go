@@ -17,7 +17,7 @@ const (
 )
 
 // maxEvidence bounds the Evidence excerpt a builtin finding may quote from
-// user content. Decision-log persistence (OP-9) hashes evidence anyway; the
+// user content. Decision-log persistence hashes evidence anyway; the
 // cap keeps the in-memory result bounded even for huge payloads.
 const maxEvidence = 64
 

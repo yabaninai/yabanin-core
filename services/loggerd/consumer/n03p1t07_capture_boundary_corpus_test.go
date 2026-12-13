@@ -1,6 +1,6 @@
 package consumer
 
-// N03P1T07: boundary corpus for the loggerd capture parsers — the same
+// Boundary corpus for the loggerd capture parsers — the same
 // packet aspects as pkg/gateway/n03p1t07_boundary_corpus_test.go, at the
 // offline analytics boundary where a captured response sample is re-parsed
 // (extractToolCallNames / extractToolCallInvocations). Pins what survives

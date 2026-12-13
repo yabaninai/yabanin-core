@@ -22,7 +22,7 @@ func (e unavailableAuthzEvaluator) EvaluateScopedAuthorization(context.Context, 
 	return e.deny
 }
 
-// N02-P03-T03: a mandatory content-authorization check that CANNOT run must
+// A mandatory content-authorization check that CANNOT run must
 // fail closed WITH a typed reason AND journal an audit event through the
 // durable seam — identifiers and failure class only, never content. An
 // allowed or evaluated-denied verdict must stay silent (the export path
@@ -85,7 +85,7 @@ func TestAuthorizeContentUnavailableFailsClosedAndAudits(t *testing.T) {
 	})
 }
 
-// N04-P04-T04: the compiled authorization conditions must express the
+// The compiled authorization conditions must express the
 // mandatory deny as a SCOPED DENY RULE evaluated through the shared pipeline
 // evaluator — a match refuses absolutely (no grant/role override, pinned
 // end to end) and the compiled rules use the real Expr engine.

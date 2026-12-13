@@ -1,6 +1,6 @@
 package yabanin
 
-// N07-P01-T04 — response extensions decode via SDK mechanisms (facet 3,
+// Response extensions decode via SDK mechanisms (facet 3,
 // artifacts/internal-delivery-program/N07-P01/T01-scope-2026-10-30.md §4).
 //
 // Two decode mechanisms are proven side by side:

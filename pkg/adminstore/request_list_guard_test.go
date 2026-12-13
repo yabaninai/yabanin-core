@@ -1,14 +1,7 @@
 package adminstore
 
-// N04-P05.listguard (RV-n04p5t7 F2) — the verdict gate decides through the
-// SHARED requestListWhere predicate, not through a handler-side clamp: the
-// list/stats handlers pass the verdict-derived filters to the store and the
-// store alone must guarantee that a verdict-denied caller yields nothing.
-// These pins hold the exact filter shapes authorizeRequestList builds, so a
-// refactor that drops one of the predicates fails here before a leak can
-// ship. The handler-level and real-SQL shape pins live in
-// services/admin/handlers/request_list_guard_test.go and
-// request_list_guard_int_test.go.
+// Filtering in the handler after a page is fetched would leave pagination and
+// totals inconsistent.
 
 import (
 	"strings"

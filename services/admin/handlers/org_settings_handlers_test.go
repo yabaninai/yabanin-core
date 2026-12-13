@@ -1,6 +1,6 @@
 package handlers
 
-// NEXT-18f acceptance: rights matrix (root; org-admin with budgets.manage;
+// acceptance: rights matrix (root; org-admin with budgets.manage;
 // member without budgets.manage; foreign org → 404 without leaking
 // existence), range validation, NULL vs explicit 0 (AF-01 zero preserved),
 // mandatory reason, and the audit-journal before/after + reason fact. The
@@ -28,7 +28,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
 
-// orgSettingsTestRouter mounts the NEXT-18f routes exactly as the hot-patched
+// orgSettingsTestRouter mounts the routes exactly as the hot-patched
 // SetupRouter will (authenticated group, no extra middleware — the gates live
 // in the handlers).
 func orgSettingsTestRouter(t *testing.T, h *AdminHandlers) chi.Router {
@@ -61,7 +61,7 @@ func orgSettingsRequest(r chi.Router, userID string, root bool, method, target, 
 }
 
 // ---- mockStore capability methods (mockStore satisfies StoreInterface in
-// handler_test.go; the NEXT-18f methods live here with the card that needs
+// handler_test.go; the methods live here with the card that needs
 // them). The org check mirrors the SQL gate: unknown org → ErrNotFound.
 // Settings state rides package-level maps because mockStore's struct lives
 // in another test file; package tests run sequentially (no t.Parallel). ----
@@ -180,7 +180,7 @@ func TestOrgGraceFloor_RightsMatrix(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		var out orgBudgetSettingsResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
-		// AF-01: explicit 0 is preserved, not coerced to the default.
+		// Explicit 0 is preserved, not coerced to the default.
 		require.NotNil(t, out.GraceFloorCents)
 		assert.Equal(t, int64(0), *out.GraceFloorCents)
 		assert.Equal(t, int64(0), out.EffectiveGraceFloorCents)
@@ -461,10 +461,8 @@ func TestOrgGraceFloor_StoreOutage_NotSuccessNoJournal(t *testing.T) {
 	assert.Equal(t, 1, journaled, "the retried mutation journals exactly once")
 }
 
-// (ratified 2026-10-16) — «нет настройки» on the grace floor means the
-// platform default −$1.00, surfaced explicitly as
-// effective_grace_floor_cents (an explicit outcome, not a silent value);
-// an explicit 0 overrides it (AF-01).
+// A missing grace floor inherits the platform default of −$1.00. An explicit
+// zero overrides it.
 func TestOrgBudgetSettings_NullFloorSurfacesPlatformDefault(t *testing.T) {
 	_, _, r := orgSettingsFixture(t)
 

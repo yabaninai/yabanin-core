@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Pricing coverage statuses (AF-07). Coverage measures current open
+// Pricing coverage statuses. Coverage measures current open
 // models_pricing rows using report provider matching; it does not include the
 // file pricer or the serving pricer's full resolution and says nothing about
 // which prices actually priced each historical row.
@@ -30,7 +30,7 @@ const (
 // source citation for this report (A01). Downstream surfaces MUST NOT
 // present an unpriced share as free: actual_cost_usd = 0 can mean "the model
 // is not in the price table" — use coverage_status, unpriced_share and
-// unpriced_models to distinguish zero-cost from unknown-cost (AF-07).
+// unpriced_models to distinguish zero-cost from unknown-cost.
 type PricingMetadata struct {
 	// PricingAsOf cites file-pricer provenance (source + date + SHA256); it is
 	// separate from database coverage and historical spend. Since
@@ -62,12 +62,12 @@ type PricingMetadata struct {
 	UnpricedModels []string `json:"unpriced_models,omitempty"`
 	// CoverageError is a stable reason marker set when part of the coverage
 	// measurement failed. Kept separate from PricingAsOf: provenance and
-	// failure are reported independently (AF-07).
+	// failure are reported independently.
 	CoverageError string `json:"coverage_error,omitempty"`
 }
 
 // PricingCatalogInfo is the structured citation of the served reference
-// catalog (CORE-REF-04): the sealed catalog version, its generation date,
+// catalog: the sealed catalog version, its generation date,
 // and its digest. Reports computed against the legacy bundled snapshot carry
 // no such citation.
 type PricingCatalogInfo struct {
@@ -126,7 +126,7 @@ type ClassifierDistRow struct {
 // emptySavingsReport is the all-zeros report for a window with no matching
 // rows — also the legacy result for a non-UUID org filter (the previous
 // org_id::text comparison never matched one), now returned without hitting
-// the database. The pricing metadata is the AF-07 empty-window state: an
+// the database. The pricing metadata is the empty-window state: an
 // empty report must not read as a coverage measurement.
 func emptySavingsReport(db pgxdb, ctx context.Context, days int) *SavingsReport {
 	return &SavingsReport{
@@ -153,7 +153,7 @@ func (s *Store) GetSavingsReport(ctx context.Context, orgID string, days int, pr
 	var whereClause string
 	var args []interface{}
 	if orgID != "" {
-		// AF-14: typed UUID predicate. org_id is uuid; the legacy
+		// Typed UUID predicate. org_id is uuid; the legacy
 		// org_id::text = $3 comparison prevented PostgreSQL from using
 		// idx_request_logs_org_created (org_id, created_at DESC) and forced a
 		// whole-window scan filtered per row (measured, baseline EXPLAIN).
@@ -185,7 +185,7 @@ func (s *Store) GetSavingsReport(ctx context.Context, orgID string, days int, pr
 	// is recovered via models_registry (request_logs has no provider column);
 	// 'openai-compat' is the registry default for legacy rows.
 
-	// AF-14: one consistent aggregate for total + cache + routing instead of
+	// One consistent aggregate for total + cache + routing instead of
 	// three sequential full-window passes. FILTER keeps the exact per-bucket
 	// predicates of the legacy queries (cache_hit_type IS NOT NULL;
 	// tier_used/classifier_class both NOT NULL), so every sum, count and

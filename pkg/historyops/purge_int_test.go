@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-07 integration coverage on a real PostgreSQL stand (skipped under
+// Integration coverage on a real PostgreSQL stand (skipped under
 // -short): the purge engine operation end to end — family-ordered deletes
 // (tool invocations → tool calls → request_logs → cache → messages →
 // sessions), grant protection parity with the preview, the blocked_by_fk

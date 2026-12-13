@@ -1,4 +1,4 @@
-// Package toolpolicy implements TOOL-01 and the OP-6 tool-call guardrails:
+// Package toolpolicy implements TOOL-01 and the tool-call guardrails:
 // the org-scoped tool-call policy engine. A policy binds a subject (an
 // agent key id, or '*' = every agent of the org), optionally an MCP server
 // pattern, and a tool pattern (exact name, trailing-'*' wildcard, or '*')
@@ -14,7 +14,7 @@
 // most-restrictive deny > mask > flag). Rules are purely restrictive: no
 // rule can loosen another's restriction, which is what makes the union
 // unambiguous across org → server → tool → subject specificity levels and
-// composable with the OP-8 pipeline (pipeline.Action.Rank order).
+// composable with the pipeline (pipeline.Action.Rank order).
 //
 // Fail modes are per rule ("closed" default, "open" for perf-sensitive
 // guards). The org posture is the most protective fail mode of its enabled
@@ -42,7 +42,7 @@ const (
 	ActionDeny  = "deny"
 )
 
-// Credential-mode constraint values (N05-P02-T04). They live inside the
+// Credential-mode constraint values. They live inside the
 // rules document (`rules.credential_mode`) and select WHICH credential layer
 // may serve a matching call: "service" = the org's service credential only,
 // "delegated" = the user's delegated credential only, "auto" = explicitly no
@@ -80,7 +80,7 @@ func ValidateCredentialMode(mode string) error {
 // Policy is one row of the tool_policies registry. Server scopes the row to
 // one MCP aggregator server ('*' = every server, 'prefix*' = a name family):
 // server-qualified rows are MCP-invoke-scoped and INVISIBLE to the chat-path
-// Decide (which passes server="*"). Rules carries the OP-6 guard rules
+// Decide (which passes server="*"). Rules carries the guard rules
 // (args schema/regex/max-size, result post-checks) — nil for plain
 // allow/deny rows.
 type Policy struct {
@@ -259,13 +259,13 @@ func (e *Engine) DecideTool(ctx context.Context, orgID, subject, server, tool st
 	return e.decide(ctx, orgID, subject, server, tool)
 }
 
-// DecideCredMode resolves the policy-selected credential mode for one call
-// (N05-P02-T04): the specificity winner among ENABLED rows that carry a
-// credential_mode constraint and match (subject, server, tool) — the same
-// betterThan ranking as the allow/deny decision, restricted to
-// mode-carrying rows so an unconstrained row can never loosen a constrained
-// one. Returns ("", nil, nil) when no matching row constrains the mode: the
-// server's connection-config credential mode then governs (auto semantics).
+// DecideCredMode resolves the policy-selected credential mode for one call: the
+// specificity winner among ENABLED rows that carry a credential_mode constraint
+// and match (subject, server, tool) — the same betterThan ranking as the
+// allow/deny decision, restricted to mode-carrying rows so an unconstrained row
+// can never loosen a constrained one. Returns ("", nil, nil) when no matching
+// row constrains the mode: the server's connection-config credential mode then
+// governs (auto semantics).
 //
 // FAIL-CLOSED on policy-store outages and on matching rows with
 // uncompilable rules: unlike the allow/deny decide() (which fails open into

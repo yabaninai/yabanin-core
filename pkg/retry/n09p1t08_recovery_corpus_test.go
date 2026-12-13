@@ -1,27 +1,6 @@
 package retry_test
 
-// N09-P01-T08 recovery corpus — the retry seam (pkg/retry).
-//
-// The loop's stop-on-cancel behaviour is already pinned by retry_test.go
-// (TestDo_ContextCancelledStopsImmediately,
-// TestDo_ContextCancelledDuringSleepStops). This corpus adds the RECOVERY
-// dimension those leave open: what the interrupted RESULT means to whoever
-// resumes, and what a fresh loop is entitled to after a restart.
-//
-// Two properties are pinned here:
-//  1. An interrupted loop returns evidence, never a verdict of
-//     non-execution. Before the first attempt the returned pair (0,
-//     context.Canceled) classifies unknown — a cancellation proves nothing
-//     about the upstream. Mid-backoff, the last attempt's HTTP answer
-//     survives in StatusCode, Err carries the context error, and the
-//     caller-owned Safety channel passes through untouched: the loop never
-//     invents or upgrades evidence while unwinding. Neither shape may be
-//     repeated automatically without proof of non-execution or a verified
-//     deduplication contract.
-//  2. A fresh loop after the interruption starts with a FULL attempt
-//     budget and presents the same request identity — the restart re-enters
-//     the contract at the seam instead of inheriting a spent budget or a
-//     re-minted identity.
+// A cancelled retry must leave the next independent operation able to proceed.
 
 import (
 	"context"

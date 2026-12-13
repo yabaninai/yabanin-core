@@ -99,7 +99,7 @@ func (s *stand) removeUndeliveredFactsNotification(t *testing.T, rdb *redis.Clie
 
 func (s *stand) waitForRecoveredBilling(t *testing.T, rid string, timeout time.Duration) {
 	t.Helper()
-	// The wallet debit lands on the settlement worker's tick (AF-06: the
+	// The wallet debit lands on the settlement worker's tick (the
 	// sweep only writes settlement_jobs intents; the worker debits
 	// credit_transactions asynchronously), so the poll must cover both
 	// boundaries before the immediate exactly-once assertions below —

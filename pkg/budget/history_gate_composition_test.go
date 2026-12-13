@@ -55,7 +55,7 @@ func (p *countingProbe) callCount() int {
 	return p.calls
 }
 
-// TestAdmitWithHistoryDelegatesToArmedGate: with the N10-P04-T03 gate armed
+// TestAdmitWithHistoryDelegatesToArmedGate: with the gate armed
 // (and no capacity seam), AdmitWithHistory evaluates the probe exactly once
 // per attempt — the money leg must not re-consult it — and the typed
 // decision/refusal carry the composed identities.
@@ -141,7 +141,7 @@ func TestHistoryModeSingleOwnerWhenGateArmed(t *testing.T) {
 		"an unknown value fail-safes the armed gate back to reject")
 }
 
-// TestHistoryGateBothWiringsSingleEvaluation: arming the N10-P04-T03 gate
+// TestHistoryGateBothWiringsSingleEvaluation: arming the gate
 // AND the capacity seam must not stack into two evaluations — the armed
 // gate takes precedence (documented in SetHistoryCapacity), the seam stays
 // inert, and the attempt still probes exactly once.

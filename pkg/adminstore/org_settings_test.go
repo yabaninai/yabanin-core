@@ -1,6 +1,6 @@
 package adminstore
 
-// NEXT-18f: DB-gated round-trip for the org budget settings block (grace
+// DB-gated round-trip for the org budget settings block (grace
 // floor, reservations mode, default output cap) against the shared dev
 // Postgres. Skips when the database is unavailable so offline unit runs stay
 // green (repo convention: orgs_int_test.go).
@@ -33,7 +33,7 @@ func TestStore_OrgBudgetSettings_Integration(t *testing.T) {
 	assert.Equal(t, ReservationsOff, settings.ReservationsMode)
 	assert.Nil(t, settings.DefaultOutputCapTokens)
 
-	// Grace floor: set → change → NULL vs 0 are distinct (AF-01).
+	// Grace floor: set → change → NULL vs 0 are distinct.
 	floor := int64(-500)
 	require.NoError(t, store.UpdateOrgGraceFloor(ctx, orgID, &floor))
 	settings, err = store.GetOrgBudgetSettings(ctx, orgID)

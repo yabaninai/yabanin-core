@@ -3,7 +3,7 @@ package handlers
 // scrape, and the auth subrouter (login/logout/CSRF/OIDC SSO). Mounted by
 // SetupRouter; the only guards are the login rate limiter, the /metrics
 // bearer key (W-SECADM) and, for /auth/csrf, the session re-validation
-// middleware (TP-02).
+// middleware.
 
 import (
 	"crypto/subtle"
@@ -79,11 +79,11 @@ func (h *AdminHandlers) mountPublic(r chi.Router) {
 	// CSRFValidation: cookie vs X-CSRF-Token header or _csrf form field);
 	// GET stays for backward compatibility.
 	authR.With(adminauth.OriginValidation(), adminauth.CSRFValidation()).Post("/logout", h.HandleLogout())
-	// TP-02: the CSRF endpoint re-validates the session user like the
+	// The CSRF endpoint re-validates the session user like the
 	// protected group — a deleted/deactivated admin cannot mint tokens.
 	authR.With(h.sessionAuthMiddleware()).Get("/csrf", h.CSRFToken())
 	// OIDC SSO (opt-in): mounted only when the client is wired. The flow
-	// START carries its own per-IP budget (N04-P01 T10, ssoStartLimit): it
+	// START carries its own per-IP budget (ssoStartLimit): it
 	// mints a state/PKCE flow and redirects to the IdP, so an unthrottled
 	// entry would let one address turn the console into an amplification
 	// vector against the provider. The budget is looser than the password

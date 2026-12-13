@@ -1,10 +1,10 @@
 package trcli
 
-// Tests for the support-bundle consent and local-export layer
-// (N13-P05-T04): preview → consent → local export. The gate must refuse
-// without explicit --consent (writing nothing), the summary must show counts
-// and digests but never content or paths, the digest binding must refuse a
-// stale consent, and the consented export stays local, 0600, deterministic.
+// Tests for the support-bundle consent and local-export layer: preview → consent
+// → local export. The gate must refuse without explicit --consent (writing
+// nothing), the summary must show counts and digests but never content or paths,
+// the digest binding must refuse a stale consent, and the consented export stays
+// local, 0600, deterministic.
 
 import (
 	"bytes"

@@ -57,7 +57,7 @@ func redisContainer(t *testing.T) *redis.Client {
 }
 
 func TestRedisStore_MakeKey(t *testing.T) {
-	// RT-05: keys are scoped to the route namespace segment so entries written
+	// Keys are scoped to the route namespace segment so entries written
 	// before the segment existed are never read (safe miss, TTL expiry —
 	// same transition style as the org-scoped affinity keys). The v3 segment
 	// is the CACHE-02 normalization namespace (v2 entries are never read).
@@ -262,11 +262,11 @@ func TestRedisStore_PurgeExpired_KeepsPersistentAndLiveKeys(t *testing.T) {
 	assert.Equal(t, 0, deletedAgain)
 }
 
-// TestRedisStore_PurgeExpired_KeepsSubSecondLiveKey pins the PTTL fix
-// (N03-P05-T03): the second-granular TTL command reports 0 for a sub-second
-// remainder, which the purge used to read as "expired" — UNLINKing a
-// still-live key up to half a second early. With millisecond-precision PTTL
-// the purge must keep such a key and let it expire naturally.
+// TestRedisStore_PurgeExpired_KeepsSubSecondLiveKey pins the PTTL fix: the
+// second-granular TTL command reports 0 for a sub-second remainder, which the
+// purge used to read as "expired" — UNLINKing a still-live key up to half a
+// second early. With millisecond-precision PTTL the purge must keep such a key
+// and let it expire naturally.
 func TestRedisStore_PurgeExpired_KeepsSubSecondLiveKey(t *testing.T) {
 	rdb := redisContainer(t)
 	store := NewRedisStore(rdb, time.Hour)

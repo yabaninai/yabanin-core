@@ -82,7 +82,7 @@ func newOriginalRetentionResolver(store OriginalRetentionStore) *originalRetenti
 	return eventpublisher.NewOriginalRetentionResolver(store)
 }
 
-// SetOriginalRetentionStore wires the org-toggle source (N02-P06 T03).
+// SetOriginalRetentionStore wires the org-toggle source.
 // Optional; nil (the default) keeps every org on the fail-closed
 // processed-only persistence. Production passes AdminOriginalRetentionStore.
 // An installed retention policy (SetRetentionPolicy) is never displaced by

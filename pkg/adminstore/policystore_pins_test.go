@@ -1240,7 +1240,7 @@ func TestStore_ListPolicyVersions_PipelineProbeDBFailureIsWrapped(t *testing.T) 
 	require.NotErrorIs(t, err, ErrNotFound, "infrastructure failures must not read as a missing row")
 }
 
-// fakePolicyRedis is the minimal PolicyVersionRedis double for the OP-8
+// fakePolicyRedis is the minimal PolicyVersionRedis double for the
 // version-key contract (real Redis round-trips live in the integration
 // suite; these tests lock the error translation).
 type fakePolicyRedis struct {

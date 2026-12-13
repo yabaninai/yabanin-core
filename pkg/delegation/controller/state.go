@@ -1,4 +1,4 @@
-// Package controller implements the NEXT-08 episode controller: persistent
+// Package controller implements the episode controller: persistent
 // state, a cross-process lease with generation fencing, and idempotent
 // step-by-step execution over the existing delegation.Executor interface
 // (FakeExecutor in tests — never a paid agent API).
@@ -107,7 +107,7 @@ type Episode struct {
 	UpdatedAt     time.Time               `json:"updated_at"`
 	FinalResult   *delegation.Result      `json:"final_result,omitempty"`
 	CancelReason  string                  `json:"cancel_reason,omitempty"`
-	// NEXT-12: the review decision that closed an awaiting_review episode.
+	// The review decision that closed an awaiting_review episode.
 	// Actor/time/state-hash make the approval auditable; the hash pins WHAT
 	// the reviewer actually saw.
 	Review *ReviewRecord `json:"review,omitempty"`

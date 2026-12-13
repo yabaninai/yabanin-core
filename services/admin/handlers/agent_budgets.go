@@ -38,11 +38,11 @@ func (h *AdminHandlers) GetAgentBudget() http.HandlerFunc {
 // spend up to that daily cap; until a row exists the agent is denied (403 on
 // request). A zero/negative limit is rejected — revoke the key instead.
 //
-// AF-09: an optional expected {absent, daily_limit_cents} turns the upsert
+// An optional expected {absent, daily_limit_cents} turns the upsert
 // into an atomic compare-and-set for the audit rollback path; a stale
 // rollback conflicts with 409 + current state.
 //
-// AUDIT-P1-03: for a DELEGATED child key (parent_id set) the new cap is
+// For a DELEGATED child key (parent_id set) the new cap is
 // validated against the parent's remaining headroom inside an advisory-
 // locked transaction (plain and CAS variants alike) — widening one child
 // past what the parent can still fund is refused with 409. The child's own
@@ -101,7 +101,7 @@ func (h *AdminHandlers) UpsertAgentBudget() http.HandlerFunc {
 			writeJSON(w, http.StatusOK, current)
 			return
 		}
-		// AUX-14b: journal the previous budget (nil when none existed) so the
+		// Journal the previous budget (nil when none existed) so the
 		// audit page can offer the reverse call (restore old cap / delete).
 		var before any
 		if prev, prevErr := h.store.GetAgentBudget(r.Context(), id); prevErr == nil && prev != nil {
@@ -172,7 +172,7 @@ func agentBudgetCurrent(id string, b *adminstore.AgentBudget) map[string]any {
 // DeleteAgentBudget handles DELETE /api/agent-keys/{id}/budget — the agent
 // returns to "no budget configured" (denied) until a new row is set.
 //
-// AF-09: an optional expected daily_limit_cents makes the delete
+// An optional expected daily_limit_cents makes the delete
 // conditional for the audit rollback path.
 func (h *AdminHandlers) DeleteAgentBudget() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +213,7 @@ func (h *AdminHandlers) DeleteAgentBudget() http.HandlerFunc {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 			return
 		}
-		// AUX-14b: journal the removed budget so the audit page can offer to
+		// Journal the removed budget so the audit page can offer to
 		// restore it (a safe reverse PUT).
 		var before any
 		if prev, prevErr := h.store.GetAgentBudget(r.Context(), id); prevErr == nil && prev != nil {

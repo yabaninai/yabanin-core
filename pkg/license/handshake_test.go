@@ -1,6 +1,6 @@
 package license
 
-// Handshake contract tests (E01-P05-W01-C01): structural validation of the
+// Handshake contract tests: structural validation of the
 // plugin-handshake envelope — the CONTRACT layer only, no negotiation (that
 // is handshake_negotiate.go / W01-C02, pinned in its own file).
 //

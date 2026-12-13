@@ -1,6 +1,6 @@
 package adminstore
 
-// ENT-07/QA-01: DB-gated organization CRUD round-trip against the shared dev
+// DB-gated organization CRUD round-trip against the shared dev
 // Postgres. Skips when the database is unavailable so offline unit runs stay
 // green (repo convention: services/loggerd/consumer credits_int_test.go).
 

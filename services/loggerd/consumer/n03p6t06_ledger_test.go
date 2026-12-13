@@ -1,18 +1,6 @@
 package consumer
 
-// N03-P06-T06 — joint user scenario, billing-ledger leg: the request_logs
-// rows loggerd writes must carry exactly the provider-reported cache usage
-// and the exact billed cost the gateway computed from it. The gateway-side
-// tests (pkg/gateway/n03p6t06_joint_scenario_test.go) pin that the
-// request.completed events carry the provider's numbers; this file pins the
-// remaining seam — event → ledger row — over the same six-request mixed
-// traffic (both provider contracts, hits and misses, JSON and SSE surfaces).
-//
-// The billed cost is recomputed here with provider.ComputeCost from the
-// provider-reported token counts (the same function the gateway runs), so
-// an exact float equality on the row proves no drift was introduced between
-// event publication and ledger persistence. The wire form (Redis stream
-// fields as go-redis delivers them: strings) is mirrored exactly.
+// The usage ledger must preserve the cache usage reported by the provider.
 
 import (
 	"context"

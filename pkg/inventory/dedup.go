@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W05-C01: the deduplication rules — how one real-world object
+// The deduplication rules — how one real-world object
 // maps onto exactly one (asset_key, kind) pair no matter which plane
 // (import or observation) saw it and in which order. Three rule
 // families:

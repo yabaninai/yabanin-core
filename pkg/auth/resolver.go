@@ -84,7 +84,7 @@ type Resolver struct {
 	rdb      RedisClient
 	cacheTTL int64 // seconds
 	signer   *CacheSigner
-	// now is the clock seam for deterministic expiry tests (AUTH-03/04);
+	// now is the clock seam for deterministic expiry tests;
 	// production code always sees time.Now via NewResolver.
 	now func() time.Time
 }
@@ -134,7 +134,7 @@ type ResolveResult struct {
 	SessionMaxCostUSD   *float64
 	SessionExpiresAt    time.Time
 	// KeyExpiresAt is the effective parent-key expiry as an identity
-	// property (AUTH-03/04): for a session key it is the parent api_key's
+	// property: for a session key it is the parent api_key's
 	// expires_at, for a regular/agent key its own. Zero means no expiry.
 	// Callers must treat a past KeyExpiresAt exactly like an inactive key
 	// even when the resolve cache still serves the entry.
@@ -159,7 +159,7 @@ type resolveCacheV2 struct {
 	SMaxTok  *int64            `json:"smax_tok,omitempty"`
 	SMaxCost *float64          `json:"smax_cost,omitempty"`
 	SExp     int64             `json:"sexp,omitempty"`
-	// KExp is the effective parent-key expiry (AUTH-04): the warm cache
+	// KExp is the effective parent-key expiry: the warm cache
 	// rechecks it as an identity property instead of trusting the Redis TTL.
 	KExp int64 `json:"kexp,omitempty"`
 }
@@ -267,7 +267,7 @@ func (r *Resolver) Resolve(ctx context.Context, key string) (*ResolveResult, err
 			// A legacy 3-field value is accepted (agent stays empty).
 			if decoded != "" {
 				if res, ok := parseResolveCache(decoded); ok {
-					// AUTH-04: expiry is an identity property, not just the
+					// Expiry is an identity property, not just the
 					// Redis TTL. A cached entry whose key (parent key for a
 					// session) or session has since expired is treated as a
 					// miss and falls through to the authoritative DB path —
@@ -319,7 +319,7 @@ func (r *Resolver) Resolve(ctx context.Context, key string) (*ResolveResult, err
 				Labels: keyLabels, LabelsLocked: labelsLocked, CanMintSessions: canMint, CanReadUsage: canUsage,
 			}
 			if keyExpires != nil {
-				// AUTH-04: carry the expiry so the cache entry is TTL-bounded
+				// Carry the expiry so the cache entry is TTL-bounded
 				// by it and the warm path can recheck it.
 				res.KeyExpiresAt = keyExpires.UTC()
 			}
@@ -353,7 +353,7 @@ func (r *Resolver) Resolve(ctx context.Context, key string) (*ResolveResult, err
 			}
 			res := &ResolveResult{OrgID: orgID, AgentID: agentID, Labels: map[string]string{}}
 			if expiresAt != nil {
-				// AUTH-04: a delegated key's TTL rides on the result the same
+				// A delegated key's TTL rides on the result the same
 				// way, so its cache entry cannot outlive the delegation.
 				res.KeyExpiresAt = expiresAt.UTC()
 			}
@@ -371,7 +371,7 @@ func (r *Resolver) resolveSession(ctx context.Context, keyHash, cacheKey string)
 	var maxTokens *int64
 	var maxCostText *string
 	var expires time.Time
-	// parentKeyExpires scans the parent api_key's expires_at (AUTH-03).
+	// parentKeyExpires scans the parent api_key's expires_at.
 	var parentKeyExpires *time.Time
 	err := r.pool.QueryRow(ctx,
 		`SELECT s.id::text, s.org_id::text, s.parent_api_key_id::text,
@@ -406,7 +406,7 @@ func (r *Resolver) resolveSession(ctx context.Context, keyHash, cacheKey string)
 		SessionMaxTokens: maxTokens, SessionMaxCostUSD: maxCost, SessionExpiresAt: expires.UTC(),
 	}
 	if parentKeyExpires != nil {
-		// AUTH-03: the session lives no longer than its parent key. The SQL
+		// The session lives no longer than its parent key. The SQL
 		// above already denies a session whose parent has expired; the
 		// carried value keeps minting and cache TTLs honest afterwards.
 		res.KeyExpiresAt = parentKeyExpires.UTC()

@@ -1,4 +1,4 @@
-// Enterprise adapter (E01-P03-W04).
+// Enterprise adapter.
 //
 // The adapter converts core request events into security events so an
 // enterprise security integration can consume the existing pipeline
@@ -18,7 +18,7 @@
 //
 // Event identity is deterministic: re-adapting the same core event (for
 // example after a DLQ replay redelivers it) yields the same EventID, so
-// the ingest path (E01-P03-W05) deduplicates the redelivery — the
+// the ingest path deduplicates the redelivery — the
 // acceptance invariant "redelivery does not double-count events" holds
 // end to end.
 
@@ -47,7 +47,7 @@ const (
 	eventTypePrefix = "policy."
 )
 
-// Adapter converts core events into security events (E01-P03-W04).
+// Adapter converts core events into security events.
 // Implementations must be deterministic: the same input event and
 // receivedAt must produce identical output events (stable EventIDs).
 type Adapter interface {
@@ -79,7 +79,7 @@ type opFinding struct {
 	Action   string `json:"action"`
 }
 
-// opDecision is one executed policy decision of the OP-8 record.
+// opDecision is one executed policy decision of the record.
 type opDecision struct {
 	PolicyID string      `json:"policy_id"`
 	Name     string      `json:"name"`
@@ -170,7 +170,7 @@ func buildFindingEvents(ev eventpublisher.Event, decisions []opDecision, occurre
 // redelivered core event carries byte-identical policy bytes and re-derives
 // the same EventID; the ingest path treats it as a duplicate.
 //
-// v2 (E01-P05-W02-C03, closing the W05 preemption gap): the id is
+// v2 (closing the W05 preemption gap): the id is
 // "core2-" + hex(SHA-256(...)) over a domain-tagged, length-framed input
 // whose final part is the policy-payload digest (polDigest). Two changes
 // vs the v1 "core-" derivation, both mandated by the adversarial verdict:

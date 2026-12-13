@@ -21,7 +21,7 @@ import (
 // DB-slowness symptom, not a volume symptom: this harness measures the drain
 // floor that underwrites that reading.
 //
-// Convention: pkg/cache/policy_measure_test.go (AF-11) — env-labeled output,
+// Convention: pkg/cache/policy_measure_test.go — env-labeled output,
 // stated limitations, NOT part of any automated gate. Run it explicitly:
 //
 //	YABANIN_N13P04T03_LABEL=audit go test ./services/admin/handlers -run '^$' \

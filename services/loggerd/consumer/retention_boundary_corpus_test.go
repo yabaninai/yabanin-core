@@ -1,6 +1,6 @@
 package consumer
 
-// N02-P06 T07 — the boundary corpus for the original-retention aspects.
+// The boundary corpus for the original-retention aspects.
 // Table-driven, delivery-boundary level (mock seams, no DB); each entry
 // names the aspect, proves the boundary behavior, and cites the test that
 // already covers the shared pieces instead of duplicating them:

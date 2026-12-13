@@ -1,4 +1,4 @@
-// Package inbox is the unified security inbox (E06-P01): the read side of
+// Package inbox is the unified security inbox: the read side of
 // the durable security-event store (secevents_documents, migration 0021).
 //
 // Trigger ② single owner (E01-P04 W04-readpath-decision.md §5–6): migration
@@ -51,7 +51,7 @@ func WithOrg(ctx context.Context, org string) context.Context {
 }
 
 // ErrOrgRequired is returned when the org context is absent OR empty. An
-// empty org is not a valid "no scope": per the E01-P04 W05 verdict the
+// empty org is not a valid "no scope": per the W05 verdict the
 // boundary must REFUSE an empty org parameter — the policy layer alone
 // does not (an empty GUC must not degrade into a wildcard read).
 var ErrOrgRequired = errors.New("inbox: reader: authenticated org context required (empty or missing org refused)")
@@ -107,7 +107,7 @@ func NewReader(db ReaderDB) *Reader {
 // document org == bound org, the W04-C02 REAL pin enforced here in the
 // production reader). A divergent row is a security event in itself: the
 // whole feed is refused, never partially served and never silently skipped.
-// Pagination is intentionally out of scope (E06-P05 W02).
+// Pagination is intentionally out of scope.
 func (r *Reader) Events(ctx context.Context) ([]secevents.Event, error) {
 	org, err := orgFromContext(ctx)
 	if err != nil {

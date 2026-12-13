@@ -126,7 +126,7 @@ func TestWriter_StopTimeoutCountsUndrained(t *testing.T) {
 		slog.New(slog.DiscardHandler))
 	w.writeTimeout = 300 * time.Millisecond // bound the pinned in-flight writes
 
-	// RT-05: every job carries a sealable response — a job without one is
+	// Every job carries a sealable response — a job without one is
 	// skipped before the embedder and would never block a worker.
 	blocker := writerJob{orgID: "blocker", response: json.RawMessage(`{"id":"b"}`)}
 	queuedJob := writerJob{orgID: "queued", response: json.RawMessage(`{"id":"q"}`)}
@@ -284,7 +284,7 @@ func TestWriter_SubmitNonBlocking(t *testing.T) {
 	w.Stop()
 }
 
-// TestWriter_ConcurrentSubmits_AllCountedNoRace is the AF-02 regression
+// TestWriter_ConcurrentSubmits_AllCountedNoRace is the regression
 // (ported from the audit fixture): 32 goroutines submit 128 jobs each into a
 // queue sized exactly 4096. Every accepted job must be counted queued exactly
 // once — the old plain-int64 counter lost updates (queued=4001/4096) and the
@@ -323,7 +323,7 @@ func TestWriter_ConcurrentSubmits_AllCountedNoRace(t *testing.T) {
 	}
 }
 
-// TestWriter_SubmitStop_EventBarriers_NoPanic is the AF-02 Submit×Stop
+// TestWriter_SubmitStop_EventBarriers_NoPanic is the Submit×Stop
 // regression: submitters released by an event barrier race with a concurrent
 // Stop. The old check-then-act stopped flag let Submit send on the closed
 // queue (panic) and raced the counters; the barrier maximizes the overlap.

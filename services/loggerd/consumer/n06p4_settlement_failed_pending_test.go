@@ -1,26 +1,7 @@
 package consumer
 
-// N06-P04 T02 — the delivery-layer negative boundary for settlement after
-// cancel and partial failure: an enforce-mode request.failed that reached
-// the provider with a wallet reserve but an unknown price records exactly
-// one never-billed pending_price visibility row, charges nothing, and
-// counts the uncharged bound instead of masking it as zero; the priced
-// counterpart bills the delivered prefix through exactly one identity-
-// guarded wallet intent; and a redelivery of the same stream message
-// claims nothing and writes nothing — the replay cannot charge twice.
-//
-// Coverage cited instead of duplicated:
-//   - statement-level pending_price pins (0,0 literals, identity conflict,
-//     non-claimable claim query, expiry to 'unknown')
-//     → TestPendingPriceInterruptionCorpus (n06p3_corpus_test.go);
-//   - live wallet-ledger outcomes (no refund on priced cancel, pending_price
-//     expiry to terminal 'unknown', absorbed priced upstream_error)
-//     → r041_settlement_cancel_live_test.go, r041_failure_boundaries_live_test.go;
-//   - the batch/per-job settle parity → pkg/budget settlement batch tests.
-//
-// This file pins the handleRequestFailed WIRING itself — which durable
-// statements the failed-delivery transaction emits per contract — which
-// previously existed only under Docker live coverage.
+// An unpriced request that reached the provider keeps one pending-price record.
+// A wallet reservation alone cannot justify billing.
 
 import (
 	"context"

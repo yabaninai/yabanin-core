@@ -19,7 +19,7 @@ import (
 // the no-DB route-inventory walk never sees them, so the frozen spec stays
 // drift-free both directions.
 
-// inventoryDeps groups the asset-registry seams (E02-P01): the read store
+// inventoryDeps groups the asset-registry seams: the read store
 // and the two import runners. Wired as a unit by SetInventory; per-seam
 // nils answer 503 at request time (handler-level guard).
 type inventoryDeps struct {

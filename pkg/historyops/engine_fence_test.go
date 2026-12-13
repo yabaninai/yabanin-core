@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The fence regression suite (HIST-05, audit ledger 2026-11-02): a worker
+// The fence regression suite (audit ledger 2026-11-02): a worker
 // whose lease expired and whose job was taken over by another worker must
 // stop at the batch loop's reload WITHOUT executing the batch, checkpointing,
 // or touching the new owner's lease/error state — the store's hold() guard

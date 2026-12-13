@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// N03-P02-T03: the tenant policy regime rides in the route identity's
+// The tenant policy regime rides in the route identity's
 // generation parameters slot. A regime change must degrade warm entries to
 // misses (never serve), refills must land under the new regime, the binding
 // must be org-scoped, and disarming must keep the plain RT-05 identity.
@@ -176,7 +176,7 @@ func TestService_PolicyRegime_DisarmKeepsPlainIdentity(t *testing.T) {
 
 // redisCmdCounter counts the Redis commands issued through one client, so a
 // test can prove a code path touches the store exactly zero times
-// (N03-P02-T04: enforcement-off must not read the cache — the gate is not
+// (enforcement-off must not read the cache — the gate is not
 // "read and filter").
 type redisCmdCounter struct {
 	mu     sync.Mutex

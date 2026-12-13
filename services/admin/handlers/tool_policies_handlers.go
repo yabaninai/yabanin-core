@@ -1,6 +1,6 @@
 package handlers
 
-// TOOL-01/04: tool-policy registry CRUD + preset application (root-only,
+// tool-policy registry CRUD + preset application (root-only,
 // org-scoped, S01 matrix — same discipline as the MCP server registry).
 
 import (

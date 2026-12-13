@@ -1,31 +1,7 @@
 package secevents
 
-// E01-P04 W04-C02 contract pins (durable read-path isolation). The decision
-// record (artifacts/enterprise-beta/E01-P04/W04-readpath-decision.md) chose:
-// RLS org_isolation per the house admin-surface pattern, landing with the
-// first reader as migration 0022 + writer GUC pinning, with explicit
-// predicates in reader SQL as defense-in-depth. Until that card lands there
-// is NO production reader (W03 catalog XF-1) — so this file pins the DECIDED
-// posture, not shipped product code:
-//
-//   - REAL arms: a fixture-schema stand carries a MODELED copy of the decided
-//     policy DDL (verbatim from the decision record §5) plus the deploy-layer
-//     app-role grants; the assertions run under the REAL application posture
-//     (SET ROLE yabanin_app, NOBYPASSRLS — the toolpolicy rls_int_test.go
-//     parity) against real PostgreSQL RLS semantics. MODELED part: the policy
-//     itself (fixture-applied, not a product migration yet).
-//   - MODELED arms: the interim predicate law (contract §1.5) exercised as
-//     reader SQL that mirrors what any operational read must do today — no
-//     product reader exists to test through.
-//   - REAL org-consistency pin: the two org homes (column org_id and the
-//     document body org_id) cannot diverge — the read path scopes by column.
-//   - REAL extreme-skew pin: ±24 h producer timestamps stay verbatim (the
-//     e01p03v pin extended beyond ±90 s/+5 min to a day each way).
-//
-// Deterministic: per-run org/event tokens, no sleeps. Docker-backed legs skip
-// under -short like every testdb stand (one container per test binary; the
-// fixture schema is dropped on cleanup, so the shared stand is never left
-// with a policy or grants residue).
+// Run a fixture copy of the isolation policy as yabanin_app so elevated access
+// cannot mask a missing restriction.
 
 import (
 	"context"
@@ -271,7 +247,7 @@ func TestDurableReadIsolation_RLSPolicyAppPosture(t *testing.T) {
 }
 
 // MODELED arms: the interim predicate law (contract §1.5) as reader SQL.
-// No production reader exists (XF-1); this SQL mirrors what ANY operational
+// No production reader exists; this SQL mirrors what ANY operational
 // read of the table must do until migration 0022 lands, and stays the
 // defense-in-depth layer after. Runs on the superuser fixture pool — the
 // operational posture today.

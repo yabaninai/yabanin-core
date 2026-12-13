@@ -1,4 +1,4 @@
-// Boundary corpus for FairAdmission (N09-P02-T07, aspect pkg/router): the
+// Boundary corpus for FairAdmission (aspect pkg/router): the
 // controller pinned at its exact configuration and grant boundaries — the
 // per-tenant clamp against capacity, the minimal queue, FIFO grant order
 // across tenants, the zero and endpoint shed hints, and the packet acceptance

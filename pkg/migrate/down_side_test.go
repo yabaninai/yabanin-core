@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// N10-P01-T05: the packet's negative scenario — a down migration never
+// The packet's negative scenario — a down migration never
 // promises to restore deleted data. The down side of the migration set is a
 // structural reverse only (drop what the corresponding up created); it must
 // never bring rows back. A down migration that re-inserts "restored" or seed

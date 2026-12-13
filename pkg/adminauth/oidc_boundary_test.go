@@ -1,6 +1,6 @@
 package adminauth
 
-// N04-P01-T07 boundary regressions for the OIDC client surface (T06 was the
+// Boundary regressions for the OIDC client surface (T06 was the
 // lifecycle acceptance; this file pins the EDGE semantics the product ships
 // on top of go-oidc v3.21):
 //

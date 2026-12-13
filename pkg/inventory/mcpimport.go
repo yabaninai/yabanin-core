@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W02-C01: import of the MCP registry into the observable asset
+// Import of the MCP registry into the observable asset
 // registry. Servers become mcp_server assets, their advertised (and, when
 // configured, allow-listed) tools become mcp_tool assets. Source is
 // mcp_registry, confidence high — both are write-model invariants enforced

@@ -1,39 +1,7 @@
 package yabanin
 
-// N07-P01-T06 — joint user scenario, SDK consumer leg (MOCK).
-//
-// Card acceptance: «Совместный пользовательский сценарий пакета выполнен на
-// согласованной среде; реальные и mock проверки явно различены» — this file
-// is the explicitly-MOCK consumer half: both shipped Go clients run a
-// multi-turn session against the canonical gateway bytes recorded from the
-// gateway-side legs (pkg/gateway/n07p1t06_joint_scenario_test.go and the
-// T05 negative corpus). The REAL leg (production server, real DB/Redis
-// auth, real event ledger) is
-// services/gateway/integration/n07p1t06_joint_scenario_int_test.go (build
-// tag `integration`).
-//
-// Two clients, two compatibility stories:
-//   - the own client (yabanin.go, stdlib only): extensions ride Extra
-//     verbatim in both directions (the N07-P01-T04 mechanism), so the
-//     session proves provider extensions survive the whole round trip;
-//   - the pinned third-party client (github.com/sashabaranov/go-openai
-//     v1.41.2 — the exact pin declared in go.mod): the packet's typed
-//     fields (reasoning effort, tools, structured output, stream usage)
-//     marshal and decode without loss. Provider-extension keys are outside
-//     the pinned client's schema and are dropped by ITS decoder — the
-//     documented consumer-side gap that motivates the own client's Extra.
-//
-// Assertions stay on the stdlib testing package — this SDK module
-// deliberately carries no test dependencies beyond the pinned client pin.
-//
-// The session covers the packet's facets from the consumer's seat:
-//   - extensions (T04): Extra out, Extra back;
-//   - the effort asymmetry (T05): effort is sent on the wire, and the
-//     translated-route refusal surfaces the exact reason;
-//   - structured outputs/tools (T03): tool calls and the refusal field
-//     decode untouched;
-//   - the usage-chunk contract (T02/T05 field verdicts): the usage chunk
-//     decodes when the client asked for it.
+// The SDK sees a mock HTTP endpoint. The gateway integration suite covers the
+// server side.
 
 import (
 	"context"
@@ -245,7 +213,7 @@ func TestJointSession_PinnedOpenAI(t *testing.T) {
 	}
 
 	// Turn 2 — streaming with include_usage: the usage-only chunk decodes
-	// through the pinned stream reader (T02 facet; the RM-03 suppression
+	// through the pinned stream reader (T02 facet; the suppression
 	// side is pinned gateway-side and never triggers here).
 	stream, err := client.CreateChatCompletionStream(ctx, req)
 	if err != nil {

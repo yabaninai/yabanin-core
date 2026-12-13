@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-//
-// Owner-approved routing changes over IMPORTED evaluation data (N09-P03-T03).
+// Owner-approved routing changes over IMPORTED evaluation data.
 //
 // D2 already pins WHICH snapshot an org is served: the approvals registry
 // (pkg/agenteval/results) binds the org to one imported run id, read-only at
@@ -24,7 +23,7 @@ import (
 //   - acknowledges the basis is an IMPORTED external evaluation — it is never
 //     presented as an independent Yabanin verification of model quality.
 //
-// Fail-closed invariants (card negative criteria):
+// Fail-closed invariants:
 //   - a corrupted approval or damaged provenance is rejected — the caller
 //     keeps serving the current route;
 //   - an unknown revision (decision targeting a version the proposed snapshot
@@ -34,7 +33,6 @@ import (
 //     and not manually through this gate;
 //   - nothing here mutates routing state: authorization is a pure function
 //     and application is the caller's explicit, logged act.
-//
 
 // QualityBasisImportedEval is the only decision basis this gate accepts: the
 // evidence comes from an imported external evaluation run (owner decision

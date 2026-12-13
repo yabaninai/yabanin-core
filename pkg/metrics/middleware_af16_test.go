@@ -45,7 +45,7 @@ func registryHasLabeledSeries(t *testing.T, name string, labels map[string]strin
 	return false
 }
 
-// AF-16: the request path label must stay a bounded route pattern. The
+// The request path label must stay a bounded route pattern. The
 // middleware used to fall back to the raw URL path for requests that matched
 // no route, so any 404 scanner noise minted a permanent new
 // gateway_http_requests_total series. Now every non-routed request collapses

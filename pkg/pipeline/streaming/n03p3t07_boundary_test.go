@@ -1,26 +1,7 @@
 package streaming
 
-// N03-P03-T07 boundary corpus — hold-boundary and released-bytes aspects.
-// The card demands a boundary corpus over three aspects with observable
-// errors and prior behavior pinned. This file owns the aspects that live at
-// the streaming primitives:
-//
-//  1. the prefix hold boundary itself: thresholds fire exactly at their
-//     boundary (never one token/delay early), zero config selects the
-//     package defaults (a policy parameter can never disable a threshold —
-//     the hold stays bounded by design), and disabling needs negative raw
-//     config that policy params cannot produce;
-//  2. the released-bytes boundary across the release split at EVERY rune
-//     offset (the T04 pin generalized to a corpus): emitted bytes are never
-//     revised after release, an unlearned value assembles in the client
-//     view while never riding one wire frame, and learned spans never leak;
-//  3. production-shaped carry maps (pseudonym tokens, [REDACTED], pure
-//     deletions, minimal 4-byte patterns) over adversarial byte splits with
-//     the hold bound and emit-prefix invariants of pipeline.md §7 item 3.
-//
-// The gateway-glue aspects (streamPrefixParams priority/error fallback,
-// deriveReplacements diff boundary, client↔cache parity for the derived
-// map) live in pkg/gateway/n03p3t07_boundary_test.go.
+// Check released bytes as well as the terminal error. Once emitted, a forbidden
+// span cannot be recalled.
 
 import (
 	"context"

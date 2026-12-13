@@ -1,38 +1,6 @@
 package consumer
 
-// N06-P04 T05 — negative delivery-boundary pins for settlement after
-// cancel and partial failure, at the real StreamConsumer seam (mockDB only
-// at the pool boundary, mirroring the T02/T04 files):
-//
-//   - a priced cancel-partial redelivered under the SAME stream entry id
-//     can never produce a second durable charge at ANY reservations-mode
-//     boundary (enforce / shadow / off);
-//   - the same settlement identity arriving under a NEW stream entry id
-//     with a DIFFERENT amount charges only the first amount and reports
-//     the conflict (diagnostic, never an error, never a second charge);
-//   - an error-then-success delivery pair converges to exactly one
-//     committed operation: the aborted attempt consumed nothing, the
-//     retry re-claims and commits once, and the identity then refuses
-//     everything further;
-//   - a reservations-mode probe failure degrades fail-closed to off —
-//     no charge anywhere, and the not-billed prefix stays visible as an
-//     uncharged bound instead of a silent zero;
-//   - an unknown price stays visible as unknown through the cancel path
-//     (pending_price payload carries the termination and the reserve
-//     bounds) and through late usage (duplicate unknown never upgrades
-//     into a charge; the late known price bills once as its own identity
-//     and never touches the pending visibility row).
-//
-// Already pinned elsewhere (cited, not duplicated):
-//   - the unknown failed event's row shape + same-msg redelivery refusal →
-//     TestFailedDeliverySettlementBoundary (n06p4_settlement_failed_pending_test.go);
-//   - statement-level identity/conflict clauses, pending_price literals,
-//     non-claimable claim query, expiry to 'unknown' →
-//     TestPendingPriceInterruptionCorpus (n06p3_corpus_test.go);
-//   - absorbed upstream errors never bill in any mode →
-//     TestUpstreamErrorAbsorbedIsNeverBilledAtDelivery (n06p4_settlement_cancel_late_test.go);
-//   - real-DB redelivery/exactly-once billing → inbox_live_test.go,
-//     r041_settlement_cancel_live_test.go.
+// Redelivering a priced partial cancellation must not create a second charge.
 
 import (
 	"context"

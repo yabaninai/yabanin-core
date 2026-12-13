@@ -2,23 +2,8 @@
 
 package adminauth_test
 
-// N04-P02-T08 [recovery] live cells on the REAL Keycloak stand (mock
-// companions in services/admin/handlers/auth_saml_recovery_test.go):
-//
-//	abandoned_offer_recovery — the browser that died before the ACS post
-//	    recovers: a fresh login in the same browser works immediately, the
-//	    abandoned (response, flow cookie) pair stays redeemable EXACTLY
-//	    once, the second submission is refused by the assertion replay
-//	    guard, and no refusal costs the already-earned session —
-//	    interruption duplicates nothing and locks nobody out;
-//	rotation_resume — interrupted metadata refreshes (canceled context)
-//	    during certificate rotation lose nothing: the cached trust keeps
-//	    logins green across the failed refresh, the retried refresh
-//	    completes the rotation, and a SECOND consecutive rotation cycle
-//	    (interrupt-refresh → retry → retire) proves resume-ability.
-//
-// File order note: sorts after the matrix test; key priorities are computed
-// from the live PrimaryRSAPriority, never assumed.
+// Abandon the login at different points so a retry cannot depend on a completed
+// SAML exchange.
 
 import (
 	"context"

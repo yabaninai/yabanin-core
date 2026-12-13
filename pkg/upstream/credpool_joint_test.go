@@ -1,6 +1,6 @@
 package upstream
 
-// N08-P05-T06 — the packet's joint user scenario on the credential-pool
+// The packet's joint user scenario on the credential-pool
 // engine: one continuous organization journey across the T03 (pool),
 // T04 (attribution) and T05 (negative battery) semantics. Deterministic and
 // hermetic: fixed test clocks, in-memory plaintext sources, no DB, no

@@ -1,23 +1,6 @@
-// Package provider — AWS identity-chain contract tests for the native
-// Bedrock adapter (N08-P02-T03).
-//
-// Card contract: a static access key must NOT be required. Identity is the
-// AWS SDK DefaultChain via config.LoadDefaultConfig — environment
-// credentials (incl. AWS_SESSION_TOKEN temporary credentials), shared
-// credentials/config files with AWS_PROFILE selection, credential_process
-// external helpers, and the SDK-owned IMDS / web identity / SSO / container
-// credential legs. The adapter constructor never demands identity; identity
-// absence fails closed at request time with a deterministic adapter-owned
-// error.
-//
-// Hermeticity: every test strips the ambient machine environment (the dev
-// stand may carry a real ~/.aws or SSO session) by pointing
-// AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE at empty temp fixtures and
-// disabling IMDS, so the DefaultChain resolves ONLY what a test installs.
-// t.Setenv forbids t.Parallel, so identity tests are sequential by
-// construction (same convention as the wire tests). The IMDS / web identity
-// / SSO legs terminate in live AWS endpoints and cannot be exercised
-// offline — the live-smoke file documents that loud-skip.
+// Package provider checks the Bedrock Converse contract. Use the AWS SDK
+// credential chain. Requiring a static access key would exclude workload
+// identities.
 package provider
 
 import (

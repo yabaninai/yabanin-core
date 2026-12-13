@@ -25,7 +25,7 @@ func TestDefaultReservationConfig_MatchesADR14(t *testing.T) {
 
 // TestReservationConfigWithDefaults covers the fallbacks for unset/invalid
 // config fields. DefaultGraceFloorCents has no implicit substitution:
-// explicit 0 is a valid "no overdraft" floor (AF-01) — callers wanting the
+// explicit 0 is a valid "no overdraft" floor — callers wanting the
 // standard grace start from DefaultReservationConfig().
 func TestReservationConfigWithDefaults(t *testing.T) {
 	cfg := ReservationConfig{}.withDefaults()
@@ -327,7 +327,7 @@ func TestSettleDecrementTx(t *testing.T) {
 }
 
 // TestCloseAbandonedReplicaValidation: the permanently-lost-replica
-// verdict (N06-P05) refuses an empty replica id before touching any
+// verdict refuses an empty replica id before touching any
 // database resource — a nil store config is enough to prove the guard
 // runs first.
 func TestCloseAbandonedReplicaValidation(t *testing.T) {

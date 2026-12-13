@@ -1,6 +1,6 @@
 package budget
 
-// N06-P07-T07 boundary corpus — budget seam. Distinct from the T01–T06
+// Boundary corpus — budget seam. Distinct from the T01–T06
 // acceptance pins: this file holds the packet's reusable EDGE cases —
 //
 //	(A) unit-quantity → int64 µUSD representability at the estimator seam:

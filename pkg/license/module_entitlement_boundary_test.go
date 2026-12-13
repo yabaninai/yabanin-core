@@ -1,20 +1,6 @@
 package license
 
-// N11-P05-T07 boundary corpus, data layer: token-envelope shapes, signed
-// payload JSON shapes, signed-instant zones/precision and the cross-right
-// combination matrix at boundary instants. The corpus CONFIRMS the
-// previously supported contract (shipped N11-P05-T03..T06 behavior) — every
-// row documents behavior that already holds; zero production changes.
-//
-// Non-duplication contract: refusal-family rows here are NEW input shapes,
-// not re-runs of covered ones — T03 pinned truncated/no-separator/empty
-// (with a wrong key) and the semantic drift matrix; T06 pinned the issued
-// wire key set and six wiring refusal rows. Every row below either uses the
-// CORRECT vendor key (so the refusal cause is attributable to the shape, not
-// to key mismatch) or pins a positive boundary no other test covers.
-//
-// Fixed anchors only (moduleEntitlementNow, moduleEntitlementTestKey): fully
-// deterministic, offline, no wall clock.
+// Include equivalent signed instants with different offsets and precision.
 
 import (
 	"crypto/ed25519"

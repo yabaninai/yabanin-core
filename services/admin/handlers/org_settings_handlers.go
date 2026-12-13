@@ -15,7 +15,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/credits"
 )
 
-// NEXT-18f: org budget settings — per-org grace floor (§8), reservations
+// org budget settings — per-org grace floor (§8), reservations
 // mode (§9) and the default output-cap override. One settings block, three
 // focused mutations, every mutation journalled with before/after and a
 // mandatory operator reason.
@@ -58,7 +58,7 @@ func (h *AdminHandlers) orgBudgetSettingsStore() OrgBudgetSettingsStore {
 // grace is -$1.00, so this is ten times past it — a genuine incident).
 const deepOverdraftCents int64 = -10000
 
-// mountOrgBudgetSettingsRoutes registers the NEXT-18f org settings routes on
+// mountOrgBudgetSettingsRoutes registers the org settings routes on
 // an authenticated router (the `protected` group in SetupRouter). Gates live
 // in the handlers.
 func (h *AdminHandlers) mountOrgBudgetSettingsRoutes(r chi.Router) {
@@ -105,7 +105,7 @@ func (h *AdminHandlers) orgBudgetAccess(w http.ResponseWriter, r *http.Request, 
 // store is not wired (balance unknown — never fabricated); deep_overdraft
 // is the §8 root signal (wallet below -$100).
 //
-// Reservations mode appears twice on purpose (N06-P03): reservations_mode
+// Reservations mode appears twice on purpose: reservations_mode
 // keeps its historical meaning (the stored column — backward compatibility
 // for existing consumers), saved_reservations_mode names that same stored
 // value explicitly, and effective_reservations_mode is the mode runtime
@@ -213,7 +213,7 @@ func mutationReason(bodyReason string, r *http.Request) string {
 // PutOrgGraceFloor handles PUT /api/orgs/{id}/credits/grace.
 // Body: {"grace_floor_cents": -500 | null, "reason": "..."} — null (or an
 // absent field) resets to the platform default; an explicit 0 forbids
-// overdraft and is preserved (AF-01); the valid range is [-100000, 0]
+// overdraft and is preserved; the valid range is [-100000, 0]
 // (-$1000.00 … 0). The reason is mandatory and lands in the journal next to
 // the before/after snapshots.
 func (h *AdminHandlers) PutOrgGraceFloor() http.HandlerFunc {

@@ -46,7 +46,7 @@ func TestAnthropicToChatResponse_Usage(t *testing.T) {
 }
 
 func TestAnthropicToChatResponse_Refusal(t *testing.T) {
-	// N07-P01-T03: stop_reason "refusal" must surface as the OpenAI refusal
+	// stop_reason "refusal" must surface as the OpenAI refusal
 	// shape (message.refusal carries the text, content null,
 	// finish_reason content_filter) — pinned go-openai clients read
 	// Message.Refusal / FinishReason to detect refusals programmatically.
@@ -106,7 +106,7 @@ func TestChatToAnthropicRequest_MaxCompletionTokensAndStopArray(t *testing.T) {
 }
 
 func TestChatToAnthropicRequest_ResponseFormatRejected(t *testing.T) {
-	// N07-P01-T03 negative criterion: response_format carries a JSON
+	// Negative criterion: response_format carries a JSON
 	// guarantee Anthropic Messages cannot honor — the request must fail
 	// loudly (I51), never drop the field and answer free-form text.
 	cases := []struct {
@@ -173,7 +173,7 @@ func TestChatToAnthropicRequest_InvalidToolArguments(t *testing.T) {
 	assert.NotContains(t, buf.String(), "not-json")
 }
 
-// TestChatToAnthropicRequest_ReasoningEffortRejected (N07-P01-T05) pins the
+// TestChatToAnthropicRequest_ReasoningEffortRejected pins the
 // negative criterion: `reasoning_effort` is a modeled request field
 // (apiformat.ChatRequest) with no Anthropic Messages equivalent. A client
 // that asked for a reasoning level must not receive a default-effort answer

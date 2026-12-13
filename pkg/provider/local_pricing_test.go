@@ -1,24 +1,7 @@
 package provider
 
-// N08-P04-T04 «Локальные модели: offline pricing»: pricing data is
-// offline-only (embedded snapshot, zero network) and a local/self-hosted
-// runtime has no per-token cloud price. These tests pin the deterministic
-// fallback contract:
-//
-//   - a local runtime provider (vllm/ollama/llamacpp/tgi) is NEVER priced
-//     from any table — not even when a snapshot row collides under a local
-//     provider key; the result is fail-closed (PriceKnown=false, exactly
-//     zero cost: unknown, not free);
-//   - cloud models keep pricing normally (the guard must not leak);
-//   - a model absent from the offline data gets the identical fail-closed
-//     answer on every call (deterministic, no network, no invention);
-//   - the predicate follows discovery exactly (trimmed canonical names;
-//     wrong-case names are not local runtimes — those rows cannot render
-//     as installed/working either, see local_discovery tests).
-//
-// The global default pricer is swapped per the azure_openai_test.go
-// precedent and restored via t.Cleanup; these tests stay sequential (no
-// t.Parallel) because the pricer is process-global.
+// Local runtime prices stay unknown even if their names collide with a catalog
+// entry. Zero cost here does not mean free.
 
 import (
 	"reflect"

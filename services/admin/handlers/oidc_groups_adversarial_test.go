@@ -1,6 +1,6 @@
 package handlers
 
-// N04-P01 T10 — independent invariant checks on the login-time SSO
+// Independent invariant checks on the login-time SSO
 // group→role mapping, beyond the behaviour matrix in oidc_groups_test.go:
 //
 //  1. SSO groups NEVER bootstrap a first membership (the anti-escalation

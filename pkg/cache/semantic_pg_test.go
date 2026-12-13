@@ -21,7 +21,7 @@ import (
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
-// AF-15: hnsw.ef_search must actually be in force on the connection that
+// hnsw.ef_search must actually be in force on the connection that
 // executes the semantic ANN SELECT, must be applied with parameter-safe SQL,
 // must surface configuration errors explicitly, and must never leak to the
 // next pool borrower after release.
@@ -348,7 +348,7 @@ func TestSemanticLookup_RecallAndLatency(t *testing.T) {
 	recall100, p50_100, p95_100, p99_100 := measure(100)
 	recall200, _, _, _ := measure(200) // headroom reference
 
-	// Transaction overhead the AF-15 fix adds per lookup (Begin + set_config + Commit).
+	// Transaction overhead the fix adds per lookup (Begin + set_config + Commit).
 	overhead := make([]time.Duration, 0, 200)
 	for i := 0; i < 200; i++ {
 		start := time.Now()

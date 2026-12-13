@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ENT-03 + AF-10: audit write-path — hash-chain row_hash/prev_hash through
+// Audit write-path — hash-chain row_hash/prev_hash through
 // the shared auditlog.AppendInTx protocol (advisory-lock serialization,
 // versioned payload, snapshot/reason columns).
 

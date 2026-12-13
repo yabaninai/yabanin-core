@@ -20,7 +20,7 @@ import (
 // exactly this span (estimateBounds + exhaustion pre-check, §7.2), so the
 // measurement is like-for-like with what production observes.
 //
-// Convention: pkg/cache/policy_measure_test.go (AF-11) — env-labeled output
+// Convention: pkg/cache/policy_measure_test.go — env-labeled output
 // file, one fixed-size invocation, stated limitations, NOT part of any
 // automated gate. Run it explicitly:
 //

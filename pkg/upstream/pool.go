@@ -90,7 +90,7 @@ func (p *Pool) Get(url, providerName string) (*Client, error) {
 	// self-hosted (or any) model row. Validate it HERE so the refusal
 	// carries the precise reason at the pool boundary: the construction
 	// error below would be re-labeled by the unknown-provider wrapper and
-	// read as an adapter problem instead of a URL problem (N08-P04-T04).
+	// read as an adapter problem instead of a URL problem.
 	// This also covers the pool defaults (the resolved URL is validated,
 	// not just caller overrides).
 	if url != "" {

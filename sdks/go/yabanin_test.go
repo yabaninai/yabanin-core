@@ -128,7 +128,7 @@ func TestChat_HTTPErrorSurfacesAsError(t *testing.T) {
 	}
 }
 
-// NEXT-19 contract parity: the SDK's error surface against the canonical
+// Contract parity: the SDK's error surface against the canonical
 // fixtures in contracts/api-contract.json. When the envelope changes, this
 // test (and the gateway contract tests) fail together.
 func TestContractParity_ErrorEnvelope(t *testing.T) {

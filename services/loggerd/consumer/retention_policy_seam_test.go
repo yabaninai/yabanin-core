@@ -1,6 +1,6 @@
 package consumer
 
-// N02-P06 T04 — the Enterprise separation seam, durable-history side. The
+// The Enterprise separation seam, durable-history side. The
 // FREE core installs only the boolean toggle resolver; these tests prove
 // that (1) the default path is byte-identical to the pre-seam behavior and
 // (2) a test double implementing conditional retention semantics drives the

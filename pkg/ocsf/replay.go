@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-// Replay identity (packet E07-P01, card W04-C01).
+// Replay identity (card W04-C01).
 //
 // A ReplayID is the stable cross-delivery identity of one exported
 // record: the deterministic derivative of the tenant org and the

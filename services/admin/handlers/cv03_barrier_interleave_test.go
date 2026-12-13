@@ -2,24 +2,8 @@
 
 package handlers
 
-// Deterministic interleave fixtures for the CV-03 barrier's honest outcome
-// counters (the reviewer's cancel/release race, reproduced locally):
-//
-//	cancel() BEFORE Release(), with the parking goroutine not yet
-//	rescheduled to deregister itself, must still count cancelled — the
-//	old len(waiters)-based Release reported it flushed.
-//
-// GOMAXPROCS(1) plus a no-yield window between cancel() and Release()
-// makes the interleaving deterministic: once counters() has observed
-// parked==1 the parking goroutine has released the mutex and is (about to
-// be) blocked in its select; it cannot run its post-wake lock section
-// between the test's two back-to-back statements. The fixed barrier does
-// not depend on that determinism — Release observes the waiter's context
-// state under the mutex, so ANY scheduling yields the same single final
-// outcome — but pinning the race keeps a regression loud instead of flaky.
-//
-// The timeout path is exercised with a shortened holdLimit (production
-// keeps cv02BarrierHoldLimit).
+// Control cancellation and release independently so a scheduler delay cannot
+// decide the outcome.
 import (
 	"context"
 	"net/http"

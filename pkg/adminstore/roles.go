@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// ENT-02: RBAC — server-side role checks for org-scoped admin access.
+// RBAC — server-side role checks for org-scoped admin access.
 //
 // An admin user holds a ROLE on a SPECIFIC organization (admin_org_memberships).
 // Roles form a total order; a request is allowed when the caller's role on the

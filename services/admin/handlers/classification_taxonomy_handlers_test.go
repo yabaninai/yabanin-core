@@ -1,6 +1,6 @@
 package handlers
 
-// E04-P01 W02-C03 tests — unmounted SPI handlers, direct invocation (no
+// Tests — unmounted SPI handlers, direct invocation (no
 // router), the union inventory_handlers_test.go pattern adapted to the
 // base tree: root via rootRequest, org scope pinned INLINE via
 // ctxKeyOrgScope{} (the base-native pattern; the union-only withOrgScope

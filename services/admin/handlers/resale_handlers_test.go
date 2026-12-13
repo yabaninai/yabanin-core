@@ -61,8 +61,6 @@ func chiServe(pattern string, handler http.HandlerFunc, method, path string, bod
 	return rw
 }
 
-// ---- TestHandleCreateOrUpdateResalePricing ----
-
 func TestHandleCreateOrUpdateResalePricing_NilPool(t *testing.T) {
 	h := NewResalePricingHandlers(nil, slog.Default())
 
@@ -96,8 +94,6 @@ func TestHandleCreateOrUpdateResalePricing_NegativeMarkup_NilPool(t *testing.T) 
 	assert.Equal(t, http.StatusServiceUnavailable, rw.Code)
 }
 
-// ---- TestHandleListResalePricing ----
-
 func TestHandleListResalePricing_NilPool(t *testing.T) {
 	h := NewResalePricingHandlers(nil, slog.Default())
 
@@ -113,8 +109,6 @@ func TestHandleListResalePricing_NilPool(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rw.Body.Bytes(), &resp))
 	assert.Contains(t, resp["error"], "database not configured")
 }
-
-// ---- TestHandleGetResalePricing ----
 
 func TestHandleGetResalePricing_NilPool(t *testing.T) {
 	h := NewResalePricingHandlers(nil, slog.Default())
@@ -139,8 +133,6 @@ func TestHandleGetResalePricing_InvalidID_NilPool(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, rw.Code)
 }
 
-// ---- TestHandleDeleteResalePricing ----
-
 func TestHandleDeleteResalePricing_NilPool(t *testing.T) {
 	h := NewResalePricingHandlers(nil, slog.Default())
 
@@ -151,8 +143,6 @@ func TestHandleDeleteResalePricing_NilPool(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, rw.Code)
 }
-
-// ---- TestHandleGetOrgResalePricing ----
 
 func TestHandleGetOrgResalePricing_NilPool(t *testing.T) {
 	h := NewResalePricingHandlers(nil, slog.Default())

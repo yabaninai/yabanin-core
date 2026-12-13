@@ -1,30 +1,7 @@
 package handlers_test
 
-// N02-P08 (T02/T06) guard detector-pack READ + DRY-RUN surface
-// (guardpacks_read.go). Locked contract (fast, Dockerless: in-memory CAS +
-// real PackLifecycle + real on-disk pack fixtures, guardpacks_test.go parity):
-//
-//	route chain        root-only: anon 401, non-root session 403, root 200
-//	unwired            503 (routes mounted, lifecycle not configured)
-//	list               one row per pack directory; a broken directory is
-//	                   listed WITH its error (never hidden); non-dir entries
-//	                   are skipped; the durable active/previous versions ride
-//	                   along; a store read failure is 500
-//	status             durable state + staged candidate + the runtime load
-//	                   check: built-in/empty identity loadable, a healthy pack
-//	                   loadable, a pack broken on disk NOT loadable (the
-//	                   watcher-failure precondition), a stale identity named
-//	                   honestly; no fabricated applied version/failure count
-//	validate           activate-stage parity without mutation: 200 valid +
-//	                   digest + detector count, 404 unknown identity, 409
-//	                   broken pack, 400 grammar; nothing staged afterwards
-//	simulate           detect-only preview: pack + built-in detectors both
-//	                   report, 128 KiB body cap, unknown fields rejected,
-//	                   nothing staged, no journal write
-//
-// The journal invariant (feedback/mutations only): validate/simulate/list/
-// status never write the audit journal — only activate/rollback do
-// (pinned in TestGuardPacks_ActivateTakesEffectWithoutRestart).
+// The router uses an in-memory store with the production pack lifecycle and
+// on-disk fixtures.
 
 import (
 	"encoding/json"

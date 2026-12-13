@@ -22,7 +22,7 @@ func newAgentMockPool(budgetFn, spendFn func() pgx.Row, execFn func(...interface
 type agentMock struct {
 	budgetFn func() pgx.Row
 	spendFn  func() pgx.Row
-	// keysFn resolves agent_keys queries (AUDIT-P1-03: parent walk +
+	// keysFn resolves agent_keys queries (parent walk +
 	// subtree spend SUM). It is checked FIRST: the subtree query mentions
 	// both agent_keys and agent_spend_daily, while getBudget/getSpendToday
 	// never mention agent_keys, so the legacy fns are unaffected.
@@ -169,7 +169,7 @@ func TestRecordAgentSpend_EmptyOrNegative(t *testing.T) {
 }
 
 // exactSpendRecorder captures the caller's-transaction write made by
-// RecordAgentSpendExact (the AF-06 settlement path).
+// RecordAgentSpendExact (the settlement path).
 type exactSpendRecorder struct {
 	execs    int
 	gotQuery string

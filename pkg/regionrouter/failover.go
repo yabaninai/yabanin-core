@@ -26,7 +26,7 @@ type FailoverEvaluator struct {
 	logger      *slog.Logger
 	localRegion string
 	// policySrc, when set, gates failover peers by the org's per-egress-kind
-	// country profile (N09-P05-T02): a region whose country is denied for the
+	// country profile: a region whose country is denied for the
 	// evaluator's egress kind is never chosen, even when it is the only
 	// healthy peer — the org gets a 503 instead of a residency violation.
 	policySrc  PolicySource
@@ -98,7 +98,7 @@ func (f *FailoverEvaluator) Decide(ctx context.Context, orgID string) error {
 		}
 		if len(denials) > 0 {
 			// Every healthy peer was policy-denied: refuse with the
-			// per-region exclusion reasons (N09-P05-T04) instead of a bare
+			// per-region exclusion reasons instead of a bare
 			// count — the 503 must be explainable per denied peer.
 			return &ErrFailoverPeersDenied{
 				OrgID:  orgID,
@@ -147,7 +147,7 @@ func redirectError(region, gatewayURL string) error {
 // per-egress-kind country profile permits. It returns the chosen region (or
 // "") and one EgressDenial record per policy-denied candidate — each denial
 // is counted in residency_egress_denied_total, logged with its rule, and
-// carried back so the refusal is explainable per peer (N09-P05-T04). The
+// carried back so the refusal is explainable per peer. The
 // kind is consulted through its routing class (DataClassForKind), so
 // single-kind classes enforce exactly that kind's profile.
 func (f *FailoverEvaluator) selectBestPeer(ctx context.Context, orgID string, healthy []string, exclude string, pol sovereign.Policy) (string, []EgressDenial) {
@@ -227,7 +227,7 @@ func allowsClassRegion(pol sovereign.Policy, class DataClass, region string, reg
 }
 
 // PlanFailoverChain resolves the full residency-safe fallback chain for the
-// org and data class (N09-P05-T03: routing accounts for detectors,
+// org and data class (routing accounts for detectors,
 // embeddings, logs, tools and fallbacks). The plan lists the home region
 // (policy permission only) and every healthy peer the policy permits,
 // priority-ordered; peers denied by policy are recorded with their rule and

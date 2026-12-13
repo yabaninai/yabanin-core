@@ -8,16 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Audit H1: the endpoint-revision component of the route identity. A cache
-// entry produced by upstream endpoint A must never be served to a lookup
-// that resolves the same model to upstream endpoint B (provider re-point,
-// base-URL rotation, provider swap under one model name) — the component is
-// stamped on write (seal) and compared on lookup (Matches), and it is a
-// one-way fingerprint: the cache never stores endpoint configuration.
-//
-// These pins reference the H1 API surface directly, so on a baseline without
-// the fix this file does not compile (STREAM-01 typed-pin precedent); the
-// behavioral end-to-end pin lives in pkg/gateway (h1_upstream_repoint_test).
+// Cache entries must not cross upstream endpoints even when the model and prompt
+// match.
 
 func TestH1_UpstreamFingerprint_StableDistinctOneWay(t *testing.T) {
 	a1 := UpstreamFingerprint("openai", "https://api.example.com/v1")

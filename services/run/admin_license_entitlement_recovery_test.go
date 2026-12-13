@@ -1,6 +1,6 @@
 package run
 
-// N11-P05-T08 recovery corpus: interruption / restart / retry / resume
+// Recovery corpus: interruption / restart / retry / resume
 // verification of the offline entitlement wiring at the admin entry point.
 // The corpus CONFIRMS the previously supported contract (shipped
 // N11-P05-T03..T06 behavior) — every row documents behavior that already

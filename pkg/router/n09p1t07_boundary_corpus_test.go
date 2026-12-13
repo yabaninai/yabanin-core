@@ -1,6 +1,6 @@
 package router_test
 
-// N09-P01-T07 boundary regression corpus — the chain executor seam
+// Boundary regression corpus — the chain executor seam
 // (pkg/router).
 //
 // The executor's unit guarantees are pinned by fallback_outcome_test.go,

@@ -1,6 +1,6 @@
 package handlers
 
-// E02-P01 W01-C03: inventory listing handler battery. The registry seam is
+// Inventory listing handler battery. The registry seam is
 // a fake InventoryLister (the handler takes the store as a parameter — the
 // SPI-unmounted posture of this delivery; mounting + permission matrix
 // registration land with the wiring card after the release hardening

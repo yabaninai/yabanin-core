@@ -28,7 +28,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/pipeline"
 )
 
-// GAP-R7: the byte-splice ⇒ JSON-validity-iff-in-string contract.
+// The byte-splice ⇒ JSON-validity-iff-in-string contract.
 func TestGapPinByteSpliceJSONValidityContract(t *testing.T) {
 	params := map[string]any{"patterns": []any{map[string]any{"category": "d", "pattern": "[0-9]{3}"}}}
 
@@ -62,7 +62,7 @@ func TestGapPinByteSpliceJSONValidityContract(t *testing.T) {
 	}
 }
 
-// GAP-R2: a span crossing the "\n" message join matches no segment and fails
+// A span crossing the "\n" message join matches no segment and fails
 // the step closed (stale layout) — the payload is never partially mutated.
 func TestGapPinSpanAcrossMessageJoinFailsClosed(t *testing.T) {
 	st, err := NewRedact(nil)
@@ -110,7 +110,7 @@ func TestGapPinSpanAcrossMessageJoinFailsClosed(t *testing.T) {
 	}
 }
 
-// GAP-R4: adjacent (touching) spans stay SEPARATE edits — end == next.start
+// Adjacent (touching) spans stay SEPARATE edits — end == next.start
 // never merges, so each span gets its own token and ordinal.
 func TestGapPinAdjacentSpansStaySeparateEdits(t *testing.T) {
 	st, err := NewRedact(nil)
@@ -139,7 +139,7 @@ func TestGapPinAdjacentSpansStaySeparateEdits(t *testing.T) {
 	}
 }
 
-// GAP-R8a: ctx cancellation inside the redaction path — the entry check, the
+// ctx cancellation inside the redaction path — the entry check, the
 // finding scan, and the segment-boundary check mid-apply all stop the step
 // with ctx.Err and never write a partial mutation.
 func TestGapPinRedactContextCancellation(t *testing.T) {
@@ -198,7 +198,7 @@ func TestGapPinRedactContextCancellation(t *testing.T) {
 	}
 }
 
-// GAP-R8b: an empty message among non-empty ones is skipped by the layout —
+// An empty message among non-empty ones is skipped by the layout —
 // it never shifts the offsets of later messages and is never written to.
 func TestGapPinEmptyMessageLayoutEdge(t *testing.T) {
 	in := reqPayload("first 777")

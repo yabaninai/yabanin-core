@@ -287,8 +287,6 @@ func TestRevokeInvite(t *testing.T) {
 	assert.Equal(t, http.StatusGone, serveInvite(t, h, rootRequest("POST", "/api/organizations/org-1/members/invites/inv-1/revoke", "")).Code)
 }
 
-// --- public page -------------------------------------------------------------
-
 func TestInvitePage(t *testing.T) {
 	cases := []struct {
 		name   string

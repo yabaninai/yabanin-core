@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RT-06 regression tests: the checked-resolution contract.
+// Regression tests: the checked-resolution contract.
 //
 // Outage (DB failure) and cancellation are terminal errors that are NEVER
 // cached — neither as a success nor as a not-found fallback. Only genuine
-// registry hits and genuine missing/disabled models (RM-09) are cached.
+// registry hits and genuine missing/disabled models are cached.
 
 // rt06Row builds the mockPool row set for a fully populated registry model.
 func rt06Row(name, provider, region, url string) []any {
@@ -49,7 +49,7 @@ func TestResolveChecked_MissingModelIsGenuineFallback_Cached(t *testing.T) {
 	require.NoError(t, err, "a genuinely missing model is not an error (RM-09)")
 	assert.Equal(t, "fb", info.ModelName)
 	assert.True(t, info.Fallback)
-	// RT-06: the substituted candidate keeps the fallback row's own data.
+	// The substituted candidate keeps the fallback row's own data.
 	assert.Equal(t, "openai", info.Provider)
 	assert.Equal(t, "EU", info.Region)
 
@@ -218,7 +218,7 @@ func TestResolve_LegacyWrapperOnOutage_Uncached(t *testing.T) {
 	assert.Equal(t, "fb", info.ModelName)
 	assert.True(t, info.Fallback, "legacy contract: fallback info on failure")
 
-	// RT-06: the failure result must not be cached — the next call queries again.
+	// The failure result must not be cached — the next call queries again.
 	info = r.Resolve(context.Background(), "m")
 	assert.Equal(t, "fb", info.ModelName)
 	assert.True(t, info.Fallback)

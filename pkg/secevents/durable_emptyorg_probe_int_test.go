@@ -1,51 +1,7 @@
 package secevents
 
-// E01-P04 W05-C01 adversarial probe — the S3 soft spot (W04 decision record
-// §10.5 / §9 sabotage S3), attacked head-on instead of assumed:
-//
-//	W04's claim under test: «the empty-string arm stays GREEN only because
-//	the write law forbids '' rows — an honestly disclosed defense-in-depth,
-//	not a load-bearing wall» — i.e. org_id='' rows are creatable ONLY
-//	outside the three-layer write law (Decode, Ingest validation, sink
-//	guard), and the interim predicate covers operational reads.
-//
-// This file injects exactly such an out-of-law row (raw superuser SQL — the
-// A4/DB-operator posture, outside the write law by construction) and measures
-// what EVERY defensive layer does against it:
-//
-//	L1 interim predicate  `WHERE org_id = $1`   — today's operational rule;
-//	L2 decided RLS policy WITH NULLIF          — the migration-0022 shape;
-//	L2' the same policy WITHOUT NULLIF         — the S3 sabotage shape,
-//	                                             applied here as a MODELED
-//	                                             alternative on its own
-//	                                             fixture schema (not a
-//	                                             scratch tree edit);
-//	L3 the writer GUC pin + WITH CHECK         — set_config('',''...)
-//	                                             writer must not be able
-//	                                             to create '' rows either.
-//
-// Verdict this probe pins (W05-C02 records it): W04's claim VERIFIED — no
-// single layer alone survives both an out-of-law '' row AND an org-less
-// reader, but every pairing of (session-derived non-empty org) OR (policy
-// with NULLIF) OR (writer pin) independently closes the hole. The sharpened
-// obligation for the wiring card: the read-boundary derivation law must
-// REFUSE an empty org parameter — the predicate layer alone does not.
-//
-// REAL vs MODELED (W02 doctrine): the PostgreSQL behavior, app-role posture,
-// RLS evaluation and write-law layers are REAL; the policies are MODELED
-// copies (fixture-applied, as in durable_read_isolation_int_test.go —
-// production landing is the wiring card's migration 0022). Docker-backed
-// legs skip under -short like every testdb stand.
-//
-// Mandatory variants for this arm: allowed = own-org reads through each
-// layer; empty/unavailable = GUC unset and '' (the matrix core);
-// rights-denial + cross-org = no binding (incl. '') reaches foreign or
-// outlaw rows through the policy; replay/delay = N/A — the policy is
-// stateless per statement and the outlaw row's persistence is a write-path
-// concern; rollback = N/A — no migration is in scope here and the 0021
-// here, the fixture schema is dropped on cleanup, and the migration
-// down-side transcript belongs to the wiring card (W04-C03 owns the 0021
-// exercise).
+// Exercise empty organization IDs below the normal writer. Rejecting malformed
+// writes alone does not establish read isolation.
 
 import (
 	"context"

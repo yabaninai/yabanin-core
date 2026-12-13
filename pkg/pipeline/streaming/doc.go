@@ -1,6 +1,6 @@
 // Package streaming holds the three policy primitives that ride a gateway
 // SSE stream (plan OUTPLAY-2026-10-06 §2.2 п.5, card OP-4). The gateway
-// middleware (OP-8) is the only production caller: pkg/gateway/stream.go and
+// middleware is the only production caller: pkg/gateway/stream.go and
 // chat.go stay untouched by this package — the primitives operate on decoded
 // stream text and SSE frames, while the middleware owns the HTTP plumbing.
 //

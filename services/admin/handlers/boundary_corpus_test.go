@@ -1,6 +1,6 @@
 package handlers
 
-// N07-P07-T07 — boundary corpus (regression). The card asks for a corpus of
+// Boundary corpus (regression). The contract requires a corpus of
 // boundary examples over the packet's named aspects and confirmation that
 // the previously supported contract did not regress. The corpus complements
 // (does not duplicate) the T05 negative probes: where T05 proved the
@@ -208,23 +208,23 @@ func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 	// silently). +6 for the currencies surfaces (units spend, budgets
 	// caps, credits ledger view, rates catalog/diff/promote), added
 	// consciously with handler-level rights matrices; +1 for the policies
-	// validate arbiter endpoint (N16-P01-T02, owner decision 2026-11-04 (a);
-	// the drift report endpoint is inside the base count); +2 for the E06-P01
+	// validate arbiter endpoint (owner decision 2026-11-04 (a);
+	// the drift report endpoint is inside the base count); +2 for the
 	// security-inbox reads (list + detail, org:security.read, W01-C03);
-	// +3 for the E02-P01 asset-registry SPI (inventory read + MCP import
+	// +3 for the asset-registry SPI (inventory read + MCP import
 	// + models import — golden-tracked, root-only, OPENAPI-DELTA 2026-11-08;
 	// union combine: E06 lanes pin 292, E02-P01 wiring card pins 293 on the
 	// 290 base — both additions ride the same golden, 292+3 = 295)
-	// +1 for the E01-P05 W04-C02 entitlement diagnostics read (root-only,
+	// +1 for the W04-C02 entitlement diagnostics read (root-only,
 	// snapshot interface — the handler plane stays license-free);
 	// entry-6 re-pin to the union-combined reality: 295 + 1 = 296,
 	// machine-counted on the merged golden.
-	// +1 for the E06-P01 security-inbox operator write (PATCH incident,
+	// +1 for the security-inbox operator write (PATCH incident,
 	// org:security.manage — org_admin only, W04-C02).
 	// batch-B entry re-pin to the machine-counted merged truth:
 	// 296 + 1 = 297 (union 296 + the disjoint PATCH add above),
 	// machine-counted on the merged golden.
-	// +2 for the E03-P01 W04-C03 fleet-registry reads (list + detail,
+	// +2 for the W04-C03 fleet-registry reads (list + detail,
 	// root-only, read-only plane — the TEXT license-org coordinate is
 	// the path org).
 	// Union combine of the two additions: 297 + 2 = 299 (the union

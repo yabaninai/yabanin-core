@@ -15,7 +15,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/fleet"
 )
 
-// E03-P01 W04-C03: fleet-registry read endpoints. The arms drive the
+// fleet-registry read endpoints. The arms drive the
 // real router with session cookies (same harness as the security-inbox
 // battery, including its siSessionCookie/siSessionKey helpers): the
 // root-only gate, the org-scoped list/detail, the EXPLICIT revoked

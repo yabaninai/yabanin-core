@@ -1,34 +1,6 @@
 package consumer
 
-// N03P1T08: interruption / retry / resume corpus at the loggerd capture
-// parsers — the same packet aspects as
-// pkg/gateway/n03p1t08_interruption_retry_corpus_test.go, at the offline
-// analytics boundary where a captured response sample is re-parsed
-// (extractToolCallNames / extractToolCallInvocations). The captures these
-// tests feed are exactly what the gateway's drain-failure events carry:
-// complete frames up to the interruption point, nothing after.
-//
-//   - CAP-01 truncated tool arguments: the interruption cut the arguments
-//     fragment mid-JSON inside an otherwise decodable frame. The parsers
-//     must neither fabricate a call nor lose the completed one — the raw
-//     partial arguments string survives as-is, and no torn-frame decode
-//     failure is counted (the SSE frame itself decoded fine — distinct from
-//     T07 CAP-02's torn final frame).
-//   - CAP-02 terminator-blind extraction: a drain-failure capture (no
-//     [DONE]) parses to exactly the same tool facts as the same capture
-//     would with the terminator appended — interrupted captures are
-//     first-class analytics input, not second-class leftovers.
-//   - CAP-03 the composite interrupted capture — a completed call, a
-//     truncated-arguments call, and a torn final frame in one sample —
-//     yields exactly two invocations (one with valid args, one with the raw
-//     partial) and exactly one silent decode failure.
-//
-// Existing coverage cited instead of duplicated: CRLF samples, torn FINAL
-// frame decode accounting, no-space data lines, cross-frame fragment
-// interleaving with complete frames (N03P1T07-CAP-*); settlement-level
-// redelivery dedupe (N06-P04); retention interruption (N02-P06 T08).
-//
-// Stable IDs: N03P1T08-CAP-*.
+// Reparse the stored response sample independently of the live stream reader.
 
 import (
 	"encoding/json"

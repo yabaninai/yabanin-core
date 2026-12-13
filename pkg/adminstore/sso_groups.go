@@ -1,6 +1,6 @@
 package adminstore
 
-// N04-P01: SSO group → local-role mapping.
+// SSO group → local-role mapping.
 //
 // Each organization may DECLARE rules binding IdP group memberships to local
 // admin roles (sso_group_role_rules, migration 0012). The rules are applied

@@ -71,7 +71,7 @@ func credModeViolation(mode, level string) bool {
 	}
 }
 
-// CredModePolicy selects the credential mode for one call (N05-P02-T04).
+// CredModePolicy selects the credential mode for one call.
 // Returned mode: "", CredModeAuto (no constraint), CredModeService or
 // CredModeDelegated. An error is fail-closed: the caller refuses the invoke
 // rather than proceeding with the connection-config mode — a policy-store

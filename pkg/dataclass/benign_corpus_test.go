@@ -1,5 +1,4 @@
-// Package dataclass — benign-corpus false-positive battery
-// (E04-P01-W05-C02).
+// Package dataclass — benign-corpus false-positive battery.
 //
 // The battery runs the builtin classifier (the full offline detector pack
 // via guardhooks.EvaluateBuiltins) over every committed benign-corpus

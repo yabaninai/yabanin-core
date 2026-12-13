@@ -12,8 +12,6 @@ import (
 	pgconn "github.com/jackc/pgx/v5/pgconn"
 )
 
-// ---- pure helpers ----
-
 func TestIsDelegatablePermissionBoundedSubset(t *testing.T) {
 	delegatable := []Permission{PermAnalyticsRead, PermRequestsRead, PermRequestsPayloads, PermLineageRead, PermAuditRead}
 	for _, p := range delegatable {
@@ -245,8 +243,6 @@ func newDelegationTestStore(db *delegationFakeDB) *Store {
 	return newForTest(db, nil, nil)
 }
 
-// ---- CreatePrincipalDelegation ----
-
 func TestCreatePrincipalDelegationFailClosedWithoutStore(t *testing.T) {
 	if _, err := newDelegationTestStore(nil).CreatePrincipalDelegation(context.Background(), PrincipalDelegationCreateParams{OrgID: "org", GrantorID: "g", SubjectID: "s", GrantorType: PrincipalDelegationGrantorAdmin, SubjectType: PrincipalDelegationSubjectAgent, Permissions: []string{"requests.read"}, TTL: time.Minute}, time.Now()); !errors.Is(err, ErrPrincipalDelegationUnavailable) {
 		t.Fatalf("nil db must be unavailable, got %v", err)
@@ -293,8 +289,6 @@ func TestCreatePrincipalDelegationValidation(t *testing.T) {
 		t.Fatalf("invalid creates must not persist rows, got %d", len(db.delegations))
 	}
 }
-
-// ---- EvaluatePrincipalDelegation ----
 
 func TestEvaluatePrincipalDelegationChainAndCascade(t *testing.T) {
 	db := newDelegationFakeDB()
@@ -432,8 +426,6 @@ func TestRevokePrincipalDelegationNotFoundAndUnknown(t *testing.T) {
 		t.Fatalf("empty id must be invalid, got %v", err)
 	}
 }
-
-// ---- list WHERE scoping (pure) ----
 
 func TestRequestListWhereDelegatedScoping(t *testing.T) {
 	f := RequestListFilters{OrgID: "org-1", DelegateAgentID: "agent-1", PayloadAuthorizationSet: true, PayloadSearchAllowed: true, ContentSearch: "secret"}

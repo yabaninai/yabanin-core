@@ -56,7 +56,7 @@ func TestBedrockTranslateRequest_EnvelopeAndConverse(t *testing.T) {
 }
 
 func TestBedrockTranslateRequest_ResponseFormatTextAccepted(t *testing.T) {
-	// N07-P01-T03: response_format {"type":"text"} (and an absent field) is
+	// response_format {"type":"text"} (and an absent field) is
 	// the no-guarantee default — accepted as a no-op. json_object/json_schema
 	// are rejected by the FailClosed table above.
 	t.Parallel()
@@ -138,7 +138,7 @@ func TestBedrockTranslateRequest_FailClosed(t *testing.T) {
 	}
 }
 
-// N07-P05-T02: media-capability rejections are deterministic pre-flight
+// media-capability rejections are deterministic pre-flight
 // client errors, so the adapter must surface them as a typed
 // UnsupportedFeatureError — the gateway maps the type to an explicit
 // 400 unsupported_feature answer instead of the opaque
@@ -380,7 +380,7 @@ func TestBedrockRandomHex(t *testing.T) {
 	assert.NotEqual(t, a, b)
 }
 
-// TestBedrockTranslateRequest_ReasoningEffortRejected (N07-P01-T05) pins the
+// TestBedrockTranslateRequest_ReasoningEffortRejected pins the
 // negative criterion: `reasoning_effort` is a modeled request field with no
 // Converse equivalent yet — the adapter refuses loudly with the precise
 // reason (I51) instead of silently answering at a default effort.

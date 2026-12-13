@@ -14,7 +14,7 @@ package handlers
 //
 //	ROUTES_INVENTORY_GENERATE=1 go test ./services/admin/handlers/ -run TestRoutesInventoryGenerate
 //
-// and fill in the summaries. TS type generation is out of scope (OD-04).
+// and fill in the summaries. TS type generation is out of scope.
 
 import (
 	"fmt"
@@ -214,7 +214,7 @@ func parseOpenAPIRoutes(tb testing.TB, path string) map[string]routeSpec {
 // class, unknown global role, unknown org permission). It returns the
 // problems as plain strings instead of failing a testing.TB so both the
 // inventory sweep and the negative-contract probes can assert the detection
-// itself (N07-P07-T05).
+// itself.
 func permissionProblems(key, perm string) []string {
 	var problems []string
 	switch {
@@ -275,7 +275,7 @@ func TestAdminRoutesInventory(t *testing.T) {
 }
 
 // routeInventoryProblems is the drift detector shared by the drift gate and
-// the negative-contract probes (N07-P07-T05): every walked route must be
+// the negative-contract probes: every walked route must be
 // documented with a matching permission class, every documented route must
 // be walked (or DB-gated AND served by the fully-wired golden router under
 // the same class), every x-permission value must be real, and every

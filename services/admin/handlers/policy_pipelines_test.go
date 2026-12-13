@@ -1,23 +1,7 @@
 package handlers_test
 
-// OP-0b: routing contract for the policy pipeline surface, asserted through
-// the FULL SetupRouter (session auth + CSRF chain, exactly like
-// org_credentials_test.go): the org-permission gate lives in the mount, the
-// resource rules live in the handlers —
-//
-//	anon                          → 401 (session boundary)
-//	root                          → 200/201 (any org)
-//	member with policies.manage   → 200/201 (org-admin holds it)
-//	member without the permission → 403 (operator/reader)
-//	no membership                 → 404 (the org stays invisible —
-//	                                 resourceHidden semantics)
-//	cross-org policyId            → 404 (org-scoped lookup; never revealed)
-//	store not wired               → 503 (routes stay mounted unwired)
-//
-// Validation boundary: YAML is checked SYNTACTICALLY here (minimal header
-// struct); full compilation happens gateway-side at load (OP-8) — the tests
-// pin that a schema-plausible document stores fine and the shallow gate
-// rejects malformed ones.
+// Policy routes must pass through the same session and CSRF middleware as other
+// organization mutations.
 
 import (
 	"context"
@@ -354,7 +338,7 @@ func TestPolicyPipelines_RoutingContract(t *testing.T) {
 		if w := policyRequest(t, router, http.MethodGet, polPathBase, rootCookie, ""); w.Code != http.StatusServiceUnavailable {
 			t.Errorf("unwired GET policies = %d, want 503", w.Code)
 		}
-		// The validate endpoint (N16-P01-T02) follows the same wiring rule.
+		// The validate endpoint follows the same wiring rule.
 		if w := policyRequest(t, router, http.MethodPost, polPathBase+"/validate", rootCookie, `{"yaml":"x"}`); w.Code != http.StatusServiceUnavailable {
 			t.Errorf("unwired POST validate = %d, want 503", w.Code)
 		}

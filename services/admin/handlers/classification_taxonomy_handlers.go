@@ -1,6 +1,6 @@
 package handlers
 
-// E04-P01 W02-C03: admin API access to the org-scoped classification
+// Admin API access to the org-scoped classification
 // taxonomy (the W02-C01 model, the W02-C02 store).
 //
 // SPI-first after the pkg/secevents and inventory precedents: the store

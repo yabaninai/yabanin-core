@@ -5,19 +5,8 @@ import (
 	"strings"
 )
 
-// Plugin handshake contract (E01-P05-W01-C01): the versioned first exchange
-// between the core and a connecting module (plugin). It is the connection
-// seam for offline entitlement: BEFORE any entitlement document is verified
-// or any module feature is consulted, both sides state which handshake
-// envelope format and which entitlement document format they speak, so a
-// version skew is detected at the seam instead of surfacing later as a
-// misparsed document or a silently-ignored grant.
-//
-// Scope of this file (card boundary): the CONTRACT ONLY — envelope types,
-// the format-version constant and structural validation. Version
-// NEGOTIATION (the supported-format matrix and the echo-or-latest decision,
-// mirroring the mcpserver protocol-version precedent) is a separate card and
-// lives in handshake_negotiate.go; nothing here picks a version.
+// Check the handshake and entitlement formats before reading any grants.
+// Version negotiation lives in handshake_negotiate.go.
 //
 // Boundary posture (EntitlementSource and module_entitlement precedents):
 //   - Pure data + pure functions: no clock, no network, no filesystem. The

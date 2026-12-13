@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Tests for the discovery / availability / health split (N08-P04-T03), pure
+// Tests for the discovery / availability / health split, pure
 // half: no network, no clock, no catalog — deterministic tables only.
 
 func TestLocalRuntimeProviders_SortedAndComplete(t *testing.T) {

@@ -131,18 +131,18 @@ type StoreInterface interface {
 	GetRequestDetailRowInCorrelation(ctx context.Context, orgID, requestID string, rowKey int64) (*adminstore.RequestDetail, error)
 	GetSavingsReport(ctx context.Context, orgID string, days int, provider string) (*adminstore.SavingsReport, error)
 	GetShadowComparison(ctx context.Context, orgID string, days int) (*adminstore.ShadowComparison, error)
-	// ADL-04: quality closed-loop (evalgate verdicts → per-model / per-task-class
+	// Quality closed-loop (evalgate verdicts → per-model / per-task-class
 	// scores + a routing recommendation).
 	GetQualityScores(ctx context.Context, orgID string, from, to time.Time) (*adminstore.QualityReport, error)
 	RunAnalyticsQuery(ctx context.Context, q *adminstore.AnalyticsQuery) (*adminstore.AnalyticsResult, error)
 	ListLabelKeys(ctx context.Context, orgID string, from, to time.Time) ([]adminstore.LabelKeyStat, error)
-	// ADL-06: agent role profiles (reusable yag_ key-issuance templates).
+	// Agent role profiles (reusable yag_ key-issuance templates).
 	CreateAgentProfile(ctx context.Context, p adminstore.AgentProfileCreateParams) (*adminstore.AgentProfile, error)
 	GetAgentProfile(ctx context.Context, id string) (*adminstore.AgentProfile, error)
 	ListAgentProfiles(ctx context.Context, orgID string) ([]*adminstore.AgentProfile, error)
 	UpdateAgentProfile(ctx context.Context, id string, p adminstore.AgentProfileUpdateParams) (*adminstore.AgentProfile, error)
 	DeleteAgentProfile(ctx context.Context, id string) error
-	// ENT-02: RBAC — org membership (role) management + role lookup.
+	// RBAC — org membership (role) management + role lookup.
 	CreateOrgMembership(ctx context.Context, m adminstore.OrgMembership) (*adminstore.OrgMembership, error)
 	SetOrgMembership(ctx context.Context, userID, orgID string, role adminstore.OrgRole) (*adminstore.OrgMembership, error)
 	DeleteOrgMembership(ctx context.Context, userID, orgID string) error
@@ -209,7 +209,7 @@ type DelegationBudgetStore interface {
 	// UpsertAgentBudgetChecked updates the cap under the same invariant (a
 	// delegated child only; roots follow the unconstrained legacy path).
 	UpsertAgentBudgetChecked(ctx context.Context, agentID string, dailyLimitCents int64) (*adminstore.AgentBudget, error)
-	// UpsertAgentBudgetPreconditionedChecked is the AF-09 CAS variant under
+	// UpsertAgentBudgetPreconditionedChecked is the CAS variant under
 	// the same invariant (adminstore.ErrPreconditionFailed on a stale
 	// expectation, carrying the current row).
 	UpsertAgentBudgetPreconditionedChecked(ctx context.Context, agentID string, dailyLimitCents int64, expect *adminstore.AgentBudgetExpectation) (*adminstore.AgentBudget, error)
@@ -270,8 +270,8 @@ type billingDeps struct {
 }
 
 // mcpDeps groups the external-tool registry dependencies — the MCP server
-// registry (MCP-02), per-agent grants, the A2A agent registry (A2A-01) and
-// the tool-policy registry (TOOL-01) — plus the shared SSRF guards: one
+// registry, per-agent grants, the A2A agent registry (A2A-01) and
+// the tool-policy registry — plus the shared SSRF guards: one
 // operator-managed upstream allow-list and the DNS-resolution test seam.
 type mcpDeps struct {
 	store            *mcpagg.Store
@@ -279,7 +279,7 @@ type mcpDeps struct {
 	a2a              *a2aagg.Store
 	toolPolicies     *toolpolicy.Store
 	toolEngine       *toolpolicy.Engine
-	// MC-1: the server-level MCP credential store (nil = the credential
+	// The server-level MCP credential store (nil = the credential
 	// routes answer 503) and the gateway cache-invalidation bumper (nil =
 	// TTL-only staleness bound on the gateway side).
 	credStore          MCPCredentialStore
@@ -347,18 +347,18 @@ type AdminHandlers struct {
 	ssoStartLimiter adminLimiter
 	auditMu         sync.RWMutex
 	auditLogBuffer  []AuditLogEntry
-	// AF-10: entries that could not be made durable (direct append AND
+	// Entries that could not be made durable (direct append AND
 	// outbox both failed). Memory-only, retried by the delivery loop and
 	// surfaced via pending_audit_entries — never treated as durable.
 	auditPending []AuditLogEntry
 	// auditLoopOnce guards the one-time delivery-loop start (first audit
 	// write); auditCancel stops it (guarded by auditMu).
 	auditLoopOnce sync.Once
-	// auditCancel stops the AF-10 audit delivery loop (nil = not running).
+	// auditCancel stops the audit delivery loop (nil = not running).
 	auditCancel    context.CancelFunc
 	trustedProxies []string
 	inv            *cache.Invalidator // cache invalidation (nil if not configured)
-	// ruleInv clears the gateway rule cache (RT-06) after routing-rule
+	// ruleInv clears the gateway rule cache after routing-rule
 	// create/update/delete; nil = TTL-only staleness bound.
 	ruleInv      *rulestore.Store       // gateway rule-cache invalidation
 	policyLoader *cache.PolicyCache     // gateway policy cache for invalidation
@@ -366,7 +366,7 @@ type AdminHandlers struct {
 	wlLoader     *whitelist.Loader      // whitelist cache invalidation (nil if not configured)
 	dbPricer     *pricing.DBPricer      // database pricer (nil if not configured)
 	// ratesCatalogStore is the full adminstore (with pool) backing the
-	// durable rates-catalog promotion (AUDIT-P1-04): active-of-record GET
+	// durable rates-catalog promotion: active-of-record GET
 	// payload, durable promote with in-transaction materialization. nil =
 	// legacy in-memory promotion only.
 	ratesCatalogStore *adminstore.Store
@@ -391,7 +391,7 @@ type AdminHandlers struct {
 	// behavior documented in config.yaml.
 	metricsBearerKey string
 	reservationsGate budget.Mode
-	// E01-P05 W04-C02: served-license diagnostics source (nil = the route
+	// served-license diagnostics source (nil = the route
 	// answers 503). The admin plane reads only this narrow interface —
 	// pkg/license is never imported here (license_boundary_test.go).
 	entitlementDiagnostics EntitlementDiagnosticsSource
@@ -404,7 +404,7 @@ type AdminHandlers struct {
 	lineage   lineageDeps
 	analytics analyticsDeps
 	org       orgDeps
-	// E02-P01: observable asset registry (root-only, wired as a unit —
+	// Observable asset registry (root-only, wired as a unit —
 	// see router_inventory.go).
 	inventory inventoryDeps
 	// SCIM provisioning surface (bearer /scim/v2 + token management).
@@ -552,7 +552,7 @@ func (h *AdminHandlers) SetCacheInvalidator(inv *cache.Invalidator) {
 	h.inv = inv
 }
 
-// SetRuleCacheInvalidator attaches the gateway rule cache (RT-06): a
+// SetRuleCacheInvalidator attaches the gateway rule cache: a
 // cache-only rulestore over the shared Redis. After a routing-rule mutation
 // the affected org's entry is deleted so gateway replicas observe new rules
 // without waiting for the TTL.
@@ -628,7 +628,7 @@ func (h *AdminHandlers) SetA2AStore(store *a2aagg.Store) {
 	h.mcp.a2a = store
 }
 
-// SetMCPStore attaches the MCP aggregator registry (MCP-02) for the
+// SetMCPStore attaches the MCP aggregator registry for the
 // /api/organizations/{id}/mcp/servers CRUD. store is nil when no DB pool is
 // configured (the routes then answer 503). allowedUpstreams is the SSRF
 // domain allow-list for server URLs (the deployment's gateway
@@ -739,7 +739,7 @@ func (h *AdminHandlers) SetupRouter() http.Handler {
 }
 
 // protectedRouter builds the session-authenticated dashboard subrouter: the
-// optional CORS middleware, the per-request session re-validation (TP-02),
+// optional CORS middleware, the per-request session re-validation,
 // CSRF validation, and the JSON 404 for unknown /api/ paths. Domain mounts
 // register their routes on top of it.
 func (h *AdminHandlers) protectedRouter() chi.Router {
@@ -756,7 +756,7 @@ func (h *AdminHandlers) protectedRouter() chi.Router {
 		}))
 	}
 
-	// TP-02: re-check the session user against the store on every request so a
+	// re-check the session user against the store on every request so a
 	// deleted or demoted admin loses privileges when the DB says so, not when
 	// the cookie expires. A lookup failure fails closed (401).
 	protected.Use(h.sessionAuthMiddleware())
@@ -828,7 +828,7 @@ func (h *AdminHandlers) Stop() {
 	h.auditMu.Unlock()
 }
 
-// ssoStartLimit is the per-IP budget for SSO flow STARTS (N04-P01 T10).
+// ssoStartLimit is the per-IP budget for SSO flow STARTS.
 // Unlike the password login budget (5/15min — online credential guessing),
 // a flow start carries no credential material: the cap exists to stop one
 // address from minting unlimited state/PKCE flows and bouncing the console
@@ -870,7 +870,7 @@ func (h *AdminHandlers) loginRateLimitMiddleware(next http.HandlerFunc) http.Han
 	})
 }
 
-// adminSessionRevalidate feeds adminauth.ChiAuthMiddleware (TP-02): the
+// adminSessionRevalidate feeds adminauth.ChiAuthMiddleware: the
 // current existence, active flag and root role come from the store on every
 // request. Any lookup error is reported as such so the middleware can fail
 // closed instead of trusting the cookie.

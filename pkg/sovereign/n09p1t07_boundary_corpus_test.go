@@ -1,6 +1,6 @@
 package sovereign
 
-// N09-P01-T07 boundary regression corpus — the sovereignty seam
+// Boundary regression corpus — the sovereignty seam
 // (pkg/sovereign).
 //
 // The pairwise composition rules are pinned by egress_test.go

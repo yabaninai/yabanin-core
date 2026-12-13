@@ -7,20 +7,8 @@ import (
 	"time"
 )
 
-// N09-P02-T08 recovery corpus, aspect pkg/router: interruption, retry and
-// resume at the fair-admission gate, with result recovery (grants, tickets,
-// queue places) that is free of duplicates and losses. Where T04 pinned the
-// cancellation-coherence invariants and T07 the boundary clamps, this
-// corpus pins the recovery narrative end to end: a duplicated Release
-// cannot double-grant or corrupt accounting, a wait-timeout shed frees its
-// queue place so the client can resume, a queue-full shed is backpressure
-// rather than a permanent loss, and a canceled wait can be retried with a
-// fresh context and served. All cases are deterministic: grants are
-// triggered synchronously by Release from the test goroutine, the only
-// goroutines are queue waiters resolved through waitForQueueDepth and
-// receiveAdmit hard deadlines, shed hints run with zero jitter so every
-// value is exact, and process-global ledger assertions are deltas
-// (shuffle-safe).
+// A canceled waiter must leave the queue without a ticket so later callers can
+// proceed.
 
 // TestFairTicket_DoubleReleaseGrantsExactlyOnce pins ticket exactly-once
 // accounting: a duplicated Release is a no-op (no second grant, no negative

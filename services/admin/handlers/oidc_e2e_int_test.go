@@ -191,8 +191,6 @@ func (p *e2eOIDCProvider) signIDToken(t *testing.T, claims map[string]any) strin
 	return si + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
-// ---- browser-equivalent client ----------------------------------------------
-
 // localhostTrustJar stores every cookie the server sets (deleting on
 // MaxAge<0) and sends them back per host/path. Unlike net/http/cookiejar it
 // accepts Secure cookies over plain http: browsers treat localhost as a
@@ -256,8 +254,6 @@ func (j *localhostTrustJar) hasSession(u *url.URL) bool {
 	c, ok := j.bucket(u.Hostname())["yabanin_admin_session"]
 	return ok && c.Value != ""
 }
-
-// ---- loopback admin server ---------------------------------------------------
 
 // e2eServer is one fully wired community-build admin plane (SetupRouter over
 // a real adminstore) served by a real net/http server on a loopback listener.
@@ -392,8 +388,6 @@ func assertFailedE2E(t *testing.T, resp e2eResponse, s *e2eServer, wantCode int)
 	}
 }
 
-// ---- fixtures ----------------------------------------------------------------
-
 // seedE2EAdminUser provisions the admin the fake IdP maps to through the
 // REAL store path (the same store the community build uses), and removes the
 // row when the test ends.
@@ -448,8 +442,6 @@ func newE2EAdminServer(t *testing.T, pool *pgxpool.Pool, p *e2eOIDCProvider) *e2
 		},
 	}
 }
-
-// ---- tests -------------------------------------------------------------------
 
 // login → guarded routes → logout → SSO refresh — with the dashboard deep
 // link preserved end to end.

@@ -1,6 +1,6 @@
 package eventpublisher
 
-// N02-P06 T03/T06: the shared org original-retention resolver — ONE
+// The shared org original-retention resolver — ONE
 // semantic, two call sites (RedisPublisher.Publish pre-XADD strip and the
 // loggerd durable-history/DLQ gate). These tests pin the fail-closed
 // resolution rules at the shared definition; the consumer-side delivery

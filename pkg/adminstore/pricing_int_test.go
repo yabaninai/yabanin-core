@@ -1,6 +1,6 @@
 package adminstore
 
-// QA-01: DB-gated pricing CRUD + org settings round-trips against the shared
+// DB-gated pricing CRUD + org settings round-trips against the shared
 // dev Postgres (skips when unavailable — repo convention).
 
 import (
@@ -82,7 +82,7 @@ func TestStore_PricingCRUD_Integration(t *testing.T) {
 	require.Error(t, err, "deleting a missing row must fail")
 }
 
-// AF-07: coverage status flows from real DB rows through GetCostAnalytics —
+// Coverage status flows from real DB rows through GetCostAnalytics —
 // partial windows are marked, empty windows are a distinct state.
 func TestStore_CostAnalytics_CoverageStatus_Integration(t *testing.T) {
 	pool := openAdminTestPool(t)

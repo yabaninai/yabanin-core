@@ -1,6 +1,6 @@
 package sovereign
 
-// N09-P01-T08 recovery corpus — the sovereignty policy layer (pkg/sovereign).
+// Recovery corpus — the sovereignty policy layer (pkg/sovereign).
 //
 // The store's degraded-nil path (TestPolicyStore_NilStore_ReturnsDefault),
 // the egress precedence order and the per-kind selection are pinned by

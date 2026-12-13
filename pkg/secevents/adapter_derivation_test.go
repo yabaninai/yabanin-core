@@ -1,34 +1,7 @@
 package secevents
 
-// Derived-EventID law tests (E01-P05-W02-C03): the v2 derivation
-// (adapter.go derivedEventID) folds the policy-payload digest into the
-// dedup anchor, closing the W05 preemption gap while preserving the replay
-// contract and the v1 namespace. Pins, in order:
-//
-//  1. replay stability: byte-identical redeliveries (independent adapter
-//     invocations, fresh structs) re-derive the SAME core2-* id — the
-//     legitimate replay contract is intact;
-//  2. v1 golden + namespace separation: a FROZEN REPLICA of the v1
-//     derivation (test-only, below) is pinned against the golden hex
-//     captured from the real v1 code before the v2 edit (scratch run,
-//     never committed) — proving the replica faithful and the historical
-//     namespace exactly reproducible; the real v2 derivation of the same
-//     fixtures lands in core2-* and NEVER in the v1 namespace, so v1-era
-//     stored rows (core-*) can be neither re-derived nor preempted by v2
-//     events;
-//  3. length framing: the v1 NUL-separator concatenation alias (a NUL
-//     inside a wire field aliasing adjacent parts) is gone — the v2
-//     "len:bytes" framing makes every input split unambiguous;
-//  4. REAL redelivery leg (Docker, via testdb.Postgres): two independent
-//     adaptations of the same wire bytes → same id → Inserted then
-//     AlreadyPresent. The full attack matrix (forged-first no longer
-//     pre-empts, cross-org arm, empty-upstream arm, baseline dedup) lives
-//     in adapter_preemption_int_test.go — inverted with the fix there.
-//
-// Variants: allowed = redelivery dedup (1,4); replay/delay = independent
-// invocations and the golden pin (2); rollback = N/A — v1 rows keep their
-// stored ids by the namespace-separation pin; rights/cross-org = pinned in
-// the preemption file (org is in the tuple).
+// Identical policy records must derive the same event ID across adapters. A
+// different payload must not occupy the same deduplication key.
 
 import (
 	"context"
@@ -46,7 +19,7 @@ import (
 // goldenV1EventID is the id the REAL v1 derivation produced for BOTH
 // collision fixtures (identity tuple org-victim/req-77/pol-1/v3/scan/
 // exfiltration/high/block at anchorOcc, decision 0 finding 0) — captured
-// live from the pre-v2 code (scratch run, 2026-11-07) before the E01-P05
+// live from the pre-v2 code (scratch run, 2026-11-07) before the
 // W02-C03 edit. The two content variants shared this id: that equality WAS
 // the W05 collision. It is frozen here as the v1 namespace witness.
 const goldenV1EventID = "core-8a5c30f55c763ff2fd39047df2eaadec5cc00a8e917973aa59a08e8fa689e2ce"

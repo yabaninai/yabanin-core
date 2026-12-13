@@ -19,7 +19,7 @@ type ShadowComparison struct {
 	DeltaPct      float64              `json:"delta_pct"` // (shadow-primary)/primary*100; >0 = shadow pricier
 	Verdict       string               `json:"verdict"`   // cheaper|pricier|insufficient_data
 	ByModel       []ShadowModelCompare `json:"by_model"`
-	// ADL-08: the task-tag dimension (cost + latency per model × task class).
+	// The task-tag dimension (cost + latency per model × task class).
 	ByTaskClass []ShadowTaskClassCompare `json:"by_task_class"`
 }
 
@@ -34,7 +34,7 @@ type ShadowModelCompare struct {
 	Verdict       string  `json:"verdict"`
 }
 
-// ShadowTaskClassCompare is the ADL-08 breakdown: the shadow-overlap cost +
+// ShadowTaskClassCompare is the breakdown: the shadow-overlap cost +
 // latency for one (task class, primary, shadow) triple. task_class is
 // request_logs.task_id (NULL → "(untagged)"). This answers "what does the
 // shadow (premium) model cost, per request, for which class of agentic task,
@@ -129,11 +129,11 @@ func (s *Store) GetShadowComparison(ctx context.Context, orgID string, days int)
 		return nil, fmt.Errorf("iterate shadow comparison rows: %w", err)
 	}
 
-	// ADL-08: the task-tag dimension. Same join, grouped by
+	// The task-tag dimension. Same join, grouped by
 	// (task class, primary_model, shadow_model) and adding the average
 	// duration_ms per side — so the screen shows, per class of agentic task,
 	// which model costs how much and is how slow. task_id NULL → "(untagged)"
-	// (the same convention as the ADL-04 quality by-task breakdown).
+	// (the same convention as the quality by-task breakdown).
 	const byTaskQuery = `
 		SELECT COALESCE(p.task_id, ` + "'(untagged)'" + `) AS task_class,
 		       p.model_used AS primary_model,

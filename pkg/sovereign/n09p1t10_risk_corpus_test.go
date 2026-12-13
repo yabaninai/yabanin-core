@@ -1,6 +1,6 @@
 package sovereign
 
-// N09-P01-T10 [risk] — rights/data verification for pkg/sovereign. Test-only
+// rights/data verification for pkg/sovereign. Test-only
 // card: zero production changes.
 //
 //	permissions — the CN refusal is independent of tier and metadata: forged

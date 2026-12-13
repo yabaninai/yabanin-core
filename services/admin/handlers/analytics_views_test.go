@@ -310,7 +310,7 @@ func viewsDirectReq(t *testing.T, method, target, userID, body, viewID string) *
 	return req.WithContext(ctx)
 }
 
-// AT-22: the created view's org is bound to the request identity (the
+// The created view's org is bound to the request identity (the
 // membership-checked ?org_id query or the org header) — the body never
 // chooses it.
 func TestAnalyticsViews_CreateOrgBoundToRequestIdentity(t *testing.T) {
@@ -354,7 +354,7 @@ func TestAnalyticsViews_CreateOrgBoundToRequestIdentity(t *testing.T) {
 	assert.Len(t, views.orgIDs(t), 2)
 }
 
-// AT-22: edits stay inside the request identity org; a foreign shared view is
+// Edits stay inside the request identity org; a foreign shared view is
 // 404 (not 403) for a non-member; root keeps the operator path.
 func TestAnalyticsViews_EditOrgBindingNonMember404Root(t *testing.T) {
 	const secret = "test-secret-32-bytes-long-here!!" // #nosec G101 -- test-only HMAC key

@@ -1,16 +1,6 @@
 //go:build integration
 
-// NEXT-18d live acceptance (disposable PG, ADR-0001 rev. 3 §10.5): the
-// batched settlement transaction is semantically EQUIVALENT to applying the
-// jobs sequentially in id order — same wallet carry, same floor crossings,
-// same idempotent no-ops, same reserve decrement sum. The sequential side
-// of every property below is the production per-job implementation
-// (credits.Store.DeductMicro, Record*SpendExact), never a re-model.
-//
-// Schema note: the §13 reservation objects (budget_allowances, reserved
-// fixture applies the same idempotent DDL block so the tests run both
-// before and after that merge; once 0023 is applied by the migrations
-// runner, every statement here is a no-op.
+// Compare the batched transaction with applying the same jobs individually.
 package budget
 
 import (

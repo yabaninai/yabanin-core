@@ -1,17 +1,7 @@
 package mcpagg
 
-// («запрещённый вызов не достигает upstream инструмента») and the negative
-// scenario (подмена tool name, редирект, path/URL injection) proven through
-// the REAL boundary, not helper calls: disposable migrated Postgres under
-// the application posture (testdb.PostgresApp, yabanin_app NOBYPASSRLS —
-// the production pool), the real toolpolicy.Store as the engine loader
-// (org_isolation RLS, migration 0002), the real mcpagg registry (server +
-// grant rows), and the proxy wired exactly as the gateway builds it
-// (gateway.go: NewProxy(...).WithToolGuard(sharedEngine)).
-//
-// mock registries; this file pins the same decisions when the policy rows
-// travel the admin store path (withOrgTx GUC pin → RLS → ListEnabled) into
-// the same consumers.
+// Resolve the grant through the store so aliases cannot bypass the tool-name
+// check.
 
 import (
 	"context"

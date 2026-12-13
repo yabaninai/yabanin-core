@@ -1,6 +1,6 @@
 package handlers_test
 
-// E01-P05 W04-C02: GET /api/entitlement/diagnostics asserted through the
+// GET /api/entitlement/diagnostics asserted through the
 // FULL SetupRouter (session auth, like client_config_handlers_test.go):
 //
 //	anon / non-root → 401 / 403 (root-only route, MustBeRoot chain)

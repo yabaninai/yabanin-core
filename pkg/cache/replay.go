@@ -14,7 +14,7 @@ type SSEChunk struct {
 
 // RecordingWriter wraps an http.ResponseWriter to capture SSE frames during streaming.
 //
-// STREAM-01: the capture is optional and bounded. NewRecordingWriter keeps
+// The capture is optional and bounded. NewRecordingWriter keeps
 // the historical unlimited behavior; NewRecordingWriterCapped enforces a
 // retained-memory ceiling — once the cap is crossed the recorder latches an
 // overflow state, stops appending whole (never a partial frame: a truncated
@@ -85,7 +85,7 @@ func (rw *RecordingWriter) Write(b []byte) (int, error) {
 	if rw.overflowed ||
 		(rw.maxFrames > 0 && len(rw.chunks) >= rw.maxFrames) ||
 		(rw.maxBytes > 0 && rw.captured+len(b) > rw.maxBytes) {
-		// STREAM-01: latch and stop retaining — whole-frame granularity, no
+		// Latch and stop retaining — whole-frame granularity, no
 		// partial frames, no client-visible effect.
 		rw.overflowed = true
 		return rw.w.Write(b)

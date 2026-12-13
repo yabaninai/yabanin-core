@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W04-C01: observation-plane behavior — identity mapping, dedup,
+// observation-plane behavior — identity mapping, dedup,
 // no-downgrade touch semantics, monotone last_seen, tombstone clearing.
 
 import (

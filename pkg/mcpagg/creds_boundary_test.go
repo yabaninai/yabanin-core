@@ -1,12 +1,7 @@
 package mcpagg
 
-// Failure/boundary tests for the MC-2 invoke path: when an upstream
-// answers with an error body that echoes the very credential the proxy just
-// applied (a hostile or misconfigured MCP server), neither the caller-facing
-// error nor the audit trail may carry the material. Also pinned here: the
-// fail-closed copy of credential headers (a store bypass carrying CR/LF
-// never reaches the wire) and the cancel/interrupt posture (an interrupted
-// invoke is an error, never a partial success).
+// Treat upstream responses as untrusted even when the upstream echoes a
+// credential the proxy supplied.
 
 import (
 	"context"

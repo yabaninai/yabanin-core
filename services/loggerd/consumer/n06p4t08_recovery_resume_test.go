@@ -1,45 +1,7 @@
 package consumer
 
-// N06-P04-T08 (recovery, 8h): interruption/retry/resume and result
-// recovery without duplicates or losses. Every test drives the REAL
-// SettlementWorker / ReconcileWorker against a disposable PG+Redis
-// testcontainer and simulates crashes at the executor's actual seams —
-// the flaky statement boundaries (tx abort ≡ process death: the durable
-// state left behind is identical) and the lease-expiry recovery query
-// (the production resume path, no wall-clock sleeps).
-//
-// The four axes, each DISTINCT from the neighbouring pins:
-//
-//  1. Per-job crash window between the ledger write and the reservation
-//     release (resale: DeductMicro commits, the settle tx aborts) — the
-//     restart heals through recoverExpiredLeases: the replayed charge is
-//     an idempotent no-op, the missed release applies exactly once.
-//     DISTINCT from TestImp99R1Live_ResaleCrashWindowAppliesMissedRelease
-//     (a hand-seeded job, no consumer delivery, no lease-expiry resume)
-//     and from TestNext18dLive_CrashBetweenCommitAndAckNoDoubleCharge
-//     (payload already carries the key — mark-only replay).
-//  2. Batch crash mid-transaction AFTER the in-tx ledger insert: the
-//     whole org batch rolls back (no partial ledger write survives), the
-//     same tick's per-job fallback applies every job exactly once, and a
-//     repeat tick adds nothing. DISTINCT from
-//     TestImp99R1Live_BatchFailureFallbackAppliesReserveRelease (that
-//     fails the batch's FIRST statement — nothing is ever in flight;
-//     this fails after the wallet ledger insert, the strongest rollback
-//     window, and pins Σ ledger rows == 1).
-//  3. Interrupted reconcile release pass (one allowance committed, the
-//     second Begin aborts): the resumed pass converges to the same
-//     verdict as an uninterrupted one — each allowance released exactly
-//     once, nothing stranded, no duplicate return, a third pass no-op.
-//     DISTINCT from T07's clean single-pass release
-//     (n06p4t07ReleaseStake) and from N06-P05's abandoned-replica
-//     takeover (replica fencing, not release-pass recovery).
-//  4. The uncharged-unknown signal across a delivery retry: exactly one
-//     increment per scope, never re-inflated by the redelivery of the
-//     same entry id (the crash-after-increment retry), with the T07
-//     known-zero semantics holding under retry too.
-//
-// Owner decisions I15, I40, I44, I45, I52, I61; contract D1–D3 in
-// artifacts/internal-delivery-program/N06-P04/contract.md.
+// Fail execution after a claim to exercise the recovery path of a worker that
+// disappears mid-batch.
 
 import (
 	"context"

@@ -1,4 +1,4 @@
-// OP-6: invoke-path guardrails on the Engine. GuardArgs is the pre-egress
+// invoke-path guardrails on the Engine. GuardArgs is the pre-egress
 // check (deny decision + args rules: schema / max-size / deny_regex) and
 // GuardResult the post-egress check (secrets + deny_regex per the rule's
 // flag/mask/deny mode). Both compose UNION + MOST-RESTRICTIVE across every

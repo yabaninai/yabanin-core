@@ -17,7 +17,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/money"
 )
 
-// This file is the event/storage mapper (AF-17): the single place that turns
+// This file is the event/storage mapper: the single place that turns
 // one Redis stream field map into typed, validated values and renders the
 // request_logs INSERT projection. The consumer handlers (stream.go) only
 // orchestrate delivery; every field read, unit and nullable decision lives
@@ -74,7 +74,7 @@ func (f eventFields) NullableInt64(key string) any {
 	return nullableInt64(f.m, key)
 }
 
-// QuoteRaw validates a money field at the event boundary (AF-05) and also
+// QuoteRaw validates a money field at the event boundary and also
 // returns the raw USD value exactly as parsed — the reconcile seam needs it
 // to tell a collapsed sub-µUSD positive apart from a genuine zero. Missing,
 // unparseable, non-finite, negative or out-of-range values are QuoteUnknown;
@@ -89,7 +89,7 @@ func (f eventFields) Raw() map[string]interface{} {
 	return f.m
 }
 
-// requestAccounting groups the RM-10 accounting columns. Absent fields keep
+// requestAccounting groups the accounting columns. Absent fields keep
 // the defaults that old events already in the stream must insert without
 // failing.
 type requestAccounting struct {
@@ -243,7 +243,7 @@ func parseReservationTuples(fields map[string]interface{}) []reservationTuple {
 	return out
 }
 
-// requestEvent is the typed projection of one request.* stream event (AF-17).
+// requestEvent is the typed projection of one request.* stream event.
 // Every field is read and validated exactly once, at the event boundary;
 // nullable columns are typed as any carrying nil, unit-bearing fields keep
 // their declared unit in the name. The raw map stays reachable for the two
@@ -318,7 +318,7 @@ type requestEvent struct {
 	acct   requestAccounting
 	labels []byte
 
-	// Money (AF-05): validated quotes for billing plus the raw floats the
+	// Money: validated quotes for billing plus the raw floats the
 	// analytics columns and intent diagnostics carry.
 	resaleCostUSD    float64
 	resaleQuote      money.MicroUSD
@@ -459,7 +459,7 @@ func parseRequestEventProfile(raw map[string]interface{}, profile config.LogCont
 	} else {
 		payload := f.String("payload")
 		ev.promptHash = RedactPrompt(payload)
-		// FIX-20: the processed client-facing response envelope, when the
+		// The processed client-facing response envelope, when the
 		// producer supplied a valid one, IS the `response` column content —
 		// the column's name finally matches its meaning. The envelope
 		// arrives bounded by the producer's capture budget, so it is stored
@@ -475,7 +475,7 @@ func parseRequestEventProfile(raw map[string]interface{}, profile config.LogCont
 			ev.responseJSON = ResponseForStorage(TruncateResponse(payload, maxResponseChars))
 		}
 		if retainOriginal {
-			// Explicit org opt-in (N02-P06 T03): the full-fidelity captures
+			// Explicit org opt-in: the full-fidelity captures
 			// persist and stay read-gated by requests.read_originals.
 			ev.upstreamReqJSON = shapeUpstream(f.String("upstream_payload"))
 			ev.upstreamRespJSON = shapeUpstream(f.String("upstream_response"))
@@ -504,7 +504,7 @@ func parseRequestEventProfile(raw map[string]interface{}, profile config.LogCont
 	ev.resaleQuote, ev.resaleQuoteState = reconcileQuoteState(ev.resaleQuote, ev.resaleQuoteState, resaleRawUSD, ev.acct.costStatus)
 	ev.costQuote, ev.costQuoteState = reconcileQuoteState(ev.costQuote, ev.costQuoteState, costRawUSD, ev.acct.costStatus)
 
-	// Reservations (NEXT-18d): tuples and termination are optional — a
+	// Reservations: tuples and termination are optional — a
 	// missing field is a legacy event, an invalid termination string is
 	// treated as absent (observability only, never a delivery failure).
 	if t := f.String("termination"); validTermination(t) {
@@ -877,7 +877,7 @@ func parseBool(fields map[string]interface{}, key string) bool {
 // cache_creation_tokens: the provider did not report them), so those rows
 // read as "unknown" rather than a fake zero in AVG/percentile aggregates.
 // Recorded counters (attempt_count / retry_count) MUST NOT use this — see
-// attributedAttemptCount / attributedRetryCount (CV-02).
+// attributedAttemptCount / attributedRetryCount.
 func nullableInt64(fields map[string]interface{}, key string) interface{} {
 	if _, ok := fields[key]; !ok {
 		return nil
@@ -943,7 +943,7 @@ func attributedAttemptCount(fields map[string]interface{}) interface{} {
 // attributedRetryCount binds retry_count only when the attempt family is
 // attributed — attempt_count parsed to a valid positive integer — and the
 // retry value itself is a valid non-negative integer. With attribution,
-// retry_count=0 is the measured single-attempt outcome (CV-02) and must
+// retry_count=0 is the measured single-attempt outcome and must
 // bind 0, not NULL; positive retries bind as recorded. Without attribution
 // (uninstrumented 0/0 producers, legacy absent events) or with an invalid
 // retry value (absent, negative, fractional, NaN/Inf, out of range), NULL —
@@ -985,7 +985,7 @@ func nullableString(fields map[string]interface{}, key string) interface{} {
 }
 
 // eventQuote reads a money field from a Redis stream field map and validates
-// it at the event boundary (AF-05): go-redis v9 returns stream field values
+// it at the event boundary: go-redis v9 returns stream field values
 // as strings, so we parse, then classify with pkg/money — missing,
 // unparseable, non-finite, negative or out-of-range values are QuoteUnknown
 // (a distinct state, never conflated with a genuine zero quote), valid zeros
@@ -1080,7 +1080,7 @@ func labelsJSON(fields map[string]interface{}) []byte {
 	// producer-authoritative request telemetry. Validate it before the
 	// normalization loop and reserve it a slot, so the label cap cannot
 	// evict it nondeterministically; an uninterpretable stamp is stripped
-	// and counted, never stored (CORE-TRACE-05).
+	// and counted, never stored.
 	stampValue, stampOK, stampFailure := traceCompletenessLabel(obj)
 	if stampFailure != "" {
 		metrics.SilentFailure("audit_ingest_trace_completeness", stampFailure)

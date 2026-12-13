@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// FuzzStarlarkCondition is the OP-7 DoS target: arbitrary condition sources
+// FuzzStarlarkCondition is the DoS target: arbitrary condition sources
 // must either fail compilation or evaluate within the budgets — never panic,
 // never run unbounded.
 func FuzzStarlarkCondition(f *testing.F) {

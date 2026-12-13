@@ -1,27 +1,6 @@
 package handlers
 
-// N02-P06-T09 — the original-retention compatibility matrix, read side.
-//
-// One table-driven walkthrough of the supported retention CONFIGURATIONS ×
-// the real supported history CONSUMERS. Configurations:
-//
-//	pre-toggle   — an organizations row predating migration 0008 (no
-//	               retain_original_text value): the NULL override inherits
-//	               adminstore.OriginalRetentionPlatformDefault (OFF, fail-closed)
-//	explicit-off — an explicit false override (the opt-out)
-//	explicit-on  — an explicit true override (the opt-in)
-//
-// Consumers: history list, history detail, history export (read + originals
-// scopes) and archive search. The durable-history writer (loggerd) and the
-// Redis publisher are the write-side consumers; their matrix lives with the
-// boundary implementations (services/loggerd/consumer/original_retention_test.go,
-// retention_joint_integration_test.go, pkg/eventpublisher/original_retention_test.go,
-// publisher_test.go) and is cross-referenced in docs/compatibility.md.
-//
-// Unsupported cases must fail loudly, never degrade to an implicit allow:
-// malformed/unknown retention values are 400s (org_original_retention_test.go
-// pins the PATCH surface), a retention store error is a 503 with the
-// retention_unavailable audit outcome, and an unknown export scope is a 400.
+// Include organizations created before the retention setting existed.
 
 import (
 	"context"

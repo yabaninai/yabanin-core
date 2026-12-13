@@ -1,10 +1,14 @@
-// The LiteLLM proxy-config migration pin and dry-run report model
-// (N16-P02-T03). The price/unit catalog slice of the LiteLLM migration lives
-// in pkg/pricing (litellm_format.go); this file owns the config-level half:
-// model_list / router_settings / litellm_settings / general_settings are
-// parsed, classified and reported BEFORE anything is applied (owner decision
-// I65: report of transferable settings, semantic differences and unsupported
-// capabilities; PRODUCT-CONTRACT.md §14).
+// The LiteLLM proxy-config migration pin and dry-run report model. The
+// price/unit catalog slice of the LiteLLM migration lives in pkg/pricing
+// (litellm_format.go); this file owns the config-level half: model_list
+//
+// router_settings
+//
+// litellm_settings
+//
+// general_settings are parsed, classified and reported BEFORE anything is
+// applied (owner decision I65: report of transferable settings, semantic
+// differences and unsupported capabilities; PRODUCT-CONTRACT.md §14).
 //
 // Invariants pinned here and enforced by the walker:
 //   - every input field gets an explicit disposition from the compatibility
@@ -124,10 +128,10 @@ type LiteLLMPlanLimits struct {
 	MaxOutputTokens int64 `json:"max_output_tokens,omitempty"`
 }
 
-// LiteLLMPlanEntry is one planned catalog row for the reviewed apply step
-// (N16-P02-T04). The shape mirrors pkg/upstream.CatalogModelEntry so the
-// apply step can assemble a catalog document without re-deriving semantics;
-// the mapping is drift-tested in tests.
+// LiteLLMPlanEntry is one planned catalog row for the reviewed apply step. The
+// shape mirrors pkg/upstream.CatalogModelEntry so the apply step can assemble a
+// catalog document without re-deriving semantics; the mapping is drift-tested in
+// tests.
 type LiteLLMPlanEntry struct {
 	Action       string             `json:"action"`
 	Provider     string             `json:"provider"`

@@ -17,7 +17,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/inbox"
 )
 
-// E06-P01 W01-C03: security-inbox read endpoints. The end-to-end arms below
+// security-inbox read endpoints. The end-to-end arms below
 // drive the real router with session cookies, exactly like the production
 // stand; memberships and inbox rows come from the fixture store, so every
 // middleware gate (session revalidation, org permission, scope) is exercised.

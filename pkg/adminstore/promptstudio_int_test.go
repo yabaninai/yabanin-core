@@ -4,8 +4,8 @@ package adminstore
 // round-trip (versions, draft-follows-latest, label promotion, resolution by
 // name+label), per-org name uniqueness, partials (create/update/upsert/
 // delete), org RLS isolation across ALL FOUR tables under the yabanin_app
-// posture, and the two provider seams (PartialsLookup for the OP-5
-// builtins.PartialsSource, JudgePromptSource for the OP-3
+// posture, and the two provider seams (PartialsLookup for the
+// builtins.PartialsSource, JudgePromptSource for the
 // llmjudge.PromptSource).
 
 import (
@@ -150,7 +150,7 @@ func TestPromptStudio_CRUD_Integration(t *testing.T) {
 }
 
 // TestPromptStudio_Partials_Integration: create (unique per org), update
-// bumps the version, the upsert convenience, list, delete, and the OP-5
+// bumps the version, the upsert convenience, list, delete, and the
 // PartialsLookup provider (found / missing / isolation).
 func TestPromptStudio_Partials_Integration(t *testing.T) {
 	fx := newPromptFixture(t)

@@ -21,7 +21,7 @@ const (
 )
 
 // Analytics tracks cache performance metrics across orgs and models.
-// The per-org and per-tier maps are LRU-bounded (AF-16): LRU order is the
+// The per-org and per-tier maps are LRU-bounded: LRU order is the
 // last RecordHit/RecordMiss time; read-only GetOrgAnalytics does not refresh
 // it. Snapshot exposes the live org_count/tier_count so operators can see
 // the caps at work.

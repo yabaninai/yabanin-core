@@ -1,34 +1,7 @@
 package loopexec
 
-// E01-P04-W02-C03: the read/respond/admin grant matrix as executable
-// fixtures, plus confused-deputy negatives asserting ORG ATTRIBUTION ON
-// EVERY HOP — a deputy executor acts with the CALLER's org, never its own.
-//
-// FAKE-VS-REAL (boundary-fixture precedent, E01-P02 W05):
-//   - REAL: the BuiltinExecutor, the toolexec.Executor, the Registry
-//     dispatch, the Config/Call/Scope validation and the guard WIRING
-//     (WithToolGuard — the same interface seam the production
-//     *toolpolicy.Engine rides).
-//   - RECORDING (fake): guard-attribution recorder implements the
-//     toolexec.ToolGuard INTERFACE so the tests can observe which
-//     (org, subject, server, tool) each guarded hop was attributed to.
-//     It records and by default allows; it is a harness, not enforcement —
-//     the denial it can emit proves only that a deny decision BLOCKS the
-//     call at the real seam (tool_blocked, no execution), not that policy
-//     evaluation itself is correct (that lives in pkg/toolpolicy tests).
-//
-// Grant model mapping (design doc W02-grant-model-design.md §1): respond =
-// ActionInvoke, read = ActionList (refused by v1 builtin), admin = outside
-// the Action vocabulary — unexpressible, fail-closed at the executor AND at
-// any Policy (unrecognized action = denial, enterprise/loop config.go).
-//
-// Mandatory variants (W01-C02 matrix): allowed / empty-unavailable upstream
-// (unknown server = ErrNoExecutor at this seam) / rights-denial + cross-org
-// (matrix denial cells + deputy org-confusion) / replay (identical calls
-// re-evaluated per call against the CURRENT config; route allow-list
-// narrowing is the revocation analogue). Rollback: N/A — the seam holds no
-// durable state (Config is a per-call value, Registry entries are
-// immutable after Register); nothing to roll back.
+// A deputy acts in the caller's organization on every hop, including nested
+// execution.
 
 import (
 	"context"

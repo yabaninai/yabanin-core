@@ -72,7 +72,7 @@ func (env *delegateEnv) newController() (*controller.Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	// NEXT-12 (owner decision 2026-09-18): low-risk analyze episodes (all
+	// low-risk analyze episodes (all
 	// steps passed, zero writes) may close automatically with recorded
 	// provenance. TP-17 refines the criteria: auto-accept requires a
 	// COMPLETE successful final result — and the hermetic FakeExecutor
@@ -114,7 +114,7 @@ func (env *delegateEnv) runEpisode(cmd *cobra.Command, id, task string, implemen
 	if err != nil {
 		return err
 	}
-	// NEXT-09: with --repo the episode runs in an isolated git worktree
+	// With --repo the episode runs in an isolated git worktree
 	// (cross-process locked); the ACTUAL diff is reported from git, never
 	// from executor claims.
 	var ws *controller.Workspace
@@ -132,7 +132,7 @@ func (env *delegateEnv) runEpisode(cmd *cobra.Command, id, task string, implemen
 	printEpisode(w, e)
 	evErr := writeEpisodeEvidence(w, ctl, e)
 	printWorktreeDiff(w, ws, "diff:     ", "none (no files changed)")
-	// TP-18: an evidence write failure is a CLI error, not a printed
+	// An evidence write failure is a CLI error, not a printed
 	// footnote; the execution error (if any) is preserved.
 	return combineEpisodeErrors(runErr, evErr)
 }
@@ -173,7 +173,7 @@ func printWorktreeDiff(w io.Writer, ws *controller.Workspace, label, noneNote st
 }
 
 // combineEpisodeErrors keeps a run error and an evidence error both
-// visible (TP-18), the execution error first.
+// visible, the execution error first.
 func combineEpisodeErrors(runErr, evErr error) error {
 	switch {
 	case runErr != nil && evErr != nil:
@@ -234,7 +234,7 @@ func (env *delegateEnv) resumeEpisode(cmd *cobra.Command, id string) error {
 	e, runErr := ctl.Run(ctx, e)
 	w := cmd.OutOrStdout()
 	printEpisode(w, e)
-	// TP-18: keep both errors when they both happen.
+	// Keep both errors when they both happen.
 	return combineEpisodeErrors(runErr, writeEpisodeEvidence(w, ctl, e))
 }
 
@@ -267,7 +267,7 @@ func (env *delegateEnv) cancelEpisode(cmd *cobra.Command, id, reason string) err
 	return err
 }
 
-// NEXT-12: review bundle + approve/reject with actor/hash/time.
+// Review bundle + approve/reject with actor/hash/time.
 func newDelegateReviewCmd(env *delegateEnv) *cobra.Command {
 	review := &cobra.Command{
 		Use:   "review <id>",
@@ -316,7 +316,7 @@ func (env *delegateEnv) showReviewBundle(cmd *cobra.Command, id string) error {
 	return nil
 }
 
-// printEvidenceStatus renders the NEXT-10 tamper check. TP-18: a failed
+// printEvidenceStatus renders the tamper check. TP-18: a failed
 // verification (missing binding, unreadable registry, envelope/state
 // mismatch) must also fail the command; "none written yet" stays a soft
 // display note. One exception: a recorded review decision or cancel
@@ -754,8 +754,8 @@ func shortHash(h string) string {
 	return h
 }
 
-// writeEpisodeEvidence persists the NEXT-10 v2 envelope when the episode
-// reached a terminal/review state (tamper-evidence for the NEXT-12 review).
+// writeEpisodeEvidence persists the v2 envelope when the episode
+// reached a terminal/review state (tamper-evidence for the review).
 // TP-18: the registry path resolves via the same repo-root resolver as
 // review (works from any CWD), and a write failure is returned so the CLI
 // exits non-zero instead of printing a footnote.

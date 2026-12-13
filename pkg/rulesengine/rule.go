@@ -80,7 +80,7 @@ func (s *Snapshot) OrgID() string {
 // with empty or malformed expressions never match.
 func (s *Snapshot) Evaluate(ctx Context, modelRequested string) string {
 	// Single selection path: EvaluateMatch owns selection, so recorded rule
-	// identity (CORE-TRACE-04) can never drift from what Evaluate returns.
+	// identity can never drift from what Evaluate returns.
 	model, _ := s.EvaluateMatch(ctx, modelRequested)
 	return model
 }
@@ -281,7 +281,7 @@ func parseOr(expr string) node {
 	}
 	left := strings.TrimSpace(expr[:idx])
 	right := strings.TrimSpace(expr[idx+2:])
-	// NEXT-20: a dangling operator ("a == b || ") must yield an unparseable
+	// A dangling operator ("a == b || ") must yield an unparseable
 	// tree (nil), NOT a tree with nil children — nil children evaluated to
 	// a runtime panic on malformed DB-stored expressions.
 	ln, rn := parseOr(left), parseOr(right)

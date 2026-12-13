@@ -1,28 +1,7 @@
 package upstream
 
-// N08-P05-T09 [compatibility] — the rotation engine against the OLD and the
-// NEW configuration shapes, walked through the supported consumer contract,
-// with the explicit rejection surface for unsupported inputs:
-//
-//   - Consumer contract walk (old single-credential shape and new
-//     multi-credential shape): a consumer following the documented
-//     selection-failure contract — Acquire → one upstream attempt →
-//     ReportOutcome; ErrPoolEmpty = a routing miss (the caller may use its
-//     own fallback); *PoolExhaustedError = typed fail-closed (no fallback
-//     key to an org-registered endpoint) — behaves identically per shape
-//     and returns the recovered key without a race: the invalid key serves
-//     again exactly at its staged deadline, never inside the window.
-//   - Rejection-surface shape-invariance: every unsupported input (invalid
-//     spec, duplicate id, unknown id, foreign-pool lease, non-quarantinable
-//     status, all-quarantined selection) is refused with the SAME typed
-//     outcome on the old shape and the new shape.
-//
-// Pinned contracts this corpus re-applies but does not change (T07/T08):
-// the report-time re-quarantine horizon, lapse-keeps-diagnostics vs
-// reset/rotation-clear, the boundary instant (deadline == now is lifted).
-// Companion surfaces: credpool_test.go (battery), credpool_boundary_test.go
-// (T07), credpool_joint_test.go (T06), credpool_recovery_test.go (T08).
-// Deterministic; exercised under -race -shuffle -count=2.
+// Compare credential rotation under both configuration formats against the same
+// failure sequence.
 
 import (
 	"context"

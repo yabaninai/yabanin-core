@@ -1,6 +1,6 @@
 package evaluator
 
-// NEXT-20: rules grammar parity. The corpus in contracts/rules-corpus.json
+// Rules grammar parity. The corpus in contracts/rules-corpus.json
 // is the single source of truth shared with the dashboard's client-side
 // preview evaluator. Any divergence between backend semantics and the
 // corpus is a FAIL, not an approximation.

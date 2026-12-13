@@ -1,6 +1,6 @@
 package handlers
 
-// CORE-TRACE-04: rule_id query param on the org request list/stats — strict
+// rule_id query param on the org request list/stats — strict
 // uuid validation (400 on garbage, never silently ignored) and passthrough
 // into the store filters for both endpoints that share parseRequestListFilters.
 

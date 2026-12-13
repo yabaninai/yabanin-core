@@ -96,7 +96,7 @@ func Loggerd(parentCtx context.Context) error {
 }
 
 // logdBuildShutdown returns the shutdown tail as a function value: drain
-// the health/metrics listener (N12-P03-T03: readiness=false → bounded
+// the health/metrics listener (readiness=false → bounded
 // propagation window → close — not-ready is observable by the LB/readiness
 // probes BEFORE the port stops accepting), then stop the consumer (keeping
 // its existing bound). The drain context is derived from the runtime ctx
@@ -270,7 +270,7 @@ func logdWireRuntime(ctx context.Context, cfg config.All, dbPool *pgxpool.Pool, 
 
 	consumerInstance := consumer.NewWithCreditStore(consumer.NewRedisOps(rdb), consumer.NewDBOps(dbPool), cfg.Loggerd.StreamName, logger.With("component", "consumer"), creditStore)
 
-	// N02-P06 T03: the org original-text retention source. The consumer
+	// The org original-text retention source. The consumer
 	// resolves the effective toggle once per message at its delivery
 	// boundary and persists processed text only unless the org explicitly
 	// opted in; lookup failures fail closed to processed-only.
@@ -300,7 +300,7 @@ func logdWireRuntime(ctx context.Context, cfg config.All, dbPool *pgxpool.Pool, 
 		}
 	}
 
-	// AF-06: the durable settlement worker executes settlement_jobs intents
+	// The durable settlement worker executes settlement_jobs intents
 	// (resale wallet deduction, exact agent budget spend) with lease/retry/
 	// idempotency. It coordinates with other replicas via SKIP LOCKED, so it
 	// runs wherever the consumer runs (leader-elected when enabled).
@@ -470,7 +470,7 @@ func logdStartPurgeLoop(ctx context.Context, db *pgxpool.Pool, logger *slog.Logg
 	}()
 }
 
-// logdPurgeTick runs one purge cycle: request_logs first, then the OP-9
+// logdPurgeTick runs one purge cycle: request_logs first, then the
 // policy decision log on its own fixed window (owner decision, 90d — same
 // hourly cycle, not a new worker). A failure skips the rest of the cycle,
 // never the loop.
@@ -577,7 +577,7 @@ func logdServe(cfg config.All, logger *slog.Logger) (*http.Server, *gateway.Drai
 const loggerdShutdownBudget = 5 * time.Second
 
 // newLoggerdMux builds the loggerd health/metrics mux. The /healthz endpoint
-// is readiness-managed (N12-P03-T03): 503 once the drain gate is flipping,
+// is readiness-managed: 503 once the drain gate is flipping,
 // so load balancers and readiness probes stop routing here before the
 // listener closes. A nil gate keeps the always-ready shape (tests).
 func newLoggerdMux(drain *gateway.DrainReadiness) *http.ServeMux {
@@ -588,7 +588,7 @@ func newLoggerdMux(drain *gateway.DrainReadiness) *http.ServeMux {
 }
 
 // loggerdHealthHandler reports readiness: 200 while the process accepts
-// work, 503 "draining" from the moment the drain gate flips (N12-P03-T03).
+// work, 503 "draining" from the moment the drain gate flips.
 func loggerdHealthHandler(drain *gateway.DrainReadiness) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		if !drain.Ready() {

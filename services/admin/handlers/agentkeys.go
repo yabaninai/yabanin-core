@@ -41,7 +41,7 @@ func (h *AdminHandlers) CreateAgentKey() http.HandlerFunc {
 			return
 		}
 
-		// ADL-06: when issued on a profile, the key inherits the profile's
+		// When issued on a profile, the key inherits the profile's
 		// budget cap + MCP grants (already ⊆ the org's servers by construction).
 		var profile *adminstore.AgentProfile
 		if req.ProfileID != "" {
@@ -203,8 +203,6 @@ func (h *AdminHandlers) RevokeAgentKey() http.HandlerFunc {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 	}
 }
-
-// --- Agent key delegation (ADL-03) ---
 
 // CreateDelegatedAgentKey — POST /api/agent-keys/delegate.
 //

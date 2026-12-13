@@ -1,6 +1,6 @@
 package upstream
 
-// N07-P01-T04 — unit-level pin for the chat JSON path's extension value
+// unit-level pin for the chat JSON path's extension value
 // fidelity (facet 3, artifacts/internal-delivery-program/N07-P01/T01-scope-2026-10-30.md).
 //
 // forward() applies the per-hop model override to every non-streaming chat

@@ -55,7 +55,7 @@ func sberTokenServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return srv, &calls
 }
 
-// N01-P07 regression: the Sber token-exchange client must run the dial-time
+// regression: the Sber token-exchange client must run the dial-time
 // SSRF guard. A hostname target that resolves into a reserved range is
 // refused even though the same address is reachable (loopback httptest),
 // because a hostname is never an exact literal pin.

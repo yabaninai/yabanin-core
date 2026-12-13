@@ -43,8 +43,6 @@ const (
 	moneyReviewGlobal    = -100                  // global grace floor for every store built here
 )
 
-// --- fixtures -----------------------------------------------------------
-
 // moneyReviewOrg provisions a wallet with an explicit balance and grace
 // floor (floorCents nil = SQL NULL so the global floor applies); a nil
 // balance removes the wallet row entirely (the no-wallet state).
@@ -102,8 +100,6 @@ func moneyReviewSeedJob(t *testing.T, ctx context.Context, pool *pgxpool.Pool, o
 	return id
 }
 
-// --- independent state readers ------------------------------------------
-
 func moneyReviewWallet(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID string) (balanceCents, remainderMicro int64, exists bool) {
 	t.Helper()
 	err := pool.QueryRow(ctx,
@@ -137,8 +133,6 @@ func moneyReviewUsage(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 	require.NoError(t, rows.Err())
 	return total, orgAmounts
 }
-
-// --- worker / logger harness ---------------------------------------------
 
 // moneyReviewLog captures slog records so the deduction-layer diagnostics
 // are asserted directly (finding B6: the no-wallet branch must speak with
@@ -181,8 +175,6 @@ func moneyReviewWorker(t *testing.T, pool *pgxpool.Pool, log *moneyReviewLog, db
 	}
 	return NewSettlementWorker(workerDB, store, nil, logger), workerDB
 }
-
-// --- failure-injection wrapper -------------------------------------------
 
 // moneyReviewDB routes real statements to the physical pool but can fail
 // named tx QueryRow statements once (pre-commit batch failures) and run a

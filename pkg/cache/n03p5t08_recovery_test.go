@@ -1,6 +1,6 @@
 package cache
 
-// N03-P05-T08 — interruption/retry/resume recovery corpus.
+// interruption/retry/resume recovery corpus.
 //
 // Distinct from the boundary corpus (T07) and the joint scenario (T06): this
 // file pins the RECOVERY side of the packet contract — a participant that is

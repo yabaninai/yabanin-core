@@ -1,4 +1,4 @@
-// Keyset pagination for the unified security inbox (E06-P01 W05-C02).
+// Keyset pagination for the unified security inbox.
 //
 // Paging is keyset-cursor, not OFFSET: the position is the (last_seen,
 // incident_id) pair of the last served row — the exact total order the

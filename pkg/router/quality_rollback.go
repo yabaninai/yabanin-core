@@ -4,15 +4,14 @@ import (
 	"time"
 )
 
-//
-// Owner-approved ROLLBACK of quality routing over IMPORTED evaluation data
-// (N09-P03-T04). The forward gate (AuthorizeQualityRoutingChange, T03) starts
-// steering an org by a NEW imported revision; this file is the way back: an
-// owner decision returns the org's production routing from the currently
-// served imported revision to a specific PREVIOUSLY APPLIED imported
-// revision. I64 forbids a built-in runner, an LLM judge or built-in model
-// comparisons — a rollback, like every quality-routing change, rests only on
-// imported external results and a manual owner decision.
+// Owner-approved ROLLBACK of quality routing over IMPORTED evaluation data. The
+// forward gate (AuthorizeQualityRoutingChange, T03) starts steering an org by a
+// NEW imported revision; this file is the way back: an owner decision returns
+// the org's production routing from the currently served imported revision to a
+// specific PREVIOUSLY APPLIED imported revision. I64 forbids a built-in runner,
+// an LLM judge or built-in model comparisons — a rollback, like every
+// quality-routing change, rests only on imported external results and a manual
+// owner decision.
 //
 // What distinguishes a rollback from a forward change:
 //   - the target must be a revision this org ALREADY APPLIED (history
@@ -45,7 +44,6 @@ import (
 // to NO revision (leaving quality routing entirely) is not a decision this
 // gate carries: removing the org's approval row in the owner registry is the
 // documented path back to the classifier routing mode.
-//
 
 // Additional stable rejection reasons specific to the rollback gate. Every
 // rejection wraps ErrQualityRoutingChangeRejected like the forward gate's.

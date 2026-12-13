@@ -1,26 +1,7 @@
 //go:build integration
 
-// N06-P05-T06 joint crash-recovery scenario at the consumer boundary
-// (disposable PG+Redis, ADR-0001 §10): a REAL settlement worker run loop
-// claims the intents of one completed request and dies mid-batch (the
-// process-kill analogue), the restarted instance recovers the expired
-// claims through the production lease-recovery pass and settles exactly
-// once, and the reconcile pass closes the loop to terminal 'released' —
-// "восстановление сходится к одному ledger без вечных reservations".
-//
-// Real production paths under test: processMessage, SettlementWorker.Run/
-// tick, recoverExpiredLeases, the §5.5 org batch (SettleOrgBatch), the
-// §7.1.1/§7.1.2 reconcile release pass, and the fenced abandoned-replica
-// verdict (N06-P05). Test-forced states are limited to:
-//   - the per-org advisory gate (a production money-writer lock used for
-//     scheduling only — it parks the batch executor mid-flight deterministically),
-//   - context cancellation (the executor death),
-//   - allowance-lease backdating (the wall-clock force past the §14 safety
-//     window, same technique as T05; money columns are never touched).
-//
-// Complements T05 (hand-shaped crash worlds, verdict races) with the one
-// shape no other test produces: settlement_jobs claimed by a real worker
-// that then dies, and the full restart → settle → reconcile convergence.
+// Interrupt the batch after claiming all jobs. A new worker must recover the
+// expired leases and settle each intent once.
 package consumer
 
 import (

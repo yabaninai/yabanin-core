@@ -39,7 +39,7 @@ type sessionSigner struct {
 	now func() time.Time
 
 	// mu guards the revocation registry and makes validate's accept/reject
-	// decision atomic against pruning (AUDIT-P2-09): validate runs its
+	// decision atomic against pruning: validate runs its
 	// freshness check and its revocation lookup together in ONE read-locked
 	// critical section, and a read section never overlaps the pruner's
 	// write section on the same mutex. issue/revoke take the write side
@@ -151,7 +151,7 @@ func (s *sessionSigner) revoke(sid string) error {
 // comparison and the revocation lookup both happen inside a single
 // s.mu.RLock critical section — the same mutex pruneLocked holds for
 // writing — so the decision is atomic against pruning. This closes the
-// TOCTOU the Codex audit (AUDIT-P2-09) proved on the earlier layout, where
+// TOCTOU the Codex audit proved on the earlier layout, where
 // freshness was decided by verify() outside the lock and the revocation
 // lookup ran as a second, separate locked step: with the registry at
 // capacity, a pruner could run in the gap (verify read the clock at exactly

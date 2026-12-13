@@ -37,7 +37,7 @@ type PolicyDecision struct {
 	PolicyVersion int    `json:"policy_version"`
 	Mode          string `json:"mode"`
 	Verdict       string `json:"verdict"`
-	// Findings is the stored findings jsonb, verbatim (CORE-TRACE-01: a raw
+	// Findings is the stored findings jsonb, verbatim (a raw
 	// JSON message, NOT a []byte — a []byte marshals as a base64 STRING and
 	// that was the wire bug). The HTTP array/validity contract lives in the
 	// handler: jsonb storage guarantees valid JSON, not an array, so legacy
@@ -57,7 +57,7 @@ type PolicyDecisionFilters struct {
 	PolicyID string
 	// PolicyVersion filters the evaluated pipeline version exactly. A pointer
 	// because 0 is a REAL value here (the writer's "unknown/legacy version"),
-	// not the absence of a filter (CORE-TRACE-02).
+	// not the absence of a filter.
 	PolicyVersion *int
 	// RequestID narrows to one request's evaluations (exact match; the join
 	// key with request_logs).
@@ -177,7 +177,7 @@ func policyDecisionWhere(orgID string, filters PolicyDecisionFilters) (string, [
 		// superset of the {"step": ...} probe. The probe is marshaled and
 		// bound as $n::jsonb — the step value is never interpolated.
 		//
-		// CORE-TRACE-05: the stored payload is the versioned envelope OBJECT
+		// The stored payload is the versioned envelope OBJECT
 		// (the findings array moved under the "findings" key; legacy rows
 		// keep the bare top-level array). The probe matches both layouts:
 		// array rows via the direct containment, envelope rows via the
@@ -215,7 +215,7 @@ type PolicyDecisionRequestSummary struct {
 }
 
 // ListPolicyDecisionRequests returns the REQUEST entity of the decision log
-// (CORE-TRACE-02, the inverse direction of ListPolicyDecisions): one row per
+// (the inverse direction of ListPolicyDecisions): one row per
 // DISTINCT request_id that has at least one decision matching the filters —
 // so a request with three evaluations is ONE row with evaluations=3, never
 // three. The honest total and the page bounds count unique requests, not

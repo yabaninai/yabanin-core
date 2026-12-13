@@ -1,6 +1,6 @@
 package provider
 
-// N08-P01-T04 — real-cloud acceptance and diagnostics for the Azure OpenAI
+// real-cloud acceptance and diagnostics for the Azure OpenAI
 // adapter.
 //
 // The packet acceptance ("Поддержанные deployments проходят contract и live

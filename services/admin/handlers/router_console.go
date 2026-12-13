@@ -14,7 +14,7 @@ import (
 // mountConsole registers /api/me, /api/version and the root dashboard
 // aggregate on the protected (session-authed) subrouter.
 func (h *AdminHandlers) mountConsole(protected chi.Router) {
-	// AUX-13: console identity + per-org rights for UI hints (disabled
+	// Console identity + per-org rights for UI hints (disabled
 	// buttons, hidden nav). UI-only convenience — the server keeps arbitrating
 	// every route. Portal deployments keep serving the portal /api/me above
 	// (static route wins over this mount); the dashboard then fails open via
@@ -53,6 +53,6 @@ func (h *AdminHandlers) mountConsole(protected chi.Router) {
 
 	// The legacy dashboard aggregate (stats/models/top-orgs without an org
 	// scope) is a cross-org view: root-only, same principle as audit-logs and
-	// top-orgs (TP-01). Org-scoped analytics stay under RequireOrgPermission.
+	// top-orgs. Org-scoped analytics stay under RequireOrgPermission.
 	protected.With(adminauth.MustBeRoot()).Get("/", h.dashboard())
 }

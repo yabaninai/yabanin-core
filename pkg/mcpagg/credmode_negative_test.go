@@ -1,46 +1,7 @@
 package mcpagg
 
-// N05-P02-T05 negative-scenario reproducibility suite (packet N05-P02):
-// «Сбой пользовательской авторизации не переключается молча на более сильные
-// service credentials; вход в gateway не равен авторизации внешнего сервера».
-//
-// Stage acceptance: the negative scenario is REPRODUCIBLE and yields NO
-// false-success status; each test below names its scenario (N1..N6) and
-// documents the cause and the expected result inline. The gateway resolver
-// layer of the same negative is pinned separately in pkg/gateway
-// (mcpcreds_mode_test.go: a delegated user miss never falls back to the
-// service credential) — this suite pins the policy-pin enforcement layer.
-//
-// Scenarios:
-//   N1  discovery (tools/list) retry window: a rejected user credential
-//       whose refresh lands on the org service credential refuses — zero
-//       second egress, never a silent layer switch (list-side mirror of the
-//       invoke-side pin the T04 tests carry).
-//   N2  invoke retry window under a service pin: a refresh that lands on
-//       the user credential refuses — the pin holds in BOTH directions
-//       (a service pin must not leak the org credential into a user
-//       identity through the retry window either).
-//   N3  user-credential RESOLUTION failure under a delegated pin surfaces
-//       as an infrastructure error with ZERO egress — no unauthenticated
-//       fallback, no service-credential fallback, no false success.
-//   N4  gateway entry ≠ external-server authorization: a fully
-//       gateway-authorized agent (verified principal + enabled grant) with
-//       no stored external credential egresses NO Authorization header at
-//       all (gateway secrets are never forwarded as external credentials,
-//       I54) while its identity still rides the identity headers; the
-//       external server's own verdict decides (401 → mcp_auth_required).
-//   N5  grant revocation stops discovery the same way it stops calls:
-//       not_found before ANY credential resolution or egress (the
-//       acceptance half of the card, on the list call site).
-//   N6  an unrecognized credential layer under a pin refuses fail-closed —
-//       a source reporting outside {"", user, server} (a plausible wiring
-//       bug: the credential kind in the level slot) can never silently
-//       egress under a pin (N05-P02-T05 hardening of the T04-review F-2
-//       seam).
-//
-// Every behavioral claim here is mutation-verified: reverting the pinned
-// enforcement in a scratch worktree makes exactly the scenario test RED;
-// restoring it goes GREEN again (teeth matrix in the work record).
+// Gateway authentication grants no access to an external server. Missing user
+// credentials must never select stronger service credentials.
 
 import (
 	"context"
@@ -311,7 +272,7 @@ func TestCredModeViolation_UnknownLevel_Matrix(t *testing.T) {
 		// The miss path: decided by the upstream verdict, never a violation.
 		{CredModeService, "", false},
 		{CredModeDelegated, "", false},
-		// N05-P02-T05: unrecognized layers fail closed under a pin.
+		// Unrecognized layers fail closed under a pin.
 		{CredModeService, CredKindHeaders, true},
 		{CredModeService, "oauth", true},
 		{CredModeService, "admin", true},

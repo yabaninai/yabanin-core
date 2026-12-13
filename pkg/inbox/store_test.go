@@ -1,10 +1,9 @@
 package inbox
 
-// E06-P01 W01-C02: acceptance battery for the incident store and the
-// reader→store projection against the REAL migration 0027 table
-// (house-RLS org_isolation with the ::uuid GUC cast) on a real stand,
-// under the real yabanin_app role — mirroring the W01-C01 battery shape
-// for the inbox's own table:
+// Acceptance battery for the incident store and the reader→store projection
+// against the REAL migration 0027 table (house-RLS org_isolation with the::uuid
+// GUC cast) on a real stand, under the real yabanin_app role — mirroring the
+// W01-C01 battery shape for the inbox's own table:
 //
 //   - the full Trigger ② path: durable events → org-bound reader →
 //     projection → incidents (one row per finding class, folded counts);

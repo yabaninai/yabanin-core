@@ -1,6 +1,6 @@
 package provider
 
-// N07-P01-T07 — boundary corpus, facet 2 (tools / structured outputs) and
+// Boundary corpus, facet 2 (tools / structured outputs) and
 // the effort field, adapter level.
 //
 // Card action: «Построить boundary corpus для трёх аспектов; проверить

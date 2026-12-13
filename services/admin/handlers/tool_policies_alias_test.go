@@ -1,6 +1,6 @@
 package handlers
 
-// N07-P07-T06 — the dashboard create alias parity. The console's
+// The dashboard create alias parity. The console's
 // ToolPolicyPage posts POST /api/tool-policies (org addressed via the body
 // org_id); before this card the server only registered the org-scoped
 // POST /api/organizations/{id}/tool-policies, so the UI create was a live

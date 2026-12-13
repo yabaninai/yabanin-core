@@ -1,27 +1,5 @@
-// Adversarial enrollment battery (E03-P01 card W02-C03, batch A): the
-// card's mandatory vectors — повтор/задержка (delayed replay); подмена
-// идентичности (identity substitution); rollback часов не оживляет
-// отозванную (clock rollback cannot revive a revoked installation); plus
-// the N/A rows justified in-file. Fixed seeds and clocks: deterministic.
-//
-// N/A rows (justified here per the card «N/A неприменимых веток»):
-//
-//   - NETWORK branches: there is no network code in pkg/fleet — enrollment
-//     verification is pure Ed25519 over local bytes and the registry is an
-//     in-memory structure (persistence is W03-C03). No dial/DNS/HTTP
-//     surface exists to attack from this battery; MITM/TLS-hardening rows
-//     are vacuous at this seam.
-//   - ONLINE revocation sources (OCSP/CRL distribution points): the
-//     packet's revocation law is registry-LOCAL membership (revoke.go,
-//     crl.go precedent adapted); no external revocation authority is
-//     consulted, so spoofing one is not a reachable branch.
-//   - PHYSICAL clock manipulation: the code under test takes every clock
-//     as an injected parameter (determinism law), so "attacker controls
-//     the clock" is modeled exactly as the rollback/delayed-replay arms
-//     below — passing hostile values, with the fail-closed refusal pinned.
-//   - PERSISTENCE attacks (registry swap, DB tampering): out of scope until
-//     migration 0024 lands (W03-C03, batch B); the in-memory registry has
-//     no such surface in batch A.
+// Reject identity substitution and delayed replay before issuing enrollment
+// credentials.
 package fleet
 
 import (

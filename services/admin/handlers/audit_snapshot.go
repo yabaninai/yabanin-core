@@ -1,6 +1,6 @@
 package handlers
 
-// AUX-14b: sanitized before/after snapshots for audit entries.
+// Sanitized before/after snapshots for audit entries.
 //
 // A snapshot is the JSON encoding of the entity state an admin action
 // observed. Before it is stored on the journal entry it is walked and every

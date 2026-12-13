@@ -31,7 +31,7 @@ func TestLookup_UnknownModel_ReturnsZero(t *testing.T) {
 }
 
 func TestIsKnown(t *testing.T) {
-	// AUD-PRICE-01: the catalog marks openai/gpt-4o draft, so the
+	// The catalog marks openai/gpt-4o draft, so the
 	// default-chain fallback (IsKnown → DefaultLookup) reports it unknown.
 	assert.False(t, IsKnown("openai", "gpt-4o"))
 	assert.True(t, IsKnown("anthropic", "claude-3-5-sonnet-20241022"))

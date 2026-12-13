@@ -9,7 +9,7 @@ import (
 func TestMarkupPricer_Quote_KnownModel(t *testing.T) {
 	mp := NewMarkupPricer(nil, staticPricer{}, nil)
 
-	// AUD-PRICE-01: catalog-draft openai names refuse through the fallback;
+	// catalog-draft openai names refuse through the fallback;
 	// the fixture uses a catalog-UNKNOWN legacy-table row instead
 	// (anthropic:claude-3-5-sonnet-20241022, input 3.0 / output 15.0).
 	quote, err := mp.Quote(context.Background(), "org-1", "anthropic", "claude-3-5-sonnet-20241022",
@@ -63,7 +63,7 @@ func TestMarkupPricer_Quote_UnknownModel(t *testing.T) {
 func TestMarkupPricer_ComputeResaleAmount(t *testing.T) {
 	mp := NewMarkupPricer(nil, staticPricer{}, nil)
 
-	// Catalog-UNKNOWN row (AUD-PRICE-01): anthropic:claude-3-5-haiku-20241022,
+	// Catalog-UNKNOWN row: anthropic:claude-3-5-haiku-20241022,
 	// input 0.8 / output 4.0 per 1M.
 	amount, err := mp.ComputeResaleAmount(context.Background(), "org-1", "anthropic", "claude-3-5-haiku-20241022",
 		5000, 2000, 0, 0, // 5K input, 2K output

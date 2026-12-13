@@ -1,6 +1,6 @@
 package adminstore
 
-// QA-01: DB-gated CRUD coverage for the remaining store families — models,
+// DB-gated CRUD coverage for the remaining store families — models,
 // routing rules, teams, team budgets, whitelists, agent keys, request
 // stats — on the package-wide disposable stand (QG2-B3).
 

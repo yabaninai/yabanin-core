@@ -1,4 +1,4 @@
-// LiteLLM proxy-config dry-run engine (N16-P02-T03). Walks the parsed YAML
+// LiteLLM proxy-config dry-run engine. Walks the parsed YAML
 // document once, in source order, classifying every field against the
 // compatibility matrix in litellm_migrate.go. Nothing here mutates
 // configuration: the only outputs are the report and its text rendering.

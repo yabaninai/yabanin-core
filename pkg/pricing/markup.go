@@ -85,7 +85,7 @@ func NewMarkupPricer(pool *pgxpool.Pool, basePricer Pricer, log *slog.Logger) *M
 // CacheReadPerM rates and are EXCLUDED from the input term — clamped at zero
 // when a misreporting source claims more cache tokens than input tokens —
 // so cached tokens are never billed twice (input rate AND cache rate). This
-// mirrors provider.ComputeCost on the base-cost side (N03-P06-T03). Callers
+// mirrors provider.ComputeCost on the base-cost side. Callers
 // that pass an already cache-subtracted input count will under-bill the
 // remaining input; pass the canonical prompt token count.
 func (mp *MarkupPricer) Quote(ctx context.Context, orgID, provider, model string,

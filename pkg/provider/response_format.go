@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// rejectUnmappedResponseFormat enforces the N07-P01-T03 negative criterion on
+// rejectUnmappedResponseFormat enforces the negative criterion on
 // chat routes whose target API has no structured-output equivalent: an
 // unmapped response_format must fail the request loudly (I51 — reject with
 // the exact reason) instead of being silently dropped. A silent drop would

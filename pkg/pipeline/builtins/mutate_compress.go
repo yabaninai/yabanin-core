@@ -40,7 +40,7 @@ import (
 // TRACE NOTE (mandatory, mirroring model-rewrite): every applied hint is
 // recorded as a FLAG finding (Category "prompt_cache_hint", Severity low,
 // content-free evidence "targets → provider") — a mutation without its note
-// is a contract violation; the decision record (OP-9) and X-Yabanin-Decision
+// is a contract violation; the decision record and X-Yabanin-Decision
 // surface the injection.
 //
 // Kinds: request only, non-negotiable (responses are the upstream's).

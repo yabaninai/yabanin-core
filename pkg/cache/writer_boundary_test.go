@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/pipeline/streaming"
 )
 
-// Emitted-bytes boundary of the cache write seam (N03-P03-T04): the
+// Emitted-bytes boundary of the cache write seam: the
 // response mutator's authority ends at the semantic-cache seal, and the
 // synchronous exact layer sits OUTSIDE the seam — CacheService.Write seals
 // the original response bytes for it before Submit. These tests pin that

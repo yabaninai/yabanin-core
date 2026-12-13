@@ -11,7 +11,7 @@ import (
 )
 
 // Local probe executor: the network half of the discovery / availability /
-// health split (N08-P04-T03). The pure vocabulary and composition live in
+// health split. The pure vocabulary and composition live in
 // pkg/provider (local_discovery.go); this file produces the two probe
 // observations through the SAME guarded Client the request path uses, so a
 // probe can never dial a host the egress policy refuses for traffic.

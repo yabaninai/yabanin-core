@@ -1,6 +1,6 @@
 package cache
 
-// N03-P04-T05 unit tests for the decisive-content admission guard. These run
+// Unit tests for the decisive-content admission guard. These run
 // always (also in -short): the detector's contract against the frozen
 // holdout corpus is enforced here WITHOUT Docker — every decisive-axis pair
 // must stamp differently (the guard will veto) and every true-duplicate pair

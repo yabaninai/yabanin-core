@@ -1,25 +1,7 @@
 package contracts
 
-// N09-P01-T09 [compatibility] — old/new configuration walk for
-// pkg/agenteval/contracts.
-//
-// The walk drives the real Validate consumer over historical and current
-// journal shapes so reader-side compatibility is pinned by behaviour:
-//
-//	legacy minimal manifest   missing optional blocks (spend, profile) —
-//	                          still validates (documented tolerance)
-//	unsupported shapes        wrong/absent schema_version, empty arms,
-//	                          unknown fields — rejected LOUDLY with the
-//	                          field name (never silently ignored)
-//	journal forward-compat    unknown record fields and unknown
-//	                          execution_status named with file + line
-//	old writer tolerance      journal without trailing newline validates;
-//	                          the T08 appendLine repair keeps records
-//	                          unglued when new lines are added
-//
-// Existing coverage intentionally not duplicated: the happy path + example
-// fixture (contracts_test.go), ID/referential integrity negatives, torn-line
-// crash artifacts (T08).
+// Validate historical journal records through the current consumer to detect
+// incompatible schema changes.
 
 import (
 	"os"

@@ -1,6 +1,6 @@
 package handlers
 
-// AUX-14b: mutating admin actions journal before/after entity snapshots and
+// Mutating admin actions journal before/after entity snapshots and
 // the operator reason (X-Audit-Reason header). The snapshots are sanitized —
 // secret-like fields are redacted before anything is stored. Rollback is not
 // a new endpoint: the journal page replays the recorded reverse call through

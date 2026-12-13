@@ -41,7 +41,7 @@ func TierMetaLookup(models []ModelInfo) CandidateMeta {
 }
 
 // ExcludedCandidate records one fallback-chain candidate excluded BEFORE any
-// attempt, with the reason it was excluded (N09-P05-T04). Region is the
+// attempt, with the reason it was excluded. Region is the
 // resolver-level jurisdiction label of the candidate ("" when unset); Denial
 // carries the model/provider identity and the matched exclusion reason.
 type ExcludedCandidate struct {
@@ -93,7 +93,7 @@ func restrictivePolicy(pol sovereign.Policy) bool {
 
 // FilterChainByPolicy applies the org's sovereignty policy to a resolved
 // fallback chain and returns the permitted subsequence plus per-candidate
-// exclusion records (N09-P05-T04).
+// exclusion records.
 //
 // A nil meta function cannot evaluate the policy and returns the chain
 // unchanged with nothing excluded — policy enforcement then stays entirely
@@ -132,7 +132,7 @@ func FilterChainByPolicy(pol sovereign.Policy, chain []resolver.ModelInfo, meta 
 		if allowed, denial := pol.AllowsExplain(mm); !allowed {
 			// The tier-pool metadata carries no provider name; the chain
 			// candidate does. Enrich the record so every exclusion is
-			// attributable to a provider (N09-P05-T04).
+			// attributable to a provider.
 			if denial.Provider == "" {
 				denial.Provider = info.Provider
 			}

@@ -245,7 +245,7 @@ func TestGapPinOriginalsDetailGrantRetentionAndConsumeOnRealStore(t *testing.T) 
 	require.Equal(t, 1, uses, "replay must not append another durable use audit")
 }
 
-// GAP-A2: concurrent redemption ×2 of ONE durable grant on the REAL database.
+// Concurrent redemption ×2 of ONE durable grant on the REAL database.
 // Two separate adminstore.Store instances (each with its own handler stack)
 // share the same Postgres but deliberately NOT the process-local
 // consumed-cache, so the durable conditional UPDATE … consumed_at IS NULL is

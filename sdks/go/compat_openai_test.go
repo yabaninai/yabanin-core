@@ -1,6 +1,6 @@
 package yabanin
 
-// N07-P01-T02 — OpenAI JSON/SSE errors contract, consumer side.
+// OpenAI JSON/SSE errors contract, consumer side.
 //
 // The gateway-side contract is machine-checked in the gateway module
 // (contracts/api-contract.json schema_version 1, pkg/gateway/api_contract_test.go,
@@ -355,7 +355,7 @@ func TestOpenAICompat_ReplayRefusalFramesDecode(t *testing.T) {
 	}
 }
 
-// TestOpenAICompat_ReasoningEffortRefusalSurfacesExactReason (N07-P01-T05)
+// TestOpenAICompat_ReasoningEffortRefusalSurfacesExactReason
 // proves the consumer side of the negative criterion with the pinned
 // go-openai client: the request models ReasoningEffort, and when a
 // translated route cannot express the field, the gateway's 400 envelope

@@ -1,4 +1,4 @@
-// Package dataclass — fixture quality measurement (E04-P01-W04-C02).
+// Package dataclass — fixture quality measurement.
 //
 // MeasureQuality runs a classifier over a fixed fixture set, applies the
 // SAME thresholding a deployment applies (nil minFor = the default

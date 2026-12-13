@@ -1,31 +1,7 @@
 package consumer
 
-// N06-P04 T04 — the settlement-worker and delivery-boundary proofs for
-// "settlement after cancel partial and errors". The packet's identity
-// contract (pending_price is a separate never-claimable identity; a late
-// priced event is its own resale_deduction intent) is pinned by
-// n06p3_corpus_test.go, the delivery-layer failed-event wiring by
-// n06p4_settlement_failed_pending_test.go, and the batch-side dispositions
-// by the pkg/budget settlement batch tests (ReasonPoisonPayload,
-// unknown-never-masked, cancel-partial settle-once). This file closes the
-// three boundaries that had NO unit-level pin:
-//
-//  1. a per-job resale job that claims a positive quote but carries a
-//     zero or refund-shaped (negative) amount — or no request identity —
-//     parks as requires_attention/poison_payload on the FIRST attempt,
-//     exactly like the batch executor's disposition; the retry budget is
-//     never burned (closes the T03 handoff that suspected a per-job
-//     retry loop: the ProcessDeduction contract guard precedes any store
-//     call, and this test proves the classification, not just the error);
-//  2. late usage arriving after a cancelled request, once the reconcile
-//     safety window already returned the wallet reserve, settles the late
-//     job ledger-only: no second reserve release, no reconcile key (the
-//     exactly-once marker cannot be minted without a decrement);
-//  3. a platform-absorbed upstream error produces ZERO settlement intents
-//     in every reservations mode — the would-be charge is exported to
-//     absorbed_upstream_error_micro_usd instead — while an absorbed
-//     UNKNOWN cost still records its pending_price visibility row and
-//     counts the bound: absorb never masks unknown as zero.
+// A late priced event has its own charge identity. The pending-price record must
+// remain unclaimable.
 
 import (
 	"context"

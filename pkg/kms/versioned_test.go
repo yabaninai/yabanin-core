@@ -1,22 +1,7 @@
 package kms
 
-// Versioned-envelope lifecycle tests (N01-P04-T03/T07/T08/T09):
-//
-//   - envelope round-trip with embedded key version; new writes always name
-//     the current version (T03);
-//   - the dual-trust window: old-version envelopes stay decryptable after a
-//     rotation, cross-version material fails closed both ways (T03);
-//   - the retirement contract: after Retire, the old version refuses every
-//     decrypt with a material-free error and can never come back (T06);
-//   - the fail-closed corpus: unknown/retired/unframed envelopes return
-//     (nil, err), no code path degrades to plaintext, and no error carries
-//     key material, plaintext, or ciphertext (T07);
-//   - interruption: a torn/truncated keyset record refuses to load, an
-//     interrupted rotation leaves the serving ring consistent, and retry
-//     converges (Rotate idempotence + whole-state atomic persist) (T08);
-//   - old/new config: the legacy single-key factory path still works, the
-//     versioned keyset is explicit, and unsupported combinations fail loudly
-//     (T09).
+// Decrypt with the envelope's embedded key version. New writes use the current
+// version.
 
 import (
 	"bytes"
@@ -128,8 +113,6 @@ func TestVersionedKMS_ReencryptMigratesToCurrent(t *testing.T) {
 		t.Fatal("Reencrypt of a current envelope must not rewrite it")
 	}
 }
-
-// --- T06: the retirement contract ------------------------------------------
 
 func TestVersionedKMS_RetireRevokesOldVersionPerContract(t *testing.T) {
 	v := newOneVersionKMS(t, 0x44)
@@ -292,8 +275,6 @@ func TestVersionedKMS_FailClosedCorpus(t *testing.T) {
 		t.Fatalf("untouched envelope must still decrypt: %q, %v", got, err)
 	}
 }
-
-// --- T09: old/new configuration matrix --------------------------------------
 
 func TestVersionedKMS_ConfigMatrix(t *testing.T) {
 	keysetPath := writeKeysetFile(t, Keyset{Current: 1, Versions: []VersionedKey{{Version: 1, Key: verKey(0x60)}}})

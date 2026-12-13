@@ -28,7 +28,7 @@ func (firstByteTimeout) Temporary() bool { return true }
 // timeouts have.
 var _ net.Error = firstByteTimeout{}
 
-// TestNegative_SilenceIsNeverProofOfNonExecution pins the N09-P01-T05
+// TestNegative_SilenceIsNeverProofOfNonExecution pins the
 // acceptance boundary at the classification seam: a timeout or an absent
 // first byte is silence, never proof of non-execution. Every silent shape
 // must classify unknown (not not_executed) and must therefore stay terminal

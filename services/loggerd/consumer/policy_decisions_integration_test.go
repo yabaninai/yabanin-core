@@ -2,21 +2,8 @@
 
 package consumer
 
-// «Реальное событие gateway попадает в корректную запись loggerd» proven
-// through the ACTUAL consumer entry point — not a direct handler/helper
-// call. Every scenario here runs the real pipeline over disposable stands,
-//
-//	producer (eventpublisher.RedisPublisher.Publish — the real gateway XADD
-//	step) → real Redis stream → StreamConsumer.Start (the real XREADGROUP
-//	consumer-group loop + PEL reclaim that run.Loggerd wires) → real
-//	Postgres request_logs + policy_decisions.
-//
-// and the dispatch boundary (deliverEvent); this file closes the gap above
-// it: the consumer-group loop picks the produced entries up itself, ACKs
-// them (the PEL drains), and a bad producer payload never wedges the loop
-// (no DLQ, no retry storm) — the negative axis «Array против object;
-// mixed-version события» through the SAME boundary. The deny-path
-// request.invalid ACK-without-DB-write case stays D1-gated (out of scope).
+// Publish through Redis and check both persisted policy decisions and
+// acknowledgement by the consumer group.
 
 import (
 	"context"

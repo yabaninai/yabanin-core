@@ -1,10 +1,10 @@
 package adminstore
 
-// Unit coverage for the durable rates-catalog promotion surfaces
-// (AUDIT-P1-04). The transactional behavior — single-tx atomicity,
-// advisory-lock serialization, override retention, restart persistence —
-// is exercised against the disposable testcontainers Postgres in
-// integration_rates_catalog_state_test.go; this file pins the pure parts.
+// Unit coverage for the durable rates-catalog promotion surfaces. The
+// transactional behavior — single-tx atomicity, advisory-lock serialization,
+// override retention, restart persistence — is exercised against the disposable
+// testcontainers Postgres in integration_rates_catalog_state_test.go; this file
+// pins the pure parts.
 
 import (
 	"context"

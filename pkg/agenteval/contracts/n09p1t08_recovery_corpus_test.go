@@ -1,6 +1,6 @@
 package contracts
 
-// N09-P01-T08 recovery corpus — the agent-eval journal contract
+// Recovery corpus — the agent-eval journal contract
 // (pkg/agenteval/contracts).
 //
 // The schema rules, the episode state machine, duplicate detection and the

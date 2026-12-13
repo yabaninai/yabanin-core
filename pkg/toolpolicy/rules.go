@@ -11,13 +11,13 @@
 //	  "credential_mode": "auto" | "service" | "delegated"
 //	}
 //
-// union + most-restrictive semantics, docs/plans/OUTPLAY-PLAN-2026-10-06 §2.2):
+// union + most-restrictive semantics):
 //
 //   - Guard rules are PURELY RESTRICTIVE: a rule can only add restrictions,
 //     never loosen one. Every matching enabled rule applies (union); the
 //     composed outcome is the most restrictive action deny > mask > flag —
 //     exactly the pipeline.Action.Rank order, so a rule verdict composes
-//     with the OP-8 pipeline composition without translation.
+//     with the pipeline composition without translation.
 //   - Specificity (org → server → tool → subject) selects only the
 //     allow/deny WINNER (Engine.DecideTool); it never reduces which guard
 //     rules apply. A less-specific rule cannot carve an exception out of a
@@ -130,18 +130,17 @@ type RuleSpec struct {
 	Result *ResultRule `json:"result,omitempty"`
 	// Fail is the fail mode: "closed" (default) or "open".
 	Fail string `json:"fail,omitempty"`
-	// CredentialMode pins the credential mode for calls this policy matches
-	// (N05-P02-T04): "service" = org service credential only, "delegated" =
-	// the user's delegated credential only, "auto" = explicitly no
-	// constraint. "" = the row carries no credential-mode constraint (the
-	// server's connection-config mode governs). It is a DECISION input
-	// (Engine.DecideCredMode follows the specificity winner), unlike the
-	// guard rules above which compose union + most-restrictive — so an
+	// CredentialMode pins the credential mode for calls this policy matches:
+	// "service" = org service credential only, "delegated" = the user's delegated
+	// credential only, "auto" = explicitly no constraint. "" = the row carries no
+	// credential-mode constraint (the server's connection-config mode governs). It
+	// is a DECISION input (Engine.DecideCredMode follows the specificity winner),
+	// unlike the guard rules above which compose union + most-restrictive — so an
 	// unconstrained row never loosens a constrained one: rows without a
-	// credential_mode simply do not participate in the mode ranking.
-	// Vocabulary values are intentionally identical to pkg/mcpagg's
-	// CredMode* constants (migration 0016); the equality is pinned by a
-	// test in pkg/mcpagg (this package must not import it — cycle).
+	// credential_mode simply do not participate in the mode ranking. Vocabulary
+	// values are intentionally identical to pkg/mcpagg's CredMode* constants
+	// (migration 0016); the equality is pinned by a test in pkg/mcpagg (this package
+	// must not import it — cycle).
 	CredentialMode string `json:"credential_mode,omitempty"`
 }
 
@@ -242,7 +241,7 @@ func CompileRules(raw json.RawMessage) (*Rules, error) {
 	default:
 		return nil, fmt.Errorf("toolpolicy: rules.fail must be %q or %q", FailClosed, FailOpen)
 	}
-	// N05-P02-T04: the credential-mode constraint is a closed vocabulary —
+	// The credential-mode constraint is a closed vocabulary —
 	// an unknown value must be rejected at write time and at load time
 	// (defense in depth for out-of-band rows), never silently ignored.
 	switch spec.CredentialMode {

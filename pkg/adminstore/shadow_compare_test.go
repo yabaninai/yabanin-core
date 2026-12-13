@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ADL-08: the task-tag dimension (cost + latency per model × task class).
+// The task-tag dimension (cost + latency per model × task class).
 
 // D-01 regression: on every issued shadow query the highest $n placeholder in
 // the SQL must equal len(args) — the org-filter placeholder is numbered from
@@ -87,7 +87,7 @@ func TestShadowComparison_ByTaskClass(t *testing.T) {
 	require.Len(t, rep.ByModel, 1)
 	assert.Equal(t, "glm-5.3-flash", rep.PrimaryModel)
 
-	// ADL-08: the by-task breakdown is present and carries cost + latency.
+	// The by-task breakdown is present and carries cost + latency.
 	require.Len(t, rep.ByTaskClass, 2, "by_task_class must be populated")
 	first := rep.ByTaskClass[0]
 	assert.Equal(t, "stand-opencode/feature-42", first.TaskClass)

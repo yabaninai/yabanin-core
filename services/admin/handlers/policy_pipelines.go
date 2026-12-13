@@ -50,7 +50,7 @@ import (
 )
 
 // PolicyPipelineStore is the narrow store capability the policy handlers
-// consume (exactly the OP-0b contract; *adminstore.Store satisfies it).
+// consume (exactly the contract; *adminstore.Store satisfies it).
 type PolicyPipelineStore interface {
 	CreatePolicy(ctx context.Context, orgID, name, yamlDoc, gitSHA, createdBy string) (adminstore.PolicyPipeline, adminstore.PolicyVersion, error)
 	GetPolicy(ctx context.Context, orgID, policyID string) (adminstore.PolicyPipeline, error)
@@ -456,7 +456,7 @@ func (o *PolicyPipelineHandlers) handleUpdate(w http.ResponseWriter, r *http.Req
 
 // handleUpdateCAS is the preconditioned PUT: every present field applies in
 // ONE store transaction under the caller-supplied expected version; a stale
-// token answers the AF-09 conflict wire shape (409 + the entity's CURRENT
+// token answers the conflict wire shape (409 + the entity's CURRENT
 // relevant state, crud.go writeConflict parity).
 func (o *PolicyPipelineHandlers) handleUpdateCAS(w http.ResponseWriter, r *http.Request, orgID, policyID string, body policyPipelineUpdateBody, expectVersion int) {
 	if body.YAML != nil {

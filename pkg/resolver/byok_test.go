@@ -204,7 +204,7 @@ func (r errRow) Scan(dest ...any) error {
 }
 
 // TestResolveOrgChecked_GlobalOutageStaysTerminal: a global registry outage
-// must not degrade into an org lookup (AF-03/RT-06: an outage is never a
+// must not degrade into an org lookup (an outage is never a
 // not-found and never routed around).
 func TestResolveOrgChecked_GlobalOutageStaysTerminal(t *testing.T) {
 	global := &outagePool{}

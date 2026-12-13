@@ -65,7 +65,7 @@ const (
 	// caller only.
 	maxPolicyLoadAttempts = 4
 
-	// maxPolicyCacheEntries bounds the PolicyCache (AF-16): org churn cannot
+	// maxPolicyCacheEntries bounds the PolicyCache: org churn cannot
 	// grow the policies/generations maps without bound. Eviction is safe for
 	// security semantics by construction: a missing entry is a cache miss —
 	// the next Get reloads from the loader, and a loader error fails closed
@@ -102,7 +102,7 @@ type policyFlight struct {
 // fail-closed answer immediately without affecting the shared load or other
 // callers.
 //
-// The cache is LRU-bounded at maxPolicyCacheEntries orgs (AF-16). Evicting an
+// The cache is LRU-bounded at maxPolicyCacheEntries orgs. Evicting an
 // org drops its cached snapshot and its generation guard entry; this is safe
 // for revoke semantics: without an Invalidate there is no revocation to lose,
 // and any Invalidate that races the eviction re-creates the generation entry
@@ -304,12 +304,12 @@ type CacheService struct {
 	writer   *Writer
 	policy   *PolicyCache
 	// regime resolves an org's tenant policy regime fingerprint
-	// (N03-P02-T03, set via SetPolicyRegimeResolver). nil = binding
+	// (set via SetPolicyRegimeResolver). nil = binding
 	// disarmed: the plain RT-05 route identity is used unchanged.
 	regime   PolicyRegimeResolver
 	embedder embeddings.Client
 	// embedVer/thresholdVer are this service's current embedding-space and
-	// similarity-admission identities (N03-P04-T02). The semantic path only
+	// similarity-admission identities. The semantic path only
 	// serves entries whose stamped versions match both; a config change
 	// (embedder model/query prefix, admission rule) therefore invalidates
 	// old semantic entries into self-healing misses instead of comparing
@@ -321,10 +321,9 @@ type CacheService struct {
 	expStore       *ExperimentStore
 	log            *slog.Logger
 	pgExactEnabled bool
-	// partition coalesces identical lookups while the exact layer's Redis
-	// is partitioned and bounds their upstream multiplication
-	// (N03-P05-T04). nil = legacy unguarded behavior (partial test
-	// constructions keep their pre-T04 semantics).
+	// partition coalesces identical lookups while the exact layer's Redis is
+	// partitioned and bounds their upstream multiplication. nil = legacy unguarded
+	// behavior (partial test constructions keep their pre-T04 semantics).
 	partition *partitionFlights
 	// redisDownUntil is the UnixNano deadline until which the exact layer
 	// is presumed down after a classified partition error: lookups skip
@@ -443,7 +442,7 @@ var noHit *CacheHit
 // model, namespace version, generation parameters). Legacy or foreign entries
 // degrade to misses; a policy-disabled org is a miss, not an error. With the
 // policy-regime binding armed, an org whose enforcement is off or
-// unverifiable (N03-P02-T04) is a miss served without touching any cache
+// unverifiable is a miss served without touching any cache
 // layer — no reads, and Write stores nothing for the org.
 func (cs *CacheService) LookupWithResult(ctx context.Context, ri RouteIdentity, promptJSON []byte) (*CacheHit, error) {
 	ri = ri.Resolved()
@@ -455,7 +454,7 @@ func (cs *CacheService) LookupWithResult(ctx context.Context, ri RouteIdentity, 
 		return nil, nil //nolint:nilnil // documented: privacy-disabled is a cache miss, not an error
 	}
 
-	// N03-P02-T03/T04: resolve the tenant policy regime once per operation.
+	// Resolve the tenant policy regime once per operation.
 	// A policy change (a tighten included) changes the fingerprint, so warm
 	// entries stored under the earlier regime degrade to misses on every
 	// layer below instead of replaying past the tightened policy. When
@@ -519,13 +518,12 @@ func (cs *CacheService) abControlSkip(ctx context.Context, ri RouteIdentity) boo
 	return false
 }
 
-// lookupExact runs the exact layers under the Redis partition guard
-// (N03-P05-T04): the Redis probe — or, while partitioned, the coalescing
-// flight — first, then the optional pgvector exact gate while the guard
-// allows proceeding. It returns the first verified hit; terminal=true marks
-// the guard's bounded coalescing miss (nil hit, nil error: the lookup must
-// not fall through to the semantic stage); err is the pg store's failure,
-// the lookup's only error.
+// lookupExact runs the exact layers under the Redis partition guard: the Redis
+// probe — or, while partitioned, the coalescing flight — first, then the
+// optional pgvector exact gate while the guard allows proceeding. It returns the
+// first verified hit; terminal=true marks the guard's bounded coalescing miss
+// (nil hit, nil error: the lookup must not fall through to the semantic stage);
+// err is the pg store's failure, the lookup's only error.
 func (cs *CacheService) lookupExact(ctx context.Context, key string, ri RouteIdentity, hash string, start time.Time) (hit *CacheHit, terminal bool, err error) {
 	hit, partitioned := cs.lookupExactRedis(ctx, ri, hash)
 	if partitioned {
@@ -566,7 +564,7 @@ func (cs *CacheService) lookupExact(ctx context.Context, key string, ri RouteIde
 // the layer is down — inside the cooldown, or freshly classified below — so
 // the caller must skip further probes and coalesce through the partition
 // flight instead of letting every lookup degrade into an independent
-// upstream call (N03-P05-T04).
+// upstream call.
 func (cs *CacheService) lookupExactRedis(ctx context.Context, ri RouteIdentity, hash string) (hit *CacheHit, partitioned bool) {
 	if cs.redisDown() {
 		return nil, true
@@ -587,7 +585,7 @@ func (cs *CacheService) lookupExactRedis(ctx context.Context, ri RouteIdentity, 
 }
 
 // exactEntryHit verifies a sealed exact-layer payload against the current
-// route (RT-05) and returns the hit it proves, or nil when the payload is a
+// route and returns the hit it proves, or nil when the payload is a
 // legacy raw body or foreign to this identity — never served, logged as a
 // stale miss.
 func (cs *CacheService) exactEntryHit(data []byte, ri RouteIdentity) *CacheHit {
@@ -604,9 +602,9 @@ func (cs *CacheService) exactEntryHit(data []byte, ri RouteIdentity) *CacheHit {
 // default: Redis is the exact layer, and the pg lookup only helps after
 // Redis data loss, at the cost of a Postgres round-trip on every miss). A
 // store error propagates as the lookup's only error; a provenance mismatch
-// is a logged miss (RT-05). A verified hit warms Redis under the same route
+// is a logged miss. A verified hit warms Redis under the same route
 // identity — publishing to partition waiters before the (possibly
-// partitioned) Redis write (N03-P05-T04).
+// partitioned) Redis write.
 func (cs *CacheService) lookupExactPG(ctx context.Context, key string, ri RouteIdentity, hash string, start time.Time) (*CacheHit, error) {
 	if !cs.pgExactEnabled {
 		return noHit, nil // gate disabled: fall through to the semantic stage
@@ -641,11 +639,11 @@ func (cs *CacheService) lookupExactPG(ctx context.Context, key string, ri RouteI
 }
 
 // lookupSemantic runs the semantic stage: embed the (normalized) prompt,
-// ANN-search, then admit the hit only under the RT-05 provenance,
+// ANN-search, then admit the hit only under the provenance,
 // N03-P04-T02/T03 space and N03-P04-T05 decisive-content checks — every
 // mismatch degrades to a self-healing miss (nil, nil), never an error.
 func (cs *CacheService) lookupSemantic(ctx context.Context, key string, ri RouteIdentity, hash string, promptJSON []byte, start time.Time) (*CacheHit, error) {
-	// N03-P04-T03: the embedding input and the space identity carry the
+	// The embedding input and the space identity carry the
 	// per-input multilingual/domain qualifier tag derived from this
 	// prompt's content (same derivation as the writer — see
 	// qualifierSourceText/embedderInputTag). A near-duplicate in another
@@ -653,7 +651,7 @@ func (cs *CacheService) lookupSemantic(ctx context.Context, key string, ri Route
 	// resolves to a different space, so cache.Provenance.SpaceMatch
 	// degrades the stale entry to a miss regardless of the reported cosine
 	// similarity; a qualifier-blind embedder yields an empty tag and
-	// reproduces the N03-P04-T02 behavior exactly.
+	// reproduces the behavior exactly.
 	qualTag := embedderInputTag(cs.embedder, qualifierSourceText(promptJSON))
 	embedInput := qualifiedEmbedInput(string(promptJSON), qualTag)
 	lookupEmbedVer := embeddings.QualifiedSpaceVersion(cs.embedVer, qualTag)
@@ -671,7 +669,7 @@ func (cs *CacheService) lookupSemantic(ctx context.Context, key string, ri Route
 		return lookupMiss(ri)
 	}
 
-	// RT-05: a semantic hit is only served when its stored provenance still
+	// A semantic hit is only served when its stored provenance still
 	// matches the current route. The SQL filters org/model/version; the
 	// generation parameters live inside the sealed payload.
 	prov, unsealed, ok := OpenEntry(result.Entry.Response)
@@ -702,7 +700,7 @@ func (cs *CacheService) lookupSemantic(ctx context.Context, key string, ri Route
 	// best-effort semantic write under the verified route identity; a dropped
 	// entry only costs a cache miss
 	if sealed, sealErr := SealEntry(unsealed, ri); sealErr == nil {
-		// N03-P05-T04: publish to partition waiters before the (possibly
+		// Publish to partition waiters before the (possibly
 		// partitioned) Redis write — during an outage the waiters are the
 		// only consumers that can still be served.
 		cs.partition.publish(key, sealed)
@@ -763,7 +761,7 @@ func (cs *CacheService) semanticSpaceCurrent(prov Provenance, lookupEmbedVer str
 	return prov.SpaceMatch(lookupEmbedVer, cs.thresholdVer)
 }
 
-// semanticDecisiveCurrent enforces the N03-P04-T05 decisive-content
+// semanticDecisiveCurrent enforces the decisive-content
 // admission guard: near-duplicate prompts that differ only in a date, a
 // number, an entity or an access level score above the similarity threshold
 // on real embedders — T04 measured 10/14 such false hits on the holdout
@@ -804,10 +802,10 @@ func (cs *CacheService) embedLookupError(err error) bool {
 	return true
 }
 
-// markRedisDown arms the partition cooldown: for the next partitionCooldown
-// the exact layer is presumed unavailable and lookups skip its round-trip
-// (N03-P05-T04). The backend is re-probed when the cooldown expires, so a
-// recovered Redis is picked up with at most that much extra delay.
+// markRedisDown arms the partition cooldown: for the next partitionCooldown the
+// exact layer is presumed unavailable and lookups skip its round-trip. The
+// backend is re-probed when the cooldown expires, so a recovered Redis is picked
+// up with at most that much extra delay.
 func (cs *CacheService) markRedisDown() {
 	cs.redisDownUntil.Store(time.Now().Add(partitionCooldown).UnixNano())
 }
@@ -817,8 +815,8 @@ func (cs *CacheService) redisDown() bool {
 	return time.Now().UnixNano() < cs.redisDownUntil.Load()
 }
 
-// partitionLookup serves a lookup through the Redis-partition flight for key
-// (N03-P05-T04). Outcomes:
+// partitionLookup serves a lookup through the Redis-partition flight for key.
+// Outcomes:
 //
 //	(hit, false) — the flight published a payload whose provenance matched
 //	    this caller's identity: serve it (hit metrics recorded here).
@@ -833,7 +831,7 @@ func (cs *CacheService) partitionLookup(ctx context.Context, key string, ri Rout
 	if !published {
 		return nil, true
 	}
-	// RT-05: the payload is only served after this caller's own provenance
+	// The payload is only served after this caller's own provenance
 	// verification — a flight shared by callers under different route
 	// identities degrades the mismatched ones to fall-through.
 	prov, unsealed, ok := OpenEntry(sealed)
@@ -864,7 +862,7 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 		return nil
 	}
 
-	// N03-P02-T03/T04: seal under the same regime-bound identity the lookup
+	// Seal under the same regime-bound identity the lookup
 	// path composes, so the exact layer, the queued pgvector job (whose
 	// fields are taken from this identity) and every later lookup agree on
 	// one identity for this response. While enforcement is off or
@@ -878,7 +876,7 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 	}
 	ri = regimeRI
 
-	// RT-05: seal before enqueueing — a response that cannot carry a
+	// Seal before enqueueing — a response that cannot carry a
 	// verifiable provenance is never written, to either backend.
 	sealed, err := SealEntry(response, ri)
 	if err != nil {
@@ -913,7 +911,7 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 
 	// Write to Redis synchronously for fast exact lookups.
 	hash := ComputePromptHash(promptJSON)
-	// N03-P05-T04: publish to partition waiters BEFORE the Put — under a
+	// Publish to partition waiters BEFORE the Put — under a
 	// Redis partition the Put fails, yet the coalesced waiters must still
 	// receive the leader's response. On a healthy backend this is a no-op
 	// (no active flight for the key).

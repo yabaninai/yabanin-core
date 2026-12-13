@@ -233,14 +233,14 @@ func (c *Client) ForwardJSONWithAdmission(ctx context.Context, body []byte, mode
 
 // preparePayload runs the outbound payload pipeline shared by both
 // request paths: adapter translation, then the model policy. A
-// translation refusal wraps the typed not-sent proof (N07-P01-T05) —
+// translation refusal wraps the typed not-sent proof —
 // it happens before any transport activity, so the retry classifier,
 // the fallback chain and the gateway render act on the fact, with the
 // adapter's exact reason kept in the message (I51). An empty model
 // skips the override (native passthrough keeps every field the client
 // sent); otherwise OverrideModelRaw patches only the model key, since
 // a map round-trip re-encodes every other field through float64 and
-// corrupts extension integers beyond 2^53 (N07-P01-T04). Adapters that
+// corrupts extension integers beyond 2^53. Adapters that
 // pin a canonical served-model name re-assert it afterwards (W-PROV):
 // the override would otherwise clobber the TranslateRequest-time
 // rewrite. op names the hop in error messages.
@@ -535,7 +535,7 @@ func OverrideModelRaw(body []byte, model string) []byte {
 // ValidateBaseURL validates an operator-configured custom base URL — the
 // origin a local/self-hosted model endpoint (or any provider adapter) will
 // be dialed on — and refuses everything that is not a clean http(s) origin,
-// each refusal with a precise, operator-actionable reason (N08-P04-T04).
+// each refusal with a precise, operator-actionable reason.
 //
 // The refusals are the custom-base-URL boundary in one place:
 //

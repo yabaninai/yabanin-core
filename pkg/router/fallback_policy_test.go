@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/router"
 )
 
-// RT-03: a terminal policy outcome (denied candidate / unavailable policy
+// A terminal policy outcome (denied candidate / unavailable policy
 // check) must end the fallback chain immediately. It is not a transport
 // failure the next candidate could satisfy: no retry, no advance.
 

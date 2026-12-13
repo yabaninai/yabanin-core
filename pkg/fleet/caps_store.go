@@ -1,4 +1,4 @@
-// Fleet caps store (E03-P01, batch B, card W03-C03): the persistent home
+// Fleet caps store (batch B, card W03-C03): the persistent home
 // of the installation registry behind migration 0024_fleet_registry.
 //
 // The store owns every fleet_installations statement and follows the E06

@@ -1,16 +1,7 @@
 package license
 
-// Entitlement upgrade/downgrade transitions (E01-P05 card W05-C01,
-// batch C).
-//
-// A transition is ONE in-place change to an ALREADY VERIFIED v2
-// PaidModuleEntitlement: modules added or removed, vendor-announced
-// release lines added or dropped (I25). The result is the NEXT UNSIGNED
-// document; signing is performed outside Core with the issuer's existing
-// vendor key — the transition API itself takes NO
-// key material, so no re-issuance path for the signing secret exists here
-// (the "secret is not re-issued" law of the card; a key rotation would be a
-// vendor-side format event, not an entitlement transition).
+// A transition takes a verified v2 entitlement and returns an unsigned
+// successor. The issuer signs it outside Core. Key rotation is separate.
 //
 // Invariants enforced by NextEntitlement, all fail closed:
 //

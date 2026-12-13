@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/secevents"
 )
 
-// E06-P01 W02-C02 — package acceptance: replay never duplicates incidents.
+// Package acceptance: replay never duplicates incidents.
 //
 // The guards are layered exactly as the dispatch demands:
 //   - durable layer: same (org_id, event_id) again → ON CONFLICT DO NOTHING

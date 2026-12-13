@@ -1,6 +1,6 @@
 package retry
 
-// N07-P01-T05 — the typed not-sent proof. A translate-layer refusal happens
+// The typed not-sent proof. A translate-layer refusal happens
 // before any transport activity: no dial, no bytes, no outcome ambiguity.
 // Classify must report NotExecuted (the fallback chain may advance to a
 // candidate that can honor the request), while the retry.Result stays

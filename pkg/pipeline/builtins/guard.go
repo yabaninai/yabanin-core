@@ -71,7 +71,7 @@ func (d *detectorCore) Run(ctx context.Context, p *pipeline.Pipeline, in *pipeli
 		))
 	}
 	// Credential-keyed values (e.g. "authorization": "…") are secret material
-	// by their KEY (MC-2). guardhooks exposes the check through Hook.Scan;
+	// by their KEY. guardhooks exposes the check through Hook.Scan;
 	// the hit is reported without a span (the whole pair is sensitive).
 	if d.cred {
 		for _, h := range guardhooks.New(guardhooks.ModeLog).Scan(text) {
@@ -146,10 +146,10 @@ func nationalPIICategories() map[guardhooks.Category]bool {
 	}
 }
 
-// NewSecrets builds the builtin/secrets detector: provider API keys and
-// token shapes (sk-…, AKIA…, ghp_/gho_/ghs_/ghr_, github_pat, xox…, AIza…,
-// JWT-shaped eyJ…), PEM private-key headers and credential-keyed JSON values
-// (MC-2). Secret material is never quoted into evidence.
+// NewSecrets builds the builtin/secrets detector: provider API keys and token
+// shapes (sk-…, AKIA…, ghp_/gho_/ghs_/ghr_, github_pat, xox…, AIza…, JWT-shaped
+// eyJ…), PEM private-key headers and credential-keyed JSON values. Secret
+// material is never quoted into evidence.
 func NewSecrets(params map[string]any) (pipeline.Step, error) {
 	kinds, err := parseKinds(params)
 	if err != nil {

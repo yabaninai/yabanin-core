@@ -1,36 +1,7 @@
 package qualityeval
 
-// Negative-contract pins for card N14-P03-T05 (PRODUCT-CONTRACT §13,
-// owner decisions I06/I07/I66). The forbidden behaviors and the proofs that
-// they cannot happen:
-//
-//   N1 — binary PDF/image/audio input is never marked as analyzed. Corpus
-//        text that is not text (invalid UTF-8, control characters, the
-//        U+FFFD marker encoding/json leaves for damaged bytes) is rejected
-//        fail-closed by the authoring layer and aborts the harness run, so
-//        binary payloads can never be scanned, counted or reported as
-//        analyzed cases. Below the harness, the runtime SPI rejects
-//        non-text content kinds loudly instead of returning a clean scan,
-//        and the harness structurally cannot request such kinds.
-//
-//   N2 — absence of a license never restricts free custom rules. The
-//        unsigned BYO detector-pack cycle and operator-authored detectors
-//        join the built-in chain and run through the harness with zero
-//        license configuration anywhere in the call graph; the only
-//        fail-closed gate on packs is signature INTEGRITY (a declared
-//        signature without a configured verifier), never licensing.
-//
-//   N3 — "antivirus" words do not mean OS control. Security-tool
-//        vocabulary in benign text produces no findings (the detectors do
-//        not over-trigger on it); a detector that does over-trigger on it
-//        surfaces as visible false positives in the report instead of
-//        silently passing; and no "OS control" class exists to be claimed
-//        — the class set is closed and unknown classes are rejected in
-//        corpora and bindings alike.
-//
-// Fixtures are inline Go constants (no datasets/eval writes, per the T04
-// lesson). Binary variants carry needle guards so a pin can never pass
-// because its input silently stopped being binary.
+// Text describing a PDF, image or audio file is not evidence that the binary
+// input was analyzed.
 
 import (
 	"bytes"

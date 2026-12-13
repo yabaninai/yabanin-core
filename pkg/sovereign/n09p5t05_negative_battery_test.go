@@ -7,14 +7,8 @@ import (
 	"testing"
 )
 
-// N09-P05-T05 negative-scenario battery (packet kind=negative): the packet
-// negative criterion «Country endpoint не выдаётся за юридическую гарантию
-// residency» must hold with an observable result and a verifiable process
-// control, and the refusal must not be hidden. This file pins the sovereign
-// side: the canonical non-claim wording, and the observable
-// exclusion-scenario that produces explained, disclosed, structured
-// refusals. The router and regionrouter batteries compose the same control
-// across the whole routing surface set.
+// A country endpoint is not a guarantee of legal residency. Exclusions must
+// carry a visible reason.
 
 // disclosureCanonical is the exact canonical sentence every routing surface
 // must carry when it names a country-bound endpoint or a country-scoped

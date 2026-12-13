@@ -1,6 +1,6 @@
 package auditlog
 
-// Profile-driven PII scrubbing primitives (packet N13-P05-T03).
+// Profile-driven PII scrubbing primitives.
 //
 // These helpers mask personally identifiable shapes — email addresses, JWTs,
 // IPv4 addresses and international phone numbers — in free diagnostic text.

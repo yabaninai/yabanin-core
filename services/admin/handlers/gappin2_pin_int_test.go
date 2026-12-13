@@ -1,14 +1,7 @@
 package handlers
 
-// GAP-A3 (RV-1 invariant audit, Table 2 row 17): cross-ROOT redemption on the
-// REAL database through the full handler stack. A request payload grant is a
-// root SELF-grant: the durable row binds grantee to the issuing root, so a
-// second root presenting the same valid token (same org, same request) fails
-// closed with the generic grant-invalid 403 and the token stays redeemable by
-// its issuer — exactly once. The store-level "wrong grantee must fail" cell
-// was pinned only behind the Docker-gated integration tag
-// (pkg/adminstore/integration_requests_test.go); this pin runs in the normal
-// suite (testdb.Postgres) so the contract cannot drift unnoticed.
+// Exercise the grant through the handler stack to include request scope and
+// consumption.
 
 import (
 	"context"

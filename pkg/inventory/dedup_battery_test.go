@@ -1,17 +1,7 @@
 package inventory
 
-// E02-P01 W05-C02: the dedup battery — every rule family of dedup.go
-// pinned end-to-end over the real store (testcontainers Postgres, the
-// full production migration set): re-registration, alias/direct model
-// convergence in BOTH orders, the adapter-contract tool-rename
-// lifecycle (tombstone ⇒ resurrect), cross-plane convergence with the
-// authoritativeness and first_seen/last_seen laws, provider-less
-// fallbacks, idempotent repeats, request dedup with its restart
-// complement (SQL write-once), URL normalization in both orders, and
-// guard-rejected identities dropping only themselves.
-//
-// Battery rows share the test database (one container per test
-// function), so every row owns a distinct org.
+// Verify persistence across transactions so process-local deduplication cannot
+// hide duplicate writes.
 
 import (
 	"context"

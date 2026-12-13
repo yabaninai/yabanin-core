@@ -1,5 +1,4 @@
-// Package dataclass — the permission-gated external-judge seat
-// (E04-P01-W03-C03).
+// Package dataclass — the permission-gated external-judge seat.
 //
 // RemoteSeat delegates classification to an EXTERNAL judge through the
 // SeatTransport seam. Two red-line properties hold by construction:

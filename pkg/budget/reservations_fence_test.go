@@ -1,9 +1,9 @@
-// Unit tests for the crash-recovery fencing lease (N06-P05-T04): the
+// Unit tests for the crash-recovery fencing lease: the
 // safety-window policy (fail-closed floor for unfenced verdicts, honored
 // override under a held fence), lease lifecycle semantics, and the
 // explicit stale/expired rejections — all without a database; the
 // live-PG behavior lives in reservations_fence_int_test.go. The bounded
-// release path (N12-P03-T02) is pinned here too, also without a database.
+// release path is pinned here too, also without a database.
 package budget
 
 import (
@@ -164,7 +164,7 @@ func (r stalledUnlockRow) Scan(_ ...any) error {
 	return r.ctx.Err()
 }
 
-// TestRecoveryLeaseReleaseBoundedWhenUnlockStalls pins the N12-P03-T02
+// TestRecoveryLeaseReleaseBoundedWhenUnlockStalls pins the
 // guarantee: a shutting-down verdict whose pooled connection wedges must not
 // hang the drain — Release returns bounded, after still attempting the
 // holder rollback, and a later double release stays a no-op.

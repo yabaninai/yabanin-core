@@ -1,13 +1,13 @@
 package handlers
 
-// E02-P01 W01-C03: admin API read access to the observable asset registry.
+// Admin API read access to the observable asset registry.
 //
 // The handler is delivered SPI-first after the pkg/secevents precedent:
 // ListInventory takes the registry read seam as a parameter (nothing is
 // added to AdminHandlers — the router wiring card mounts the route when
 // the release hardening window closes). The admin.openapi.yaml surface is
 // FROZEN for the window, so the endpoint is contract-documented as a delta
-// entry in docs/api/OPENAPI-DELTA.md (format: the FIX-20 entry), including
+// entry in docs/api/OPENAPI-DELTA.md (format: the entry), including
 // the permission name the wiring card will register
 // (admin.inventory.read — not yet in the closed permission matrix, which
 // lives outside this delivery's write scope; until then the org-scope

@@ -37,7 +37,7 @@ func NewEngine() *Engine {
 // compiling policies that reference them.
 func (e *Engine) Steps() *Registry { return e.stepReg }
 
-// Scripts exposes the condition-engine registry (the OP-7 seam; see
+// Scripts exposes the condition-engine registry (the seam; see
 // pkg/pipeline/script).
 func (e *Engine) Scripts() *ScriptRegistry { return e.scriptReg }
 
@@ -154,7 +154,7 @@ func (e *Engine) runPipeline(ctx context.Context, pl *Compiled, working *Payload
 	}
 
 	if shadow {
-		// CORE-TRACE-05: record what this shadow policy WOULD have enforced
+		// Record what this shadow policy WOULD have enforced
 		// before restoring the composed verdict — the would-have action must
 		// be explicit in the decision log, not inferred from findings (an
 		// explicit step verdict raises no finding).

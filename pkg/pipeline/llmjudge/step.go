@@ -44,7 +44,7 @@ func (m Mode) Valid() bool {
 	return m == ModeInput || m == ModeOutput
 }
 
-// Judge is the llm_judge pipeline step (OP-3). It is a read-only Detector:
+// Judge is the llm_judge pipeline step. It is a read-only Detector:
 // it never mutates the payload, only appends findings and (through them)
 // raises the verdict — so it may join parallel groups like any builtin
 // detector (plan §2.2 shows judge + secret_scan in one group).

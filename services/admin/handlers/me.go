@@ -13,11 +13,11 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// AUX-13: console GET /api/me — who the caller is and what they may do.
+// Console GET /api/me — who the caller is and what they may do.
 //
 // The payload mirrors the exact model RequireOrgPermission enforces
 // (roles_authz.go): GetUserOrgRoles + adminstore.RoleHas, with the root flag
-// from the same session revalidation source (TP-02). No new authorization
+// from the same session revalidation source. No new authorization
 // logic lives here, and the response names only organizations the caller
 // holds a membership on — a foreign org is never listed. Root bypasses
 // membership (platform operator), so its org list is empty and clients treat
@@ -73,7 +73,7 @@ func (h *AdminHandlers) Me() http.HandlerFunc {
 		}
 
 		// The display name is not part of the signed session; read the same
-		// admin record the session revalidator uses (TP-02).
+		// admin record the session revalidator uses.
 		record, err := h.store.GetAdminUserByID(r.Context(), user.ID)
 		if err != nil {
 			h.respondError(w, r, err, http.StatusInternalServerError)

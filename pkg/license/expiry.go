@@ -1,8 +1,4 @@
-// Expiry machine (E01-P05 card W04-C01, batch B).
-//
-// One place answers the packet expiry law: «истечение НЕ открывает
-// запрещённых действий и НЕ блокирует экспорт данных/core» — expiry never
-// OPENS a forbidden action and never BLOCKS data export or core operation.
+// Expiry cannot grant a forbidden action or block data export or Core operation.
 //
 // Two planes, never conflated (maintenance.go):
 //
@@ -81,7 +77,7 @@ func ExpiryPhaseAt(expiresAt, now time.Time) ExpiryPhase {
 	}
 }
 
-// ExpiryPosture is the packet-law answer for the activation plane at one
+// ExpiryPosture is the activation posture at one
 // instant. Treat the fields as read-only; the only constructors are
 // ExpiryPostureAt and ExpiryPostureFromState, and they always return
 // CoreAllowed=true and DataExportAllowed=true — that constancy IS the law.

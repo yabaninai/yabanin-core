@@ -113,7 +113,7 @@ func (h *AdminHandlers) OIDCCallback() http.HandlerFunc {
 			return
 		}
 
-		// N04-P01: reconcile the caller's org memberships with the
+		// Reconcile the caller's org memberships with the
 		// org-declared group→role rules at every SSO login (the sync point).
 		// The verified token identity and the DB user are already
 		// established; the sync itself is fail-open per step (logged, retried

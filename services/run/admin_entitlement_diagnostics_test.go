@@ -1,6 +1,6 @@
 package run
 
-// E01-P05 W04-C02: the pure State→snapshot mapper, pinned with literal
+// The pure State→snapshot mapper, pinned with literal
 // license.State values. In chain-only contours *license.Server can only
 // ever yield the zero State (no activation document), so the non-zero arms
 // are pinned HERE rather than through a live server; the mapper itself is

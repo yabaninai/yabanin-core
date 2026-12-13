@@ -1,15 +1,7 @@
 package adminstore
 
-// N04-P01 T10 — adversarial edges of ResolveSSORole beyond the happy decision
-// table (sso_groups_test.go): corrupted rule rows (unknown effect values,
-// grant rows whose role column is empty or malformed) and hostile group-name
-// lookalikes in the token's `groups` claim. The contract under verification:
-// nothing a rule row can say and nothing a token can carry may widen a
-// membership beyond a VALID declared role, and anything ambiguous fails
-// closed (no grant, or an explicit deny). The write-side gates that back
-// this (ValidOrgRole in SetSSOGrantedRole/SetOrgMembership) are pinned at
-// handler level (services/admin/handlers/oidc_groups_adversarial_test.go)
-// and against the real store in sso_groups_int_test.go.
+// Include corrupt stored rules. Configuration validation cannot protect a reader
+// from an already malformed row.
 
 import (
 	"testing"

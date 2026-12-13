@@ -1,6 +1,6 @@
 package retry_test
 
-// N09-P01-T07 boundary regression corpus — the retry seam (pkg/retry).
+// Boundary regression corpus — the retry seam (pkg/retry).
 //
 // The layer's unit guarantees are pinned by outcome_test.go (classification
 // table, MayRepeat matrix, proof-contract table), retry_test.go,

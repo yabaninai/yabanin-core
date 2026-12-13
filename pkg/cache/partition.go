@@ -11,7 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Redis-partition bounded fallback (N03-P05-T04).
+// Redis-partition bounded fallback.
 //
 // When the exact layer's Redis is partitioned or down, every lookup used to
 // degrade to an independent miss, so a stampede of N identical requests was

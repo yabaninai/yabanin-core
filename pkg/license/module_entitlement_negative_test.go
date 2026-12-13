@@ -1,6 +1,6 @@
 package license
 
-// N11-P05-T05 negative-semantics pins (adjacent tests-only card on top of the
+// negative-semantics pins (adjacent tests-only card on top of the
 // delivered T03 entitlement layer and the T04 verification layer — patterns
 // consumed, no fork, zero production changes). The card's negative scenario:
 //

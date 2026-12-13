@@ -1,6 +1,6 @@
 package inbox
 
-// E06-P01 W04-C01: acceptance battery for the operator state machine
+// Acceptance battery for the operator state machine
 // (status.go).
 //
 //   - the FULL transition matrix: every legal edge exactly once (forward

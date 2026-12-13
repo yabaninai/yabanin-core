@@ -5,12 +5,11 @@ import (
 	"strings"
 )
 
-// PolicyRegimeResolver returns a short, stable fingerprint of the tenant
-// policy regime that currently governs an org's completions (N03-P02-T03:
-// bind the cache identity to the tenant policy). Whenever the governing
-// policy changes — a tighten included — the fingerprint must change, so warm
-// entries stored under the earlier regime degrade to misses instead of being
-// served.
+// PolicyRegimeResolver returns a short, stable fingerprint of the tenant policy
+// regime that currently governs an org's completions (bind the cache identity to
+// the tenant policy). Whenever the governing policy changes — a tighten included
+// — the fingerprint must change, so warm entries stored under the earlier regime
+// degrade to misses instead of being served.
 //
 // The fingerprint contract: an answer must be non-empty and must not contain
 // the unit separator U+001F the identity composition joins on. "" answers
@@ -24,7 +23,7 @@ import (
 // keeps the plain RT-05 behavior of stands without a policy runtime (no
 // gating, no tagging).
 //
-// N03-P02-T04: once armed, an empty fingerprint answers "policy enforcement
+// Once armed, an empty fingerprint answers "policy enforcement
 // is off or unverifiable for this org" — the runtime is unwired,
 // cold-unavailable, runs with policy mode off, or no snapshot could be
 // loaded. The cache then performs NO lookup and NO write for the org at all
@@ -32,7 +31,7 @@ import (
 // filter"): a lookup degrades to a miss before any cache layer is touched,
 // and a write stores nothing on any layer or queue. Every gated operation is
 // counted in CacheEnforcementOffSkippedTotal so the silenced traffic stays
-// distinguishable from organic misses in the metrics (N03-P02-T05). This
+// distinguishable from organic misses in the metrics. This
 // closes the bypass window where an untagged entry written while off could later be served by
 // a lookup whose regime resolution transiently failed — a replay with no
 // re-governance at all.
@@ -111,10 +110,10 @@ func (cs *CacheService) regimeResolve(ctx context.Context, ri RouteIdentity) (Ro
 }
 
 // regimeIdentity returns the route identity extended with the org's current
-// policy regime fingerprint. The fingerprint rides in the generation
-// parameters slot, so the strict GenParams equality of the provenance match
-// (RT-05) is what turns a regime change into a miss on every layer — exact,
-// pg exact and semantic — with no new key layout and no migration.
+// policy regime fingerprint. The fingerprint rides in the generation parameters
+// slot, so the strict GenParams equality of the provenance match is what turns a
+// regime change into a miss on every layer — exact, pg exact and semantic — with
+// no new key layout and no migration.
 //
 // This is the composition-only view of regimeResolve for direct identity
 // inspection; the LookupWithResult/Write paths call regimeResolve themselves

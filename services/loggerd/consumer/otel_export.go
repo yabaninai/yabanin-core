@@ -16,7 +16,7 @@ package consumer
 //     reports IncludeContent() (operator opt-in) AND the event's effective
 //     resurrected by the sink opt-in; the exporter drops it regardless, this
 //     gate just avoids copying content at all.
-//   - policy_verdict reuses the OP-9 policy parse: absent/malformed `policy`
+//   - policy_verdict reuses the policy parse: absent/malformed `policy`
 //     silently exports no verdict, never an error.
 
 import (

@@ -1,6 +1,6 @@
 package handlers
 
-// groups (RM-42), plus the root-only agent-profile and whitelist CRUD.
+// groups, plus the root-only agent-profile and whitelist CRUD.
 
 import (
 	"github.com/go-chi/chi/v5"
@@ -11,7 +11,7 @@ import (
 // mountKeys registers the org-permission-gated API-key and agent-key
 // routes.
 func (h *AdminHandlers) mountKeys(protected chi.Router) {
-	// RM-42: these routes leave MustBeRoot. Each group is one permission.
+	// These routes leave MustBeRoot. Each group is one permission.
 	// Ownership checks live in the handlers (a foreign id is 404).
 	keys := protected.With(h.RequireOrgPermission(adminstore.PermKeysManage))
 	keys.Get("/api/api-keys", h.ListAPIKeys())
@@ -32,7 +32,7 @@ func (h *AdminHandlers) mountKeys(protected chi.Router) {
 	agentKeys.Get("/api/agent-keys/{id}/budget", h.GetAgentBudget())
 	agentKeys.Put("/api/agent-keys/{id}/budget", h.UpsertAgentBudget())
 	agentKeys.Delete("/api/agent-keys/{id}/budget", h.DeleteAgentBudget())
-	// N04-P05 T03: scoped delegation chain (human → agent/CI subject). A key
+	// Scoped delegation chain (human → agent/CI subject). A key
 	// authenticates but grants nothing; these routes issue/list/revoke the
 	// bounded permission subset that opens scoped access.
 	agentKeys.Post("/api/agent-keys/{id}/delegations", h.IssuePrincipalDelegation())
@@ -43,7 +43,7 @@ func (h *AdminHandlers) mountKeys(protected chi.Router) {
 // mountKeysRoot registers the root-only key-issuance surface: agent role
 // profiles and the per-key/per-team model whitelists.
 func (h *AdminHandlers) mountKeysRoot(r chi.Router) {
-	// ADL-06: agent role profiles (reusable yag_ key-issuance templates).
+	// Agent role profiles (reusable yag_ key-issuance templates).
 	r.Get("/api/agent-profiles", h.ListAgentProfiles())
 	r.Post("/api/agent-profiles", h.CreateAgentProfile())
 	r.Get("/api/agent-profiles/{id}", h.GetAgentProfile())

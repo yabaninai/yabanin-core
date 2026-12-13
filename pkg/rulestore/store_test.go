@@ -482,7 +482,7 @@ func TestGetByOrg_ZeroRulesCachedWithTTL(t *testing.T) {
 
 	store := New(mockDB, mockRDB, 0, nil, newTestLogger())
 
-	// RT-06: an org without rules is cached as "[]" — the first call loads
+	// An org without rules is cached as "[]" — the first call loads
 	// from the DB, subsequent calls within the TTL must not.
 	result, err := store.GetByOrg(ctx, orgID)
 	require.NoError(t, err)

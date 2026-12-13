@@ -134,10 +134,10 @@ type SpendReconLedgerDay struct {
 	WalletRowsWithoutMicro  int64  // legacy rows with NULL amount_micro_usd (pre-AF-05)
 }
 
-// SpendReconSettlementDay is one local day of settlement_jobs facts
-// (N06-P06-T04): the ESTIMATED and UNRESOLVED dimensions of usage, bucketed
-// by the day the charge intent was created. Amounts are micro-USD (the
-// as-captured intent amount; never re-priced).
+// SpendReconSettlementDay is one local day of settlement_jobs facts: the
+// ESTIMATED and UNRESOLVED dimensions of usage, bucketed by the day the charge
+// intent was created. Amounts are micro-USD (the as-captured intent amount;
+// never re-priced).
 type SpendReconSettlementDay struct {
 	// Day is the local calendar day bucket in the report timezone (see
 	// SpendReconInput.Zone; SQL binds it explicitly so the bucket never
@@ -249,7 +249,7 @@ type SpendReconDayReport struct {
 	Flags            []string
 
 	// EstimatedMicro/EstimatedRequests are the unsettled charge intents
-	// created this day (N06-P06-T04): usage that is reserved but not yet
+	// created this day: usage that is reserved but not yet
 	// settled. Reported SEPARATELY from ConfirmedMicro — never added to it,
 	// to CapturedMicro, to the wallet gap or to the invoice comparison.
 	EstimatedMicro    int64
@@ -300,7 +300,7 @@ type SpendReconReport struct {
 	WalletRoundingDeltaMicro int64 `json:"wallet_rounding_delta_micro_usd"` // Σcents×1e4 − Σexact
 	LedgerRoundingBoundMicro int64 `json:"ledger_rounding_bound_micro_usd"` // −1 when not verifiable
 
-	// Estimated / unresolved dimension (N06-P06-T04). Estimated totals are
+	// Estimated / unresolved dimension. Estimated totals are
 	// the exact Σ of the per-day estimated columns; they are never part of
 	// Confirmed/Unpriced/Captured totals or of the UI parity identity.
 	EstimatedTotalMicro       int64 `json:"estimated_total_micro_usd"`
@@ -597,8 +597,7 @@ func ReconcileSpend(in SpendReconInput) SpendReconReport {
 	// with remainder CHECK < 1 cent, so each row's cent-vs-micro delta is
 	// strictly inside one cent and the window delta is bounded by
 	// (txns + 1) cents regardless of interleaving with other writers.
-	// Verifiable only when every usage row carries the exact micro amount
-	// (AF-05); legacy NULL-micro rows downgrade the check to a notice.
+	// Legacy rows without micro amounts reduce this check to a notice.
 	if legacyNoMicro > 0 {
 		rep.LedgerRoundingBoundMicro = -1 // not verifiable
 		rep.Violations = append(rep.Violations, SpendReconViolation{
@@ -780,7 +779,7 @@ func (r SpendReconReport) RenderText() string {
 	}
 	fmt.Fprintf(&b, "  wallet          %12d micro (gap %d, rounding |%d| <= %d)\n",
 		r.WalletMicro, r.WalletGapMicro, r.WalletRoundingDeltaMicro, r.LedgerRoundingBoundMicro)
-	// N06-P06-T04: the estimated and unresolved dimensions, clearly
+	// The estimated and unresolved dimensions, clearly
 	// labelled and never folded into the settled lines above.
 	fmt.Fprintf(&b, "  estimated       %12d micro (%d req unsettled; NOT added to confirmed/captured)\n",
 		r.EstimatedTotalMicro, r.EstimatedRequests)
@@ -879,7 +878,7 @@ const spendReconLegacyCountExpr = `COUNT(*) FILTER (WHERE cost_status = 'legacy'
 const spendReconShadowExpr = `SUM(cost_in_usd) FILTER (WHERE COALESCE(ab_group, '') = 'shadow')`
 
 // spendReconOpenSettlementStatuses are the settlement_jobs statuses whose
-// charge intent is still in flight (N06-P06-T04): pending = not yet leased,
+// charge intent is still in flight: pending = not yet leased,
 // processing = leased by an executor, retry = failed, re-enters after
 // backoff, requires_attention = durable debt (the cost was incurred, the
 // charge is still owed). All of them are ESTIMATED usage: reserved, not
@@ -942,12 +941,12 @@ const spendReconLedgerByDayQuery = `
 		  AND type = 'usage'
 		GROUP BY 1 ORDER BY 1`
 
-// spendReconSettlementsByDayQuery is the per-day settlement_jobs breakdown
-// (N06-P06-T04), grouped by the intent's creation day in the report zone
-// ($4) like the other fact queries. Every day group carries the estimated
-// (open) amount/count and the unresolved unknown-price rows/count — the
-// FILTER classes are disjoint (open statuses vs pending_price/unknown), so
-// a row feeds at most one class and the two columns can never double-count.
+// spendReconSettlementsByDayQuery is the per-day settlement_jobs breakdown,
+// grouped by the intent's creation day in the report zone ($4) like the other
+// fact queries. Every day group carries the estimated (open) amount/count and
+// the unresolved unknown-price rows/count — the FILTER classes are disjoint
+// (open statuses vs pending_price/unknown), so a row feeds at most one class and
+// the two columns can never double-count.
 const spendReconSettlementsByDayQuery = `
 		SELECT ` + spendReconZonedDayBucket + `,
 		       COALESCE(SUM(amount_micro_usd) FILTER (WHERE status IN ` + spendReconOpenSettlementStatuses + `), 0)::bigint,

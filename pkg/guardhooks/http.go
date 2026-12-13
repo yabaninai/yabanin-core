@@ -16,7 +16,7 @@ const (
 	// HTTPDetectorRequestVersion identifies the versioned remote detector JSON
 	// protocol. Both envelopes carry it verbatim; a peer answering with any
 	// other version is refused loudly — a consumer must never parse a payload
-	// under mismatched schema assumptions (N02-P04-T02).
+	// under mismatched schema assumptions.
 	HTTPDetectorRequestVersion = "guardrails.http.v1"
 	// DefaultHTTPDetectorMaxBytes is the default payload cap shared by the
 	// adapters that speak this protocol (request and response direction).

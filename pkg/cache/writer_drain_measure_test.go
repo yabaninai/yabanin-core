@@ -29,7 +29,7 @@ import (
 // precisely because that real latency — not the floor — is what saturation
 // depends on.
 //
-// Convention: pkg/cache/policy_measure_test.go (AF-11) — env-labeled output,
+// Convention: pkg/cache/policy_measure_test.go — env-labeled output,
 // stated limitations, NOT part of any automated gate. Run it explicitly:
 //
 //	YABANIN_N13P04T03_LABEL=writer go test ./pkg/cache -run '^$' \

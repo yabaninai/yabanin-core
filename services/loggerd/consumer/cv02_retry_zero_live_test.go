@@ -1,25 +1,6 @@
 package consumer
 
-// CV-02 live acceptance: the recorded-zero correction proven on the REAL
-// path — eventpublisher.RedisPublisher XAdd → Redis stream wire → consumer
-// delivery → request_logs row in PostgreSQL. Two orgs share one stand:
-//
-//   - org A (instrumented): a chat-completions single-attempt completion —
-//     AttemptCount=1, RetryCount=0, FirstTokenMs=0 exactly as the
-//     chat/stream gateway publishes on a clean first try. The row MUST read
-//     attempt_count=1, retry_count=0 (measured zero, NOT NULL) and
-//     first_token_ms NULL (present zero = not measured).
-//   - org B (uninstrumented): an embeddings-shaped event whose
-//     AttemptCount/RetryCount/FirstTokenMs stay at the Go zero values —
-//     pkg/gateway/embeddings_endpoint.go, images_endpoint.go and
-//     audio_transcriptions.go build exactly this shape — so the WIRE
-//     carries present "0"/"0" keys that must still bind NULL/NULL.
-//   - org B (legacy): a pre-observability event replay without the three
-//     keys at all → NULL/NULL.
-//
-// The wire is inspected (XRANGE) before delivery so the presence contract
-// itself is pinned: the publisher emits the keys unconditionally, which is
-// why attempt_count>0 — not key presence — is the attribution signal.
+// An observed retry count of zero must remain distinguishable from missing data.
 
 import (
 	"context"

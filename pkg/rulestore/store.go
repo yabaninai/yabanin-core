@@ -117,7 +117,7 @@ func (s *Store) GetByOrg(ctx context.Context, orgID string) ([]evaluator.Rule, e
 
 	rules, err := s.loadFromDB(ctx, orgID)
 	if err != nil {
-		// RT-06: a DB failure is never cached — neither as the empty set nor
+		// A DB failure is never cached — neither as the empty set nor
 		// as the previous value's refresh. The next request retries the DB.
 		return nil, fmt.Errorf("load rules from db: %w", err)
 	}
@@ -139,7 +139,7 @@ func (s *Store) GetByOrg(ctx context.Context, orgID string) ([]evaluator.Rule, e
 }
 
 // Invalidate removes the cached rules for an org. It is the invalidation
-// half of the RT-06 contract: rule mutations (create/update/delete on the
+// half of the contract: rule mutations (create/update/delete on the
 // admin surface) call it so new rules become visible without waiting for the
 // TTL. It only clears the shared Redis entry — replicas re-read the DB on
 // their next request; no local state exists to clear here.

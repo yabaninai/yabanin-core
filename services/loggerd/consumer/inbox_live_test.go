@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// AF-04 acceptance: crash/restart scenarios against disposable PG+Redis
+// acceptance: crash/restart scenarios against disposable PG+Redis
 // (testcontainers, same stand contract as credits_int_test.go). The failing
 // windows are modelled deterministically at the exact boundary (request_logs
 // insert, transaction commit, Redis SETNX outage) — from the database's

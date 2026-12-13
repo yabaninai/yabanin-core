@@ -256,8 +256,6 @@ func TestHistoryRejectDeniesBeforeBudgetStore(t *testing.T) {
 	assert.ErrorIs(t, err, ErrHistoryUnavailable)
 }
 
-// --- wire contract -------------------------------------------------------
-
 func TestHistorySignalWireContract(t *testing.T) {
 	key := HistorySignalKey("events:queue")
 	assert.Equal(t, "events:history:admission:events:queue", key)
@@ -283,8 +281,6 @@ func TestHistorySignalWireContract(t *testing.T) {
 	_, err = ParseHistorySignal([]byte("not json"))
 	require.Error(t, err)
 }
-
-// --- Redis probe ---------------------------------------------------------
 
 // fakeRedis is a HistoryRedis double: one canned GET result and a stream
 // depth for XLen.
@@ -367,8 +363,6 @@ func TestRedisHistoryProbe_DisarmedFailsClosed(t *testing.T) {
 	_, err = NewRedisHistoryProbe(nil, "events:queue", 0).ProbeHistory(context.Background())
 	require.Error(t, err)
 }
-
-// --- small test helpers --------------------------------------------------
 
 // logBuffer captures slog output for exactly-once transition assertions.
 type logBuffer struct {

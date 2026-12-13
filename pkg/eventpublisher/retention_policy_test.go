@@ -1,6 +1,6 @@
 package eventpublisher
 
-// N02-P06 T04 — the Enterprise separation seam, producer side. The FREE
+// The Enterprise separation seam, producer side. The FREE
 // core installs only the boolean default; these tests prove both directions
 // the card requires:
 //

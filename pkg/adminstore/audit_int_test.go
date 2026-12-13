@@ -1,6 +1,6 @@
 package adminstore
 
-// AF-10 acceptance against a real PostgreSQL (disposable testcontainers stand):
+// Acceptance against a real PostgreSQL (disposable testcontainers stand):
 // 100 concurrent appends keep the hash chain linear on an empty AND a
 // non-empty journal, tampering with the new snapshot payload is detected,
 // legacy v1 rows keep verifying, two store instances return the same journal,

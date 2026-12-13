@@ -47,7 +47,7 @@ func TestRefusal_MatchesDirectAndWrapped(t *testing.T) {
 // refusal contract: tool-bearing requests carry the typed *CapabilityError
 // (capability_not_supported family, chain-terminal), while image-bearing and
 // unknown-part requests carry the typed *UnsupportedFeatureError
-// (unsupported_feature family — N07-RECON restore of the N07-P05-T02
+// (unsupported_feature family — N07-RECON restore of the
 // semantics). Both messages stay byte-identical to the pinned strings.
 func TestBedrockTranslate_TypedRefusalFamily(t *testing.T) {
 	const toolsMessage = "bedrock adapter: tools/tool_choice are not supported yet (Converse toolUse mapping pending); refusing instead of silently dropping (I50/I51)"

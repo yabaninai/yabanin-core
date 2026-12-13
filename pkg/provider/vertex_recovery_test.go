@@ -1,6 +1,6 @@
 package provider
 
-// N08-P03-T08 recovery corpus (packet N08-P03 — «Повтор и восстановление»):
+// Recovery corpus (packet N08-P03 — «Повтор и восстановление»):
 // interruption/retry/resume and recovery WITHOUT duplicate work and WITHOUT
 // losses, over the packet surfaces. The ADC legs continue aspect 3 of the
 // boundary corpus (vertex_regression_test.go) on the recovery paths the

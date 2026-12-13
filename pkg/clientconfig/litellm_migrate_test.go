@@ -1,4 +1,4 @@
-// Tests for the LiteLLM proxy-config dry-run (N16-P02-T03). Table-driven
+// Tests for the LiteLLM proxy-config dry-run. Table-driven
 // fixture tests pin the report content; drift tests keep the compatibility
 // matrix aligned with pkg/provider, pkg/upstream and pkg/pricing.
 package clientconfig

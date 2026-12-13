@@ -34,7 +34,7 @@ func (w *testLogWriter) Write(p []byte) (int, error) {
 
 var _ io.Writer = (*testLogWriter)(nil)
 
-// N03-P05-T05: negative-path acceptance for the Redis-partition guard.
+// negative-path acceptance for the Redis-partition guard.
 //
 //   - CANCEL ISOLATION: one client's cancellation (or abandonment) never
 //     cancels another client's in-flight request and never leaves a stuck

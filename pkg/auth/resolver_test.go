@@ -364,7 +364,7 @@ func TestResolve_APIKey_ExpiresAt_Past_ErrKeyExpired(t *testing.T) {
 	assert.Empty(t, rdb.setCalls)
 }
 
-// ADL-03: delegation TTL. A child agent key carries expires_at; the resolver
+// Delegation TTL. A child agent key carries expires_at; the resolver
 // rejects it once past that instant (and does not cache the rejection, so the
 // TTL is honored on every miss). A root key (expires_at NULL) is unaffected.
 
@@ -697,7 +697,7 @@ func TestResolve_SessionKey_ParentIdentityAndShortCache(t *testing.T) {
 	require.Error(t, err)
 }
 
-// AUTH-03: a session key must carry its parent key's expiry as an identity
+// A session key must carry its parent key's expiry as an identity
 // property, so minting and cache logic can never let the session outlive
 // the parent.
 func TestResolve_SessionCarriesParentKeyExpiry(t *testing.T) {
@@ -715,8 +715,6 @@ func TestResolve_SessionCarriesParentKeyExpiry(t *testing.T) {
 	require.False(t, res.KeyExpiresAt.IsZero(), "parent expiry must ride on the resolve result")
 	assert.WithinDuration(t, parentExpires, res.KeyExpiresAt, 2*time.Second)
 }
-
-// --- AUTH-04: the warm cache must never resurrect an expired identity ---
 
 func TestResolve_WarmCacheRechecksParentKeyExpiry(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Second)

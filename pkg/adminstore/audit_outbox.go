@@ -1,6 +1,6 @@
 package adminstore
 
-// N10-P04-T04: strict commit/outbox/dedup rules for audit (and, by
+// Strict commit/outbox/dedup rules for audit (and, by
 // construction, rights and accounting records that share the same Postgres
 // durability class) must be observable: the durability GAP between a durable
 // outbox intent and its hash-chained journal row, the DEAD LETTERS that keep
@@ -10,7 +10,7 @@ package adminstore
 // of the existing admin_audit_outbox mechanics (audit.go). It deliberately
 // needs NO schema change: classification is derived from the existing
 // attempts/next_attempt_at/last_error columns, so a schema rollback stays
-// safe and the outbox keeps working for pre-card binaries.
+// safe and the outbox keeps working for older binaries.
 
 import (
 	"context"
@@ -28,7 +28,7 @@ import (
 // any transient blip the drain is expected to ride out.
 //
 // The classification is observability and operator surface ONLY: mandatory
-// audit is RPO=0 (owner decision I44), so the drain NEVER stops retrying
+// audit is RPO=0, so the drain NEVER stops retrying
 // dead-letter rows. A dead letter means "operator attention required", not
 // "give up" — dropping a mandatory audit entry is never an option.
 const AuditOutboxDeadLetterAttempts = 12

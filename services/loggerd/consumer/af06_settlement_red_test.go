@@ -11,12 +11,12 @@ import (
 
 // Ported from the audit packet consumer_review_test.go
 // (TestReview_FailedDeductionMustNotBeMarkedComplete, reproductions.log F01),
-// rewritten to the AF-06 contract after the fix. The pre-AF-06 Deductor set
+// rewritten to the contract after the fix. The pre-AF-06 Deductor set
 // its in-memory seenIDs marker BEFORE the store call, so a transient DB
 // outage permanently ate the charge (void semantics, unbounded map — RED:
 // "failed deduction is marked complete, preventing retry").
 //
-// AF-06 contract pinned here:
+// Contract pinned here:
 //   - a failed store call surfaces as an error (retryable, never swallowed);
 //   - there is no completion marker: EVERY call re-attempts the charge and
 //     DB-level idempotency (credits.Store unique (org, request, 'usage'))
@@ -50,7 +50,7 @@ func TestProcessDeduction_NoChargeTargetIsDiagnostic(t *testing.T) {
 }
 
 // Zero and unknown quotes are legitimately nothing-to-charge: they settle as
-// no-ops (nil) with distinct skip metrics — this is the AF-05 contract kept.
+// no-ops (nil) with distinct skip metrics — this is the contract kept.
 func TestProcessDeduction_ZeroAndUnknownQuotesAreNoOps(t *testing.T) {
 	d := NewDeductor(credits.NewStore(nil, silentLogger()), silentLogger())
 	ctx := context.Background()

@@ -1,6 +1,6 @@
 package handlers
 
-// N04-P02-T10 independent verification corpus (test-only): SAML resource
+// Independent verification corpus (test-only): SAML resource
 // bounds at the HTTP boundary.
 //
 // ROTATION UNDER LOAD — the mock rotation arc (dual-trust publish → promote

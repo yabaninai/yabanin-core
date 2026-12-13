@@ -209,7 +209,7 @@ func TestDBPricer_PriceChangeVisibleAfterPerEntryTTL(t *testing.T) {
 	assert.InDelta(t, 10.0, price.InputPerM, 1e-9, "ClearCache forces an immediate reload")
 }
 
-// AUDIT-P1-04: the per-entry TTL is the promotion propagation property.
+// The per-entry TTL is the promotion propagation property.
 // A durable rates promotion rewrites models_pricing; a gateway process with
 // a warm DBPricer cache must serve the promoted price no later than one TTL
 // after the DB row changed — without restart and without explicit

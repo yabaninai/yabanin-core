@@ -1164,7 +1164,7 @@ func waitForExports(t *testing.T, stub *capturingExporterStub, n int64) {
 	assert.GreaterOrEqual(t, stub.calls.Load(), n, "the stub must observe %d export calls", n)
 }
 
-// Regression teeth for the N13-P02-T03 attribute bounds: oversized producer
+// Regression teeth for the attribute bounds: oversized producer
 // strings are clamped AT THE ENQUEUE BOUNDARY — the exported attributes (and
 // therefore the queued records feeding them) never carry a value beyond its
 // documented cap, genai.system derivation still works from a clamped URL,
@@ -1238,7 +1238,7 @@ func TestLogExporter_AttributeBoundsMultibyte(t *testing.T) {
 	require.True(t, strings.HasPrefix(multi, v), "the clamped value must be a prefix of the input")
 }
 
-// Queue-memory bound (N13-P02-T03): a huge configured QueueSize cannot
+// Queue-memory bound: a huge configured QueueSize cannot
 // translate into unbounded resident memory. The effective queue is clamped
 // by the hard cap AND the two-layer bytes budget; the reported worst case
 // respects the budget; sane configured values (the 4096 default) pass

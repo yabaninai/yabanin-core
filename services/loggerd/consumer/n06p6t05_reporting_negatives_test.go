@@ -1,30 +1,6 @@
 package consumer
 
-// N06-P06-T05 — negative-path proof for the spend reporting area (packet
-// N06-P06 "Расходы отчётность и сверка"). Card negative: "Late event
-// refundless semantics и смена цены не переписывают историю"; acceptance:
-// "Сумма детализации совпадает с итогами и округлением"; stage acceptance:
-// the negative scenario has an observable outcome and a regression, and the
-// error is not hidden.
-//
-// The battery pins FAIL-CLOSED behavior of ReconcileSpend and its export:
-//
-//   - empty inputs invent nothing (no fabricated day rows, no fake money);
-//   - malformed fact day labels, degenerate (inverted/empty) windows and
-//     out-of-window rows raise violations, are excluded from every total,
-//     and never break the Σ detail == TOTAL identity;
-//   - a late event appends without rewriting any previously emitted day row
-//     or exported byte — even when the same recompute carries violations
-//     (refundless semantics: history is never compensated or restated);
-//   - a price-provenance change rewrites nothing, not even in a violation
-//     state (dollars, CSV bytes and the violation set stay put);
-//   - the unreleased-allowance reservation snapshot is echoed exactly and
-//     never folds into any settled total, day row or exported column
-//     (settled-but-not-released overlaps stay visible on both surfaces, no
-//     silent netting).
-//
-// Companion of T04 (positives, n06p6t04_*); T02/T03 own the settled
-// surfaces and the timezone contract.
+// Late events and price changes must not rewrite historical spend.
 
 import (
 	"bytes"

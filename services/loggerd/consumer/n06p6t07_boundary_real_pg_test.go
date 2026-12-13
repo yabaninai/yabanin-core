@@ -1,6 +1,6 @@
 package consumer
 
-// N06-P06-T07 boundary corpus, REAL stand (testcontainers Postgres, the
+// Boundary corpus, REAL stand (testcontainers Postgres, the
 // established stand of this package, Docker required outside -short): the
 // zoned bucketing edges that only live SQL can prove — rows seeded at
 // EXACT boundary instants (±1µs around org-local midnights, including the

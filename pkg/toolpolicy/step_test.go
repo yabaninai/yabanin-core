@@ -189,7 +189,7 @@ func TestStepFactory_InvalidParams(t *testing.T) {
 	}
 }
 
-// TestStep_NoValueLeakageInFindings pins the OP-6 invariant on the pipeline
+// TestStep_NoValueLeakageInFindings pins the invariant on the pipeline
 // surface: a secret hitting a rule produces spans/categories only.
 func TestStep_NoValueLeakageInFindings(t *testing.T) {
 	const secret = "sk-abcdef1234567890abcdef"

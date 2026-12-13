@@ -110,8 +110,6 @@ func kcLiveWorld(t *testing.T, pool *pgxpool.Pool) (store *adminstore.Store, org
 	return adminstore.New(pool, slog.Default(), nil), kcWorldOrg
 }
 
-// ---- console harness -----------------------------------------------------------
-
 type kcConsole struct {
 	base *url.URL
 	h    *handlers.AdminHandlers
@@ -235,8 +233,6 @@ func (c *kcConsole) kcSSOLogin(t *testing.T, b *adminauth.KCBrowser, route, user
 	}
 	return c.get(t, b, last.Location)
 }
-
-// ---- OIDC live tests -------------------------------------------------------------
 
 // TestKeycloakLive_OIDC_AdminConsoleAuthCodeFlow is the N04-P01 T06/T02 live
 // evidence: real discovery + real RS256 ID token with real groups, resolved
@@ -439,8 +435,6 @@ func TestKeycloakLive_OIDC_FailClosed(t *testing.T) {
 		t.Fatalf("guarded route after failed exchange: got %d, want 401", probe.status)
 	}
 }
-
-// ---- SAML live tests --------------------------------------------------------------
 
 // kcSAMLConsole wires a console with a REAL crewjam SP pointed at the
 // Keycloak realm metadata and patches the realm's SAML client to the console

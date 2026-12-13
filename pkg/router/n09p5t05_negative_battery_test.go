@@ -13,13 +13,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/sovereign"
 )
 
-// N09-P05-T05 negative-scenario battery (packet kind=negative), router side.
-// The packet acceptance «Denied region не используется даже при outage
-// основного маршрута» is pinned here at the EXECUTOR composition level —
-// the filter-level fail-close is T04's unit tests; this battery proves the
-// gateway wiring (filter → FallbackExecutor) never dials an excluded or
-// unreadable candidate during a full outage of the permitted chain, and
-// that the typed refusal is never hidden through the wrap boundary.
+// An outage cannot authorize a denied region. Check the actual dispatch as well
+// as the filtered list.
 
 // TestN09P5T05_DefaultPolicyUnknownMetaNeverDialedDuringOutage: under the
 // DEFAULT policy posture (CN-off), a full outage of the only permitted

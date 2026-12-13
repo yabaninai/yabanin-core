@@ -84,19 +84,18 @@ type Event struct {
 	// (non-stream: full translated body; stream: first bytes of the SSE
 	// stream). Same PH.1 truncation policy as Payload at storage time.
 	UpstreamResponse string `json:"upstream_response,omitempty"`
-	// ProcessedResponse is the PROCESSED, client-facing model response
-	// (FIX-20): the full text/tool-call payload exactly as the client
-	// received it — post tool gate and policy, never the raw provider body
-	// (that stays in UpstreamResponse). A self-describing JSON envelope
-	// ({v, kind:"model_response", status, content, ...}); see
-	// pkg/gateway/response_history.go. PROCESSED content class: it survives
-	// original-retention OFF (like Payload, unlike the upstream captures)
-	// and is dropped under the metadata-only profile.
+	// ProcessedResponse is the PROCESSED, client-facing model response: the full
+	// text/tool-call payload exactly as the client received it — post tool gate and
+	// policy, never the raw provider body (that stays in UpstreamResponse). A
+	// self-describing JSON envelope ({v, kind:"model_response", status,
+	// content,...}); see pkg/gateway/response_history.go. PROCESSED content class:
+	// it survives original-retention OFF (like Payload, unlike the upstream
+	// captures) and is dropped under the metadata-only profile.
 	ProcessedResponse string `json:"processed_response,omitempty"`
 	// v18 G1: agent principal that issued the request (agent_keys table),
 	// empty for ordinary api_keys. Populated by the resolver (G1).
 	AgentID string `json:"agent_id,omitempty"`
-	// UserID is the developer who owns the personal key (RM-44). Empty for
+	// UserID is the developer who owns the personal key. Empty for
 	// org and agent keys. Never taken from a client header.
 	UserID string `json:"user_id,omitempty"`
 	// APIKeyID is the trusted parent key (X-API-Key-Id). For a session key
@@ -173,7 +172,7 @@ type Event struct {
 	// and ignores unknown JSON) byte-compatible.
 	OrgCredentialRef string `json:"org_credential_ref,omitempty"`
 
-	// Policy (OP-8) is the policy-pipeline decision record for this request:
+	// Policy is the policy-pipeline decision record for this request:
 	// a JSON ARRAY of decision objects, one per executed policy, in
 	// execution (attachment-priority) order:
 	//

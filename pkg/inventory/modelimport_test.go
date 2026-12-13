@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W03-C01 tests: model/provider asset construction from the three
+// tests: model/provider asset construction from the three
 // upstream planes. The catalog fixture is a real *provider.ModelCatalog
 // (strict NewModelCatalog validation) so alias attribution and status
 // classification run against production semantics; the pricing fixture is

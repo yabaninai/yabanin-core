@@ -80,7 +80,7 @@ func (h *AdminHandlers) UpdateOrgCacheSettings() http.HandlerFunc {
 		// settings mutation is the contract of this endpoint and stays 200
 		// even when the flush fails (best-effort cleanup, bounded by the
 		// remaining entry TTL) — but the failure is never silent: the warn
-		// log carries the error and its retryability class (FIX-04).
+		// log carries the error and its retryability class.
 		if !req.CacheEnabled && h.inv != nil {
 			if err := h.inv.InvalidateOrgAll(r.Context(), orgID); err != nil {
 				h.logger.Warn("org cache flush failed after disable; stale entries remain until TTL",
@@ -117,13 +117,13 @@ func (h *AdminHandlers) FlushCache() http.HandlerFunc {
 			return
 		}
 		if modelTier != "" {
-			// RT-05: flush the current route namespace's version, not the
+			// Flush the current route namespace's version, not the
 			// legacy "1" — new entries are written under cache.RouteVersion.
 			err = h.inv.InvalidateModelVersion(r.Context(), modelTier, cache.RouteVersion)
 		} else {
 			err = h.inv.InvalidateOrgAll(r.Context(), orgID)
 		}
-		// FIX-04: InvalidateModelVersion/InvalidateOrgAll report SCAN/DEL
+		// InvalidateModelVersion/InvalidateOrgAll report SCAN/DEL
 		// failures honestly now, so an error here means stale keys may
 		// remain. The failure is answered 5xx (never "flushed") and the
 		// full partial-state error is in the error log written by

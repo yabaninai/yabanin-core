@@ -248,8 +248,6 @@ func TestQualityRegressionLatencyPositive(t *testing.T) {
 	}
 }
 
-// ---------- helpers ----------
-
 type datasetEntry struct {
 	Prompt        string `json:"prompt"`
 	ExpectedClass string `json:"expected_class"`

@@ -34,7 +34,7 @@ func TestDelegateCLIRunAnalyzeAndStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
-	// TP-17: the hermetic FakeExecutor honestly reports validation
+	// The hermetic FakeExecutor honestly reports validation
 	// "skipped", so its analyze episodes stop at awaiting_review instead of
 	// self-certifying as done.
 	if !strings.Contains(out, "state:    awaiting_review") || !strings.Contains(out, "✓ step 0 analyze") {
@@ -71,7 +71,7 @@ func TestDelegateCLICancelTerminalIsError(t *testing.T) {
 	if _, err := executeDelegate(t, ws, "run", "ep-c", "task", "--workspace", ws); err != nil {
 		t.Fatal(err)
 	}
-	// Close the episode explicitly (TP-17: fake analyze no longer
+	// Close the episode explicitly (fake analyze no longer
 	// self-closes) so it becomes terminal, then canceling must error.
 	if _, err := executeDelegate(t, ws, "review", "reject", "ep-c", "--actor", "tester", "--workspace", ws); err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestDelegateCLIResumeIdempotentOnFinishedEpisode(t *testing.T) {
 	if _, err := executeDelegate(t, ws, "run", "ep-d", "task", "--workspace", ws); err != nil {
 		t.Fatal(err)
 	}
-	// TP-17: the episode finished its steps and awaits review; resume is an
+	// The episode finished its steps and awaits review; resume is an
 	// idempotent no-op success, not a transition error.
 	out, err := executeDelegate(t, ws, "resume", "ep-d", "--workspace", ws)
 	if err != nil || !strings.Contains(out, "state:    awaiting_review") {
@@ -150,7 +150,7 @@ func gitInit(dir string) error {
 	return nil
 }
 
-// NEXT-12: review decisions carry actor/hash/time; conflicts are explicit
+// Review decisions carry actor/hash/time; conflicts are explicit
 // errors, and anonymous approvals are refused.
 func TestDelegateCLIReviewLifecycle(t *testing.T) {
 	ws := t.TempDir()
@@ -187,7 +187,7 @@ func TestDelegateCLIReviewLifecycle(t *testing.T) {
 	}
 }
 
-// TP-18: an evidence write failure must fail the CLI with a non-zero exit,
+// An evidence write failure must fail the CLI with a non-zero exit,
 // not stay a printed footnote. The registry path is pointed at a missing
 // file for this run only.
 func TestDelegateCLIEvidenceFailureFailsRun(t *testing.T) {
@@ -205,7 +205,7 @@ func TestDelegateCLIEvidenceFailureFailsRun(t *testing.T) {
 	}
 }
 
-// TP-18: evidence writes and verifies from any CWD — the registry path
+// Evidence writes and verifies from any CWD — the registry path
 // resolves against the repo root (go.mod walk-up), so a nested cwd cannot
 // produce a false verify or a broken write.
 func TestDelegateCLIEvidenceFromNestedCWD(t *testing.T) {
@@ -237,7 +237,7 @@ func TestDelegateCLIEvidenceFromNestedCWD(t *testing.T) {
 	}
 }
 
-// TP-18: a tampered envelope must fail the review bundle with a non-zero
+// A tampered envelope must fail the review bundle with a non-zero
 // exit — never display "verified".
 func TestDelegateCLIReviewTamperedEvidenceFails(t *testing.T) {
 	ws := t.TempDir()

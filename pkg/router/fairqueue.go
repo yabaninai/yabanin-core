@@ -260,7 +260,7 @@ func (t *FairTicket) Release() {
 // refused up front — a request that can never run must not consume a slot
 // or a queue place even for an instant.
 //
-// Deadline coordination (N09-P02-T04): a queued wait is bounded by the
+// Deadline coordination: a queued wait is bounded by the
 // first of the caller's context deadline and WaitTimeout, and a grant is
 // never delivered to a waiter whose context has already ended — dead
 // waiters are retired from the queue at grant time so the freed slot goes

@@ -48,7 +48,7 @@ type RequestListFilters struct {
 	TaskID                  string
 	AgentID                 string
 	// DelegateAgentID is the trusted attribution scope for a subject acting
-	// under a principal delegation (N04-P05 T03): rows are pinned to
+	// under a principal delegation: rows are pinned to
 	// agent_id = DelegateAgentID. It is set ONLY from the authenticated
 	// subject, never from a query parameter — the ?agent_id filter above stays
 	// client-controlled and cannot widen the delegation.
@@ -171,7 +171,7 @@ func requestListWhere(f RequestListFilters) (string, []interface{}) {
 
 func (p *requestListPredicate) scope(f RequestListFilters) {
 	if f.DelegateAgentID != "" {
-		// Delegated subject (N04-P05 T03): the trusted attribution scope.
+		// Delegated subject: the trusted attribution scope.
 		// Applied before the deny branch so a deny still yields nothing.
 		p.add("agent_id::text = $%d", f.DelegateAgentID)
 	}

@@ -1,4 +1,4 @@
-// Group-key fingerprint law (E06-P01 W02-C01).
+// Group-key fingerprint law.
 //
 // One incident per finding: two events fold into the same incident row when
 // they describe the SAME finding. That equivalence is the group key — a

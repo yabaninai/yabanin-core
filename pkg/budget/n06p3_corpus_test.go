@@ -1,6 +1,6 @@
 package budget
 
-// N06-P03 T07 — the boundary corpus for the effective-mode chain and the
+// The boundary corpus for the effective-mode chain and the
 // budget admission boundaries. Two layers, one effective mode:
 //
 //   - the pure chain (ResolveMode → EffectiveMode): the full 3×3 gate ×

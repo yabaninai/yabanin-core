@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-06 — the archive_and_remove_hot operation: copy every selected
+// The archive_and_remove_hot operation: copy every selected
 // row to org-namespace cold storage (the exact archive_copy primitives) and
 // delete ONLY the exported ids, in one batch = one unit (backlog card 06,
 // HISTORY-LIFECYCLE-BACKLOG; backlog card 03's AC: a failed, incomplete or
@@ -465,9 +465,9 @@ func (r *ArchiveRemoveHotRunner) PlanReport(ctx context.Context, job *Job, cp *C
 // deleteByIDs deletes exactly the exported ids of one batch and reports the
 // actual RowsAffected — the replay-safe count (a re-execution of an already
 // applied batch deletes nothing and counts nothing). The paired xmin guard
-// (audit HIST-04) restricts the delete to the exact row versions the archive
-// holds: a row mutated after its export simply stays hot (its changed
-// content is never destroyed unarchived; a fresh re-run archives it).
+// restricts the delete to the exact row versions the archive holds: a row
+// mutated after its export simply stays hot (its changed content is never
+// destroyed unarchived; a fresh re-run archives it).
 func deleteByIDs(ctx context.Context, db HistoryDB, family Family, orgID string, ids, xmins []string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -492,7 +492,7 @@ func deleteByIDs(ctx context.Context, db HistoryDB, family Family, orgID string,
 
 // verifyNoLiveGrants re-checks, immediately before the delete, that none of
 // the batch's rows gained a live payload grant after the plan narrowed them
-// (audit HIST-04: plan-time narrowing alone leaves a plan→delete window in
+// (plan-time narrowing alone leaves a plan→delete window in
 // which a grant could be issued and its payload destroyed unarchived).
 // Refuses active_grant naming the blocking grant ids (capped, identifier-only
 // — plan-time report parity). Sessions and cache rows carry no request_id and
@@ -548,11 +548,11 @@ func verifyNoLiveGrants(ctx context.Context, db HistoryDB, family Family, orgID 
 }
 
 // verifyMessageCascadeUnchanged re-checks, immediately before the sessions
-// delete, that the live cascade is EXACTLY the archived one, row-version-wise
-// (audit HIST-02 + HIST-04): messages inserted after the cascade export
-// snapshot, or messages whose row was updated (xmin moved) since, would die
-// unarchived — the count includes them, the caller refuses. Returns the
-// number of such messages; 0 means the delete destroys nothing unarchived.
+// delete, that the live cascade is EXACTLY the archived one, row-version-wise:
+// messages inserted after the cascade export snapshot, or messages whose row was
+// updated (xmin moved) since, would die unarchived — the count includes them,
+// the caller refuses. Returns the number of such messages; 0 means the delete
+// destroys nothing unarchived.
 func verifyMessageCascadeUnchanged(ctx context.Context, db HistoryDB, orgID string, sessionIDs, archivedMsgIDs, archivedMsgXmins []string) (int64, error) {
 	if len(archivedMsgIDs) != len(archivedMsgXmins) {
 		return 0, fmt.Errorf("historyops: cascade archive: %d ids vs %d xmins: %w",
@@ -580,7 +580,7 @@ func verifyMessageCascadeUnchanged(ctx context.Context, db HistoryDB, orgID stri
 // (defense in depth — the plan already excluded pinned sessions; a pin that
 // appeared after planning must not turn the delete into an FK failure, the
 // session just stays behind as part of the conservative superset) and the
-// paired xmin guard (HIST-04: only exactly-archived session versions are
+// paired xmin guard (only exactly-archived session versions are
 // removed; a mutated session stays hot).
 func deleteSessionsBatch(ctx context.Context, db HistoryDB, orgID string, ids, xmins []string) (int64, error) {
 	if len(ids) == 0 {
@@ -607,7 +607,7 @@ func deleteSessionsBatch(ctx context.Context, db HistoryDB, orgID string, ids, x
 // that will cascade with the sessions of this batch — only sessions the
 // delete can actually remove (the pin guard included). It is the reported
 // FamilyMessages figure; the fail-closed gate is
-// verifyMessageCascadeUnchanged, which is version-aware (HIST-02/HIST-04):
+// verifyMessageCascadeUnchanged, which is version-aware:
 // inserts and updates after the archive snapshot both refuse the delete.
 func countMessageCascade(ctx context.Context, db HistoryDB, orgID string, sessionIDs []string) (int64, error) {
 	// The sessions table is referenced UNALIASED so the shared
@@ -626,7 +626,7 @@ func countMessageCascade(ctx context.Context, db HistoryDB, orgID string, sessio
 
 // batchExport is one batch's archived state: the primary rows plus, for
 // sessions batches, the derived message cascade — ids with their xmin
-// system versions (HIST-04), which the delete half re-checks so only
+// system versions, which the delete half re-checks so only
 // exactly-archived row versions are removed.
 type batchExport struct {
 	ids      []string
@@ -637,12 +637,11 @@ type batchExport struct {
 
 // archiveAndDelete runs the export-archive gate for one batch: export the
 // planned ids that still exist (subset-gated), write JSONL + manifest, and
-// verify the read-back when the store can read. Sessions batches
-// additionally archive the message cascade as a derived object (audit
-// HIST-02: the DELETE cascades to messages, so the cascade is captured, not
-// destroyed). Any failure refuses before the delete half runs (backlog card
-// 03 AC). Returns ErrBatchApplied when the batch was already fully applied
-// in an earlier at-least-once execution.
+// verify the read-back when the store can read. Sessions batches additionally
+// archive the message cascade as a derived object (the DELETE cascades to
+// messages, so the cascade is captured, not destroyed). Any failure refuses
+// before the delete half runs (backlog card 03 AC). Returns ErrBatchApplied when
+// the batch was already fully applied in an earlier at-least-once execution.
 func (r *ArchiveRemoveHotRunner) archiveAndDelete(ctx context.Context, job *Job, batchIndex int, family Family, ids []string, store ColdStorage) (*batchExport, error) {
 	fetched, xmins, payloads, err := exportBatchRows(ctx, r.DB, job.OrgID, family, ids)
 	if err != nil {
@@ -690,7 +689,7 @@ func (r *ArchiveRemoveHotRunner) archiveAndDelete(ctx context.Context, job *Job,
 
 	// The derived cascade archive: every message that the sessions DELETE
 	// would take with it, archived under the same job's identity and
-	// verified like the primary object (HIST-02).
+	// verified like the primary object.
 	msgIDs, msgXmins, msgPayloads, err := exportSessionMessages(ctx, r.DB, job.OrgID, fetched)
 	if err != nil {
 		return nil, err
@@ -738,7 +737,7 @@ func (r *ArchiveRemoveHotRunner) ExecuteBatch(ctx context.Context, job *Job, bat
 		}
 		return nil, err
 	}
-	// The post-archive grant re-check (HIST-04): a payload grant issued
+	// The post-archive grant re-check: a payload grant issued
 	// after the plan must stop the delete even though the plan narrowed it
 	// away — the archive stays, the rows stay hot, the job fails
 	// fail-closed.
@@ -746,7 +745,7 @@ func (r *ArchiveRemoveHotRunner) ExecuteBatch(ctx context.Context, job *Job, bat
 		return nil, err
 	}
 	if family == FamilySessions {
-		// The version-aware cascade gate (HIST-02 + HIST-04): anything
+		// The version-aware cascade gate: anything
 		// inserted or updated after the cascade archive snapshot would
 		// die unarchived — refuse fail-closed, everything stays hot for a
 		// fresh re-run.

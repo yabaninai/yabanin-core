@@ -1,9 +1,9 @@
-// Package provider — wire-level tests for the native Bedrock adapter
-// (N08-P02-T02). The httptest stub speaks Bedrock-shaped wire contracts
-// (Converse REST JSON, binary ConverseStream eventstream frames); the tests
-// prove the adapter/boundary plumbing through the SAME provider.Pool and
-// stream-handler seams production uses — not AWS attestation (no live
-// Converse call is possible offline; recorded as an honest gap).
+// Package provider — wire-level tests for the native Bedrock adapter. The
+// httptest stub speaks Bedrock-shaped wire contracts (Converse REST JSON, binary
+// ConverseStream eventstream frames); the tests prove the adapter/boundary
+// plumbing through the SAME provider.Pool and stream-handler seams production
+// uses — not AWS attestation (no live Converse call is possible offline;
+// recorded as an honest gap).
 package provider_test
 
 import (

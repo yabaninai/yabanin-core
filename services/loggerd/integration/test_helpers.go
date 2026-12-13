@@ -31,7 +31,7 @@ const (
 
 // NewLoggerdTestDB returns the loggerd database for the e2e suites.
 //
-// NEXT-05: uses the package-wide disposable, fully migrated Postgres stand
+// Uses the package-wide disposable, fully migrated Postgres stand
 // from pkg/testdb (no shared dev stand, no skip). The pool is package-wide
 // and never closed per test; ResetLoggerdTables provides the per-test clean
 // slate instead.

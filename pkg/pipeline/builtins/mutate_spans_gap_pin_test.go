@@ -14,7 +14,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/pipeline"
 )
 
-// GAP-R3: tokenCategory maps every rune outside [A-Za-z0-9._-] to "_", so a
+// tokenCategory maps every rune outside [A-Za-z0-9._-] to "_", so a
 // hostile detector category can never break the "[REDACTED:<cat>:<n>]" token
 // shape that redactTokenRe (and every downstream consumer) re-parses.
 func TestGapPinTokenCategorySanitization(t *testing.T) {
@@ -97,7 +97,7 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// GAP-R5: maxSpanMatches caps matches of ONE pattern per text segment at 100.
+// maxSpanMatches caps matches of ONE pattern per text segment at 100.
 // Observable outcome: the step never errors on an over-cap segment; exactly
 // the first 100 matches in text order are replaced (ordinals 1..100), the
 // remainder stays literal. (Run through the engine like every own-pattern

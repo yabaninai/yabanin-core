@@ -20,8 +20,6 @@ func newTestEncryptor() *Encryptor {
 	return MustNew(EncodeKey())
 }
 
-// ---------- New: valid key forms ----------
-
 func TestNew_hexKey(t *testing.T) {
 	e, err := New(testKeyA)
 	if err != nil {
@@ -84,8 +82,6 @@ func TestNew_base64URLRawKey32Bytes(t *testing.T) {
 		t.Fatal("expected non-nil Encryptor")
 	}
 }
-
-// ---------- New: rejected key forms ----------
 
 func TestNew_emptyString(t *testing.T) {
 	_, err := New("")
@@ -191,8 +187,6 @@ func TestNew_invalidHexKeyRejected(t *testing.T) {
 	}
 }
 
-// ---------- MustNew ----------
-
 func TestMustNew_valid(t *testing.T) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -213,8 +207,6 @@ func TestMustNew_invalidKey(t *testing.T) {
 	}()
 	MustNew("my-password")
 }
-
-// ---------- EncodeKey ----------
 
 func TestEncodeKey_format(t *testing.T) {
 	key := EncodeKey()
@@ -244,8 +236,6 @@ func TestEncodeKey_uniqueness(t *testing.T) {
 		keys[k] = true
 	}
 }
-
-// ---------- Encrypt / Decrypt round-trip ----------
 
 func TestEncryptDecrypt_roundtrip(t *testing.T) {
 	e := newTestEncryptor()
@@ -323,8 +313,6 @@ func TestEncryptUniqueness(t *testing.T) {
 		t.Fatal("encrypted outputs should differ due to random nonce")
 	}
 }
-
-// ---------- Decrypt error cases ----------
 
 func TestDecrypt_noPrefix(t *testing.T) {
 	e := newTestEncryptor()
@@ -421,8 +409,6 @@ func TestDecrypt_prefixOnly(t *testing.T) {
 	}
 }
 
-// ---------- IsEncrypted ----------
-
 func TestIsEncrypted_true(t *testing.T) {
 	if !IsEncrypted("enc:something") {
 		t.Error("expected true for enc: prefixed string")
@@ -461,8 +447,6 @@ func TestIsEncrypted_false_partialPrefix(t *testing.T) {
 // fail-closed properties live on in Decrypt (always returns the error, never
 // a value alongside it) and IsEncrypted (pure prefix dispatch), both covered
 // by the tests above.
-
-// ---------- hexDecode (indirect via New) ----------
 
 func TestHexDecode(t *testing.T) {
 	b, err := hexDecode("48656c6c6f")
@@ -525,8 +509,6 @@ func TestHexDecode_invalidCharSecondNibble(t *testing.T) {
 	}
 }
 
-// ---------- Nil receiver safety ----------
-
 func TestEncryptNilReceiver(t *testing.T) {
 	var e *Encryptor
 	defer func() {
@@ -546,8 +528,6 @@ func TestDecryptNilReceiver(t *testing.T) {
 	}()
 	_, _ = e.Decrypt("enc:test")
 }
-
-// ---------- Long plaintext ----------
 
 func TestEncryptDecrypt_longPlaintext(t *testing.T) {
 	e := newTestEncryptor()

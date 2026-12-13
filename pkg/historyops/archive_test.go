@@ -1,6 +1,6 @@
 package historyops
 
-// ENT-HIST-05 coverage: the archive_copy runner's deterministic objects,
+// coverage: the archive_copy runner's deterministic objects,
 // exactly-once counting, export-completeness and checksum gates, destination
 // refusals and the engine wiring. Unit tests run everywhere; the integration
 // pins share the real PostgreSQL stand (skipped under -short).
@@ -98,8 +98,6 @@ func (s writeOnlyStore) Write(ctx context.Context, key string, data []byte) erro
 	return s.inner.Write(ctx, key, data)
 }
 
-// ---- fixtures ----
-
 // archiveJob builds a runner-direct job over the given selection with a
 // digest computed against the live DB stamp (seeded head 16).
 func archiveJob(t *testing.T, ctx context.Context, pool testPGPool, orgID string, sel Selection, dest string) *Job {
@@ -134,8 +132,6 @@ func archiveObjectKeys(orgID, digest, jobID string, batchIndex int, family Famil
 	key := archiveObjectKey(orgID, digest, jobID, batchIndex, family)
 	return key, key + ".manifest.json"
 }
-
-// ---- unit tests ----
 
 func TestDecodeBatchMarkerRules(t *testing.T) {
 	family, ids, err := decodeBatch(encodeBatch(FamilyRequestLogs, []string{"1", "2"}))

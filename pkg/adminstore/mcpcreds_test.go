@@ -1,6 +1,6 @@
 package adminstore
 
-// MC-1 unit tests: the pure helpers of the MCP credential store — headers
+// Unit tests: the pure helpers of the MCP credential store — headers
 // payload validation, display masking, and the fail-closed write posture
 // without an encryptor. The DB-backed behavior lives in mcpcreds_int_test.go.
 

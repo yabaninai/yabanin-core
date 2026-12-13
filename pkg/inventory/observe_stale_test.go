@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W04-C03: freshness/staleness battery — late, replayed,
+// freshness/staleness battery — late, replayed,
 // out-of-order and clock-skewed deliveries must never corrupt the
 // registry: last_seen is monotone (never rewinds), first_seen is
 // immovable, payloads are write-once, and concurrent observers converge

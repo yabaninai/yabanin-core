@@ -453,10 +453,10 @@ func TestRefreshDiffDeterministic(t *testing.T) {
 func ptrFloat(f float64) *float64 { return &f }
 
 // committedRefPackRel is the repo-root-relative location of the pinned
-// reference pack (CORE-REF-03). The committed bytes ARE the pin.
+// reference pack. The committed bytes ARE the pin.
 const committedRefPackRel = "pkg/pricing/snapshots/reference-pack-v1.json"
 
-// genesisCatalogRel is the CORE-REF-02 genesis catalog whose body the pack
+// genesisCatalogRel is the genesis catalog whose body the pack
 // lifts verbatim.
 const genesisCatalogRel = "pkg/pricing/catalogs/reference-catalog-v1.json"
 
@@ -581,7 +581,7 @@ func TestDefaultTargetsNeverFetch(t *testing.T) {
 	}
 
 	// The optional import path must record upstream provenance verbatim
-	// (never re-labeled as Yabanin data — audit REF-03: renaming the source
+	// (never re-labeled as Yabanin data — renaming the source
 	// does not replace the data).
 	lit := `{"probe-model":{"mode":"chat","litellm_provider":"openai","input_cost_per_token":0.000001,` +
 		`"output_cost_per_token":0.000002,"cache_creation_input_token_cost":0.0000015,` +

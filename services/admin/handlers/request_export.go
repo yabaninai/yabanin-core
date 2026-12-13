@@ -101,7 +101,7 @@ func (h *AdminHandlers) authorizeExportRequest(w http.ResponseWriter, r *http.Re
 }
 
 // exportPayloadAccess is the payload access view for the disclosure: a
-// delegated agent/CI subject (N04-P05 T03) is pinned to the subject's own
+// delegated agent/CI subject is pinned to the subject's own
 // attribution with payload scope only when delegated and originals closed
 // (never delegatable); otherwise the authorized filter view applies.
 func exportPayloadAccess(r *http.Request, filters adminstore.RequestListFilters, grantScope string) adminstore.RequestPayloadAccess {
@@ -376,7 +376,7 @@ type requestExportAuditDetail struct {
 }
 
 // auditRequestExportDecision journals every export authorization decision via
-// the durable admin audit seam (AF-10): allowed streams and every fail-closed
+// the durable admin audit seam: allowed streams and every fail-closed
 // denial. Details carry only identifiers and content flags — never payload
 // content and never the bearer grant token. Audit degradation (outbox /
 // memory-pending) follows the shared journal path, so it never turns a denial
@@ -414,7 +414,7 @@ func requestPayloadGrantToken(r *http.Request) string {
 
 // authorizeRequestList applies the same content decision and row scoping used
 // by the request explorer list and stats endpoints. For a marked agent/CI
-// subject it evaluates the principal delegation chain (N04-P05 T03): rows are
+// subject it evaluates the principal delegation chain: rows are
 // scoped to the subject's own attribution, payload scope only when the
 // delegation carries it.
 func authorizeRequestList(h *AdminHandlers, r *http.Request, f *adminstore.RequestListFilters) bool {

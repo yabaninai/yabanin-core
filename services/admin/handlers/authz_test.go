@@ -113,8 +113,6 @@ func TestS01_AuthorizationMatrix(t *testing.T) {
 	rootCookie := makeSessionCookie(t, "root@x.test", true, secret)
 	orgA, orgB := "org-a", "org-b"
 
-	// ---- role dimension (end-to-end) ----
-
 	t.Run("anon: no cookie is 401 on org route", func(t *testing.T) {
 		if code := do(t, http.MethodPut, "/api/organizations/"+orgA, "", nil); code != http.StatusUnauthorized {
 			t.Errorf("PUT org as anon = %d, want 401", code)

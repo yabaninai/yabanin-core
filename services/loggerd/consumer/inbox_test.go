@@ -35,7 +35,7 @@ func (r *seenOnceRedis) SETNX(ctx context.Context, key string, value any, expira
 	return cmd
 }
 
-// AF-04 regression (ported from the audit fixture
+// Regression (ported from the audit fixture
 // TestReview_RetryAfterFailedInsertMustPersist): the first INSERT fails with a
 // transient database outage while the Redis "msg:seen" marker is already set.
 // The retry must ignore the stale marker and actually INSERT — a delivery

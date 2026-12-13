@@ -1,6 +1,6 @@
 package adminstore
 
-// OP-9 acceptance against the disposable, fully migrated Postgres stand
+// Acceptance against the disposable, fully migrated Postgres stand
 // (testcontainers, same contract as mcpcreds_int_test.go):
 //   - the 0009 up/down pair applies and reverts cleanly;
 //   - List filters (verdict / mode / policy_id), pagination + honest total;
@@ -30,7 +30,7 @@ func seedPolicyDecisionRowDB(t *testing.T, ctx context.Context, pool *pgxpool.Po
 }
 
 // seedPolicyDecisionRawDB inserts one decision row with explicit findings
-// jsonb (CORE-TRACE-02: the step/window/version filters need varied shapes).
+// jsonb (the step/window/version filters need varied shapes).
 func seedPolicyDecisionRawDB(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, requestID, policyID string, version int, mode, verdict, findings string, createdAt time.Time) {
 	t.Helper()
 	_, err := pool.Exec(ctx,
@@ -182,7 +182,7 @@ func TestPolicyDecisions_RLS_OrgIsolation_Integration(t *testing.T) {
 	assert.Zero(t, seen, "an unbound session must see no decision rows at all")
 }
 
-// TestPolicyDecisions_TwoWaySearch_Integration pins the CORE-TRACE-02 store
+// TestPolicyDecisions_TwoWaySearch_Integration pins the store
 // contract on a real database: the additive filters (policy_version with 0
 // as a real legacy value, request_id org-scoped even when foreign orgs reuse
 // the same id, step via the findings containment probe, inclusive time
@@ -316,7 +316,7 @@ func TestPolicyDecisions_TwoWaySearch_Integration(t *testing.T) {
 		assert.Equal(t, int64(0), total, "a superset step query must not match the shorter stored value")
 	})
 
-	// CORE-TRACE-05: the consumer stores decisions as versioned envelope
+	// The consumer stores decisions as versioned envelope
 	// OBJECTS (the findings array under the "findings" key). The step filter
 	// must match the nested layout with the SAME whole-value semantics while
 	// the legacy-array pins above stay untouched. The envelope row is
@@ -446,5 +446,5 @@ func TestPolicyDecisions_TwoWaySearch_Integration(t *testing.T) {
 	})
 }
 
-// ptrTime is a small helper for filter fixtures (CORE-TRACE-02).
+// ptrTime is a small helper for filter fixtures.
 func ptrTime(t time.Time) *time.Time { return &t }

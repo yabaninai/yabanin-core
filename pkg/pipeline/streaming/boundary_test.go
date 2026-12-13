@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Emitted-bytes boundary tests (N03-P03-T04): the region a streaming
+// Emitted-bytes boundary tests: the region a streaming
 // transform can govern ends at the bytes already released to the client.
 // These tests pin the DOCUMENTED boundary — pipeline.md §7 item 3 and the
 // card's negative (no promise of checking future tokens) — including the

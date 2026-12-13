@@ -1,43 +1,7 @@
 package streaming
 
-// N03-P03-T06 joint user scenario: the adversarial chunking patterns proven
-// separately by T02/T04/T05 composed into ONE end-to-end stream — a provider
-// stream carrying forbidden content that is split adversarially:
-//
-//   - a forbidden span that straddles a chunk boundary (start in one chunk,
-//     completion in the next);
-//   - a multibyte (Cyrillic) span straddled the same way, plus mid-rune
-//     splits (primitive level, and the corrupted-stream wire degradation);
-//   - a span completed only in the FINAL chunk after a long stall;
-//   - two concurrent consumers with DIFFERENT mutation policies over the
-//     SAME underlying chunk sequence.
-//
-// Assertions (the card's acceptance):
-//
-//   - no consumer ever receives a byte sequence containing a forbidden span,
-//     neither in the decoded client view (after mutation) nor in the raw
-//     wire bytes (before mutation);
-//   - the hold-back bound (wave-18 fix, chunkcarry.go holdback: k ≤
-//     maxLen-1, proper prefixes only) is never exceeded at any step;
-//   - late-arriving completions are released correctly (replacement) or
-//     dropped per contract (prefix deny → abort, buffer never released);
-//   - the negative: the system makes NO promise about future tokens — the
-//     hold-back never buffers unboundedly "waiting to check ahead"; bytes
-//     that stop being a live proper-pattern-prefix are released without
-//     seeing the deciding byte, and an incomplete tail is released verbatim
-//     at Flush (the documented contract: docs/pipeline.md §7 item 3, the
-//     ChunkProcessor/holdback doc comments).
-//
-// Real vs mock (packet exit criterion, recorded in T06-record): the chain
-// uses the REAL in-process policy engine (pipeline.Engine with compiled
-// enforce-mode YAML policies — the production policy runtime) and the REAL
-// streaming primitives (PrefixGate, ChunkProcessor, FrameProcessor); the
-// MOCK parts are the fixture detector/mutator steps (helpers_test.go,
-// advMultiMaskStep) standing in for production guardrail steps and the
-// fixture SSE frame renderer standing in for the gateway HTTP plumbing
-// (the gateway HTTP surfaces are not exercised by this scenario). No
-// external network/provider is contacted — the fixtures run fully
-// in-process.
+// Split forbidden content across provider chunks. The combined stream must
+// remain safe at every release boundary.
 
 import (
 	"bytes"

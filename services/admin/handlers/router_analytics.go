@@ -68,7 +68,7 @@ func (h *AdminHandlers) mountAnalyticsRoot(r chi.Router) {
 	r.Get("/api/analytics/savings", h.SavingsReportHandler())
 	// V9: primary vs shadow cost comparison (mirror traffic accounting).
 	r.Get("/api/analytics/shadow", h.ShadowComparisonHandler())
-	// ADL-04: quality closed-loop (evalgate verdicts → quality scores +
+	// Quality closed-loop (evalgate verdicts → quality scores +
 	// routing recommendation).
 	r.Get("/api/analytics/quality", h.QualityScoresHandler())
 }

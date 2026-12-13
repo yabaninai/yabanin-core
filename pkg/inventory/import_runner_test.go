@@ -1,6 +1,6 @@
 package inventory
 
-// E02-P01 W02-C02: incremental import runner tests. The incrementality
+// Incremental import runner tests. The incrementality
 // contract: a server whose config_version and allowed_tools did not move
 // since the last imported snapshot skips the tool listing entirely (no
 // upstream call, no tool rows disturbed); any config movement refreshes

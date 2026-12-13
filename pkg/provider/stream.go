@@ -52,7 +52,7 @@ type StreamHandler interface {
 // as "incomplete": no cache write, request.failed accounting.
 var ErrStreamIncomplete = errors.New("upstream stream ended without its terminal event")
 
-// StreamOptions tunes StreamHandler construction (RM-03). The zero value
+// StreamOptions tunes StreamHandler construction. The zero value
 // preserves the pre-RM-03 behaviour exactly.
 type StreamOptions struct {
 	// SuppressUsageOnlyChunk drops the trailing `choices: []` + usage chunk
@@ -81,13 +81,13 @@ func NewStreamHandlerWithOptions(providerName, model string, opts StreamOptions)
 		return &anthropicStreamHandler{model: model, emitUsage: !opts.SuppressUsageOnlyChunk}
 	}
 	if providerName == "vertex" {
-		// N08-P03-T02: Gemini SSE ≠ OpenAI chunks; the translating handler
+		// Gemini SSE ≠ OpenAI chunks; the translating handler
 		// ships with N08-P03-T03. Fail closed instead of a foreign-schema
 		// passthrough (I51) — see vertex_stream.go.
 		return vertexStreamTerminator{}
 	}
 	if providerName == "bedrock" {
-		// N08-P02: Bedrock ConverseStream is binary AWS eventstream, never
+		// Bedrock ConverseStream is binary AWS eventstream, never
 		// SSE — identity passthrough would leak foreign frames to the client.
 		return &bedrockStreamHandler{model: model, emitUsage: !opts.SuppressUsageOnlyChunk}
 	}
@@ -107,7 +107,7 @@ const maxStreamLineBytes = 1 << 20 // 1 MiB
 // OpenAI-compatible upstream. It passes bytes through unchanged and parses
 // usage from the final chunk (the only chunk that carries a usage field).
 type openAIStreamHandler struct {
-	// suppressUsageOnlyChunk (RM-03): when the gateway injected
+	// suppressUsageOnlyChunk: when the gateway injected
 	// stream_options.include_usage on the client's behalf, upstreams answer
 	// with a trailing `choices: []` + usage chunk the client never asked
 	// for. Set via NewStreamHandlerWithOptions to drop that chunk from the
@@ -291,7 +291,7 @@ func compactSingleDataLine(frame []byte) bool {
 }
 
 // frameIsTerminal reports whether this frame completes the stream's [DONE]
-// terminator: the assembled data line itself, or (FIX-11, upstream side) a
+// terminator: the assembled data line itself, or (upstream side) a
 // terminator glued to an unfinished event as its final data field. The bytes
 // still pass through verbatim (the passthrough contract), but the terminal is
 // recognized so the drain succeeds — an unrecognized one fails with
@@ -413,7 +413,7 @@ func parseOpenAIChunkUsage(line []byte, prev Usage) Usage {
 			PromptTokens     int64 `json:"prompt_tokens"`
 			CompletionTokens int64 `json:"completion_tokens"`
 			TotalTokens      int64 `json:"total_tokens"`
-			// RM-03: OpenAI-compatible upstreams report cached prompt tokens
+			// OpenAI-compatible upstreams report cached prompt tokens
 			// in prompt_tokens_details.cached_tokens; DeepSeek instead uses
 			// the top-level-in-usage prompt_cache_hit_tokens. Both feed
 			// CacheReadTokens so streaming cache hits are priced correctly.

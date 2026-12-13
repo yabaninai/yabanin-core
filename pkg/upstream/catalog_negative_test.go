@@ -1,12 +1,7 @@
 package upstream
 
-// Negative-scenario corpus for N08-P06-T05: malformed, torn and hostile
-// catalog documents must fail loudly. Every test here pins an observable
-// rejection — an old or hostile document can never be silently repaired,
-// defaulted or half-accepted (the drift the packet exists to kill).
-//
-// Test-only file: no production behavior is defined here; these tests
-// constrain the failure surface the packet delivered.
+// Malformed catalog documents must fail visibly instead of yielding a partial
+// catalog.
 
 import (
 	"errors"

@@ -1,47 +1,7 @@
 package consumer
 
-// N06-P04 T09 — consumer-compatibility pins for settlement after cancel
-// and partial failure (card action: "Пройти старую и новую конфигурацию и
-// реальные поддержанные consumers; явный отказ для неподдержанного").
-// Runs on disposable PG+Redis fixtures; the environment helpers are the
-// ones in next18d_live_test.go and r041_settlement_cancel_live_test.go.
-// The matrix walks OLD configuration × OLD event shape, OLD
-// configuration × NEW event shape, NEW configuration × NEW event shape,
-// and the schema-level explicit refusal of an unsupported mode value:
-//
-//   - a legacy event (no reservations/termination fields) keeps the exact
-//     legacy semantics under every reservations mode: failed requests
-//     never bill (the failed path charges only reservation tuples), the
-//     legacy completed event still bills through the attribution fallback
-//     (wallet + team + agent, never session), and reserves are untouched;
-//   - an old (off-mode) org receiving a NEW reservation-backed priced
-//     cancel is explicitly refused: no durable settlement work, while the
-//     reserve bounds stay visible in the uncharged metric — never a
-//     silent zero — and a redelivery does not re-count them (T08's
-//     exactly-once counting, proven on the real DB);
-//   - a NEW-mode (enforce) org settles a priced cancel once per scope,
-//     and the late request.completed usage of the same request claims
-//     nothing: cancel + late usage converge to exactly one committed
-//     operation per scope (the card's acceptance sentence);
-//   - an unsupported reservations_mode value cannot exist: the schema
-//     refuses it outright (CHECK organizations_reservations_mode_check),
-//     and the consumer's mode-probe switch keeps its unreachable
-//     default→off branch as defense-in-depth (a probe failure degrades
-//     fail-closed to off — pinned at unit level by T05's
-//     TestN06P4PricedRedeliveryNeverBillsTwiceAtModeBoundaries probe-error
-//     case; a live missing-org delivery cannot exist because
-//     request_logs.org_id carries an FK to organizations).
-//
-// Already pinned elsewhere (cited, not duplicated):
-//   - enforce/shadow/off failed-event matrix incl. unknown costs, the
-//     shadow WouldBillPartial observation and the visible uncharged bounds
-//     → TestN06P4PricedRedeliveryNeverBillsTwiceAtModeBoundaries,
-//     TestUpstreamErrorAbsorbedIsNeverBilledAtDelivery (mock pool);
-//   - live D1/D2/D3 cancel semantics on the enforce/off boundary →
-//     r041_settlement_cancel_live_test.go;
-//   - known-zero / sub-micro / bound-edge / pending-expiry boundaries →
-//     n06p4t07_boundary_corpus_test.go;
-//   - crash-recovery resume → n06p4t08_recovery_resume_test.go.
+// Compare cancellation and partial settlement across configurations using the
+// same Postgres and Redis fixtures.
 
 import (
 	"testing"
@@ -247,7 +207,7 @@ func TestN06P4T09Live_OldModeRefusesNewShapeChargesButKeepsBoundsVisible(t *test
 	assert.Equal(t, int64(1), logRows, "the refused replay writes no second analytics row")
 
 	// The same identity re-emitted under a NEW stream entry id is a new
-	// committed delivery by contract (N06-P04-T05/T08: only the settlement
+	// committed delivery by contract (only the settlement
 	// identity dedupes; every committed delivery keeps its own analytics
 	// row and its own uncharged increment). The refusal itself still holds:
 	// the durable settlement work stays empty.

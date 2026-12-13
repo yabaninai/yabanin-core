@@ -1,6 +1,6 @@
 package provider
 
-// N07-P06-T05 — provider-level pin: a native Gemini `contents` field riding
+// provider-level pin: a native Gemini `contents` field riding
 // an otherwise OpenAI-shaped body must never be interpreted by the
 // Vertex/Bedrock adapters (packet negative; owner decisions I50/I51). The
 // adapters decode requests through typed projections, so unknown fields are

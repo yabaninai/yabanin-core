@@ -23,8 +23,6 @@ import (
 //   - concurrent activation during in-flight requests (entry immutability)
 //   - resolver error → fail-open to base
 
-// --- percent edges ---------------------------------------------------------------
-
 func TestCanaryBoundary_BucketEdge(t *testing.T) {
 	// The split is a strict `<` over the whole-percent bucket: a session in
 	// bucket percent-1 is the LAST canary session, a session in bucket

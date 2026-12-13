@@ -12,7 +12,7 @@ import (
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
 
-// AUX-13: console GET /api/me. The payload must mirror the RequireOrgPermission
+// Console GET /api/me. The payload must mirror the RequireOrgPermission
 // model (adminstore roles), never name a foreign organization, and degrade
 // honestly (empty org list for a membershipless admin, 500 without error
 // detail on store failure).

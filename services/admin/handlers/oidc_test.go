@@ -28,8 +28,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// ---- fake OIDC provider ----------------------------------------------------
-
 type fakeOIDCProvider struct {
 	server *httptest.Server
 	key    *rsa.PrivateKey
@@ -155,8 +153,6 @@ func writeOIDCJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }
-
-// ---- harness ---------------------------------------------------------------
 
 // oidcRevocationTestStore exercises the same durable revocation capability
 // that New wires from an adminstore.Store, without requiring a database.
@@ -301,8 +297,6 @@ func assertFailedCallback(t *testing.T, resp *httptest.ResponseRecorder, wantCod
 		t.Fatal("failed callback did not clear the one-time flow cookie")
 	}
 }
-
-// ---- tests -----------------------------------------------------------------
 
 func TestOIDC_FullFlow_IssuesSession(t *testing.T) {
 	p := newFakeOIDCProvider(t)

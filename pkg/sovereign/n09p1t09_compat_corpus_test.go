@@ -1,27 +1,7 @@
 package sovereign
 
-// N09-P01-T09 [compatibility] — old/new configuration walk for pkg/sovereign.
-//
-// The walk proves the egress rollout and rollback are transparent by driving
-// the real decode/consumer pair (json.Unmarshal → Policy.Allows /
-// CheckEgress) over the historical and current wire shapes:
-//
-//	legacy cache JSON   pre-egress payload (capitalized Go field names,
-//	                    the no-tag marshaling of the era) → Egress=nil and
-//	                    byte-identical re-marshal (no egress key leaks)
-//	modern cache JSON   egress map with per-kind profiles → full matrix,
-//	                    org-wide rules still composing on top
-//	legacy DB row       4-column org_sovereignty_policy row through the real
-//	                    PolicyStore with an unreachable cache (the T08
-//	                    dead-redis pattern) → same decisions
-//	documented tolerance unknown tier names fail open for non-CN models
-//	                    (Rank normalization), CN and exclusions still hold
-//	closed egress set   unknown kind keys decode but every standard caller
-//	                    gates kinds through Valid() — pinned at this layer
-//
-// Existing coverage intentionally not duplicated: the CheckEgress matrix and
-// closed-set probes (egress_test.go), denial-order rules (T07), outage
-// fail-open/recovery (T08).
+// Check both enabling and rolling back egress policy so older configurations
+// remain usable.
 
 import (
 	"context"

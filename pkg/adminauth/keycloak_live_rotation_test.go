@@ -2,32 +2,8 @@
 
 package adminauth
 
-// N04 live-IdP rotation evidence (N04-P01 T02 "discovery JWKS rotation
-// claims" + N04-P02 T06 "real login and rotation"): the realm signing key is
-// rotated INSIDE the running Keycloak while the consumers keep working, and
-// the retired key stops trusting after the metadata refresh.
-//
-// Sequence (all against the same live realm, no process restarts):
-//
-//	phase 0  baseline: capture a real ID token (kid K1) and a real signed
-//	         SAML response (signed by K1, unconsumed at the ACS);
-//	phase 1  dual-publish window: a second realm RSA key is added; Keycloak
-//	         publishes BOTH certificates (JWKS + SAML metadata); the SP's
-//	         metadata refresh adopts both; the K1-signed artifacts validate;
-//	phase 2  signer switch: the new key takes priority; fresh ID tokens
-//	         carry the new kid and verify through the SAME live client
-//	         (go-oidc refetches the keyset on the unknown kid); fresh SAML
-//	         responses signed by the new certificate validate against the
-//	         UN-refreshed SP (the alternate published certificate is already
-//	         inside the dual trust set);
-//	phase 3  retirement: the original key provider is deleted; JWKS and SAML
-//	         metadata drop the certificate; after the SP's metadata refresh
-//	         the K1-signed ID token is rejected by a freshly constructed
-//	         client verifier and the K1-signed SAML response is rejected by
-//	         ParseACSResponse; brand-new artifacts keep validating.
-//
-// This file runs after keycloak_live_e2e_test.go (file order) so the
-// baseline flows see the pre-rotation realm.
+// Rotate the signing key without restarting consumers. Once metadata refreshes,
+// the retired key must no longer authenticate requests.
 
 import (
 	"context"
@@ -171,7 +147,6 @@ func TestKeycloakLiveCertRotationSequence(t *testing.T) {
 		}
 	})
 
-	// ---- phase 1: dual-publish window --------------------------------------
 	t.Run("phase1_dual_publish_window", func(t *testing.T) {
 		if err := stand.AddRSAKeyProvider(ctx, kcRotationKeyName, basePriority-10); err != nil {
 			t.Fatalf("add rotation key: %v", err)

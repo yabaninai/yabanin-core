@@ -10,7 +10,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// AUTH-01 regression: the platform-wide audit gate (/api/audit-logs) admits
+// regression: the platform-wide audit gate (/api/audit-logs) admits
 // ONLY root and root-authorized platform security auditors
 // (admin_users.global_role) — never org memberships. Org admins can grant the
 // org security_auditor role inside their own org through several write paths

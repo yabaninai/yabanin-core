@@ -2,27 +2,8 @@
 
 package adminauth_test
 
-// Joint-scenario live matrix for the supported SAML surface of the admin
-// console, driven against the REAL local Keycloak stand over the full
-// console round trip (production handlers, real signed assertions). Each
-// cell pairs with a mock companion so the matrix stays legible on both
-// levels — unit-verified shapes here validated against a live IdP:
-//
-//	sp_metadata_capability  — TestSAML_Metadata_Served (mock)
-//	post_binding_login      — TestSAML_NewAuthnRequest_PostBindingFallback (mock)
-//	mapping_unknown_email   — TestSAML_UnknownEmail_Refused_NoJIT (mock)
-//	mapping_disabled_user   — TestSAML_DisabledUser_Refused (mock)
-//	replay_with_flow_cookie — TestSAML_Replay_Rejected (mock)
-//	unsigned_assertion      — TestSAML_BadSignature_Rejected (mock)
-//	local_slo_after_login   — TestSAML_SLORevokesSessionServerSide (mock)
-//	cert_rotation_login     — TestKeycloakLiveCertRotationSequence (live,
-//	                          pinned to ParseACSResponse; this cell binds
-//	                          the same rotation to live console logins)
-//
-// File order note: this file sorts after keycloak_live_rotation_test.go,
-// whose exit state (the realm's original key provider deleted) this test
-// inherits; every key priority below is therefore computed from the live
-// PrimaryRSAPriority, never assumed.
+// Use signed Keycloak assertions to cover the round trip that a mock identity
+// provider cannot exercise.
 
 import (
 	"context"

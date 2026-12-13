@@ -1,8 +1,8 @@
-// Idempotent ingest (E01-P03-W05).
+// Idempotent ingest.
 //
 // Delivery into the security store is at-least-once: DLQ replays (see
 // pkg/eventpublisher DLQEnvelope), consumer restarts and upstream retries
-// can redeliver the same event. The packet acceptance invariant is:
+// can redeliver the same event. The replay contract is:
 //
 //	redelivery does not double-count events; timestamp skew and
 //	unknown cost never collapse into success or zero.

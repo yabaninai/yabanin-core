@@ -1,7 +1,7 @@
 package historyops
 
-// ENT-HIST-03 integration coverage on a real PostgreSQL stand (skipped under
-// -short): counting semantics, the FIX-20 response-view parity pin, grant
+// Integration coverage on a real PostgreSQL stand (skipped under
+// -short): counting semantics, the response-view parity pin, grant
 // protection, sessions cascade/FK blockers and cross-org isolation.
 
 import (
@@ -264,8 +264,6 @@ func TestPreviewFamiliesAndEmptySelection_Integration(t *testing.T) {
 		assert.Zero(t, fp.Found, family)
 	}
 }
-
-// --- seeding helpers -----------------------------------------------------
 
 func strptr(s string) *string { return &s }
 

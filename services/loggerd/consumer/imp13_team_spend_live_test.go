@@ -17,7 +17,7 @@ import (
 
 // live tests): team spends become a durable side effect of settlement — a
 // team-attributed request creates a 'team_spend' charge intent (identity
-// (org_id, request_id, kind)), the AF-06 worker records the exact micro-USD
+// (org_id, request_id, kind)), the worker records the exact micro-USD
 // amount into team_spend_monthly for the request-time period, replays and
 // crashes never double-count, and CheckBudget enforces a hard monthly limit
 // against the exact column.

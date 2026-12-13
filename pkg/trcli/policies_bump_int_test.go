@@ -1,12 +1,6 @@
 package trcli
 
-// the REAL Redis (disposable testcontainers stand, repo convention — no
-// miniredis). Proves the OP-0b contract end to end: `reconcile --apply`
-// leaves `policystore:ver:<orgID>` as a fresh decimal UnixNano (the gateway
-// probe then reloads the compiled pipelines without a restart), a dry-run
-// with a pending diff leaves the key untouched, and a converging apply
-// CHANGES the value (the gateway probe compares versions, not existence).
-// Skips in -short mode and without Docker.
+// Applying reconciliation must make a running gateway reload its policy.
 
 import (
 	"context"

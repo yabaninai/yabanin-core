@@ -6,7 +6,7 @@ import (
 )
 
 // Conversion adapters from the current legacy snapshots (PriceFile /
-// UnitFile) to the Yabanin reference catalog (CORE-REF-01). Conversion is
+// UnitFile) to the Yabanin reference catalog. Conversion is
 // additive: nothing in the legacy files is rewritten, and no converted
 // entry is ever auto-serveable.
 //

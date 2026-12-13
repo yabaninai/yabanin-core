@@ -1,6 +1,6 @@
 package embeddings
 
-// N03-P04-T03: multilingual domain and context qualifier separation.
+// Multilingual domain and context qualifier separation.
 //
 // These tests pin the qualifier primitives the semantic cache leans on:
 // ScriptQualifier must be deterministic and must separate the major writing

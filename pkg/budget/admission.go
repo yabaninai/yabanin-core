@@ -331,7 +331,7 @@ type Admission struct {
 	global    Mode
 	orgs      OrgLoader
 	now       func() time.Time
-	// history is the N10-P04-T03 durable-history admission gate, armed via
+	// history is the durable-history admission gate, armed via
 	// SetHistoryAdmission before serving; nil = disarmed (legacy behavior).
 	history *HistoryAdmission
 
@@ -342,7 +342,7 @@ type Admission struct {
 	probes    map[ledgerKey]probeCacheEntry
 	exhausted map[ledgerKey]time.Time
 
-	// History-mode admission state (N12-P02-T03, I40/I44/I45) — all
+	// History-mode admission state — all
 	// guarded by mu. historyMode zero value resolves to the fail-safe
 	// reject profile on read (historyProfile). historyCheck nil = ungated.
 	historyMode  HistoryMode
@@ -351,7 +351,7 @@ type Admission struct {
 	attempts     map[string]historyAttempt
 	attemptOrder []string
 
-	// Failure-recovery bookkeeping (N12-P02-T04, I40/I44/I45) — all guarded
+	// Failure-recovery bookkeeping — all guarded
 	// by mu; read through RecoverySnapshot. lossAdmissions is the
 	// cumulative loss-accepted admission volume (the visible history-gap
 	// population, I44); attemptsUncertain counts TTL-reaped unfinished
@@ -697,7 +697,7 @@ func (a *Admission) Plan(ctx context.Context, req Request) (*Plan, error) {
 }
 
 // planAfterHistory is Plan's estimation and exhaustion pre-check body,
-// minus the durable-history consult. It exists as the N12-P02-T03
+// minus the durable-history consult. It exists as the
 // composition seam: AdmitWithHistory evaluates the history gate exactly
 // once (CheckHistory — delegating to the armed HistoryAdmission when one is
 // wired, else to the HistoryCapacityCheck seam) and then runs the money leg
@@ -1323,7 +1323,7 @@ func (s *ReservationStore) ProbeFreeCapacity(ctx context.Context, orgID string, 
 			}
 		}
 		ownFree := limitMicro - costMicro - reserved
-		// AUDIT-P1-03: mirror of the grant-side bound (same helper, same
+		// Mirror of the grant-side bound (same helper, same
 		// queries) — a delegated child is additionally bounded by its
 		// parent's remaining subtree headroom; the probe must agree with
 		// the grant or replicas would preflight capacity they can keep.

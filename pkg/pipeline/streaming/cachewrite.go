@@ -3,7 +3,7 @@ package streaming
 import "encoding/json"
 
 // DocumentMutator applies the streaming replacement map to the assistant
-// text of a whole chat.completion cache document (N03-P03-T03).
+// text of a whole chat.completion cache document.
 //
 // The gateway's streaming mutation (FrameProcessor) rewrites the SSE deltas
 // before the client sees them, and the recording that builds the cache
@@ -24,7 +24,7 @@ import "encoding/json"
 // against in adversarial_test.go). A document mutated here therefore leaks
 // exactly as few forbidden spans as the client stream — none.
 //
-// Emitted-bytes boundary (N03-P03-T04): the mutator's authority ends at the
+// Emitted-bytes boundary: the mutator's authority ends at the
 // bytes it is given. Bytes already emitted to the client are outside its
 // reach — the streaming transform rewrites a delta before the client sees
 // it, and nothing can revise a delta after emission — and entries already
