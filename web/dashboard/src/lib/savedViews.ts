@@ -1,4 +1,4 @@
-// AUX-22 — Table personalization, part 2: the general saved-views contract.
+// Table personalization, part 2: the general saved-views contract.
 //
 // A saved view is a named SNAPSHOT OF THE PAGE'S URL STATE (the hash query).
 // The contract has two storage backends sharing one UI

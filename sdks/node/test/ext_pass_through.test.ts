@@ -1,18 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, type ChatOptions } from "../src/client.js";
 
-// N16-P04-T03 — request-body pass-through parity with the Go SDK's
-// ChatRequest.Extra (sdks/go/compat_extensions_request_test.go, itself
-// N07-P01-T04). The Node SDK exposes the same extra_body semantics as
-// Client.chat options.extraBody: extension keys merge into the body top
-// level verbatim, typed fields still serialize, an explicit extension key
-// overrides a same-named typed field, and a request without extraBody is
-// byte-identical to the previous hard-coded {messages, model} body.
-//
-// Response-side parity needs no opt-in: the untyped return of resp.json()
-// already preserves unknown top-level keys (the loose counterpart of
-// ChatResponse.Extra); pinned below so a future typed response decoder
-// does not silently drop extensions.
+// Provider fields override colliding typed fields as in the Go SDK.
+// Unknown response fields must survive decoding.
 
 const JSON_RAWJSON = (JSON as { rawJSON?: (s: string) => unknown }).rawJSON;
 const hasRawJSON = typeof JSON_RAWJSON === "function";

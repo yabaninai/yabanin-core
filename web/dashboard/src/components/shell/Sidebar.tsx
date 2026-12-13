@@ -16,7 +16,7 @@ export interface NavItemView {
   id: string
   labelKey: string
   icon: ReactNode
-  /** D-UI-2 locked entry (Enterprise section): a focusable anchor to the
+  /** Locked entry (Enterprise section): a focusable anchor to the
       EE app, rendered grey with a lock — never hidden, never a dead button. */
   href?: string
   locked?: boolean
@@ -80,7 +80,7 @@ export function SidebarNav({ sections, page, onNavigate, heading }: {
             )}
             <div id={itemsId} hidden={!expanded} className={expanded ? 'flex flex-col items-stretch gap-0.5' : ''}>
               {section.items.map(item => item.locked && item.href ? (
-                // D-UI-2 (owner decision 2026-11-06): a locked Enterprise
+                // A locked Enterprise
                 // entry is ALWAYS visible and never a dead button — it stays
                 // a focusable anchor (Enter navigates to the EE app), grey
                 // via the muted ink token with a lock marker and an

@@ -110,7 +110,7 @@ describe('chart gaps', () => {
   })
 })
 
-// AUX-06: preset derived from the applied range.
+// Preset derived from the applied range.
 describe('preset from range', () => {
   it('recognizes the exact preset spans and flips edits to custom', () => {
     assert.equal(presetFromRange('2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z'), '7d')
@@ -124,7 +124,7 @@ describe('preset from range', () => {
   })
 })
 
-// AUX-06: human chart series labels (display only — the raw keys stay the
+// Human chart series labels (display only — the raw keys stay the
 // chartRows contract). The dim part of a key holds VALUES; the dim NAMES come
 // from the result columns positionally.
 describe('series display names', () => {
@@ -179,7 +179,7 @@ describe('series display names', () => {
   })
 })
 
-// AUX-06: drill-down YQL for the request explorer.
+// drill-down YQL for the request explorer.
 describe('drill-down YQL', () => {
   const result: AnalyticsResult = {
     query: { metrics: ['cost_usd'], group_by: ['label:issue', 'model'], granularity: 'day', from: '', to: '', tz: 'UTC', top: 20, filter: '' },

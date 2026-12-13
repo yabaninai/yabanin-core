@@ -14,28 +14,8 @@ import {
   type SetupKeyTeamCandidate,
 } from './firstTeamBudget'
 
-// CUI-02 first-run defect (2026-11-20): a fresh org's first gateway request
-// is rejected 403 budget_not_configured — spending fails closed until the
-// KEY'S TEAM has a budget row. No existing control could create the first
-// row (the budgets page lists rows only; its org query starts FROM
-// team_budgets, so an unbudgeted team is invisible). This section is that
-// missing path, through the EXISTING write endpoint (PUT
-// /api/teams/{id}/budget, budgets.manage + org scope, server-validated).
-//
-// Identity binding (reviewer correction): the write target is the VERIFIED
-// setup-key team — the server-set team_id on a key row the operator can
-// see — never a team inferred from list order or labeled "default" (key
-// creation permits an explicit non-default team; only omission falls back
-// server-side). With more than one key the operator selects explicitly;
-// confirmation requires typing the team id. No auto-provisioning, no
-// enforcement bypass, no preseed, no new global policy.
-//
-// Honesty rules (no hidden unknown/error states):
-//  - keys.manage missing: the identity cannot be resolved — say so, and
-//    never guess a team id;
-//  - a read failure is an error notice with retry, never a silent blank;
-//  - the selected team already budgeted: render nothing (the budgets
-//    screen rows carry the truth).
+// A new organization needs a team budget before its first gateway request.
+// API keys can belong to a non-default team, so key listings cannot identify the default.
 export function FirstTeamBudget({ org }: { org: string }): ReactNode {
   const { t } = useTranslation()
   const perms = usePermissions(org)

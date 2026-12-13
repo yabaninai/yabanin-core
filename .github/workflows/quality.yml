@@ -78,13 +78,7 @@ jobs:
       - name: Run quality regression tests
         run: go test -race -count=1 -tags=quality ./tests/quality/... -v
 
-      # TP-13: explicit full — never static/fast/self standing in for full.
-      # The runner exits non-zero on any failed gate; the manifest and every
-      # gate log upload below on success AND failure.
-      # NEXT-14: jobs=2 overlaps one light gate (npm builds, docs, sdk leaves)
-      # with the serialized heavy Go lane. GitHub-hosted runners are 2-vCPU
-      # VMs, so 2 is the honest ceiling: heavy gates never overlap by design
-      # regardless of this value, so the Go toolchain still owns full cores.
+      # Run the full profile and retain logs even on failure. Only light work may overlap a heavy gate.
       - name: Run full quality profile
         env:
           # core-quality runs Ubuntu with restricted unprivileged user namespaces.

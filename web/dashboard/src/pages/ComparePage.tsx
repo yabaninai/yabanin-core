@@ -15,22 +15,8 @@ import { formatMoney } from '../i18n/format'
 import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import { useCompareReports } from './hooks/useCompareReports'
 
-// CMP-01: model comparison screen.
-//
-// Data sources (G4, Phase 1):
-//   - cost/latency comparison comes from the SHADOW eval: the backend mirrors
-//     primary traffic to a shadow model and compares per-request cost on the
-//     overlap (request_ids present on both sides). /api/analytics/shadow.
-//   - latency is ORG-WIDE percentiles (the backend has no per-model latency
-//     endpoint), so it is shown and captioned as org-wide, not per-model.
-//   - quality (LLM-as-judge / qualityeval) has NO admin API yet, so the screen
-//     shows an honest "not available" state rather than fabricating a number —
-//     the same availability-honesty posture as the Cost screen's unknown pricing.
-//
-// Every figure carries an applied-scope caption: the scope and
-// window the number was computed over, frozen at load time. The read
-// lifecycle (generation/abort/applied guards, screen states) lives in
-// useScopedQuery via the domain hook.
+// Shadow costs use overlapping request IDs. Latency percentiles cover the whole organization.
+// The admin API does not supply a quality score.
 
 const VERDICT_STATE: Record<ShadowComparison['verdict'], MetricState> = {
   cheaper: 'ok',
@@ -224,8 +210,8 @@ export function ComparePage() {
         fields={['org']}
         appliedSummary={appliedSummary || undefined} />
 
-      {/* UX-03: days filter — a change refetches automatically (no Load
-          button; the scope commits via the ScopeBar debounce). */}
+      {/* A debounced scope change
+          triggers the fetch. */}
       <div className="card flex flex-wrap gap-4 items-end">
         <div>
           <label className="mb-1 block text-sm font-medium text-[color:var(--astra-ink)]">{t('compare.days')}</label>

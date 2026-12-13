@@ -1,5 +1,3 @@
-// AUX-21: pure palette helpers — filtering, grouping and action hashes.
-
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ERRORS_ONLY_YQL, actionHref, filterCommands, groupCommands, type CommandOption } from './commandPalette.ts'

@@ -1,21 +1,5 @@
-// CV-01 (V01 rendering child): the configuration-topology view model over
-// the routing map — layered alias → rule → model → provider lanes.
-//
-// Contract (V01 spec + docs/visualizers/field-matrix.md):
-//  * The provider lane is the ONLY structural addition to lib/routingGraph's
-//    model: one provider node per distinct models[].provider, one config
-//    edge per registry model (model → its provider). A missing phantom has
-//    no registry row, so it never gets a provider edge — no invented
-//    provider. An empty provider string (impossible per schema) draws
-//    nothing rather than an empty node.
-//  * Edges are configuration facts: uniform visual weight is the view's job;
-//    this module only keeps kind (chain/alias/rule/provider) so the view can
-//    encode it by dash pattern, never by traffic-like emphasis.
-//  * Everything derives from the /api/routing/map payload through
-//    buildRoutingGraph (phantoms, warning attachment, chain ownership);
-//    this module never re-derives a server verdict.
-//  * Deterministic: node order and layout positions sort by content
-//    (kind, provider, label, id), so reordering the API arrays moves nothing.
+// The routing map describes configuration. Preserve gateway attempt order and server warnings.
+// Sort layout inputs by content so API array order cannot change node positions.
 
 import { chainSteps, type RoutingMap } from '../api/routing.ts'
 import {

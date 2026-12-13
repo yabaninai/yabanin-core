@@ -19,7 +19,7 @@ export type PricingCoverageDecision =
   | { state: 'unknown'; reason: 'all-unpriced' | 'unmeasured' }
 
 export interface ParsedPricing {
-  /** null = absent or unrecognized on the wire (pre-AF-07 / malformed). */
+  /** null = absent or unrecognized on the wire (legacy / malformed). */
   status: PricingMetadata['coverage_status'] | null
   /** null = not measured (JSON null, absent, or a non-finite value). */
   share: number | null
@@ -61,7 +61,7 @@ export function resolvePricingCoverage(raw: unknown): PricingCoverageDecision {
   if (p.status === 'partial' && p.share != null) {
     return { state: 'warning', pct: Math.round(p.share * 100) }
   }
-  // Pre-AF-07 payload (no usable coverage_status): the share, when measured,
+  // Legacy payload (no usable coverage_status): the share, when measured,
   // is the only evidence.
   if (p.share === 1) return { state: 'unknown', reason: 'all-unpriced' }
   if (p.share != null && p.share > 0) {

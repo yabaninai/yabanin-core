@@ -14,10 +14,6 @@ export function ClassifierPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  // UX-03: auto-load — on mount and whenever the window changes; no Load
-  // button (the error notice keeps an explicit Retry).
-  // Stale-fetch safety (U07): a newer load aborts the previous in-flight
-  // one, so a slow response cannot clobber a newer window's data.
   const loadAbort = useRef<AbortController | null>(null)
   const handleLoad = useCallback(async () => {
     loadAbort.current?.abort()

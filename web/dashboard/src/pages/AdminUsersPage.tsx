@@ -15,12 +15,7 @@ import type { SortState } from '../lib/tableSort'
 
 const PAGE_SIZE = 50
 
-// AUX-16: platform administrators (root-only CRUD over the existing
-// /api/admin-users endpoints). Server sort + pagination (AUX-02 allowlist:
-// id/email/display_name/is_root/active/created_at), same contract as Orgs.
-// The create form never echoes the password; `active` is display-only (no
-// update endpoint carries it). Grants/revocations of root and deletions go
-// through ActionDialog (medium / high with typed confirmation).
+// Platform administrator endpoints require root.
 
 export function AdminUsersPage() {
   const { t } = useTranslation()
@@ -169,7 +164,7 @@ export function AdminUsersPage() {
 
   const empty = !loading && users.length === 0
 
-  // Every column maps to the AUX-02 server allowlist, so headers sort
+  // Every column maps to the server allowlist, so headers sort
   // server-side (same contract as Orgs/AuditLog).
   const columns: DataTableColumn<AdminUser>[] = [
     { key: 'email', header: t('adminUsers.colEmail'), type: 'text', mono: true, render: u => u.email },

@@ -1,23 +1,5 @@
-# ADL-02 / TP-14: evals as a PR gate.
-#
-# Reusable composite action `yb-eval`. On a PR (or dispatch) it builds the `yb`
-# binary from the repo in the runner (no network — the routing/guards evals are
-# in-process and deterministic), runs both eval suites against the committed
-# baselines, and:
-#   - records each eval's status and exit code independently (a routing
-#     regression still leaves the guards verdict and the report available);
-#   - writes a Markdown summary plus a compact machine-readable JSON to an
-#     artifact that uploads on success AND failure (evals are bounded by
-#     `timeout`, so a hung command cannot block the upload);
-#   - posts (or annotates) a PR summary comment — reporting only: a publish
-#     refusal (fork read-only token, 403) is a warning, never a status change;
-#   - fails the check in a single final gate when any eval is not a pass.
-#
-# Wiring (consumer workflow, see docs/evaluation.md):
-#   - on: pull_request
-#   - path filters: routing / pricing / guard-hook source + the eval datasets.
-#
-# Inputs are all optional with repo defaults so the action is drop-in.
+# Run both evals before deciding the gate so a routing failure cannot hide a guard regression.
+# A read-only fork token may prevent publication of the summary without changing the verdict.
 
 name: yb-eval
 description: >-
@@ -222,10 +204,7 @@ runs:
           guards-eval.txt
         if-no-files-found: error
 
-    # TP-15: publishing is reporting-only. The marker search is scoped to the
-    # current PR, matches the exact marker and the expected author, and a
-    # refused publish (fork read-only token / 403) is a warning below — the
-    # eval verdict and the artifact stay as they are.
+    # Only update this action's own comment on this PR. Reporting cannot change the verdict.
     - name: Post PR comment
       id: comment
       if: ${{ always() && inputs.comment == 'true' && github.event_name == 'pull_request' && github.token != '' }}
@@ -243,8 +222,7 @@ runs:
       run: |
         echo "::warning::PR comment publishing failed (read-only token or API refusal). The workflow summary, the artifact and the eval verdict are unaffected."
 
-    # TP-14: the single honest verdict. Build failures already failed the
-    # job; this gate makes eval regressions (and not_run evals) red too.
+    # Collect both results before failing the job.
     - name: Fail CI when a gate is red
       if: ${{ always() && steps.report.outputs.overall == 'fail' }}
       shell: bash

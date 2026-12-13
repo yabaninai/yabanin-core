@@ -39,15 +39,11 @@ const AnalyticsExplorerPage = lazy(() => import('./pages/AnalyticsExplorerPage')
 const DashboardsPage = lazy(() => import('./pages/DashboardsPage').then(m => ({ default: m.DashboardsPage })))
 const TasksPage = lazy(() => import('./pages/TasksPage').then(m => ({ default: m.TasksPage })))
 const ToolPolicyPage = lazy(() => import('./pages/ToolPolicyPage').then(m => ({ default: m.ToolPolicyPage })))
-// OP-9: the policy decision log (Shadow→Enforce observability).
 const PolicyDecisionsPage = lazy(() => import('./pages/PolicyDecisionsPage').then(m => ({ default: m.PolicyDecisionsPage })))
 const PolicyEditorPage = lazy(() => import('./pages/PolicyEditorPage').then(m => ({ default: m.PolicyEditorPage })))
 const PromptsPage = lazy(() => import('./pages/prompts/PromptsPage').then(m => ({ default: m.PromptsPage })))
 const LabelPolicyPage = lazy(() => import('./pages/LabelPolicyPage').then(m => ({ default: m.LabelPolicyPage })))
-// screen over the existing policy screens (no new backend endpoints).
 const GuardrailsPage = lazy(() => import('./pages/GuardrailsPage').then(m => ({ default: m.GuardrailsPage })))
-// N02-P08: the guard detector-pack lifecycle (list/validate/simulate/
-// activate/rollback/status/audit over the root-only guard-pack API).
 const GuardPacksPage = lazy(() => import('./pages/GuardPacksPage').then(m => ({ default: m.GuardPacksPage })))
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then(m => ({ default: m.AuditLogPage })))
 const ExportsPage = lazy(() => import('./pages/ExportsPage').then(m => ({ default: m.ExportsPage })))
@@ -58,11 +54,8 @@ const AdminUsersPage = lazy(() => import('./pages/AdminUsersPage').then(m => ({ 
 const OrgSettingsPage = lazy(() => import('./pages/OrgSettingsPage').then(m => ({ default: m.OrgSettingsPage })))
 const RoutingMapPage = lazy(() => import('./pages/RoutingMapPage').then(m => ({ default: m.RoutingMapPage })))
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then(m => ({ default: m.OnboardingPage })))
-// W-FEED: the owner (root-only) classifier-feedback list.
 const FeedbackPage = lazy(() => import('./pages/FeedbackPage').then(m => ({ default: m.FeedbackPage })))
-// MC-4: the MCP credentials lifecycle screen (server creds, grants, per-user rows).
 const McpCredentialsPage = lazy(() => import('./pages/McpCredentialsPage').then(m => ({ default: m.McpCredentialsPage })))
-// Currencies slice 2: committed reference rates catalog (read-only, any admin session).
 const RatesPage = lazy(() => import('./pages/RatesPage').then(m => ({ default: m.RatesPage })))
 
 type Page =
@@ -74,50 +67,25 @@ type Page =
   | 'audit-log' | 'budgets' | 'model-access' | 'members' | 'admin-users' | 'org-settings' | 'exports' | 'routing-map'
   | 'mcp-credentials'
   | 'rates'
-  // W-WELCOME: the welcome flow is a real route (deep-linkable from the
-  // first-login redirect) but deliberately NOT a sidebar entry — it closes
-  // itself via complete/skip.
+  // First login deep-links to onboarding without a navigation entry.
   | 'onboarding'
 
-// AUX-13: the server-side gate each screen's data actually sits behind, so
-// nav entries without a path are hidden. rootOnly = the endpoints are under
-// MustBeRoot today; anyOrg = org-scoped under RequireOrgPermission (any one
-// of the listed permissions unlocks the screen). This is UI convenience only:
-// the server stays the arbiter, and a deep link to a hidden page still
-// renders (the API 403s if the caller truly lacks the right).
+// These hints only filter navigation. The server enforces access even on deep links.
 type NavAccess = {
   rootOnly?: boolean
   anyOrg?: string[]
   anyOrgRole?: string[]
-  /** Server gate = any authenticated admin session (currencies brief §1:
-      GET /api/rates/catalog has no org gate and no store dependency). */
+  /** The rate catalog requires only an authenticated admin session. */
   anySession?: boolean
 }
 
-// I18N-01: nav labels are i18next keys; they are resolved at render time
-// (useTranslation), so the table stays data-only. `access` mirrors the
-// server-side gate (AUX-13) — see the NavAccess comment for the honest map.
-//
-  // AUX-08: sections follow the plan's navigation table (ADMIN_UX_2026-09-30,
-  // "Навигация"): Обзор / Исследование / Оптимизация / Лимиты и доступ /
-  // Маршрутизация и политики / Администрирование. The screens of cards not yet
-  // delivered (budgets center AUX-15, teams & members + model access AUX-16,
-  // audit log AUX-14a, admin users, pricing) slot into these sections when they
-  // land; today only the shipped screens are listed. Access gates are carried
-  // over from AUX-13 unchanged.
-  //
-  // AUX-21: the command palette reuses this same table (and the same
-  // navVisible access filter), so its page entries inherit exactly the rights
-  // the sidebar shows — a command without the rights never appears.
+// The sidebar and command palette must filter the same navigation entries.
   const NAV_SECTIONS: { labelKey: string; items: { id: Page; labelKey: string; icon: React.ReactNode; access: NavAccess }[] }[] = [
   {
     labelKey: 'app.sectionOverview',
     items: [
-      // Overview/Cost read the global (root-only) aggregates today.
       { id: 'overview', labelKey: 'app.navOverview', icon: <LayoutDashboard size={16} />, access: { rootOnly: true } },
       { id: 'cost', labelKey: 'app.navCost', icon: <DollarSign size={16} />, access: { rootOnly: true } },
-      // W-CRED: the credits wallet reads moved to the org-permission surface
-      // (budgets.manage on the target org; root keeps the operator view).
       { id: 'credits', labelKey: 'app.navCredits', icon: <Wallet size={16} />, access: { anyOrg: ['budgets.manage'] } },
     ],
   },
@@ -126,14 +94,10 @@ type NavAccess = {
     items: [
       { id: 'requests-explorer', labelKey: 'app.navRequestsExplorer', icon: <FileSearch size={16} />, access: { anyOrg: ['requests.read'] } },
       { id: 'analytics', labelKey: 'app.navAnalytics', icon: <TrendingUp size={16} />, access: { anyOrg: ['analytics.read'] } },
-      // root-only today (MustBeRoot on GET /api/organizations/{id}) — the
-      // gate is rootOnly so analytics.read members are not shown a screen
-      // that 403s on load. AUX-13's honest wart, closed on the UI side; an
-      // org-scoped aggregate stays a decision request (server unchanged).
+      // Dashboards read GET /api/organizations/{id}, which requires root.
       { id: 'dashboards', labelKey: 'app.navDashboards', icon: <LayoutGrid size={16} />, access: { rootOnly: true } },
       { id: 'tasks', labelKey: 'app.navTasks', icon: <ListTodo size={16} />, access: { anyOrg: ['analytics.read'] } },
       { id: 'tool-calls', labelKey: 'app.navToolCalls', icon: <Wrench size={16} />, access: { rootOnly: true } },
-      // FileSearch — indistinguishable in the nav and the palette).
       { id: 'lineage', labelKey: 'app.navLineage', icon: <Waypoints size={16} />, access: { anyOrg: ['lineage.read'] } },
       { id: 'compare', labelKey: 'app.navCompare', icon: <GitCompareArrows size={16} />, access: { rootOnly: true } },
     ],
@@ -143,26 +107,17 @@ type NavAccess = {
     items: [
       { id: 'cache', labelKey: 'app.navCache', icon: <ShieldCheck size={16} />, access: { rootOnly: true } },
       { id: 'classifier', labelKey: 'app.navClassifier', icon: <BarChart3 size={16} />, access: { rootOnly: true } },
-      // W-FEED: the owner list of /v1/feedback records (root-only routes).
       { id: 'feedback', labelKey: 'app.navFeedback', icon: <ThumbsUp size={16} />, access: { rootOnly: true } },
     ],
   },
   {
     labelKey: 'app.sectionAccess',
     items: [
-      // Keys covers API keys + agent keys (two org permissions); profiles are
-      // root-only. AUX-15 budgets / AUX-16 teams & model access land here.
       { id: 'keys', labelKey: 'app.navApiKeys', icon: <KeyRound size={16} />, access: { anyOrg: ['keys.manage', 'agent_keys.manage'] } },
-      // hint) and deep-links key creation — the keys gate floor; the config
-      // generation itself is local and the test call goes browser→gateway.
       { id: 'agents', labelKey: 'app.navAgents', icon: <Bot size={16} />, access: { anyOrg: ['keys.manage', 'agent_keys.manage'] } },
-      // AUX-15: budgets & alerts center — team budgets under budgets.manage
-      // (agent budgets additionally need agent_keys.manage; the spend-alert
-      // and credits sections gate on root inside the page).
+      // The screen checks additional permissions for individual budget controls.
       { id: 'budgets', labelKey: 'app.navBudgets', icon: <PiggyBank size={16} />, access: { anyOrg: ['budgets.manage', 'agent_keys.manage', 'analytics.read'] } },
       { id: 'exports', labelKey: 'app.navExports', icon: <Upload size={16} />, access: { anyOrg: ['budgets.read'] } },
-      // AUX-16: whitelist/aliases/teams-listing routes are MustBeRoot today;
-      // members/developers sit under the org-scoped members.manage.
       { id: 'model-access', labelKey: 'app.navModelAccess', icon: <KeySquare size={16} />, access: { rootOnly: true } },
       { id: 'members', labelKey: 'app.navMembers', icon: <Users size={16} />, access: { anyOrg: ['members.manage'] } },
     ],
@@ -170,31 +125,17 @@ type NavAccess = {
   {
     labelKey: 'app.sectionRouting',
     items: [
-      // to the policy surfaces (tool-policy, rules, label-policy). The gate
-      // is the FLOOR of the linked screens' gates (label-policy's
-      // analytics.read): whoever sees the summary can open at least one of
-      // its cards, and a viewer who can open none never sees the entry. The
-      // screen fetches nothing; the server stays the arbiter behind every
-      // link (the page pins the same gate map per card).
+      // Label policy is the least restricted link on the guardrails page.
       { id: 'guardrails', labelKey: 'app.navGuardrails', icon: <Shield size={16} />, access: { anyOrg: ['analytics.read'] } },
-      // N02-P08: the detector-pack lifecycle screen. Every endpoint it reads
-      // (list/status) and mutates (validate/simulate/activate/rollback) sits
-      // on the root-only guard mount (guardpacks.go MustBeRoot group), so the
-      // gate is rootOnly — the UI hides no more than the server forbids.
+      // Even read-only detector pack endpoints require root.
       { id: 'guard-packs', labelKey: 'app.navGuardPacks', icon: <PackageSearch size={16} />, access: { rootOnly: true } },
       { id: 'models', labelKey: 'app.navModels', icon: <Boxes size={16} />, access: { rootOnly: true } },
       { id: 'rules', labelKey: 'app.navRoutingRules', icon: <GitBranch size={16} />, access: { rootOnly: true } },
-      // org-side; root passes) and GET /api/providers/health
-      // (analytics.read) — the map is the screen's headline content.
+      // Provider health alone does not grant access to the routing map.
       { id: 'routing-map', labelKey: 'app.navRoutingMap', icon: <Route size={16} />, access: { anyOrg: ['routing.manage'] } },
       { id: 'tool-policy', labelKey: 'app.navToolPolicy', icon: <ShieldAlert size={16} />, access: { rootOnly: true } },
-      // (mountPolicyPipelines → RequireOrgPermissionPoliciesManage); same
-      // gate as the decision log below.
       { id: 'policy-editor', labelKey: 'app.navPolicyEditor', icon: <FileEdit size={16} />, access: { anyOrg: ['policies.manage'] } },
-      // OP-9: the decision log reads under the same policies.manage gate as
-      // the policies themselves (decisions show what policies did).
       { id: 'policy-decisions', labelKey: 'app.navPolicyDecisions', icon: <ScrollText size={16} />, access: { anyOrg: ['policies.manage'] } },
-      // routes sit behind policies.manage verbatim).
       { id: 'prompts', labelKey: 'app.navPrompts', icon: <FileCode2 size={16} />, access: { anyOrg: ['policies.manage'] } },
       // Reading label-policy sits under analytics.read (writes need policies.manage).
       { id: 'label-policy', labelKey: 'app.navLabelPolicy', icon: <Tags size={16} />, access: { anyOrg: ['analytics.read'] } },
@@ -203,39 +144,22 @@ type NavAccess = {
   {
     labelKey: 'app.sectionAdmin',
     items: [
-      // AUX-14a audit log / AUX-16 admin users land here next to orgs.
       { id: 'orgs', labelKey: 'app.navOrganizations', icon: <Building2 size={16} />, access: { rootOnly: true } },
-      // the security_auditor org role (roles_authz.go globalAuditRole). The
-      // nav mirrors the server from the org roles /api/me already serves, so
-      // the UI hides no more than the server forbids (navGates INV-1).
+      // Global audit accepts a security_auditor role in any organization.
       { id: 'audit-log', labelKey: 'app.navAuditLog', icon: <History size={16} />, access: { anyOrgRole: ['security_auditor'] } },
       { id: 'admin-users', labelKey: 'app.navAdminUsers', icon: <UserCog size={16} />, access: { rootOnly: true } },
-      // AUX-24: organization settings — every tab endpoint (cache-settings,
-      // routing, residency/policy-packs, region, MCP/A2A, pricing) is a
-      // MustBeRoot route today (router.go), so the whole screen is root-gated.
       { id: 'org-settings', labelKey: 'app.navOrgSettings', icon: <Settings size={16} />, access: { rootOnly: true } },
-      // MC-4: MCP credentials lifecycle — the credential/grant surfaces live
-      // on the root-only MCP mount (router_mcp.go), same posture as org-settings.
       { id: 'mcp-credentials', labelKey: 'app.navMcpCredentials', icon: <Blocks size={16} />, access: { rootOnly: true } },
-      // Currencies slice 2: reference rates catalog — readable by ANY admin
-      // session (handler gate), so the nav item is anySession, not rootOnly.
       { id: 'rates', labelKey: 'app.navRates', icon: <ReceiptText size={16} />, access: { anySession: true } },
     ],
   },
 ]
 
-// D-UI-2 (owner decision 2026-11-06): the Enterprise nav section is STATIC
-// in core v1 — every item is always rendered locked (grey + lock icon,
-// never hidden) and points at the EE app root /ee/, which owns the real
-// routing. Core never decides entitlement: there is deliberately NO runtime
-// entitlement detection here (none may be added in core) — the EE app at
-// /ee/ shows the live licensed state.
+// D-UI-2 (owner decision 2026-11-06): Core never decides entitlement.
+// Keep links locked with NO runtime entitlement detection. The /ee/ app resolves access.
 const EE_NAV_SECTION: NavSectionView = {
   labelKey: 'app.sectionEnterprise',
   items: [
-    // Placeholder surfaces per the UI-BOUNDARY approach-A research (§2-A2 +
-    // verdict: identity/access, threat posture, loop-exec runs, entitlement
-    // admin/settings) — all resolve inside the EE app.
     { id: 'ee-identity', labelKey: 'app.navEeIdentity', icon: <Fingerprint size={16} />, href: '/ee/', locked: true },
     { id: 'ee-threat-posture', labelKey: 'app.navEeThreatPosture', icon: <Radar size={16} />, href: '/ee/', locked: true },
     { id: 'ee-loop-runs', labelKey: 'app.navEeLoopRuns', icon: <Workflow size={16} />, href: '/ee/', locked: true },
@@ -290,27 +214,11 @@ const pageComponents = {
   onboarding: OnboardingPage,
 } satisfies Record<Page, React.ComponentType>
 
-// Astra v2 "Paper & Olive" shell (standards/design.md §7): a paper topbar
-// (brand + service actions, thin bottom rule) and a calm paper sidebar with
-// grouped navigation on lg+ (≥1024px). Active item = selection ground +
-// on-selection ink + a short 2px marker + aria-current. Below lg the same
-// sections collapse into the accessible disclosure panel under the topbar
-// (aria-expanded/controls, Escape + focus return, closes on navigation).
-// The full product navigation (all sections) stays reachable at every
-// width.
-//
-// Nav item styles are shared by the sidebar and the mobile panel; only the
-// width differs. The 2px active marker keeps its column reserved on inactive
-// items (transparent border) so nothing shifts on selection.
 
 function AppShell() {
   const { t } = useTranslation()
-  // AUX-13: nav entries without a usable server-side path are hidden once the
-  // caller's rights are known. While /api/me is pending the full nav renders
-  // (hiding it would blank the sidebar on every load); the server still
-  // arbitrates every request either way.
+  // Keep navigation available until /api/me resolves. The server enforces access.
   const perms = usePermissions()
-  // shared with every data screen.
   const scopeCtl = useShellScope()
   const navVisible = (access: NavAccess): boolean => {
     if (perms.loading) return true // rights unknown yet — keep today's nav
@@ -318,8 +226,7 @@ function AppShell() {
     if (perms.isRoot) return true
     if (access.anySession) return true
     if (access.rootOnly) return false
-    // role from the caller's org memberships, the only role source in the
-    // store) mirror that server logic on the org roles /api/me already serves.
+    // Check all memberships, as the server does for global audit.
     if (access.anyOrgRole) {
       return (perms.me.organizations ?? []).some(o => access.anyOrgRole!.includes(o.role))
     }
@@ -328,7 +235,7 @@ function AppShell() {
   const readPage = (): Page => {
     // Strip the locale query that may ride in the hash (#page?locale=pseudo).
     const id = window.location.hash.slice(1).split('?')[0]
-    // W-WELCOME: the onboarding route is valid without being a nav entry.
+    // Onboarding accepts deep links without a navigation entry.
     if (id === 'onboarding') return 'onboarding'
     return NAV_SECTIONS.some(s => s.items.some(i => i.id === id)) ? id as Page : 'overview'
   }
@@ -338,10 +245,7 @@ function AppShell() {
   const [signedOut, setSignedOut] = useState(false)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const paletteButtonRef = useRef<HTMLButtonElement>(null)
-  // AUX-21: bumping the nonce remounts the current page. A palette action
-  // that lands on the page ALREADY open must remount it — the pages read
-  // their hash params once at mount (useHashParam/useInspectParam), so a
-  // plain hash rewrite would update the URL without updating the screen.
+  // Pages read hash parameters on mount, including same-page palette actions.
   const [pageNonce, setPageNonce] = useState(0)
   useEffect(() => {
     const onHashChange = () => setPage(readPage())
@@ -350,8 +254,7 @@ function AppShell() {
   }, [])
 
   const goto = (id: Page) => {
-    // Preserve the hash query (org scope, locale) across navigation —
-    // UI-contract #1: the scope is part of the location, not page state.
+    // Keep the organization and locale across page changes.
     const prevQuery = window.location.hash.split('?')[1]
     window.location.hash = id + (prevQuery ? `?${prevQuery}` : '')
     setPage(id)
@@ -362,16 +265,7 @@ function AppShell() {
     }
   }
 
-  // page in the hash) is seated on the FIRST navigation entry their rights
-  // allow — never on the root-only Overview default. Deep links (an explicit
-  // #page) still render as-is: the server arbitrates the data behind them.
-  //
-  // W-WELCOME: before that seating, an org whose onboarding flag is neither
-  // completed nor skipped routes to the welcome flow first. The org
-  // candidate resolves cheapest-first (remembered scope → the member's first
-  // org → root's first listed org); the flag GET is best-effort — an old
-  // backend or a capability-off store answers null and today's landing
-  // behavior applies unchanged.
+  // Only choose a landing page when the URL has no explicit destination.
   const landingDone = useRef(false)
   useEffect(() => {
     if (landingDone.current || perms.loading) return
@@ -406,25 +300,18 @@ function AppShell() {
     })()
   }, [perms.loading, perms.me, perms.isRoot]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // disclosure and the palette from one computed view.
   const visibleSections = useMemo<NavSectionView[]>(
     () => [
       ...NAV_SECTIONS
         .map(s => ({ labelKey: s.labelKey, items: s.items.filter(i => navVisible(i.access)) }))
         .filter(s => s.items.length > 0),
-      // D-UI-2: the static Enterprise section rides along unfiltered —
-      // always visible, always locked; core never decides entitlement (the
-      // items carry no access gate at all).
       EE_NAV_SECTION,
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [perms.loading, perms.me],
   )
 
-  // AUX-21 palette commands: the visible pages (same access filter as the
-  // sidebar) plus navigation-only actions. Labels resolve at render time —
-  // locale switches and /api/me answers rebuild the list like the sidebar
-  // does; App re-renders rarely enough that memoization buys nothing.
+  // Resolve labels at render time so locale changes reach the palette.
   const pageCommands: CommandOption[] = NAV_SECTIONS.flatMap(section =>
     section.items
       .filter(item => navVisible(item.access))
@@ -452,7 +339,6 @@ function AppShell() {
     const command = commands.find(c => c.id === id)
     if (!command) return
     if (command.href) {
-      // Navigation action: land on the target with the prefilled params.
       const target = command.href.slice(1).split('?')[0]
       window.location.hash = command.href
       if (target === page) setPageNonce(n => n + 1)
@@ -462,8 +348,7 @@ function AppShell() {
     }
   }
 
-  // AUX-21: ⌘K / Ctrl+K opens (and toggles) the palette, before the browser
-  // can turn the shortcut into a location-bar focus.
+  // Intercept the shortcut before the browser focuses the location bar.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === 'k' || event.key === 'K')) {
@@ -543,7 +428,7 @@ function AppShell() {
         </div>
       </div>
 
-      {/* AUX-21: the ⌘K command palette (navigation-only commands). */}
+      {/* Navigation shortcuts use the same permissions as the sidebar. */}
       {paletteOpen && (
         <Suspense fallback={null}><CommandPalette
           commands={commands}
@@ -555,8 +440,7 @@ function AppShell() {
   )
 }
 
-// completed (the server cleared the session cookie). Same paper panel as the
-// 401 SessionGate; the sign-in link preserves the deep link via `next`.
+// Preserve the deep link through sign-in.
 function SignedOutNotice() {
   const { t } = useTranslation()
   const signInRef = useRef<HTMLAnchorElement>(null)

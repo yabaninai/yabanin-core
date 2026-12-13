@@ -1,15 +1,3 @@
-// W-WELCOME: pure helpers for the 3-step welcome flow (no DOM, no fetch —
-// the React side lives in pages/OnboardingPage.tsx, the client in
-// api/onboarding.ts).
-//
-// Step detection is DERIVED LIVE from the existing org-scoped APIs and never
-// stored: (1) an org provider credential exists (provider-credentials list),
-// (2) an ACTIVE gateway key exists (api-keys list — a revoked-only set does
-// not count, same semantics as the OnboardingCard), (3) the org has seen a
-// successful request (requests/stats: total > 0 AND success_rate > 0 — a
-// stream of 5xx is not onboarding progress). Unknown (null) never counts as
-// done: partial data must not produce "all set" (OnboardingCard precedent).
-
 import { relatedListHref } from './inspectUrl.ts'
 
 export type StepState = boolean | null // null = not yet determined / failed
@@ -38,13 +26,11 @@ export function gatewayKeysLink(orgId: string): string {
   return `#keys?org=${encodeURIComponent(orgId)}`
 }
 
-// CUI-02 first-run defect (2026-11-20): step 3 also deep-links the budgets
-// screen — the first request needs a team budget or the gateway rejects it
-// with budget_not_configured (see pages/budgets/FirstTeamBudget.tsx).
+// A team budget is required before the first gateway request.
 export function budgetsLink(orgId: string): string {
   return `#budgets?org=${encodeURIComponent(orgId)}`
 }
-// UI-contract (CUI-02, owner correction 2026-11-20): the evidence identity is
+// UI-contract: the evidence identity is
 // the KNOWN setup request id — the X-Request-ID the operator's client sent
 // through the gateway, carried on the onboarding URL as an explicit `request`
 // param. It is never derived from list position or timestamps. The link uses

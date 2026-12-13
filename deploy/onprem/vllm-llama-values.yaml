@@ -1,4 +1,4 @@
-# PB4.7: vLLM subchart for self-hosted Llama-3 70B. Buyer deploys into their
+# vLLM subchart for self-hosted Llama-3 70B. Buyer deploys into their
 # own cluster; gateway's models_registry.upstream_url points at the service.
 replicas: 1
 image:

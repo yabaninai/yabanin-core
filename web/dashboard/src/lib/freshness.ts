@@ -1,19 +1,5 @@
-// AUX-23: data freshness — "data as of HH:MM", a manual refresh button and an
-// auto-refresh selector (off / 30 s / 1 min / 5 min) on the data screens
-// (Overview, Requests, Dashboards).
-//
-// The interval is a personal, per-browser preference (localStorage) — it never
-// enters the URL or the shared GlobalScope (AUX-08: the reporting period stays
-// a shared deep-linkable fact; auto-refresh is not).
-//
-// Auto-refresh is honest and race-free:
-//   - a tick landing while a load is in flight is SKIPPED, never queued —
-//     no parallel requests (the asyncScope rule applied to refreshes; each
-//     screen keeps its own generation guard, so a late response of a
-//     superseded load can never land);
-//   - it pauses while the tab is hidden or a modal is open (`paused`);
-//   - it only runs while the screen holds data worth refreshing (`active`),
-//     so an empty screen never polls.
+// Auto-refresh is a browser preference. Keep it out of shared URLs.
+// Skip ticks during loads and pause while hidden, in a modal or without data.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 

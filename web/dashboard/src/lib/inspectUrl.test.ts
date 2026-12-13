@@ -1,5 +1,3 @@
-// AUX-17: node:test coverage for the inspect deep-link parse/serialize pair
-// (same contract as tableUrl.test.ts — the encode/decode a reload uses).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readInspectParam, readInspectRowKeys, relatedListHref, selectedRequestRowId, writeInspectParam } from './inspectUrl.ts'

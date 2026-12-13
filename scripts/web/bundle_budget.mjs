@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// IMP-52: dashboard bundle size budget.
-// Budget is fixed at recording time (work record docs/plans/work-records/IMP-52.md):
-//   BEFORE: entry (script tag in dist/index.html) = 342,767 B raw.
-//   BUDGET: entry raw <= 220,000 B (−36%, vendor-react + vendor-i18n extracted).
-//   LazyCharts boundary: no chunk in the entry's static import closure may
-//   contain the `recharts` marker — charts must stay out of the startup graph.
-// Exit 0 = within budget; exit 1 = violation (wired into `npm run build`).
+// Keep recharts out of the static import graph so startup never loads the lazy charts.
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'

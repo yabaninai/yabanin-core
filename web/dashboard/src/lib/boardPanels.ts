@@ -1,4 +1,4 @@
-// AUX-07 — the shared board-panel loader and drill helper. Dashboards and
+// The shared board-panel loader and drill helper. Dashboards and
 // the Overview pinned-panels section (both render the same BoardPanelCard)
 // fetch panel results through this one path so both screens obey the same
 // reproduction rules: the exact applied window (never a drifting preset),
@@ -62,7 +62,7 @@ export async function loadPanels(
   return out
 }
 
-// AUX-09: a panel point/bar drills into the requests behind that aggregate
+// A panel point/bar drills into the requests behind that aggregate
 // (the same pointDrillYql contract the analytics explorer uses): drillable
 // dims + the point's time bucket, over the board's applied window. Values
 // without a request-side field (team, status_class) drill by time alone —

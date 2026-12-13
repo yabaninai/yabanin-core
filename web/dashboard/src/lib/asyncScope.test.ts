@@ -3,9 +3,7 @@ import assert from 'node:assert/strict'
 import { isCurrentScope, type AsyncScope } from './asyncScope.ts'
 import { costReportForScope } from './costReportScope.ts'
 
-// TP-06 regression: a completion is applied only under the scope it started.
-// Org A's delayed response must never land in org B (org changed), and a
-// newer operation in the same org must supersede an older one (epoch bump).
+// A late response from the previous organization must never replace current data.
 test('isCurrentScope accepts the same org and epoch', () => {
   const seen: AsyncScope = { org: 'org-a', epoch: 3 }
   assert.equal(isCurrentScope(seen, { org: 'org-a', epoch: 3 }), true)

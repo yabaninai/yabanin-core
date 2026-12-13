@@ -1,6 +1,6 @@
 apiVersion: 1
 
-# W-FEED: Postgres datasource for the beta dashboard (deploy/grafana/dashboards/beta.json),
+# Postgres datasource for the beta dashboard (deploy/grafana/dashboards/beta.json),
 # which reads the beta_* metrics SQL views (pkg/feedback/views.go) directly.
 #
 # Values below are the compose-stack defaults (deploy/docker-compose.yml);

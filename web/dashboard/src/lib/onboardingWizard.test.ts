@@ -225,8 +225,7 @@ describe('OnboardingPage structure (source-level pins)', () => {
     assert.ok(pageSource.includes('applyToolPolicyPreset'), 'preset apply must reuse api/toolPolicy')
     assert.ok(pageSource.includes('updateOrgResidency'), 'residency apply must reuse api/orgSettings')
     assert.ok(pageSource.includes('upsertPolicyPack'), 'pack apply must reuse api/orgSettings')
-    // pkfix1 follow-up: the wire body must satisfy the strict-decode +
-    // required-config contract ({} alone is a 400 on the fixed handler).
+    // The handler requires a config field and rejects unknown fields.
     assert.ok(
       pageSource.includes("upsertPolicyPack(org, item.id, { pack_id: REGION_PACK_IDS[item.id as 'SG' | 'IN' | 'ID'], config: {} })"),
       'wizard pack apply must send the explicit canonical pack_id and a non-null config document',

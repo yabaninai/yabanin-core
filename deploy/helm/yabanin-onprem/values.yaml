@@ -57,7 +57,7 @@ admin:
     requests: { memory: "128Mi", cpu: "100m" }
     limits:   { memory: "256Mi", cpu: "250m" }
 
-# N11-P02-T03: HA placement knobs (same contract as the cloud chart,
+# HA placement knobs (same contract as the cloud chart,
 # deploy/helm/yabanin/HA-TOPOLOGY.md). ha.enabled=true enforces >=2 replicas
 # for gateway AND admin at render time and adds a HARD topology spread across
 # ha.topology_key — a 1-replica "HA" install is fake HA. Default profile is
@@ -80,7 +80,7 @@ strategy:
     maxUnavailable: 0
     maxSurge: 1
 
-# N11-P02-T03: PDBs for the stateless tiers. maxUnavailable (not minAvailable)
+# PDBs for the stateless tiers. maxUnavailable (not minAvailable)
 # so 1-replica profiles stay drainable — minAvailable: 1 at replicas=1 blocks
 # EVERY voluntary eviction. The bundled postgres/redis StatefulSets
 # deliberately get NO PDB: they are single-replica, non-HA (see
@@ -97,7 +97,7 @@ pdb:
     enabled: true
     maxUnavailable: 1
 
-# N11-P02-T03: values-driven probes (liveness/readiness/startup) for every
+# values-driven probes (liveness/readiness/startup) for every
 # workload, including the bundled data services. startupProbe gates liveness
 # so a slow first migration/cold cache cannot get the pod kill-looped.
 probes:
@@ -171,9 +171,7 @@ probes:
 postgres:
   image: pgvector/pgvector:pg16
   storage: 10Gi
-  # N11-P02-T03: data-tier resources are values-driven (defaults = the
-  # previously hardcoded render) so an air-gap sizing can be tuned without
-  # editing templates.
+  # The on-prem profile can override data-tier resources without patching the chart.
   resources:
     requests: { memory: "256Mi", cpu: "250m" }
     limits:   { memory: "1Gi", cpu: "500m" }
@@ -184,7 +182,7 @@ redis:
     requests: { memory: "64Mi", cpu: "50m" }
     limits:   { memory: "128Mi", cpu: "100m" }
 
-# N11-P02-T03: migration/backup hook jobs get explicit resources and a
+# migration/backup hook jobs get explicit resources and a
 # bounded migration lock wait — see pre-upgrade-hook.yaml / post-*-hook.yaml
 # and HA-TOPOLOGY.md "Migration locking" for what the chart enforces and what
 # stays a documented limitation.

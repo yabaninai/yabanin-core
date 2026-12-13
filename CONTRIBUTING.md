@@ -4,6 +4,12 @@ Pull requests are welcome. Keep changes focused and use conventional commit
 messages such as `fix:`, `feat:`, `docs:`, and `test:`. Write documentation and
 explanatory code comments in English.
 
+Keep comments short and explain constraints that names and tests cannot show.
+For example, document why retries require an idempotency key. Put task IDs,
+review notes and implementation history in commits or pull requests. When
+editing a block, remove redundant narration and preserve API contracts,
+license notices and tool directives.
+
 ## Check your changes
 
 Follow [Development](docs/DEVELOPMENT.md) for prerequisites, source builds,

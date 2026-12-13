@@ -1,28 +1,6 @@
 #!/usr/bin/env bash
-# Regression test for scripts/dr/backup_compose.sh.
-#
-# Defect: the script's `set -euo pipefail` line is rejected by the runtime
-# shell of the compose backup sidecar (busybox ash: "set: Illegal option
-# -o pipefail", abort, exit 2). The nightly 02:00 UTC cron job
-# (`sh /app/backup.sh`, deploy/docker-compose.prod.yml) therefore never
-# produces a backup at all — proven live by deploy/ops-verify-single-host.sh
-# against the pinned postgres:16-alpine image.
-#
-# Fix under test: strict mode WITHOUT the unsupported option — `set -eu` —
-# which busybox ash and dash both honor. The script's only pipeline (the
-# PGPASSWORD extraction, `echo | sed`) cannot fail its echo leg, so dropping
-# pipefail loses no abort coverage.
-#
-# Harness pattern follows deploy/ops-verify-single-host.sh: [ok]/[FAIL]/
-# [skip: reason] lines, skips never counted as success, exit non-zero iff a
-# FAIL exists. pg_dump is injected via PATH (ok/fail modes); the hardcoded
-# /run/secrets/pg_uri read is served by a cat stub so the test runs
-# unprivileged. The pipefail-rejecting shell is PROBED (dash first — it
-# reproduces the pinned sidecar's rejection on this host); a host whose
-# /bin/sh accepts -o pipefail must not be mistaken for the runtime class.
-#
-# Usage: scripts/dr/backup_compose_test.sh
-# Docker-free and hermetic; exit 0 = all cases green.
+# The compose sidecar runs backup.sh with sh, which may reject pipefail.
+# Stub pg_dump and the secret read so the check runs without a database or privileges.
 set -euo pipefail
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/backup_compose.sh"

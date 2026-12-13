@@ -2,7 +2,7 @@ import http from 'k6/http';
 import { check } from 'k6';
 import exec from 'k6/execution';
 
-// N12-P04-T03 — long-response profiles (PRODUCT-CONTRACT §15 line 131; T01
+// long-response profiles (PRODUCT-CONTRACT §15 line 131; T01
 // inventory gap G3): synthetic responses whose body takes the WHOLE window to
 // arrive, against the duration-tunable slowmock upstream.
 //

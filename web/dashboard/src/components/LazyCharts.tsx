@@ -1,12 +1,6 @@
 import React, { lazy, Suspense } from 'react'
 
-// Load the chart library only when a page has data to visualize.
-// The app-level Suspense boundary provides an accessible loading state;
-// the local boundary below additionally reserves each chart's box with a
-// fixed min-height fallback, so a late chunk arrival cannot shift the
-// layout (UI-contract #12: waterfall improvement without CLS). The a11y
-// contract is unchanged — ChartCard still pairs the decorative chart
-// with the toggleable data table (ASTR-10).
+// Reserve chart height while the lazy chunk loads to avoid layout shifts.
 export const ChartFallback = () => (
   <div
     aria-hidden="true"

@@ -1,17 +1,5 @@
-// CV-02 (V-09 requests explorer): pure view model for ONE recorded
-// request's journey — request → routing decision → upstream serving →
-// response outcome. Every fact binds to a stored request_logs column
-// (docs/visualizers/field-matrix.md); absence is modelled explicitly so the
-// page can never render a fabricated intermediate state:
-//   - model_used === '' is the recorded pre-upstream termination (the
-//     budget 429 projection writes exactly that, with a literal duration 0
-//     and no attempt columns) — "blocked", never "served with 0 attempts".
-//   - attempt_count / retry_count / first_token_ms are nullable; null is
-//     "not recorded" (legacy rows). A recorded 0 (e.g. retry_count 0) is a
-//     real value and passes through.
-//   - per-attempt records have no producer yet (field-matrix gap G2) — the
-//     model states summary-counters-only instead of inventing attempts.
-// The model is UI-framework-free so the node harness can test it directly.
+// An empty model_used records a pre-upstream stop. A null counter is unknown, while zero is recorded.
+// The log only stores totals, so it cannot reconstruct individual attempts.
 import type { RequestDetail } from '../api/requests.ts'
 
 // A fact that may or may not exist in the stored row. `presence` drives the

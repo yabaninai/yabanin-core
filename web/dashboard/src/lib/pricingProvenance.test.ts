@@ -38,7 +38,7 @@ test('the collapsed ref never exceeds 7 characters', () => {
   assert.equal(p.ref, '61a73c5')
 })
 
-// CORE-REF-04: the default snapshot cites the yabanin reference catalog.
+// The default snapshot cites the yabanin reference catalog.
 // The parser exposes the structured pieces — catalog version + digest
 // prefix — and keeps ref at the version pin; collapsedProvenanceRef composes
 // the `catalog:<version> digest:<hex-prefix>` node the provenance UI shows.

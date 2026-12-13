@@ -14,15 +14,7 @@ interface SetupRequestEvidenceProps {
   retryCheck: () => void
 }
 
-// CUI-02: the ONE operator action for the setup-request identity -
-// rendered in BOTH the pending steps view and the completed (allSet)
-// view, so a plain reopen of a completed org can still enter or correct
-// the id. The operator pastes the X-Request-ID their client's response
-// carried; the exact org-scoped persisted read validates it; the
-// confirmed id rides the onboarding URL (`request` param) so
-// reload/resume keeps it. Never derived from list position or
-// timestamps. A failed lookup is not a no-match: the unavailable state
-// offers an honest retry through this same control.
+// Pending and completed setup share one request identity control.
 export function SetupRequestEvidence(props: SetupRequestEvidenceProps): ReactNode {
   const { t } = useTranslation()
   return (

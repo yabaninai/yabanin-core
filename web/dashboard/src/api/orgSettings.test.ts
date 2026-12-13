@@ -1,8 +1,3 @@
-// NEXT-18f unit tests for the org budget settings API client: contract shape
-// (URL, method, body, X-Audit-Reason), NULL-vs-0 honesty, and typed error
-// propagation. Runs under `node --test` with a stubbed fetch (same pattern
-// as transport.test.ts).
-
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 

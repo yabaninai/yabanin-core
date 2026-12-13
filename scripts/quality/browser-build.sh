@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
-# browser-build.sh — link a served static build to the current source (NEXT-06).
-#
-# The browser gate must never serve a build it did not verify. This script:
-#   * builds on demand when the build directory is missing, recording a
-#     deterministic source fingerprint next to the build; and
-#   * re-computes that fingerprint from the live source and FAILS (exit 1) when
-#     it differs — i.e. a stale or unverified build is rejected.
-#
-# Presence of a dist/build directory is never trusted on its own: the fingerprint
-# is the only proof that the served assets were produced from the verified source.
-#
-# Usage: scripts/quality/browser-build.sh <dashboard|site>
+# Never serve an existing build whose fingerprint differs from current sources.
 set -euo pipefail
 
 target="${1:?usage: browser-build.sh <dashboard|site|stamp-dashboard|stamp-site>}"

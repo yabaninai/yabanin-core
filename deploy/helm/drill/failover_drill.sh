@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# N11-P02-T04 — multi-node failover drill (HA-TOPOLOGY.md contract, I42/I43/I44).
+# multi-node failover drill (HA-TOPOLOGY.md contract, I42/I43/I44).
 #
 # What it proves, on one docker host, with Patroni (raft DCS) as the reference
 # HA manager:

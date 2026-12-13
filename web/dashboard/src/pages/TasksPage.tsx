@@ -24,20 +24,7 @@ import { formatMoney } from '../i18n/format'
 import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import { useTaskReport } from './hooks/useTaskReport'
 
-// Tasks screen — CTOR cost per task / session / agent.
-//
-// The backend (GET /api/analytics/tasks) already groups request_logs by
-// task_id / session_id / agent_id into cost / counterfactual / savings /
-// cache-hits. This screen renders that report and exports it as CSV — the
-// chargeback-ready artifact for "what did this task/PR cost". The pairing that
-// makes a PR auditable is documented in docs/agent-governance.md: a
-// `Yabanin-Task:` commit trailer (what shipped under the tag) + the `YABANIN_TASK`
-// CI env (what the tag spent).
-//
-// States are derived (empty ≠ not-loaded ≠ stale ≠ error) in the domain
-// hook. Auto-load: the scope commits via the ScopeBar debounce and the
-// window/group selects refetch immediately (no Load button); the read
-// lifecycle itself lives in useScopedQuery.
+// The server groups usage by task, session or agent. Keep the applied time window for drill-downs.
 
 const PAGE_SIZE = 20
 
@@ -170,7 +157,7 @@ export function TasksPage() {
         fields={['org']}
         appliedSummary={appliedSummary || undefined} />
 
-      {/* Window + group selector — a change refetches automatically (UX-03). */}
+      {/* Window and grouping changes trigger a new query. */}
       <div className="card flex flex-wrap gap-4 items-end">
         <div>
           <label className="mb-1 block text-sm font-medium text-[color:var(--astra-ink)]">{t('compare.days')}</label>

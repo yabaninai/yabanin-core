@@ -99,8 +99,7 @@ export function PartialsPanel({
     })
   }
 
-  // AUX-23: a failed refresh keeps the last good data — surface the honest
-  // stale marker instead of pretending nothing happened.
+  // Keep the last good data visible and mark it stale after a failed refresh.
   useEffect(() => {
     if (list.error) setActionError(list.error)
   }, [list.error])

@@ -1,4 +1,4 @@
-// W-FEED: the owner feedback surface (GET /api/feedback + the CSV export,
+// The owner feedback surface (GET /api/feedback + the CSV export,
 // both MustBeRoot). The endpoint lists POST /v1/feedback records
 // (classifier_feedback) with org/rating filters; the export rides the same
 // filters and always returns the full filtered set as RFC 4180 CSV.

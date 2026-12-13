@@ -14,19 +14,7 @@ import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import { useAction } from '../components/astra/ActionDialog'
 import { usePermissions } from '../hooks/usePermissions'
 
-// AUX-16: teams & members console over the EXISTING org-scoped endpoints —
-// members (GET/POST/PUT/DELETE /api/organizations/{id}/members) and developer
-// principals (…/developers; only mounted on portal-enabled deployments, so
-// the section shows an honest error when the routes answer 404). Every route
-// sits under members.manage (RequireOrgPermission): mutating controls are
-// disabled with that hint while the right is unknown/absent (AUX-13) and the
-// server keeps arbitrating.
-//
-// Create flows use small forms (the pattern of Keys/Orgs create); role
-// changes go through a medium ActionDialog (was → becomes) and removals
-// through high dialogs with the typed-entity confirmation (AUX-12). The
-// server rejects self-role changes and above-rank grants for non-root
-// callers — that error surfaces in the dialog, never pre-empted here.
+// The developer routes require the portal. Treat a missing route as an error.
 
 export function MembersPage() {
   const { t } = useTranslation()
@@ -53,7 +41,7 @@ export function MembersPage() {
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState('')
 
-  // W-INV: invite form + the one-time link of the last create/resend (shown
+  // Invite form + the one-time link of the last create/resend (shown
   // once — the raw token is never retrievable again).
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<OrgRole>('reader')
@@ -69,8 +57,7 @@ export function MembersPage() {
   const [addingDev, setAddingDev] = useState(false)
   const [addDevError, setAddDevError] = useState('')
 
-  // U07/TP-06: the fetch epoch discards stale responses after an org switch —
-  // a delayed org-A member list can never render under org B.
+  // Discard delayed responses when the organization changes.
   const epoch = useRef(0)
 
   const load = useCallback(async (org: string) => {

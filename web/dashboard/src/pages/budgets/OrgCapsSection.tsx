@@ -10,20 +10,8 @@ import { MetricStrip } from '../../components/astra/MetricStrip'
 import { StateNotice } from '../../components/astra/StateNotice'
 import { formatMoney, formatNumber } from '../../i18n/format'
 
-// W-CAPS: the org caps section (beta limits: RPM / TPM / hard monthly
-// by the Budgets & alerts screen for callers the server will accept: root
-// or the org's budgets.manage admins.
-//
-// Honesty rules this section lives by:
-//  - null means "beta default" (60 RPM / 200k TPM / $50 month) — never
-//    have no beta default; the aggregate TPM default keeps applying);
-//  - every edit sends the full sextuple so a partial save can never
-//    silently reset another dimension;
-//  - month_spend_cents is server-measured; budget_exceeded is the server's
-//    verdict (the gateway answers 402 budget_exceeded in enforce mode) and
-//    renders as an error notice, never a silent state;
-//  - every mutation is high risk with a MANDATORY reason (the server 400s
-//    an empty one), sent as X-Audit-Reason and in the body.
+// A null limit selects the server default. Send all dimensions together so editing one
+// cannot reset another. The server requires an audit reason and decides whether the cap was exceeded.
 
 function errorOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)

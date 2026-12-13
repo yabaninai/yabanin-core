@@ -3,25 +3,8 @@ import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
 import i18next from 'eslint-plugin-i18next'
 
-// I18N-01: pseudo-localization gate.
-//
-// The ten screens (plus the app shell and shared Astra components) must not
-// hardcode user-visible strings: every literal in these files is a regression
-// the pseudo-locale gate would miss at runtime. `mode: 'all'` makes the rule
-// fail `npm run lint` on any string literal in a gated file — JSX text
-// (<span>Load</span>), JSX attribute values (placeholder=, aria-label=,
-// title=) and plain string literals in the component code (window.confirm,
-// setError, labels in objects). The extraction therefore stays complete as
-// the screens evolve.
-//
-// The plugin's `words.exclude` patterns are the whitelist for non-translatable
-// literals the screens legitimately need (URL params, storage keys, CSS/class
-// names, aria vocabulary, format symbols, icons, short data tokens). The
-// plugin's default patterns already skip empty strings and ALL-CAPS tokens.
-//
-// Negative test: add any new user-facing string literal to a gated file and
-// `npm --prefix web/dashboard run lint` must fail before it is moved to
-// src/i18n/en.json and referenced through t().
+// User-facing copy belongs in the locale catalog. Keep the exceptions below
+// limited to non-display strings so missing translations fail lint.
 
 const GATED_I18N_FILES = [
   'src/App.tsx',
@@ -44,23 +27,18 @@ const GATED_I18N_FILES = [
   'src/pages/ModelAccessPage.tsx',
   'src/pages/MembersPage.tsx',
   'src/pages/AdminUsersPage.tsx',
-  // IMP-53: the remaining screens and the W3 page modules join the gate —
-  // every page must keep its copy in src/i18n/en.json as the screens evolve.
   'src/pages/TasksPage.tsx',
   'src/pages/ToolCallsPage.tsx',
   'src/pages/ToolPolicyPage.tsx',
   'src/pages/LabelPolicyPage.tsx',
   'src/pages/AuditLogPage.tsx',
   'src/pages/PolicyDecisionsPage.tsx',
-  // R101-02: the guardrails summary screen (its copy lives in en.json too).
   'src/pages/GuardrailsPage.tsx',
-  // OP-12: the prompt studio screens.
   'src/pages/prompts/PromptsPage.tsx',
   'src/pages/prompts/PromptDetail.tsx',
   'src/pages/prompts/PartialsPanel.tsx',
   'src/pages/prompts/PlaygroundPanel.tsx',
   'src/pages/prompts/LabelChips.tsx',
-  // MC-4: the MCP credentials screen (its copy lives in src/i18n/en.json too).
   'src/pages/McpCredentialsPage.tsx',
   'src/pages/keys/AgentKeysPanel.tsx',
   'src/pages/keys/ApiKeysPanel.tsx',
@@ -108,8 +86,6 @@ const GATED_I18N_FILES = [
   'src/components/astra/ProvenanceNote.tsx',
   'src/components/astra/SessionGate.tsx',
   'src/components/astra/VersionBanner.tsx',
-  // UI-DEV (2026-11-02): the routing map screen and its route-map graph join
-  // the gate — the graph's copy stays in src/i18n/en.json like every screen.
   'src/components/astra/RoutingGraph.tsx',
   'src/pages/RoutingMapPage.tsx',
   'src/components/shell/Breadcrumbs.tsx',
@@ -168,9 +144,7 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      // The codebase predates the linter; these are enabled so NEW code is
-      // held to the standard while the legacy patterns are tracked, not
-      // blindly restyled in this change.
+      // Keep legacy warnings visible while enforcing the stricter rules below.
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
     },

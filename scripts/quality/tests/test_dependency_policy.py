@@ -454,10 +454,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                 self.assertNotEqual(details.strip(), "")
 
     def test_dashboard_exception_rejects_underreported_physical_coverage(self):
-        # LOCATION-COVERAGE-01: the lockfile, not the report, defines the
-        # physical instances. A scan reporting only one of the two real v4
-        # instances is an error even while both registry entries exist —
-        # it must never narrow the exception to the reported instance.
+        # The lockfile defines which physical instances must be covered.
         self.findings = [{"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                           "InstalledVersion": "4.0.5", "Severity": "HIGH", "FixedVersion": "",
                           "_paths": ["node_modules/tinyglobby/node_modules/picomatch"]}]
@@ -469,12 +466,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
         self.assertIn("physical instances", details)
 
     def test_dashboard_location_wrong_version_identity_rejected(self):
-        # LOCATION-COVERAGE-01: a reported location that resolves to a real
-        # lock entry of the same package but a different version is an
-        # identity mismatch, not coverage, even though the Trivy package
-        # record itself carries the expected name and version. The lock
-        # fixture is explicit and unique: the hoisted entry is actually
-        # 2.3.2 and the two distinct nested entries are actually 4.0.5.
+        # A location that resolves to the right name but the wrong version cannot establish coverage.
         self.findings = [{"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                           "InstalledVersion": "4.0.5", "Severity": "HIGH", "FixedVersion": "",
                           "_paths": ["node_modules/picomatch"]}]
@@ -505,7 +497,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                 self.assertEqual(status, "error", details)
                 self.assertIn("has no usable version", details)
     def test_alias_lock_entries_count_in_physical_coverage(self):
-        # PHYSICAL-ALIAS-01 / BLANK-VERSION-01: an npm alias lock entry
+        # An npm alias lock entry
         # names its real package explicitly, so it is a physical instance
         # that complete coverage must count, and a relevant entry with a
         # blank version is ambiguous metadata, never silently skipped. The
@@ -567,7 +559,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_mixed_version_same_line_location_is_ambiguous(self):
-        # LOCATION-AMBIGUITY-01: two lockfile entries of different
+        # Two lockfile entries of different
         # versions starting on one line make any reported location on that
         # line ambiguous in the full packages map. Resolving against the
         # version-filtered view alone accepted exactly this shape.
@@ -582,7 +574,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
         self.assertEqual(status, "error", details)
         self.assertIn("does not resolve to exactly one matching lockfile entry", details)
     def test_reverse_alias_path_does_not_inherit_exception(self):
-        # EXPLICIT-NAME-PRECEDENCE-01: an explicit `name` naming a
+        # An explicit `name` naming a
         # different package outranks the install path, so that entry is
         # not a picomatch instance and a picomatch finding pointing at it
         # must fail closed instead of inheriting the path exception.
@@ -612,7 +604,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
         self.assertIn("has no lockfile entries for sdks/node/package-lock.json", details)
 
     def test_mixed_spacing_same_line_locations_are_ambiguous(self):
-        # PARSER-LOCATION-01: two entries of different versions starting
+        # Two entries of different versions starting
         # on one line stay ambiguous whatever the legal JSON spacing,
         # because uniqueness comes from parsed packages-member start
         # lines. The substring resolver accepted exactly this shape when
@@ -640,7 +632,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_malformed_trivy_locations_fail_closed(self):
-        # LOCATION-TYPES-01: Locations must be a list of objects whose
+        # Locations must be a list of objects whose
         # StartLine is a positive, non-boolean integer. Malformed
         # metadata returns the scanner error status, never an uncaught
         # exception or an accidental clean pass; a valid positive line
@@ -666,10 +658,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertEqual(status, "ok", details)
             self.assertIn("exact_exceptions_applied=1", details)
     def test_duplicate_lockfile_members_fail_closed(self):
-        # PARSER-LOCATION-01 duplicates: a second `packages` block or two
-        # members sharing one key leave the member-to-line mapping
-        # ambiguous — including which duplicate the json view kept — so
-        # binding fails closed instead of collapsing to one winner.
+        # Duplicate keys make the mapping from package to line ambiguous.
         finding = {"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                    "InstalledVersion": "4.0.5", "Severity": "HIGH", "FixedVersion": "",
                    "_paths": ["node_modules/picomatch"]}
@@ -695,12 +684,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
 
 
     def test_repeated_merge_keys_fail_closed(self):
-        # REPEATED-MERGE-KEYS-01: base flatten_mapping removes repeated
-        # `<<` keys before duplicate checking, silently combining two
-        # merges with disjoint fields. Two merge keys in one mapping are
-        # a policy error wherever they appear, including inside a nested
-        # merge source; a single `<<` over a sequence of the same
-        # disjoint mappings stays valid.
+        # Reject repeated merge keys before flattening can erase them, even when their fields are disjoint.
         head = ('schema: 1\n'
                 'exceptions:\n'
                 '  - id: repeated-merge\n'
@@ -747,7 +731,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_invalid_registry_expiry_fail_closed(self):
-        # YAML-CONSTRUCTION-ERROR-01: an unquoted invalid expiry parses as
+        # An unquoted invalid expiry parses as
         # a timestamp and raises ValueError while constructing registry
         # objects, before exception validation; the audit must return a
         # policy error, not escape. Quoted-string expiry keeps working.
@@ -784,7 +768,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
 
 
     def test_malformed_yaml_bool_fail_closed(self):
-        # YAML-BOOL-CONSTRUCTOR-01: an explicit !!bool tag with an
+        # An explicit !!bool tag with an
         # unrecognized scalar raises KeyError while constructing registry
         # objects; the audit must return a policy error, not a traceback.
         head = ('schema: 1\n'
@@ -818,7 +802,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_exception_id_type_fail_closed(self):
-        # EXCEPTION-ID-TYPE-01: a numeric or missing id must fail as a
+        # A numeric or missing id must fail as a
         # policy error during exact-scope validation, before expiry
         # collection, instead of crashing the gate's expired-ID join.
         # An expired entry with a valid string id keeps its named fail
@@ -869,11 +853,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
 
 
     def test_constructor_attribute_index_fail_closed(self):
-        # YAML-CONSTRUCTOR-ATTRIBUTE/INDEX-01: explicit !!timestamp on an
-        # unmatchable scalar raises AttributeError and !!int on an empty
-        # scalar raises IndexError while constructing registry objects;
-        # both must surface as policy errors at the loading boundary,
-        # not tracebacks, while a valid registry keeps applying.
+        # Malformed explicit YAML tags can raise AttributeError or IndexError during construction.
         fields = ('    path: node_modules/picomatch\n'
                   '    vulnerability_id: CVE-2026-112366\n'
                   '    package: picomatch\n'
@@ -910,7 +890,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
 
 
     def test_tagged_node_kind_fail_closed(self):
-        # YAML-NODE-KIND-01: an empty sequence explicitly tagged !!map
+        # An empty sequence explicitly tagged !!map
         # constructs as an empty mapping and its entry is then skipped,
         # yielding a clean audit for malformed registry content. Any
         # node-kind mismatch must fail closed at the loading boundary.
@@ -947,7 +927,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
 
 
     def test_merge_operand_kind_fail_closed(self):
-        # YAML-MERGE-OPERAND-KIND-01: base flatten_mapping consumes an
+        # Base flatten_mapping consumes an
         # empty sequence tagged !!map as a no-op merge operand before
         # _unique_mapping can reject its tag, keeping a malformed
         # registry active. Each operand's tag must match its node kind
@@ -1004,7 +984,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
 
 
     def test_merge_source_tag_fail_closed(self):
-        # YAML-MERGE-SOURCE-TAG-01: base flatten_mapping consumes a
+        # Base flatten_mapping consumes a
         # mistagged mapping and applies its fields, both directly and
         # as a sequence member. Each merge source must be a MappingNode
         # with the YAML map tag before expansion; valid merges keep
@@ -1056,7 +1036,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_lookalike_lockfile_basename_fail_closed(self):
-        # NPM-BASENAME-01: only a final path component of exactly
+        # Only a final path component of exactly
         # package-lock.json identifies an npm lockfile result. A lookalike
         # suffix such as backup-package-lock.json must never be opened and
         # its HIGH finding stays unexcepted; the read boundary is asserted
@@ -1096,7 +1076,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                 "ordinary lockfile was not read: %s" % reads)
 
     def test_registry_merge_keys_fail_closed(self):
-        # YAML-MERGE-01: SafeLoader merge keys (`<<`) are valid registry
+        # SafeLoader merge keys (`<<`) are valid registry
         # YAML. Inherited fields work when they do not collide; an
         # inherited field colliding with a direct one is a duplicate-key
         # policy error, not a last-wins merge or a rejected merge.
@@ -1135,12 +1115,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertNotIn("merge", details)
 
     def test_raw_report_duplicate_keys_fail_closed(self):
-        # RAW-REPORT-DUPLICATES-01: json decoding keeps the last value of
-        # a repeated key, so a finding repeating Severity HIGH then MEDIUM
-        # reached validation as MEDIUM while a separate excepted HIGH
-        # finding satisfied the exit-code check. Raw scanner stdout with
-        # any duplicated key is invalid scanner JSON; valid raw JSON is
-        # served through unchanged.
+        # JSON decoders normally keep the last duplicate key, which can conceal a finding.
         finding = {"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                    "InstalledVersion": "2.3.2", "Severity": "HIGH", "FixedVersion": "",
                    "_paths": ["node_modules/picomatch"]}
@@ -1172,7 +1147,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=2", details)
 
     def test_registry_duplicate_keys_fail_closed(self):
-        # REGISTRY-DUPLICATES-01: yaml resolves repeated keys last-wins,
+        # Yaml resolves repeated keys last-wins,
         # so a literal duplicate development field could turn a
         # development-only waiver into one matching runtime entries (or
         # the reverse). Both orders are policy errors; a single
@@ -1212,7 +1187,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_target_confinement_fail_closed(self):
-        # TARGET-CONFINEMENT-01: a scanner-reported Target is untrusted
+        # A scanner-reported Target is untrusted
         # input. Absolute, parent-traversing and symlink-escaping targets
         # are refused before any file is read; the ordinary
         # repository-relative SDK lockfile keeps binding normally.
@@ -1249,12 +1224,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_duplicate_binding_fields_fail_closed(self):
-        # DUPLICATE-BINDING-FIELDS-01: JSON collapses duplicate
-        # name/version/dev fields inside one entry to its last winner, so
-        # the composed nodes must reject them before the json view chooses.
-        # A conflicting dev must fail closed in either order; duplicates
-        # are rejected even when the values coincide, while a single
-        # dev:true entry keeps its development-only exception.
+        # Repeated identity fields can silently change the package or its development-only status.
         finding = {"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                    "InstalledVersion": "4.0.7", "Severity": "HIGH", "FixedVersion": "",
                    "_paths": ["node_modules/picomatch"]}
@@ -1289,7 +1259,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_severity_enum_fail_closed(self):
-        # SEVERITY-ENUM-01: a padded or unrecognized Severity is a scanner
+        # A padded or unrecognized Severity is a scanner
         # error even beside a recognized excepted finding and scanner
         # exit 1; a valid MEDIUM stays ignored by the HIGH/CRITICAL gate.
         finding = {"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
@@ -1315,7 +1285,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_scalar_vulnerabilities_field_fail_closed(self):
-        # TEST-DOUBLE-SCALAR-01: a truthy scalar Vulnerabilities payload
+        # A truthy scalar Vulnerabilities payload
         # must reach production validation and fail closed, not raise a
         # harness TypeError before trivy_audit() runs.
         finding = {"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
@@ -1331,7 +1301,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                 self.assertIn("invalid Vulnerabilities field", details)
 
     def test_u2028_same_physical_line_is_ambiguous(self):
-        # PHYSICAL-LINE-01: a literal U+2028 inside a JSON string is a
+        # A literal U+2028 inside a JSON string is a
         # line break to the YAML parser but not to the physical LF
         # framing Trivy's StartLine counts. Two package keys sharing one
         # physical line must therefore stay ambiguous, and non-ASCII
@@ -1372,7 +1342,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_bare_cr_same_physical_line_is_ambiguous(self):
-        # BARE-CR-PHYSICAL-LINE-01: a bare CR is JSON whitespace between
+        # A bare CR is JSON whitespace between
         # members, but universal-newline translation would fold it to LF,
         # splitting one physical line in two and handing the first key a
         # unique location. Physical lines stay LF-delimited; CRLF locks
@@ -1407,7 +1377,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
             self.assertIn("exact_exceptions_applied=1", details)
 
     def test_empty_findings_supplied_metadata_fail_closed(self):
-        # EMPTY-FINDINGS-METADATA-01: an npm result with no HIGH/CRITICAL
+        # An npm result with no HIGH/CRITICAL
         # findings still validates the Packages metadata it supplies.
         # The pinned scanner's clean empty shapes — Packages omitted or
         # an empty list — and well-formed supplied records stay ok.
@@ -1528,7 +1498,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
         self.assertEqual(status, "ok", details)
 
     def test_non_npm_result_type_does_not_inherit_exceptions(self):
-        # NPM-IDENTITY-01: exception binding needs a positive npm result
+        # Exception binding needs a positive npm result
         # identity (Type == "npm"), not just a package-lock.json target.
         self.findings = [{"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                           "InstalledVersion": "4.0.7", "Severity": "HIGH", "FixedVersion": ""}]
@@ -1540,7 +1510,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
         self.assertIn("no physical lockfile binding", details)
 
     def test_malformed_vulnerabilities_field_fails_closed(self):
-        # MALFORMED-VULNERABILITIES-01: missing or explicit null is the
+        # Missing or explicit null is the
         # clean-scanner shape; any other present non-list value (including
         # a false-y object) is a scanner error, never a clean result.
         for label, kwargs in (
@@ -1560,13 +1530,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                     self.assertIn("exact_exceptions_applied=0", details)
 
     def test_malformed_vulnerability_entries_fail_closed(self):
-        # MALFORMED-VULNERABILITIES-02: a present Vulnerabilities list must
-        # contain object findings whose Severity is one of the pinned
-        # scanner's recognized values (CRITICAL, HIGH, MEDIUM, LOW,
-        # UNKNOWN); malformed or unrecognized values error. Missing or
-        # null stays a clean result, valid non-HIGH/CRITICAL entries stay
-        # ignored by the HIGH/CRITICAL gate, and one valid HIGH entry
-        # still reaches the existing physical binding behavior.
+        # Each list element must be a finding with a recognized severity.
         finding = {"VulnerabilityID": "CVE-2026-112366", "PkgName": "picomatch",
                    "InstalledVersion": "2.3.2", "Severity": "HIGH", "FixedVersion": ""}
         for defect, vulns in (
@@ -1674,7 +1638,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                 self.assertIn("not exact-scoped", details)
                 self.assertIn(f"dependency exception {expected_id}", details)
     def test_malformed_expiry_strings_are_policy_errors(self):
-        # EXPIRY-CANONICAL-01: expires must be a calendar-valid canonical
+        # Expires must be a calendar-valid canonical
         # YYYY-MM-DD string; basic digit runs, impossible dates and free
         # text are policy errors. Expiry and coverage compare parsed
         # dates; the owner-approved 2026-11-30 registry values stay
@@ -1742,7 +1706,7 @@ def _uncovered_lock_keys(finding, instances, dependency_exceptions, today):
                 self.assertIn("exact_exceptions_applied=0", details)
 
     def test_sdk_exception_requires_matching_dev_classification(self):
-        # LOCK-DEV-01: the build/test-only SDK exception inherits only to
+        # The build/test-only SDK exception inherits only to
         # instances the lockfile classifies as dev. A runtime (dev false),
         # unknown (missing) or wrongly-typed classification at the same
         # path/version/scope stays uncovered.

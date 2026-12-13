@@ -11,7 +11,7 @@ import { StateNotice } from '../components/astra/StateNotice'
 import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import { useAction, auditReasonOpts } from '../components/astra/ActionDialog'
 
-// TOOL-01/04: the per-org tool-call policy registry. Policies gate MCP/A2A
+// The per-org tool-call policy registry. Policies gate MCP/A2A
 // invokes, the built-in server-side executors (yabanin:*) and the tool_calls
 // the model declares in its response — an org with no rows allows all (the
 // documented default). Presets apply starter policy sets the admin then

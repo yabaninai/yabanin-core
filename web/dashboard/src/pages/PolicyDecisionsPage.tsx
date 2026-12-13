@@ -16,18 +16,7 @@ import { Pagination } from '../components/Pagination'
 import { DEFAULT_PAGE_SIZE } from '../api/http.ts'
 import { currentHashQuery, relatedListHref } from '../lib/inspectUrl'
 
-// OP-9: the policy decision log — read-only view of what the org's policy
-// pipeline did (shadow vs enforce), one row per evaluation the gateway
-// attached to a request event. Findings show detector categories only (the
-// log is content-free by contract); retention is 90 days.
-//
-// CORE-TRACE-03: the log has two views over the same frozen API. `decisions`
-// keeps the per-evaluation rows (now with the request id and a reverse link
-// into the request explorer); `requests` shows the per-request roll-up the
-// policy editor's affected-requests link lands on. `view`, `verdict`, `mode`
-// and `request` all ride the hash query, so org switches, deep links and
-// reloads preserve the full scope. A shadow evaluation never renders as an
-// applied verdict: the cell says explicitly what WOULD have happened.
+// Both views derive from recorded evaluations. Only detector categories may appear in findings.
 type DecisionRow = PolicyDecision | PolicyDecisionRequestSummary
 
 export function PolicyDecisionsPage() {

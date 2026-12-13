@@ -4,7 +4,6 @@ import { fetchJSON, postJSON, type Paginated, type RequestOptions } from './http
 import { readJSON } from './transport.ts'
 import { parseDetailJSON } from './requestDetailJSON.ts'
 
-// ===== Unified request list (ASTR-09 debt fix) =====
 
 export interface RequestRow {
   request_id: string
@@ -118,7 +117,7 @@ export async function getToolCallsReport(orgId: string, days = 30, opts?: Reques
     `/organizations/${encodeURIComponent(orgId)}/tool-calls?days=${encodeURIComponent(days)}`, opts)
 }
 
-// PO-04: full request detail — the stored (redacted/truncated) response
+// Full request detail — the stored (redacted/truncated) response
 // snapshot as raw JSON plus prompt_hash and the classifier/cache/routing
 // columns. The request body is not stored (PH.1) and is absent by design.
 export interface RequestDetail {

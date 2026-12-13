@@ -5,20 +5,6 @@ import {
   guardPackErrorView, packRows, parseIdentityPart, simulateRequestBody, statusView,
 } from './guardPacksModel.ts'
 
-// N02-P08 (T02/T06): the executable half of the GuardPacksPage decisions.
-// The .tsx cannot render under the node strip-types harness, so the model
-// owns every decision the page makes — this file pins them:
-//
-//   1. the exact wire payloads (the browser spec asserts these on the network);
-//   2. identity parsing mirrors the gateway's strings.Cut semantics (FIRST
-//      '@'), so the "Active" row mark can never disagree with what the
-//      runtime actually loads;
-//   3. error mapping is fail-closed: a 409 carries the server's LIVE durable
-//      state, a store failure is never rendered as "nothing happened";
-//   4. the journal filter is client-side by documented necessity (the audit
-//      endpoint has no resource filter) and labeled first-page upstream;
-//   5. status normalization renders unknown as unknown — never a zero date,
-//      never a fabricated loadable=true.
 
 describe('guard packs wire payloads', () => {
   it('simulate body carries pack_id/version/sample verbatim', () => {

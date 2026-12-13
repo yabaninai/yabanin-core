@@ -1,5 +1,5 @@
 #!/bin/sh
-# TP-12: classify a finished govulncheck run by its documented exit-code
+# Classify a finished govulncheck run by its documented exit-code
 # contract instead of grepping the text for the word "vulnerability":
 #
 #   0  -> clean (no findings)

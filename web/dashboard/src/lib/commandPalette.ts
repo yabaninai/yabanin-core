@@ -1,4 +1,4 @@
-// AUX-21 (command palette): pure helpers — matching and grouping of the
+// Pure helpers — matching and grouping of the
 // palette commands, plus the hash builders for its navigation actions. Kept
 // out of the component so node:test can cover them without a DOM, mirroring
 // lib/inspectUrl.ts. The palette is navigation-only on purpose: it never

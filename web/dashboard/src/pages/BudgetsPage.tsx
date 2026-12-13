@@ -958,14 +958,14 @@ export function BudgetsPage() {
       )}
 
       {/* ===== Org budget settings: grace floor / reservations mode / output
-              cap (NEXT-18f). Root sees everything; a budgets.manage admin
+              cap. Root sees everything; a budgets.manage admin
               manages their own org's floor and cap. The reservations-mode
               switch is root-only and stays hidden for org admins. ===== */}
       {org && !perms.loading && (isRoot || canBudgets) && (
         <BudgetSettingsSection org={org} isRoot={isRoot} canBudgets={canBudgets} currency={currency} />
       )}
 
-      {/* ===== Org caps: beta rate limits + hard monthly budget (W-CAPS).
+      {/* ===== Org caps: beta rate limits + hard monthly budget.
               Root sees everything; a budgets.manage admin manages their own
               org's caps. The gateway enforces them (YABANIN_ORG_CAPS). ===== */}
       {org && !perms.loading && (isRoot || canBudgets) && (

@@ -28,7 +28,7 @@ test('parse: valid payload normalizes; garbage degrades to "not measured"', () =
     }),
     { status: 'partial', share: 0.4, models: ['m1', 'm2'] },
   )
-  // The AF-07 wire shape: explicit null share (measurement failed).
+  // Explicit null share (measurement failed).
   assert.deepEqual(
     parsePricingMetadata({ coverage_status: 'unknown', unpriced_share: null, coverage_error: 'coverage query failed' }),
     { status: 'unknown', share: null, models: [] },
@@ -61,7 +61,7 @@ test('resolve: unknown cost — all-unpriced vs unmeasured', () => {
     resolvePricingCoverage({ coverage_status: 'unknown', unpriced_share: 1, unpriced_models: ['m1'] }),
     { state: 'unknown', reason: 'all-unpriced' },
   )
-  // The AF-07 wire fixture: failed coverage query — explicit null share.
+  // Failed coverage query — explicit null share.
   assert.deepEqual(
     resolvePricingCoverage({ coverage_status: 'unknown', unpriced_share: null, coverage_error: 'coverage query failed' }),
     { state: 'unknown', reason: 'unmeasured' },
@@ -76,7 +76,7 @@ test('resolve: null/undefined ≠ 0 — legacy and malformed payloads never pass
   // Measured 0 WITHOUT a coverage_status: absence of evidence is not proven
   // full coverage (savings.go: an absent status must not be read as such).
   assert.deepEqual(resolvePricingCoverage({ unpriced_share: 0 }), { state: 'unknown', reason: 'unmeasured' })
-  // No pricing metadata at all (pre-AF-07 backend).
+  // Older responses can omit pricing metadata entirely.
   assert.deepEqual(resolvePricingCoverage(undefined), { state: 'unknown', reason: 'unmeasured' })
   assert.deepEqual(resolvePricingCoverage(null), { state: 'unknown', reason: 'unmeasured' })
   // Legacy numeric share keeps its measured meaning when it is informative.

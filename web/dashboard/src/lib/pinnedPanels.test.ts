@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { listPinnedPanels, parsePinnedPanels, pinPanel, unpinPanel, validPanelIds } from './pinnedPanels.ts'
 
-// AUX-07: the pin registry is user-editable JSON — parsing must validate
+// The pin registry is user-editable JSON — parsing must validate
 // against the real board registry, degrade silently, and cap the list.
 
 test('validPanelIds lists every board panel as board/panel', () => {

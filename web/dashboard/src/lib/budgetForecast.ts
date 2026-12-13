@@ -1,16 +1,4 @@
-// AUX-15: pace-based budget forecasts over data that already exists.
-//
-// Every forecast is an honest estimate or "unknown" — a missing series is
-// never invented into a date. The result is one of:
-//   exceeded   — the limit is already spent (the bar carries the color);
-//   date       — the projected moment the limit is reached at the observed pace;
-//   period_ok  — at the observed pace the limit is not reached within the
-//                budget period (month for teams, UTC day for agents/alerts);
-//   unknown    — not enough data to say anything (rendered as "—").
-//
-// Pace is linear over the most recent observations (see each function).
-// All day boundaries are UTC: team budget periods ("YYYY-MM") and agent
-// daily budgets (reset at UTC midnight) are defined in UTC server-side.
+// A missing spend series cannot support an exhaustion date. Keep it distinct from zero spend.
 
 export type BudgetForecast =
   | { kind: 'exceeded' }

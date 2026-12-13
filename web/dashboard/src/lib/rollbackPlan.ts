@@ -1,4 +1,4 @@
-// AF-09: rollback planning for the audit journal (moved out of the page so
+// Rollback planning for the audit journal (moved out of the page so
 // the snapshot→plan validation is node-testable).
 //
 // The rollback is NOT a dedicated endpoint: for the four safe families

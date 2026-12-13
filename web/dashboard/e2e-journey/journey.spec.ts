@@ -1,33 +1,5 @@
-// CV-02 request-journey browser acceptance — REAL end-to-end suite.
-//
-// Drives the REAL dashboard artifact (web/dashboard/dist, served by the Go
-// stand at the same origin as the REAL admin API) over a REAL, fully
-// migrated disposable Postgres seeded by the stand with two tenants and
-// five request rows. Expectations come from the FIXTURE written by the Go
-// stand — the raw request_logs column values read back by direct SQL
-// (independent store oracle) — plus the documented rendering contract
-// restated below in local formatters. Nothing imports the product's own
-// view model to compute its own expected answer.
-//
-// Coverage (each scenario is a named acceptance contract, enforced by the
-// Go stand's FROZEN case registry — every case must run and pass):
-//   AC-RT              stored facts round-trip: DB oracle == API payload == page
-//   AC-BLK             pre-upstream termination renders NO attempt facts (≠ zero)
-//   AC-UNK             unknown counters render "not recorded" (≠ 0/1)
-//   AC-ZERO            recorded zeros render as real zeros (≠ "not recorded")
-//   AC-STALE           tenant switch clears the previous tenant's facts
-//   AC-RACE            a delayed old-tenant response arriving AFTER the org
-//                      switch produces zero protected effects (stand barrier)
-//   AC-IDOR            unauthorized deep link to another tenant is refused, no leak
-//   AC-KB              keyboard-only navigation reaches the journey view
-//   AC-PERF            deep-link and row-click render timings (documented method)
-//
-// Archived mobile fixtures (390px) — retained archived cases, NOT collected
-// by the registered desktop config (Preview 2 acceptance is desktop-only):
-//   AC-NARROW-SERVED   390px: journey stages stay visible on a served row
-//   AC-NARROW-BLOCKED  390px: blocked row states its termination
-//
-// Run through the Go stand (see playwright.journey.config.ts header).
+// The Go stand serves the built dashboard over the seeded admin API.
+// Only desktop cases run in this suite. The archived narrow layouts are excluded.
 import { expect, test, type Page } from '@playwright/test'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -163,7 +135,7 @@ function decisionText(raw: string): string {
   return parts.join(' ')
 }
 
-/** Contract: "rule <first 8 chars> · v<version>" chip (CORE-TRACE-04). */
+/** Show the first eight characters of the rule ID and its recorded version. */
 function ruleChipText(raw: string): string {
   const d = JSON.parse(raw) as DecisionDoc
   if (!d.rule?.id) return ''
@@ -323,8 +295,7 @@ test('AC-RT stored journey facts round-trip: DB oracle == API payload == rendere
   expect(body.classifier_class).toBe(o.classifier_class)
   expect(body.classifier_confidence).toBe(o.classifier_confidence)
   expect(body.classifier_source).toBe(o.classifier_source)
-  // FIX-20 envelope exposure: the org-admin payload grant carries the parsed
-  // model_response view — status and the exact client-facing content.
+  // Only the org-admin payload grant exposes the parsed response envelope.
   expect(body.response_view?.status).toBe('complete')
   expect(body.response_view?.model).toBe(o.model_used)
   if (o.answer_content) expect(body.response_view?.content).toBe(o.answer_content)

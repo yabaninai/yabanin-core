@@ -1,5 +1,5 @@
 #!/bin/sh
-# TP-12: run a command, keep its full report, print a display-filtered view,
+# Run a command, keep its full report, print a display-filtered view,
 # and exit with the PRODUCER's exit code.
 #
 # This replaces the old `cmd 2>&1 | grep -E '...' || true` CI pattern where a

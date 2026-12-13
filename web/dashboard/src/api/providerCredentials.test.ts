@@ -1,9 +1,3 @@
-// W-BYOK (card W-BYOK-UI) unit tests for the provider-credentials client:
-// frozen-contract shape (URL, method, body), secret hygiene (the key rides
-// the body only — never a URL, never kept by the module) and the test
-// endpoint result. Runs under `node --test` with a stubbed fetch (same
-// pattern as orgSettings.test.ts / transport.test.ts).
-
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 

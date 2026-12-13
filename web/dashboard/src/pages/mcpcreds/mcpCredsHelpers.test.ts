@@ -1,8 +1,3 @@
-// MC-4 unit tests for the MCP credentials page helpers: the mask contract,
-// the status→tone/label maps, the secret payload builders (store-parity
-// validation, one-shot serialization) and the row assembly. Pure node --test,
-// no DOM — the same pattern as providerKeysHelpers.test.ts.
-
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

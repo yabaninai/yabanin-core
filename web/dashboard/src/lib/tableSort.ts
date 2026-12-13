@@ -1,4 +1,4 @@
-// AUX-01 (DataTable v2): typed sort comparator and the sort-cycle state
+// Typed sort comparator and the sort-cycle state
 // machine, pure and dependency-free so node:test can cover them without a
 // DOM. The React side (DataTable.tsx) delegates all ordering decisions here.
 
@@ -21,7 +21,7 @@ export type ColumnSortType = 'text' | 'number' | 'money' | 'date'
 
 export type SortValue = string | number | null | undefined
 
-// nextSortState implements the AUX-01 header-click cycle for one column:
+// nextSortState implements the header-click cycle for one column:
 // unsorted → asc → desc → default. A different column always starts at asc.
 // The default is `defaultSort` (null when the table has none — i.e. the rows
 // as fetched).

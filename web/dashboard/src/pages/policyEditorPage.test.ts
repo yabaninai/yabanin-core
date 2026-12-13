@@ -1,25 +1,4 @@
-// node strip-types harness — the GuardrailsPage.test.ts way). What must
-// stay pinned:
-//
-//   1. YAML editing happens through a textarea whose validation is
-//      SERVER-SIDE: the page surfaces the 400 body verbatim (role=alert)
-//      and adds no local YAML opinion;
-//   2. every mutation rides the single PUT verb through api/policyPipelines
-//      — activate/rollback send { active_version } (the only "version
-//      field" the API has), draft saves send { yaml };
-//   3. the stale-edit guard runs before the PUTs (baseline re-read +
-//      field-scoped compare) and blocks with an explicit refresh action;
-//   4. the confirm dialog names the target version (was → becomes);
-//   5. the preview points at the decisions log filtered by this policy
-//      (deep link carries org + policy params);
-//   6. every policyEditor.* copy key exists in all eight locales;
-//   7. STRICT VALIDATE BEFORE SAVE (owner decision 2026-11-04 (a)): both
-//      mutation paths (draft save, create) call the validate endpoint
-//      FIRST and skip the mutation on any validation failure — an
-//      unparseable document never reaches the store, fail-closed;
-//   8. the org drift report is SHOWN (owner decision 2026-11-04 (b)):
-//      a drift panel with per-policy status and a refresh, refreshed after
-//      mutations so a UI edit past git flips its row immediately.
+// The Node harness cannot render JSX. These checks cover the editor's server validation wiring.
 
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

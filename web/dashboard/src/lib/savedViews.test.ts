@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseSavedViews, parseViewQuery, savedViewsKey } from './savedViews.ts'
 
-// AUX-22: saved views are an untrusted localStorage registry — validation
+// Saved views are an untrusted localStorage registry — validation
 // must drop broken entries without losing the healthy ones, and a snapshot
 // must round-trip through URLSearchParams (it is applied by writing it back
 // into the hash query).

@@ -2,7 +2,7 @@ import http from 'k6/http';
 import { check } from 'k6';
 import exec from 'k6/execution';
 
-// N12-P04-T03 — burst profile: THREE peaks of 100 new req/s × 60 s, separated
+// Burst profile: THREE peaks of 100 new req/s × 60 s, separated
 // by 5-minute idle intervals (PRODUCT-CONTRACT §15 line 129; owner decisions
 // I46/I47: 100 RPS is a provisional PEAK target, not a sustained rate), each
 // carrying 30 s synthetic responses (line 131 peak arithmetic: 100 RPS × 30 s

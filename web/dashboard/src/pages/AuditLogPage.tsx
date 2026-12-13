@@ -15,7 +15,7 @@ import type { SortState } from '../lib/tableSort'
 // makes that explicit). Until then the constant mirrors the server default.
 const PAGE_SIZE = 50
 
-// AUX-14a: the audit resource string maps to an existing list page when one
+// The audit resource string maps to an existing list page when one
 // exists — a simple cross-link (the per-entity drawer is AUX-17, a parallel
 // models_pricing never links as a model. Unmapped resources stay plain text:
 // never a link to a page that cannot show the entity.
@@ -59,7 +59,7 @@ export function AuditLogPage() {
   const [totalPages, setTotalPages] = useState(1)
   // served (echoed in the response), not a local constant.
   const [pageSize, setPageSize] = useState(PAGE_SIZE)
-  // AUX-14a: page + sort live in the URL; the server owns the row order
+  // Page + sort live in the URL; the server owns the row order
   // (AUX-02 allowlist) and 400 invalid_sort surfaces as an error. The journal
   // defaults to newest first (server insertion order is chronological asc).
   const { page, setPage, sort, setSort } = useTableUrlState('audit', {
@@ -117,10 +117,10 @@ export function AuditLogPage() {
     window.location.hash = target + (prevQuery ? `?${prevQuery}` : '')
   }
 
-  // AUX-14b: the rollback dialog (medium risk, reason required). The reverse
+  // The rollback dialog (medium risk, reason required). The reverse
   // call goes to the existing mutation route — no rollback endpoint exists —
   // and lands in the journal as its own entry, which the refetch shows.
-  // AF-09: the plan carries the recorded after state as a precondition; the
+  // The plan carries the recorded after state as a precondition; the
   // server compares it atomically and answers 409 with the CURRENT state —
   // surfaced verbatim instead of pretending the rollback happened.
   const rollbackAction = useAction({ id: 'audit.rollback', risk: 'medium', reversible: true })
@@ -149,7 +149,7 @@ export function AuditLogPage() {
 
   const empty = !loading && entries.length === 0
 
-  // AUX-14a: who/when/what/entity. Every column except the free-form details
+  // who/when/what/entity. Every column except the free-form details
   // maps to the AUX-02 server allowlist, so headers sort server-side; details
   // is honestly not sortable (not in the allowlist).
   const columns: DataTableColumn<AuditLogEntry>[] = [
@@ -203,7 +203,7 @@ export function AuditLogPage() {
       header: t('auditLog.colDetails'),
       sortable: false,
       render: e => {
-        // AUX-14b: entries recorded with snapshots/reason expand into a diff
+        // Entries recorded with snapshots/reason expand into a diff
         // (before/after JSON, server-sanitized) plus the reason; safe families
         // also get a rollback button driven by the recorded before state.
         const hasReason = (e.reason ?? '') !== ''

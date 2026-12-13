@@ -41,9 +41,7 @@ export function OnboardingCard({ orgId, requestCount }: { orgId: string; request
 
   useEffect(() => {
     let cancelled = false
-    // TP-07: a scope switch resets the signals — the checklist must never
-    // show the previous org's key result while the new org loads, and an
-    // unknown step must never read as done.
+    // Discard the previous organization's checklist when the scope changes.
     setOrgs(null)
     setModels(null)
     setKeys(null)
@@ -82,7 +80,7 @@ export function OnboardingCard({ orgId, requestCount }: { orgId: string; request
     { id: 'org', done: orgs, page: 'orgs' },
     { id: 'model', done: models, page: 'models' },
     { id: 'key', done: keys, page: 'keys' },
-    // TP-07: `#explorer` is not a registered route — the requests explorer is.
+    // The request explorer uses the requests-explorer route.
     { id: 'request', done: requestCount === null ? null : requestCount > 0, page: 'requests-explorer' },
   ]
   // Unknown (null) steps are part of the denominator: partial data must not

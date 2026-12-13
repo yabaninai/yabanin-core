@@ -1,24 +1,4 @@
-// CUI-02 first-run defect fix (2026-11-20), reviewer-corrected design.
-// A fresh org's first gateway request is rejected 403
-// budget_not_configured; the only legitimate repair is an operator path
-// to create the FIRST team budget row through the EXISTING
-// PUT /api/teams/{id}/budget. These node --test pins (no DOM) cover:
-//
-//  - identity binding: the write target is the VERIFIED setup-key team
-//    (a key row's server-set team_id — explicit or fallback, the client
-//    cannot and must not distinguish). List order is NEVER default-team
-//    evidence (blocking review): with two candidate keys, BOTH orders
-//    leave the choice to the operator; a single explicitly-non-default
-//    key binds to ITS team and is never labeled "default";
-//  - explicit confirmation: high-risk action with entity=team id, so the
-//    dialog requires typing the exact team id; the limit is validated
-//    positive and finite, always a HARD cap (bounded spending);
-//  - no bypass: the root-only team enumeration must never appear; the
-//    write is the existing endpoint, no auto-provision/preseed/enforcement
-//    change;
-//  - honest states: keys.manage missing is SAID (identity unresolvable),
-//    load failures are error notices with retry, no-key and
-//    already-budgeted states are explicit, the wizard mounts the section.
+// Multiple keys can name different teams. Only one resolvable key permits automatic selection.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

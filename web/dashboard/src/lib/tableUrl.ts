@@ -1,4 +1,4 @@
-// AUX-01 (DataTable v2): table-scoped URL state (sort + page), pure and
+// table-scoped URL state (sort + page), pure and
 // dependency-free so node:test can cover parse/serialize — the encode/decode
 // pair a reload uses to restore the view — without a DOM.
 //

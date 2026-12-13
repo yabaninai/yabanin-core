@@ -7,14 +7,7 @@ import type { PeriodPreset } from '../lib/analyticsQuery'
 
 export { GLOBAL_PRESETS }
 
-// AUX-08: the shared GlobalScope control (plan «Анатомия страницы данных» —
-// "GlobalScope org · период · timezone, общий для всех страниц, в URL"). The
-// state lives in the scope store (lib/globalScope.ts: hash + memory), so the
-// operator picks org and period once and every scoped screen follows; a deep
-// link with explicit params always wins over the remembered values.
-//
-// AUX-04 honesty: `fields` decides which controls render — a field a screen's
-// endpoints ignore is never shown (e.g. the requests list takes no tz).
+// The organization, time range and timezone travel together across screens.
 
 export type GlobalScopeField = 'org' | 'period' | 'tz'
 
