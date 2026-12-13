@@ -643,15 +643,8 @@ func (cs *CacheService) lookupExactPG(ctx context.Context, key string, ri RouteI
 // N03-P04-T02/T03 space and N03-P04-T05 decisive-content checks — every
 // mismatch degrades to a self-healing miss (nil, nil), never an error.
 func (cs *CacheService) lookupSemantic(ctx context.Context, key string, ri RouteIdentity, hash string, promptJSON []byte, start time.Time) (*CacheHit, error) {
-	// The embedding input and the space identity carry the
-	// per-input multilingual/domain qualifier tag derived from this
-	// prompt's content (same derivation as the writer — see
-	// qualifierSourceText/embedderInputTag). A near-duplicate in another
-	// language — or any prompt under a different qualifier configuration —
-	// resolves to a different space, so cache.Provenance.SpaceMatch
-	// degrades the stale entry to a miss regardless of the reported cosine
-	// similarity; a qualifier-blind embedder yields an empty tag and
-	// reproduces the behavior exactly.
+	// The writer and reader must derive the same qualifier. A language or
+	// configuration mismatch invalidates the entry regardless of cosine similarity.
 	qualTag := embedderInputTag(cs.embedder, qualifierSourceText(promptJSON))
 	embedInput := qualifiedEmbedInput(string(promptJSON), qualTag)
 	lookupEmbedVer := embeddings.QualifiedSpaceVersion(cs.embedVer, qualTag)
@@ -905,13 +898,12 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 		RecordWrite("queued")
 	}
 
-	// Update queue size gauge.
 	q, _, _ := cs.writer.Stats()
 	RecordWriteQueueSize(q)
 
 	// Write to Redis synchronously for fast exact lookups.
 	hash := ComputePromptHash(promptJSON)
-	// Publish to partition waiters BEFORE the Put — under a
+	// N03-P05-T04: publish to partition waiters BEFORE the Put — under a
 	// Redis partition the Put fails, yet the coalesced waiters must still
 	// receive the leader's response. On a healthy backend this is a no-op
 	// (no active flight for the key).
