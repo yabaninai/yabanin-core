@@ -138,8 +138,6 @@ class GateSelectionTests(unittest.TestCase):
             self.assertIn(GATE, quality.classify([path]), path)
 
     def test_plain_command_hook_selects_gate_and_a_neighbor_script_does_not(self):
-        # The hook's refusal is proven by a browser-lane spec, so the hook
-        # alone must run that lane.
         self.assertIn(GATE, quality.classify(["web/dashboard/scripts/check-browser-sandbox.mjs"]))
         self.assertNotIn(GATE, quality.classify(["web/dashboard/scripts/check-test-registry.ts"]))
 

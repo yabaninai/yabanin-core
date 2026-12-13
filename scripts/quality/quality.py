@@ -253,11 +253,9 @@ def classify_product_paths(paths):
             gates = ["dashboard", "design"]
             if path == "web/dashboard/src/pages/rules/RuleFormDrawer.tsx":
                 add(["browser"], path)
-            # The Chromium component suites (npm run test:browser) mount real
-            # dashboard sources, so every source change runs them, as does a
-            # change to the fixtures a suite loads from outside src and to the
-            # plain command's hook, whose refusal only a suite proves. The unit
-            # `npm test` list stays browser-free; see the README.
+            # The Chromium component suites mount real dashboard sources and
+            # fixtures and prove the plain command's hook; the unit `npm test`
+            # list stays browser-free (see the README).
             if path.startswith(("web/dashboard/src/", "web/dashboard/test-fixtures/")) or path in ("web/dashboard/package.json", "web/dashboard/scripts/check-browser-sandbox.mjs"):
                 gates.append("dashboard-browser")
             # Mirrors scripts/quality/complexity/ts/collect.mjs measured
