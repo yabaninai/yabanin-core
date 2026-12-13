@@ -4923,7 +4923,7 @@
       "evidence": {
        "registration": "services/admin/handlers/router_billing.go:59 (mountBillingRoot)",
        "openapi": "updateOrgSpendAlertSettings",
-       "ui": "budgets.ts:60; called by BudgetsPage.tsx:482, 498, 511 and 514 and by ExportsPage.tsx:100, 118, 131 and 134 (threshold, webhook, disable and undo), from controls in the root-only alerts section of each page"
+       "ui": "budgets.ts:60; called by BudgetsPage.tsx:482, 498, 511 and 514 and by ExportsPage.tsx:100, 118, 131 and 134 (threshold, webhook, disable and undo), initiated from controls in the root-only alerts section of each page"
       },
       "next_leaf": null
      }
@@ -4952,7 +4952,7 @@
      }
     }
    ],
-   "not_rebound": "the 307 earlier records and the family totals describe the calibration base; this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
+   "not_rebound": "the 307 earlier records and the family totals describe the calibration base; apart from the page evidence in the corrected records, this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
   }
  ]
 }
