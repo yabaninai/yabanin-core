@@ -122,15 +122,17 @@ for `10845803`. No replacement UI evidence is supplied for the other 286
 | `cap-181` | PATCH | `/api/organizations/{id}/spend-alert` | `budgets` and `exports`, root only |
 | `cap-206` | GET | `/api/orgs/{id}/provider-credentials` | `org-settings` and `onboarding` |
 
-- `budgets` and `exports` are `anyOrg` navigation items (`App.tsx:119-120`)
-  that gate the spend-alert controls inside the page with `isRoot`.
+- `budgets` and `exports` are `anyOrg` navigation items (`App.tsx:119-120`);
+  each page gates the spend-alert controls with `isRoot` (`BudgetsPage.tsx:874`,
+  `ExportsPage.tsx:173`), as the correction under R7 records.
 - `org-settings` renders the provider-keys section, and so sends the list
-  request, only on that tab of a nonempty organization once permissions have
-  loaded, for root or a null `perms.me` (`OrgSettingsPage.tsx:94-95`, `:123`,
-  `:869`); `onboarding` requests the list for the organization in its URL
-  without a permission check (`OnboardingPage.tsx:105`). The server answers
-  404 to a non-member and 403 to a member without `keys.manage`
-  (`org_credentials.go:233`).
+  request, only on that tab of a nonempty organization once permission loading
+  has finished, for root or a null `perms.me` (`OrgSettingsPage.tsx:94-95`,
+  `:123`, `:869`); `onboarding` requests the list for the organization in its
+  URL without a permission check (`OnboardingPage.tsx:105`). The server gate
+  passes root; to any other caller it answers 404 when no role resolves for
+  the organization and 403 when that role lacks `keys.manage`
+  (`org_credentials.go:236-253`).
 
 ## Drift register
 
@@ -342,5 +344,5 @@ Re-run the extraction against the same base: registration literals from
 client calls from `web/dashboard/src/api/*.ts`; then join on normalized
 (method, path-template) pairs. This file and the JSON are generated together and
 must not be edited apart. The inventory at `10845803` compares operations
-at that revision and traces the pages and their gates only for the corrected
-records.
+at that revision. For the three corrected records, also check the cited page
+and component call sites and their in-page conditions.
