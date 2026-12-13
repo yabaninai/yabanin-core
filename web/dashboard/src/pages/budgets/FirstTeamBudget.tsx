@@ -12,7 +12,8 @@ import { gatewayKeysLink } from '../../lib/onboarding'
 import {
   autoSelectedSetupKey, firstBudgetPhase, setupKeyTeamCandidates,
   type SetupKeyTeamCandidate,
-} from './firstTeamBudget'
+// The extension is required: without it the specifier differs from this file only by case.
+} from './firstTeamBudget.ts'
 
 // CUI-02 first-run defect (2026-11-20): a fresh org's first gateway request
 // is rejected 403 budget_not_configured — spending fails closed until the
