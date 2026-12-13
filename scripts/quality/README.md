@@ -39,9 +39,13 @@ daemon or Go caches.
 The dashboard component suites run in the Playwright-managed Chromium
 (`npx --prefix web/dashboard playwright install chromium`): `npm --prefix
 web/dashboard run test:browser`, or `python3 scripts/quality/quality.py run
-dashboard-browser` for the gate with its evidence manifest. The changed-file
-selection runs them for every change under `web/dashboard/src`, for
-`web/dashboard/package.json`, for a suite fixture under
+dashboard-browser` for the gate with its evidence manifest. The plain command
+first starts Chromium with its sandbox and refuses, naming the gate, when that
+launch fails; `QUALITY_CHROMIUM_APPARMOR=1` lets the gate run the one sandboxed
+spec under the local `chrome` AppArmor profile, which Ubuntu 23.10+ requires
+because it confines user namespaces.
+The changed-file selection runs them for every change under `web/dashboard/src`,
+for `web/dashboard/package.json`, for a suite fixture under
 `web/dashboard/test-fixtures`, and for the gate's runner, parser and tests;
 the `full` profile runs them on every scheduled run.
 They are separate from `npm test`, which must
