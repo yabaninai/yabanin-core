@@ -217,41 +217,42 @@ export function OnboardingPage() {
         <StateNotice state="partial" message={t('welcome.skippedNote')} />
       )}
 
-      {alreadyCompleted ? (
-        <>
-          <AllSetPanel isRoot={isRoot} evidence={evidence} />
-          {/* The optional step stays reachable: a completed org can revisit
-              its retention and cache choices instead of losing them. */}
-          <ol className="space-y-4" aria-label={t('welcome.title')}>
-            <FeatureChoicesStep key={org} org={org} access={features} revisit />
-          </ol>
-        </>
-      ) : (
-        <ol className="space-y-4" aria-label={t('welcome.title')}>
+      {alreadyCompleted && <AllSetPanel isRoot={isRoot} evidence={evidence} />}
+      {/* One list and one position for the feature step in both layouts: the
+          step keeps its own state (a submitted choice, its rows and results)
+          only while its parent and position stay the same when a completion
+          mark lands. A completed org reopens the choices without the ordered
+          flow. */}
+      <ol className="space-y-4" aria-label={t('welcome.title')}>
+        {!alreadyCompleted && (
           <OnboardingSteps org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
-          <FeatureChoicesStep key={org} org={org} access={features} />
-          <WizardProfilesStep
-            wizardRootBlocked={wizardRootBlocked}
-            profilesDone={wizard.profilesDone}
-            wizard={wizard.wizard}
-            setWizard={wizard.setWizard}
-            onResidencyChange={wizard.onResidencyChange}
-            presetHint={wizard.presetHint}
-          />
-          <WizardDefaultsStep wizardRootBlocked={wizardRootBlocked} presets={wizard.presets} wizard={wizard.wizard} />
-          <WizardReviewStep
-            wizardRootBlocked={wizardRootBlocked}
-            wizard={wizard.wizard}
-            signals={signals}
-            wizardSignals={wizard.wizardSignals}
-            wizardPlanItems={wizard.wizardPlanItems}
-            reviewDone={wizard.reviewDone}
-            applyOutcomes={wizard.applyOutcomes}
-            applyingWizard={wizard.applyingWizard}
-            applyWizardPlan={wizard.applyWizardPlan}
-          />
-        </ol>
-      )}
+        )}
+        <FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />
+        {!alreadyCompleted && (
+          <>
+            <WizardProfilesStep
+              wizardRootBlocked={wizardRootBlocked}
+              profilesDone={wizard.profilesDone}
+              wizard={wizard.wizard}
+              setWizard={wizard.setWizard}
+              onResidencyChange={wizard.onResidencyChange}
+              presetHint={wizard.presetHint}
+            />
+            <WizardDefaultsStep wizardRootBlocked={wizardRootBlocked} presets={wizard.presets} wizard={wizard.wizard} />
+            <WizardReviewStep
+              wizardRootBlocked={wizardRootBlocked}
+              wizard={wizard.wizard}
+              signals={signals}
+              wizardSignals={wizard.wizardSignals}
+              wizardPlanItems={wizard.wizardPlanItems}
+              reviewDone={wizard.reviewDone}
+              applyOutcomes={wizard.applyOutcomes}
+              applyingWizard={wizard.applyingWizard}
+              applyWizardPlan={wizard.applyWizardPlan}
+            />
+          </>
+        )}
+      </ol>
     </div>
   )
 }

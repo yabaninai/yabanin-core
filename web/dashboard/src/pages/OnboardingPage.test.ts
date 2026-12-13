@@ -31,6 +31,7 @@ g.__flags = {
 }
 g.__signals = { orgA: DONE, orgB: TODO, orgC: DONE, orgD: TODO }
 g.__calls = []
+g.__denyPatch = {}
 g.__hold = []
 g.__held = []
 g.__parked = []
@@ -64,9 +65,12 @@ function route(method: string, url: string, body: Record<string, unknown>) {
   m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/requests\\/stats$/)
   if (m) return { name: 'stats', org: m[1], answer: () => json(200, g.__signals[m[1]].stats) }
   m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/(original-retention|cache-settings)$/)
-  if (m) return { name: 'settings', org: m[1], answer: () => json(200, m[2] === 'original-retention'
-    ? { enabled: true, effective_enabled: true, inherited: false }
-    : { cache_enabled: true, cache_mode: 'exact' }) }
+  // A denied write answers 500 and keeps the saved value unchanged.
+  if (m) return { name: 'settings', org: m[1], answer: () => (method === 'PATCH' && (g.__denyPatch as Record<string, boolean>)[m[1] + ':' + m[2]]
+    ? json(500, { error: 'write failed' })
+    : json(200, m[2] === 'original-retention'
+      ? { enabled: true, effective_enabled: true, inherited: false }
+      : { cache_enabled: true, cache_mode: 'exact' })) }
   if (p === '/api/organizations') return { name: 'orgs', org: '', answer: () => json(200, {
     data: ['orgA', 'orgB', 'orgC', 'orgD'].map((id) => ({ id, name: id, slug: id })), total: 4,
   }) }
@@ -261,5 +265,28 @@ test('a skip that completes after the page is left does not replace the next rou
     await quiet(page)
     assert.equal((await page.state()).hash, '#requests-explorer', 'the late skip leaves the route opened after the page')
     assert.equal((await page.state()).flags.orgD.skipped, true, 'the skip itself still persisted for org D')
+  } finally { await page.close() }
+})
+
+test('a completion that lands during a feature apply keeps the submitted choice and its result', async () => {
+  // Every step of org A is confirmed, so the page posts the completion mark; it stays parked.
+  const page = await openPage('#onboarding?org=orgA&lang=en', ['mark:orgA']) as TestPage
+  try {
+    await until('the org A mark is parked', async () => (await page.state()).held.includes('mark:orgA'))
+    await until('the retention box is writable', async () => await page.getByTestId('welcome-feature-retention-box').isEnabled())
+    await page.evaluate(() => { ;(globalThis as unknown as { __denyPatch: Record<string, boolean> }).__denyPatch = { 'orgA:original-retention': true } })
+    await page.getByTestId('welcome-feature-retention-box').uncheck()
+    await page.getByTestId('welcome-feature-apply').click()
+    await page.getByTestId('welcome-feature-failed-retention').waitFor()
+    // The mark lands and the page switches to the completed layout.
+    await page.evaluate(() => (globalThis as unknown as { __releaseAll: () => void }).__releaseAll())
+    await page.getByTestId('welcome-allset').waitFor()
+    assert.equal(await page.getByTestId('welcome-step-provider').count(), 0, 'the numbered steps are replaced by the completed panel')
+    assert.match((await page.getByTestId('welcome-step-features-title').textContent()) ?? '', /^Keep original content and reuse responses/, 'the reopened step carries no step number')
+    assert.equal(await page.getByTestId('welcome-feature-retention-box').isChecked(), false, 'the submitted Off survives the switch')
+    assert.equal(await page.getByTestId('welcome-feature-failed-retention').count(), 1, 'its failed row stays listed with its result')
+    assert.equal(await page.getByTestId('welcome-feature-apply').isEnabled(), true, 'the retry stays offered')
+    assert.deepEqual((await page.state()).marks, [{ name: 'mark', org: 'orgA' }], 'the completion was posted once')
+    await assertNoErrors(page)
   } finally { await page.close() }
 })
