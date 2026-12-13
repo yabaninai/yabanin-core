@@ -48,8 +48,9 @@ from the repository root: the gate then runs the one sandboxed spec under
 that profile.
 The changed-file selection runs them for every change under `web/dashboard/src`,
 for `web/dashboard/package.json`, for a suite fixture under
-`web/dashboard/test-fixtures`, and for the gate's runner, parser and tests;
-the `full` profile runs them on every scheduled run.
+`web/dashboard/test-fixtures`, for the plain command's hook
+`web/dashboard/scripts/check-browser-sandbox.mjs`, and for the gate's runner,
+parser and tests; the `full` profile runs them on every scheduled run.
 They are separate from `npm test`, which must
 keep running without a browser; a browser that cannot launch, or a test that
 skipped itself or is marked todo, fails the gate instead of passing silently.
