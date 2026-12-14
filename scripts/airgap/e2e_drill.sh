@@ -17,7 +17,8 @@
 #     + migrate + local-model + gateway.
 #   Phase E (assertions):               while the stack serves on the
 #     internal network: external DNS resolution fails, an in-network TCP
-#     control connects and the same client finds no route to 1.1.1.1:80,
+#     control connects, the network has no default route and the same
+#     client's attempt to reach 1.1.1.1:80 fails at once,
 #     and the FIRST request to the local model via the gateway returns one
 #     direct 200 with the stand-in's deterministic completion, the stand-in
 #     having counted that one chat request.
@@ -373,12 +374,11 @@ fi
 pass "nslookup gateway OK (service discovery intact)"
 
 # tcp_exit HOST PORT runs one TCP connection attempt from a container on the
-# drill network and prints the client's exit status and error message. No
-# HTTP is spoken: an error response would also follow an open connection.
+# drill network and prints the client's exit status. No HTTP is spoken: an
+# error response would also follow an open connection.
 tcp_exit() {
   docker run --rm --network "$NET" redis:7-alpine sh -c \
-    'timeout 5 nc -w 3 "$1" "$2" </dev/null >/dev/null 2>/tmp/nc.err; echo "exit=$?"; tr -d "\r" </tmp/nc.err | head -2' \
-    sh "$1" "$2" 2>>"$evidence"
+    'timeout 5 nc -w 3 "$1" "$2" </dev/null >/dev/null 2>&1; echo "exit=$?"' sh "$1" "$2" 2>>"$evidence"
 }
 
 step "E3. egress assertion: the drill network has no route to an external address"
@@ -386,20 +386,20 @@ step "E3. egress assertion: the drill network has no route to an external addres
 # cannot run or a broken network then fails the drill instead of passing as
 # isolation.
 ctl="$(tcp_exit gateway 8082)" || die "in-network TCP control could not run"
-case "$(printf '%s\n' "$ctl" | head -1)" in
-  exit=0 | exit=124) pass "TCP connection to gateway:8082 established ($(printf '%s' "$ctl" | tr '\n' ' '))" ;;
+case "$ctl" in
+  exit=0 | exit=124) pass "TCP connection to gateway:8082 established ($ctl)" ;;
   *) die "in-network TCP control did not connect: the probe or the network is broken, not isolated ($ctl)" ;;
 esac
+# A Docker --internal network gives its containers the subnet route only. The
+# routing table is read because a failed connection alone would not tell a
+# missing route from a reachable host's refusal.
+routes="$(docker run --rm --network "$NET" redis:7-alpine cat /proc/net/route 2>>"$evidence")" \
+  || die "cannot read the routing table of a container on the drill network"
+printf '%s\n' "$routes" | awk 'NR > 1 && $1 == "00000000" { default_route = 1 } END { exit default_route }' \
+  || die "the drill network has a default route: $(printf '%s' "$routes" | tr '\n' ' ')"
 ext="$(tcp_exit 1.1.1.1 80)" || die "external TCP probe could not run"
-case "$(printf '%s\n' "$ext" | head -1)" in
-  exit=1) ;;
-  *) die "the external connection attempt did not fail at once, so it proves nothing ($ext)" ;;
-esac
-# A refusal can come from a reachable host; only a missing route is the
-# observation this step claims.
-printf '%s\n' "$ext" | grep -qiE 'unreachable|no route' \
-  || die "the external connection failed for another reason than a missing route: $ext"
-pass "no route from the drill network to 1.1.1.1:80 ($(printf '%s' "$ext" | tail -1))"
+[ "$ext" = "exit=1" ] || die "the external connection attempt did not fail at once ($ext)"
+pass "no default route on the drill network; the connection attempt to 1.1.1.1:80 failed at once ($ext)"
 
 # chat_count reads the stand-in's own count of chat requests from inside the
 # drill network.
@@ -453,7 +453,7 @@ else
   die "pkg/license grace tests failed"
 fi
 
-step "=== DRILL PASSED: bundle -> load -> first request to a local model; no external DNS answer and no route to 1.1.1.1:80 from the drill network ==="
+step "=== DRILL PASSED: bundle -> load -> first request to a local model; no external DNS answer, no default route on the drill network ==="
 step "evidence: $evidence"
 
 if [ "$KEEP" = "1" ]; then

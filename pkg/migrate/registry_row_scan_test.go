@@ -38,7 +38,7 @@ func (t sqlToken) spells(name string) bool {
 	if t.quoted {
 		return t.text == name
 	}
-	return asciiFold(t.text) == name
+	return asciiFold(t.text) == asciiFold(name)
 }
 
 func (t sqlToken) isPunct(p string) bool { return t.kind == sqlPunct && t.text == p }
