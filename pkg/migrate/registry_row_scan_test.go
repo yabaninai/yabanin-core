@@ -37,7 +37,6 @@ func (t sqlToken) spells(name string) bool {
 	return asciiFold(t.text) == asciiFold(name)
 }
 
-// isKeyword says whether an unquoted identifier is the given keyword.
 func (t sqlToken) isKeyword(word string) bool {
 	return t.kind == sqlIdent && !t.quoted && asciiFold(t.text) == asciiFold(word)
 }
@@ -61,6 +60,9 @@ type sqlLexer struct {
 	src  string
 	i    int
 	line int
+	// escapes is set after an escape string (E'...'): a string that continues
+	// it on a new line keeps the escape syntax.
+	escapes bool
 }
 
 func lexSQL(sql string) []sqlToken {
@@ -153,19 +155,23 @@ func (l *sqlLexer) skipBlockComment() {
 	}
 }
 
-// token reads the next token. A Unicode-escape name (U&"...") is read as U, &
-// and the quoted token, so its escapes stay undecoded.
+// token reads the next token. A Unicode-escaped name or string (U&"...", U&'...')
+// is one token, spelled as written: its escapes stay undecoded.
 func (l *sqlLexer) token() sqlToken {
 	start := l.i
+	escapes := l.escapes
+	l.escapes = false
 	switch c := l.src[l.i]; {
 	case c == '\'':
-		return l.quoted('\'', sqlString, false)
+		return l.quoted('\'', sqlString, escapes)
 	case c == '"':
 		tok := l.quoted('"', sqlIdent, false)
 		tok.quoted = true
 		return tok
 	case c == '$' && dollarTagLen(l.src[l.i:]) > 0:
 		return l.dollarQuoted()
+	case l.unicodeEscape() != 0:
+		return l.unicodeQuoted()
 	case isSQLIdentStart(c):
 		return l.word()
 	case isSQLDigit(c):
@@ -177,9 +183,9 @@ func (l *sqlLexer) token() sqlToken {
 }
 
 // quoted reads a string literal or a quoted identifier and decodes it: two
-// quotes are one, and in an escape string (E'...') a backslash escapes a
-// quote or another backslash; other escape sequences stay as written. An
-// unterminated token runs to the end of the text.
+// quotes are one, and in an escape string (E'...') a backslash escapes a quote
+// or another backslash. Other escapes stay as written; an unterminated token
+// runs to the end of the text.
 func (l *sqlLexer) quoted(quote byte, kind sqlTokenKind, escapes bool) sqlToken {
 	line := l.line
 	l.advance(1)
@@ -224,9 +230,34 @@ func (l *sqlLexer) word() sqlToken {
 	}
 	text := l.src[start:l.i]
 	if (text == "E" || text == "e") && l.i < len(l.src) && l.src[l.i] == '\'' {
+		l.escapes = true
 		return l.quoted('\'', sqlString, true)
 	}
 	return sqlToken{kind: sqlIdent, text: text, line: l.lineOf(start)}
+}
+
+// unicodeEscape returns the quote character of the Unicode-escaped name or
+// string at the cursor — U&"..." or U&'...' — and 0 otherwise.
+func (l *sqlLexer) unicodeEscape() byte {
+	rest := l.src[l.i:]
+	if len(rest) < 3 || !strings.EqualFold(rest[:2], "u&") {
+		return 0
+	}
+	switch rest[2] {
+	case '"', '\'':
+		return rest[2]
+	}
+	return 0
+}
+
+func (l *sqlLexer) unicodeQuoted() sqlToken {
+	quote := l.unicodeEscape()
+	l.advance(len("U&"))
+	tok := l.quoted(quote, sqlString, false)
+	if quote == '"' {
+		tok.kind, tok.quoted = sqlIdent, true
+	}
+	return tok
 }
 
 // dollarTagLen returns the length of the dollar-quote delimiter at the start
@@ -284,8 +315,8 @@ func isSQLIdentPart(c byte) bool {
 
 func isSQLDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// sinceSemicolon returns the tokens from the start of the statement that holds
-// i — after the previous semicolon — to the end.
+// sinceSemicolon returns the tokens of the statement that holds i, from its
+// start after the previous semicolon to the end.
 func sinceSemicolon(toks []sqlToken, i int) []sqlToken {
 	for 0 < i && !toks[i-1].isPunct(";") {
 		i--
@@ -322,7 +353,6 @@ func (l *sqlLexer) skipCopyData() {
 	l.skipLine()
 }
 
-// sqlCursor reads the tokens after the keyword that starts a statement class.
 type sqlCursor struct {
 	toks []sqlToken
 	i    int
@@ -393,7 +423,6 @@ func (c *sqlCursor) relation() (table sqlToken, inRegistrySchema bool, ok bool) 
 	return parts[len(parts)-1], inRegistrySchema, true
 }
 
-// registryRelation returns the table token when the reference is the registry.
 func (c *sqlCursor) registryRelation() (sqlToken, bool) {
 	table, inSchema, ok := c.relation()
 	if !ok || !inSchema || !table.spells("models_registry") {
@@ -458,8 +487,8 @@ func deleteFrom(c *sqlCursor) []sqlToken {
 	return c.registryTarget()
 }
 
-// mergeInto reports the registry as a MERGE target only when an action of the
-// statement changes rows.
+// mergeInto reports the registry as a MERGE target unless every action of the
+// statement that reads is DO NOTHING.
 func mergeInto(c *sqlCursor) []sqlToken {
 	names := intoTarget(c)
 	if len(names) == 0 || !mergeChangesRows(c.toks, c.i) {
@@ -468,25 +497,28 @@ func mergeInto(c *sqlCursor) []sqlToken {
 	return names
 }
 
+// afterDot says whether the token at i is the column of a dotted name, so a
+// keyword there is no keyword.
+func afterDot(toks []sqlToken, i int) bool { return i > 0 && toks[i-1].isPunct(".") }
+
 // mergeChangesRows says whether a WHEN ... THEN action from the token at i to
-// the end of the statement changes rows: an action other than DO NOTHING, or
-// one it cannot read. A THEN inside a subquery or a CASE is no action.
+// the end of the statement is other than DO NOTHING, or cannot be read. A THEN
+// inside a subquery or a CASE is no action.
 func mergeChangesRows(toks []sqlToken, i int) bool {
 	depth, quiet := 0, false
 	for ; i < len(toks) && !toks[i].isPunct(";"); i++ {
-		switch nesting(toks[i]) {
-		case 1:
+		switch {
+		case afterDot(toks, i):
+		case nesting(toks[i]) == 1:
 			depth++
-		case -1:
+		case nesting(toks[i]) == -1:
 			depth--
-		default:
-			if depth > 0 || !toks[i].isKeyword("THEN") {
+		case depth == 0 && toks[i].isKeyword("THEN"):
+			if isDoNothing(toks[i+1:]) {
+				quiet = true
 				continue
 			}
-			if !isDoNothing(toks[i+1:]) {
-				return true
-			}
-			quiet = true
+			return true
 		}
 	}
 	return !quiet
@@ -507,7 +539,7 @@ func isDoNothing(action []sqlToken) bool {
 }
 
 // truncate reads every target, because the registry may follow another table.
-// A first target is required: an expression's identifier is no statement.
+// Without a first target there is no statement.
 func truncate(c *sqlCursor) []sqlToken {
 	c.keyword("TABLE")
 	var names []sqlToken
@@ -602,7 +634,7 @@ func explainedEnd(toks []sqlToken, i int, hits *[]registryHit) int {
 }
 
 // statementEnd returns the index of the semicolon that ends the statement
-// holding the token at i, or the end of the tokens.
+// holding i, or the end of the tokens.
 func statementEnd(toks []sqlToken, i int) int {
 	depth := 0
 	for ; i < len(toks); i++ {
@@ -639,10 +671,18 @@ func analyzeOption(toks []sqlToken, open, end int) bool {
 		if !toks[k].isKeyword("ANALYZE") {
 			continue
 		}
-		off := k+1 < end && (toks[k+1].isKeyword("FALSE") || toks[k+1].isKeyword("OFF") || toks[k+1].text == "0")
-		return !off
+		return !(k+1 < end && explainOff(toks[k+1]))
 	}
 	return false
+}
+
+// explainOff says whether an EXPLAIN option value switches it off: false, off
+// or 0, also spelled as a string.
+func explainOff(t sqlToken) bool {
+	if t.kind == sqlString {
+		t = sqlToken{kind: sqlIdent, text: t.text}
+	}
+	return t.isKeyword("FALSE") || t.isKeyword("OFF") || t.text == "0"
 }
 
 func isExplainModifier(t sqlToken) bool {
@@ -715,12 +755,11 @@ func statementHits(toks []sqlToken, i int) []registryHit {
 	return hits
 }
 
-// registryRowStatements lists the INSERT, MERGE, COPY FROM, DELETE and TRUNCATE
-// statements that target models_registry, each as "class at line N". It reads
-// tokens, not a parse tree: an unqualified name is the registry under any
-// search_path; a statement counts only at a statement start; a literal is read
-// as SQL again unless it is COMMENT text; names and escapes it does not decode,
-// and SQL assembled from expressions, are not read.
+// registryRowStatements lists the INSERT, MERGE, COPY FROM, DELETE and TRUNCATE statements that
+// target models_registry unqualified or under public ("class at line N"), over-matching rather than
+// missing. It reads tokens, not a parse tree: a literal is read as SQL again unless it is COMMENT
+// text, and N is the first line of a continued literal. Not read: expression-assembled SQL;
+// PREPARE/EXECUTE, a recursive CTE's SEARCH/CYCLE tail and PL/pgSQL query loops; escapes and U& names.
 func registryRowStatements(sql string) []string {
 	hits := registryRowHits(sql)
 	statements := make([]string, 0, len(hits))

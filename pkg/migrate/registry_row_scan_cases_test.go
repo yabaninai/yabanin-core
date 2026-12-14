@@ -84,8 +84,8 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 			"EXPLAIN ANALYZE DELETE FROM public.models_registry;",
 			[]string{"DELETE FROM models_registry"}},
 		{"EXPLAIN options that analyze",
-			"EXPLAIN (ANALYZE, BUFFERS) TRUNCATE models_registry;",
-			[]string{"TRUNCATE models_registry"}},
+			"EXPLAIN (ANALYZE, BUFFERS) DELETE FROM models_registry;",
+			[]string{"DELETE FROM models_registry"}},
 		{"delete inside an SQL-standard function body",
 			"CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC DELETE FROM models_registry; END",
 			[]string{"DELETE FROM models_registry"}},
@@ -131,6 +131,21 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"literals joined in the middle of a name",
 			"DO $$ BEGIN EXECUTE 'DELETE FROM public.models_'\n'registry'; END; $$;",
 			[]string{"DELETE FROM models_registry"}},
+		{"MERGE arm after a column named case",
+			`MERGE INTO public.models_registry AS m USING (SELECT 1 AS id, true AS "case") AS s ON m.id = s.id WHEN MATCHED AND false THEN DO NOTHING WHEN MATCHED AND s.case THEN DELETE;`,
+			[]string{"MERGE INTO models_registry"}},
+		{"statement after a COPY from stdin under a Unicode-escaped name",
+			"COPY U&\"notes\" FROM stdin;\n$$\n\\.\nDELETE FROM public.models_registry;\n",
+			[]string{"DELETE FROM models_registry"}},
+		{"statement after a CRLF COPY block with a marker look-alike",
+			"COPY notes (body) FROM stdin;\r\nTRUNCATE models_registry;\\.\r\n\\.\r\nDELETE FROM models_registry;\r\n",
+			[]string{"DELETE FROM models_registry"}},
+		{"escaped quotes in a continued escape literal",
+			"DO $$ BEGIN EXECUTE E'DELETE FROM '\n'\\\"models_registry\\\"'; END $$;",
+			[]string{"DELETE FROM models_registry"}},
+		{"registry spelled as a Unicode-escaped name without escapes",
+			`DELETE FROM U&"models_registry";`,
+			[]string{"DELETE FROM models_registry"}},
 	}
 	for _, tc := range flagged {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,6 +188,9 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"alias column list after a derived table", "SELECT * FROM (VALUES (1)) truncate(models_registry);"},
 		{"alias column list after a table named atomic", "SELECT * FROM atomic truncate(models_registry);"},
 		{"COPY spelled inside a single-quoted literal", "SELECT 'COPY notes FROM stdin;';\nDELETE FROM other;"},
+		{"EXPLAIN with analyze off spelled as a string", "EXPLAIN (ANALYZE 'false') DELETE FROM public.models_registry;"},
+		{"MERGE whose only arm follows a column named case", `MERGE INTO models_registry AS m USING (SELECT 1 AS id, true AS "case") AS s ON m.id = s.id WHEN MATCHED AND s.case THEN DO NOTHING;`},
+		{"registry spelled with a Unicode escape inside its name", `DELETE FROM U&"models_regi\0073try";`},
 	}
 	for _, tc := range quiet {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,6 +208,7 @@ func TestRegistryRowDetectorReportsSourceLines(t *testing.T) {
 		{"after a comment ended by a carriage return", "-- note\rDELETE FROM public.models_registry;", "DELETE FROM models_registry at line 2"},
 		{"after a COPY header split over lines", "COPY notes (body)\n  FROM stdin;\nit's \"odd\n\\.\nDELETE FROM models_registry;\n", "DELETE FROM models_registry at line 5"},
 		{"inside a literal on its third line", "DO $$\nBEGIN\nEXECUTE 'DELETE FROM models_registry';\nEND $$;", "DELETE FROM models_registry at line 3"},
+		{"inside the second fragment of a continued literal", "DO $$\nBEGIN\nEXECUTE 'DELETE FROM '\n'models_registry';\nEND $$;", "DELETE FROM models_registry at line 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := registryRowStatements(tc.sql); !slices.Equal(got, []string{tc.want}) {
