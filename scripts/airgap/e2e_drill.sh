@@ -16,10 +16,11 @@
 #     docker network (no external route, no external DNS): postgres + redis
 #     + migrate + local-model + gateway.
 #   Phase E (assertions):               while the stack serves on the
-#     internal network: external DNS resolution FAILS, external TCP FAILS,
-#     and the FIRST request to the local model via the gateway returns 200
-#     with the local model's deterministic answer — i.e. the request was
-#     served with zero external DNS/network calls (the path does not exist).
+#     internal network: external DNS resolution fails, an in-network TCP
+#     control connects and the same client finds no route to 1.1.1.1:80,
+#     and the FIRST request to the local model via the gateway returns one
+#     direct 200 with the stand-in's deterministic completion, the stand-in
+#     having counted that one chat request.
 #   Phase F (license grace evidence):   the ratified fixed 7-day grace
 #     (Active / Expired-degraded / HardExpired, no phone-home) as executable
 #     proof via the pkg/license tests.
@@ -108,6 +109,7 @@ esac
 command -v docker >/dev/null 2>&1 || { echo "FAIL: docker required" >&2; exit 2; }
 docker compose version >/dev/null 2>&1 || { echo "FAIL: docker compose v2 required" >&2; exit 2; }
 command -v go >/dev/null 2>&1 || { echo "FAIL: go required (license grace evidence)" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 required (first-request completion read)" >&2; exit 2; }
 # A08: format-2 bundles must be SIGNED — the installer refuses unsigned new
 # bundles, so the drill generates an ephemeral cosign key-pair and installs
 # against its public key (never a key found inside the bundle).
@@ -371,52 +373,74 @@ fi
 pass "nslookup gateway OK (service discovery intact)"
 
 # tcp_exit HOST PORT runs one TCP connection attempt from a container on the
-# drill network and prints the client's exit status: 0, or 124 (the timeout
-# ended an established connection), mean connected; 1 means refused or
-# unreachable; anything else means the probe itself did not run. No HTTP is
-# spoken, because an error response would also follow an open connection.
+# drill network and prints the client's exit status and error message. No
+# HTTP is spoken: an error response would also follow an open connection.
 tcp_exit() {
   docker run --rm --network "$NET" redis:7-alpine sh -c \
-    'timeout 5 nc -w 3 "$1" "$2" </dev/null >/dev/null 2>&1; echo $?' sh "$1" "$2" 2>>"$evidence"
+    'timeout 5 nc -w 3 "$1" "$2" </dev/null >/dev/null 2>/tmp/nc.err; echo "exit=$?"; tr -d "\r" </tmp/nc.err | head -2' \
+    sh "$1" "$2" 2>>"$evidence"
 }
 
-step "E3. zero-egress assertion: external TCP must be refused on the drill network"
-# The in-network control connects first, so a probe that cannot run or a
-# broken network fails the drill instead of passing as isolation.
+step "E3. egress assertion: the drill network has no route to an external address"
+# The in-network control connects with the same client first: a probe that
+# cannot run or a broken network then fails the drill instead of passing as
+# isolation.
 ctl="$(tcp_exit gateway 8082)" || die "in-network TCP control could not run"
-case "$ctl" in
-  0 | 124) pass "TCP connect to gateway:8082 established (client exit $ctl)" ;;
-  *) die "in-network TCP control did not connect (client exit $ctl): the probe or the network is broken, not isolated" ;;
+case "$(printf '%s\n' "$ctl" | head -1)" in
+  exit=0 | exit=124) pass "TCP connection to gateway:8082 established ($(printf '%s' "$ctl" | tr '\n' ' '))" ;;
+  *) die "in-network TCP control did not connect: the probe or the network is broken, not isolated ($ctl)" ;;
 esac
 ext="$(tcp_exit 1.1.1.1 80)" || die "external TCP probe could not run"
-case "$ext" in
-  1) pass "TCP connect to 1.1.1.1:80 refused or unreachable (client exit 1)" ;;
-  0 | 124) die "external TCP connection succeeded on the internal network — egress isolation NOT proven" ;;
-  *) die "external TCP probe did not run (client exit $ext): no isolation result" ;;
+case "$(printf '%s\n' "$ext" | head -1)" in
+  exit=1) ;;
+  *) die "the external connection attempt did not fail at once, so it proves nothing ($ext)" ;;
 esac
+# A refusal can come from a reachable host; only a missing route is the
+# observation this step claims.
+printf '%s\n' "$ext" | grep -qiE 'unreachable|no route' \
+  || die "the external connection failed for another reason than a missing route: $ext"
+pass "no route from the drill network to 1.1.1.1:80 ($(printf '%s' "$ext" | tail -1))"
+
+# chat_count reads the stand-in's own count of chat requests from inside the
+# drill network.
+chat_count() {
+  docker run --rm --network "$NET" redis:7-alpine wget -q -T 5 -O - "http://$LOCALMODEL_IP:8081/chat-count" 2>>"$evidence" | tr -d '[:space:]'
+}
 
 step "E4. FIRST REQUEST to the local model through the gateway (in-network probe)"
 first_body="$WORK/first-request.json"
 first_headers="$WORK/first-response-headers.txt"
-# The client's exit status is kept, the transfer is bounded, and the status
-# line is read from the response headers (busybox wget -S indents them): a
-# body string alone does not show whether the gateway answered or an error
-# response carried it.
+count_before="$(chat_count)" || die "cannot read the stand-in's chat counter before the request"
+# The client's exit status is kept, the whole transfer is bounded, and the
+# status line is read from the response headers (busybox wget -S indents
+# them): a body string alone does not show whether the gateway answered.
 wget_rc=0
-docker run --rm --network "$NET" redis:7-alpine wget -S -T 10 -q -O - \
+timeout 30 docker run --rm --network "$NET" redis:7-alpine wget -S -T 10 -q -O - \
   --header="Authorization: Bearer $API_KEY" \
   --header="Content-Type: application/json" \
   --post-data="{\"model\":\"$MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"first air-gap request\"}],\"max_tokens\":32}" \
   http://gateway:8082/v1/chat/completions > "$first_body" 2> "$first_headers" || wget_rc=$?
-response="$(tr -d '\r' < "$first_headers" | grep -E '^[[:space:]]*(HTTP/|wget:)' | tr '\n' ' ')"
+response="$(tr -d '\r' < "$first_headers" | sed -n -E '/^[[:space:]]*(HTTP\/|wget:)/p' | tr '\n' ' ')"
 [ "$wget_rc" = 0 ] || die "first request did not complete (client exit $wget_rc): $response"
-status="$(tr -d '\r' < "$first_headers" | awk '/^[[:space:]]*HTTP\// { code = $2 } END { print code }')"
-[ "$status" = "200" ] || die "first request answered HTTP '$status', not 200: $response"
-grep -q "Mock response to: first air-gap request" "$first_body" \
-  || die "first request answer is not the local model's deterministic output: $(cat "$first_body")"
-grep -q "\"model\":\"$MODEL_NAME\"" "$first_body" || die "answer does not echo the local model name: $(cat "$first_body")"
-pass "HTTP $status from gateway -> local model, deterministic answer verified"
-step "   body: $(cat "$first_body")"
+# One status line only: a followed redirect would print two.
+statuses="$(tr -d '\r' < "$first_headers" | sed -n -E 's/^[[:space:]]*HTTP\/[0-9.]+ ([0-9]{3}).*/\1/p' | tr '\n' ' ')"
+[ "$statuses" = "200 " ] || die "first request must be one direct HTTP 200, got status line(s) '$statuses': $response"
+# A complete completion of the stand-in, not two strings somewhere in a body.
+python3 -B - "$first_body" "$MODEL_NAME" <<'PY' >>"$evidence" 2>&1 || die "first request body is not the stand-in's completion: $(head -c 400 "$first_body")"
+import json, sys
+
+body = json.load(open(sys.argv[1]))
+(choice,) = body["choices"]
+assert body["model"] == sys.argv[2], body.get("model")
+assert choice["message"]["role"] == "assistant", choice
+assert choice["message"]["content"] == "Mock response to: first air-gap request", choice
+assert choice["finish_reason"] == "stop", choice
+print("completion ok: model", body["model"], "content", repr(choice["message"]["content"]))
+PY
+count_after="$(chat_count)" || die "cannot read the stand-in's chat counter after the request"
+case "$count_before$count_after" in *[!0-9]*) die "stand-in chat counter is not a number: '$count_before' -> '$count_after'" ;; esac
+[ "$((count_after - count_before))" = 1 ] || die "the stand-in counted $((count_after - count_before)) chat requests, not the one the gateway made: $count_before -> '$count_after'"
+pass "HTTP $statuses from gateway -> local model; the stand-in counted one chat request; deterministic completion verified"
 
 # ---------------------------------------------------------------- Phase F ---
 step "F1. license grace — ratified FIXED 7-day grace (R057 D1), executable evidence"
@@ -429,7 +453,7 @@ else
   die "pkg/license grace tests failed"
 fi
 
-step "=== DRILL PASSED: bundle -> load -> first request to a local model, zero egress ==="
+step "=== DRILL PASSED: bundle -> load -> first request to a local model; no external DNS answer and no route to 1.1.1.1:80 from the drill network ==="
 step "evidence: $evidence"
 
 if [ "$KEEP" = "1" ]; then
