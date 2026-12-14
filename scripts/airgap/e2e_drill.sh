@@ -370,28 +370,52 @@ if ! docker run --rm --network "$NET" redis:7-alpine nslookup gateway >/dev/null
 fi
 pass "nslookup gateway OK (service discovery intact)"
 
-step "E3. zero-egress assertion: external TCP must fail on the drill network"
-if docker run --rm --network "$NET" redis:7-alpine wget -T 3 -t 1 -q -O /dev/null http://1.1.1.1/ >/dev/null 2>&1; then
-  die "external TCP connect succeeded on the internal network — egress isolation NOT proven"
-fi
-pass "wget http://1.1.1.1/ FAILED (no external route)"
+# tcp_exit HOST PORT runs one TCP connection attempt from a container on the
+# drill network and prints the client's exit status: 0, or 124 (the timeout
+# ended an established connection), mean connected; 1 means refused or
+# unreachable; anything else means the probe itself did not run. No HTTP is
+# spoken, because an error response would also follow an open connection.
+tcp_exit() {
+  docker run --rm --network "$NET" redis:7-alpine sh -c \
+    'timeout 5 nc -w 3 "$1" "$2" </dev/null >/dev/null 2>&1; echo $?' sh "$1" "$2" 2>>"$evidence"
+}
+
+step "E3. zero-egress assertion: external TCP must be refused on the drill network"
+# The in-network control connects first, so a probe that cannot run or a
+# broken network fails the drill instead of passing as isolation.
+ctl="$(tcp_exit gateway 8082)" || die "in-network TCP control could not run"
+case "$ctl" in
+  0 | 124) pass "TCP connect to gateway:8082 established (client exit $ctl)" ;;
+  *) die "in-network TCP control did not connect (client exit $ctl): the probe or the network is broken, not isolated" ;;
+esac
+ext="$(tcp_exit 1.1.1.1 80)" || die "external TCP probe could not run"
+case "$ext" in
+  1) pass "TCP connect to 1.1.1.1:80 refused or unreachable (client exit 1)" ;;
+  0 | 124) die "external TCP connection succeeded on the internal network — egress isolation NOT proven" ;;
+  *) die "external TCP probe did not run (client exit $ext): no isolation result" ;;
+esac
 
 step "E4. FIRST REQUEST to the local model through the gateway (in-network probe)"
 first_body="$WORK/first-request.json"
-code="$(docker run --rm --network "$NET" redis:7-alpine wget -qO- \
+first_headers="$WORK/first-response-headers.txt"
+# The client's exit status is kept, the transfer is bounded, and the status
+# line is read from the response headers: a body string alone does not show
+# whether the gateway answered or an error response carried it.
+wget_rc=0
+docker run --rm --network "$NET" redis:7-alpine wget -S -T 10 -q -O - \
   --header="Authorization: Bearer $API_KEY" \
   --header="Content-Type: application/json" \
   --post-data="{\"model\":\"$MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"first air-gap request\"}],\"max_tokens\":32}" \
-  http://gateway:8082/v1/chat/completions 2>/dev/null || true)"
-if [ -z "$code" ]; then
-  die "first request returned empty body"
-fi
-printf '%s\n' "$code" > "$first_body"
+  http://gateway:8082/v1/chat/completions > "$first_body" 2> "$first_headers" || wget_rc=$?
+response="$(tr -d '\r' < "$first_headers" | grep -E '^(HTTP/|wget:)' | tr '\n' ' ')"
+[ "$wget_rc" = 0 ] || die "first request did not complete (client exit $wget_rc): $response"
+status="$(tr -d '\r' < "$first_headers" | awk '/^HTTP\// { code = $2 } END { print code }')"
+[ "$status" = "200" ] || die "first request answered HTTP '$status', not 200: $response"
 grep -q "Mock response to: first air-gap request" "$first_body" \
-  || die "first request answer is not the local model's deterministic output: $code"
-grep -q "\"model\":\"$MODEL_NAME\"" "$first_body" || die "answer does not echo the local model name: $code"
-pass "HTTP 200 from gateway -> local model, deterministic answer verified"
-step "   body: $code"
+  || die "first request answer is not the local model's deterministic output: $(cat "$first_body")"
+grep -q "\"model\":\"$MODEL_NAME\"" "$first_body" || die "answer does not echo the local model name: $(cat "$first_body")"
+pass "HTTP $status from gateway -> local model, deterministic answer verified"
+step "   body: $(cat "$first_body")"
 
 # ---------------------------------------------------------------- Phase F ---
 step "F1. license grace — ratified FIXED 7-day grace (R057 D1), executable evidence"
