@@ -113,6 +113,24 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"MERGE with a changing action beside DO NOTHING",
 			"MERGE INTO models_registry AS m USING (VALUES (1)) AS s(id) ON m.id = s.id WHEN MATCHED AND m.off THEN DO NOTHING WHEN MATCHED THEN DELETE;",
 			[]string{"MERGE INTO models_registry"}},
+		{"rule action in parentheses",
+			"CREATE RULE sweep_insert AS ON INSERT TO sweep DO ALSO (DELETE FROM public.models_registry);",
+			[]string{"DELETE FROM models_registry"}},
+		{"rule action without parentheses",
+			"CREATE RULE sweep_insert AS ON INSERT TO sweep DO INSTEAD DELETE FROM public.models_registry;",
+			[]string{"DELETE FROM models_registry"}},
+		{"deletion after a variable named copy",
+			"DO $body$\nDECLARE copy bigint;\nBEGIN\n  copy := (SELECT count(*) FROM stdin);\n  DELETE FROM public.models_registry;\nEND\n$body$;",
+			[]string{"DELETE FROM models_registry"}},
+		{"deletion after a COPY of a query",
+			"COPY (SELECT body FROM stdin) TO '/tmp/notes.txt';\nDELETE FROM public.models_registry;",
+			[]string{"DELETE FROM models_registry"}},
+		{"COPY with options and a WHERE clause",
+			"COPY notes (body) FROM stdin WITH (FORMAT csv) WHERE body <> '' ;\nTRUNCATE models_registry;\n\\.\nDELETE FROM models_registry;\n",
+			[]string{"DELETE FROM models_registry"}},
+		{"literals joined in the middle of a name",
+			"DO $$ BEGIN EXECUTE 'DELETE FROM public.models_'\n'registry'; END; $$;",
+			[]string{"DELETE FROM models_registry"}},
 	}
 	for _, tc := range flagged {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +140,6 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		})
 	}
 
-	// "MODELS_REGISTRY" is another table: a quoted name does not fold.
 	quiet := []struct{ name, sql string }{
 		{"block comment prose", "/* TRUNCATE models_registry; */\nSELECT 1;"},
 		{"nested block comment prose", "/* a /* TRUNCATE models_registry; */ still prose */\nSELECT 1;"},
@@ -143,6 +160,19 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"comment text", "COMMENT ON TABLE notes IS 'DELETE FROM models_registry;';"},
 		{"MERGE whose every action does nothing", "MERGE INTO models_registry AS m USING (VALUES (1)) AS s(id) ON m.id = s.id WHEN MATCHED THEN DO NOTHING;"},
 		{"COPY rows with odd quotes", "COPY notes (body) FROM stdin;\nit's \"odd\nTRUNCATE models_registry;\n\\.\n"},
+		{"COPY rows ending at a marker look-alike", "COPY notes (body) FROM stdin;\nTRUNCATE models_registry;\\.\n\\.\nDELETE FROM other;\n"},
+		{"EXPLAIN with analyze switched off", "EXPLAIN (ANALYZE FALSE) DELETE FROM models_registry;"},
+		{"plain EXPLAIN of a WITH body", "EXPLAIN (VERBOSE) WITH x AS (SELECT 1) DELETE FROM models_registry;"},
+		{"plain EXPLAIN of a data-modifying CTE", "EXPLAIN WITH gone AS (DELETE FROM models_registry RETURNING 1) SELECT count(*) FROM gone;"},
+		{"EXPLAIN analyze without a statement", "EXPLAIN ANALYZE"},
+		{"EXPLAIN with an unclosed option group", "EXPLAIN (ANALYZE"},
+		{"comment on a function", "COMMENT ON FUNCTION f(integer) IS 'DELETE FROM public.models_registry;';"},
+		{"comment text continued on the next line", "COMMENT ON TABLE public.models_registry IS 'Operator rows. '\n'DELETE FROM public.models_registry;';"},
+		{"MERGE whose ON clause holds a CASE", "MERGE INTO models_registry AS m USING (VALUES (1)) AS s(id) ON CASE WHEN s.id = 1 THEN true ELSE false END WHEN MATCHED THEN DO NOTHING;"},
+		{"MERGE whose WHEN condition holds a CASE", "MERGE INTO models_registry AS m USING (VALUES (1)) AS s(id) ON m.id = s.id WHEN MATCHED AND CASE WHEN m.off THEN true ELSE false END THEN DO NOTHING;"},
+		{"alias column list after a derived table", "SELECT * FROM (VALUES (1)) truncate(models_registry);"},
+		{"alias column list after a table named atomic", "SELECT * FROM atomic truncate(models_registry);"},
+		{"COPY spelled inside a single-quoted literal", "SELECT 'COPY notes FROM stdin;';\nDELETE FROM other;"},
 	}
 	for _, tc := range quiet {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,6 +187,8 @@ func TestRegistryRowDetectorReportsSourceLines(t *testing.T) {
 	for _, tc := range []struct{ name, sql, want string }{
 		{"after a line comment", "-- note\nDELETE FROM public.models_registry;", "DELETE FROM models_registry at line 2"},
 		{"after a CRLF comment", "-- note\r\nDELETE FROM public.models_registry;", "DELETE FROM models_registry at line 2"},
+		{"after a comment ended by a carriage return", "-- note\rDELETE FROM public.models_registry;", "DELETE FROM models_registry at line 2"},
+		{"after a COPY header split over lines", "COPY notes (body)\n  FROM stdin;\nit's \"odd\n\\.\nDELETE FROM models_registry;\n", "DELETE FROM models_registry at line 5"},
 		{"inside a literal on its third line", "DO $$\nBEGIN\nEXECUTE 'DELETE FROM models_registry';\nEND $$;", "DELETE FROM models_registry at line 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

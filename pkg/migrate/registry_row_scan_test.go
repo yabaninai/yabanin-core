@@ -16,7 +16,7 @@ const (
 )
 
 // sqlToken is one lexed token. text is the decoded content of a string or a
-// quoted identifier, and quoted tells the two identifier spellings apart.
+// quoted identifier; quoted tells the two identifier spellings apart.
 type sqlToken struct {
 	kind   sqlTokenKind
 	text   string
@@ -40,6 +40,10 @@ func (t sqlToken) spells(name string) bool {
 // isKeyword says whether an unquoted identifier is the given keyword.
 func (t sqlToken) isKeyword(word string) bool {
 	return t.kind == sqlIdent && !t.quoted && asciiFold(t.text) == asciiFold(word)
+}
+
+func (t sqlToken) inKeywords(words map[string]bool) bool {
+	return t.kind == sqlIdent && !t.quoted && words[asciiFold(t.text)]
 }
 
 func (t sqlToken) isPunct(p string) bool { return t.kind == sqlPunct && t.text == p }
@@ -76,8 +80,20 @@ func lexSQL(sql string) []sqlToken {
 
 func (l *sqlLexer) advance(n int) {
 	end := min(l.i+n, len(l.src))
-	l.line += strings.Count(l.src[l.i:end], "\n")
+	l.line += l.lineBreaks(l.i, end)
 	l.i = end
+}
+
+// lineBreaks counts the line breaks from a to b: every LF, and every CR that
+// no LF follows.
+func (l *sqlLexer) lineBreaks(a, b int) int {
+	n := strings.Count(l.src[a:b], "\n")
+	for ; a < b; a++ {
+		if l.src[a] == '\r' && (a+1 == len(l.src) || l.src[a+1] != '\n') {
+			n++
+		}
+	}
+	return n
 }
 
 func (l *sqlLexer) has(prefix string) bool {
@@ -105,7 +121,6 @@ func (l *sqlLexer) skipToLineEnd() {
 	l.advance(len(leadingLine(l.src[l.i:])))
 }
 
-// skipLine passes the rest of the current line and its line break.
 func (l *sqlLexer) skipLine() {
 	l.advance(len(leadingLine(l.src[l.i:])))
 	if l.has("\r\n") {
@@ -138,6 +153,8 @@ func (l *sqlLexer) skipBlockComment() {
 	}
 }
 
+// token reads the next token. A Unicode-escape name (U&"...") is read as U, &
+// and the quoted token, so its escapes stay undecoded.
 func (l *sqlLexer) token() sqlToken {
 	start := l.i
 	switch c := l.src[l.i]; {
@@ -213,7 +230,7 @@ func (l *sqlLexer) word() sqlToken {
 }
 
 // dollarTagLen returns the length of the dollar-quote delimiter at the start
-// of s — $$ or $tag$, the tag being an identifier — or 0.
+// of s — $$ or $tag$, the tag being an identifier without $ — or 0.
 func dollarTagLen(s string) int {
 	if len(s) < 2 || s[0] != '$' {
 		return 0
@@ -267,27 +284,31 @@ func isSQLIdentPart(c byte) bool {
 
 func isSQLDigit(c byte) bool { return '0' <= c && c <= '9' }
 
+// sinceSemicolon returns the tokens from the semicolon before i, or the
+// start, up to i.
+func sinceSemicolon(toks []sqlToken, i int) []sqlToken {
+	for 0 < i && !toks[i-1].isPunct(";") {
+		i--
+	}
+	return toks[:i]
+}
+
 // opensCopyData says whether the statement that just ended with the last
-// token is COPY ... FROM stdin, whose rows follow as text.
+// token is COPY table [(columns)] FROM stdin, whose rows follow as text. A
+// query in parentheses and a variable named copy are no such statement.
 func opensCopyData(toks []sqlToken) bool {
 	last := len(toks) - 1
 	if last < 0 || !toks[last].isPunct(";") {
 		return false
 	}
-	start := last
-	for start > 0 && !toks[start-1].isPunct(";") {
-		start--
-	}
-	toks = toks[start:last]
-	if len(toks) == 0 || !toks[0].isKeyword("COPY") {
+	c := &sqlCursor{toks: sinceSemicolon(toks, last)}
+	if !c.keyword("COPY") || len(c.dottedName()) == 0 {
 		return false
 	}
-	for i := 1; i+1 < len(toks); i++ {
-		if toks[i].isKeyword("FROM") && toks[i+1].isKeyword("stdin") {
-			return true
-		}
+	if c.punct("(") {
+		c.i = min(closeParen(c.toks, c.i-1)+1, len(c.toks))
 	}
-	return false
+	return c.keyword("FROM") && c.keyword("stdin")
 }
 
 // skipCopyData passes the rows of a COPY ... FROM stdin block: the rest of the
@@ -315,8 +336,7 @@ func (c *sqlCursor) ident() (sqlToken, bool) {
 	return c.toks[c.i-1], true
 }
 
-// keyword consumes the keyword when the next token is its unquoted spelling;
-// any other token stays for the caller.
+// keyword consumes the keyword; any other token stays for the caller.
 func (c *sqlCursor) keyword(word string) bool {
 	if c.i >= len(c.toks) || !c.toks[c.i].isKeyword(word) {
 		return false
@@ -333,14 +353,12 @@ func (c *sqlCursor) punct(p string) bool {
 	return true
 }
 
-// dotted says whether a dot and an identifier follow, which makes the
-// identifier before the cursor part of a qualified name.
 func (c *sqlCursor) dotted() bool {
 	return c.i+1 < len(c.toks) && c.toks[c.i].isPunct(".") && c.toks[c.i+1].kind == sqlIdent
 }
 
-// dottedName consumes identifiers separated by dots and leaves a dot that is
-// not followed by an identifier.
+// dottedName consumes identifiers separated by dots; a dot without an
+// identifier after it stays.
 func (c *sqlCursor) dottedName() []sqlToken {
 	tok, ok := c.ident()
 	if !ok {
@@ -354,15 +372,13 @@ func (c *sqlCursor) dottedName() []sqlToken {
 	return parts
 }
 
-// relation consumes one table reference — ONLY, optionally in parentheses, an
-// optional schema or database and schema, the table and an optional
-// inheritance asterisk — and returns the table token and whether its schema is
-// the registry's (none, or public). The cursor does not move when there is no
-// table.
+// relation consumes one table reference — ONLY, a qualified name, an optional
+// inheritance asterisk, and parentheses, which PostgreSQL allows after ONLY —
+// and returns the table and whether its schema is public or none. The cursor
+// does not move when there is no table.
 func (c *sqlCursor) relation() (table sqlToken, inRegistrySchema bool, ok bool) {
 	start := c.i
-	c.keyword("ONLY")
-	paren := c.punct("(")
+	paren := c.keyword("ONLY") && c.punct("(")
 	parts := c.dottedName()
 	ok = len(parts) > 0
 	inRegistrySchema = ok && (len(parts) == 1 || parts[len(parts)-2].spells("public"))
@@ -377,8 +393,7 @@ func (c *sqlCursor) relation() (table sqlToken, inRegistrySchema bool, ok bool) 
 	return parts[len(parts)-1], inRegistrySchema, true
 }
 
-// registryRelation consumes one table reference and returns its token when
-// it is the registry.
+// registryRelation returns the table token when the reference is the registry.
 func (c *sqlCursor) registryRelation() (sqlToken, bool) {
 	table, inSchema, ok := c.relation()
 	if !ok || !inSchema || !table.spells("models_registry") {
@@ -426,8 +441,7 @@ func intoTarget(c *sqlCursor) []sqlToken {
 	return c.registryTarget()
 }
 
-// copyFrom reads the pg_dump form as well; COPY ... TO reads the table and is
-// no match.
+// copyFrom matches no COPY ... TO, which reads the table.
 func copyFrom(c *sqlCursor) []sqlToken {
 	names := c.registryTarget()
 	c.columnList()
@@ -455,17 +469,20 @@ func mergeInto(c *sqlCursor) []sqlToken {
 }
 
 // mergeChangesRows says whether a WHEN ... THEN action from the token at i to
-// the end of the statement updates, inserts or deletes. An action it cannot
-// read changes rows, so a condition that holds a THEN of its own counts.
+// the end of the statement changes rows: an action other than DO NOTHING, or
+// one it cannot read. A THEN inside a subquery or a CASE is no action.
 func mergeChangesRows(toks []sqlToken, i int) bool {
 	depth, quiet := 0, false
 	for ; i < len(toks) && !toks[i].isPunct(";"); i++ {
-		switch t := toks[i]; {
-		case t.isPunct("("):
+		switch nesting(toks[i]) {
+		case 1:
 			depth++
-		case t.isPunct(")"):
+		case -1:
 			depth--
-		case depth == 0 && t.isKeyword("THEN"):
+		default:
+			if depth > 0 || !toks[i].isKeyword("THEN") {
+				continue
+			}
 			if !isDoNothing(toks[i+1:]) {
 				return true
 			}
@@ -473,6 +490,16 @@ func mergeChangesRows(toks []sqlToken, i int) bool {
 		}
 	}
 	return !quiet
+}
+
+func nesting(t sqlToken) int {
+	switch {
+	case t.isPunct("(") || t.isKeyword("CASE"):
+		return 1
+	case t.isPunct(")") || t.isKeyword("END"):
+		return -1
+	}
+	return 0
 }
 
 func isDoNothing(action []sqlToken) bool {
@@ -504,14 +531,19 @@ type registryHit struct {
 }
 
 // sqlStatementOpeners are the keywords after which a statement starts without
-// a semicolon (the blocks of a procedural language).
-var sqlStatementOpeners = map[string]bool{"begin": true, "then": true, "else": true, "loop": true, "do": true, "atomic": true}
+// a semicolon: the blocks of a procedural language and the actions of a rule.
+var sqlStatementOpeners = map[string]bool{
+	"begin": true, "then": true, "else": true, "loop": true, "do": true, "atomic": true, "also": true, "instead": true,
+}
+
+// sqlParenOpeners are the keywords after which a parenthesis holds a statement
+// or a statement list: the body of a CTE or the action of a rule.
+var sqlParenOpeners = map[string]bool{"as": true, "materialized": true, "also": true, "instead": true}
 
 // atStatementStart says whether the token at i begins a statement: nothing, a
-// semicolon, a closing parenthesis (the main statement of a WITH) or a block
-// keyword precedes it, or an opening parenthesis that follows AS or
-// MATERIALIZED (the body of a CTE). An identifier inside an expression is no
-// statement.
+// semicolon, a closing parenthesis or an opener keyword precedes it, or an
+// opening parenthesis does that follows a paren opener. An identifier inside
+// an expression is no statement.
 func atStatementStart(toks []sqlToken, i int) bool {
 	if i == 0 {
 		return true
@@ -523,25 +555,16 @@ func atStatementStart(toks []sqlToken, i int) bool {
 		case ";", ")":
 			return true
 		case "(":
-			return i > 1 && (toks[i-2].isKeyword("AS") || toks[i-2].isKeyword("MATERIALIZED"))
+			return i > 1 && toks[i-2].inKeywords(sqlParenOpeners)
 		}
 	case sqlIdent:
-		return !prev.quoted && sqlStatementOpeners[asciiFold(prev.text)]
+		return prev.inKeywords(sqlStatementOpeners)
 	}
 	return false
 }
 
-// statementLead returns the index of the first token of the statement that
-// holds the token at i.
-func statementLead(toks []sqlToken, i int) int {
-	for ; i > 0 && !atStatementStart(toks, i); i-- {
-	}
-	return i
-}
-
 // registryRowHits reports the row statements in SQL. A string literal is read
-// as SQL again: dynamic SQL that adds or removes registry rows is reported,
-// not parsed.
+// as SQL again; SQL assembled from expressions is not.
 func registryRowHits(sql string) []registryHit {
 	toks := lexSQL(sql)
 	var hits []registryHit
@@ -550,32 +573,68 @@ func registryRowHits(sql string) []registryHit {
 		switch {
 		case tok.isKeyword("EXPLAIN") && atStatementStart(toks, i):
 			stmt, runs := explainPrefix(toks, i)
-			if runs {
+			switch {
+			case !runs:
+				i = statementEnd(toks, stmt)
+			case stmt < len(toks):
 				hits = append(hits, statementHits(toks, stmt)...)
+				i = stmt
 			}
-			i = stmt
 		case tok.kind == sqlIdent && !tok.quoted && atStatementStart(toks, i):
 			hits = append(hits, statementHits(toks, i)...)
-		case tok.kind == sqlString && !isCommentText(toks, i):
-			i += literalHits(toks, i, &hits)
+		case tok.kind == sqlString:
+			end := stringRunEnd(toks, i)
+			if !isCommentText(toks, i) {
+				hits = append(hits, literalRun(toks, i, end)...)
+			}
+			i = end
 		}
 	}
 	return hits
 }
 
-// explainPrefix returns the index of the statement under the EXPLAIN at i and
-// whether EXPLAIN executes it: ANALYZE stands before the statement or among
-// its options; a plain EXPLAIN runs nothing.
+// statementEnd returns the index of the semicolon that ends the statement
+// holding the token at i, or the end of the tokens.
+func statementEnd(toks []sqlToken, i int) int {
+	depth := 0
+	for ; i < len(toks); i++ {
+		switch {
+		case toks[i].isPunct("("):
+			depth++
+		case toks[i].isPunct(")"):
+			depth--
+		case depth == 0 && toks[i].isPunct(";"):
+			return i
+		}
+	}
+	return len(toks)
+}
+
+// explainPrefix returns the index of the statement under the EXPLAIN at i — the
+// end of the tokens when none follows — and whether EXPLAIN executes it.
+// ANALYZE runs the statement unless its option value is false, off or 0.
 func explainPrefix(toks []sqlToken, i int) (stmt int, runs bool) {
 	j := i + 1
 	if j < len(toks) && toks[j].isPunct("(") {
-		runs = containsKeyword(toks[j:closeParen(toks, j)], "ANALYZE")
-		j = closeParen(toks, j) + 1
+		groupEnd := min(closeParen(toks, j)+1, len(toks))
+		runs = analyzeOption(toks, j, groupEnd)
+		j = groupEnd
 	}
 	for ; j < len(toks) && isExplainModifier(toks[j]); j++ {
 		runs = runs || toks[j].isKeyword("ANALYZE")
 	}
 	return j, runs
+}
+
+func analyzeOption(toks []sqlToken, open, end int) bool {
+	for k := open; k < end; k++ {
+		if !toks[k].isKeyword("ANALYZE") {
+			continue
+		}
+		off := k+1 < end && (toks[k+1].isKeyword("FALSE") || toks[k+1].isKeyword("OFF") || toks[k+1].text == "0")
+		return !off
+	}
+	return false
 }
 
 func isExplainModifier(t sqlToken) bool {
@@ -600,34 +659,39 @@ func closeParen(toks []sqlToken, open int) int {
 	return len(toks)
 }
 
-func containsKeyword(toks []sqlToken, word string) bool {
-	return slices.ContainsFunc(toks, func(t sqlToken) bool { return t.isKeyword(word) })
-}
-
 // isCommentText says whether the string at i is the text of a COMMENT
 // statement: prose that may spell a statement.
 func isCommentText(toks []sqlToken, i int) bool {
-	return i > 0 && toks[i-1].isKeyword("IS") && toks[statementLead(toks, i)].isKeyword("COMMENT")
+	if i == 0 || !toks[i-1].isKeyword("IS") {
+		return false
+	}
+	stmt := sinceSemicolon(toks, i)
+	return len(stmt) > 0 && stmt[0].isKeyword("COMMENT")
 }
 
-// literalHits reads the run of string literals from i — PostgreSQL joins the
-// literals that a newline separates — as SQL again and appends the hits with
-// the line of the first literal added. It returns the index of the run's last
-// literal relative to i.
-func literalHits(toks []sqlToken, i int, hits *[]registryHit) int {
-	end := i
-	for end+1 < len(toks) && toks[end+1].kind == sqlString {
-		end++
+// stringRunEnd returns the index of the last of the string literals that
+// follow i without another token between them.
+func stringRunEnd(toks []sqlToken, i int) int {
+	for i+1 < len(toks) && toks[i+1].kind == sqlString {
+		i++
 	}
-	texts := make([]string, 0, end-i+1)
-	for _, tok := range toks[i : end+1] {
-		texts = append(texts, tok.text)
+	return i
+}
+
+// literalRun reads the literals from first to last as one, as PostgreSQL joins
+// the literals a newline separates, without a byte between them, and returns
+// their hits with the line of the first literal added.
+func literalRun(toks []sqlToken, first, last int) []registryHit {
+	var text strings.Builder
+	for _, tok := range toks[first : last+1] {
+		text.WriteString(tok.text)
 	}
-	for _, h := range registryRowHits(strings.Join(texts, "\n")) {
-		h.line += toks[i].line - 1
-		*hits = append(*hits, h)
+	var hits []registryHit
+	for _, h := range registryRowHits(text.String()) {
+		h.line += toks[first].line - 1
+		hits = append(hits, h)
 	}
-	return end - i
+	return hits
 }
 
 func statementHits(toks []sqlToken, i int) []registryHit {
@@ -646,8 +710,9 @@ func statementHits(toks []sqlToken, i int) []registryHit {
 // registryRowStatements lists the INSERT, MERGE, COPY FROM, DELETE and TRUNCATE
 // statements that target models_registry, each as "class at line N". It reads
 // tokens, not a parse tree: an unqualified name is the registry under any
-// search_path, a literal that spells a statement is reported, and
-// Unicode-escape identifiers and \x or \u string escapes are not decoded.
+// search_path; a statement counts only at a statement start; a literal is read
+// as SQL again unless it is COMMENT text; names and escapes it does not decode,
+// and SQL assembled from expressions, are not read.
 func registryRowStatements(sql string) []string {
 	hits := registryRowHits(sql)
 	statements := make([]string, 0, len(hits))
