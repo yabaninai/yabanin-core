@@ -284,13 +284,13 @@ func isSQLIdentPart(c byte) bool {
 
 func isSQLDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// sinceSemicolon returns the tokens from the semicolon before i, or the
-// start, up to i.
+// sinceSemicolon returns the tokens from the start of the statement that holds
+// i — after the previous semicolon — to the end.
 func sinceSemicolon(toks []sqlToken, i int) []sqlToken {
 	for 0 < i && !toks[i-1].isPunct(";") {
 		i--
 	}
-	return toks[:i]
+	return toks[i:]
 }
 
 // opensCopyData says whether the statement that just ended with the last
@@ -572,14 +572,7 @@ func registryRowHits(sql string) []registryHit {
 		tok := toks[i]
 		switch {
 		case tok.isKeyword("EXPLAIN") && atStatementStart(toks, i):
-			stmt, runs := explainPrefix(toks, i)
-			switch {
-			case !runs:
-				i = statementEnd(toks, stmt)
-			case stmt < len(toks):
-				hits = append(hits, statementHits(toks, stmt)...)
-				i = stmt
-			}
+			i = explainedEnd(toks, i, &hits)
 		case tok.kind == sqlIdent && !tok.quoted && atStatementStart(toks, i):
 			hits = append(hits, statementHits(toks, i)...)
 		case tok.kind == sqlString:
@@ -591,6 +584,21 @@ func registryRowHits(sql string) []registryHit {
 		}
 	}
 	return hits
+}
+
+// explainedEnd appends the hits of the statement under the EXPLAIN at i when
+// EXPLAIN runs it, and returns the index the scan continues after: a statement
+// that is not run is passed over whole.
+func explainedEnd(toks []sqlToken, i int, hits *[]registryHit) int {
+	stmt, runs := explainPrefix(toks, i)
+	switch {
+	case !runs:
+		return statementEnd(toks, stmt)
+	case stmt < len(toks):
+		*hits = append(*hits, statementHits(toks, stmt)...)
+		return stmt
+	}
+	return i
 }
 
 // statementEnd returns the index of the semicolon that ends the statement
