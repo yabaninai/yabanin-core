@@ -191,14 +191,12 @@ func TestPlaceToolRow(t *testing.T) {
 		attachedTools:  map[string][]int64{},
 		attachedInvocs: map[string][]int64{},
 	}
-	for _, toolCalls := range []bool{true, false} {
-		placeToolRow(work, 1, "planned", toolCalls)
-		placeToolRow(work, 2, "unplanned", toolCalls)
-	}
-	assert.Equal(t, []int64{1}, work.attachedTools["planned"])
-	assert.Equal(t, []int64{1}, work.attachedInvocs["planned"])
-	assert.Equal(t, []int64{2}, work.toolIDs)
-	assert.Equal(t, []int64{2}, work.invocationIDs)
-	assert.NotContains(t, work.attachedTools, "unplanned")
-	assert.NotContains(t, work.attachedInvocs, "unplanned")
+	placeToolRow(work, 11, "planned", true)
+	placeToolRow(work, 12, "unplanned", true)
+	placeToolRow(work, 21, "planned", false)
+	placeToolRow(work, 22, "unplanned", false)
+	assert.Equal(t, map[string][]int64{"planned": {11}}, work.attachedTools)
+	assert.Equal(t, map[string][]int64{"planned": {21}}, work.attachedInvocs)
+	assert.Equal(t, []int64{12}, work.toolIDs)
+	assert.Equal(t, []int64{22}, work.invocationIDs)
 }

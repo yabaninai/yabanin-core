@@ -427,8 +427,7 @@ func countBlockedSessions(ctx context.Context, ex adminstore.RequestQueryRunner,
 	return countSimple(ctx, ex, q, args)
 }
 
-// collectToolRows loads in-scope tool rows (tool_calls or invocations) in id
-// order and hands each to placeToolRow.
+// collectToolRows loads the in-scope rows of one tool table in id order.
 func collectToolRows(ctx context.Context, ex adminstore.RequestQueryRunner, w string, args []any, work *purgeSelection, toolCalls bool) error {
 	table := "tool_call_invocations"
 	if toolCalls {

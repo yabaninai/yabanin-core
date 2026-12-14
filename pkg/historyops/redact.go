@@ -313,8 +313,8 @@ func redactableIDs(ctx context.Context, ex adminstore.RequestQueryRunner, sel Se
 	return out, nil
 }
 
-// redactFamilyQuery is the id-list statement of one redactable family, to be
-// followed by the where clause familyScope builds for that family.
+// redactFamilyQuery is the complete id-list statement of one redactable
+// family for the where clause familyScope builds for it.
 func redactFamilyQuery(family Family, w string) (string, error) {
 	switch family {
 	case FamilyRequestLogs:
