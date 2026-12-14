@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EXPR_FIELDS, validateMatchExpr, type ExprIssue } from '../../lib/matchExpr'
 import { ApiError } from '../../api/transport'
@@ -19,8 +19,7 @@ import { ALL_OPS, appendClause, buildClause, isListOp, showsError, visibleIssues
 //     the submit path re-checks and throws, so an invalid draft still
 //     cannot be saved (inline error, drawer stays open).
 
-// Request-side sample fields for the server preview. org_id is NOT
-// among them — the trusted scope header selects the org for this single rule.
+// The selected organization travels in the scope header, never in a sample.
 const PREVIEW_SAMPLE_FIELDS = ['model_requested', 'session_id', 'client_ip', 'user_agent'] as const
 
 export interface RuleDraftPrefill {
@@ -112,6 +111,32 @@ function PreviewVerdict({ preview }: { preview: Preview }) {
   </span>
 }
 
+function PreviewStatus({ preview }: { preview: Preview }) {
+  const statusRef = useRef<HTMLDivElement>(null)
+  const readable = preview !== 'idle' && preview !== 'checking'
+
+  // A wrapping verdict and its terms can push the keyboard user's current field out of view.
+  useLayoutEffect(() => {
+    if (!readable || preview === 'stale') return
+    const active = document.activeElement
+    if (active?.matches(':focus-visible') && statusRef.current?.closest('form')?.contains(active)) {
+      active.scrollIntoView({ block: 'nearest' })
+    }
+  }, [preview, readable])
+
+  return (
+    <div
+      ref={statusRef}
+      role="status"
+      id="rf-preview-status"
+      tabIndex={readable ? 0 : -1}
+      className="max-h-16 shrink-0 overflow-y-auto [overflow-wrap:anywhere] text-sm font-medium text-[color:var(--astra-text-muted)] empty:sr-only focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-[3px] focus-visible:outline-[color:var(--astra-focus)]"
+    >
+      <PreviewVerdict preview={preview} />
+    </div>
+  )
+}
+
 function PreviewTerms({ preview }: { preview: Preview }) {
   if (typeof preview === 'string' || !preview.terms.length) return null
   return <ul className="mt-2 flex flex-col gap-0.5 text-xs text-[color:var(--astra-text-muted)]">
@@ -139,31 +164,18 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const [builderField, setBuilderField] = useState<string>('model_requested')
   const [builderOp, setBuilderOp] = useState<string>(' starts_with ')
   const [builderValue, setBuilderValue] = useState('')
-  // The sample for the SERVER-side preview (org scope rides the
-  // trusted session header — deliberately not an input here).
   const [previewSample, setPreviewSample] = useState<RulePreviewSample>({ ...EMPTY_SAMPLE })
   const [preview, setPreview] = useState<Preview>('idle')
   const previewBusy = preview === 'checking'
   const previewEpoch = useRef(0)
-  const statusRef = useRef<HTMLDivElement>(null)
-
-  // A wrapping verdict and its terms can push the keyboard user's current field out of view.
-  useLayoutEffect(() => {
-    if (preview === 'idle' || preview === 'checking' || preview === 'stale') return
-    const active = document.activeElement
-    if (active?.matches(':focus-visible') && statusRef.current?.closest('form')?.contains(active)) {
-      active.scrollIntoView({ block: 'nearest' })
-    }
-  }, [preview])
 
   useLayoutEffect(() => {
     setPreview('idle')
     return () => { previewEpoch.current += 1 }
   }, [open, orgId, editing])
 
-  // Fresh form per open: create starts empty (or from the quality-screen draft),
-  // edit starts from the loaded row.
-  useEffect(() => {
+  // Reset before paint so Check cannot run with the previous drawer's inputs.
+  useLayoutEffect(() => {
     if (!open) return
     setPreviewSample({ ...EMPTY_SAMPLE })
     if (editing) {
@@ -242,11 +254,7 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
       submitLabel={editing ? t('common.save') : t('rules.createRule')}
       onClose={onClose}
       onSubmit={submit}
-      actionStatus={
-        <div ref={statusRef} role="status" id="rf-preview-status" className="max-h-16 shrink-0 overflow-y-auto [overflow-wrap:anywhere] text-sm font-medium text-[color:var(--astra-text-muted)] empty:hidden">
-          <PreviewVerdict preview={preview} />
-        </div>
-      }
+      actionStatus={<PreviewStatus preview={preview} />}
       actions={
         <button
           type="button"
