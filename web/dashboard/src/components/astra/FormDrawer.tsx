@@ -49,9 +49,6 @@ function FormDrawerPanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const panelRef = useRef<HTMLDivElement | null>(null)
-  // The trap arms once per mount with a stable escape closure; while busy
-  // the escape must not close, so the closure reads a ref and the guard
-  // lives here rather than in the generic hook.
   const onCloseRef = useRef(onClose)
   useEffect(() => {
     onCloseRef.current = onClose
