@@ -1,11 +1,9 @@
 package migrate
 
 import (
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -46,54 +44,6 @@ var retiredExampleAdapters = map[string]string{
 // retiredExampleModels returns the retired example names in stable order.
 func retiredExampleModels() []string {
 	return slices.Sorted(maps.Keys(retiredExampleAdapters))
-}
-
-// registryTableRe names models_registry as one whole identifier, quoted or
-// not, with an optional public schema. A longer name is no match in either
-// spelling: models_registry_history and "models_registry-history".
-const registryTableRe = `(?:(?:"?public"?\.)?models_registry\b|(?:"?public"?\.)?"models_registry")`
-
-// registryRowStatementRes matches the statement classes that add rows to
-// models_registry or remove existing ones. It reads statement text, not
-// parsed SQL: a statement assembled at runtime is not seen, and a trailing
-// comment or string literal that spells one is reported. pg_dump's
-// COPY ... FROM form is included so a regenerated baseline cannot
-// reintroduce rows unnoticed; COPY ... TO reads the table and is no match.
-var registryRowStatementRes = []struct {
-	class string
-	re    *regexp.Regexp
-}{
-	{"INSERT INTO models_registry", regexp.MustCompile(`(?i)\bINSERT\s+INTO\s+(?:ONLY\s+)?` + registryTableRe)},
-	{"COPY models_registry FROM", regexp.MustCompile(`(?i)\bCOPY\s+` + registryTableRe + `(?:\s*\([^)]*\))?\s+FROM\b`)},
-	{"DELETE FROM models_registry", regexp.MustCompile(`(?i)\bDELETE\s+FROM\s+(?:ONLY\s+)?` + registryTableRe)},
-	{"TRUNCATE models_registry", regexp.MustCompile(`(?i)\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?` + registryTableRe)},
-}
-
-// registryRowStatements returns the registry row-inserting or row-deleting
-// statements in SQL, each as "class at line N" of the comment-stripped text.
-func registryRowStatements(sql string) []string {
-	stripped := stripSQLLineComments(sql)
-	var hits []string
-	for _, s := range registryRowStatementRes {
-		for _, loc := range s.re.FindAllStringIndex(stripped, -1) {
-			hits = append(hits, fmt.Sprintf("%s at line %d",
-				s.class, 1+strings.Count(stripped[:loc[0]], "\n")))
-		}
-	}
-	sort.Strings(hits)
-	return hits
-}
-
-// registryRowViolations lists the seed/delete statements in the given up
-// migrations, qualified by file name.
-func registryRowViolations(ups []upMigration) []string {
-	var violations []string
-	for _, u := range ups {
-		for _, hit := range registryRowStatements(u.content) {
-			violations = append(violations, u.name+": "+hit)
-		}
-	}
-	return violations
 }
 
 // TestUpMigrationsNeverSeedOrDeleteRegistryRows fails when any shipped up
