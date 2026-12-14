@@ -312,8 +312,8 @@ func (c *sqlCursor) relation() (table sqlToken, inRegistrySchema bool, ok bool) 
 	inRegistrySchema = ok
 	if ok && c.dotted() {
 		inRegistrySchema = table.spells("public")
+		table = c.toks[c.i+1]
 		c.i += 2
-		table, ok = c.ident()
 	}
 	if ok && paren && !c.punct(")") {
 		ok = false
