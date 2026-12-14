@@ -4,7 +4,7 @@ import { EXPR_FIELDS, validateMatchExpr, type ExprIssue } from '../../lib/matchE
 import { ApiError } from '../../api/transport'
 import {
   createRoutingRule, updateRoutingRule, previewRoutingRule,
-  type RoutingRule, type RulePreviewResponse, type RulePreviewSample,
+  type RoutingRule, type RulePreviewResponse, type RulePreviewResult, type RulePreviewSample,
 } from '../../api/rules'
 import { FormDrawer } from '../../components/astra/FormDrawer'
 import { ALL_OPS, appendClause, buildClause, isListOp, showsError, visibleIssues } from './helpers'
@@ -20,8 +20,7 @@ import { ALL_OPS, appendClause, buildClause, isListOp, showsError, visibleIssues
 //     cannot be saved (inline error, drawer stays open).
 
 // Request-side sample fields for the server preview. org_id is NOT
-// among them — the org scope is the admin session's trusted header, so the
-// verdict always describes what the gateway would really do.
+// among them — the trusted scope header selects the org for this single rule.
 const PREVIEW_SAMPLE_FIELDS = ['model_requested', 'session_id', 'client_ip', 'user_agent'] as const
 
 export interface RuleDraftPrefill {
@@ -69,38 +68,58 @@ function ExpressionFeedback({ issues }: { issues: ExprIssue[] }) {
   </div>
 }
 
-function previewErrorDetails(err: unknown) {
-  return {
-    invalid: err instanceof ApiError && err.code === 'invalid_match_expression',
-    message: err instanceof Error ? err.message : String(err),
+type Preview = 'idle' | 'checking' | 'stale' | 'invalid' | 'denied' | 'unavailable' | RulePreviewResult
+
+function previewResult(response: RulePreviewResponse, orgId: string): Preview {
+  if (response?.org_id !== orgId || !Array.isArray(response.results) || response.results.length !== 1) return 'unavailable'
+  const [result] = response.results
+  if (typeof result?.matched !== 'boolean' || typeof result.effective_model !== 'string') return 'unavailable'
+  if (!Array.isArray(result.terms) || !result.terms.every(term =>
+    typeof term?.matched === 'boolean' && [term.field, term.operator, term.value, term.actual].every(v => typeof v === 'string')
+  )) return 'unavailable'
+  return result
+}
+
+function previewFailure(err: unknown): Preview {
+  if (!(err instanceof ApiError)) return 'unavailable'
+  if (err.status === 403) return 'denied'
+  if (err.status === 400 && err.body) {
+    try {
+      if (JSON.parse(err.body)?.reason === 'invalid_match_expression') return 'invalid'
+    } catch {
+      return 'unavailable'
+    }
   }
+  return 'unavailable'
 }
 
-function PreviewVerdict({ result }: { result: RulePreviewResponse | null }) {
+function PreviewVerdict({ preview }: { preview: Preview }) {
   const { t } = useTranslation()
-  const r = result?.results[0]
-  if (!r) return null
-  const color = r.matched ? 'var(--astra-success)' : 'var(--astra-text-muted)'
-  const label = r.matched ? t('rules.previewMatchedTarget', { target: r.effective_model }) : t('rules.previewNoMatch')
-  return <div role="status" className="mt-2">
-    <p className="text-sm font-medium" style={{ color }}>
-      <span aria-hidden="true">{r.matched ? '● ' : '○ '}</span>{label}
-    </p>
-    {r.terms.length > 0 && <ul className="mt-1 flex flex-col gap-0.5 text-xs text-[color:var(--astra-text-muted)]">
-      {r.terms.map((term, i) => <li key={i} className="break-all font-mono">
-        <span aria-hidden="true" style={{ color: term.matched ? 'var(--astra-success)' : 'inherit' }}>{term.matched ? '✓' : '✗'}</span>{' '}
-        {term.field} {term.operator} {term.value} → {term.actual}
-      </li>)}
-    </ul>}
-  </div>
+  if (preview === 'idle') return null
+  if (preview === 'checking') return t('rules.previewRunning')
+  if (preview === 'stale') return t('rules.previewStale')
+  if (typeof preview === 'string') {
+    const labels = {
+      invalid: t('rules.previewInvalid'),
+      denied: t('rules.previewDenied'),
+      unavailable: t('rules.previewUnavailable'),
+    }
+    return <span style={{ color: 'var(--astra-danger)' }}>{labels[preview]}</span>
+  }
+  if (!preview.matched) return t('rules.previewNoMatch')
+  return <span style={{ color: 'var(--astra-success)' }}>
+    {t('rules.previewMatchedTarget', { target: preview.effective_model })}
+  </span>
 }
 
-function PreviewError({ error }: { error: { invalid: boolean; message: string } | null }) {
-  const { t } = useTranslation()
-  if (!error) return null
-  return <p className="mt-2 text-sm font-medium" style={{ color: 'var(--astra-danger)' }} role="status">
-    <span aria-hidden="true">✕ </span>{error.invalid ? t('rules.previewInvalid') : error.message}
-  </p>
+function PreviewTerms({ preview }: { preview: Preview }) {
+  if (typeof preview === 'string' || !preview.terms.length) return null
+  return <ul className="mt-2 flex flex-col gap-0.5 text-xs text-[color:var(--astra-text-muted)]">
+    {preview.terms.map((term, i) => <li key={i} className="break-all font-mono">
+      <span aria-hidden="true" style={{ color: term.matched ? 'var(--astra-success)' : 'inherit' }}>{term.matched ? '✓' : '✗'}</span>{' '}
+      {term.field} {term.operator} {term.value} → {term.actual}
+    </li>)}
+  </ul>
 }
 
 function previewRequestSample(sample: RulePreviewSample): RulePreviewSample {
@@ -123,15 +142,22 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   // The sample for the SERVER-side preview (org scope rides the
   // trusted session header — deliberately not an input here).
   const [previewSample, setPreviewSample] = useState<RulePreviewSample>({ ...EMPTY_SAMPLE })
-  const [previewBusy, setPreviewBusy] = useState(false)
-  const [previewResult, setPreviewResult] = useState<RulePreviewResponse | null>(null)
-  const [previewError, setPreviewError] = useState<{ invalid: boolean; message: string } | null>(null)
+  const [preview, setPreview] = useState<Preview>('idle')
+  const previewBusy = preview === 'checking'
   const previewEpoch = useRef(0)
+  const statusRef = useRef<HTMLDivElement>(null)
+
+  // A wrapping verdict and its terms can push the keyboard user's current field out of view.
+  useLayoutEffect(() => {
+    if (preview === 'idle' || preview === 'checking' || preview === 'stale') return
+    const active = document.activeElement
+    if (active?.matches(':focus-visible') && statusRef.current?.closest('form')?.contains(active)) {
+      active.scrollIntoView({ block: 'nearest' })
+    }
+  }, [preview])
 
   useLayoutEffect(() => {
-    setPreviewResult(null)
-    setPreviewError(null)
-    setPreviewBusy(false)
+    setPreview('idle')
     return () => { previewEpoch.current += 1 }
   }, [open, orgId, editing])
 
@@ -139,8 +165,6 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   // edit starts from the loaded row.
   useEffect(() => {
     if (!open) return
-    setPreviewResult(null)
-    setPreviewError(null)
     setPreviewSample({ ...EMPTY_SAMPLE })
     if (editing) {
       setMatchExpr(editing.match_expr)
@@ -164,9 +188,7 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   // the sample clears the last server answer.
   const resetPreview = () => {
     previewEpoch.current += 1
-    setPreviewResult(null)
-    setPreviewError(null)
-    setPreviewBusy(false)
+    setPreview(previous => previous === 'idle' ? 'idle' : 'stale')
   }
   const edit = (apply: () => void) => {
     apply()
@@ -194,16 +216,11 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
     onSaved(true)
   }
 
-  // The honest server verdict — the draft + sample go to
-  // POST /api/rules/preview (the same evaluator snapshot the gateway
-  // compiles). The button is NOT gated by the client linter: the server is
-  // the only arbiter and a malformed expression comes back as a
-  // machine-readable 400 the UI renders as "never matches".
+  // The server, not the local linter, distinguishes invalid syntax from a miss.
   const runPreview = async () => {
-    if (!matchExpr.trim() || previewBusy) return
-    resetPreview()
-    const epoch = previewEpoch.current
-    setPreviewBusy(true)
+    if (!hasPreviewInputs || previewBusy) return
+    const epoch = ++previewEpoch.current
+    setPreview('checking')
     try {
       const resp = await previewRoutingRule(orgId, {
         match_expr: matchExpr.trim(),
@@ -211,11 +228,9 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
         priority,
         samples: [previewRequestSample(previewSample)],
       })
-      if (previewEpoch.current === epoch) setPreviewResult(resp)
+      if (previewEpoch.current === epoch) setPreview(previewResult(resp, orgId))
     } catch (err: unknown) {
-      if (previewEpoch.current === epoch) setPreviewError(previewErrorDetails(err))
-    } finally {
-      if (previewEpoch.current === epoch) setPreviewBusy(false)
+      if (previewEpoch.current === epoch) setPreview(previewFailure(err))
     }
   }
 
@@ -227,11 +242,18 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
       submitLabel={editing ? t('common.save') : t('rules.createRule')}
       onClose={onClose}
       onSubmit={submit}
+      actionStatus={
+        <div ref={statusRef} role="status" id="rf-preview-status" className="max-h-16 shrink-0 overflow-y-auto [overflow-wrap:anywhere] text-sm font-medium text-[color:var(--astra-text-muted)] empty:hidden">
+          <PreviewVerdict preview={preview} />
+        </div>
+      }
       actions={
         <button
           type="button"
           onClick={() => void runPreview()}
-          disabled={!hasPreviewInputs || previewBusy}
+          disabled={!hasPreviewInputs}
+          aria-disabled={previewBusy || undefined}
+          aria-describedby="rf-preview-status"
           className="btn-secondary"
         >
           {previewBusy ? t('rules.previewRunning') : t('rules.previewRun')}
@@ -333,8 +355,6 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
         </div>
       </div>
 
-      {/* Server preview — expanded by default: the verdict is
-          the primary thing to see before saving a routing change. */}
       <section className="rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule)] p-3" aria-label={t('rules.previewTitle')}>
         <p className="text-xs font-semibold text-[color:var(--astra-ink)]">{t('rules.previewTitle')}</p>
         <p className="mt-1 text-[11px] text-[color:var(--astra-text-muted)]">{t('rules.previewHint')}</p>
@@ -352,8 +372,7 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
             </label>
           ))}
         </div>
-        <PreviewError error={previewError} />
-        <PreviewVerdict result={previewResult} />
+        <PreviewTerms preview={preview} />
       </section>
 
       <details>

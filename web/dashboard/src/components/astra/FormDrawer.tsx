@@ -28,6 +28,8 @@ export interface FormDrawerProps {
   onSubmit: () => Promise<void>
   /** Non-submit actions in the footer; use type="button" for buttons. */
   actions?: ReactNode
+  /** Compact feedback that must stay visible while the form body scrolls. */
+  actionStatus?: ReactNode
   children: ReactNode
 }
 
@@ -37,7 +39,7 @@ export function FormDrawer(props: FormDrawerProps) {
 }
 
 function FormDrawerPanel({
-  kind, title, submitLabel, onClose, onSubmit, actions, children,
+  kind, title, submitLabel, onClose, onSubmit, actions, actionStatus, children,
 }: FormDrawerProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
@@ -112,6 +114,7 @@ function FormDrawerPanel({
               {t('actions.errorLabel')}: {error}
             </p>
           )}
+          {actionStatus}
           <div className="flex items-center justify-end gap-2 border-t border-[color:var(--astra-rule)] pt-3">
             {actions && <div className="mr-auto">{actions}</div>}
             <button
