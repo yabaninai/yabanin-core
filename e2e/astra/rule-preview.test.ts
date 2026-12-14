@@ -57,6 +57,13 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
     await page.locator('#rf-expr').fill('model_requested == foo')
     await page.locator('#rf-target').fill('model-a')
     const check = page.getByRole('button', { name: /^(Check|Checking…)$/ })
+    // Check shares the drawer's action bar with the submit button, so it is
+    // in view when the drawer opens instead of below the form body.
+    const submit = page.getByRole('button', { name: 'Create rule', exact: true })
+    const sameBar = await check.evaluate(
+      (el: Element, submitButton: Element | null) => el.parentElement === submitButton?.parentElement,
+      (await submit.elementHandle()) as unknown as Element | null)
+    assert.equal(sameBar, true)
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 1)
     assert.equal(await check.isDisabled(), true)

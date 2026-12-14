@@ -226,6 +226,18 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
       submitLabel={editing ? t('common.save') : t('rules.createRule')}
       onClose={onClose}
       onSubmit={submit}
+      // Check shares the action bar with the submit button so that it is in
+      // view when the drawer opens on a 720px-high desktop.
+      actions={
+        <button
+          type="button"
+          onClick={() => void runPreview()}
+          disabled={!matchExpr.trim() || !targetModel.trim() || previewBusy}
+          className="btn-secondary"
+        >
+          {previewBusy ? t('rules.previewRunning') : t('rules.previewRun')}
+        </button>
+      }
     >
       {/* Short evaluation-order explanation: visible, not hidden in
           a details block — this is the one fact operators must know. */}
@@ -341,14 +353,6 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
             </label>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={() => void runPreview()}
-          disabled={!matchExpr.trim() || !targetModel.trim() || previewBusy}
-          className="btn-secondary mt-2 !px-3 !py-1.5 !text-xs"
-        >
-          {previewBusy ? t('rules.previewRunning') : t('rules.previewRun')}
-        </button>
         <PreviewError error={previewError} />
         <PreviewVerdict result={previewResult} />
       </section>

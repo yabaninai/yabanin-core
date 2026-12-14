@@ -33,6 +33,11 @@ export interface FormDrawerProps {
    * mutation. Resolve = close; reject = inline error, drawer stays open.
    */
   onSubmit: () => Promise<void>
+  /**
+   * An action kept in the bottom action bar beside Cancel and the submit
+   * button, outside the body that grows with the form.
+   */
+  actions?: ReactNode
   children: ReactNode
 }
 
@@ -42,7 +47,7 @@ export function FormDrawer(props: FormDrawerProps) {
 }
 
 function FormDrawerPanel({
-  kind, title, submitLabel, onClose, onSubmit, children,
+  kind, title, submitLabel, onClose, onSubmit, actions, children,
 }: FormDrawerProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
@@ -115,7 +120,8 @@ function FormDrawerPanel({
               {t('actions.errorLabel')}: {error}
             </p>
           )}
-          <div className="flex justify-end gap-2 border-t border-[color:var(--astra-rule)] pt-3">
+          <div className="flex items-center justify-end gap-2 border-t border-[color:var(--astra-rule)] pt-3">
+            {actions && <div className="mr-auto">{actions}</div>}
             <button
               type="button"
               className="btn-secondary"
