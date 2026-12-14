@@ -2,19 +2,18 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFocusTrap } from './useFocusTrap'
 
-// item 3). A form in the right-side panel (the .astra-drawer shell shared
-// with EntityDrawer) instead of a permanent creation form above the list.
+// A form in the right-side panel (the .astra-drawer shell shared with
+// EntityDrawer) instead of a permanent creation form above the list.
 //
 // Contract:
 //   * Escape closes (and focus returns to the opener) — via the shared
 //     useFocusTrap; Escape is ignored while a submit is in flight so an
 //     impatient keypress cannot drop a half-sent request silently;
-//   * the submit button goes through the useAction submit semantics:
-//     busy disables the controls, success closes the drawer, a failure
-//     renders inline (role=alert) and keeps the drawer open with the
-//     fields intact. Descriptor-risk flows (type-the-name, reason,
-//     undo toast) keep using ActionDialog — a create form never opens a
-//     second modal on top of the drawer;
+//   * while a submit is in flight, Close, Cancel and Submit are disabled;
+//     success closes the drawer, a failure renders inline (role=alert)
+//     and keeps the drawer open with the fields intact. Descriptor-risk
+//     flows (type-the-name, reason, undo toast) keep using ActionDialog —
+//     a create form never opens a second modal on top of the drawer;
 //   * `open` is controlled: nothing renders while closed, and the trap
 //     only ever arms for an open panel (the panel mounts fresh per open).
 
@@ -33,10 +32,7 @@ export interface FormDrawerProps {
    * mutation. Resolve = close; reject = inline error, drawer stays open.
    */
   onSubmit: () => Promise<void>
-  /**
-   * An action kept in the bottom action bar beside Cancel and the submit
-   * button, outside the body that grows with the form.
-   */
+  /** Non-submit actions in the footer; use type="button" for buttons. */
   actions?: ReactNode
   children: ReactNode
 }

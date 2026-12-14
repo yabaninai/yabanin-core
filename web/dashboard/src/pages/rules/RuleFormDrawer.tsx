@@ -158,6 +158,7 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const linterIssues = useMemo(() => validateMatchExpr(matchExpr, t), [matchExpr, t])
   const shown = visibleIssues(matchExpr, linterIssues)
   const blocking = showsError(matchExpr, linterIssues)
+  const hasPreviewInputs = [matchExpr, targetModel].every(value => value.trim() !== '')
 
   // A stale verdict is worse than none — any edit to the draft or
   // the sample clears the last server answer.
@@ -226,13 +227,11 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
       submitLabel={editing ? t('common.save') : t('rules.createRule')}
       onClose={onClose}
       onSubmit={submit}
-      // Check shares the action bar with the submit button so that it is in
-      // view when the drawer opens on a 720px-high desktop.
       actions={
         <button
           type="button"
           onClick={() => void runPreview()}
-          disabled={!matchExpr.trim() || !targetModel.trim() || previewBusy}
+          disabled={!hasPreviewInputs || previewBusy}
           className="btn-secondary"
         >
           {previewBusy ? t('rules.previewRunning') : t('rules.previewRun')}
