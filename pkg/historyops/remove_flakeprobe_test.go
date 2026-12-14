@@ -1,11 +1,11 @@
 package historyops
 
 // flakeProbeDB arms TestArchiveRemoveHotStandaloneTools_Integration with
-// "f3probe:" log lines. For matching Query and QueryRow calls, the probe
-// first samples the pool; that sample need not identify the backend that
-// executes the statement. Only Query records the first column as Next
-// yields each row. Inside the export transaction the evidence shares its
-// snapshot.
+// "f3probe:" log lines. Outside the export transaction, Query and QueryRow
+// sample a pool connection before forwarding SQL containing tool_calls; the
+// statement may use a different backend. Of those pool calls, only Query
+// captures the raw first column as rows are consumed. Inside the export
+// transaction the evidence shares its snapshot.
 //
 // The probe only reads, adds no sleeps and changes no assertions. A
 // statement the server rejects inside the export transaction aborts the
