@@ -290,20 +290,9 @@ func redactableIDs(ctx context.Context, ex adminstore.RequestQueryRunner, sel Se
 	if err != nil {
 		return nil, err
 	}
-	var q string
-	switch family {
-	case FamilyRequestLogs:
-		// The request-list predicate is written for a bare request_logs scan
-		// (unqualified columns), so the alias-only form matches the preview.
-		q = "SELECT rl.id::text FROM request_logs rl WHERE " + w + " ORDER BY rl.id"
-	case FamilyToolCallInvocations:
-		q = "SELECT id::text AS " + planIDColumn + " FROM tool_call_invocations WHERE " + w + " ORDER BY id"
-	case FamilyCacheEntries:
-		q = "SELECT id::text FROM cache_entries WHERE " + w + " ORDER BY id"
-	case FamilySessions:
-		q = "SELECT id::text FROM sessions WHERE " + w + " ORDER BY id"
-	default:
-		return nil, fmt.Errorf("%w: unknown redact family %q", ErrInvalidRequest, family)
+	q, err := redactFamilyQuery(family, w)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := ex.Query(ctx, q, args...)
 	if err != nil {
@@ -322,6 +311,25 @@ func redactableIDs(ctx context.Context, ex adminstore.RequestQueryRunner, sel Se
 		return nil, fmt.Errorf("historyops: plan %s ids: %w", family, err)
 	}
 	return out, nil
+}
+
+// redactFamilyQuery is the id-list statement of one redactable family, to be
+// followed by the where clause familyScope builds for that family.
+func redactFamilyQuery(family Family, w string) (string, error) {
+	switch family {
+	case FamilyRequestLogs:
+		// The request-list predicate is written for a bare request_logs scan
+		// (unqualified columns), so the alias-only form matches the preview.
+		return "SELECT rl.id::text FROM request_logs rl WHERE " + w + " ORDER BY rl.id", nil
+	case FamilyToolCallInvocations:
+		return "SELECT id::text AS " + planIDColumn + " FROM tool_call_invocations WHERE " + w + " ORDER BY id", nil
+	case FamilyCacheEntries:
+		return "SELECT id::text FROM cache_entries WHERE " + w + " ORDER BY id", nil
+	case FamilySessions:
+		return "SELECT id::text FROM sessions WHERE " + w + " ORDER BY id", nil
+	default:
+		return "", fmt.Errorf("%w: unknown redact family %q", ErrInvalidRequest, family)
+	}
 }
 
 // encodePlanID builds the family-scoped plan identifier "<family>/<id>".

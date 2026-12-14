@@ -427,9 +427,8 @@ func countBlockedSessions(ctx context.Context, ex adminstore.RequestQueryRunner,
 	return countSimple(ctx, ex, q, args)
 }
 
-// collectToolRows loads in-scope tool rows (tool_calls or invocations) and
-// splits them into request-attached ids (ride their request's batch) and
-// standalone ids (their own batches).
+// collectToolRows loads in-scope tool rows (tool_calls or invocations) in id
+// order and hands each to placeToolRow.
 func collectToolRows(ctx context.Context, ex adminstore.RequestQueryRunner, w string, args []any, work *purgeSelection, toolCalls bool) error {
 	table := "tool_call_invocations"
 	if toolCalls {
@@ -450,21 +449,23 @@ func collectToolRows(ctx context.Context, ex adminstore.RequestQueryRunner, w st
 		if err != nil {
 			return fmt.Errorf("%w: %s id %q", ErrInvalidRequest, table, idText)
 		}
-		if work.plannedReqIDs[reqID] {
-			if toolCalls {
-				work.attachedTools[reqID] = append(work.attachedTools[reqID], id)
-			} else {
-				work.attachedInvocs[reqID] = append(work.attachedInvocs[reqID], id)
-			}
-			continue
-		}
-		if toolCalls {
-			work.toolIDs = append(work.toolIDs, id)
-		} else {
-			work.invocationIDs = append(work.invocationIDs, id)
-		}
+		placeToolRow(work, id, reqID, toolCalls)
 	}
 	return rows.Err()
+}
+
+// placeToolRow files one captured tool row: a row whose request is planned
+// for deletion rides that request's batch; any other row is a standalone id.
+func placeToolRow(work *purgeSelection, id int64, reqID string, toolCalls bool) {
+	attached, standalone := work.attachedTools, &work.toolIDs
+	if !toolCalls {
+		attached, standalone = work.attachedInvocs, &work.invocationIDs
+	}
+	if work.plannedReqIDs[reqID] {
+		attached[reqID] = append(attached[reqID], id)
+		return
+	}
+	*standalone = append(*standalone, id)
 }
 
 // assemblePurgeBatches chunks the captured ids into ordered batches:
