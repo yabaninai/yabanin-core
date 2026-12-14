@@ -1,13 +1,11 @@
 package historyops
 
 // flakeProbeDB arms TestArchiveRemoveHotStandaloneTools_Integration with
-// "f3probe:" log lines. Outside the export transaction it samples the pool
-// before a statement whose text contains tool_calls runs: a connection
-// identity, which need not be the backend that runs the statement, and for
-// Query the first column of each yielded row, whatever it holds. Inside the
-// export transaction the evidence shares its snapshot. Nothing here proves
-// a cause: the anomaly lines report only the mismatches reportAnomalies
-// looks for.
+// "f3probe:" log lines. Outside the export transaction it samples a
+// connection identity from the pool before a statement whose text contains
+// tool_calls runs, not necessarily on the backend that runs the statement,
+// and records through Query the first column of each yielded row, whatever
+// it holds. Inside the export transaction the evidence shares its snapshot.
 //
 // The probe only reads, adds no sleeps and changes no assertions. A
 // statement the server rejects inside the export transaction aborts the
@@ -183,8 +181,7 @@ func (tx *flakeProbeTx) Exec(ctx context.Context, sql string, args ...any) (pgco
 
 // flakeProbeRows records the first column of each row the runner pulls and,
 // for export rows, cross-checks ownership on the export snapshot when they
-// are drained or closed, before the inner rows close. It returns every
-// inner row unchanged.
+// are drained or closed. It returns every inner row unchanged.
 type flakeProbeRows struct {
 	ctx      context.Context // caller ctx from the intercepted Query; used by the crosscheck
 	inner    pgx.Rows
@@ -235,7 +232,7 @@ const (
 	flakeProbeOrgScanSQL = "SELECT id::text AS row_id, xmin::text FROM %s WHERE org_id = $1::uuid ORDER BY id"
 )
 
-// finish logs once; its export-transaction reads need every fetched id to
+// finish runs once; its export-transaction reads need every fetched id to
 // parse as a bigint.
 func (r *flakeProbeRows) finish() {
 	if r.finished {
