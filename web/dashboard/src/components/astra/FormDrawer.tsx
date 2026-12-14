@@ -101,8 +101,12 @@ function FormDrawerPanel({
             void submit()
           }}
         >
-          {/* The body scrolls here, not the drawer: overflow reaching past this box runs under the footer. */}
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">{children}</div>
+          {/* The body scrolls in its own box so overflow cannot paint under the footer. The negative
+              margin and equal padding leave room for focus outlines; the stable scrollbar gutter
+              keeps that padding when a classic scrollbar takes width. */}
+          <div className="-m-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2 [scrollbar-gutter:stable]">
+            {children}
+          </div>
           {error && (
             <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>
               {t('actions.errorLabel')}: {error}
