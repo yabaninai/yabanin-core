@@ -529,39 +529,22 @@ func mapEach(in []string, f func(string) string) []string {
 }
 
 // Model ids are integers. Once they differ in digit count, text order
-// ("10" before "9") is not numeric order.
+// ("1000000000" before "999999999") is not numeric order.
 func TestSort_Models_IDOrderIsNumeric(t *testing.T) {
 	h, pool := newSortH(t)
 	ctx := context.Background()
 	run := fmt.Sprintf("%d", time.Now().UnixNano())
-	// The stand is shared, so the sequence only moves forward: the next three
-	// ids become 9…9, 10…0 and 10…1.
-	var next int64
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END FROM models_registry_id_seq`).Scan(&next))
-	boundary := int64(9)
-	for boundary < next {
-		boundary = boundary*10 + 9
-	}
-	_, err := pool.Exec(ctx, `SELECT setval('models_registry_id_seq', $1, false)`, boundary)
+	names := []string{"aux02-m1-" + run, "aux02-m2-" + run, "aux02-m3-" + run}
+	// Ids no shared-stand sequence reaches, so a repeated run finds them free.
+	_, err := pool.Exec(ctx, `INSERT INTO models_registry (id, model_name, display_name, enabled)
+		VALUES (999999999, $1, $1, true), (1000000000, $2, $2, false), (1000000001, $3, $3, true)`,
+		names[0], names[1], names[2])
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM models_registry WHERE model_name = ANY($1::text[])`, names)
+	})
 
-	label := map[string]string{}
-	for i, enabled := range []bool{true, false, true} {
-		name := fmt.Sprintf("aux02-m%d-%s", i+1, run)
-		m, err := h.store.CreateModel(ctx, name, name, "smart", nil, nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = h.store.DeleteModel(context.Background(), name) })
-		require.NoError(t, h.store.UpdateModelWithParams(ctx, adminstore.UpdateModelParams{
-			ModelName: name, Enabled: &enabled,
-		}))
-		id, err := strconv.Atoi(m.ID)
-		require.NoError(t, err)
-		require.Equal(t, boundary+int64(i), int64(id), "the sequence pin did not take effect")
-		label[m.ID] = fmt.Sprintf("m%d", i+1)
-	}
-
-	order := func(query string) []string {
+	ids := func(query string) []string {
 		code, p := doSortGet(t, h.ListModels(), query+"&page_size=100")
 		require.Equal(t, http.StatusOK, code, "query %s: %s", query, p.Data)
 		var models []*adminstore.ModelRegistry
@@ -569,15 +552,15 @@ func TestSort_Models_IDOrderIsNumeric(t *testing.T) {
 		var got []string
 		for _, m := range models {
 			if strings.HasSuffix(m.ModelName, run) {
-				got = append(got, label[m.ID])
+				got = append(got, m.ID)
 			}
 		}
 		return got
 	}
-	assertOrder(t, order("?sort=id&dir=asc"), []string{"m1", "m2", "m3"}, "models sort=id asc")
-	assertOrder(t, order("?sort=id&dir=desc"), []string{"m3", "m2", "m1"}, "models sort=id desc")
-	assertOrder(t, order("?sort=enabled&dir=asc"), []string{"m2", "m1", "m3"}, "models sort=enabled asc")
-	assertOrder(t, order("?sort=enabled&dir=desc"), []string{"m1", "m3", "m2"}, "models sort=enabled desc")
+	assertOrder(t, ids("?sort=id&dir=asc"), []string{"999999999", "1000000000", "1000000001"}, "models sort=id asc")
+	assertOrder(t, ids("?sort=id&dir=desc"), []string{"1000000001", "1000000000", "999999999"}, "models sort=id desc")
+	assertOrder(t, ids("?sort=enabled&dir=asc"), []string{"1000000000", "999999999", "1000000001"}, "models sort=enabled asc")
+	assertOrder(t, ids("?sort=enabled&dir=desc"), []string{"999999999", "1000000001", "1000000000"}, "models sort=enabled desc")
 }
 
 func TestSort_AdminUsers_AllowedColumnsBothDirections(t *testing.T) {
