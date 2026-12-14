@@ -1,16 +1,17 @@
 package historyops
 
 // flakeProbeDB arms TestArchiveRemoveHotStandaloneTools_Integration with
-// "f3probe:" log lines around the archive export: the connection identity at
-// runner entry, at every tool_calls query and inside the export transaction;
-// the ids bound to ANY($2) and the ids the export rows yielded; and, on the
-// export snapshot, the owner of each fetched id and the org's whole row set
-// of the family table. reportAnomalies logs the observations that disagree
-// with one consistent database; it names no cause.
-//
-// The probe is test-only: it adds no sleeps, changes no assertions and only
-// reads. The export transaction receives only statements proven to parse on
-// this stand, because an ERROR there would abort the export under test.
+// "f3probe:" log lines. Outside the export transaction it samples the pool:
+// a connection identity at runner entry and before each tool_calls query
+// (not necessarily the backend that runs the statement) and the first
+// column of the rows that statement yields. Inside the export transaction
+// it binds to one snapshot: the identity, the ids bound to ANY($2), the ids
+// the export rows yielded and, once at least one parsed as a bigint, the
+// owners found for the fetched ids and the org's row set of the family
+// table. reportAnomalies logs the observations that disagree with one
+// consistent database and names no cause. The probe only reads, adds no
+// sleeps and changes no assertions; a statement of it that fails inside the
+// export transaction would abort the export under test.
 
 import (
 	"context"
@@ -33,10 +34,8 @@ const flakeProbePoolIdentitySQL = `SELECT pg_backend_pid()::text,
 	   (SELECT last_value::text || '/' || is_called::text FROM tool_calls_id_seq)`
 
 // The tx-level identity uses pg_current_snapshot(): inside a transaction it
-// returns the fixed repeatable-read snapshot, and it (plus the other three
-// expressions) is proven to parse on this stand — the pool-level variant
-// runs the same expressions. An ERROR inside the export transaction would
-// abort it and poison the export itself, so no other statement runs there.
+// returns the fixed repeatable-read snapshot. The pool-level variant runs
+// the same expressions and adds the sequence state.
 const flakeProbeTxIdentitySQL = `SELECT pg_backend_pid()::text,
 	   pg_postmaster_start_time()::text,
 	   (SELECT system_identifier FROM pg_control_system())::text,
@@ -182,9 +181,10 @@ func (tx *flakeProbeTx) Exec(ctx context.Context, sql string, args ...any) (pgco
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// flakeProbeRows records every fetched id as the runner streams them and, on
-// drain or close, cross-checks ownership on the same snapshot. It never
-// alters the result stream: every inner method passes through untouched.
+// flakeProbeRows records every fetched id as the runner streams them and,
+// for export rows, cross-checks ownership on the export snapshot when they
+// are drained or closed. It never alters the result stream: every inner
+// method passes through untouched.
 type flakeProbeRows struct {
 	ctx      context.Context // caller ctx from the intercepted Query; used by the crosscheck
 	inner    pgx.Rows
@@ -271,7 +271,6 @@ func (r *flakeProbeRows) finish() {
 	p.reportAnomalies(owners, orgRowsList, r.fetched, r.planned)
 }
 
-// probeOwner is one row of the ownership read: a fetched id and its org.
 type probeOwner struct{ id, org string }
 
 // ownersOf reads the org of every fetched id on the export snapshot. ok is
@@ -350,7 +349,6 @@ func (p *flakeProbeDB) reportAnomalies(owners []probeOwner, orgRowsList []orgRow
 	}
 }
 
-// isPlanned reports whether id is among the planned ids.
 func isPlanned(id string, planned []string) bool {
 	for _, pid := range planned {
 		if pid == id {

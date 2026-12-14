@@ -39,9 +39,6 @@ func TestMessageCaptureSQL_NumericOrderAcrossDigitBoundary_Integration(t *testin
 	require.Equal(t, planOrderIDTexts, firstColumnTexts(t, rows))
 }
 
-// seedQueryOrderMessages seeds a session with one message per id of
-// planOrderIDs, highest id first, and removes the messages when the test
-// ends.
 func seedQueryOrderMessages(t *testing.T) (testPGPool, string) {
 	t.Helper()
 	pool := testdb.Postgres(t)
