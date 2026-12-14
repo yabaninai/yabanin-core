@@ -146,6 +146,18 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"registry spelled as a Unicode-escaped name without escapes",
 			`DELETE FROM U&"models_registry";`,
 			[]string{"DELETE FROM models_registry"}},
+		{"MERGE arm after an alias named end",
+			`MERGE INTO public.models_registry AS m USING (VALUES (1)) AS s(id) ON m.id = s.id WHEN MATCHED AND false THEN DO NOTHING WHEN MATCHED AND EXISTS (SELECT 1 AS end) THEN DELETE;`,
+			[]string{"MERGE INTO models_registry"}},
+		{"statement after a COPY with a UESCAPE suffix",
+			"COPY U&\"notes\" UESCAPE '!' FROM stdin;\n$$\n\\.\nDELETE FROM public.models_registry;\n",
+			[]string{"DELETE FROM models_registry"}},
+		{"escaped quotes in the third fragment of a continued escape literal",
+			"DO $$ BEGIN EXECUTE E'DELETE '\n'FROM '\n'\\\"models_registry\\\"'; END $$;",
+			[]string{"DELETE FROM models_registry"}},
+		{"EXPLAIN with analyze given twice",
+			"EXPLAIN (ANALYZE 'false', ANALYZE true) DELETE FROM public.models_registry;",
+			[]string{"DELETE FROM models_registry"}},
 	}
 	for _, tc := range flagged {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,6 +203,9 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"EXPLAIN with analyze off spelled as a string", "EXPLAIN (ANALYZE 'false') DELETE FROM public.models_registry;"},
 		{"MERGE whose only arm follows a column named case", `MERGE INTO models_registry AS m USING (SELECT 1 AS id, true AS "case") AS s ON m.id = s.id WHEN MATCHED AND s.case THEN DO NOTHING;`},
 		{"registry spelled with a Unicode escape inside its name", `DELETE FROM U&"models_regi\0073try";`},
+		{"EXPLAIN with analyze off spelled as 00", "EXPLAIN (ANALYZE 00) DELETE FROM public.models_registry;"},
+		{"typed alias column after AS MATERIALIZED", "SELECT * FROM json_to_record('{}') AS materialized(truncate models_registry);"},
+		{"typed alias column with a Unicode-escaped type", `SELECT * FROM json_to_record('{}') AS materialized(truncate U&"models_registry");`},
 	}
 	for _, tc := range quiet {
 		t.Run(tc.name, func(t *testing.T) {
