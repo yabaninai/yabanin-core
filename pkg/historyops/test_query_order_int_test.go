@@ -1,9 +1,5 @@
 package historyops
 
-// Integration coverage on a real PostgreSQL stand: the statements the
-// archive-remove tests use to read ids back return bigint ids in numeric
-// order across a digit boundary.
-
 import (
 	"context"
 	"fmt"
@@ -43,10 +39,9 @@ func TestMessageCaptureSQL_NumericOrderAcrossDigitBoundary_Integration(t *testin
 	require.Equal(t, planOrderIDTexts, firstColumnTexts(t, rows))
 }
 
-// seedQueryOrderMessages seeds one org with one session that holds one
-// message per id of planOrderIDs and removes the messages when the test
-// ends. Like seedPlanOrderOrg it inserts in reverse numeric order, so only a
-// sort yields an expected order.
+// seedQueryOrderMessages seeds a session with one message per id of
+// planOrderIDs, highest id first, and removes the messages when the test
+// ends.
 func seedQueryOrderMessages(t *testing.T) (testPGPool, string) {
 	t.Helper()
 	pool := testdb.Postgres(t)
@@ -67,8 +62,7 @@ func seedQueryOrderMessages(t *testing.T) (testPGPool, string) {
 	return pool, sessionID
 }
 
-// firstColumnTexts reads the text of the first column of every row and
-// closes the rows.
+// firstColumnTexts closes rows.
 func firstColumnTexts(t *testing.T, rows pgx.Rows) []string {
 	t.Helper()
 	defer rows.Close()

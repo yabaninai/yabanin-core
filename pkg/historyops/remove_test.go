@@ -471,10 +471,10 @@ func TestArchiveRemoveHotArchivesMessageCascade_Integration(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Len(t, originals, 3)
 
-	// The comparison below keys on id order. A capture that is not in
-	// ascending numeric order is logged, then normalized numerically.
+	// originals[i] is compared with the i-th archived line, which the
+	// export writes in numeric id order.
 	if !msgIDsAscending(originals) {
-		t.Logf("f3-evidence: bare SELECT ORDER BY id returned non-ascending %v — transport-level reordering witnessed", msgRowIDs(originals))
+		t.Logf("f3-evidence: bare SELECT ORDER BY id returned non-ascending %v", msgRowIDs(originals))
 	}
 	sortMsgRowsByID(originals)
 
