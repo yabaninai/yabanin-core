@@ -337,8 +337,8 @@ SQL
 # Independent read-back: the registry holds exactly one row, the drill's
 # enabled local model.
 reg_row="$(compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
-  -v ON_ERROR_STOP=1 -v model="$MODEL_NAME" -tA 2>>"$evidence" \
-  <<<"SELECT count(*), bool_and(model_name = :'model' AND provider = 'vllm' AND upstream_url = '$LOCALMODEL_URL' AND enabled) FROM models_registry;" | tr -d '[:space:]')" \
+  -v ON_ERROR_STOP=1 -v model="$MODEL_NAME" -v upstream="$LOCALMODEL_URL" -tA 2>>"$evidence" \
+  <<<"SELECT count(*), bool_and(model_name = :'model' AND provider = 'vllm' AND upstream_url = :'upstream' AND enabled) FROM models_registry;" | tr -d '[:space:]')" \
   || die "cannot read back the registered local model"
 [ "$reg_row" = "1|t" ] || die "registry must hold exactly the enabled drill model, got: '$reg_row'"
 pass "models_registry: $MODEL_NAME (provider vllm) -> $LOCALMODEL_URL enabled; org/team/key/credits/budget seeded"

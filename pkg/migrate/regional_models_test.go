@@ -8,9 +8,7 @@ import (
 // A fresh install ships no models_registry rows: the registry lists only what
 // an operator configures, and no shipped up migration may bring a regional
 // example model back. Such a model stays configurable only while its vendor
-// adapter is admitted at head. This file pins the structural half against the
-// embedded SQL (no database); TestRun_RegionalModelExplicitSetup is the live
-// half.
+// adapter is admitted at head.
 
 // regionalExampleModels are regional example names a migration must not
 // reference; tests reuse them as operator-owned rows.

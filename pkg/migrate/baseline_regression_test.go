@@ -24,30 +24,8 @@ import (
 	"github.com/reireirei/yabanin/services/run"
 )
 
-// pgvector stands through the shipped seams only — migrate.Run, the real
-// deploy-layer role bootstrap file, services/run.ApplySeed and the admin
-// store's model list:
-//
-//  1. clean install succeeds end-to-end: baseline head applied, role
-//     bootstrap, an empty model registry until the operator's seed runs,
-//     regional RLS enforced while the seeded tables stay non-regional
-//     ("новая установка успешна");
-//  2. the admin model list shows only operator-configured models, keeps the
-//     ones the operator disabled and does not resurrect deleted ones;
-//  3. a populated head-version stand: migrate is a no-op success and foreign /
-//     client rows — including the disabled example rows an older installation
-//     still carries — are never deleted, reseeded or duplicated
-//     ("чужие/клиентские данные не удалены");
-//  4. the named failure scenario ("RLS seed bootstrap несовместим с чистой
-//     БД") as a runtime mutation experiment: the same app-role seed insert
-//     succeeds on the shipped baseline, fails with the RLS violation on a
-//     mis-baselined schema (a seeded table RLS-locked the way a future bad
-//     re-squash would), and succeeds again after rollback — broken is
-//     observably different from fixed. The static arm of the same
-//     broken/fixed proof lives in baseline_seed_rls_test.go.
-//
-// External prerequisites (Docker) are hard requirements here: the stands are
-// not skipped and no green mock stands in for the database.
+// Stands use the shipped seams only (migrate.Run, role bootstrap, ApplySeed,
+// admin store); Docker is required and the stands are never skipped.
 
 // r059FixedUUIDs are stable uuid literals for canary rows (hex-safe).
 const (
