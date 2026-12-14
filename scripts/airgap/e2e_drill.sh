@@ -395,7 +395,7 @@ esac
 # missing route from a reachable host's refusal.
 routes="$(docker run --rm --network "$NET" redis:7-alpine cat /proc/net/route 2>>"$evidence")" \
   || die "cannot read the routing table of a container on the drill network"
-printf '%s\n' "$routes" | awk 'NR > 1 && $1 == "00000000" { default_route = 1 } END { exit default_route }' \
+printf '%s\n' "$routes" | awk 'NR > 1 && $2 == "00000000" { default_route = 1 } END { exit default_route }' \
   || die "the drill network has a default route: $(printf '%s' "$routes" | tr '\n' ' ')"
 ext="$(tcp_exit 1.1.1.1 80)" || die "external TCP probe could not run"
 [ "$ext" = "exit=1" ] || die "the external connection attempt did not fail at once ($ext)"

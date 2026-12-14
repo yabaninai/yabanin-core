@@ -249,18 +249,25 @@ func blankCopyData(sql string) string {
 			continue
 		}
 		for i++; i < len(lines) && lineText(lines[i]) != `\.`; i++ {
-			lines[i] = strings.Map(func(r rune) rune {
-				if r == '\n' || r == '\r' {
-					return r
-				}
-				return ' '
-			}, lines[i])
+			lines[i] = blanks(lines[i])
+		}
+		if i < len(lines) {
+			lines[i] = blanks(lines[i])
 		}
 	}
 	return strings.Join(lines, "")
 }
 
 func lineText(line string) string { return strings.TrimRight(line, "\r\n") }
+
+func blanks(line string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return r
+		}
+		return ' '
+	}, line)
+}
 
 // sqlCursor reads the tokens after the keyword that starts a statement class.
 type sqlCursor struct {
@@ -315,6 +322,7 @@ func (c *sqlCursor) relation() (table sqlToken, inRegistrySchema bool, ok bool) 
 		table = c.toks[c.i+1]
 		c.i += 2
 	}
+	c.punct("*")
 	if ok && paren && !c.punct(")") {
 		ok = false
 	}
