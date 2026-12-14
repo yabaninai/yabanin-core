@@ -101,7 +101,8 @@ function FormDrawerPanel({
             void submit()
           }}
         >
-          <div className="flex min-h-0 flex-1 flex-col gap-4">{children}</div>
+          {/* The body scrolls here, not the drawer: overflow reaching past this box runs under the footer. */}
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">{children}</div>
           {error && (
             <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>
               {t('actions.errorLabel')}: {error}
