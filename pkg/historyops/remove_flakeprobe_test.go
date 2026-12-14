@@ -248,6 +248,15 @@ func (r *flakeProbeRows) Close() {
 	r.inner.Close()
 }
 
+// flakeProbeOwnerSQL and flakeProbeOrgScanSQL read the family table named by
+// %s. id::text is aliased so ORDER BY id sorts the bigint column: unaliased,
+// it sorts the text form, which the numeric check in finish would report as
+// reordered rows.
+const (
+	flakeProbeOwnerSQL   = "SELECT id::text AS row_id, org_id::text FROM %s WHERE id = ANY($1::bigint[]) ORDER BY id"
+	flakeProbeOrgScanSQL = "SELECT id::text AS row_id, xmin::text FROM %s WHERE org_id = $1::uuid ORDER BY id"
+)
+
 // finish runs once: logs fetched ids and, inside the export transaction,
 // answers the only two questions that separate the surviving hypotheses:
 // who owns the fetched ids (same snapshot!) and what does the org actually
@@ -272,8 +281,7 @@ func (r *flakeProbeRows) finish() {
 		}
 		ids = append(ids, n)
 	}
-	rows, err := r.tx.Query(ctx,
-		"SELECT id::text, org_id::text FROM "+r.table+" WHERE id = ANY($1::bigint[]) ORDER BY id", ids)
+	rows, err := r.tx.Query(ctx, fmt.Sprintf(flakeProbeOwnerSQL, r.table), ids)
 	if err != nil {
 		p.log("phase=verify ownership query error: %v", err)
 		return
@@ -293,8 +301,7 @@ func (r *flakeProbeRows) finish() {
 		p.log("phase=verify ownership iterate error: %v", err)
 		return
 	}
-	orgRows, err := r.tx.Query(ctx,
-		"SELECT id::text, xmin::text FROM "+r.table+" WHERE org_id = $1::uuid ORDER BY id", p.org)
+	orgRows, err := r.tx.Query(ctx, fmt.Sprintf(flakeProbeOrgScanSQL, r.table), p.org)
 	if err != nil {
 		p.log("phase=verify org scan error: %v", err)
 		return
