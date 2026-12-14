@@ -526,7 +526,11 @@ func (s *Store) scanModel(row scanner) (*ModelRegistry, error) {
 }
 
 // modelColumns is the canonical SELECT column list for models_registry.
-const modelColumns = `id::text, model_name, display_name, tier,
+// The id projection is aliased so that a bare `id` in ORDER BY (the sort key
+// and the pagination tie-breaker) binds to the integer column: a bare name
+// that matches an output column sorts by that column, and text order of
+// integers is not numeric order.
+const modelColumns = `id::text AS registry_id, model_name, display_name, tier,
        upstream_url::text, upstream_api_key::text,
        provider, fallback_model, failover_models, tier_pool, upstream_timeout_ms,
        enabled, created_at`

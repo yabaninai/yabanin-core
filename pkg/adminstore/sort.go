@@ -68,7 +68,9 @@ var (
 // An unknown column falls back to the default (the HTTP layer already
 // rejects it with 400 invalid_sort; this is defense in depth for direct
 // store callers). Every clause ends with ", id ASC" so equal sort values
-// keep pagination stable.
+// keep pagination stable. A bare name that matches an output column sorts
+// by that column, so a sorted query must not project a different value
+// under the name `id`.
 func (f PageFilter) OrderBy(allowed SortColumns, defColumn string, defDesc bool) string {
 	column, desc := defColumn, defDesc
 	if f.Sort != nil && f.Sort.Set {
