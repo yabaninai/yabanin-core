@@ -243,12 +243,17 @@ func (c *sqlCursor) ident() (sqlToken, bool) {
 	return c.toks[c.i-1], true
 }
 
-// keyword consumes the keyword when the next token is its unquoted spelling.
+// keyword consumes the keyword when the next token is its unquoted spelling;
+// any other token stays for the caller.
 func (c *sqlCursor) keyword(word string) bool {
-	name, ok := c.ident()
-	if !ok || name.quoted || !strings.EqualFold(name.text, word) {
+	if c.i >= len(c.toks) {
 		return false
 	}
+	t := c.toks[c.i]
+	if t.kind != sqlIdent || t.quoted || !strings.EqualFold(t.text, word) {
+		return false
+	}
+	c.i++
 	return true
 }
 
