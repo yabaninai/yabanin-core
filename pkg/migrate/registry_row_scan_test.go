@@ -61,7 +61,7 @@ type sqlLexer struct {
 	i    int
 	line int
 	// escapes is set after an escape string (E'...') and stays set across the
-	// strings that continue it; they keep the escape syntax.
+	// bare strings that follow it directly; it does not check for a newline.
 	escapes bool
 }
 
@@ -338,9 +338,6 @@ func opensCopyData(toks []sqlToken) bool {
 	if !c.keyword("COPY") || len(c.dottedName()) == 0 {
 		return false
 	}
-	if c.keyword("UESCAPE") {
-		c.i = min(c.i+1, len(c.toks))
-	}
 	if c.punct("(") {
 		c.i = min(closeParen(c.toks, c.i-1)+1, len(c.toks))
 	}
@@ -392,19 +389,28 @@ func (c *sqlCursor) dotted() bool {
 	return c.i+1 < len(c.toks) && c.toks[c.i].isPunct(".") && c.toks[c.i+1].kind == sqlIdent
 }
 
-// dottedName consumes identifiers separated by dots; a dot without an
-// identifier after it stays.
+// dottedName consumes identifiers separated by dots, each with its optional
+// UESCAPE suffix; a dot without an identifier after it stays.
 func (c *sqlCursor) dottedName() []sqlToken {
 	tok, ok := c.ident()
 	if !ok {
 		return nil
 	}
 	parts := []sqlToken{tok}
+	c.uescape()
 	for c.dotted() {
 		c.i += 2
 		parts = append(parts, c.toks[c.i-1])
+		c.uescape()
 	}
 	return parts
+}
+
+// uescape passes the UESCAPE '...' suffix that may follow a Unicode-escaped name.
+func (c *sqlCursor) uescape() {
+	if c.keyword("UESCAPE") {
+		c.i = min(c.i+1, len(c.toks))
+	}
 }
 
 // relation consumes one table reference — ONLY, a qualified name, an optional
@@ -505,9 +511,11 @@ func mergeInto(c *sqlCursor) []sqlToken {
 	return names
 }
 
-// afterDot says whether the token at i is the column of a dotted name, so a
-// keyword there is no keyword.
-func afterDot(toks []sqlToken, i int) bool { return i > 0 && toks[i-1].isPunct(".") }
+// isName says whether the token at i is used as a name — the column of a
+// dotted name, or the alias after AS — so a keyword there is no keyword.
+func isName(toks []sqlToken, i int) bool {
+	return i > 0 && (toks[i-1].isPunct(".") || toks[i-1].isKeyword("AS"))
+}
 
 // mergeChangesRows says whether a THEN at parenthesis depth zero from the
 // token at i to the end of the statement is followed by other than DO NOTHING.
@@ -516,7 +524,7 @@ func mergeChangesRows(toks []sqlToken, i int) bool {
 	depth, quiet := 0, false
 	for ; i < len(toks) && !toks[i].isPunct(";"); i++ {
 		switch {
-		case afterDot(toks, i):
+		case isName(toks, i):
 		case nesting(toks[i]) == 1:
 			depth++
 		case nesting(toks[i]) == -1:
@@ -768,11 +776,11 @@ func statementHits(toks []sqlToken, i int) []registryHit {
 	return hits
 }
 
-// registryRowStatements lists the INSERT, MERGE, COPY FROM, DELETE FROM and TRUNCATE statements that target
-// models_registry unqualified or under public, as "class at line N"; some read-only SQL is reported. A literal
-// is read as SQL again unless it is COMMENT text or EXPLAIN does not run its statement, and the newline that
-// continues a literal is not counted. Not read: SQL assembled from expressions; SQL PREPARE/EXECUTE (PL/pgSQL
-// EXECUTE of a literal is read); a recursive CTE's SEARCH/CYCLE tail; PL/pgSQL query loops; \x, \u and U& escapes.
+// registryRowStatements reads tokens, not a parse tree, and reports the INSERT, MERGE, COPY, DELETE and TRUNCATE
+// statements that target models_registry unqualified or under public ("class at line N"); read-only SQL may be reported.
+// A literal is read as SQL again, except COMMENT text opening its statement or one EXPLAIN does not run. Not read:
+// expression-assembled SQL; PREPARE/EXECUTE of SQL (PL/pgSQL EXECUTE of a literal is read); a CTE's SEARCH/CYCLE tail;
+// the source query of a PL/pgSQL loop; \x, \u, octal and U& escapes.
 func registryRowStatements(sql string) []string {
 	hits := registryRowHits(sql)
 	statements := make([]string, 0, len(hits))

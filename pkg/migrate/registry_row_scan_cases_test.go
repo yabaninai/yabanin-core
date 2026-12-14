@@ -158,6 +158,15 @@ func TestRegistryRowDetectorReadsTokens(t *testing.T) {
 		{"EXPLAIN with analyze given twice",
 			"EXPLAIN (ANALYZE 'false', ANALYZE true) DELETE FROM public.models_registry;",
 			[]string{"DELETE FROM models_registry"}},
+		{"MERGE arm after an alias named case and a column named end",
+			`MERGE INTO public.models_registry AS m USING (SELECT 1 AS id, true AS "end") AS s ON m.id = s.id WHEN MATCHED AND false THEN DO NOTHING WHEN MATCHED AND EXISTS (SELECT 1 AS case) AND s.end THEN DELETE;`,
+			[]string{"MERGE INTO models_registry"}},
+		{"statement after a COPY whose schema carries UESCAPE",
+			"COPY U&\"public\" UESCAPE '!' .notes (body) FROM stdin;\n$$\n\\.\nDELETE FROM public.models_registry;\n",
+			[]string{"DELETE FROM models_registry"}},
+		{"COPY from a file under a UESCAPE name",
+			`COPY U&"models_registry" UESCAPE '!' FROM '/tmp/registry.csv';`,
+			[]string{"COPY models_registry FROM"}},
 	}
 	for _, tc := range flagged {
 		t.Run(tc.name, func(t *testing.T) {
