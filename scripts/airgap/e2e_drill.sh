@@ -26,8 +26,9 @@
 #
 # Local model: the drill uses deploy/mock-provider (OpenAI-compatible
 # /v1/chat/completions) as the LOCAL stand-in — same service shape as the
-# production vLLM path (deploy/onprem/vllm-*-values.yaml, models_registry
-# row 'local-vllm-llama3-70b', provider 'vllm'). A GPU vLLM drill is a
+# production vLLM path (deploy/onprem/vllm-*-values.yaml, provider 'vllm').
+# Migrations ship no models_registry rows, so the drill registers its own
+# local model (D6) the way an operator would. A GPU vLLM drill is a
 # cluster exercise; see docs/ops/runbooks/airgap-first-request.md.
 #
 # Limitation (documented, honest): one docker daemon plays both the
@@ -55,6 +56,13 @@ TAG="${DRILL_TAG:-r057drill}"
 REG="${DRILL_REGISTRY:-localhost:5001}"
 PROJ="yabanin-airgap-drill"
 NET="yabanin-airgap-drill-net"
+# The gateway egress guard admits a private upstream only by IP literal: a
+# name that resolves into a reserved range is refused (see the quickstart
+# compose). The stand-in therefore holds a static address on a dedicated
+# subnet, and the gateway origin and the registry row name that literal.
+DRILL_SUBNET="${DRILL_SUBNET:-10.208.0.0/24}"
+LOCALMODEL_IP="${DRILL_LOCALMODEL_IP:-10.208.0.9}"
+LOCALMODEL_URL="http://$LOCALMODEL_IP:8081"
 LOCALMODEL_TAR="yabanin-drill-localmodel.tar"
 FALLBACK_KEY="${DRILL_FALLBACK_KEY:-drill-egress-key}"
 MODEL_NAME="local-vllm-llama3-70b"
@@ -193,8 +201,9 @@ if [ -f "$WORK/drill-compose.yml" ]; then
   compose -f "$WORK/drill-compose.yml" down -v --remove-orphans >/dev/null 2>&1 || true
 fi
 docker network rm "$NET" >/dev/null 2>&1 || true
-docker network create --internal "$NET" >/dev/null || die "internal network create failed"
-pass "network $NET created with --internal"
+docker network create --internal --subnet "$DRILL_SUBNET" "$NET" >/dev/null \
+  || die "internal network create failed (is $DRILL_SUBNET free on this host?)"
+pass "network $NET created with --internal, subnet $DRILL_SUBNET"
 
 step "D2. compose stack (postgres, redis, migrate, localmodel, gateway)"
 cat > "$WORK/drill-compose.yml" <<YAML
@@ -235,7 +244,9 @@ services:
     image: $REG/yabanin-drill-localmodel:$TAG
     environment:
       MOCK_PROVIDER_PORT: "8081"
-    networks: [$NET]
+    networks:
+      $NET:
+        ipv4_address: $LOCALMODEL_IP
   gateway:
     image: $REG/yabanin-gateway:$TAG
     command: ["gateway"]
@@ -245,6 +256,7 @@ services:
       YABANIN_REDIS_ADDR: redis:6379
       YABANIN_CACHE_HMAC_SECRET: "$HMAC_SECRET"
       YABANIN_GATEWAY_LISTEN: ":8082"
+      YABANIN_PROVIDER_ADDR: $LOCALMODEL_URL
       YABANIN_FALLBACK_KEY: "$FALLBACK_KEY"
     networks: [$NET]
     depends_on:
@@ -282,7 +294,16 @@ compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin
   || die "app-role bootstrap failed (without it the resolver degrades to fallback-only)"
 pass "yabanin_app role provisioned (deploy/quickstart/bootstrap-app-role.sql)"
 
-step "D5. enable the local model row + seed the drill identity (install-guide step 6 shape)"
+step "D5. fresh-install registry check: migrations must ship no models_registry rows"
+# A fresh install lists only the models an operator configures; the drill
+# is that operator and registers its own local model in the next step.
+reg_rows="$(compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
+  -tAc 'SELECT count(*) FROM models_registry' 2>>"$evidence" | tr -d '[:space:]')" \
+  || die "cannot read models_registry after migrate"
+[ "$reg_rows" = "0" ] || die "fresh install must ship no models_registry rows, found: '$reg_rows'"
+pass "models_registry empty after migrate (no example models)"
+
+step "D6. register the drill's local model + seed the drill identity (install-guide step 6 shape)"
 # auth_mode=header with a wired DB resolver is fail-closed for unknown keys,
 # so the drill request uses a real api_keys row (sha256 hash) with org,
 # team, credits and a team budget — the same objects the admin UI would
@@ -290,10 +311,11 @@ step "D5. enable the local model row + seed the drill identity (install-guide st
 # a no-budget deny, so seeding after a request would poison the drill.
 API_KEY="${DRILL_API_KEY:-drill-$(openssl rand -hex 12 2>/dev/null || echo fixedkey)}"
 step "   drill api key: $API_KEY (drill-only credential)"
-compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin -v key="$API_KEY" <<'SQL' >>"$evidence" 2>&1 \
+compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
+  -v ON_ERROR_STOP=1 -v key="$API_KEY" -v model="$MODEL_NAME" -v upstream="$LOCALMODEL_URL" <<'SQL' >>"$evidence" 2>&1 \
   || die "models_registry/api_keys seed failed"
-UPDATE models_registry SET enabled=true, upstream_url='http://localmodel:8081'
-  WHERE model_name='local-vllm-llama3-70b';
+INSERT INTO models_registry (model_name, display_name, tier, provider, upstream_url, enabled)
+VALUES (:'model', 'Drill local model (vLLM stand-in)', 'smart', 'vllm', :'upstream', true);
 INSERT INTO organizations (name, slug) VALUES ('drill-org','drill-org')
   ON CONFLICT DO NOTHING;
 INSERT INTO organizations_teams (org_id, slug, name)
@@ -312,13 +334,20 @@ INSERT INTO team_budgets (team_id, monthly_limit_usd, hard_limit)
   WHERE o.slug='drill-org' AND t.slug='drill-team' AND t.org_id=o.id
   ON CONFLICT DO NOTHING;
 SQL
-pass "models_registry: $MODEL_NAME -> http://localmodel:8081 enabled; org/team/key/credits/budget seeded"
+# Independent read-back: the registry holds exactly one row, the drill's
+# enabled local model.
+reg_row="$(compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
+  -v ON_ERROR_STOP=1 -v model="$MODEL_NAME" -tA 2>>"$evidence" \
+  <<<"SELECT count(*), bool_and(model_name = :'model' AND provider = 'vllm' AND upstream_url = '$LOCALMODEL_URL' AND enabled) FROM models_registry;" | tr -d '[:space:]')" \
+  || die "cannot read back the registered local model"
+[ "$reg_row" = "1|t" ] || die "registry must hold exactly the enabled drill model, got: '$reg_row'"
+pass "models_registry: $MODEL_NAME (provider vllm) -> $LOCALMODEL_URL enabled; org/team/key/credits/budget seeded"
 
-step "D6. restart the gateway (it started before the role existed and logged"
+step "D7. restart the gateway (it started before the role existed and logged"
 step "    'resolver will use fallback only')"
 compose -f "$WORK/drill-compose.yml" restart gateway >>"$evidence" 2>&1 || die "gateway restart failed"
 
-step "D7. wait for gateway /healthz (in-network probe; published ports do not"
+step "D8. wait for gateway /healthz (in-network probe; published ports do not"
 step "    exist on --internal networks — everything stays inside the drill net)"
 gw_ok=0
 for _ in $(seq 1 60); do

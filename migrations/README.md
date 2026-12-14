@@ -28,6 +28,10 @@ about a baseline-only installation do not describe the current runner's
 `m.Up()` behavior. The baseline does not replace an upgrade plan for an arbitrary
 older installation.
 
+Its seed data carries no `models_registry` rows: a fresh install lists only the
+models an operator configures. No shipped up migration adds or deletes registry
+rows, so existing installations keep theirs.
+
 The later additions include:
 
 | Versions | Schema changes |
