@@ -14,12 +14,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 )
 
-// TestRun_RegionalModelExplicitSetup: a fresh stand ships no regional
-// example rows and the sovereign list stays empty; once the sovereign facts
-// are recorded for regional models (here by SQL, because the admin Create
-// request carries none of them), the list shows exactly those, and the
-// regional adapters stay admitted by the catalog constraint and by the
-// Add-model path.
+// The regional models are inserted by SQL because the admin Create request
+// carries none of their sovereign fields.
 func TestRun_RegionalModelExplicitSetup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

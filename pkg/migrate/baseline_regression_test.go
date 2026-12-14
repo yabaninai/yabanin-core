@@ -99,11 +99,6 @@ func appRoleConn(t *testing.T, ctx context.Context, connStr, region string) *pgx
 	return conn
 }
 
-// TestRun_CleanInstallSeedRegression — contract example 1: a clean DB
-// converges to the baseline head (0001 unified baseline + follow-ups), the
-// deploy-layer role bootstrap applies, the registry starts empty, the real
-// seed configures the only model the admin list shows, and regional RLS is
-// enforced end-to-end while the seeded tables stay non-regional.
 func TestRun_CleanInstallSeedRegression(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -117,11 +112,8 @@ func TestRun_CleanInstallSeedRegression(t *testing.T) {
 	require.Equal(t, 1, up.Applied)
 	require.Equal(t, int64(jointScenario.headVersion), up.Version)
 
-	// A fresh install ships no models_registry rows: the registry lists only
-	// what the operator configures (static guard:
-	// TestUpMigrationsNeverSeedOrDeleteRegistryRows). The admin list is the
-	// surface that showed the phantom examples, so it is read through the
-	// production store.
+	// The list is read through the production store as well as counted: a
+	// filter there can hide a row.
 	require.Equal(t, int64(0), countTable(t, ctx, ownerPool,
 		`SELECT count(*) FROM models_registry`),
 		"a fresh install must not ship example models")
@@ -258,10 +250,6 @@ func TestRun_CleanInstallSeedRegression(t *testing.T) {
 	require.NotEmpty(t, seededUnderOtherRegion)
 }
 
-// TestRun_PopulatedBaselineNoopPreservesForeignData — contract example 3: a
-// populated head-version stand (operator/customer data on top of the
-// baseline) gets a no-op success from migrate, and neither the baseline nor
-// a seed run on top deletes, re-applies or duplicates foreign rows.
 func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
@@ -366,11 +354,6 @@ func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 	require.Equal(t, int64(jointScenario.headVersion), version)
 }
 
-// TestRun_FreshInstallListsOnlyOperatorModels — the owner-visible contract
-// behind the empty baseline, read through the admin model list: it starts
-// empty, shows exactly what the operator configures (the first-run seed, or
-// Add with a retired example's name and adapter), keeps showing a model the
-// operator disabled, and does not resurrect one the operator deleted.
 func TestRun_FreshInstallListsOnlyOperatorModels(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
