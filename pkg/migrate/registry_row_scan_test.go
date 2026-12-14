@@ -3,16 +3,13 @@ package migrate
 import (
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
 // The guard over the shipped up migrations (TestUpMigrationsNeverSeedOrDeleteRegistryRows)
-// matches statement tokens, not text: a comment between two keywords, a quoted name or a
-// TRUNCATE with several targets must not hide a statement that adds or removes registry rows.
+// reads statement tokens, not text.
 
-// sqlTokenKind says what a token is. Keywords are unquoted identifiers, and
-// every operator or punctuation character is one token.
 type sqlTokenKind uint8
 
 const (
@@ -22,9 +19,8 @@ const (
 	sqlPunct
 )
 
-// sqlToken is one lexed token. text is the content between the quotes of a
-// string or quoted identifier, and quoted tells the two identifier spellings
-// apart.
+// sqlToken is one lexed token. text is the decoded content of a string or a
+// quoted identifier, and quoted tells the two identifier spellings apart.
 type sqlToken struct {
 	kind   sqlTokenKind
 	text   string
@@ -33,7 +29,8 @@ type sqlToken struct {
 }
 
 // spells says whether an identifier names the given lower-case identifier: an
-// unquoted name folds to lower case, a quoted one is exact.
+// unquoted name folds its ASCII letters, as PostgreSQL does, and a quoted one
+// is exact.
 func (t sqlToken) spells(name string) bool {
 	if t.kind != sqlIdent {
 		return false
@@ -41,22 +38,30 @@ func (t sqlToken) spells(name string) bool {
 	if t.quoted {
 		return t.text == name
 	}
-	return strings.EqualFold(t.text, name)
+	return asciiFold(t.text) == name
+}
+
+func (t sqlToken) isPunct(p string) bool { return t.kind == sqlPunct && t.text == p }
+
+func asciiFold(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // sqlDollarTagRe matches a dollar-quote delimiter at the start of the text:
 // $$ or $tag$, the tag starting on a letter or underscore.
 var sqlDollarTagRe = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
 
-// sqlLexer reads tokens forward from one SQL text, counting lines for the
-// reported positions.
 type sqlLexer struct {
 	src  string
 	i    int
 	line int
 }
 
-// lexSQL returns the tokens of SQL in order, without whitespace and comments.
 func lexSQL(sql string) []sqlToken {
 	l := &sqlLexer{src: sql, line: 1}
 	var toks []sqlToken
@@ -69,7 +74,6 @@ func lexSQL(sql string) []sqlToken {
 	}
 }
 
-// advance moves n bytes forward, never past the end, counting the newlines.
 func (l *sqlLexer) advance(n int) {
 	end := min(l.i+n, len(l.src))
 	l.line += strings.Count(l.src[l.i:end], "\n")
@@ -96,14 +100,14 @@ func (l *sqlLexer) skipBlank() {
 	}
 }
 
-// skipToLineEnd passes a line comment and leaves its newline to be counted.
 func (l *sqlLexer) skipToLineEnd() {
-	n := strings.IndexByte(l.src[l.i:], '\n')
-	l.advance(max(n, len(l.src)-l.i))
+	if n := strings.IndexByte(l.src[l.i:], '\n'); n >= 0 {
+		l.advance(n)
+		return
+	}
+	l.advance(len(l.src) - l.i)
 }
 
-// skipBlockComment passes a block comment; an unterminated one runs to the
-// end of the text.
 func (l *sqlLexer) skipBlockComment() {
 	l.advance(2)
 	for depth := 1; depth > 0 && l.i < len(l.src); {
@@ -120,7 +124,6 @@ func (l *sqlLexer) skipBlockComment() {
 	}
 }
 
-// token reads the token at the position, which is not blank.
 func (l *sqlLexer) token() sqlToken {
 	start := l.i
 	switch c := l.src[l.i]; {
@@ -142,20 +145,18 @@ func (l *sqlLexer) token() sqlToken {
 	}
 }
 
-// quoted reads a string literal or a quoted identifier. Two quotes in a row
-// are one quote of the content; with escapes a backslash escapes the next
-// character (E'...'). An unterminated token runs to the end of the text.
+// quoted reads a string literal or a quoted identifier and decodes it: two
+// quotes are one, and in an escape string (E'...') a backslash escapes a
+// quote or another backslash; other escape sequences stay as written. An
+// unterminated token runs to the end of the text.
 func (l *sqlLexer) quoted(quote byte, kind sqlTokenKind, escapes bool) sqlToken {
 	line := l.line
 	l.advance(1)
 	start := l.i
-	for l.i < len(l.src) {
-		if escapes && l.src[l.i] == '\\' {
+	for l.i < len(l.src) && !l.atClose(quote) {
+		if l.atDoubled(quote) || escapes && l.src[l.i] == '\\' {
 			l.advance(2)
 			continue
-		}
-		if l.atClose(quote) {
-			break
 		}
 		l.advance(1)
 	}
@@ -163,30 +164,40 @@ func (l *sqlLexer) quoted(quote byte, kind sqlTokenKind, escapes bool) sqlToken 
 	if end < len(l.src) {
 		l.advance(1)
 	}
-	return sqlToken{kind: kind, text: l.src[start:end], line: line}
+	return sqlToken{kind: kind, text: decodeQuoted(l.src[start:end], quote, escapes), line: line}
 }
 
-// atClose says whether the position holds the closing quote: the next byte is
-// not the same quote, which would make the two one quote of the content.
+func (l *sqlLexer) atDoubled(quote byte) bool {
+	return l.has(string([]byte{quote, quote}))
+}
+
 func (l *sqlLexer) atClose(quote byte) bool {
-	return l.src[l.i] == quote && (l.i+1 == len(l.src) || l.src[l.i+1] != quote)
+	return l.src[l.i] == quote && !l.atDoubled(quote)
 }
 
-// word reads an unquoted identifier or keyword; E'...' is a string literal
-// with backslash escapes.
+func decodeQuoted(raw string, quote byte, escapes bool) string {
+	q := string(quote)
+	text := strings.ReplaceAll(raw, q+q, q)
+	if escapes {
+		text = strings.ReplaceAll(text, `\`+q, q)
+		text = strings.ReplaceAll(text, `\"`, `"`)
+		text = strings.ReplaceAll(text, `\\`, `\`)
+	}
+	return text
+}
+
 func (l *sqlLexer) word() sqlToken {
 	start := l.i
 	for l.i < len(l.src) && isSQLIdentPart(l.src[l.i]) {
 		l.advance(1)
 	}
 	text := l.src[start:l.i]
-	if strings.EqualFold(text, "E") && l.i < len(l.src) && l.src[l.i] == '\'' {
+	if (text == "E" || text == "e") && l.i < len(l.src) && l.src[l.i] == '\'' {
 		return l.quoted('\'', sqlString, true)
 	}
 	return sqlToken{kind: sqlIdent, text: text, line: l.lineOf(start)}
 }
 
-// dollarQuoted reads $$...$$ or $tag$...$tag$ as one string token.
 func (l *sqlLexer) dollarQuoted() sqlToken {
 	line := l.line
 	tag := sqlDollarTagRe.FindString(l.src[l.i:])
@@ -203,17 +214,14 @@ func (l *sqlLexer) dollarQuoted() sqlToken {
 	return sqlToken{kind: sqlString, text: l.src[start:end], line: line}
 }
 
-// number reads a numeric literal together with any adjacent unit letters,
-// which no statement class reads.
 func (l *sqlLexer) number() sqlToken {
 	start := l.i
-	for l.i < len(l.src) && isSQLNumberByte(l.src[l.i]) {
+	for l.i < len(l.src) && (l.src[l.i] == '.' || isSQLIdentPart(l.src[l.i])) {
 		l.advance(1)
 	}
 	return sqlToken{kind: sqlNumber, text: l.src[start:l.i], line: l.lineOf(start)}
 }
 
-// lineOf is the line a byte offset lies on, for a token that has been read.
 func (l *sqlLexer) lineOf(offset int) int {
 	return l.line - strings.Count(l.src[offset:l.i], "\n")
 }
@@ -222,11 +230,37 @@ func isSQLIdentStart(c byte) bool {
 	return c == '_' || c >= 0x80 || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
+func isSQLIdentPart(c byte) bool {
+	return isSQLIdentStart(c) || isSQLDigit(c) || c == '$'
+}
+
 func isSQLDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-func isSQLIdentPart(c byte) bool { return isSQLIdentStart(c) || isSQLDigit(c) }
+// sqlCopyFromStdinRe matches the pg_dump line that opens a COPY data block.
+var sqlCopyFromStdinRe = regexp.MustCompile(`(?i)^\s*COPY\s+.*\sFROM\s+stdin\s*;\s*(?:--.*)?$`)
 
-func isSQLNumberByte(c byte) bool { return c == '.' || isSQLIdentPart(c) }
+// blankCopyData empties the data lines of every COPY ... FROM stdin block and
+// keeps the line breaks: pg_dump writes the rows as text up to the "\." line,
+// and a row may spell any statement.
+func blankCopyData(sql string) string {
+	lines := strings.SplitAfter(sql, "\n")
+	for i := 0; i < len(lines); i++ {
+		if !sqlCopyFromStdinRe.MatchString(lineText(lines[i])) {
+			continue
+		}
+		for i++; i < len(lines) && lineText(lines[i]) != `\.`; i++ {
+			lines[i] = strings.Map(func(r rune) rune {
+				if r == '\n' || r == '\r' {
+					return r
+				}
+				return ' '
+			}, lines[i])
+		}
+	}
+	return strings.Join(lines, "")
+}
+
+func lineText(line string) string { return strings.TrimRight(line, "\r\n") }
 
 // sqlCursor reads the tokens after the keyword that starts a statement class.
 type sqlCursor struct {
@@ -234,7 +268,6 @@ type sqlCursor struct {
 	i    int
 }
 
-// ident consumes an identifier and returns it.
 func (c *sqlCursor) ident() (sqlToken, bool) {
 	if c.i >= len(c.toks) || c.toks[c.i].kind != sqlIdent {
 		return sqlToken{}, false
@@ -246,27 +279,68 @@ func (c *sqlCursor) ident() (sqlToken, bool) {
 // keyword consumes the keyword when the next token is its unquoted spelling;
 // any other token stays for the caller.
 func (c *sqlCursor) keyword(word string) bool {
-	if c.i >= len(c.toks) {
-		return false
-	}
-	t := c.toks[c.i]
-	if t.kind != sqlIdent || t.quoted || !strings.EqualFold(t.text, word) {
+	if c.i >= len(c.toks) || c.toks[c.i].quoted || !c.toks[c.i].spells(word) {
 		return false
 	}
 	c.i++
 	return true
 }
 
-// punct consumes one punctuation character.
 func (c *sqlCursor) punct(p string) bool {
-	if c.i >= len(c.toks) || c.toks[c.i].kind != sqlPunct || c.toks[c.i].text != p {
+	if c.i >= len(c.toks) || !c.toks[c.i].isPunct(p) {
 		return false
 	}
 	c.i++
 	return true
 }
 
-// columnList consumes a parenthesized column list.
+// dotted says whether a dot and an identifier follow, which makes the
+// identifier before the cursor a schema.
+func (c *sqlCursor) dotted() bool {
+	return c.i+1 < len(c.toks) && c.toks[c.i].isPunct(".") && c.toks[c.i+1].kind == sqlIdent
+}
+
+// relation consumes one table reference — ONLY, optionally in parentheses, an
+// optional schema, the table and an optional inheritance asterisk — and
+// returns the table token and whether its schema is the registry's (none, or
+// public). The cursor does not move when there is no table.
+func (c *sqlCursor) relation() (table sqlToken, inRegistrySchema bool, ok bool) {
+	start := c.i
+	c.keyword("ONLY")
+	paren := c.punct("(")
+	table, ok = c.ident()
+	inRegistrySchema = ok
+	if ok && c.dotted() {
+		inRegistrySchema = table.spells("public")
+		c.i += 2
+		table, ok = c.ident()
+	}
+	if ok && paren && !c.punct(")") {
+		ok = false
+	}
+	if !ok {
+		c.i = start
+	}
+	return table, inRegistrySchema, ok
+}
+
+// registryRelation consumes one table reference and returns its token when
+// it is the registry.
+func (c *sqlCursor) registryRelation() (sqlToken, bool) {
+	table, inSchema, ok := c.relation()
+	if !ok || !inSchema || !table.spells("models_registry") {
+		return sqlToken{}, false
+	}
+	return table, true
+}
+
+func (c *sqlCursor) registryTarget() []sqlToken {
+	if table, ok := c.registryRelation(); ok {
+		return []sqlToken{table}
+	}
+	return nil
+}
+
 func (c *sqlCursor) columnList() {
 	if !c.punct("(") {
 		return
@@ -276,57 +350,31 @@ func (c *sqlCursor) columnList() {
 	}
 }
 
-// registryName consumes models_registry, with or without the public schema,
-// and returns the token that spells the table. Any other name is not the
-// registry, and the cursor then stays where it was.
-func (c *sqlCursor) registryName() (sqlToken, bool) {
-	start := c.i
-	name, ok := c.ident()
-	if ok && name.spells("public") {
-		if !c.punct(".") {
-			ok = false
-		} else {
-			name, ok = c.ident()
-		}
-	}
-	if !ok || !name.spells("models_registry") {
-		c.i = start
-		return sqlToken{}, false
-	}
-	return name, true
-}
-
-// registryTarget consumes the registry's name and returns it as the target.
-func (c *sqlCursor) registryTarget() []sqlToken {
-	if name, ok := c.registryName(); ok {
-		return []sqlToken{name}
-	}
-	return nil
-}
-
 // registryRowClasses are the statement classes that add rows to
 // models_registry or remove existing ones. Each reads the tokens after the
 // class's first keyword and returns the tokens that name the registry among
-// the statement's targets. COPY ... TO reads the table and is no match.
+// the statement's targets.
 var registryRowClasses = []struct {
 	class   string
 	lead    string
 	targets func(*sqlCursor) []sqlToken
 }{
-	{"INSERT INTO models_registry", "INSERT", insertInto},
+	{"INSERT INTO models_registry", "INSERT", intoTarget},
+	{"MERGE INTO models_registry", "MERGE", intoTarget},
 	{"COPY models_registry FROM", "COPY", copyFrom},
 	{"DELETE FROM models_registry", "DELETE", deleteFrom},
 	{"TRUNCATE models_registry", "TRUNCATE", truncate},
 }
 
-func insertInto(c *sqlCursor) []sqlToken {
+func intoTarget(c *sqlCursor) []sqlToken {
 	if !c.keyword("INTO") {
 		return nil
 	}
-	c.keyword("ONLY")
 	return c.registryTarget()
 }
 
+// copyFrom reads the pg_dump form as well; COPY ... TO reads the table and is
+// no match.
 func copyFrom(c *sqlCursor) []sqlToken {
 	names := c.registryTarget()
 	c.columnList()
@@ -340,38 +388,62 @@ func deleteFrom(c *sqlCursor) []sqlToken {
 	if !c.keyword("FROM") {
 		return nil
 	}
-	c.keyword("ONLY")
 	return c.registryTarget()
 }
 
 // truncate reads every target, because the registry may follow another table.
+// A first target is required: an expression's identifier is no statement.
 func truncate(c *sqlCursor) []sqlToken {
 	c.keyword("TABLE")
 	var names []sqlToken
 	for {
-		c.keyword("ONLY")
-		names = append(names, c.registryTarget()...)
+		start := c.i
+		if table, ok := c.registryRelation(); ok {
+			names = append(names, table)
+		}
+		if start == c.i && len(names) == 0 {
+			return nil
+		}
 		if !c.punct(",") {
 			return names
 		}
 	}
 }
 
-// registryHit is one statement of a row class: its class and the line of the
-// registry's name.
 type registryHit struct {
 	class string
 	line  int
+}
+
+// sqlStatementOpeners are the keywords after which a statement starts without
+// a semicolon (the blocks of a procedural language).
+var sqlStatementOpeners = map[string]bool{"begin": true, "then": true, "else": true, "loop": true, "do": true}
+
+// atStatementStart says whether the token at i begins a statement: nothing, a
+// semicolon, a parenthesis (a WITH body or a data-modifying CTE) or a block
+// keyword precedes it. An identifier inside an expression is no statement.
+func atStatementStart(toks []sqlToken, i int) bool {
+	if i == 0 {
+		return true
+	}
+	prev := toks[i-1]
+	switch prev.kind {
+	case sqlPunct:
+		return prev.text == ";" || prev.text == "(" || prev.text == ")"
+	case sqlIdent:
+		return !prev.quoted && sqlStatementOpeners[asciiFold(prev.text)]
+	}
+	return false
 }
 
 // registryRowHits reports the row statements in SQL. A string literal is read
 // as SQL again: dynamic SQL that adds or removes registry rows is reported,
 // not parsed.
 func registryRowHits(sql string) []registryHit {
-	toks := lexSQL(sql)
+	toks := lexSQL(blankCopyData(sql))
 	var hits []registryHit
 	for i, tok := range toks {
-		if tok.kind == sqlIdent && !tok.quoted {
+		if tok.kind == sqlIdent && !tok.quoted && atStatementStart(toks, i) {
 			hits = append(hits, statementHits(toks, i)...)
 		}
 		if tok.kind == sqlString {
@@ -381,24 +453,19 @@ func registryRowHits(sql string) []registryHit {
 	return hits
 }
 
-// statementHits reports the registry targets of the statement class whose
-// first keyword is the token at i.
 func statementHits(toks []sqlToken, i int) []registryHit {
+	var hits []registryHit
 	for _, class := range registryRowClasses {
 		if !toks[i].spells(class.lead) {
 			continue
 		}
-		var hits []registryHit
-		for _, name := range class.targets(&sqlCursor{toks: toks, i: i + 1}) {
-			hits = append(hits, registryHit{class: class.class, line: name.line})
+		for _, table := range class.targets(&sqlCursor{toks: toks, i: i + 1}) {
+			hits = append(hits, registryHit{class: class.class, line: table.line})
 		}
-		return hits
 	}
-	return nil
+	return hits
 }
 
-// literalHits reads a string literal as SQL again and keeps its lines relative
-// to the literal's own first line.
 func literalHits(tok sqlToken) []registryHit {
 	hits := registryRowHits(tok.text)
 	for i := range hits {
@@ -408,19 +475,19 @@ func literalHits(tok sqlToken) []registryHit {
 }
 
 // registryRowStatements returns the registry row-inserting or row-deleting
-// statements in SQL, each as "class at line N".
-//
-// It reads statement tokens, so a comment between two keywords, a quoted name
-// and a TRUNCATE with several targets do not hide a statement. Not seen: SQL
-// assembled from pieces at runtime, a table of that name in another schema and
-// Unicode-escaped identifiers (U&"...").
+// statements in SQL, each as "class at line N". It reads tokens, so comments,
+// quoted names and multi-target TRUNCATE hide none, and it reads every string
+// literal as SQL again. It is not a parser: the classes count only at a
+// statement start, an unqualified name is the registry whatever the
+// search_path selects, and escapes other than the quote and the backslash
+// stay undecoded.
 func registryRowStatements(sql string) []string {
 	hits := registryRowHits(sql)
 	statements := make([]string, 0, len(hits))
 	for _, h := range hits {
 		statements = append(statements, fmt.Sprintf("%s at line %d", h.class, h.line))
 	}
-	sort.Strings(statements)
+	slices.Sort(statements)
 	return statements
 }
 
