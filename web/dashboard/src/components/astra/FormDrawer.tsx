@@ -102,9 +102,8 @@ function FormDrawerPanel({
           }}
         >
           {/* The body scrolls in its own box so overflow cannot paint under the footer. The negative
-              margin and equal padding leave room for focus outlines; the stable scrollbar gutter
-              keeps that padding when a classic scrollbar takes width. */}
-          <div className="-m-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2 [scrollbar-gutter:stable]">
+              margin and equal padding leave room for focus outlines without moving the controls. */}
+          <div className="-m-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2">
             {children}
           </div>
           {error && (
