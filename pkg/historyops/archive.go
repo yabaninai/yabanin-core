@@ -633,6 +633,11 @@ func exportSessionMessages(ctx context.Context, db HistoryDB, orgID string, sess
 	return fetched, xmins, payloads, nil
 }
 
+// planIDColumn names the planned-id projection of the id-list statements. A
+// projection left as `id` captures the bare `ORDER BY id`, which then compares
+// bigint ids as text ("10" before "9").
+const planIDColumn = "row_id"
+
 // planFamilyIDs selects the in-scope row ids for one family, ascending — the
 // order both the chunking and the completeness check rely on. This is the
 // UNPROTECTED scope: archive_copy is non-destructive, so active grants do
@@ -646,7 +651,9 @@ func planFamilyIDs(ctx context.Context, db HistoryDB, sel Selection, family Fami
 	switch family {
 	case FamilyRequestLogs:
 		q = "SELECT rl.id::text FROM request_logs rl WHERE " + w + " ORDER BY rl.id"
-	case FamilyToolCalls, FamilyToolCallInvocations, FamilyCacheEntries, FamilySessions:
+	case FamilyToolCalls, FamilyToolCallInvocations:
+		q = "SELECT id::text AS " + planIDColumn + " FROM " + string(family) + " WHERE " + w + " ORDER BY id"
+	case FamilyCacheEntries, FamilySessions:
 		q = "SELECT id::text FROM " + string(family) + " WHERE " + w + " ORDER BY id"
 	default:
 		return nil, fmt.Errorf("historyops: plan for family %q: %w", family, ErrInvalidRequest)

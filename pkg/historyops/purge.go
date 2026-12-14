@@ -436,7 +436,7 @@ func collectToolRows(ctx context.Context, ex adminstore.RequestQueryRunner, w st
 		table = "tool_calls"
 	}
 	rows, err := ex.Query(ctx,
-		"SELECT id::text, request_id FROM "+table+" WHERE "+w+" ORDER BY id", args...)
+		"SELECT id::text AS "+planIDColumn+", request_id FROM "+table+" WHERE "+w+" ORDER BY id", args...)
 	if err != nil {
 		return fmt.Errorf("historyops: purge select %s: %w", table, err)
 	}

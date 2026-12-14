@@ -297,7 +297,7 @@ func redactableIDs(ctx context.Context, ex adminstore.RequestQueryRunner, sel Se
 		// (unqualified columns), so the alias-only form matches the preview.
 		q = "SELECT rl.id::text FROM request_logs rl WHERE " + w + " ORDER BY rl.id"
 	case FamilyToolCallInvocations:
-		q = "SELECT id::text FROM tool_call_invocations WHERE " + w + " ORDER BY id"
+		q = "SELECT id::text AS " + planIDColumn + " FROM tool_call_invocations WHERE " + w + " ORDER BY id"
 	case FamilyCacheEntries:
 		q = "SELECT id::text FROM cache_entries WHERE " + w + " ORDER BY id"
 	case FamilySessions:

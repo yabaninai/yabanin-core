@@ -253,7 +253,7 @@ func (r *ArchiveRemoveHotRunner) planStandaloneToolIDs(ctx context.Context, sel 
 				" AND rl.request_id = %s.request_id AND rl.id = ANY($%d::text[]::bigint[]))",
 			string(family), string(family), len(args))
 	}
-	q := "SELECT id::text FROM " + string(family) + " WHERE " + pred + " ORDER BY id"
+	q := "SELECT id::text AS " + planIDColumn + " FROM " + string(family) + " WHERE " + pred + " ORDER BY id"
 	rows, err := r.DB.Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("historyops: plan standalone %s: %w", family, err)
