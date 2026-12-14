@@ -399,17 +399,18 @@ step "E4. FIRST REQUEST to the local model through the gateway (in-network probe
 first_body="$WORK/first-request.json"
 first_headers="$WORK/first-response-headers.txt"
 # The client's exit status is kept, the transfer is bounded, and the status
-# line is read from the response headers: a body string alone does not show
-# whether the gateway answered or an error response carried it.
+# line is read from the response headers (busybox wget -S indents them): a
+# body string alone does not show whether the gateway answered or an error
+# response carried it.
 wget_rc=0
 docker run --rm --network "$NET" redis:7-alpine wget -S -T 10 -q -O - \
   --header="Authorization: Bearer $API_KEY" \
   --header="Content-Type: application/json" \
   --post-data="{\"model\":\"$MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"first air-gap request\"}],\"max_tokens\":32}" \
   http://gateway:8082/v1/chat/completions > "$first_body" 2> "$first_headers" || wget_rc=$?
-response="$(tr -d '\r' < "$first_headers" | grep -E '^(HTTP/|wget:)' | tr '\n' ' ')"
+response="$(tr -d '\r' < "$first_headers" | grep -E '^[[:space:]]*(HTTP/|wget:)' | tr '\n' ' ')"
 [ "$wget_rc" = 0 ] || die "first request did not complete (client exit $wget_rc): $response"
-status="$(tr -d '\r' < "$first_headers" | awk '/^HTTP\// { code = $2 } END { print code }')"
+status="$(tr -d '\r' < "$first_headers" | awk '/^[[:space:]]*HTTP\// { code = $2 } END { print code }')"
 [ "$status" = "200" ] || die "first request answered HTTP '$status', not 200: $response"
 grep -q "Mock response to: first air-gap request" "$first_body" \
   || die "first request answer is not the local model's deterministic output: $(cat "$first_body")"
