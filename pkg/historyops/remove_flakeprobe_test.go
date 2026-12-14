@@ -1,17 +1,17 @@
 package historyops
 
 // flakeProbeDB arms TestArchiveRemoveHotStandaloneTools_Integration with
-// "f3probe:" log lines. Outside the export transaction it samples the pool:
-// a connection identity at runner entry and before each tool_calls query
-// (not necessarily the backend that runs the statement) and the first
-// column of the rows that statement yields. Inside the export transaction
-// it binds to one snapshot: the identity, the ids bound to ANY($2), the ids
-// the export rows yielded and, once at least one parsed as a bigint, the
-// owners found for the fetched ids and the org's row set of the family
-// table. reportAnomalies logs the observations that disagree with one
-// consistent database and names no cause. The probe only reads, adds no
-// sleeps and changes no assertions; a statement of it that fails inside the
-// export transaction would abort the export under test.
+// "f3probe:" log lines. Outside the export transaction it samples the pool
+// before a statement whose text contains tool_calls runs: a connection
+// identity, which need not be the backend that runs the statement, and for
+// Query the first column of each yielded row, whatever it holds. Inside the
+// export transaction the evidence shares its snapshot. Nothing here proves
+// a cause: the anomaly lines report only the mismatches reportAnomalies
+// looks for.
+//
+// The probe only reads, adds no sleeps and changes no assertions. A
+// statement the server rejects inside the export transaction aborts the
+// export under test, so the probe's own SQL must stay valid.
 
 import (
 	"context"
@@ -181,10 +181,10 @@ func (tx *flakeProbeTx) Exec(ctx context.Context, sql string, args ...any) (pgco
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// flakeProbeRows records every fetched id as the runner streams them and,
+// flakeProbeRows records the first column of each row the runner pulls and,
 // for export rows, cross-checks ownership on the export snapshot when they
-// are drained or closed. It never alters the result stream: every inner
-// method passes through untouched.
+// are drained or closed, before the inner rows close. It returns every
+// inner row unchanged.
 type flakeProbeRows struct {
 	ctx      context.Context // caller ctx from the intercepted Query; used by the crosscheck
 	inner    pgx.Rows
@@ -235,9 +235,8 @@ const (
 	flakeProbeOrgScanSQL = "SELECT id::text AS row_id, xmin::text FROM %s WHERE org_id = $1::uuid ORDER BY id"
 )
 
-// finish runs once: logs fetched ids and, inside the export transaction,
-// reads who owns the fetched ids (same snapshot!) and what the org actually
-// holds.
+// finish logs once; its export-transaction reads need every fetched id to
+// parse as a bigint.
 func (r *flakeProbeRows) finish() {
 	if r.finished {
 		return
@@ -273,8 +272,8 @@ func (r *flakeProbeRows) finish() {
 
 type probeOwner struct{ id, org string }
 
-// ownersOf reads the org of every fetched id on the export snapshot. ok is
-// false when the read failed, which is already logged.
+// ownersOf reads the rows that exist for the fetched ids on the export
+// snapshot; a fetched id without a row is not reported.
 func (r *flakeProbeRows) ownersOf(ctx context.Context, ids []int64) ([]probeOwner, bool) {
 	rows, err := r.tx.Query(ctx, fmt.Sprintf(flakeProbeOwnerSQL, r.table), ids)
 	if err != nil {
@@ -298,9 +297,8 @@ func (r *flakeProbeRows) ownersOf(ctx context.Context, ids []int64) ([]probeOwne
 	return owners, true
 }
 
-// orgScan reads the org's whole row set of the family table on the export
-// snapshot, xmin included. ok is false when the read failed, which is
-// already logged.
+// orgScan reads the org's row set of the family table on the export
+// snapshot, xmin included.
 func (r *flakeProbeRows) orgScan(ctx context.Context) ([]orgRow, bool) {
 	orgRows, err := r.tx.Query(ctx, fmt.Sprintf(flakeProbeOrgScanSQL, r.table), r.probe.org)
 	if err != nil {
@@ -324,9 +322,9 @@ func (r *flakeProbeRows) orgScan(ctx context.Context) ([]orgRow, bool) {
 	return orgRowsList, true
 }
 
-// reportAnomalies logs every observation that disagrees with one consistent
-// database: a non-ascending id sequence, a fetched id owned by another org,
-// or a fetched id outside the planned set.
+// reportAnomalies logs the mismatches it looks for: a non-ascending id
+// sequence, a fetched id owned by another org, or a fetched id outside the
+// planned set. It names no cause.
 func (p *flakeProbeDB) reportAnomalies(owners []probeOwner, orgRowsList []orgRow, fetched, planned []string) {
 	if !isAscending(fetched) {
 		p.log("ANOMALY: fetched ids %v are not in ascending order — the export orders by id server-side", fetched)
