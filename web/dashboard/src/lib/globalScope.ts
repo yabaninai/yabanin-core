@@ -194,22 +194,22 @@ function setState(next: GlobalScopeState): void {
   emit()
 }
 
-// Back/forward (and same-document hash navigations) re-adopt the scope from
-// the URL — the hash stays the single source of truth for deep links. The
-// store's own writes use replaceState, which fires no hashchange, so this
-// cannot loop.
+function adoptLocationScope(): void {
+  const next = readGlobalScope()
+  if (scopeKey(next) !== scopeKey(state)) setState(next)
+}
+
 function bindHashListener(): void {
   if (hashListenerBound || typeof window === 'undefined') return
   hashListenerBound = true
-  window.addEventListener('hashchange', () => {
-    const next = readGlobalScope()
-    if (scopeKey(next) !== scopeKey(state)) setState(next)
-  })
+  window.addEventListener('hashchange', adoptLocationScope)
+  // Navigation may have finished between module initialization and the first subscription.
+  adoptLocationScope()
 }
 
 function subscribe(listener: () => void): () => void {
-  bindHashListener()
   listeners.add(listener)
+  bindHashListener()
   return () => { listeners.delete(listener) }
 }
 
