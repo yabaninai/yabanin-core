@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -44,6 +45,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/ssrf"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/tracing"
+	"github.com/reireirei/yabanin/pkg/upstream"
 	"github.com/reireirei/yabanin/pkg/whitelist"
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
@@ -731,11 +733,54 @@ func adminServe(ctx context.Context, srv *http.Server, store *adminstore.Store, 
 	wg.Wait()
 }
 
+// The gateway builds clients from the entire list, not just the probed URL.
+func validateChatUpstreams(endpoints []string) error {
+	for _, endpoint := range endpoints {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || strings.Contains(parsed.Hostname(), "*") ||
+			endpoint != strings.TrimSpace(endpoint) || upstream.ValidateBaseURL(endpoint) != nil {
+			return errors.New("admin: invalid verified chat upstream URL")
+		}
+	}
+	return nil
+}
+
+func adminLoadConfig() (config.All, error) {
+	cfg, err := config.Load("")
+	if err != nil || !cfg.Gateway.VerifiedChatOnly {
+		return cfg, err
+	}
+
+	path := config.PathFromEnv()
+	if path == "" {
+		path = "config.yaml"
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
+	}
+	selected, err := config.Load(path)
+	if err != nil {
+		// YAML diagnostics can include values from unrelated secret fields.
+		return config.All{}, errors.New("admin: cannot read or parse verified chat configuration")
+	}
+	if !selected.Gateway.VerifiedChatOnly {
+		return config.All{}, errors.New("admin: selected gateway configuration disables verified chat")
+	}
+	if err := validateChatUpstreams(selected.Gateway.AllowedUpstreams); err != nil {
+		return config.All{}, err
+	}
+
+	// Share only the exact destinations and empty-list fallback with the gateway.
+	cfg.Gateway.AllowedUpstreams = selected.Gateway.AllowedUpstreams
+	cfg.Gateway.Provider = selected.Gateway.Provider
+	return cfg, nil
+}
+
 // AdminServer starts the admin HTTP control-plane server and blocks until
 // SIGINT/SIGTERM. Config, license and datastore failures return an error
 // (fail-closed: the caller must not start a degraded admin plane).
 func AdminServer(ctx context.Context) error {
-	cfg, err := config.Load("")
+	cfg, err := adminLoadConfig()
 	if err != nil {
 		logging.New(cfg.Admin.LogLevel, cfg.Admin.LogFormat).Error("failed to load config", "error", err)
 		return err
