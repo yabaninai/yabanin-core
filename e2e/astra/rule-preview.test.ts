@@ -16,23 +16,38 @@ import { createRoot } from 'react-dom/client'
 import ${JSON.stringify(join(source, 'i18n/index.ts'))}
 import { RuleFormDrawer } from ${JSON.stringify(component)}
 window.pending = []
+window.writes = []
 window.fetch = (url, options) => {
   if (String(url).includes('/auth/csrf')) return Promise.resolve(new Response(JSON.stringify({csrf_token:'token'})))
+  if (url !== '/api/rules/preview' || options.method !== 'POST') {
+    window.writes.push({url, method:options.method, body:JSON.parse(options.body)})
+    return Promise.resolve(new Response('{}', {status:200}))
+  }
   window.pending.push({ body: JSON.parse(options.body), org: new Headers(options.headers).get('X-Yabanin-Org-Id') })
   return new Promise((resolve, reject) => { window.pending[window.pending.length - 1].resolve = resolve; window.pending[window.pending.length - 1].reject = reject })
 }
-window.reply = (i, body) => window.pending[i].resolve(new Response(JSON.stringify(body), {status:200}))
-window.answer = (i, target) => window.reply(i, {org_id:window.pending[i].org,results:[{matched:true,effective_model:target,terms:[]}]})
+window.reply = (i, body, status = 200) => window.pending[i].resolve(new Response(JSON.stringify(body), {status}))
+window.answer = (i, matched) => {
+  const {org, body:{samples:[sample], ...draft}} = window.pending[i]
+  const model = sample.model_requested
+  const terms = [{field:'model_requested',operator:'==',value:'foo',actual:model,matched}]
+  window.reply(i, {org_id:org,...draft,summary:{total:1,matched:Number(matched)},results:[{
+    index:0,requested_model:model,matched,effective_model:matched ? draft.target_model : model,terms
+  }]})
+}
 window.fail = i => window.pending[i].reject(new Error('stale failure'))
 window.flush = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+const existing = {id:'rule-a',org_id:'org-a',match_expr:'model_requested == foo',target_model:'model-a',priority:100,enabled:true}
 function App() {
   const [open, setOpen] = useState(true)
   const [org, setOrg] = useState('org-a')
   return <><button id="org" onClick={() => setOrg(org === 'org-a' ? 'org-b' : 'org-a')}>org</button><button id="open" onClick={() => setOpen(true)}>open</button>
-    <RuleFormDrawer open={open} editing={null} orgId={org} models={[]} onClose={() => setOpen(false)} onSaved={() => {}} /> </>
+    <RuleFormDrawer open={open} editing={location.search === '?edit' ? existing : null} orgId={org} models={[]} onClose={() => setOpen(false)} onSaved={() => {}} /> </>
 }
 createRoot(document.getElementById('root')).render(<App />)
 `
+
+type Page = import('../../web/dashboard/node_modules/@playwright/test').Page
 
 test('rule preview ignores delayed verdicts and errors across edits and drawer scope', async () => {
   const esbuild = require('esbuild')
@@ -54,9 +69,14 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
   try {
     browser = await chromium.launch()
     const page = await browser.newPage()
-    await page.goto(`http://127.0.0.1:${address.port}`)
+    const url = `http://127.0.0.1:${address.port}/`
+    await page.goto(url)
     await page.locator('#rf-expr').fill('model_requested == foo')
     await page.locator('#rf-target').fill('model-a')
+    const model = page.getByRole('textbox', { name: 'model_requested', exact: true })
+    await model.fill('foo')
+    const stale = page.getByText('Inputs changed. Check again.', { exact: true })
+    const miss = page.getByText('Does not match the sample — the requested model keeps its route', { exact: true })
     const check = page.getByRole('button', { name: /^(Check|Checking…)$/ })
     const submit = page.getByRole('button', { name: 'Create rule', exact: true })
     const sameBar = await check.evaluate(
@@ -69,15 +89,15 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
     assert.equal(await page.evaluate(() => (window as any).pending[0].org), 'org-a')
     await page.locator('#rf-target').fill('model-b')
     await page.locator('#rf-target').fill('model-a')
-    await page.evaluate(async () => { (window as any).answer(0, 'obsolete-target'); await (window as any).flush() })
+    await page.evaluate(async () => { (window as any).answer(0, true); await (window as any).flush() })
     await check.waitFor({ state: 'visible' })
-    assert.equal(await page.getByText('Matches the sample — routes to obsolete-target').count(), 0)
+    assert.equal(await stale.count(), 1)
     await check.focus()
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => (window as any).pending.length === 2)
     await page.keyboard.press('Enter')
-    await page.evaluate(() => (window as any).answer(1, 'fresh-target'))
-    const fresh = page.getByText('Matches the sample — routes to fresh-target')
+    await page.evaluate(() => (window as any).answer(1, true))
+    const fresh = page.getByText('Matches the sample — routes to model-a')
     await fresh.waitFor()
     const besideActions = await fresh.evaluate((el: Element) =>
       el.closest('[role="status"]')?.nextElementSibling?.querySelector('button[type="submit"]') != null)
@@ -87,30 +107,31 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
     assert.equal(await page.evaluate(() => (window as any).pending.length), 2)
     await page.locator('#rf-priority').fill('101')
     assert.equal(await fresh.count(), 0)
-    const stale = page.getByText('Inputs changed. Check again.', { exact: true })
     await stale.waitFor()
+    assert.equal(await page.getByRole('listitem').count(), 0)
 
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 3)
-    await page.getByRole('textbox', { name: 'model_requested', exact: true }).fill('changed')
+    await model.fill('changed')
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 4)
-    await page.evaluate(async () => { (window as any).answer(2, 'stale-during-pending'); await (window as any).flush() })
-    assert.equal(await page.getByText('Matches the sample — routes to stale-during-pending').count(), 0)
+    await page.evaluate(async () => { (window as any).answer(2, true); await (window as any).flush() })
+    assert.equal(await fresh.count(), 0)
     assert.equal(await check.isDisabled(), true)
-    await page.evaluate(() => (window as any).answer(3, 'overlap-fresh'))
-    await page.getByText('Matches the sample — routes to overlap-fresh').waitFor()
+    await page.evaluate(() => (window as any).answer(3, false))
+    await miss.waitFor()
+    await page.getByText('model_requested == foo → changed', { exact: false }).waitFor()
 
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 5)
-    await page.getByRole('textbox', { name: 'model_requested', exact: true }).fill('newer sample')
+    await model.fill('foo')
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 6)
-    await page.evaluate(() => (window as any).answer(5, 'verdict-before-stale-completion'))
-    await page.getByText('Matches the sample — routes to verdict-before-stale-completion').waitFor()
-    await page.evaluate(async () => { (window as any).answer(4, 'stale-after-fresh'); await (window as any).flush() })
-    assert.equal(await page.getByText('Matches the sample — routes to verdict-before-stale-completion').count(), 1)
-    assert.equal(await page.getByText('Matches the sample — routes to stale-after-fresh').count(), 0)
+    await page.evaluate(() => (window as any).answer(5, true))
+    await fresh.waitFor()
+    await page.evaluate(async () => { (window as any).answer(4, false); await (window as any).flush() })
+    assert.equal(await fresh.count(), 1)
+    assert.equal(await miss.count(), 0)
 
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 7)
@@ -132,7 +153,7 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
       await body.evaluate((el: Element) => { el.scrollTop = 24 })
       await page.evaluate(async ([i, result]: [number, string]) => {
         if (result === 'failure') (window as any).fail(i)
-        else (window as any).answer(i, 'obsolete-scope')
+        else (window as any).answer(i, true)
         await (window as any).flush()
       }, [index, outcome])
       await assertIdle(scope)
@@ -154,14 +175,182 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
       await releaseObsolete(index, outcome, 'reopen')
       await page.locator('#rf-expr').fill('model_requested == foo')
       await page.locator('#rf-target').fill('model-b')
+      await model.fill('foo')
     }
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 12)
-    await page.evaluate(() => (window as any).reply(11, { org_id: 'org-a', results: [{ matched: false, effective_model: '', terms: null }] }))
+    await page.evaluate(() => (window as any).reply(11, {
+      org_id: 'org-a', match_expr: 'model_requested == foo', target_model: 'model-b', priority: 100,
+      summary: { total: 1, matched: 1 }, results: [{ index: 0, requested_model: 'foo', matched: true, effective_model: 'model-b', terms: null }],
+    }))
     await page.getByText('Preview unavailable. Try again.').waitFor()
     assert.equal(await page.getByText(/Does not match the sample/).count(), 0)
+    assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+
+    await page.goto(url)
+    await checkResponseBinding(page)
+    for (const mode of ['create', 'edit'] as const) {
+      await page.goto(`${url}?${mode}`)
+      await checkSubmission(page, mode)
+    }
   } finally {
     await browser?.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
   }
 })
+
+const draft = { match_expr: 'model_requested == foo', target_model: 'model-a', priority: 100 }
+const term = { field: 'model_requested', operator: '==', value: 'foo', actual: 'foo', matched: true }
+const match = { index: 0, requested_model: 'foo', matched: true, effective_model: 'model-a', terms: [term] }
+const hit = { org_id: 'org-a', ...draft, results: [match], summary: { total: 1, matched: 1 } }
+const miss = {
+  index: 0, requested_model: 'near', matched: false, effective_model: 'near',
+  terms: [{ ...term, actual: 'near', matched: false }],
+}
+const noHit = { ...hit, results: [miss], summary: { total: 1, matched: 0 } }
+
+async function startCheck(page: Page) {
+  const index = await page.evaluate(() => (window as any).pending.length)
+  await page.getByRole('button', { name: 'Check', exact: true }).click()
+  await page.waitForFunction((i: number) => (window as any).pending.length === i + 1, index)
+  return index
+}
+
+async function finishCheck(page: Page, index: number, response: unknown, status = 200) {
+  await page.evaluate(async ({ index, response, status }) => {
+    (window as any).reply(index, response, status)
+    await (window as any).flush()
+  }, { index, response, status })
+  return page.locator('#rf-preview-status').textContent()
+}
+
+async function checkResponseBinding(page: Page) {
+  await page.locator('#rf-expr').fill('  model_requested == foo ')
+  await page.locator('#rf-target').fill(' model-a ')
+  const sample = page.getByLabel('model_requested', { exact: true })
+  await sample.fill('foo')
+  const first = await startCheck(page)
+  assert.deepEqual(await page.evaluate(() => (window as any).pending[0].body), {
+    ...draft, samples: [{ model_requested: 'foo', session_id: '', client_ip: '', user_agent: '' }],
+  })
+  assert.equal(await finishCheck(page, first, hit), 'Matches the sample — routes to model-a')
+  const accepted: string[] = []
+  const reject = async (field: string, reply: unknown) => {
+    const text = await finishCheck(page, await startCheck(page), reply)
+    if (text !== 'Preview unavailable. Try again.' || await page.getByRole('listitem').count()) accepted.push(field)
+  }
+  await reject('scope', { ...hit, org_id: 'org-b' })
+  await reject('expression', { ...hit, match_expr: 'model_requested == bar' })
+  await reject('target', { ...hit, target_model: 'other' })
+  await reject('priority', { ...hit, priority: 101 })
+  await reject('no results', { ...hit, results: [] })
+  await reject('extra result', { ...hit, results: [match, match] })
+  await reject('index', { ...hit, results: [{ ...match, index: 1 }] })
+  await reject('requested model', { ...hit, results: [{ ...match, requested_model: 'near' }] })
+  await reject('matched route', { ...hit, results: [{ ...match, effective_model: 'other' }] })
+  await reject('empty terms', { ...hit, results: [{ ...match, terms: [] }] })
+  await reject('actual', { ...hit, results: [{ ...match, terms: [{ ...term, actual: 'other' }] }] })
+  await reject('operator', { ...hit, results: [{ ...match, terms: [{ ...term, operator: '!=' }] }] })
+  await reject('expected', { ...hit, results: [{ ...match, terms: [{ ...term, value: 'bar' }] }] })
+  await reject('summary', { ...hit, summary: { total: 1, matched: 0 } })
+  await sample.fill('near')
+  await reject('miss route', { ...noHit, results: [{ ...miss, effective_model: 'model-a' }] })
+  assert.deepEqual(accepted, [])
+  assert.equal(await finishCheck(page, await startCheck(page), noHit), 'Does not match the sample — the requested model keeps its route')
+  await checkTraceCoverage(page)
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+}
+
+async function checkTraceCoverage(page: Page) {
+  const sample = page.getByLabel('model_requested', { exact: true })
+  await sample.fill('')
+  await page.locator('#rf-expr').fill('session_id == s1 && org_id == org-a')
+  await page.getByLabel('session_id', { exact: true }).fill('s1')
+  const session = { field: 'session_id', operator: '==', value: 's1', actual: 's1', matched: true }
+  const scope = { field: 'org_id', operator: '==', value: 'org-a', actual: 'org-a', matched: true }
+  const sessionHit = { ...hit, match_expr: 'session_id == s1 && org_id == org-a',
+    results: [{ ...match, requested_model: '', terms: [session, scope] }] }
+  assert.equal(await finishCheck(page, await startCheck(page), sessionHit), 'Matches the sample — routes to model-a')
+  const unknown = { ...session, field: 'unknown', actual: '' }
+  for (const terms of [[scope], [unknown, scope], [scope, scope], [scope, session]]) {
+    const response = { ...sessionHit, results: [{ ...sessionHit.results[0], terms }] }
+    assert.equal(await finishCheck(page, await startCheck(page), response), 'Preview unavailable. Try again.')
+    await page.locator('button[type="submit"]').click()
+    await page.evaluate(() => (window as any).flush())
+    assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+    assert.equal(await page.getByRole('dialog').isVisible(), true)
+  }
+  await page.getByLabel('session_id', { exact: true }).fill('s2')
+  assert.equal(await finishCheck(page, await startCheck(page), sessionHit), 'Preview unavailable. Try again.')
+  await page.locator('#rf-expr').fill('session_id == "s1||s2" || model_requested in "foo","bar"')
+  await sample.fill('foo')
+  const terms = [
+    { ...session, value: 's1||s2', actual: 's2', matched: false },
+    { ...term, operator: 'in', value: '"foo","bar"' },
+  ]
+  const mixed = { ...hit, match_expr: 'session_id == "s1||s2" || model_requested in "foo","bar"', results: [{ ...match, terms }] }
+  assert.equal(await finishCheck(page, await startCheck(page), mixed), 'Matches the sample — routes to model-a')
+}
+
+async function checkSubmission(page: Page, mode: 'create' | 'edit') {
+  const sample = page.getByLabel('model_requested', { exact: true })
+  const submit = page.locator('button[type="submit"]')
+  const status = page.locator('#rf-preview-status')
+  const refuse = async (state: string) => {
+    await submit.click()
+    await page.evaluate(() => (window as any).flush())
+    assert.deepEqual(await page.evaluate(() => (window as any).writes), [], `${mode}: ${state}`)
+    assert.equal(await page.getByRole('dialog').isVisible(), true)
+  }
+  if (mode === 'edit') {
+    await page.evaluate(() => document.getElementById('org')!.click())
+    assert.equal(await page.getByRole('button', { name: 'Check', exact: true }).isDisabled(), true)
+    await refuse('wrong organization')
+    await page.evaluate(() => document.getElementById('org')!.click())
+  } else {
+    await page.locator('#rf-expr').fill(draft.match_expr)
+    await page.locator('#rf-target').fill(draft.target_model)
+  }
+  await sample.fill('foo')
+  await sample.press('Enter')
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+  assert.equal(await page.locator('button:focus').textContent(), 'Check')
+  assert.equal(await status.textContent(), 'Preview against a sample request')
+  assert.equal(await finishCheck(page, await startCheck(page), hit), 'Matches the sample — routes to model-a')
+  const retry = await startCheck(page)
+  await refuse('pending recheck')
+  assert.equal(await finishCheck(page, retry, { error: 'denied' }, 403), 'You don’t have permission to preview this rule.')
+  await refuse('denied')
+  assert.match(await finishCheck(page, await startCheck(page), { reason: 'invalid_match_expression' }, 400) ?? '', /^The server rejected the expression:/)
+  await refuse('invalid')
+  assert.equal(await finishCheck(page, await startCheck(page), {}, 503), 'Preview unavailable. Try again.')
+  await refuse('unavailable')
+  assert.equal(await finishCheck(page, await startCheck(page), hit), 'Matches the sample — routes to model-a')
+  await sample.fill('near')
+  assert.equal(await status.textContent(), 'Inputs changed. Check again.')
+  assert.equal(await page.getByRole('listitem').count(), 0)
+  await refuse('sample edit')
+  const obsolete = await startCheck(page)
+  await sample.fill('foo')
+  await sample.fill('near')
+  assert.equal(await finishCheck(page, obsolete, noHit), 'Inputs changed. Check again.')
+  await refuse('late check after reverting sample')
+  const pending = await startCheck(page)
+  await page.locator('#rf-priority').fill('101')
+  assert.equal(await finishCheck(page, pending, noHit), 'Inputs changed. Check again.')
+  await refuse('late check after draft edit')
+  assert.equal(await finishCheck(page, await startCheck(page), noHit), 'Preview unavailable. Try again.')
+  await refuse('contradictory priority')
+  if (mode === 'edit') await sample.fill('foo')
+  const current = { ...(mode === 'edit' ? hit : noHit), priority: 101 }
+  assert.equal(await finishCheck(page, await startCheck(page), current), mode === 'edit'
+    ? 'Matches the sample — routes to model-a' : 'Does not match the sample — the requested model keeps its route')
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+  assert.equal(await page.getByRole('alert').count(), 0)
+  await submit.click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  const body = { ...draft, priority: 101 }
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [mode === 'edit'
+    ? { url: '/api/rules/rule-a', method: 'PUT', body }
+    : { url: '/api/rules', method: 'POST', body: { ...body, org_id: 'org-a' } }])
+}
