@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reireirei/yabanin/pkg/auditlog"
 )
 
@@ -44,34 +45,28 @@ func (s *Store) GetOrgSpendAlertSettings(ctx context.Context, orgID string) (*Or
 	if s.db == nil {
 		return nil, fmt.Errorf("database not available")
 	}
+	if !utf8.ValidString(orgID) || strings.ContainsRune(orgID, 0) {
+		return nil, ErrNotFound
+	}
 
 	var rs OrgSpendAlertSettings
-	var threshold *float64
-	var webhookURL *string
-	var lastAlertAt *time.Time
-
+	var canonicalID string
 	err := s.db.QueryRow(ctx,
-		`SELECT spend_alert_threshold_usd, spend_alert_webhook_url, last_alert_at FROM organizations WHERE id = $1`,
+		`SELECT id::text, spend_alert_threshold_usd, spend_alert_webhook_url, last_alert_at FROM organizations WHERE id = $1`,
 		orgID,
-	).Scan(&threshold, &webhookURL, &lastAlertAt)
+	).Scan(&canonicalID, &rs.ThresholdUSD, &rs.WebhookURL, &rs.LastAlertAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "22P02") {
+			return nil, fmt.Errorf("organization not found: %w: %w", ErrNotFound, err)
+		}
 		return nil, fmt.Errorf("get org spend alert settings: %w", err)
 	}
 
-	rs.ThresholdUSD = threshold
-	rs.WebhookURL = webhookURL
-	rs.LastAlertAt = lastAlertAt
-
-	// Compute today's spend
-	now := time.Now().UTC()
-	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	var spendToday float64
-	_ = s.db.QueryRow(ctx,
-		`SELECT COALESCE(SUM(cost_in_usd), 0) FROM request_logs WHERE org_id::text = $1 AND created_at >= $2
-		   AND COALESCE(ab_group, '') <> 'shadow'`,
-		orgID, startOfDay,
-	).Scan(&spendToday)
-	rs.SpendToday = spendToday
+	rs.SpendToday, err = s.SpendToday(ctx, canonicalID)
+	if err != nil {
+		return nil, err
+	}
 
 	return &rs, nil
 }
