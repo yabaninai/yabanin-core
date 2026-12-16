@@ -4,6 +4,8 @@ Static reconciliation of every route registration on the Yabanin admin service
 against the published OpenAPI snapshot and the dashboard client surface.
 The authoritative full record set is `docs/ui-capability-matrix.json`;
 this file is the human-readable summary and the drift register.
+The audit describes `ffc01005`. The inventory at `10845803` compares
+operations by method, path and `operationId`.
 
 ## Sources and method
 
@@ -44,6 +46,61 @@ operationIds and cover all 273 distinct snapshot operations exactly, except
 `GET /api/me`, which two mounts cover (R4). The remaining 10 `protocol_only`
 entries (metrics, OIDC×2, SAML×5, EE session, `/v1/feedback`) and 18 `partial` pairs are
 registered but undocumented.
+
+## Inventory at `10845803`
+
+Counts and record evidence are for `ffc01005` unless this section says
+otherwise. For `10845803286fa5541a8314e3753dfbeb28ea85c7`, read the 307
+`capabilities` records together with the eight in `rebinds[0].added` of the
+JSON; none was removed.
+
+| metric | `ffc01005` | `10845803` |
+|---|---|---|
+| route registration sites | 303 | 311 |
+| unique method+path pairs | 301 | 309 |
+| OpenAPI operations (paths) | 273 (183) | 281 (189) |
+| registered but absent from `admin.openapi.yaml` | 28 | 28 (the same set) |
+| snapshot operations without a registration | 0 | 0 |
+| dashboard hash routes (the `Page` union in `App.tsx`) | 36 | 36 (the same set) |
+
+The comparison covers method, path and `operationId`; other parts of an
+operation may differ between the two bases.
+
+| method | path | registration | grant and org selector | `operationId` | dashboard |
+|---|---|---|---|---|---|
+| GET | `/api/admin/meters` | `router_dimensions.go:9` | root, or `analytics.read` on `org_id` | `listDimensionalMeters` | none |
+| POST | `/api/admin/meters` | `router_dimensions.go:10` | root, or `budgets.manage` on `org_id` | `registerDimensionalMeter` | none |
+| POST | `/api/admin/dimensions/observations` | `router_dimensions.go:11` | root, or `budgets.manage` on `org_id` | `ingestDimensionalObservations` | none |
+| POST | `/api/admin/dimensions/import/csv` | `router_dimensions.go:12` | root, or `budgets.manage` on `org_id` | `importDimensionalObservationsCSV` | none |
+| GET | `/api/admin/dimensions/components` | `router_dimensions.go:13` | root, or `analytics.read` on `org_id` | `queryDimensionalComponents` | `cost` (`dimensions.ts:68`) |
+| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root; nonzero `{id}` UUID; a nonempty `X-Yabanin-Org-Id` must equal the UUID's canonical string | `listVerifiedChatModels` | `org-settings` (`verifiedChat.ts:27`) |
+| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root; nonzero `{id}` UUID; a nonempty `X-Yabanin-Org-Id` must equal the UUID's canonical string | `activateVerifiedChatModel` | `org-settings` (`verifiedChat.ts:31`) |
+| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root; nonzero `{id}` UUID; a nonempty `X-Yabanin-Org-Id` must equal the UUID's canonical string | `disableVerifiedChatModel` | `org-settings` (`verifiedChat.ts:35-36`) |
+
+- All eight require an admin session; CSRF validation applies to the
+  mutations, not to GET. Each is documented in `admin.openapi.yaml`.
+- "None" means no dashboard client call for that operation was found in this
+  revision.
+- The dimension routes take the organization in the `org_id` query parameter
+  and check root or the role's permission inside each handler; a member
+  without the permission gets 404.
+- The `cost` and `org-settings` navigation entries are root-only, which is
+  narrower than the dimension read gate.
+- The verified-chat routes are always registered behind `MustBeRoot`;
+  `SetVerifiedChat` enables the service only with `VerifiedChatOnly` and a
+  store. Without the service, GET answers 400 for an invalid scope and
+  otherwise 200 with `available: false`; POST and DELETE answer 404 before
+  checking the scope.
+- Only these three endpoint registrations have a path that is not a literal.
+  (The SCIM subrouter also takes its prefix from a `const`, at
+  `router_scim.go:20`.)
+- R1 and R2 are unchanged. The 273-operation count and the "frozen"
+  description apply to `ffc01005` only.
+- With the eight added records the inventory holds 315: `verified` 256,
+  `partial` 19, `protocol_only` 36, `unavailable` 4. The 307 earlier records
+  and the family totals describe `ffc01005`: this inventory does not
+  establish current grants or page coverage for them and has no
+  grant×page×endpoint mapping.
 
 ## Drift register
 
