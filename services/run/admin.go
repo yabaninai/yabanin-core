@@ -747,8 +747,9 @@ func validateChatUpstreams(cfg config.Gateway) error {
 
 	// The gateway builds clients from the entire list, not just the probed URL.
 	for _, endpoint := range endpoints {
+		// Even empty query or fragment delimiters swallow an appended request path.
 		parsed, err := url.Parse(endpoint)
-		if err != nil || strings.Contains(parsed.Hostname(), "*") ||
+		if err != nil || strings.ContainsAny(endpoint, "?#") || strings.Contains(parsed.Hostname(), "*") ||
 			endpoint != strings.TrimSpace(endpoint) || upstream.ValidateBaseURL(endpoint) != nil {
 			return invalid
 		}

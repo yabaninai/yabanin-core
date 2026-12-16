@@ -185,8 +185,9 @@ policies before enabling this mode. No judge request reaches a provider.
    verified chat or includes a malformed upstream base URL. With no listed
    upstreams, the admin service validates the fallback even without a file.
    Set it to a full URL; the default `localhost:8081` is not a verified chat URL.
-   Use exact URLs without host wildcards or surrounding whitespace. The file
-   alone cannot enable registration on the admin service.
+   Use exact URLs without host wildcards, surrounding whitespace, or query
+   and fragment delimiters (`?` and `#`). The file alone cannot enable
+   registration on the admin service.
    HTTP is limited to numeric loopback addresses for local fixtures.
    Redirects are refused. Adding a new approved provider origin requires a
    configuration rollout. Model changes on an existing origin do not.

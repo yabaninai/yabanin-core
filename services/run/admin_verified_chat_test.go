@@ -75,7 +75,10 @@ func TestAdminVerifiedChatInvalidLocalDestinations(t *testing.T) {
 	require.ErrorContains(t, AdminServer(t.Context()), "verified chat configuration")
 	require.NoError(t, os.Remove("config.yaml"))
 
-	for _, invalid := range []string{"not-a-url", " https://other.example", "https://*.example.org"} {
+	for _, invalid := range []string{
+		"not-a-url", " https://other.example", "https://*.example.org",
+		"https://other.example/v1#", "https://other.example/v1?",
+	} {
 		data := "gateway: {allowed_upstreams: [https://first.example, '" + invalid + "']}"
 		require.NoError(t, os.WriteFile("config.yaml", []byte(data), 0o600))
 		require.EqualError(t, AdminServer(t.Context()), "admin: invalid verified chat upstream URL")
@@ -128,6 +131,8 @@ func TestAdminServerVerifiedChatInvalidFallback(t *testing.T) {
 				" https://other.example",
 				"http://other.example",
 				"https://other.example?bad=value",
+				"https://other.example/v1?",
+				"https://other.example/v1#",
 			} {
 				if source == "environment" {
 					t.Setenv("YABANIN_PROVIDER_ADDR", invalid)
@@ -147,6 +152,8 @@ func TestAdminServerVerifiedChatFallbackPrecedence(t *testing.T) {
 	t.Setenv("YABANIN_CONFIG", "")
 	t.Setenv("YABANIN_VERIFIED_CHAT_ONLY", "true")
 	t.Setenv("YABANIN_PROVIDER_ADDR", "http://127.0.0.1:8081")
+	require.EqualError(t, AdminServer(t.Context()), "admin: YABANIN_PG_URI is required")
+	t.Setenv("YABANIN_PROVIDER_ADDR", "https://other.example/v1%3F%23")
 	require.EqualError(t, AdminServer(t.Context()), "admin: YABANIN_PG_URI is required")
 
 	t.Setenv("YABANIN_PROVIDER_ADDR", "localhost:8081")
