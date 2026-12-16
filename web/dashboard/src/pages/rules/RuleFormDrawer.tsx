@@ -4,7 +4,7 @@ import { EXPR_FIELDS, validateMatchExpr, type ExprIssue } from '../../lib/matchE
 import { ApiError } from '../../api/transport'
 import {
   createRoutingRule, updateRoutingRule, previewRoutingRule,
-  type RoutingRule, type RulePreviewResponse, type RulePreviewResult, type RulePreviewSample,
+  type RoutingRule, type RulePreviewRequest, type RulePreviewResponse, type RulePreviewResult, type RulePreviewSample, type RulePreviewTerm,
 } from '../../api/rules'
 import { FormDrawer } from '../../components/astra/FormDrawer'
 import { ALL_OPS, appendClause, buildClause, isListOp, showsError, visibleIssues } from './helpers'
@@ -67,15 +67,74 @@ function ExpressionFeedback({ issues }: { issues: ExprIssue[] }) {
   </div>
 }
 
-type Preview = 'idle' | 'checking' | 'stale' | 'invalid' | 'denied' | 'unavailable' | RulePreviewResult
+type Preview = 'idle' | 'required' | 'checking' | 'stale' | 'invalid' | 'denied' | 'unavailable' | RulePreviewResult
 
-function previewResult(response: RulePreviewResponse, orgId: string): Preview {
-  if (response?.org_id !== orgId || !Array.isArray(response.results) || response.results.length !== 1) return 'unavailable'
+// TraceTerms returns every comparison in source order, even across short circuits.
+// Quoted logical operators are data, not boundaries between observations.
+function traceClauses(expression: string) {
+  const clauses: string[] = []
+  let start = 0
+  for (const token of expression.matchAll(/"[^"]*"|'[^']*'|&&|\|\|/g)) {
+    if (token[0] !== '&&' && token[0] !== '||') continue
+    clauses.push(expression.slice(start, token.index).trim())
+    start = token.index! + 2
+  }
+  clauses.push(expression.slice(start).trim())
+  return clauses
+}
+
+function describesClause(term: RulePreviewTerm, clause: string) {
+  const op = ALL_OPS.find(candidate => candidate.trim() === term.operator)
+  if (!op) return false
+  const index = clause.indexOf(op)
+  if (index < 1 || clause.slice(0, index).trim() !== term.field) return false
+  const raw = clause.slice(index + op.length).trim()
+  const expected = isListOp(op) ? raw : raw.replace(/^(["'])(.*)\1$/, '$2')
+  return term.value === expected
+}
+
+function validObservations(terms: RulePreviewTerm[], orgId: string, request: RulePreviewRequest) {
+  const inputs: Record<string, string> = { ...request.samples[0], org_id: orgId }
+  const clauses = traceClauses(request.match_expr)
+  return Array.isArray(terms) && terms.length === clauses.length && terms.every((term, i) =>
+    typeof term?.matched === 'boolean' && typeof term.field === 'string' &&
+    Object.prototype.hasOwnProperty.call(inputs, term.field) && term.actual === inputs[term.field] &&
+    describesClause(term, clauses[i])
+  )
+}
+
+function validRoute(result: RulePreviewResult, summary: RulePreviewResponse['summary'], sample: RulePreviewSample, target: string) {
+  if (result?.index !== 0 || typeof result.matched !== 'boolean') return false
+  if (summary?.total !== 1 || summary.matched !== Number(result.matched)) return false
+  const route = result.matched ? target : sample.model_requested
+  return result.requested_model === sample.model_requested && result.effective_model === route
+}
+
+function consistentVerdict(expression: string, terms: RulePreviewTerm[], matched: boolean) {
+  const operators = [...expression.matchAll(/"[^"]*"|'[^']*'|&&|\|\|/g)]
+    .map(token => token[0]).filter(token => token === '&&' || token === '||')
+  let conjunction = terms[0].matched
+  let disjunction = false
+  for (const [index, operator] of operators.entries()) {
+    if (operator === '||') {
+      disjunction = disjunction || conjunction
+      conjunction = terms[index + 1].matched
+    } else {
+      conjunction = conjunction && terms[index + 1].matched
+    }
+  }
+  return (disjunction || conjunction) === matched
+}
+
+function previewResult(response: RulePreviewResponse, orgId: string, request: RulePreviewRequest): Preview {
+  if (response?.org_id !== orgId || response.match_expr !== request.match_expr ||
+      response.target_model !== request.target_model || response.priority !== request.priority) return 'unavailable'
+  if (!Array.isArray(response.results) || response.results.length !== 1) return 'unavailable'
   const [result] = response.results
-  if (typeof result?.matched !== 'boolean' || typeof result.effective_model !== 'string') return 'unavailable'
-  if (!Array.isArray(result.terms) || !result.terms.every(term =>
-    typeof term?.matched === 'boolean' && [term.field, term.operator, term.value, term.actual].every(v => typeof v === 'string')
-  )) return 'unavailable'
+  const [sample] = request.samples
+  if (!validRoute(result, response.summary, sample, request.target_model)) return 'unavailable'
+  if (!validObservations(result.terms, orgId, request)) return 'unavailable'
+  if (!consistentVerdict(request.match_expr, result.terms, result.matched)) return 'unavailable'
   return result
 }
 
@@ -95,6 +154,7 @@ function previewFailure(err: unknown): Preview {
 function PreviewVerdict({ preview }: { preview: Preview }) {
   const { t } = useTranslation()
   if (preview === 'idle') return null
+  if (preview === 'required') return t('rules.previewTitle')
   if (preview === 'checking') return t('rules.previewRunning')
   if (preview === 'stale') return t('rules.previewStale')
   if (typeof preview === 'string') {
@@ -156,6 +216,13 @@ function previewRequestSample(sample: RulePreviewSample): RulePreviewSample {
   }
 }
 
+function previewInputs(orgId: string, editing: RoutingRule | null, matchExpr: string, targetModel: string, priority: number) {
+  const inScope = orgId !== '' && (!editing || editing.org_id === orgId)
+  const draft = { match_expr: matchExpr.trim(), target_model: targetModel.trim(), priority }
+  const hasPreviewInputs = inScope && draft.match_expr !== '' && draft.target_model !== ''
+  return { draft, inScope, hasPreviewInputs }
+}
+
 export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose, onSaved, onFieldEdit }: RuleFormDrawerProps) {
   const { t } = useTranslation()
   const [matchExpr, setMatchExpr] = useState('')
@@ -168,11 +235,13 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const [preview, setPreview] = useState<Preview>('idle')
   const previewBusy = preview === 'checking'
   const previewEpoch = useRef(0)
+  const checkButton = useRef<HTMLButtonElement>(null)
+  const { draft, inScope, hasPreviewInputs } = previewInputs(orgId, editing, matchExpr, targetModel, priority)
 
   useLayoutEffect(() => {
-    setPreview('idle')
+    setPreview(inScope ? 'idle' : 'denied')
     return () => { previewEpoch.current += 1 }
-  }, [open, orgId, editing])
+  }, [open, orgId, editing, inScope])
 
   // Reset before paint so Check cannot run with the previous drawer's inputs.
   useLayoutEffect(() => {
@@ -194,13 +263,12 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const linterIssues = useMemo(() => validateMatchExpr(matchExpr, t), [matchExpr, t])
   const shown = visibleIssues(matchExpr, linterIssues)
   const blocking = showsError(matchExpr, linterIssues)
-  const hasPreviewInputs = [matchExpr, targetModel].every(value => value.trim() !== '')
 
   // A stale verdict is worse than none — any edit to the draft or
   // the sample clears the last server answer.
   const resetPreview = () => {
     previewEpoch.current += 1
-    setPreview(previous => previous === 'idle' ? 'idle' : 'stale')
+    if (inScope) setPreview(previous => previous === 'idle' ? 'idle' : 'stale')
   }
   const edit = (apply: () => void) => {
     apply()
@@ -209,22 +277,20 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   }
 
   const submit = async () => {
-    if (!matchExpr.trim()) throw new Error(t('rules.exprRequired'))
+    if (!draft.match_expr) throw new Error(t('rules.exprRequired'))
     // Full linter regardless of the display gate: an invalid draft
     // never reaches the API (the server would reject it anyway).
     const all = validateMatchExpr(matchExpr, t)
     if (all.some(i => i.level === 'error')) throw new Error(t('rules.fixErrorsFirst'))
-    if (!targetModel.trim()) throw new Error(t('rules.targetRequired'))
+    if (!draft.target_model) throw new Error(t('rules.targetRequired'))
+    if (!inScope) throw new Error(t('rules.previewDenied'))
+    if (typeof preview === 'string') throw new Error(t('rules.previewTitle'))
     if (editing) {
-      await updateRoutingRule(editing.id, {
-        match_expr: matchExpr.trim(),
-        target_model: targetModel.trim(),
-        priority,
-      })
+      await updateRoutingRule(editing.id, draft)
       onSaved(false)
       return
     }
-    await createRoutingRule(orgId, matchExpr.trim(), targetModel.trim(), priority)
+    await createRoutingRule(orgId, draft.match_expr, draft.target_model, draft.priority)
     onSaved(true)
   }
 
@@ -234,19 +300,15 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
     const epoch = ++previewEpoch.current
     setPreview('checking')
     try {
-      const resp = await previewRoutingRule(orgId, {
-        match_expr: matchExpr.trim(),
-        target_model: targetModel.trim(),
-        priority,
-        samples: [previewRequestSample(previewSample)],
-      })
-      if (previewEpoch.current === epoch) setPreview(previewResult(resp, orgId))
+      const request = { ...draft, samples: [previewRequestSample(previewSample)] }
+      const resp = await previewRoutingRule(orgId, request)
+      if (previewEpoch.current === epoch) setPreview(previewResult(resp, orgId, request))
     } catch (err: unknown) {
       if (previewEpoch.current === epoch) setPreview(previewFailure(err))
     }
   }
 
-  return (
+  const drawer = (
     <FormDrawer
       open={open}
       kind={t('rules.title')}
@@ -257,6 +319,7 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
       actionStatus={<PreviewStatus preview={preview} />}
       actions={
         <button
+          ref={checkButton}
           type="button"
           onClick={() => void runPreview()}
           disabled={!hasPreviewInputs}
@@ -395,4 +458,13 @@ client_ip == 10.0.0.1 || user_agent contains opencode`}</pre>
       </details>
     </FormDrawer>
   )
+
+  // Direct keyboard and pointer submissions to Check without leaving a stale form error after a retry.
+  return <div className="contents" onSubmitCapture={event => {
+    if (inScope && (!hasPreviewInputs || blocking || typeof preview !== 'string')) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (preview === 'idle') setPreview('required')
+    checkButton.current?.focus()
+  }}>{drawer}</div>
 }
