@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { checkRuleActivation } from './rule-activation.ts'
 
 const dashboard = resolve(fileURLToPath(new URL('../../web/dashboard/', import.meta.url)))
 const require = createRequire(join(dashboard, 'package.json'))
@@ -63,6 +64,7 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
       (el: Element, submitButton: Element | null) => submitButton?.parentElement?.contains(el) === true,
       (await submit.elementHandle()) as unknown as Element | null)
     assert.equal(sameBar, true, 'Check must sit in the drawer action bar with the submit button')
+    await checkRuleActivation(browser, dashboard)
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 1)
     assert.equal(await check.isDisabled(), true)

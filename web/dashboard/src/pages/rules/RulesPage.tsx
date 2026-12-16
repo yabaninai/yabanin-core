@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ApiError } from '../../api/http'
 import { listRoutingRules, setRoutingRuleEnabled, deleteRoutingRule, type RoutingRule } from '../../api/rules'
 import { listModels } from '../../api/models'
 import { useGlobalScope } from '../../hooks/useGlobalScope'
 import { useScopedQuery } from '../../hooks/useScopedQuery'
 import { usePermissions } from '../../hooks/usePermissions'
-import { useTableUrlState } from '../../hooks/useTableUrlState'
+import { useTableUrlState, type TableUrlStateApi } from '../../hooks/useTableUrlState'
+import { globalOrgRevision } from '../../lib/globalScope'
 import { useInspectParam } from '../../hooks/useInspectParam'
 import { currentHashQuery, relatedListHref } from '../../lib/inspectUrl'
 import { Pagination } from '../../components/Pagination'
@@ -20,64 +22,47 @@ import { useAction, auditReasonOpts } from '../../components/astra/ActionDialog'
 import type { SortState } from '../../lib/tableSort'
 import { RuleFormDrawer, type RuleDraftPrefill } from './RuleFormDrawer'
 
-// The rules center: global scope (the shell's OrgSwitcher owns the
-// organization; the page has no org select of its own), all reads through
-// useScopedQuery, create/edit in one FormDrawer (constructor + expression
-// text + the server preview expanded by default), at most one primary
-// action per row with Edit/Delete in the «⋯» menu, and a visible one-line
-// explanation of the evaluation order. Empty-field behavior lives in
-// RuleFormDrawer: an empty field is never red.
-//
-// The rule CRUD remains root-only server-side: the mutating
-// surface is disabled from /api/me, never clicked into a 403.
-// A quality-screen draft (?draft_expr=…) pre-fills the create form
-// and shows a provenance banner — nothing is saved automatically.
-
-export function RulesPage() {
-  const { t } = useTranslation()
-  const scope = useGlobalScope()
-  const org = scope.org
-  const perms = usePermissions(org || undefined)
-  const canManageRules = perms.isRoot
-  const rulesHint = canManageRules ? undefined : t('perms.requiredRoot')
-
-  // Server sort: page + sort live in the URL; the server owns the
-  // row order (server-side rules allowlist) and 400 invalid_sort surfaces as an
-  // error notice — never a silent unsorted view.
-  const { page, setPage, sort, setSort } = useTableUrlState('rules')
-  const [inspectId, setInspectId] = useInspectParam()
-  const [models, setModels] = useState<string[]>([])
-  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([])
-  const [actionError, setActionError] = useState('')
-  const [notice, setNotice] = useState('')
-  // The rule inspector — opened from a match-expression click and
-  // from the ?inspect=<rule_id> deep link. The row carries the full record
-  // (no per-rule detail endpoint exists).
-  // The routing draft from the quality screen pre-fills the create
-  // form but is NEVER saved — applying is human-only; the banner explains
-  // the provenance until the user edits a field or dismisses it.
-  const [draft, setDraft] = useState<RuleDraftPrefill | null>(null)
-
-  // Scoped read: org/page/sort form the applied-scope
-  // identity; a change aborts the in-flight load and starts a new one.
+function useRuleList(org: string, { page, sort }: TableUrlStateApi) {
+  const ordering = JSON.stringify([globalOrgRevision(), org, sort])
+  const key = `${ordering}:${page}`
   const listFetcher = useCallback(async (signal: AbortSignal) => {
     const resp = await listRoutingRules(org, page, { signal, sort: sort?.key, dir: sort?.dir })
     return {
+      ordering,
       rows: resp.data ?? [],
       total: resp.pagination?.total ?? resp.data?.length ?? 0,
       totalPages: Math.max(1, resp.pagination?.total_pages ?? 1),
     }
-  }, [org, page, sort])
-  const list = useScopedQuery<{ rows: RoutingRule[]; total: number; totalPages: number }>({
-    key: `rules|${org}|${page}|${sort?.key ?? ''}|${sort?.dir ?? ''}`,
+  }, [org, page, sort, ordering])
+  const list = useScopedQuery({
+    key,
+    org,
     enabled: org !== '',
     fetcher: listFetcher,
   })
-  const rows = useMemo(() => list.data?.rows ?? [], [list.data])
-  const inspectedRule = useMemo(
-    () => rows.find(r => r.id === inspectId) ?? null,
-    [rows, inspectId],
-  )
+  const data = list.appliedKey === key && list.errorKey !== key ? list.data : null
+  // A failed page change still needs a way back without showing the prior page's rows.
+  const pagination = list.data?.ordering === ordering ? list.data : null
+  const rows = useMemo(() => data?.rows ?? [], [data])
+  return {
+    ...list, key, rows,
+    loaded: data !== null,
+    total: pagination?.total ?? 0,
+    totalPages: pagination?.totalPages ?? page,
+    refreshStale: data !== null && list.refreshStale,
+  }
+}
+
+export function RulesPage() {
+  const { t } = useTranslation()
+  const { org } = useGlobalScope()
+  const { isRoot } = usePermissions(org || undefined)
+  const table = useTableUrlState('rules')
+  const { page, setPage } = table
+  const list = useRuleList(org, table)
+  const [models, setModels] = useState<string[]>([])
+  const [notice, setNotice] = useState('')
+  const [draft, setDraft] = useState<RuleDraftPrefill | null>(null)
 
   // An org switch resets pagination to page 1 (the row set is
   // org-scoped); the scoped key change reloads under the new scope.
@@ -85,7 +70,7 @@ export function RulesPage() {
   useEffect(() => {
     if (prevOrgRef.current === org) return
     prevOrgRef.current = org
-    setSelectedRuleIds([])
+    setNotice('')
     if (page !== 1) setPage(1)
   }, [org, page, setPage])
 
@@ -126,37 +111,119 @@ export function RulesPage() {
     }
   }, [])
 
-  // Enable/disable is low risk and reversible — no dialog; a toast
-  // with a 10s Undo affordance covers the inverse call. Delete stays high
-  // risk (dialog with name confirmation + required reason).
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [editing, setEditing] = useState<RoutingRule | null>(null)
+  const openCreate = () => { setEditing(null); setDrawerOpen(true) }
+  const openEdit = (rule: RoutingRule) => { setEditing(rule); setDrawerOpen(true) }
+  const onSaved = (created: boolean) => {
+    setNotice(t(created ? 'rules.created' : 'rules.saved'))
+    if (created && page !== 1) setPage(1)
+    else list.load({ refresh: true })
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t('rules.title')}
+        purpose={t('rules.purpose')}
+        appliedScope={org ? <OrgName orgId={org} /> : undefined}
+        primaryAction={{ label: t('rules.newRule'), disabled: !isRoot, onClick: openCreate }}
+      />
+      {notice && <p className="text-xs" style={{ color: 'var(--astra-success)' }}>{notice}</p>}
+      {draft && (
+        <StateNotice state="stale" message={t('rules.draftBanner', { from: draft.match_expr, to: draft.target_model })} />
+      )}
+      <div className="card">
+        {/* Remount actions and Undo per view, but keep Pagination's URL sync mounted. */}
+        <RuleList key={list.key} org={org} table={table} list={list} canManageRules={isRoot}
+          openEdit={openEdit} clearNotice={() => setNotice('')} />
+        {org && (
+          <Pagination page={page} pageSize={50} total={list.total} totalPages={list.totalPages}
+            loading={list.loading} onChange={setPage} />
+        )}
+      </div>
+      <RuleFormDrawer
+        open={drawerOpen}
+        editing={editing}
+        prefill={editing ? null : draft}
+        orgId={org}
+        models={models}
+        onClose={() => setDrawerOpen(false)}
+        onSaved={onSaved}
+        onFieldEdit={() => setDraft(null)}
+      />
+    </div>
+  )
+}
+
+type RuleListProps = {
+  org: string
+  table: TableUrlStateApi
+  list: ReturnType<typeof useRuleList>
+  canManageRules: boolean
+  openEdit: (rule: RoutingRule) => void
+  clearNotice: () => void
+}
+
+function useRuleToggle(refresh: () => void) {
+  const { t } = useTranslation()
   const toggleRuleAction = useAction({ id: 'rules.toggle', risk: 'low', reversible: true })
+  const [busyRuleId, setBusyRuleId] = useState('')
+  const run = (rule: RoutingRule, onError: (message: string) => void) => {
+    const change = async (expectedEnabled: boolean) => {
+      setBusyRuleId(rule.id)
+      try {
+        await setRoutingRuleEnabled(rule.id, !expectedEnabled, { expectedEnabled })
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 409)) throw error
+        refresh()
+        throw new Error(t('prompts.versionConflict'))
+      } finally {
+        setBusyRuleId('')
+      }
+    }
+    toggleRuleAction.run({
+      confirmLabel: rule.enabled ? t('rules.disable') : t('rules.enable'),
+      execute: () => change(rule.enabled),
+      undo: () => change(!rule.enabled),
+      onDone: refresh,
+      onError,
+    })
+  }
+  return { busyRuleId, run, ui: toggleRuleAction.ui }
+}
+
+function RuleList({ org, table, list, canManageRules, openEdit, clearNotice }: RuleListProps) {
+  const { t } = useTranslation()
+  const { page, setPage, sort, setSort } = table
+  const { rows } = list
+  const [inspectId, setInspectId] = useInspectParam()
+  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([])
+  const [actionError, setActionError] = useState('')
+  const rulesHint = canManageRules ? undefined : t('perms.requiredRoot')
+  const live = useRef(false)
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
+  const refresh = () => {
+    if (live.current) list.load({ refresh: true })
+  }
+  const toggle = useRuleToggle(refresh)
+  const { busyRuleId } = toggle
+  const disabled = !canManageRules || busyRuleId !== '' || list.loading || list.refreshStale
+  const handleToggleRule = (rule: RoutingRule) => {
+    setActionError('')
+    clearNotice()
+    toggle.run(rule, setActionError)
+  }
   const deleteRuleAction = useAction({
     id: 'rules.delete', risk: 'high', reversible: false, impact: t('rules.deleteConfirm'),
   })
-  const [busyRuleId, setBusyRuleId] = useState('')
-
-  const refresh = useCallback(() => list.load({ refresh: true }), [list])
-
-  const handleToggleRule = (rule: RoutingRule) => {
-    setBusyRuleId(rule.id)
-    setActionError('')
-    setNotice('')
-    toggleRuleAction.run({
-      confirmLabel: rule.enabled ? t('rules.disable') : t('rules.enable'),
-      execute: async () => {
-        await setRoutingRuleEnabled(rule.id, !rule.enabled)
-      },
-      undo: async () => {
-        await setRoutingRuleEnabled(rule.id, rule.enabled)
-      },
-      onDone: () => { setBusyRuleId(''); refresh() },
-      onError: (message) => { setBusyRuleId(''); setActionError(message) },
-    })
-  }
 
   const handleDeleteRule = (rule: RoutingRule) => {
     setActionError('')
-    setNotice('')
+    clearNotice()
     deleteRuleAction.run({
       entity: rule.match_expr,
       confirmLabel: t('common.delete'),
@@ -164,8 +231,8 @@ export function RulesPage() {
       execute: async ({ reason }) => {
         await deleteRoutingRule(rule.id, auditReasonOpts(reason))
       },
-      onDone: () => refresh(),
-      onError: (message) => setActionError(message),
+      onDone: refresh,
+      onError: setActionError,
     })
   }
 
@@ -173,17 +240,6 @@ export function RulesPage() {
   // (no batch API). Rule CRUD is root-only server-side, so the bar buttons
   // carry the root gate.
   const bulkRulesAction = useAction({ id: 'rules.bulk', risk: 'medium', reversible: true })
-
-  // ===== form drawer =====
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [editing, setEditing] = useState<RoutingRule | null>(null)
-  const openCreate = () => { setEditing(null); setDrawerOpen(true) }
-  const openEdit = (rule: RoutingRule) => { setEditing(rule); setDrawerOpen(true) }
-  const onSaved = useCallback((created: boolean) => {
-    setNotice(t(created ? 'rules.created' : 'rules.saved'))
-    if (created && page !== 1) setPage(1)
-    else refresh()
-  }, [page, setPage, refresh, t])
 
   // Sort contract: a header click in server mode re-asks the backend; the
   // sort change resets the page to 1 (the view is a new ordering).
@@ -239,47 +295,11 @@ export function RulesPage() {
     },
   ]
 
-  const listLoading = list.loading && !list.data
-  const empty = !listLoading && !list.error && list.data != null && rows.length === 0
-
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={t('rules.title')}
-        purpose={t('rules.purpose')}
-        appliedScope={org ? <OrgName orgId={org} /> : undefined}
-        primaryAction={{
-          label: t('rules.newRule'),
-          disabled: !canManageRules,
-          onClick: openCreate,
-        }}
-      />
-
-      {notice && <p className="text-xs" style={{ color: 'var(--astra-success)' }}>{notice}</p>}
-      {actionError && <StateNotice state="error" message={actionError} />}
-      {/* A failed load (e.g. 400 invalid_sort) is an honest error —
-          shown even when stale rows from the previous scope are still on
-          screen (the failed load never replaces the last good data). */}
-      {list.error && (
-        <StateNotice
-          state="error"
-          message={list.error}
-          action={list.data ? undefined : { label: t('common.retry'), onClick: () => list.load() }}
-        />
-      )}
-
-      {/* ActionDialog surfaces (dialog + undo toast), fixed-position. */}
-      {toggleRuleAction.ui}
+      <RuleNotices list={list} actionError={actionError} refresh={refresh} />
+      {toggle.ui}
       {deleteRuleAction.ui}
-
-      {/* A draft pre-filled from the quality screen. It is NOT saved
-          — review and adjust in the drawer, then create the rule yourself. */}
-      {draft && (
-        <StateNotice
-          state="stale"
-          message={t('rules.draftBanner', { from: draft.match_expr, to: draft.target_model })}
-        />
-      )}
 
       {/* Sticky bulk bar + per-row report for the rules table. */}
       <BulkActions
@@ -290,12 +310,12 @@ export function RulesPage() {
         onSelectionChange={setSelectedRuleIds}
         limit={BULK_SELECTION_LIMIT}
         dialog={bulkRulesAction}
-        onChanged={() => refresh()}
+        onChanged={refresh}
         actions={[
           {
             id: 'rules.bulk.enable',
             label: t('rules.enable'),
-            disabled: !canManageRules || busyRuleId !== '',
+            disabled,
             title: rulesHint,
             applyRow: (r, reason) => setRoutingRuleEnabled(r.id, true, auditReasonOpts(reason)),
             revertRow: (r, reason) => setRoutingRuleEnabled(r.id, false, auditReasonOpts(reason)),
@@ -303,7 +323,7 @@ export function RulesPage() {
           {
             id: 'rules.bulk.disable',
             label: t('rules.disable'),
-            disabled: !canManageRules || busyRuleId !== '',
+            disabled,
             title: rulesHint,
             applyRow: (r, reason) => setRoutingRuleEnabled(r.id, false, auditReasonOpts(reason)),
             revertRow: (r, reason) => setRoutingRuleEnabled(r.id, true, auditReasonOpts(reason)),
@@ -311,18 +331,9 @@ export function RulesPage() {
         ]}
       />
 
-      <div className="card overflow-x-auto">
-        {!org ? (
-          <StateNotice
-            state="not-loaded"
-            message={perms.isRoot ? t('rules.orgRequired') : t('rules.createOrgFirst')}
-          />
-        ) : listLoading ? (
-          <StateNotice state="loading" message={t('rules.fetching')} />
-        ) : list.error && !list.data ? (
-          <StateNotice state="error" message={list.error} />
-        ) : empty ? (
-          <StateNotice state="empty" message={t('rules.empty')} />
+      <div className="overflow-x-auto">
+        {rows.length === 0 ? (
+          <RuleListPlaceholder org={org} list={list} canManageRules={canManageRules} />
         ) : (
           <DataTable
             columns={columns}
@@ -338,7 +349,7 @@ export function RulesPage() {
             pageSize={50}
             onPageChange={setPage}
             pagination="external"
-            serverTotal={list.data?.total}
+            serverTotal={list.total}
             sortMode="server"
             sort={sort}
             onSortChange={handleSortChange}
@@ -350,7 +361,7 @@ export function RulesPage() {
                 <button
                   type="button"
                   onClick={() => handleToggleRule(r)}
-                  disabled={!canManageRules || busyRuleId !== ''}
+                  disabled={disabled || r.org_id !== org || typeof r.enabled !== 'boolean'}
                   title={rulesHint}
                   className="btn-secondary !px-3 !py-1 !text-xs"
                 >
@@ -362,14 +373,14 @@ export function RulesPage() {
                     {
                       id: 'edit',
                       label: t('common.edit'),
-                      disabled: !canManageRules || busyRuleId !== '',
+                      disabled,
                       onSelect: () => openEdit(r),
                     },
                     {
                       id: 'delete',
                       label: t('common.delete'),
                       risk: 'high' as const,
-                      disabled: !canManageRules || busyRuleId !== '',
+                      disabled,
                       onSelect: () => handleDeleteRule(r),
                     },
                   ]}
@@ -378,51 +389,57 @@ export function RulesPage() {
             )}
           />
         )}
-        {org && (
-          <Pagination
-            page={page}
-            pageSize={50}
-            total={list.data?.total ?? 0}
-            totalPages={list.data?.totalPages ?? 1}
-            loading={list.loading}
-            onChange={p => setPage(p)}
-          />
-        )}
       </div>
 
-      <RuleFormDrawer
-        open={drawerOpen}
-        editing={editing}
-        prefill={editing ? null : draft}
-        orgId={org}
-        models={models}
-        onClose={() => setDrawerOpen(false)}
-        onSaved={onSaved}
-        onFieldEdit={() => setDraft(null)}
-      />
-
-      {/* The rule inspector card. Fields come from the loaded row
-          (the list response carries the full record). */}
-      {(inspectedRule || (inspectId && list.data && !list.loading)) && (
-        <EntityDrawer
-          kind={t('rules.title')}
-          title={inspectedRule ? inspectedRule.match_expr : inspectId}
-          onClose={() => setInspectId(null)}
-          missing={!inspectedRule}
-          ids={inspectedRule ? [{ label: t('drawer.id'), value: inspectedRule.id }] : []}
-          fields={inspectedRule ? [
-            { label: t('rules.matchExpression'), value: inspectedRule.match_expr, mono: true },
-            { label: t('rules.targetModel'), value: inspectedRule.target_model, mono: true },
-            { label: t('rules.priorityHeader'), value: inspectedRule.priority },
-            { label: t('rules.enabled'), value: inspectedRule.enabled ? t('drawer.yes') : t('drawer.no') },
-            { label: t('rules.organization'), value: inspectedRule.org_id, mono: true },
-          ] : []}
-          links={inspectedRule ? [
-            { label: t('app.navRequestsExplorer'), href: relatedListHref('requests-explorer', currentHashQuery(), { org: inspectedRule.org_id }) },
-            { label: t('app.navModels'), href: relatedListHref('models', currentHashQuery()) },
-          ] : []}
-        />
-      )}
+      <RuleInspector list={list} inspectId={inspectId} onClose={() => setInspectId(null)} />
     </div>
+  )
+}
+
+function RuleNotices({ list, actionError, refresh }: {
+  list: RuleListProps['list']; actionError: string; refresh: () => void
+}) {
+  const { t } = useTranslation()
+  return <>
+    {actionError && <StateNotice state="error" title={t('actions.errorLabel')} message={actionError} />}
+    {list.refreshStale && <StateNotice state="stale" message={t('freshness.stale')}
+      action={{ label: t('common.retry'), onClick: refresh }} />}
+  </>
+}
+
+function RuleListPlaceholder({ org, list, canManageRules }: Pick<RuleListProps, 'org' | 'list' | 'canManageRules'>) {
+  const { t } = useTranslation()
+  if (!org) return <StateNotice state="not-loaded" message={canManageRules ? t('rules.orgRequired') : t('rules.createOrgFirst')} />
+  if (list.errorKey === list.key) return <StateNotice state="error" message={list.error}
+    action={{ label: t('common.retry'), onClick: () => list.load() }} />
+  if (!list.loaded) return <StateNotice state="loading" message={t('rules.fetching')} />
+  return <StateNotice state="empty" message={t('rules.empty')} />
+}
+
+function RuleInspector({ list, inspectId, onClose }: {
+  list: RuleListProps['list']; inspectId: string; onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const inspectedRule = list.rows.find(r => r.id === inspectId)
+  if (!inspectId || !list.loaded || (!inspectedRule && list.loading)) return null
+  return (
+    <EntityDrawer
+      kind={t('rules.title')}
+      title={inspectedRule ? inspectedRule.match_expr : inspectId}
+      onClose={onClose}
+      missing={!inspectedRule}
+      ids={inspectedRule ? [{ label: t('drawer.id'), value: inspectedRule.id }] : []}
+      fields={inspectedRule ? [
+        { label: t('rules.matchExpression'), value: inspectedRule.match_expr, mono: true },
+        { label: t('rules.targetModel'), value: inspectedRule.target_model, mono: true },
+        { label: t('rules.priorityHeader'), value: inspectedRule.priority },
+        { label: t('rules.enabled'), value: inspectedRule.enabled ? t('drawer.yes') : t('drawer.no') },
+        { label: t('rules.organization'), value: inspectedRule.org_id, mono: true },
+      ] : []}
+      links={inspectedRule ? [
+        { label: t('app.navRequestsExplorer'), href: relatedListHref('requests-explorer', currentHashQuery(), { org: inspectedRule.org_id }) },
+        { label: t('app.navModels'), href: relatedListHref('models', currentHashQuery()) },
+      ] : []}
+    />
   )
 }
