@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Lock, Search } from 'lucide-react'
-import { filterCommands } from '../../lib/commandPalette'
+import { filterCommands } from '../../lib/commandSearch'
 
 // surfaces that show it: the calm paper sidebar on lg+ (this file's <nav>)
 // and the below-lg disclosure panel in the Topbar (via SidebarNav). The

@@ -1,36 +1,27 @@
-// Pure helpers — matching and grouping of the
-// palette commands, plus the hash builders for its navigation actions. Kept
-// out of the component so node:test can cover them without a DOM, mirroring
-// lib/inspectUrl.ts. The palette is navigation-only on purpose: it never
-// mutates anything, it only moves the operator (pages) or lands on a page
-// with a prefilled filter (the errors-only view of the request explorer).
+import type { CommandOption } from './commandSearch.ts'
+import type { NavSectionView } from '../components/shell/Sidebar'
 
-export interface CommandOption {
-  /** Stable command id (page id, or a palette-… action id). */
-  id: string
-  /** Display label (already translated by the caller). */
-  label: string
-  /** Group/section label (already translated by the caller). */
-  section: string
-  /** Extra non-displayed match tokens (e.g. the raw page id). */
-  keywords?: string[]
-  /**
-   * Prebuilt in-app hash for navigation actions (relatedListHref output).
-   * Absent for plain page commands — the shell goto() applies.
-   */
-  href?: string
-}
+export { filterCommands, type CommandOption } from './commandSearch.ts'
 
-/** Case-insensitive substring match over label, section and keywords. */
-export function filterCommands(query: string, commands: CommandOption[]): CommandOption[] {
-  const q = query.trim().toLowerCase()
-  if (q === '') return commands
-  return commands.filter(
-    c =>
-      c.label.toLowerCase().includes(q) ||
-      c.section.toLowerCase().includes(q) ||
-      (c.keywords ?? []).some(k => k.toLowerCase().includes(q)),
+export function buildCommands(
+  sections: NavSectionView[],
+  canAccess: (access: { anyOrg: string[] }) => boolean,
+  t: (key: string) => string,
+): CommandOption[] {
+  const commands: CommandOption[] = sections.flatMap(section =>
+    section.items.filter(item => !item.locked && !item.href).map(item => ({
+      id: item.id, label: t(item.labelKey), section: t(section.labelKey), keywords: [item.id],
+    })),
   )
+  const section = t('palette.sectionActions')
+  if (canAccess({ anyOrg: ['requests.read'] })) commands.push({
+    id: 'palette-requests-errors', label: t('palette.actionRequestsErrors'), section,
+    href: actionHref('requests-explorer', { query: ERRORS_ONLY_YQL }),
+  })
+  if (canAccess({ anyOrg: ['keys.manage'] })) commands.push({
+    id: 'palette-key-create', label: t('palette.actionNewKey'), section, href: actionHref('keys'),
+  })
+  return commands
 }
 
 /** Group a flat command list by section, preserving first-seen order. */
