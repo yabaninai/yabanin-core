@@ -336,12 +336,10 @@ paths are listed in section 3.
   carrying the hop ordinal, the retry pass ordinal, the outcome class of section 2.3
   (`pkg/retry/outcome.go:82`), the upstream status and the refusal code when the chain refused a
   repeat (`outcome.go:142`); a repeat the retry loop refused has no code (section 2.3).
-- **Record key: open decision.** The key must address one invocation or one exact log row
-  unambiguously. Two invocations of one org may share `request_id`, so a key of
-  `(request_id, ordinal)` collides at ordinal 1 (section 2.1). The candidates are the
-  server-minted `invocation_id` and the exact row key (section 2.1); which one is used, and how a
-  row without an `invocation_id` is addressed, is **undetermined**: the later read-path contract
-  page settles it before a producer is accepted against this page.
+- **Record key.** Use `(invocation_id, ordinal)`, not `(request_id, ordinal)`: two invocations
+  of one organization can share a client correlation and both start at ordinal 1. Section 5
+  specifies how to resolve that key from a visible log row and why a legacy row without an
+  invocation ID has unknown coverage.
 - **Passes without an outbound call: open decision.** Whether such a candidate entry or loop pass
   (section 2.3) gets a record with class `not_executed` or is left out of the record set is
   **undetermined**; the record producer's contract settles it. Until then the frozen case set of
@@ -385,8 +383,7 @@ paths are listed in section 3.
   other client libraries are undetermined.
 - **Out of scope.** No retry-pass clock is derived from the hop duration of section 2.4, and no
   millisecond value reuses that field's `time.Duration` encoding; no attempt is synthesized for a
-  request refused before any dial; retention and redaction of attempt records are not specified
-  here.
+  request refused before any dial. Section 5 specifies retention and redaction.
 
 ### 4.2 Conformance checks
 
@@ -400,9 +397,10 @@ the attempt record are not checked by those cases (section 4.4).
 | requirement | observable discriminator | control that reaches it |
 | --- | --- | --- |
 | invalid values refused | NULL bound, value not clamped | end earlier than start; `attempt_count = 0` |
-| shared correlation id | every record of the scoped invocation carries the same `request_id`, equal to the supplied one; the request log row's `request_id` (`request_logs.request_id`, `migrations/0001_init.up.sql:1713`; section 2.1) is an additional observation, not a source of the expected value | a producer that re-mints the correlation per attempt; section 4.3 case 2 |
+| shared correlation id | observe each attempt at the producer's emission boundary, before enrichment or persistence; its `request_id` must equal the literal client-supplied value. A parent-derived display field cannot establish this invariant. | re-mint one emitted correlation while leaving the parent unchanged; section 4.3 case 2 must fail on that attempt |
 | absent member | the attempt-list member is absent for a request without records: not `[]`, not null | a request with no records |
-| SQL-first limit, aggregate disclosure | **undetermined**: no discriminating observable is bound here; a later contract page binds it before the change that implements each is accepted | none |
+| SQL-first limit | scoped, ordered child query binds `page_size + 1` before any in-memory slicing | section 5, page boundary check |
+| aggregate disclosure | **undetermined**: a later aggregation contract must distinguish observed records from estimates | none |
 | identity attachment | **undetermined**: whether the request identity (`pkg/retry/identity.go:12`) is attached once per logical request or per attempt, before the first dial or later, with which `IdempotencyKey`, and which value its `RequestID` holds under the record key (its type documents a join key, `:13`-`:16`, a role section 2.1 denies the correlation id); the record producer's contract settles it | none |
 
 ### 4.3 Frozen case set
@@ -447,12 +445,11 @@ event, withholds the `request.failed` event or dispatches a second time.
    503, 200, 500, 200: the first two are the first
    invocation's calls and the last two the second's. For each invocation the read returns exactly
    its own two records, status 503 then 200 for the first and 500 then 200 for the second, each
-   matched to its target/call-ID pair as in case 1, and each record's `request_id` equals the
-   supplied one. The
-   stored request log row of each invocation (`request_logs.request_id`,
-   `migrations/0001_init.up.sql:1713`) is an additional observation with the same value. A read
-   that returns another invocation's record, or more than two, fails; so does a record with any
-   other `request_id`. A producer that stores the two invocations' records under swapped
+   matched to its target/call-ID pair as in case 1. Observe the actual pre-storage attempt emissions
+   for those four calls: match invocation and ordinal to the fixture pairs and require the supplied
+   `request_id` on each emission. Separately check that each stored log row and, if exposed, the
+   page's parent-derived correlation carry the supplied value. A read that returns another
+   invocation's record, or more than two, fails. A producer that stores the two invocations' records under swapped
    `invocation_id` values fails: the first invocation's key then reads 500 where its fixture pairs
    say 503.
 3. **Dropped failed call.** A producer that omits the 503 call and sets the incomplete mark. The
@@ -540,18 +537,15 @@ event, withholds the `request.failed` event or dispatches a second time.
 
 ### 4.4 Open items
 
-None of these is decided yet. Each is to be bound in a later contract page, not by the case set.
+The case set does not settle these items. Section 5 specifies the read key, coverage and page bound; it does not settle the remaining producer questions.
 
-- **Record key and identity attachment.** Which key the record uses, and whether the request
-  identity (`pkg/retry/identity.go:12`) is attached once before the first dial or per attempt;
-  which key and identity are authoritative (sections 4 and 4.2).
-- **Incomplete mark.** Where a reader finds it, and how its presence is asserted positively.
+- **Identity attachment.** Section 5 fixes the storage key; when and how the producer attaches
+  the retry identity and optional idempotency key remains open (section 4.2).
 - **Ordinal allocation stage.** Section 4.3 case 4 discriminates numbering by final store
-  acceptance only; whether its seam can hold a call before a write-stage allocation is
-  undetermined (section 4.3, case 4).
-- **SQL limit and aggregate provenance.** The discriminating observables (section 4.2).
-- **Remaining clock cases.** Start, end and skew of a record; section 4.3 checks only the first
-  byte.
+  acceptance only. Section 6 requires a separate dispatch observation before any response.
+- **Aggregate provenance.** How an aggregate distinguishes observed records from counter estimates.
+- **Clock checks.** Section 4.3 checks only the first byte. Section 6 adds start, end and skew
+  checks for answered calls; it does not settle the sub-millisecond origin below.
 - **Clock start origin.** Whether a call that starts within the first millisecond of the logical
   request stores a NULL start, or the start needs another origin (section 4, Attempt clocks).
 - **No-send passes.** How the exclusion of a request refused before any dial (section 4.1)
@@ -559,3 +553,193 @@ None of these is decided yet. Each is to be bound in a later contract page, not 
   get a record.
 - **Scope of the case set.** Section 4.3 is a frozen subset and its store double is a test seam;
   neither is integration qualification of the producer.
+
+## 5. Reading one request's attempts (proposed v1)
+
+This is a metadata contract, not an available endpoint. In Core `10845803`, the inspector can already select a physical request-log row: `selectedRequestRowKey` and `readRequestDetailRow` in `services/admin/handlers/request_list.go` distinguish a selected `row_key` from a correlation-only lookup. In `pkg/adminstore/request_detail.go`, `GetRequestDetailRowInCorrelation` verifies the correlation, and `loadRequestDetail` applies the delegated subject pin and hidden-row decision. Migration `0028_request_invocations.up.sql` makes `request_logs.invocation_id` unique when present; it does not require old rows to have one.
+
+**Which request?** Resolve the selected row, never the first match for a client correlation. On every page, apply the request-detail metadata permissions and visibility rules to the current principal, organization, correlation and positive row key. Only then use the row's server-minted invocation ID and organization to select its attempts, in the same read snapshot. A supplied invocation ID, cursor, or payload grant cannot authorize this read. Preserve permission denial before lookup; a hidden, purged or mismatched row is indistinguishable from a missing row (404, no coverage, count or cursor). Leave correlation-only detail and existing summary fields unchanged.
+
+**Which records?** An attempt's stable key is `(invocation_id, ordinal)`; writes must also match the admission's organization. Number calls from 1 at dispatch, not on receipt of their result or on insertion into storage. Replay of the same observation does not create a second row or increment logical request totals. Conflicting observations for a key cannot silently replace a sealed result. Keep the correlation on the authorized parent; a record view that includes `request_id` takes it from that parent, not from the key or a provider header.
+
+Persist and return only typed metadata: schema version, keys and ordinals (call, hop and pass), bounded configured target identifiers, outcome and termination codes from an allowlist, observed HTTP status and the nullable clocks of section 4. Do not copy raw error text, URLs, headers, keys, idempotency tokens, prompts, tool arguments, responses or stream fragments into attempt storage, cursors or diagnostics. Enabling original-payload retention does not widen this allowlist. An answered 200 and a partial drain are separate facts; neither a missing end nor an HTTP status establishes successful completion.
+
+**Coverage and paging.** Version 1 exposes only a sealed set, with an immutable ordering and manifest for its lifetime. Seal as `complete` only with positive evidence that every dispatched call is represented and its lifecycle accounted for. A known gap, missing end or capture cap yields `partial`; keep the recorded rows and never fill the gap from counters. `unknown` means no interpretable sealed v1 evidence (including legacy rows, unsealed sets and unsupported versions). The coverage metadata is separate from the attempt list. With no recorded rows omit the list, as in section 4.2: only an explicit complete zero-call manifest means measured zero. Unknown and partial must never render as zero calls. Existing readers need not request this view.
+
+Retain at most the first **256 dispatch ordinals** per invocation; overflow marks the sealed set partial without stopping the request. Fetch pages by ascending ordinal, default 25, permitted range 1–100. Reject invalid limits and malformed cursors. Use a scoped keyset predicate and SQL `LIMIT page_size + 1`; the extra row signals another page and is not returned. Resume strictly after the last **returned** ordinal, not after the lookahead. A continuation binds the original authorized row, organization, immutable manifest/version and last ordinal; reject altered or mismatched bindings without disclosing the other set. Recheck visibility even for a valid continuation. A DB read failure is an error, not `unknown` or an empty successful page.
+
+**Retention.** V1 is hot metadata, not an archive or an additional accounting ledger. Once attached, the manifest and children expire no later than deletion of the exact parent log row, whether by team retention (`services/loggerd/consumer/retention.go`) or the global purge (`services/run/loggerd.go`). Delete dependent data in the parent deletion transaction. If observations must wait for the log projection, keep them inaccessible to readers and discard unlinked staging no later than 24 hours after admission, in bounded batches. Replay must not renew that deadline or resurrect a purged set. No backfill from legacy counters, export of attempts or promise of historical coverage after purge.
+
+### Checks before implementation is accepted
+
+- **Page boundary.** Seed two visible rows with one correlation and different admissions. Script three
+  upstream calls for the selected row and a different call for its sibling. Compare target IDs,
+  call order and answers with the upstream's own log. At page size two expect `[1,2]`, then `[3]`
+  with no continuation. Observe the actual child SQL and parameters: the organization, invocation,
+  ordinal order and limit of three must apply in SQL. An unbounded fetch followed by slicing fails.
+  Read the sibling independently; expect only its one witnessed call.
+- **Visibility and continuation.** As a non-root caller without request-read permission, request the selected row and a
+  nonexistent row: expect the same permission denial and no row lookup in either case. With read
+  permission in a different organization, address the selected key in that organization's scope;
+  with a different delegated subject, address it in the original organization. Each must match
+  the generic missing-row 404, as must a correlation/row mismatch. Revoke the original reader's
+  visibility and repeat with its previously valid cursor. No denial may return rows, counts,
+  coverage or continuation. For a still-authorized reader, independently alter the cursor's ordinal
+  and manifest binding, and present the unaltered cursor for the visible sibling. Reject each
+  without rows, counts, coverage or continuation; the original cursor and row must still yield `[3]`.
+- **Coverage.** Drop ordinal 2 of the three witnessed calls. Require `partial` and a failed
+  three-call reconciliation, not a synthesized row. A legacy row and an unsupported-version
+  manifest **with stored children** both yield `unknown`, no list and no continuation. A sealed
+  complete zero-call manifest yields `complete` and no list. In a separate invocation witness 257
+  dispatches. Check the database and concatenate all pages: exactly ordinals 1–256, `partial`,
+  no 257th record. The fixture must see the 257th call; the storage limit is not a dispatch limit.
+- **Redaction.** Put distinct synthetic canaries in an upstream header, raw error and body. Check
+  child storage, the decoded continuation state, diagnostics and returned pages for their absence,
+  including with original-payload retention enabled.
+- **Parent deletion.** Run the team retention path (with successful parent export) and the global
+  purge separately. For each, record the parent key, sealed manifest and exact child rows on an
+  independent database connection. Force the transaction deleting that parent to fail at commit:
+  require the fixture's distinct commit error for that row, not an export failure or a skipped
+  batch. From a fresh connection after rollback, require the original parent, manifest and all
+  child rows unchanged. Deleting children in a separately committed step before the parent fails
+  this check. Remove the fault and repeat the purge, holding any later cleanup transaction. In a
+  fresh snapshot at parent commit, all three must be gone and an unexpired sibling's set intact.
+  Replay the deleted set's events and repeat both reads. Eventual cleanup alone does not pass.
+- **Staging deadline.** Fix admission at time T and withhold the log projection. Observe a staged
+  attempt in storage but not through the reader. Replay it at T+23h; advance the fixture clock to
+  T+24h and run the expiry pass. A separate read must find no staged row. Replay once more after
+  the deadline, then supply the late parent: neither staging nor a sealed set may reappear for the
+  expired observation. Keep a newer unexpired staging row as a positive control.
+
+## 6. Reconciling a streaming chat request (proposed)
+
+These are additional acceptance cases, not results or a change to retry policy. In Core
+`10845803`, `streamRun.dialAttempt` in `pkg/gateway/stream.go` retries `client.Stream` within
+one candidate. `FallbackExecutor.execute` in `pkg/router/fallback.go` runs candidates serially.
+An answered 200 ends dialing, **not** the stream. A retry is not the failover of section 4.3
+case 1, a reversed write is not overlap, and a shadow request cannot win a race.
+
+### One independent ledger per run
+
+Send one admitted `POST /v1/chat/completions` with `stream: true` and an active reservation.
+Use an isolated, otherwise idle stand with real gateway, Redis, logger and PostgreSQL. Use
+direct OpenAI-compatible passthrough, no cache hit, shadow, stream rewrite or policy hold-back.
+For the table below configure just target A, no failover, and verify the default three-pass
+policy (`pkg/retry/retry.go`), not verified-chat-only mode (`pkg/gateway/verified_chat.go`
+sets one pass). Use a fresh namespace per run and a client that never reconnects.
+
+Before sending, start recording **all** recipient arrivals, answers and closes, including
+unexpected targets and correlations. Give each exchange a fixture-only ID. Pair the recipient
+log with an independent transport trace by connection and request position (dedicated HTTP/1.1
+connections, no multiplexing). Number sends independently from 1. At each send, before any
+reply, observe the producer's actual invocation and ordinal on that call. Compare them to the
+admission and independent send number; retain the mapping outside the producer. Never persist
+fixture IDs as extra attempt fields. Compare the actual emission, committed rows and concatenated
+authorized pages to these pairs, not just to a histogram of statuses. Require a one-to-one
+match, including target, hop, pass, class, status and clocks. For replay compare distinct
+observations and separately account for every redelivery. Require the waterfall to show the
+same calls, order, outcomes, coverage and spans. A missing surface blocks end-to-end acceptance.
+
+**One request.** Count the whole isolated run, not just rows matching an expected ID. Require
+one client submission, one admission, one committed terminal fact and one non-shadow request
+log row for the same invocation. Require a single terminal event in fault-free delivery, with
+the fact's type and status. For the isolated organization and run window require both the
+request list total and request stats `total_requests` to be 1 (`pkg/adminstore/request_list.go`),
+without a status or correlation filter. Require `complete` attempt coverage in each positive
+case: even a failed request can be fully observed. Compare from a fresh connection after
+handlers and workers finish and again after five quiet seconds. Bound each barrier and worker
+catch-up at 30 seconds except for pending-entry recovery below. An unreached boundary is a
+failed setup, never evidence of absence.
+
+### Serial answers and disconnect
+
+In the table, each entry is `ordinal:hop/pass:upstream status`, in dispatch order. All answers
+are real HTTP responses (`executed`), not local statuses or the retry loop's safety flag.
+Finish each 503 with an empty body and no retry hint before the next send; require a NULL
+first-body-byte clock on each such row. For a 200 flush two distinct, pre-recorded SSE data
+frames F1 and F2, each ending in `\n\n`. Compare the client body byte for byte with the
+fixture frames and the indicated suffix; D is `data: [DONE]\n\n`.
+
+| Case | Exact calls at A | Client bytes | Terminal fact, event and request outcome |
+| --- | --- | --- | --- |
+| Retry succeeds | `1:1/1:503`, `2:1/2:200` | F1, F2, D | `request.completed`, 200, `completed` |
+| Exhausted | `1:1/1:503`, `2:1/2:503`, `3:1/3:503` | E, D | `request.failed`, 503, `upstream_error` |
+| Client disconnects | `1:1/1:200` | F1, F2, then client reset | `request.failed`, 200, `client_cancel` |
+
+Separately require the parent's `(attempt_count, retry_count)` in the committed fact, Redis
+terminal entry and request log: `(1, 1)` for retry success, `(1, 2)` for exhaustion and
+`(1, 0)` for disconnect. Zero must be present, not NULL or missing. These count one candidate
+and its extra passes; they cannot identify the individual calls.
+
+E is exactly `data: {"error":{"message":"upstream provider unavailable","type":"api_error"}}\n\n`
+on this direct route. Require HTTP 200 and `text/event-stream` on the client side even on
+exhaustion: `finishConnectFailure` records the final upstream 503 but writes the SSE error
+without setting an HTTP error status on this path. No other frames are allowed.
+Check each attempt's own termination, not just the parent's: every 503 is an upstream error,
+including the first call of retry success. Only the fully drained 200 completes. The 200 on
+disconnect must record client cancellation, not successful delivery.
+
+For disconnect, hold the upstream open before D, reset the real client connection only after it
+reads both frames, and require the recipient to observe cancellation within five seconds, before
+any idle timeout or fixture cleanup. A best-effort write to the lost client proves no delivery.
+Keep the upstream-break case of section 4.3 case 6 separate: run it with N = 2 and a connected
+client. Neither partial stream permits another dispatch or a completed terminal fact.
+
+### Overlap, cancellation and time
+
+This is a **future concurrent producer** case, not a supported hedge switch. Until that path
+exists, a controlled transport exercise can check the recording contract only. For one
+invocation start A (ordinal 1, hop 1, pass 1), witness its arrival and hold its response.
+Start B (ordinal 2, hop 2, pass 1) while A is live. Both answer 200. Release only a fragment
+of A's first frame; it never completes. B alone delivers F1, F2, D. At B's finish cancel A;
+require A's recipient to see cancellation and delay completion of A's transport close until
+after B finishes. Require both `executed` rows, A marked as the canceled loser, B as the
+winner and one `request.completed`/200. The loser is not a client disconnect. Hold A's final
+observation until B's has been persisted and the parent is visible. Before releasing A, a
+fresh authorized read must return `unknown` with no list for the unsealed set. After release
+require both rows in dispatch order and `complete` coverage. Snapshot the sealed manifest,
+both rows and the authorized page. Redeliver A's identical observation, then separately send
+a conflicting observation for the same invocation and ordinal 1 with end 95 ms instead of 90.
+Witness consumer handling of the late result and each replay. After each replay require the
+original manifest, rows and page unchanged, no extra client bytes and no new logical request.
+
+Use the fixture clock of section 4.3 case 5. Independently record dispatch, first nonempty
+response-body read (not headers), and exchange end (drain or cancellation close), relative to
+the stream run's start, using monotonic time. Hold each boundary until the fixture releases it.
+Flush the 200 headers alone and witness their arrival at the gateway at 25 ms for A and 35 ms
+for B. Withhold each body until its first read tick. For A require `(10, 30, 90)` ms, for B
+`(20, 40, 70)` ms, **zero tolerance** with the controlled clock. These spans overlap for 50 ms
+and cover 80 ms together, not 130 ms of elapsed time.
+Keep the two spans; do not apportion the parent duration. For live runs compare each stored
+offset to the independent gateway-side trace at those same boundaries within 1 ms for integer
+conversion, not to a remote wall clock. Delay the first dispatch beyond 1 ms in these runs
+to avoid the zero rule. A missed boundary is not a wider tolerance. In a separate skew run
+replace A's end with 9 ms before validation. Require both rows, three NULL clocks on A,
+B unchanged and `partial` coverage because A no longer has a usable end.
+
+### Replay and required failures
+
+Repeat retry success. Stop the logger after it commits the observation of the 503 but before
+it acknowledges the Redis entry carrying it. Verify the durable write independently and the
+exact stream, group and entry ID in `XPENDING` before restarting the logger process. Allow
+11 minutes from restart for pending-entry recovery only: the default reclaim tick and minimum
+idle time in `services/loggerd/consumer/stream.go` are both five minutes. Witness `XCLAIM`,
+consumer redelivery and acknowledgement of that same ID, then its removal from the pending
+list. A newly published copy cannot satisfy this check. Require the original two rows with
+unchanged keys and one logical request in the database and authorized reads after catch-up.
+No second upstream run is permitted.
+
+Run each control separately against an otherwise passing capture, retaining the independent
+ledger. Require the named assertion to fail, not just a nonzero exit:
+
+- **Call set:** suppress the 503 record on retry success, even if coverage becomes `partial`.
+  The recipient still saw two calls; only one row survives.
+- **Request total:** count both retry-success calls in `total_requests` while leaving all rows
+  intact. The total is two instead of one; a row-count-only check would miss it.
+- **Dispatch order:** number the overlapping calls by completion. B now has ordinal 1 instead
+  of 2. Verify ordinal 1 was already assigned to A while its reply was held.
+- **First body byte:** substitute A's header tick of 25 ms for its first read. Require the
+  clock comparison to reject 25 instead of 30 even though the offset lies within A's span.
+- **Terminal outcome:** substitute completion for the disconnected request, keeping status 200
+  and both delivered frames unchanged. The independent reset and failed-terminal check must
+  distinguish it from success.
