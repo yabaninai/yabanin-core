@@ -1,15 +1,5 @@
-// Client module for the org onboarding progress flag —
-// GET/POST /api/me/onboarding (contract: services/admin/handlers/me.go, the
-// org target rides the ?org_id= query string on BOTH verbs).
-//
-// Degradation contract (honesty): the flag is a UI-progress hint, so
-// this module never throws. GET answers null when the state is unknown (old
-// backend 404, store without the capability → 501, network failure) — the
-// flow still renders, it just cannot persist. POST answers false when the
-// mark did not persist; the caller keeps the flow's local state and the mark
-// is simply retried on the operator's next visit. The server stays the
-// arbiter of authorization (org membership gate); a 403 surfaces as null /
-// false like any other failure.
+// Membership is checked against the query on both verbs. Progress is a hint:
+// denied or unavailable persistence must not prevent the wizard from rendering.
 
 import { fetchJSON, postJSON } from './http.ts'
 import type { RequestOptions } from './transport.ts'
@@ -22,26 +12,38 @@ export interface OrgOnboarding {
 
 export type OnboardingMark = { completed: true; skipped?: false } | { skipped: true; completed?: false }
 
+// A fresh organization echoes the query; stored rows return PostgreSQL's UUID spelling.
+function matchesOrg(selected: string, returned: unknown): boolean {
+  if (returned === selected) return true
+  const storedUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  if (typeof returned !== 'string' || !storedUUID.test(returned)) return false
+  const id = selected.toLowerCase()
+  return id === returned || id === returned.replace(/-/g, '') || id === `{${returned}}` || id === `urn:uuid:${returned}`
+}
+
 /** null = state unknown (persistence unavailable or the read failed). */
 export async function getOrgOnboarding(orgId: string, opts?: RequestOptions): Promise<OrgOnboarding | null> {
   try {
+    if (!orgId.trim()) return null
     const state = await fetchJSON<OrgOnboarding>(`/me/onboarding?org_id=${encodeURIComponent(orgId)}`, opts)
     if (typeof state?.completed !== 'boolean' || typeof state?.skipped !== 'boolean') return null
+    if (!matchesOrg(orgId, state.org_id)) return null
     return state
   } catch {
     return null
   }
 }
 
-/** true = the mark persisted; false = it did not (the caller degrades honestly). */
+/** False means persistence was not confirmed, not that the write is safe to replay. */
 export async function markOrgOnboarding(orgId: string, mark: OnboardingMark, opts?: RequestOptions): Promise<boolean> {
   try {
-    await postJSON(
+    if (!orgId.trim()) return false
+    const result = await postJSON<{ status: string }>(
       `/me/onboarding?org_id=${encodeURIComponent(orgId)}`,
       { completed: mark.completed === true, skipped: mark.skipped === true },
       'POST', opts,
     )
-    return true
+    return result?.status === 'ok'
   } catch {
     return false
   }
