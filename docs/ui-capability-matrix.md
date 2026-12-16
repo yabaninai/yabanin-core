@@ -248,3 +248,11 @@ Re-run the extraction against the same base: registration literals from
 client calls from `web/dashboard/src/api/*.ts`; then join on normalized
 (method, path-template) pairs. This file and the JSON are generated together and
 must not be edited apart.
+
+`python3 scripts/capability_inventory.py --root . --sites --check` is a
+read-only recount of the registrations and the OpenAPI operations that lists
+every method and path pair, with its count, on which the inventory and the
+source disagree. A registration whose path is neither a string literal nor a
+const is reported instead of counted. It compares method and path only: record
+states, operation IDs, UI evidence and permissions are not checked. The
+dashboard client calls are still read by hand.
