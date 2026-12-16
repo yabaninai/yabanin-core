@@ -23,6 +23,7 @@ import ${JSON.stringify(join(srcDir, 'i18n', 'index.ts'))}
 
 const g = globalThis as unknown as Record<string, unknown>
 g.__requestsFetches = []
+g.__calls = []
 g.__failNext = 0
 g.__holdNext = false
 g.__release = null
@@ -30,12 +31,13 @@ g.__release = null
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const row = (org: string) => ({ request_id: 'r1', org_id: org, model_used: 'm', status_code: 200, cost_usd: 0, tokens_in: 0, tokens_out: 0, duration_ms: 1, created_at: '2026-01-01T00:00:00Z' })
 
-window.fetch = (async (input: RequestInfo | URL) => {
-  const url = String(typeof input === 'string' ? input : (input as Request).url)
+window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const { url, method } = new Request(input, init)
+  ;(g.__calls as string[]).push(method + ' ' + url)
   const m = url.match(/\\/api\\/organizations\\/([^/]+)\\/requests\\?/)
   if (m) {
     const org = m[1]
-    const requestId = new URL(url, 'http://localhost').searchParams.get('request_id') ?? ''
+    const requestId = new URL(url).searchParams.get('request_id') ?? ''
     ;(g.__requestsFetches as Array<{ org: string; requestId: string }>).push({ org, requestId })
     if ((g.__failNext as number) > 0) {
       g.__failNext = (g.__failNext as number) - 1
@@ -44,7 +46,7 @@ window.fetch = (async (input: RequestInfo | URL) => {
     if (g.__holdNext === true) {
       g.__holdNext = false
       return new Promise<Response>(resolve => {
-        g.__release = () => resolve(json(200, { data: [row(org)], pagination: { page: 1, page_size: 1, total: 1, total_pages: 1 } }))
+        g.__release = (data = [row(org)]) => resolve(json(200, { data, pagination: { page: 1, page_size: 1, total: 1, total_pages: 1 } }))
       })
     }
     const rows = org === 'orgA' && requestId === 'r1' ? [row(org)] : []
@@ -118,16 +120,18 @@ after(async () => {
 
 type Page = import('@playwright/test').Page
 
-async function openPage(fragment: string): Promise<Page> {
+async function openPage(fragment: string, failedLookups = 0): Promise<Page> {
   const page = await browser!.newPage()
   await page.goto(`${base}/${fragment}`)
   await page.evaluate(() => {
     try { localStorage.clear() } catch { /* best-effort */ }
   })
   await page.addScriptTag({ path: join(cacheDir, 'harness.js') })
-  await page.evaluate(() => {
-    ;(globalThis as unknown as { __start: (id: string) => void }).__start('Evidence')
-  })
+  await page.evaluate(failures => {
+    const host = globalThis as unknown as { __start: (id: string) => void; __failNext: number }
+    host.__failNext = failures
+    host.__start('Evidence')
+  }, failedLookups)
   return page
 }
 
@@ -148,6 +152,79 @@ const waitEv = (page: Page, want: { state?: string; evidence?: string | null }) 
 const typeAndVerify = async (page: Page, id: string) => {
   await page.getByTestId('welcome-setup-request-input').fill(id)
   await page.getByTestId('welcome-setup-request-verify').click()
+}
+
+test('a resumed lookup can retry the URL request without retyping or changing the URL', async () => {
+  const fragment = '#onboarding?org=orgA&request=%20r1%20&lang=en'
+  const page = await openPage(fragment, 1)
+  try {
+    await waitEv(page, { state: 'unavailable', evidence: null })
+    assert.ok(await page.getByTestId('welcome-setup-request-unavailable').isVisible())
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
+    assert.equal(await page.getByTestId('welcome-setup-request-input').inputValue(), 'r1')
+    await page.getByTestId('welcome-setup-request-verify').click()
+    await waitEv(page, { state: 'idle', evidence: 'r1' })
+    assert.equal(new URL(page.url()).hash, fragment)
+    assert.equal(await page.getByTestId('welcome-first-request-link').getAttribute('href'),
+      '#requests-explorer?org=orgA&inspect=request%3Ar1')
+    await typeAndVerify(page, '')
+    await typeAndVerify(page, '   ')
+    assert.equal(new URL(page.url()).hash, fragment)
+    const read = `GET ${base}/api/organizations/orgA/requests?page=1&page_size=1&request_id=r1`
+    const calls = await page.evaluate(() => (globalThis as unknown as { __calls: string[] }).__calls)
+    assert.deepEqual(calls, [read, read])
+  } finally { await page.close() }
+})
+
+test('navigation replaces the draft, but a settling check preserves edits made while waiting', async () => {
+  const page = await openPage('#onboarding?org=orgA&request=missing&lang=en')
+  try {
+    await waitEv(page, { state: 'invalid', evidence: null })
+    const input = page.getByTestId('welcome-setup-request-input')
+    await input.fill('unsent')
+    await page.evaluate(() => {
+      ;(globalThis as unknown as { __holdNext: boolean }).__holdNext = true
+      location.hash = '#onboarding?org=orgA&request=r1&lang=en'
+    })
+    await waitEv(page, { state: 'checking', evidence: null })
+    assert.equal(await input.inputValue(), 'r1')
+    await input.fill('next')
+    await page.evaluate(() => { (globalThis as unknown as { __release: () => void }).__release() })
+    await waitEv(page, { state: 'idle', evidence: 'r1' })
+    assert.equal(await input.inputValue(), 'next')
+    await page.evaluate(() => { location.hash = '#onboarding?org=orgB&request=r1&lang=en' })
+    await waitEv(page, { state: 'invalid', evidence: null })
+    assert.equal(await input.inputValue(), 'r1')
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
+    await page.evaluate(() => { location.hash = '#onboarding?org=orgB&lang=en' })
+    await waitEv(page, { state: 'idle', evidence: null })
+    assert.equal(await input.inputValue(), '')
+  } finally { await page.close() }
+})
+
+const match = { org_id: 'orgA', request_id: 'r1' }
+for (const [reason, data] of [
+  ['wrong organization', [{ ...match, org_id: 'orgB' }]],
+  ['wrong request', [{ ...match, request_id: 'r2' }]],
+  ['missing list', null],
+  ['extra row', [match, match]],
+] as const) {
+  test(`a retry with an inconsistent response stays unavailable: ${reason}`, async () => {
+    const page = await openPage('#onboarding?org=orgA&request=r1&lang=en', 1)
+    try {
+      await waitEv(page, { state: 'unavailable', evidence: null })
+      await page.evaluate(() => { (globalThis as unknown as { __holdNext: boolean }).__holdNext = true })
+      await page.getByTestId('welcome-setup-request-verify').click()
+      await waitEv(page, { state: 'checking', evidence: null })
+      await page.evaluate(rows => { (globalThis as unknown as { __release: (rows: unknown) => void }).__release(rows) }, data)
+      const hint = page.getByTestId('welcome-setup-request-unavailable')
+      const link = page.getByTestId('welcome-first-request-link')
+      await hint.or(link).or(page.getByTestId('welcome-setup-request-invalid')).waitFor()
+      assert.ok(await hint.isVisible())
+      assert.equal(await link.count(), 0)
+      assert.equal(await page.getByTestId('welcome-setup-request-input').inputValue(), 'r1')
+    } finally { await page.close() }
+  })
 }
 
 test('(1) a failed lookup is unavailable — never not-found — and the same id retries healthy through the existing control', async () => {

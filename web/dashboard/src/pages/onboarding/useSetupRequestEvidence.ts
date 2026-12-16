@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { listRequests } from '../../api/requests'
 
 export type SetupRequestEntryState = 'idle' | 'checking' | 'invalid' | 'unavailable'
@@ -12,29 +12,41 @@ export function useSetupRequestEvidence(org: string, requestIdParam: string): {
   entryState: SetupRequestEntryState
   retryCheck: () => void
 } {
+  const id = requestIdParam.trim()
   const [evidenceRequest, setEvidenceRequest] = useState<string | null>(null)
-  // The entry control's draft + its verification outcome (invalid shows the
-  // not-found feedback; unavailable shows the honest retry hint; a confirmed
-  // id renders the evidence link).
-  const [requestEntry, setRequestEntry] = useState('')
+  const [requestEntry, setRequestEntry] = useState(id)
   const [entryState, setEntryState] = useState<SetupRequestEntryState>('idle')
   const [checkNonce, setCheckNonce] = useState(0)
-  const retryCheck = useCallback(() => setCheckNonce(n => n + 1), [])
+  const retryCheck = useCallback(() => {
+    setEvidenceRequest(null)
+    setCheckNonce(n => n + 1)
+  }, [])
+
+  // Clear the old scope before paint. Retries and late replies must not overwrite edits.
+  useLayoutEffect(() => {
+    setRequestEntry(id)
+    setEvidenceRequest(null)
+    setEntryState('idle')
+  }, [org, id])
 
   useEffect(() => {
-    setEvidenceRequest(null)
-    const id = requestIdParam.trim()
-    if (!org || !id) { setEntryState('idle'); return }
+    if (!org || !id) return
     let cancelled = false
     setEntryState('checking')
     void (async () => {
-      const res = await listRequests({ orgId: org, page: 1, pageSize: 1, requestId: id })
+      const { data } = await listRequests({ orgId: org, page: 1, pageSize: 1, requestId: id })
       if (cancelled) return
-      if (res?.data?.some(r => r.request_id === id)) { setEvidenceRequest(id); setEntryState('idle') }
-      else setEntryState('invalid')
+      // Only an empty result proves no match. A different row contradicts the scoped query.
+      if (!Array.isArray(data)) return setEntryState('unavailable')
+      if (data.length === 0) return setEntryState('invalid')
+      if (data.length !== 1 || data[0]?.org_id !== org || data[0].request_id !== id) {
+        return setEntryState('unavailable')
+      }
+      setEvidenceRequest(id)
+      setEntryState('idle')
     })().catch(() => { if (!cancelled) setEntryState('unavailable') })
     return () => { cancelled = true }
-  }, [org, requestIdParam, checkNonce])
+  }, [org, id, checkNonce])
 
   return { evidenceRequest, requestEntry, setRequestEntry, entryState, retryCheck }
 }
