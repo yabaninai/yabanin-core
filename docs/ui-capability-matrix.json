@@ -4881,7 +4881,78 @@
     }
    ],
    "removed": [],
-   "not_rebound": "the 307 earlier records and the family totals describe the calibration base; this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
+   "corrected": [
+    {
+     "capability_id": "cap-180-get-api-organizations-id-spend-alert",
+     "changes": [
+      "ui_surface",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-180-get-api-organizations-id-spend-alert",
+      "method": "GET",
+      "path": "/api/organizations/{id}/spend-alert",
+      "handler": "h.GetOrgSpendAlertSettings()",
+      "handler_ref": "services/admin/handlers/router_billing.go:58",
+      "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+      "ui_surface": "budgets [budgets.ts:50]; exports [budgets.ts:50]; overview [budgets.ts:50]",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/router_billing.go:58 (mountBillingRoot)",
+       "openapi": "getOrgSpendAlertSettings",
+       "ui": "budgets.ts:50; called by BudgetsPage.tsx:291, ExportsPage.tsx:70 and components/astra/SignalInbox.tsx:110 (rendered by OverviewPage.tsx:427), each behind isRoot"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-181-patch-api-organizations-id-spend-alert",
+     "changes": [
+      "ui_surface",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-181-patch-api-organizations-id-spend-alert",
+      "method": "PATCH",
+      "path": "/api/organizations/{id}/spend-alert",
+      "handler": "h.UpdateOrgSpendAlertSettings()",
+      "handler_ref": "services/admin/handlers/router_billing.go:59",
+      "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+      "ui_surface": "budgets [budgets.ts:59]; exports [budgets.ts:59]",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/router_billing.go:59 (mountBillingRoot)",
+       "openapi": "updateOrgSpendAlertSettings",
+       "ui": "budgets.ts:59; called by BudgetsPage.tsx:482, 498, 511 and 514 and by ExportsPage.tsx:100, 118, 131 and 134 (threshold, webhook, disable and undo), initiated from controls in the root-only alerts section of each page"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-206-get-api-orgs-id-provider-credentials",
+     "changes": [
+      "ui_surface",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-206-get-api-orgs-id-provider-credentials",
+      "method": "GET",
+      "path": "/api/orgs/{id}/provider-credentials",
+      "handler": "h.orgCreds.handleList",
+      "handler_ref": "services/admin/handlers/org_credentials.go:268",
+      "grant_scope": "session+CSRF+org:keys.manage (BYOK variant)",
+      "ui_surface": "org-settings [providerCredentials.ts:82]; onboarding [providerCredentials.ts:82]",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/org_credentials.go:268 (mountOrgCredentials)",
+       "openapi": "listOrgCredentials",
+       "ui": "providerCredentials.ts:82; called by pages/orgsettings/ProviderKeysSection.tsx:40 (the provider-keys tab, OrgSettingsPage.tsx:869) and by OnboardingPage.tsx:105"
+      },
+      "next_leaf": null
+     }
+    }
+   ],
+   "not_rebound": "the 307 earlier records and the family totals describe the calibration base; apart from the page evidence in the corrected records, this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
   }
  ]
 }

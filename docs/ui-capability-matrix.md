@@ -52,7 +52,8 @@ registered but undocumented.
 Counts and record evidence are for `ffc01005` unless this section says
 otherwise. For `10845803286fa5541a8314e3753dfbeb28ea85c7`, read the 307
 `capabilities` records together with the eight in `rebinds[0].added` of the
-JSON; none was removed.
+JSON; for each entry in `rebinds[0].corrected`, replace the `capabilities`
+record with the same `capability_id` by the entry's `record`; none was removed.
 
 | metric | `ffc01005` | `10845803` |
 |---|---|---|
@@ -98,9 +99,36 @@ operation may differ between the two bases.
   description apply to `ffc01005` only.
 - With the eight added records the inventory holds 315: `verified` 256,
   `partial` 19, `protocol_only` 36, `unavailable` 4. The 307 earlier records
-  and the family totals describe `ffc01005`: this inventory does not
-  establish current grants or page coverage for them and has no
+  and the family totals describe `ffc01005`: apart from the page evidence
+  supplied for the three corrected records below, this inventory does
+  not establish current grants or page coverage for them and has no
   grant×page×endpoint mapping.
+
+### Corrections to three `ffc01005` records
+
+Three `capabilities` records say `none (API-only)` where the dashboard calls
+the operation. The calls exist at `ffc01005` as well. The `grant_scope` string
+of each corrected record is inherited from the audited record, not
+re-established: for the two GET records `session+CSRF` names the middleware
+group, and GET requests are exempt from CSRF validation
+(`pkg/adminauth/auth.go:561`). Line numbers are for `10845803`. No replacement
+UI evidence is supplied for the other 286 `capabilities` records with the
+label `none (API-only)`.
+
+| capability | method | path | dashboard |
+|---|---|---|---|
+| `cap-180` | GET | `/api/organizations/{id}/spend-alert` | `budgets`, `exports` and `overview`, root only |
+| `cap-181` | PATCH | `/api/organizations/{id}/spend-alert` | `budgets` and `exports`, root only |
+| `cap-206` | GET | `/api/orgs/{id}/provider-credentials` | `org-settings` and `onboarding` |
+
+- `budgets` and `exports` are `anyOrg` navigation items (`App.tsx:119-120`);
+  each page gates the spend-alert controls with `isRoot` (`BudgetsPage.tsx:874`,
+  `ExportsPage.tsx:173`), as the correction under R7 records.
+- `org-settings` renders the provider-keys section, and so sends the list
+  request, only on that tab of a nonempty organization once permission loading
+  has finished, for root or a null `perms.me` (`OrgSettingsPage.tsx:94-95`,
+  `:123`, `:869`); `onboarding` requests the list for the organization in its
+  URL without a permission check (`OnboardingPage.tsx:105`).
 
 ## Drift register
 
@@ -159,6 +187,13 @@ Every root-only endpoint family consumed by the dashboard is reached only from
 `classifier`, `overview`), and org-permission-gated clients map to `anyOrg` items.
 The full grant×page×endpoint mapping remains CUI-00-02 work; nothing observed here
 contradicts it.
+
+Correction at `10845803`: the claim about the navigation items fails for two
+root-only operations. `budgets` and `exports` are `anyOrg` navigation items
+(`App.tsx:119-120`) from which the pages call the spend-alert operations (GET
+and PATCH), gating the controls inside each page with `isRoot`. The calls and
+the navigation gates are the same at `ffc01005`. Navigation visibility and
+operation access are separate facts.
 
 ### R8 — Snapshot hygiene (positive)
 
@@ -313,3 +348,6 @@ source disagree. A registration whose path is neither a string literal nor a
 const is reported instead of counted. It compares method and path only: record
 states, operation IDs, UI evidence and permissions are not checked. The
 dashboard client calls are still read by hand.
+The inventory at `10845803` compares operations
+at that revision. For the three corrected records, also check the cited page
+and component call sites and their in-page conditions.
