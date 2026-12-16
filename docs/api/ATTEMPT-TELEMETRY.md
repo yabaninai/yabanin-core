@@ -579,7 +579,7 @@ Retain at most the first **256 dispatch ordinals** per invocation; overflow mark
   with no continuation. Observe the actual child SQL and parameters: the organization, invocation,
   ordinal order and limit of three must apply in SQL. An unbounded fetch followed by slicing fails.
   Read the sibling independently; expect only its one witnessed call.
-- **Visibility and continuation.** With no request-read permission, request the selected row and a
+- **Visibility and continuation.** As a non-root caller without request-read permission, request the selected row and a
   nonexistent row: expect the same permission denial and no row lookup in either case. With read
   permission in a different organization, address the selected key in that organization's scope;
   with a different delegated subject, address it in the original organization. Each must match
@@ -598,9 +598,13 @@ Retain at most the first **256 dispatch ordinals** per invocation; overflow mark
   child storage, the decoded continuation state, diagnostics and returned pages for their absence,
   including with original-payload retention enabled.
 - **Parent deletion.** Run the team retention path (with successful parent export) and the global
-  purge separately. For each, first observe the parent, sealed manifest and children on an
-  independent database connection. Hold any later cleanup transaction. In a fresh snapshot at
-  the parent deletion commit, all three must be gone, while an unexpired sibling's set is intact.
+  purge separately. For each, record the parent key, sealed manifest and exact child rows on an
+  independent database connection. Force the transaction deleting that parent to fail at commit:
+  require the fixture's distinct commit error for that row, not an export failure or a skipped
+  batch. From a fresh connection after rollback, require the original parent, manifest and all
+  child rows unchanged. Deleting children in a separately committed step before the parent fails
+  this check. Remove the fault and repeat the purge, holding any later cleanup transaction. In a
+  fresh snapshot at parent commit, all three must be gone and an unexpired sibling's set intact.
   Replay the deleted set's events and repeat both reads. Eventual cleanup alone does not pass.
 - **Staging deadline.** Fix admission at time T and withhold the log projection. Observe a staged
   attempt in storage but not through the reader. Replay it at T+23h; advance the fixture clock to
