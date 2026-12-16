@@ -46,6 +46,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/tracing"
 	"github.com/reireirei/yabanin/pkg/upstream"
+	"github.com/reireirei/yabanin/pkg/verifiedchat"
 	"github.com/reireirei/yabanin/pkg/whitelist"
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
@@ -733,13 +734,23 @@ func adminServe(ctx context.Context, srv *http.Server, store *adminstore.Store, 
 	wg.Wait()
 }
 
-// The gateway builds clients from the entire list, not just the probed URL.
-func validateChatUpstreams(endpoints []string) error {
+func validateChatUpstreams(cfg config.Gateway) error {
+	invalid := errors.New("admin: invalid verified chat upstream URL")
+	endpoints := cfg.AllowedUpstreams
+	if len(endpoints) == 0 {
+		// The sole fallback must also be eligible for a verified probe.
+		if !verifiedchat.Allowed(cfg, "openai-compat", cfg.Provider) {
+			return invalid
+		}
+		endpoints = []string{cfg.Provider}
+	}
+
+	// The gateway builds clients from the entire list, not just the probed URL.
 	for _, endpoint := range endpoints {
 		parsed, err := url.Parse(endpoint)
 		if err != nil || strings.Contains(parsed.Hostname(), "*") ||
 			endpoint != strings.TrimSpace(endpoint) || upstream.ValidateBaseURL(endpoint) != nil {
-			return errors.New("admin: invalid verified chat upstream URL")
+			return invalid
 		}
 	}
 	return nil
@@ -753,26 +764,27 @@ func adminLoadConfig() (config.All, error) {
 
 	path := config.PathFromEnv()
 	if path == "" {
-		path = "config.yaml"
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			return cfg, nil
+		if _, err := os.Lstat("config.yaml"); !errors.Is(err, os.ErrNotExist) {
+			path = "config.yaml"
 		}
 	}
-	selected, err := config.Load(path)
-	if err != nil {
-		// YAML diagnostics can include values from unrelated secret fields.
-		return config.All{}, errors.New("admin: cannot read or parse verified chat configuration")
+	if path != "" {
+		selected, err := config.Load(path)
+		if err != nil {
+			// YAML diagnostics can include values from unrelated secret fields.
+			return config.All{}, errors.New("admin: cannot read or parse verified chat configuration")
+		}
+		if !selected.Gateway.VerifiedChatOnly {
+			return config.All{}, errors.New("admin: selected gateway configuration disables verified chat")
+		}
+
+		// Share only the exact destinations and empty-list fallback with the gateway.
+		cfg.Gateway.AllowedUpstreams = selected.Gateway.AllowedUpstreams
+		cfg.Gateway.Provider = selected.Gateway.Provider
 	}
-	if !selected.Gateway.VerifiedChatOnly {
-		return config.All{}, errors.New("admin: selected gateway configuration disables verified chat")
-	}
-	if err := validateChatUpstreams(selected.Gateway.AllowedUpstreams); err != nil {
+	if err := validateChatUpstreams(cfg.Gateway); err != nil {
 		return config.All{}, err
 	}
-
-	// Share only the exact destinations and empty-list fallback with the gateway.
-	cfg.Gateway.AllowedUpstreams = selected.Gateway.AllowedUpstreams
-	cfg.Gateway.Provider = selected.Gateway.Provider
 	return cfg, nil
 }
 

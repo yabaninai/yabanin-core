@@ -110,3 +110,54 @@ gateway:
 	require.False(t, cfg.Gateway.VerifiedChatOnly)
 	require.Equal(t, "https://env.example", cfg.Gateway.Provider)
 }
+
+func TestAdminServerVerifiedChatInvalidFallback(t *testing.T) {
+	for _, source := range []string{"environment", "selected.yaml", "config.yaml"} {
+		t.Run(source, func(t *testing.T) {
+			pinAdminStartupEnv(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("YABANIN_CONFIG", "")
+			t.Setenv("YABANIN_VERIFIED_CHAT_ONLY", "true")
+			t.Setenv("YABANIN_PROVIDER_ADDR", "https://valid.example")
+			if source == "selected.yaml" {
+				t.Setenv("YABANIN_CONFIG", source)
+			}
+			for _, invalid := range []string{
+				"localhost:8081",
+				"https://*.example.org",
+				" https://other.example",
+				"http://other.example",
+				"https://other.example?bad=value",
+			} {
+				if source == "environment" {
+					t.Setenv("YABANIN_PROVIDER_ADDR", invalid)
+				} else {
+					data := "gateway: {provider: '" + invalid + "', allowed_upstreams: []}"
+					require.NoError(t, os.WriteFile(source, []byte(data), 0o600))
+				}
+				require.EqualError(t, AdminServer(t.Context()), "admin: invalid verified chat upstream URL")
+			}
+		})
+	}
+}
+
+func TestAdminServerVerifiedChatFallbackPrecedence(t *testing.T) {
+	pinAdminStartupEnv(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("YABANIN_CONFIG", "")
+	t.Setenv("YABANIN_VERIFIED_CHAT_ONLY", "true")
+	t.Setenv("YABANIN_PROVIDER_ADDR", "http://127.0.0.1:8081")
+	require.EqualError(t, AdminServer(t.Context()), "admin: YABANIN_PG_URI is required")
+
+	t.Setenv("YABANIN_PROVIDER_ADDR", "localhost:8081")
+	require.NoError(t, os.WriteFile("config.yaml", []byte("gateway: {provider: https://file.example}"), 0o600))
+	require.EqualError(t, AdminServer(t.Context()), "admin: YABANIN_PG_URI is required")
+
+	data := "gateway: {allowed_upstreams: [https://listed.example]}"
+	require.NoError(t, os.WriteFile("config.yaml", []byte(data), 0o600))
+	require.EqualError(t, AdminServer(t.Context()), "admin: YABANIN_PG_URI is required")
+
+	require.NoError(t, os.Remove("config.yaml"))
+	t.Setenv("YABANIN_VERIFIED_CHAT_ONLY", "false")
+	require.EqualError(t, AdminServer(t.Context()), "admin: YABANIN_PG_URI is required")
+}
