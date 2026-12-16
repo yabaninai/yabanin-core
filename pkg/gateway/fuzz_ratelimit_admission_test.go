@@ -34,6 +34,7 @@ const (
 	fuzzAdmissionKeyRPM  = 1 // the key row sets an RPM window
 	fuzzAdmissionTeamTPM = 2 // the team row sets a TPM window
 	fuzzAdmissionDeny    = 4 // the window check denies the request
+	fuzzAdmissionNoCaps  = 16
 	fuzzAdmissionRPMDim  = 8 // the binding dimension is rpm, not tpm
 )
 
@@ -123,6 +124,22 @@ func fuzzSeedRateLimitAdmissionWire(f *fuzzSeedRegistrar) {
 	f.Add(byte(0), "", "", "", []byte(`{}`), byte(3), int32(30_000), int8(5))
 	f.Add(byte(0), "key-1", "", "org-1", []byte(`{}`), byte(1), int32(-5), int8(12))
 	f.Add(byte(9), "", "team-1", "org-1", []byte(`{}`), byte(0), int32(2_500), int8(9))
+	for _, outage := range []struct {
+		key, team, org string
+		flags          byte
+	}{
+		{"key", "", "", 0},
+		{"key", "", "", fuzzAdmissionTeamTPM},
+		{"", "team", "", fuzzAdmissionKeyRPM},
+		{"key", "", "", fuzzAdmissionKeyRPM | fuzzAdmissionNoCaps},
+		{"", "team", "", fuzzAdmissionTeamTPM | fuzzAdmissionNoCaps},
+		{"key", "", "", fuzzAdmissionKeyRPM},
+		{"", "team", "", fuzzAdmissionTeamTPM | fuzzAdmissionDeny},
+		{"", "", "org", 0},
+		{"", "", "org", fuzzAdmissionDeny},
+	} {
+		f.Add(byte(3), outage.key, outage.team, outage.org, []byte(`{}`), outage.flags, int32(0), int8(0))
+	}
 	f.Fuzz(func(t *testing.T, sel byte, keyID, teamID, orgID string, body []byte, flags byte, retryMs int32, priority int8) {
 		t.Helper()
 		src := &fuzzAdmissionSource{priority: int(priority), caps: betaCaps(orgID)}
@@ -347,15 +364,20 @@ func fuzzAdmissionSourceDown(t *testing.T, src *fuzzAdmissionSource, script *fak
 	assert.InDelta(t, would+2, fuzzAdmissionCount(t, orgCapsWouldDenyTotal, orgCapsKindDependency), 0.0001)
 }
 
-// fuzzAdmissionRedisDown: an unusable window fails CLOSED with the caps layer
-// enforcing (503) and fails OPEN without it (the request proceeds, the
-// fallback metric counts); in shadow the caps windows are measured by their
-// own script, whose outage is only a would-deny.
+func (in fuzzAdmissionArgs) hasWindow() bool {
+	return in.orgID != "" ||
+		(in.keyID != "" && in.flags&fuzzAdmissionKeyRPM != 0) ||
+		(in.teamID != "" && in.flags&fuzzAdmissionTeamTPM != 0)
+}
+
+// An enforcing limiter still fails closed for key and team windows without an org ID.
 func fuzzAdmissionRedisDown(t *testing.T, src *fuzzAdmissionSource, script *fakeRateScript, in fuzzAdmissionArgs) {
 	t.Helper()
 	src.limits = fuzzAdmissionRows(in)
 	mode := config.OrgCapsEnforce
-	if in.flags&fuzzAdmissionDeny != 0 {
+	if in.orgID == "" && in.flags&fuzzAdmissionNoCaps != 0 {
+		mode = ""
+	} else if in.flags&fuzzAdmissionDeny != 0 {
 		mode = config.OrgCapsShadow
 	}
 	rl := fuzzAdmissionLimiter(script, src, mode)
@@ -364,20 +386,22 @@ func fuzzAdmissionRedisDown(t *testing.T, src *fuzzAdmissionSource, script *fake
 	denied := fuzzAdmissionCount(t, orgCapsDeniedTotal, orgCapsKindDependency)
 	would := fuzzAdmissionCount(t, orgCapsWouldDenyTotal, orgCapsKindDependency)
 	rec, probe := fuzzAdmissionServe(t, rl, bytes.NewReader(in.body), in)
-	if in.keyID == "" && in.teamID == "" && in.orgID == "" {
+	if !in.hasWindow() {
 		fuzzAdmissionPass(t, rec, probe, in, script)
+		assert.Equal(t, fallback, testutil.ToFloat64(keyRateLimitFallbackTotal))
 		return
 	}
 	require.Len(t, script.calls, 1, "one atomic window check per request")
-	if mode == config.OrgCapsEnforce && in.orgID != "" {
+	if mode == config.OrgCapsEnforce {
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 		assert.False(t, probe.reached)
 		assert.InDelta(t, denied+1, fuzzAdmissionCount(t, orgCapsDeniedTotal, orgCapsKindDependency), 0.0001)
 		return
 	}
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.True(t, probe.reached, "without the caps layer the window outage fails open")
-	if in.orgID != "" {
+	assert.True(t, probe.reached)
+	assert.Equal(t, in.body, probe.body)
+	if mode == config.OrgCapsShadow {
 		assert.InDelta(t, would+1, fuzzAdmissionCount(t, orgCapsWouldDenyTotal, orgCapsKindDependency), 0.0001)
 		return
 	}
