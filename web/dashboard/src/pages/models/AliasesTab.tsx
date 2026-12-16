@@ -11,17 +11,15 @@ import { FormDrawer } from '../../components/astra/FormDrawer'
 import { useAction } from '../../components/astra/ActionDialog'
 import { chainTargetStatus } from './helpers'
 
-// existing /api/model-aliases routes, moved out of the page body into a tab.
-// Creation is a FormDrawer (v2 checklist item 3); the target must be an
-// existing registry model (the server stays the source of truth); removal
-// keeps the high-risk typed confirmation.
+// useScopedQuery treats a new fetcher as a scope change. Aliases are global.
+const fetchAliases = (signal: AbortSignal) => listModelAliases({ signal })
 
 export function AliasesTab({ knownModels }: { knownModels: ReadonlyMap<string, boolean> }) {
   const { t } = useTranslation()
 
   const list = useScopedQuery<ModelAlias[]>({
     key: 'model-aliases',
-    fetcher: signal => listModelAliases({ signal }),
+    fetcher: fetchAliases,
   })
 
   const aliasRemove = useAction({

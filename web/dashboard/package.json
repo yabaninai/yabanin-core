@@ -15,7 +15,7 @@
     "test:orgpresentation": "playwright test -c playwright.orgpresentation.config.ts",
     "test:costscope": "playwright test -c playwright.costscope.config.ts",
     "test:rule-preview": "node --test --test-reporter=tap --experimental-strip-types ../../e2e/astra/rule-preview.test.ts",
-    "test:browser": "node --test --experimental-strip-types src/components/astra/ActionDialog.test.ts src/hooks/useHashParam.test.ts src/hooks/useScopedQuery.test.ts src/pages/analyticsDrillRendered.test.ts src/pages/boardDrillRendered.test.ts src/pages/keys/agentKeysDelegationFlows.test.ts src/pages/onboarding/useSetupRequestEvidence.test.ts src/pages/orgsettings/verifiedChat.browser.test.ts src/pages/requestInspector.browser.test.ts src/pages/routingMapPage.test.ts"
+    "test:browser": "node --test --experimental-strip-types src/components/astra/ActionDialog.test.ts src/hooks/useHashParam.test.ts src/hooks/useScopedQuery.test.ts src/pages/analyticsDrillRendered.test.ts src/pages/boardDrillRendered.test.ts src/pages/keys/agentKeysDelegationFlows.test.ts src/pages/models/AliasesTab.browser.test.ts src/pages/onboarding/useSetupRequestEvidence.test.ts src/pages/orgsettings/verifiedChat.browser.test.ts src/pages/requestInspector.browser.test.ts src/pages/routingMapPage.test.ts"
   },
   "dependencies": {
     "i18next": "^26.4.2",

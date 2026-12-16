@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/pelletier/go-toml/v2"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 )
 
@@ -48,23 +50,9 @@ func codexBinary() (string, error) {
 
 const codexMagicAnswer = "MAGICMOCK-4b1c: the gateway relayed this answer."
 
-// TestResponses_CodexCLI_RealE2E starts the gateway on a real port, points
-// a real `codex exec` at it via an isolated CODEX_HOME, and requires the
-// full loop: CLI → POST /v1/responses → gateway → translated chat upstream
-// → translated SSE → CLI prints the mock's answer.
-func TestResponses_CodexCLI_RealE2E(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real Codex CLI e2e is skipped in -short mode (external binary prerequisite)")
-	}
-	bin, err := codexBinary()
-	if err != nil {
-		t.Skipf("codex CLI not available — the R046 client-confirmation requires the real binary: %v", err)
-	}
-
-	// The mock OpenAI-compatible upstream behind the gateway: every chat
-	// completion streams the same canned final answer.
-	var upstreamHits atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func codexChatUpstream(t *testing.T, upstreamHits *atomic.Int64) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			t.Errorf("upstream saw unexpected path %s", r.URL.Path)
 		}
@@ -82,6 +70,21 @@ func TestResponses_CodexCLI_RealE2E(t *testing.T) {
 		flusher.Flush()
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
+}
+
+// TestResponses_CodexCLI_RealE2E exercises the full loop: real CLI → POST
+// /v1/responses → translated chat upstream → translated SSE → CLI answer.
+func TestResponses_CodexCLI_RealE2E(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real Codex CLI e2e is skipped in -short mode (external binary prerequisite)")
+	}
+	bin, err := codexBinary()
+	if err != nil {
+		t.Skipf("codex CLI not available — the R046 client-confirmation requires the real binary: %v", err)
+	}
+
+	var upstreamHits atomic.Int64
+	upstream := codexChatUpstream(t, &upstreamHits)
 	defer upstream.Close()
 
 	gw := responsesTestGateway(t, upstream.URL)
@@ -98,7 +101,6 @@ func TestResponses_CodexCLI_RealE2E(t *testing.T) {
 	})
 	t.Cleanup(restore)
 
-	// The gateway on a REAL port (the CLI is a separate process).
 	router := chi.NewRouter()
 	gw.routes(router)
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -110,41 +112,13 @@ func TestResponses_CodexCLI_RealE2E(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Close() })
 	baseURL := "http://" + ln.Addr().String()
 
-	// An isolated CODEX_HOME: the CLI's own config format, exactly as
-	// documented in docs/clients/codex.md.
-	home := t.TempDir()
-	cfg := fmt.Sprintf(`
-model = "m"
-model_provider = "yabanin"
-approval_policy = "never"
-sandbox_mode = "read-only"
-
-[model_providers.yabanin]
-name = "yabanin"
-base_url = %q
-env_key = "YABANIN_API_KEY"
-wire_api = "responses"
-`, baseURL+"/v1")
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+	home := writeCodexHome(t, baseURL, "m", "read-only", "")
 	workdir := t.TempDir()
 	lastMsg := filepath.Join(workdir, "last-message.txt")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "exec", //nolint:gosec // G204: the test's purpose is executing the resolved real codex binary
-
-		"--skip-git-repo-check",
-		"--ephemeral",
-		"-C", workdir,
-		"--color", "never",
-		"-o", lastMsg,
+	cmd := startCodexExec(ctx, bin, home, workdir, lastMsg,
 		"Reply with the exact text you are given. Do not run any commands.")
-	cmd.Env = append(os.Environ(),
-		"CODEX_HOME="+home,
-		"YABANIN_API_KEY=test-key",
-	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("codex exec failed: %v\n--- codex output ---\n%s", err, string(out))
@@ -210,11 +184,13 @@ func requirePinnedCodex(t *testing.T) string {
 func writeCodexHome(t *testing.T, baseURL, model, sandbox, extraLines string) string {
 	t.Helper()
 	home := t.TempDir()
+	// Plugin sync can leave Git writing to CODEX_HOME after codex exec exits.
 	cfg := `
 model = "` + model + `"
 model_provider = "yabanin"
 approval_policy = "never"
 sandbox_mode = "` + sandbox + `"
+features.plugins = false
 ` + extraLines + `
 [model_providers.yabanin]
 name = "yabanin"
@@ -226,6 +202,22 @@ wire_api = "responses"
 		t.Fatal(err)
 	}
 	return home
+}
+
+func TestCodexHomeDisablesPlugins(t *testing.T) {
+	home := writeCodexHome(t, "http://127.0.0.1:8080", "m", "read-only", "")
+	data, err := fs.ReadFile(os.DirFS(home), "config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := toml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	features, ok := cfg["features"].(map[string]any)
+	if !ok || features["plugins"] != false {
+		t.Fatal("plugins must be explicitly disabled in the isolated Codex home")
+	}
 }
 
 // startCodexExec builds a codex exec command wired to the isolated home;

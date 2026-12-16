@@ -176,8 +176,19 @@ policies before enabling this mode. No judge request reaches a provider.
 2. For Z.AI, set `YABANIN_ZAI_CODING_ENABLED=true` and register the official
    base URL `https://api.z.ai/api/coding/paas/v4`. For `openai`, `openai-compat`
    or `anthropic`, configure exact HTTPS base URLs in `gateway.allowed_upstreams`.
-   With an empty list, only the configured provider URL is eligible for those
-   adapters. HTTP is limited to numeric loopback addresses for local fixtures.
+   Set `YABANIN_CONFIG` to the same file on the admin service and gateways.
+   Without an explicit path, each uses `config.yaml` in its working directory
+   if present. With an empty list, only `gateway.provider` (defaulting to
+   `YABANIN_PROVIDER_ADDR`) is eligible for those adapters. In verified mode
+   the admin service reads only these destination settings from the file. It
+   fails to start if the selected file cannot be loaded, explicitly disables
+   verified chat or includes a malformed upstream base URL. With no listed
+   upstreams, the admin service validates the fallback even without a file.
+   Set it to a full URL; the default `localhost:8081` is not a verified chat URL.
+   Use exact URLs without host wildcards, surrounding whitespace, or query
+   and fragment delimiters (`?` and `#`). The file alone cannot enable
+   registration on the admin service.
+   HTTP is limited to numeric loopback addresses for local fixtures.
    Redirects are refused. Adding a new approved provider origin requires a
    configuration rollout. Model changes on an existing origin do not.
 3. As root, open organization settings, select the organization and open
