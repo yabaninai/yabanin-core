@@ -388,7 +388,7 @@ func fuzzAdmissionRedisDown(t *testing.T, src *fuzzAdmissionSource, script *fake
 	rec, probe := fuzzAdmissionServe(t, rl, bytes.NewReader(in.body), in)
 	if !in.hasWindow() {
 		fuzzAdmissionPass(t, rec, probe, in, script)
-		assert.Equal(t, fallback, testutil.ToFloat64(keyRateLimitFallbackTotal))
+		assert.InDelta(t, fallback, testutil.ToFloat64(keyRateLimitFallbackTotal), 0)
 		return
 	}
 	require.Len(t, script.calls, 1, "one atomic window check per request")
