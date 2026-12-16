@@ -542,11 +542,10 @@ The case set does not settle these items. Section 5 specifies the read key, cove
 - **Identity attachment.** Section 5 fixes the storage key; when and how the producer attaches
   the retry identity and optional idempotency key remains open (section 4.2).
 - **Ordinal allocation stage.** Section 4.3 case 4 discriminates numbering by final store
-  acceptance only; whether its seam can hold a call before a write-stage allocation is
-  undetermined (section 4.3, case 4).
+  acceptance only. Section 6 requires a separate dispatch observation before any response.
 - **Aggregate provenance.** How an aggregate distinguishes observed records from counter estimates.
-- **Remaining clock cases.** Start, end and skew of a record; section 4.3 checks only the first
-  byte.
+- **Clock checks.** Section 4.3 checks only the first byte. Section 6 adds start, end and skew
+  checks for answered calls; it does not settle the sub-millisecond origin below.
 - **Clock start origin.** Whether a call that starts within the first millisecond of the logical
   request stores a NULL start, or the start needs another origin (section 4, Attempt clocks).
 - **No-send passes.** How the exclusion of a request refused before any dial (section 4.1)
@@ -611,3 +610,119 @@ Retain at most the first **256 dispatch ordinals** per invocation; overflow mark
   T+24h and run the expiry pass. A separate read must find no staged row. Replay once more after
   the deadline, then supply the late parent: neither staging nor a sealed set may reappear for the
   expired observation. Keep a newer unexpired staging row as a positive control.
+
+## 6. Reconciling a streaming chat request (proposed)
+
+These are additional acceptance cases, not results or a change to retry policy. In Core
+`10845803`, `streamRun.dialAttempt` in `pkg/gateway/stream.go` retries `client.Stream` within
+one candidate. `FallbackExecutor.execute` in `pkg/router/fallback.go` runs candidates serially.
+An answered 200 ends dialing, **not** the stream. A retry is not the failover of section 4.3
+case 1, a reversed write is not overlap, and a shadow request cannot win a race.
+
+### One independent ledger per run
+
+Send one admitted `POST /v1/chat/completions` with `stream: true` and an active reservation.
+Use an isolated, otherwise idle stand with real gateway, Redis, logger and PostgreSQL. Use
+direct OpenAI-compatible passthrough, no cache hit, shadow, stream rewrite or policy hold-back.
+For the table below configure just target A, no failover, and verify the default three-pass
+policy (`pkg/retry/retry.go`), not verified-chat-only mode (`pkg/gateway/verified_chat.go`
+sets one pass). Use a fresh namespace per run and a client that never reconnects.
+
+Before sending, start recording **all** recipient arrivals, answers and closes, including
+unexpected targets and correlations. Give each exchange a fixture-only ID. Pair the recipient
+log with an independent transport trace by connection and request position (dedicated HTTP/1.1
+connections, no multiplexing). Number sends independently from 1. At each send, before any
+reply, observe the producer's actual invocation and ordinal on that call. Compare them to the
+admission and independent send number; retain the mapping outside the producer. Never persist
+fixture IDs as extra attempt fields. Compare the actual emission, committed rows and concatenated
+authorized pages to these pairs, not just to a histogram of statuses. Require a one-to-one
+match, including target, hop, pass, class, status and clocks. For replay compare distinct
+observations and separately account for every redelivery. Require the waterfall to show the
+same calls, order, outcomes, coverage and spans. A missing surface blocks end-to-end acceptance.
+
+**One request.** Count the whole isolated run, not just rows matching an expected ID. Require
+one client submission, one admission, one committed terminal fact and one non-shadow request
+log row for the same invocation. Require a single terminal event in fault-free delivery, with
+the fact's type and status. For the isolated organization and run window require both the
+request list total and request stats `total_requests` to be 1 (`pkg/adminstore/request_list.go`),
+without a status or correlation filter. Require `complete` attempt coverage in each positive
+case: even a failed request can be fully observed. Compare from a fresh connection after
+handlers and workers finish and again after five quiet seconds. Bound each barrier and worker
+catch-up at 30 seconds. An unreached boundary is a failed setup, never evidence of absence.
+
+### Serial answers and disconnect
+
+In the table, each entry is `ordinal:hop/pass:upstream status`, in dispatch order. All answers
+are real HTTP responses (`executed`), not local statuses or the retry loop's safety flag.
+Finish each 503 with an empty body and no retry hint before the next send; require a NULL
+first-body-byte clock on each such row. For a 200 flush two distinct, pre-recorded SSE data
+frames F1 and F2, each ending in `\n\n`. Compare the client body byte for byte with the
+fixture frames and the indicated suffix; D is `data: [DONE]\n\n`.
+
+| Case | Exact calls at A | Client bytes | Terminal fact, event and request outcome |
+| --- | --- | --- | --- |
+| Retry succeeds | `1:1/1:503`, `2:1/2:200` | F1, F2, D | `request.completed`, 200, `completed` |
+| Exhausted | `1:1/1:503`, `2:1/2:503`, `3:1/3:503` | E, D | `request.failed`, 503, `upstream_error` |
+| Client disconnects | `1:1/1:200` | F1, F2, then client reset | `request.failed`, 200, `client_cancel` |
+
+E is exactly `data: {"error":{"message":"upstream provider unavailable","type":"api_error"}}\n\n`
+on this direct route. Require HTTP 200 and `text/event-stream` on the client side even on
+exhaustion: `finishConnectFailure` records the final upstream 503 but writes the SSE error
+without setting an HTTP error status on this path. No other frames are allowed.
+Check each attempt's own termination, not just the parent's: every 503 is an upstream error,
+including the first call of retry success. Only the fully drained 200 completes. The 200 on
+disconnect must record client cancellation, not successful delivery.
+
+For disconnect, hold the upstream open before D, reset the real client connection only after it
+reads both frames, and require the recipient to observe cancellation within five seconds, before
+any idle timeout or fixture cleanup. A best-effort write to the lost client proves no delivery.
+Keep the upstream-break case of section 4.3 case 6 separate: run it with N = 2 and a connected
+client. Neither partial stream permits another dispatch or a completed terminal fact.
+
+### Overlap, cancellation and time
+
+This is a **future concurrent producer** case, not a supported hedge switch. Until that path
+exists, a controlled transport exercise can check the recording contract only. For one
+invocation start A (ordinal 1, hop 1, pass 1), witness its arrival and hold its response.
+Start B (ordinal 2, hop 2, pass 1) while A is live. Both answer 200. Release only a fragment
+of A's first frame; it never completes. B alone delivers F1, F2, D. At B's finish cancel A;
+require A's recipient to see cancellation and delay completion of A's transport close until
+after B finishes. Require both `executed` rows, A marked as the canceled loser, B as the
+winner and one `request.completed`/200. The loser is not a client disconnect. Hold A's final
+observation until B's has been persisted and the parent is visible. Before releasing A, a
+fresh authorized read must return `unknown` with no list for the unsealed set. After release
+require both rows in dispatch order and `complete` coverage. Redeliver A's observation after
+sealing; it cannot replace B, change the manifest or append client bytes. Verify both the late
+result and its duplicate actually reached the consumer.
+
+Use the fixture clock of section 4.3 case 5. Independently record dispatch, first nonempty
+response-body read (not headers), and exchange end (drain or cancellation close), relative to
+the stream run's start, using monotonic time. Hold each boundary until the fixture releases it.
+For A require `(10, 30, 90)` ms, for B `(20, 40, 70)` ms, **zero tolerance** with the controlled
+clock. These spans overlap for 50 ms and cover 80 ms together, not 130 ms of elapsed time.
+Keep the two spans; do not apportion the parent duration. For live runs compare each stored
+offset to the independent gateway-side trace at those same boundaries within 1 ms for integer
+conversion, not to a remote wall clock. Delay the first dispatch beyond 1 ms in these runs
+to avoid the zero rule. A missed boundary is not a wider tolerance. In a separate skew run
+replace A's end with 9 ms before validation. Require both rows, three NULL clocks on A,
+B unchanged and `partial` coverage because A no longer has a usable end.
+
+### Replay and required failures
+
+Repeat retry success with the logger stopped after the first failed call's durable write but
+before its delivery acknowledgement. Restart it, witness redelivery of that same observation
+and require the original two rows, unchanged keys and one logical request. Check both the
+database and the selected row's pages after catch-up. No second upstream run is permitted.
+
+Run each control separately against an otherwise passing capture, retaining the independent
+ledger. Require the named assertion to fail, not just a nonzero exit:
+
+- **Call set:** suppress the 503 record on retry success, even if coverage becomes `partial`.
+  The recipient still saw two calls; only one row survives.
+- **Request total:** count both retry-success calls in `total_requests` while leaving all rows
+  intact. The total is two instead of one; a row-count-only check would miss it.
+- **Dispatch order:** number the overlapping calls by completion. B now has ordinal 1 instead
+  of 2. Verify ordinal 1 was already assigned to A while its reply was held.
+- **Terminal outcome:** substitute completion for the disconnected request, keeping status 200
+  and both delivered frames unchanged. The independent reset and failed-terminal check must
+  distinguish it from success.
