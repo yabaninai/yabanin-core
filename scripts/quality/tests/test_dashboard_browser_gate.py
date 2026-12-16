@@ -137,6 +137,10 @@ class GateSelectionTests(unittest.TestCase):
                      "web/dashboard/src/hooks/useScopedQuery.test.ts"):
             self.assertIn(GATE, quality.classify([path]), path)
 
+    def test_plain_command_hook_selects_gate_and_a_neighbor_script_does_not(self):
+        self.assertIn(GATE, quality.classify(["web/dashboard/scripts/check-browser-sandbox.mjs"]))
+        self.assertNotIn(GATE, quality.classify(["web/dashboard/scripts/check-test-registry.ts"]))
+
     def test_gate_runs_in_the_light_lane(self):
         self.assertNotIn(GATE, quality.HEAVY_GATES)
         self.assertNotIn(GATE, quality.DOCKER_GATES)
