@@ -1,38 +1,15 @@
 package historyops
 
 // flakeProbeDB arms TestArchiveRemoveHotStandaloneTools_Integration with
-// decision-grade diagnostics around the archive export, because a refusal of
-// the form "archive export ... returned unplanned id N at position i" cannot
-// be produced by the product code against one consistent database:
-// exportBatchRows binds id = ANY($2) to exactly the planned ids inside one
-// repeatable-read transaction and verifyArchiveSubset compares the fetched
-// stream against that same slice, so a refusal means the result stream
-// delivered rows in an order/content the server did not send (transport
-// level) or the pool spoke to more than one server.
+// "f3probe:" log lines. Outside the export transaction, Query and QueryRow
+// sample a pool connection before forwarding SQL containing tool_calls; the
+// statement may use a different backend. Of those pool calls, only Query
+// captures the raw first column as rows are consumed. Inside the export
+// transaction the evidence shares its snapshot.
 //
-// Evidence captured (every line prefixed "f3probe:" so run logs stay
-// greppable):
-//
-//   - identity: backend pid, postmaster start time, system_identifier and
-//     snapshot — at runner entry, at every tool_calls query and inside the
-//     export transaction (identity drift = the pool used two servers);
-//   - plan/export binding: the exact ids bound to ANY($2) and every fetched
-//     id in Next() order;
-//   - ownership: on the same repeatable-read snapshot, the org owner of
-//     every fetched id plus the family table's full row set for the org
-//     (xmin included) — a fetched id owned by another org would be a
-//     phantom row that never existed under this org;
-//   - ordering: fetched ids and org-scan ids must be numerically ascending
-//     (every involved query ends in ORDER BY id), so a non-ascending
-//     sequence is direct evidence of transport-level result reordering;
-//   - sequence state: tool_calls_id_seq last_value/is_called at runner
-//     entry, read without nextval (id determinism across occurrences).
-//
-// The probe is test-only, adds no sleeps, changes no assertions and mutates
-// nothing: every extra statement is a plain read. The export transaction
-// never receives a statement that has not been proven to parse on this
-// stand — an ERROR would abort the transaction and turn the probe into the
-// failure it hunts.
+// The probe only reads, adds no sleeps and changes no assertions. A
+// statement the server rejects inside the export transaction aborts the
+// export under test, so the probe's own SQL must stay valid.
 
 import (
 	"context"
@@ -55,10 +32,8 @@ const flakeProbePoolIdentitySQL = `SELECT pg_backend_pid()::text,
 	   (SELECT last_value::text || '/' || is_called::text FROM tool_calls_id_seq)`
 
 // The tx-level identity uses pg_current_snapshot(): inside a transaction it
-// returns the fixed repeatable-read snapshot, and it (plus the other three
-// expressions) is proven to parse on this stand — the pool-level variant
-// runs the same expressions. An ERROR inside the export transaction would
-// abort it and poison the export itself, so no other statement runs there.
+// returns the fixed repeatable-read snapshot. The pool-level variant runs
+// the same expressions and adds the sequence state.
 const flakeProbeTxIdentitySQL = `SELECT pg_backend_pid()::text,
 	   pg_postmaster_start_time()::text,
 	   (SELECT system_identifier FROM pg_control_system())::text,
@@ -204,9 +179,9 @@ func (tx *flakeProbeTx) Exec(ctx context.Context, sql string, args ...any) (pgco
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// flakeProbeRows records every fetched id as the runner streams them and, on
-// drain or close, cross-checks ownership on the same snapshot. It never
-// alters the result stream: every inner method passes through untouched.
+// flakeProbeRows records the first column of each row the runner pulls and,
+// for export rows, cross-checks ownership on the export snapshot when they
+// are drained or closed. It returns every inner row unchanged.
 type flakeProbeRows struct {
 	ctx      context.Context // caller ctx from the intercepted Query; used by the crosscheck
 	inner    pgx.Rows
@@ -248,10 +223,17 @@ func (r *flakeProbeRows) Close() {
 	r.inner.Close()
 }
 
-// finish runs once: logs fetched ids and, inside the export transaction,
-// answers the only two questions that separate the surviving hypotheses:
-// who owns the fetched ids (same snapshot!) and what does the org actually
-// hold.
+// flakeProbeOwnerSQL and flakeProbeOrgScanSQL read the family table named by
+// %s. id::text is aliased so ORDER BY id sorts the bigint column: unaliased,
+// it sorts the text form, and the org scan's numeric order check would
+// report ids across a digit boundary as non-ascending.
+const (
+	flakeProbeOwnerSQL   = "SELECT id::text AS row_id, org_id::text FROM %s WHERE id = ANY($1::bigint[]) ORDER BY id"
+	flakeProbeOrgScanSQL = "SELECT id::text AS row_id, xmin::text FROM %s WHERE org_id = $1::uuid ORDER BY id"
+)
+
+// finish runs once; its export-transaction reads need every fetched id to
+// parse as a bigint.
 func (r *flakeProbeRows) finish() {
 	if r.finished {
 		return
@@ -272,78 +254,103 @@ func (r *flakeProbeRows) finish() {
 		}
 		ids = append(ids, n)
 	}
-	rows, err := r.tx.Query(ctx,
-		"SELECT id::text, org_id::text FROM "+r.table+" WHERE id = ANY($1::bigint[]) ORDER BY id", ids)
-	if err != nil {
-		p.log("phase=verify ownership query error: %v", err)
+	owners, ok := r.ownersOf(ctx, ids)
+	if !ok {
 		return
 	}
-	type owner struct{ id, org string }
-	var owners []owner
+	orgRowsList, ok := r.orgScan(ctx)
+	if !ok {
+		return
+	}
+	p.log("phase=verify org=%s orgrows=%v owners=%v planned=%v fetched=%v",
+		shortOrg(p.org), orgRowsList, owners, r.planned, r.fetched)
+	p.reportAnomalies(owners, orgRowsList, r.fetched, r.planned)
+}
+
+type probeOwner struct{ id, org string }
+
+// ownersOf reads the rows that exist for the fetched ids on the export
+// snapshot; a fetched id without a row is not reported.
+func (r *flakeProbeRows) ownersOf(ctx context.Context, ids []int64) ([]probeOwner, bool) {
+	rows, err := r.tx.Query(ctx, fmt.Sprintf(flakeProbeOwnerSQL, r.table), ids)
+	if err != nil {
+		r.probe.log("phase=verify ownership query error: %v", err)
+		return nil, false
+	}
+	var owners []probeOwner
 	for rows.Next() {
-		var o owner
+		var o probeOwner
 		if err := rows.Scan(&o.id, &o.org); err != nil {
-			p.log("phase=verify ownership scan error: %v", err)
+			r.probe.log("phase=verify ownership scan error: %v", err)
 			rows.Close()
-			return
+			return nil, false
 		}
 		owners = append(owners, o)
 	}
 	if err := rows.Err(); err != nil {
-		p.log("phase=verify ownership iterate error: %v", err)
-		return
+		r.probe.log("phase=verify ownership iterate error: %v", err)
+		return nil, false
 	}
-	orgRows, err := r.tx.Query(ctx,
-		"SELECT id::text, xmin::text FROM "+r.table+" WHERE org_id = $1::uuid ORDER BY id", p.org)
+	return owners, true
+}
+
+// orgScan reads the org's row set of the family table on the export
+// snapshot, xmin included.
+func (r *flakeProbeRows) orgScan(ctx context.Context) ([]orgRow, bool) {
+	orgRows, err := r.tx.Query(ctx, fmt.Sprintf(flakeProbeOrgScanSQL, r.table), r.probe.org)
 	if err != nil {
-		p.log("phase=verify org scan error: %v", err)
-		return
+		r.probe.log("phase=verify org scan error: %v", err)
+		return nil, false
 	}
 	var orgRowsList []orgRow
 	for orgRows.Next() {
 		var o orgRow
 		if err := orgRows.Scan(&o.id, &o.xmin); err != nil {
-			p.log("phase=verify org scan scan error: %v", err)
+			r.probe.log("phase=verify org scan scan error: %v", err)
 			orgRows.Close()
-			return
+			return nil, false
 		}
 		orgRowsList = append(orgRowsList, o)
 	}
 	if err := orgRows.Err(); err != nil {
-		p.log("phase=verify org scan iterate error: %v", err)
-		return
+		r.probe.log("phase=verify org scan iterate error: %v", err)
+		return nil, false
 	}
-	p.log("phase=verify org=%s orgrows=%v owners=%v planned=%v fetched=%v",
-		shortOrg(p.org), orgRowsList, owners, r.planned, r.fetched)
-	if !isAscending(r.fetched) {
-		p.log("ANOMALY: fetched ids %v are not in ascending order — the export orders by id "+
-			"server-side, so this sequence proves transport-level result reordering", r.fetched)
+	return orgRowsList, true
+}
+
+// reportAnomalies logs the mismatches it looks for: a non-ascending id
+// sequence, a fetched id owned by another org, or a fetched id outside the
+// planned set. It names no cause.
+func (p *flakeProbeDB) reportAnomalies(owners []probeOwner, orgRowsList []orgRow, fetched, planned []string) {
+	if !isAscending(fetched) {
+		p.log("ANOMALY: fetched ids %v are not in ascending order — the export orders by id server-side", fetched)
 	}
 	orgIDs := orgRowIDs(orgRowsList)
 	if !isAscending(orgIDs) {
-		p.log("ANOMALY: org scan ids %v are not in ascending order despite ORDER BY id — "+
-			"transport-level result reordering on an independent query in the same test", orgIDs)
+		p.log("ANOMALY: org scan ids %v are not in ascending order despite ORDER BY id", orgIDs)
 	}
 	for _, o := range owners {
 		if o.org != p.org {
 			p.log("ANOMALY: fetched id %s is owned by org %s, not the tracked org %s — "+
-				"the export stream carried a row that does not exist under the planned org "+
-				"(transport-level phantom, not plan/export predicate skew)", o.id, o.org, shortOrg(p.org))
+				"the export stream carried a row that does not exist under the planned org", o.id, o.org, shortOrg(p.org))
 		}
 	}
-	for _, id := range r.fetched {
-		inPlanned := false
-		for _, pid := range r.planned {
-			if pid == id {
-				inPlanned = true
-				break
-			}
-		}
-		if !inPlanned {
+	for _, id := range fetched {
+		if !isPlanned(id, planned) {
 			p.log("ANOMALY: fetched id %s is not in the planned set %v — with ANY($2) bound to "+
-				"exactly the planned ids this row cannot come from one consistent database", id, r.planned)
+				"exactly the planned ids this row cannot come from one consistent database", id, planned)
 		}
 	}
+}
+
+func isPlanned(id string, planned []string) bool {
+	for _, pid := range planned {
+		if pid == id {
+			return true
+		}
+	}
+	return false
 }
 
 func sqlHead(sql string) string {

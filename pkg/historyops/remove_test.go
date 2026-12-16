@@ -461,9 +461,7 @@ func TestArchiveRemoveHotArchivesMessageCascade_Integration(t *testing.T) {
 	// The originals, captured before the run: id, role, content — the
 	// restore rehearsal compares against these.
 	var originals []msgRow
-	rows, err := pool.Query(ctx,
-		"SELECT id::text, role, content FROM messages WHERE session_id = $1::uuid ORDER BY id",
-		sessionID)
+	rows, err := pool.Query(ctx, messageCaptureSQL, sessionID)
 	require.NoError(t, err)
 	for rows.Next() {
 		var m msgRow
@@ -473,14 +471,10 @@ func TestArchiveRemoveHotArchivesMessageCascade_Integration(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Len(t, originals, 3)
 
-	// The comparison below keys on id order, but the wire can permute even
-	// bare ORDER BY id streams under race load (complete set delivered as
-	// [10, 8, 9] — the transport-level reordering class the export sort
-	// neutralizes). The product export is already client-side sorted (R1);
-	// normalize the test capture the same way, and keep a log witness of any
-	// wire permutation so the anomaly evidence is not silently lost.
+	// originals[i] is compared with the i-th archived line, which the
+	// export writes in numeric id order.
 	if !msgIDsAscending(originals) {
-		t.Logf("f3-evidence: bare SELECT ORDER BY id returned non-ascending %v — transport-level reordering witnessed", msgRowIDs(originals))
+		t.Logf("f3-evidence: bare SELECT ORDER BY id returned non-ascending %v", msgRowIDs(originals))
 	}
 	sortMsgRowsByID(originals)
 
@@ -868,6 +862,11 @@ func TestArchiveRemoveHotEngineProtectedCapture_Integration(t *testing.T) {
 	assert.Equal(t, 1, orgRowCount(t, ctx, pool, "tool_calls", orgID),
 		"the protected pair (parent + tool child) survives the engine run")
 }
+
+// messageCaptureSQL reads a session's messages back for the restore
+// rehearsal. id::text is aliased so ORDER BY id sorts the bigint column:
+// unaliased, it sorts the text form, which puts "10" before "9".
+const messageCaptureSQL = "SELECT id::text AS row_id, role, content FROM messages WHERE session_id = $1::uuid ORDER BY id"
 
 // msgRow is one captured messages-table row (id, role, content).
 type msgRow struct{ ID, Role, Content string }
