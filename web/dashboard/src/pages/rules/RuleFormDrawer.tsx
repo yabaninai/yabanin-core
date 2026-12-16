@@ -110,6 +110,22 @@ function validRoute(result: RulePreviewResult, summary: RulePreviewResponse['sum
   return result.requested_model === sample.model_requested && result.effective_model === route
 }
 
+function consistentVerdict(expression: string, terms: RulePreviewTerm[], matched: boolean) {
+  const operators = [...expression.matchAll(/"[^"]*"|'[^']*'|&&|\|\|/g)]
+    .map(token => token[0]).filter(token => token === '&&' || token === '||')
+  let conjunction = terms[0].matched
+  let disjunction = false
+  for (const [index, operator] of operators.entries()) {
+    if (operator === '||') {
+      disjunction = disjunction || conjunction
+      conjunction = terms[index + 1].matched
+    } else {
+      conjunction = conjunction && terms[index + 1].matched
+    }
+  }
+  return (disjunction || conjunction) === matched
+}
+
 function previewResult(response: RulePreviewResponse, orgId: string, request: RulePreviewRequest): Preview {
   if (response?.org_id !== orgId || response.match_expr !== request.match_expr ||
       response.target_model !== request.target_model || response.priority !== request.priority) return 'unavailable'
@@ -118,6 +134,7 @@ function previewResult(response: RulePreviewResponse, orgId: string, request: Ru
   const [sample] = request.samples
   if (!validRoute(result, response.summary, sample, request.target_model)) return 'unavailable'
   if (!validObservations(result.terms, orgId, request)) return 'unavailable'
+  if (!consistentVerdict(request.match_expr, result.terms, result.matched)) return 'unavailable'
   return result
 }
 

@@ -290,6 +290,19 @@ async function checkTraceCoverage(page: Page) {
   ]
   const mixed = { ...hit, match_expr: 'session_id == "s1||s2" || model_requested in "foo","bar"', results: [{ ...match, terms }] }
   assert.equal(await finishCheck(page, await startCheck(page), mixed), 'Matches the sample — routes to model-a')
+  const expression = 'session_id == s1 || model_requested == foo && org_id == org-a'
+  await page.locator('#rf-expr').fill(expression)
+  const mixedTerms = [{ ...session, actual: 's2', matched: false }, term, scope]
+  const precedence = { ...hit, match_expr: expression, results: [{ ...match, terms: mixedTerms }] }
+  assert.equal(await finishCheck(page, await startCheck(page), precedence), 'Matches the sample — routes to model-a')
+  const invalid = { ...precedence, results: [{ ...match, terms: [mixedTerms[0], term, { ...scope, matched: false }] }] }
+  assert.equal(await finishCheck(page, await startCheck(page), invalid), 'Preview unavailable. Try again.')
+  const decisiveTerms = [{ ...mixedTerms[0], matched: true }, { ...term, matched: false }, { ...scope, matched: false }]
+  const decisive = { ...precedence, results: [{ ...match, terms: decisiveTerms }] }
+  assert.equal(await finishCheck(page, await startCheck(page), decisive), 'Matches the sample — routes to model-a')
+  const falseVerdict = { ...decisive, summary: { total: 1, matched: 0 },
+    results: [{ ...match, matched: false, effective_model: 'foo', terms: decisiveTerms }] }
+  assert.equal(await finishCheck(page, await startCheck(page), falseVerdict), 'Preview unavailable. Try again.')
 }
 
 async function checkSubmission(page: Page, mode: 'create' | 'edit') {
@@ -341,7 +354,11 @@ async function checkSubmission(page: Page, mode: 'create' | 'edit') {
   await refuse('late check after draft edit')
   assert.equal(await finishCheck(page, await startCheck(page), noHit), 'Preview unavailable. Try again.')
   await refuse('contradictory priority')
-  if (mode === 'edit') await sample.fill('foo')
+  await sample.fill('foo')
+  await page.locator('#rf-priority').fill('100')
+  await checkContradictions(page, mode)
+  await page.locator('#rf-priority').fill('101')
+  if (mode === 'create') await sample.fill('near')
   const current = { ...(mode === 'edit' ? hit : noHit), priority: 101 }
   assert.equal(await finishCheck(page, await startCheck(page), current), mode === 'edit'
     ? 'Matches the sample — routes to model-a' : 'Does not match the sample — the requested model keeps its route')
@@ -353,4 +370,22 @@ async function checkSubmission(page: Page, mode: 'create' | 'edit') {
   assert.deepEqual(await page.evaluate(() => (window as any).writes), [mode === 'edit'
     ? { url: '/api/rules/rule-a', method: 'PUT', body }
     : { url: '/api/rules', method: 'POST', body: { ...body, org_id: 'org-a' } }])
+}
+
+async function checkContradictions(page: Page, mode: 'create' | 'edit') {
+  const expression = 'model_requested == foo && session_id == s1'
+  await page.locator('#rf-expr').fill(expression)
+  await page.getByLabel('session_id', { exact: true }).fill('s1')
+  const terms = [term, { field: 'session_id', operator: '==', value: 's1', actual: 's1', matched: true }]
+  for (const matched of [true, false]) {
+    const response = { ...hit, match_expr: expression, summary: { total: 1, matched: Number(matched) },
+      results: [{ ...match, matched, effective_model: matched ? 'model-a' : 'foo', terms: terms.map(t => ({ ...t, matched: !matched })) }] }
+    assert.equal(await finishCheck(page, await startCheck(page), response), 'Preview unavailable. Try again.', `${mode}: contradictory ${matched}`)
+    assert.equal(await page.getByRole('listitem').count(), 0)
+    await page.locator('button[type="submit"]').click()
+    await page.evaluate(() => (window as any).flush())
+    assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+    assert.equal(await page.locator('button:focus').textContent(), 'Check')
+  }
+  await page.locator('#rf-expr').fill(draft.match_expr)
 }
