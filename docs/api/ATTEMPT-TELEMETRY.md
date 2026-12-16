@@ -648,7 +648,8 @@ request list total and request stats `total_requests` to be 1 (`pkg/adminstore/r
 without a status or correlation filter. Require `complete` attempt coverage in each positive
 case: even a failed request can be fully observed. Compare from a fresh connection after
 handlers and workers finish and again after five quiet seconds. Bound each barrier and worker
-catch-up at 30 seconds. An unreached boundary is a failed setup, never evidence of absence.
+catch-up at 30 seconds except for pending-entry recovery below. An unreached boundary is a
+failed setup, never evidence of absence.
 
 ### Serial answers and disconnect
 
@@ -664,6 +665,11 @@ fixture frames and the indicated suffix; D is `data: [DONE]\n\n`.
 | Retry succeeds | `1:1/1:503`, `2:1/2:200` | F1, F2, D | `request.completed`, 200, `completed` |
 | Exhausted | `1:1/1:503`, `2:1/2:503`, `3:1/3:503` | E, D | `request.failed`, 503, `upstream_error` |
 | Client disconnects | `1:1/1:200` | F1, F2, then client reset | `request.failed`, 200, `client_cancel` |
+
+Separately require the parent's `(attempt_count, retry_count)` in the committed fact, Redis
+terminal entry and request log: `(1, 1)` for retry success, `(1, 2)` for exhaustion and
+`(1, 0)` for disconnect. Zero must be present, not NULL or missing. These count one candidate
+and its extra passes; they cannot identify the individual calls.
 
 E is exactly `data: {"error":{"message":"upstream provider unavailable","type":"api_error"}}\n\n`
 on this direct route. Require HTTP 200 and `text/event-stream` on the client side even on
@@ -691,15 +697,19 @@ after B finishes. Require both `executed` rows, A marked as the canceled loser, 
 winner and one `request.completed`/200. The loser is not a client disconnect. Hold A's final
 observation until B's has been persisted and the parent is visible. Before releasing A, a
 fresh authorized read must return `unknown` with no list for the unsealed set. After release
-require both rows in dispatch order and `complete` coverage. Redeliver A's observation after
-sealing; it cannot replace B, change the manifest or append client bytes. Verify both the late
-result and its duplicate actually reached the consumer.
+require both rows in dispatch order and `complete` coverage. Snapshot the sealed manifest,
+both rows and the authorized page. Redeliver A's identical observation, then separately send
+a conflicting observation for the same invocation and ordinal 1 with end 95 ms instead of 90.
+Witness consumer handling of the late result and each replay. After each replay require the
+original manifest, rows and page unchanged, no extra client bytes and no new logical request.
 
 Use the fixture clock of section 4.3 case 5. Independently record dispatch, first nonempty
 response-body read (not headers), and exchange end (drain or cancellation close), relative to
 the stream run's start, using monotonic time. Hold each boundary until the fixture releases it.
-For A require `(10, 30, 90)` ms, for B `(20, 40, 70)` ms, **zero tolerance** with the controlled
-clock. These spans overlap for 50 ms and cover 80 ms together, not 130 ms of elapsed time.
+Flush the 200 headers alone and witness their arrival at the gateway at 25 ms for A and 35 ms
+for B. Withhold each body until its first read tick. For A require `(10, 30, 90)` ms, for B
+`(20, 40, 70)` ms, **zero tolerance** with the controlled clock. These spans overlap for 50 ms
+and cover 80 ms together, not 130 ms of elapsed time.
 Keep the two spans; do not apportion the parent duration. For live runs compare each stored
 offset to the independent gateway-side trace at those same boundaries within 1 ms for integer
 conversion, not to a remote wall clock. Delay the first dispatch beyond 1 ms in these runs
@@ -709,10 +719,15 @@ B unchanged and `partial` coverage because A no longer has a usable end.
 
 ### Replay and required failures
 
-Repeat retry success with the logger stopped after the first failed call's durable write but
-before its delivery acknowledgement. Restart it, witness redelivery of that same observation
-and require the original two rows, unchanged keys and one logical request. Check both the
-database and the selected row's pages after catch-up. No second upstream run is permitted.
+Repeat retry success. Stop the logger after it commits the observation of the 503 but before
+it acknowledges the Redis entry carrying it. Verify the durable write independently and the
+exact stream, group and entry ID in `XPENDING` before restarting the logger process. Allow
+11 minutes from restart for pending-entry recovery only: the default reclaim tick and minimum
+idle time in `services/loggerd/consumer/stream.go` are both five minutes. Witness `XCLAIM`,
+consumer redelivery and acknowledgement of that same ID, then its removal from the pending
+list. A newly published copy cannot satisfy this check. Require the original two rows with
+unchanged keys and one logical request in the database and authorized reads after catch-up.
+No second upstream run is permitted.
 
 Run each control separately against an otherwise passing capture, retaining the independent
 ledger. Require the named assertion to fail, not just a nonzero exit:
@@ -723,6 +738,8 @@ ledger. Require the named assertion to fail, not just a nonzero exit:
   intact. The total is two instead of one; a row-count-only check would miss it.
 - **Dispatch order:** number the overlapping calls by completion. B now has ordinal 1 instead
   of 2. Verify ordinal 1 was already assigned to A while its reply was held.
+- **First body byte:** substitute A's header tick of 25 ms for its first read. Require the
+  clock comparison to reject 25 instead of 30 even though the offset lies within A's span.
 - **Terminal outcome:** substitute completion for the disconnected request, keeping status 200
   and both delivered frames unchanged. The independent reset and failed-terminal check must
   distinguish it from success.
