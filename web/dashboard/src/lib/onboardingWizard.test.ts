@@ -212,6 +212,25 @@ describe('wizard vocabulary is the server vocabulary', () => {
 })
 
 describe('OnboardingPage structure (source-level pins)', () => {
+  it('the flag and step signals are org-boxed; late continuations keep their org', () => {
+    // A switch never renders the previous org's flag or signals, and a late
+    // completion / skip only acts on the org it was asked for.
+    for (const call of ['forOrg(flagFor, org, null)', 'forOrg(flagStateFor, org, \'loading\')', 'forOrg(signalsFor, org, NO_SIGNALS)']) {
+      assert.ok(pageSource.includes(call), `${call} missing`)
+    }
+    assert.ok(pageSource.includes('setFlagFor(prev => (prev.org === org && flag ?'), 'a late completion must keep its org')
+    assert.ok(pageSource.includes('if (shownOrg.current === org) window.location.hash = dashboardHomeLink(isRoot)'), 'a late skip must not leave another org')
+    assert.ok(!pageSource.includes('setFlag(') && !pageSource.includes('setSignals('), 'no unboxed flag/signal state remains')
+  })
+
+  it('a completed organization keeps the optional feature step reachable', () => {
+    // One list and one position serve both layouts, so the step keeps its state
+    // when a completion mark lands; the browser test of the page proves that.
+    assert.ok(pageSource.includes('<FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />'), 'the completed view must still offer the step')
+    assert.equal(pageSource.match(/<FeatureChoicesStep\s/g)?.length, 1, 'the step is rendered once')
+    assert.ok(pageSource.includes('<AllSetPanel isRoot={isRoot} evidence={evidence} />'), 'the completed panel stays')
+  })
+
   it('keeps the original three steps and adds profiles, defaults, review', () => {
     for (const id of ['welcome-step-provider', 'welcome-step-gateway', 'welcome-step-client']) {
       assert.ok(pageSource.includes(`data-testid="${id}"`), `${id} must stay`)

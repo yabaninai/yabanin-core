@@ -316,3 +316,17 @@ export function wizardPlanDone(plan: WizardPlanItem[], signals: WizardSignals): 
   }
   return anyNull ? null : true
 }
+
+/** A value that belongs to the org it was loaded for. */
+export interface OrgBox<T> {
+  org: string
+  value: T
+}
+
+/** The boxed value only while the same org is shown: a switch never renders
+    the previous org's answer under the new org, not even for one frame. */
+export function forOrg<T>(box: OrgBox<T>, org: string, empty: T): T {
+  return box.org === org ? box.value : empty
+}
+
+export const NO_SIGNALS: OnboardingSignals = { providerKey: null, gatewayKey: null, firstRequest: null }

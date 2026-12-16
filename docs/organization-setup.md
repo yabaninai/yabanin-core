@@ -31,6 +31,65 @@ a per-browser preference. `GET /api/me/onboarding?org_id=<id>` reads it;
 `skipped`. These endpoints require an admin session and membership in the
 target organization (reader or above; root bypasses the role gate).
 
+### First-run feature choices
+
+The welcome flow also offers one optional settings step, **Keep original
+content and reuse responses**. It stays available after the flow is
+completed, so the choices can be revisited. Nothing is saved until **Apply
+choices** is clicked, and an ordinary Apply writes only boxes that differ
+from the saved values:
+
+- **Original-content retention**
+  (`PATCH /api/organizations/{id}/original-retention`, requires `org.update`).
+  An organization that inherits the platform default has no recorded choice,
+  and the step shows a checked draft for it. Inheriting is not itself a
+  first-run signal (an operator can restore it on purpose), so the draft
+  becomes an explicit choice only through Apply. A choice that was saved as
+  off stays off when the flow is reopened.
+- **Response cache** (`PATCH /api/organizations/{id}/cache-settings`,
+  root-only). The box seeds from the saved flag: Apply never reverses an
+  opt-out the operator left untouched. The request replaces both the flag and the
+  mode, so the console re-reads the settings immediately before writing and
+  refuses the write as a conflict when either value changed since the page
+  was loaded. That check narrows the race but does not remove it: the API has
+  no version or precondition, so a mode changed between that read and the
+  write can still be overwritten. Avoid editing the same organization's cache
+  settings from two sessions at once.
+
+A failed save keeps the successful part; Retry sends the failed writes and
+the ones a stopped apply never reached, and a retried box is written again
+even when the server already shows the chosen value. A submitted box keeps
+the operator's value and its own result until a retry succeeds or the box is
+changed: a failed write stays listed as failed while everything a write of
+its kind needs is readable (its own value and, for the response cache, the
+retention setting; it is listed again once those can be read), and a saved
+target that a later read no longer shows is recorded as unsaved. Boxes
+cannot change
+while an apply is in flight, and the step is complete only after the
+read-back of the last write has settled. **Choices saved** is shown only
+after the server's state has been read back and only for a write whose
+request was handed to the browser's network layer. A write that stopped
+before that is reported as not sent when the cause was a connection failure
+(another token error shows its status) and gets no credit for a value that
+is saved meanwhile. A rejection the server answered keeps its status even
+when its error body cannot be read; only a request that was handed over and
+brought back no usable success response can be confirmed by a matching
+read-back. An inherited
+retention setting matches neither on nor off. When a value cannot be read
+after a write was handed over or is in flight, the step says so instead of
+reporting a match. Switching organization or
+losing a right stops every write and re-read of that scope that has not been
+dispatched, and the step re-reads when access returns. Rights come from the
+identity loaded with the page: the server enforces a role change at once, and
+the console shows it after a reload.
+
+Original content and tool arguments can include sensitive data. Turning
+retention on does not grant access: reading stored originals still requires
+the separate `requests.read_originals` permission, and limits still apply.
+These are organization settings only. Responses are reused only when the
+deployment itself enables the cache, and original content is kept only when it
+enables full-content logging; the console does not show that deployment status.
+
 ## Bootstrap administrator and request visibility
 
 Platform-root access to administrative endpoints does not automatically create
