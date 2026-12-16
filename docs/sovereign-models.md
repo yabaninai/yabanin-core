@@ -15,7 +15,10 @@
 1. Create `pkg/provider/<name>.go` implementing `provider.Provider`.
 2. Add `case "<name>": return <Name>{}, nil` to `pkg/provider/factory.go`.
 3. Add the provider name to `chk_provider` constraint (migration).
-4. Seed a row in `models_registry` with `country`/`jurisdiction`/`sovereignty_tier`.
+4. Document how a model of this provider gets its `country`,
+   `jurisdiction`, `sovereignty_tier` and `vendor_hq`: migrations ship no
+   `models_registry` rows, the admin Create request carries none of these
+   fields, and the sovereign list cannot read a row whose `vendor_hq` is NULL.
 5. Add a compile-time assertion + a unit test in `sovereign_adapters_test.go`.
 
 ## Policy examples
