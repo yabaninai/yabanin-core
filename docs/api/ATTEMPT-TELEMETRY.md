@@ -336,12 +336,10 @@ paths are listed in section 3.
   carrying the hop ordinal, the retry pass ordinal, the outcome class of section 2.3
   (`pkg/retry/outcome.go:82`), the upstream status and the refusal code when the chain refused a
   repeat (`outcome.go:142`); a repeat the retry loop refused has no code (section 2.3).
-- **Record key: open decision.** The key must address one invocation or one exact log row
-  unambiguously. Two invocations of one org may share `request_id`, so a key of
-  `(request_id, ordinal)` collides at ordinal 1 (section 2.1). The candidates are the
-  server-minted `invocation_id` and the exact row key (section 2.1); which one is used, and how a
-  row without an `invocation_id` is addressed, is **undetermined**: the later read-path contract
-  page settles it before a producer is accepted against this page.
+- **Record key.** Use `(invocation_id, ordinal)`, not `(request_id, ordinal)`: two invocations
+  of one organization can share a client correlation and both start at ordinal 1. Section 5
+  specifies how to resolve that key from a visible log row and why a legacy row without an
+  invocation ID has unknown coverage.
 - **Passes without an outbound call: open decision.** Whether such a candidate entry or loop pass
   (section 2.3) gets a record with class `not_executed` or is left out of the record set is
   **undetermined**; the record producer's contract settles it. Until then the frozen case set of
@@ -385,8 +383,7 @@ paths are listed in section 3.
   other client libraries are undetermined.
 - **Out of scope.** No retry-pass clock is derived from the hop duration of section 2.4, and no
   millisecond value reuses that field's `time.Duration` encoding; no attempt is synthesized for a
-  request refused before any dial; retention and redaction of attempt records are not specified
-  here.
+  request refused before any dial. Section 5 specifies retention and redaction.
 
 ### 4.2 Conformance checks
 
@@ -400,9 +397,10 @@ the attempt record are not checked by those cases (section 4.4).
 | requirement | observable discriminator | control that reaches it |
 | --- | --- | --- |
 | invalid values refused | NULL bound, value not clamped | end earlier than start; `attempt_count = 0` |
-| shared correlation id | every record of the scoped invocation carries the same `request_id`, equal to the supplied one; the request log row's `request_id` (`request_logs.request_id`, `migrations/0001_init.up.sql:1713`; section 2.1) is an additional observation, not a source of the expected value | a producer that re-mints the correlation per attempt; section 4.3 case 2 |
+| shared correlation id | observe each attempt at the producer's emission boundary, before enrichment or persistence; its `request_id` must equal the literal client-supplied value. A parent-derived display field cannot establish this invariant. | re-mint one emitted correlation while leaving the parent unchanged; section 4.3 case 2 must fail on that attempt |
 | absent member | the attempt-list member is absent for a request without records: not `[]`, not null | a request with no records |
-| SQL-first limit, aggregate disclosure | **undetermined**: no discriminating observable is bound here; a later contract page binds it before the change that implements each is accepted | none |
+| SQL-first limit | scoped, ordered child query binds `page_size + 1` before any in-memory slicing | section 5, page boundary check |
+| aggregate disclosure | **undetermined**: a later aggregation contract must distinguish observed records from estimates | none |
 | identity attachment | **undetermined**: whether the request identity (`pkg/retry/identity.go:12`) is attached once per logical request or per attempt, before the first dial or later, with which `IdempotencyKey`, and which value its `RequestID` holds under the record key (its type documents a join key, `:13`-`:16`, a role section 2.1 denies the correlation id); the record producer's contract settles it | none |
 
 ### 4.3 Frozen case set
@@ -447,12 +445,11 @@ event, withholds the `request.failed` event or dispatches a second time.
    503, 200, 500, 200: the first two are the first
    invocation's calls and the last two the second's. For each invocation the read returns exactly
    its own two records, status 503 then 200 for the first and 500 then 200 for the second, each
-   matched to its target/call-ID pair as in case 1, and each record's `request_id` equals the
-   supplied one. The
-   stored request log row of each invocation (`request_logs.request_id`,
-   `migrations/0001_init.up.sql:1713`) is an additional observation with the same value. A read
-   that returns another invocation's record, or more than two, fails; so does a record with any
-   other `request_id`. A producer that stores the two invocations' records under swapped
+   matched to its target/call-ID pair as in case 1. Observe the actual pre-storage attempt emissions
+   for those four calls: match invocation and ordinal to the fixture pairs and require the supplied
+   `request_id` on each emission. Separately check that each stored log row and, if exposed, the
+   page's parent-derived correlation carry the supplied value. A read that returns another
+   invocation's record, or more than two, fails. A producer that stores the two invocations' records under swapped
    `invocation_id` values fails: the first invocation's key then reads 500 where its fixture pairs
    say 503.
 3. **Dropped failed call.** A producer that omits the 503 call and sets the incomplete mark. The
@@ -542,14 +539,12 @@ event, withholds the `request.failed` event or dispatches a second time.
 
 The case set does not settle these items. Section 5 specifies the read key, coverage and page bound; it does not settle the remaining producer questions.
 
-- **Record key and identity attachment.** Which key the record uses, and whether the request
-  identity (`pkg/retry/identity.go:12`) is attached once before the first dial or per attempt;
-  which key and identity are authoritative (sections 4 and 4.2).
-- **Incomplete mark.** Where a reader finds it, and how its presence is asserted positively.
+- **Identity attachment.** Section 5 fixes the storage key; when and how the producer attaches
+  the retry identity and optional idempotency key remains open (section 4.2).
 - **Ordinal allocation stage.** Section 4.3 case 4 discriminates numbering by final store
   acceptance only; whether its seam can hold a call before a write-stage allocation is
   undetermined (section 4.3, case 4).
-- **SQL limit and aggregate provenance.** The discriminating observables (section 4.2).
+- **Aggregate provenance.** How an aggregate distinguishes observed records from counter estimates.
 - **Remaining clock cases.** Start, end and skew of a record; section 4.3 checks only the first
   byte.
 - **Clock start origin.** Whether a call that starts within the first millisecond of the logical
@@ -576,4 +571,39 @@ Retain at most the first **256 dispatch ordinals** per invocation; overflow mark
 
 **Retention.** V1 is hot metadata, not an archive or an additional accounting ledger. Once attached, the manifest and children expire no later than deletion of the exact parent log row, whether by team retention (`services/loggerd/consumer/retention.go`) or the global purge (`services/run/loggerd.go`). Delete dependent data in the parent deletion transaction. If observations must wait for the log projection, keep them inaccessible to readers and discard unlinked staging no later than 24 hours after admission, in bounded batches. Replay must not renew that deadline or resurrect a purged set. No backfill from legacy counters, export of attempts or promise of historical coverage after purge.
 
-**Checks before implementation is accepted.** Seed two visible rows sharing one correlation but with different admissions, plus a foreign organization and a second delegated subject. Script three upstream calls for the selected invocation; verify fixture target IDs, call order and answers independently of the store. At page size two expect ordinals `[1,2]`, then `[3]`, then no continuation. Inspect the actual SQL and bound parameters: the first query must restrict by authorized invocation and organization and limit the child rows to three, not fetch an unlimited set and slice it in memory. Repeat with a different selected row and after revoking visibility: neither a sibling's row nor an old cursor may disclose the first set. Drop ordinal 2 and require partial coverage and an independent three-call comparison failure. Seed legacy, sealed zero-call and unrecognized-version parents; the views must distinguish measured zero from unavailable evidence. Place synthetic canaries in a header, error and body and check the stored child columns and returned page for absence. Purge one parent, replay its events, and verify by an independent database read that neither manifest nor children return and the other parent remains readable.
+### Checks before implementation is accepted
+
+- **Page boundary.** Seed two visible rows with one correlation and different admissions. Script three
+  upstream calls for the selected row and a different call for its sibling. Compare target IDs,
+  call order and answers with the upstream's own log. At page size two expect `[1,2]`, then `[3]`
+  with no continuation. Observe the actual child SQL and parameters: the organization, invocation,
+  ordinal order and limit of three must apply in SQL. An unbounded fetch followed by slicing fails.
+  Read the sibling independently; expect only its one witnessed call.
+- **Visibility and continuation.** With no request-read permission, request the selected row and a
+  nonexistent row: expect the same permission denial and no row lookup in either case. With read
+  permission in a different organization, address the selected key in that organization's scope;
+  with a different delegated subject, address it in the original organization. Each must match
+  the generic missing-row 404, as must a correlation/row mismatch. Revoke the original reader's
+  visibility and repeat with its previously valid cursor. No denial may return rows, counts,
+  coverage or continuation. For a still-authorized reader, independently alter the cursor's ordinal
+  and manifest binding, and present the unaltered cursor for the visible sibling. Reject each
+  without rows, counts, coverage or continuation; the original cursor and row must still yield `[3]`.
+- **Coverage.** Drop ordinal 2 of the three witnessed calls. Require `partial` and a failed
+  three-call reconciliation, not a synthesized row. A legacy row and an unsupported-version
+  manifest **with stored children** both yield `unknown`, no list and no continuation. A sealed
+  complete zero-call manifest yields `complete` and no list. In a separate invocation witness 257
+  dispatches. Check the database and concatenate all pages: exactly ordinals 1–256, `partial`,
+  no 257th record. The fixture must see the 257th call; the storage limit is not a dispatch limit.
+- **Redaction.** Put distinct synthetic canaries in an upstream header, raw error and body. Check
+  child storage, the decoded continuation state, diagnostics and returned pages for their absence,
+  including with original-payload retention enabled.
+- **Parent deletion.** Run the team retention path (with successful parent export) and the global
+  purge separately. For each, first observe the parent, sealed manifest and children on an
+  independent database connection. Hold any later cleanup transaction. In a fresh snapshot at
+  the parent deletion commit, all three must be gone, while an unexpired sibling's set is intact.
+  Replay the deleted set's events and repeat both reads. Eventual cleanup alone does not pass.
+- **Staging deadline.** Fix admission at time T and withhold the log projection. Observe a staged
+  attempt in storage but not through the reader. Replay it at T+23h; advance the fixture clock to
+  T+24h and run the expiry pass. A separate read must find no staged row. Replay once more after
+  the deadline, then supply the late parent: neither staging nor a sealed set may reappear for the
+  expired observation. Keep a newer unexpired staging row as a positive control.
