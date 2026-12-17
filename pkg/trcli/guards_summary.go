@@ -38,6 +38,26 @@ func validGuardThresholds(minPrecision, minRecall float64) bool {
 	return true
 }
 
+func scoreGuardSummary(rows []guardLabelRow) guardReport {
+	return scoreGuards(rows, nil)
+}
+
+func guardCorpusSummaryReport(path string) (guardReport, error) {
+	report, err := guardCorpusReport(path, scoreGuardSummary)
+	if err != nil {
+		return guardReport{}, errors.New("cannot load guard corpus")
+	}
+	return report, nil
+}
+
+func guardRevisionSummaryReport(source io.Reader) (guardReport, error) {
+	report, err := guardRevisionReport(source, scoreGuardSummary)
+	if err != nil {
+		return guardReport{}, errors.New("invalid guard dataset revision")
+	}
+	return report, nil
+}
+
 func guardsSummaryFromReport(report guardReport, minPrecision, minRecall float64) (guardsSummary, error) {
 	if !guardSummaryLabelSafe(report.DatasetID) || !guardSummaryLabelSafe(report.RevisionID) {
 		return guardsSummary{}, errors.New("unsafe guard summary identifier")
