@@ -415,6 +415,7 @@ test('(7) a repeated same-id submit stays one read by pointer and keyboard, and 
     await waitEv(page, { state: 'checking', evidence: null })
     assert.ok(await page.getByTestId('welcome-setup-request-verify').isDisabled(),
       'the live same-id read disables a repeated submit')
+    assert.equal(await page.getByTestId('welcome-setup-request-verify').textContent(), 'Checking…')
     await page.getByTestId('welcome-setup-request-input').press('Enter')
     await page.evaluate(() => {
       document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
@@ -443,6 +444,11 @@ test('(8) a changed id rides the URL during a live old read and lands its own ve
     assert.equal(await input.inputValue(), 'zz')
     assert.ok(await page.getByTestId('welcome-setup-request-invalid').isVisible(),
       'the changed id gets its own verdict')
+    await page.evaluate(() => { (globalThis as unknown as { __release: () => void }).__release() })
+    await afterRelease(page)
+    assert.ok(await page.getByTestId('welcome-setup-request-invalid').isVisible(),
+      'a late success for the old request cannot remove the current verdict')
+    assert.equal(await input.inputValue(), 'zz')
     assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
     const fetches = await page.evaluate(() =>
       (globalThis as unknown as { __requestsFetches: Array<{ org: string; requestId: string }> }).__requestsFetches)
