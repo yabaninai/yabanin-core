@@ -33,6 +33,7 @@ type guardReport struct {
 	TP            int                      `json:"tp"`
 	FP            int                      `json:"fp"`
 	FN            int                      `json:"fn"`
+	TN            int                      `json:"true_negatives"`
 	Precision     float64                  `json:"precision"`
 	Recall        float64                  `json:"recall"`
 	ByType        map[string]guardTypeStat `json:"by_type"`
@@ -45,6 +46,7 @@ type guardTypeStat struct {
 	TP int `json:"tp"`
 	FP int `json:"fp"`
 	FN int `json:"fn"`
+	TN int `json:"true_negatives"`
 }
 
 // loadGuardCorpus reads and validates the labeled corpus. Each row needs a
@@ -108,6 +110,9 @@ func evaluateGuards(rows []guardLabelRow) guardReport {
 			report.FN++
 			stat.FN++
 			report.Misclassified = append(report.Misclassified, fmt.Sprintf("FN(%s): %s", row.Type, truncate(row.Text, 60)))
+		default:
+			report.TN++
+			stat.TN++
 		}
 		report.ByType[row.Type] = stat
 	}
@@ -137,6 +142,7 @@ func evaluateGuardsCmd() *cobra.Command {
 		revisionPath string
 		minPrecision float64
 		minRecall    float64
+		summaryJSON  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "guards",
@@ -150,16 +156,33 @@ corpus and report {tp,fp,fn,precision,recall,by_type}.
   yb evaluate guards --revision dataset-revision.json \
       [--min-precision 0.98] [--min-recall 0.90]
 
+For valid input, --summary-json writes one machine-readable JSON
+document (counts, ratios, by_type, dataset/revision when present, gates
+passed) without sample text, misclassified details or file paths. A threshold
+failure still returns a nonzero exit after that document. Use labels and dataset
+identifiers of up to 64 ASCII letters, digits or the characters _ . : -.
+These identifiers appear in the output, so use non-sensitive names.
+
 Exit 1 (returned error) if precision or recall is below the thresholds.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			cmd.SilenceUsage = summaryJSON
+			if !validGuardThresholds(minPrecision, minRecall) {
+				return errors.New("minimum precision and recall must be finite numbers between 0 and 1")
+			}
 			if cmd.Flags().Changed("corpus") && cmd.Flags().Changed("revision") {
 				return fmt.Errorf("--corpus and --revision cannot be used together")
 			}
 			if revisionPath != "" {
+				if summaryJSON {
+					return runEvaluateGuardsRevisionSummary(cmd.OutOrStdout(), revisionPath, minPrecision, minRecall)
+				}
 				return runEvaluateGuardsRevision(cmd.OutOrStdout(), revisionPath, minPrecision, minRecall)
 			}
 			if corpus == "" {
 				return fmt.Errorf("required flag(s) \"corpus\" not set")
+			}
+			if summaryJSON {
+				return runEvaluateGuardsSummary(cmd.OutOrStdout(), corpus, minPrecision, minRecall)
 			}
 			return runEvaluateGuards(cmd.OutOrStdout(), corpus, minPrecision, minRecall)
 		},
@@ -168,6 +191,7 @@ Exit 1 (returned error) if precision or recall is below the thresholds.`,
 	cmd.Flags().StringVar(&revisionPath, "revision", "", "Path to a versioned guard dataset revision JSON")
 	cmd.Flags().Float64Var(&minPrecision, "min-precision", 0.98, "Minimum precision gate")
 	cmd.Flags().Float64Var(&minRecall, "min-recall", 0.90, "Minimum recall gate")
+	cmd.Flags().BoolVar(&summaryJSON, "summary-json", false, "Write JSON counts and gate status without sample text")
 	return cmd
 }
 
@@ -177,12 +201,49 @@ func runEvaluateGuards(out io.Writer, corpusPath string, minPrecision, minRecall
 	if out == nil {
 		out = io.Discard
 	}
-	rows, err := loadGuardCorpus(corpusPath)
+	report, err := guardCorpusReport(corpusPath)
 	if err != nil {
 		return err
 	}
-	report := evaluateGuards(rows)
 	return writeGuardReport(out, report, minPrecision, minRecall, false)
+}
+
+// guardCorpusReport is the shared scoring path for both output modes.
+func guardCorpusReport(corpusPath string) (guardReport, error) {
+	rows, err := loadGuardCorpus(corpusPath)
+	if err != nil {
+		return guardReport{}, err
+	}
+	return evaluateGuards(rows), nil
+}
+
+// Summary mode returns generic errors only: no corpus path or sample data may
+// reach the operator through the machine-readable contract.
+func runEvaluateGuardsSummary(out io.Writer, corpusPath string, minPrecision, minRecall float64) error {
+	if out == nil {
+		out = io.Discard
+	}
+	report, err := guardCorpusReport(corpusPath)
+	if err != nil {
+		return errors.New("cannot load guard corpus")
+	}
+	return writeGuardsSummary(out, report, minPrecision, minRecall)
+}
+
+func runEvaluateGuardsRevisionSummary(out io.Writer, revisionPath string, minPrecision, minRecall float64) error {
+	if out == nil {
+		out = io.Discard
+	}
+	file, err := os.Open(revisionPath) //nolint:gosec // operator-chosen local revision path
+	if err != nil {
+		return errors.New("cannot read dataset revision")
+	}
+	defer func() { _ = file.Close() }()
+	report, err := guardRevisionReport(file)
+	if err != nil {
+		return errors.New("invalid guard dataset revision")
+	}
+	return writeGuardsSummary(out, report, minPrecision, minRecall)
 }
 
 type guardRevisionPayload struct {
@@ -204,30 +265,50 @@ func evaluateGuardRevision(out io.Writer, source io.Reader, minPrecision, minRec
 	if out == nil {
 		out = io.Discard
 	}
-	revision, revisionID, err := datasets.ReadRevision(source)
+	report, err := guardRevisionReport(source)
 	if err != nil {
 		return err
 	}
+	return writeGuardReport(out, report, minPrecision, minRecall, true)
+}
+
+// guardRevisionReport is the shared revision scoring path for both output
+// modes; it pins the dataset/revision identity onto the report.
+func guardRevisionReport(source io.Reader) (guardReport, error) {
+	revision, revisionID, err := datasets.ReadRevision(source)
+	if err != nil {
+		return guardReport{}, err
+	}
+	rows, err := guardRevisionRows(revision)
+	if err != nil {
+		return guardReport{}, err
+	}
+	report := evaluateGuards(rows)
+	report.DatasetID = revision.DatasetID
+	report.RevisionID = revisionID
+	return report, nil
+}
+
+// guardRevisionRows converts revision samples to labeled rows, rejecting
+// unknown payload fields and trailing bytes before any scoring.
+func guardRevisionRows(revision datasets.Revision) ([]guardLabelRow, error) {
 	rows := make([]guardLabelRow, 0, len(revision.Samples))
 	for _, sample := range revision.Samples {
 		dec := json.NewDecoder(bytes.NewReader(sample.Payload))
 		dec.DisallowUnknownFields()
 		var payload guardRevisionPayload
 		if err := dec.Decode(&payload); err != nil {
-			return errors.New("invalid dataset revision sample payload")
+			return nil, errors.New("invalid dataset revision sample payload")
 		}
 		if err := dec.Decode(new(any)); err != io.EOF {
-			return errors.New("invalid dataset revision sample payload")
+			return nil, errors.New("invalid dataset revision sample payload")
 		}
 		if strings.TrimSpace(payload.Text) == "" || (payload.Expect != "detect" && payload.Expect != "clean") {
-			return errors.New("invalid dataset revision sample payload")
+			return nil, errors.New("invalid dataset revision sample payload")
 		}
 		rows = append(rows, guardLabelRow(payload))
 	}
-	report := evaluateGuards(rows)
-	report.DatasetID = revision.DatasetID
-	report.RevisionID = revisionID
-	return writeGuardReport(out, report, minPrecision, minRecall, true)
+	return rows, nil
 }
 
 func writeGuardReport(out io.Writer, report guardReport, minPrecision, minRecall float64, includeRevision bool) error {
@@ -255,10 +336,17 @@ func writeGuardReport(out io.Writer, report guardReport, minPrecision, minRecall
 	if _, err := io.WriteString(out, b.String()); err != nil {
 		return err
 	}
+	if err := guardGateError(report, minPrecision, minRecall); err != nil {
+		return err
+	}
+	_, err := fmt.Fprint(out, "OK: precision/recall within thresholds\n")
+	return err
+}
+
+func guardGateError(report guardReport, minPrecision, minRecall float64) error {
 	if report.Precision < minPrecision || report.Recall < minRecall {
 		return fmt.Errorf("guard eval gate failed: precision=%.3f (min %.3f), recall=%.3f (min %.3f)",
 			report.Precision, minPrecision, report.Recall, minRecall)
 	}
-	_, err := fmt.Fprint(out, "OK: precision/recall within thresholds\n")
-	return err
+	return nil
 }
