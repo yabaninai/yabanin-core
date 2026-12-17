@@ -411,6 +411,7 @@ func TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
+		// #nosec G204 -- os.Executable runs this test binary with its own test name and no shell.
 		cmd := exec.CommandContext(ctx, binary, "-test.run=^"+t.Name()+"$", "-test.v")
 		cmd.Env = append(os.Environ(), child+"=1")
 		out, err := cmd.CombinedOutput()
