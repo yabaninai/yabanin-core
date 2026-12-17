@@ -241,6 +241,10 @@ func runGuardsCLI(t *testing.T, args ...string) (string, string, error) {
 	return out.String(), errOut.String(), err
 }
 
+func syntheticGuardKey() string {
+	return "sk-" + strings.Repeat("x", 24)
+}
+
 func TestEvaluateGuards_SummaryJSONCorpusPasses(t *testing.T) {
 	path := writeGuardCorpusTemp(t, miniGuardCorpus())
 	out, errOut, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", path, "--summary-json")
@@ -266,7 +270,7 @@ func TestEvaluateGuards_SummaryJSONCorpusPasses(t *testing.T) {
 }
 
 func TestEvaluateGuards_SummaryJSONHidesMisclassifiedMarker(t *testing.T) {
-	secret := "sk-abcdefghijklmnop12345678"
+	secret := syntheticGuardKey()
 	rows := miniGuardCorpus()
 	rows = append(rows, guardLabelRow{Text: "note " + secret + " leaked", Type: "clean", Expect: "clean"})
 	path := writeGuardCorpusTemp(t, rows)
@@ -306,7 +310,7 @@ func TestEvaluateGuards_SummaryJSONRejectsInvalidCorpus(t *testing.T) {
 }
 
 func TestEvaluateGuards_SummaryJSONRevision(t *testing.T) {
-	input := `{"schema_version":1,"dataset_id":"demo","samples":[{"id":"stable-a","payload":{"text":"key sk-abcdefghijklmnop12345678 here","type":"secret","expect":"detect"}},{"id":"stable-b","payload":{"text":"ordinary words","type":"clean","expect":"clean"}}]}`
+	input := `{"schema_version":1,"dataset_id":"demo","samples":[{"id":"stable-a","payload":{"text":"key ` + syntheticGuardKey() + ` here","type":"secret","expect":"detect"}},{"id":"stable-b","payload":{"text":"ordinary words","type":"clean","expect":"clean"}}]}`
 	path := filepath.Join(t.TempDir(), "revision.json")
 	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
 		t.Fatal(err)
@@ -330,7 +334,7 @@ func TestEvaluateGuards_SummaryJSONRevision(t *testing.T) {
 }
 
 func TestEvaluateGuards_SummaryJSONRejectsInvalidRevision(t *testing.T) {
-	secret := "sk-abcdefghijklmnop12345678"
+	secret := syntheticGuardKey()
 	input := `{"schema_version":1,"dataset_id":"quiet","samples":[{"id":"a","payload":{"text":"secret ` + secret + `","type":"x","expect":"detect"}}]} {}`
 	path := filepath.Join(t.TempDir(), "bad-revision.json")
 	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {

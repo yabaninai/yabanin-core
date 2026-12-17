@@ -47,7 +47,7 @@ func TestGuardsSummary_PassingGates(t *testing.T) {
 }
 
 func TestGuardsSummary_EmitsOneDocumentWithoutSampleText(t *testing.T) {
-	secret := "sk-abcdefghijklmnop12345678"
+	secret := syntheticGuardKey()
 	report := guardReport{
 		TP: 1, FP: 1, Precision: 0.5, Recall: 1,
 		ByType:        map[string]guardTypeStat{"clean": {FP: 1}},
