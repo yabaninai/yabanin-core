@@ -109,6 +109,32 @@ func TestPricingVerifyPreviousAndJSON(t *testing.T) {
 	})
 }
 
+func TestPricingVerifyRejectsMissingIntermediateDirectory(t *testing.T) {
+	dir := t.TempDir()
+	previous := refPackBuild(t, dir, "p1", "0.1.0-verify", "", 2.0)
+	pack := refPackBuild(t, dir, "p2", "0.2.0-verify", mustDigestOf(t, previous), 2.5)
+	_, _, err := runPricingVerifyArgs(t, "pricing", "verify", "--pack", pack, "--previous", previous, "--json")
+	require.NoError(t, err)
+
+	sep := string(filepath.Separator)
+	missingPrefix := dir + sep + "missing" + sep + ".." + sep
+	for _, tc := range []struct {
+		flag     string
+		pack     string
+		previous string
+	}{
+		{"--pack", missingPrefix + filepath.Base(pack), previous},
+		{"--previous", pack, missingPrefix + filepath.Base(previous)},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			stdout, _, err := runPricingVerifyArgs(t, "pricing", "verify",
+				"--pack", tc.pack, "--previous", tc.previous, "--json")
+			require.Error(t, err)
+			require.Empty(t, stdout)
+		})
+	}
+}
+
 func runPricingVerifyArgs(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
 	root := RootCommand()
