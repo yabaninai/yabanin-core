@@ -111,6 +111,9 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
     assert.equal(await fresh.count(), 0)
     await stale.waitFor()
     assert.equal(await page.getByRole('listitem').count(), 0)
+    await page.locator('#rf-target').fill('model-b')
+    assert.equal(await stale.count(), 1)
+    await page.locator('#rf-target').fill('model-a')
 
     await check.click()
     await page.waitForFunction(() => (window as any).pending.length === 3)
@@ -166,7 +169,12 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
       await check.click()
       await page.waitForFunction((i: number) => (window as any).pending.length === i + 1, index)
       assert.equal(await page.evaluate((i: number) => (window as any).pending[i].org, index), org)
+      assert.deepEqual(await page.evaluate((i: number) => (window as any).pending[i].body.samples[0], index), org === 'org-a'
+        ? { model_requested: 'foo', session_id: 'different', client_ip: '', user_agent: '' }
+        : { model_requested: '', session_id: '', client_ip: '', user_agent: '' })
       await page.evaluate(() => document.getElementById('org')!.click())
+      assert.equal(await model.inputValue(), '')
+      assert.equal(await page.getByRole('textbox', { name: 'session_id', exact: true }).inputValue(), '')
       await releaseObsolete(index, outcome, 'org')
     }
     for (const [index, outcome] of [[9, 'success'], [10, 'failure']] as const) {
@@ -187,10 +195,19 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
     }))
     await page.getByText('Preview unavailable. Try again.').waitFor()
     assert.equal(await page.getByText(/Does not match the sample/).count(), 0)
+
+    await check.click()
+    await page.waitForFunction(() => (window as any).pending.length === 13)
+    await page.locator('#rf-expr').fill('session_id == different')
+    await page.evaluate(async () => { (window as any).answer(12, true); await (window as any).flush() })
+    assert.equal(await page.getByText(/Matches the sample/).count(), 0)
+    assert.equal(await stale.count(), 1)
     assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
 
     await page.goto(url)
     await checkResponseBinding(page)
+    await page.goto(url)
+    await checkOrganizationSwitch(page)
     for (const mode of ['create', 'edit'] as const) {
       await page.goto(`${url}?${mode}`)
       await checkSubmission(page, mode)
@@ -200,6 +217,74 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
   }
 })
+
+async function checkOrganizationSwitch(page: Page) {
+  const status = page.locator('#rf-preview-status')
+  const model = page.getByRole('textbox', { name: 'model_requested', exact: true })
+  const session = page.getByRole('textbox', { name: 'session_id', exact: true })
+  const submit = page.getByRole('button', { name: 'Create rule', exact: true })
+  const matched = page.getByText('Matches the sample — routes to model-a')
+  const sentSample = (index: number) =>
+    page.evaluate((i: number) => (window as any).pending[i].body.samples[0], index)
+  const sentOrg = (index: number) =>
+    page.evaluate((i: number) => (window as any).pending[i].org, index)
+  const refuseWithoutWrite = async (state: string) => {
+    await submit.click()
+    await page.evaluate(() => (window as any).flush())
+    assert.deepEqual(await page.evaluate(() => (window as any).writes), [], state)
+    assert.equal(await page.getByRole('dialog').isVisible(), true, state)
+  }
+
+  await page.locator('#rf-expr').fill('model_requested == foo')
+  await page.locator('#rf-target').fill('model-a')
+  await model.fill('foo')
+  await session.fill('s-a')
+  await page.getByLabel('client_ip', { exact: true }).fill('192.0.2.1')
+  await page.getByLabel('user_agent', { exact: true }).fill('sample-a')
+  const first = await startCheck(page)
+  assert.equal(await sentOrg(first), 'org-a')
+  assert.deepEqual(await sentSample(first), { model_requested: 'foo', session_id: 's-a', client_ip: '192.0.2.1', user_agent: 'sample-a' })
+  await page.evaluate((i: number) => (window as any).answer(i, true), first)
+  await matched.waitFor()
+
+  await page.evaluate(() => document.getElementById('org')!.click())
+  assert.equal(await status.textContent(), '')
+  assert.equal(await model.inputValue(), '')
+  assert.equal(await session.inputValue(), '')
+  assert.equal(await page.locator('#rf-expr').inputValue(), 'model_requested == foo')
+  assert.equal(await page.locator('#rf-target').inputValue(), 'model-a')
+
+  await refuseWithoutWrite('submit without a fresh preview after the org change')
+  assert.equal(await status.textContent(), 'Preview against a sample request')
+  assert.equal(await page.locator('button:focus').textContent(), 'Check')
+
+  await model.fill('foo')
+  await session.fill('s-b')
+  const second = await startCheck(page)
+  assert.equal(await sentOrg(second), 'org-b')
+  assert.deepEqual(await sentSample(second), { model_requested: 'foo', session_id: 's-b', client_ip: '', user_agent: '' })
+
+  await page.evaluate(() => document.getElementById('org')!.click())
+  assert.equal(await status.textContent(), '')
+  assert.equal(await model.inputValue(), '')
+  assert.equal(await session.inputValue(), '')
+  await page.evaluate(async (i: number) => { (window as any).answer(i, true); await (window as any).flush() }, second)
+  assert.equal(await status.textContent(), '')
+  assert.equal(await matched.count(), 0)
+
+  await model.fill('foo')
+  const third = await startCheck(page)
+  assert.equal(await sentOrg(third), 'org-a')
+  assert.deepEqual(await sentSample(third), { model_requested: 'foo', session_id: '', client_ip: '', user_agent: '' })
+  await page.evaluate((i: number) => (window as any).answer(i, true), third)
+  await matched.waitFor()
+  await submit.click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [{
+    url: '/api/rules', method: 'POST',
+    body: { org_id: 'org-a', match_expr: 'model_requested == foo', target_model: 'model-a', priority: 100 },
+  }])
+}
 
 const draft = { match_expr: 'model_requested == foo', target_model: 'model-a', priority: 100 }
 const term = { field: 'model_requested', operator: '==', value: 'foo', actual: 'foo', matched: true }
