@@ -33,7 +33,7 @@ type guardReport struct {
 	TP            int                      `json:"tp"`
 	FP            int                      `json:"fp"`
 	FN            int                      `json:"fn"`
-	TN            int                      `json:"tn"`
+	TN            int                      `json:"true_negatives"`
 	Precision     float64                  `json:"precision"`
 	Recall        float64                  `json:"recall"`
 	ByType        map[string]guardTypeStat `json:"by_type"`
@@ -46,7 +46,7 @@ type guardTypeStat struct {
 	TP int `json:"tp"`
 	FP int `json:"fp"`
 	FN int `json:"fn"`
-	TN int `json:"tn"`
+	TN int `json:"true_negatives"`
 }
 
 // loadGuardCorpus reads and validates the labeled corpus. Each row needs a
@@ -159,11 +159,16 @@ corpus and report {tp,fp,fn,precision,recall,by_type}.
 With --summary-json the command emits exactly one machine-readable JSON
 document (counts, ratios, by_type, dataset/revision when present, gates
 passed) with no sample text, misclassified details or file paths; a threshold
-failure still returns a nonzero exit after that document.
+failure still returns a nonzero exit after that document. Use labels and dataset
+identifiers of up to 64 ASCII letters, digits or the characters _ . : -.
+These identifiers appear in the output, so use non-sensitive names.
 
 Exit 1 (returned error) if precision or recall is below the thresholds.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = summaryJSON
+			if !validGuardThresholds(minPrecision, minRecall) {
+				return errors.New("minimum precision and recall must be finite numbers between 0 and 1")
+			}
 			if cmd.Flags().Changed("corpus") && cmd.Flags().Changed("revision") {
 				return fmt.Errorf("--corpus and --revision cannot be used together")
 			}
@@ -186,7 +191,7 @@ Exit 1 (returned error) if precision or recall is below the thresholds.`,
 	cmd.Flags().StringVar(&revisionPath, "revision", "", "Path to a versioned guard dataset revision JSON")
 	cmd.Flags().Float64Var(&minPrecision, "min-precision", 0.98, "Minimum precision gate")
 	cmd.Flags().Float64Var(&minRecall, "min-recall", 0.90, "Minimum recall gate")
-	cmd.Flags().BoolVar(&summaryJSON, "summary-json", false, "Emit one safe JSON summary document instead of the legacy text report")
+	cmd.Flags().BoolVar(&summaryJSON, "summary-json", false, "Write JSON counts and gate status without sample text")
 	return cmd
 }
 

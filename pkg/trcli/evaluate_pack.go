@@ -26,6 +26,7 @@ type packPreviewMatch struct {
 }
 
 type packPreviewReport struct {
+	AtLimit     bool               `json:"at_finding_limit"`
 	Offline     bool               `json:"offline"`
 	Activated   bool               `json:"activated"`
 	PackID      string             `json:"pack_id"`
@@ -51,7 +52,11 @@ func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding,
 func evaluatePackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
-		Long:         "Verify a local unsigned v1 detector pack and evaluate UTF-8 text from stdin offline. No pack is activated. Input is limited to 1 MiB; findings are subject to the evaluator's limit. Pack and rule identities must be at most 128 ASCII letters, digits, dots, underscores, hyphens or colons.",
+		Long: `Verify a local unsigned v1 detector pack. Preview a before-request text input
+from stdin without activating the pack. Use at most 1 MiB of UTF-8 text.
+Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
+hyphens or colons. Matches use half-open byte offsets in evaluator order.
+When at_finding_limit is true, additional matches may be omitted.`,
 		SilenceUsage: true,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -149,7 +154,10 @@ func runPackPreview(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return errPackPreview
 	}
-	result, err := evaluator.Evaluate(guardhooks.Invocation{Context: cmd.Context(), Version: guardhooks.RuntimeVersion, Phase: guardhooks.PhaseBefore, Kind: guardhooks.ContentText, Text: text})
+	result, err := evaluator.Evaluate(guardhooks.Invocation{
+		Context: cmd.Context(), Version: guardhooks.RuntimeVersion,
+		Phase: guardhooks.PhaseBefore, Kind: guardhooks.ContentText, Text: text,
+	})
 	if err != nil {
 		return errPackPreview
 	}
@@ -157,7 +165,10 @@ func runPackPreview(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return errPackPreview
 	}
-	report := packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest, Matches: matches}
+	report := packPreviewReport{
+		Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion,
+		Digest: pack.Digest, Matches: matches, AtLimit: len(matches) == guardhooks.MaxFindingsPerDetection,
+	}
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
 		return errPackPreview
 	}

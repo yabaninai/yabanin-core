@@ -257,7 +257,7 @@ func TestEvaluateGuards_SummaryJSONCorpusPasses(t *testing.T) {
 		t.Fatalf("by_type missing: %v", doc)
 	}
 	clean, ok := byType["clean"].(map[string]any)
-	if !ok || clean["tn"] != float64(1) {
+	if !ok || clean["true_negatives"] != float64(1) {
 		t.Fatalf("clean by-type counters missing: %v", byType["clean"])
 	}
 	if strings.Contains(out, "OK:") || strings.Contains(out, "tp=3") {
@@ -373,5 +373,27 @@ func checkSummaryCounts(t *testing.T, doc map[string]any, positive, negative flo
 		if doc[key] != want {
 			t.Fatalf("%s = %v, want %v", key, doc[key], want)
 		}
+	}
+}
+
+func TestGuardThresholdsAreCheckedInBothModes(t *testing.T) {
+	path := writeGuardCorpusTemp(t, miniGuardCorpus())
+	for _, value := range []string{"NaN", "-Inf", "1.01", "-0.1"} {
+		for _, mode := range []string{"--summary-json=true", "--summary-json=false"} {
+			_, _, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", path, mode, "--min-precision", value)
+			if err == nil || !strings.Contains(err.Error(), "finite") {
+				t.Fatalf("%s accepted %s: %v", mode, value, err)
+			}
+		}
+	}
+}
+
+func TestGuardSummaryRejectsPathLabel(t *testing.T) {
+	rows := miniGuardCorpus()
+	rows[0].Type = "/example/corpus"
+	path := writeGuardCorpusTemp(t, rows)
+	out, stderr, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", path, "--summary-json")
+	if err == nil || out != "" || strings.Contains(stderr, rows[0].Type) {
+		t.Fatalf("unexpected output %q, %q, %v", out, stderr, err)
 	}
 }

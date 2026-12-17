@@ -69,6 +69,12 @@ func TestPricingVerifyPreviousAndJSON(t *testing.T) {
 		}
 	})
 
+	t.Run("a root catalog cannot claim a predecessor", func(t *testing.T) {
+		stdout, _, err := runPricingVerifyArgs(t, "pricing", "verify", "--pack", p1, "--previous", p2, "--json")
+		require.Error(t, err)
+		require.Empty(t, stdout)
+	})
+
 	t.Run("explicit empty predecessor cannot skip the chain check", func(t *testing.T) {
 		stdout, _, err := runPricingVerifyArgs(t, "pricing", "verify", "--pack", p2, "--previous=", "--json")
 		require.Error(t, err)

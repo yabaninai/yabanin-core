@@ -29,12 +29,16 @@ func guardSummaryLabelSafe(label string) bool {
 	return len(label) <= guardSummaryMaxLabel && guardMetadata.MatchString(label)
 }
 
-func guardsSummaryFromReport(report guardReport, minPrecision, minRecall float64) (guardsSummary, error) {
+func validGuardThresholds(minPrecision, minRecall float64) bool {
 	for _, value := range []float64{minPrecision, minRecall} {
 		if math.IsNaN(value) || value < 0 || value > 1 {
-			return guardsSummary{}, errors.New("invalid guard evaluation threshold")
+			return false
 		}
 	}
+	return true
+}
+
+func guardsSummaryFromReport(report guardReport, minPrecision, minRecall float64) (guardsSummary, error) {
 	if !guardSummaryLabelSafe(report.DatasetID) || !guardSummaryLabelSafe(report.RevisionID) {
 		return guardsSummary{}, errors.New("unsafe guard summary identifier")
 	}

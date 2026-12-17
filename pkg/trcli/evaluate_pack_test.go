@@ -130,7 +130,7 @@ func assertPackPreviewRejected(t *testing.T, input string, args ...string) {
 	}
 }
 
-func TestEvaluatePackRejectsTamperingAndSignatures(t *testing.T) {
+func TestEvaluatePackRejectsTamperingAndUnverifiableSignature(t *testing.T) {
 	path, _ := writePreviewFixture(t)
 	writePreviewTestFile(t, filepath.Join(filepath.Dir(path), "detector.json"), "SECRET_TAMPERED")
 	assertPackPreviewRejected(t, "SECRET_INPUT", "--manifest", path)
@@ -140,7 +140,7 @@ func TestEvaluatePackRejectsTamperingAndSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed := strings.TrimSuffix(string(manifest), "}") + `,"signature":{"version":"guardpack-sig.v1","key_id":"key","algorithm":"ed25519","value":"AA=="}}`
+	signed := strings.TrimSuffix(strings.TrimSpace(string(manifest)), "}") + `,"signature":{"version":"guardpack-sig.v1","key_id":"key","algorithm":"ed25519","value":"AA=="}}`
 	writePreviewTestFile(t, path, signed)
 	assertPackPreviewRejected(t, "SECRET_INPUT", "--manifest", path)
 }
@@ -155,4 +155,31 @@ func TestEvaluatePackRejectsInvalidInput(t *testing.T) {
 	assertPackPreviewRejected(t, "a\x00b", "--manifest", path)
 	writePreviewTestFile(t, path, "SECRET_INVALID_MANIFEST")
 	assertPackPreviewRejected(t, "SECRET_INPUT", "--manifest", path)
+}
+
+func TestEvaluatePackMetadataAndLimits(t *testing.T) {
+	path, _ := writePreviewFixture(t)
+	assertPackPreviewRejected(t, "sensitive text", "--unknown-flag")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"private/path", strings.Repeat("a", 129)} {
+		writePreviewTestFile(t, path, strings.Replace(string(original), "example.pack", id, 1))
+		assertPackPreviewRejected(t, "sensitive text", "--manifest", path)
+	}
+	writePreviewTestFile(t, path, strings.Replace(string(original), "example.pack", strings.Repeat("a", 128), 1))
+	out, _, err := executePackPreview(strings.Repeat("TOKEN_4 ", 10001), "--manifest", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report packPreviewReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.AtLimit || len(report.Matches) != 10000 {
+		t.Fatalf("missing limit signal at %d", len(report.Matches))
+	}
+	writePreviewTestFile(t, path, string(original)+strings.Repeat(" ", 1<<20))
+	assertPackPreviewRejected(t, "sensitive text", "--manifest", path)
 }
