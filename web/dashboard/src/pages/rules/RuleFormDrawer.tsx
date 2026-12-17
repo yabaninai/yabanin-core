@@ -239,6 +239,8 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const { draft, inScope, hasPreviewInputs } = previewInputs(orgId, editing, matchExpr, targetModel, priority)
 
   useLayoutEffect(() => {
+    // Sample values belong to the selected organization, even if the draft stays open.
+    setPreviewSample({ ...EMPTY_SAMPLE })
     setPreview(inScope ? 'idle' : 'denied')
     return () => { previewEpoch.current += 1 }
   }, [open, orgId, editing, inScope])
@@ -246,7 +248,6 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   // Reset before paint so Check cannot run with the previous drawer's inputs.
   useLayoutEffect(() => {
     if (!open) return
-    setPreviewSample({ ...EMPTY_SAMPLE })
     if (editing) {
       setMatchExpr(editing.match_expr)
       setTargetModel(editing.target_model)
