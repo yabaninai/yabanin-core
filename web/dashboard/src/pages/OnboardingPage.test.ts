@@ -362,3 +362,29 @@ test('verifying a setup request refreshes scoped progress and completes once aft
     await assertNoErrors(page)
   } finally { await page.close() }
 })
+
+test('an edited draft drops the checked verdict, and the verified link follows only the matching draft', async () => {
+  const page = await openPage('#onboarding?org=orgB&lang=en') as TestPage
+  try {
+    await until('initial request check', async () => (await stateWord(page, 'client')) === 'To do')
+    await page.getByTestId('welcome-setup-request-input').fill('missing')
+    await page.getByTestId('welcome-setup-request-verify').click()
+    await page.getByTestId('welcome-setup-request-invalid').waitFor()
+    await page.getByTestId('welcome-setup-request-input').fill('first')
+    assert.equal(await page.getByTestId('welcome-setup-request-invalid').count(), 0,
+      'the edited draft no longer presents the checked not-found verdict')
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
+    await page.getByTestId('welcome-setup-request-verify').click()
+    await page.getByTestId('welcome-first-request-link').waitFor()
+    assert.equal(await page.getByTestId('welcome-setup-request-input').inputValue(), 'first')
+    assert.match(await page.getByTestId('welcome-first-request-link').getAttribute('href') ?? '', /org=orgB/,
+      'the verified link stays org-bound')
+    await page.getByTestId('welcome-setup-request-input').fill('missing')
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0,
+      'the edited draft no longer presents the verified link')
+    await page.getByTestId('welcome-setup-request-input').fill('first')
+    await page.getByTestId('welcome-first-request-link').waitFor()
+    assert.deepEqual((await page.state()).marks, [], 'evidence checks post no completion mark')
+    await assertNoErrors(page)
+  } finally { await page.close() }
+})
