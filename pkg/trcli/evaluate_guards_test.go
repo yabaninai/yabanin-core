@@ -3,6 +3,7 @@ package trcli
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,5 +225,153 @@ func findRepoFile(t *testing.T, rel string) string {
 			t.Fatalf("committed corpus is required (searched from %s): %s", dir, rel)
 		}
 		dir = filepath.Dir(dir)
+	}
+}
+
+// runGuardsCLI executes the guards command and returns stdout, stderr and the
+// RunE error, so leak assertions can cover both streams.
+func runGuardsCLI(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	var out, errOut strings.Builder
+	root := RootCommand()
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), errOut.String(), err
+}
+
+func TestEvaluateGuards_SummaryJSONCorpusPasses(t *testing.T) {
+	path := writeGuardCorpusTemp(t, miniGuardCorpus())
+	out, errOut, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", path, "--summary-json")
+	if err != nil {
+		t.Fatalf("expected gates to pass, got %v (out=%q errOut=%q)", err, out, errOut)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("not one JSON document: %v (%q)", err, out)
+	}
+	checkSummaryCounts(t, doc, 3, 2)
+	byType, ok := doc["by_type"].(map[string]any)
+	if !ok {
+		t.Fatalf("by_type missing: %v", doc)
+	}
+	clean, ok := byType["clean"].(map[string]any)
+	if !ok || clean["tn"] != float64(1) {
+		t.Fatalf("clean by-type counters missing: %v", byType["clean"])
+	}
+	if strings.Contains(out, "OK:") || strings.Contains(out, "tp=3") {
+		t.Fatalf("legacy text must not appear in summary mode: %q", out)
+	}
+}
+
+func TestEvaluateGuards_SummaryJSONHidesMisclassifiedMarker(t *testing.T) {
+	secret := "sk-abcdefghijklmnop12345678"
+	rows := miniGuardCorpus()
+	rows = append(rows, guardLabelRow{Text: "note " + secret + " leaked", Type: "clean", Expect: "clean"})
+	path := writeGuardCorpusTemp(t, rows)
+	out, errOut, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", path, "--summary-json")
+	if err == nil || !strings.Contains(err.Error(), "gate failed") {
+		t.Fatalf("expected a threshold gate failure, got %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("gate failure must still emit one JSON document: %v (%q)", err, out)
+	}
+	if doc["gates_passed"] != false || doc["fp"] != float64(1) || doc["precision"] != float64(0.75) {
+		t.Fatalf("unexpected summary on gate failure: %v", doc)
+	}
+	combined := out + errOut
+	if strings.Contains(combined, secret) || strings.Contains(combined, "misclassified") || strings.Contains(combined, path) {
+		t.Fatalf("summary mode leaked sensitive details: out=%q errOut=%q", out, errOut)
+	}
+}
+
+func TestEvaluateGuards_SummaryJSONRejectsInvalidCorpus(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.jsonl")
+	if err := os.WriteFile(bad, []byte("{\"text\":\"hi\",\"expect\":\"maybe\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", bad, "--summary-json")
+	if err == nil {
+		t.Fatal("invalid corpus must fail")
+	}
+	combined := out + errOut + err.Error()
+	if strings.Contains(combined, bad) || strings.Contains(combined, "\"hi\"") {
+		t.Fatalf("summary mode must not echo the path or sample data: err=%v out=%q errOut=%q", err, out, errOut)
+	}
+	if strings.Contains(out, "{") {
+		t.Fatalf("failed scoring must not emit a JSON document: %q", out)
+	}
+}
+
+func TestEvaluateGuards_SummaryJSONRevision(t *testing.T) {
+	input := `{"schema_version":1,"dataset_id":"demo","samples":[{"id":"stable-a","payload":{"text":"key sk-abcdefghijklmnop12345678 here","type":"secret","expect":"detect"}},{"id":"stable-b","payload":{"text":"ordinary words","type":"clean","expect":"clean"}}]}`
+	path := filepath.Join(t.TempDir(), "revision.json")
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := runGuardsCLI(t, "evaluate", "guards", "--revision", path, "--summary-json")
+	if err != nil {
+		t.Fatalf("revision summary failed: %v (errOut=%q)", err, errOut)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("not one JSON document: %v (%q)", err, out)
+	}
+	wantHash := sha256.Sum256([]byte(input))
+	if doc["dataset_id"] != "demo" || doc["revision_id"] != hex.EncodeToString(wantHash[:]) {
+		t.Fatalf("dataset/revision identity missing: %v", doc)
+	}
+	checkSummaryCounts(t, doc, 1, 1)
+	if strings.Contains(out, "dataset_id=\"demo\"") || strings.Contains(out, "OK:") {
+		t.Fatalf("legacy text must not appear in summary mode: %q", out)
+	}
+}
+
+func TestEvaluateGuards_SummaryJSONRejectsInvalidRevision(t *testing.T) {
+	secret := "sk-abcdefghijklmnop12345678"
+	input := `{"schema_version":1,"dataset_id":"quiet","samples":[{"id":"a","payload":{"text":"secret ` + secret + `","type":"x","expect":"detect"}}]} {}`
+	path := filepath.Join(t.TempDir(), "bad-revision.json")
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := runGuardsCLI(t, "evaluate", "guards", "--revision", path, "--summary-json")
+	if err == nil {
+		t.Fatal("trailing JSON revision must be rejected")
+	}
+	combined := out + errOut + err.Error()
+	if strings.Contains(combined, "quiet") || strings.Contains(combined, secret) || strings.Contains(combined, path) {
+		t.Fatalf("summary mode leaked revision content: err=%v out=%q errOut=%q", err, out, errOut)
+	}
+	if strings.Contains(out, "{") {
+		t.Fatalf("failed scoring must not emit JSON: %q", out)
+	}
+}
+
+func TestEvaluateGuards_SummaryJSONIsOptIn(t *testing.T) {
+	path := writeGuardCorpusTemp(t, miniGuardCorpus())
+	var legacy strings.Builder
+	if err := runEvaluateGuards(&legacy, path, 0.98, 0.90); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runGuardsCLI(t, "evaluate", "guards", "--corpus", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != legacy.String() {
+		t.Fatalf("default output changed:\n got %q\nwant %q", out, legacy.String())
+	}
+	if strings.Contains(out, "\"gates_passed\"") {
+		t.Fatalf("legacy mode must not emit the summary document: %q", out)
+	}
+}
+
+func checkSummaryCounts(t *testing.T, doc map[string]any, positive, negative float64) {
+	t.Helper()
+	for key, want := range map[string]any{"tp": positive, "true_negatives": negative, "fp": float64(0), "fn": float64(0), "gates_passed": true} {
+		if doc[key] != want {
+			t.Fatalf("%s = %v, want %v", key, doc[key], want)
+		}
 	}
 }
