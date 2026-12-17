@@ -29,7 +29,16 @@ func writePreviewFixture(t *testing.T) (string, string) {
 
 func writePreviewTestFile(t *testing.T, path, contents string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := root.WriteFile(filepath.Base(path), []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

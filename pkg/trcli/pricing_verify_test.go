@@ -146,7 +146,9 @@ func refPackCorrupt(t *testing.T, dir, name, src string) string {
 	flip := bytes.Index(body, []byte(`"fixture-model"`))
 	require.Positive(t, flip)
 	body[flip+1] = 'F'
-	dst := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(dst, body, 0o600))
-	return dst
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, root.WriteFile(name, body, 0o600))
+	return filepath.Join(dir, name)
 }
