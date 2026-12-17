@@ -57,7 +57,8 @@ from stdin without activating the pack. Use at most 1 MiB of UTF-8 text.
 The manifest must resolve inside the pack directory.
 Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
 hyphens or colons. Matches use half-open byte offsets in evaluator order.
-When at_finding_limit is true, additional matches may be omitted.`,
+at_finding_limit is true when the evaluator reaches its cap, even if
+there are no further matches.`,
 		SilenceUsage: true,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {

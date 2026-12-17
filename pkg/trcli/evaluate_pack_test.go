@@ -179,7 +179,7 @@ func TestEvaluatePackMetadataAndLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 		if report.AtLimit != (count >= 10000) || len(report.Matches) != min(count, 10000) {
-			t.Fatalf("missing limit signal at %d", len(report.Matches))
+			t.Fatalf("input %d: got %d findings, at limit %t", count, len(report.Matches), report.AtLimit)
 		}
 	}
 	writePreviewTestFile(t, path, string(original)+strings.Repeat(" ", 1<<20))
@@ -199,4 +199,23 @@ func TestEvaluatePackRefusesOutsideManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPackPreviewRejected(t, "TOKEN_4", "--manifest", link)
+}
+
+func TestEvaluatePackAcceptsLocalManifestLink(t *testing.T) {
+	path, _ := writePreviewFixture(t)
+	link := filepath.Join(filepath.Dir(path), "local.json")
+	if err := os.Symlink(filepath.Base(path), link); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := executePackPreview("TOKEN_4", "--manifest", link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report packPreviewReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Matches) != 1 || report.Matches[0].RuleID != "a-rule" {
+		t.Fatal("local manifest did not load its detector")
+	}
 }
