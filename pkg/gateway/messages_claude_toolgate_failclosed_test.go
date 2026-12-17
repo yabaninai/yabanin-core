@@ -394,6 +394,14 @@ func TestMessagesNative_ToolGateReaderIndexShiftTracksRemovalPoint(t *testing.T)
 }
 
 func TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs(t *testing.T) {
+	// Many tiny data lines expose quadratic copying in a frame that fits the size limit.
+	const lines = 60000
+	frame := strings.Repeat("data: x\n", lines) + "\n"
+	ev, hasData := parseNativeSSEFrame([]byte(frame))
+	if !hasData || ev.Data != strings.Repeat("x\n", lines-1)+"x" {
+		t.Fatalf("the joined payload must keep every data line")
+	}
+
 	// AllocsPerRun counts the entire process, including retries left by other tests.
 	const child = "YABANIN_TEST_SSE_ALLOCS"
 	if os.Getenv(child) != "1" {
@@ -401,7 +409,9 @@ func TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), binary, "-test.run=^"+t.Name()+"$", "-test.v")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, "-test.run=^"+t.Name()+"$", "-test.v")
 		cmd.Env = append(os.Environ(), child+"=1")
 		out, err := cmd.CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" (") {
@@ -410,12 +420,6 @@ func TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs(t *testing.T) {
 		return
 	}
 
-	const lines = 60000
-	frame := strings.Repeat("data: x\n", lines) + "\n"
-	ev, hasData := parseNativeSSEFrame([]byte(frame))
-	if !hasData || ev.Data != strings.Repeat("x\n", lines-1)+"x" {
-		t.Fatalf("the joined payload must keep every data line")
-	}
 	allocs := testing.AllocsPerRun(3, func() {
 		parseNativeSSEFrame([]byte(frame))
 	})
