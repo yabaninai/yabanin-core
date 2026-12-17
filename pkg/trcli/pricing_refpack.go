@@ -11,9 +11,10 @@ import (
 
 // CORE-REF-03 offline reference-pack tooling. Every subcommand is
 // hermetic: local files only, no network. pack wraps a sealed catalog in
-// the pack envelope, verify re-checks both digests and the schema rules
-// fail-closed, diff renders the canonical promotion diff, chain verifies
-// a successor's supersedes pointer against a predecessor pack.
+// the pack envelope, diff renders the canonical promotion diff, chain
+// verifies a successor's supersedes pointer against a predecessor pack.
+// verify (with --previous chain checking and --json ingestion output)
+// lives in pricing_verify.go.
 
 func pricingRefPackCmd() *cobra.Command {
 	var catalogPath, outPath string
@@ -57,31 +58,6 @@ func pricingRefPackCmd() *cobra.Command {
 	cmd.Flags().StringVar(&outPath, "out", "", "pack path (stdout when empty)")
 	cmd.Flags().StringArrayVar(&notices, "notice", nil, "build notice, repeatable (sorted and deduped into the envelope)")
 	_ = cmd.MarkFlagRequired("catalog")
-	return cmd
-}
-
-func pricingRefVerifyCmd() *cobra.Command {
-	var packPath string
-	cmd := &cobra.Command{
-		Use:   "verify",
-		Short: "Verify a reference pack envelope offline (schema + both digests)",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			body, err := os.ReadFile(packPath) //nolint:gosec // G304: path is the operator's --pack snapshot, not a secret or a remote path
-			if err != nil {
-				return err
-			}
-			pack, cat, err := pricing.LoadRefPack(body)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(),
-				"catalog: yabanin-catalog@%s %s sha256:%s\nmodels: %d\npack_sha256: %s\nschema_version: %d\n",
-				cat.Version, cat.GeneratedAt, pack.CatalogDigest, len(cat.Models), pack.PackSHA256, pack.PackSchemaVersion)
-			return err
-		},
-	}
-	cmd.Flags().StringVar(&packPath, "pack", "", "reference pack JSON path")
-	_ = cmd.MarkFlagRequired("pack")
 	return cmd
 }
 
