@@ -29,7 +29,11 @@ type refPackVerifyReport struct {
 }
 
 func readRefPackSnapshot(path string) ([]byte, error) {
-	return os.ReadFile(filepath.Clean(path))
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(resolved)
 }
 
 func pricingRefVerifyCmd() *cobra.Command {
