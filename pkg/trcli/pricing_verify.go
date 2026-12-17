@@ -67,7 +67,7 @@ func pricingRefVerifyCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&packPath, "pack", "", "reference pack JSON path")
-	cmd.Flags().StringVar(&prevPath, "previous", "", "verify the direct predecessor reference pack at this path")
+	cmd.Flags().StringVar(&prevPath, "previous", "", "verify the direct predecessor at this path and report its digest")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write verification results as JSON")
 	_ = cmd.MarkFlagRequired("pack")
 	return cmd
