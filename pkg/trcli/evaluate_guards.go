@@ -89,36 +89,48 @@ func loadGuardCorpus(path string) ([]guardLabelRow, error) {
 	return rows, nil
 }
 
-// evaluateGuards runs guardhooks.Scan over the corpus and computes the report.
-// The hook is in log mode: Scan reports detections without modifying text.
 func evaluateGuards(rows []guardLabelRow) guardReport {
+	var excerpts []string
+	report := scoreGuards(rows, func(kind string, row guardLabelRow) {
+		excerpts = append(excerpts, fmt.Sprintf("%s(%s): %s", kind, row.Type, truncate(row.Text, 60)))
+	})
+	sort.Strings(excerpts)
+	report.Misclassified = excerpts
+	return report
+}
+
+// A nil recorder keeps misclassified sample text out of the report entirely.
+func scoreGuards(rows []guardLabelRow, recordMismatch func(string, guardLabelRow)) guardReport {
 	hook := guardhooks.New(guardhooks.ModeLog)
 	report := guardReport{ByType: map[string]guardTypeStat{}}
 	for _, row := range rows {
 		detected := len(hook.Scan(row.Text)) > 0
 		expected := row.Expect == "detect"
 		stat := report.ByType[row.Type]
+		var mismatch string
 		switch {
 		case detected && expected:
 			report.TP++
 			stat.TP++
-		case detected && !expected:
+		case detected:
 			report.FP++
 			stat.FP++
-			report.Misclassified = append(report.Misclassified, fmt.Sprintf("FP(%s): %s", row.Type, truncate(row.Text, 60)))
-		case !detected && expected:
+			mismatch = "FP"
+		case expected:
 			report.FN++
 			stat.FN++
-			report.Misclassified = append(report.Misclassified, fmt.Sprintf("FN(%s): %s", row.Type, truncate(row.Text, 60)))
+			mismatch = "FN"
 		default:
 			report.TN++
 			stat.TN++
+		}
+		if recordMismatch != nil && mismatch != "" {
+			recordMismatch(mismatch, row)
 		}
 		report.ByType[row.Type] = stat
 	}
 	report.Precision = ratio(report.TP, report.TP+report.FP)
 	report.Recall = ratio(report.TP, report.TP+report.FN)
-	sort.Strings(report.Misclassified)
 	return report
 }
 
@@ -201,20 +213,19 @@ func runEvaluateGuards(out io.Writer, corpusPath string, minPrecision, minRecall
 	if out == nil {
 		out = io.Discard
 	}
-	report, err := guardCorpusReport(corpusPath)
+	report, err := guardCorpusReport(corpusPath, evaluateGuards)
 	if err != nil {
 		return err
 	}
 	return writeGuardReport(out, report, minPrecision, minRecall, false)
 }
 
-// guardCorpusReport is the shared scoring path for both output modes.
-func guardCorpusReport(corpusPath string) (guardReport, error) {
+func guardCorpusReport(corpusPath string, score func([]guardLabelRow) guardReport) (guardReport, error) {
 	rows, err := loadGuardCorpus(corpusPath)
 	if err != nil {
 		return guardReport{}, err
 	}
-	return evaluateGuards(rows), nil
+	return score(rows), nil
 }
 
 // Summary mode returns generic errors only: no corpus path or sample data may
@@ -223,9 +234,9 @@ func runEvaluateGuardsSummary(out io.Writer, corpusPath string, minPrecision, mi
 	if out == nil {
 		out = io.Discard
 	}
-	report, err := guardCorpusReport(corpusPath)
+	report, err := guardCorpusSummaryReport(corpusPath)
 	if err != nil {
-		return errors.New("cannot load guard corpus")
+		return err
 	}
 	return writeGuardsSummary(out, report, minPrecision, minRecall)
 }
@@ -239,9 +250,9 @@ func runEvaluateGuardsRevisionSummary(out io.Writer, revisionPath string, minPre
 		return errors.New("cannot read dataset revision")
 	}
 	defer func() { _ = file.Close() }()
-	report, err := guardRevisionReport(file)
+	report, err := guardRevisionSummaryReport(file)
 	if err != nil {
-		return errors.New("invalid guard dataset revision")
+		return err
 	}
 	return writeGuardsSummary(out, report, minPrecision, minRecall)
 }
@@ -265,16 +276,14 @@ func evaluateGuardRevision(out io.Writer, source io.Reader, minPrecision, minRec
 	if out == nil {
 		out = io.Discard
 	}
-	report, err := guardRevisionReport(source)
+	report, err := guardRevisionReport(source, evaluateGuards)
 	if err != nil {
 		return err
 	}
 	return writeGuardReport(out, report, minPrecision, minRecall, true)
 }
 
-// guardRevisionReport is the shared revision scoring path for both output
-// modes; it pins the dataset/revision identity onto the report.
-func guardRevisionReport(source io.Reader) (guardReport, error) {
+func guardRevisionReport(source io.Reader, score func([]guardLabelRow) guardReport) (guardReport, error) {
 	revision, revisionID, err := datasets.ReadRevision(source)
 	if err != nil {
 		return guardReport{}, err
@@ -283,7 +292,7 @@ func guardRevisionReport(source io.Reader) (guardReport, error) {
 	if err != nil {
 		return guardReport{}, err
 	}
-	report := evaluateGuards(rows)
+	report := score(rows)
 	report.DatasetID = revision.DatasetID
 	report.RevisionID = revisionID
 	return report, nil
