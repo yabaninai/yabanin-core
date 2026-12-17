@@ -48,9 +48,10 @@ export function SetupRequestEvidence(props: SetupRequestEvidenceProps): ReactNod
           type="submit"
           className="btn-secondary min-h-[44px]"
           data-testid="welcome-setup-request-verify"
+          aria-busy={checking}
           disabled={checking}
         >
-          {t('welcome.setupRequestIdVerify')}
+          {t(checking ? 'welcome.stateChecking' : 'welcome.setupRequestIdVerify')}
         </button>
       </form>
       {state === 'invalid' && (
