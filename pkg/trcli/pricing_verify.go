@@ -27,6 +27,10 @@ type refPackVerifyReport struct {
 	PreviousDigest    string `json:"previous_digest,omitempty"`
 }
 
+func readRefPackSnapshot(path string) ([]byte, error) {
+	return os.ReadFile(path) //nolint:gosec // G304: only the operator's local --pack and --previous flags select files.
+}
+
 func pricingRefVerifyCmd() *cobra.Command {
 	var packPath, prevPath string
 	var asJSON bool
@@ -38,7 +42,7 @@ func pricingRefVerifyCmd() *cobra.Command {
 			if cmd.Flags().Changed("previous") && prevPath == "" {
 				return fmt.Errorf("--previous requires a predecessor pack path")
 			}
-			body, err := os.ReadFile(packPath)
+			body, err := readRefPackSnapshot(packPath)
 			if err != nil {
 				return err
 			}
@@ -56,6 +60,9 @@ func pricingRefVerifyCmd() *cobra.Command {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(),
 				"catalog: yabanin-catalog@%s %s sha256:%s\nmodels: %d\npack_sha256: %s\nschema_version: %d\n",
 				cat.Version, cat.GeneratedAt, pack.CatalogDigest, len(cat.Models), pack.PackSHA256, pack.PackSchemaVersion)
+			if err == nil && prev.state == refPackPrevVerified {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "previous: verified %s\n", prev.digest)
+			}
 			return err
 		},
 	}
@@ -75,7 +82,7 @@ func verifyRefPackPredecessor(prevPath string, packBody []byte, supersedes strin
 	if prevPath == "" {
 		return refPackPredecessor{state: refPackPrevNotRequested}, nil
 	}
-	prevBody, err := os.ReadFile(prevPath)
+	prevBody, err := readRefPackSnapshot(prevPath)
 	if err != nil {
 		return refPackPredecessor{}, err
 	}

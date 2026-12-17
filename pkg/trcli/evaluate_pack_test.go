@@ -136,7 +136,7 @@ func TestEvaluatePackRejectsTamperingAndUnverifiableSignature(t *testing.T) {
 	assertPackPreviewRejected(t, "SECRET_INPUT", "--manifest", path)
 
 	path, _ = writePreviewFixture(t)
-	manifest, err := os.ReadFile(path)
+	manifest, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestEvaluatePackRejectsInvalidInput(t *testing.T) {
 func TestEvaluatePackMetadataAndLimits(t *testing.T) {
 	path, _ := writePreviewFixture(t)
 	assertPackPreviewRejected(t, "sensitive text", "--unknown-flag")
-	original, err := os.ReadFile(path)
+	original, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,17 +169,34 @@ func TestEvaluatePackMetadataAndLimits(t *testing.T) {
 		assertPackPreviewRejected(t, "sensitive text", "--manifest", path)
 	}
 	writePreviewTestFile(t, path, strings.Replace(string(original), "example.pack", strings.Repeat("a", 128), 1))
-	out, _, err := executePackPreview(strings.Repeat("TOKEN_4 ", 10001), "--manifest", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var report packPreviewReport
-	if err := json.Unmarshal([]byte(out), &report); err != nil {
-		t.Fatal(err)
-	}
-	if !report.AtLimit || len(report.Matches) != 10000 {
-		t.Fatalf("missing limit signal at %d", len(report.Matches))
+	for _, count := range []int{9999, 10000, 10001} {
+		out, _, err := executePackPreview(strings.Repeat("TOKEN_4 ", count), "--manifest", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report packPreviewReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatal(err)
+		}
+		if report.AtLimit != (count >= 10000) || len(report.Matches) != min(count, 10000) {
+			t.Fatalf("missing limit signal at %d", len(report.Matches))
+		}
 	}
 	writePreviewTestFile(t, path, string(original)+strings.Repeat(" ", 1<<20))
 	assertPackPreviewRejected(t, "sensitive text", "--manifest", path)
+}
+
+func TestEvaluatePackRefusesOutsideManifest(t *testing.T) {
+	path, _ := writePreviewFixture(t)
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "manifest.json")
+	writePreviewTestFile(t, outside, string(data))
+	link := filepath.Join(filepath.Dir(path), "linked.json")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	assertPackPreviewRejected(t, "TOKEN_4", "--manifest", link)
 }

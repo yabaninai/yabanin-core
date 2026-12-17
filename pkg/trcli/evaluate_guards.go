@@ -156,9 +156,9 @@ corpus and report {tp,fp,fn,precision,recall,by_type}.
   yb evaluate guards --revision dataset-revision.json \
       [--min-precision 0.98] [--min-recall 0.90]
 
-With --summary-json the command emits exactly one machine-readable JSON
+For valid input, --summary-json writes one machine-readable JSON
 document (counts, ratios, by_type, dataset/revision when present, gates
-passed) with no sample text, misclassified details or file paths; a threshold
+passed) without sample text, misclassified details or file paths. A threshold
 failure still returns a nonzero exit after that document. Use labels and dataset
 identifiers of up to 64 ASCII letters, digits or the characters _ . : -.
 These identifiers appear in the output, so use non-sensitive names.

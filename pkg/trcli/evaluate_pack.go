@@ -54,6 +54,7 @@ func evaluatePackCmd() *cobra.Command {
 		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
 		Long: `Verify a local unsigned v1 detector pack. Preview a before-request text input
 from stdin without activating the pack. Use at most 1 MiB of UTF-8 text.
+The manifest must resolve inside the pack directory.
 Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
 hyphens or colons. Matches use half-open byte offsets in evaluator order.
 When at_finding_limit is true, additional matches may be omitted.`,
@@ -72,7 +73,7 @@ When at_finding_limit is true, additional matches may be omitted.`,
 }
 
 func readPreviewFile(path string) ([]byte, error) {
-	file, err := os.Open(path)
+	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return nil, errPackPreview
 	}

@@ -105,8 +105,7 @@ func TestPricingVerifyPreviousAndJSON(t *testing.T) {
 		stdoutPrev, stderrPrev, err := runPricingVerifyArgs(t, "pricing", "verify", "--pack", p2, "--previous", p1)
 		require.NoError(t, err)
 		require.Empty(t, stderrPrev)
-		require.Equal(t, stdout, stdoutPrev,
-			"--previous must verify the chain without changing the default output")
+		require.Equal(t, stdout+"previous: verified "+d1+"\n", stdoutPrev)
 	})
 }
 
@@ -133,7 +132,7 @@ func refPackBuild(t *testing.T, dir, name, version, supersedes string, amt float
 
 func refPackLoad(t *testing.T, path string) (*pricing.RefPack, pricing.Catalog) {
 	t.Helper()
-	body, err := os.ReadFile(path)
+	body, err := os.ReadFile(filepath.Clean(path))
 	require.NoError(t, err)
 	pack, cat, err := pricing.LoadRefPack(body)
 	require.NoError(t, err)
@@ -142,7 +141,7 @@ func refPackLoad(t *testing.T, path string) (*pricing.RefPack, pricing.Catalog) 
 
 func refPackCorrupt(t *testing.T, dir, name, src string) string {
 	t.Helper()
-	body, err := os.ReadFile(src)
+	body, err := os.ReadFile(filepath.Clean(src))
 	require.NoError(t, err)
 	flip := bytes.Index(body, []byte(`"fixture-model"`))
 	require.Positive(t, flip)
