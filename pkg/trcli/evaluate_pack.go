@@ -1,0 +1,165 @@
+package trcli
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/reireirei/yabanin/pkg/guardhooks"
+	"github.com/spf13/cobra"
+)
+
+const packPreviewMaxText = 1 << 20
+
+var errPackPreview = errors.New("pack preview: invalid input or evaluation failed")
+
+type packPreviewMatch struct {
+	RuleID      string `json:"rule_id"`
+	RuleVersion string `json:"rule_version"`
+	Start       int    `json:"start_byte"`
+	End         int    `json:"end_byte"`
+}
+
+type packPreviewReport struct {
+	Offline     bool               `json:"offline"`
+	Activated   bool               `json:"activated"`
+	PackID      string             `json:"pack_id"`
+	PackVersion string             `json:"pack_version"`
+	Digest      string             `json:"digest"`
+	Matches     []packPreviewMatch `json:"matches"`
+}
+
+// previewDetector preserves the rule identity even when rule IDs have multiple versions.
+type previewDetector struct {
+	guardhooks.VersionedDetector
+	index string
+}
+
+func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding, error) {
+	findings, err := d.VersionedDetector.Detect(in)
+	for i := range findings {
+		findings[i].Detector = d.index
+	}
+	return findings, err
+}
+
+func evaluatePackCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
+		Long:         "Verify a local unsigned v1 detector pack and evaluate UTF-8 text from stdin offline. No pack is activated. Input is limited to 1 MiB; findings are subject to the evaluator's limit. Pack and rule identities must be at most 128 ASCII letters, digits, dots, underscores, hyphens or colons.",
+		SilenceUsage: true,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return errPackPreview
+			}
+			return nil
+		},
+		RunE: runPackPreview,
+	}
+	cmd.Flags().String("manifest", "", "Path to the pack manifest; its directory is the pack root")
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
+	return cmd
+}
+
+func readPreviewFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errPackPreview
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, guardhooks.MaxPackManifestBytes+1))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil || len(data) > guardhooks.MaxPackManifestBytes {
+		return nil, errPackPreview
+	}
+	return data, nil
+}
+
+func readPreviewText(r io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, packPreviewMaxText+1))
+	if err != nil || len(data) > packPreviewMaxText || !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+		return "", errPackPreview
+	}
+	return string(data), nil
+}
+
+func previewSafeID(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:"
+	for _, c := range s {
+		if !strings.ContainsRune(alphabet, c) {
+			return false
+		}
+	}
+	return true
+}
+
+func previewEvaluator(detectors []guardhooks.VersionedDetector) (*guardhooks.Evaluator, []guardhooks.RuleVersion, error) {
+	wrapped := make([]guardhooks.VersionedDetector, 0, len(detectors))
+	ids := make([]guardhooks.RuleVersion, 0, len(detectors))
+	for i, detector := range detectors {
+		id := detector.Identity()
+		if !previewSafeID(id.PackID) || !previewSafeID(id.PackVersion) || !previewSafeID(id.RuleID) || !previewSafeID(id.RuleVersion) {
+			return nil, nil, errPackPreview
+		}
+		ids = append(ids, id)
+		wrapped = append(wrapped, previewDetector{VersionedDetector: detector, index: strconv.Itoa(i)})
+	}
+	evaluator, err := guardhooks.NewEvaluator(wrapped...)
+	return evaluator, ids, err
+}
+
+func previewMatches(findings []guardhooks.Finding, ids []guardhooks.RuleVersion) ([]packPreviewMatch, error) {
+	matches := make([]packPreviewMatch, 0, len(findings))
+	for _, finding := range findings {
+		index, err := strconv.Atoi(finding.Detector)
+		if err != nil || index < 0 || index >= len(ids) {
+			return nil, errPackPreview
+		}
+		id := ids[index]
+		matches = append(matches, packPreviewMatch{RuleID: id.RuleID, RuleVersion: id.RuleVersion, Start: finding.Start, End: finding.End})
+	}
+	return matches, nil
+}
+
+func runPackPreview(cmd *cobra.Command, _ []string) error {
+	path, err := cmd.Flags().GetString("manifest")
+	if err != nil || path == "" {
+		return errPackPreview
+	}
+	manifest, err := readPreviewFile(path)
+	if err != nil {
+		return errPackPreview
+	}
+	pack, detectors, err := guardhooks.LoadDetectorPack(filepath.Dir(path), manifest)
+	if err != nil {
+		return errPackPreview
+	}
+	evaluator, ids, err := previewEvaluator(detectors)
+	if err != nil {
+		return errPackPreview
+	}
+	text, err := readPreviewText(cmd.InOrStdin())
+	if err != nil {
+		return errPackPreview
+	}
+	result, err := evaluator.Evaluate(guardhooks.Invocation{Context: cmd.Context(), Version: guardhooks.RuntimeVersion, Phase: guardhooks.PhaseBefore, Kind: guardhooks.ContentText, Text: text})
+	if err != nil {
+		return errPackPreview
+	}
+	matches, err := previewMatches(result.Findings, ids)
+	if err != nil {
+		return errPackPreview
+	}
+	report := packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest, Matches: matches}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
+		return errPackPreview
+	}
+	return nil
+}

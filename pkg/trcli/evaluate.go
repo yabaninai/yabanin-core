@@ -38,5 +38,6 @@ func evaluateCmd() *cobra.Command {
 	cmd.Flags().Float64("min-pass-rate", 1, "Minimum candidate pass fraction; baseline regressions always fail the gate")
 	cmd.AddCommand(evaluateRoutingCmd())
 	cmd.AddCommand(evaluateGuardsCmd())
+	cmd.AddCommand(evaluatePackCmd())
 	return cmd
 }
