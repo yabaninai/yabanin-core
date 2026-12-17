@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -391,18 +393,33 @@ func TestMessagesNative_ToolGateReaderIndexShiftTracksRemovalPoint(t *testing.T)
 	}
 }
 
-// TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs pins the
-// linear cost of the frame decode: one frame may carry up to the 8 MiB
-// frame bound in tiny data lines, and joining them by repeated string
-// concatenation reallocated per line — quadratic total copying on
-// attacker-sized input.
 func TestMessagesNative_ToolGateParseFrameDataLinesBoundedAllocs(t *testing.T) {
+	// Many tiny data lines expose quadratic copying in a frame that fits the size limit.
 	const lines = 60000
 	frame := strings.Repeat("data: x\n", lines) + "\n"
 	ev, hasData := parseNativeSSEFrame([]byte(frame))
 	if !hasData || ev.Data != strings.Repeat("x\n", lines-1)+"x" {
 		t.Fatalf("the joined payload must keep every data line")
 	}
+
+	// AllocsPerRun counts the entire process, including retries left by other tests.
+	const child = "YABANIN_TEST_SSE_ALLOCS"
+	if os.Getenv(child) != "1" {
+		binary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" (") {
+			t.Fatalf("isolated allocation test failed: %v\n%s", err, out)
+		}
+		return
+	}
+
 	allocs := testing.AllocsPerRun(3, func() {
 		parseNativeSSEFrame([]byte(frame))
 	})
