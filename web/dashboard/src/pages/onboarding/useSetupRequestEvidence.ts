@@ -7,6 +7,7 @@ export type SetupRequestEntryState = 'idle' | 'checking' | 'invalid' | 'unavaila
 // A failed history read must allow a retry without changing the URL.
 export function useSetupRequestEvidence(org: string, requestIdParam: string): {
   evidenceRequest: string | null
+  verifiedRevision: number
   requestEntry: string
   setRequestEntry: (value: string) => void
   entryState: SetupRequestEntryState
@@ -16,6 +17,7 @@ export function useSetupRequestEvidence(org: string, requestIdParam: string): {
   const [evidenceRequest, setEvidenceRequest] = useState<string | null>(null)
   const [requestEntry, setRequestEntry] = useState(id)
   const [entryState, setEntryState] = useState<SetupRequestEntryState>('idle')
+  const [verifiedRevision, setVerifiedRevision] = useState(0)
   const [checkNonce, setCheckNonce] = useState(0)
   const retryCheck = useCallback(() => {
     setEvidenceRequest(null)
@@ -43,10 +45,11 @@ export function useSetupRequestEvidence(org: string, requestIdParam: string): {
         return setEntryState('unavailable')
       }
       setEvidenceRequest(id)
+      setVerifiedRevision(n => n + 1)
       setEntryState('idle')
     })().catch(() => { if (!cancelled) setEntryState('unavailable') })
     return () => { cancelled = true }
   }, [org, id, checkNonce])
 
-  return { evidenceRequest, requestEntry, setRequestEntry, entryState, retryCheck }
+  return { evidenceRequest, verifiedRevision, requestEntry, setRequestEntry, entryState, retryCheck }
 }

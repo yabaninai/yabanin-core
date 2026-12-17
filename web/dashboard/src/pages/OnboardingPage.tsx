@@ -143,8 +143,8 @@ export function OnboardingPage() {
   // original retention, root for cache settings (the server arbitrates).
   const features = featureAccess(perms)
 
-  // ----- org flag (completed / skipped) -----
   useEffect(() => {
+    completedMarkedFor.current = ''
     if (!org) return
     let cancelled = false
     setFlagFor({ org, value: null })
@@ -161,7 +161,6 @@ export function OnboardingPage() {
 
   useEffect(() => {
     setSignalsFor({ org, value: NO_SIGNALS })
-    completedMarkedFor.current = ''
     if (!org) return
     let cancelled = false
     void (async () => {
@@ -181,9 +180,8 @@ export function OnboardingPage() {
       })
     })()
     return () => { cancelled = true }
-  }, [org])
+  }, [org, evidenceIdentity.verifiedRevision])
 
-  // ----- auto-complete: every step confirmed true → persist the mark -----
   useEffect(() => {
     if (!org || flagState !== 'ready' || !flag || flag.completed || flag.skipped) return
     if (!allStepsDone(signals)) return

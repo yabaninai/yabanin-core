@@ -83,6 +83,11 @@ function route(method: string, url: string, body: Record<string, unknown>) {
   }
   m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/requests\\/stats$/)
   if (m) return { name: 'stats', org: m[1], answer: () => json(200, g.__signals[m[1]].stats) }
+  if (p === '/api/organizations/orgB/requests') {
+    const id = u.searchParams.get('request_id')
+    const row = { org_id: id === 'foreign' ? 'orgA' : 'orgB', request_id: id }
+    return { name: 'request', org: 'orgB', answer: () => json(200, { data: [row], total: 1 }) }
+  }
   m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/(original-retention|cache-settings)$/)
   // A denied write answers 500 and keeps the saved value unchanged.
   if (m) return { name: 'settings', org: m[1], answer: () => (method === 'PATCH' && (g.__denyPatch as Record<string, boolean>)[m[1] + ':' + m[2]]
@@ -312,6 +317,43 @@ test('a completion that lands during a feature apply keeps the submitted choice 
     assert.equal(await page.getByTestId('welcome-feature-failed-retention').count(), 1, 'its failed row stays listed with its result')
     assert.equal(await page.getByTestId('welcome-feature-apply').isEnabled(), true, 'the retry stays offered')
     assert.deepEqual((await page.state()).marks, [{ name: 'mark', org: 'orgA' }], 'the completion was posted once')
+    await assertNoErrors(page)
+  } finally { await page.close() }
+})
+
+test('verifying a setup request refreshes scoped progress and completes once after success', async () => {
+  const page = await openPage('#onboarding?org=orgB&lang=en', ['mark:orgB']) as TestPage
+  const verify = async (id: string) => {
+    await page.getByTestId('welcome-setup-request-input').fill(id)
+    await page.getByTestId('welcome-setup-request-verify').click()
+  }
+  const statsReads = () => page.evaluate(() =>
+    (globalThis as unknown as { __calls: Call[] }).__calls.filter(c => c.name === 'stats' && c.org === 'orgB').length)
+  try {
+    await until('initial request check', async () => (await stateWord(page, 'client')) === 'To do')
+    await verify('foreign')
+    await page.getByTestId('welcome-setup-request-unavailable').waitFor()
+    assert.equal(await statsReads(), 1)
+    await page.evaluate(() => {
+      const g = globalThis as unknown as { __signals: Record<string, unknown> }
+      g.__signals.orgB = { creds: 1, keys: 1, stats: { total_requests: 1, success_rate: 0 } }
+    })
+    await verify('first')
+    await page.getByTestId('welcome-first-request-link').waitFor()
+    await until('refresh after verified request', async () => (await statsReads()) === 2)
+    await until('updated provider status', async () => (await stateWord(page, 'provider')) === 'Provider key connected')
+    assert.equal(await stateWord(page, 'client'), 'To do')
+    assert.deepEqual((await page.state()).marks, [])
+    await page.evaluate(() => {
+      const g = globalThis as unknown as { __signals: Record<string, { stats: { success_rate: number } }> }
+      g.__signals.orgB.stats.success_rate = 1
+    })
+    await verify('first')
+    await until('org B completion', async () => (await page.state()).held.includes('mark:orgB'))
+    await verify('first')
+    await until('repeat verification', async () => (await statsReads()) === 4)
+    await afterRelease(page)
+    assert.deepEqual((await page.state()).marks, [{ name: 'mark', org: 'orgB' }])
     await assertNoErrors(page)
   } finally { await page.close() }
 })
