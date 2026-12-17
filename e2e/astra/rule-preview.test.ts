@@ -39,11 +39,14 @@ window.answer = (i, matched) => {
 window.fail = i => window.pending[i].reject(new Error('stale failure'))
 window.flush = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
 const existing = {id:'rule-a',org_id:'org-a',match_expr:'model_requested == foo',target_model:'model-a',priority:100,enabled:true}
+const otherRule = {...existing,id:'rule-b',match_expr:'session_id == next',target_model:'model-b',priority:101}
 function App() {
   const [open, setOpen] = useState(true)
   const [org, setOrg] = useState('org-a')
+  const [editing, setEditing] = useState(location.search === '?edit' ? existing : null)
   return <><button id="org" onClick={() => setOrg(org === 'org-a' ? 'org-b' : 'org-a')}>org</button><button id="open" onClick={() => setOpen(true)}>open</button>
-    <RuleFormDrawer open={open} editing={location.search === '?edit' ? existing : null} orgId={org} models={[]} onClose={() => setOpen(false)} onSaved={() => {}} /> </>
+    {editing && <button id="edit-other" onClick={() => setEditing(otherRule)}>edit another rule</button>}
+    <RuleFormDrawer open={open} editing={editing} orgId={org} models={[]} onClose={() => setOpen(false)} onSaved={() => {}} /> </>
 }
 createRoot(document.getElementById('root')).render(<App />)
 `
@@ -209,11 +212,101 @@ test('rule preview ignores delayed verdicts and errors across edits and drawer s
       await page.goto(`${url}?${mode}`)
       await checkSubmission(page, mode)
     }
+    await checkRuleConstructor(page, url)
   } finally {
     await browser?.close()
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
   }
 })
+
+async function checkRuleConstructor(page: Page, url: string) {
+  await page.goto(url)
+  await checkConstructorOrgSwitch(page)
+  await checkConstructorReopen(page)
+  await page.goto(`${url}?edit`)
+  await checkConstructorRuleChange(page)
+}
+
+function constructorControls(page: Page) {
+  return {
+    field: page.getByRole('combobox', { name: 'Field', exact: true }),
+    operator: page.getByRole('combobox', { name: 'Operator', exact: true }),
+    value: page.getByLabel('Value', { exact: true }),
+    insert: page.getByRole('button', { name: 'Insert clause', exact: true }),
+  }
+}
+
+async function fillConstructor(page: Page, value: string) {
+  const controls = constructorControls(page)
+  await controls.field.selectOption('session_id')
+  await controls.operator.selectOption({ label: 'contains' })
+  await controls.value.fill(value)
+}
+
+async function assertEmptyConstructor(page: Page) {
+  const { field, operator, value, insert } = constructorControls(page)
+  assert.equal(await field.inputValue(), 'model_requested')
+  assert.equal(await operator.inputValue(), ' starts_with ')
+  assert.equal(await value.inputValue(), '')
+  assert.equal(await insert.isDisabled(), true)
+}
+
+async function checkConstructorOrgSwitch(page: Page) {
+  const expression = page.locator('#rf-expr')
+  const target = page.locator('#rf-target')
+  const priority = page.locator('#rf-priority')
+  const { field, operator, value, insert } = constructorControls(page)
+  await fillConstructor(page, 'org-a-only')
+  await expression.fill('model_requested == foo')
+  await target.fill('model-b')
+  await priority.fill('101')
+  assert.equal(await field.inputValue(), 'session_id')
+  assert.equal(await operator.inputValue(), ' contains ')
+  assert.equal(await value.inputValue(), 'org-a-only')
+  assert.equal(await insert.isEnabled(), true)
+
+  await page.locator('#org').click()
+  // Send a pointer click without waiting for the disabled button to become enabled.
+  await insert.click({ force: true })
+  assert.equal(await expression.inputValue(), 'model_requested == foo', 'An org switch must prevent inserting the old value')
+  assert.equal(await target.inputValue(), 'model-b')
+  assert.equal(await priority.inputValue(), '101')
+  await assertEmptyConstructor(page)
+  await value.press('Tab')
+  assert.equal(await page.locator('button:focus').textContent(), 'Clear')
+
+  await value.fill('org-b-model')
+  await value.press('Tab')
+  assert.equal(await page.locator('button:focus').textContent(), 'Insert clause')
+  await page.keyboard.press('Enter')
+  assert.equal(await expression.inputValue(), 'model_requested == foo && model_requested starts_with "org-b-model"')
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+}
+
+async function checkConstructorReopen(page: Page) {
+  const expression = page.locator('#rf-expr')
+  const { value, insert } = constructorControls(page)
+  await fillConstructor(page, 'before-close')
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  await page.locator('#open').click()
+  await assertEmptyConstructor(page)
+  assert.equal(await expression.inputValue(), '')
+  assert.equal(await page.locator('#rf-target').inputValue(), '')
+
+  await value.fill('after-reopen')
+  await insert.click()
+  assert.equal(await expression.inputValue(), 'model_requested starts_with "after-reopen"')
+  assert.deepEqual(await page.evaluate(() => (window as any).writes), [])
+}
+
+async function checkConstructorRuleChange(page: Page) {
+  await fillConstructor(page, 'rule-a-only')
+  await page.locator('#edit-other').click()
+  await assertEmptyConstructor(page)
+  assert.equal(await page.locator('#rf-expr').inputValue(), 'session_id == next')
+  assert.equal(await page.locator('#rf-target').inputValue(), 'model-b')
+}
 
 async function checkOrganizationSwitch(page: Page) {
   const status = page.locator('#rf-preview-status')
