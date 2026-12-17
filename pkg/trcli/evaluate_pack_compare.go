@@ -15,9 +15,6 @@ type packPreviewComparison struct {
 }
 
 func previousPackPreview(cmd *cobra.Command, id string) (*loadedPreview, error) {
-	if !cmd.Flags().Changed("previous-manifest") {
-		return nil, nil
-	}
 	path, err := cmd.Flags().GetString("previous-manifest")
 	if err != nil || path == "" {
 		return nil, errPackPreview

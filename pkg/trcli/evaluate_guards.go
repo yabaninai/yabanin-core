@@ -185,10 +185,7 @@ Exit 1 (returned error) if precision or recall is below the thresholds.`,
 				return fmt.Errorf("--corpus and --revision cannot be used together")
 			}
 			if revisionPath != "" {
-				if summaryJSON {
-					return runEvaluateGuardsRevisionSummary(cmd.OutOrStdout(), revisionPath, minPrecision, minRecall)
-				}
-				return runEvaluateGuardsRevision(cmd.OutOrStdout(), revisionPath, minPrecision, minRecall)
+				return runEvaluateGuardsRevision(cmd.OutOrStdout(), revisionPath, minPrecision, minRecall, summaryJSON)
 			}
 			if corpus == "" {
 				return fmt.Errorf("required flag(s) \"corpus\" not set")
@@ -241,35 +238,29 @@ func runEvaluateGuardsSummary(out io.Writer, corpusPath string, minPrecision, mi
 	return writeGuardsSummary(out, report, minPrecision, minRecall)
 }
 
-func runEvaluateGuardsRevisionSummary(out io.Writer, revisionPath string, minPrecision, minRecall float64) error {
-	if out == nil {
-		out = io.Discard
-	}
-	file, err := os.Open(revisionPath) //nolint:gosec // operator-chosen local revision path
-	if err != nil {
-		return errors.New("cannot read dataset revision")
-	}
-	defer func() { _ = file.Close() }()
-	report, err := guardRevisionSummaryReport(file)
-	if err != nil {
-		return err
-	}
-	return writeGuardsSummary(out, report, minPrecision, minRecall)
-}
-
 type guardRevisionPayload struct {
 	Text   string `json:"text"`
 	Type   string `json:"type"`
 	Expect string `json:"expect"`
 }
 
-func runEvaluateGuardsRevision(out io.Writer, revisionPath string, minPrecision, minRecall float64) error {
+func runEvaluateGuardsRevision(out io.Writer, revisionPath string, minPrecision, minRecall float64, summary bool) error {
 	file, err := os.Open(revisionPath) //nolint:gosec // operator-chosen local revision path
 	if err != nil {
 		return errors.New("cannot read dataset revision")
 	}
 	defer func() { _ = file.Close() }()
-	return evaluateGuardRevision(out, file, minPrecision, minRecall)
+	if !summary {
+		return evaluateGuardRevision(out, file, minPrecision, minRecall)
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	report, err := guardRevisionSummaryReport(file)
+	if err != nil {
+		return err
+	}
+	return writeGuardsSummary(out, report, minPrecision, minRecall)
 }
 
 func evaluateGuardRevision(out io.Writer, source io.Reader, minPrecision, minRecall float64) error {

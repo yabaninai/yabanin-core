@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -28,7 +29,7 @@ type refPackVerifyReport struct {
 }
 
 func readRefPackSnapshot(path string) ([]byte, error) {
-	return os.ReadFile(path) //nolint:gosec // G304: only the operator's local --pack and --previous flags select files.
+	return os.ReadFile(filepath.Clean(path))
 }
 
 func pricingRefVerifyCmd() *cobra.Command {

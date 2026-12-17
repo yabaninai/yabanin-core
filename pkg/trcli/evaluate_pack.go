@@ -147,9 +147,12 @@ func runPackPreview(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	previous, err := previousPackPreview(cmd, current.meta.PackID)
-	if err != nil {
-		return err
+	var previous *loadedPreview
+	if cmd.Flags().Changed("previous-manifest") {
+		previous, err = previousPackPreview(cmd, current.meta.PackID)
+		if err != nil {
+			return err
+		}
 	}
 	text, err := readPreviewText(cmd.InOrStdin())
 	if err != nil {
