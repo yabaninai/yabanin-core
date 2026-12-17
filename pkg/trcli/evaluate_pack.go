@@ -1,7 +1,6 @@
 package trcli
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -58,7 +57,10 @@ The manifest must resolve inside the pack directory.
 Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
 hyphens or colons. Matches use half-open byte offsets in evaluator order.
 at_finding_limit is true when the evaluator reaches its cap, even if
-there are no further matches.`,
+there are no further matches. With --previous-manifest, compare ordered matches
+against another verified version of the same pack. Neither pack is activated.
+When either version reaches the cap, comparison_at_limit is true and
+matches_changed compares only the reported matches.`,
 		SilenceUsage: true,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -69,6 +71,7 @@ there are no further matches.`,
 		RunE: runPackPreview,
 	}
 	cmd.Flags().String("manifest", "", "Path to the pack manifest; its directory is the pack root")
+	cmd.Flags().String("previous-manifest", "", "Compare with a previous local pack manifest")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
 	return cmd
 }
@@ -140,39 +143,64 @@ func runPackPreview(cmd *cobra.Command, _ []string) error {
 	if err != nil || path == "" {
 		return errPackPreview
 	}
-	manifest, err := readPreviewFile(path)
+	current, err := loadPackPreview(path)
 	if err != nil {
-		return errPackPreview
+		return err
 	}
-	pack, detectors, err := guardhooks.LoadDetectorPack(filepath.Dir(path), manifest)
+	previous, err := previousPackPreview(cmd, current.meta.PackID)
 	if err != nil {
-		return errPackPreview
-	}
-	evaluator, ids, err := previewEvaluator(detectors)
-	if err != nil {
-		return errPackPreview
+		return err
 	}
 	text, err := readPreviewText(cmd.InOrStdin())
 	if err != nil {
 		return errPackPreview
 	}
-	result, err := evaluator.Evaluate(guardhooks.Invocation{
+	report, err := current.evaluate(cmd, text)
+	if err != nil {
+		return err
+	}
+	return writePackPreview(cmd, report, previous, text)
+}
+
+type loadedPreview struct {
+	meta      packPreviewReport
+	evaluator *guardhooks.Evaluator
+	ids       []guardhooks.RuleVersion
+}
+
+func loadPackPreview(path string) (*loadedPreview, error) {
+	manifest, err := readPreviewFile(path)
+	if err != nil {
+		return nil, errPackPreview
+	}
+	pack, detectors, err := guardhooks.LoadDetectorPack(filepath.Dir(path), manifest)
+	if err != nil {
+		return nil, errPackPreview
+	}
+	evaluator, ids, err := previewEvaluator(detectors)
+	if err != nil {
+		return nil, errPackPreview
+	}
+	return &loadedPreview{
+		meta:      packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest},
+		evaluator: evaluator, ids: ids,
+	}, nil
+}
+
+func (p *loadedPreview) evaluate(cmd *cobra.Command, text string) (packPreviewReport, error) {
+	result, err := p.evaluator.Evaluate(guardhooks.Invocation{
 		Context: cmd.Context(), Version: guardhooks.RuntimeVersion,
 		Phase: guardhooks.PhaseBefore, Kind: guardhooks.ContentText, Text: text,
 	})
 	if err != nil {
-		return errPackPreview
+		return packPreviewReport{}, errPackPreview
 	}
-	matches, err := previewMatches(result.Findings, ids)
+	matches, err := previewMatches(result.Findings, p.ids)
 	if err != nil {
-		return errPackPreview
+		return packPreviewReport{}, errPackPreview
 	}
-	report := packPreviewReport{
-		Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion,
-		Digest: pack.Digest, Matches: matches, AtLimit: len(matches) == guardhooks.MaxFindingsPerDetection,
-	}
-	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
-		return errPackPreview
-	}
-	return nil
+	report := p.meta
+	report.Matches = matches
+	report.AtLimit = len(matches) == guardhooks.MaxFindingsPerDetection
+	return report, nil
 }
