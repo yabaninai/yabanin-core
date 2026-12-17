@@ -85,8 +85,10 @@ function route(method: string, url: string, body: Record<string, unknown>) {
   if (m) return { name: 'stats', org: m[1], answer: () => json(200, g.__signals[m[1]].stats) }
   if (p === '/api/organizations/orgB/requests') {
     const id = u.searchParams.get('request_id')
-    const row = { org_id: id === 'foreign' ? 'orgA' : 'orgB', request_id: id }
-    return { name: 'request', org: 'orgB', answer: () => json(200, { data: [row], total: 1 }) }
+    const data = id === 'foreign' || id === 'first'
+      ? [{ org_id: id === 'foreign' ? 'orgA' : 'orgB', request_id: id }]
+      : []
+    return { name: 'request', org: 'orgB', answer: () => json(200, { data, total: data.length }) }
   }
   m = p.match(/^\\/api\\/organizations\\/([^/]+)\\/(original-retention|cache-settings)$/)
   // A denied write answers 500 and keeps the saved value unchanged.
@@ -331,6 +333,9 @@ test('verifying a setup request refreshes scoped progress and completes once aft
     (globalThis as unknown as { __calls: Call[] }).__calls.filter(c => c.name === 'stats' && c.org === 'orgB').length)
   try {
     await until('initial request check', async () => (await stateWord(page, 'client')) === 'To do')
+    await verify('missing')
+    await page.getByTestId('welcome-setup-request-invalid').waitFor()
+    assert.equal(await statsReads(), 1)
     await verify('foreign')
     await page.getByTestId('welcome-setup-request-unavailable').waitFor()
     assert.equal(await statsReads(), 1)

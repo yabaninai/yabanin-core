@@ -145,6 +145,7 @@ export function OnboardingPage() {
 
   useEffect(() => {
     completedMarkedFor.current = ''
+    setSignalsFor({ org, value: NO_SIGNALS })
     if (!org) return
     let cancelled = false
     setFlagFor({ org, value: null })
@@ -160,7 +161,6 @@ export function OnboardingPage() {
   }, [org])
 
   useEffect(() => {
-    setSignalsFor({ org, value: NO_SIGNALS })
     if (!org) return
     let cancelled = false
     void (async () => {
