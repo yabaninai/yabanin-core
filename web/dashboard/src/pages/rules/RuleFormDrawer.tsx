@@ -21,6 +21,8 @@ import { ALL_OPS, appendClause, buildClause, isListOp, showsError, visibleIssues
 
 // The selected organization travels in the scope header, never in a sample.
 const PREVIEW_SAMPLE_FIELDS = ['model_requested', 'session_id', 'client_ip', 'user_agent'] as const
+const DEFAULT_BUILDER_FIELD = 'model_requested'
+const DEFAULT_BUILDER_OP = ' starts_with '
 
 export interface RuleDraftPrefill {
   match_expr: string
@@ -228,8 +230,8 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const [matchExpr, setMatchExpr] = useState('')
   const [targetModel, setTargetModel] = useState('')
   const [priority, setPriority] = useState(100)
-  const [builderField, setBuilderField] = useState<string>('model_requested')
-  const [builderOp, setBuilderOp] = useState<string>(' starts_with ')
+  const [builderField, setBuilderField] = useState<string>(DEFAULT_BUILDER_FIELD)
+  const [builderOp, setBuilderOp] = useState<string>(DEFAULT_BUILDER_OP)
   const [builderValue, setBuilderValue] = useState('')
   const [previewSample, setPreviewSample] = useState<RulePreviewSample>({ ...EMPTY_SAMPLE })
   const [preview, setPreview] = useState<Preview>('idle')
@@ -239,7 +241,10 @@ export function RuleFormDrawer({ open, editing, prefill, orgId, models, onClose,
   const { draft, inScope, hasPreviewInputs } = previewInputs(orgId, editing, matchExpr, targetModel, priority)
 
   useLayoutEffect(() => {
-    // Sample values belong to the selected organization, even if the draft stays open.
+    // Transient inputs belong to this scope, even when the rule draft stays open.
+    setBuilderField(DEFAULT_BUILDER_FIELD)
+    setBuilderOp(DEFAULT_BUILDER_OP)
+    setBuilderValue('')
     setPreviewSample({ ...EMPTY_SAMPLE })
     setPreview(inScope ? 'idle' : 'denied')
     return () => { previewEpoch.current += 1 }
