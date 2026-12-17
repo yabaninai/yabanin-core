@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { firstRequestLink } from '../../lib/onboarding'
 import type { SetupRequestEntryState } from './useSetupRequestEvidence'
@@ -14,25 +14,23 @@ interface SetupRequestEvidenceProps {
   retryCheck: () => void
 }
 
-// Pending and completed setup share one request identity control.
 export function SetupRequestEvidence(props: SetupRequestEvidenceProps): ReactNode {
   const { t } = useTranslation()
+  const draft = props.requestEntry.trim()
+  // A late response belongs to the URL request, even if the input has moved on.
+  const sameRequest = draft === props.requestIdParam.trim()
+  const state = sameRequest ? props.entryState : 'idle'
+  const linkRequest = sameRequest && draft === props.evidenceRequest ? draft : null
+  const checking = state === 'checking'
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!draft || checking) return
+    if (sameRequest) props.retryCheck()
+    else props.setRequestIdParam(draft)
+  }
   return (
     <>
-      <form
-        className="flex flex-wrap items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault()
-          const id = props.requestEntry.trim()
-          if (!id) return
-          // A changed id rides the URL param (the reload/resume contract).
-          // Re-verifying the SAME id must still re-run the org-scoped
-          // lookup — an unchanged param alone would not re-trigger the
-          // effect — so it takes the explicit retry path.
-          if (id === props.requestIdParam.trim()) props.retryCheck()
-          else props.setRequestIdParam(id)
-        }}
-      >
+      <form className="flex flex-wrap items-center gap-2" onSubmit={submit}>
         <label htmlFor="welcome-setup-request-input" className="sr-only">
           {t('welcome.setupRequestIdLabel')}
         </label>
@@ -46,22 +44,27 @@ export function SetupRequestEvidence(props: SetupRequestEvidenceProps): ReactNod
           autoComplete="off"
           spellCheck={false}
         />
-        <button type="submit" className="btn-secondary min-h-[44px]" data-testid="welcome-setup-request-verify">
+        <button
+          type="submit"
+          className="btn-secondary min-h-[44px]"
+          data-testid="welcome-setup-request-verify"
+          disabled={checking}
+        >
           {t('welcome.setupRequestIdVerify')}
         </button>
       </form>
-      {props.entryState === 'invalid' && (
+      {state === 'invalid' && (
         <p className="text-sm" role="alert" data-testid="welcome-setup-request-invalid">
           {t('welcome.setupRequestNotFound')}
         </p>
       )}
-      {props.entryState === 'unavailable' && (
+      {state === 'unavailable' && (
         <p className="text-sm" role="alert" data-testid="welcome-setup-request-unavailable">
           {t('welcome.setupRequestUnavailable')}
         </p>
       )}
-      {props.evidenceRequest && (
-        <a href={firstRequestLink(props.org, props.evidenceRequest)} className="btn-secondary w-fit min-h-[44px]" data-testid="welcome-first-request-link">
+      {linkRequest && (
+        <a href={firstRequestLink(props.org, linkRequest)} className="btn-secondary w-fit min-h-[44px]" data-testid="welcome-first-request-link">
           {t('welcome.viewFirstRequest')}
         </a>
       )}

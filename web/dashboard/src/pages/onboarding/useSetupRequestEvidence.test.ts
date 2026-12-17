@@ -139,18 +139,19 @@ after(async () => {
 
 type Page = import('@playwright/test').Page
 
-async function openPage(fragment: string, failedLookups = 0): Promise<Page> {
+async function openPage(fragment: string, failedLookups = 0, holdFirst = false): Promise<Page> {
   const page = await browser!.newPage()
   await page.goto(`${base}/${fragment}`)
   await page.evaluate(() => {
     try { localStorage.clear() } catch { /* best-effort */ }
   })
   await page.addScriptTag({ path: join(cacheDir, 'harness.js') })
-  await page.evaluate(failures => {
-    const host = globalThis as unknown as { __start: (id: string) => void; __failNext: number }
+  await page.evaluate(({ failures, holdFirst }) => {
+    const host = globalThis as unknown as { __start: (id: string) => void; __failNext: number; __holdNext: boolean }
     host.__failNext = failures
+    host.__holdNext = holdFirst
     host.__start('Evidence')
-  }, failedLookups)
+  }, { failures: failedLookups, holdFirst })
   return page
 }
 
@@ -357,5 +358,97 @@ test('(4) the existing healthy path is unchanged (changed id, exactly one lookup
     assert.deepEqual(fetches, [{ org: 'orgA', requestId: 'r1' }], 'a changed id performs exactly one lookup — no double fire')
     assert.equal(await page.getByTestId('welcome-setup-request-invalid').count(), 0)
     assert.equal(await page.getByTestId('welcome-setup-request-unavailable').count(), 0)
+  } finally { await page.close() }
+})
+
+test('(5) a late success for the checked id never claims an edited draft, and reverting restores the link', async () => {
+  const page = await openPage('#onboarding?org=orgA&request=r1&lang=en', 0, true)
+  try {
+    await waitEv(page, { state: 'checking', evidence: null })
+    const input = page.getByTestId('welcome-setup-request-input')
+    await input.fill('next')
+    assert.equal(await page.getByTestId('welcome-setup-request-verify').isEnabled(), true,
+      'a different id stays submittable while the old read is live')
+    await page.evaluate(() => { (globalThis as unknown as { __release: () => void }).__release() })
+    await waitEv(page, { state: 'idle', evidence: 'r1' })
+    assert.equal(await input.inputValue(), 'next', 'the late reply keeps the draft text')
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0,
+      'the verified link must not present itself as applying to the edited draft')
+    assert.equal(await page.getByTestId('welcome-setup-request-invalid').count(), 0)
+    assert.equal(await page.getByTestId('welcome-setup-request-unavailable').count(), 0)
+    await input.fill('r1')
+    const link = page.getByTestId('welcome-first-request-link')
+    await link.waitFor()
+    assert.equal(await link.getAttribute('href'), '#requests-explorer?org=orgA&inspect=request%3Ar1',
+      'reverting the draft restores the link for the id it verified')
+  } finally { await page.close() }
+})
+
+test('(6) a late failure for the checked id never claims an edited draft, and reverting restores the alert', async () => {
+  const page = await openPage('#onboarding?org=orgA&request=r1&lang=en', 0, true)
+  try {
+    await waitEv(page, { state: 'checking', evidence: null })
+    const input = page.getByTestId('welcome-setup-request-input')
+    await input.fill('zz')
+    await page.evaluate(rows => { (globalThis as unknown as { __release: (rows: unknown) => void }).__release(rows) }, null)
+    await waitEv(page, { state: 'unavailable', evidence: null })
+    assert.equal(await input.inputValue(), 'zz', 'the late failure keeps the draft text')
+    assert.equal(await page.getByTestId('welcome-setup-request-unavailable').count(), 0,
+      'the unavailable answer for the checked id must not read as the draft verdict')
+    assert.equal(await page.getByTestId('welcome-setup-request-invalid').count(), 0)
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
+    await input.fill('r1')
+    const alert = page.getByTestId('welcome-setup-request-unavailable')
+    await alert.waitFor()
+    assert.equal(await alert.getAttribute('role'), 'alert',
+      'reverting restores the announced answer for the checked id')
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
+  } finally { await page.close() }
+})
+
+test('(7) a repeated same-id submit stays one read by pointer and keyboard, and still recovers', async () => {
+  const page = await openPage('#onboarding?org=orgA&request=r1&lang=en')
+  try {
+    await waitEv(page, { state: 'idle', evidence: 'r1' })
+    await page.evaluate(() => { (globalThis as unknown as { __holdNext: boolean }).__holdNext = true })
+    await page.getByTestId('welcome-setup-request-verify').click()
+    await waitEv(page, { state: 'checking', evidence: null })
+    assert.ok(await page.getByTestId('welcome-setup-request-verify').isDisabled(),
+      'the live same-id read disables a repeated submit')
+    await page.getByTestId('welcome-setup-request-input').press('Enter')
+    await page.evaluate(() => {
+      document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    const reads = () => page.evaluate(() => (globalThis as unknown as { __requestsFetches: unknown[] }).__requestsFetches.length)
+    assert.equal(await reads(), 2, 'no duplicate read for the same id while the first is live')
+    await page.evaluate(() => { (globalThis as unknown as { __release: () => void }).__release() })
+    await waitEv(page, { state: 'idle', evidence: 'r1' })
+    assert.ok(await page.getByTestId('welcome-first-request-link').isVisible(), 'the held read settles into the verified link')
+    assert.equal(await reads(), 2, 'the recovery added no duplicate read')
+  } finally { await page.close() }
+})
+
+test('(8) a changed id rides the URL during a live old read and lands its own verdict', async () => {
+  const page = await openPage('#onboarding?org=orgA&request=r1&lang=en', 0, true)
+  try {
+    await waitEv(page, { state: 'checking', evidence: null })
+    const input = page.getByTestId('welcome-setup-request-input')
+    await input.fill('zz')
+    const verify = page.getByTestId('welcome-setup-request-verify')
+    assert.ok(await verify.isEnabled(), 'submitting a different id is never disabled by the live old read')
+    await verify.click()
+    await waitEv(page, { state: 'invalid', evidence: null })
+    assert.equal(new URL(page.url()).hash, '#onboarding?org=orgA&request=zz&lang=en',
+      'the changed id rides the URL param')
+    assert.equal(await input.inputValue(), 'zz')
+    assert.ok(await page.getByTestId('welcome-setup-request-invalid').isVisible(),
+      'the changed id gets its own verdict')
+    assert.equal(await page.getByTestId('welcome-first-request-link').count(), 0)
+    const fetches = await page.evaluate(() =>
+      (globalThis as unknown as { __requestsFetches: Array<{ org: string; requestId: string }> }).__requestsFetches)
+    assert.deepEqual(fetches, [
+      { org: 'orgA', requestId: 'r1' },
+      { org: 'orgA', requestId: 'zz' },
+    ], 'the changed id ran its own org-scoped read after the held one')
   } finally { await page.close() }
 })
