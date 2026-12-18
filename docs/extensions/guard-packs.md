@@ -149,7 +149,7 @@ The pack directory must match the manifest ID. Both validation and simulation
 return `manifest_sha256` for the exact manifest bytes, including any signature.
 The separate `digest` covers the canonical payload and omits the signature.
 
-To activate the reviewed revision, copy `manifest_sha256` into the optional
+To activate the reviewed manifest, copy `manifest_sha256` into the optional
 `expected_manifest_sha256` string on the activation request. Use 64 lowercase
 hex characters. The dashboard requires a successful validation and always
 sends this value. A changed manifest, even a formatting change, returns 409
@@ -175,12 +175,32 @@ stored `active_manifest_sha256` and `previous_manifest_sha256`. The local
 load check fails if the active files differ from the saved proof, even
 when the replacement carries the same name and version.
 
-Activation uses a compare-and-swap operation in the durable policy store before
-publishing the local active state. Concurrent changes can return **409**;
-inspect current status rather than blindly retrying. A policy-store failure
-must not be treated as successful activation. Across processes, inspect runtime
-status and logs as well as durable state; a committed version alone does not
-prove every replica has loaded its files.
+### Pin the deployment state before a change
+
+On activation or rollback, set the optional JSON field `expected_revision`
+to the `revision` you reviewed in `GET /api/guard-packs/status`. The revision
+guards against intervening deployment changes. `expected_manifest_sha256`
+guards against changes to the candidate's manifest bytes. Activation can use
+both checks in the same request.
+
+`expected_revision` must be a nonnegative 64-bit integer. Both routes return
+**400** for extra fields, duplicate JSON keys, or an invalid revision such as
+`null`, a negative number, or a value outside the signed 64-bit range. Omitting
+the revision preserves legacy behavior. Rollback still accepts no body or `{}`.
+
+For example, after reviewing the active and previous versions at revision 42,
+send `{"expected_revision":42}` to `POST /api/guard-packs/rollback`. If another
+operator changes the selection and then restores the same active version,
+revision 42 is still stale. The request returns **409** without writing pack
+state. Read status again and review both versions
+before submitting a new request pinned to the freshly reviewed revision. A
+replica that lost the compare-and-swap can handle that new pinned request
+without a restart.
+
+The durable compare-and-swap must succeed before a change is published locally.
+A policy-store failure is not a successful change. Check replica metrics and
+logs as well as durable status; a committed version alone does not prove every
+replica has loaded its files.
 
 Rollback is conditional: it needs a restorable prior state, pack contents where
 required, and a successful durable update. It can fail when the previous pack

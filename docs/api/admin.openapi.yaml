@@ -2933,6 +2933,12 @@ paths:
   /api/guard-packs/activate:
     post:
       summary: Verify, stage and activate one on-disk guard detector pack by id + version (durable CAS; no restart needed for consumers of the lifecycle)
+      description: >-
+        A stale expected_revision returns 409 without writing pack state, even if
+        the active version changed and then returned to its earlier value. Do not
+        retry automatically. Read GET /api/guard-packs/status again and review the
+        current state before submitting a new request. A replica that lost the
+        durable CAS can handle a fresh, explicitly pinned request without restarting.
       operationId: activateGuardPack
       x-permission: root
       requestBody:
@@ -2946,25 +2952,58 @@ paths:
               properties:
                 pack_id: { type: string }
                 version: { type: string }
+                expected_revision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Optional durable revision from GET /api/guard-packs/status. Pins the reviewed deployment state, not the candidate manifest bytes.
                 expected_manifest_sha256:
                   type: string
                   pattern: '^[0-9a-f]{64}$'
                   description: Optional SHA-256 of the exact manifest bytes returned as manifest_sha256 by validation or simulation. A mismatch returns 409 before staging.
       responses:
         "200": { description: "Activated: {status: activated, active_version, previous_version} — the version identity is pack@version (multi-pack candidates join them)" }
-        "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
+        "400":
+          description: >-
+            Invalid body, including extra fields, duplicate keys, or an invalid
+            expected_revision (null, negative, non-integer, or outside int64 range).
+            pack_id must be a single path component; version must be 1..128 characters.
         "404": { description: Unknown pack (no manifest under the configured pack root) or unknown version (manifest declares a different pack_version) }
-        "409": { description: "Conflict: the reviewed manifest changed, another mutation is in progress, the durable active version moved (another activation won — body carries {error, current: {active_version, previous_version}}), or the pack failed manifest/detector verification (fail-closed, nothing changed)" }
+        "409": { description: "Conflict: expected_revision is stale, the reviewed manifest changed, another mutation is in progress, the durable active version moved (another activation won — body carries {error, current: {active_version, previous_version}}), or the pack failed manifest/detector verification (fail-closed, nothing changed)" }
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/rollback:
     post:
       summary: Restore the previous active guard pack version through the same durable CAS (the lifecycle's staged-but-unactivated candidate is dropped)
+      description: >-
+        A stale expected_revision returns 409 without writing pack state, even if
+        the active version changed and then returned to its earlier value. Do not
+        retry automatically. Read GET /api/guard-packs/status again and review the
+        current state before submitting a new request. A replica that lost the
+        durable CAS can handle a fresh, explicitly pinned request without restarting.
       operationId: rollbackGuardPack
       x-permission: root
+      requestBody:
+        required: false
+        description: Omit the body or send an empty JSON object to retain the legacy rollback behavior without a revision pin.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expected_revision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Optional durable revision from GET /api/guard-packs/status. Pins the state whose previous version will be restored.
       responses:
         "200": { description: "Rolled back: {status: rolled_back, active_version, previous_version}" }
-        "409": { description: "Conflict: another mutation is in progress, the durable active version moved, no active pack, or no prior version to restore" }
+        "400":
+          description: >-
+            Invalid body, including extra fields, duplicate keys, or an invalid
+            expected_revision (null, negative, non-integer, or outside int64 range).
+        "409": { description: "Conflict: expected_revision is stale, another mutation is in progress, the durable active version moved, no active pack, or no prior version to restore" }
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle not configured }
 
