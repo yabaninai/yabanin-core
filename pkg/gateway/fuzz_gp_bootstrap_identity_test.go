@@ -12,7 +12,8 @@ import (
 
 func fuzzGpBootstrapIdentity(f *fuzzSeedRegistrar) {
 	f.Helper()
-	gpGapDispatch(f, gpBootstrapIdentityRenamed, gpBootstrapIdentityMalformed, gpBootstrapIdentityRoot)
+	gpGapDispatch(f, gpBootstrapIdentityRenamed, gpBootstrapIdentityMalformed, gpBootstrapIdentityRoot,
+		gpBootstrapIdentityVersion, gpBootstrapIdentityLegacy)
 }
 
 func gpBootstrapIdentityRenamed(t *testing.T, text string) {
@@ -58,6 +59,30 @@ func gpBootstrapIdentityRoot(t *testing.T, text string) {
 	t.Setenv(guardPackNoDBStartupEnv, "database")
 	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", id)
 	gpBootstrapIdentityRefused(t, "invalid active pack ID")
+	_, err := resolveDurableGuardPackSources(root, id+"@1", nil)
+	require.ErrorContains(t, err, "malformed durable guard pack identity")
+}
+
+func gpBootstrapIdentityVersion(t *testing.T, text string) {
+	t.Helper()
+	root := t.TempDir()
+	writeVersionedPack(t, root, "alpha", text+",extra", guardPackNoDBSample)
+	signedWiringEnv(t, root, "")
+	t.Setenv(guardPackNoDBStartupEnv, "env")
+	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "alpha")
+	gpBootstrapIdentityRefused(t, "invalid version")
+}
+
+func gpBootstrapIdentityLegacy(t *testing.T, text string) {
+	t.Helper()
+	root := t.TempDir()
+	const id, version = "legacy ", " 1@next"
+	writeVersionedPack(t, root, id, version, regexp.QuoteMeta(text))
+	sources, err := resolveDurableGuardPackSources(root, "legacy @ 1@next", nil)
+	require.NoError(t, err)
+	hook, err := guardhooks.LoadPackHook(guardhooks.ModeDeny, sources)
+	require.NoError(t, err)
+	assertGuardPackRevisionEffects(t, hook, "restored legacy pack", text, guardPackNoDBDecoy)
 }
 
 func gpBootstrapIdentityFixture(t *testing.T, sample string) string {
