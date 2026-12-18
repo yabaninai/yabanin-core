@@ -54,6 +54,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/reireirei/yabanin/internal/packcoverage"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 )
 
@@ -419,12 +420,13 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 }
 
 type guardPackValidateResponse struct {
-	ManifestSHA256 string `json:"manifest_sha256"`
-	Status         string `json:"status"`
-	PackID         string `json:"pack_id"`
-	PackVersion    string `json:"pack_version"`
-	Digest         string `json:"digest"`
-	Detectors      int    `json:"detectors"`
+	ManifestSHA256 string               `json:"manifest_sha256"`
+	Status         string               `json:"status"`
+	PackID         string               `json:"pack_id"`
+	PackVersion    string               `json:"pack_version"`
+	Digest         string               `json:"digest"`
+	Detectors      int                  `json:"detectors"`
+	SignedCoverage *packcoverage.Report `json:"signed_coverage,omitempty"`
 }
 
 // handleValidate serves POST /api/guard-packs/validate: the activate path's
@@ -458,6 +460,7 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 		PackVersion:    verified.Manifest.PackVersion,
 		Digest:         verified.Digest,
 		Detectors:      len(detectors),
+		SignedCoverage: packcoverage.Signed(verified),
 	})
 }
 

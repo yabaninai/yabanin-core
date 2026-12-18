@@ -202,7 +202,7 @@ func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, err
 
 type loadedPreview struct {
 	meta      packPreviewReport
-	manifest  guardhooks.PackManifest
+	verified  guardhooks.VerifiedPack
 	evaluator *guardhooks.Evaluator
 	ids       []guardhooks.RuleVersion
 }
@@ -222,7 +222,7 @@ func loadPackPreview(path string, verifier guardhooks.SignatureVerifier) (*loade
 	}
 	return &loadedPreview{
 		meta:      packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest, KeyID: keyID},
-		manifest:  pack.Manifest,
+		verified:  pack,
 		evaluator: evaluator, ids: ids,
 	}, nil
 }
