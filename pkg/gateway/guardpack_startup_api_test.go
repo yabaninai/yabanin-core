@@ -65,3 +65,25 @@ func TestGuardPackStartupPolicyPublicEntry_Integration(t *testing.T) {
 	require.Equal(t, "alpha@2", restored.PreviousVersion)
 	require.Equal(t, selected.ActiveManifestSHA256, restored.PreviousManifestSHA256)
 }
+
+func TestGuardPackStartupPolicyRejectsSubstitutedPrior_Integration(t *testing.T) {
+	pool := startupPolicyPool(t)
+	ctx, root := t.Context(), t.TempDir()
+	writeVersionedPack(t, root, "golden", "1", "GOLDEN123")
+	writeVersionedPack(t, root, "alpha", "2", "ALPHA123")
+	t.Setenv("YABANIN_GUARD_PACK_STARTUP", "env")
+	reconcile := func(id string) *guardhooks.PackLifecycle {
+		t.Helper()
+		life, err := ReconcileGuardPackLifecycle(ctx, pool, testLogger(), guardhooks.ModeDeny, root, testPackSources(t, root, id), nil)
+		require.NoError(t, err)
+		require.NotNil(t, life)
+		return life
+	}
+	reconcile("golden")
+	writeVersionedPack(t, root, "golden", "1", "CHANGED123")
+	switched := reconcile("alpha")
+	row := guardPackBootstrapRow(t, pool)
+	require.Error(t, switched.Rollback(ctx))
+	require.Equal(t, row, guardPackBootstrapRow(t, pool))
+	assertGuardPackRevisionEffects(t, switched.ActiveHook(), "refused rollback", "ALPHA123", "GOLDEN123", "CHANGED123")
+}

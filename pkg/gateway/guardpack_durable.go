@@ -138,9 +138,22 @@ func (s guardPackStartup) start(ctx context.Context, bootstrap func() ([]guardho
 	return s.activateBootstrap(ctx, state, sources)
 }
 
+// Activate saves the current hook as its rollback target. A version alone
+// cannot restore the detectors that were enforcing it.
+func (s guardPackStartup) bootstrapLifecycle(state policystore.GuardPackState) *guardhooks.PackLifecycle {
+	if state.ActiveManifestSHA256 != "" {
+		current, err := s.loadSelection(state)
+		if err == nil {
+			return current
+		}
+		s.log.Warn("stored guard pack unavailable for local rollback", "active_version", state.ActiveVersion)
+	}
+	return guardhooks.NewPackLifecycleAtRevision(state.Selection(), s.mode, s.policy, s.verifier)
+}
+
 func (s guardPackStartup) activateBootstrap(ctx context.Context, state policystore.GuardPackState, sources []guardhooks.PackSource) (*guardhooks.PackLifecycle, error) {
 	current := state.Selection().Version
-	lifecycle := guardhooks.NewPackLifecycleAtRevision(state.Selection(), s.mode, s.policy, s.verifier)
+	lifecycle := s.bootstrapLifecycle(state)
 	if _, err := lifecycle.StageSources(sources); err != nil {
 		return nil, err
 	}
