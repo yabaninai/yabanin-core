@@ -52,3 +52,5 @@ packs/*
 packs/residency/*
 !packs/residency/sg_pdpa_mas.json
 !packs/residency/in_dpdp_rbi.json
+!packs/residency/id_pdp.json
+!packs/residency/jp_appi.json

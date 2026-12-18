@@ -39,7 +39,7 @@ fails during shadow dispatch, the gateway suppresses the shadow copy.
 
 ## Default rules
 
-Singapore and India use the shipped JSON membership files. Indonesia and Japan continue to use their built-in Go presets.
+All four defaults come from the shipped JSON membership files.
 
 | Region | Pack ID | Allowed jurisdictions | Allowed families | Data residency | Blacklist |
 |--------|---------|-----------------------|------------------|----------------|-----------|
@@ -56,16 +56,16 @@ allowlist. The pack name is not a legal determination.
 
 ## Gateway startup
 
-A database-backed gateway automatically loads `sg_pdpa_mas.json` and
-`in_dpdp_rbi.json` at startup and checks them against the published SHA-256
+A database-backed gateway loads `sg_pdpa_mas.json`, `in_dpdp_rbi.json`,
+`id_pdp.json` and `jp_appi.json` at startup and checks them against the published SHA-256
 digests. If a required file is missing or its digest does not match, startup
 fails. A gateway with neither a database nor operator-pinned packs needs no
 residency assets.
 
-For a standalone installation, ship both files in `packs/residency` next to
+For a standalone installation, ship all four files in `packs/residency` next to
 the gateway binary. Gateway images already include them. To use a different
 directory for the shipped files, set `YABANIN_RESIDENCY_ASSETS` to an absolute
-path to the directory containing both JSON files. An empty value is invalid.
+path to the directory containing all four JSON files. An empty value is invalid.
 The gateway never searches the working directory or the source checkout.
 For development with `go run`, set `YABANIN_RESIDENCY_ASSETS="$PWD/packs/residency"`
 from the repository root.
@@ -76,17 +76,17 @@ Operator-pinned packs require a database. Set both `YABANIN_RESIDENCY_PACK_DIR`
 and `YABANIN_RESIDENCY_PACK_PINS`. Use an absolute directory and a comma-separated
 list of `pack_id=sha256` entries with lowercase digests and no spaces. Only the
 pack IDs listed in `YABANIN_RESIDENCY_PACK_PINS` are read from that directory and
-checked against the supplied digests. Any unselected SG or IN file is still
+checked against the supplied digests. Each unselected file is still
 required and is checked against its published digest in the default asset
 directory.
 
-To use both shipped files as explicit overrides, place them in the directory
+To use all four shipped files as explicit overrides, place them in the directory
 below and use their published pins. To override only one pack, supply only its
 entry and use the trusted digest of your replacement file.
 
 ```bash
 export YABANIN_RESIDENCY_PACK_DIR=/opt/yabanin/residency-overrides
-export YABANIN_RESIDENCY_PACK_PINS='sg_pdpa_mas=cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b,in_dpdp_rbi=ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076'
+export YABANIN_RESIDENCY_PACK_PINS='sg_pdpa_mas=cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b,in_dpdp_rbi=ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076,id_pdp=f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac,jp_appi=4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e'
 ```
 
 A missing or mismatched override fails startup. A running gateway keeps its loaded snapshot even if the
@@ -95,15 +95,15 @@ and restart, or unset both override variables and restart with the shipped files
 
 ### Go initialization
 
-`NewSingaporePack` and `NewIndiaPack` each resolve their own external default
-file. If the file cannot be loaded, the pack denies requests. Keep each pack as a pointer
+`NewSingaporePack`, `NewIndiaPack`, `NewIndonesiaPack` and `NewJapanPack`
+each resolve their own external default file. If the file cannot be loaded, the pack denies requests. Keep each pack as a pointer
 and do not copy it after first use. For explicit initialization, use
 `LoadResidencyDefaults(dir string, pins map[string]string) ([]policy.Pack, error)`
 and handle the returned error before using the packs.
 
 ### Transfer and check a decision offline
 
-The checkout includes both files. For a host without the checkout, package
+The checkout includes all four files. For a host without the checkout, package
 them locally on Linux with Python 3. The command creates a new archive and
 refuses to replace an existing one.
 
@@ -113,7 +113,7 @@ python3 scripts/residency_bundle.py residency.tar && sha256sum residency.tar
 
 Compare the archive digest with a trusted copy on the destination before
 extracting it. Extract into a new directory, check the files and keep the
-trusted pins above. The tar contains the two packs, LICENSE, NOTICE and
+trusted pins above. The tar contains the four packs, LICENSE, NOTICE and
 SHA256SUMS. For a container, mount the verified directory read-only and
 use the absolute path inside the container.
 
@@ -133,7 +133,7 @@ Invalid input or a failed read exits with an error. The CLI evaluates the
 specified local file with no organization override. It leaves the gateway
 unchanged. The CLI can evaluate a locally authored membership document
 for another region. The gateway accepts external files only for
-`sg_pdpa_mas` in SG and `in_dpdp_rbi` in IN. A CLI decision cannot
+`sg_pdpa_mas` in SG, `in_dpdp_rbi` in IN, `id_pdp` in ID and `jp_appi` in JP. A CLI decision cannot
 confirm gateway acceptance or live enforcement.
 
 ## Per-organization settings
