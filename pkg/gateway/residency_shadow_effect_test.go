@@ -17,22 +17,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResidencyShadowLookupFailureEffect(t *testing.T) {
-	gwGapRestoreShadow(t)
-	const pinnedOrg = "00000000-0000-4000-8000-000000000001"
-	const globalOrg = "00000000-0000-4000-8000-000000000002"
+func shadowRegionStore(t *testing.T, pinnedOrg, globalOrg string) *adminstore.Store {
+	t.Helper()
 	pool := gwGapSQLPool(t, func(sql string) gwGapReply {
+		if !strings.Contains(sql, "SELECT residency_region FROM organizations") {
+			return gwGapReply{}
+		}
 		switch {
-		case strings.Contains(sql, "SELECT residency_region FROM organizations") && strings.Contains(sql, "'"+pinnedOrg+"'"):
+		case strings.Contains(sql, "'"+pinnedOrg+"'"):
 			return gwGapReply{[]uint32{pgtype.TextOID}, [][]string{{"SG"}}, "SELECT 1"}
-		case strings.Contains(sql, "SELECT residency_region FROM organizations") && strings.Contains(sql, "'"+globalOrg+"'"):
+		case strings.Contains(sql, "'"+globalOrg+"'"):
 			return gwGapReply{[]uint32{pgtype.TextOID}, [][]string{{"global"}}, "SELECT 1"}
 		default:
 			return gwGapReply{}
 		}
 	})
+	return adminstore.New(pool, testLogger(), nil)
+}
+
+func TestResidencyShadowLookupFailureEffect(t *testing.T) {
+	gwGapRestoreShadow(t)
+	const pinnedOrg = "00000000-0000-4000-8000-000000000001"
+	const globalOrg = "00000000-0000-4000-8000-000000000002"
 	log := testLogger()
-	store := adminstore.New(pool, log, nil)
+	store := shadowRegionStore(t, pinnedOrg, globalOrg)
 	w := &gatewayWiring{l: log, adminStore: store, residency: registerResidency(residencyDefaults())}
 	primary := w.residencyEnforcer().Enforce(t.Context(), pinnedOrg, "primary", "SG", "openai")
 	require.True(t, primary.Allowed)
