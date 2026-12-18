@@ -40,6 +40,46 @@ components:
       type: object
       properties:
         error: {type: string}
+    SignedGuardPackCoverage:
+      type: object
+      additionalProperties: false
+      description: >-
+        Signed publisher declarations for the exact verified pack, in scenario
+        order. Loading the detector does not measure its effectiveness.
+      required: [pack_id, pack_version, digest, key_id, scenarios]
+      properties:
+        pack_id: {type: string, minLength: 1}
+        pack_version: {type: string, minLength: 1}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        key_id: {type: string, pattern: '^[!-~]{1,128}$'}
+        scenarios:
+          type: array
+          minItems: 8
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [ev_id, state, reason]
+            properties:
+              ev_id: {type: string, pattern: '^EV-A0[1-8]$'}
+              state: {type: string, enum: [covered, partial, not_covered, unknown]}
+              reason:
+                type: string
+                maxLength: 256
+                description: >-
+                  Signed reason of 1 to 256 UTF-8 bytes for partial and
+                  not_covered. Empty string for covered and unknown.
+    GuardPackValidation:
+      type: object
+      required: [status, pack_id, pack_version, digest, manifest_sha256, detectors]
+      properties:
+        status: {type: string, enum: [valid]}
+        pack_id: {type: string}
+        pack_version: {type: string}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the canonical payload.}
+        manifest_sha256: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the original manifest including its signature.}
+        detectors: {type: integer, minimum: 0}
+        signed_coverage: { $ref: "#/components/schemas/SignedGuardPackCoverage" }
     DimensionalMeter:
       type: object
       additionalProperties: false
@@ -3038,7 +3078,11 @@ paths:
       operationId: validateGuardPack
       x-permission: root
       responses:
-        "200": { description: "Valid: {status: valid, pack_id, pack_version, digest, manifest_sha256, detectors}. The manifest hash includes the signature envelope." }
+        "200":
+          description: Successful dry run. Only signed packs include signed_coverage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GuardPackValidation" }
         "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
         "404": { description: Unknown pack or version (same fail-closed identity checks as activate) }
         "409": { description: "The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file)" }

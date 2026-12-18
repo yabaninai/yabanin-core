@@ -221,6 +221,21 @@ The pack directory must match the manifest ID. Both validation and simulation
 return `manifest_sha256` for the exact manifest bytes, including any signature.
 The separate `digest` covers the canonical payload and omits the signature.
 
+For a verified signature, validation also returns `signed_coverage`. Expand
+the verified result in the dashboard to review eight publisher declarations.
+An omitted scenario is `unknown`. Explicit `partial` and `not_covered` entries
+include a signed reason. The inventory's `coverage` field is a declaration
+read from disk before the detectors have been checked. Unsigned packs have
+no `signed_coverage` field.
+
+For offline review, supply the trusted key and the approved payload digest
+from an independent channel. The JSON matches the nested validation result.
+
+```bash
+yb evaluate pack --manifest current/manifest.json --coverage \
+  --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$CURRENT_SHA256"
+```
+
 To activate the reviewed manifest, copy `manifest_sha256` into the optional
 `expected_manifest_sha256` string on the activation request. Use 64 lowercase
 hex characters. The dashboard requires a successful validation and always
