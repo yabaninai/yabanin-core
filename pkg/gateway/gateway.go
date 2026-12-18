@@ -679,7 +679,7 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	}
 	gw.guardHooks = guardhooks.New(mode)
 	verifyCfg := w.cfg.GuardPackVerify()
-	verifier, verifierConfigured, err := guardhooks.NewVerifierFromConfig(verifyCfg.KeysDir, verifyCfg.InlineKeys)
+	verifier, verifierConfigured, err := guardhooks.NewVerifierWithReplacementPins(verifyCfg.KeysDir, verifyCfg.InlineKeys, verifyCfg.ReplacementDigests)
 	if err != nil {
 		return fmt.Errorf("startup refused (guard pack verifier): %w", err)
 	}

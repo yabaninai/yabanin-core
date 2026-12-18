@@ -14,21 +14,17 @@ type GuardPackConfig struct {
 	Mode        string
 }
 
-// GuardPackVerifyConfig resolves the static pack-signature verification key
-// set (scheme guardpack-sig.v1). KeysDir is a directory of trusted public
-// keys; InlineKeys are key-id=material entries. An empty config means no
-// verifier: unsigned packs load freely, signed packs fail closed.
+// GuardPackVerifyConfig holds trusted public keys for guardpack-sig.v1 and
+// optional replacement digest pins (raw comma-separated SHA-256 digests).
+// With no verifier, unsigned packs load and signed packs fail closed.
 type GuardPackVerifyConfig struct {
-	KeysDir    string
-	InlineKeys []string
+	KeysDir            string
+	InlineKeys         []string
+	ReplacementDigests string
 }
 
-// GuardPackVerify resolves YABANIN_GUARD_PACK_VERIFY_KEYS_DIR and
-// YABANIN_GUARD_PACK_VERIFY_KEYS (comma-separated key-id=base64 entries).
-// Lazy env read at the usage site, the same lifecycle as GuardPacks/MLPack:
-// the values are turned into a guardhooks.SignatureVerifier by
-// guardhooks.NewVerifierFromConfig at wiring time, where a configured-but-
-// broken key set fails loud.
+// GuardPackVerify reads verification settings at wiring time, leaving
+// YABANIN_GUARD_PACK_REPLACEMENT_DIGESTS unchanged for strict validation.
 func (gw Gateway) GuardPackVerify() GuardPackVerifyConfig {
 	dir := strings.TrimSpace(os.Getenv("YABANIN_GUARD_PACK_VERIFY_KEYS_DIR"))
 	var inline []string
@@ -37,7 +33,11 @@ func (gw Gateway) GuardPackVerify() GuardPackVerifyConfig {
 			inline = append(inline, entry)
 		}
 	}
-	return GuardPackVerifyConfig{KeysDir: dir, InlineKeys: inline}
+	return GuardPackVerifyConfig{
+		KeysDir:            dir,
+		InlineKeys:         inline,
+		ReplacementDigests: os.Getenv("YABANIN_GUARD_PACK_REPLACEMENT_DIGESTS"),
+	}
 }
 
 // GuardPacks resolves YABANIN_GUARD_PACK_DIR and the active pack IDs.

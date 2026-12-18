@@ -42,7 +42,7 @@ func guardPackHandlersForAdmin(ctx context.Context, pool *pgxpool.Pool, logger *
 	if pool == nil {
 		return nil
 	}
-	verifier, configured, err := guardhooks.NewVerifierFromConfig(verifyCfg.KeysDir, verifyCfg.InlineKeys)
+	verifier, configured, err := guardhooks.NewVerifierWithReplacementPins(verifyCfg.KeysDir, verifyCfg.InlineKeys, verifyCfg.ReplacementDigests)
 	if err != nil {
 		logger.Error("admin guard-pack routes stay unwired (503) — guard pack verifier configuration is broken", "error", err)
 		return nil

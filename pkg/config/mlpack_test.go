@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -93,8 +94,9 @@ func TestGuardPackVerifyConfig(t *testing.T) {
 	t.Run("unset env configures no verifier", func(t *testing.T) {
 		t.Setenv("YABANIN_GUARD_PACK_VERIFY_KEYS_DIR", "")
 		t.Setenv("YABANIN_GUARD_PACK_VERIFY_KEYS", "")
+		t.Setenv("YABANIN_GUARD_PACK_REPLACEMENT_DIGESTS", "")
 		cfg := Gateway{}.GuardPackVerify()
-		if cfg.KeysDir != "" || len(cfg.InlineKeys) != 0 {
+		if cfg.KeysDir != "" || len(cfg.InlineKeys) != 0 || cfg.ReplacementDigests != "" {
 			t.Errorf("GuardPackVerify() = %#v, want zero value", cfg)
 		}
 	})
@@ -109,4 +111,21 @@ func TestGuardPackVerifyConfig(t *testing.T) {
 			t.Errorf("InlineKeys = %#v, want two trimmed entries", cfg.InlineKeys)
 		}
 	})
+}
+
+func TestGuardPackVerifyReplacementDigests(t *testing.T) {
+	const envKey = "YABANIN_GUARD_PACK_REPLACEMENT_DIGESTS"
+	const raw = " e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,," +
+		"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824 "
+	t.Setenv(envKey, raw)
+	gw := Gateway{}
+	if got := gw.GuardPackVerify().ReplacementDigests; got != raw {
+		t.Errorf("ReplacementDigests = %q, want %q", got, raw)
+	}
+	if err := os.Unsetenv(envKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := gw.GuardPackVerify().ReplacementDigests; got != "" {
+		t.Errorf("ReplacementDigests after unset = %q, want empty", got)
+	}
 }
