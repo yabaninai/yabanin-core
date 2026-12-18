@@ -9,6 +9,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/reireirei/yabanin/pkg/guardhooks/internal/digitcheck"
 	"sync"
 )
 
@@ -36,6 +38,7 @@ type regexVersionedDetector struct {
 	identity RuleVersion
 	category Category
 	pattern  *regexp.Regexp
+	check    *digitcheck.Check
 }
 
 func (d regexVersionedDetector) Identity() RuleVersion { return d.identity }
@@ -45,9 +48,20 @@ func (d regexVersionedDetector) Detect(in Invocation) ([]Finding, error) {
 		return nil, err
 	}
 	spans := d.pattern.FindAllStringIndex(text, MaxFindingsPerDetection+1)
+	label := d.identity.PackID + ":" + d.identity.RuleID
+	if d.check != nil {
+		if len(spans) > MaxFindingsPerDetection {
+			return nil, errors.New("guard pack: weighted rule candidate limit exceeded")
+		}
+		// External labels must not trigger legacy filters keyed by built-in detector name.
+		label = "pack:" + label
+	}
 	out := make([]Finding, 0, len(spans))
 	for _, span := range spans {
-		out = append(out, Finding{Category: d.category, Start: span[0], End: span[1], Confidence: 1, Detector: d.identity.PackID + ":" + d.identity.RuleID})
+		if d.check != nil && !d.check.Match(text[span[0]:span[1]]) {
+			continue
+		}
+		out = append(out, Finding{Category: d.category, Start: span[0], End: span[1], Confidence: 1, Detector: label})
 	}
 	return out, nil
 }
@@ -102,6 +116,9 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 }
 
 func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetector, error) {
+	if manifest.SchemaVersion == WeightedPackManifestVersion {
+		return compileWeightedRules(data, manifest)
+	}
 	var spec DetectorPackFile
 	decoderErr := decodePackJSON(data, &spec, false)
 	if decoderErr != nil {
@@ -124,6 +141,10 @@ func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetect
 		ruleIDs[item.RuleID] = struct{}{}
 		detectors = append(detectors, detector)
 	}
+	return validatePackDetectors(manifest, detectors, ruleIDs)
+}
+
+func validatePackDetectors(manifest PackManifest, detectors []VersionedDetector, ruleIDs map[string]struct{}) ([]VersionedDetector, error) {
 	if err := ValidateCoverageAgainstRules(manifest.Coverage, ruleIDs); err != nil {
 		return nil, err
 	}
@@ -133,7 +154,7 @@ func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetect
 	return detectors, nil
 }
 
-func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (VersionedDetector, error) {
+func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (*regexVersionedDetector, error) {
 	if item.RuleID == "" || item.RuleVersion == "" || item.Category == "" || item.Pattern == "" {
 		return nil, errors.New("guard pack load: detector rule_id, rule_version, category and pattern are required")
 	}
@@ -141,7 +162,7 @@ func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (VersionedDe
 	if err != nil {
 		return nil, fmt.Errorf("guard pack load: detector %q pattern: %w", item.RuleID, err)
 	}
-	return regexVersionedDetector{
+	return &regexVersionedDetector{
 		identity: RuleVersion{PackID: manifest.PackID, PackVersion: manifest.PackVersion, RuleID: item.RuleID, RuleVersion: item.RuleVersion},
 		category: item.Category, pattern: pattern,
 	}, nil
