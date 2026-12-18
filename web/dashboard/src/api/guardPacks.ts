@@ -12,7 +12,7 @@
 // gateway process; see guardpacks_read.go).
 
 import { fetchJSON, postJSON, type RequestOptions } from './http.ts'
-import { activateRequestBody, simulateRequestBody } from '../pages/guardPacksModel.ts'
+import { activateRequestBody, simulateRequestBody } from './guardPackRequests.ts'
 
 /** One on-disk pack directory (GET /api/guard-packs). */
 export interface GuardPackRow {
