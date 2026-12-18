@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,10 +83,7 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 	if len(manifest.Files) != 1 || manifest.Files[0].Path != "detector.json" {
 		return VerifiedPack{}, nil, errors.New("guard pack load: expected exactly one detector.json file")
 	}
-	// Resolve the pack root once and drive verification AND the detector.json
-	// read through the same resolved directory (review F1): VerifyPack works
-	// on the symlink-resolved tree, so a symlinked root must never be
-	// verified at one location and read at another.
+	// Hash and load under the same resolved root, then check the bytes compiled.
 	rootReal, err := resolvePackRoot(root)
 	if err != nil {
 		return VerifiedPack{}, nil, err
@@ -96,51 +92,61 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	// The bytes below are what the evaluators compile — re-hash them against
-	// the manifest (review F1 TOCTOU): content swapped between VerifyPack's
-	// hash pass and this read fails closed instead of being staged.
 	data, err := loadVerifiedDetectorFile(rootReal, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
+	detectors, err := compilePackDetectors(data, manifest)
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	return verified, detectors, nil
+}
+
+func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetector, error) {
 	var spec DetectorPackFile
-	decoderErr := json.Unmarshal(data, &spec)
+	decoderErr := decodePackJSON(data, &spec, false)
 	if decoderErr != nil {
-		return VerifiedPack{}, nil, fmt.Errorf("guard pack load: decode detector.json: %w", decoderErr)
+		return nil, fmt.Errorf("guard pack load: decode detector.json: %w", decoderErr)
 	}
 	if len(spec.Detectors) == 0 {
-		return VerifiedPack{}, nil, errors.New("guard pack load: detector.json has no detectors")
+		return nil, errors.New("guard pack load: detector.json has no detectors")
 	}
 	if len(spec.Detectors) > MaxDetectorsPerPack {
-		return VerifiedPack{}, nil, fmt.Errorf("guard pack load: %d detectors exceeds the %d-detector limit", len(spec.Detectors), MaxDetectorsPerPack)
+		return nil, fmt.Errorf("guard pack load: %d detectors exceeds the %d-detector limit", len(spec.Detectors), MaxDetectorsPerPack)
 	}
+
 	detectors := make([]VersionedDetector, 0, len(spec.Detectors))
 	ruleIDs := make(map[string]struct{}, len(spec.Detectors))
 	for _, item := range spec.Detectors {
-		if item.RuleID == "" || item.RuleVersion == "" || item.Category == "" || item.Pattern == "" {
-			return VerifiedPack{}, nil, errors.New("guard pack load: detector rule_id, rule_version, category and pattern are required")
-		}
-		pattern, err := regexp.Compile(item.Pattern)
+		detector, err := compilePackRule(manifest, item)
 		if err != nil {
-			return VerifiedPack{}, nil, fmt.Errorf("guard pack load: detector %q pattern: %w", item.RuleID, err)
+			return nil, err
 		}
 		ruleIDs[item.RuleID] = struct{}{}
-		detectors = append(detectors, regexVersionedDetector{
-			identity: RuleVersion{PackID: manifest.PackID, PackVersion: manifest.PackVersion, RuleID: item.RuleID, RuleVersion: item.RuleVersion},
-			category: item.Category, pattern: pattern,
-		})
+		detectors = append(detectors, detector)
 	}
-	// Coverage enforcement: this loader is the only point
-	// where the manifest's coverage block and the pack's own detector rules
-	// coexist, so the "unknown rule_id ⇒ pack invalid" rule lands here — a
-	// coverage claim may never point at another pack's rules or at nothing.
 	if err := ValidateCoverageAgainstRules(manifest.Coverage, ruleIDs); err != nil {
-		return VerifiedPack{}, nil, err
+		return nil, err
 	}
 	if _, err := NewEvaluator(detectors...); err != nil {
-		return VerifiedPack{}, nil, fmt.Errorf("guard pack load: %w", err)
+		return nil, fmt.Errorf("guard pack load: %w", err)
 	}
-	return verified, detectors, nil
+	return detectors, nil
+}
+
+func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (VersionedDetector, error) {
+	if item.RuleID == "" || item.RuleVersion == "" || item.Category == "" || item.Pattern == "" {
+		return nil, errors.New("guard pack load: detector rule_id, rule_version, category and pattern are required")
+	}
+	pattern, err := regexp.Compile(item.Pattern)
+	if err != nil {
+		return nil, fmt.Errorf("guard pack load: detector %q pattern: %w", item.RuleID, err)
+	}
+	return regexVersionedDetector{
+		identity: RuleVersion{PackID: manifest.PackID, PackVersion: manifest.PackVersion, RuleID: item.RuleID, RuleVersion: item.RuleVersion},
+		category: item.Category, pattern: pattern,
+	}, nil
 }
 
 // resolvePackRoot resolves the operator-configured pack root to its real

@@ -28,9 +28,12 @@ both pack and rule versions; duplicate complete identities are rejected.
 | Retained findings per evaluation | At most 10,000 across all detectors |
 | Input content bytes at the evaluator | No size limit at this layer |
 
-Manifest decoding rejects unknown fields and trailing JSON values. The
-`detector.json` decoder uses `json.Unmarshal`; it does not provide the same
-unknown-field rejection. File verification rejects duplicate or unsafe paths,
+Both documents require one JSON value with valid Unicode and unique keys
+in every object. Two spellings that resolve to the same field, such as
+`pattern` and `PATTERN`, also conflict. Remove duplicate fields before
+loading older packs and sign the corrected content again when applicable.
+The manifest rejects unknown fields. The detector file still permits
+extension fields. File verification rejects duplicate or unsafe paths,
 paths resolving outside the pack root, and digest mismatches. The loader
 checks the bytes it compiles against the declared digest as well as performing
 the initial file verification.
