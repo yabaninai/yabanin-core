@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchJSON } from '../api/client.ts'
+import { fetchJSON } from '../api/http.ts'
 
 // UI-side permission hints from the console GET /api/me.
 //
