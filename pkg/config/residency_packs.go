@@ -3,9 +3,7 @@ package config
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
-	"unicode"
 
 	"github.com/reireirei/yabanin/internal/packfile"
 )
@@ -26,7 +24,7 @@ func (Gateway) ResidencyPacks() (string, map[string]string, error) {
 	if dir == "" && rawPins == "" {
 		return "", nil, nil
 	}
-	if !filepath.IsAbs(dir) || strings.TrimSpace(dir) != dir || strings.ContainsFunc(dir, unicode.IsControl) {
+	if !packfile.ValidDirectory(dir) {
 		return "", nil, errors.New(residencyPackDirEnv + " must be an absolute path without surrounding whitespace or control characters")
 	}
 	pins, err := parseResidencyPackPins(rawPins)

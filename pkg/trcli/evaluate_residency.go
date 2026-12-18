@@ -3,11 +3,7 @@ package trcli
 import (
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"regexp"
-	"strings"
-	"unicode"
 
 	"github.com/reireirei/yabanin/internal/packfile"
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -72,26 +68,17 @@ func (f *residencyPreviewFlags) valid() bool {
 		}
 	}
 
-	return validResidencyDir(f.dir[0]) &&
+	return packfile.ValidDirectory(f.dir[0]) &&
 		packfile.ValidID(f.id[0]) && packfile.ValidDigest(f.digest[0]) &&
 		residencyRegionRE.MatchString(f.region[0]) && residencyRegionRE.MatchString(f.modelRegion[0]) &&
 		residencyFamilyRE.MatchString(f.family[0])
-}
-
-func validResidencyDir(dir string) bool {
-	return filepath.IsAbs(dir) && strings.TrimSpace(dir) == dir && strings.IndexFunc(dir, unicode.IsControl) < 0
 }
 
 func (f *residencyPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if !f.valid() {
 		return errResidencyPreview
 	}
-	// A trailing separator rejects a FIFO before open can wait for a writer.
-	dir := f.dir[0]
-	if !os.IsPathSeparator(dir[len(dir)-1]) {
-		dir += string(os.PathSeparator)
-	}
-	root, err := os.OpenRoot(dir)
+	root, err := packfile.OpenDirectory(f.dir[0])
 	if err != nil {
 		return errResidencyPreview
 	}

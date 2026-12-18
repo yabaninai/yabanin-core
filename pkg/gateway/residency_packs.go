@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/reireirei/yabanin/internal/packfile"
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/policy"
 	asiapacks "github.com/reireirei/yabanin/pkg/policy/asia_packs"
@@ -20,7 +21,7 @@ func loadResidencyPacks(cfg config.Gateway, hasDB bool) (*policy.Registry, error
 	if !hasDB {
 		return nil, errors.New("residency packs require a database for organization lookup")
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := packfile.OpenDirectory(dir)
 	if err != nil {
 		return nil, errors.New("cannot open residency pack directory")
 	}
