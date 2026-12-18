@@ -10,14 +10,20 @@ import (
 	"strings"
 )
 
-const maxSize = 65536
+const (
+	maxSize = 64 << 10
+	// MaxIDBytes leaves room for the extension in a 128-byte file name.
+	MaxIDBytes = 123
+	DigestLen  = sha256.Size * 2
+)
 
 var errFileSize = errors.New("packfile: invalid file size")
 
 // ReadPinned reads a regular JSON asset directly under root and verifies its raw
 // bytes against a lowercase hexadecimal SHA-256 digest. Symlinks are rejected.
 func ReadPinned(root *os.Root, name, digest string) ([]byte, error) {
-	if root == nil || !validName(name) || !validDigest(digest) {
+	id, ok := strings.CutSuffix(name, ".json")
+	if root == nil || !ok || !ValidID(id) || !ValidDigest(digest) {
 		return nil, errors.New("packfile: invalid root, name, or digest")
 	}
 	data, err := readFile(root, name)
@@ -31,8 +37,9 @@ func ReadPinned(root *os.Root, name, digest string) ([]byte, error) {
 	return data, nil
 }
 
-func validName(name string) bool {
-	if len(name) > 128 || !strings.HasSuffix(name, ".json") || strings.Contains(name, "..") {
+// ValidID checks the portable identifier before appending the file extension.
+func ValidID(name string) bool {
+	if len(name) == 0 || len(name) > MaxIDBytes || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {
 		return false
 	}
 	if !asciiAlnum(name[0]) {
@@ -50,8 +57,9 @@ func asciiAlnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-func validDigest(digest string) bool {
-	if len(digest) != sha256.Size*2 {
+// ValidDigest accepts the canonical lowercase encoding of a SHA-256 pin.
+func ValidDigest(digest string) bool {
+	if len(digest) != DigestLen {
 		return false
 	}
 	for i := range len(digest) {

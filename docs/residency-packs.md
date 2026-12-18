@@ -1,6 +1,6 @@
 ---
 title: Residency Policy-Packs
-description: Per-request region-pin enforcement for Singapore (PDPA + MAS), India (DPDP + RBI), and Indonesia (UU PDP).
+description: Regional request policies for Singapore, India, Indonesia and Japan.
 sidebar_position: 1
 ---
 
