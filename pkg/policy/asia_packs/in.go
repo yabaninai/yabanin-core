@@ -19,7 +19,8 @@ func indiaAsset() residencyAsset {
 }
 
 // IndiaPack uses the shipped India residency document. Its zero value
-// loads on first use. Do not copy a pack after use.
+// loads on first use. Do not copy a pack after its first use, including
+// initialization by the constructor.
 type IndiaPack struct{ snapshot residencySnapshot }
 
 // NewIndiaPack loads a snapshot that denies access if verification fails.

@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 
 	"github.com/reireirei/yabanin/internal/packfile"
@@ -22,7 +20,9 @@ type residencyAsset struct {
 
 // LoadResidencyDefaults returns verified Singapore and India packs, in that
 // order. Each pin selects <id>.json from dir instead of the shipped directory.
-// Pass an empty dir and no pins to use only shipped files.
+// Pass an empty dir and no pins to use only shipped files. These come from
+// the absolute YABANIN_RESIDENCY_ASSETS directory when set, or from
+// packs/residency beside the executable.
 func LoadResidencyDefaults(dir string, pins map[string]string) ([]policy.Pack, error) {
 	if (dir == "") != (len(pins) == 0) {
 		return nil, errors.New("residency pack directory and pins must be set together")
@@ -79,21 +79,7 @@ func shippedResidencyDir() string {
 	if err != nil {
 		return ""
 	}
-	packs := filepath.Join(filepath.Dir(executable), "packs")
-	// A partial installation, including a broken symlink, must fail in place.
-	if _, err := os.Lstat(packs); !errors.Is(err, fs.ErrNotExist) {
-		return filepath.Join(packs, "residency")
-	}
-	// Development builds can refer to their exact source checkout. A trimmed
-	// path must never become a search relative to the process working directory.
-	_, source, _, ok := runtime.Caller(0)
-	if !ok || !filepath.IsAbs(source) {
-		return ""
-	}
-	if info, err := os.Stat(source); err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(source), "..", "..", "..", "packs", "residency")
+	return filepath.Join(filepath.Dir(executable), "packs", "residency")
 }
 
 // The public constructors predate load errors. Cache failures as well as

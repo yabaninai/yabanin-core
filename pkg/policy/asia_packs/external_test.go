@@ -19,6 +19,49 @@ const (
 	externalEnv = "YABANIN_RESIDENCY_ASSETS"
 )
 
+// Only package tests run from the checkout supply development fixtures.
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv(externalEnv); !ok {
+		useResidencyFixtures()
+	}
+	os.Exit(m.Run())
+}
+
+func useResidencyFixtures() {
+	cwd, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	checkout := filepath.Join(cwd, "..", "..", "..")
+	if filepath.Join(checkout, "pkg", "policy", "asia_packs") != cwd {
+		return
+	}
+	for _, name := range []string{"external_test.go", filepath.Join(checkout, "go.mod")} {
+		if info, err := os.Stat(name); err != nil || !info.Mode().IsRegular() {
+			return
+		}
+	}
+	if err := os.Setenv(externalEnv, filepath.Join(checkout, "packs", "residency")); err != nil {
+		panic(err)
+	}
+}
+
+func TestExternalExecutableLocation(t *testing.T) {
+	t.Setenv(externalEnv, "")
+	assertExternalRejected(t, "", nil)
+	if err := os.Unsetenv(externalEnv); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(filepath.Dir(executable), "packs", "residency")
+	if got := shippedResidencyDir(); got != want {
+		t.Fatalf("default location %q, want %q", got, want)
+	}
+}
+
 func TestExternalSnapshots(t *testing.T) {
 	sg, in := externalFixture(t, externalSG), externalFixture(t, externalIN)
 	t.Setenv(externalEnv, externalAssets(t, sg, in))
