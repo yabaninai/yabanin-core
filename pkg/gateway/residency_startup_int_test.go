@@ -48,11 +48,20 @@ func residencyStartupEnforcer(t *testing.T, boot func() (*gateway, error)) resid
 	return gw.residencyEnforcer
 }
 
-func requireResidencyStartupFailure(t *testing.T, boot func() (*gateway, error)) {
+func requireResidencyStartupFailure(t *testing.T, boot func() (*gateway, error), pack, cause string) {
 	t.Helper()
 	gw, err := boot()
-	require.Error(t, err)
+	require.ErrorContains(t, err, pack)
+	require.ErrorContains(t, err, cause)
 	require.Nil(t, gw, "a partially configured gateway escaped startup")
+}
+
+func requireResidencyStartupDenial(t *testing.T, decision policy.Decision, violation string) {
+	t.Helper()
+	require.False(t, decision.Allowed)
+	require.NotEmpty(t, decision.Reason)
+	require.Empty(t, decision.RemappedModel)
+	require.Equal(t, []string{violation}, decision.Violations)
 }
 
 func TestResidencyPinnedGatewayStartup(t *testing.T) {
@@ -93,15 +102,17 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	inAllow := policy.Decision{Allowed: true, Region: "IN", PackID: "in_dpdp_rbi"}
 	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(first, inOrg, "SG"))
-	require.Equal(t, []string{"blacklist:CN"}, check(first, inOrg, "CN").Violations)
+	requireResidencyStartupDenial(t, check(first, inOrg, "CN"), "blacklist:CN")
 
 	nextSG := bytes.Replace(sg, []byte(`"EU"`), []byte(`"US"`), 1)
 	nextIN := bytes.Replace(in, []byte(`"SG"`), []byte(`"EU"`), 1)
 	require.NotEqual(t, sg, nextSG)
 	require.NotEqual(t, in, nextIN)
 	require.NoError(t, os.WriteFile(sgPath, nextSG, 0o600))
+	requireResidencyStartupFailure(t, boot, "sg_pdpa_mas", "digest mismatch")
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, in))
 	require.NoError(t, os.WriteFile(inPath, nextIN, 0o600))
-	requireResidencyStartupFailure(t, boot)
+	requireResidencyStartupFailure(t, boot, "in_dpdp_rbi", "digest mismatch")
 	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(first, inOrg, "SG"))
 
@@ -109,8 +120,8 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	second := residencyStartupEnforcer(t, boot)
 	require.Equal(t, sgAllow, check(second, sgOrg, "US"))
 	require.Equal(t, inAllow, check(second, inOrg, "EU"))
-	require.Equal(t, []string{"jurisdiction:EU"}, check(second, sgOrg, "EU").Violations)
-	require.Equal(t, []string{"jurisdiction:SG"}, check(second, inOrg, "SG").Violations)
+	requireResidencyStartupDenial(t, check(second, sgOrg, "EU"), "jurisdiction:EU")
+	requireResidencyStartupDenial(t, check(second, inOrg, "SG"), "jurisdiction:SG")
 	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(first, inOrg, "SG"))
 
@@ -122,10 +133,10 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	invalid := []byte(`{"schema_version":"policy.membership.v1"}`)
 	require.NoError(t, os.WriteFile(inPath, invalid, 0o600))
 	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, invalid))
-	requireResidencyStartupFailure(t, boot)
+	requireResidencyStartupFailure(t, boot, "in_dpdp_rbi", "membership:")
 	require.NoError(t, os.Remove(inPath))
 	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, nextIN))
-	requireResidencyStartupFailure(t, boot)
+	requireResidencyStartupFailure(t, boot, "in_dpdp_rbi", "regular file")
 	require.Equal(t, sgAllow, check(second, sgOrg, "US"))
 	require.Equal(t, inAllow, check(second, inOrg, "EU"))
 
@@ -134,7 +145,7 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	legacy := residencyStartupEnforcer(t, boot)
 	require.Equal(t, sgAllow, check(legacy, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(legacy, inOrg, "SG"))
-	require.Equal(t, []string{"jurisdiction:US"}, check(legacy, sgOrg, "US").Violations)
+	requireResidencyStartupDenial(t, check(legacy, sgOrg, "US"), "jurisdiction:US")
 	require.Equal(t, inAllow, check(second, inOrg, "EU"))
 
 	pool.Close()
