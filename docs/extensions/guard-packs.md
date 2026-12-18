@@ -97,17 +97,21 @@ whitespace and case are ignored. Other values prevent startup.
 Use the same mode and bootstrap IDs on every replica. In `env` mode, a
 successful change updates the shared record for the other replicas.
 Restarting with the same selection leaves its revision unchanged.
-Either mode keeps the live watcher and the existing integrity checks.
-A changed manifest cannot silently replace a pinned version. An older
-record without a digest can only identify the pack by ID and version.
+Both modes check the integrity of the selection. A changed manifest
+cannot silently replace a pinned version. An older record without a digest
+can only identify the pack by ID and version.
 
-Keep `YABANIN_GUARD_PACK_DIR` configured and mount the selected files on
-every replica. Leaving the root unset while an external pack is active
-in the database prevents startup in both modes. A stored pack that
-cannot load in `database` mode prevents startup. In `env` mode, a missing root with a stored record also prevents
-startup. Without a stored record, an inaccessible root logs a warning and
-keeps the built-in hooks. An empty ID list when environment IDs are needed
-or an invalid requested pack in an accessible root prevents startup.
+Set `YABANIN_GUARD_PACK_DIR` and mount the selected files on every replica
+before using the activation API. A gateway without a root does not watch
+later activations. If guards are enabled and the database already selects
+an external pack, omitting the root prevents startup in either mode.
+A gateway with guards off and no pack root needs no policy database.
+
+An unreadable saved pack prevents startup in `database` mode. In `env`
+mode an inaccessible root with a stored record also prevents startup.
+Without a stored record, an inaccessible configured root logs a warning
+and keeps the built-in hooks. An empty list when environment IDs are
+needed or a broken requested pack in an accessible root prevents startup.
 
 `YABANIN_GUARD_PACK_MODE=shadow` puts loaded packs in log mode. An empty
 value uses the gateway guard mode. Other values are rejected. Built-in

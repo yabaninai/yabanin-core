@@ -72,7 +72,10 @@ type GuardPackDurable struct {
 	Policy *policystore.GuardPolicyCAS
 }
 
-func checkGuardPackRoot(ctx context.Context, policy GuardPackPolicyStore) error {
+func checkGuardPackRoot(ctx context.Context, policy GuardPackPolicyStore, mode guardhooks.Mode) error {
+	if mode == guardhooks.ModeOff {
+		return nil
+	}
 	state, err := policy.ActiveGuardPackState(ctx)
 	if err != nil {
 		return fmt.Errorf("startup refused (guard packs): read stored selection: %w", err)

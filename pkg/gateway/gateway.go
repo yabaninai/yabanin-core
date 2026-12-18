@@ -683,7 +683,7 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	}
 	packCfg := w.cfg.GuardPacks()
 	if packCfg.Dir == "" {
-		return checkGuardPackRoot(ctx, guardPackPolicyFor(w.pool))
+		return checkGuardPackRoot(ctx, guardPackPolicyFor(w.pool), mode)
 	}
 	activeMode, err := guardPackMode(mode, packCfg.Mode)
 	if err != nil {
