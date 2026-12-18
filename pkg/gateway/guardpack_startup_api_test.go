@@ -54,4 +54,14 @@ func TestGuardPackStartupPolicyPublicEntry_Integration(t *testing.T) {
 	require.Equal(t, startupManifestHash(t, root, "alpha"), selected.ActiveManifestSHA256)
 	require.Equal(t, "golden@1", selected.PreviousVersion)
 	require.Equal(t, startupManifestHash(t, root, "golden"), selected.PreviousManifestSHA256)
+
+	require.NoError(t, switched.Rollback(ctx))
+	assertGuardPackRevisionEffects(t, switched.ActiveHook(), "rollback", golden, alpha)
+	restored, err := cas.ActiveGuardPackState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, restored.Revision)
+	require.Equal(t, "golden@1", restored.ActiveVersion)
+	require.Equal(t, saved.ActiveManifestSHA256, restored.ActiveManifestSHA256)
+	require.Equal(t, "alpha@2", restored.PreviousVersion)
+	require.Equal(t, selected.ActiveManifestSHA256, restored.PreviousManifestSHA256)
 }
