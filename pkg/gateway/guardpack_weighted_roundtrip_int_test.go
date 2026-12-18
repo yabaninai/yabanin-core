@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,9 +28,11 @@ import (
 
 const (
 	weightedKeyID  = "inventory-test"
-	weightedPrompt = "Ω 12340 12341"
-	firstMasked    = "Ω [REDACTED_SECRET] 12341"
-	secondMasked   = "Ω 12340 [REDACTED_SECRET]"
+	firstCode      = "12340"
+	secondCode     = "12341"
+	weightedPrompt = "Ω " + firstCode + " " + secondCode
+	firstMasked    = "Ω [REDACTED_SECRET] " + secondCode
+	secondMasked   = "Ω " + firstCode + " [REDACTED_SECRET]"
 )
 
 func signInventoryPack(t *testing.T, root, id string, key ed25519.PrivateKey, weight int) string {
@@ -72,7 +76,11 @@ func startInventoryStand(t *testing.T, pool *pgxpool.Pool, root string, verifier
 	store := adminstore.New(pool, log, nil)
 	secret := rand.Text() + rand.Text()
 	admin := handlers.New(store, secret, "", nil)
-	admin.SetGuardPackHandlers(handlers.NewGuardPackHandlers(root, durable.Lifecycle, durable.Policy, verifier))
+	reload := func(ctx context.Context) (*guardhooks.PackLifecycle, error) {
+		fresh, err := HydrateGuardPackLifecycle(ctx, pool, log, guardhooks.ModeRedact, root, verifier)
+		return fresh.Lifecycle, err
+	}
+	admin.SetGuardPackHandlers(handlers.NewGuardPackHandlers(root, durable.Lifecycle, durable.Policy, verifier).WithReload(reload))
 
 	receiver := &rt04Capture{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +148,16 @@ func (s *inventoryStand) check(t *testing.T, want guardhooks.PackRevision, text 
 			Content string `json:"content"`
 		} `json:"messages"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(s.receiver.last()), &sent))
+	raw := jsontext.Value(s.receiver.last())
+	if err := raw.Canonicalize(); err != nil {
+		t.Fatalf("invalid upstream JSON at revision %d", want.Revision)
+	}
+	for _, code := range []string{firstCode, secondCode} {
+		if !strings.Contains(text, code) && strings.Contains(string(raw), code) {
+			t.Fatalf("masked code reached upstream at revision %d", want.Revision)
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &sent))
 	require.Len(t, sent.Messages, 1)
 	if sent.Messages[0].Content != text {
 		t.Fatalf("unexpected masked region at revision %d", want.Revision)
@@ -158,6 +175,12 @@ func TestSignedWeightedGuardPackRoundTrip_Integration(t *testing.T) {
 	stand := startInventoryStand(t, pool, root, verifier)
 	builtin := guardhooks.PackRevision{Version: "core"}
 	initial := stand.check(t, builtin, weightedPrompt)
+
+	signInventoryPack(t, root, "invalid", key, -1)
+	invalid := stand.post(t, "validate", `{"pack_id":"invalid","version":"1"}`, http.StatusConflict)
+	require.Contains(t, string(invalid), "digit check step 1: weight must be between 0 and 255")
+	require.Empty(t, stand.durable.Lifecycle.StagedVersion())
+	require.Equal(t, initial, stand.check(t, builtin, weightedPrompt))
 
 	approval := stand.review(t, "first", first, 0)
 	changed := signInventoryPack(t, root, "first", key, 4)
