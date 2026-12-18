@@ -195,15 +195,6 @@ func (g *GuardPackHandlers) handleActivate(w http.ResponseWriter, r *http.Reques
 	}
 	packID := strings.TrimSpace(body.PackID)
 	version := strings.TrimSpace(body.Version)
-	manifest, root, ok := g.loadPackManifest(w, packID, version)
-	if !ok {
-		return
-	}
-	hash := guardManifestHash(manifest)
-	if body.ExpectedManifestSHA256 != "" && string(body.ExpectedManifestSHA256) != hash {
-		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack changed since validation; validate again"})
-		return
-	}
 	if !g.beginMutation(w) {
 		return
 	}
@@ -211,6 +202,16 @@ func (g *GuardPackHandlers) handleActivate(w http.ResponseWriter, r *http.Reques
 	lifecycle, err := g.mutationLifecycle(r.Context(), body.ExpectedRevision)
 	if err != nil {
 		g.writeLifecycleError(w, r, err)
+		return
+	}
+	// Reload may block on durable state. Read and pin the candidate afterwards.
+	manifest, root, ok := g.loadPackManifest(w, packID, version)
+	if !ok {
+		return
+	}
+	hash := guardManifestHash(manifest)
+	if body.ExpectedManifestSHA256 != "" && string(body.ExpectedManifestSHA256) != hash {
+		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack changed since validation; validate again"})
 		return
 	}
 	if _, err := lifecycle.Stage(root, manifest); err != nil {
