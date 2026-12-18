@@ -68,6 +68,29 @@ digest identifies that canonical payload, not an archive. Verification binds
 the payload to a configured public key; the operator must establish the key's
 trust independently. It does not certify rule quality or prove coverage.
 
+## Preview a signed transfer
+
+Obtain the Ed25519 public key and the expected canonical digest independently
+of the transferred directory. Use a stable, read-only copy of the pack. For
+example, with the public key in `PUBLIC_KEY` and the digest in `PACK_SHA256`:
+
+```bash
+yb evaluate pack --manifest current/manifest.json \
+  --previous-manifest previous/manifest.json \
+  --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$PACK_SHA256" < sample.txt
+```
+
+Replace `publisher` with the trusted key ID. Supply one hex or standard base64
+public key. Both manifests must be signed by that key and represent the same
+pack ID. Omit `--previous-manifest` for a single preview. Each signed report
+includes `key_id`. The optional lowercase `--expected-digest` pins only the
+current payload. A signature alone cannot distinguish an older signed copy.
+
+Without `--trusted-key`, preview accepts only unsigned local packs. A digest
+can also pin those packs. Verification failure produces no report and does
+not consume the sample. Success reports byte offsets in up to 1 MiB of UTF-8
+text. Neither operation stages or activates a pack.
+
 ## Inputs and evaluation
 
 An `Invocation` requires a context, `Version: RuntimeVersion`, a `before` or

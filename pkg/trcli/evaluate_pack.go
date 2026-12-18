@@ -31,6 +31,7 @@ type packPreviewReport struct {
 	PackID      string             `json:"pack_id"`
 	PackVersion string             `json:"pack_version"`
 	Digest      string             `json:"digest"`
+	KeyID       string             `json:"key_id,omitempty"`
 	Matches     []packPreviewMatch `json:"matches"`
 }
 
@@ -51,8 +52,11 @@ func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding,
 func evaluatePackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
-		Long: `Verify a local unsigned v1 detector pack. Preview a before-request text input
-from stdin without activating the pack. Use at most 1 MiB of UTF-8 text.
+		Long: `Verify a local detector pack. By default, only unsigned v1 packs are accepted.
+With --trusted-key, every supplied pack must have a valid signature from that key.
+With --expected-digest, the current pack must match the given canonical digest.
+Preview a before-request text input from stdin without activating the pack.
+Use at most 1 MiB of UTF-8 text.
 The manifest must resolve inside the pack directory.
 Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
 hyphens or colons. Matches use half-open byte offsets in evaluator order.
@@ -72,6 +76,8 @@ matches_changed compares only the reported matches.`,
 	}
 	cmd.Flags().String("manifest", "", "Path to the pack manifest; its directory is the pack root")
 	cmd.Flags().String("previous-manifest", "", "Compare with a previous local pack manifest")
+	cmd.Flags().StringArray("trusted-key", nil, "Require signatures verified by one `KEY_ID=HEX_OR_BASE64` Ed25519 public key")
+	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
 	return cmd
 }
@@ -139,20 +145,9 @@ func previewMatches(findings []guardhooks.Finding, ids []guardhooks.RuleVersion)
 }
 
 func runPackPreview(cmd *cobra.Command, _ []string) error {
-	path, err := cmd.Flags().GetString("manifest")
-	if err != nil || path == "" {
-		return errPackPreview
-	}
-	current, err := loadPackPreview(path)
+	current, previous, err := resolvePackPreview(cmd)
 	if err != nil {
 		return err
-	}
-	var previous *loadedPreview
-	if cmd.Flags().Changed("previous-manifest") {
-		previous, err = previousPackPreview(cmd, current.meta.PackID)
-		if err != nil {
-			return err
-		}
 	}
 	text, err := readPreviewText(cmd.InOrStdin())
 	if err != nil {
@@ -165,27 +160,72 @@ func runPackPreview(cmd *cobra.Command, _ []string) error {
 	return writePackPreview(cmd, report, previous, text)
 }
 
+func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, error) {
+	path, err := cmd.Flags().GetString("manifest")
+	if err != nil || path == "" {
+		return nil, nil, errPackPreview
+	}
+	verifier, err := packPreviewVerifier(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	digest, err := packPreviewOption(cmd, "expected-digest")
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err := loadPackPreview(path, verifier)
+	if err != nil {
+		return nil, nil, err
+	}
+	if digest != "" && digest != current.meta.Digest {
+		return nil, nil, errPackPreview
+	}
+	var previous *loadedPreview
+	if cmd.Flags().Changed("previous-manifest") {
+		previous, err = previousPackPreview(cmd, current.meta.PackID, verifier)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return current, previous, nil
+}
+
 type loadedPreview struct {
 	meta      packPreviewReport
 	evaluator *guardhooks.Evaluator
 	ids       []guardhooks.RuleVersion
 }
 
-func loadPackPreview(path string) (*loadedPreview, error) {
+func loadPackPreview(path string, verifier guardhooks.SignatureVerifier) (*loadedPreview, error) {
+	if verifier != nil {
+		if err := checkSignedPreviewFiles(path); err != nil {
+			return nil, err
+		}
+	}
 	manifest, err := readPreviewFile(path)
 	if err != nil {
 		return nil, errPackPreview
 	}
-	pack, detectors, err := guardhooks.LoadDetectorPack(filepath.Dir(path), manifest)
+	if verifier != nil {
+		meta, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
+		if err != nil || meta.Signature == nil {
+			return nil, errPackPreview
+		}
+	}
+	pack, detectors, err := guardhooks.LoadDetectorPackWithVerifier(filepath.Dir(path), manifest, verifier)
 	if err != nil {
 		return nil, errPackPreview
+	}
+	var keyID string
+	if sig := pack.Manifest.Signature; sig != nil {
+		keyID = sig.KeyID
 	}
 	evaluator, ids, err := previewEvaluator(detectors)
 	if err != nil {
 		return nil, errPackPreview
 	}
 	return &loadedPreview{
-		meta:      packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest},
+		meta:      packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest, KeyID: keyID},
 		evaluator: evaluator, ids: ids,
 	}, nil
 }

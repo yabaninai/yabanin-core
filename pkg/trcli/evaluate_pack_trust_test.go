@@ -48,11 +48,7 @@ func signTrustFixture(t *testing.T, path, id string, key ed25519.PrivateKey) {
 
 func assertTrustDenied(t *testing.T, args ...string) {
 	t.Helper()
-	const input = "SECRET_PRIVATE_INPUT"
-	out, stderr, err := executePackPreview(input, args...)
-	if err == nil || out != "" || strings.Contains(stderr+err.Error(), input) {
-		t.Fatalf("unsafe or successful denial: out=%q stderr=%q err=%v", out, stderr, err)
-	}
+	assertPackPreviewRejected(t, "confidential input", args...)
 	cmd := evaluatePackCmd()
 	in := new(unexpectedPackInput)
 	var output, errors bytes.Buffer
@@ -60,13 +56,13 @@ func assertTrustDenied(t *testing.T, args ...string) {
 	cmd.SetOut(&output)
 	cmd.SetErr(&errors)
 	cmd.SetArgs(args)
-	err = cmd.Execute()
+	err := cmd.Execute()
 	if err == nil || in.read || output.Len() != 0 {
 		t.Fatalf("denial read stdin or wrote output: read=%t out=%q err=%v", in.read, output.String(), err)
 	}
 	for _, arg := range args {
-		if strings.Contains(arg, string(filepath.Separator)) && strings.Contains(errors.String()+err.Error(), arg) {
-			t.Fatal("denial leaked a path")
+		if !strings.HasPrefix(arg, "--") && strings.Contains(errors.String()+err.Error(), arg) {
+			t.Fatal("denial leaked an argument")
 		}
 	}
 }
@@ -152,7 +148,7 @@ func TestEvaluatePackTrustDenials(t *testing.T) {
 		"unknown signer":    {"--manifest", current, "--trusted-key", "other=" + hex.EncodeToString(public)},
 		"unsigned current":  {"--manifest", unsigned, "--previous-manifest", previous, "--trusted-key", key},
 		"unsigned previous": {"--manifest", current, "--previous-manifest", unsigned, "--trusted-key", key},
-		"different signer":  {"--manifest", current, "--previous-manifest", other, "--trusted-key", key, "--trusted-key", "other=" + hex.EncodeToString(otherPublic)},
+		"different signer":  {"--manifest", current, "--previous-manifest", other, "--trusted-key", key},
 		"empty trust":       {"--manifest", current, "--trusted-key="},
 		"repeated trust":    {"--manifest", current, "--trusted-key", key, "--trusted-key", key},
 		"empty digest":      {"--manifest", current, "--trusted-key", key, "--expected-digest="},

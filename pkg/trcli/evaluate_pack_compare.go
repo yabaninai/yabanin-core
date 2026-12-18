@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/spf13/cobra"
 )
 
@@ -14,12 +15,12 @@ type packPreviewComparison struct {
 	MatchesChanged bool              `json:"matches_changed"`
 }
 
-func previousPackPreview(cmd *cobra.Command, id string) (*loadedPreview, error) {
+func previousPackPreview(cmd *cobra.Command, id string, verifier guardhooks.SignatureVerifier) (*loadedPreview, error) {
 	path, err := cmd.Flags().GetString("previous-manifest")
 	if err != nil || path == "" {
 		return nil, errPackPreview
 	}
-	previous, err := loadPackPreview(path)
+	previous, err := loadPackPreview(path, verifier)
 	if err != nil || previous.meta.PackID != id {
 		return nil, errPackPreview
 	}
