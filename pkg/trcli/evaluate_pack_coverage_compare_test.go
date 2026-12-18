@@ -3,8 +3,11 @@ package trcli
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -176,6 +179,52 @@ func TestEvaluatePackCoverageCompareRejectPinsAndKeys(t *testing.T) {
 	}
 }
 
+func TestEvaluatePackCoverageCompareRejectTampering(t *testing.T) {
+	for _, tc := range []struct{ name, side, kind string }{
+		{"current signature", "current", "signature"},
+		{"previous signature", "previous", "signature"},
+		{"current detector", "current", "detector"},
+		{"previous detector", "previous", "detector"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			public, private := trustKey(t)
+			current := writeCoverageCompareTestPack(t, coverageCompareID, "2", coverageCompareCurrentClaims)
+			previous := writeCoverageCompareTestPack(t, coverageCompareID, "1", coverageComparePreviousClaims)
+			signTrustFixture(t, current.path, "publisher", private)
+			signTrustFixture(t, previous.path, "publisher", private)
+			args := coverageCompareTestArgs(current, previous, "publisher="+hex.EncodeToString(public))
+			executeCoverageCompareTest(t, args...)
+			path := current.path
+			if tc.side == "previous" {
+				path = previous.path
+			}
+			if tc.kind == "detector" {
+				writePreviewTestFile(t, filepath.Join(filepath.Dir(path), "detector.json"), previewFixture+" ")
+			} else {
+				data, err := os.ReadFile(filepath.Clean(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var envelope struct {
+					Signature struct {
+						Value string `json:"value"`
+					} `json:"signature"`
+				}
+				if err := json.Unmarshal(data, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				signature, err := base64.StdEncoding.DecodeString(envelope.Signature.Value)
+				if err != nil || len(signature) == 0 {
+					t.Fatal("invalid signature fixture")
+				}
+				signature[0] ^= 1
+				writePreviewTestFile(t, path, strings.Replace(string(data), envelope.Signature.Value, base64.StdEncoding.EncodeToString(signature), 1))
+			}
+			assertCoverageDenied(t, args...)
+		})
+	}
+}
+
 func TestEvaluatePackCoverageCompareRejectIdentity(t *testing.T) {
 	public, private := trustKey(t)
 	current := writeCoverageCompareTestPack(t, coverageCompareID, "2", coverageCompareCurrentClaims)
@@ -216,5 +265,22 @@ func TestEvaluatePackPreviousTrustedKeyRequiresCoverageCompare(t *testing.T) {
 			}
 			assertCoverageDenied(t, append(slices.Clone(args), "--previous-trusted-key="+key)...)
 		})
+	}
+}
+
+func TestEvaluatePackSampleUsesLastPreviousManifest(t *testing.T) {
+	current, _ := writePreviewFixture(t)
+	previous, digest := writeCompareFixture(t, "example.pack", "0.9", previewFixture)
+	out, stderr, err := executePackPreview("TOKEN_9", "--manifest", current,
+		"--previous-manifest", previous+"-missing", "--previous-manifest", previous)
+	if err != nil || stderr != "" {
+		t.Fatalf("sample comparison: err=%v stderr=%q", err, stderr)
+	}
+	var report trustPreviewComparison
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Previous.Digest != digest || len(report.Previous.Matches) != 1 {
+		t.Fatalf("unexpected previous report: %#v", report.Previous)
 	}
 }
