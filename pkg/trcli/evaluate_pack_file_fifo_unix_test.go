@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -92,4 +93,20 @@ func releasePackFIFOReader(path string, done <-chan error) error {
 			return err
 		}
 	}
+}
+
+func TestEvaluatePackFileDetectorFIFO(t *testing.T) {
+	path, _ := writePreviewFixture(t)
+	detector := filepath.Join(filepath.Dir(path), "detector.json")
+	if err := os.Remove(detector); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(detector, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertPackFIFORejected(t, detector, []string{"--manifest", path})
+	public, private := trustKey(t)
+	signTrustFixture(t, path, "signer", private)
+	key := "signer=" + hex.EncodeToString(public)
+	assertPackFIFORejected(t, detector, []string{"--manifest", path, "--trusted-key", key})
 }

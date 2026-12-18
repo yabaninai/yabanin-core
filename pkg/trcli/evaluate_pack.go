@@ -3,8 +3,6 @@ package trcli
 import (
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -89,19 +87,6 @@ matches_changed compares only the reported matches.`,
 	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
 	return cmd
-}
-
-func readPreviewFile(path string) ([]byte, error) {
-	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
-	if err != nil {
-		return nil, errPackPreview
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, guardhooks.MaxPackManifestBytes+1))
-	closeErr := file.Close()
-	if readErr != nil || closeErr != nil || len(data) > guardhooks.MaxPackManifestBytes {
-		return nil, errPackPreview
-	}
-	return data, nil
 }
 
 func readPreviewText(r io.Reader) (string, error) {
@@ -206,22 +191,7 @@ type loadedPreview struct {
 }
 
 func loadPackPreview(path string, verifier guardhooks.SignatureVerifier) (*loadedPreview, error) {
-	if verifier != nil {
-		if err := checkSignedPreviewFiles(path); err != nil {
-			return nil, err
-		}
-	}
-	manifest, err := readPreviewFile(path)
-	if err != nil {
-		return nil, errPackPreview
-	}
-	if verifier != nil {
-		meta, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-		if err != nil || meta.Signature == nil {
-			return nil, errPackPreview
-		}
-	}
-	pack, detectors, err := guardhooks.LoadDetectorPackWithVerifier(filepath.Dir(path), manifest, verifier)
+	pack, detectors, err := guardhooks.LoadDetectorPackPreview(path, verifier)
 	if err != nil {
 		return nil, errPackPreview
 	}

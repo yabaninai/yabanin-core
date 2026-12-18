@@ -2,8 +2,6 @@ package trcli
 
 import (
 	"crypto/ed25519"
-	"os"
-	"path/filepath"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/spf13/cobra"
@@ -34,24 +32,4 @@ func packPreviewVerifier(cmd *cobra.Command) (guardhooks.SignatureVerifier, erro
 		return nil, errPackPreview
 	}
 	return verifier, nil
-}
-
-// Do not block on a pipe supplied in an offline transfer.
-func checkSignedPreviewFiles(path string) error {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return errPackPreview
-	}
-	var invalid bool
-	for _, name := range []string{filepath.Base(path), "detector.json"} {
-		info, err := root.Stat(name)
-		if err != nil || !info.Mode().IsRegular() {
-			invalid = true
-			break
-		}
-	}
-	if err := root.Close(); err != nil || invalid {
-		return errPackPreview
-	}
-	return nil
 }
