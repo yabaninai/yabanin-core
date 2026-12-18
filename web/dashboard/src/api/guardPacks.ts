@@ -12,7 +12,7 @@
 // gateway process; see guardpacks_read.go).
 
 import { fetchJSON, postJSON, type RequestOptions } from './http.ts'
-import { activateRequestBody, simulateRequestBody } from './guardPackRequests.ts'
+import { activateRequestBody, revisionPrecondition, simulateRequestBody } from './guardPackRequests.ts'
 
 /** One on-disk pack directory (GET /api/guard-packs). */
 export interface GuardPackRow {
@@ -113,11 +113,12 @@ export async function simulateGuardPack(packId: string, version: string, sample:
 }
 
 export async function activateGuardPack(
-  packId: string, version: string, opts?: RequestOptions, expectedManifestSha256?: string,
+  packId: string, version: string, opts?: RequestOptions, expectedManifestSha256?: string, expectedRevision?: number,
 ): Promise<GuardPackMutationResult> {
-  return postJSON<GuardPackMutationResult>('/guard-packs/activate', activateRequestBody(packId, version, expectedManifestSha256), 'POST', opts)
+  const body = activateRequestBody(packId, version, expectedManifestSha256, expectedRevision)
+  return postJSON<GuardPackMutationResult>('/guard-packs/activate', body, 'POST', opts)
 }
 
-export async function rollbackGuardPack(opts?: RequestOptions): Promise<GuardPackMutationResult> {
-  return postJSON<GuardPackMutationResult>('/guard-packs/rollback', {}, 'POST', opts)
+export async function rollbackGuardPack(opts?: RequestOptions, expectedRevision?: number): Promise<GuardPackMutationResult> {
+  return postJSON<GuardPackMutationResult>('/guard-packs/rollback', revisionPrecondition(expectedRevision), 'POST', opts)
 }

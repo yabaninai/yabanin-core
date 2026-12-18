@@ -1659,6 +1659,7 @@
     "statusLoadCheck": "アクティブパックのロード検証",
     "statusLoadOk": "このサーバーで読み込み可能",
     "statusRevision": "リビジョン {{revision}}",
+    "revisionUnavailable": "リビジョンを取得できません。パックの有効化やロールバックの前にページを再読み込みしてください。",
     "statusUnpinned": "マニフェストのハッシュは未保存です",
     "statusLoadFailed": "ロード不可 — レプリカは最後に正常なフックを維持",
     "packsTitle": "ディスク上のパック",

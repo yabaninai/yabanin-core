@@ -1659,6 +1659,7 @@
     "statusLoadCheck": "Pemeriksaan muat paket aktif",
     "statusLoadOk": "Dapat dimuat di server ini",
     "statusRevision": "Revisi {{revision}}",
+    "revisionUnavailable": "Revisi tidak tersedia. Muat ulang halaman sebelum mengaktifkan paket atau kembali ke versi sebelumnya.",
     "statusUnpinned": "Hash manifes belum disimpan",
     "statusLoadFailed": "Tidak dapat termuat — replika mempertahankan hook terakhir yang sehat",
     "packsTitle": "Paket di disk",

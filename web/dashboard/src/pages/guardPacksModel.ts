@@ -1,6 +1,7 @@
 // The audit endpoint has no resource filter. Restrict the local filter to the returned page.
 
 import type { AuditLogEntry } from '../api/audit.ts'
+import { isGuardPackRevision } from '../api/guardPackRequests.ts'
 import type { GuardPackRow } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
@@ -136,7 +137,7 @@ export function filterGuardPackJournal(entries: AuditLogEntry[]): AuditLogEntry[
 export interface GuardPackStatusView {
   activeVersion: string
   previousVersion: string
-  revision: number
+  revision: number | null
   activeManifestSha256: string | null
   previousManifestSha256: string | null
   activeUnpinned: boolean
@@ -165,12 +166,8 @@ function statusText(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null
 }
 
-function statusRevision(value: unknown): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0
-}
-
-function statusProof(version: string, revision: number, hash: unknown): string | null {
-  return version !== 'core' && revision > 0 && isManifestSha256(hash) ? hash : null
+function statusProof(version: string, revision: number | null, hash: unknown): string | null {
+  return version !== 'core' && revision !== null && revision > 0 && isManifestSha256(hash) ? hash : null
 }
 
 /** A missing runtime check never implies a healthy pack. */
@@ -179,7 +176,7 @@ export function statusView(raw: GuardPackStatusInput | null | undefined): GuardP
   const runtime = body.runtime ?? {}
   const activeVersion = durableVersionLabel(statusText(body.active_version) ?? '')
   const previousVersion = durableVersionLabel(statusText(body.previous_version) ?? '')
-  const revision = statusRevision(body.revision)
+  const revision = isGuardPackRevision(body.revision) ? body.revision : null
   const activeManifestSha256 = statusProof(activeVersion, revision, body.active_manifest_sha256)
   return {
     activeVersion,

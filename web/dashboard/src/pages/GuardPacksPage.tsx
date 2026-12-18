@@ -147,7 +147,9 @@ export function GuardPacksPage() {
   const writingRef = useRef(false)
 
   const rows = packRows(list?.packs)
-  const writesBlocked = writing || simulating || loading
+  const revision = status?.revision ?? null
+  const busy = writing || simulating || loading
+  const writesBlocked = busy || revision === null
   const validating = hasPendingValidation(validation)
 
   const runValidate = (row: GuardPackRow) => {
@@ -171,30 +173,34 @@ export function GuardPacksPage() {
     setWriting(false)
   }
 
+  const handleWriteError = async (err: unknown) => {
+    const view = guardPackErrorView(err)
+    setOutcome({ kind: 'error', view })
+    if (view.kind === 'notFound' || view.kind === 'conflict' || view.kind === 'conflictState') await refresh()
+  }
+
   const runActivate = async (row: GuardPackRow) => {
     const review = entryReview(row, validation.get(row.dir))
-    if (!review || review !== currentReview(row) || !beginWrite()) return
+    if (revision === null || !review || review !== currentReview(row) || !beginWrite()) return
     try {
-      const result = await activateGuardPack(review.packId, review.version, undefined, review.manifestSha256)
+      const result = await activateGuardPack(review.packId, review.version, undefined, review.manifestSha256, revision)
       setOutcome({ kind: 'activated', activeVersion: result.active_version, previousVersion: result.previous_version })
       await refresh()
     } catch (err) {
-      const view = guardPackErrorView(err)
-      setOutcome({ kind: 'error', view })
-      if (view.kind === 'notFound' || view.kind === 'conflict' || view.kind === 'conflictState') await refresh()
+      await handleWriteError(err)
     } finally {
       endWrite()
     }
   }
 
   const runRollback = async () => {
-    if (!beginWrite()) return
+    if (revision === null || !beginWrite()) return
     try {
-      const result = await rollbackGuardPack()
+      const result = await rollbackGuardPack(undefined, revision)
       setOutcome({ kind: 'rolledBack', activeVersion: result.active_version, previousVersion: result.previous_version })
       await refresh()
     } catch (err) {
-      setOutcome({ kind: 'error', view: guardPackErrorView(err) })
+      await handleWriteError(err)
     } finally {
       endWrite()
     }
@@ -234,10 +240,10 @@ export function GuardPacksPage() {
       <PackStatus t={t} status={status} loading={loading} loadError={loadError} />
       <PackInventory t={t} rows={rows} activeVersion={status?.activeVersion ?? ''}
         loading={loading} loadError={loadError} validation={validation}
-        writing={writing} writesBlocked={writesBlocked}
+        writing={writing} busy={busy} writesBlocked={writesBlocked}
         onValidate={runValidate} onActivate={runActivate} onSelect={row => { resetSimulation(); setSelectedDir(row.dir) }} />
       <PackSimulation t={t} row={selectedRow} sample={sample} onSampleChange={text => { resetSimulation(); setSample(text) }}
-        simulation={simulation} error={simulateError} disabled={writesBlocked || validating} onSimulate={runSimulate} />
+        simulation={simulation} error={simulateError} disabled={busy || validating} onSimulate={runSimulate} />
       <PackMutations t={t} outcome={outcome} disabled={writesBlocked} onRollback={runRollback} />
       <PackJournal t={t} outcome={outcome} />
     </div>
@@ -280,10 +286,14 @@ function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView
           </p>
         )}
       </div>
-      {status.revision > 0 && (
+      {status.revision !== null ? (
         <p className="text-[12px] font-medium text-[color:var(--astra-ink)] sm:col-span-2 lg:col-span-4" data-testid="guardpacks-status-revision">
           {t('guardPacks.statusRevision', { revision: status.revision })}
         </p>
+      ) : (
+        <div className="sm:col-span-2 lg:col-span-4">
+          <StateNotice state="warning" message={t('guardPacks.revisionUnavailable')} />
+        </div>
       )}
       <p className="text-[12px] text-[color:var(--astra-text-muted)] sm:col-span-2 lg:col-span-4">{status.check}</p>
       {!status.activePackLoadable && status.loadError && (
@@ -293,9 +303,9 @@ function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView
   )
 }
 
-function PackInventory({ t, rows, activeVersion, loading, loadError, validation, writing, writesBlocked, onValidate, onActivate, onSelect }: {
+function PackInventory({ t, rows, activeVersion, loading, loadError, validation, writing, busy, writesBlocked, onValidate, onActivate, onSelect }: {
   t: TFunc; rows: GuardPackRow[]; activeVersion: string; loading: boolean; loadError: string
-  validation: ReadonlyMap<string, ValidationEntry>; writing: boolean; writesBlocked: boolean
+  validation: ReadonlyMap<string, ValidationEntry>; writing: boolean; busy: boolean; writesBlocked: boolean
   onValidate: (row: GuardPackRow) => void; onActivate: (row: GuardPackRow) => Promise<void>; onSelect: (row: GuardPackRow) => void
 }) {
   return (
@@ -323,7 +333,7 @@ function PackInventory({ t, rows, activeVersion, loading, loadError, validation,
                   <button
                     type="button"
                     className="btn-secondary"
-                    disabled={writesBlocked || !reviewablePackRow(row) || entry?.kind === 'pending'}
+                    disabled={busy || !reviewablePackRow(row) || entry?.kind === 'pending'}
                     data-testid={`guardpacks-validate-${key}`}
                     onClick={() => onValidate(row)}
                   >

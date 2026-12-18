@@ -39,7 +39,9 @@ async function pageBundle() {
   return chunk.code
 }
 
-async function mount(t: TestContext, browser: Browser, code: string, inventory: { version?: AlphaVersion; listedActive?: string } = {}) {
+type Inventory = { version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean }
+
+async function mount(t: TestContext, browser: Browser, code: string, inventory: Inventory = {}) {
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1360, height: 900 }, serviceWorkers: 'block' })
   t.after(() => page.close())
   page.setDefaultTimeout(5000)
@@ -55,11 +57,15 @@ async function mount(t: TestContext, browser: Browser, code: string, inventory: 
       { dir: 'beta', pack_id: 'beta', pack_version: '7', files: 1, signature_declared: false },
     ],
   } }))
-  await page.route(`${packs}/status`, route => route.fulfill({ json: {
-    active_version: 'beta@7', previous_version: '', staged_version: '', revision: 4,
-    active_manifest_sha256: activeManifest,
-    runtime: { active_pack_loadable: true, check: 'Fixture manifest loaded' },
-  } }))
+  await page.route(`${packs}/status`, route => {
+    if (inventory.unavailable) return route.fulfill({ status: 503, json: { error: 'status unavailable' } })
+    return route.fulfill({ json: {
+      active_version: 'beta@7', previous_version: '', staged_version: '',
+      revision: 'revision' in inventory ? inventory.revision : 4,
+      active_manifest_sha256: activeManifest,
+      runtime: { active_pack_loadable: true, check: 'Fixture manifest loaded' },
+    } })
+  })
   await page.goto(`${origin}/`)
   await page.addScriptTag({ content: code })
   return page
@@ -107,10 +113,14 @@ async function expectBlockedDuringPost(
   await expect(blocked).toBeEnabled()
 }
 
-async function validateAlpha(page: Page, version: AlphaVersion) {
+async function reviewAlpha(page: Page, version: AlphaVersion) {
   await page.route(`${packs}/validate`, route => route.fulfill({ json: validationReply(version) }), { times: 1 })
   await clickPost(page, 'validate', page.getByTestId('guardpacks-validate-alpha'), { pack_id: 'alpha', version })
   await expect(page.getByTestId('guardpacks-validation-manifest-sha256-alpha')).toHaveText(alphaManifests[version])
+}
+
+async function validateAlpha(page: Page, version: AlphaVersion) {
+  await reviewAlpha(page, version)
   await expect(page.getByTestId('guardpacks-activate-alpha')).toBeEnabled()
 }
 
@@ -160,6 +170,64 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(page.getByTestId('guardpacks-validation-manifest-sha256-alpha')).toHaveCount(0)
   })
 
+  await t.test('activation pins the reviewed hash alongside a real zero revision', async t => {
+    const inventory = { revision: 0 }
+    const page = await mount(t, browser, code, inventory)
+    await validateAlpha(page, '1')
+    await page.route(`${packs}/activate`, route => {
+      inventory.revision = 8
+      return route.fulfill({ status: 409, json: { error: 'conflict', current: { active_version: 'beta@7' } } })
+    })
+    await clickPost(page, 'activate', page.getByTestId('guardpacks-activate-alpha'), {
+      pack_id: 'alpha', version: '1', expected_manifest_sha256: alphaManifests['1'], expected_revision: 0,
+    })
+    await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 8')
+    await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
+    await expect(page.getByTestId('guardpacks-outcome-conflict-state')).toContainText('beta@7')
+  })
+
+  await t.test('a rollback conflict refreshes the status and requires a second deliberate click', async t => {
+    const inventory: Inventory = { revision: 0 }
+    const page = await mount(t, browser, code, inventory)
+    await validateAlpha(page, '1')
+    const rollback = page.getByTestId('guardpacks-rollback')
+    const attempts: unknown[] = []
+    await page.route(`${packs}/rollback`, route => {
+      attempts.push(route.request().postDataJSON())
+      inventory.revision = 13
+      inventory.version = '2'
+      return route.fulfill({ status: 409, json: { error: 'conflict', current: { active_version: 'beta@7' } } })
+    })
+    await clickPost(page, 'rollback', rollback, { expected_revision: 0 })
+    await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 13')
+    await expect(packRow(page, 'alpha').getByRole('cell', { name: '2', exact: true })).toBeVisible()
+    await expect(page.getByTestId('guardpacks-outcome-conflict-state')).toContainText('beta@7')
+    await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
+    await expect(rollback).toBeEnabled()
+    assert.deepEqual(attempts, [{ expected_revision: 0 }])
+    await clickPost(page, 'rollback', rollback, { expected_revision: 13 })
+    await expect(rollback).toBeEnabled()
+    assert.deepEqual(attempts, [{ expected_revision: 0 }, { expected_revision: 13 }])
+  })
+
+  for (const revision of [undefined, null, -1, '0', 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await t.test(`untrusted revision ${JSON.stringify(revision)} permits review only`, async t => {
+      const page = await mount(t, browser, code, { revision })
+      await reviewAlpha(page, '1')
+      await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
+      await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
+      await expect(page.getByTestId('guardpacks-status')).toContainText('Revision unavailable')
+      await expect(page.getByTestId('guardpacks-status-revision')).toHaveCount(0)
+    })
+  }
+
+  await t.test('an unavailable status cannot enable rollback', async t => {
+    const page = await mount(t, browser, code, { unavailable: true })
+    await expect(page.getByTestId('guardpacks-status')).toContainText('status unavailable')
+    await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
+    await expect(page.getByTestId('guardpacks-activate-alpha')).toHaveCount(0)
+  })
+
   const refusals = [
     { status: 404, json: { error: 'guard pack version not found: alpha@1' } },
     { status: 409, json: { error: 'guard pack changed since validation; validate again' } },
@@ -183,7 +251,7 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
         return route.fulfill(refusal)
       })
       await clickPost(page, 'activate', activate, {
-        pack_id: 'alpha', version: '1', expected_manifest_sha256: alphaManifests['1'],
+        pack_id: 'alpha', version: '1', expected_manifest_sha256: alphaManifests['1'], expected_revision: 4,
       })
       await expect(alpha.getByRole('cell', { name: '2', exact: true })).toBeVisible()
       await expectActiveStatus(page)

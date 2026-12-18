@@ -1679,6 +1679,7 @@
     "statusLoadCheck": "Comprobación de carga del paquete activo",
     "statusLoadOk": "Se puede cargar en este servidor",
     "statusRevision": "Revisión {{revision}}",
+    "revisionUnavailable": "Revisión no disponible. Actualiza la página antes de activar un paquete o revertir los cambios.",
     "statusUnpinned": "No se ha guardado el hash del manifiesto",
     "statusLoadFailed": "No carga — las réplicas mantienen el último hook correcto",
     "packsTitle": "Paquetes en disco",
