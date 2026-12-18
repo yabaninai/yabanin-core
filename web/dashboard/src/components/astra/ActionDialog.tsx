@@ -327,13 +327,13 @@ export function useAction(descriptor: ActionDescriptor) {
   }, [])
 
   const confirm = useCallback(async () => {
-    if (!pending || busy) return
+    if (!pending) return
     const { opts, nameRequired } = pending
-    // Two-field actions confirm against the typed-name state; entity-only
-    // actions confirm against the shared value (historical semantics).
-    const typedName = opts.input ? name : value
-    if (nameRequired && typedName.trim() !== (opts.entity ?? '').trim()) return
-    if (opts.reason?.required && !reason.trim()) return
+    if (!confirmEnabled({
+      busy, hasInput: opts.input != null, inputValue: value, nameRequired,
+      nameValue: opts.input ? name : value, entity: opts.entity,
+      reasonRequired: opts.reason?.required, reasonValue: reason,
+    })) return
     setBusy(true)
     setDialogError('')
     try {
