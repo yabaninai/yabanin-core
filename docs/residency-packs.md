@@ -146,9 +146,10 @@ confirm gateway acceptance or live enforcement.
 
 Keep the previously approved directory intact. Place the proposed file
 with the same pack ID and region in a separate directory and obtain its
-SHA-256 from a trusted source. Change `pack_version` whenever the file
-bytes change. For example, with `NEXT_SHA256` set to the approved digest,
-check whether the proposed Singapore rule still permits the EU destination.
+SHA-256 from a trusted source. Files with the same `pack_version` and
+different bytes are rejected. Set `NEXT_SHA256` to the approved digest of
+the proposed file. This example checks whether the new Singapore rule
+still permits the EU destination.
 
 ```bash
 yb evaluate residency --dir "$PWD/proposed" --pack-id sg_pdpa_mas \

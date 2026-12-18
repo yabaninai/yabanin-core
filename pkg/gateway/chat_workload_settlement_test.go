@@ -132,5 +132,8 @@ func TestChatWorkloadSettlementStreamJudge(t *testing.T) {
 	require.NotEqual(t, events[0].InvocationID, events[1].InvocationID)
 	require.Equal(t, "chat.completions", events[1].Endpoint)
 	require.Equal(t, "request.completed", events[1].EventType)
-	require.Equal(t, map[string]string{"owner": "finance", "workload": "agent:reporter"}, events[1].Labels)
+	require.Equal(t, map[string]string{
+		"owner": "finance", "workload": "agent:reporter",
+		"trace_completeness": `{"v":1,"c":"unknown"}`,
+	}, events[1].Labels)
 }
