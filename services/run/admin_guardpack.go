@@ -55,5 +55,9 @@ func guardPackHandlersForAdmin(ctx context.Context, pool *pgxpool.Pool, logger *
 		logger.Error("admin guard-pack routes stay unwired (503) — durable guard policy state is unreadable", "error", err)
 		return nil
 	}
-	return handlers.NewGuardPackHandlers(packDir, durable.Lifecycle, durable.Policy, verifier)
+	reload := func(ctx context.Context) (*guardhooks.PackLifecycle, error) {
+		fresh, err := cli.HydrateGuardPackLifecycle(ctx, pool, logger, mode, packDir, verifier)
+		return fresh.Lifecycle, err
+	}
+	return handlers.NewGuardPackHandlers(packDir, durable.Lifecycle, durable.Policy, verifier).WithReload(reload)
 }

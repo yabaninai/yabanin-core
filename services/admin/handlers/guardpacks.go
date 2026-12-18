@@ -45,6 +45,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
 
@@ -83,7 +84,8 @@ type GuardPackHandlers struct {
 	// gateway startup wiring reads: <dir>/<pack_id>/manifest.json).
 	packDir string
 	// lifecycle is the durable-CAS-bound pack lifecycle this surface drives.
-	lifecycle *guardhooks.PackLifecycle
+	lifecycle atomic.Pointer[guardhooks.PackLifecycle]
+	reload    func(context.Context) (*guardhooks.PackLifecycle, error)
 	// policy is the durable CAS seam (kept for live conflict-state reads).
 	policy GuardPolicyStore
 	// verifier is the static pack-signature verifier applied to every
@@ -100,7 +102,9 @@ type GuardPackHandlers struct {
 // the fail-closed no-verifier default). A nil lifecycle keeps the routes
 // mounted but unwired: they answer 503 (canary_rollouts.go convention).
 func NewGuardPackHandlers(packDir string, lifecycle *guardhooks.PackLifecycle, policy GuardPolicyStore, verifier guardhooks.SignatureVerifier) *GuardPackHandlers {
-	return &GuardPackHandlers{packDir: packDir, lifecycle: lifecycle, policy: policy, verifier: verifier}
+	g := &GuardPackHandlers{packDir: packDir, policy: policy, verifier: verifier}
+	g.lifecycle.Store(lifecycle)
+	return g
 }
 
 // SetGuardPackHandlers attaches the guard-pack lifecycle handlers to the
@@ -129,7 +133,7 @@ func (h *AdminHandlers) mountGuard(r chi.Router) {
 // unwired reports whether the lifecycle is missing and, when it is, writes
 // the 503. Nil-receiver safe.
 func (g *GuardPackHandlers) unwired(w http.ResponseWriter) bool {
-	if g == nil || g.lifecycle == nil {
+	if g == nil || g.lifecycle.Load() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "guard pack lifecycle not configured"})
 		return true
 	}
@@ -142,9 +146,10 @@ type guardPackValidateBody struct {
 }
 
 type guardPackActivateBody struct {
-	PackID                 string      `json:"pack_id"`
-	Version                string      `json:"version"`
-	ExpectedManifestSHA256 manifestPin `json:"expected_manifest_sha256"`
+	ExpectedRevision       guardRevision `json:"expected_revision"`
+	PackID                 string        `json:"pack_id"`
+	Version                string        `json:"version"`
+	ExpectedManifestSHA256 manifestPin   `json:"expected_manifest_sha256"`
 }
 
 type manifestPin string
@@ -203,11 +208,16 @@ func (g *GuardPackHandlers) handleActivate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer g.mutation.Unlock()
-	if _, err := g.lifecycle.Stage(root, manifest); err != nil {
+	lifecycle, err := g.mutationLifecycle(r.Context(), body.ExpectedRevision)
+	if err != nil {
+		g.writeLifecycleError(w, r, err)
+		return
+	}
+	if _, err := lifecycle.Stage(root, manifest); err != nil {
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
 		return
 	}
-	if err := g.lifecycle.Activate(r.Context()); err != nil {
+	if err := lifecycle.Activate(r.Context()); err != nil {
 		g.writeLifecycleError(w, r, err)
 		return
 	}
@@ -222,11 +232,20 @@ func (g *GuardPackHandlers) handleRollback(w http.ResponseWriter, r *http.Reques
 	if g.unwired(w) {
 		return
 	}
+	var body guardPackRollbackBody
+	if !decodeGuardPackBody(w, r, &body) {
+		return
+	}
 	if !g.beginMutation(w) {
 		return
 	}
 	defer g.mutation.Unlock()
-	if err := g.lifecycle.Rollback(r.Context()); err != nil {
+	lifecycle, err := g.mutationLifecycle(r.Context(), body.ExpectedRevision)
+	if err != nil {
+		g.writeLifecycleError(w, r, err)
+		return
+	}
+	if err := lifecycle.Rollback(r.Context()); err != nil {
 		g.writeLifecycleError(w, r, err)
 		return
 	}
@@ -329,6 +348,7 @@ func (g *GuardPackHandlers) writeLifecycleError(w http.ResponseWriter, r *http.R
 		current := map[string]any{}
 		if g.policy != nil {
 			if state, stateErr := g.policy.ActiveGuardPackState(r.Context()); stateErr == nil {
+				current["revision"] = state.Revision
 				current["active_version"] = state.ActiveVersion
 				current["previous_version"] = state.PreviousVersion
 			}
@@ -377,6 +397,9 @@ func decodeGuardPackBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid request body"})
 		return false
+	}
+	if _, rollback := dst.(*guardPackRollbackBody); rollback && len(raw) == 0 {
+		return true
 	}
 	if checkStrictJSON(raw, jsonSchemaOf(dst)) != nil || json.Unmarshal(raw, dst) != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid request body"})

@@ -239,7 +239,7 @@ func (g *GuardPackHandlers) handleStatus(w http.ResponseWriter, r *http.Request)
 		PreviousManifestSHA256: state.PreviousManifestSHA256,
 		ActiveVersion:          state.ActiveVersion,
 		PreviousVersion:        state.PreviousVersion,
-		StagedVersion:          g.lifecycle.StagedVersion(),
+		StagedVersion:          g.lifecycle.Load().StagedVersion(),
 		Runtime: guardPackRuntimeStatus{
 			ActivePackLoadable: loadable,
 			LoadError:          loadErr,

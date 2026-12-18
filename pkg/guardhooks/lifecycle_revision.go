@@ -29,6 +29,13 @@ func NewPackLifecycleAtRevision(current PackRevision, mode Mode, policy PolicyVe
 	return p
 }
 
+// Selection returns the precondition for the next activation or rollback.
+func (p *PackLifecycle) Selection() PackRevision {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return PackRevision{Version: p.current, ManifestSHA256: p.currentSHA256, Revision: p.revision}
+}
+
 // ManifestSHA256 returns the exact source binding. Built-in hooks have no manifest.
 func (h *Hook) ManifestSHA256() string {
 	if h == nil {
