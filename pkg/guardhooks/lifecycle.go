@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -149,10 +148,7 @@ func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (VersionedDe
 	}, nil
 }
 
-// resolvePackRoot resolves the operator-configured pack root to its real
-// (symlink-free) absolute path, the same normalization VerifyPack applies —
-// hoisted here so every load-side filesystem access addresses the exact
-// directory that was verified.
+// resolvePackRoot gives verification and loading the same normalized root path.
 func resolvePackRoot(root string) (string, error) {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -167,23 +163,21 @@ func resolvePackRoot(root string) (string, error) {
 
 // loadVerifiedDetectorFile reads detector.json under the symlink-resolved
 // pack root and re-hashes the loaded bytes against the manifest's declared
-// digest. VerifyPack hashed an earlier read of the same path; the bytes this
-// function returns are exactly what the evaluators will compile, so a file
-// swapped between verification and load is
-// rejected here fail-closed — nothing unverified is ever staged.
+// digest so the evaluators compile only bytes matching what VerifyPack checked.
 func loadVerifiedDetectorFile(rootReal string, manifest PackManifest) ([]byte, error) {
-	path := filepath.Join(rootReal, "detector.json") // File name is fixed by the loader contract and checked against the manifest by the caller.
-	file, err := os.Open(path)                       // #nosec G304 -- the only accepted relative path is the fixed detector.json under the verified pack root.
+	root, err := os.OpenRoot(rootReal)
 	if err != nil {
 		return nil, fmt.Errorf("guard pack load: read detector.json: %w", err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(file, MaxDetectorFileBytes+1))
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, fmt.Errorf("guard pack load: read detector.json: %w", readErr)
+	defer func() { _ = root.Close() }()
+
+	rel, err := resolvePackFile(rootReal, "detector.json", "guard pack load: read detector.json")
+	if err != nil {
+		return nil, err
 	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("guard pack load: close detector.json: %w", closeErr)
+	data, err := readPackFile(root, rel, "guard pack load", "detector.json")
+	if err != nil {
+		return nil, err
 	}
 	if len(data) > MaxDetectorFileBytes {
 		return nil, fmt.Errorf("guard pack load: detector.json exceeds %d-byte limit", MaxDetectorFileBytes)

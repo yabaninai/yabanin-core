@@ -251,15 +251,8 @@ func canonicalPackPayload(manifest PackManifest) ([]byte, error) {
 
 // VerifyPack performs a fully offline SHA-256 check for every declared file.
 func VerifyPack(root string, manifest PackManifest) (VerifiedPack, error) {
-	if manifest.SchemaVersion != GuardPackManifestVersion || manifest.RuntimeAPI != RuntimeVersion || manifest.PackID == "" || manifest.PackVersion == "" || len(manifest.Files) == 0 {
-		return VerifiedPack{}, errors.New("guard pack verification: invalid or incompatible manifest")
-	}
-	manifestBytes, err := json.Marshal(manifest)
-	if err != nil {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: encode manifest: %w", err)
-	}
-	if len(manifestBytes) > MaxPackManifestBytes {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: manifest size %d exceeds %d-byte limit", len(manifestBytes), MaxPackManifestBytes)
+	if err := validateVerificationManifest(manifest); err != nil {
+		return VerifiedPack{}, err
 	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -269,43 +262,8 @@ func VerifyPack(root string, manifest PackManifest) (VerifiedPack, error) {
 	if err != nil {
 		return VerifiedPack{}, fmt.Errorf("guard pack verification: resolve root: %w", err)
 	}
-	seen := make(map[string]struct{}, len(manifest.Files))
-	for _, file := range manifest.Files {
-		if err := validatePackPath(file.Path); err != nil {
-			return VerifiedPack{}, err
-		}
-		if _, ok := seen[file.Path]; ok {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: duplicate file %q", file.Path)
-		}
-		seen[file.Path] = struct{}{}
-		fullPath := filepath.Join(rootReal, filepath.FromSlash(file.Path))
-		realPath, err := filepath.EvalSymlinks(fullPath)
-		if err != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: file %q: %w", file.Path, err)
-		}
-		rel, err := filepath.Rel(rootReal, realPath)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: file %q escapes pack root", file.Path)
-		}
-		handle, err := os.Open(realPath)
-		if err != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: read %q: %w", file.Path, err)
-		}
-		contents, readErr := io.ReadAll(io.LimitReader(handle, MaxDetectorFileBytes+1))
-		closeErr := handle.Close()
-		if readErr != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: read %q: %w", file.Path, readErr)
-		}
-		if closeErr != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: close %q: %w", file.Path, closeErr)
-		}
-		if len(contents) > MaxDetectorFileBytes {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: file %q exceeds %d-byte limit", file.Path, MaxDetectorFileBytes)
-		}
-		sum := sha256.Sum256(contents)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), file.SHA256) {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: sha256 mismatch for %q", file.Path)
-		}
+	if err := verifyPackFiles(rootReal, manifest.Files); err != nil {
+		return VerifiedPack{}, err
 	}
 	canonical, err := canonicalPackPayload(manifest)
 	if err != nil {
@@ -313,6 +271,63 @@ func VerifyPack(root string, manifest PackManifest) (VerifiedPack, error) {
 	}
 	manifestDigest := sha256.Sum256(canonical)
 	return VerifiedPack{Manifest: manifest, Digest: hex.EncodeToString(manifestDigest[:])}, nil
+}
+
+func validateVerificationManifest(manifest PackManifest) error {
+	if manifest.SchemaVersion != GuardPackManifestVersion || manifest.RuntimeAPI != RuntimeVersion || manifest.PackID == "" || manifest.PackVersion == "" || len(manifest.Files) == 0 {
+		return errors.New("guard pack verification: invalid or incompatible manifest")
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("guard pack verification: encode manifest: %w", err)
+	}
+	if len(manifestBytes) > MaxPackManifestBytes {
+		return fmt.Errorf("guard pack verification: manifest size %d exceeds %d-byte limit", len(manifestBytes), MaxPackManifestBytes)
+	}
+	return nil
+}
+
+func verifyPackFiles(rootReal string, files []PackFile) error {
+	root, err := os.OpenRoot(rootReal)
+	if err != nil {
+		return fmt.Errorf("guard pack verification: resolve root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	seen := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		if err := validatePackPath(file.Path); err != nil {
+			return err
+		}
+		if _, ok := seen[file.Path]; ok {
+			return fmt.Errorf("guard pack verification: duplicate file %q", file.Path)
+		}
+		seen[file.Path] = struct{}{}
+		if err := verifyPackFile(root, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyPackFile(root *os.Root, file PackFile) error {
+	label := fmt.Sprintf("%q", file.Path)
+	rel, err := resolvePackFile(root.Name(), file.Path, "guard pack verification: file "+label)
+	if err != nil {
+		return err
+	}
+	contents, err := readPackFile(root, rel, "guard pack verification", label)
+	if err != nil {
+		return err
+	}
+	if len(contents) > MaxDetectorFileBytes {
+		return fmt.Errorf("guard pack verification: file %q exceeds %d-byte limit", file.Path, MaxDetectorFileBytes)
+	}
+	sum := sha256.Sum256(contents)
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), file.SHA256) {
+		return fmt.Errorf("guard pack verification: sha256 mismatch for %q", file.Path)
+	}
+	return nil
 }
 
 func validatePackPath(path string) error {
