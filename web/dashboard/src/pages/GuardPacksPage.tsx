@@ -489,15 +489,33 @@ function estimatedFindingTop(field: HTMLTextAreaElement, start: number) {
   return before * lineHeight + (weight ? wrappedHeight * precedingWeight / weight : 0)
 }
 
+function scrollToFinding(field: HTMLTextAreaElement, start: number) {
+  const box = field.getBoundingClientRect()
+  const x = box.left + box.width / 2
+  const y = box.top + box.height / 2
+  let low = 0
+  let high = field.scrollHeight - field.clientHeight
+  // The caret at the viewport center tracks the rendered lines, including soft wraps.
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    field.scrollTop = middle
+    const caret = field.ownerDocument.caretPositionFromPoint?.(x, y)
+    if (caret?.offsetNode !== field) {
+      field.scrollTop = estimatedFindingTop(field, start) - field.clientHeight / 2
+      return
+    }
+    if (caret.offset < start) low = middle + 1
+    else high = middle
+  }
+  field.scrollTop = low
+}
+
 function revealFinding(field: SampleField, start: number, end: number) {
   field.focus()
   field.setSelectionRange(start, end)
   if (field.scrollHeight <= field.clientHeight) return
   const marker = field.createValueRange?.(start, end)
-  if (!marker) {
-    field.scrollTop = estimatedFindingTop(field, start) - field.clientHeight / 2
-    return
-  }
+  if (!marker) return scrollToFinding(field, start)
   const match = marker.getBoundingClientRect()
   marker.disconnect()
   const box = field.getBoundingClientRect()
