@@ -14,7 +14,7 @@ sidebar_position: 1
 Yabanin enforces **region-pin per request** for regulated jurisdictions:
 Singapore (PDPA + MAS), India (DPDP + RBI), Indonesia (UU PDP), and Japan
 (APPI). This document describes what is enforced, the default rules per
-region, how to override per org via the admin API, and how residency relates
+region, how to save settings per org via the admin API, and how residency relates
 to the rest of the sovereignty stack.
 
 ## What is enforced
@@ -50,10 +50,19 @@ provider's datacenter, storage, subprocessors, or transfer arrangements.
 Review those independently before assigning a model's region or changing an
 allowlist. The pack name is not a legal determination.
 
-## Per-org overrides (admin API)
+## Per-organization settings
 
-Overrides are stored in `policy_packs` as a JSON override of
-the `ResidencyRule`. Root-only endpoints:
+The residency region selects a registered rule set for gateway requests.
+The root-only policy pack API stores configuration in `policy_packs`.
+The gateway evaluates the built-in defaults even when a saved record has
+`enabled: true`. Saving a different jurisdiction list does not change where
+the gateway sends requests.
+
+Updating the active record retains its UUID. Omitting `enabled` enables the
+record. Setting it to false saves a disabled record and removes that region
+from the active list. A later enabled write creates a new active UUID.
+DELETE requires the active record UUID under the same organization. A
+disabled, unknown or differently scoped UUID returns HTTP 404.
 
 ```bash
 # Set org residency region
@@ -61,12 +70,12 @@ curl -X PUT http://admin/api/organizations/$ORG_ID/residency \
   -H 'Content-Type: application/json' \
   -d '{"residency_region":"SG"}'
 
-# Override the SG pack to also allow US
+# Save a configuration for SG
 curl -X PUT http://admin/api/organizations/$ORG_ID/policy-packs/SG \
   -H 'Content-Type: application/json' \
-  -d '{"pack_id":"sg_pdpa_mas","config":{"allowed_jurisdictions":["SG","EU","US"]}}'
+  -d '{"pack_id":"sg_pdpa_mas","config":{"allowed_jurisdictions":["SG","EU"]}}'
 
-# List overrides
+# List active records
 curl http://admin/api/organizations/$ORG_ID/policy-packs
 ```
 

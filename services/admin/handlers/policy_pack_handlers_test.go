@@ -28,8 +28,16 @@ func (m *mockPolicyPackStore) Upsert(_ context.Context, c policystore.PackConfig
 		return m.upsertFn(c)
 	}
 	m.upserts = append(m.upserts, c)
-	return policystore.PackConfig{ID: uuid.New(), Region: c.Region, PackID: c.PackID, Config: c.Config, Enabled: true, Version: 1}, nil
+	return policystore.PackConfig{ID: uuid.New(), Region: c.Region, PackID: c.PackID, Config: c.Config, Enabled: c.Enabled, Version: 1}, nil
 }
+func (m *mockPolicyPackStore) SaveForOrg(ctx context.Context, c policystore.PackConfig) (policystore.PackConfig, error) {
+	return m.Upsert(ctx, c)
+}
+
+func (m *mockPolicyPackStore) DeleteForOrg(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return m.delErr == nil, m.delErr
+}
+
 func (m *mockPolicyPackStore) GetByOrgRegion(_ context.Context, _, _ string) (*policystore.PackConfig, error) {
 	return m.getOut, nil
 }

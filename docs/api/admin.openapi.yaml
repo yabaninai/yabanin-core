@@ -2342,7 +2342,7 @@ paths:
       responses: { "200": { description: Settings updated } }
   /api/organizations/{id}/policy-packs:
     get:
-      summary: List org residency policy packs
+      summary: List active org residency policy pack records
       operationId: listPolicyPacks
       x-permission: root
       parameters:
@@ -2350,7 +2350,12 @@ paths:
       responses: { "200": { description: Packs } }
   /api/organizations/{id}/policy-packs/{region}:
     put:
-      summary: Upsert an org residency policy pack
+      summary: Save an org residency policy pack record
+      description: |
+        Returns the stored row and UUID. Updating an active record retains its UUID.
+        Enabled defaults to true. Setting enabled to false saves a disabled record
+        and removes the region from the active list. Stored JSON does not change
+        gateway rules. The residency region selects the built-in rule set.
       operationId: upsertPolicyPack
       x-permission: root
       parameters:
@@ -2359,13 +2364,16 @@ paths:
       responses: { "200": { description: Pack saved } }
   /api/organizations/{id}/policy-packs/{packID}:
     delete:
-      summary: Delete an org residency policy pack
+      summary: Disable an active policy pack by record UUID within this organization
       operationId: deletePolicyPack
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: packID, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Pack deleted } }
+      responses:
+        "200": { description: Pack disabled }
+        "400": { description: Invalid organization or record UUID }
+        "404": { description: No matching active record in this organization }
   /api/organizations/{id}/residency:
     get:
       summary: Get the org residency region

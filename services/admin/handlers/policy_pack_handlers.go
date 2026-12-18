@@ -24,6 +24,25 @@ type PolicyPackStore interface {
 	Delete(ctx context.Context, id uuid.UUID) error
 }
 
+type scopedPolicyPackStore interface {
+	SaveForOrg(context.Context, policystore.PackConfig) (policystore.PackConfig, error)
+	DeleteForOrg(context.Context, uuid.UUID, uuid.UUID) (bool, error)
+}
+
+var _ scopedPolicyPackStore = (*policystore.Store)(nil)
+
+var errPackDisableUnsupported = errors.New("disabling policy packs unavailable")
+
+func savePolicyPack(ctx context.Context, store PolicyPackStore, c policystore.PackConfig) (policystore.PackConfig, error) {
+	if scoped, ok := store.(scopedPolicyPackStore); ok {
+		return scoped.SaveForOrg(ctx, c)
+	}
+	if !c.Enabled {
+		return policystore.PackConfig{}, errPackDisableUnsupported
+	}
+	return store.Upsert(ctx, c)
+}
+
 // OrgResidencyStore reads/writes an org's residency_region.
 // *adminstore.Store satisfies it.
 type OrgResidencyStore interface {
@@ -94,6 +113,14 @@ func validPackConfig(config json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
+func parsePolicyOrg(value string) (uuid.UUID, error) {
+	id, err := uuid.Parse(value)
+	if err != nil || id == uuid.Nil {
+		return uuid.Nil, errors.New("invalid organization")
+	}
+	return id, nil
+}
+
 // UpsertPolicyPack handles PUT /api/organizations/{id}/policy-packs/{region}.
 func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -125,24 +152,25 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 			body.PackID = defaultPackID(region)
 		}
 
-		orgUUID, err := uuid.Parse(orgID)
+		orgUUID, err := parsePolicyOrg(orgID)
 		if err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid org id"), http.StatusBadRequest)
 			return
 		}
 
-		enabled := true
-		if body.Enabled != nil {
-			enabled = *body.Enabled
-		}
+		enabled := body.Enabled == nil || *body.Enabled
 
-		out, err := h.org.policyPacks.Upsert(r.Context(), policystore.PackConfig{
+		out, err := savePolicyPack(r.Context(), h.org.policyPacks, policystore.PackConfig{
 			OrgID:   &orgUUID,
 			Region:  region,
 			PackID:  body.PackID,
 			Config:  body.Config,
 			Enabled: enabled,
 		})
+		if errors.Is(err, errPackDisableUnsupported) {
+			h.respondError(w, r, err, http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil {
 			h.respondError(w, r, fmt.Errorf("upsert policy pack: %w", err), http.StatusInternalServerError)
 			return
@@ -168,11 +196,26 @@ func (h *AdminHandlers) DeletePolicyPack() http.HandlerFunc {
 			h.respondError(w, r, fmt.Errorf("invalid pack id (must be UUID)"), http.StatusBadRequest)
 			return
 		}
-		if err := h.org.policyPacks.Delete(r.Context(), id); err != nil {
+		orgID, err := parsePolicyOrg(chi.URLParam(r, "id"))
+		if err != nil {
+			h.respondError(w, r, fmt.Errorf("invalid org id"), http.StatusBadRequest)
+			return
+		}
+		scoped, ok := h.org.policyPacks.(scopedPolicyPackStore)
+		if !ok {
+			h.respondError(w, r, fmt.Errorf("scoped deletion unavailable"), http.StatusServiceUnavailable)
+			return
+		}
+		deleted, err := scoped.DeleteForOrg(r.Context(), orgID, id)
+		if err != nil {
 			h.respondError(w, r, fmt.Errorf("delete policy pack: %w", err), http.StatusInternalServerError)
 			return
 		}
-		h.auditLogActionWithCtx(r.Context(), r, "delete", "policy_pack", fmt.Sprintf("id=%s", packID))
+		if !deleted {
+			h.respondError(w, r, fmt.Errorf("active policy pack not found"), http.StatusNotFound)
+			return
+		}
+		h.auditLogActionWithCtx(r.Context(), r, "delete", "policy_pack", fmt.Sprintf("org=%s id=%s", orgID, id))
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }
