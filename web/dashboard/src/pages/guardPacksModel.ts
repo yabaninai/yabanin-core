@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry } from '../api/audit.ts'
 import { isGuardPackRevision } from '../api/guardPackRequests.ts'
-import type { GuardPackFinding, GuardPackRow } from '../api/guardPacks.ts'
+import type { GuardPackFinding, GuardPackRow, GuardPackSimulation } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
 
@@ -50,6 +50,26 @@ export function simulationInvalidatesReview(
 ): boolean {
   if (review.packId !== packId || review.version !== version) return false
   return review.manifestSha256 === undefined || review.manifestSha256 !== manifestSha256
+}
+
+function findingMetadataValid(finding: GuardPackFinding | null): boolean {
+  return !!finding && nonEmptyString(finding.detector) && nonEmptyString(finding.category)
+    && Number.isFinite(finding.confidence) && finding.confidence >= 0 && finding.confidence <= 1
+}
+
+function simulationCountsMatch({ total_findings: total, findings, truncated }: GuardPackSimulation) {
+  const limit = 100
+  return Number.isSafeInteger(total) && total >= 0 && truncated === (total > limit)
+    && Array.isArray(findings) && findings.length === Math.min(total, limit)
+}
+
+export function matchesSimulation(value: unknown, packId: string, version: string): boolean {
+  const reply = value as GuardPackSimulation | null
+  if (reply?.status !== 'simulated' || reply.pack_id !== packId || reply.pack_version !== version) return false
+  if (!isManifestSha256(reply.manifest_sha256) || !isManifestSha256(reply.digest)) return false
+  const categories = reply.categories
+  if (categories != null && (!Array.isArray(categories) || !categories.every(nonEmptyString))) return false
+  return simulationCountsMatch(reply) && reply.findings.every(findingMetadataValid)
 }
 
 function utf8Width(codePoint: number): number {

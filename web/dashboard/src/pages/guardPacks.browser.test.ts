@@ -433,17 +433,19 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     const canaries = ['GPQ7Z', 'MRX83']
     const submitted = canaries.join(' ')
     const failures = [
-      { status: 409, json: { error: submitted } },
-      { contentType: 'application/json', body: `{"error":${submitted}}` },
-    ]
+      [{ status: 409, json: { error: submitted } }, 'HTTP 409 · Preview unavailable. Try again.'],
+      [{ status: 404, json: { error: submitted } }, 'Not found'],
+      [{ status: 503, json: { error: submitted } }, 'Guard pack surface not configured'],
+      [{ contentType: 'application/json', body: `{"error":${submitted}}` }, 'Preview unavailable. Try again.'],
+    ] as const
     const attempts: Request[] = []
     page.on('request', request => { if (request.url() === url) attempts.push(request) })
     await input.fill(submitted)
-    for (const failure of failures) {
+    for (const [failure, label] of failures) {
       await page.route(url, route => route.fulfill(failure), { times: 1 })
       await run.click()
       await expect(run).toBeEnabled()
-      await expect(panel.getByTestId('guardpacks-simulate-error')).toHaveText(/\S/)
+      await expect(panel.getByTestId('guardpacks-simulate-error')).toHaveText(label)
       await expect(panel.getByTestId('guardpacks-simulation')).toHaveCount(0)
       assert.ok(await input.evaluate((field, value) => field instanceof HTMLTextAreaElement && field.value === value, submitted),
         'the original input retains the sample')

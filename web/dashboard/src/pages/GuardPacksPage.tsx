@@ -12,7 +12,7 @@ import { listAuditLogs, type AuditLogEntry } from '../api/audit.ts'
 import { ApiError } from '../api/transport.ts'
 import {
   activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView,
-  isManifestSha256, packRows, reviewablePackRow, reviewForRow, simulationInvalidatesReview, statusView,
+  isManifestSha256, matchesSimulation, packRows, reviewablePackRow, reviewForRow, simulationInvalidatesReview, statusView,
   type GuardPackErrorView, type GuardPackReview, type GuardPackStatusView,
 } from './guardPacksModel.ts'
 
@@ -81,17 +81,20 @@ function usePackValidation() {
   }
 }
 
-function matchesSimulation(result: GuardPackSimulation, packId: string, version: string) {
-  return result.status === 'simulated' && result.pack_id === packId && result.pack_version === version
-    && isManifestSha256(result.manifest_sha256)
-}
-
 function entryReview(row: GuardPackRow, entry: ValidationEntry | undefined): GuardPackReview | null {
   return entry?.kind === 'success' ? reviewForRow(row, entry.review) : null
 }
 
 function requestErrorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : String(err)
+}
+
+function simulationErrorMessage(t: TFunc, err: unknown): string {
+  // An API or JSON parse error may contain part of the submitted sample.
+  if (!(err instanceof ApiError)) return t('rules.previewUnavailable')
+  if (err.status === 404) return t('guardPacks.errorKind.notFound')
+  if (err.status === 503) return t('guardPacks.errorKind.unwired')
+  return `HTTP ${err.status} · ${t('rules.previewUnavailable')}`
 }
 
 function usePackInventory(clearValidation: () => void) {
@@ -238,7 +241,7 @@ export function GuardPacksPage() {
     } catch (err) {
       if (request.signal.aborted) return
       invalidateFromSimulation(packId, version, undefined)
-      if (sampleGeneration.current === generation) setSimulateError(requestErrorMessage(err))
+      if (sampleGeneration.current === generation) setSimulateError(simulationErrorMessage(t, err))
     } finally {
       endSimulation(request)
     }
@@ -449,7 +452,7 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
             >
               {t('guardPacks.simulateRun')}
             </button>
-            {error && <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulate-error">{error}</p>}
+            {error && <p role="alert" className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulate-error">{error}</p>}
             {simulation && <SimulationVerdict t={t} simulation={simulation} sample={sample} input={input} />}
           </div>
         ) : (
@@ -463,14 +466,36 @@ type SampleField = HTMLTextAreaElement & {
   createValueRange?(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect(): void }
 }
 
+function estimatedFindingTop(field: HTMLTextAreaElement, start: number) {
+  const style = getComputedStyle(field)
+  const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+  const lineHeight = parseFloat(style.lineHeight) || (field.clientHeight - padding) / field.rows
+  const columns = field.clientWidth / parseFloat(style.fontSize)
+  const text = field.value
+  let lines = 0, before = 0, weight = 0, precedingWeight = 0
+  // Hard breaks are exact. Distribute the measured extra height across lines likely to wrap.
+  for (let offset = 0; offset <= text.length;) {
+    const newline = text.indexOf('\n', offset)
+    const end = newline < 0 ? text.length : newline
+    const length = end - offset
+    const overflow = Math.max(0, length - columns)
+    lines++
+    if (end < start) before++
+    weight += overflow
+    precedingWeight += overflow * Math.min(1, Math.max(0, start - offset) / Math.max(1, length))
+    offset = end + 1
+  }
+  const wrappedHeight = Math.max(0, field.scrollHeight - padding - lines * lineHeight)
+  return before * lineHeight + (weight ? wrappedHeight * precedingWeight / weight : 0)
+}
+
 function revealFinding(field: SampleField, start: number, end: number) {
   field.focus()
   field.setSelectionRange(start, end)
   if (field.scrollHeight <= field.clientHeight) return
   const marker = field.createValueRange?.(start, end)
   if (!marker) {
-    // Estimate scroll position on older browsers without mirroring the sample.
-    field.scrollTop = field.scrollHeight * start / field.textLength - field.clientHeight / 2
+    field.scrollTop = estimatedFindingTop(field, start) - field.clientHeight / 2
     return
   }
   const match = marker.getBoundingClientRect()
