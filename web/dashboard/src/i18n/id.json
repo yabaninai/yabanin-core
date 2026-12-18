@@ -1654,7 +1654,7 @@
   "guardPacks": {
     "title": "Paket detektor",
     "purpose": "Siklus hidup paket detektor guard: periksa paket di disk, uji coba, lalu aktifkan atau rollback dengan jejak audit yang tahan lama.",
-    "intro": "Validasi paket untuk meninjau manifes dan mengaktifkan paket. Jika berkas berubah, validasi ulang.",
+    "intro": "Validasi paket untuk meninjau manifes dan mengaktifkan paket. Jika berkas berubah, validasi ulang. Validasi dua versi bertanda tangan dari paket yang sama untuk membandingkan pernyataan.",
     "statusTitle": "Status runtime",
     "statusActive": "Versi aktif yang diminta",
     "statusPrevious": "Versi sebelumnya",
@@ -1694,6 +1694,20 @@
       "partial": "Tercakup sebagian",
       "notCovered": "Tidak tercakup",
       "unknown": "Tidak diketahui"
+    },
+    "compare": {
+      "intro": "Pilih versi yang ingin ditinjau, lalu pilih versi sebelumnya. Membandingkan pernyataan bertanda tangan tidak mengaktifkan versi mana pun.",
+      "scope": "Tidak diketahui berarti penanda tangan tidak membuat pernyataan. Periksa perlindungan aktual di lingkungan Anda.",
+      "title": "Bandingkan pernyataan bertanda tangan",
+      "current": "Versi saat ini",
+      "choose": "Pilih versi",
+      "submit": "Bandingkan",
+      "summary": "{{total}} dari 8 skenario berubah",
+      "same": "Tidak ada perubahan pada pernyataan atau alasan.",
+      "reason": "Alasan berubah",
+      "claim": "Pernyataan berubah",
+      "denied": "Akses ditolak",
+      "retry": "Periksa akses dan validasi ulang kedua versi."
     },
     "simulateTitle": "Simulasi (pratinjau khusus deteksi)",
     "simulateIntro": "Menjalankan detektor bawaan + paket atas contoh Anda dalam mode audit-saja. Hanya temuan — tidak ada yang diblokir, disensor, atau diubah.",

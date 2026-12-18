@@ -3,15 +3,16 @@ import { useTranslation } from 'react-i18next'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice, type StateNoticeProps } from '../components/astra/StateNotice'
 import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
+import { CoverageComparison, SignedCoverage, type ComparisonFailure } from './GuardPackCoverage'
 import {
   activateGuardPack, guardPackStatus, listGuardPacks, rollbackGuardPack,
   simulateGuardPack, validateGuardPack,
-  type GuardPackCoverage, type GuardPackList, type GuardPackRow, type GuardPackSimulation,
+  type GuardPackList, type GuardPackRow, type GuardPackSimulation,
 } from '../api/guardPacks.ts'
 import { listAuditLogs, type AuditLogEntry } from '../api/audit.ts'
 import { ApiError } from '../api/transport.ts'
 import {
-  createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView, isActivePackRow,
+  comparableReviews, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView, isActivePackRow,
   isManifestSha256, matchesSimulation, packRows, reviewablePackRow, reviewForRow,
   selectSimulationPackRow, simulationInvalidatesReview, statusView,
   type GuardPackErrorView, type GuardPackReview, type GuardPackStatusView,
@@ -27,6 +28,12 @@ type ValidationEntry =
   | { kind: 'success'; review: GuardPackReview; detectors: number }
   | { kind: 'error'; message?: string }
 
+type ValidationState = {
+  validation: ReadonlyMap<string, ValidationEntry>
+  generation: number
+  comparisonError: ComparisonFailure | null
+}
+
 function hasPendingValidation(entries: ReadonlyMap<string, ValidationEntry>): boolean {
   return Array.from(entries.values()).some(entry => entry.kind === 'pending')
 }
@@ -36,17 +43,23 @@ function accessDenied(err: unknown): boolean {
 }
 
 function usePackValidation() {
-  const [validation, setValidation] = useState<ReadonlyMap<string, ValidationEntry>>(() => new Map())
+  const [{ validation, generation, comparisonError }, setValidation] = useState<ValidationState>(() => ({
+    validation: new Map(), generation: 0, comparisonError: null,
+  }))
   const latest = useRef(validation)
 
   useEffect(() => () => { latest.current = new Map() }, [])
 
-  const publish = useCallback((next: Map<string, ValidationEntry>) => {
+  const publish = useCallback((next: Map<string, ValidationEntry>, error: ComparisonFailure | null = null) => {
     latest.current = next
-    setValidation(next)
+    setValidation(prev => ({ validation: next, generation: prev.generation + 1, comparisonError: error }))
   }, [])
 
   const clearValidation = useCallback(() => publish(new Map()), [publish])
+
+  function rejectComparison(error: ComparisonFailure) {
+    if (latest.current === validation) publish(new Map(), error)
+  }
 
   function setEntry(dir: string, entry: ValidationEntry) {
     const next = new Map(latest.current)
@@ -86,6 +99,7 @@ function usePackValidation() {
 
   return {
     validation, validate, clearValidation, invalidateFromSimulation,
+    generation, comparisonError, rejectComparison,
     hasPending: () => hasPendingValidation(latest.current),
     currentReview: (row: GuardPackRow) => entryReview(row, latest.current.get(row.dir)),
   }
@@ -129,13 +143,21 @@ function usePackInventory(clearValidation: () => void) {
   }, [clearValidation])
 
   useEffect(() => { void refresh() }, [refresh])
-  return { list, status, listError, statusError, loading, refresh }
+  const rows = useMemo(() => packRows(list?.packs), [list])
+  return {
+    rows, status, listError, statusError, loading, refresh,
+    revision: status?.revision ?? null, activeVersion: status?.activeVersion ?? '',
+  }
 }
 
 export function GuardPacksPage() {
   const { t } = useTranslation()
-  const { validation, validate, clearValidation, invalidateFromSimulation, hasPending, currentReview } = usePackValidation()
-  const { list, status, listError, statusError, loading, refresh } = usePackInventory(clearValidation)
+  const {
+    validation, validate, clearValidation, invalidateFromSimulation, hasPending, currentReview,
+    generation, comparisonError, rejectComparison,
+  } = usePackValidation()
+  const { rows, status, listError, statusError, loading, refresh, revision, activeVersion } = usePackInventory(clearValidation)
+  const candidates = useMemo(() => comparableReviews(rows.map(row => entryReview(row, validation.get(row.dir)))), [rows, validation])
 
   const [sample, setSample] = useState('')
   const [simulation, setSimulation] = useState<GuardPackSimulation | null>(null)
@@ -159,8 +181,6 @@ export function GuardPacksPage() {
   const [writing, setWriting] = useState(false)
   const writingRef = useRef(false)
 
-  const rows = packRows(list?.packs)
-  const revision = status?.revision ?? null
   const busy = writing || simulating || loading
   const writesBlocked = busy || revision === null
   const validating = hasPendingValidation(validation)
@@ -267,10 +287,12 @@ export function GuardPacksPage() {
       <p className="max-w-3xl text-sm text-[color:var(--astra-text-muted)]">{t('guardPacks.intro')}</p>
 
       <PackStatus t={t} status={status} loading={loading} loadError={statusError} retry={retry} />
-      <PackInventory t={t} rows={rows} activeVersion={status?.activeVersion ?? ''}
+      <PackInventory t={t} rows={rows} activeVersion={activeVersion}
         loading={loading} loadError={listError} retry={retry} validation={validation}
         writing={writing} busy={busy} writesBlocked={writesBlocked}
         onValidate={runValidate} onActivate={runActivate} onSelect={row => { resetSimulation(); setSelectedDir(row.dir) }} />
+      <CoverageComparison key={generation} candidates={candidates}
+        error={comparisonError} onFailure={rejectComparison} />
       <PackSimulation t={t} row={selectedRow} sample={sample} onSampleChange={text => { resetSimulation(); setSample(text) }}
         simulation={simulation} error={simulateError} disabled={busy || validating} onSimulate={runSimulate} />
       <PackMutations t={t} outcome={outcome} disabled={writesBlocked} onRollback={runRollback} />
@@ -413,55 +435,8 @@ function ValidationVerdict({ t, dir, entry }: { t: TFunc; dir: string; entry: Va
             <ManifestHash value={entry.review.manifestSha256} testId={`guardpacks-validation-manifest-sha256-${dir}`} />
           </>}
       </p>
-      {entry.kind === 'success' && entry.review.signedCoverage && <SignedCoverage t={t} coverage={entry.review.signedCoverage} />}
+      {entry.kind === 'success' && entry.review.signedCoverage && <SignedCoverage dir={dir} coverage={entry.review.signedCoverage} />}
     </div>
-  )
-}
-
-function SignedCoverage({ t, coverage }: { t: TFunc; coverage: GuardPackCoverage }) {
-  const labels = {
-    covered: t('guardPacks.coverage.covered'),
-    partial: t('guardPacks.coverage.partial'),
-    not_covered: t('guardPacks.coverage.notCovered'),
-    unknown: t('guardPacks.coverage.unknown'),
-  }
-  const tones = {
-    covered: 'text-[color:var(--astra-info)]',
-    partial: 'text-[color:var(--astra-warning)]',
-    not_covered: 'text-[color:var(--astra-danger)]',
-    unknown: 'text-[color:var(--astra-text-muted)]',
-  }
-  return (
-    <details className="mt-3 border-t border-[color:var(--astra-rule)]" data-testid={`guardpacks-coverage-${coverage.pack_id}`}>
-      <summary className="cursor-pointer py-2 font-medium text-[color:var(--astra-action)] focus-visible:outline-[color:var(--astra-focus)]">
-        {t('guardPacks.coverage.title')}
-      </summary>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-xs">
-        <dt className="text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.signer')}</dt>
-        <dd><code dir="ltr" className="break-all">{coverage.key_id}</code></dd>
-        <dt className="text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.digest')}</dt>
-        <dd><code dir="ltr" className="break-all">{coverage.digest}</code></dd>
-      </dl>
-      <table className="w-full table-fixed text-start text-sm">
-        <caption className="py-3 text-start text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.scope')}</caption>
-        <thead className="bg-[color:var(--astra-surface-muted)]">
-          <tr>
-            <th scope="col" className="w-32 px-3 py-2 text-start font-medium">{t('guardPacks.coverage.scenario')}</th>
-            <th scope="col" className="w-52 px-3 py-2 text-start font-medium">{t('guardPacks.coverage.claim')}</th>
-            <th scope="col" className="px-3 py-2 text-start font-medium">{t('guardPacks.coverage.reason')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {coverage.scenarios.map(row => (
-            <tr key={row.ev_id} className="border-b border-[color:var(--astra-rule)] align-top">
-              <th scope="row" className="px-3 py-2 text-start font-normal"><code dir="ltr">{row.ev_id}</code></th>
-              <td className={`px-3 py-2 font-medium ${tones[row.state]}`}>{labels[row.state]}</td>
-              <td className="whitespace-pre-wrap px-3 py-2 [overflow-wrap:anywhere]"><bdi>{row.reason}</bdi></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </details>
   )
 }
 

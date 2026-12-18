@@ -1674,7 +1674,7 @@
   "guardPacks": {
     "title": "Pacotes de detectores",
     "purpose": "O ciclo de vida dos pacotes de detectores de guarda: inspecione pacotes em disco, faça uma simulação e depois ative ou reverta — com trilha de auditoria durável.",
-    "intro": "Valide um pacote para conferir o manifesto e liberar a ativação. Se os arquivos mudarem, valide novamente.",
+    "intro": "Valide um pacote para conferir o manifesto e liberar a ativação. Se os arquivos mudarem, valide novamente. Valide duas versões assinadas do mesmo pacote para comparar as declarações.",
     "statusTitle": "Status de runtime",
     "statusActive": "Versão ativa solicitada",
     "statusPrevious": "Versão anterior",
@@ -1714,6 +1714,20 @@
       "partial": "Parcialmente coberto",
       "notCovered": "Não coberto",
       "unknown": "Desconhecido"
+    },
+    "compare": {
+      "intro": "Escolha a versão a analisar e depois a versão anterior. A comparação de declarações assinadas não ativa nenhuma versão.",
+      "scope": "Desconhecido significa que o signatário não fez nenhuma declaração. Verifique a proteção real no seu ambiente.",
+      "title": "Comparar declarações assinadas",
+      "current": "Versão atual",
+      "choose": "Escolha uma versão",
+      "submit": "Comparar",
+      "summary": "{{total}} de 8 cenários mudaram",
+      "same": "Não houve alterações nas declarações nem nos motivos.",
+      "reason": "Motivo alterado",
+      "claim": "Declaração alterada",
+      "denied": "Acesso negado",
+      "retry": "Verifique o acesso e valide novamente as duas versões."
     },
     "simulateTitle": "Simulação (pré-visualização apenas de detecção)",
     "simulateIntro": "Executa os detectores integrados + do pacote sobre a sua amostra em modo somente-auditoria. Apenas achados — nada é bloqueado, editado ou alterado.",

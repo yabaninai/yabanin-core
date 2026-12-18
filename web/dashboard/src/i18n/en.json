@@ -1683,7 +1683,7 @@
   "guardPacks": {
     "title": "Detector packs",
     "purpose": "Inspect and test local detector packs. Activations and rollbacks are audited.",
-    "intro": "Validate the manifest before activation. Revalidate if the files change.",
+    "intro": "Validate the manifest before activation and after any file changes. To compare claims, validate two signed versions of the same pack.",
     "statusTitle": "Runtime status",
     "statusActive": "Requested active version",
     "statusPrevious": "Previous version",
@@ -1723,6 +1723,20 @@
       "partial": "Partially covered",
       "notCovered": "Not covered",
       "unknown": "Unknown"
+    },
+    "compare": {
+      "intro": "Choose the version to review, then the previous version. Comparing signed claims does not activate either version.",
+      "scope": "Unknown means the signer made no claim. Verify actual protection in your deployment.",
+      "title": "Compare signed claims",
+      "current": "Current version",
+      "choose": "Choose a version",
+      "submit": "Compare",
+      "summary": "{{total}} of 8 scenarios changed",
+      "same": "No changes to claims or reasons.",
+      "reason": "Reason changed",
+      "claim": "Claim changed",
+      "denied": "Access denied",
+      "retry": "Check access and validate both versions again."
     },
     "simulateTitle": "Simulate (detect-only preview)",
     "simulateIntro": "Check your sample with built-in and pack detectors. The preview never blocks, masks or edits text.",

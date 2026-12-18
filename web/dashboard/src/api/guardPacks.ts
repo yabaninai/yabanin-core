@@ -67,6 +67,19 @@ export interface GuardPackCoverage {
   scenarios: GuardPackScenario[]
 }
 
+interface CoveragePin {
+  version: string
+  manifest_sha256: string
+  digest: string
+  key_id: string
+}
+
+export interface GuardPackComparisonRequest {
+  pack_id: string
+  current: CoveragePin
+  previous: CoveragePin
+}
+
 export interface GuardPackValidation {
   status: 'valid'
   pack_id: string
@@ -117,6 +130,10 @@ export async function guardPackStatus(opts?: RequestOptions): Promise<GuardPackS
 /** Dry-run the loader (SHA-256 verification + compile); stages nothing. */
 export async function validateGuardPack(packId: string, version: string, opts?: RequestOptions): Promise<GuardPackValidation> {
   return postJSON<GuardPackValidation>('/guard-packs/validate', { pack_id: packId, version }, 'POST', opts)
+}
+
+export async function compareGuardPackCoverage(body: GuardPackComparisonRequest, opts?: RequestOptions): Promise<unknown> {
+  return postJSON<unknown>('/guard-packs/compare-coverage', body, 'POST', opts)
 }
 
 /**

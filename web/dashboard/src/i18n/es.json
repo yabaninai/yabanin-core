@@ -1674,7 +1674,7 @@
   "guardPacks": {
     "title": "Paquetes de detectores",
     "purpose": "El ciclo de vida de los paquetes de detectores de guarda: inspecciona los paquetes en disco, haz una prueba en seco y activa o revierte con rastro de auditoría duradero.",
-    "intro": "Valida el paquete para revisar el manifiesto y habilitar la activación. Si cambian los archivos, vuelve a validarlo.",
+    "intro": "Valida el paquete para revisar el manifiesto y habilitar la activación. Si cambian los archivos, vuelve a validarlo. Valida dos versiones firmadas del mismo paquete para comparar las declaraciones.",
     "statusTitle": "Estado de ejecución",
     "statusActive": "Versión activa solicitada",
     "statusPrevious": "Versión anterior",
@@ -1714,6 +1714,20 @@
       "partial": "Parcialmente cubierto",
       "notCovered": "No cubierto",
       "unknown": "Desconocido"
+    },
+    "compare": {
+      "intro": "Elige primero la versión que quieres revisar y luego la anterior. La comparación de las declaraciones firmadas no activa ninguna versión.",
+      "scope": "Desconocido indica que el firmante no hizo ninguna declaración. Verifica la protección real en tu entorno.",
+      "title": "Comparar declaraciones firmadas",
+      "current": "Versión actual",
+      "choose": "Elige una versión",
+      "submit": "Comparar",
+      "summary": "Cambiaron {{total}} de 8 escenarios",
+      "same": "No hay cambios en las declaraciones ni en los motivos.",
+      "reason": "Cambió el motivo",
+      "claim": "Cambió la declaración",
+      "denied": "Acceso denegado",
+      "retry": "Comprueba el acceso y vuelve a validar ambas versiones."
     },
     "simulateTitle": "Simulación (vista previa solo de detección)",
     "simulateIntro": "Ejecuta los detectores integrados + del paquete sobre tu muestra en modo solo auditoría. Solo hallazgos: nada se bloquea, se oculta ni se cambia.",

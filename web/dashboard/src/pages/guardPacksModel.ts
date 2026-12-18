@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry } from '../api/audit.ts'
 import { isGuardPackRevision } from '../api/guardPackRequests.ts'
-import type { GuardPackCoverage, GuardPackFinding, GuardPackRow, GuardPackSimulation, GuardPackValidation } from '../api/guardPacks.ts'
+import type { GuardPackComparisonRequest, GuardPackCoverage, GuardPackFinding, GuardPackRow, GuardPackSimulation, GuardPackValidation } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
 
@@ -85,6 +85,45 @@ export function reviewForRow(row: GuardPackRow, review: GuardPackReview | undefi
   if (review.dir !== row.dir || review.packId !== row.pack_id || review.version !== row.pack_version) return null
   if ((row.signature_declared === true) !== !!review.signedCoverage) return null
   return isManifestSha256(review.manifestSha256) ? review : null
+}
+
+export type SignedReview = GuardPackReview & { signedCoverage: GuardPackCoverage }
+
+export function canCompare(current: SignedReview, previous: SignedReview): boolean {
+  return current.packId === previous.packId && current.version !== previous.version
+    && current.signedCoverage.digest !== previous.signedCoverage.digest
+}
+
+export function comparableReviews(reviews: (GuardPackReview | null)[]): SignedReview[] {
+  const signed = reviews.filter((review): review is SignedReview => !!review?.signedCoverage)
+  return signed.filter(current => signed.some(previous => canCompare(current, previous)))
+}
+
+function coveragePin({ version, manifestSha256, signedCoverage }: SignedReview) {
+  return { version, manifest_sha256: manifestSha256, digest: signedCoverage.digest, key_id: signedCoverage.key_id }
+}
+
+export function comparisonRequest(current: SignedReview, previous: SignedReview): GuardPackComparisonRequest | null {
+  if (!canCompare(current, previous)) return null
+  return { pack_id: current.packId, current: coveragePin(current), previous: coveragePin(previous) }
+}
+
+function sameCoverage(value: unknown, expected: GuardPackCoverage): boolean {
+  if (!matchesCoverage(value, expected) || value.key_id !== expected.key_id) return false
+  return value.scenarios.every(({ state, reason }, i) =>
+    state === expected.scenarios[i].state && reason === expected.scenarios[i].reason)
+}
+
+export function confirmedChanges(value: unknown, current: SignedReview, previous: SignedReview): string[] | null {
+  if (!canCompare(current, previous) || !hasFields(value, ['current', 'previous', 'changed_scenarios'])) return null
+  if (!sameCoverage(value.current, current.signedCoverage) || !sameCoverage(value.previous, previous.signedCoverage)) return null
+  const changed = current.signedCoverage.scenarios.flatMap((row, i) => {
+    const before = previous.signedCoverage.scenarios[i]
+    return row.state !== before.state || row.reason !== before.reason ? [row.ev_id] : []
+  })
+  const ids = value.changed_scenarios
+  if (!Array.isArray(ids) || ids.length !== changed.length) return null
+  return changed.every((id, i) => id === ids[i]) ? changed : null
 }
 
 export function simulationInvalidatesReview(
