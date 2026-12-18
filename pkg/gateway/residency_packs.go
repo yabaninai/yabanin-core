@@ -32,8 +32,6 @@ func registerResidency(packs []policy.Pack) *policy.Registry {
 	for _, pack := range packs {
 		reg.Register(pack)
 	}
-	reg.Register(asiapacks.NewIndonesiaPack())
-	reg.Register(asiapacks.NewJapanPack())
 	return reg
 }
 
