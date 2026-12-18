@@ -138,11 +138,13 @@ confirm gateway acceptance or live enforcement.
 
 ## Per-organization settings
 
-The residency region selects a registered rule set for gateway requests.
+In organization settings or the onboarding wizard, select Singapore (SG),
+India (IN), Indonesia (ID) or Japan (JP). The selected region determines
+which verified rule set the gateway applies to requests.
 The root-only policy pack API stores configuration separately in `policy_packs`.
 The gateway enforcer does not read those overrides, even from enabled records.
-It evaluates the selected pack with no overrides, whether the pack is built in
-or loaded from a pinned file. Go callers can still pass an explicit override
+It evaluates the verified file for the selected region with no organization
+override. Go callers can still pass an explicit override
 when evaluating a pack directly. Saving a different jurisdiction list through
 the admin API does not change where the gateway sends requests.
 
