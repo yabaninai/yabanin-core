@@ -97,7 +97,8 @@ function requestErrorMessage(err: unknown): string {
 function usePackInventory(clearValidation: () => void) {
   const [list, setList] = useState<GuardPackList | null>(null)
   const [status, setStatus] = useState<GuardPackStatusView | null>(null)
-  const [loadError, setLoadError] = useState('')
+  const [listError, setListError] = useState('')
+  const [statusError, setStatusError] = useState('')
   const [loading, setLoading] = useState(true)
   const genRef = useRef(0)
 
@@ -105,30 +106,23 @@ function usePackInventory(clearValidation: () => void) {
     const gen = ++genRef.current
     clearValidation()
     setLoading(true)
-    setLoadError('')
-    try {
-      const [nextList, nextStatus] = await Promise.all([listGuardPacks(), guardPackStatus()])
-      if (gen !== genRef.current) return
-      setList(nextList)
-      setStatus(statusView(nextStatus))
-    } catch (err) {
-      if (gen !== genRef.current) return
-      setList(null)
-      setStatus(null)
-      setLoadError(requestErrorMessage(err))
-    } finally {
-      if (gen === genRef.current) setLoading(false)
-    }
+    const [nextList, nextStatus] = await Promise.allSettled([listGuardPacks(), guardPackStatus()])
+    if (gen !== genRef.current) return
+    setList(nextList.status === 'fulfilled' ? nextList.value : null)
+    setListError(nextList.status === 'rejected' ? requestErrorMessage(nextList.reason) : '')
+    setStatus(nextStatus.status === 'fulfilled' ? statusView(nextStatus.value) : null)
+    setStatusError(nextStatus.status === 'rejected' ? requestErrorMessage(nextStatus.reason) : '')
+    setLoading(false)
   }, [clearValidation])
 
   useEffect(() => { void refresh() }, [refresh])
-  return { list, status, loadError, loading, refresh }
+  return { list, status, listError, statusError, loading, refresh }
 }
 
 export function GuardPacksPage() {
   const { t } = useTranslation()
   const { validation, validate, clearValidation, invalidateFromSimulation, hasPending, currentReview } = usePackValidation()
-  const { list, status, loadError, loading, refresh } = usePackInventory(clearValidation)
+  const { list, status, listError, statusError, loading, refresh } = usePackInventory(clearValidation)
 
   const [sample, setSample] = useState('')
   const [simulation, setSimulation] = useState<GuardPackSimulation | null>(null)
@@ -237,9 +231,9 @@ export function GuardPacksPage() {
 
       <p className="max-w-3xl text-sm text-[color:var(--astra-text-muted)]">{t('guardPacks.intro')}</p>
 
-      <PackStatus t={t} status={status} loading={loading} loadError={loadError} />
+      <PackStatus t={t} status={status} loading={loading} loadError={statusError} />
       <PackInventory t={t} rows={rows} activeVersion={status?.activeVersion ?? ''}
-        loading={loading} loadError={loadError} validation={validation}
+        loading={loading} loadError={listError} validation={validation}
         writing={writing} busy={busy} writesBlocked={writesBlocked}
         onValidate={runValidate} onActivate={runActivate} onSelect={row => { resetSimulation(); setSelectedDir(row.dir) }} />
       <PackSimulation t={t} row={selectedRow} sample={sample} onSampleChange={text => { resetSimulation(); setSample(text) }}
@@ -259,7 +253,7 @@ function PackStatus({ t, status, loading, loadError }: {
           {t('guardPacks.statusTitle')}
         </h2>
         {loading && <StateNotice state="loading" message={t('table.fetchingScope')} />}
-        {!loading && loadError && <StateNotice state="error" message={loadError} />}
+        {!loading && loadError && <StateNotice state="error" title={t('guardPacks.revisionUnavailable')} message={loadError} />}
         {!loading && !loadError && status && <PackStatusValues t={t} status={status} />}
       </section>
   )

@@ -221,11 +221,23 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     })
   }
 
-  await t.test('an unavailable status cannot enable rollback', async t => {
+  await t.test('a failed status read keeps inventory and dry runs available but prevents both writes', async t => {
     const page = await mount(t, browser, code, { unavailable: true })
     await expect(page.getByTestId('guardpacks-status')).toContainText('status unavailable')
     await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
-    await expect(page.getByTestId('guardpacks-activate-alpha')).toHaveCount(0)
+    await reviewAlpha(page, '1')
+    await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
+    await expect(packRow(page, 'beta').getByRole('cell', { name: 'Requested', exact: true })).toHaveCount(0)
+    await page.route(`${packs}/simulate`, route => route.fulfill({ json: {
+      status: 'simulated', ...packProof('1'), total_findings: 0, truncated: false, findings: [],
+    } }))
+    await page.getByTestId('guardpacks-sample-input').fill(sample)
+    await clickPost(page, 'simulate', page.getByTestId('guardpacks-simulate-run'), {
+      pack_id: 'alpha', version: '1', sample,
+    })
+    await expect(page.getByTestId('guardpacks-simulation-manifest-sha256')).toHaveText(alphaManifests['1'])
+    await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
+    await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
   })
 
   const refusals = [
