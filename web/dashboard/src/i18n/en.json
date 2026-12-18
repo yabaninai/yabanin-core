@@ -1688,6 +1688,7 @@
     "statusLoadCheck": "Active pack load check",
     "statusLoadOk": "Loadable on this server",
     "statusRevision": "Revision {{revision}}",
+    "revisionUnavailable": "Revision unavailable. Refresh the page before activating a pack or rolling back.",
     "statusUnpinned": "No saved manifest hash",
     "statusLoadFailed": "Does not load — replicas keep the last known-good hook",
     "packsTitle": "On-disk packs",

@@ -1659,6 +1659,7 @@
     "statusLoadCheck": "활성 팩 로드 검사",
     "statusLoadOk": "이 서버에서 로드 가능",
     "statusRevision": "리비전 {{revision}}",
+    "revisionUnavailable": "리비전을 확인할 수 없습니다. 팩을 활성화하거나 롤백하기 전에 페이지를 새로 고치세요.",
     "statusUnpinned": "저장된 매니페스트 해시 없음",
     "statusLoadFailed": "로드 불가 — 복제본은 마지막 정상 훅 유지",
     "packsTitle": "디스크의 팩",

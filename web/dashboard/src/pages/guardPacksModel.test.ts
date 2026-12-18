@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { activateGuardPack, rollbackGuardPack } from '../api/guardPacks.ts'
+import { resetCsrf } from '../api/transport.ts'
 import {
   activateRequestBody, activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal,
   guardPackErrorView, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
@@ -21,6 +23,26 @@ describe('guard packs wire payloads', () => {
     assert.deepEqual(activateRequestBody('alpha', '2.0', manifestSha256), {
       pack_id: 'alpha', version: '2.0', expected_manifest_sha256: manifestSha256,
     })
+  })
+  it('preserves legacy callers and refuses unsafe revisions before any write', async t => {
+    const posts: unknown[] = []
+    t.after(resetCsrf)
+    t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/auth/csrf') return Response.json({ csrf_token: 'fixture' })
+      posts.push([url, JSON.parse(String(init?.body))])
+      return Response.json({ status: 'ok' })
+    })
+    await activateGuardPack('alpha', '1', undefined, manifestSha256)
+    await rollbackGuardPack()
+    assert.deepEqual(posts, [
+      ['/api/guard-packs/activate', { pack_id: 'alpha', version: '1', expected_manifest_sha256: manifestSha256 }],
+      ['/api/guard-packs/rollback', {}],
+    ])
+    for (const revision of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(activateGuardPack('alpha', '1', undefined, manifestSha256, revision), RangeError)
+      await assert.rejects(rollbackGuardPack(undefined, revision), RangeError)
+    }
+    assert.equal(posts.length, 2)
   })
 })
 
@@ -175,7 +197,7 @@ describe('status normalization (no zero dates, no fabricated health)', () => {
   it('marks legacy custom state without proof as unpinned', () => {
     for (const raw of [{ active_version: 'alpha@1,beta@2', revision: 0 }, { active_version: 'alpha@1' }]) {
       const view = statusView(raw)
-      assert.equal(view.revision, 0)
+      assert.equal(view.revision, raw.revision ?? null)
       assert.equal(view.activeManifestSha256, null)
       assert.equal(view.previousManifestSha256, null)
       assert.equal(view.activeUnpinned, true)
@@ -216,10 +238,13 @@ describe('status normalization (no zero dates, no fabricated health)', () => {
       assert.equal(view.activeUnpinned, true)
     }
   })
-  it('does not claim pinning for a zero or invalid revision', () => {
-    for (const revision of [0, -1, 1.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+  it('retains the largest exact revision', () => {
+    assert.equal(statusView({ revision: Number.MAX_SAFE_INTEGER }).revision, Number.MAX_SAFE_INTEGER)
+  })
+  it('keeps unknown revisions distinct from an observed zero and never claims pinning', () => {
+    for (const revision of [undefined, null, false, -1, 1.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       const view = statusView({ active_version: 'alpha@1', revision, active_manifest_sha256: manifestSha256 })
-      assert.equal(view.revision, 0)
+      assert.equal(view.revision, null)
       assert.equal(view.activeManifestSha256, null)
       assert.equal(view.activeUnpinned, true)
     }
@@ -229,6 +254,7 @@ describe('status normalization (no zero dates, no fabricated health)', () => {
   })
   it('a degraded body is the honest unknown state (loadable=false)', () => {
     const view = statusView(null)
+    assert.equal(view.revision, null)
     assert.equal(view.activePackLoadable, false)
     assert.equal(view.activeVersion, 'core')
     assert.equal(view.updatedBy, null)
