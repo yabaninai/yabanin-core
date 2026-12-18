@@ -12,7 +12,7 @@
 // gateway process; see guardpacks_read.go).
 
 import { fetchJSON, postJSON, type RequestOptions } from './http.ts'
-import { simulateRequestBody } from '../pages/guardPacksModel.ts'
+import { activateRequestBody, simulateRequestBody } from '../pages/guardPacksModel.ts'
 
 /** One on-disk pack directory (GET /api/guard-packs). */
 export interface GuardPackRow {
@@ -54,6 +54,8 @@ export interface GuardPackValidation {
   pack_id: string
   pack_version: string
   digest: string
+  /** SHA-256 of the full manifest, including its signature. */
+  manifest_sha256: string
   detectors: number
 }
 
@@ -70,6 +72,8 @@ export interface GuardPackSimulation {
   pack_id: string
   pack_version: string
   digest: string
+  /** SHA-256 of the full manifest, including its signature. */
+  manifest_sha256: string
   total_findings: number
   truncated: boolean
   findings: GuardPackFinding[]
@@ -104,8 +108,10 @@ export async function simulateGuardPack(packId: string, version: string, sample:
   return postJSON<GuardPackSimulation>('/guard-packs/simulate', simulateRequestBody(packId, version, sample), 'POST', opts)
 }
 
-export async function activateGuardPack(packId: string, version: string, opts?: RequestOptions): Promise<GuardPackMutationResult> {
-  return postJSON<GuardPackMutationResult>('/guard-packs/activate', { pack_id: packId, version }, 'POST', opts)
+export async function activateGuardPack(
+  packId: string, version: string, opts?: RequestOptions, expectedManifestSha256?: string,
+): Promise<GuardPackMutationResult> {
+  return postJSON<GuardPackMutationResult>('/guard-packs/activate', activateRequestBody(packId, version, expectedManifestSha256), 'POST', opts)
 }
 
 export async function rollbackGuardPack(opts?: RequestOptions): Promise<GuardPackMutationResult> {

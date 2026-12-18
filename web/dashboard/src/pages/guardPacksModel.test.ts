@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  activateRequestBody, activePackDir, durableVersionLabel, filterGuardPackJournal,
-  guardPackErrorView, packRows, parseIdentityPart, simulateRequestBody, statusView,
+  activateRequestBody, activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal,
+  guardPackErrorView, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
+  simulationInvalidatesReview, statusView,
 } from './guardPacksModel.ts'
 
+const manifestSha256 = '0123456789abcdef'.repeat(4)
 
 describe('guard packs wire payloads', () => {
   it('simulate body carries pack_id/version/sample verbatim', () => {
@@ -14,6 +16,54 @@ describe('guard packs wire payloads', () => {
     assert.deepEqual(activateRequestBody('alpha', '2.0'), { pack_id: 'alpha', version: '2.0' })
     const body = activateRequestBody('alpha', '1') as Record<string, unknown>
     assert.deepEqual(Object.keys(body).sort(), ['pack_id', 'version'])
+  })
+  it('activate body includes the exact reviewed manifest SHA-256 when supplied', () => {
+    assert.deepEqual(activateRequestBody('alpha', '2.0', manifestSha256), {
+      pack_id: 'alpha', version: '2.0', expected_manifest_sha256: manifestSha256,
+    })
+  })
+})
+
+describe('guard pack activation review', () => {
+  const row = { dir: '__proto__', pack_id: 'alpha', pack_version: '2.0' }
+  const valid = { status: 'valid', pack_id: 'alpha', pack_version: '2.0', digest: 'd'.repeat(64), manifest_sha256: manifestSha256 }
+
+  it('uses the full manifest hash, not the canonical digest', () => {
+    const review = createGuardPackReview(row, valid)
+    assert.deepEqual(review, { dir: '__proto__', packId: 'alpha', version: '2.0', manifestSha256 })
+    assert.equal(reviewForRow(row, review ?? undefined), review)
+  })
+
+  it('rejects absent, malformed, failed, and mismatched validation results', () => {
+    for (const result of [undefined, null, { ...valid, status: 'simulated' }, { ...valid, pack_id: 'other' }, { ...valid, pack_version: '2' }]) {
+      assert.equal(createGuardPackReview(row, result), null)
+    }
+    for (const hash of [undefined, null, 123, '', manifestSha256.toUpperCase(), manifestSha256.slice(1), `${manifestSha256}\n`, 'z'.repeat(64)]) {
+      assert.equal(createGuardPackReview(row, { ...valid, manifest_sha256: hash }), null)
+    }
+  })
+
+  it('never transfers review to another directory, pack, version, or unhealthy row', () => {
+    const review = createGuardPackReview(row, valid)
+    assert.ok(review)
+    for (const other of [{ ...row, dir: 'other' }, { ...row, pack_id: 'other' }, { ...row, pack_version: '2' }, { ...row, error: 'unloadable' }]) {
+      assert.equal(reviewForRow(other, review), null)
+    }
+    assert.equal(reviewForRow(row, undefined), null)
+    assert.equal(reviewForRow(row, { ...review, manifestSha256: '' }), null)
+    assert.equal(createGuardPackReview({ dir: row.dir }, valid), null)
+    assert.equal(createGuardPackReview({ ...row, dir: '' }, valid), null)
+  })
+
+  it('invalidates review only for a simulation of the same pack version without the same hash', () => {
+    const review = createGuardPackReview(row, valid)
+    assert.ok(review)
+    assert.equal(simulationInvalidatesReview(review, 'alpha', '2.0', manifestSha256), false)
+    assert.equal(simulationInvalidatesReview(review, 'alpha', '2.0', 'b'.repeat(64)), true)
+    assert.equal(simulationInvalidatesReview(review, 'alpha', '2.0', undefined), true)
+    assert.equal(simulationInvalidatesReview(review, 'alpha', '3.0', 'b'.repeat(64)), false)
+    assert.equal(simulationInvalidatesReview(review, 'other', '2.0', 'b'.repeat(64)), false)
+    assert.equal(simulationInvalidatesReview({ packId: 'alpha', version: '2.0' }, 'alpha', '2.0', manifestSha256), true)
   })
 })
 

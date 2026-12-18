@@ -11,8 +11,9 @@ import {
 import { listAuditLogs, type AuditLogEntry } from '../api/audit.ts'
 import { ApiError } from '../api/transport.ts'
 import {
-  activePackDir, durableVersionLabel, filterGuardPackJournal, guardPackErrorView,
-  packRows, statusView, type GuardPackErrorView, type GuardPackStatusView,
+  activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, guardPackErrorView,
+  isManifestSha256, packRows, reviewablePackRow, reviewForRow, simulationInvalidatesReview, statusView,
+  type GuardPackErrorView, type GuardPackReview, type GuardPackStatusView,
 } from './guardPacksModel.ts'
 
 // Operators author pack files on the server. Validation and simulation never activate them.
@@ -23,10 +24,72 @@ type MutationOutcome =
   | { kind: 'rolledBack'; activeVersion: string; previousVersion: string }
   | { kind: 'error'; view: GuardPackErrorView }
 
-export function GuardPacksPage() {
-  const { t } = useTranslation()
+type ValidationEntry =
+  | { kind: 'pending'; packId: string; version: string }
+  | { kind: 'success'; review: GuardPackReview; result: GuardPackValidation }
+  | { kind: 'error'; message?: string }
 
-  // ----- data: list + status (one load, refreshed after mutations) -----
+function usePackValidation() {
+  const [validation, setValidation] = useState<ReadonlyMap<string, ValidationEntry>>(() => new Map())
+  const latest = useRef(validation)
+
+  useEffect(() => () => { latest.current = new Map() }, [])
+
+  const publish = useCallback((next: Map<string, ValidationEntry>) => {
+    latest.current = next
+    setValidation(next)
+  }, [])
+
+  const clearValidation = useCallback(() => publish(new Map()), [publish])
+
+  function setEntry(dir: string, entry: ValidationEntry) {
+    const next = new Map(latest.current)
+    next.set(dir, entry)
+    publish(next)
+  }
+
+  function invalidateFromSimulation(packId: string, version: string, hash: unknown) {
+    const next = new Map(latest.current)
+    for (const [dir, entry] of next) {
+      if (entry.kind === 'error') continue
+      const review = entry.kind === 'pending' ? entry : entry.review
+      if (simulationInvalidatesReview(review, packId, version, hash)) next.delete(dir)
+    }
+    if (next.size !== latest.current.size) publish(next)
+  }
+
+  async function validate(row: GuardPackRow & { pack_id: string; pack_version: string }) {
+    const { dir } = row
+    if (latest.current.get(dir)?.kind === 'pending') return
+    const pending = { kind: 'pending', packId: row.pack_id, version: row.pack_version } as const
+    setEntry(dir, pending)
+    let entry: ValidationEntry
+    try {
+      const result = await validateGuardPack(pending.packId, pending.version)
+      const review = createGuardPackReview(row, result)
+      entry = review ? { kind: 'success', review, result } : { kind: 'error' }
+    } catch (err) {
+      entry = { kind: 'error', message: requestErrorMessage(err) }
+    }
+    // An invalidated or replaced request cannot publish a verdict.
+    if (latest.current.get(dir) === pending) setEntry(dir, entry)
+  }
+
+  return {
+    validation, validate, clearValidation, invalidateFromSimulation,
+    currentReview: (row: GuardPackRow) => entryReview(row, latest.current.get(row.dir)),
+  }
+}
+
+function entryReview(row: GuardPackRow, entry: ValidationEntry | undefined): GuardPackReview | null {
+  return entry?.kind === 'success' ? reviewForRow(row, entry.review) : null
+}
+
+function requestErrorMessage(err: unknown): string {
+  return err instanceof ApiError ? err.message : String(err)
+}
+
+function usePackInventory(clearValidation: () => void) {
   const [list, setList] = useState<GuardPackList | null>(null)
   const [status, setStatus] = useState<GuardPackStatusView | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -35,6 +98,7 @@ export function GuardPacksPage() {
 
   const refresh = useCallback(async () => {
     const gen = ++genRef.current
+    clearValidation()
     setLoading(true)
     setLoadError('')
     try {
@@ -46,71 +110,71 @@ export function GuardPacksPage() {
       if (gen !== genRef.current) return
       setList(null)
       setStatus(null)
-      setLoadError(err instanceof ApiError ? err.message : String(err))
+      setLoadError(requestErrorMessage(err))
     } finally {
       if (gen === genRef.current) setLoading(false)
     }
-  }, [])
+  }, [clearValidation])
 
   useEffect(() => { void refresh() }, [refresh])
+  return { list, status, loadError, loading, refresh }
+}
 
-  // ----- per-row dry-run results -----
-  const [validation, setValidation] = useState<Record<string, GuardPackValidation | { error: string }>>({})
-  const [busyRow, setBusyRow] = useState('')
+export function GuardPacksPage() {
+  const { t } = useTranslation()
+  const { validation, validate, clearValidation, invalidateFromSimulation, currentReview } = usePackValidation()
+  const { list, status, loadError, loading, refresh } = usePackInventory(clearValidation)
 
   // ----- simulate form -----
   const [sample, setSample] = useState('')
   const [simulation, setSimulation] = useState<GuardPackSimulation | null>(null)
   const [simulateError, setSimulateError] = useState('')
   const [simulating, setSimulating] = useState(false)
+  const simulatingRef = useRef(false)
 
   // ----- activate / rollback -----
   const [outcome, setOutcome] = useState<MutationOutcome | null>(null)
-  const [activating, setActivating] = useState(false)
-  const [rollingBack, setRollingBack] = useState(false)
-
-  // ----- journal (first page, client-filtered) -----
-  const [journal, setJournal] = useState<AuditLogEntry[] | null>(null)
-  useEffect(() => {
-    let alive = true
-    listAuditLogs(1)
-      .then(body => { if (alive) setJournal(filterGuardPackJournal(body.audit_logs ?? [])) })
-      .catch(() => { if (alive) setJournal(null) })
-    return () => { alive = false }
-  }, [outcome])
+  const [writing, setWriting] = useState(false)
+  const writingRef = useRef(false)
 
   const rows = packRows(list?.packs)
+  const writesBlocked = writing || simulating || loading
 
-  const runValidate = async (row: GuardPackRow) => {
-    const key = rowKey(row)
-    setBusyRow(key)
-    try {
-      const result = await validateGuardPack(row.pack_id ?? row.dir, row.pack_version ?? '')
-      setValidation(prev => ({ ...prev, [key]: result }))
-    } catch (err) {
-      setValidation(prev => ({ ...prev, [key]: { error: err instanceof ApiError ? err.message : String(err) } }))
-    } finally {
-      setBusyRow('')
-    }
+  const runValidate = (row: GuardPackRow) => {
+    if (writingRef.current || loading || !reviewablePackRow(row)) return
+    void validate(row)
+  }
+
+  const beginWrite = () => {
+    if (writingRef.current || simulatingRef.current || loading) return false
+    writingRef.current = true
+    setWriting(true)
+    clearValidation()
+    setOutcome(null)
+    return true
+  }
+
+  const endWrite = () => {
+    writingRef.current = false
+    setWriting(false)
   }
 
   const runActivate = async (row: GuardPackRow) => {
-    setActivating(true)
-    setOutcome(null)
+    const review = entryReview(row, validation.get(row.dir))
+    if (!review || review !== currentReview(row) || !beginWrite()) return
     try {
-      const result = await activateGuardPack(row.pack_id ?? row.dir, row.pack_version ?? '')
+      const result = await activateGuardPack(review.packId, review.version, undefined, review.manifestSha256)
       setOutcome({ kind: 'activated', activeVersion: result.active_version, previousVersion: result.previous_version })
       await refresh()
     } catch (err) {
       setOutcome({ kind: 'error', view: guardPackErrorView(err) })
     } finally {
-      setActivating(false)
+      endWrite()
     }
   }
 
   const runRollback = async () => {
-    setRollingBack(true)
-    setOutcome(null)
+    if (!beginWrite()) return
     try {
       const result = await rollbackGuardPack()
       setOutcome({ kind: 'rolledBack', activeVersion: result.active_version, previousVersion: result.previous_version })
@@ -118,20 +182,27 @@ export function GuardPacksPage() {
     } catch (err) {
       setOutcome({ kind: 'error', view: guardPackErrorView(err) })
     } finally {
-      setRollingBack(false)
+      endWrite()
     }
   }
 
   const runSimulate = async (row: GuardPackRow) => {
+    if (writingRef.current || simulatingRef.current) return
+    simulatingRef.current = true
     setSimulating(true)
     setSimulateError('')
     setSimulation(null)
     try {
-      const result = await simulateGuardPack(row.pack_id ?? row.dir, row.pack_version ?? '', sample)
+      const packId = row.pack_id ?? row.dir
+      const version = row.pack_version ?? ''
+      const result = await simulateGuardPack(packId, version, sample)
+      const matching = result.status === 'simulated' && result.pack_id === packId && result.pack_version === version
+      invalidateFromSimulation(packId, version, matching ? result.manifest_sha256 : undefined)
       setSimulation(result)
     } catch (err) {
-      setSimulateError(err instanceof ApiError ? err.message : String(err))
+      setSimulateError(requestErrorMessage(err))
     } finally {
+      simulatingRef.current = false
       setSimulating(false)
     }
   }
@@ -146,39 +217,65 @@ export function GuardPacksPage() {
 
       <p className="max-w-3xl text-sm text-[color:var(--astra-text-muted)]">{t('guardPacks.intro')}</p>
 
-      {/* Runtime status strip: durable requested state + honest load check.
-          No applied version and no failure count are fabricated here — the
-          gateway's per-replica telemetry lives in its /metrics and logs. */}
+      <PackStatus t={t} status={status} loading={loading} loadError={loadError} />
+      <PackInventory t={t} rows={rows} activeVersion={list?.active_version ?? ''}
+        loading={loading} loadError={loadError} validation={validation}
+        writing={writing} writesBlocked={writesBlocked}
+        onValidate={runValidate} onActivate={runActivate} onSelect={setSelected} />
+      <PackSimulation t={t} row={selectedRow} sample={sample} onSampleChange={setSample}
+        simulation={simulation} error={simulateError} disabled={simulating || writing} onSimulate={runSimulate} />
+      <PackMutations t={t} outcome={outcome} disabled={writesBlocked} onRollback={runRollback} />
+      <PackJournal t={t} outcome={outcome} />
+    </div>
+  )
+}
+
+// Only durable requested state and an honest load check, not replica telemetry.
+function PackStatus({ t, status, loading, loadError }: {
+  t: TFunc; status: GuardPackStatusView | null; loading: boolean; loadError: string
+}) {
+  return (
       <section aria-labelledby="guardpacks-status" data-testid="guardpacks-status" className="space-y-2">
         <h2 id="guardpacks-status" className="text-base font-semibold text-[color:var(--astra-ink)]">
           {t('guardPacks.statusTitle')}
         </h2>
         {loading && <StateNotice state="loading" message={t('table.fetchingScope')} />}
         {!loading && loadError && <StateNotice state="error" message={loadError} />}
-        {!loading && !loadError && status && (
-          <div className="astra-panel grid gap-3 px-4 py-3 text-sm sm:grid-cols-2 lg:grid-cols-4" data-testid="guardpacks-status-values">
-            <StatusCell label={t('guardPacks.statusActive')} value={status.activeVersion} testId="guardpacks-status-active" />
-            <StatusCell label={t('guardPacks.statusPrevious')} value={status.previousVersion} testId="guardpacks-status-previous" />
-            <StatusCell label={t('guardPacks.statusStaged')} value={status.stagedVersion === '' ? '—' : status.stagedVersion} testId="guardpacks-status-staged" />
-            <div className="min-w-0">
-              <p className="text-[12px] uppercase tracking-wide text-[color:var(--astra-text-muted)]">{t('guardPacks.statusLoadCheck')}</p>
-              {status.activePackLoadable ? (
-                <p className="font-medium text-[color:var(--astra-ink)]" data-testid="guardpacks-status-loadable">{t('guardPacks.statusLoadOk')}</p>
-              ) : (
-                <p className="font-medium text-[color:var(--astra-ink)]" data-testid="guardpacks-status-load-error" title={status.loadError ?? ''}>
-                  {t('guardPacks.statusLoadFailed')}
-                </p>
-              )}
-            </div>
-            <p className="text-[12px] text-[color:var(--astra-text-muted)] sm:col-span-2 lg:col-span-4">{status.check}</p>
-            {!status.activePackLoadable && status.loadError && (
-              <p className="text-[12px] text-[color:var(--astra-ink)] sm:col-span-2 lg:col-span-4" data-testid="guardpacks-status-load-error-detail">{status.loadError}</p>
-            )}
-          </div>
-        )}
+        {!loading && !loadError && status && <PackStatusValues t={t} status={status} />}
       </section>
+  )
+}
 
-      {/* Pack inventory */}
+function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView }) {
+  return (
+    <div className="astra-panel grid gap-3 px-4 py-3 text-sm sm:grid-cols-2 lg:grid-cols-4" data-testid="guardpacks-status-values">
+      <StatusCell label={t('guardPacks.statusActive')} value={status.activeVersion} testId="guardpacks-status-active" />
+      <StatusCell label={t('guardPacks.statusPrevious')} value={status.previousVersion} testId="guardpacks-status-previous" />
+      <StatusCell label={t('guardPacks.statusStaged')} value={status.stagedVersion === '' ? '—' : status.stagedVersion} testId="guardpacks-status-staged" />
+      <div className="min-w-0">
+        <p className="text-[12px] uppercase tracking-wide text-[color:var(--astra-text-muted)]">{t('guardPacks.statusLoadCheck')}</p>
+        {status.activePackLoadable ? (
+          <p className="font-medium text-[color:var(--astra-ink)]" data-testid="guardpacks-status-loadable">{t('guardPacks.statusLoadOk')}</p>
+        ) : (
+          <p className="font-medium text-[color:var(--astra-ink)]" data-testid="guardpacks-status-load-error" title={status.loadError ?? ''}>
+            {t('guardPacks.statusLoadFailed')}
+          </p>
+        )}
+      </div>
+      <p className="text-[12px] text-[color:var(--astra-text-muted)] sm:col-span-2 lg:col-span-4">{status.check}</p>
+      {!status.activePackLoadable && status.loadError && (
+        <p className="text-[12px] text-[color:var(--astra-ink)] sm:col-span-2 lg:col-span-4" data-testid="guardpacks-status-load-error-detail">{status.loadError}</p>
+      )}
+    </div>
+  )
+}
+
+function PackInventory({ t, rows, activeVersion, loading, loadError, validation, writing, writesBlocked, onValidate, onActivate, onSelect }: {
+  t: TFunc; rows: GuardPackRow[]; activeVersion: string; loading: boolean; loadError: string
+  validation: ReadonlyMap<string, ValidationEntry>; writing: boolean; writesBlocked: boolean
+  onValidate: (row: GuardPackRow) => void; onActivate: (row: GuardPackRow) => Promise<void>; onSelect: (row: GuardPackRow) => void
+}) {
+  return (
       <section aria-labelledby="guardpacks-packs" data-testid="guardpacks-packs" className="space-y-3">
         <h2 id="guardpacks-packs" className="text-base font-semibold text-[color:var(--astra-ink)]">
           {t('guardPacks.packsTitle')}
@@ -188,7 +285,7 @@ export function GuardPacksPage() {
         )}
         {!loading && !loadError && rows.length > 0 && (
           <DataTable
-            columns={packColumns(t, list?.active_version ?? '')}
+            columns={packColumns(t, activeVersion)}
             rows={rows}
             getRowId={rowKey}
             page={1}
@@ -197,24 +294,24 @@ export function GuardPacksPage() {
             caption={t('guardPacks.packsCaption')}
             renderActions={row => {
               const key = rowKey(row)
-              const disabled = row.error !== undefined && row.error !== '' || busyRow === key
+              const entry = validation.get(key)
               return (
                 <span className="flex flex-wrap gap-1">
                   <button
                     type="button"
                     className="btn-secondary"
-                    disabled={disabled}
+                    disabled={writing || !reviewablePackRow(row) || entry?.kind === 'pending'}
                     data-testid={`guardpacks-validate-${key}`}
-                    onClick={() => void runValidate(row)}
+                    onClick={() => onValidate(row)}
                   >
                     {t('guardPacks.validate')}
                   </button>
                   <button
                     type="button"
                     className="btn-secondary"
-                    disabled={disabled || activating}
+                    disabled={writesBlocked || !entryReview(row, entry)}
                     data-testid={`guardpacks-activate-${key}`}
-                    onClick={() => void runActivate(row)}
+                    onClick={() => void onActivate(row)}
                   >
                     {t('guardPacks.activate')}
                   </button>
@@ -222,7 +319,7 @@ export function GuardPacksPage() {
                     type="button"
                     className="btn-secondary"
                     data-testid={`guardpacks-simulate-pick-${key}`}
-                    onClick={() => setSelected(row)}
+                    onClick={() => onSelect(row)}
                   >
                     {t('guardPacks.simulatePick')}
                   </button>
@@ -231,26 +328,45 @@ export function GuardPacksPage() {
             }}
           />
         )}
-        {/* Per-row validation verdicts (server's own words, never rewritten). */}
-        {Object.entries(validation).map(([key, result]) => (
-          <p key={key} className="text-sm" data-testid={`guardpacks-validation-${key}`}>
-            {('error' in result)
-              ? <span className="text-[color:var(--astra-ink)]">{t('guardPacks.validationFailed', { message: result.error })}</span>
-              : <span className="text-[color:var(--astra-ink)]">{t('guardPacks.validationOk', { pack: result.pack_id, version: result.pack_version, detectors: result.detectors })}</span>}
-          </p>
+        {Array.from(validation, ([dir, entry]) => (
+          <ValidationVerdict key={dir} t={t} dir={dir} entry={entry} />
         ))}
       </section>
+  )
+}
 
-      {/* Simulate (detect-only preview) */}
+function ValidationVerdict({ t, dir, entry }: { t: TFunc; dir: string; entry: ValidationEntry }) {
+  if (entry.kind === 'pending') return null
+  return (
+    <p className="text-sm text-[color:var(--astra-ink)]" data-testid={`guardpacks-validation-${dir}`}>
+      {entry.kind === 'error'
+        ? t('guardPacks.validationFailed', { message: entry.message ?? t('guardPacks.errorKind.http') })
+        : <>
+          {t('guardPacks.validationOk', { pack: entry.review.packId, version: entry.review.version, detectors: entry.result.detectors })}
+          <ManifestHash value={entry.review.manifestSha256} testId={`guardpacks-validation-manifest-sha256-${dir}`} />
+        </>}
+    </p>
+  )
+}
+
+function ManifestHash({ value, testId }: { value: string; testId: string }) {
+  return <code className="block select-text break-all" data-testid={testId}>{value}</code>
+}
+
+function PackSimulation({ t, row, sample, onSampleChange, simulation, error, disabled, onSimulate }: {
+  t: TFunc; row: GuardPackRow | null; sample: string; onSampleChange: (sample: string) => void
+  simulation: GuardPackSimulation | null; error: string; disabled: boolean; onSimulate: (row: GuardPackRow) => Promise<void>
+}) {
+  return (
       <section aria-labelledby="guardpacks-simulate" data-testid="guardpacks-simulate" className="space-y-3">
         <h2 id="guardpacks-simulate" className="text-base font-semibold text-[color:var(--astra-ink)]">
           {t('guardPacks.simulateTitle')}
         </h2>
         <p className="max-w-3xl text-sm text-[color:var(--astra-text-muted)]">{t('guardPacks.simulateIntro')}</p>
-        {selectedRow ? (
+        {row ? (
           <div className="astra-panel space-y-3 px-4 py-4">
             <p className="text-sm font-medium text-[color:var(--astra-ink)]" data-testid="guardpacks-simulate-pack">
-              {t('guardPacks.simulatePack', { pack: selectedRow.pack_id ?? selectedRow.dir, version: selectedRow.pack_version ?? '—' })}
+              {t('guardPacks.simulatePack', { pack: row.pack_id ?? row.dir, version: row.pack_version ?? '—' })}
             </p>
             <label className="block text-sm text-[color:var(--astra-ink)]" htmlFor="guardpacks-sample">
               {t('guardPacks.sampleLabel')}
@@ -260,50 +376,62 @@ export function GuardPacksPage() {
               className="w-full rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2 text-sm text-[color:var(--astra-ink)]"
               rows={4}
               value={sample}
-              onChange={e => setSample(e.target.value)}
+              onChange={e => onSampleChange(e.target.value)}
               data-testid="guardpacks-sample-input"
             />
             <button
               type="button"
               className="btn-primary"
-              disabled={simulating}
+              disabled={disabled}
               data-testid="guardpacks-simulate-run"
-              onClick={() => void runSimulate(selectedRow)}
+              onClick={() => void onSimulate(row)}
             >
               {t('guardPacks.simulateRun')}
             </button>
-            {simulateError && <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulate-error">{simulateError}</p>}
-            {simulation && (
-              <div className="space-y-2" data-testid="guardpacks-simulation">
-                <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulation-total">
-                  {simulation.truncated
-                    ? t('guardPacks.simulationTruncated', { total: simulation.total_findings })
-                    : t('guardPacks.simulationTotal', { total: simulation.total_findings })}
-                </p>
-                {simulation.categories && simulation.categories.length > 0 && (
-                  <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulation-categories">
-                    {t('guardPacks.simulationCategories', { categories: simulation.categories.join(', ') })}
-                  </p>
-                )}
-                {simulation.findings.length > 0 && (
-                  <ul className="space-y-1 text-sm" data-testid="guardpacks-simulation-findings">
-                    {simulation.findings.map((f, i) => (
-                      <li key={`${f.detector}:${f.start}:${i}`} className="text-[color:var(--astra-ink)]">
-                        <span className="font-[family-name:var(--astra-font-code)]">{f.detector}</span>
-                        {' · '}{f.category}{' · '}[{f.start}, {f.end})
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
+            {error && <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulate-error">{error}</p>}
+            {simulation && <SimulationVerdict t={t} simulation={simulation} />}
           </div>
         ) : (
           <StateNotice state="empty" message={t('guardPacks.simulateNoPack')} />
         )}
       </section>
+  )
+}
 
-      {/* Activate / rollback outcomes (honest failure states) */}
+function SimulationVerdict({ t, simulation }: { t: TFunc; simulation: GuardPackSimulation }) {
+  return (
+    <div className="space-y-2" data-testid="guardpacks-simulation">
+      <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulation-total">
+        {simulation.truncated
+          ? t('guardPacks.simulationTruncated', { total: simulation.total_findings })
+          : t('guardPacks.simulationTotal', { total: simulation.total_findings })}
+      </p>
+      {isManifestSha256(simulation.manifest_sha256) && (
+        <ManifestHash value={simulation.manifest_sha256} testId="guardpacks-simulation-manifest-sha256" />
+      )}
+      {simulation.categories && simulation.categories.length > 0 && (
+        <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulation-categories">
+          {t('guardPacks.simulationCategories', { categories: simulation.categories.join(', ') })}
+        </p>
+      )}
+      {simulation.findings.length > 0 && (
+        <ul className="space-y-1 text-sm" data-testid="guardpacks-simulation-findings">
+          {simulation.findings.map((f, i) => (
+            <li key={`${f.detector}:${f.start}:${i}`} className="text-[color:var(--astra-ink)]">
+              <span className="font-[family-name:var(--astra-font-code)]">{f.detector}</span>
+              {' · '}{f.category}{' · '}[{f.start}, {f.end})
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function PackMutations({ t, outcome, disabled, onRollback }: {
+  t: TFunc; outcome: MutationOutcome | null; disabled: boolean; onRollback: () => Promise<void>
+}) {
+  return (
       <section aria-labelledby="guardpacks-mutations" data-testid="guardpacks-mutations" className="space-y-3">
         <h2 id="guardpacks-mutations" className="text-base font-semibold text-[color:var(--astra-ink)]">
           {t('guardPacks.mutationsTitle')}
@@ -311,9 +439,9 @@ export function GuardPacksPage() {
         <button
           type="button"
           className="btn-secondary"
-          disabled={rollingBack}
+          disabled={disabled}
           data-testid="guardpacks-rollback"
-          onClick={() => void runRollback()}
+          onClick={() => void onRollback()}
         >
           {t('guardPacks.rollback')}
         </button>
@@ -354,8 +482,20 @@ export function GuardPacksPage() {
           )
         })()}
       </section>
+  )
+}
 
-      {/* Audit trail: the guard_pack slice of the journal's first page. */}
+function PackJournal({ t, outcome }: { t: TFunc; outcome: MutationOutcome | null }) {
+  const [journal, setJournal] = useState<AuditLogEntry[] | null>(null)
+  useEffect(() => {
+    let alive = true
+    listAuditLogs(1)
+      .then(body => { if (alive) setJournal(filterGuardPackJournal(body.audit_logs ?? [])) })
+      .catch(() => { if (alive) setJournal(null) })
+    return () => { alive = false }
+  }, [outcome])
+
+  return (
       <section aria-labelledby="guardpacks-journal" data-testid="guardpacks-journal" className="space-y-3">
         <h2 id="guardpacks-journal" className="text-base font-semibold text-[color:var(--astra-ink)]">
           {t('guardPacks.journalTitle')}
@@ -379,7 +519,6 @@ export function GuardPacksPage() {
           {t('guardPacks.journalLink')}
         </a>
       </section>
-    </div>
   )
 }
 

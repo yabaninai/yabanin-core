@@ -1,6 +1,7 @@
 // The audit endpoint has no resource filter. Restrict the local filter to the returned page.
 
 import type { AuditLogEntry } from '../api/audit.ts'
+import type { GuardPackRow } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
 
@@ -12,8 +13,55 @@ export function simulateRequestBody(packId: string, version: string, sample: str
 }
 
 /** The exact POST /api/guard-packs/activate body. */
-export function activateRequestBody(packId: string, version: string): { pack_id: string; version: string } {
-  return { pack_id: packId, version }
+export function activateRequestBody(
+  packId: string, version: string, expectedManifestSha256?: string,
+): { pack_id: string; version: string; expected_manifest_sha256?: string } {
+  const body = { pack_id: packId, version }
+  return expectedManifestSha256 === undefined ? body : { ...body, expected_manifest_sha256: expectedManifestSha256 }
+}
+
+export interface GuardPackReview {
+  dir: string
+  packId: string
+  version: string
+  manifestSha256: string
+}
+
+type ReviewResponse = Partial<Record<'status' | 'pack_id' | 'pack_version' | 'manifest_sha256', unknown>>
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function reviewablePackRow(row: GuardPackRow): row is GuardPackRow & { pack_id: string; pack_version: string } {
+  return !row.error && nonEmptyString(row.dir) && nonEmptyString(row.pack_id) && nonEmptyString(row.pack_version)
+}
+
+export function isManifestSha256(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value)
+}
+
+export function createGuardPackReview(row: GuardPackRow, result: ReviewResponse | null | undefined): GuardPackReview | null {
+  if (!reviewablePackRow(row) || result?.status !== 'valid') return null
+  if (result.pack_id !== row.pack_id || result.pack_version !== row.pack_version) return null
+  if (!isManifestSha256(result.manifest_sha256)) return null
+  return { dir: row.dir, packId: row.pack_id, version: row.pack_version, manifestSha256: result.manifest_sha256 }
+}
+
+export function reviewForRow(row: GuardPackRow, review: GuardPackReview | undefined): GuardPackReview | null {
+  if (!review || !reviewablePackRow(row)) return null
+  if (review.dir !== row.dir || review.packId !== row.pack_id || review.version !== row.pack_version) return null
+  return isManifestSha256(review.manifestSha256) ? review : null
+}
+
+export function simulationInvalidatesReview(
+  review: Pick<GuardPackReview, 'packId' | 'version'> & { manifestSha256?: string },
+  packId: string,
+  version: string,
+  manifestSha256: unknown,
+): boolean {
+  if (review.packId !== packId || review.version !== version) return false
+  return review.manifestSha256 === undefined || review.manifestSha256 !== manifestSha256
 }
 
 // ----- 2. durable identity parsing (gateway Cut semantics) ------------------
