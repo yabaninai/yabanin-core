@@ -385,13 +385,11 @@ func (p *PackLifecycle) Activate(ctx context.Context) error {
 	if p.policy == nil {
 		return errors.New("guard pack activate: policy CAS API is not configured")
 	}
+	unrestorable := p.unpinnedPrior(p.current)
 	if err := p.commitSelection(ctx, p.stagedVersion(), p.staged); err != nil {
 		return fmt.Errorf("guard pack activate: policy CAS: %w", err)
 	}
-	p.priorUnrestorable = nil
-	if p.revision == 1 && p.current != BuiltinChainVersion {
-		p.priorUnrestorable = errors.New("previous guard pack has no durable manifest hash")
-	}
+	p.priorUnrestorable = unrestorable
 	p.prior, p.active = p.active, p.staged
 	p.previous, p.current = p.current, p.stagedVersion()
 	p.staged = nil
@@ -442,7 +440,7 @@ func (p *PackLifecycle) AdoptStaged(previous string, prior *Hook) error {
 	if prior == nil && previous != "" && previous != BuiltinChainVersion {
 		return fmt.Errorf("guard pack adopt: previous pack %q has no loaded hook chain; load it or adopt it as unrestorable", previous)
 	}
-	p.priorUnrestorable = nil
+	p.priorUnrestorable = p.unpinnedPrior(previous)
 	p.prior, p.active = prior, p.staged
 	p.previous = previous
 	p.staged = nil

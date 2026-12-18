@@ -67,3 +67,12 @@ func (p *PackLifecycle) commitSelection(ctx context.Context, version string, hoo
 	p.currentSHA256 = to.ManifestSHA256
 	return nil
 }
+
+// A migrated version label cannot authorize new bytes as a rollback target.
+func (p *PackLifecycle) unpinnedPrior(version string) error {
+	_, durable := p.policy.(PolicyRevisionCAS)
+	if durable && p.revision == 0 && version != "" && version != BuiltinChainVersion {
+		return errors.New("previous guard pack has no durable manifest hash")
+	}
+	return nil
+}
