@@ -303,11 +303,23 @@ func TestUpdateOrgResidency_Validation(t *testing.T) {
 		calls int
 	}{
 		{"valid set", `{"residency_region":"SG"}`, http.StatusOK, "SG", 1},
+		{"valid IN", `{"residency_region":"IN"}`, http.StatusOK, "IN", 1},
+		{"valid ID", `{"residency_region":"ID"}`, http.StatusOK, "ID", 1},
+		{"valid JP", `{"residency_region":"JP"}`, http.StatusOK, "JP", 1},
+		{"escaped exact key and value", `{"residency_\u0072egion":"\u0053G"}`, http.StatusOK, "SG", 1},
 		{"valid clear with empty string", `{"residency_region":""}`, http.StatusOK, "", 1},
 		{"empty object clears (legacy zero-value)", `{}`, http.StatusOK, "", 1},
+		{"top-level null", `null`, http.StatusBadRequest, "", 0},
+		{"null region", `{"residency_region":null}`, http.StatusBadRequest, "", 0},
+		{"duplicate region", `{"residency_region":"SG","residency_region":"IN"}`, http.StatusBadRequest, "", 0},
+		{"duplicate escaped region", `{"residency_region":"SG","residency_\u0072egion":"IN"}`, http.StatusBadRequest, "", 0},
+		{"wrong-case key", `{"Residency_Region":"SG"}`, http.StatusBadRequest, "", 0},
 		{"unknown field rejected before store", `{"region":"SG"}`, http.StatusBadRequest, "", 0},
 		{"unknown extra field rejected", `{"residency_region":"SG","note":"x"}`, http.StatusBadRequest, "", 0},
+		{"invalid UTF-8", "{\"residency_region\":\"SG\xff\"}", http.StatusBadRequest, "", 0},
+		{"wrong type", `{"residency_region":123}`, http.StatusBadRequest, "", 0},
 		{"trailing data", `{"residency_region":"SG"} x`, http.StatusBadRequest, "", 0},
+		{"trailing JSON", `{"residency_region":"SG"} {}`, http.StatusBadRequest, "", 0},
 		{"no body", ``, http.StatusBadRequest, "", 0},
 	}
 	for _, tc := range cases {
