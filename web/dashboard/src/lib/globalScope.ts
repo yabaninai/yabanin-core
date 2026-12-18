@@ -17,7 +17,7 @@
 // re-renders on a change without a context provider.
 
 import { useSyncExternalStore } from 'react'
-import { isPeriodPreset, PERIOD_PRESETS, presetRange, type PeriodPreset } from './analyticsQuery.ts'
+import { isPeriodPreset, PERIOD_PRESETS, presetRange, type PeriodPreset } from './periodPresets.ts'
 import { readLastOrg, rememberOrg } from './orgScope.ts'
 
 /** The unified period presets (plan «Единые пресеты периода»). */

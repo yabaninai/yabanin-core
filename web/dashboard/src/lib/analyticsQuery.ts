@@ -1,6 +1,8 @@
 // URL ⇄ analytics query. Hash query keys are short so a shared link
 // stays readable; the API query uses the server's parameter names.
 
+import { isPeriodPreset, presetRange, type PeriodPreset } from './periodPresets.ts'
+export { isPeriodPreset, PERIOD_PRESETS, presetFromRange, presetRange, type PeriodPreset } from './periodPresets.ts'
 import { formatUsdMoney } from '../i18n/money.ts'
 import { literalYqlClause, quoteYqlValue, YQL_MAX_LEN } from './queryLang.ts'
 
@@ -130,18 +132,6 @@ export const GAP_NULL = new Set([
 
 export type Granularity = 'none' | 'hour' | 'day' | 'week' | 'month'
 export type ChartKind = 'line' | 'area' | 'stacked_bar' | 'bar' | 'table'
-export type PeriodPreset = '24h' | '7d' | '30d' | '90d' | 'custom'
-
-/**
- * The unified period presets (plan «Единые пресеты периода»). One
- * vocabulary for Overview, Requests, Analytics and Dashboards; GlobalScope
- * (lib/globalScope.ts) persists the choice as ?period=<preset> in the hash.
- */
-export const PERIOD_PRESETS: Array<Exclude<PeriodPreset, 'custom'>> = ['24h', '7d', '30d', '90d']
-
-export function isPeriodPreset(v: string | null | undefined): v is Exclude<PeriodPreset, 'custom'> {
-  return !!v && (PERIOD_PRESETS as readonly string[]).includes(v)
-}
 
 export interface AnalyticsParams {
   org: string
@@ -200,36 +190,6 @@ export interface LabelKeyStat {
 const GRANS = new Set<Granularity>(['none', 'hour', 'day', 'week', 'month'])
 const CHARTS = new Set<ChartKind>(['line', 'area', 'stacked_bar', 'bar', 'table'])
 const KNOWN = new Set(['org', 'from', 'to', 'period', 'm', 'g', 'gran', 'f', 'top', 'cmp', 'chart', 'tz'])
-
-const PRESET_SPAN_MS: Record<Exclude<PeriodPreset, 'custom'>, number> = {
-  '24h': 86_400_000,
-  '7d': 7 * 86_400_000,
-  '30d': 30 * 86_400_000,
-  '90d': 90 * 86_400_000,
-}
-
-export function presetRange(preset: Exclude<PeriodPreset, 'custom'>, now: Date): { from: string; to: string } {
-  return {
-    from: new Date(now.getTime() - PRESET_SPAN_MS[preset]).toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    to: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
-  }
-}
-
-/**
- * The period preset is derived from the applied range, never stored
- * as independent state — hand-edited from/to borders flip back to `custom`
- * automatically. A preset matches when the span is its exact length (the
- * tolerance absorbs second-level rounding from datetime inputs).
- */
-export function presetFromRange(from: string, to: string, toleranceMs = 90_000): PeriodPreset {
-  const span = Date.parse(to) - Date.parse(from)
-  if (!Number.isFinite(span) || span <= 0) return 'custom'
-  const presets: Array<Exclude<PeriodPreset, 'custom'>> = ['24h', '7d', '30d', '90d']
-  for (const p of presets) {
-    if (Math.abs(span - PRESET_SPAN_MS[p]) <= toleranceMs) return p
-  }
-  return 'custom'
-}
 
 export function defaultParams(now = new Date()): AnalyticsParams {
   const range = presetRange('7d', now)
