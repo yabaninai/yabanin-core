@@ -26,13 +26,14 @@ const (
 
 func signedCoverageFixture(t *testing.T, declarations string) (string, ed25519.PublicKey, string) {
 	t.Helper()
-	return signedCoverageVersion(t, "1", "publisher", declarations)
+	dir := t.TempDir()
+	writeGuardPackFixture(t, dir, "alpha", "1", gpDetect)
+	key, digest := signGuardPackFixture(t, dir, "publisher", declarations)
+	return dir, key, digest
 }
 
-func signedCoverageVersion(t *testing.T, version, keyID, declarations string) (string, ed25519.PublicKey, string) {
+func signGuardPackFixture(t *testing.T, dir, keyID, declarations string) (ed25519.PublicKey, string) {
 	t.Helper()
-	dir := t.TempDir()
-	writeGuardPackFixture(t, dir, "alpha", version, gpDetect)
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, root.Close()) }()
@@ -45,7 +46,7 @@ func signedCoverageVersion(t *testing.T, version, keyID, declarations string) (s
 	signed := strings.TrimSuffix(payload, "}") +
 		fmt.Sprintf(`,"signature":{"version":"guardpack-sig.v1","key_id":%q,"algorithm":"ed25519","value":%q}}`, keyID, signature)
 	require.NoError(t, root.WriteFile("alpha/manifest.json", []byte(signed), 0o600))
-	return dir, public, fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	return public, fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
 }
 
 func signedCoverageRouter(t *testing.T, dir string, public ed25519.PublicKey) (http.Handler, func()) {

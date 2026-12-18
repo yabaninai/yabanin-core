@@ -8,26 +8,27 @@ import (
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 )
 
-type coverageSelection struct {
+type guardPackSelection struct {
 	Version        string      `json:"version"`
 	ManifestSHA256 manifestPin `json:"manifest_sha256"`
 	Digest         manifestPin `json:"digest"`
 	KeyID          string      `json:"key_id"`
 }
 
-type compareCoverageBody struct {
-	PackID   string            `json:"pack_id"`
-	Current  coverageSelection `json:"current"`
-	Previous coverageSelection `json:"previous"`
+// GuardPackComparisonRequest identifies two validated revisions of one signed pack.
+type GuardPackComparisonRequest struct {
+	PackID   string             `json:"pack_id"`
+	Current  guardPackSelection `json:"current"`
+	Previous guardPackSelection `json:"previous"`
 }
 
-func (s coverageSelection) complete() bool {
+func (s guardPackSelection) complete() bool {
 	return s.Version == strings.TrimSpace(s.Version) && s.ManifestSHA256 != "" && s.Digest != "" &&
 		len(s.KeyID) > 0 && len(s.KeyID) <= guardhooks.MaxVerifierKeyIDLen &&
 		strings.IndexFunc(s.KeyID, func(r rune) bool { return r < '!' || r > '~' }) == -1
 }
 
-func (b compareCoverageBody) valid(w http.ResponseWriter) bool {
+func (b GuardPackComparisonRequest) valid(w http.ResponseWriter) bool {
 	if !validGuardPackID(w, b.PackID) || !validGuardPackVersion(w, b.Current.Version) ||
 		!validGuardPackVersion(w, b.Previous.Version) {
 		return false
@@ -45,26 +46,46 @@ func (g *GuardPackHandlers) handleCompareCoverage(w http.ResponseWriter, r *http
 	if g.unwired(w) {
 		return
 	}
-	var body compareCoverageBody
-	if !decodeGuardPackBody(w, r, &body) || !body.valid(w) {
+	var body GuardPackComparisonRequest
+	if !decodeGuardPackBody(w, r, &body) {
 		return
+	}
+	pair := g.readSignedPair(w, body)
+	if pair == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, packcoverage.Compare(pair.current.coverage, pair.previous.coverage))
+}
+
+type reviewedGuardPack struct {
+	coverage  packcoverage.Report
+	detectors []guardhooks.VersionedDetector
+}
+
+type reviewedGuardPackPair struct {
+	current, previous *reviewedGuardPack
+}
+
+func (g *GuardPackHandlers) readSignedPair(w http.ResponseWriter, body GuardPackComparisonRequest) *reviewedGuardPackPair {
+	if !body.valid(w) {
+		return nil
 	}
 	if g.packDir == "" {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "guard pack directory not configured"})
-		return
+		return nil
 	}
-	current := g.readSignedCoverage(w, body.PackID, body.Current)
+	current := g.readSignedPack(w, body.PackID, body.Current)
 	if current == nil {
-		return
+		return nil
 	}
-	previous := g.readSignedCoverage(w, body.PackID, body.Previous)
+	previous := g.readSignedPack(w, body.PackID, body.Previous)
 	if previous == nil {
-		return
+		return nil
 	}
-	writeJSON(w, http.StatusOK, packcoverage.Compare(*current, *previous))
+	return &reviewedGuardPackPair{current: current, previous: previous}
 }
 
-func (g *GuardPackHandlers) readSignedCoverage(w http.ResponseWriter, id string, selection coverageSelection) *packcoverage.Report {
+func (g *GuardPackHandlers) readSignedPack(w http.ResponseWriter, id string, selection guardPackSelection) *reviewedGuardPack {
 	source, nested, err := guardhooks.ReadInstalledPack(g.packDir, id, selection.Version)
 	if err != nil {
 		writeGuardPackReadError(w, err, nested)
@@ -89,5 +110,5 @@ func (g *GuardPackHandlers) readSignedCoverage(w http.ResponseWriter, id string,
 		writeJSON(w, http.StatusConflict, apiError{Error: conflict})
 		return nil
 	}
-	return report
+	return &reviewedGuardPack{coverage: *report, detectors: detectors}
 }

@@ -92,6 +92,40 @@ components:
           maxItems: 8
           uniqueItems: true
           items: {type: string, pattern: '^EV-A0[1-8]$'}
+    GuardPackSampleReport:
+      type: object
+      additionalProperties: false
+      required: [pack_id, pack_version, key_id, digest, at_finding_limit, matches]
+      properties:
+        pack_id: {type: string, minLength: 1}
+        pack_version: {type: string, minLength: 1}
+        key_id: {type: string, pattern: '^[!-~]{1,128}$'}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        at_finding_limit:
+          type: boolean
+          description: True at exactly 10000 reported matches even if none were omitted.
+        matches:
+          type: array
+          description: Ordered pack matches with zero-based UTF-8 byte offsets. The end is exclusive.
+          maxItems: 10000
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule_id, rule_version, start_byte, end_byte]
+            properties:
+              rule_id: {type: string, minLength: 1}
+              rule_version: {type: string, minLength: 1}
+              start_byte: {type: integer, minimum: 0, maximum: 16384}
+              end_byte: {type: integer, minimum: 0, maximum: 16384}
+    GuardPackSampleComparison:
+      type: object
+      additionalProperties: false
+      required: [current, previous, matches_changed, comparison_at_limit]
+      properties:
+        current: { $ref: "#/components/schemas/GuardPackSampleReport" }
+        previous: { $ref: "#/components/schemas/GuardPackSampleReport" }
+        matches_changed: {type: boolean, description: True when the two ordered arrays of reported matches differ.}
+        comparison_at_limit: {type: boolean, description: True if either side reached its reporting limit.}
     GuardPackValidation:
       type: object
       required: [status, pack_id, pack_version, digest, manifest_sha256, detectors]
@@ -3157,6 +3191,43 @@ paths:
         "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack or version }
         "409": { description: "Unsigned or untrusted pack, mismatched pins or failed file or detector verification" }
+        "503": { description: Guard pack lifecycle or pack directory not configured }
+  /api/guard-packs/compare-sample:
+    post:
+      summary: Compare matches from two signed detector packs against one synthetic sample
+      operationId: compareGuardPackSample
+      x-permission: root
+      description: >-
+        The root session must supply a valid CSRF token and two distinct signed
+        versions of one pack. Both versions are verified again. Only the
+        selected detectors run. No activation, staging or policy enforcement.
+        Sample whitespace is preserved. The body is limited to 128 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, current, previous, sample]
+              properties:
+                pack_id: {type: string, minLength: 1, maxLength: 256, description: One local directory name of at most 256 UTF-8 bytes.}
+                current: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+                previous: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+                sample: {type: string, minLength: 1, maxLength: 16384, description: Synthetic sample of 1 to 16384 UTF-8 bytes without NUL.}
+      responses:
+        "200":
+          description: Match identities and byte ranges for both versions. The sample is never returned.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GuardPackSampleComparison" }
+        "400": { description: "Invalid or incomplete selection, identical versions, invalid sample, duplicate or unknown JSON member or oversized body" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
+        "404": { description: Unknown pack or version }
+        "409": { description: "Unsigned or untrusted pack, mismatched pins, failed verification or failed evaluation" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/simulate:
     post:

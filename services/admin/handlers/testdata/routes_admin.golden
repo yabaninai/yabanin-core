@@ -1,7 +1,7 @@
 # IMP-60 golden admin route inventory (fully-wired SetupRouter).
 # Format: <METHOD> <pattern> <chain>; chain classes: public|service|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.
 # Regenerate ONLY with: ROUTES_GOLDEN_UPDATE=1 go test ./services/admin/handlers/ -run TestAdminRoutesGolden
-# 308 routes
+# 309 routes
 GET / session+csrf+root
 GET /api/admin-users session+csrf+root+orgscope
 POST /api/admin-users session+csrf+root+orgscope
@@ -73,6 +73,7 @@ GET /api/feedback/export session+csrf+root+orgscope
 GET /api/guard-packs session+csrf+root+orgscope
 POST /api/guard-packs/activate session+csrf+root+orgscope
 POST /api/guard-packs/compare-coverage session+csrf+root+orgscope
+POST /api/guard-packs/compare-sample session+csrf+root+orgscope
 POST /api/guard-packs/rollback session+csrf+root+orgscope
 POST /api/guard-packs/simulate session+csrf+root+orgscope
 GET /api/guard-packs/status session+csrf+root+orgscope

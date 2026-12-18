@@ -89,8 +89,11 @@ func (h *AdminHandlers) mountGuard(r chi.Router) {
 	r.Get("/api/guard-packs/status", h.guardPacks.handleStatus)
 	r.Post("/api/guard-packs/validate", h.guardPacks.handleValidate)
 	r.Post("/api/guard-packs/compare-coverage", h.guardPacks.handleCompareCoverage)
+	r.Post(guardCompareSampleRoute, h.guardPacks.handleCompareSample)
 	r.Post("/api/guard-packs/simulate", h.guardPacks.handleSimulate)
 }
+
+const guardCompareSampleRoute = "/api/guard-packs/compare-sample"
 
 // unwired reports whether the lifecycle is missing and, when it is, writes
 // the 503. Nil-receiver safe.
@@ -341,10 +344,12 @@ func (g *GuardPackHandlers) auditAction(r *http.Request, action, resource, detai
 	g.audit(r, action, resource, details)
 }
 
-// decodeGuardPackBody reads the JSON body under the cap and rejects unknown
-// fields (decodeCanaryBody parity).
 func decodeGuardPackBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, guardPackBodyLimit))
+	return decodeStrictGuardPackBody(w, r, guardPackBodyLimit, dst)
+}
+
+func decodeStrictGuardPackBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid request body"})
 		return false

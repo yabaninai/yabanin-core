@@ -35,8 +35,16 @@ type coveragePair struct {
 
 func newCoveragePair(t *testing.T, declarations string) (coveragePair, func()) {
 	t.Helper()
-	dir, oldKey, oldDigest := signedCoverageFixture(t, signedDeclarations)
-	next, newKey, newDigest := signedCoverageVersion(t, "2", "rotated", declarations)
+	dir, next := t.TempDir(), t.TempDir()
+	writeGuardPackFixture(t, dir, "alpha", "1", gpDetect)
+	writeGuardPackFixture(t, next, "alpha", "2", gpDetect)
+	return signedPairFromDirs(t, dir, next, signedDeclarations, declarations)
+}
+
+func signedPairFromDirs(t *testing.T, dir, next, oldClaims, newClaims string) (coveragePair, func()) {
+	t.Helper()
+	oldKey, oldDigest := signGuardPackFixture(t, dir, "publisher", oldClaims)
+	newKey, newDigest := signGuardPackFixture(t, next, "rotated", newClaims)
 	oldHash, newHash := pinManifestHash(t, dir), pinManifestHash(t, next)
 	versions := filepath.Join(dir, "alpha", "versions")
 	require.NoError(t, os.Mkdir(versions, 0o700))

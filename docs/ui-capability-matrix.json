@@ -4990,6 +4990,43 @@
    ],
    "removed": [],
    "corrected": []
+  },
+  {
+   "task_base": "faa6015c6ecbff07cd89edf761a827f2cff70414",
+   "calibration_base": "2904b2352dfa57f4a75004ed5b9a77d806d88b33",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 313,
+   "route_registrations_unique_method_path": 311,
+   "openapi_operations": 283,
+   "openapi_paths": 191,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "capability_records": 317,
+   "states": {
+    "verified": 258,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r10-post-api-guard-packs-compare-sample",
+     "method": "POST",
+     "path": "/api/guard-packs/compare-sample",
+     "handler": "h.guardPacks.handleCompareSample",
+     "handler_ref": "services/admin/handlers/guardpacks.go:92",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+     "ui_surface": "guard-packs",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/guardpacks.go:92 (mountGuard)",
+      "openapi": "compareGuardPackSample"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "corrected": []
   }
  ]
 }
