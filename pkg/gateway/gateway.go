@@ -694,7 +694,7 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 		root: packCfg.Dir, verifier: verifier, source: source,
 	}
 	lifecycle, err := startup.start(ctx, func() ([]guardhooks.PackSource, error) {
-		return guardPackBootstrapSources(packCfg, w.l)
+		return guardPackBootstrapSources(packCfg, w.l, verifier)
 	})
 	if err != nil {
 		return fmt.Errorf("startup refused (guard packs): %w", err)
