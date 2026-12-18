@@ -97,6 +97,10 @@ func FindAll(text string, ds []Detector) []Finding {
 		}
 		all = append(all, d.Detect(text)...)
 	}
+	return orderedFindings(all)
+}
+
+func orderedFindings(all []Finding) []Finding {
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].Start != all[j].Start {
 			return all[i].Start < all[j].Start

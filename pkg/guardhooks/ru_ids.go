@@ -287,18 +287,22 @@ func builtinRU(externalINN12 bool) []Detector {
 	return ds
 }
 
+func ruReplacement(f Finding) string {
+	switch f.Category {
+	case CatPhone, CatEmail, CatRUPassport, CatOGRN:
+		return redactions[f.Category]
+	case CatINNSNILS:
+		if f.Confidence >= ruSNILSFormatConfidence {
+			return redactions[CatINNSNILS]
+		}
+	}
+	return ""
+}
+
 func redactRU(text string, externalINN12 bool) string {
 	var spans []ruSpan
 	for _, f := range FindAll(text, builtinRU(externalINN12)) {
-		repl := ""
-		switch f.Category {
-		case CatPhone, CatEmail, CatRUPassport, CatOGRN:
-			repl = redactions[f.Category]
-		case CatINNSNILS:
-			if f.Confidence >= ruSNILSFormatConfidence {
-				repl = redactions[CatINNSNILS]
-			}
-		}
+		repl := ruReplacement(f)
 		if repl == "" {
 			continue
 		}
