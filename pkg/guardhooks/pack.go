@@ -288,7 +288,7 @@ func openPackForVerification(root string, manifest PackManifest) (*os.Root, erro
 	if err := validateVerificationManifest(manifest); err != nil {
 		return nil, err
 	}
-	dir, err := openPackRoot(root)
+	dir, err := openPackVerificationRoot(root, manifest)
 	if err != nil {
 		return nil, fmt.Errorf("guard pack verification: resolve root: %w", err)
 	}

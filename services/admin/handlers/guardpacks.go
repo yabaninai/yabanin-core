@@ -1,37 +1,5 @@
 package handlers
 
-// N02-P04/P08: admin HTTP surface for the guard detector-pack lifecycle.
-//
-// The guard lifecycle (pkg/guardhooks.PackLifecycle) keeps a verified
-// candidate separate from the active evaluator; activation publishes the
-// candidate only after the policy CAS succeeds. This file routes two root-only
-// mutations onto that lifecycle:
-//
-//	POST /api/guard-packs/activate  — stage + activate one on-disk pack by
-//	                                  id + version (canary_rollouts.go pattern:
-//	                                  explicit activation step, never implicit)
-//	POST /api/guard-packs/rollback  — restore the previous active version
-//
-// The CAS boundary is the durable policy store (pkg/policystore.GuardPolicyCAS,
-// migration 0013 guard_pack_state): exactly one concurrent activation wins,
-// every loser gets 409 together with the live durable state (writeConflict
-// parity), and a store failure fails closed with 5xx while the pack state
-// (durable row AND local lifecycle) stays unchanged. The gateway startup
-// activates its env-configured packs through the SAME durable CAS
-// (pkg/gateway guardpack_durable.go) and adopts the durable winner on a lost
-// startup race, so API activations converge with gateway startups across
-// replicas; the admin runner hydrates its lifecycle read-only from the same
-// row.
-//
-// Pack discovery mirrors the gateway wiring: one pack per directory under the
-// operator-configured pack root, <root>/<pack_id>/manifest.json + detector.json.
-// Unsigned local packs load without any payment/licensing gate (N02-P08 free
-// cycle). The pack-signature verifier the admin startup resolved from the
-// shared env config applies to every manifest this surface decodes or loads:
-// a correctly signed pack verifies, and a declared signature with NO
-// verifier configured (or a bad one) fails closed exactly like the startup
-// path.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -42,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,9 +47,7 @@ const maxGuardPackVersionLen = 128
 type GuardPackHandlers struct {
 	// Stage and Activate share one candidate slot across requests.
 	mutation sync.Mutex
-	// packDir is the operator-configured pack root (the same layout the
-	// gateway startup wiring reads: <dir>/<pack_id>/manifest.json).
-	packDir string
+	packDir  string
 	// lifecycle is the durable-CAS-bound pack lifecycle this surface drives.
 	lifecycle atomic.Pointer[guardhooks.PackLifecycle]
 	reload    func(context.Context) (*guardhooks.PackLifecycle, error)
@@ -254,10 +219,6 @@ func (g *GuardPackHandlers) handleRollback(w http.ResponseWriter, r *http.Reques
 	g.writeState(r.Context(), w, http.StatusOK, "rolled_back")
 }
 
-// loadPackManifest resolves <packDir>/<packID>/manifest.json and enforces the
-// requested identity: the manifest must declare exactly the requested
-// pack_id and pack_version, so a version that is not on disk is the same 404
-// as a pack that is not (fail-closed; no partial identity is trusted).
 func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, version string) ([]byte, string, bool) {
 	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
 		return nil, "", false
@@ -266,15 +227,12 @@ func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, vers
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "guard pack directory not configured"})
 		return nil, "", false
 	}
-	root := filepath.Join(g.packDir, packID)
-	manifest, ok := readGuardPackManifest(w, root)
-	if !ok {
+	source, err := guardhooks.ReadInstalledPack(g.packDir, packID, version)
+	if err != nil {
+		writeGuardPackReadError(w, err)
 		return nil, "", false
 	}
-	// The manifest is decoded under this surface's verifier: a declared
-	// signature verifies here exactly as it would at Stage below, and a
-	// signed manifest with no verifier (or a bad one) fails closed.
-	decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, g.verifier)
+	decoded, err := guardhooks.DecodePackManifestWithVerifier(source.Manifest, g.verifier)
 	if err != nil {
 		// The pack directory exists but its manifest is broken, oversized
 		// or declares a signature no verifier can check: fail closed.
@@ -289,14 +247,11 @@ func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, vers
 		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack version not found: " + packID + "@" + version})
 		return nil, "", false
 	}
-	return manifest, root, true
+	return source.Manifest, source.Root, true
 }
 
-func readGuardPackManifest(w http.ResponseWriter, root string) ([]byte, bool) {
-	data, err := guardhooks.ReadPackManifest(root)
+func writeGuardPackReadError(w http.ResponseWriter, err error) {
 	switch {
-	case err == nil:
-		return data, true
 	case errors.Is(err, os.ErrNotExist):
 		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack not found"})
 	case errors.Is(err, guardhooks.ErrPackManifestTooLarge):
@@ -304,7 +259,6 @@ func readGuardPackManifest(w http.ResponseWriter, root string) ([]byte, bool) {
 	default:
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack manifest is not readable"})
 	}
-	return nil, false
 }
 
 // validGuardPackID applies the gateway wiring's pack-id grammar: a single

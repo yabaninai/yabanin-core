@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -360,16 +359,6 @@ func hydrateGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore,
 	return lifecycle, nil
 }
 
-// resolveDurableGuardPackSources maps a durable active-version identity back
-// to on-disk pack sources: "pack@version" (single) or the joined
-// "id@version,id@version" multi-pack form — exactly the identity
-// PackLifecycle.StagedVersion produces. "core" (the built-in chain) resolves
-// to no sources. Each manifest is decoded under this surface's verifier (a
-// declared signature without one fails closed here, so a signed durable pack
-// is never resolved into a load path that could not verify it) and must
-// declare exactly the requested identity, so a moved or rewritten pack
-// directory fails resolution and the caller degrades loudly instead of
-// enforcing the wrong pack.
 func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhooks.SignatureVerifier) ([]guardhooks.PackSource, error) {
 	if strings.TrimSpace(identity) == "" {
 		return nil, errors.New("empty durable guard pack identity")
@@ -380,46 +369,5 @@ func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhoo
 	if packRoot == "" {
 		return nil, errors.New("YABANIN_GUARD_PACK_DIR is required for the stored guard pack")
 	}
-	var sources []guardhooks.PackSource
-	seen := make(map[string]struct{})
-	for _, part := range strings.Split(identity, ",") {
-		packID, version, err := parseGuardPackIdentity(part)
-		if err != nil {
-			return nil, err
-		}
-		if _, dup := seen[packID]; dup {
-			continue
-		}
-		seen[packID] = struct{}{}
-		source, err := readGuardPackSource(packRoot, packID, version, verifier)
-		if err != nil {
-			return nil, err
-		}
-		sources = append(sources, source)
-	}
-	return sources, nil
-}
-
-func parseGuardPackIdentity(part string) (string, string, error) {
-	packID, version, ok := strings.Cut(part, "@")
-	if !ok || !guardhooks.ValidDurablePackID(packID) || !guardhooks.ValidDurablePackVersion(version) {
-		return "", "", fmt.Errorf("malformed durable guard pack identity %q", part)
-	}
-	return packID, version, nil
-}
-
-func readGuardPackSource(packRoot, packID, version string, verifier guardhooks.SignatureVerifier) (guardhooks.PackSource, error) {
-	root := filepath.Join(packRoot, packID)
-	manifest, err := guardhooks.ReadPackManifest(root)
-	if err != nil {
-		return guardhooks.PackSource{}, fmt.Errorf("read manifest for durable pack %q: %w", packID, err)
-	}
-	decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-	if err != nil {
-		return guardhooks.PackSource{}, fmt.Errorf("decode manifest for durable pack %q: %w", packID, err)
-	}
-	if decoded.PackID != packID || decoded.PackVersion != version {
-		return guardhooks.PackSource{}, fmt.Errorf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
-	}
-	return guardhooks.PackSource{Root: root, Manifest: manifest}, nil
+	return guardhooks.DurablePackSources(packRoot, identity, verifier)
 }
