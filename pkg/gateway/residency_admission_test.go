@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/retry"
@@ -25,15 +27,14 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
+const (
+	residencyAdmissionOrgSG = "00000000-0000-4000-8000-000000000001"
+	residencyAdmissionOrgIN = "00000000-0000-4000-8000-000000000002"
+)
+
 func TestChatCompletions_ResidencyPackAdmission(t *testing.T) {
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}`))
-	}))
-	t.Cleanup(srv.Close)
-
+	endpoint := residencyAdmissionUpstream(t, &calls)
 	packDir, err := filepath.Abs(t.TempDir())
 	require.NoError(t, err)
 	t.Setenv("YABANIN_RESIDENCY_PACK_DIR", packDir)
@@ -46,10 +47,10 @@ func TestChatCompletions_ResidencyPackAdmission(t *testing.T) {
 	reg, err := loadResidencyPacks(config.Gateway{}, true)
 	require.NoError(t, err)
 	require.NotNil(t, reg)
-	running := residencyAdmissionGateway(reg, srv.URL)
-	allowSG := residencyAdmissionCase{org: "org-1", model: "residency-sg", status: http.StatusOK, region: "SG", pack: "sg_pdpa_mas"}
-	denyUS := residencyAdmissionCase{org: "org-1", model: "residency-us", status: http.StatusForbidden}
-	allowIN := residencyAdmissionCase{org: "org-2", model: "residency-sg", status: http.StatusOK, region: "IN", pack: "in_dpdp_rbi"}
+	running := residencyAdmissionGateway(reg, endpoint)
+	allowSG := residencyAdmissionCase{org: residencyAdmissionOrgSG, model: "residency-sg", status: http.StatusOK, region: "SG", pack: residencyTestSG}
+	denyUS := residencyAdmissionCase{org: residencyAdmissionOrgSG, model: "residency-us", status: http.StatusForbidden}
+	allowIN := residencyAdmissionCase{org: residencyAdmissionOrgIN, model: "residency-sg", status: http.StatusOK, region: "IN", pack: residencyTestIN}
 	t.Run("original-pin", func(t *testing.T) {
 		allowSG.check(t, running, &calls)
 		denyUS.check(t, running, &calls)
@@ -73,12 +74,42 @@ func TestChatCompletions_ResidencyPackAdmission(t *testing.T) {
 	reg, err = loadResidencyPacks(config.Gateway{}, true)
 	require.NoError(t, err)
 	require.NotNil(t, reg)
-	restarted := residencyAdmissionGateway(reg, srv.URL)
+	restarted := residencyAdmissionGateway(reg, endpoint)
 	t.Run("updated-pin", func(t *testing.T) {
-		residencyAdmissionCase{org: "org-1", model: "residency-us", status: http.StatusOK, region: "SG", pack: "sg_pdpa_mas"}.check(t, restarted, &calls)
-		residencyAdmissionCase{org: "org-1", model: "residency-sg", status: http.StatusForbidden}.check(t, restarted, &calls)
+		residencyAdmissionCase{org: residencyAdmissionOrgSG, model: "residency-us", status: http.StatusOK, region: "SG", pack: residencyTestSG}.check(t, restarted, &calls)
+		residencyAdmissionCase{org: residencyAdmissionOrgSG, model: "residency-sg", status: http.StatusForbidden}.check(t, restarted, &calls)
 		allowIN.check(t, restarted, &calls)
 	})
+}
+
+func TestChatCompletions_ResidencyDefaultAdmission(t *testing.T) {
+	stageResidencyPackAssets(t)
+	reg := requireResidencyPackLoad(t, "", "")
+	var calls atomic.Int32
+	gw := residencyAdmissionGateway(reg, residencyAdmissionUpstream(t, &calls))
+	allowSG := residencyAdmissionCase{org: residencyAdmissionOrgSG, model: "residency-sg", status: http.StatusOK, region: "SG", pack: residencyTestSG}
+	allowSG.check(t, gw, &calls)
+	residencyAdmissionCase{org: residencyAdmissionOrgIN, model: "residency-sg", status: http.StatusOK, region: "IN", pack: residencyTestIN}.check(t, gw, &calls)
+	residencyAdmissionCase{org: residencyAdmissionOrgSG, model: "residency-us", status: http.StatusForbidden}.check(t, gw, &calls)
+
+	closedPool, err := pgxpool.New(t.Context(), "postgres://fixture@127.0.0.1/fixture?sslmode=disable&pool_min_conns=0")
+	require.NoError(t, err)
+	closedPool.Close()
+	log := testLogger()
+	w := &gatewayWiring{l: log, adminStore: adminstore.New(closedPool, log, nil), residency: reg}
+	gw.residencyEnforcer = w.residencyEnforcer()
+	residencyAdmissionCase{org: allowSG.org, model: allowSG.model, status: http.StatusForbidden}.check(t, gw, &calls)
+}
+
+func residencyAdmissionUpstream(t *testing.T, calls *atomic.Int32) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 func residencyAdmissionGateway(reg *policy.Registry, endpoint string) *gateway {
@@ -86,7 +117,7 @@ func residencyAdmissionGateway(reg *policy.Registry, endpoint string) *gateway {
 		"residency-sg": {ModelName: "residency-sg", Provider: "openai", Region: "SG", UpstreamURL: endpoint, Enabled: true},
 		"residency-us": {ModelName: "residency-us", Provider: "openai", Region: "US", UpstreamURL: endpoint, Enabled: true},
 	}
-	regions := map[string]policy.Region{"org-1": "SG", "org-2": "IN"}
+	regions := map[string]policy.Region{residencyAdmissionOrgSG: "SG", residencyAdmissionOrgIN: "IN"}
 	enforcer := policy.NewEnforcer(reg, func(_ context.Context, org string) policy.Region {
 		return regions[org]
 	}, nil, nil)
