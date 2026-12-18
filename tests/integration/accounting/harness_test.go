@@ -210,6 +210,7 @@ func startStandWithGatewayEnv(t *testing.T, extraGatewayEnv ...string) *stand {
 	s.gatewayURL = fmt.Sprintf("http://127.0.0.1:%d", gwPort)
 	s.gatewayEnv = append([]string{
 		"YABANIN_GATEWAY_LISTEN=127.0.0.1:" + fmt.Sprint(gwPort),
+		"YABANIN_RESIDENCY_ASSETS=" + filepath.Join(repoRoot(t), "packs", "residency"),
 		"YABANIN_AUTH_MODE=header",
 		"YABANIN_PROVIDER_ADDR=" + s.fixture.baseURL(),
 		"YABANIN_EVENT_STREAM=" + s.eventStream,
