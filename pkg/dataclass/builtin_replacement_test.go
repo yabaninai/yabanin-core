@@ -11,7 +11,7 @@ import (
 	"os"
 
 	"reflect"
-	"slices"
+
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
@@ -152,45 +152,24 @@ func assertUnboundINN12Fixture(t *testing.T, got ClassifyResult) {
 func TestBuiltinRequestINN12PreservesOtherRules(t *testing.T) {
 	b := mustBuiltin(t, builtinTaxonomy(t, 1, "pii.innsnils", "secrets.credential_keys"))
 	bound := guardhooks.WithRequestHook(t.Context(), builtinINN12Hook(t))
+	const credential = `{"api_key":"abcdefgh12345678"}`
 	for _, tc := range []struct {
-		name      string
-		text      string
-		want      Span
-		detectors []string
+		name, text string
+		kind       SupportedTextType
+		want       Span
 	}{
-		{"inn10", "7707083893",
-			builtinINN12Span(0, 10, ""), []string{"ru:inn", "ru:inn10"}},
-		{"snils", "112-233-445 95",
-			builtinINN12Span(0, 14, ""), []string{"ru:snils", "ru:snils-flex"}},
+		{"inn10", "7707083893", TextTypePlain, builtinINN12Span(0, 10, "ru:inn")},
+		{"snils", "112-233-445 95", TextTypePlain, builtinINN12Span(0, 14, "ru:snils")},
+		{"credential", credential, TextTypeJSON, Span{Label: "secrets.credential_keys", Category: string(guardhooks.CatCredential), Start: 1, End: len(credential) - 1, Confidence: 1, Detector: "credential:key-value"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyReplacementFixture(t, b, bound, ClassifyRequest{Text: tc.text, TextType: TextTypePlain})
-			labels := []ClassifiedLabel{{Key: tc.want.Label, Confidence: 1, SpanCount: 1}}
-			if got.Unknown || !slices.Equal(got.Labels, labels) || len(got.Spans) != 1 {
-				t.Fatal("expected exactly one finding for the unrelated builtin rule")
-			}
-			span := got.Spans[0]
-			want := tc.want
-			want.Detector = span.Detector
-			if span != want || !slices.Contains(tc.detectors, span.Detector) {
-				t.Fatal("the replacement changed unrelated builtin evidence")
+			got := classifyReplacementFixture(t, b, bound, ClassifyRequest{Text: tc.text, TextType: tc.kind})
+			want := ClassifyResult{Labels: []ClassifiedLabel{{Key: tc.want.Label, Confidence: 1, SpanCount: 1}}, Spans: []Span{tc.want}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatal("unexpected classification of unrelated rule")
 			}
 		})
 	}
-	t.Run("credential", func(t *testing.T) {
-		req := ClassifyRequest{Text: `{"api_key":"abcdefgh12345678"}`, TextType: TextTypeJSON}
-		before := classifyReplacementFixture(t, b, t.Context(), req)
-		got := classifyReplacementFixture(t, b, bound, req)
-		labels := []ClassifiedLabel{{Key: "secrets.credential_keys", Confidence: 1, SpanCount: 1}}
-		if got.Unknown || !slices.Equal(got.Labels, labels) || len(got.Spans) != 1 || !reflect.DeepEqual(got, before) {
-			t.Fatal("the replacement changed credential classification")
-		}
-		span := got.Spans[0]
-		if span.Label != labels[0].Key || span.Category != string(guardhooks.CatCredential) ||
-			span.Detector != "credential:key-value" || span.Locale != "" || span.Confidence != 1 {
-			t.Fatal("wrong credential evidence metadata")
-		}
-	})
 }
 
 func TestBuiltinRequestINN12Canceled(t *testing.T) {
