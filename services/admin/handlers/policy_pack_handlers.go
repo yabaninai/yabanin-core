@@ -204,7 +204,7 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 
 		var body upsertPolicyPackBody
 		if err := decodeStrictJSON(r, &body); err != nil {
-			h.respondError(w, r, fmt.Errorf("invalid request body: %v", err), http.StatusBadRequest)
+			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}
 		orgUUID, err := parsePolicyOrg(orgID)
@@ -367,7 +367,7 @@ func (h *AdminHandlers) UpdateOrgResidency() http.HandlerFunc {
 			Region string `json:"residency_region"`
 		}
 		if err := decodeStrictJSON(r, &body); err != nil {
-			h.respondError(w, r, fmt.Errorf("invalid request body: %v", err), http.StatusBadRequest)
+			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
 			return
 		}
 		if body.Region != "" && !policystore.IsValidRegion(body.Region) {

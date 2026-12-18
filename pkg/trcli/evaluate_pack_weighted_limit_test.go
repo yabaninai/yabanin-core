@@ -2,6 +2,7 @@ package trcli
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ func TestEvaluatePackWeightedCombinedLimit(t *testing.T) {
 		t.Fatalf("exact cap: limit=%t matches=%d", report.AtLimit, len(report.Matches))
 	}
 	out, stderr, err = executePackPreview(strings.Repeat("00000 ", 10000)+"123", "--manifest", path)
-	if err != errPackPreview || out != "" || strings.Contains(stderr, "00000") {
+	if !errors.Is(err, errPackPreview) || out != "" || strings.Contains(stderr, "00000") {
 		t.Fatalf("overflow: output=%d bytes stderr=%q err=%v", len(out), stderr, err)
 	}
 }
