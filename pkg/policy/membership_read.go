@@ -5,9 +5,12 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/reireirei/yabanin/internal/packfile"
 )
 
 // MaxMembershipBytes bounds the full document including surrounding whitespace.
@@ -33,6 +36,26 @@ type membershipDefaults struct {
 	DataResidency        Region         `json:"data_residency"`
 	CrossBorderAllowed   *bool          `json:"cross_border_allowed"`
 	BlacklistedCountries jsontext.Value `json:"blacklisted_countries"`
+}
+
+// LoadMembership verifies the exact bytes of <id>.json before accepting its
+// declared identity. The caller supplies the trusted SHA-256 and owns root.
+func LoadMembership(root *os.Root, id string, region Region, digest string) (*MembershipPack, error) {
+	if !packfile.ValidID(id) {
+		return nil, errors.New("membership: invalid local pack ID")
+	}
+	data, err := packfile.ReadPinned(root, id+".json", digest)
+	if err != nil {
+		return nil, err
+	}
+	pack, err := ReadMembership(data)
+	if err != nil {
+		return nil, err
+	}
+	if pack.ID() != id || pack.Region() != region {
+		return nil, errors.New("membership: document identity does not match the selected pack")
+	}
+	return pack, nil
 }
 
 // ReadMembership validates a policy.membership.v1 document from caller-supplied

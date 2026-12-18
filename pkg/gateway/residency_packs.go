@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/reireirei/yabanin/internal/packfile"
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/policy"
 	asiapacks "github.com/reireirei/yabanin/pkg/policy/asia_packs"
@@ -40,7 +39,7 @@ func residencyRegistry(root *os.Root, pins map[string]string) (*policy.Registry,
 		if !selected {
 			continue
 		}
-		pack, err := readResidencyPack(root, base, digest)
+		pack, err := policy.LoadMembership(root, base.ID(), base.Region(), digest)
 		if err != nil {
 			return nil, fmt.Errorf("residency pack %s: %w", base.ID(), err)
 		}
@@ -65,21 +64,6 @@ func registerResidency(packs []policy.Pack) *policy.Registry {
 	reg.Register(asiapacks.NewIndonesiaPack())
 	reg.Register(asiapacks.NewJapanPack())
 	return reg
-}
-
-func readResidencyPack(root *os.Root, base policy.Pack, digest string) (policy.Pack, error) {
-	data, err := packfile.ReadPinned(root, base.ID()+".json", digest)
-	if err != nil {
-		return nil, err
-	}
-	pack, err := policy.ReadMembership(data)
-	if err != nil {
-		return nil, err
-	}
-	if pack.ID() != base.ID() || pack.Region() != base.Region() {
-		return nil, errors.New("document identity does not match the selected pack")
-	}
-	return pack, nil
 }
 
 func (w *gatewayWiring) residencyEnforcer() *policy.Enforcer {
