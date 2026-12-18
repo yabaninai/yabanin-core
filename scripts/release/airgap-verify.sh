@@ -204,21 +204,30 @@ verify_blob_sig() { # verify_blob_sig <stage> <sig-or-bundle> <target> <subject-
 	fi
 }
 
+check_release_file() {
+	local base="$1" path="$2"
+	[ -f "$base/$path" ] && [ ! -L "$base/$path" ] || return 1
+	# The remainder after the two-character separator is a literal filename.
+	awk -v path="$path" '
+		length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ &&
+			(substr($0, 65) == "  " path || substr($0, 65) == " *" path) { count++ }
+		END { exit count != 1 }
+	' "$base/SHA256SUMS"
+}
+
 check_residency() {
-	local base="$1" file path
-	# Image-only bundles have no standalone runtime next to the inventory.
-	if [ ! -e "$base/yabanin" ] && [ ! -e "$base/yabanin-gateway" ]; then
-		return 0
-	fi
-	[ -f "$base/SHA256SUMS" ] && [ ! -L "$base/SHA256SUMS" ] || return 1
+	local base="$1" file standalone=0
+	for file in yabanin yabanin-gateway; do
+		if [ -e "$base/$file" ] || [ -L "$base/$file" ]; then
+			standalone=1
+			[ -f "$base/SHA256SUMS" ] && [ ! -L "$base/SHA256SUMS" ] || return 1
+			check_release_file "$base" "$file" || return 1
+		fi
+	done
+	[ "$standalone" -eq 1 ] || return 0
 	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] || return 1
 	for file in id_pdp in_dpdp_rbi jp_appi sg_pdpa_mas; do
-		path="packs/residency/$file.json"
-		[ -f "$base/$path" ] && [ ! -L "$base/$path" ] || return 1
-		awk -v path="$path" '
-			($2 == path || $2 == "*" path) && NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ { count++ }
-			END { exit count != 1 }
-		' "$base/SHA256SUMS" || return 1
+		check_release_file "$base" "packs/residency/$file.json" || return 1
 	done
 }
 
@@ -226,7 +235,7 @@ check_residency() {
 if check_residency "$ARTIFACTS"; then
 	check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
 else
-	report FAIL residency "standalone gateways require four regular profiles, each listed once in SHA256SUMS"
+	report FAIL residency "expected regular gateway and residency files, each listed once in SHA256SUMS"
 fi
 
 # --- Stage 2: bundle-level manifest (manifest.sha256), when provided --------

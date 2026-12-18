@@ -290,6 +290,43 @@ def fixture_residency_packs(root: Path, dist: Path) -> list[str]:
     return sums
 
 
+def fixture_distribution(td: Path) -> tuple[dict, str]:
+    dr = td / "dist/release"
+    dr.mkdir(parents=True)
+    sums, bin_shas = [], {}
+    for name in re_ev.BINARIES:
+        data = b"binary-fixture-" + name.encode()
+        (dr / name).write_bytes(data)
+        bin_shas[name] = hashlib.sha256(data).hexdigest()
+        (dr / (name + ".buildinfo")).write_text("go toolchain fixture\n")
+        sums.append(bin_shas[name] + "  " + name)
+    sums.extend(fixture_residency_packs(td, dr))
+    (dr / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    (dr / "THIRD-PARTY-NOTICES.md").write_text(DRAFT)
+    (dr / "NOTICE").write_text(NOTICE)
+    recipe_bytes = json.dumps({"git_commit": "0123456789" * 4}) + "\n"
+    (dr / "recipe.json").write_text(recipe_bytes)
+    payload_files = {"project/LICENSE": "Apache License 2.0 project fixture\n",
+                     "project/NOTICE": "project NOTICE fixture\n",
+                     "go-toolchain/LICENSE": TOOLCHAIN_LICENSE,
+                     "modules/example.com/pkg@v1.2.3/LICENSE": MODULE_LICENSE}
+    for name in re_ev.BINARIES:
+        payload = td / "artifacts/release-evidence/image-notices" / name
+        for rel, text in payload_files.items():
+            p = payload / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        inv = {"schema_version": 1, "binary_sha256": bin_shas[name],
+               "go_version": "1.27.4 (fixture)",
+               "modules": [{"path": "example.com/pkg", "version": "v1.2.3",
+                            "source_path": "example.com/pkg", "source_version": "v1.2.3",
+                            "source_sum": "h1:fixture"}],
+               "files": [{"path": rel, "sha256": sha_text(text)}
+                         for rel, text in sorted(payload_files.items())]}
+        (payload / "inventory.json").write_text(json.dumps(inv, indent=2) + "\n")
+    return bin_shas, recipe_bytes
+
+
 def build_fixture(td: Path, ev_mutator=None):
     td = Path(td)
     (td / "deploy/quickstart").mkdir(parents=True)
@@ -340,39 +377,7 @@ def build_fixture(td: Path, ev_mutator=None):
     man.parent.mkdir(parents=True, exist_ok=True)
     man.write_text(json.dumps({"base_index_digest": ALPINE_DIGEST}) + "\n")
 
-    dr = td / "dist/release"
-    dr.mkdir(parents=True)
-    sums, bin_shas = [], {}
-    for name in re_ev.BINARIES:
-        data = b"binary-fixture-" + name.encode()
-        (dr / name).write_bytes(data)
-        bin_shas[name] = hashlib.sha256(data).hexdigest()
-        (dr / (name + ".buildinfo")).write_text("go toolchain fixture\n")
-        sums.append(bin_shas[name] + "  " + name)
-    sums.extend(fixture_residency_packs(td, dr))
-    (dr / "SHA256SUMS").write_text("\n".join(sums) + "\n")
-    (dr / "THIRD-PARTY-NOTICES.md").write_text(DRAFT)
-    (dr / "NOTICE").write_text(NOTICE)
-    recipe_bytes = json.dumps({"git_commit": "0123456789" * 4}) + "\n"
-    (dr / "recipe.json").write_text(recipe_bytes)
-    payload_files = {"project/LICENSE": "Apache License 2.0 project fixture\n",
-                     "project/NOTICE": "project NOTICE fixture\n",
-                     "go-toolchain/LICENSE": TOOLCHAIN_LICENSE,
-                     "modules/example.com/pkg@v1.2.3/LICENSE": MODULE_LICENSE}
-    for name in re_ev.BINARIES:
-        payload = td / "artifacts/release-evidence/image-notices" / name
-        for rel, text in payload_files.items():
-            p = payload / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
-        inv = {"schema_version": 1, "binary_sha256": bin_shas[name],
-               "go_version": "1.27.4 (fixture)",
-               "modules": [{"path": "example.com/pkg", "version": "v1.2.3",
-                            "source_path": "example.com/pkg", "source_version": "v1.2.3",
-                            "source_sum": "h1:fixture"}],
-               "files": [{"path": rel, "sha256": sha_text(text)}
-                         for rel, text in sorted(payload_files.items())]}
-        (payload / "inventory.json").write_text(json.dumps(inv, indent=2) + "\n")
+    bin_shas, recipe_bytes = fixture_distribution(td)
     # A PATH shim standing in for the go toolchain -- the verifier's
     # `go version -m` module-set re-derivation is exercised against canned
     # build info matching the fixture inventories. Writing the marker

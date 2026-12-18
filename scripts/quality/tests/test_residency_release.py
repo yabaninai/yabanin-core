@@ -81,6 +81,21 @@ class ResidencyRelease(unittest.TestCase):
         root, inventory = self._standalone()
         self._assert_refused(root, (*inventory, inventory[-1]))
 
+    def test_gateway_must_be_bound_once(self):
+        for binary in BINARIES:
+            with self.subTest(binary=binary):
+                root, inventory = self._standalone(binary)
+                self._assert_refused(root, inventory[1:])
+                self._assert_refused(root, (*inventory, binary))
+                self._link_outside_artifacts(root, binary)
+                self._assert_refused(root, inventory)
+
+    def test_checksum_for_another_filename_cannot_cover_a_profile(self):
+        root, inventory = self._standalone()
+        other = PROFILES[-1] + " "
+        shutil.copyfile(root / PROFILES[-1], root / other)
+        self._assert_refused(root, (*inventory[:-1], other))
+
     def test_symlink_directories(self):
         for directory in ("packs", "packs/residency"):
             with self.subTest(directory=directory):

@@ -100,6 +100,17 @@ mandate = (targets or ["yabanin"]) + [
     "delivered-inventory/license-bundle/THIRD-PARTY-LICENSES-FULL.md",
     "delivered-inventory/license-bundle/license-bundle-manifest.json",
     "delivered-inventory/sbom-handoff.json"]
+gateways = {"yabanin", "yabanin-gateway"}
+if gateways.intersection(mandate) or any(os.path.lexists(os.path.join(release, g)) for g in gateways):
+    for parent in ("packs", "packs/residency"):
+        if os.path.islink(os.path.join(release, parent)):
+            violations.append("linked residency directory: %s" % parent)
+    for name in ("sg_pdpa_mas", "in_dpdp_rbi", "id_pdp", "jp_appi"):
+        rel = "packs/residency/%s.json" % name
+        mandate.append(rel)
+        path = os.path.join(release, rel)
+        if os.path.islink(path) or not os.path.isfile(path):
+            violations.append("expected regular file: %s" % rel)
 for rel in mandate:
     if not os.path.exists(os.path.join(release, rel)):
         violations.append("missing mandatory asset: %s" % rel)
@@ -115,7 +126,7 @@ full = {}
 # verifier — duplicates are ambiguous, malformed lines mean hand-edited or
 # truncated sums, entries outside the release set do not describe this tree.
 for lineno, line in enumerate(open(os.path.join(release, "SHA256SUMS-FULL")), 1):
-    line = line.strip()
+    line = line.rstrip("\r\n")
     if not line:
         continue
     if "  " not in line:
