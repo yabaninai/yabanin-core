@@ -319,7 +319,7 @@ func verifyPackFile(root *os.Root, file PackFile) error {
 	if err != nil {
 		return err
 	}
-	contents, err := readPackFile(root, rel, "guard pack verification", label)
+	contents, err := readPackFile(root, rel, "guard pack verification", label, MaxDetectorFileBytes)
 	if err != nil {
 		return err
 	}

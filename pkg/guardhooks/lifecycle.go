@@ -153,7 +153,7 @@ func loadVerifiedDetectorFileAt(root *os.Root, manifest PackManifest) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	data, err := readPackFile(root, rel, "guard pack load", "detector.json")
+	data, err := readPackFile(root, rel, "guard pack load", "detector.json", MaxDetectorFileBytes)
 	if err != nil {
 		return nil, err
 	}

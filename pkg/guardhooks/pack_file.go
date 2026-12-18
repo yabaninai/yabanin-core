@@ -8,6 +8,34 @@ import (
 	"path/filepath"
 )
 
+// ErrPackManifestTooLarge reports a manifest exceeding MaxPackManifestBytes.
+var ErrPackManifestTooLarge = fmt.Errorf("guard pack manifest exceeds %d-byte limit", MaxPackManifestBytes)
+
+// ReadPackManifest reads the exact manifest.json bytes under a pack directory.
+// It preserves os.ErrNotExist and leaves decoding and signature policy to the caller.
+func ReadPackManifest(root string) ([]byte, error) {
+	if root == "" {
+		return nil, fmt.Errorf("guard pack manifest: empty pack root: %w", os.ErrInvalid)
+	}
+	dir, err := openPackRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("guard pack manifest: resolve root: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	rel, err := resolvePackFile(dir, "manifest.json", "guard pack manifest: read manifest.json")
+	if err != nil {
+		return nil, err
+	}
+	data, err := readPackFile(dir, rel, "guard pack manifest", "manifest.json", MaxPackManifestBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxPackManifestBytes {
+		return nil, ErrPackManifestTooLarge
+	}
+	return data, nil
+}
+
 func openPackRoot(path string) (*os.Root, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -45,12 +73,12 @@ func samePackRoot(root *os.Root, base string) bool {
 	return pinnedErr == nil && currentErr == nil && os.SameFile(pinned, current)
 }
 
-func readPackFile(root *os.Root, name, scope, label string) ([]byte, error) {
+func readPackFile(root *os.Root, name, scope, label string, limit int64) ([]byte, error) {
 	handle, err := openPackFile(root, name)
 	if err != nil {
 		return nil, fmt.Errorf("%s: read %s: %w", scope, label, err)
 	}
-	data, readErr := readRegularPackFile(handle)
+	data, readErr := readRegularPackFile(handle, limit)
 	closeErr := handle.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("%s: read %s: %w", scope, label, readErr)
@@ -61,11 +89,11 @@ func readPackFile(root *os.Root, name, scope, label string) ([]byte, error) {
 	return data, nil
 }
 
-func readRegularPackFile(handle *os.File) ([]byte, error) {
+func readRegularPackFile(handle *os.File, limit int64) ([]byte, error) {
 	if err := requireRegularPackFile(handle.Stat()); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(io.LimitReader(handle, MaxDetectorFileBytes+1))
+	return io.ReadAll(io.LimitReader(handle, limit+1))
 }
 
 func requireRegularPackFile(info os.FileInfo, err error) error {
