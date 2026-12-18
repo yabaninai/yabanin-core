@@ -144,7 +144,7 @@ type Evaluation struct {
 type Evaluator struct {
 	detectors       []VersionedDetector
 	requireComplete bool
-	externalINN12   bool
+	replacement     *inn12Replacement
 }
 
 func (d regexVersionedDetector) RequiresCompleteFindings() bool { return d.check != nil }
@@ -158,12 +158,17 @@ var builtinEvaluator = BuiltinEvaluator()
 
 // NewEvaluator validates and creates an evaluator over versioned detectors.
 func NewEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
+	replacement, err := replacementScope(detectors)
+	if err != nil {
+		return nil, err
+	}
+	return newEvaluator(detectors, replacement)
+}
+
+func newEvaluator(detectors []VersionedDetector, replacement *inn12Replacement) (*Evaluator, error) {
 	seen := make(map[RuleVersion]struct{}, len(detectors))
 	registered := make([]VersionedDetector, 0, len(detectors))
 	for _, d := range detectors {
-		if d == nil {
-			return nil, errors.New("guardrails: nil detector")
-		}
 		id := d.Identity()
 		if id.PackID == "" || id.PackVersion == "" || id.RuleID == "" || id.RuleVersion == "" {
 			return nil, errors.New("guardrails: detector identity must include pack and rule versions")
@@ -185,7 +190,7 @@ func NewEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
 		return cmpString(ai.RuleVersion, bi.RuleVersion)
 	})
 	// A detector preceding a weighted rule can exhaust the entire budget.
-	return &Evaluator{detectors: registered, requireComplete: slices.ContainsFunc(registered, requiresCompleteFindings)}, nil
+	return &Evaluator{detectors: registered, replacement: replacement, requireComplete: slices.ContainsFunc(registered, requiresCompleteFindings)}, nil
 }
 
 // NewExtendedEvaluator combines the immutable built-in chain with additional
@@ -196,15 +201,13 @@ func NewExtendedEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
 		return nil, err
 	}
 	base := builtinEvaluator.detectors
-	if external {
+	if external != nil {
+		if !external.authorized {
+			return nil, errUnapprovedReplacement
+		}
 		base = wrapBuiltins(defaultDetectors(true))
 	}
-	e, err := NewEvaluator(append(slices.Clip(base), detectors...)...)
-	if err != nil {
-		return nil, err
-	}
-	e.externalINN12 = external
-	return e, nil
+	return newEvaluator(append(slices.Clip(base), detectors...), external)
 }
 
 func cmpString(a, b string) int {

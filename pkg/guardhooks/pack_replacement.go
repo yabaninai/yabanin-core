@@ -94,30 +94,33 @@ func authorizeReplacement(detectors []VersionedDetector, verifier SignatureVerif
 	}
 }
 
-func replacementScope(detectors []VersionedDetector) (bool, error) {
-	approved := false
+var errUnapprovedReplacement = errors.New("guard pack: replacement requires a reviewed digest")
+
+func replacementScope(detectors []VersionedDetector) (*inn12Replacement, error) {
+	var replacement *inn12Replacement
 	claims := 0
 	for _, detector := range detectors {
 		if detector == nil {
-			return false, errors.New("guardrails: nil detector")
+			return nil, errors.New("guardrails: nil detector")
 		}
-		if replacement, ok := detector.(*inn12Replacement); ok {
-			if !replacement.authorized {
-				return false, errors.New("guard pack: replacement requires a reviewed digest")
-			}
-			approved = true
+		if rule, ok := detector.(*inn12Replacement); ok {
+			replacement = rule
 		}
 		if claimsINN12(detector.Identity()) {
 			claims++
 		}
 	}
-	if approved && claims != 1 {
-		return false, errors.New("guard pack: competing INN-12 rules")
+	if replacement != nil && claims != 1 {
+		return nil, errors.New("guard pack: competing INN-12 rules")
 	}
-	return approved, nil
+	return replacement, nil
 }
 
 func claimsINN12(id RuleVersion) bool {
-	return (id.PackID == "ru" && id.RuleID == "inn12") ||
-		(id.PackID == "core.guardrails" && (id.RuleID == "ru:inn12" || id.RuleID == "ru:inn"))
+	// Legacy labels concatenate unrestricted IDs with a colon.
+	switch id.PackID + ":" + id.RuleID {
+	case "ru:inn12", "ru:inn", "pack:ru:inn12", "core.guardrails:ru:inn", "core.guardrails:ru:inn12":
+		return true
+	}
+	return false
 }

@@ -95,7 +95,21 @@ func (h *Hook) failureHit() Hit {
 	return Hit{Category: CatDetectorFailure, Outcome: OutcomeLog}
 }
 
+func scanEligible(f Finding, text string) bool {
+	if f.Confidence < scanConfidence {
+		return false
+	}
+	// Legacy INN findings still require the original scan checksum.
+	if f.Detector == "ru:inn10" || f.Detector == "ru:inn12" {
+		return validateINN(text[f.Start:f.End])
+	}
+	return true
+}
+
 func (h *Hook) evaluate(text string) (Evaluation, []Hit, error) {
+	if r := h.evaluator.replacement; r != nil && !r.authorized {
+		return Evaluation{}, nil, errUnapprovedReplacement
+	}
 	evaluation, err := h.evaluator.Evaluate(Invocation{
 		Context: context.Background(), Version: RuntimeVersion, Phase: PhaseBefore, Kind: ContentText, Text: text,
 	})
@@ -104,13 +118,7 @@ func (h *Hook) evaluate(text string) (Evaluation, []Hit, error) {
 	}
 	found := map[Category]bool{}
 	for _, f := range evaluation.Findings {
-		if f.Confidence < scanConfidence {
-			continue
-		}
-		// The 12-digit card checksum is not the legacy INN check. A number the
-		// existing detector rejects must stay a non-hit so guard recall and the
-		// decoy corpus do not move.
-		if (f.Detector == "ru:inn10" || f.Detector == "ru:inn12") && !validateINN(text[f.Start:f.End]) {
+		if !scanEligible(f, text) {
 			continue
 		}
 		found[f.Category] = true
@@ -223,7 +231,7 @@ func (h *Hook) Redact(text string) string {
 }
 
 func (h *Hook) redactBuiltins(text string) string {
-	external := h.evaluator != nil && h.evaluator.externalINN12
+	external := h.evaluator != nil && h.evaluator.replacement != nil
 	text = redactRU(text, external)
 	text = redactValidated(text, snilsRe, validateSNILS, redactions[CatINNSNILS])
 	text = redactValidated(text, builtinINNPattern(external), validateINN, redactions[CatINNSNILS])
