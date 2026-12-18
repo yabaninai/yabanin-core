@@ -21,7 +21,7 @@ EPOCH = 1700000000
 
 class ResidencyImagePacks(unittest.TestCase):
     def _fixture(self):
-        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         cwd = Path(temp.name)
         source = cwd / PACK_DIR
@@ -49,6 +49,7 @@ class ResidencyImagePacks(unittest.TestCase):
     def _assert_metadata(self, path, mode):
         metadata = path.lstat()
         self.assertEqual(metadata.st_mode, mode, path)
+        self.assertEqual((metadata.st_uid, metadata.st_gid), (os.geteuid(), os.getegid()))
         self.assertEqual(metadata.st_mtime_ns, EPOCH * 1_000_000_000, path)
 
     def test_stages_only_pinned_files(self):
@@ -102,6 +103,44 @@ class ResidencyImagePacks(unittest.TestCase):
         result = self._stage(output)
         self.assertGreater(result.returncode, 0, result)
         self.assertEqual(list(packs.iterdir()), [])
+
+
+class ResidencyImageRecipes(unittest.TestCase):
+    def stages(self, name):
+        recipe = (REPO / name).read_text().replace("\\\n", " ")
+        steps = [" ".join(line.split()) for line in recipe.splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        builder, runtime = (i for i, step in enumerate(steps) if step.startswith("FROM "))
+        self.assertIn("COPY . .", steps[builder:runtime])
+        self.assertIn("ARG SOURCE_DATE_EPOCH", steps[builder:runtime])
+        return steps[builder:runtime], steps[runtime:]
+
+    def test_standard_payload(self):
+        builder, runtime = self.stages("Dockerfile")
+        payload, = (step for step in builder if "tar -C /payload " in step)
+        stage = "&& sh scripts/release/stage-residency-packs.sh /payload/app &&"
+        self.assertLess(payload.index(stage), payload.index("tar -C /payload -cf /payload.tar app usr"))
+        self.assertEqual([s for s in runtime if s.startswith("COPY ")],
+                         ["COPY --from=builder /payload.tar /payload.tar"])
+        install, = (step for step in runtime if step.startswith("RUN tar -C / -xf /payload.tar "))
+        self.assertIn("&& chown -R yabanin:yabanin /app &&", install)
+        self.assertIn("USER yabanin", runtime)
+        self.assertIn('ENTRYPOINT ["/app/yabanin"]', runtime)
+
+    def test_hardened_payload(self):
+        builder, runtime = self.stages("Dockerfile.hardened")
+        stage = "RUN mkdir /residency-root && sh scripts/release/stage-residency-packs.sh /residency-root"
+        self.assertIn(stage, builder)
+        self.assertEqual([s for s in runtime if s.startswith("COPY ")],
+                         ["COPY --from=builder /out/yabanin /yabanin", "COPY --from=builder /residency-root/ /"])
+        self.assertIn("USER 65532:65532", runtime)
+        self.assertIn('ENTRYPOINT ["/yabanin"]', runtime)
+
+    def test_context_limits_local_packs(self):
+        rules = (REPO / ".dockerignore").read_text().splitlines()
+        self.assertEqual([line for line in rules if line.lstrip("!").startswith("packs/")],
+                         ["packs/*", "!packs/residency", "packs/residency/*",
+                          *("!packs/residency/" + name for name in PACK_DIGESTS)])
 
 
 if __name__ == "__main__":
