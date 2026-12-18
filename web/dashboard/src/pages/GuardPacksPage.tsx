@@ -434,7 +434,7 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
             <textarea
               ref={input}
               id="guardpacks-sample"
-              className="w-full rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2 text-sm text-[color:var(--astra-ink)]"
+              className="control text-sm focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-[3px] focus-visible:outline-[color:var(--astra-focus)]"
               rows={4}
               value={sample}
               onChange={e => onSampleChange(e.target.value)}
@@ -459,6 +459,28 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
   )
 }
 
+type SampleField = HTMLTextAreaElement & {
+  createValueRange?(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect(): void }
+}
+
+function revealFinding(field: SampleField, start: number, end: number) {
+  field.focus()
+  field.setSelectionRange(start, end)
+  if (field.scrollHeight <= field.clientHeight) return
+  const marker = field.createValueRange?.(start, end)
+  if (!marker) {
+    // Estimate scroll position on older browsers without mirroring the sample.
+    field.scrollTop = field.scrollHeight * start / field.textLength - field.clientHeight / 2
+    return
+  }
+  const match = marker.getBoundingClientRect()
+  marker.disconnect()
+  const box = field.getBoundingClientRect()
+  if (match.top < box.top || match.bottom > box.bottom) {
+    field.scrollTop += match.top - box.top - Math.max(0, (field.clientHeight - match.height) / 2)
+  }
+}
+
 function SimulationVerdict({ t, simulation, sample, input }: {
   t: TFunc; simulation: GuardPackSimulation; sample: string; input: RefObject<HTMLTextAreaElement>
 }) {
@@ -479,8 +501,7 @@ function SimulationVerdict({ t, simulation, sample, input }: {
     const field = input.current
     if (!field || field.value !== sample) return
     selected.current = range
-    field.setSelectionRange(...range)
-    field.focus()
+    revealFinding(field, ...range)
   }
 
   return (
