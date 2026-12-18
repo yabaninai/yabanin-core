@@ -37,15 +37,23 @@ const (
 
 func signInventoryPack(t *testing.T, root, id string, key ed25519.PrivateKey, weight int) string {
 	t.Helper()
-	dir := filepath.Join(root, id)
-	require.NoError(t, os.MkdirAll(dir, 0o700))
 	rules := fmt.Sprintf(`{"rules":[{"rule_id":"inventory","rule_version":"1","category":"secret","pattern":"\\b[0-9]{5}\\b",`+
 		`"weighted_digits":[{"weights":[%d,1,7,9],"modulus":13,"remainder":10}]}]}`, weight)
 	manifest := guardhooks.PackManifest{
 		SchemaVersion: guardhooks.WeightedPackManifestVersion, RuntimeAPI: guardhooks.RuntimeVersion,
 		PackID: id, PackVersion: "1",
-		Files: []guardhooks.PackFile{{Path: "detector.json", SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(rules)))}},
 	}
+	return signStandPack(t, filepath.Join(root, id), key, manifest, []byte(rules)).manifestHash
+}
+
+type signedStandPack struct {
+	version, manifestHash, digest string
+}
+
+func signStandPack(t *testing.T, dir string, key ed25519.PrivateKey, manifest guardhooks.PackManifest, rules []byte) signedStandPack {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	manifest.Files = []guardhooks.PackFile{{Path: "detector.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(rules))}}
 	payload, err := json.Marshal(manifest)
 	require.NoError(t, err)
 	manifest.Signature = &guardhooks.Signature{
@@ -55,9 +63,12 @@ func signInventoryPack(t *testing.T, root, id string, key ed25519.PrivateKey, we
 	}
 	signed, err := json.Marshal(manifest)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "detector.json"), []byte(rules), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "detector.json"), rules, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), signed, 0o600))
-	return startupManifestHash(t, root, id)
+	return signedStandPack{
+		version: manifest.PackVersion, manifestHash: fmt.Sprintf("%x", sha256.Sum256(signed)),
+		digest: fmt.Sprintf("%x", sha256.Sum256(payload)),
+	}
 }
 
 type inventoryStand struct {
@@ -128,6 +139,11 @@ func (s *inventoryStand) review(t *testing.T, id, hash string, revision int) str
 
 func (s *inventoryStand) check(t *testing.T, want guardhooks.PackRevision, text string) policystore.GuardPackState {
 	t.Helper()
+	return s.checkEgress(t, want, weightedPrompt, text, firstCode, secondCode)
+}
+
+func (s *inventoryStand) checkEgress(t *testing.T, want guardhooks.PackRevision, prompt, text string, codes ...string) policystore.GuardPackState {
+	t.Helper()
 	state, err := s.durable.Policy.ActiveGuardPackState(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, want, state.Selection())
@@ -136,7 +152,7 @@ func (s *inventoryStand) check(t *testing.T, want guardhooks.PackRevision, text 
 	require.Equal(t, want.Version, s.gateway.guardWatch.appliedVersion())
 
 	before := s.receiver.count()
-	body := fmt.Sprintf(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":%q}]}`, weightedPrompt)
+	body := fmt.Sprintf(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":%q}]}`, prompt)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	req.Header.Set("X-Org-Id", "org-1")
 	w := httptest.NewRecorder()
@@ -152,7 +168,7 @@ func (s *inventoryStand) check(t *testing.T, want guardhooks.PackRevision, text 
 	if err := raw.Canonicalize(); err != nil {
 		t.Fatalf("invalid upstream JSON at revision %d", want.Revision)
 	}
-	for _, code := range []string{firstCode, secondCode} {
+	for _, code := range codes {
 		if !strings.Contains(text, code) && strings.Contains(string(raw), code) {
 			t.Fatalf("masked code reached upstream at revision %d", want.Revision)
 		}
