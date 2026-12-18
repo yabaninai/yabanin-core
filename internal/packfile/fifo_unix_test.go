@@ -3,9 +3,7 @@
 package packfile_test
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,34 +14,44 @@ import (
 )
 
 func TestReadPinnedRejectsFIFOWithoutWriter(t *testing.T) {
-	const (
-		childRoot = "YABANIN_TEST_PACKFILE_FIFO_ROOT"
-		name      = "pipe.json"
-	)
-	if dir := os.Getenv(childRoot); dir != "" {
-		fixtures := openFixtureRoot(t, dir)
-		info, err := fixtures.Lstat(name)
-		require.NoError(t, err)
-		require.NotZero(t, info.Mode()&os.ModeNamedPipe)
-		requirePinnedRejection(t, fixtures, name, fixtureDigest(nil))
-		root, err := packfile.OpenDirectory(filepath.Join(dir, name))
-		require.Error(t, err)
-		require.Nil(t, root)
-		return
-	}
-
+	const name = "pipe.json"
 	dir := t.TempDir()
-	require.NoError(t, unix.Mkfifo(filepath.Join(dir, name), 0o600))
-	binary, err := os.Executable()
+	path := filepath.Join(dir, name)
+	require.NoError(t, unix.Mkfifo(path, 0o600))
+	fixtures := openFixtureRoot(t, dir)
+	info, err := fixtures.Lstat(name)
 	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeNamedPipe)
 
-	// A subprocess can be killed if opening the writerless FIFO blocks.
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^TestReadPinnedRejectsFIFOWithoutWriter$")
-	cmd.Env = append(cmd.Environ(), childRoot+"="+dir)
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, ctx.Err(), "writerless FIFO check did not finish: %s", output)
-	require.NoError(t, err, "%s", output)
-	require.Contains(t, string(output), "--- PASS: "+t.Name())
+	digest := fixtureDigest(nil)
+	requireFIFORefusal(t, path, func() ([]byte, error) {
+		return packfile.ReadPinned(fixtures, name, digest)
+	})
+	requireFIFORefusal(t, path, func() (*os.Root, error) {
+		return packfile.OpenDirectory(path)
+	})
+}
+
+func requireFIFORefusal[T any](t *testing.T, path string, attempt func() (T, error)) {
+	t.Helper()
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := attempt()
+		done <- result{value, err}
+	}()
+	select {
+	case got := <-done:
+		require.Error(t, got.err)
+		require.Nil(t, got.value)
+	case <-time.After(2 * time.Second):
+		// Only a failing reader gets a writer. Close it immediately to deliver EOF.
+		if fd, err := unix.Open(path, unix.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+			_ = unix.Close(fd)
+		}
+		t.Fatal("opening a FIFO without a writer blocked")
+	}
 }
