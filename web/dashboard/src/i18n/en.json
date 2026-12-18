@@ -1720,11 +1720,11 @@
     "rollback": "Roll back to previous version",
     "activated": "Activated. Requested active version: {{active}}; previous: {{previous}}.",
     "rolledBack": "Rolled back. Requested active version: {{active}}; previous: {{previous}}.",
-    "conflictLiveState": "Live durable state reported by the server — active: {{active}}, previous: {{previous}}.",
+    "conflictLiveState": "When the conflict occurred, the server listed {{active}} as active and {{previous}} as the previous version.",
     "errorKind": {
       "notFound": "Not found",
       "conflict": "Conflict",
-      "conflictState": "Conflict — the live durable state",
+      "conflictState": "Saved versions at the time of the conflict",
       "storeFailure": "Store failure — pack state unchanged",
       "unwired": "Guard pack surface not configured",
       "http": "Request failed"

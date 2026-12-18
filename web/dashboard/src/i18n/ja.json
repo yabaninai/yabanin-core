@@ -1691,11 +1691,11 @@
     "rollback": "以前のバージョンへロールバック",
     "activated": "有効化しました。要求アクティブバージョン: {{active}}、以前: {{previous}}。",
     "rolledBack": "ロールバックしました。要求アクティブバージョン: {{active}}、以前: {{previous}}。",
-    "conflictLiveState": "サーバーが報告した最新の永続状態 — アクティブ: {{active}}、以前: {{previous}}。",
+    "conflictLiveState": "競合発生時、サーバーには {{active}} がアクティブなバージョン、{{previous}} が以前のバージョンとして記録されていました。",
     "errorKind": {
       "notFound": "見つかりません",
       "conflict": "競合",
-      "conflictState": "競合 — サーバー報告の最新永続状態",
+      "conflictState": "競合発生時の保存済みバージョン",
       "storeFailure": "ストア障害 — パック状態は変更なし",
       "unwired": "ガードパック機能未設定",
       "http": "リクエスト失敗"

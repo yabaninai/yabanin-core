@@ -1711,11 +1711,11 @@
     "rollback": "Revertir a la versión anterior",
     "activated": "Activado. Versión activa solicitada: {{active}}; anterior: {{previous}}.",
     "rolledBack": "Revertido. Versión activa solicitada: {{active}}; anterior: {{previous}}.",
-    "conflictLiveState": "Estado durable vigente informado por el servidor — activo: {{active}}, anterior: {{previous}}.",
+    "conflictLiveState": "Cuando se produjo el conflicto, el servidor indicaba que la versión activa era {{active}} y la anterior era {{previous}}.",
     "errorKind": {
       "notFound": "No encontrado",
       "conflict": "Conflicto",
-      "conflictState": "Conflicto — estado durable vigente del servidor",
+      "conflictState": "Versiones guardadas en el momento del conflicto",
       "storeFailure": "Fallo del almacén — estado del paquete sin cambios",
       "unwired": "Superficie de paquetes de guarda no configurada",
       "http": "Solicitud fallida"

@@ -1691,11 +1691,11 @@
     "rollback": "Rollback ke versi sebelumnya",
     "activated": "Diaktifkan. Versi aktif yang diminta: {{active}}; sebelumnya: {{previous}}.",
     "rolledBack": "Di-rollback. Versi aktif yang diminta: {{active}}; sebelumnya: {{previous}}.",
-    "conflictLiveState": "Status durabel terkini yang dilaporkan server — aktif: {{active}}, sebelumnya: {{previous}}.",
+    "conflictLiveState": "Saat konflik terjadi, server mencatat {{active}} sebagai versi aktif dan {{previous}} sebagai versi sebelumnya.",
     "errorKind": {
       "notFound": "Tidak ditemukan",
       "conflict": "Konflik",
-      "conflictState": "Konflik — status durabel terkini dari server",
+      "conflictState": "Versi yang tersimpan saat konflik terjadi",
       "storeFailure": "Kegagalan store — status paket tidak berubah",
       "unwired": "Permukaan paket guard belum dikonfigurasi",
       "http": "Permintaan gagal"

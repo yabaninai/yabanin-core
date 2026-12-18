@@ -199,14 +199,21 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await validateAlpha(page, '1')
     await page.route(`${packs}/activate`, route => {
       inventory.revision = 8
-      return route.fulfill({ status: 409, json: { error: 'conflict', current: { active_version: 'beta@7' } } })
+      return route.fulfill({ status: 409, json: {
+        error: 'conflict', current: { revision: 7, active_version: 'earlier@3', previous_version: 'earlier@2' },
+      } })
     })
     await clickPost(page, 'activate', page.getByTestId('guardpacks-activate-alpha'), {
       pack_id: 'alpha', version: '1', expected_manifest_sha256: alphaManifests['1'], expected_revision: 0,
     })
     await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 8')
     await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
-    await expect(page.getByTestId('guardpacks-outcome-conflict-state')).toContainText('beta@7')
+    await expectActiveStatus(page)
+    await expect(page.getByTestId('guardpacks-status-previous')).toHaveText('core')
+    await expect(page.getByTestId('guardpacks-outcome-error')).toContainText('Saved versions at the time of the conflict')
+    await expect(page.getByTestId('guardpacks-outcome-conflict-state')).toHaveText(
+      'When the conflict occurred, the server listed earlier@3 as active and earlier@2 as the previous version.',
+    )
   })
 
   await t.test('a rollback conflict refreshes the status and requires a second deliberate click', async t => {
