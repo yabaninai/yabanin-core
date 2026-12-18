@@ -225,10 +225,7 @@ type PackLifecycle struct {
 	// staged manifest. nil preserves the fail-closed default: a declared
 	// signature cannot be staged without a verifier.
 	verifier SignatureVerifier
-	// priorUnrestorable records why the previous pack could not be loaded at
-	// adopt time. A rollback must then fail closed BEFORE the CAS instead of
-	// swapping the version label while the hook chain falls back to the
-	// built-ins — never claim enforcement of a chain it does not have.
+	// Refuse rollback before CAS when the previous hook could not be verified or loaded.
 	priorUnrestorable error
 }
 
@@ -393,6 +390,9 @@ func (p *PackLifecycle) Activate(ctx context.Context) error {
 		return errors.New("guard pack activate: policy CAS API is not configured")
 	}
 	unrestorable := p.unpinnedPrior(p.current)
+	if p.currentSHA256 != "" && p.active == nil {
+		unrestorable = errors.New("previous guard pack was not loaded")
+	}
 	if err := p.commitSelection(ctx, p.stagedVersion(), p.staged); err != nil {
 		return fmt.Errorf("guard pack activate: policy CAS: %w", err)
 	}
