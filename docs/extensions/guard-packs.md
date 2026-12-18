@@ -83,11 +83,17 @@ that need to load it; the gateway does not download the example from your
 shell's temporary directory. The standard quickstart does not configure these
 pack mounts or the lifecycle for you.
 
-In gateway startup wiring, a configured root with no active pack IDs is an
-error. An inaccessible root, or a path that is not a directory, instead logs a
-warning and retains the built-in hooks. An existing root containing a broken
-requested pack fails startup. Inspect logs and effective runtime state; a
-healthy gateway alone does not prove that the intended pack loaded.
+On first startup, without a database, or with an older record at revision
+zero, a configured root requires active pack IDs. An inaccessible root
+logs a warning and keeps the built-in hooks. A broken requested pack under
+an accessible root prevents startup.
+
+Once a positive revision is stored, a gateway with a configured pack root
+loads the stored choice on restart, including a rollback to built-in hooks.
+Changing the initial IDs no longer overrides that choice. Use the activation
+API to change it. Keep the selected files available on every replica.
+An unreadable or changed active pack prevents startup. Missing files for
+the previous pack prevent rollback while the active rules keep working.
 `YABANIN_GUARD_PACK_MODE=shadow` overrides the pack's startup behavior to log
 mode; empty uses the configured guard mode, and other values are rejected.
 
