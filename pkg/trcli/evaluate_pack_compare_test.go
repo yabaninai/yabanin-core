@@ -14,9 +14,14 @@ import (
 
 func writeCompareFixture(t *testing.T, id, version, payload string) (string, string) {
 	t.Helper()
-	path, _ := writePreviewFixture(t)
+	return writePreviewPack(t, "guardpacks.v1", id, version, payload)
+}
+
+func writePreviewPack(t *testing.T, schema, id, version, payload string) (string, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "manifest.json")
 	sum := sha256.Sum256([]byte(payload))
-	manifest := fmt.Sprintf(`{"schema_version":"guardpacks.v1","pack_id":%q,"pack_version":%q,"runtime_api":"guardrails.v1","files":[{"path":"detector.json","sha256":"%x"}]}`, id, version, sum)
+	manifest := fmt.Sprintf(`{"schema_version":%q,"pack_id":%q,"pack_version":%q,"runtime_api":"guardrails.v1","files":[{"path":"detector.json","sha256":"%x"}]}`, schema, id, version, sum)
 	writePreviewTestFile(t, filepath.Join(filepath.Dir(path), "detector.json"), payload)
 	writePreviewTestFile(t, path, manifest)
 	digest := sha256.Sum256([]byte(manifest))

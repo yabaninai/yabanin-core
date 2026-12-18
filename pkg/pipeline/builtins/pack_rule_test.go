@@ -24,15 +24,22 @@ const inventoryRules = `{"rules":[
 
 func inventoryPack(t *testing.T, schema, rules string) PackRule {
 	t.Helper()
+	return writePackRuleFixture(t, schema, rules, guardhooks.RuleVersion{
+		PackID: "warehouse", PackVersion: "3", RuleID: "lot", RuleVersion: "2",
+	})
+}
+
+func writePackRuleFixture(t *testing.T, schema, rules string, id guardhooks.RuleVersion) PackRule {
+	t.Helper()
 	dir := t.TempDir()
 	data := []byte(rules)
-	manifest := fmt.Sprintf(`{"schema_version":%q,"pack_id":"warehouse","pack_version":"3","runtime_api":"guardrails.v1","files":[{"path":"detector.json","sha256":"%x"}]}`, schema, sha256.Sum256(data))
-	path := filepath.Join(dir, "warehouse.json")
+	manifest := fmt.Sprintf(`{"schema_version":%q,"pack_id":%q,"pack_version":%q,"runtime_api":"guardrails.v1","files":[{"path":"detector.json","sha256":"%x"}]}`, schema, id.PackID, id.PackVersion, sha256.Sum256(data))
+	path := filepath.Join(dir, "manifest.json")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "detector.json"), data, 0o600))
 	require.NoError(t, os.WriteFile(path, []byte(manifest), 0o600))
 	return PackRule{
 		ManifestPath: path, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(manifest))),
-		Rule: guardhooks.RuleVersion{PackID: "warehouse", PackVersion: "3", RuleID: "lot", RuleVersion: "2"},
+		Rule: id,
 	}
 }
 
@@ -71,8 +78,8 @@ func writeRuleManifest(t *testing.T, path string, data []byte) {
 	require.NoError(t, root.WriteFile(filepath.Base(path), data, 0o600))
 }
 
-func TestPackRuleTrust(t *testing.T) {
-	cfg := inventoryPack(t, "guardpacks.v2-preview.1", inventoryRules)
+func signPackRuleForTest(t *testing.T, cfg PackRule) PackRule {
+	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	verifier, err := guardhooks.NewEd25519Verifier(map[string]ed25519.PublicKey{"test": public})
@@ -84,7 +91,12 @@ func TestPackRuleTrust(t *testing.T) {
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(private, raw))
 	signed := strings.TrimSuffix(string(raw), "}") + fmt.Sprintf(`,"signature":{"version":"guardpack-sig.v1","key_id":"test","algorithm":"ed25519","value":%q}}`, signature)
 	writeRuleManifest(t, cfg.ManifestPath, []byte(signed))
-	_, err = RegisterPackRule(pipeline.NewRegistry(), cfg)
+	return cfg
+}
+
+func TestPackRuleTrust(t *testing.T) {
+	cfg := signPackRuleForTest(t, inventoryPack(t, "guardpacks.v2-preview.1", inventoryRules))
+	_, err := RegisterPackRule(pipeline.NewRegistry(), cfg)
 	require.NoError(t, err)
 	cfg.Verifier = nil
 	requirePackRuleRegistrationRefused(t, cfg)

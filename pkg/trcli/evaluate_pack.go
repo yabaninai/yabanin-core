@@ -58,6 +58,7 @@ func evaluatePackCmd() *cobra.Command {
 		Long: `Verify a local detector pack. By default, accept unsigned guardpacks.v1 and
 guardpacks.v2-preview.1 packs.
 With --trusted-key, every supplied pack must have a valid signature from that key.
+Replacement rules (guardpacks.v2-preview.2) always require --trusted-key.
 Use --expected-digest to pin the current canonical payload digest.
 Use --coverage with --trusted-key and --expected-digest to report the signed
 scenario declarations for one pack. This mode reads no stdin and cannot be

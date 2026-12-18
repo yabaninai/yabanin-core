@@ -12,7 +12,7 @@ import (
 )
 
 // PackRule pins one reviewed weighted rule. Digest is the lowercase canonical
-// manifest SHA-256. A nil verifier permits only unsigned local packs.
+// manifest SHA-256. A nil verifier accepts only unsigned preview.1 packs.
 type PackRule struct {
 	ManifestPath string
 	Verifier     guardhooks.SignatureVerifier
@@ -31,7 +31,8 @@ func RegisterPackRule(reg *pipeline.Registry, cfg PackRule) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("pack rule: load: %w", err)
 	}
-	if pack.Manifest.SchemaVersion != guardhooks.WeightedPackManifestVersion {
+	schema := pack.Manifest.SchemaVersion
+	if schema != guardhooks.WeightedPackManifestVersion && schema != guardhooks.ReplacementPackManifestVersion {
 		return "", errors.New("pack rule: weighted preview schema required")
 	}
 	if cfg.Digest != pack.Digest {

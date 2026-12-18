@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 type trustPreviewReport struct {
@@ -182,4 +184,37 @@ func TestEvaluatePackTrustTampering(t *testing.T) {
 			assertTrustDenied(t, "--manifest", current, "--previous-manifest", previous, "--trusted-key", key)
 		})
 	}
+}
+
+func TestEvaluatePackSignedINN12Replacement(t *testing.T) {
+	const digest = "752c16dcf4264a158c35f54781f083acf26c17c37e81a43d105952c2fd6730ae"
+	raw, err := os.ReadFile("../guardhooks/testdata/weighted/ru/detector.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := strings.Replace(string(raw), `"rule_id":`, `"replaces_builtin":"ru:inn12","rule_id":`, 1)
+	path, _ := writePreviewPack(t, "guardpacks.v2-preview.2", "ru", "2", rules)
+	public, private := trustKey(t)
+	key := "publisher=" + hex.EncodeToString(public)
+	assertTrustDenied(t, "--manifest", path, "--expected-digest", digest)
+	signTrustFixture(t, path, "publisher", private)
+
+	const corrected, legacyOnly = "500100732259", "500100732217"
+	out, stderr, err := executePackPreview("ИНН "+corrected+" "+legacyOnly,
+		"--manifest", path, "--trusted-key", key, "--expected-digest", digest)
+	if err != nil || stderr != "" || strings.Contains(out, corrected) || strings.Contains(out, legacyOnly) {
+		t.Fatal("signed INN12 preview failed or exposed the input")
+	}
+	require.JSONEq(t, `{
+		"offline":true, "activated":false, "at_finding_limit":false,
+		"pack_id":"ru", "pack_version":"2", "key_id":"publisher", "digest":"`+digest+`",
+		"matches":[{"rule_id":"inn12","rule_version":"1","start_byte":7,"end_byte":19}]
+	}`, out)
+
+	other, _ := trustKey(t)
+	assertTrustDenied(t, "--manifest", path)
+	assertTrustDenied(t, "--manifest", path, "--trusted-key", "publisher="+hex.EncodeToString(other))
+	assertTrustDenied(t, "--manifest", path, "--trusted-key", key, "--expected-digest", strings.Repeat("0", 64))
+	writePreviewTestFile(t, filepath.Join(filepath.Dir(path), "detector.json"), rules+" ")
+	assertTrustDenied(t, "--manifest", path, "--trusted-key", key, "--expected-digest", digest)
 }
