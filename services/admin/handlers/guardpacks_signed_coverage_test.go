@@ -43,7 +43,7 @@ func signedCoverageFixture(t *testing.T, declarations string) (string, ed25519.P
 	return dir, public, fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
 }
 
-func signedCoverageRouter(t *testing.T, dir string, public ed25519.PublicKey) http.Handler {
+func signedCoverageRouter(t *testing.T, dir string, public ed25519.PublicKey) (http.Handler, func()) {
 	t.Helper()
 	verifier, err := guardhooks.NewEd25519Verifier(map[string]ed25519.PublicKey{"publisher": public})
 	require.NoError(t, err)
@@ -53,13 +53,14 @@ func signedCoverageRouter(t *testing.T, dir string, public ed25519.PublicKey) ht
 	h.SetGuardPackHandlers(handlers.NewGuardPackHandlers(dir, lifecycle, store, verifier))
 	router := h.SetupRouter()
 	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
-	t.Cleanup(func() { pinAssertUnchanged(t, router, lifecycle, store, cookie) })
-	return router
+	return router, func() { pinAssertUnchanged(t, router, lifecycle, store, cookie) }
 }
 
 func TestGuardPacksSignedCoverage(t *testing.T) {
 	dir, public, digest := signedCoverageFixture(t, signedDeclarations)
-	router := signedCoverageRouter(t, dir, public)
+	manifestHash := pinManifestHash(t, dir)
+	router, unchanged := signedCoverageRouter(t, dir, public)
+	defer unchanged()
 	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
 	w := guardPackRequest(t, router, http.MethodPost, gpValidatePath, cookie, signedCoverageBody)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -75,26 +76,26 @@ func TestGuardPacksSignedCoverage(t *testing.T) {
 			{"ev_id":"EV-A07","state":"not_covered","reason":"No behavior checks."},
 			{"ev_id":"EV-A08","state":"unknown","reason":""}
 		]}
-	}`, pinManifestHash(t, dir), digest, digest)
+	}`, manifestHash, digest, digest)
 	require.JSONEq(t, want, w.Body.String())
 }
 
 func TestGuardPacksSignedCoverageUnknown(t *testing.T) {
-	dir, public, _ := signedCoverageFixture(t, "")
-	router := signedCoverageRouter(t, dir, public)
+	dir, public, digest := signedCoverageFixture(t, "")
+	router, unchanged := signedCoverageRouter(t, dir, public)
+	defer unchanged()
 	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
 	w := guardPackRequest(t, router, http.MethodPost, gpValidatePath, cookie, signedCoverageBody)
 	require.Equal(t, http.StatusOK, w.Code)
-	var reply struct {
-		Report struct {
-			Scenarios []map[string]string `json:"scenarios"`
-		} `json:"signed_coverage"`
-	}
+	var reply map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
-	require.Len(t, reply.Report.Scenarios, 8)
-	for i, row := range reply.Report.Scenarios {
-		require.Equal(t, map[string]string{"ev_id": fmt.Sprintf("EV-A%02d", i+1), "state": "unknown", "reason": ""}, row)
+	rows := make([]any, 8)
+	for i := range rows {
+		rows[i] = map[string]any{"ev_id": fmt.Sprintf("EV-A%02d", i+1), "state": "unknown", "reason": ""}
 	}
+	require.Equal(t, map[string]any{
+		"pack_id": "alpha", "pack_version": "1", "key_id": "publisher", "digest": digest, "scenarios": rows,
+	}, reply["signed_coverage"])
 }
 
 func TestGuardPacksSignedCoverageUnsigned(t *testing.T) {
@@ -104,7 +105,9 @@ func TestGuardPacksSignedCoverageUnsigned(t *testing.T) {
 	require.NoError(t, err)
 	local, lifecycle, store := pinRouter(t, dir)
 	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
-	for _, router := range []http.Handler{local, signedCoverageRouter(t, dir, public)} {
+	trusted, unchanged := signedCoverageRouter(t, dir, public)
+	defer unchanged()
+	for _, router := range []http.Handler{local, trusted} {
 		w := guardPackRequest(t, router, http.MethodPost, gpValidatePath, cookie, `{"pack_id":"alpha","version":"7"}`)
 		require.Equal(t, http.StatusOK, w.Code)
 		var reply map[string]json.RawMessage
@@ -117,14 +120,22 @@ func TestGuardPacksSignedCoverageUnsigned(t *testing.T) {
 
 func TestGuardPacksSignedCoverageRefusals(t *testing.T) {
 	dir, public, _ := signedCoverageFixture(t, signedDeclarations)
-	router := signedCoverageRouter(t, dir, public)
+	router, unchanged := signedCoverageRouter(t, dir, public)
+	defer unchanged()
 	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
 	refuse := func(h http.Handler, session, body string, status int) {
 		t.Helper()
 		w := guardPackRequest(t, h, http.MethodPost, gpValidatePath, session, body)
 		require.Equal(t, status, w.Code)
-		for _, secret := range []string{"signed_coverage", "private/evidence.go", "Только текст", "GPBLOCK_SECRET_TOKEN"} {
-			require.NotContains(t, w.Body.String(), secret)
+		bodyText := w.Body.String()
+		if json.Valid(w.Body.Bytes()) {
+			var reply map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+			require.NotContains(t, reply, "signed_coverage")
+			bodyText = fmt.Sprint(reply)
+		}
+		for _, field := range []string{"signed_coverage", "private/evidence.go", "Только текст", "No behavior checks.", "All checks passed.", "GPBLOCK_SECRET_TOKEN"} {
+			require.NotContains(t, bodyText, field)
 		}
 	}
 	refuse(router, "", signedCoverageBody, http.StatusUnauthorized)
@@ -132,15 +143,26 @@ func TestGuardPacksSignedCoverageRefusals(t *testing.T) {
 	refuse(router, cookie, `{"pack_id":"alpha","version":"1","sample":"GPBLOCK_SECRET_TOKEN"}`, http.StatusBadRequest)
 	other, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	refuse(signedCoverageRouter(t, dir, other), cookie, signedCoverageBody, http.StatusConflict)
+	untrusted, noWrites := signedCoverageRouter(t, dir, other)
+	defer noWrites()
+	refuse(untrusted, cookie, signedCoverageBody, http.StatusConflict)
 	refuse(guardPackRouter(t, &guardCASStub{}, dir), cookie, signedCoverageBody, http.StatusConflict)
 	badDir, signer, _ := signedCoverageFixture(t, strings.Replace(signedDeclarations, `"alpha"`, `"absent"`, 1))
-	refuse(signedCoverageRouter(t, badDir, signer), cookie, signedCoverageBody, http.StatusConflict)
+	invalid, unstaged := signedCoverageRouter(t, badDir, signer)
+	defer unstaged()
+	refuse(invalid, cookie, signedCoverageBody, http.StatusConflict)
 	before := guardPackRequest(t, router, http.MethodPost, gpValidatePath, cookie, signedCoverageBody)
 	require.Equal(t, http.StatusOK, before.Code)
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, root.Close()) }()
+	manifest, err := root.ReadFile("alpha/manifest.json")
+	require.NoError(t, err)
+	edited := strings.Replace(string(manifest), "No behavior checks.", "All checks passed.", 1)
+	require.NotEqual(t, string(manifest), edited)
+	require.NoError(t, root.WriteFile("alpha/manifest.json", []byte(edited), 0o600))
+	refuse(router, cookie, signedCoverageBody, http.StatusConflict)
+	require.NoError(t, root.WriteFile("alpha/manifest.json", manifest, 0o600))
 	data, err := root.ReadFile("alpha/detector.json")
 	require.NoError(t, err)
 	require.NoError(t, root.WriteFile("alpha/detector.json", append(data, ' '), 0o600))
