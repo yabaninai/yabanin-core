@@ -75,16 +75,24 @@ func (h *Hook) Mode() Mode { return h.mode }
 
 // Scan detects sensitive categories in text under the active mode and returns
 // one Hit per category with the outcome that mode prescribes. In off mode it
-// returns nil (no work). It never modifies text.
+// returns nil (no work). It never modifies text. A weighted evaluator
+// reports CatDetectorFailure when it cannot produce a complete result.
 func (h *Hook) Scan(text string) []Hit {
 	if h.mode == ModeOff {
 		return nil
 	}
 	_, hits, err := h.evaluate(text)
-	if err != nil {
-		return nil
+	if err != nil && h.evaluator.requireComplete {
+		return []Hit{h.failureHit()}
 	}
 	return hits
+}
+
+func (h *Hook) failureHit() Hit {
+	if h.mode == ModeDeny || h.mode == ModeRedact {
+		return Hit{Category: CatDetectorFailure, Outcome: OutcomeDeny}
+	}
+	return Hit{Category: CatDetectorFailure, Outcome: OutcomeLog}
 }
 
 func (h *Hook) evaluate(text string) (Evaluation, []Hit, error) {
@@ -131,10 +139,11 @@ func (h *Hook) Apply(text string) ([]byte, []Hit, error) {
 	}
 	evaluation, hits, err := h.evaluate(text)
 	if err != nil {
-		if h.mode == ModeDeny || h.mode == ModeRedact {
-			return nil, []Hit{{Category: CatDetectorFailure, Outcome: OutcomeDeny}}, ErrDenied
+		failed := h.failureHit()
+		if failed.Outcome == OutcomeDeny {
+			return nil, []Hit{failed}, ErrDenied
 		}
-		return nil, []Hit{{Category: CatDetectorFailure, Outcome: OutcomeLog}}, nil
+		return nil, []Hit{failed}, nil
 	}
 	if len(hits) == 0 {
 		return nil, nil, nil
