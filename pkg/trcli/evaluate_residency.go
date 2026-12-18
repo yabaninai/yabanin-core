@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 
 	"github.com/reireirei/yabanin/internal/packfile"
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -18,6 +19,13 @@ var (
 
 type residencyPreviewFlags struct {
 	dir, id, digest, region, modelRegion, family []string
+	previousDir, previousDigest                  []string
+}
+
+type residencyComparisonResult struct {
+	residencyPreviewResult
+	Previous        residencyPreviewResult `json:"previous"`
+	DecisionChanged bool                   `json:"decision_changed"`
 }
 
 type residencyPreviewResult struct {
@@ -39,11 +47,16 @@ func evaluateResidencyCmd() *cobra.Command {
 		Short: "Preview a local residency pack offline without activation",
 		Long: `Evaluate the defaults in <dir>/<pack-id>.json offline without activation.
 Pin the raw file bytes with --expected-digest and supply each option once.
+Optionally compare with --previous-dir and --expected-previous-digest.
 Allow and deny both exit successfully. Read the allowed field in the JSON
 result to distinguish them. This preview applies no organization overrides.`,
 		SilenceUsage: true,
 		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) != 0 || cmd.Flags().NFlag() != 6 {
+			want := 6
+			if cmd.Flags().Changed("previous-dir") {
+				want += 2
+			}
+			if len(args) != 0 || cmd.Flags().NFlag() != want {
 				return errResidencyPreview
 			}
 			return nil
@@ -58,6 +71,8 @@ result to distinguish them. This preview applies no organization overrides.`,
 	flags.StringArrayVar(&input.region, "region", nil, "Pack region (for example, SG)")
 	flags.StringArrayVar(&input.modelRegion, "model-region", nil, "Upstream model region (for example, EU)")
 	flags.StringArrayVar(&input.family, "family", nil, "Upstream model family (for example, openai)")
+	flags.StringArrayVar(&input.previousDir, "previous-dir", nil, "Absolute directory containing the previous pack")
+	flags.StringArrayVar(&input.previousDigest, "expected-previous-digest", nil, "Lowercase SHA-256 hex digest of the previous raw pack bytes")
 	return cmd
 }
 
@@ -67,6 +82,9 @@ func (f *residencyPreviewFlags) valid() bool {
 			return false
 		}
 	}
+	if !f.validPrevious() {
+		return false
+	}
 
 	return packfile.ValidDirectory(f.dir[0]) &&
 		packfile.ValidID(f.id[0]) && packfile.ValidDigest(f.digest[0]) &&
@@ -74,18 +92,46 @@ func (f *residencyPreviewFlags) valid() bool {
 		residencyFamilyRE.MatchString(f.family[0])
 }
 
+func (f *residencyPreviewFlags) validPrevious() bool {
+	if len(f.previousDir) != len(f.previousDigest) || len(f.previousDir) > 1 {
+		return false
+	}
+	return len(f.previousDir) == 0 ||
+		(packfile.ValidDirectory(f.previousDir[0]) && packfile.ValidDigest(f.previousDigest[0]))
+}
+
 func (f *residencyPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if !f.valid() {
 		return errResidencyPreview
 	}
-	root, err := packfile.OpenDirectory(f.dir[0])
+	current, err := f.evaluate(cmd, f.dir[0], f.digest[0])
 	if err != nil {
 		return errResidencyPreview
 	}
-	pack, loadErr := policy.LoadMembership(root, f.id[0], policy.Region(f.region[0]), f.digest[0])
+	if len(f.previousDir) == 0 {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(current)
+	}
+	previous, err := f.evaluate(cmd, f.previousDir[0], f.previousDigest[0])
+	if err != nil || (current.Digest != previous.Digest && current.PackVersion == previous.PackVersion) {
+		return errResidencyPreview
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(residencyComparisonResult{
+		residencyPreviewResult: current,
+		Previous:               previous,
+		DecisionChanged: current.Allowed != previous.Allowed || current.Reason != previous.Reason ||
+			!slices.Equal(current.Violations, previous.Violations),
+	})
+}
+
+func (f *residencyPreviewFlags) evaluate(cmd *cobra.Command, dir, digest string) (residencyPreviewResult, error) {
+	root, err := packfile.OpenDirectory(dir)
+	if err != nil {
+		return residencyPreviewResult{}, errResidencyPreview
+	}
+	pack, loadErr := policy.LoadMembership(root, f.id[0], policy.Region(f.region[0]), digest)
 	closeErr := root.Close()
 	if loadErr != nil || closeErr != nil {
-		return errResidencyPreview
+		return residencyPreviewResult{}, errResidencyPreview
 	}
 
 	decision := pack.Evaluate(cmd.Context(), policy.EvalContext{
@@ -95,15 +141,15 @@ func (f *residencyPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if decision.Violations == nil {
 		decision.Violations = []string{}
 	}
-	return json.NewEncoder(cmd.OutOrStdout()).Encode(residencyPreviewResult{
+	return residencyPreviewResult{
 		PackID:      pack.ID(),
 		PackVersion: pack.Version(),
-		Digest:      f.digest[0],
+		Digest:      digest,
 		Region:      pack.Region(),
 		Allowed:     decision.Allowed,
 		Reason:      decision.Reason,
 		Violations:  decision.Violations,
 		Offline:     true,
 		Activated:   false,
-	})
+	}, nil
 }
