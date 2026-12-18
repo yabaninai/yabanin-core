@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
@@ -133,5 +135,62 @@ func TestGuardPackReloadLegacyConflictThenPinnedRetry(t *testing.T) {
 	}
 	if store.writes != 1 || store.state != want || reloads != 1 {
 		t.Errorf("retry left state %+v with %d CAS attempts and %d total reloads; want %+v, one CAS and no additional reload", store.state, store.writes, reloads, want)
+	}
+}
+
+func TestGuardPackReloadRejectsManifestDriftDuringHydration(t *testing.T) {
+	dir := t.TempDir()
+	store := newGuardPackReloadStore()
+	before := store.state
+	drifted := false
+	router, cookie := guardPackReloadRouter(t, dir, store, func(context.Context) (*guardhooks.PackLifecycle, error) {
+		if !drifted {
+			if store.reads != 1 {
+				t.Fatalf("reload ran after %d durable reads, want one", store.reads)
+			}
+			appendGuardPackReloadManifestWhitespace(t, dir)
+			drifted = true
+		}
+		return guardhooks.NewPackLifecycleAtRevision(before.Selection(), guardhooks.ModeDeny, store, nil), nil
+	})
+	const body = `{"pack_id":"alpha","version":"1","expected_revision":7,"expected_manifest_sha256":%q}`
+	oldHash := pinManifestHash(t, dir)
+	postExpectedRevision(t, router, cookie, gpActivatePath, fmt.Sprintf(body, oldHash), http.StatusConflict)
+	if !drifted {
+		t.Fatal("activation did not reach the reload callback")
+	}
+	assertGuardPackReloadNoMutation(t, router, cookie, store, before)
+
+	newHash := pinManifestHash(t, dir)
+	if newHash == oldHash {
+		t.Fatal("manifest hash did not change during reload")
+	}
+	postExpectedRevision(t, router, cookie, gpActivatePath, fmt.Sprintf(body, newHash), http.StatusOK)
+	want := policystore.GuardPackState{
+		ActiveVersion: "alpha@1", PreviousVersion: "core", ActiveManifestSHA256: newHash, Revision: 8,
+	}
+	if store.writes != 1 || store.state != want {
+		t.Errorf("retry left state %+v with %d CAS attempts, want %+v with one", store.state, store.writes, want)
+	}
+}
+
+func appendGuardPackReloadManifestWhitespace(t *testing.T, dir string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const path = "alpha/manifest.json"
+	data, err := root.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
