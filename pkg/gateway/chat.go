@@ -23,6 +23,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/clientip"
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
+	"github.com/reireirei/yabanin/pkg/labels"
 	"github.com/reireirei/yabanin/pkg/logctx"
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/openai"
@@ -116,7 +117,6 @@ type chatContext struct {
 //	executeChatJSON       breaker + per-model retry + fallback chain
 //	finalizeChatJSON      usage/accounting, events, cache write, response
 func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
-	// The dispatch context branches before admission adds workload labels.
 	gw.bindRequestGuard(r)
 	ctx := r.Context()
 	cc, ok := gw.normalizeChatRequest(w, r)
@@ -133,6 +133,9 @@ func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Settlement uses admission's workload. Keep the dispatch labels unchanged
+	// because the stream judge reads them when planning its own budget.
+	ctx = context.WithValue(ctx, chatEventLabelsKey{}, labelsFrom(r.Context()))
 	if gw.serveChatCache(ctx, cc) {
 		return
 	}
@@ -140,6 +143,17 @@ func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gw.dispatchChatCompletion(ctx, cc)
+}
+
+type chatEventLabelsKey struct{}
+
+func chatEventLabels(ctx context.Context) labels.Set {
+	if ctx != nil {
+		if admitted, ok := ctx.Value(chatEventLabelsKey{}).(labels.Set); ok {
+			return admitted
+		}
+	}
+	return labelsFrom(ctx)
 }
 
 func (gw *gateway) prepareChatDispatch(ctx context.Context, w http.ResponseWriter, r *http.Request, cc *chatContext) (context.Context, *reservationGate, bool) {
@@ -861,7 +875,7 @@ func (gw *gateway) executeChatJSON(ctx context.Context, cc *chatContext) (*chatE
 			ClassifierSource:     cc.classifierSource,
 			AttemptCount:         len(attempts),
 			RetryCount:           ex.totalRetries,
-			Labels:               labelsFrom(ctx),
+			Labels:               chatEventLabels(ctx),
 		}
 		// The reserve tuples ride the failure event (§5.3 Finalize); no usage
 		// accrued — the worker bills nothing and the idle return sweeps the escrow.
@@ -1320,7 +1334,7 @@ func (gw *gateway) finishChatCacheHit(ctx context.Context, cc *chatContext, hit 
 			ClassifierSource:      cc.classifierSource,
 			RoutingDecision:       gw.decisionJSON(decisionSourceCacheHit(hit.SourceType), cc.dec),
 			Policy:                cc.policyEvent,
-			Labels:                labelsFrom(ctx),
+			Labels:                chatEventLabels(ctx),
 		},
 		// Cache hits never reserve: publish without a settle.
 		noSettle: true,
@@ -1366,7 +1380,7 @@ func (gw *gateway) serveChatCachePolicyDenied(ctx context.Context, cc *chatConte
 			ClassifierSource:     cc.classifierSource,
 			RoutingDecision:      gw.decisionJSON(decisionSourceCacheHit(hit.SourceType), cc.dec),
 			Policy:               policyJSON,
-			Labels:               labelsFrom(ctx),
+			Labels:               chatEventLabels(ctx),
 		},
 		// Cache hits never reserve: publish without a settle.
 		noSettle: true,
@@ -1490,7 +1504,7 @@ func (gw *gateway) finalizeChatJSON(ctx context.Context, cc *chatContext, ex *ch
 		ModelOriginCountry:         finalInfo.Provider,
 		LogStorageRegion:           gw.cfg.Region,
 		ProviderEntityJurisdiction: finalInfo.Provider,
-		Labels:                     labelsFrom(ctx),
+		Labels:                     chatEventLabels(ctx),
 	}
 	_, ferr := gw.finishRequest(ctx, requestFinish{
 		base:        base,
@@ -1830,7 +1844,7 @@ func (gw *gateway) finishPolicyDeniedJSON(ctx context.Context, cc *chatContext, 
 			ModelOriginCountry:         finalInfo.Provider,
 			LogStorageRegion:           gw.cfg.Region,
 			ProviderEntityJurisdiction: finalInfo.Provider,
-			Labels:                     labelsFrom(ctx),
+			Labels:                     chatEventLabels(ctx),
 		},
 		attestModel: finalModelName,
 		info:        finalInfo,

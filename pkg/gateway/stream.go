@@ -676,7 +676,7 @@ func (r *streamRun) finishConnectFailure() {
 			RoutingDecision:      r.gw.decisionJSON(r.dec.Source, r.dec),
 			AttemptCount:         len(r.attempts),
 			RetryCount:           r.totalRetries,
-			Labels:               labelsFrom(r.ctx),
+			Labels:               chatEventLabels(r.ctx),
 			Policy:               r.streamPolicyJSON(),
 		},
 		attestModel: r.finalInfo.ModelName,
@@ -1026,7 +1026,7 @@ func (r *streamRun) finishStreamPolicyDenied(usage provider.Usage, ttftMs int64,
 		RoutingDecision:      r.gw.decisionJSON(r.dec.Source, r.dec),
 		AttemptCount:         len(r.attempts),
 		RetryCount:           r.totalRetries,
-		Labels:               labelsFrom(r.ctx),
+		Labels:               chatEventLabels(r.ctx),
 		Policy:               r.streamPolicyJSON(),
 	}
 	if hasTTFT {
@@ -1526,7 +1526,7 @@ func (r *streamRun) drainFailureEvent(usage provider.Usage, ext provider.Extende
 		RoutingDecision:       r.gw.decisionJSON(r.dec.Source, r.dec),
 		AttemptCount:          len(r.attempts),
 		RetryCount:            r.totalRetries,
-		Labels:                labelsFrom(r.ctx),
+		Labels:                chatEventLabels(r.ctx),
 		Policy:                r.streamPolicyJSON(),
 	}
 	if hasTTFT {
@@ -1639,7 +1639,7 @@ func (r *streamRun) successEvent(usage provider.Usage, ext provider.ExtendedUsag
 		RetryCount:            r.totalRetries,
 		UsedOrgKey:            r.usedOrgKey, // attribution only; no credential material
 		OrgCredentialRef:      r.orgCredRef,
-		Labels:                labelsFrom(r.ctx),
+		Labels:                chatEventLabels(r.ctx),
 		Policy:                r.streamPolicyJSON(),
 	}
 	if hasTTFT {
