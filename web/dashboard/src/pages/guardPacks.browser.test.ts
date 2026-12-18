@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { chromium, expect, type Browser, type Locator, type Page, type Request } from '@playwright/test'
 import { build } from 'vite'
+import type { GuardPackRow } from '../api/guardPacks.ts'
 
 const origin = 'http://dashboard.test'
 const packs = `${origin}/api/guard-packs`
@@ -39,7 +41,11 @@ async function pageBundle() {
   return chunk.code
 }
 
-type Inventory = { version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean; listUnavailable?: boolean; signed?: boolean }
+type Inventory = {
+  version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean; listUnavailable?: boolean; signed?: boolean
+  rows?: GuardPackRow[]
+  state?: { active_version: string; previous_version: string; active_manifest_sha256: string }
+}
 
 async function mount(t: TestContext, browser: Browser, code: string, inventory: Inventory = {}) {
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1360, height: 900 }, serviceWorkers: 'block' })
@@ -52,9 +58,9 @@ async function mount(t: TestContext, browser: Browser, code: string, inventory: 
   await page.route(packs, route => {
     if (inventory.listUnavailable) return route.fulfill({ status: 503, json: { error: 'inventory unavailable' } })
     return route.fulfill({ json: {
-      active_version: inventory.listedActive ?? 'beta@7',
-      previous_version: '',
-      packs: [
+      active_version: inventory.listedActive ?? inventory.state?.active_version ?? 'beta@7',
+      previous_version: inventory.state?.previous_version ?? '',
+      packs: inventory.rows ?? [
         {
           dir: 'alpha', pack_id: 'alpha', pack_version: inventory.version ?? '1', files: 1,
           signature_declared: inventory.signed ?? false,
@@ -71,6 +77,7 @@ async function mount(t: TestContext, browser: Browser, code: string, inventory: 
       revision: 'revision' in inventory ? inventory.revision : 4,
       active_manifest_sha256: activeManifest,
       runtime: { active_pack_loadable: true, check: 'Fixture manifest loaded' },
+      ...inventory.state,
     } })
   })
   await page.goto(`${origin}/`)
@@ -200,6 +207,82 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 4')
     await expect(packRow(page, 'beta').getByRole('cell', { name: 'Requested', exact: true })).toBeVisible()
     await expect(packRow(page, 'alpha').getByRole('cell', { name: '—', exact: true })).toBeVisible()
+  })
+
+  await t.test('installed revisions are reviewed and activated by exact pack identity', async t => {
+    const inventory: Inventory = {
+      rows: [
+        { dir: 'alpha/versions/1', pack_id: 'alpha', pack_version: '1', files: 1, signature_declared: false },
+        { dir: 'alpha/versions/2', pack_id: 'alpha', pack_version: '2', files: 1, signature_declared: false },
+      ],
+      state: { active_version: 'alpha@1', previous_version: '', active_manifest_sha256: alphaManifests['1'] },
+      revision: 4,
+    }
+    const page = await mount(t, browser, code, inventory)
+    const table = page.getByTestId('guardpacks-packs')
+    const row = (version: AlphaVersion) => packRow(page, `alpha/versions/${version}`)
+    const requested = (row: Locator) => row.getByRole('cell', { name: 'Requested', exact: true })
+    const first = row('1')
+    const second = row('2')
+    const activateFirst = first.locator('[data-testid^="guardpacks-activate-"]')
+    const activateSecond = second.locator('[data-testid^="guardpacks-activate-"]')
+
+    const target = { pack_id: 'alpha', version: '2' }
+    const simulation = { ...target, sample }
+    const activation = { ...target, expected_manifest_sha256: alphaManifests['2'], expected_revision: 4 }
+    const requests = {
+      validate: { body: target, reply: validationReply('2') },
+      simulate: { body: simulation, reply: { status: 'simulated', ...packProof('2'), total_findings: 0, truncated: false, findings: [] } },
+      activate: { body: activation, reply: { status: 'activated', active_version: 'alpha@2', previous_version: 'alpha@1' } },
+    }
+    for (const [action, { body, reply }] of Object.entries(requests)) {
+      await page.route(`${packs}/${action}`, route => {
+        const request = route.request()
+        if (request.method() !== 'POST' || !isDeepStrictEqual(request.postDataJSON(), body)) {
+          return route.fulfill({ status: 400, json: { error: 'Expected the exact alpha@2 request' } })
+        }
+        if (action === 'activate') {
+          inventory.state = { active_version: 'alpha@2', previous_version: 'alpha@1', active_manifest_sha256: alphaManifests['2'] }
+          inventory.revision = 5
+        }
+        return route.fulfill({ json: reply })
+      })
+    }
+
+    const posts: string[] = []
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()) })
+    const dryRuns = [`${packs}/validate`, `${packs}/simulate`]
+
+    await expect(page.getByTestId('guardpacks-status-active')).toHaveText('alpha@1')
+    await expect(requested(first)).toBeVisible()
+    await expect(requested(table)).toHaveCount(1)
+    await expect(activateFirst).toBeDisabled()
+    await expect(activateSecond).toBeDisabled()
+
+    await clickPost(page, 'validate', second.locator('[data-testid^="guardpacks-validate-"]'), target)
+    await expect(table.getByText(alphaManifests['2'], { exact: true })).toBeVisible()
+    await expect(activateSecond).toBeEnabled()
+    await expect(activateFirst).toBeDisabled()
+
+    await second.locator('[data-testid^="guardpacks-simulate-pick-"]').click()
+    await expect(page.getByTestId('guardpacks-simulate-pack')).toHaveText('Pack under preview: alpha@2')
+    await page.getByTestId('guardpacks-sample-input').fill(sample)
+    await clickPost(page, 'simulate', page.getByTestId('guardpacks-simulate-run'), simulation)
+    await expect(page.getByTestId('guardpacks-simulation-manifest-sha256')).toHaveText(alphaManifests['2'])
+    await expect(activateSecond).toBeEnabled()
+    await expect(activateFirst).toBeDisabled()
+
+    await expect(requested(first)).toBeVisible()
+    assert.deepEqual(posts, dryRuns)
+    await clickPost(page, 'activate', activateSecond, activation)
+    await expect(page.getByTestId('guardpacks-status-active')).toHaveText('alpha@2')
+    await expect(page.getByTestId('guardpacks-status-active-sha256')).toHaveText(alphaManifests['2'])
+    await expect(page.getByTestId('guardpacks-status-previous')).toHaveText('alpha@1')
+    await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 5')
+    await expect(requested(second)).toBeVisible()
+    await expect(requested(table)).toHaveCount(1)
+    await expect(activateFirst).toBeDisabled()
+    assert.deepEqual(posts, [...dryRuns, `${packs}/activate`])
   })
 
   await t.test('signed coverage opens by keyboard without requests and clears on a digest mismatch', async t => {
