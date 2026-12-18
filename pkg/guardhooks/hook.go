@@ -171,7 +171,7 @@ func (h *Hook) applyVerdict(text string, evaluation Evaluation, hits []Hit) ([]b
 		text = redacted
 	}
 	mutated, verdict, err := Apply(evaluation, action, func() []byte {
-		return []byte(redactBuiltins(text))
+		return []byte(h.redactBuiltins(text))
 	})
 	if err != nil {
 		return nil, hits, err
@@ -219,13 +219,14 @@ func (h *Hook) Redact(text string) string {
 		}
 	}
 	// Standalone redaction also masks built-in matches below the scan threshold.
-	return redactBuiltins(text)
+	return h.redactBuiltins(text)
 }
 
-func redactBuiltins(text string) string {
-	text = redactRU(text)
+func (h *Hook) redactBuiltins(text string) string {
+	external := h.evaluator != nil && h.evaluator.externalINN12
+	text = redactRU(text, external)
 	text = redactValidated(text, snilsRe, validateSNILS, redactions[CatINNSNILS])
-	text = redactValidated(text, innRe, validateINN, redactions[CatINNSNILS])
+	text = redactValidated(text, builtinINNPattern(external), validateINN, redactions[CatINNSNILS])
 	text = redactValidated(text, panRe, func(s string) bool { _, ok := validatePAN(s); return ok }, redactions[CatPAN])
 	// I18N-13 national PII: redact only checksum/format-validated matches so an
 	// innocent digit run is never rewritten.

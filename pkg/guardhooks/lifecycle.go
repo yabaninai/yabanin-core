@@ -103,7 +103,11 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	return compileVerifiedDetectorPack(manifest, data)
+	verified, detectors, err := compileVerifiedDetectorPack(manifest, data)
+	if err == nil {
+		authorizeReplacement(detectors, verifier, verified.Digest)
+	}
+	return verified, detectors, err
 }
 
 func decodeDetectorManifest(data []byte, verifier SignatureVerifier) (PackManifest, error) {
@@ -133,6 +137,7 @@ func compileVerifiedDetectorPack(manifest PackManifest, data []byte) (VerifiedPa
 // Keep legacy extensions, but do not silently run a preview as plain regex.
 type legacyRule struct {
 	RegexDetectorSpec
+	Replaces json.RawMessage `json:"replaces_builtin"`
 	Weighted json.RawMessage `json:"weighted_digits"`
 }
 
@@ -140,6 +145,7 @@ func decodeLegacyRules(data []byte) ([]legacyRule, error) {
 	var spec struct {
 		Detectors []legacyRule    `json:"detectors"`
 		Rules     json.RawMessage `json:"rules"`
+		Replaces  json.RawMessage `json:"replaces_builtin"`
 		Weighted  json.RawMessage `json:"weighted_digits"`
 	}
 	decoderErr := decodePackJSON(data, &spec, false)
@@ -154,6 +160,9 @@ func decodeLegacyRules(data []byte) ([]legacyRule, error) {
 	}
 
 	for _, item := range spec.Detectors {
+		if spec.Replaces != nil || item.Replaces != nil {
+			return nil, errors.New("guard pack load: replacement requires " + ReplacementPackManifestVersion)
+		}
 		if spec.Rules != nil || spec.Weighted != nil || item.Weighted != nil {
 			return nil, errors.New("guard pack load: preview fields require " + WeightedPackManifestVersion)
 		}
@@ -162,6 +171,9 @@ func decodeLegacyRules(data []byte) ([]legacyRule, error) {
 }
 
 func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetector, error) {
+	if manifest.SchemaVersion == ReplacementPackManifestVersion {
+		return compileReplacement(data, manifest)
+	}
 	if manifest.SchemaVersion == WeightedPackManifestVersion {
 		return compileWeightedRules(data, manifest)
 	}

@@ -2,6 +2,7 @@ package guardhooks
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -271,9 +272,24 @@ type ruSpan struct {
 	repl       string
 }
 
-func redactRU(text string) string {
+func builtinINNPattern(externalINN12 bool) *regexp.Regexp {
+	if externalINN12 {
+		return ruINN10Re
+	}
+	return innRe
+}
+
+func builtinRU(externalINN12 bool) []Detector {
+	ds := ruDetectors()
+	if externalINN12 {
+		ds = slices.DeleteFunc(ds, func(d Detector) bool { return d.Name() == "ru:inn12" })
+	}
+	return ds
+}
+
+func redactRU(text string, externalINN12 bool) string {
 	var spans []ruSpan
-	for _, f := range FindAll(text, ruDetectors()) {
+	for _, f := range FindAll(text, builtinRU(externalINN12)) {
 		repl := ""
 		switch f.Category {
 		case CatPhone, CatEmail, CatRUPassport, CatOGRN:

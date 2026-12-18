@@ -453,6 +453,10 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
 		return
 	}
+	if _, err := guardhooks.NewExtendedEvaluator(detectors...); err != nil {
+		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, guardPackValidateResponse{
 		ManifestSHA256: guardManifestHash(manifest),
 		Status:         "valid",

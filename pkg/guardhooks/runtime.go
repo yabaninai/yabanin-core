@@ -144,6 +144,7 @@ type Evaluation struct {
 type Evaluator struct {
 	detectors       []VersionedDetector
 	requireComplete bool
+	externalINN12   bool
 }
 
 func (d regexVersionedDetector) RequiresCompleteFindings() bool { return d.check != nil }
@@ -190,9 +191,20 @@ func NewEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
 // NewExtendedEvaluator combines the immutable built-in chain with additional
 // pack detectors while applying the same identity and duplicate validation.
 func NewExtendedEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
-	all := append([]VersionedDetector(nil), builtinEvaluator.detectors...)
-	all = append(all, detectors...)
-	return NewEvaluator(all...)
+	external, err := replacementScope(detectors)
+	if err != nil {
+		return nil, err
+	}
+	base := builtinEvaluator.detectors
+	if external {
+		base = wrapBuiltins(defaultDetectors(true))
+	}
+	e, err := NewEvaluator(append(slices.Clip(base), detectors...)...)
+	if err != nil {
+		return nil, err
+	}
+	e.externalINN12 = external
+	return e, nil
 }
 
 func cmpString(a, b string) int {
@@ -319,15 +331,18 @@ func (d builtinAdapter) Detect(in Invocation) ([]Finding, error) {
 // BuiltinEvaluator registers the shipped offline detectors using the same
 // extension SPI and evaluator as customer detectors.
 func BuiltinEvaluator() *Evaluator {
-	detectors := DefaultDetectors()
+	e, _ := NewEvaluator(wrapBuiltins(DefaultDetectors())...)
+	return e
+}
+
+func wrapBuiltins(detectors []Detector) []VersionedDetector {
 	wrapped := make([]VersionedDetector, 0, len(detectors))
 	for _, d := range detectors {
 		wrapped = append(wrapped, builtinAdapter{Detector: d})
 	}
 	// credential-key detection is a built-in rule with the same contract.
 	wrapped = append(wrapped, credentialKeyDetector{})
-	e, _ := NewEvaluator(wrapped...)
-	return e
+	return wrapped
 }
 
 type credentialKeyDetector struct{}

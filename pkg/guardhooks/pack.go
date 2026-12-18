@@ -22,8 +22,11 @@ const GuardPackManifestVersion = "guardpacks.v1"
 // Older runtimes must reject it before interpreting the detector payload.
 const WeightedPackManifestVersion = "guardpacks.v2-preview.1"
 
+// ReplacementPackManifestVersion requires a signed, explicitly targeted rule.
+const ReplacementPackManifestVersion = "guardpacks.v2-preview.2"
+
 func supportedPackSchema(schema string) bool {
-	return schema == GuardPackManifestVersion || schema == WeightedPackManifestVersion
+	return schema == GuardPackManifestVersion || schema == WeightedPackManifestVersion || schema == ReplacementPackManifestVersion
 }
 
 // Signature scheme v1: ed25519 over the canonical pack payload (the exact
@@ -167,7 +170,7 @@ func decodeManifestJSON(data []byte, manifest *PackManifest) error {
 	if err := decodePackJSON(data, manifest, true); err != nil {
 		return err
 	}
-	if manifest.SchemaVersion != WeightedPackManifestVersion {
+	if manifest.SchemaVersion == GuardPackManifestVersion {
 		return nil
 	}
 	*manifest = PackManifest{}
@@ -191,6 +194,9 @@ func decodePackJSON(data []byte, dst any, strictFields bool) error {
 func validateManifestIdentity(manifest PackManifest) error {
 	if !supportedPackSchema(manifest.SchemaVersion) {
 		return fmt.Errorf("guard pack manifest: incompatible schema version %q", manifest.SchemaVersion)
+	}
+	if manifest.SchemaVersion == ReplacementPackManifestVersion && manifest.Signature == nil {
+		return errors.New("guard pack manifest: replacement requires a signature")
 	}
 	if manifest.PackID == "" || manifest.PackVersion == "" {
 		return errors.New("guard pack manifest: pack_id and pack_version are required")
