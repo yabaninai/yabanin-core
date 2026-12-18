@@ -73,6 +73,8 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	store := adminstore.New(db, log, nil)
 	sgOrg := residencyStartupOrg(t, db, store, "SG")
 	inOrg := residencyStartupOrg(t, db, store, "IN")
+	idOrg := residencyStartupOrg(t, db, store, "ID")
+	jpOrg := residencyStartupOrg(t, db, store, "JP")
 	// Only the gateway uses this pool. Fixture cleanup retains an independent connection.
 	pool := testdb.PostgresPool(t, func(pc *pgxpool.Config) { pc.MaxConns = 8 })
 	rdb := testdb.Redis(t)
@@ -95,13 +97,18 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	sgPath, inPath := filepath.Join(dir, "sg_pdpa_mas.json"), filepath.Join(dir, "in_dpdp_rbi.json")
 	require.NoError(t, os.WriteFile(sgPath, sg, 0o600))
 	require.NoError(t, os.WriteFile(inPath, in, 0o600))
+	stageResidencyPackAssets(t)
 	t.Setenv("YABANIN_RESIDENCY_PACK_DIR", dir)
 	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(sg, in))
 	first := residencyStartupEnforcer(t, boot)
 	sgAllow := policy.Decision{Allowed: true, Region: "SG", PackID: "sg_pdpa_mas"}
 	inAllow := policy.Decision{Allowed: true, Region: "IN", PackID: "in_dpdp_rbi"}
+	idAllow := policy.Decision{Allowed: true, Region: "ID", PackID: "id_pdp"}
+	jpAllow := policy.Decision{Allowed: true, Region: "JP", PackID: "jp_appi"}
 	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(first, inOrg, "SG"))
+	require.Equal(t, idAllow, check(first, idOrg, "SG"))
+	require.Equal(t, jpAllow, check(first, jpOrg, "JP"))
 	requireResidencyStartupDenial(t, check(first, inOrg, "CN"), "blacklist:CN")
 
 	nextSG := bytes.Replace(sg, []byte(`"EU"`), []byte(`"US"`), 1)
@@ -116,8 +123,17 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(first, inOrg, "SG"))
 
-	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, nextIN))
+	idPin := pinResidencyUS(t, dir, residencyTestID, `"allowed_jurisdictions": ["ID", "SG"]`)
+	jpPin := pinResidencyUS(t, dir, residencyTestJP, `"allowed_jurisdictions": ["JP"]`)
+	allPins := residencyStartupPins(nextSG, nextIN) + "," + idPin + "," + jpPin
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", allPins)
 	second := residencyStartupEnforcer(t, boot)
+	require.Equal(t, idAllow, check(second, idOrg, "US"))
+	require.Equal(t, jpAllow, check(second, jpOrg, "US"))
+	requireResidencyStartupDenial(t, check(second, idOrg, "SG"), "jurisdiction:SG")
+	requireResidencyStartupDenial(t, check(second, jpOrg, "JP"), "jurisdiction:JP")
+	requireResidencyStartupDenial(t, check(first, idOrg, "US"), "jurisdiction:US")
+	requireResidencyStartupDenial(t, check(first, jpOrg, "US"), "jurisdiction:US")
 	require.Equal(t, sgAllow, check(second, sgOrg, "US"))
 	require.Equal(t, inAllow, check(second, inOrg, "EU"))
 	requireResidencyStartupDenial(t, check(second, sgOrg, "EU"), "jurisdiction:EU")
@@ -147,7 +163,17 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	require.NoError(t, os.WriteFile(sgPath, sg, 0o600))
 	requireResidencyStartupFailure(t, boot, "in_dpdp_rbi", "regular file")
 	require.NoError(t, os.WriteFile(inPath, in, 0o600))
+	for _, id := range []string{residencyTestID, residencyTestJP} {
+		requireResidencyStartupFailure(t, boot, id, "digest mismatch")
+		require.NoError(t, os.Remove(filepath.Join(dir, id+".json")))
+		requireResidencyStartupFailure(t, boot, id, "regular file")
+		writeResidencyPackFixture(t, dir, id, readResidencyPackFixture(t, id))
+	}
 	defaults := residencyStartupEnforcer(t, boot)
+	require.Equal(t, idAllow, check(defaults, idOrg, "ID"))
+	require.Equal(t, jpAllow, check(defaults, jpOrg, "JP"))
+	requireResidencyStartupDenial(t, check(defaults, idOrg, "JP"), "jurisdiction:JP")
+	requireResidencyStartupDenial(t, check(defaults, jpOrg, "ID"), "jurisdiction:ID")
 	require.Equal(t, sgAllow, check(defaults, sgOrg, "EU"))
 	require.Equal(t, inAllow, check(defaults, inOrg, "SG"))
 	requireResidencyStartupDenial(t, check(defaults, sgOrg, "US"), "jurisdiction:US")
