@@ -2361,8 +2361,9 @@ paths:
         Send If-None-Match with the wildcard value to create an active record
         only if the region has none. A conflict leaves the existing record intact.
         To undo a disable, use the same condition and supply only restore_id,
-        the UUID of a disabled row within this organization and region. The server
-        copies its pack ID, configuration and version to a new active UUID.
+        the UUID of the most recently disabled row in this organization and
+        region. A later disable or a tie for the latest timestamp returns 412.
+        The server copies the pack ID, configuration and version to a new active UUID.
         If-Match is unsupported for PUT. If-None-Match is unsupported for DELETE.
       operationId: upsertPolicyPack
       x-permission: root
