@@ -2518,7 +2518,7 @@ paths:
                 residency_region:
                   type: string
                   enum: [SG, IN, ID, JP, ""]
-                  description: Selects a loaded residency pack. Send an empty string to clear the selection. A legacy empty object also clears it.
+                  description: Selects a loaded residency pack. Send an empty string to clear the selection. A legacy empty object also clears it. Null values, duplicate keys and alternate field names are rejected without changing the selection.
       responses:
         "200": { description: Residency updated }
         "400": { description: Invalid residency region or payload }

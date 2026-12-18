@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -352,6 +353,19 @@ func (h *AdminHandlers) GetOrgResidency() http.HandlerFunc {
 	}
 }
 
+func readResidencySelection(r io.Reader) (string, error) {
+	type selection struct {
+		Region *string `json:"residency_region"`
+	}
+	// An omitted field clears the selection for legacy clients. Explicit null is invalid.
+	body := &selection{Region: new(string)}
+	err := jsonv2.UnmarshalRead(r, &body, jsonv2.RejectUnknownMembers(true))
+	if err != nil || body == nil || body.Region == nil {
+		return "", errors.New("invalid request body")
+	}
+	return *body.Region, nil
+}
+
 // UpdateOrgResidency handles PUT /api/organizations/{id}/residency.
 // Body: {"residency_region": "SG"}  (empty string clears enforcement)
 // Unknown fields are rejected (e.g. a typo'd {"region":"SG"} must not be
@@ -363,23 +377,21 @@ func (h *AdminHandlers) UpdateOrgResidency() http.HandlerFunc {
 			return
 		}
 		orgID := chi.URLParam(r, "id")
-		var body struct {
-			Region string `json:"residency_region"`
-		}
-		if err := decodeStrictJSON(r, &body); err != nil {
-			h.respondError(w, r, fmt.Errorf("invalid request body: %w", err), http.StatusBadRequest)
+		region, err := readResidencySelection(r.Body)
+		if err != nil {
+			h.respondError(w, r, err, http.StatusBadRequest)
 			return
 		}
-		if body.Region != "" && !policystore.IsValidRegion(body.Region) {
-			h.respondError(w, r, fmt.Errorf("invalid residency_region %q (valid: SG, IN, ID, JP, or empty)", body.Region), http.StatusBadRequest)
+		if region != "" && !policystore.IsValidRegion(region) {
+			h.respondError(w, r, fmt.Errorf("invalid residency_region %q (valid: SG, IN, ID, JP, or empty)", region), http.StatusBadRequest)
 			return
 		}
-		if err := h.org.residency.UpdateOrgResidencyRegion(r.Context(), orgID, body.Region); err != nil {
+		if err := h.org.residency.UpdateOrgResidencyRegion(r.Context(), orgID, region); err != nil {
 			h.respondError(w, r, fmt.Errorf("update residency: %w", err), http.StatusInternalServerError)
 			return
 		}
 		h.auditLogActionWithCtx(r.Context(), r, "update", "org_residency",
-			fmt.Sprintf("org=%s region=%s", orgID, body.Region))
+			fmt.Sprintf("org=%s region=%s", orgID, region))
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }
