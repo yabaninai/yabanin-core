@@ -1,0 +1,12 @@
+{
+  "schema_version": "guardpacks.v2-preview.1",
+  "pack_id": "ru",
+  "pack_version": "1",
+  "runtime_api": "guardrails.v1",
+  "files": [
+    {
+      "path": "detector.json",
+      "sha256": "175481e568eb08f2a10c7d098830c4369638734ef2944526cbc2bae6a4332adf"
+    }
+  ]
+}
