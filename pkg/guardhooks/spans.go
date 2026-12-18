@@ -39,12 +39,8 @@ type redactionSpan struct {
 	repl       string
 }
 
-// redactByFindings replaces every hit-eligible detector finding span in text
-// with its category token and returns the mutated text. It is the pack-span
-// half of redact-mode mutation; built-in regexes still run afterwards (in
-// Hook.Redact) for credential-keyed values (key-preserving, MC-2) and
-// sub-threshold formats. An error means "unsafe to mutate": the caller must
-// fail closed, never forward text as a successful redaction.
+// redactByFindings masks validated spans before redactBuiltins handles
+// credential keys and low-confidence matches. An error must block forwarding.
 func redactByFindings(text string, findings []Finding) (string, error) {
 	spans := redactionSpans(text, findings)
 	if len(spans) == 0 {
@@ -66,11 +62,8 @@ func redactByFindings(text string, findings []Finding) (string, error) {
 	return mutated, nil
 }
 
-// redactionSpans collects replacement spans for hit-eligible findings using
-// the same filter as hit accounting: confidence >= scanConfidence, the INN
-// checksum filter for the legacy 10/12-digit namespace, and categories that
-// have a redaction token. CatCredential is excluded: credential-keyed values
-// are mutated by the key-preserving mutator in Redact, not raw spans.
+// redactionSpans follows the same confidence and INN checks as Hook.Scan.
+// Credential values need a key-preserving pass in redactBuiltins.
 func redactionSpans(text string, findings []Finding) []redactionSpan {
 	spans := make([]redactionSpan, 0, len(findings))
 	for _, f := range findings {

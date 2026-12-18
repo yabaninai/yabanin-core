@@ -148,18 +148,17 @@ func (h *Hook) Apply(text string) ([]byte, []Hit, error) {
 	if len(hits) == 0 {
 		return nil, nil, nil
 	}
-	// Redact mode mutates by the validated evaluator spans first so custom
-	// pack findings are actually removed; the legacy built-in regex pass then
-	// runs on the mutated text for credential-keyed values (key-preserving,
-	// MC-2) and sub-threshold formats. An unsafe span set fails closed: the
-	// request is denied rather than forwarded with a reported-but-unredacted
-	// secret.
-	mutateText := text
-	if h.mode == ModeRedact {
-		// A credential-category finding the
-		// built-in key-value mutator cannot fully address would otherwise ship
-		// under a credential:redact hit. Fail closed — deny the whole request,
-		// never forward a reported-but-unredacted secret.
+	return h.applyVerdict(text, evaluation, hits)
+}
+
+func (h *Hook) applyVerdict(text string, evaluation Evaluation, hits []Hit) ([]byte, []Hit, error) {
+	action := VerdictAuditOnly
+	switch h.mode {
+	case ModeDeny:
+		action = VerdictDeny
+	case ModeRedact:
+		action = VerdictRedact
+		// Credential keys must survive, so raw spans cannot mask these values.
 		if unsafeCredentialFindings(text, evaluation.Findings) {
 			return nil, denyHits(hits),
 				fmt.Errorf("%w: credential finding outside the built-in key-value shape (fail closed, MC-2)", ErrDenied)
@@ -169,19 +168,10 @@ func (h *Hook) Apply(text string) ([]byte, []Hit, error) {
 			return nil, []Hit{{Category: CatDetectorFailure, Outcome: OutcomeDeny}},
 				fmt.Errorf("%w: safe span redaction failed: %w", ErrDenied, redactErr)
 		}
-		mutateText = redacted
-	}
-	var action Verdict
-	switch h.mode {
-	case ModeDeny:
-		action = VerdictDeny
-	case ModeRedact:
-		action = VerdictRedact
-	default:
-		action = VerdictAuditOnly
+		text = redacted
 	}
 	mutated, verdict, err := Apply(evaluation, action, func() []byte {
-		return []byte(h.Redact(mutateText))
+		return []byte(redactBuiltins(text))
 	})
 	if err != nil {
 		return nil, hits, err
@@ -212,14 +202,27 @@ func denyHits(hits []Hit) []Hit {
 	return out
 }
 
-// Redact returns a copy of text with matched categories replaced (only the
-// matched substrings, not whole lines). It is a no-op in off/log mode.
-// INN/SNILS/PAN are redacted only when the checksum validates, so an innocent
-// digit run is never rewritten.
+// Redact masks matched substrings only in ModeRedact. With a weighted rule
+// active, a failed evaluation or unsafe mutation returns an empty string.
+// Use Apply for the explicit denial and its audit hits.
 func (h *Hook) Redact(text string) string {
 	if h.mode != ModeRedact {
 		return text
 	}
+	if h.evaluator != nil && h.evaluator.requireComplete {
+		out, _, err := h.Apply(text)
+		if err != nil {
+			return ""
+		}
+		if out != nil {
+			return string(out)
+		}
+	}
+	// Standalone redaction also masks built-in matches below the scan threshold.
+	return redactBuiltins(text)
+}
+
+func redactBuiltins(text string) string {
 	text = redactRU(text)
 	text = redactValidated(text, snilsRe, validateSNILS, redactions[CatINNSNILS])
 	text = redactValidated(text, innRe, validateINN, redactions[CatINNSNILS])
