@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { activateGuardPack, rollbackGuardPack } from '../api/guardPacks.ts'
+import { activateGuardPack, rollbackGuardPack, simulateGuardPack, validateGuardPack } from '../api/guardPacks.ts'
 import { resetCsrf } from '../api/transport.ts'
 import {
-  activateRequestBody, activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal,
-  findingSelections, guardPackErrorView, matchesSimulation, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
-  simulationInvalidatesReview, statusView,
+  activateRequestBody, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView,
+  isActivePackRow, matchesSimulation, packRows, parseIdentityPart, reviewablePackRow, reviewForRow, selectSimulationPackRow,
+  simulateRequestBody, simulationInvalidatesReview, statusView,
 } from './guardPacksModel.ts'
 
 const manifestSha256 = '0123456789abcdef'.repeat(4)
@@ -156,6 +156,79 @@ describe('guard pack activation review', () => {
   })
 })
 
+describe('versioned guard pack rows', () => {
+  const first = { dir: 'ru/versions/1', pack_id: 'ru', pack_version: '1' }
+  const second = { dir: 'ru/versions/2', pack_id: 'ru', pack_version: '2' }
+  const mismatched = { ...second, dir: 'ru/versions/3' }
+  const valid = { status: 'valid', pack_id: 'ru', pack_version: '2', digest: 'd'.repeat(64), manifest_sha256: manifestSha256 }
+
+  it('binds validation to the exact directory, pack and version', () => {
+    const review = createGuardPackReview(second, valid)
+    assert.deepEqual(review, { dir: 'ru/versions/2', packId: 'ru', version: '2', manifestSha256 })
+    assert.equal(reviewForRow(second, review ?? undefined), review)
+    assert.equal(reviewForRow(first, review ?? undefined), null)
+    assert.equal(reviewForRow({ ...second, dir: 'ru' }, review ?? undefined), null)
+    assert.equal(createGuardPackReview(first, valid), null)
+    assert.equal(createGuardPackReview(second, { ...valid, pack_id: 'ru/versions/2' }), null)
+  })
+
+  it('rejects mismatched directories and path-shaped pack IDs or versions', () => {
+    for (const row of [
+      mismatched,
+      { ...second, dir: 'elsewhere/versions/2' },
+      { ...second, dir: 'ru//versions/2' },
+      { ...second, dir: 'ru/versions/2/' },
+      { ...second, dir: 'ru/versions/./2' },
+      { ...second, pack_id: 'ru/versions/2' },
+      { ...second, dir: 'ru/../other', pack_id: 'ru/../other' },
+      { ...second, dir: 'ru\\other', pack_id: 'ru\\other' },
+      { ...second, dir: 'ru/versions/..', pack_version: '..' },
+      { ...second, dir: 'ru/versions/../2', pack_version: '../2' },
+      { ...second, dir: 'ru/versions/2\n', pack_version: '2\n' },
+    ]) {
+      assert.equal(reviewablePackRow(row), false, JSON.stringify(row))
+    }
+  })
+
+  it('selects the requested revision by directory and falls back to the first reviewable row', () => {
+    const rows = [mismatched, first, second]
+    assert.equal(selectSimulationPackRow(rows, ''), first)
+    assert.equal(selectSimulationPackRow(rows, second.dir), second)
+    assert.equal(selectSimulationPackRow(rows, mismatched.dir), first)
+    assert.equal(selectSimulationPackRow([mismatched], mismatched.dir), null)
+  })
+
+  it('sends pack ID and version, not the selected directory, in each operation', async t => {
+    const posts: unknown[] = []
+    t.after(resetCsrf)
+    t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/auth/csrf') return Response.json({ csrf_token: 'fixture' })
+      posts.push([url, JSON.parse(String(init?.body))])
+      return Response.json(valid)
+    })
+    const row = selectSimulationPackRow([first, second], second.dir)
+    assert.ok(row && reviewablePackRow(row))
+    const result = await validateGuardPack(row.pack_id, row.pack_version)
+    const review = createGuardPackReview(row, result)
+    assert.ok(review)
+    await simulateGuardPack(row.pack_id, row.pack_version, 'fixture sample')
+    await activateGuardPack(review.packId, review.version, undefined, review.manifestSha256, 7)
+    assert.deepEqual(posts, [
+      ['/api/guard-packs/validate', { pack_id: 'ru', version: '2' }],
+      ['/api/guard-packs/simulate', { pack_id: 'ru', version: '2', sample: 'fixture sample' }],
+      ['/api/guard-packs/activate', { pack_id: 'ru', version: '2', expected_manifest_sha256: manifestSha256, expected_revision: 7 }],
+    ])
+  })
+
+  it('marks only the exact revision of a single durable active pack', () => {
+    const other = { dir: 'other/versions/2', pack_id: 'other', pack_version: '2' }
+    const rows = [first, second, mismatched, other]
+    assert.deepEqual(rows.filter(row => isActivePackRow(row, 'ru@2')), [second])
+    assert.deepEqual(rows.filter(row => isActivePackRow(row, 'ru@1')), [first])
+    assert.deepEqual(rows.filter(row => isActivePackRow(row, 'ru@2,other@2')), [])
+  })
+})
+
 describe('signed guard pack activation review', () => {
   const identity = { pack_id: 'alpha', pack_version: '2.0' }
   const unsignedRow = { dir: 'alpha', ...identity }
@@ -260,12 +333,12 @@ describe('durable identity parsing (gateway Cut semantics)', () => {
       assert.equal(parseIdentityPart(bad), null, `parseIdentityPart(${JSON.stringify(bad)})`)
     }
   })
-  it('activePackDir: built-in chain and multi-pack identities name no single row', () => {
-    assert.equal(activePackDir(''), null)
-    assert.equal(activePackDir('core'), null)
-    assert.equal(activePackDir('alpha@1'), 'alpha')
-    assert.equal(activePackDir('a@1,b@2'), null)
-    assert.equal(activePackDir('not-an-identity'), null)
+  it('retains the active indicator for a legacy flat row', () => {
+    const row = { dir: 'alpha', pack_id: 'alpha', pack_version: '1' }
+    assert.equal(isActivePackRow(row, 'alpha@1'), true)
+    for (const activeVersion of ['', 'core', 'alpha@2', 'alpha@1,beta@2', 'not-an-identity']) {
+      assert.equal(isActivePackRow(row, activeVersion), false, activeVersion)
+    }
   })
   it('durableVersionLabel names the built-in chain instead of a blank', () => {
     assert.equal(durableVersionLabel(''), 'core')

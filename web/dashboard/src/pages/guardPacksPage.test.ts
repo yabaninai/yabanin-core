@@ -25,7 +25,7 @@ function load(locale: string): Record<string, unknown> {
 
 describe('guard packs page structure (N02-P08 UI chain)', () => {
   it('delegates decisions to the pinned model (no inline re-derivation)', () => {
-    for (const fn of ['guardPackErrorView', 'activePackDir', 'statusView(', 'filterGuardPackJournal', 'packRows(']) {
+    for (const fn of ['guardPackErrorView', 'isActivePackRow(', 'statusView(', 'filterGuardPackJournal', 'packRows(']) {
       assert.ok(pageSource.includes(fn), `the page must use the model helper ${fn}`)
     }
     assert.ok(modelSource.includes("import type { AuditLogEntry } from '../api/audit.ts'"),

@@ -22,9 +22,23 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function isPackPathSegment(value: unknown): value is string {
+  return nonEmptyString(value) && value !== '.' && value !== '..' && !/[\\/:]|\p{Cc}/u.test(value)
+}
+
+function hasPackRowIdentity({ dir, pack_id: packId, pack_version: version }: GuardPackRow): boolean {
+  if (!isPackPathSegment(packId) || /[,@]/.test(packId) || !nonEmptyString(version) || version.includes(',')) return false
+  return dir === packId || (isPackPathSegment(version) && version.trim() === version && dir === `${packId}/versions/${version}`)
+}
+
 export function reviewablePackRow(row: GuardPackRow): row is GuardPackRow & { pack_id: string; pack_version: string } {
   if (row.signature_declared !== undefined && typeof row.signature_declared !== 'boolean') return false
-  return !row.error && row.dir === row.pack_id && nonEmptyString(row.pack_id) && nonEmptyString(row.pack_version)
+  return !row.error && hasPackRowIdentity(row)
+}
+
+export function selectSimulationPackRow(rows: GuardPackRow[], selectedDir: string): GuardPackRow | null {
+  const healthy = rows.filter(reviewablePackRow)
+  return healthy.find(row => row.dir === selectedDir) ?? healthy[0] ?? null
 }
 
 export function isManifestSha256(value: unknown): value is string {
@@ -160,16 +174,11 @@ export function parseIdentityPart(part: string): { packId: string; version: stri
   return { packId: part.slice(0, at), version: part.slice(at + 1) }
 }
 
-/**
- * The pack directory the durable active version names — null for the
- * built-in chain ('' or 'core') and for a joined multi-pack identity, where
- * no single row is "the active one".
- */
-export function activePackDir(activeVersion: string): string | null {
-  const trimmed = activeVersion.trim()
-  if (trimmed === '' || trimmed === 'core') return null
-  if (trimmed.includes(',')) return null
-  return parseIdentityPart(trimmed)?.packId ?? null
+/** Only a single durable pack identity can name an active row. */
+export function isActivePackRow(row: GuardPackRow, activeVersion: string): boolean {
+  if (activeVersion.includes(',')) return false
+  const active = parseIdentityPart(activeVersion)
+  return active !== null && reviewablePackRow(row) && row.pack_id === active.packId && row.pack_version === active.version
 }
 
 /** Human label for a durable version: the built-in chain is named, not blank. */

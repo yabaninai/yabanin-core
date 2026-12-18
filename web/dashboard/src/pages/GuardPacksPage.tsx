@@ -11,8 +11,9 @@ import {
 import { listAuditLogs, type AuditLogEntry } from '../api/audit.ts'
 import { ApiError } from '../api/transport.ts'
 import {
-  activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView,
-  isManifestSha256, matchesSimulation, packRows, reviewablePackRow, reviewForRow, simulationInvalidatesReview, statusView,
+  createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView, isActivePackRow,
+  isManifestSha256, matchesSimulation, packRows, reviewablePackRow, reviewForRow,
+  selectSimulationPackRow, simulationInvalidatesReview, statusView,
   type GuardPackErrorView, type GuardPackReview, type GuardPackStatusView,
 } from './guardPacksModel.ts'
 
@@ -257,8 +258,7 @@ export function GuardPacksPage() {
   }
 
   const [selectedDir, setSelectedDir] = useState('')
-  const healthy = rows.filter(reviewablePackRow)
-  const selectedRow = healthy.find(row => row.dir === selectedDir) ?? healthy[0] ?? null
+  const selectedRow = selectSimulationPackRow(rows, selectedDir)
 
   return (
     <div className="space-y-6">
@@ -770,7 +770,6 @@ function rowKey(row: GuardPackRow): string {
 type TFunc = (key: string, params?: Record<string, unknown>) => string
 
 function packColumns(t: TFunc, activeVersion: string): Array<DataTableColumn<GuardPackRow>> {
-  const activeDir = activePackDir(activeVersion)
   return [
     { key: 'dir', header: t('guardPacks.colPack'), mono: true, sortable: false },
     { key: 'pack_version', header: t('guardPacks.colVersion'), mono: true, sortable: false },
@@ -784,7 +783,7 @@ function packColumns(t: TFunc, activeVersion: string): Array<DataTableColumn<Gua
       key: 'state',
       header: t('guardPacks.colState'),
       sortable: false,
-      render: row => (row.dir === activeDir && activeVersion === `${row.dir}@${row.pack_version}` ? t('guardPacks.stateActive') : '—'),
+      render: row => isActivePackRow(row, activeVersion) ? t('guardPacks.stateActive') : '—',
     },
     { key: 'error', header: t('guardPacks.colLoadError'), sortable: false, render: row => row.error ?? '' },
   ]
