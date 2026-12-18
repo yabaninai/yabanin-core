@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
@@ -39,4 +40,15 @@ func guardPackBootstrapSources(packCfg config.GuardPackConfig, l *slog.Logger) (
 		sources = append(sources, guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest})
 	}
 	return sources, nil
+}
+
+func guardPackMode(mode guardhooks.Mode, configured string) (guardhooks.Mode, error) {
+	switch strings.ToLower(configured) {
+	case "":
+		return mode, nil
+	case "shadow":
+		return guardhooks.ModeLog, nil
+	default:
+		return "", fmt.Errorf("startup refused (guard pack): invalid YABANIN_GUARD_PACK_MODE %q (expected empty or shadow)", configured)
+	}
 }

@@ -681,13 +681,9 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	if packCfg.Dir == "" {
 		return nil
 	}
-	activeMode := mode
-	switch strings.ToLower(packCfg.Mode) {
-	case "":
-	case "shadow":
-		activeMode = guardhooks.ModeLog
-	default:
-		return fmt.Errorf("startup refused (guard pack): invalid YABANIN_GUARD_PACK_MODE %q (expected empty or shadow)", packCfg.Mode)
+	activeMode, err := guardPackMode(mode, packCfg.Mode)
+	if err != nil {
+		return err
 	}
 	startup := guardPackStartup{
 		policy: guardPackPolicyFor(w.pool), log: w.l, mode: activeMode,
