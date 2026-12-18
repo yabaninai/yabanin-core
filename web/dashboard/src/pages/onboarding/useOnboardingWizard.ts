@@ -19,18 +19,13 @@ export function errorStatusClass(err: unknown): string {
     : 'network'
 }
 
-// One plan item's write, through the existing api modules only (no new
-// endpoint surface). pkfix1 contract (review 98613b94): `config` is
-// required non-null JSON — {} = the pack's built-in rules, no overrides.
-// pack_id is sent explicitly so the wire body matches the pack the
-// review summary just showed the operator.
 async function applyOneWizardItem(org: string, item: WizardPlanItem, t: Translate): Promise<WizardApplyOutcome> {
   if (item.kind === 'residency') {
     await updateOrgResidency(org, item.id)
     return { ok: true }
   }
   if (item.kind === 'pack') {
-    await upsertPolicyPack(org, item.id, { pack_id: REGION_PACK_IDS[item.id as 'SG' | 'IN' | 'ID'], config: {} })
+    await upsertPolicyPack(org, item.id, { pack_id: REGION_PACK_IDS[item.id], config: {} })
     return { ok: true }
   }
   const res = await applyToolPolicyPreset(org, item.id)

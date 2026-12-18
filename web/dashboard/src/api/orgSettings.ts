@@ -164,7 +164,7 @@ export async function updateOrgRoutingSettings(
   if (!outcome.ok) throw outcome.error
 }
 
-// Residency region: "" clears enforcement; valid values are SG/IN/ID.
+// An empty residency region clears enforcement.
 export interface OrgResidency {
   org_id: string
   residency_region: string
@@ -201,7 +201,7 @@ export async function listPolicyPacks(orgId: string, opts?: RequestOptions): Pro
   return Array.isArray(rows) ? rows : []
 }
 
-/** Save a non-null document. An empty object stores the regional defaults. */
+/** Store a non-null configuration document for the organization. */
 export async function upsertPolicyPack(
   orgId: string, region: string, body: { pack_id?: string; config: unknown; enabled?: boolean }, opts?: RequestOptions,
 ): Promise<OrgPolicyPack> {

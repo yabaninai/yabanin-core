@@ -84,6 +84,7 @@ export function WizardProfilesStep({ wizardRootBlocked, profilesDone, wizard, se
               { value: 'SG', label: t('welcome.wizardPrivacySG'), hint: `${t('welcome.wizardPackPrefix')} ${REGION_PACK_IDS.SG}` },
               { value: 'IN', label: t('welcome.wizardPrivacyIN'), hint: `${t('welcome.wizardPackPrefix')} ${REGION_PACK_IDS.IN}` },
               { value: 'ID', label: t('welcome.wizardPrivacyID'), hint: `${t('welcome.wizardPackPrefix')} ${REGION_PACK_IDS.ID}` },
+              { value: 'JP', label: t('welcome.wizardPrivacyJP'), hint: `${t('welcome.wizardPackPrefix')} ${REGION_PACK_IDS.JP}` },
             ]}
           />
           <RadioGroup
@@ -203,7 +204,7 @@ function WizardApplyItem({ item, outcome, live, onRetry, retryDisabled }: {
       <span aria-hidden="true" style={{ color }}>{glyph}</span>
       <span style={{ fontFamily: 'var(--astra-font-code)' }}>
         {item.kind === 'residency' ? t('welcome.wizardItemResidency', { region: item.id })
-          : item.kind === 'pack' ? t('welcome.wizardItemPack', { pack: REGION_PACK_IDS[item.id as 'SG' | 'IN' | 'ID'] })
+          : item.kind === 'pack' ? t('welcome.wizardItemPack', { pack: REGION_PACK_IDS[item.id] })
           : t('welcome.wizardItemPreset', { preset: item.id })}
       </span>
       {ok && outcome?.detail && (

@@ -15,12 +15,15 @@ import {
 test('allowlists mirror the server validation', () => {
   assert.deepEqual([...CACHE_MODES], ['off', 'exact', 'semantic'])
   assert.deepEqual([...ROUTING_MODES], ['auto', 'aggressive_cost', 'always_premium', 'always_cheap', 'classifier_only'])
-  assert.deepEqual([...RESIDENCY_REGIONS], ['SG', 'IN', 'ID'])
+  assert.deepEqual([...RESIDENCY_REGIONS], ['SG', 'IN', 'ID', 'JP'])
   assert.equal(isCacheMode('semantic'), true)
   assert.equal(isCacheMode('SEMANTIC'), false) // server lowercases; the UI sends lowercase only
   assert.equal(isRoutingMode('aggressive_cost'), true)
   assert.equal(isRoutingMode('turbo'), false)
   assert.equal(isResidencyRegion('SG'), true)
+  assert.equal(isResidencyRegion('JP'), true)
+  assert.equal(isResidencyRegion('jp'), false)
+  assert.equal(isResidencyRegion('ZZ'), false)
   assert.equal(isResidencyRegion('sg'), false) // residency is uppercase (policy packs store 'SG')
   assert.equal(isResidencyRegion(''), false) // clearing is a separate call path, not a region value
 })

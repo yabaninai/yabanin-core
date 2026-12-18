@@ -25,7 +25,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
-  DEFAULT_WIZARD_SELECTION, REGION_PACK_IDS, WIZARD_SECURITY_PRESETS,
+  DEFAULT_WIZARD_SELECTION, REGION_PACK_IDS, WIZARD_RESIDENCY_PRESETS, WIZARD_SECURITY_PRESETS,
   wizardAppliedPackRegions, wizardItemDisplayState, wizardItemLiveState,
   wizardPlan, wizardPlanDone, wizardPlanItemKey, wizardPresetFromRegion,
   type WizardSelection, type WizardSignals,
@@ -51,6 +51,21 @@ describe('wizard plan derivation (R066-02)', () => {
   it('the default selection changes nothing (empty plan)', () => {
     assert.deepEqual(wizardPlan(DEFAULT_WIZARD_SELECTION), [])
     assert.equal(wizardPlanDone([], UNKNOWN), true, 'an empty plan is trivially done')
+  })
+
+  it('offers Japan as an explicit choice with its own policy pack', () => {
+    assert.deepEqual(WIZARD_RESIDENCY_PRESETS, ['none', 'SG', 'IN', 'ID', 'JP'])
+    assert.equal(DEFAULT_WIZARD_SELECTION.residency, 'none')
+    assert.equal(wizardPresetFromRegion('JP'), 'JP')
+    assert.equal(wizardPresetFromRegion('jp'), 'none')
+    assert.equal(REGION_PACK_IDS.JP, 'jp_appi')
+    assert.deepEqual(wizardPlan({ ...DEFAULT_WIZARD_SELECTION, residency: 'JP' }), [
+      { kind: 'residency', id: 'JP' },
+      { kind: 'pack', id: 'JP' },
+    ])
+    const row = { region: 'JP', pack_id: 'jp_appi', enabled: true }
+    assert.deepEqual(wizardAppliedPackRegions([row]), ['JP'])
+    assert.deepEqual(wizardAppliedPackRegions([{ ...row, pack_id: 'id_pdp' }, { ...row, enabled: false }]), [])
   })
 
   it('a residency selection produces residency + pack writes, in that order', () => {
@@ -246,7 +261,7 @@ describe('OnboardingPage structure (source-level pins)', () => {
     assert.ok(pageSource.includes('upsertPolicyPack'), 'pack apply must reuse api/orgSettings')
     // The handler requires a config field and rejects unknown fields.
     assert.ok(
-      pageSource.includes("upsertPolicyPack(org, item.id, { pack_id: REGION_PACK_IDS[item.id as 'SG' | 'IN' | 'ID'], config: {} })"),
+      pageSource.includes("upsertPolicyPack(org, item.id, { pack_id: REGION_PACK_IDS[item.id], config: {} })"),
       'wizard pack apply must send the explicit canonical pack_id and a non-null config document',
     )
   })
@@ -440,6 +455,10 @@ describe('wizard copy exists in all eight locales (same key set)', () => {
       const keys = flatKeys(bundle.welcome as Record<string, unknown> ?? {}, 'welcome')
         .filter(k => k.includes('.wizard'))
         .sort()
+      assert.match(bundle.welcome.wizardPrivacyJP, /\(JP\)/)
+      for (const key of ['residencyInput', 'residencyNote', 'packRegionInput']) {
+        assert.match(bundle.orgSettings[key], /SG.*IN.*ID.*JP/, `${locale}.${key} must include all regional options`)
+      }
       assert.deepEqual(keys, enKeys, `${locale}.welcome wizard key set drifted from en.json`)
       for (const k of keys) {
         const v = k.split('.').reduce<unknown>((acc, part) => (acc as Record<string, unknown>)?.[part], bundle)

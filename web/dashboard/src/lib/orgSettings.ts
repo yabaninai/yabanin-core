@@ -12,7 +12,7 @@ export const ROUTING_MODES = ['auto', 'aggressive_cost', 'always_premium', 'alwa
 export type RoutingMode = (typeof ROUTING_MODES)[number]
 
 /** Valid residency regions (PUT /api/organizations/{id}/residency; "" clears). */
-export const RESIDENCY_REGIONS = ['SG', 'IN', 'ID'] as const
+export const RESIDENCY_REGIONS = ['SG', 'IN', 'ID', 'JP'] as const
 export type ResidencyRegion = (typeof RESIDENCY_REGIONS)[number]
 
 export function isCacheMode(v: string): v is CacheMode {

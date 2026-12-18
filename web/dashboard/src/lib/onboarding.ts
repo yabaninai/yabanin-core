@@ -1,3 +1,4 @@
+import { isResidencyRegion, RESIDENCY_REGIONS, type ResidencyRegion } from './orgSettings.ts'
 import { relatedListHref } from './inspectUrl.ts'
 
 export type StepState = boolean | null // null = not yet determined / failed
@@ -161,7 +162,7 @@ export function dashboardHomeLink(isRoot: boolean): string {
 // in the onboarding flag, so a closed wizard re-opens to the same derived
 // state and previously applied parts show done.
 
-export const WIZARD_RESIDENCY_PRESETS = ['none', 'SG', 'IN', 'ID'] as const
+export const WIZARD_RESIDENCY_PRESETS = ['none', ...RESIDENCY_REGIONS] as const
 export const WIZARD_SECURITY_PRESETS = ['open', 'network-readonly', 'network-off', 'internal-only'] as const
 export const WIZARD_DEPLOYMENT_PRESETS = ['compose', 'helm', 'managed'] as const
 
@@ -195,20 +196,16 @@ export const DEFAULT_WIZARD_SELECTION: WizardSelection = {
   deployment: 'compose',
 }
 
-/** Canonical pack per region — pinned to defaultPackID in
-    services/admin/handlers/policy_pack_handlers.go (the wizard displays it
-    on the review summary; the server still chooses the pack). */
-export const REGION_PACK_IDS: Record<'SG' | 'IN' | 'ID', string> = {
+export const REGION_PACK_IDS: Record<ResidencyRegion, string> = {
   SG: 'sg_pdpa_mas',
   IN: 'in_dpdp_rbi',
   ID: 'id_pdp',
+  JP: 'jp_appi',
 }
 
 /** The live region mapped back onto the privacy radio ('' → none). */
 export function wizardPresetFromRegion(region: string): WizardResidencyPreset {
-  return (WIZARD_RESIDENCY_PRESETS as readonly string[]).includes(region) && region !== 'none'
-    ? region as WizardResidencyPreset
-    : 'none'
+  return isResidencyRegion(region) ? region : 'none'
 }
 
 /** Minimal structural shape of one GET /policy-packs row the pack
@@ -232,9 +229,8 @@ export interface WizardPackRow {
 export function wizardAppliedPackRegions(rows: readonly WizardPackRow[] | null | undefined): string[] {
   const applied: string[] = []
   for (const row of rows ?? []) {
-    if (typeof row.region !== 'string' || typeof row.pack_id !== 'string') continue
-    const canonical = REGION_PACK_IDS[row.region as 'SG' | 'IN' | 'ID']
-    if (canonical === undefined || canonical !== row.pack_id) continue
+    if (typeof row.region !== 'string' || !isResidencyRegion(row.region)) continue
+    if (REGION_PACK_IDS[row.region] !== row.pack_id) continue
     if (row.enabled === false) continue
     applied.push(row.region)
   }
@@ -262,7 +258,9 @@ export function wizardItemDisplayState(
 }
 
 /** One concrete change the review step lists and Apply performs. */
-export type WizardPlanItem = { kind: 'residency' | 'pack' | 'preset'; id: string }
+export type WizardPlanItem =
+  | { kind: 'residency' | 'pack'; id: ResidencyRegion }
+  | { kind: 'preset'; id: Exclude<WizardSecurityPreset, 'open'> }
 
 export function wizardPlanItemKey(item: WizardPlanItem): string {
   return `${item.kind}:${item.id}`
