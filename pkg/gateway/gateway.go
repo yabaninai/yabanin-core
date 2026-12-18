@@ -686,7 +686,7 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 		return err
 	}
 	startup := guardPackStartup{
-		policy: guardPackPolicyFor(w.pool), log: w.l, mode: activeMode,
+		policy: guardPackPolicyFor(w.pool), log: w.l, mode: activeMode, builtinMode: mode,
 		root: packCfg.Dir, verifier: verifier,
 	}
 	lifecycle, err := startup.start(ctx, func() ([]guardhooks.PackSource, error) {
@@ -701,6 +701,7 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	}
 	if w.pool != nil {
 		gw.guardWatch = newGuardPackWatcher(startup.policy, w.l, activeMode, packCfg.Dir, gw.guardHooks, verifier)
+		gw.guardWatch.builtinMode = mode
 		go gw.guardWatch.Run(ctx)
 	}
 	return nil

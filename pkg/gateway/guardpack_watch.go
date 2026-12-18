@@ -29,11 +29,12 @@ const (
 // replica. It owns the atomic hook snapshot the request path reads and is
 // the only runtime mutator of that snapshot (single writer, atomic readers).
 type guardPackWatcher struct {
-	store    GuardPackPolicyStore
-	packRoot string
-	mode     guardhooks.Mode
-	log      *slog.Logger
-	interval time.Duration
+	store       GuardPackPolicyStore
+	packRoot    string
+	mode        guardhooks.Mode
+	builtinMode guardhooks.Mode
+	log         *slog.Logger
+	interval    time.Duration
 	// verifier is the static pack-signature verifier resolved once at
 	// startup (nil = no verifier configured): every materialized manifest is
 	// decoded under it, so a signed durable pack can only be adopted after
@@ -59,12 +60,13 @@ func newGuardPackWatcher(store GuardPackPolicyStore, l *slog.Logger, mode guardh
 		initial = guardhooks.New(mode)
 	}
 	w := &guardPackWatcher{
-		store:    store,
-		packRoot: packRoot,
-		mode:     mode,
-		log:      l,
-		interval: guardPackWatchInterval,
-		verifier: verifier,
+		store:       store,
+		packRoot:    packRoot,
+		mode:        mode,
+		builtinMode: mode,
+		log:         l,
+		interval:    guardPackWatchInterval,
+		verifier:    verifier,
 	}
 	w.hook.Store(initial)
 	return w
@@ -169,7 +171,7 @@ func (w *guardPackWatcher) probeOnce(ctx context.Context) {
 // here, and probeOnce keeps the last known-good hook enforcing).
 func (w *guardPackWatcher) materialize(requested string) (*guardhooks.Hook, error) {
 	if requested == coreDurableVersion {
-		return guardhooks.New(w.mode), nil
+		return guardhooks.New(w.builtinMode), nil
 	}
 	sources, err := resolveDurableGuardPackSources(w.packRoot, requested, w.verifier)
 	if err != nil {

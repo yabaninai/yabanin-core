@@ -85,18 +85,19 @@ func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slo
 var adoptStagedWithPrior = adoptWithPrior
 
 func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
-	startup := guardPackStartup{policy: policy, log: l, mode: mode, root: packRoot, verifier: verifier}
+	startup := guardPackStartup{policy: policy, log: l, mode: mode, builtinMode: mode, root: packRoot, verifier: verifier}
 	return startup.start(ctx, func() ([]guardhooks.PackSource, error) {
 		return sources, nil
 	})
 }
 
 type guardPackStartup struct {
-	policy   GuardPackPolicyStore
-	log      *slog.Logger
-	mode     guardhooks.Mode
-	root     string
-	verifier guardhooks.SignatureVerifier
+	policy      GuardPackPolicyStore
+	log         *slog.Logger
+	mode        guardhooks.Mode
+	builtinMode guardhooks.Mode
+	root        string
+	verifier    guardhooks.SignatureVerifier
 }
 
 func (s guardPackStartup) start(ctx context.Context, bootstrap func() ([]guardhooks.PackSource, error)) (*guardhooks.PackLifecycle, error) {
@@ -187,7 +188,11 @@ func (s guardPackStartup) resume(ctx context.Context, state policystore.GuardPac
 }
 
 func (s guardPackStartup) loadSelection(state policystore.GuardPackState) (*guardhooks.PackLifecycle, error) {
-	lifecycle := guardhooks.NewPackLifecycleAtRevision(state.Selection(), s.mode, s.policy, s.verifier)
+	mode := s.mode
+	if state.ActiveVersion == coreDurableVersion {
+		mode = s.builtinMode
+	}
+	lifecycle := guardhooks.NewPackLifecycleAtRevision(state.Selection(), mode, s.policy, s.verifier)
 	sources, resolveErr := resolveDurableGuardPackSources(s.root, state.ActiveVersion, s.verifier)
 	degrade := func(reason error) (*guardhooks.PackLifecycle, error) {
 		if state.Revision > 0 || state.ActiveManifestSHA256 != "" {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -99,4 +100,26 @@ func guardPackBootstrapRow(t *testing.T, pool *pgxpool.Pool) string {
 	err := pool.QueryRow(t.Context(), `SELECT to_jsonb(s)::text FROM guard_pack_state AS s WHERE s.id = 1`).Scan(&row)
 	require.NoError(t, err)
 	return row
+}
+
+func TestGuardPackBootstrapMissingRootKeepsBuiltinMode_Integration(t *testing.T) {
+	pool := testdb.Postgres(t)
+	signedWiringEnv(t, filepath.Join(t.TempDir(), "missing"), "")
+	t.Setenv("YABANIN_GUARD_PACK_MODE", "shadow")
+	w := &gatewayWiring{pool: pool, l: testLogger()}
+	w.cfg.GuardMode = "deny"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gw := &gateway{gatewayCore: gatewayCore{log: w.l}}
+	require.NoError(t, loadGuardHooks(ctx, w, gw))
+	require.NotNil(t, gw.guardWatch)
+	require.Equal(t, guardhooks.ModeLog, gw.guardWatch.mode)
+	const sample = "card 4242 4242 4242 4242"
+	assertGuardPackRevisionEffects(t, gw.guardHooks, "initial built-ins", sample)
+	require.Eventually(t, func() bool {
+		return gw.guardWatch.appliedVersion() == coreDurableVersion
+	}, 5*time.Second, 10*time.Millisecond)
+	out, err := gw.applyEgressGuards([]byte(sample))
+	require.ErrorIs(t, err, guardhooks.ErrDenied, "watcher changed built-in enforcement")
+	require.Nil(t, out)
 }
