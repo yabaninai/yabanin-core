@@ -4,8 +4,9 @@ import "testing"
 
 func TestIsValidRegion(t *testing.T) {
 	cases := map[string]bool{
-		"SG": true, "IN": true, "ID": true,
+		"SG": true, "IN": true, "ID": true, "JP": true,
 		"US": false, "EU": false, "": false, "sg": false,
+		"jp": false, "JP ": false, " JP": false,
 	}
 	for r, want := range cases {
 		if got := IsValidRegion(r); got != want {
