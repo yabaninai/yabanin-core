@@ -128,12 +128,18 @@ export function GuardPacksPage() {
   const [simulation, setSimulation] = useState<GuardPackSimulation | null>(null)
   const [simulateError, setSimulateError] = useState('')
   const [simulating, setSimulating] = useState(false)
-  const simulatingRef = useRef(false)
+  const simulationRequest = useRef<AbortController | null>(null)
   const sampleGeneration = useRef(0)
   const resetSimulation = () => {
     sampleGeneration.current++
     setSimulation(null)
     setSimulateError('')
+  }
+
+  const endSimulation = (request: AbortController | null) => {
+    if (simulationRequest.current !== request) return
+    simulationRequest.current = null
+    setSimulating(false)
   }
 
   const [outcome, setOutcome] = useState<MutationOutcome | null>(null)
@@ -146,22 +152,29 @@ export function GuardPacksPage() {
   const writesBlocked = busy || revision === null
   const validating = hasPendingValidation(validation)
 
-  const retry = busy ? undefined : {
+  const retry = writing || loading ? undefined : {
     label: t('common.retry'),
     onClick: () => {
+      simulationRequest.current?.abort()
+      endSimulation(simulationRequest.current)
       resetSimulation()
+      if (outcome?.kind === 'error' && outcome.view.kind === 'conflictState') {
+        setOutcome({ kind: 'error', view: { kind: 'conflict', serverMessage: outcome.view.serverMessage } })
+      }
       void refresh()
     },
   }
 
+  const requestBusy = () => writingRef.current || simulationRequest.current !== null || loading
+
   const runValidate = (row: GuardPackRow) => {
-    if (writingRef.current || simulatingRef.current || loading || !reviewablePackRow(row)) return
+    if (requestBusy() || !reviewablePackRow(row)) return
     setOutcome(null)
     void validate(row)
   }
 
   const beginWrite = () => {
-    if (writingRef.current || simulatingRef.current || loading) return false
+    if (requestBusy()) return false
     writingRef.current = true
     setWriting(true)
     resetSimulation()
@@ -209,23 +222,25 @@ export function GuardPacksPage() {
   }
 
   const runSimulate = async (row: GuardPackRow) => {
-    if (writingRef.current || simulatingRef.current || loading || hasPending() || !reviewablePackRow(row)) return
-    simulatingRef.current = true
+    if (requestBusy() || hasPending() || !reviewablePackRow(row)) return
+    const request = new AbortController()
+    simulationRequest.current = request
     setSimulating(true)
     resetSimulation()
     const generation = sampleGeneration.current
     const { pack_id: packId, pack_version: version } = row
     try {
-      const result = await simulateGuardPack(packId, version, sample)
+      const result = await simulateGuardPack(packId, version, sample, { signal: request.signal })
+      request.signal.throwIfAborted()
       if (!matchesSimulation(result, packId, version)) throw new Error(t('guardPacks.errorKind.http'))
       invalidateFromSimulation(packId, version, result.manifest_sha256)
       if (sampleGeneration.current === generation) setSimulation(result)
     } catch (err) {
+      if (request.signal.aborted) return
       invalidateFromSimulation(packId, version, undefined)
       if (sampleGeneration.current === generation) setSimulateError(requestErrorMessage(err))
     } finally {
-      simulatingRef.current = false
-      setSimulating(false)
+      endSimulation(request)
     }
   }
 

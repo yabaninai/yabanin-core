@@ -292,6 +292,61 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await validateAlpha(page, '1')
   })
 
+  for (const action of ['validate', 'simulate']) {
+    await t.test(`retry supersedes an unfinished ${action} request`, async t => {
+      const inventory = { unavailable: true, revision: 6 }
+      const page = await mount(t, browser, code, inventory)
+      const url = `${packs}/${action}`
+      const oldHash = 'e'.repeat(64)
+      const stale = action === 'validate' ? { ...validationReply('1'), manifest_sha256: oldHash } : {
+        status: 'simulated', ...packProof('1'), manifest_sha256: oldHash, total_findings: 0, truncated: false, findings: [],
+      }
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      await page.route(url, async route => {
+        await held
+        await route.fulfill({ json: stale })
+      }, { times: 1 })
+      const trigger = page.getByTestId(action === 'validate' ? 'guardpacks-validate-alpha' : 'guardpacks-simulate-run')
+      await page.getByTestId('guardpacks-sample-input').fill(sample)
+      const [pending] = await Promise.all([page.waitForRequest(url), trigger.click()])
+      try {
+        inventory.unavailable = false
+        await retryReads(page, 'status', 6)
+        await validateAlpha(page, '1')
+      } finally {
+        release()
+      }
+      const response = await pending.response()
+      if (response) await response.finished()
+      await expect(page.getByTestId('guardpacks-validation-manifest-sha256-alpha')).toHaveText(alphaManifests['1'])
+      await expect(page.getByTestId('guardpacks-activate-alpha')).toBeEnabled()
+      await expect(page.getByTestId('guardpacks-simulation')).toHaveCount(0)
+      await expect(page.getByTestId('guardpacks-simulate-error')).toHaveCount(0)
+    })
+  }
+
+  await t.test('retry after a rejected write keeps the refusal without presenting outdated live state', async t => {
+    const inventory: Inventory = { revision: 4 }
+    const page = await mount(t, browser, code, inventory)
+    await validateAlpha(page, '1')
+    await page.route(`${packs}/activate`, route => {
+      inventory.unavailable = true
+      return route.fulfill({ status: 409, json: { error: 'conflict', current: { active_version: 'earlier@3', revision: 5 } } })
+    })
+    await clickPost(page, 'activate', page.getByTestId('guardpacks-activate-alpha'), {
+      pack_id: 'alpha', version: '1', expected_manifest_sha256: alphaManifests['1'], expected_revision: 4,
+    })
+    await expect(page.getByTestId('guardpacks-status')).toContainText('status unavailable')
+    await expect(page.getByTestId('guardpacks-outcome-conflict-state')).toContainText('earlier@3')
+    inventory.unavailable = false
+    inventory.revision = 6
+    await retryReads(page, 'status', 6)
+    await expectActiveStatus(page)
+    await expect(page.getByTestId('guardpacks-outcome-error')).toContainText('API error 409: conflict')
+    await expect(page.getByTestId('guardpacks-outcome-conflict-state')).toHaveCount(0)
+  })
+
   const refusals = [
     { status: 404, json: { error: 'guard pack version not found: alpha@1' } },
     { status: 409, json: { error: 'guard pack changed since validation; validate again' } },
