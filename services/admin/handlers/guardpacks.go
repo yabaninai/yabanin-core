@@ -321,8 +321,8 @@ func readBoundedFile(w http.ResponseWriter, path string, limit int) ([]byte, boo
 // validGuardPackID applies the gateway wiring's pack-id grammar: a single
 // clean path component, so the manifest path cannot escape the pack root.
 func validGuardPackID(w http.ResponseWriter, packID string) bool {
-	if packID == "" || len(packID) > 256 || filepath.Base(packID) != packID || packID == "." || packID == ".." {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "pack_id must be a single path component (1..256 characters)"})
+	if len(packID) > 256 || !guardhooks.ValidDurablePackID(packID) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "pack_id must be one local directory name (1..256 bytes), without @ or comma, other than core.guardrails"})
 		return false
 	}
 	return true
@@ -331,8 +331,8 @@ func validGuardPackID(w http.ResponseWriter, packID string) bool {
 // validGuardPackVersion rejects empty/oversized request versions before any
 // filesystem work (the manifest comparison remains the real gate).
 func validGuardPackVersion(w http.ResponseWriter, version string) bool {
-	if version == "" || len(version) > maxGuardPackVersionLen {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "version must be 1 to " + fmt.Sprint(maxGuardPackVersionLen) + " characters"})
+	if len(version) > maxGuardPackVersionLen || !guardhooks.ValidDurablePackVersion(version) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "version must be 1 to " + fmt.Sprint(maxGuardPackVersionLen) + " bytes with no comma"})
 		return false
 	}
 	return true

@@ -44,6 +44,9 @@ func (g *GuardPackHandlers) mutationLifecycle(ctx context.Context, expected guar
 		}
 		return current, nil
 	}
+	if g.policy == nil {
+		return nil, errors.New("guard pack store unavailable")
+	}
 	state, err := g.policy.ActiveGuardPackState(ctx)
 	if err != nil {
 		return nil, err

@@ -170,6 +170,9 @@ func inventoryPackDir(root, name string, verifier guardhooks.SignatureVerifier) 
 	if decoded.PackID != name {
 		return guardPackListRow{Dir: name, Error: "manifest pack_id does not match the directory"}
 	}
+	if !selectablePackIdentity(name, decoded.PackVersion) {
+		return guardPackListRow{Dir: name, Error: "pack identity cannot be activated through the admin API"}
+	}
 	return guardPackListRow{
 		Dir:               name,
 		PackID:            decoded.PackID,
@@ -181,6 +184,12 @@ func inventoryPackDir(root, name string, verifier guardhooks.SignatureVerifier) 
 		// declares none.
 		Coverage: decoded.Coverage,
 	}
+}
+
+func selectablePackIdentity(id, version string) bool {
+	return len(id) <= 256 && len(version) <= maxGuardPackVersionLen &&
+		id == strings.TrimSpace(id) && version == strings.TrimSpace(version) &&
+		guardhooks.ValidDurablePackID(id) && guardhooks.ValidDurablePackVersion(version)
 }
 
 // guardPackRuntimeStatus is the loadability half of the status endpoint.
@@ -255,7 +264,7 @@ func (g *GuardPackHandlers) handleStatus(w http.ResponseWriter, r *http.Request)
 
 // Check the whole group without staging it on this process.
 func checkDurablePackLoadable(packDir string, selected guardhooks.PackRevision, verifier guardhooks.SignatureVerifier) (bool, string) {
-	identity := strings.TrimSpace(selected.Version)
+	identity := selected.Version
 	if identity == "" || identity == guardhooks.BuiltinChainVersion {
 		return true, ""
 	}
@@ -273,17 +282,12 @@ func checkDurablePackLoadable(packDir string, selected guardhooks.PackRevision, 
 	return true, ""
 }
 
-func validDurableDirectory(id string) bool {
-	return id != "" && filepath.Base(id) == id && id != "." && id != ".."
-}
-
 func statusPackSources(packDir, identity string, verifier guardhooks.SignatureVerifier) ([]guardhooks.PackSource, string) {
 	var sources []guardhooks.PackSource
 	seen := make(map[string]bool)
 	for _, part := range strings.Split(identity, ",") {
-		part = strings.TrimSpace(part)
 		packID, version, ok := strings.Cut(part, "@")
-		if !ok || version == "" || !validDurableDirectory(packID) {
+		if !ok || !guardhooks.ValidDurablePackID(packID) || !guardhooks.ValidDurablePackVersion(version) {
 			return nil, fmt.Sprintf("malformed durable guard pack identity %q", part)
 		}
 		if seen[packID] {
