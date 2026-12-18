@@ -6,9 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -83,16 +81,16 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 	if len(manifest.Files) != 1 || manifest.Files[0].Path != "detector.json" {
 		return VerifiedPack{}, nil, errors.New("guard pack load: expected exactly one detector.json file")
 	}
-	// Hash and load under the same resolved root, then check the bytes compiled.
-	rootReal, err := resolvePackRoot(root)
+	dir, err := openPackForVerification(root, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	verified, err := VerifyPack(rootReal, manifest)
+	defer func() { _ = dir.Close() }()
+	verified, err := verifyPackAt(dir, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	data, err := loadVerifiedDetectorFile(rootReal, manifest)
+	data, err := loadVerifiedDetectorFileAt(dir, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
@@ -149,41 +147,15 @@ func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (VersionedDe
 	}, nil
 }
 
-// resolvePackRoot resolves the operator-configured pack root to its real
-// (symlink-free) absolute path, the same normalization VerifyPack applies —
-// hoisted here so every load-side filesystem access addresses the exact
-// directory that was verified.
-func resolvePackRoot(root string) (string, error) {
-	rootAbs, err := filepath.Abs(root)
+// Recheck the exact bytes passed to the compiler under the verified directory handle.
+func loadVerifiedDetectorFileAt(root *os.Root, manifest PackManifest) ([]byte, error) {
+	rel, err := resolvePackFile(root, "detector.json", "guard pack load: read detector.json")
 	if err != nil {
-		return "", fmt.Errorf("guard pack load: resolve pack root: %w", err)
+		return nil, err
 	}
-	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	data, err := readPackFile(root, rel, "guard pack load", "detector.json", MaxDetectorFileBytes)
 	if err != nil {
-		return "", fmt.Errorf("guard pack load: resolve pack root: %w", err)
-	}
-	return rootReal, nil
-}
-
-// loadVerifiedDetectorFile reads detector.json under the symlink-resolved
-// pack root and re-hashes the loaded bytes against the manifest's declared
-// digest. VerifyPack hashed an earlier read of the same path; the bytes this
-// function returns are exactly what the evaluators will compile, so a file
-// swapped between verification and load is
-// rejected here fail-closed — nothing unverified is ever staged.
-func loadVerifiedDetectorFile(rootReal string, manifest PackManifest) ([]byte, error) {
-	path := filepath.Join(rootReal, "detector.json") // File name is fixed by the loader contract and checked against the manifest by the caller.
-	file, err := os.Open(path)                       // #nosec G304 -- the only accepted relative path is the fixed detector.json under the verified pack root.
-	if err != nil {
-		return nil, fmt.Errorf("guard pack load: read detector.json: %w", err)
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, MaxDetectorFileBytes+1))
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, fmt.Errorf("guard pack load: read detector.json: %w", readErr)
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("guard pack load: close detector.json: %w", closeErr)
+		return nil, err
 	}
 	if len(data) > MaxDetectorFileBytes {
 		return nil, fmt.Errorf("guard pack load: detector.json exceeds %d-byte limit", MaxDetectorFileBytes)
