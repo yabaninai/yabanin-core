@@ -225,16 +225,21 @@ async function expectSignedComparison(result: Locator) {
   await expect(result.locator('em')).toHaveCount(0)
 }
 
-async function whileComparisonPending(page: Page, submit: Locator, change: () => Promise<void>) {
+async function whileComparisonPending(
+  page: Page, submit: Locator, change: () => Promise<void>,
+  fixture: { action: string; body: object; reply: object } = {
+    action: 'compare-coverage', body: comparisonBody, reply: comparisonReply,
+  },
+) {
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
-  await page.route(comparisonURL, async route => {
+  await page.route(`${packs}/${fixture.action}`, async route => {
     await held
-    await route.fulfill({ json: comparisonReply })
+    await route.fulfill({ json: fixture.reply })
   }, { times: 1 })
   let pending: Request
   try {
-    pending = await clickPost(page, 'compare-coverage', submit, comparisonBody)
+    pending = await clickPost(page, fixture.action, submit, fixture.body)
     await expect(submit).toBeDisabled()
     await change()
   } finally {
@@ -318,6 +323,200 @@ async function signedComparisonTests(t: TestContext, browser: Browser, code: str
     })
     await expectSignedReviewsCleared(page)
     assert.deepEqual(requests, [comparisonURL, `${packs}/validate`])
+  })
+}
+
+const compareSampleURL = `${packs}/compare-sample`
+const pairText = '  Ω🚀 VAULT-Z4  '
+const sampleBody = { ...comparisonBody, sample: pairText }
+const secondSampleBody = { ...comparisonBody, sample: '    🚀 CHECK-Q8' }
+const sampleCanaries = [sample, 'VAULT-Z4', 'CHECK-Q8', '🚀', 'server detail']
+const changedMatches = {
+  current: {
+    pack_id: 'alpha', pack_version: '2', key_id: 'test-2027', digest: 'e'.repeat(64), at_finding_limit: false,
+    matches: [
+      { rule_id: 'token', rule_version: 'r2', start_byte: 2, end_byte: 4 },
+      { rule_id: 'token', rule_version: 'r2', start_byte: 9, end_byte: 17 },
+    ],
+  },
+  previous: {
+    pack_id: 'alpha', pack_version: '1', key_id: 'test-2026', digest: 'd'.repeat(64), at_finding_limit: false,
+    matches: [{ rule_id: 'marker', rule_version: 'r1', start_byte: 4, end_byte: 8 }],
+  },
+  matches_changed: true, comparison_at_limit: false,
+}
+const sameMatches = {
+  ...changedMatches, matches_changed: false,
+  current: { ...changedMatches.current, matches: changedMatches.previous.matches },
+}
+
+async function sampleComparison(t: TestContext, browser: Browser, code: string) {
+  const pair = await selectSignedPair(t, browser, code)
+  const { page } = pair
+  const containsSample = (text: string) => sampleCanaries.some(value => text.includes(value))
+  let leaked = false
+  page.on('console', message => { leaked ||= containsSample(message.text()) })
+  page.on('request', request => { leaked ||= containsSample(request.url()) })
+  t.after(() => assert.equal(leaked, false, 'comparison input appeared in a URL or console message'))
+  const field = (name: string) => page.getByTestId('guardpacks-sample-compare-' + name)
+  const input = field('input')
+  const run = field('submit')
+  await expect(input).toHaveValue('')
+  await expect(run).toBeDisabled()
+  return { ...pair, field, input, run, result: field('result') }
+}
+
+async function expectPrivateSample(page: Page) {
+  await expectNoSampleEcho(page.locator('body'), sampleCanaries)
+  const retained = await page.evaluate(needles => {
+    const persisted = JSON.stringify([localStorage, sessionStorage, document.cookie, location.href])
+    return needles.some(text => persisted.includes(text))
+  }, sampleCanaries)
+  assert.equal(retained, false, 'comparison input should not persist in browser storage')
+  await expectComparisonReadOnly(page)
+}
+
+async function expectMatchColumns(current: Locator, previous: Locator) {
+  await expect(current).toContainText('alpha@2')
+  await expect(current).toContainText('test-2027')
+  await expect(current).toContainText('e'.repeat(64))
+  await expect(previous).toContainText('alpha@1')
+  await expect(previous).toContainText('test-2026')
+  await expect(previous).toContainText('d'.repeat(64))
+  await expect(current.locator('tbody td')).toHaveText(['token', 'r2', '[2, 4)', 'token', 'r2', '[9, 17)'])
+  await expect(previous.locator('tbody td')).toHaveText(['marker', 'r1', '[4, 8)'])
+}
+
+async function sampleComparisonTests(t: TestContext, browser: Browser, code: string) {
+  await t.test('only an explicit comparison sends the separate sample and shows ordered UTF-8 byte ranges', async t => {
+    const { page, input, run, field, submit, previous, result, requests } = await sampleComparison(t, browser, code)
+    await input.fill('Ω'.repeat(8193))
+    await expect(field('invalid')).toBeVisible()
+    await expect(run).toBeDisabled()
+    await input.fill(' ')
+    await expect(run).toBeEnabled()
+    await input.fill(pairText)
+    await page.route(comparisonURL, route => route.fulfill({ json: comparisonReply }))
+    await clickPost(page, 'compare-coverage', submit, comparisonBody)
+    const claims = page.getByTestId('guardpacks-comparison-result')
+    await expect(claims).toBeVisible()
+    await expect(input).toHaveValue(pairText)
+    await expectPrivateSample(page)
+    assert.deepEqual(requests, [comparisonURL])
+
+    await page.route(compareSampleURL, route => route.fulfill({ json: changedMatches }), { times: 1 })
+    const request = await clickPost(page, 'compare-sample', run, sampleBody)
+    assert.equal(request.headers()['x-csrf-token'], 'fixture')
+    await expect(input).toHaveValue('')
+    await expect(result).toContainText('Reported matches changed.')
+    await expect(field('limit')).toHaveCount(0)
+    await expectMatchColumns(field('current'), field('previous'))
+    await expectPrivateSample(page)
+    await expect(page.getByTestId('guardpacks-activate-alpha/versions/1')).toBeEnabled()
+    await expect(page.getByTestId('guardpacks-activate-alpha/versions/2')).toBeEnabled()
+
+    await input.fill(secondSampleBody.sample)
+    await expect(result).toHaveCount(0)
+    await expect(claims).toBeVisible()
+    await page.route(compareSampleURL, route => route.fulfill({ json: sameMatches }), { times: 1 })
+    await clickPost(page, 'compare-sample', run, secondSampleBody)
+    await expect(input).toHaveValue('')
+    await expect(result).toContainText('Reported matches are identical.')
+    for (const side of ['current', 'previous']) {
+      await expect(field(side).locator('tbody td')).toHaveText(['marker', 'r1', '[4, 8)'])
+    }
+    await previous.selectOption('')
+    await expect(result).toHaveCount(0)
+    await expect(claims).toHaveCount(0)
+    await expect(input).toHaveCount(0)
+    await expectPrivateSample(page)
+    assert.deepEqual(requests, [comparisonURL, compareSampleURL, compareSampleURL])
+  })
+
+  await t.test('a capped side stays labelled while paging through bounded results without another POST', async t => {
+    const { page, input, run, field, requests } = await sampleComparison(t, browser, code)
+    const text = 'x'.repeat(10000) + 'Ω'.repeat(3192)
+    const matches = Array.from({ length: 10000 }, (_, i) => ({
+      rule_id: 'repeat', rule_version: 'v2', start_byte: i, end_byte: i + 1,
+    }))
+    await page.route(compareSampleURL, route => route.fulfill({ json: {
+      current: { ...changedMatches.current, matches, at_finding_limit: true },
+      previous: { ...changedMatches.previous, matches: [] },
+      matches_changed: true, comparison_at_limit: true,
+    } }))
+    await input.fill(text)
+    await clickPost(page, 'compare-sample', run, { ...comparisonBody, sample: text })
+    await expect(input).toHaveValue('')
+    await expect(field('limit')).toBeVisible()
+    const rows = field('current').locator('tbody tr')
+    await expect(rows).toHaveCount(50)
+    await expect(rows.last()).toContainText('[49, 50)')
+    await field('current-next').click()
+    await expect(rows).toHaveCount(50)
+    await expect(rows.first()).toContainText('[50, 51)')
+    await expect(field('limit')).toBeVisible()
+    await field('current-prev').click()
+    await expect(rows.first()).toContainText('[0, 1)')
+    await expectComparisonReadOnly(page)
+    assert.deepEqual(requests, [compareSampleURL])
+  })
+
+  const { previous } = changedMatches
+  const splitEmoji = { ...previous.matches[0], start_byte: 5 }
+  const refusal = { error: 'server detail ' + pairText }
+  const duplicate = '{"matches_changed":false,' + JSON.stringify(changedMatches).slice(1)
+  for (const [name, status, body] of [
+    ['denied access', 403, JSON.stringify(refusal)],
+    ['stale pins', 409, JSON.stringify(refusal)],
+    ['wrong signer', 200, JSON.stringify({ ...changedMatches, previous: { ...previous, key_id: 'test-2027' } })],
+    ['a split emoji', 200, JSON.stringify({ ...changedMatches, previous: { ...previous, matches: [splitEmoji] } })],
+    ['incorrect change flag', 200, JSON.stringify({ ...changedMatches, matches_changed: false })],
+    ['duplicate JSON field', 200, duplicate],
+  ] as const) {
+    await t.test(`sample comparison disposes of both reviews and hides input on ${name}`, async t => {
+      const { page, submit, input, run, result, requests } = await sampleComparison(t, browser, code)
+      await page.route(comparisonURL, route => route.fulfill({ json: comparisonReply }))
+      await clickPost(page, 'compare-coverage', submit, comparisonBody)
+      await expect(page.getByTestId('guardpacks-comparison-result')).toBeVisible()
+      await page.route(compareSampleURL, route => route.fulfill({ status, contentType: 'application/json', body }))
+      await input.fill(pairText)
+      await clickPost(page, 'compare-sample', run, sampleBody)
+      await expect(page.getByTestId('guardpacks-comparison-error')).toBeVisible()
+      await expect(result).toHaveCount(0)
+      await expect(input).toHaveCount(0)
+      await expectSignedReviewsCleared(page)
+      await expectPrivateSample(page)
+      assert.deepEqual(requests, [comparisonURL, compareSampleURL])
+    })
+  }
+
+  await t.test('a dismissed sample request cannot replace a later result for the same pair', async t => {
+    const { page, input, current, previous, submit, run, requests, result } = await sampleComparison(t, browser, code)
+    await page.route(comparisonURL, route => route.fulfill({ json: comparisonReply }))
+    await clickPost(page, 'compare-coverage', submit, comparisonBody)
+    const claims = page.getByTestId('guardpacks-comparison-result')
+    await expect(claims).toBeVisible()
+    await input.fill(pairText)
+    await whileComparisonPending(page, run, async () => {
+      await expect(input).toHaveValue('')
+      await expect(input).toBeDisabled()
+      await page.getByTestId('guardpacks-comparison-dismiss').click()
+      await expect(claims).toHaveCount(0)
+      await expect(input).toHaveCount(0)
+      await expect(current).toHaveValue('')
+      await expect(previous).toHaveValue('')
+      await current.selectOption('alpha/versions/2')
+      await previous.selectOption('alpha/versions/1')
+      await expect(input).toHaveValue('')
+      await page.route(compareSampleURL, route => route.fulfill({ json: sameMatches }))
+      await input.fill(secondSampleBody.sample)
+      await clickPost(page, 'compare-sample', run, secondSampleBody)
+      await expect(result).toContainText('Reported matches are identical.')
+    }, { action: 'compare-sample', body: sampleBody, reply: changedMatches })
+    await expect(result).toContainText('Reported matches are identical.')
+    await expect(claims).toHaveCount(0)
+    await expectPrivateSample(page)
+    assert.deepEqual(requests, [comparisonURL, compareSampleURL, compareSampleURL])
   })
 }
 
@@ -548,6 +747,7 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
   })
 
   await signedComparisonTests(t, browser, code)
+  await sampleComparisonTests(t, browser, code)
 
   await t.test('changed simulation and revoked access clear signed reviews before any write', async t => {
     const page = await mount(t, browser, code, { signed: true })
