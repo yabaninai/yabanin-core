@@ -115,6 +115,212 @@ function signedReply() {
   return { ...validation, signed_coverage: signedCoverage }
 }
 
+const comparisonURL = `${packs}/compare-coverage`
+const comparisonBody = {
+  pack_id: 'alpha',
+  current: { version: '2', manifest_sha256: alphaManifests['2'], digest: 'e'.repeat(64), key_id: 'test-2027' },
+  previous: { version: '1', manifest_sha256: alphaManifests['1'], digest: 'd'.repeat(64), key_id: 'test-2026' },
+}
+const comparisonReply = {
+  current: {
+    pack_id: 'alpha', pack_version: '2', digest: 'e'.repeat(64), key_id: 'test-2027',
+    scenarios: [
+      { ev_id: 'EV-A01', state: 'covered', reason: '' },
+      { ev_id: 'EV-A02', state: 'covered', reason: '' },
+      { ev_id: 'EV-A03', state: 'partial', reason: 'Review limited to receipts' },
+      { ev_id: 'EV-A04', state: 'not_covered', reason: 'Outside pack scope' },
+      { ev_id: 'EV-A05', state: 'unknown', reason: '' },
+      { ev_id: 'EV-A06', state: 'unknown', reason: '' },
+      { ev_id: 'EV-A07', state: 'unknown', reason: '' },
+      { ev_id: 'EV-A08', state: 'unknown', reason: '' },
+    ],
+  },
+  previous: signedReply().signed_coverage,
+  changed_scenarios: ['EV-A01', 'EV-A03', 'EV-A06'],
+}
+
+async function selectSignedPair(t: TestContext, browser: Browser, code: string) {
+  const page = await mount(t, browser, code, { rows: [
+    { dir: 'alpha/versions/1', pack_id: 'alpha', pack_version: '1', files: 1, signature_declared: true },
+    { dir: 'alpha/versions/2', pack_id: 'alpha', pack_version: '2', files: 1, signature_declared: true },
+  ] })
+  const panel = page.getByTestId('guardpacks-comparison')
+  const current = panel.getByTestId('guardpacks-comparison-current')
+  const previous = panel.getByTestId('guardpacks-comparison-previous')
+  const submit = panel.getByTestId('guardpacks-comparison-submit')
+  const requests: string[] = []
+  page.on('request', request => { if (request.method() !== 'GET') requests.push(request.url()) })
+  await page.getByTestId('guardpacks-simulate-pick-alpha/versions/2').click()
+  await page.getByTestId('guardpacks-sample-input').fill(sample)
+  const reviews = [
+    signedReply(),
+    { ...validationReply('2'), digest: 'e'.repeat(64), signed_coverage: comparisonReply.current },
+  ]
+  for (const review of reviews) {
+    const version = review.pack_version
+    await expect(panel).toHaveCount(0)
+    await page.route(`${packs}/validate`, route => route.fulfill({ json: review }), { times: 1 })
+    const validate = page.getByTestId(`guardpacks-validate-alpha/versions/${version}`)
+    await clickPost(page, 'validate', validate, { pack_id: 'alpha', version })
+    await expect(page.getByTestId(`guardpacks-activate-alpha/versions/${version}`)).toBeEnabled()
+  }
+  await expect(current).toHaveValue('')
+  await expect(previous).toHaveValue('')
+  await expect(submit).toBeDisabled()
+  await current.selectOption('alpha/versions/2')
+  await expect(previous.locator('option[value="alpha/versions/2"]')).toHaveCount(0)
+  await expect(submit).toBeDisabled()
+  await previous.selectOption('alpha/versions/1')
+  await expect(submit).toBeEnabled()
+  assert.deepEqual(requests, [`${packs}/validate`, `${packs}/validate`])
+  requests.length = 0
+  return { page, current, previous, submit, requests }
+}
+
+async function expectComparisonReadOnly(page: Page) {
+  await expectActiveStatus(page)
+  await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 4')
+  await expect(page.getByTestId('guardpacks-simulate-pack')).toHaveText('Pack under preview: alpha@2')
+  await expect(page.getByTestId('guardpacks-sample-input')).toHaveValue(sample)
+}
+
+async function expectSignedReviewsCleared(page: Page) {
+  await expect(page.getByTestId('guardpacks-comparison')).toHaveCount(0)
+  await expect(page.getByTestId('guardpacks-comparison-result')).toHaveCount(0)
+  await expect(page.getByTestId('guardpacks-coverage-alpha')).toHaveCount(0)
+  await expect(page.getByTestId('guardpacks-activate-alpha/versions/1')).toBeDisabled()
+  await expect(page.getByTestId('guardpacks-activate-alpha/versions/2')).toBeDisabled()
+}
+
+async function expectSignedComparison(result: Locator) {
+  await expect(result).toBeVisible()
+  await expect(result.getByRole('status')).toContainText('3 of 8 scenarios changed')
+  const headers = result.getByRole('columnheader')
+  await expect(headers.nth(1)).toContainText('alpha@2')
+  await expect(headers.nth(1)).toContainText('test-2027')
+  await expect(headers.nth(1)).toContainText('e'.repeat(64))
+  await expect(headers.nth(2)).toContainText('alpha@1')
+  await expect(headers.nth(2)).toContainText('test-2026')
+  await expect(headers.nth(2)).toContainText('d'.repeat(64))
+  const rows = result.locator('tbody tr')
+  await expect(rows).toHaveCount(8)
+  const expected = [
+    ['EV-A01', 'true', /^Covered$/, /^Unknown$/],
+    ['EV-A02', 'false', /^Covered$/, /^Covered$/],
+    ['EV-A03', 'true', /^Partially covered\s*Review limited to receipts$/, /^Partially covered\s*<em>Needs review<\/em>$/],
+    ['EV-A04', 'false', /^Not covered\s*Outside pack scope$/, /^Not covered\s*Outside pack scope$/],
+    ['EV-A05', 'false', /^Unknown$/, /^Unknown$/],
+    ['EV-A06', 'true', /^Unknown$/, /^Covered$/],
+    ['EV-A07', 'false', /^Unknown$/, /^Unknown$/],
+    ['EV-A08', 'false', /^Unknown$/, /^Unknown$/],
+  ] as const
+  for (const [index, [id, changed, current, previous]] of expected.entries()) {
+    const row = rows.nth(index)
+    await expect(row.getByRole('rowheader')).toContainText(id)
+    await expect(row).toHaveAttribute('data-changed', changed)
+    await expect(row.getByRole('cell')).toHaveText([current, previous])
+  }
+  await expect(rows.nth(0).getByText('Claim changed', { exact: true })).toBeVisible()
+  await expect(rows.nth(2).getByText('Reason changed', { exact: true })).toBeVisible()
+  await expect(result.locator('em')).toHaveCount(0)
+}
+
+async function whileComparisonPending(page: Page, submit: Locator, change: () => Promise<void>) {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(comparisonURL, async route => {
+    await held
+    await route.fulfill({ json: comparisonReply })
+  }, { times: 1 })
+  let pending: Request
+  try {
+    pending = await clickPost(page, 'compare-coverage', submit, comparisonBody)
+    await expect(submit).toBeDisabled()
+    await change()
+  } finally {
+    release()
+  }
+  const late = await pending.response()
+  if (late) await late.finished()
+  await expect(page.getByTestId('guardpacks-comparison-error')).toHaveCount(0)
+  await expectComparisonReadOnly(page)
+}
+
+async function signedComparisonTests(t: TestContext, browser: Browser, code: string) {
+  await t.test('explicit signed pair shows both declarations and reason-only changes without writing', async t => {
+    const { page, previous, submit, requests } = await selectSignedPair(t, browser, code)
+    await page.route(comparisonURL, route => route.fulfill({ json: comparisonReply }))
+    const request = await clickPost(page, 'compare-coverage', submit, comparisonBody)
+    assert.equal(request.headers()['x-csrf-token'], 'fixture')
+    const result = page.getByTestId('guardpacks-comparison-result')
+    await expectSignedComparison(result)
+    await expectNoSampleEcho(result, [sample])
+    await expectComparisonReadOnly(page)
+    await expect(page.getByTestId('guardpacks-activate-alpha/versions/1')).toBeEnabled()
+    await expect(page.getByTestId('guardpacks-activate-alpha/versions/2')).toBeEnabled()
+    await previous.selectOption('')
+    await expect(result).toHaveCount(0)
+    await expect(submit).toBeDisabled()
+    assert.deepEqual(requests, [comparisonURL])
+  })
+
+  const { previous, current } = comparisonReply
+  for (const [name, status, json] of [
+    ['access denied', 403, { error: 'private access detail' }],
+    ['stale pins', 409, { error: 'private stale detail' }],
+    ['substituted signer', 200, { ...comparisonReply, previous: { ...previous, key_id: current.key_id } }],
+    ['missing reason change', 200, { ...comparisonReply, changed_scenarios: ['EV-A01', 'EV-A06'] }],
+  ] as const) {
+    await t.test(`comparison clears old declarations and reviews on ${name}`, async t => {
+      const { page, submit, requests } = await selectSignedPair(t, browser, code)
+      const result = page.getByTestId('guardpacks-comparison-result')
+      await page.route(comparisonURL, route => route.fulfill({ json: comparisonReply }), { times: 1 })
+      await clickPost(page, 'compare-coverage', submit, comparisonBody)
+      await expect(result).toBeVisible()
+      await page.route(comparisonURL, route => route.fulfill({ status, json }), { times: 1 })
+      await clickPost(page, 'compare-coverage', submit, comparisonBody)
+      const error = page.getByTestId('guardpacks-comparison-error')
+      await expect(error).toBeVisible()
+      await expect(error).toHaveAttribute('role', 'alert')
+      await expectNoSampleEcho(error, [sample, 'private access detail', 'private stale detail'])
+      await expectSignedReviewsCleared(page)
+      await expectComparisonReadOnly(page)
+      assert.deepEqual(requests, [comparisonURL, comparisonURL])
+    })
+  }
+
+  await t.test('late comparison cannot overwrite a newly selected pair', async t => {
+    const { page, current, previous, submit, requests } = await selectSignedPair(t, browser, code)
+    const first = page.getByTestId('guardpacks-comparison-EV-A01').getByRole('cell')
+    await whileComparisonPending(page, submit, async () => {
+      await current.selectOption('alpha/versions/1')
+      await expect(previous).toHaveValue('')
+      await previous.selectOption('alpha/versions/2')
+      await page.route(comparisonURL, route => route.fulfill({ json: {
+        current: comparisonReply.previous, previous: comparisonReply.current, changed_scenarios: ['EV-A01', 'EV-A03', 'EV-A06'],
+      } }))
+      await clickPost(page, 'compare-coverage', submit, {
+        pack_id: 'alpha', current: comparisonBody.previous, previous: comparisonBody.current,
+      })
+      await expect(first).toHaveText(['Unknown', 'Covered'])
+    })
+    await expect(first).toHaveText(['Unknown', 'Covered'])
+    assert.deepEqual(requests, [comparisonURL, comparisonURL])
+  })
+
+  await t.test('late comparison cannot restore declarations after revalidation loses access', async t => {
+    const { page, submit, requests } = await selectSignedPair(t, browser, code)
+    await whileComparisonPending(page, submit, async () => {
+      await page.route(`${packs}/validate`, route => route.fulfill({ status: 403, json: { error: 'access denied' } }))
+      const validate = page.getByTestId('guardpacks-validate-alpha/versions/1')
+      await clickPost(page, 'validate', validate, { pack_id: 'alpha', version: '1' })
+      await expect(page.getByTestId('guardpacks-validation-alpha/versions/1')).toContainText('access denied')
+    })
+    await expectSignedReviewsCleared(page)
+    assert.deepEqual(requests, [comparisonURL, `${packs}/validate`])
+  })
+}
+
 async function expectActiveStatus(page: Page) {
   await expect(page.getByTestId('guardpacks-status-active')).toHaveText('beta@7')
   await expect(page.getByTestId('guardpacks-status-active-sha256')).toHaveText(activeManifest)
@@ -124,6 +330,7 @@ async function clickPost(page: Page, action: string, button: Locator, body: obje
   const [request] = await Promise.all([page.waitForRequest(`${packs}/${action}`), button.click()])
   assert.equal(request.method(), 'POST')
   assert.deepEqual(request.postDataJSON(), body)
+  return request
 }
 
 async function expectSampleSelection(input: Locator, start: number, end: number) {
@@ -339,6 +546,8 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(activate).toBeDisabled()
     assert.deepEqual(requests.filter(request => request.method() !== 'GET').map(request => request.url()), [url])
   })
+
+  await signedComparisonTests(t, browser, code)
 
   await t.test('changed simulation and revoked access clear signed reviews before any write', async t => {
     const page = await mount(t, browser, code, { signed: true })
