@@ -116,8 +116,8 @@ type chatContext struct {
 //	executeChatJSON       breaker + per-model retry + fallback chain
 //	finalizeChatJSON      usage/accounting, events, cache write, response
 func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
-	// Keep the entry context; admission updates *r with request-scoped labels.
-	ctx := r.Context()
+	// The dispatch context branches before admission adds workload labels.
+	ctx := gw.bindRequestGuard(r)
 	cc, ok := gw.normalizeChatRequest(w, r)
 	if !ok {
 		return

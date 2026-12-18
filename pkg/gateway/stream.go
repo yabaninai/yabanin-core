@@ -209,6 +209,7 @@ type streamRun struct {
 //nolint:contextcheck // publishEvent creates its own timeout context internally — standard pattern in gateway
 //nolint:gocritic // the trailing classifier parameters are an established positional call style shared by chat.go and the test suite
 func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info resolver.ModelInfo, body []byte, rawBodyMode bool, sessionID string, orgID string, teamID string, taskID string, reqID string, l *slog.Logger, dec routingDecision, classifierClass string, classifierConfidence float64, tierUsed string, classifierSource string, agentID string, cacheDisabled bool) {
+	ctx = gw.guardContext(ctx)
 	// clientWantsUsage: whether the CLIENT asked for
 	// stream_options.include_usage. dialAttempt clears it after
 	// ensureStreamUsage injected the flag on the winning hop — then the trailing
@@ -511,14 +512,8 @@ func (r *streamRun) admit(info resolver.ModelInfo) (flusher http.Flusher, ok boo
 		return flusher, false
 	}
 
-	// U1: pre-egress guard hooks on the streaming surface. The chatCompletions
-	// entry already guards the body before branching, so for that path this is
-	// a deterministic no-op re-scan (a redacted body has no secrets left to
-	// detect; a deny would have stopped the request before it got here). It is
-	// authoritative for any caller that reaches serveStream directly — no SSE
-	// byte is written until after this check passes, so a deny emits a clean
-	// terminal error frame instead of a half-open stream.
-	guarded, err := r.gw.applyEgressGuards(r.body)
+	// Direct stream callers also need the pre-egress check.
+	guarded, err := r.gw.applyRequestGuards(r.ctx, r.body)
 	if err != nil {
 		r.l.Warn("guard hooks denied stream request", "error", err)
 		reservationGateFrom(r.ctx).finalizeNoEvent(budget.TerminationPolicyDenied)

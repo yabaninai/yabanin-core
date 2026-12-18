@@ -5,13 +5,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/metrics"
 )
 
-// guardHook takes one immutable snapshot per request. Keeping a startup hook
-// here would miss activations on running replicas.
 func (gw *gateway) guardHook() *guardhooks.Hook {
 	if gw.guardWatch != nil {
 		if h := gw.guardWatch.currentHook(); h != nil {
@@ -22,6 +21,22 @@ func (gw *gateway) guardHook() *guardhooks.Hook {
 		return gw.guardLifecycle.ActiveHook()
 	}
 	return gw.guardHooks
+}
+
+// A request keeps its selected evaluator across admission, policy, retries
+// and stream delivery. A bound nil hook also represents a decision.
+func (gw *gateway) guardContext(ctx context.Context) context.Context {
+	if _, bound := guardhooks.RequestHook(ctx); bound {
+		return ctx
+	}
+	return guardhooks.WithRequestHook(ctx, gw.guardHook())
+}
+
+func (gw *gateway) bindRequestGuard(r *http.Request) context.Context {
+	if _, bound := guardhooks.RequestHook(r.Context()); !bound {
+		*r = *r.WithContext(guardhooks.WithRequestHook(r.Context(), gw.guardHook()))
+	}
+	return r.Context()
 }
 
 // guardApply and guardFailureOutcome are the two decisions of the enforce
@@ -54,17 +69,18 @@ func (gw *gateway) auditShadowGuard(stage string, h *guardhooks.Hook, text strin
 	}
 }
 
-// applyEgressGuards runs the pre-egress guard hooks over the request body that
-// is about to be forwarded upstream (card U1). It is a no-op when the hooks are
-// disabled (mode off) or unset.
-//
-// Returns the (possibly redacted) body to forward and a non-nil error when the
-// active mode is deny and a sensitive category was detected — the caller writes
-// a 400 and does not forward. Metrics (GuardHooksTotal) are recorded for every
-// detection in log/redact/deny modes. The hook is resolved per request via
-// guardHook so runtime activations are enforced without a restart.
+func (gw *gateway) applyRequestGuards(ctx context.Context, body []byte) ([]byte, error) {
+	if h, bound := guardhooks.RequestHook(ctx); bound {
+		return gw.applyGuardHook(h, body)
+	}
+	return gw.applyEgressGuards(body)
+}
+
 func (gw *gateway) applyEgressGuards(body []byte) ([]byte, error) {
-	h := gw.guardHook()
+	return gw.applyGuardHook(gw.guardHook(), body)
+}
+
+func (gw *gateway) applyGuardHook(h *guardhooks.Hook, body []byte) ([]byte, error) {
 	if h == nil || !h.Enabled() {
 		return body, nil
 	}
