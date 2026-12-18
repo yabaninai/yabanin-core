@@ -1413,22 +1413,8 @@ func configureShadowDispatcher(w *gatewayWiring, gw *gateway) {
 		w.l.Warn("shadow-mode disabled: invalid configuration", "error", err)
 	} else {
 		gw.shadow = shadow.NewDispatcher(vcfg, w.l.With("component", "shadow"))
-		// Residency-pinned orgs are never mirrored: their data may not
-		// leave the pinned region, and the shadow provider is arbitrary.
-		// Same adminStore lookup the residency enforcer uses (PA.5).
-		gw.shadow.SetPinnedOrgFunc(func(ctx context.Context, orgID string) bool {
-			if w.adminStore == nil {
-				return false
-			}
-			region, rerr := w.adminStore.GetOrgResidencyRegion(ctx, orgID)
-			if rerr != nil {
-				// Fail-safe for shadow: unknown region ⇒ not pinned.
-				// The residency enforcer itself is fail-closed at
-				// request time and will deny if the org is regulated.
-				return false
-			}
-			return region != "" && region != "global"
-		})
+		gw.shadow.SetPinnedOrgFunc(w.suppressShadow)
+
 		w.l.Info("shadow-mode initialized", "model", vcfg.Model, "sample_rate", vcfg.SampleRate,
 			"timeout", vcfg.Timeout, "max_concurrent", vcfg.MaxConcurrent, "daily_budget_usd", vcfg.DailyBudgetUSD)
 	}

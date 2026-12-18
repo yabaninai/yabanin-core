@@ -102,3 +102,15 @@ func (w *gatewayWiring) orgResidencyRegion(ctx context.Context, orgID string) po
 	}
 	return policy.RegionGlobal
 }
+
+// Shadow dispatch performs a second lookup, which can fail after admission.
+func (w *gatewayWiring) suppressShadow(ctx context.Context, orgID string) bool {
+	if w.adminStore == nil {
+		return w.residency != nil
+	}
+	region, err := w.adminStore.GetOrgResidencyRegion(ctx, orgID)
+	if err != nil {
+		return w.residency != nil
+	}
+	return region != "" && region != "global"
+}
