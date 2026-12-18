@@ -34,6 +34,8 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 
@@ -62,8 +65,6 @@ type GuardPolicyStore interface {
 // compile pin: the durable adapter satisfies the handler seam.
 var _ GuardPolicyStore = (*policystore.GuardPolicyCAS)(nil)
 
-// guardPackBodyLimit caps the JSON body (two short strings; a DoS bound, not
-// a feature limit — canaryBodyLimit parity).
 const guardPackBodyLimit = 4 * 1024
 
 // maxGuardPackVersionLen bounds the requested version string; the manifest
@@ -76,6 +77,8 @@ const maxGuardPackVersionLen = 128
 // conflict-state reads) and the static pack-signature verifier resolved once
 // at admin startup.
 type GuardPackHandlers struct {
+	// Stage and Activate share one candidate slot across requests.
+	mutation sync.Mutex
 	// packDir is the operator-configured pack root (the same layout the
 	// gateway startup wiring reads: <dir>/<pack_id>/manifest.json).
 	packDir string
@@ -133,9 +136,44 @@ func (g *GuardPackHandlers) unwired(w http.ResponseWriter) bool {
 	return false
 }
 
-type guardPackActivateBody struct {
+type guardPackValidateBody struct {
 	PackID  string `json:"pack_id"`
 	Version string `json:"version"`
+}
+
+type guardPackActivateBody struct {
+	PackID                 string      `json:"pack_id"`
+	Version                string      `json:"version"`
+	ExpectedManifestSHA256 manifestPin `json:"expected_manifest_sha256"`
+}
+
+type manifestPin string
+
+func (pin *manifestPin) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	digest, err := hex.DecodeString(text)
+	if err != nil || len(digest) != sha256.Size || text != strings.ToLower(text) {
+		return errors.New("expected a lowercase SHA-256 digest")
+	}
+	*pin = manifestPin(text)
+	return nil
+}
+
+// The canonical payload digest excludes the signature envelope.
+func guardManifestHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (g *GuardPackHandlers) beginMutation(w http.ResponseWriter) bool {
+	if !g.mutation.TryLock() {
+		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack mutation in progress"})
+		return false
+	}
+	return true
 }
 
 // handleActivate serves POST /api/guard-packs/activate: verify and stage the
@@ -152,29 +190,28 @@ func (g *GuardPackHandlers) handleActivate(w http.ResponseWriter, r *http.Reques
 	}
 	packID := strings.TrimSpace(body.PackID)
 	version := strings.TrimSpace(body.Version)
-	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
-		return
-	}
 	manifest, root, ok := g.loadPackManifest(w, packID, version)
 	if !ok {
 		return
 	}
-	// Stage verifies every declared file (SHA-256) and compiles the
-	// detector chain before anything is published. A verification failure
-	// is a 409, not a 500: the pack exists but cannot take over the active
-	// state, and nothing changed.
+	hash := guardManifestHash(manifest)
+	if body.ExpectedManifestSHA256 != "" && string(body.ExpectedManifestSHA256) != hash {
+		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack changed since validation; validate again"})
+		return
+	}
+	if !g.beginMutation(w) {
+		return
+	}
+	defer g.mutation.Unlock()
 	if _, err := g.lifecycle.Stage(root, manifest); err != nil {
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
 		return
 	}
-	// Activate runs the durable policy CAS; only a winning CAS exposes the
-	// staged hook as active (in-memory, no restart needed for consumers of
-	// this lifecycle).
 	if err := g.lifecycle.Activate(r.Context()); err != nil {
 		g.writeLifecycleError(w, r, err)
 		return
 	}
-	g.auditAction(r, "activate", "guard_pack", "pack="+packID+",version="+version)
+	g.auditAction(r, "activate", "guard_pack", "pack="+packID+",version="+version+",manifest_sha256="+hash)
 	g.writeState(r.Context(), w, http.StatusOK, "activated")
 }
 
@@ -185,6 +222,10 @@ func (g *GuardPackHandlers) handleRollback(w http.ResponseWriter, r *http.Reques
 	if g.unwired(w) {
 		return
 	}
+	if !g.beginMutation(w) {
+		return
+	}
+	defer g.mutation.Unlock()
 	if err := g.lifecycle.Rollback(r.Context()); err != nil {
 		g.writeLifecycleError(w, r, err)
 		return
@@ -198,6 +239,9 @@ func (g *GuardPackHandlers) handleRollback(w http.ResponseWriter, r *http.Reques
 // pack_id and pack_version, so a version that is not on disk is the same 404
 // as a pack that is not (fail-closed; no partial identity is trusted).
 func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, version string) ([]byte, string, bool) {
+	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
+		return nil, "", false
+	}
 	if g.packDir == "" {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "guard pack directory not configured"})
 		return nil, "", false
@@ -334,9 +378,7 @@ func decodeGuardPackBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid request body"})
 		return false
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	if checkStrictJSON(raw, jsonSchemaOf(dst)) != nil || json.Unmarshal(raw, dst) != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid request body"})
 		return false
 	}

@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/services/admin/handlers"
@@ -40,7 +44,11 @@ func pinManifestHash(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = root.Close() })
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	data, err := root.ReadFile("alpha/manifest.json")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +104,11 @@ func pinAssertUnchanged(t *testing.T, router http.Handler, lifecycle *guardhooks
 	if _, _, err := lifecycle.ActiveHook().Apply("GPOTHER_SECRET_TOKEN"); err != nil {
 		t.Errorf("replacement hook rejected probe: %v", err)
 	}
+	pinAssertNoPublication(t, router, cookie)
+}
+
+func pinAssertNoPublication(t *testing.T, router http.Handler, cookie string) {
+	t.Helper()
 	w := guardPackRequest(t, router, http.MethodGet, gpStatusPath, cookie, "")
 	var status guardStatusBody
 	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
@@ -129,7 +142,7 @@ func TestGuardPackPinActivation(t *testing.T) {
 			if current, _ := store.snapshot(); current != "alpha@1" || store.writes != 1 {
 				t.Errorf("activation durable state = %q, writes %d", current, store.writes)
 			}
-			if _, _, err := lifecycle.ActiveHook().Apply("GPBLOCK_SECRET_TOKEN"); err == nil {
+			if _, _, err := lifecycle.ActiveHook().Apply("GPBLOCK_SECRET_TOKEN"); !errors.Is(err, guardhooks.ErrDenied) {
 				t.Error("activated hook did not deny pack probe")
 			}
 		})
@@ -178,5 +191,123 @@ func TestGuardPackPinInvalid(t *testing.T) {
 			}
 			pinAssertUnchanged(t, router, lifecycle, store, root)
 		})
+	}
+}
+
+type pausedPackStore struct {
+	guardCASStub
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (s *pausedPackStore) CompareAndSwap(ctx context.Context, from, to string) error {
+	if to == "alpha@1" {
+		close(s.entered)
+		select {
+		case <-s.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.guardCASStub.CompareAndSwap(ctx, from, to)
+}
+
+func TestGuardPackPinConcurrentMutations(t *testing.T) {
+	dir := t.TempDir()
+	writeGuardPackFixture(t, dir, "alpha", "1", gpDetect)
+	writeGuardPackFixture(t, dir, "beta", "2", "BETA_[0-9]+")
+	store := &pausedPackStore{entered: make(chan struct{}), resume: make(chan struct{})}
+	lifecycle := guardhooks.NewPackLifecycle("core", guardhooks.ModeDeny, store)
+	h := handlers.New(&stubStore{}, gpSecret, "localhost", nil)
+	h.SetGuardPackHandlers(handlers.NewGuardPackHandlers(dir, lifecycle, store, nil))
+	router := h.SetupRouter()
+	root := makeSessionCookie(t, "root@x.test", true, gpSecret)
+	post := func(path, body string) <-chan int {
+		result := make(chan int, 1)
+		go func() { result <- guardPackRequest(t, router, http.MethodPost, path, root, body).Code }()
+		return result
+	}
+	first := post(gpActivatePath, pinBody(pinManifestHash(t, dir)))
+	release := sync.OnceFunc(func() { close(store.resume) })
+	defer release()
+	select {
+	case <-store.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("activation never reached durable store")
+	}
+	for path, body := range map[string]string{gpActivatePath: `{"pack_id":"beta","version":"2"}`, gpRollbackPath: ""} {
+		select {
+		case code := <-post(path, body):
+			if code != http.StatusConflict {
+				t.Errorf("%s: status %d, want 409", path, code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s blocked on another mutation", path)
+		}
+	}
+	release()
+	if code := <-first; code != http.StatusOK {
+		t.Fatalf("first activation status %d", code)
+	}
+	if active, _ := store.snapshot(); active != "alpha@1" {
+		t.Errorf("wrong winner %q", active)
+	}
+}
+
+func TestGuardPackPinCoversExactBytes(t *testing.T) {
+	dir := t.TempDir()
+	writeGuardPackFixture(t, dir, "alpha", "1", gpDetect)
+	hash := pinManifestHash(t, dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const path = "alpha/manifest.json"
+	data, err := root.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	router, lifecycle, store := pinRouter(t, dir)
+	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
+	w := guardPackRequest(t, router, http.MethodPost, gpActivatePath, cookie, pinBody(hash))
+	if w.Code != http.StatusConflict {
+		t.Errorf("manifest reformatted since validation, got %d", w.Code)
+	}
+	pinAssertUnchanged(t, router, lifecycle, store, cookie)
+}
+
+func TestGuardPackPinDirectoryMismatch(t *testing.T) {
+	dir := t.TempDir()
+	writeGuardPackFixture(t, dir, "alpha", "1", gpDetect)
+	if err := os.Rename(filepath.Join(dir, "alpha"), filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	router := guardPackRouter(t, &guardCASStub{}, dir)
+	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
+	w := guardPackRequest(t, router, http.MethodGet, gpListPath, cookie, "")
+	var list struct {
+		Packs []struct {
+			Dir    string `json:"dir"`
+			PackID string `json:"pack_id"`
+			Error  string `json:"error"`
+		} `json:"packs"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || len(list.Packs) != 1 {
+		t.Fatalf("inventory response %d %s", w.Code, w.Body)
+	}
+	row := list.Packs[0]
+	if row.Dir != "alias" || row.PackID != "" || row.Error == "" {
+		t.Errorf("ambiguous pack selectable: %+v", row)
 	}
 }

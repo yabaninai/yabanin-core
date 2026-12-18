@@ -119,10 +119,20 @@ A simulation request additionally supplies `sample`:
 {"pack_id":"example.marker","version":"0.1.0","sample":"SYNTHETIC_MARKER_TEST"}
 ```
 
-These are request bodies, not an unauthenticated activation recipe. The
-requested ID/version must match the manifest on disk. See
-`services/admin/handlers/guardpacks.go` and `guardpacks_read.go` for the current
-response and validation contract.
+The pack directory must match the manifest ID. Both validation and simulation
+return `manifest_sha256` for the exact manifest bytes, including any signature.
+The separate `digest` covers the canonical payload and omits the signature.
+
+To activate the reviewed revision, copy `manifest_sha256` into the optional
+`expected_manifest_sha256` string on the activation request. Use 64 lowercase
+hex characters. The dashboard requires a successful validation and always
+sends this value. A changed manifest, even a formatting change, returns 409
+before staging. Repeat validation and review the new hash. Existing clients
+omitting the field retain the previous version-only request behavior.
+
+This check binds the local activation. The durable record still uses version
+labels. Publish immutable files under a new version for each change and
+verify their distribution to every server.
 
 Activation uses a compare-and-swap operation in the durable policy store before
 publishing the local active state. Concurrent changes can return **409**;

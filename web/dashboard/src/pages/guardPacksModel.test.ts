@@ -25,12 +25,12 @@ describe('guard packs wire payloads', () => {
 })
 
 describe('guard pack activation review', () => {
-  const row = { dir: '__proto__', pack_id: 'alpha', pack_version: '2.0' }
+  const row = { dir: 'alpha', pack_id: 'alpha', pack_version: '2.0' }
   const valid = { status: 'valid', pack_id: 'alpha', pack_version: '2.0', digest: 'd'.repeat(64), manifest_sha256: manifestSha256 }
 
   it('uses the full manifest hash, not the canonical digest', () => {
     const review = createGuardPackReview(row, valid)
-    assert.deepEqual(review, { dir: '__proto__', packId: 'alpha', version: '2.0', manifestSha256 })
+    assert.deepEqual(review, { dir: 'alpha', packId: 'alpha', version: '2.0', manifestSha256 })
     assert.equal(reviewForRow(row, review ?? undefined), review)
   })
 
@@ -50,6 +50,9 @@ describe('guard pack activation review', () => {
       assert.equal(reviewForRow(other, review), null)
     }
     assert.equal(reviewForRow(row, undefined), null)
+    assert.equal(createGuardPackReview({ ...row, dir: 'other' }, valid), null)
+    const special = createGuardPackReview({ ...row, dir: '__proto__', pack_id: '__proto__' }, { ...valid, pack_id: '__proto__' })
+    assert.equal(special?.dir, '__proto__')
     assert.equal(reviewForRow(row, { ...review, manifestSha256: '' }), null)
     assert.equal(createGuardPackReview({ dir: row.dir }, valid), null)
     assert.equal(createGuardPackReview({ ...row, dir: '' }, valid), null)

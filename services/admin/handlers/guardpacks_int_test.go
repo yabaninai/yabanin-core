@@ -51,8 +51,14 @@ func TestGuardPacks_DurableCASIntegration(t *testing.T) {
 	routerA := h.SetupRouter()
 	rootCookie := makeSessionCookie(t, "root@x.test", true, gpSecret)
 
-	// Activate through the HTTP API.
-	w := guardPackRequest(t, routerA, http.MethodPost, gpActivatePath, rootCookie, `{"pack_id":"alpha","version":"1"}`)
+	stale := pinManifestHash(t, packRoot)
+	writeGuardPackFixture(t, packRoot, "alpha", "1", "GPBLOCK_[A-Z]+_TOKEN|NEW_[0-9]+")
+	w := guardPackRequest(t, routerA, http.MethodPost, gpActivatePath, rootCookie, pinBody(stale))
+	require.Equal(t, http.StatusConflict, w.Code)
+	var count int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT COUNT(*) FROM guard_pack_state WHERE id = 1").Scan(&count))
+	require.Zero(t, count)
+	w = guardPackRequest(t, routerA, http.MethodPost, gpActivatePath, rootCookie, pinBody(pinManifestHash(t, packRoot)))
 	require.Equal(t, http.StatusOK, w.Code, "activate via API: %s", w.Body.String())
 	require.Contains(t, w.Body.String(), `"active_version":"alpha@1"`)
 

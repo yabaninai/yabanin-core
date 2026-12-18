@@ -34,7 +34,7 @@ function nonEmptyString(value: unknown): value is string {
 }
 
 export function reviewablePackRow(row: GuardPackRow): row is GuardPackRow & { pack_id: string; pack_version: string } {
-  return !row.error && nonEmptyString(row.dir) && nonEmptyString(row.pack_id) && nonEmptyString(row.pack_version)
+  return !row.error && row.dir === row.pack_id && nonEmptyString(row.pack_id) && nonEmptyString(row.pack_version)
 }
 
 export function isManifestSha256(value: unknown): value is string {

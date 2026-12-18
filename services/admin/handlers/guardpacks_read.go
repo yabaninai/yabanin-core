@@ -167,6 +167,9 @@ func inventoryPackDir(root, name string, verifier guardhooks.SignatureVerifier) 
 	if err != nil {
 		return guardPackListRow{Dir: name, Error: "manifest is not loadable: " + err.Error()}
 	}
+	if decoded.PackID != name {
+		return guardPackListRow{Dir: name, Error: "manifest pack_id does not match the directory"}
+	}
 	return guardPackListRow{
 		Dir:               name,
 		PackID:            decoded.PackID,
@@ -303,13 +306,14 @@ type guardPackFinding struct {
 }
 
 type guardPackSimulateResponse struct {
-	Status        string             `json:"status"`
-	PackID        string             `json:"pack_id"`
-	PackVersion   string             `json:"pack_version"`
-	Digest        string             `json:"digest"`
-	TotalFindings int                `json:"total_findings"`
-	Truncated     bool               `json:"truncated"`
-	Findings      []guardPackFinding `json:"findings"`
+	ManifestSHA256 string             `json:"manifest_sha256"`
+	Status         string             `json:"status"`
+	PackID         string             `json:"pack_id"`
+	PackVersion    string             `json:"pack_version"`
+	Digest         string             `json:"digest"`
+	TotalFindings  int                `json:"total_findings"`
+	Truncated      bool               `json:"truncated"`
+	Findings       []guardPackFinding `json:"findings"`
 	// Categories is the deduped category set at the SCAN confidence
 	// threshold (Hook.Scan parity) — the categories the runtime would act
 	// on, as opposed to the raw offset-level findings above which include
@@ -331,9 +335,6 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 	}
 	packID := strings.TrimSpace(body.PackID)
 	version := strings.TrimSpace(body.Version)
-	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
-		return
-	}
 	manifest, root, ok := g.loadPackManifest(w, packID, version)
 	if !ok {
 		return
@@ -343,9 +344,6 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
 		return
 	}
-	// The same combined evaluator a staged candidate runs with (built-ins
-	// first, pack detectors after), so the preview matches what activation
-	// would enforce.
 	evaluator, err := guardhooks.NewExtendedEvaluator(detectors...)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed simulation: " + err.Error()})
@@ -385,23 +383,25 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 		categories = append(categories, string(hit.Category))
 	}
 	writeJSON(w, http.StatusOK, guardPackSimulateResponse{
-		Status:        "simulated",
-		PackID:        verified.Manifest.PackID,
-		PackVersion:   verified.Manifest.PackVersion,
-		Digest:        verified.Digest,
-		TotalFindings: total,
-		Truncated:     truncated,
-		Findings:      findings,
-		Categories:    categories,
+		ManifestSHA256: guardManifestHash(manifest),
+		Status:         "simulated",
+		PackID:         verified.Manifest.PackID,
+		PackVersion:    verified.Manifest.PackVersion,
+		Digest:         verified.Digest,
+		TotalFindings:  total,
+		Truncated:      truncated,
+		Findings:       findings,
+		Categories:     categories,
 	})
 }
 
 type guardPackValidateResponse struct {
-	Status      string `json:"status"`
-	PackID      string `json:"pack_id"`
-	PackVersion string `json:"pack_version"`
-	Digest      string `json:"digest"`
-	Detectors   int    `json:"detectors"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+	Status         string `json:"status"`
+	PackID         string `json:"pack_id"`
+	PackVersion    string `json:"pack_version"`
+	Digest         string `json:"digest"`
+	Detectors      int    `json:"detectors"`
 }
 
 // handleValidate serves POST /api/guard-packs/validate: the activate path's
@@ -413,15 +413,12 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 	if g.unwired(w) {
 		return
 	}
-	var body guardPackActivateBody
+	var body guardPackValidateBody
 	if !decodeGuardPackBody(w, r, &body) {
 		return
 	}
 	packID := strings.TrimSpace(body.PackID)
 	version := strings.TrimSpace(body.Version)
-	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
-		return
-	}
 	manifest, root, ok := g.loadPackManifest(w, packID, version)
 	if !ok {
 		return
@@ -432,11 +429,12 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, guardPackValidateResponse{
-		Status:      "valid",
-		PackID:      verified.Manifest.PackID,
-		PackVersion: verified.Manifest.PackVersion,
-		Digest:      verified.Digest,
-		Detectors:   len(detectors),
+		ManifestSHA256: guardManifestHash(manifest),
+		Status:         "valid",
+		PackID:         verified.Manifest.PackID,
+		PackVersion:    verified.Manifest.PackVersion,
+		Digest:         verified.Digest,
+		Detectors:      len(detectors),
 	})
 }
 

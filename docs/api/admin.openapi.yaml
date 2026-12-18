@@ -2904,11 +2904,26 @@ paths:
       summary: Verify, stage and activate one on-disk guard detector pack by id + version (durable CAS; no restart needed for consumers of the lifecycle)
       operationId: activateGuardPack
       x-permission: root
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pack_id, version]
+              additionalProperties: false
+              properties:
+                pack_id: { type: string }
+                version: { type: string }
+                expected_manifest_sha256:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  description: Optional SHA-256 of the exact manifest bytes returned as manifest_sha256 by validation or simulation. A mismatch returns 409 before staging.
       responses:
         "200": { description: "Activated: {status: activated, active_version, previous_version} — the version identity is pack@version (multi-pack candidates join them)" }
         "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
         "404": { description: Unknown pack (no manifest under the configured pack root) or unknown version (manifest declares a different pack_version) }
-        "409": { description: "Conflict: the durable active version moved (another activation won — body carries {error, current: {active_version, previous_version}}), or the pack failed manifest/detector verification (fail-closed, nothing changed)" }
+        "409": { description: "Conflict: the reviewed manifest changed, another mutation is in progress, the durable active version moved (another activation won — body carries {error, current: {active_version, previous_version}}), or the pack failed manifest/detector verification (fail-closed, nothing changed)" }
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/rollback:
@@ -2918,7 +2933,7 @@ paths:
       x-permission: root
       responses:
         "200": { description: "Rolled back: {status: rolled_back, active_version, previous_version}" }
-        "409": { description: "Conflict: the durable active version moved, no active pack, or no prior version to restore" }
+        "409": { description: "Conflict: the reviewed manifest changed, another mutation is in progress, the durable active version moved, no active pack, or no prior version to restore" }
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle not configured }
 
@@ -2953,7 +2968,7 @@ paths:
       operationId: validateGuardPack
       x-permission: root
       responses:
-        "200": { description: "Valid: {status: valid, pack_id, pack_version, digest, detectors} — identical verification semantics to the activate path's stage step, so a valid preview cannot pass where activation would fail" }
+        "200": { description: "Valid: {status: valid, pack_id, pack_version, digest, manifest_sha256, detectors}. The manifest hash includes the signature envelope." }
         "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
         "404": { description: Unknown pack or version (same fail-closed identity checks as activate) }
         "409": { description: "The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file)" }
@@ -2964,7 +2979,7 @@ paths:
       operationId: simulateGuardPack
       x-permission: root
       responses:
-        "200": { description: "Simulated: {status: simulated, pack_id, pack_version, digest, total_findings, truncated, findings: [{detector, category, start, end, confidence}]} — the sample is scanned by the same chain a staged candidate runs with (built-ins first, pack detectors after); the findings array is capped at 100 with total_findings + truncated carrying the full count" }
+        "200": { description: "Simulated: {status: simulated, pack_id, pack_version, digest, manifest_sha256, total_findings, truncated, findings: [{detector, category, start, end, confidence}]} — the sample is scanned by the same chain a staged candidate runs with (built-ins first, pack detectors after); the findings array is capped at 100 with total_findings + truncated carrying the full count" }
         "400": { description: Invalid body (pack_id single path component; version 1..128 characters; body cap 128 KiB) }
         "404": { description: Unknown pack or version }
         "409": { description: The pack failed verification or the simulation could not run }
