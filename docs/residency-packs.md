@@ -62,8 +62,14 @@ digests. If a required file is missing or its digest does not match, startup
 fails. A gateway with neither a database nor operator-pinned packs needs no
 residency assets.
 
-For a standalone installation, ship all four files in `packs/residency` next to
-the gateway binary. Gateway images already include them. To use a different
+`make release-artifacts` includes the four files in the same `SHA256SUMS` as the
+standalone binaries. Verify the release before installation. Copy the complete
+`packs/residency` directory next to `yabanin` or `yabanin-gateway` and keep the
+files together when rolling back. Use an empty release directory when the shipped
+profiles change. Rebuilding leaves customized or unexpected files untouched
+and stops if the existing inventory differs.
+
+Gateway images already include the four files. To use a different
 directory for the shipped files, set `YABANIN_RESIDENCY_ASSETS` to an absolute
 path to the directory containing all four JSON files. An empty value is invalid.
 The gateway never searches the working directory or the source checkout.

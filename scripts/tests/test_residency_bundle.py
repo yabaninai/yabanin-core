@@ -57,6 +57,49 @@ class ResidencyBundleTest(unittest.TestCase):
         self.assertGreater(result.returncode, 0, result)
         self.assertFalse(os.path.lexists(self.output))
 
+    def stage(self):
+        return subprocess.run(
+            [sys.executable, str(self.repo / SCRIPT), "--stage", "."],
+            cwd=self.output.parent, capture_output=True, timeout=15,
+        )
+
+    def test_clean_and_repeated_release_staging(self):
+        release = self.output.parent
+        (release / "yabanin").write_bytes(b"sentinel")
+        for _ in range(2):
+            result = self.stage()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            files = {str(p.relative_to(release)) for p in release.rglob("*") if p.is_file()}
+            self.assertEqual(files, {"yabanin", *PACK_PINS})
+            self.assertEqual((release / "yabanin").read_bytes(), b"sentinel")
+            for relative, pin in PACK_PINS.items():
+                path = release / relative
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), pin)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_stage_preserves_unexpected_destination_files(self):
+        self.assertEqual(self.stage().returncode, 0)
+        profile = self.output.parent / INDIA
+        extra = profile.with_name("private.json")
+        extra.write_bytes(b"keep")
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertEqual(extra.read_bytes(), b"keep")
+        extra.unlink()
+        profile.write_bytes(b"custom")
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertEqual(profile.read_bytes(), b"custom")
+
+    def test_stage_rejects_existing_links_even_with_correct_bytes(self):
+        destination = self.output.parent / "packs"
+        destination.symlink_to(self.repo / "packs", target_is_directory=True)
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertTrue(destination.is_symlink())
+
+    def test_bad_source_leaves_no_staged_files(self):
+        (self.repo / JAPAN).write_bytes(b"{}")
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertFalse((self.output.parent / "packs").exists())
+
     def test_exact_ustar_contents_and_digests(self):
         expected = {name: (ROOT / name).read_bytes() for name in INPUTS}
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in expected.items()}

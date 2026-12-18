@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Build the pinned Core residency pack archive locally."""
+"""Build the offline archive or stage its pinned policies beside a binary."""
 
 import argparse
 from contextlib import ExitStack
@@ -86,13 +86,54 @@ def write_bundle(output, members):
         os.link(archive_path, output)
 
 
+def stage_release(output, members):
+    packs = output / "packs"
+    profiles = {path: data for path, data in members if path.startswith("packs/")}
+    if os.path.lexists(packs):
+        verify_staged(output, profiles)
+        return
+
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
+        staged = Path(scratch) / "packs"
+        directory = staged / "residency"
+        directory.mkdir(parents=True)
+        for path, data in profiles.items():
+            target = Path(scratch) / path
+            target.write_bytes(data)
+            target.chmod(0o644)
+        directory.chmod(0o755)
+        staged.chmod(0o755)
+        staged.rename(packs)
+
+
+def verify_staged(output, profiles):
+    # A rebuild may reuse a matching inventory. Never overwrite operator files.
+    root_fd = os.open(output, DIRECTORY_FLAGS)
+    try:
+        for path, data in profiles.items():
+            if read_input(root_fd, path) != data:
+                raise ValueError(f"{path}: stale profile, use an empty release directory")
+    finally:
+        os.close(root_fd)
+    parent = output / "packs"
+    directory = parent / "residency"
+    expected = {output / path for path in profiles}
+    if set(parent.iterdir()) != {directory} or set(directory.iterdir()) != expected:
+        raise ValueError("unexpected entries in release packs, use an empty release directory")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", metavar="OUTPUT.tar")
+    parser.add_argument("--stage", action="store_true", help="install into an existing release directory")
+    parser.add_argument("output", type=Path, metavar="OUTPUT")
     args = parser.parse_args()
     try:
         root = Path(__file__).resolve().parent.parent
-        write_bundle(args.output, bundle_members(root))
+        members = bundle_members(root)
+        if args.stage:
+            stage_release(args.output, members)
+        else:
+            write_bundle(args.output, members)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 

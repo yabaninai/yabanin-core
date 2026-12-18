@@ -19,7 +19,7 @@ PROFILES = tuple(f"packs/residency/{name}.json" for name in (
 
 class ResidencyRelease(unittest.TestCase):
     def _artifacts(self):
-        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name) / "artifacts"
         root.mkdir()
@@ -41,6 +41,9 @@ class ResidencyRelease(unittest.TestCase):
             digest = hashlib.sha256((root / path).read_bytes()).hexdigest()
             lines.append(f"{digest}  {path}\n")
         (root / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
+        return self._run_verifier(root)
+
+    def _run_verifier(self, root):
         return subprocess.run(
             ["/bin/bash", str(VERIFIER), "--artifacts", str(root)],
             cwd=root.parent,
@@ -89,6 +92,16 @@ class ResidencyRelease(unittest.TestCase):
         root, inventory = self._standalone()
         self._link_outside_artifacts(root, PROFILES[-1])
         self._assert_refused(root, inventory)
+
+    def test_nonregular_profile_is_rejected_before_hashing(self):
+        root, inventory = self._standalone()
+        self.assertEqual(self._verify(root, inventory).returncode, 0)
+        path = root / PROFILES[0]
+        path.unlink()
+        os.mkfifo(path)
+        result = self._run_verifier(root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(result.stdout, r"(?m)^FAIL +residency ")
 
     def test_missing_all_packs(self):
         for binary in BINARIES:

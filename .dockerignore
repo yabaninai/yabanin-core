@@ -46,7 +46,7 @@ profile.out
 artifacts/
 **/__pycache__
 
-# Only the two public residency policies belong in the build context.
+# Only the public residency policies belong in the build context.
 packs/*
 !packs/residency
 packs/residency/*

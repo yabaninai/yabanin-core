@@ -204,8 +204,30 @@ verify_blob_sig() { # verify_blob_sig <stage> <sig-or-bundle> <target> <subject-
 	fi
 }
 
+check_residency() {
+	local base="$1" file path
+	# Image-only bundles have no standalone runtime next to the inventory.
+	if [ ! -e "$base/yabanin" ] && [ ! -e "$base/yabanin-gateway" ]; then
+		return 0
+	fi
+	[ -f "$base/SHA256SUMS" ] && [ ! -L "$base/SHA256SUMS" ] || return 1
+	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] || return 1
+	for file in id_pdp in_dpdp_rbi jp_appi sg_pdpa_mas; do
+		path="packs/residency/$file.json"
+		[ -f "$base/$path" ] && [ ! -L "$base/$path" ] || return 1
+		awk -v path="$path" '
+			($2 == path || $2 == "*" path) && NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ { count++ }
+			END { exit count != 1 }
+		' "$base/SHA256SUMS" || return 1
+	done
+}
+
 # --- Stage 1: release artifacts (SHA256SUMS) --------------------------------
-check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
+if check_residency "$ARTIFACTS"; then
+	check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
+else
+	report FAIL residency "standalone gateways require four regular profiles, each listed once in SHA256SUMS"
+fi
 
 # --- Stage 2: bundle-level manifest (manifest.sha256), when provided --------
 [ -n "$MANIFEST" ] && check_manifest bundle "$MANIFEST"

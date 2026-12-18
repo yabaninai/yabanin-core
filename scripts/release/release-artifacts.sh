@@ -305,6 +305,7 @@ rm -f "$RELEASE_DIR"/yabanin "$RELEASE_DIR"/yabanin-* "$RELEASE_DIR"/SHA256SUMS 
 # failed run leaves the exact input record and a completed release dir always
 # carries the A/B-verifier record.
 write_recipe_json || exit 1
+python3 scripts/residency_bundle.py --stage "$RELEASE_DIR"
 for entry in $UNIFIED $SERVICES; do
     name=${entry%%=*}; dir=${entry#*=}
     echo "building $RELEASE_DIR/$name ($dir)"
@@ -317,7 +318,7 @@ for entry in $UNIFIED $SERVICES; do
         -o "$RELEASE_DIR/$name" "./$dir" || exit 1
 done
 echo "computing SHA256SUMS"
-(cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* > SHA256SUMS && cat SHA256SUMS)
+(cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* packs/residency/*.json > SHA256SUMS && cat SHA256SUMS)
 echo "generating SBOM"
 if command -v syft > /dev/null 2>&1; then
     # An absent scanner permits a fallback. An installed scanner that fails must stop the build.
@@ -422,15 +423,17 @@ fi
 echo "smoke: clean-temp-dir install + checksum + build info (no network)"
 smoke_dir=$(mktemp -d /tmp/yabanin-release-smoke.XXXXXX)
 trap 'rm -rf "$smoke_dir"' EXIT INT TERM
+cp -R "$RELEASE_DIR/packs" "$smoke_dir/"
+cp "$RELEASE_DIR/SHA256SUMS" "$smoke_dir/"
 for bin in "$RELEASE_DIR/yabanin" "$RELEASE_DIR/yabanin-gateway" "$RELEASE_DIR/yabanin-loggerd" "$RELEASE_DIR/yabanin-admin" "$RELEASE_DIR/yabanin-mcp"; do
     name=$(basename "$bin")
     cp "$bin" "$smoke_dir/$name" || exit 1
-    expected=$(awk -v n="$name" '$2 == n { print $1 }' "$RELEASE_DIR/SHA256SUMS")
-    [ -n "$expected" ] || { echo "smoke FAIL: no SHA256SUMS entry for $name"; exit 1; }
-    echo "$expected  $smoke_dir/$name" | shasum -a 256 -c - > /dev/null || { echo "smoke FAIL: checksum mismatch for $name"; exit 1; }
+    awk -v n="$name" '$2 == n { count++ } END { exit count != 1 }' "$smoke_dir/SHA256SUMS" || {
+        echo "smoke FAIL: expected one SHA256SUMS entry for $name"; exit 1
+    }
     go version -m "$smoke_dir/$name" | grep -q "github.com/reireirei/yabanin" || { echo "smoke FAIL: $name has no module build info"; exit 1; }
-    echo "smoke OK: $name installed in clean dir, checksum + build info verified"
 done
+(cd "$smoke_dir" && shasum -a 256 -c SHA256SUMS)
 if [ "$(uname -s)" = "Linux" ]; then
     echo "smoke: exec gateway with an invalid config (must fail fast, no network)"
     set +e
