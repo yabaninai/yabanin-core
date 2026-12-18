@@ -67,6 +67,14 @@ func TestGuardPolicyCASRevision(t *testing.T) {
 
 	current := alpha
 	current.Revision = 3
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	state, err := cas.ActiveGuardPackState(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, GuardPackState{}, state)
+	require.ErrorIs(t, cas.CompareAndSwapRevision(canceled, current, core), context.Canceled)
+	requireGuardRevisionRow(t, ctx, pool, want)
+
 	for _, hash := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("g", 64)} {
 		invalid := beta
 		invalid.ManifestSHA256 = hash
