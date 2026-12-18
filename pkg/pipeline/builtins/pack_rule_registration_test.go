@@ -149,6 +149,7 @@ func TestPackRuleRegistrationForbiddenParams(t *testing.T) {
 		"detector_path": "detector.json",
 		"pattern":       `\b[0-9]{12}\b`,
 		"trust_keys":    []string{"test-key"},
+		"kinds":         []any{"request"},
 		"selectors":     map[string]any{"rule_id": "inn12"},
 		"pack_id":       "ru",
 		"pack_version":  "1",
