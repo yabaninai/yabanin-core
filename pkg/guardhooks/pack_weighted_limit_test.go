@@ -60,3 +60,30 @@ func TestWeightedPackMixedLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestWeightedPackScanFailure(t *testing.T) {
+	evaluator := weightedPackEvaluator(t)
+	text := strings.Repeat("12341 ", MaxFindingsPerDetection+1) + "12340"
+	for _, tc := range []struct {
+		mode    Mode
+		outcome Outcome
+	}{
+		{ModeDeny, OutcomeDeny},
+		{ModeRedact, OutcomeDeny},
+		{ModeLog, OutcomeLog},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			h := NewWithEvaluator(tc.mode, evaluator)
+			want := Hit{Category: CatDetectorFailure, Outcome: tc.outcome}
+			if got := h.Scan(text); len(got) != 1 || got[0] != want {
+				t.Errorf("Scan = %v, want %v", got, want)
+			}
+			if _, got, _ := h.Apply(text); len(got) != 1 || got[0] != want {
+				t.Errorf("Apply hits = %v, want %v", got, want)
+			}
+		})
+	}
+	if got := NewWithEvaluator(ModeOff, evaluator).Scan(text); len(got) > 0 {
+		t.Errorf("disabled Scan = %v, want no hits", got)
+	}
+}
