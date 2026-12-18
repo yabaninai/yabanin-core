@@ -178,11 +178,15 @@ function VersionHeader({ label, review }: { label: string; review: SignedReview 
   )
 }
 
+function displayedReason(text: string) {
+  return /[\r\n\t]/.test(text) ? JSON.stringify(text) : text
+}
+
 function ClaimCell({ claim }: { claim: GuardPackScenario }) {
   return (
     <td className="px-3 py-2 [overflow-wrap:anywhere]">
       <SignedClaim state={claim.state} />
-      {claim.reason && <p className="mt-1 whitespace-pre-wrap"><bdi>{claim.reason}</bdi></p>}
+      {claim.reason && <p className="mt-1 whitespace-pre-wrap"><bdi>{displayedReason(claim.reason)}</bdi></p>}
     </td>
   )
 }

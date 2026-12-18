@@ -127,7 +127,7 @@ const comparisonReply = {
     scenarios: [
       { ev_id: 'EV-A01', state: 'covered', reason: '' },
       { ev_id: 'EV-A02', state: 'covered', reason: '' },
-      { ev_id: 'EV-A03', state: 'partial', reason: 'Review limited to receipts' },
+      { ev_id: 'EV-A03', state: 'partial', reason: 'Review limited\r\nto receipts' },
       { ev_id: 'EV-A04', state: 'not_covered', reason: 'Outside pack scope' },
       { ev_id: 'EV-A05', state: 'unknown', reason: '' },
       { ev_id: 'EV-A06', state: 'unknown', reason: '' },
@@ -207,7 +207,7 @@ async function expectSignedComparison(result: Locator) {
   const expected = [
     ['EV-A01', 'true', /^Covered$/, /^Unknown$/],
     ['EV-A02', 'false', /^Covered$/, /^Covered$/],
-    ['EV-A03', 'true', /^Partially covered\s*Review limited to receipts$/, /^Partially covered\s*<em>Needs review<\/em>$/],
+    ['EV-A03', 'true', /^Partially covered\s*"Review limited\\r\\nto receipts"$/, /^Partially covered\s*<em>Needs review<\/em>$/],
     ['EV-A04', 'false', /^Not covered\s*Outside pack scope$/, /^Not covered\s*Outside pack scope$/],
     ['EV-A05', 'false', /^Unknown$/, /^Unknown$/],
     ['EV-A06', 'true', /^Unknown$/, /^Covered$/],
