@@ -19,7 +19,11 @@ func packPreviewOption(cmd *cobra.Command, name string) (string, error) {
 }
 
 func packPreviewVerifier(cmd *cobra.Command) (guardhooks.SignatureVerifier, error) {
-	entry, err := packPreviewOption(cmd, "trusted-key")
+	return packVerifierOption(cmd, "trusted-key")
+}
+
+func packVerifierOption(cmd *cobra.Command, name string) (guardhooks.SignatureVerifier, error) {
+	entry, err := packPreviewOption(cmd, name)
 	if err != nil || entry == "" {
 		return nil, err
 	}
@@ -38,8 +42,12 @@ func packPreviewManifestPath(cmd *cobra.Command) (string, error) {
 	if cmd.Flags().Changed("coverage") {
 		return packPreviewOption(cmd, "manifest")
 	}
-	// Preview and comparison historically use the last --manifest value.
-	paths, err := cmd.Flags().GetStringArray("manifest")
+	return lastPreviewPath(cmd, "manifest")
+}
+
+// Text previews historically use the final path when a flag is repeated.
+func lastPreviewPath(cmd *cobra.Command, flag string) (string, error) {
+	paths, err := cmd.Flags().GetStringArray(flag)
 	if err != nil || len(paths) == 0 {
 		return "", errPackPreview
 	}

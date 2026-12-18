@@ -57,12 +57,17 @@ func evaluatePackCmd() *cobra.Command {
 		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
 		Long: `Verify a local detector pack. By default, accept unsigned guardpacks.v1 and
 guardpacks.v2-preview.1 packs.
-With --trusted-key, every supplied pack must have a valid signature from that key.
+By default --trusted-key verifies all supplied signatures with one key.
 Replacement rules (guardpacks.v2-preview.2) always require --trusted-key.
 Use --expected-digest to pin the current canonical payload digest.
 Use --coverage with --trusted-key and --expected-digest to report the signed
 scenario declarations for one pack. This mode reads no stdin and cannot be
 combined with a previous pack. Declarations do not establish effectiveness.
+Use --compare-coverage with --manifest, --previous-manifest, --trusted-key,
+--expected-digest and --expected-previous-digest to compare signed declarations
+without reading stdin. Both digests and versions must differ, and pack IDs must
+match. --previous-trusted-key optionally specifies the previous publisher key.
+Otherwise both signatures use --trusted-key. Each option may be supplied once.
 With --previous-manifest, use --expected-previous-digest to pin the earlier
 payload independently. Verification failure leaves stdin unread.
 Preview a before-request text input from stdin without activating the pack.
@@ -94,8 +99,15 @@ matches_changed compares only the reported matches.`,
 		}
 		return nil
 	})
-	cmd.Flags().String("previous-manifest", "", "Compare with a previous local pack manifest")
+	cmd.Flags().BoolFunc("compare-coverage", "Compare two signed scenario declarations without reading stdin", func(value string) error {
+		if value != "true" || cmd.Flags().Changed("compare-coverage") {
+			return errPackPreview
+		}
+		return nil
+	})
+	cmd.Flags().StringArray("previous-manifest", nil, "Compare with a previous local pack manifest")
 	cmd.Flags().StringArray("trusted-key", nil, "Require signatures verified by one `KEY_ID=HEX_OR_BASE64` Ed25519 public key")
+	cmd.Flags().StringArray("previous-trusted-key", nil, "Coverage comparison only: verify the previous pack with `KEY_ID=HEX_OR_BASE64`")
 	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
 	cmd.Flags().StringArray("expected-previous-digest", nil, "Require --previous-manifest to match the lowercase canonical digest `PREVIOUS_SHA256`")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
@@ -152,6 +164,12 @@ func previewMatches(findings []guardhooks.Finding, ids []guardhooks.RuleVersion)
 }
 
 func runPackPreview(cmd *cobra.Command, _ []string) error {
+	if cmd.Flags().Changed("compare-coverage") {
+		return runPackCoverageCompare(cmd)
+	}
+	if cmd.Flags().Changed("previous-trusted-key") {
+		return errPackPreview
+	}
 	coverage := cmd.Flags().Changed("coverage")
 	if coverage && !validPackCoverageOptions(cmd) {
 		return errPackPreview
