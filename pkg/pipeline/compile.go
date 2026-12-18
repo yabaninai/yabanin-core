@@ -65,12 +65,44 @@ func Compile(p Policy, steps *Registry, scripts *ScriptRegistry) (Compiled, erro
 		compiled.steps[i] = cs
 	}
 
+	if err := checkRuleBindings(compiled.steps); err != nil {
+		return Compiled{}, err
+	}
 	units, err := buildUnits(p, compiled.steps)
 	if err != nil {
 		return Compiled{}, err
 	}
 	compiled.units = units
 	return compiled, nil
+}
+
+// A fixed pack revision cannot be composed with another source of the same rule.
+type ruleBinder interface {
+	PolicyRuleBinding() (packID, ruleID, source string)
+}
+
+func checkRuleBindings(steps []compiledStep) error {
+	type key struct{ pack, rule string }
+	var sources map[key]string
+	for _, cs := range steps {
+		bound, ok := cs.step.(ruleBinder)
+		if !ok {
+			continue
+		}
+		pack, rule, source := bound.PolicyRuleBinding()
+		if pack == "" {
+			continue
+		}
+		if sources == nil {
+			sources = make(map[key]string)
+		}
+		k := key{pack, rule}
+		if previous, seen := sources[k]; seen && previous != source {
+			return fmt.Errorf("step %q: conflicting policy bindings for %s/%s", cs.spec.ID, pack, rule)
+		}
+		sources[k] = source
+	}
+	return nil
 }
 
 // compileStep normalizes one step spec: default on_error, parse timeout,

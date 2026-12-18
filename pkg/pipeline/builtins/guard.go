@@ -38,6 +38,13 @@ type detectorCore struct {
 // Name returns the step implementation name.
 func (d *detectorCore) Name() string { return d.name }
 
+func (d *detectorCore) PolicyRuleBinding() (packID, ruleID, source string) {
+	if d.name == NameNationalPII {
+		return "ru", "inn12", d.name
+	}
+	return "", "", ""
+}
+
 // Run scans the payload text and appends spanned findings per detected
 // category, every one carrying the step's configured action.
 func (d *detectorCore) Run(ctx context.Context, p *pipeline.Pipeline, in *pipeline.Payload, out *pipeline.Result) error {

@@ -229,6 +229,12 @@ currently a no-op placeholder — routing semantics are a later decision.
 
 ### Opt-in local pack detector
 
+On gateway requests, `builtin/national-pii` uses the INN-12 revision
+selected at admission, including when a new revision is activated while
+the request runs. A policy cannot combine a request-selected INN-12
+with a fixed one, or select two different revisions of the same pack
+and rule. Compile separate policies for offline comparisons.
+
 A Go host can register one reviewed `guardpacks.v2-preview.1` rule or a
 signed `guardpacks.v2-preview.2` rule before compiling policies. The default builtin registry
 and gateway do not register pack rules. Supply a trusted canonical manifest

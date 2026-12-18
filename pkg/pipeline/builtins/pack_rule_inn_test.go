@@ -121,3 +121,25 @@ func TestPackRuleINN12(t *testing.T) {
 		})
 	}
 }
+
+func TestPackRuleConflictingSelection(t *testing.T) {
+	eng := testEngine(t)
+	current, err := RegisterPackRule(eng.Steps(), signedINN12Pack(t))
+	require.NoError(t, err)
+	raw, err := os.ReadFile("../../guardhooks/testdata/replacement/ru/versions/1/detector.json")
+	require.NoError(t, err)
+	id := guardhooks.RuleVersion{PackID: "ru", PackVersion: "1", RuleID: "inn12", RuleVersion: "1"}
+	cfg := writePackRuleFixture(t, guardhooks.ReplacementPackManifestVersion, string(raw), id)
+	prior, err := RegisterPackRule(eng.Steps(), signPackRuleForTest(t, cfg))
+	require.NoError(t, err)
+	for _, names := range [][2]string{{current, prior}, {current, NameNationalPII}, {NameNationalPII, current}} {
+		p := packRuleRegistrationPolicy(names[0], nil)
+		p.Steps = append(p.Steps, pipeline.StepSpec{ID: "other", Detector: names[1]})
+		_, err = eng.CompilePolicy(p)
+		require.ErrorContains(t, err, "conflicting policy bindings for ru/inn12")
+	}
+	p := packRuleRegistrationPolicy(current, nil)
+	p.Steps = append(p.Steps, pipeline.StepSpec{ID: "other", Detector: "builtin/secrets"})
+	_, err = eng.CompilePolicy(p)
+	require.NoError(t, err)
+}

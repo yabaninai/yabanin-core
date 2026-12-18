@@ -49,7 +49,7 @@ func RegisterPackRule(reg *pipeline.Registry, cfg PackRule) (string, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &packRuleStep{name: name, evaluator: evaluator, action: action}, nil
+		return &packRuleStep{name: name, evaluator: evaluator, action: action, rule: cfg.Rule}, nil
 	}); err != nil {
 		return "", err
 	}
@@ -89,10 +89,15 @@ func packRuleAction(params map[string]any) (pipeline.Action, error) {
 }
 
 type packRuleStep struct {
+	rule guardhooks.RuleVersion
 	pipeline.DetectorBase
 	name      string
 	evaluator *guardhooks.Evaluator
 	action    pipeline.Action
+}
+
+func (s *packRuleStep) PolicyRuleBinding() (packID, ruleID, source string) {
+	return s.rule.PackID, s.rule.RuleID, s.name
 }
 
 func (s *packRuleStep) Name() string { return s.name }
