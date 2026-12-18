@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
@@ -12,20 +11,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPackRuleSignedINN12Replacement(t *testing.T) {
-	const digest = "330bf670fbddc3cf80bfcae85ce9852858d2495019ec4b0e8b8070db5d2a5602"
+const inn12ReplacementDigest = "330bf670fbddc3cf80bfcae85ce9852858d2495019ec4b0e8b8070db5d2a5602"
+
+func signedINN12Pack(t *testing.T) PackRule {
+	t.Helper()
 	raw, err := os.ReadFile("../../guardhooks/testdata/replacement/ru/versions/2/detector.json")
 	require.NoError(t, err)
-	rules := string(raw)
 	id := guardhooks.RuleVersion{PackID: "ru", PackVersion: "2", RuleID: "inn12", RuleVersion: "2"}
-	cfg := writePackRuleFixture(t, "guardpacks.v2-preview.2", rules, id)
-	require.Equal(t, digest, cfg.Digest)
+	cfg := writePackRuleFixture(t, "guardpacks.v2-preview.2", string(raw), id)
+	require.Equal(t, inn12ReplacementDigest, cfg.Digest)
 	requirePackRuleRegistrationRefused(t, cfg)
-	cfg = signPackRuleForTest(t, cfg)
+	return signPackRuleForTest(t, cfg)
+}
+
+func TestPackRuleSignedINN12Replacement(t *testing.T) {
+	cfg := signedINN12Pack(t)
 	engine := pipeline.NewEngine()
 	name, err := RegisterPackRule(engine.Steps(), cfg)
 	require.NoError(t, err)
-	require.Equal(t, "pack/"+digest+"/inn12", name)
+	require.Equal(t, "pack/"+inn12ReplacementDigest+"/inn12", name)
 	policy, err := engine.CompilePolicy(packRuleRegistrationPolicy(name, map[string]any{"action": "deny"}))
 	require.NoError(t, err)
 
@@ -54,7 +58,10 @@ func TestPackRuleSignedINN12Replacement(t *testing.T) {
 	stale = cfg
 	stale.Rule.PackVersion = "1"
 	requirePackRuleRegistrationRefused(t, stale)
-	writeRuleManifest(t, filepath.Join(filepath.Dir(cfg.ManifestPath), "detector.json"), []byte(rules+" "))
+	path := filepath.Join(filepath.Dir(cfg.ManifestPath), "detector.json")
+	rules, err := os.ReadFile(filepath.Clean(path))
+	require.NoError(t, err)
+	writeRuleManifest(t, path, append(rules, ' '))
 	requirePackRuleRegistrationRefused(t, cfg)
 }
 
