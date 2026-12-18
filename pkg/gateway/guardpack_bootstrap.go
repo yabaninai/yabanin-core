@@ -18,8 +18,13 @@ func guardPackBootstrapSources(packCfg config.GuardPackConfig, l *slog.Logger) (
 	if len(packCfg.ActivePacks) == 0 {
 		return nil, errors.New("pack directory configured but no active pack IDs configured")
 	}
-	if info, err := os.Stat(packCfg.Dir); err != nil || !info.IsDir() {
-		l.Warn("guard pack directory unavailable — running with built-in guard hooks only", "dir", packCfg.Dir, "reason", err)
+	info, err := os.Stat(packCfg.Dir)
+	if err != nil {
+		l.Warn("guard pack directory is not accessible — running with built-in guard hooks only", "dir", packCfg.Dir, "reason", err)
+		return nil, errGuardPackRootUnavailable
+	}
+	if !info.IsDir() {
+		l.Warn("guard pack path is not a directory — running with built-in guard hooks only", "dir", packCfg.Dir)
 		return nil, errGuardPackRootUnavailable
 	}
 	sources := make([]guardhooks.PackSource, 0, len(packCfg.ActivePacks))

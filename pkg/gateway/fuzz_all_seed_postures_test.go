@@ -132,6 +132,9 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 		fuzzAdGapRateLimit,
 		fuzzAdGapReservationDenials,
 		fuzzAdGapReservation,
+
+		fuzzGpStartupRoot,
+		fuzzGpStartupRevisions,
 	)
 }
 

@@ -28,6 +28,7 @@ func TestGuardPackBootstrapDurablePrecedence_Integration(t *testing.T) {
 	writeVersionedPack(t, root, "golden", "1", golden)
 	writeVersionedPack(t, root, "alpha", "2", alpha)
 	signedWiringEnv(t, root, "")
+	t.Setenv("YABANIN_GUARD_PACK_STARTUP", "")
 	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "golden")
 	w := &gatewayWiring{pool: pool, l: testLogger()}
 	w.cfg.GuardMode = "deny"
@@ -105,6 +106,7 @@ func guardPackBootstrapRow(t *testing.T, pool *pgxpool.Pool) string {
 func TestGuardPackBootstrapMissingRootKeepsBuiltinMode_Integration(t *testing.T) {
 	pool := testdb.Postgres(t)
 	signedWiringEnv(t, filepath.Join(t.TempDir(), "missing"), "")
+	t.Setenv("YABANIN_GUARD_PACK_STARTUP", "")
 	t.Setenv("YABANIN_GUARD_PACK_MODE", "shadow")
 	w := &gatewayWiring{pool: pool, l: testLogger()}
 	w.cfg.GuardMode = "deny"
