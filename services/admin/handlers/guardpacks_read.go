@@ -156,7 +156,7 @@ func (g *GuardPackHandlers) handleList(w http.ResponseWriter, r *http.Request) {
 // a correctly signed pack lists as healthy; without one, a declared
 // signature is reported as the reason the pack is not loadable.
 func inventoryPackDir(root, name string, verifier guardhooks.SignatureVerifier) guardPackListRow {
-	manifest, err := readPackFileBounded(filepath.Join(root, "manifest.json"), guardhooks.MaxPackManifestBytes)
+	manifest, err := guardhooks.ReadPackManifest(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return guardPackListRow{Dir: name, Error: "manifest.json not found"}
@@ -295,7 +295,7 @@ func statusPackSources(packDir, identity string, verifier guardhooks.SignatureVe
 		}
 		seen[packID] = true
 		root := filepath.Join(packDir, packID)
-		manifest, err := readPackFileBounded(filepath.Join(root, "manifest.json"), guardhooks.MaxPackManifestBytes)
+		manifest, err := guardhooks.ReadPackManifest(root)
 		if err != nil {
 			return nil, fmt.Sprintf("read manifest for durable pack %q: %v", packID, err)
 		}
@@ -459,28 +459,6 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 		Digest:         verified.Digest,
 		Detectors:      len(detectors),
 	})
-}
-
-// readPackFileBounded reads at most limit+1 bytes so a hostile file cannot
-// spend unbounded memory before the manifest size check runs (readBoundedFile
-// parity without the HTTP writes).
-func readPackFileBounded(path string, limit int) ([]byte, error) {
-	file, err := os.Open(path) // #nosec G304 -- the path is <operator-configured root>/<validated single-component pack id>/manifest.json
-	if err != nil {
-		return nil, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if len(data) > limit {
-		return nil, fmt.Errorf("manifest exceeds %d-byte limit", limit)
-	}
-	return data, nil
 }
 
 // decodeBodyWithLimit is decodeGuardPackBody with an explicit cap (the

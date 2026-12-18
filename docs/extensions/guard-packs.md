@@ -18,9 +18,15 @@ PACK_ROOT/
     detector.json
 ```
 
-Use Python 3 to create a local example and compute the digest of the exact
-payload bytes. Run this from a shell; the temporary path is retained in
-`PACK_ROOT`:
+Keep `manifest.json` (up to 1 MiB) and `detector.json` (up to 4 MiB)
+as regular files inside the pack directory. Links outside the directory
+and named pipes are rejected. The manifest ID must match the directory.
+A durable ID cannot contain `@` or a comma. The ID `core.guardrails`
+is reserved. Versions may contain `@` but cannot contain a comma.
+These characters delimit entries in the saved list of `id@version` pairs.
+
+Run the following in a shell with Python 3. It writes a local example,
+computes the digest of the exact payload bytes and sets `PACK_ROOT`.
 
 ```bash
 PACK_ROOT="$(mktemp -d)"

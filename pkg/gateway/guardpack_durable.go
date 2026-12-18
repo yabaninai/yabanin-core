@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -410,8 +409,8 @@ func parseGuardPackIdentity(part string) (string, string, error) {
 }
 
 func readGuardPackSource(packRoot, packID, version string, verifier guardhooks.SignatureVerifier) (guardhooks.PackSource, error) {
-	manifestPath := filepath.Join(packRoot, packID, "manifest.json")
-	manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID is validated as a single clean path component; the root is operator-configured.
+	root := filepath.Join(packRoot, packID)
+	manifest, err := guardhooks.ReadPackManifest(root)
 	if err != nil {
 		return guardhooks.PackSource{}, fmt.Errorf("read manifest for durable pack %q: %w", packID, err)
 	}
@@ -422,5 +421,5 @@ func readGuardPackSource(packRoot, packID, version string, verifier guardhooks.S
 	if decoded.PackID != packID || decoded.PackVersion != version {
 		return guardhooks.PackSource{}, fmt.Errorf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
 	}
-	return guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest}, nil
+	return guardhooks.PackSource{Root: root, Manifest: manifest}, nil
 }

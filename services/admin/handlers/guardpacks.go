@@ -266,8 +266,7 @@ func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, vers
 		return nil, "", false
 	}
 	root := filepath.Join(g.packDir, packID)
-	manifestPath := filepath.Join(root, "manifest.json")
-	manifest, ok := readBoundedFile(w, manifestPath, guardhooks.MaxPackManifestBytes)
+	manifest, ok := readGuardPackManifest(w, root)
 	if !ok {
 		return nil, "", false
 	}
@@ -292,30 +291,19 @@ func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, vers
 	return manifest, root, true
 }
 
-// readBoundedFile reads at most limit+1 bytes so a hostile file cannot spend
-// unbounded memory before the manifest size check runs. A read failure is a
-// 404 (unknown pack); an over-limit file is a 409 (present, not activatable).
-func readBoundedFile(w http.ResponseWriter, path string, limit int) ([]byte, bool) {
-	file, err := os.Open(path) // #nosec G304 -- the path is <operator-configured root>/<validated single-component pack id>/manifest.json
-	if err != nil {
+func readGuardPackManifest(w http.ResponseWriter, root string) ([]byte, bool) {
+	data, err := guardhooks.ReadPackManifest(root)
+	switch {
+	case err == nil:
+		return data, true
+	case errors.Is(err, os.ErrNotExist):
 		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack not found"})
-		return nil, false
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	closeErr := file.Close()
-	if readErr != nil {
+	case errors.Is(err, guardhooks.ErrPackManifestTooLarge):
+		writeJSON(w, http.StatusConflict, apiError{Error: guardhooks.ErrPackManifestTooLarge.Error()})
+	default:
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack manifest is not readable"})
-		return nil, false
 	}
-	if closeErr != nil {
-		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack manifest is not readable"})
-		return nil, false
-	}
-	if len(data) > limit {
-		writeJSON(w, http.StatusConflict, apiError{Error: fmt.Sprintf("guard pack manifest exceeds %d-byte limit", limit)})
-		return nil, false
-	}
-	return data, true
+	return nil, false
 }
 
 // validGuardPackID applies the gateway wiring's pack-id grammar: a single

@@ -48,8 +48,8 @@ func loadGuardPackBootstrapSource(packCfg config.GuardPackConfig, packID string,
 	if !guardhooks.ValidDurablePackID(packID) {
 		return guardhooks.PackSource{}, fmt.Errorf("invalid active pack ID %q", packID)
 	}
-	manifestPath := packCfg.GuardPackManifestPath(packID)
-	manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID must be a single path component and root is operator-configured.
+	root := filepath.Dir(packCfg.GuardPackManifestPath(packID))
+	manifest, err := guardhooks.ReadPackManifest(root)
 	if err != nil {
 		return guardhooks.PackSource{}, fmt.Errorf("read manifest for guard pack %q: %w", packID, err)
 	}
@@ -63,7 +63,7 @@ func loadGuardPackBootstrapSource(packCfg config.GuardPackConfig, packID string,
 	if !guardhooks.ValidDurablePackVersion(decoded.PackVersion) {
 		return guardhooks.PackSource{}, fmt.Errorf("invalid version for guard pack %q", packID)
 	}
-	return guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest}, nil
+	return guardhooks.PackSource{Root: root, Manifest: manifest}, nil
 }
 
 func (s guardPackStartup) suppliedSources(sources []guardhooks.PackSource) ([]guardhooks.PackSource, error) {
