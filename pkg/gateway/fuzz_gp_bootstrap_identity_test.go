@@ -13,7 +13,7 @@ import (
 func fuzzGpBootstrapIdentity(f *fuzzSeedRegistrar) {
 	f.Helper()
 	gpGapDispatch(f, gpBootstrapIdentityRenamed, gpBootstrapIdentityMalformed, gpBootstrapIdentityRoot,
-		gpBootstrapIdentityVersion, gpBootstrapIdentityLegacy)
+		gpBootstrapIdentityVersion, gpBootstrapIdentityLegacy, gpSuppliedMismatch, gpSuppliedLocal)
 }
 
 func gpBootstrapIdentityRenamed(t *testing.T, text string) {
