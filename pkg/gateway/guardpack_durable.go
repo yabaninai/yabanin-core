@@ -72,6 +72,17 @@ type GuardPackDurable struct {
 	Policy *policystore.GuardPolicyCAS
 }
 
+func checkGuardPackRoot(ctx context.Context, policy GuardPackPolicyStore) error {
+	state, err := policy.ActiveGuardPackState(ctx)
+	if err != nil {
+		return fmt.Errorf("startup refused (guard packs): read stored selection: %w", err)
+	}
+	if state.Selection().Version != coreDurableVersion {
+		return errors.New("startup refused: YABANIN_GUARD_PACK_DIR is required for the stored guard pack")
+	}
+	return nil
+}
+
 // ReconcileGuardPackLifecycle restores the stored selection by default.
 // Environment mode reapplies the supplied sources through the policy store.
 func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
@@ -135,6 +146,7 @@ func (s guardPackStartup) activateBootstrap(ctx context.Context, state policysto
 		if err := adoptStagedWithPrior(lifecycle, s.log, s.mode, s.root, state, s.verifier); err != nil {
 			return nil, err
 		}
+		s.log.Info("guard detector packs adopted from the durable policy state", "active_version", current, "mode", s.mode)
 		return s.confirmBootstrap(ctx, lifecycle, state.Selection())
 	}
 	staged := lifecycle.StagedVersion()
@@ -142,6 +154,7 @@ func (s guardPackStartup) activateBootstrap(ctx context.Context, state policysto
 		selected := guardhooks.PackRevision{
 			Version: staged, Revision: state.Revision + 1, ManifestSHA256: lifecycle.ActiveHook().ManifestSHA256(),
 		}
+		s.log.Info("guard detector packs activated", "active_version", staged, "mode", s.mode)
 		return s.confirmBootstrap(ctx, lifecycle, selected)
 	} else if !errors.Is(err, policystore.ErrGuardPackConflict) {
 		return nil, err
@@ -348,6 +361,9 @@ func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhoo
 	}
 	if identity == coreDurableVersion {
 		return nil, nil
+	}
+	if packRoot == "" {
+		return nil, errors.New("YABANIN_GUARD_PACK_DIR is required for the stored guard pack")
 	}
 	var sources []guardhooks.PackSource
 	seen := make(map[string]struct{})

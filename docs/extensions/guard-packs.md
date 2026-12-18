@@ -102,8 +102,9 @@ A changed manifest cannot silently replace a pinned version. An older
 record without a digest can only identify the pack by ID and version.
 
 Keep `YABANIN_GUARD_PACK_DIR` configured and mount the selected files on
-every replica. A stored pack that cannot load in `database` mode prevents
-startup. In `env` mode, a missing root with a stored record also prevents
+every replica. Leaving the root unset while an external pack is active
+in the database prevents startup in both modes. A stored pack that
+cannot load in `database` mode prevents startup. In `env` mode, a missing root with a stored record also prevents
 startup. Without a stored record, an inaccessible root logs a warning and
 keeps the built-in hooks. An empty ID list when environment IDs are needed
 or an invalid requested pack in an accessible root prevents startup.
