@@ -142,13 +142,14 @@ weighted rule named `inn12` is eligible. The rule must have
 `"replaces_builtin": "ru:inn12"`, category `innsnils` and a whole-word
 12-digit pattern. Both the dedicated INN-12 detector and the 12-digit
 branch of the combined INN detector yield to this rule. INN-10 and SNILS
-stay enabled. The [previous](../../pkg/guardhooks/testdata/replacement/ru/versions/1/detector.json)
-and [revised](../../pkg/guardhooks/testdata/replacement/ru/versions/2/detector.json)
-test inputs illustrate different check digits. They contain no signer
-keys and are not installed automatically.
+stay enabled. In the source tree, compare `1/detector.json` and
+`2/detector.json` under `pkg/guardhooks/testdata/replacement/ru/versions/`
+to see the change in check digits. These test files contain no signer
+keys. Installation is manual.
 
-1. Review both signed versions offline. Compare their results on the
-   same synthetic input using [yb evaluate pack](../../pkg/guardhooks/pack_doc.md#preview-a-signed-transfer).
+1. Review both signed versions offline. Run
+   [yb evaluate pack](#compare-signed-versions-offline) with
+   `--compare-sample` to check the same synthetic input against both.
    Obtain the trusted public key and expected canonical SHA-256 values
    independently of the pack directory.
 2. Configure the public key on admin and every gateway replica. Set
@@ -301,8 +302,10 @@ yb evaluate pack --manifest current/manifest.json --coverage \
   --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$CURRENT_SHA256"
 ```
 
-To compare two signed versions of the same pack offline, use distinct
-approved payload digests. For `--compare-coverage` or `--compare-sample`,
+### Compare signed versions offline
+
+Use two versions of the same pack with distinct approved payload digests.
+For `--compare-coverage` or `--compare-sample`,
 supply `--previous-trusted-key` when the earlier version used a different
 signing key. Omit it to verify both versions with the current key.
 
