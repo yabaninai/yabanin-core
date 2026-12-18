@@ -1,3 +1,4 @@
+// Package asiapacks provides residency policy packs for Asian jurisdictions.
 package asiapacks
 
 import (
@@ -18,8 +19,8 @@ type residencyAsset struct {
 	digest string
 }
 
-// LoadResidencyDefaults returns verified Singapore and India packs, in that
-// order. Each pin selects <id>.json from dir instead of the shipped directory.
+// LoadResidencyDefaults returns verified packs in SG, IN, ID, JP order.
+// Each pin selects <id>.json from dir instead of the shipped directory.
 // Pass an empty dir and no pins to use only shipped files. These come from
 // the absolute YABANIN_RESIDENCY_ASSETS directory when set, or from
 // packs/residency beside the executable.
@@ -28,8 +29,9 @@ func LoadResidencyDefaults(dir string, pins map[string]string) ([]policy.Pack, e
 		return nil, errors.New("residency pack directory and pins must be set together")
 	}
 
+	assets := []residencyAsset{singaporeAsset(), indiaAsset(), indonesiaAsset(), japanAsset()}
 	var shipped, selected []residencyAsset
-	for _, asset := range []residencyAsset{singaporeAsset(), indiaAsset()} {
+	for _, asset := range assets {
 		if digest, ok := pins[asset.id]; ok {
 			asset.digest = digest
 			selected = append(selected, asset)
@@ -40,14 +42,18 @@ func LoadResidencyDefaults(dir string, pins map[string]string) ([]policy.Pack, e
 	if len(selected) != len(pins) {
 		return nil, errors.New("unsupported residency pack selection")
 	}
-	packs := make(map[string]policy.Pack, 2)
+	packs := make(map[string]policy.Pack, len(assets))
 	if err := readResidencyAssets(dir, selected, packs); err != nil {
 		return nil, err
 	}
 	if err := readResidencyAssets("", shipped, packs); err != nil {
 		return nil, err
 	}
-	return []policy.Pack{packs[singaporeID], packs[indiaID]}, nil
+	ordered := make([]policy.Pack, len(assets))
+	for i, asset := range assets {
+		ordered[i] = packs[asset.id]
+	}
+	return ordered, nil
 }
 
 func readResidencyAssets(dir string, assets []residencyAsset, packs map[string]policy.Pack) error {
