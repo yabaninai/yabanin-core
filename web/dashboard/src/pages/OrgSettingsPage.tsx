@@ -6,7 +6,7 @@ import {
   listMcpServers, listPolicyPacks, listPricing, updateA2aAgent, updateMcpServer,
   updateOrgCacheSettings, updateOrgOriginalRetention, updateOrgRegion, updateOrgResidency,
   updateOrgRoutingSettings, updatePricingEntry,
-  pricingExportCsvUrl,
+  pricingExportCsvUrl, restorePolicyPack,
   type A2aAgent, type McpServer, type OrgCacheSettings, type OrgPolicyPack,
   type OrgOriginalRetention, type OrgRegionAssignment, type OrgResidency, type OrgRoutingSettings,
   type PricingEntry,
@@ -145,6 +145,7 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
   const [residencyError, setResidencyError] = useState('')
   const [packs, setPacks] = useState<OrgPolicyPack[] | null>(null)
   const [packsError, setPacksError] = useState('')
+  const [undoError, setUndoError] = useState('')
   const [region, setRegion] = useState<OrgRegionAssignment | null>(null)
   const [regionError, setRegionError] = useState('')
   const [regionUnavailable, setRegionUnavailable] = useState(false)
@@ -363,9 +364,9 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
     })
   }, [org, reload, residency, residencyAction, t])
 
-  const addRecord = useCallback(async (region: string, config: unknown, packId?: string, reason?: string) => {
+  const addRecord = useCallback(async (region: string, reason: string) => {
     try {
-      await createPolicyPack(org, region, { pack_id: packId, config }, auditReasonOpts(reason ?? ''))
+      await createPolicyPack(org, region, { config: {} }, auditReasonOpts(reason))
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 412) throw e
       reload()
@@ -374,6 +375,7 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
   }, [org, reload, t])
 
   const openPackAdd = useCallback(() => {
+    setUndoError('')
     packAddAction.run({
       confirmLabel: t('orgSettings.packAddSave'),
       was: t('orgSettings.packNone'),
@@ -387,22 +389,21 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
         const state = packAddState(org, packs, loading, packsError, region)
         if (state === 'exists') throw new Error(t('orgSettings.packExists'))
         if (state !== 'ready') throw new Error(t('orgSettings.packStale'))
-        await addRecord(region, {}, undefined, reason)
+        await addRecord(region, reason)
       },
       onDone: reload,
     })
   }, [addRecord, loading, org, packAddAction, packs, packsError, reload, t])
 
   const removePack = useCallback((pack: OrgPolicyPack) => {
+    if (!canDisablePack(org, pack, packs)) return
+    setUndoError('')
     packRemoveAction.run({
       entity: pack.pack_id,
       confirmLabel: t('orgSettings.packDisable'),
       impact: <span>{t('orgSettings.packRemoveImpact', { region: pack.region })}</span>,
       reason: { required: true },
       execute: async ({ reason }) => {
-        if (!canDisablePack(org, pack, packs)) {
-          throw new Error(t('orgSettings.packStale'))
-        }
         try {
           await disablePolicyPack(org, pack.id, pack.updated_at, auditReasonOpts(reason))
         } catch (e) {
@@ -411,11 +412,19 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
           throw new Error(t('orgSettings.packStale'))
         }
       },
-      undoAfterConfirm: () => addRecord(pack.region, pack.config, pack.pack_id),
-      onError: setPacksError,
+      undoAfterConfirm: async () => {
+        try {
+          await restorePolicyPack(org, pack.region, pack.id)
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 412) throw e
+          reload()
+          throw new Error(t('orgSettings.packStale'))
+        }
+      },
+      onError: setUndoError,
       onDone: reload,
     })
-  }, [addRecord, org, packRemoveAction, packs, reload, t])
+  }, [org, packRemoveAction, packs, reload, t])
 
   const openRegionHome = useCallback(() => {
     if (!region) return
@@ -709,6 +718,9 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
       <>
         <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.packsTitle')}</h3>
         <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.packsNote')}</p>
+        {undoError && (
+          <StateNotice state="error" message={undoError} action={{ label: t('common.dismiss'), onClick: () => setUndoError('') }} />
+        )}
         {packsError ? (
           <StateNotice state="error" message={packsError} action={{ label: t('common.retry'), onClick: reload }} />
         ) : (

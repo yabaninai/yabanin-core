@@ -201,13 +201,7 @@ export async function listPolicyPacks(orgId: string, opts?: RequestOptions): Pro
   return Array.isArray(rows) ? rows : []
 }
 
-/** PUT upsert for one region. Wire contract:
-    `config` is REQUIRED and must be non-null JSON (missing/null → 400 before
-    the store is touched, never a 500 from the store's NOT NULL constraint);
-    `pack_id` may be omitted and the server defaults it per region; the body
-    is strict-decoded, so send exactly pack_id/config/enabled and nothing
-    else. `config: {}` is the honest "pack defaults, no overrides" document
-    (override loading reads it later). */
+/** Save a non-null document. An empty object stores the regional defaults. */
 export async function upsertPolicyPack(
   orgId: string, region: string, body: { pack_id?: string; config: unknown; enabled?: boolean }, opts?: RequestOptions,
 ): Promise<OrgPolicyPack> {
@@ -222,6 +216,12 @@ export function createPolicyPack(
   return upsertPolicyPack(orgId, region, { ...body, enabled: true }, {
     ...opts, headers: { ...opts?.headers, 'If-None-Match': '*' },
   })
+}
+
+export function restorePolicyPack(orgId: string, region: string, sourceId: string): Promise<OrgPolicyPack> {
+  return postJSON<OrgPolicyPack>(
+    `/organizations/${encodeURIComponent(orgId)}/policy-packs/${encodeURIComponent(region)}`,
+    { restore_id: sourceId }, 'PUT', { headers: { 'If-None-Match': '*' } })
 }
 
 export async function deletePolicyPack(orgId: string, packId: string, opts?: RequestOptions): Promise<void> {

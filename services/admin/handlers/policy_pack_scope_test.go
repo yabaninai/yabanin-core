@@ -153,3 +153,39 @@ func TestPolicyPackDeleteCondition(t *testing.T) {
 	}
 	checkPackDelete(t, h, path, http.StatusServiceUnavailable, `"2026-01-01T00:00:00.12Z"`)
 }
+
+func TestPolicyPackRestoreCondition(t *testing.T) {
+	h, store, _ := newHandlerWithMocks()
+	path := "/api/organizations/" + uuid.NewString() + "/policy-packs/SG"
+	id := uuid.NewString()
+	restore := map[string]any{"restore_id": id}
+	put := func(body any, status int, keys ...string) {
+		t.Helper()
+		response := doReq(http.MethodPut, path, body, func(w http.ResponseWriter, r *http.Request) {
+			for _, key := range keys {
+				r.Header.Add(key, "*")
+			}
+			h.UpsertPolicyPack()(w, r)
+		})
+		require.Equal(t, status, response.Code)
+	}
+	const condition = "If-None-Match"
+	put(restore, http.StatusBadRequest)
+	put(restore, http.StatusBadRequest, condition, condition)
+	put(restore, http.StatusBadRequest, "If-Match", condition)
+	put(map[string]any{"config": map[string]any{}}, http.StatusBadRequest, "If-Match")
+	for _, bad := range []map[string]any{
+		{"restore_id": nil}, {"restore_id": "unknown"}, {"restore_id": uuid.Nil},
+		{"restore_id": id, "config": nil}, {"restore_id": id, "config": map[string]any{}},
+		{"restore_id": id, "enabled": true}, {"restore_id": id, "pack_id": "new"},
+	} {
+		put(bad, http.StatusBadRequest, condition)
+	}
+	put(restore, http.StatusServiceUnavailable, condition)
+	require.Empty(t, store.upserts)
+	response := doReq(http.MethodDelete, "/api/organizations/"+uuid.NewString()+"/policy-packs/"+id, nil, func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(condition, "*")
+		h.DeletePolicyPack()(w, r)
+	})
+	require.Equal(t, http.StatusBadRequest, response.Code)
+}

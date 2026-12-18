@@ -59,8 +59,9 @@ The gateway evaluates the built-in defaults even when a saved record has
 the gateway sends requests.
 
 Updating the active record retains its UUID. Omitting `enabled` enables the
-record. Setting it to false saves a disabled record and removes that region
-from the active list. A later enabled write creates a new active UUID.
+record. An unconditional PUT with `enabled: false` replaces the active
+record's configuration and pack ID with the supplied values, then disables
+it. Use DELETE to disable the record while retaining its configuration. A later enabled write creates a new active UUID.
 DELETE requires the active record UUID under the same organization. A
 disabled, unknown or differently scoped UUID returns HTTP 404 when
 no condition is supplied.
@@ -72,6 +73,13 @@ Preserve all fractional digits. Both operations return HTTP 412 if the
 condition fails. Reload the list before deciding whether to try again.
 The dashboard requires a timestamp to disable a record. Undo creates a
 new record only if no replacement is active.
+
+To restore a disabled record, send the same conditional PUT with
+`{"restore_id":"<disabled record UUID>"}` as the entire body. The server
+copies the original pack ID, version and JSON within that organization and
+region. This preserves large numeric values even when the browser cannot
+represent them exactly. A missing, active or out-of-scope source returns
+HTTP 412 without disclosing whether another organization owns it.
 
 ```bash
 # Set org residency region

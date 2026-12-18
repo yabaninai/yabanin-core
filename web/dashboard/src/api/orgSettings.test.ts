@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   getOrgBudgetSettings, updateOrgGraceFloor, updateOrgReservationsMode,
   updateOrgDefaultOutputCap, isReservationsMode, isValidGraceFloorCents,
-  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack, createPolicyPack, disablePolicyPack,
+  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack, createPolicyPack, disablePolicyPack, restorePolicyPack,
 } from './orgSettings.ts'
 import { ApiError, resetCsrf } from './transport.ts'
 
@@ -158,10 +158,7 @@ test('validators: mode set and grace range incl. NULL vs 0', () => {
 })
 
 
-// The strict-decode + required-config contract on PUT /api/organizations/{id}/policy-packs/{region}.
-// {} (wizard) and {enabled:true} (settings pack-add) are both 400s:
-// "config is required and must be non-null JSON".
-test('upsertPolicyPack PUTs a non-null config document (required by pkfix1 contract)', async () => {
+test('upsertPolicyPack PUTs a non-null config document', async () => {
   installFetch(call => {
     if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'tok-pk' } }
     assert.equal(call.url, '/api/organizations/org-pk/policy-packs/SG')
@@ -219,4 +216,18 @@ test('disable targets the exact row and preserves microseconds and audit reason 
     headers: { 'X-Audit-Reason': 'disable' },
   }), (e: unknown) => e instanceof ApiError && e.status === 412)
   assert.equal(calls.filter(call => call.init.method === 'DELETE').length, 1)
+})
+
+test('undo refers to a disabled record without round-tripping config through JavaScript', async () => {
+  installFetch(call => {
+    if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'csrf-undo' } }
+    assert.equal(call.url, '/api/organizations/org-pk/policy-packs/SG')
+    assert.equal(call.init.method, 'PUT')
+    assert.equal(new Headers(call.init.headers).get('If-None-Match'), '*')
+    assert.deepEqual(JSON.parse(String(call.init.body)), { restore_id: 'source' })
+    return { status: 412, body: { error: 'unavailable' } }
+  })
+  await assert.rejects(restorePolicyPack('org-pk', 'SG', 'source'),
+    (e: unknown) => e instanceof ApiError && e.status === 412)
+  assert.equal(calls.filter(call => call.init.method === 'PUT').length, 1)
 })

@@ -2354,10 +2354,16 @@ paths:
       description: |
         Returns the stored row and UUID. Updating an active record retains its UUID.
         Enabled defaults to true. Setting enabled to false saves a disabled record
-        and removes the region from the active list. Stored JSON does not change
+        and removes the region from the active list. This unconditional operation
+        replaces configuration and pack ID on any active row before disabling it.
+        Use conditional DELETE to retain the contents. Stored JSON does not change
         gateway rules. The residency region selects the built-in rule set.
         Send If-None-Match with the wildcard value to create an active record
         only if the region has none. A conflict leaves the existing record intact.
+        To undo a disable, use the same condition and supply only restore_id,
+        the UUID of a disabled row within this organization and region. The server
+        copies its pack ID, configuration and version to a new active UUID.
+        If-Match is unsupported for PUT. If-None-Match is unsupported for DELETE.
       operationId: upsertPolicyPack
       x-permission: root
       parameters:
@@ -2367,7 +2373,7 @@ paths:
       responses:
         "200": { description: Pack saved }
         "400": { description: Invalid input or unsupported creation condition }
-        "412": { description: The organization already has an active record for this region }
+        "412": { description: Region already occupied or disabled source unavailable }
         "503": { description: Requested store operation unavailable }
   /api/organizations/{id}/policy-packs/{packID}:
     delete:

@@ -101,13 +101,12 @@ func (h *AdminHandlers) ListPolicyPacks() http.HandlerFunc {
 	}
 }
 
-// upsertPolicyPackBody is the JSON body for PUT.
-// Config is required and must be a non-null JSON document; unknown fields
-// are rejected before the store is touched.
+// RestoreID selects a disabled source instead of accepting client-supplied configuration.
 type upsertPolicyPackBody struct {
-	PackID  string          `json:"pack_id"`
-	Config  json.RawMessage `json:"config"`
-	Enabled *bool           `json:"enabled,omitempty"`
+	RestoreID json.RawMessage `json:"restore_id,omitempty"`
+	PackID    string          `json:"pack_id"`
+	Config    json.RawMessage `json:"config"`
+	Enabled   *bool           `json:"enabled,omitempty"`
 }
 
 // decodeStrictJSON decodes exactly one JSON object from the request body,
@@ -146,13 +145,42 @@ func packWriteStatus(err error) int {
 	switch {
 	case errors.Is(err, errPackPrecondition):
 		return http.StatusBadRequest
-	case errors.Is(err, policystore.ErrPackExists):
+	case errors.Is(err, policystore.ErrPackExists), errors.Is(err, policystore.ErrPackRestoreUnavailable):
 		return http.StatusPreconditionFailed
 	case errors.Is(err, errPackWriteUnsupported):
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+type policyPackRestorer interface {
+	RestoreForOrg(context.Context, uuid.UUID, string, uuid.UUID) (policystore.PackConfig, error)
+}
+
+var _ policyPackRestorer = (*policystore.Store)(nil)
+
+func (h *AdminHandlers) restorePolicyPack(w http.ResponseWriter, r *http.Request, org uuid.UUID, region string, body upsertPolicyPackBody) {
+	conditions := r.Header.Values("If-None-Match")
+	var id uuid.UUID
+	if len(conditions) != 1 || conditions[0] != "*" || body.PackID != "" || body.Enabled != nil ||
+		body.Config != nil || json.Unmarshal(body.RestoreID, &id) != nil || id == uuid.Nil {
+		h.respondError(w, r, errors.New("expected only a restore_id UUID and If-None-Match: *"), http.StatusBadRequest)
+		return
+	}
+	store, ok := h.org.policyPacks.(policyPackRestorer)
+	if !ok {
+		h.respondError(w, r, errPackWriteUnsupported, http.StatusServiceUnavailable)
+		return
+	}
+	out, err := store.RestoreForOrg(r.Context(), org, region, id)
+	if err != nil {
+		h.respondError(w, r, err, packWriteStatus(err))
+		return
+	}
+	h.auditLogActionWithCtx(r.Context(), r, "restore", "policy_pack",
+		fmt.Sprintf("org=%s region=%s source=%s id=%s", org, region, id, out.ID))
+	writeJSON(w, http.StatusOK, out)
 }
 
 // UpsertPolicyPack handles PUT /api/organizations/{id}/policy-packs/{region}.
@@ -165,6 +193,10 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 		orgID := chi.URLParam(r, "id")
 		region := chi.URLParam(r, "region")
 
+		if len(r.Header.Values("If-Match")) != 0 {
+			h.respondError(w, r, errors.New("If-Match is unsupported for regional writes"), http.StatusBadRequest)
+			return
+		}
 		if !policystore.IsValidRegion(region) {
 			h.respondError(w, r, fmt.Errorf("invalid region %q (valid: SG, IN, ID)", region), http.StatusBadRequest)
 			return
@@ -175,42 +207,47 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 			h.respondError(w, r, fmt.Errorf("invalid request body: %v", err), http.StatusBadRequest)
 			return
 		}
-		// The config column is NOT NULL; a missing or null config would turn
-		// into a store-level SQL error (SQLSTATE 23502) surfaced as a 500.
-		// Validate before touching the store.
-		if !validPackConfig(body.Config) {
-			h.respondError(w, r, fmt.Errorf("config is required and must be non-null JSON"), http.StatusBadRequest)
-			return
-		}
-		if body.PackID == "" {
-			body.PackID = defaultPackID(region)
-		}
-
 		orgUUID, err := parsePolicyOrg(orgID)
 		if err != nil {
 			h.respondError(w, r, fmt.Errorf("invalid org id"), http.StatusBadRequest)
 			return
 		}
 
-		enabled := body.Enabled == nil || *body.Enabled
-
-		out, err := savePolicyPack(r, h.org.policyPacks, policystore.PackConfig{
-			OrgID:   &orgUUID,
-			Region:  region,
-			PackID:  body.PackID,
-			Config:  body.Config,
-			Enabled: enabled,
-		})
-		if err != nil {
-			h.respondError(w, r, fmt.Errorf("save policy pack: %w", err), packWriteStatus(err))
+		if body.RestoreID != nil {
+			h.restorePolicyPack(w, r, orgUUID, region, body)
 			return
 		}
-
-		h.auditLogActionWithCtx(r.Context(), r, "upsert", "policy_pack",
-			fmt.Sprintf("org=%s region=%s pack=%s", orgID, region, body.PackID))
-
-		writeJSON(w, http.StatusOK, out)
+		h.storePolicyPack(w, r, orgUUID, region, body)
 	}
+}
+
+func (h *AdminHandlers) storePolicyPack(w http.ResponseWriter, r *http.Request, orgUUID uuid.UUID, region string, body upsertPolicyPackBody) {
+	if !validPackConfig(body.Config) {
+		h.respondError(w, r, fmt.Errorf("config is required and must be non-null JSON"), http.StatusBadRequest)
+		return
+	}
+	if body.PackID == "" {
+		body.PackID = defaultPackID(region)
+	}
+
+	enabled := body.Enabled == nil || *body.Enabled
+
+	out, err := savePolicyPack(r, h.org.policyPacks, policystore.PackConfig{
+		OrgID:   &orgUUID,
+		Region:  region,
+		PackID:  body.PackID,
+		Config:  body.Config,
+		Enabled: enabled,
+	})
+	if err != nil {
+		h.respondError(w, r, fmt.Errorf("save policy pack: %w", err), packWriteStatus(err))
+		return
+	}
+
+	h.auditLogActionWithCtx(r.Context(), r, "upsert", "policy_pack",
+		fmt.Sprintf("org=%s region=%s pack=%s", orgUUID, region, body.PackID))
+
+	writeJSON(w, http.StatusOK, out)
 }
 
 type policyPackConditionalDeleter interface {
@@ -233,6 +270,9 @@ func packDeleteTime(values []string) (time.Time, error) {
 }
 
 func disablePolicyPack(r *http.Request, store PolicyPackStore, orgID, id uuid.UUID) (int, error) {
+	if len(r.Header.Values("If-None-Match")) != 0 {
+		return http.StatusBadRequest, errors.New("If-None-Match is unsupported for disable")
+	}
 	if tags := r.Header.Values("If-Match"); len(tags) > 0 {
 		at, err := packDeleteTime(tags)
 		if err != nil {
