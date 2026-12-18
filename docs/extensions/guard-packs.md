@@ -130,9 +130,17 @@ sends this value. A changed manifest, even a formatting change, returns 409
 before staging. Repeat validation and review the new hash. Existing clients
 omitting the field retain the previous version-only request behavior.
 
-This check binds the local activation. The durable record still uses version
-labels. Publish immutable files under a new version for each change and
-verify their distribution to every server.
+With migration 0040 each activation stores a revision and the SHA-256 of
+the exact manifest. The manifest binds the detector file. A set of packs
+uses one ordered hash of the individual manifest hashes. A replica with
+different bytes keeps its last working rules and retries. A cold start
+with a mismatched selection fails. Restore the reviewed files, or publish
+changed content under a new version and activate it explicitly.
+
+Revision zero denotes an old selection without a recorded hash. Review and
+activate a new version to pin it. Upgrade all readers before relying on
+this check. Before removing migration 0040, return to the built-in chain.
+Downgrading discards revision and rollback hashes.
 
 Activation uses a compare-and-swap operation in the durable policy store before
 publishing the local active state. Concurrent changes can return **409**;

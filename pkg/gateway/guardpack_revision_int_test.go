@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/policystore"
 	"github.com/reireirei/yabanin/pkg/testdb"
@@ -67,4 +69,41 @@ func assertGuardPackRevisionEffects(t *testing.T, hook *guardhooks.Hook, phase, 
 			t.Errorf("%s: Apply(%q) = %v, want allowed", phase, input, err)
 		}
 	}
+}
+
+func TestGuardPackRevisionRollbackAfterRestart_Integration(t *testing.T) {
+	pool := testdb.Postgres(t)
+	t.Cleanup(func() {
+		_, err := pool.Exec(context.Background(), "DELETE FROM guard_pack_state WHERE id = 1")
+		require.NoError(t, err)
+	})
+	cas := policystore.NewGuardPolicyCAS(pool)
+	root, ctx := t.TempDir(), t.Context()
+	const original, next, other = "PREVIOUS_ORIGINAL", "NEXT_PACK", "PREVIOUS_SUBSTITUTE"
+	writeVersionedPack(t, root, "before", "1", original)
+	writeVersionedPack(t, root, "after", "2", next)
+	first, err := reconcileForTest(t, cas, root, "before")
+	require.NoError(t, err)
+	stale := mustHydrated(t, ctx, cas, root)
+	_, err = stageAndActivate(t, first, root, "after")
+	require.NoError(t, err)
+	expected, err := cas.ActiveGuardPackState(ctx)
+	require.NoError(t, err)
+
+	writeVersionedPack(t, root, "before", "1", other)
+	replica := mustHydrated(t, ctx, cas, root)
+	require.Error(t, replica.Rollback(ctx))
+	assertGuardPackRevisionEffects(t, replica.ActiveHook(), "rejected rollback", next, original, other)
+	actual, err := cas.ActiveGuardPackState(ctx)
+	require.NoError(t, err)
+	require.Equal(t, expected, actual)
+
+	writeVersionedPack(t, root, "before", "1", original)
+	recovered := mustHydrated(t, ctx, cas, root)
+	require.NoError(t, recovered.Rollback(ctx))
+	assertGuardPackRevisionEffects(t, recovered.ActiveHook(), "rollback", original, next, other)
+	_, err = stageAndActivate(t, stale, root, "after")
+	require.ErrorIs(t, err, policystore.ErrGuardPackConflict)
+	restarted := mustHydrated(t, ctx, cas, root)
+	assertGuardPackRevisionEffects(t, restarted.ActiveHook(), "restart", original, next, other)
 }

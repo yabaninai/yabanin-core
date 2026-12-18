@@ -210,15 +210,17 @@ const BuiltinChainVersion = "core"
 // NewPackLifecycleWithVerifier); activation/rollback history semantics are
 // independent of it.
 type PackLifecycle struct {
-	mu       sync.RWMutex
-	current  string
-	previous string
-	policy   PolicyVersionCAS
-	mode     Mode
-	active   *Hook
-	shadow   *Hook
-	staged   *Hook
-	prior    *Hook
+	mu            sync.RWMutex
+	current       string
+	currentSHA256 string
+	revision      int64
+	previous      string
+	policy        PolicyVersionCAS
+	mode          Mode
+	active        *Hook
+	shadow        *Hook
+	staged        *Hook
+	prior         *Hook
 	// verifier is the optional pack-signature verifier consulted for every
 	// staged manifest. nil preserves the fail-closed default: a declared
 	// signature cannot be staged without a verifier.
@@ -295,6 +297,8 @@ func (p *PackLifecycle) StageSources(sources []PackSource) (VerifiedPack, error)
 	defer p.mu.Unlock()
 	p.shadow = NewWithEvaluator(ModeLog, evaluator)
 	p.staged = NewWithEvaluator(p.mode, evaluator)
+	p.staged.manifestSHA256 = sourceManifestHash(sources)
+	p.shadow.manifestSHA256 = p.staged.manifestSHA256
 	if len(verified) == 1 {
 		return verified[0], nil
 	}
@@ -328,7 +332,9 @@ func LoadPackHookWithVerifier(mode Mode, verifier SignatureVerifier, sources []P
 	if err != nil {
 		return nil, err
 	}
-	return NewWithEvaluator(mode, evaluator), nil
+	hook := NewWithEvaluator(mode, evaluator)
+	hook.manifestSHA256 = sourceManifestHash(sources)
+	return hook, nil
 }
 
 func combinedPackDigest(packs []VerifiedPack) string {
@@ -379,7 +385,7 @@ func (p *PackLifecycle) Activate(ctx context.Context) error {
 	if p.policy == nil {
 		return errors.New("guard pack activate: policy CAS API is not configured")
 	}
-	if err := p.policy.CompareAndSwap(ctx, p.current, p.stagedVersion()); err != nil {
+	if err := p.commitSelection(ctx, p.stagedVersion(), p.staged); err != nil {
 		return fmt.Errorf("guard pack activate: policy CAS: %w", err)
 	}
 	// The new prior is the chain that was actually active, so a later
@@ -430,16 +436,15 @@ func (p *PackLifecycle) AdoptStaged(previous string, prior *Hook) error {
 	if p.staged == nil {
 		return errors.New("guard pack adopt: no staged pack")
 	}
-	staged := p.stagedVersion()
-	if staged != p.current {
-		return fmt.Errorf("guard pack adopt: staged version %q does not match the durable active version %q", staged, p.current)
+	if err := p.checkStagedSelection(); err != nil {
+		return err
 	}
 	if prior == nil && previous != "" && previous != BuiltinChainVersion {
 		return fmt.Errorf("guard pack adopt: previous pack %q has no loaded hook chain; load it or adopt it as unrestorable", previous)
 	}
 	p.priorUnrestorable = nil
 	p.prior, p.active = prior, p.staged
-	p.previous, p.current = previous, staged
+	p.previous = previous
 	p.staged = nil
 	return nil
 }
@@ -467,13 +472,12 @@ func (p *PackLifecycle) AdoptStagedUnrestorable(previous string, reason error) e
 	if p.staged == nil {
 		return errors.New("guard pack adopt: no staged pack")
 	}
-	staged := p.stagedVersion()
-	if staged != p.current {
-		return fmt.Errorf("guard pack adopt: staged version %q does not match the durable active version %q", staged, p.current)
+	if err := p.checkStagedSelection(); err != nil {
+		return err
 	}
 	p.priorUnrestorable = reason
 	p.prior, p.active = nil, p.staged
-	p.previous, p.current = previous, staged
+	p.previous = previous
 	p.staged = nil
 	return nil
 }
@@ -503,7 +507,7 @@ func (p *PackLifecycle) Rollback(ctx context.Context) error {
 	if p.policy == nil {
 		return errors.New("guard pack rollback: policy CAS API is not configured")
 	}
-	if err := p.policy.CompareAndSwap(ctx, p.current, p.previous); err != nil {
+	if err := p.commitSelection(ctx, p.previous, p.prior); err != nil {
 		return fmt.Errorf("guard pack rollback: policy CAS: %w", err)
 	}
 	p.current, p.previous = p.previous, p.current
@@ -553,4 +557,14 @@ func (p *PackLifecycle) stagedVersion() string {
 		}
 	}
 	return strings.Join(versions, ",")
+}
+
+func (p *PackLifecycle) checkStagedSelection() error {
+	if staged := p.stagedVersion(); staged != p.current {
+		return fmt.Errorf("guard pack adopt: staged version %q does not match the durable active version %q", staged, p.current)
+	}
+	if p.currentSHA256 != "" && p.staged.ManifestSHA256() != p.currentSHA256 {
+		return errors.New("guard pack adopt: manifest does not match durable revision")
+	}
+	return nil
 }

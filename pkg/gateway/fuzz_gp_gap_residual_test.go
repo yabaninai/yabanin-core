@@ -29,6 +29,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/pipeline/builtins"
 	"github.com/reireirei/yabanin/pkg/pipeline/llmjudge"
 	"github.com/reireirei/yabanin/pkg/pipeline/streaming"
+	"github.com/reireirei/yabanin/pkg/policystore"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/verticals"
 	halalpack "github.com/reireirei/yabanin/pkg/verticals/halal"
@@ -695,7 +696,7 @@ func gpGapAdoptRefused(t *testing.T, text string) {
 	root := gpGapDurablePack(t)
 	refused := errors.New("adopt " + text)
 	previous := adoptStagedWithPrior
-	adoptStagedWithPrior = func(*guardhooks.PackLifecycle, *slog.Logger, guardhooks.Mode, string, string, guardhooks.SignatureVerifier) error {
+	adoptStagedWithPrior = func(*guardhooks.PackLifecycle, *slog.Logger, guardhooks.Mode, string, policystore.GuardPackState, guardhooks.SignatureVerifier) error {
 		return refused
 	}
 	t.Cleanup(func() { adoptStagedWithPrior = previous })

@@ -72,6 +72,8 @@ func TestGuardPacks_DurableCASIntegration(t *testing.T) {
 	casB := policystore.NewGuardPolicyCAS(pool)
 	state, err := casB.ActiveGuardPackState(ctx)
 	require.NoError(t, err)
+	require.Equal(t, pinManifestHash(t, packRoot), state.ActiveManifestSHA256)
+	require.EqualValues(t, 1, state.Revision)
 	require.Equal(t, "alpha@1", state.ActiveVersion, "the second replica must observe the activation via the store")
 	require.Equal(t, "core", state.PreviousVersion)
 	require.ErrorIs(t, casB.CompareAndSwap(ctx, "core", "beta@1"), policystore.ErrGuardPackConflict,
@@ -90,6 +92,9 @@ func TestGuardPacks_DurableCASIntegration(t *testing.T) {
 	state, err = casA.ActiveGuardPackState(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "core", state.ActiveVersion)
+	require.Empty(t, state.ActiveManifestSHA256)
+	require.Equal(t, pinManifestHash(t, packRoot), state.PreviousManifestSHA256)
+	require.EqualValues(t, 2, state.Revision)
 	require.Equal(t, "alpha@1", state.PreviousVersion)
 
 	// Unknown pack stays a fail-closed 404 with the real store wired.

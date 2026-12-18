@@ -32,10 +32,13 @@ var ErrGuardPackConflict = errors.New("policystore: guard pack version conflict 
 // value means "no durable activation recorded yet" — e.g. a deployment that
 // only ever used env-based startup activation).
 type GuardPackState struct {
-	ActiveVersion   string    `json:"active_version"`
-	PreviousVersion string    `json:"previous_version"`
-	UpdatedBy       string    `json:"updated_by"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	Revision               int64     `json:"revision,omitempty"`
+	ActiveManifestSHA256   string    `json:"active_manifest_sha256,omitempty"`
+	PreviousManifestSHA256 string    `json:"previous_manifest_sha256,omitempty"`
+	ActiveVersion          string    `json:"active_version"`
+	PreviousVersion        string    `json:"previous_version"`
+	UpdatedBy              string    `json:"updated_by"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 // compile pin: the durable adapter implements the lifecycle's policy port.
@@ -84,7 +87,7 @@ func (c *GuardPolicyCAS) CompareAndSwap(ctx context.Context, from, to string) er
 			active_version = EXCLUDED.active_version,
 			previous_version = guard_pack_state.active_version,
 			updated_at = now()
-		WHERE guard_pack_state.active_version = $1
+		WHERE guard_pack_state.active_version = $1 AND guard_pack_state.revision = 0
 	`, from, to)
 	if err != nil {
 		return fmt.Errorf("guard pack policy CAS: %w", err)
@@ -104,9 +107,11 @@ func (c *GuardPolicyCAS) ActiveGuardPackState(ctx context.Context) (GuardPackSta
 	}
 	var state GuardPackState
 	err := c.pool.QueryRow(ctx, `
-		SELECT active_version, previous_version, updated_by, updated_at
+		SELECT active_version, previous_version, updated_by, updated_at,
+		       revision, active_manifest_sha256, previous_manifest_sha256
 		FROM guard_pack_state WHERE id = 1
-	`).Scan(&state.ActiveVersion, &state.PreviousVersion, &state.UpdatedBy, &state.UpdatedAt)
+	`).Scan(&state.ActiveVersion, &state.PreviousVersion, &state.UpdatedBy, &state.UpdatedAt,
+		&state.Revision, &state.ActiveManifestSHA256, &state.PreviousManifestSHA256)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return GuardPackState{}, nil

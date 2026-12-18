@@ -48,8 +48,9 @@ func ParseMode(raw string) (Mode, bool) {
 // Hook is a configured guard-hooks instance. It is immutable and safe for
 // concurrent use: all state is the mode + the package-level compiled regexes.
 type Hook struct {
-	mode      Mode
-	evaluator *Evaluator
+	manifestSHA256 string
+	mode           Mode
+	evaluator      *Evaluator
 }
 
 // New builds a Hook for the given mode. modeOff returns a no-op hook.
