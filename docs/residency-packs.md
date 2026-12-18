@@ -89,8 +89,7 @@ them locally on Linux with Python 3. The command creates a new archive and
 refuses to replace an existing one.
 
 ```bash
-python3 scripts/residency_bundle.py residency.tar
-sha256sum residency.tar
+python3 scripts/residency_bundle.py residency.tar && sha256sum residency.tar
 ```
 
 Compare the archive digest with a trusted copy on the destination before
@@ -100,9 +99,9 @@ SHA256SUMS. For a container, mount the verified directory read-only and
 use the absolute path inside the container.
 
 ```bash
-mkdir residency-preview
-tar -xf residency.tar -C residency-preview
-(cd residency-preview && sha256sum --check SHA256SUMS)
+mkdir residency-preview &&
+tar -xf residency.tar -C residency-preview &&
+(cd residency-preview && sha256sum --check SHA256SUMS) &&
 yb evaluate residency --dir "$PWD/residency-preview/packs/residency" \
   --pack-id sg_pdpa_mas --region SG --model-region EU --family openai \
   --expected-digest cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b
@@ -113,7 +112,10 @@ The example returns `allowed: true`. Repeat with `--model-region US` for
 successfully. Read the JSON field `allowed` before acting on a result.
 Invalid input or a failed read exits with an error. The CLI evaluates the
 specified local file with no organization override. It leaves the gateway
-unchanged. Only the gateway can confirm live enforcement.
+unchanged. The CLI can evaluate a locally authored membership document
+for another region. This gateway preview accepts external files only for
+`sg_pdpa_mas` in SG and `in_dpdp_rbi` in IN. A CLI decision cannot
+confirm gateway acceptance or live enforcement.
 
 ## Per-organization settings
 

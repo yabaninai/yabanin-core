@@ -146,6 +146,14 @@ class ResidencyBundleTest(unittest.TestCase):
         parent.symlink_to(target.name, target_is_directory=True)
         self.assert_rejected_without_output()
 
+    def test_rejects_dangling_destination(self):
+        target = self.output.with_name("absent")
+        self.output.symlink_to(target.name)
+        result = self.run_bundle(self.repo, self.output)
+        self.assertGreater(result.returncode, 0, result)
+        self.assertEqual(self.output.readlink(), Path(target.name))
+        self.assertFalse(target.exists())
+
     def test_rejects_existing_output_without_overwriting(self):
         original = b"existing output\n"
         self.output.write_bytes(original)
