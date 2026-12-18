@@ -243,7 +243,11 @@ func gwGapDurableGuard(t *testing.T, text string) {
 	t.Helper()
 	pool := gwGapSQLPool(t, func(sql string) gwGapReply {
 		if strings.Contains(sql, "FROM guard_pack_state") {
-			return gwGapReply{[]uint32{25, 25, 25, 1184}, [][]string{{"golden@1", "core", "owner", gwGapTimestamp}}, "SELECT 1"}
+			return gwGapReply{
+				[]uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Int8OID, pgtype.TextOID, pgtype.TextOID},
+				[][]string{{"golden@1", "core", "owner", gwGapTimestamp, "0", "", ""}},
+				"SELECT 1",
+			}
 		}
 		return gwGapReply{}
 	})
