@@ -292,9 +292,9 @@ func (p *PackLifecycle) StageSources(sources []PackSource) (VerifiedPack, error)
 		return VerifiedPack{}, err
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.shadow = NewWithEvaluator(ModeLog, evaluator)
 	p.staged = NewWithEvaluator(p.mode, evaluator)
-	p.mu.Unlock()
 	if len(verified) == 1 {
 		return verified[0], nil
 	}
