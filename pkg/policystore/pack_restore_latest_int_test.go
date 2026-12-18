@@ -35,7 +35,7 @@ func TestRestoreForOrgRejectsSupersededAfterClockRollback(t *testing.T) {
 	assert.True(t, disablePackRow(t, pool, second.ID).UpdatedAt.After(disablePackRow(t, pool, first.ID).UpdatedAt))
 
 	stale, err := store.RestoreForOrg(ctx, orgID, "SG", first.ID)
-	assert.ErrorIs(t, err, ErrPackRestoreUnavailable)
+	require.ErrorIs(t, err, ErrPackRestoreUnavailable)
 	assert.Equal(t, PackConfig{}, stale)
 	var active int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM policy_packs
@@ -72,10 +72,10 @@ func TestRestoreForOrgRejectsTiedHistory(t *testing.T) {
 
 func TestRestoreForOrgHonorsAllDisablePaths(t *testing.T) {
 	pool := testdb.Postgres(t)
-	ctx := t.Context()
 	store := New(pool)
 	for _, method := range []string{"save", "org", "region", "id"} {
 		t.Run(method, func(t *testing.T) {
+			ctx := t.Context()
 			org, _, token := sqlc03fPolicySeed(t, pool)
 			_, err := pool.Exec(ctx, `UPDATE policy_packs SET updated_at = clock_timestamp() + interval '1 hour'
 				WHERE org_id = $1 AND region = 'SG'`, org)
