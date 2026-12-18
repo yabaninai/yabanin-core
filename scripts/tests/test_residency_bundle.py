@@ -13,13 +13,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = "scripts/residency_bundle.py"
+INDONESIA = "packs/residency/id_pdp.json"
 INDIA = "packs/residency/in_dpdp_rbi.json"
+JAPAN = "packs/residency/jp_appi.json"
 SINGAPORE = "packs/residency/sg_pdpa_mas.json"
-INPUTS = ("LICENSE", "NOTICE", INDIA, SINGAPORE)
 PACK_PINS = {
+    INDONESIA: "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac",
     INDIA: "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076",
+    JAPAN: "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e",
     SINGAPORE: "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
 }
+INPUTS = ("LICENSE", "NOTICE", *PACK_PINS)
 
 
 class ResidencyBundleTest(unittest.TestCase):
@@ -109,7 +113,7 @@ class ResidencyBundleTest(unittest.TestCase):
         self.assert_rejected_without_output()
 
     def test_rejects_changed_pack_bytes(self):
-        for name in (INDIA, SINGAPORE):
+        for name in PACK_PINS:
             with self.subTest(pack=name):
                 pack = self.repo / name
                 original = pack.read_bytes()

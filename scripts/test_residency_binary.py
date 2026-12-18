@@ -10,6 +10,8 @@ from pathlib import Path
 
 SG = ("sg_pdpa_mas", "SG", "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b")
 IN = ("in_dpdp_rbi", "IN", "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076")
+ID = ("id_pdp", "ID", "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac")
+JP = ("jp_appi", "JP", "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e")
 SG_V2 = (SG[0], SG[1], "32cca87d28b55d9254a21ecca757fb134cdb13bf6875fca4e9275c42a07590f1")
 ERROR = "residency preview: invalid input or evaluation failed"
 
@@ -22,7 +24,7 @@ def require(condition, message):
 def stage_packs(directory):
     source = Path(__file__).resolve().parents[1] / "packs" / "residency"
     directory.mkdir()
-    for pack_id, _, pin in (SG, IN):
+    for pack_id, _, pin in (SG, IN, ID, JP):
         name = f"{pack_id}.json"
         data = (source / name).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
@@ -75,8 +77,9 @@ def check_rejection(case, result):
 
 def check_failures(run_preview, directory, workdir):
     check_rejection("malformed digest", run_preview(directory, SG, "EU", "not-a-digest"))
-    check_rejection("wrong digest", run_preview(directory, SG, "EU", "0" * 64))
-    check_rejection("missing pack file", run_preview(workdir, SG, "EU"))
+    for pack, model_region in ((SG, "EU"), (IN, "IN"), (ID, "ID"), (JP, "JP")):
+        check_rejection(f"{pack[0]}: wrong digest", run_preview(directory, pack, model_region, "0" * 64))
+        check_rejection(f"{pack[0]}: missing pack file", run_preview(workdir, pack, model_region))
 
 
 def check_replacement(run_preview, directory):
@@ -112,6 +115,17 @@ def main(argv=None):
                        "model family not whitelisted for SG pack", "family:OpenAI", family="OpenAI")
         check_decision(run_preview, directory, IN, "CN",
                        "model upstream region is on the DPDP government blacklist", "blacklist:CN")
+        check_decision(run_preview, directory, ID, "ID")
+        check_decision(run_preview, directory, ID, "SG")
+        check_decision(run_preview, directory, ID, "JP",
+                       "model upstream region not in UU PDP allowed jurisdictions", "jurisdiction:JP")
+        check_decision(run_preview, directory, ID, "ID",
+                       "model family not whitelisted for ID pack", "family:sovereign_jp", family="sovereign_jp")
+        check_decision(run_preview, directory, JP, "JP")
+        check_decision(run_preview, directory, JP, "SG",
+                       "model upstream region not in APPI allowed jurisdictions", "jurisdiction:SG")
+        check_decision(run_preview, directory, JP, "JP",
+                       "model family not whitelisted for JP pack", "family:sovereign_id", family="sovereign_id")
         check_failures(run_preview, directory, workdir)
         check_replacement(run_preview, directory)
 

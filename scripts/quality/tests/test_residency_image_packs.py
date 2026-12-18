@@ -17,6 +17,8 @@ PACK_DIR = Path("packs/residency")
 PACK_DIGESTS = {
     "sg_pdpa_mas.json": "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
     "in_dpdp_rbi.json": "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076",
+    "id_pdp.json": "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac",
+    "jp_appi.json": "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e",
 }
 EPOCH = 1700000000
 
