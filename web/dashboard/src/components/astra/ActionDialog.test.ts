@@ -34,10 +34,10 @@ import { createRoot } from 'react-dom/client'
 import { useAction } from ${JSON.stringify(join(here, 'ActionDialog.tsx'))}
 import ${JSON.stringify(join(here, '..', '..', 'i18n', 'index.ts'))}
 
-type Cfg = { entity: string; withInput: boolean; risk: 'high' | 'medium' }
+type Cfg = { entity: string; withInput: boolean; risk: 'high' | 'medium'; offerUndo: boolean; failExecute: boolean }
 
 function Harness() {
-  const [cfg, setCfg] = useState<Cfg>({ entity: 'team-example', withInput: true, risk: 'high' })
+  const [cfg, setCfg] = useState<Cfg>({ entity: 'team-example', withInput: true, risk: 'high', offerUndo: false, failExecute: false })
   const cfgRef = useRef(cfg)
   cfgRef.current = cfg
   const action = useAction({ id: 'test.dialog', risk: cfg.risk, reversible: true })
@@ -53,7 +53,9 @@ function Harness() {
         const log = (g.__executed as Array<{ value: string; reason: string }>) ?? []
         log.push(args)
         g.__executed = log
+        if (c.failExecute) throw new Error('execute failed')
       },
+      ...(c.offerUndo ? { undoAfterConfirm: async () => { g.__inverses = ((g.__inverses as number) ?? 0) + 1 } } : {}),
     })
   }
   return createElement('div', null, action.ui, createElement('button', { id: 'open-btn', onClick: () => (g.__open as () => void)() }, 'open'))
@@ -174,5 +176,58 @@ test('single-field (input-only, medium risk) consumers are unchanged', async t =
     await page.waitForSelector('[role="dialog"]', { state: 'detached' })
     const executed = await page.evaluate(() => (globalThis as { __executed?: unknown }).__executed)
     assert.deepEqual(executed, [{ value: '25', reason: '' }])
+  })
+})
+
+test('high-risk confirmation offers undo only after successful execution', async t => {
+  if (!ready) return t.skip(skipReason)
+  await withPage(async page => {
+    await page.evaluate(() => (globalThis as { __configure: (c: unknown) => void }).__configure({ offerUndo: true }))
+    await page.click('#open-btn')
+    await page.waitForSelector('[role="dialog"]')
+    await page.fill('#action-dialog-name', 'wrong-team')
+    assert.equal(await confirmDisabled(page), true)
+    assert.equal(await page.locator('[role="status"]').count(), 0)
+    assert.equal(await page.evaluate(() => (globalThis as { __executed?: unknown }).__executed), undefined)
+    await page.fill('#action-dialog-name', 'team-example')
+    assert.equal(await confirmDisabled(page), false)
+    assert.equal(await page.locator('[role="status"]').count(), 0)
+    await page.click('[role="dialog"] button.btn-primary')
+    await page.waitForSelector('[role="dialog"]', { state: 'detached' })
+    await page.waitForSelector('[role="status"] button.btn-secondary', { state: 'visible' })
+    assert.deepEqual(await page.evaluate(() => (globalThis as { __executed?: unknown }).__executed), [{ value: '50', reason: '' }])
+    await page.click('[role="status"] button.btn-secondary')
+    await page.waitForSelector('[role="status"]', { state: 'detached' })
+    assert.equal(await page.evaluate(() => (globalThis as { __inverses?: number }).__inverses), 1)
+  })
+})
+
+test('failed execution keeps the dialog open without undo', async t => {
+  if (!ready) return t.skip(skipReason)
+  await withPage(async page => {
+    await page.evaluate(() => (globalThis as { __configure: (c: unknown) => void }).__configure({ offerUndo: true, failExecute: true }))
+    await page.click('#open-btn')
+    await page.waitForSelector('[role="dialog"]')
+    await page.fill('#action-dialog-name', 'team-example')
+    await page.click('[role="dialog"] button.btn-primary')
+    await page.waitForSelector('[role="dialog"] [role="alert"]', { state: 'visible' })
+    assert.match(await page.locator('[role="dialog"] [role="alert"]').innerText(), /execute failed/)
+    assert.equal(await page.locator('[role="dialog"]').isVisible(), true)
+    assert.equal(await page.locator('[role="status"]').count(), 0)
+    assert.deepEqual(await page.evaluate(() => (globalThis as { __executed?: unknown }).__executed), [{ value: '50', reason: '' }])
+    assert.equal(await page.evaluate(() => (globalThis as { __inverses?: number }).__inverses), undefined)
+  })
+})
+
+test('successful confirmation without undoAfterConfirm does not show a toast', async t => {
+  if (!ready) return t.skip(skipReason)
+  await withPage(async page => {
+    await page.click('#open-btn')
+    await page.waitForSelector('[role="dialog"]')
+    await page.fill('#action-dialog-name', 'team-example')
+    await page.click('[role="dialog"] button.btn-primary')
+    await page.waitForSelector('[role="dialog"]', { state: 'detached' })
+    assert.deepEqual(await page.evaluate(() => (globalThis as { __executed?: unknown }).__executed), [{ value: '50', reason: '' }])
+    assert.equal(await page.locator('[role="status"]').count(), 0)
   })
 })
