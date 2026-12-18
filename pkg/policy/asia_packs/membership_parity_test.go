@@ -12,39 +12,55 @@ import (
 
 func TestMembershipLegacyParity(t *testing.T) {
 	t.Run("sg_pdpa_mas", func(t *testing.T) {
-		data, err := os.ReadFile("../../../packs/residency/sg_pdpa_mas.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		pack, err := policy.ReadMembership(data)
-		if err != nil {
-			t.Fatalf("read SG membership pack: %v", err)
-		}
-		assertMembershipLegacyParity(t, pack, "sg_pdpa_mas", "SG", policy.ResidencyRule{
-			AllowedJurisdictions: []policy.Region{"SG", "EU"},
-			AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_sg", "open_weights"},
-			DataResidency:        "SG",
-			CrossBorderAllowed:   true,
-			BlacklistedCountries: nil,
-		}, func(tc membershipParityCase) policy.Decision { return tc.singapore })
+		assertSingaporeMembership(t, readMembershipFixture(t, "sg_pdpa_mas.json"))
 	})
 	t.Run("in_dpdp_rbi", func(t *testing.T) {
-		data, err := os.ReadFile("../../../packs/residency/in_dpdp_rbi.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		pack, err := policy.ReadMembership(data)
-		if err != nil {
-			t.Fatalf("read IN membership pack: %v", err)
-		}
-		assertMembershipLegacyParity(t, pack, "in_dpdp_rbi", "IN", policy.ResidencyRule{
-			AllowedJurisdictions: []policy.Region{"IN", "SG"},
-			AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_in", "open_weights"},
-			DataResidency:        "IN",
-			CrossBorderAllowed:   true,
-			BlacklistedCountries: []policy.Region{"CN"},
-		}, func(tc membershipParityCase) policy.Decision { return tc.india })
+		assertIndiaMembership(t, readMembershipFixture(t, "in_dpdp_rbi.json"))
 	})
+}
+
+func TestMembershipConstructorParity(t *testing.T) {
+	t.Run("sg_pdpa_mas", func(t *testing.T) {
+		assertSingaporeMembership(t, NewSingaporePack())
+	})
+	t.Run("in_dpdp_rbi", func(t *testing.T) {
+		assertIndiaMembership(t, NewIndiaPack())
+	})
+}
+
+func readMembershipFixture(t *testing.T, filename string) policy.Pack {
+	t.Helper()
+	data, err := os.ReadFile("../../../packs/residency/" + filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := policy.ReadMembership(data)
+	if err != nil {
+		t.Fatalf("read %s: %v", filename, err)
+	}
+	return pack
+}
+
+func assertSingaporeMembership(t *testing.T, pack policy.Pack) {
+	t.Helper()
+	assertMembershipLegacyParity(t, pack, "sg_pdpa_mas", "SG", policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"SG", "EU"},
+		AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_sg", "open_weights"},
+		DataResidency:        "SG",
+		CrossBorderAllowed:   true,
+		BlacklistedCountries: nil,
+	}, func(tc membershipParityCase) policy.Decision { return tc.singapore })
+}
+
+func assertIndiaMembership(t *testing.T, pack policy.Pack) {
+	t.Helper()
+	assertMembershipLegacyParity(t, pack, "in_dpdp_rbi", "IN", policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"IN", "SG"},
+		AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_in", "open_weights"},
+		DataResidency:        "IN",
+		CrossBorderAllowed:   true,
+		BlacklistedCountries: []policy.Region{"CN"},
+	}, func(tc membershipParityCase) policy.Decision { return tc.india })
 }
 
 type membershipParityCase struct {
