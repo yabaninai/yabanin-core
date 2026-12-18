@@ -6,60 +6,41 @@ import (
 	"github.com/reireirei/yabanin/pkg/policy"
 )
 
-// SingaporePack implements the PDPA (Personal Data Protection Act 2012, rev.
-// 2020) + MAS (Notice 655 / TRM Guidelines) residency policy for Singapore.
-//
-// Regulatory grounding:
-//   - PDPA: personal-data cross-border transfer is allowed when the destination
-//     provides "comparable protection".
-//   - MAS TRM / Outsourcing Guidelines: regulated BFSI workloads expect data
-//     localisation in SG; third-party risk must be assessed.
-type SingaporePack struct{}
+const (
+	singaporeID                   = "sg_pdpa_mas"
+	singaporeRegion policy.Region = "SG"
+)
 
-// NewSingaporePack returns a ready-to-register Singapore pack.
-func NewSingaporePack() *SingaporePack { return &SingaporePack{} }
-
-// ID returns the stable pack identifier.
-func (p *SingaporePack) ID() string { return "sg_pdpa_mas" }
-
-// Region returns the governed jurisdiction.
-func (p *SingaporePack) Region() policy.Region { return policy.Region("SG") }
-
-// DefaultRules returns the built-in PDPA/MAS rule set.
-func (p *SingaporePack) DefaultRules() policy.ResidencyRule {
-	return policy.ResidencyRule{
-		// Inference preferred in SG; EU accepted as comparable protection.
-		AllowedJurisdictions: []policy.Region{"SG", "EU"},
-		AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_sg", "open_weights"},
-		DataResidency:        policy.Region("SG"),
-		CrossBorderAllowed:   true, // PDPA: comparable protection
-		BlacklistedCountries: nil,  // no government blacklist
+func singaporeAsset() residencyAsset {
+	return residencyAsset{
+		id: singaporeID, region: singaporeRegion,
+		digest: "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
 	}
 }
 
-// Evaluate applies the rules. override (from the DB, PA.6) replaces the
-// defaults when non-nil.
-func (p *SingaporePack) Evaluate(_ context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
-	rules := p.DefaultRules()
-	if override != nil {
-		rules = *override
-	}
-	d := policy.Decision{Region: p.Region(), PackID: p.ID()}
+// SingaporePack uses the shipped Singapore residency document. Its zero value
+// loads on first use. Do not copy a pack after use.
+type SingaporePack struct{ snapshot residencySnapshot }
 
-	// Jurisdiction check.
-	if !regionAllowed(in.ModelRegion, rules.AllowedJurisdictions) {
-		d.Allowed = false
-		d.Reason = "model upstream region not in PDPA/MAS allowed jurisdictions"
-		d.Violations = append(d.Violations, "jurisdiction:"+string(in.ModelRegion))
-		return d
-	}
-	// Family whitelist check.
-	if !familyAllowed(in.UpstreamFamily, rules.AllowedModelFamilies) {
-		d.Allowed = false
-		d.Reason = "model family not whitelisted for SG pack"
-		d.Violations = append(d.Violations, "family:"+in.UpstreamFamily)
-		return d
-	}
-	d.Allowed = true
-	return d
+// NewSingaporePack loads a snapshot that denies access if verification fails.
+func NewSingaporePack() *SingaporePack {
+	p := &SingaporePack{}
+	p.snapshot.load(singaporeAsset())
+	return p
+}
+
+// ID returns the stable pack identifier.
+func (p *SingaporePack) ID() string { return singaporeID }
+
+// Region returns the governed jurisdiction.
+func (p *SingaporePack) Region() policy.Region { return singaporeRegion }
+
+// DefaultRules returns a copy of the verified settings, or empty rules on failure.
+func (p *SingaporePack) DefaultRules() policy.ResidencyRule {
+	return p.snapshot.defaults(singaporeAsset())
+}
+
+// Evaluate applies the document's checks with an optional one-call replacement rule.
+func (p *SingaporePack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
+	return p.snapshot.evaluate(ctx, singaporeAsset(), in, override)
 }
