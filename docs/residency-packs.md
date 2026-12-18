@@ -25,6 +25,7 @@ With a database and an organization ID, the gateway runs the residency
 registered `provider` as its family.
 
 1. Resolve the org's `residency_region` (column on `organizations`, NULL = global).
+   A lookup error denies the request.
 2. A global organization skips pack evaluation.
 3. If regulated but no pack is registered for that region → **fail-closed** (403).
 4. The pack evaluates the model's region and family against its rules.
@@ -33,11 +34,12 @@ registered `provider` as its family.
    - (IN only) blacklist hit → **hard-deny 403**
 5. On allow, the response carries `X-Residency-Region` and `X-Residency-Pack`.
 
-A denied request returns before the upstream call.
+A denied request returns before the upstream call. If the organization lookup
+fails during shadow dispatch, the gateway suppresses the shadow copy.
 
 ## Default rules
 
-These are the built-in Go presets used when external packs are not configured.
+Singapore and India use the shipped JSON membership files. Indonesia and Japan continue to use their built-in Go presets.
 
 | Region | Pack ID | Allowed jurisdictions | Allowed families | Data residency | Blacklist |
 |--------|---------|-----------------------|------------------|----------------|-----------|
@@ -52,35 +54,52 @@ provider's datacenter, storage, subprocessors, or transfer arrangements.
 Review those independently before assigning a model's region or changing an
 allowlist. The pack name is not a legal determination.
 
-## Operator-pinned external packs preview
+## Gateway startup
 
-The gateway can load local JSON packs for SG and IN at startup. This opt-in
-requires a database for organization region lookup. Each selected pack replaces its
-Go preset across the deployment. Regions without a pin keep their built-in
-presets. The two shipped files reproduce the defaults in the table.
+A database-backed gateway automatically loads `sg_pdpa_mas.json` and
+`in_dpdp_rbi.json` at startup and checks them against the published SHA-256
+digests. If a required file is missing or its digest does not match, startup
+fails. A gateway with neither a database nor operator-pinned packs needs no
+residency assets.
 
-Set both variables in the gateway environment. Use an absolute directory and
-a comma-separated list of `pack_id=sha256` entries with lowercase digests and
-no spaces. From the checkout root, use the `packs/residency` directory with
-these trusted pins for the shipped files.
+For a standalone installation, ship both files in `packs/residency` next to
+the gateway binary. Gateway images already include them. To use a different
+directory for the shipped files, set `YABANIN_RESIDENCY_ASSETS` to an absolute
+path to the directory containing both JSON files. An empty value is invalid.
+The gateway never searches the working directory or the source checkout.
+For development with `go run`, set `YABANIN_RESIDENCY_ASSETS="$PWD/packs/residency"`
+from the repository root.
+
+### Override selected packs
+
+Operator-pinned packs require a database. Set both `YABANIN_RESIDENCY_PACK_DIR`
+and `YABANIN_RESIDENCY_PACK_PINS`. Use an absolute directory and a comma-separated
+list of `pack_id=sha256` entries with lowercase digests and no spaces. Only the
+pack IDs listed in `YABANIN_RESIDENCY_PACK_PINS` are read from that directory and
+checked against the supplied digests. Any unselected SG or IN file is still
+required and is checked against its published digest in the default asset
+directory.
+
+To use both shipped files as explicit overrides, place them in the directory
+below and use their published pins. To override only one pack, supply only its
+entry and use the trusted digest of your replacement file.
 
 ```bash
-export YABANIN_RESIDENCY_PACK_DIR="$PWD/packs/residency"
+export YABANIN_RESIDENCY_PACK_DIR=/opt/yabanin/residency-overrides
 export YABANIN_RESIDENCY_PACK_PINS='sg_pdpa_mas=cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b,in_dpdp_rbi=ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076'
 ```
 
-To preview just one pack, keep only its pin. The gateway reads `sg_pdpa_mas.json`
-and `in_dpdp_rbi.json` only when selected. A missing selected file or a digest
-mismatch fails startup without falling back to the Go preset. A running gateway
-keeps its loaded snapshot even if the files change. To roll back, restore the
-previous trusted files and matching pins and restart, or unset both variables
-and restart to return to the built-in presets.
+A missing or mismatched override fails startup. A running gateway keeps its loaded snapshot even if the
+files change. To roll back, restore the previous trusted files and matching pins
+and restart, or unset both override variables and restart with the shipped files.
 
-With any external pin configured, an organization region lookup error blocks
-the request even for an unpinned region. A failed lookup during shadow
-dispatch suppresses the copy. With both variables unset, lookup
-errors keep the legacy behavior of treating the organization as global. A
-successful lookup of a global organization still bypasses pack evaluation.
+### Go initialization
+
+`NewSingaporePack` and `NewIndiaPack` each resolve their own external default
+file. If the file cannot be loaded, the pack denies requests. Keep each pack as a pointer
+and do not copy it after first use. For explicit initialization, use
+`LoadResidencyDefaults(dir string, pins map[string]string) ([]policy.Pack, error)`
+and handle the returned error before using the packs.
 
 ### Transfer and check a decision offline
 
@@ -113,7 +132,7 @@ successfully. Read the JSON field `allowed` before acting on a result.
 Invalid input or a failed read exits with an error. The CLI evaluates the
 specified local file with no organization override. It leaves the gateway
 unchanged. The CLI can evaluate a locally authored membership document
-for another region. This gateway preview accepts external files only for
+for another region. The gateway accepts external files only for
 `sg_pdpa_mas` in SG and `in_dpdp_rbi` in IN. A CLI decision cannot
 confirm gateway acceptance or live enforcement.
 
@@ -179,7 +198,8 @@ To clear enforcement for an org, set `residency_region` to `""`.
 ## Relationship to the rest of the sovereignty stack
 
 Residency rules constrain routing using model registry metadata. They do not
-prove the physical location of inference, storage, logs, or backups.
+provide network egress guarantees or prove the physical location of inference,
+storage, logs, or backups.
 
 - [Lineage](lineage.md) signs recorded routing evidence. Its evidence tiers
   distinguish declarations from stronger attestations.
