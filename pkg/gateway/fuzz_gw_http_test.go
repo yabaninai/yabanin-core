@@ -74,8 +74,15 @@ func gwGapShadow(withStore bool) func(*testing.T, string) {
 		gwGapRestoreShadow(t)
 		configureShadowDispatcher(w, gw)
 		require.NotNil(t, gw.shadow)
-		mirror, _ := gw.shadow.ShouldMirror(t.Context(), "primary", "tenant")
-		require.True(t, mirror)
+		mirror, reason := gw.shadow.ShouldMirror(t.Context(), "primary", "tenant")
+		if withStore {
+			// gwGapWiring closes the pool, so the tenant's region cannot be confirmed.
+			require.False(t, mirror)
+			require.Equal(t, shadow.SkipResidency, reason)
+		} else {
+			require.True(t, mirror)
+			require.Equal(t, shadow.SkipNone, reason)
+		}
 		require.Equal(t, text, gw.shadow.Status().Model)
 	}
 }
