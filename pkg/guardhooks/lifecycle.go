@@ -4,14 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks/internal/digitcheck"
-	"sync"
 )
 
 // DetectorPackFile is the portable, declarative detector format accepted by
@@ -115,11 +116,18 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 	return verified, detectors, nil
 }
 
-func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetector, error) {
-	if manifest.SchemaVersion == WeightedPackManifestVersion {
-		return compileWeightedRules(data, manifest)
+// Keep legacy extensions, but do not silently run a preview as plain regex.
+type legacyRule struct {
+	RegexDetectorSpec
+	Weighted json.RawMessage `json:"weighted_digits"`
+}
+
+func decodeLegacyRules(data []byte) ([]legacyRule, error) {
+	var spec struct {
+		Detectors []legacyRule    `json:"detectors"`
+		Rules     json.RawMessage `json:"rules"`
+		Weighted  json.RawMessage `json:"weighted_digits"`
 	}
-	var spec DetectorPackFile
 	decoderErr := decodePackJSON(data, &spec, false)
 	if decoderErr != nil {
 		return nil, fmt.Errorf("guard pack load: decode detector.json: %w", decoderErr)
@@ -131,10 +139,26 @@ func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetect
 		return nil, fmt.Errorf("guard pack load: %d detectors exceeds the %d-detector limit", len(spec.Detectors), MaxDetectorsPerPack)
 	}
 
-	detectors := make([]VersionedDetector, 0, len(spec.Detectors))
-	ruleIDs := make(map[string]struct{}, len(spec.Detectors))
 	for _, item := range spec.Detectors {
-		detector, err := compilePackRule(manifest, item)
+		if spec.Rules != nil || spec.Weighted != nil || item.Weighted != nil {
+			return nil, errors.New("guard pack load: preview fields require " + WeightedPackManifestVersion)
+		}
+	}
+	return spec.Detectors, nil
+}
+
+func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetector, error) {
+	if manifest.SchemaVersion == WeightedPackManifestVersion {
+		return compileWeightedRules(data, manifest)
+	}
+	rules, err := decodeLegacyRules(data)
+	if err != nil {
+		return nil, err
+	}
+	detectors := make([]VersionedDetector, 0, len(rules))
+	ruleIDs := make(map[string]struct{}, len(rules))
+	for _, item := range rules {
+		detector, err := compilePackRule(manifest, item.RegexDetectorSpec)
 		if err != nil {
 			return nil, err
 		}

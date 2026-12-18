@@ -139,7 +139,7 @@ func DecodePackManifestWithVerifier(data []byte, verifier SignatureVerifier) (Pa
 		return PackManifest{}, fmt.Errorf("guard pack manifest: size %d exceeds %d-byte limit", len(data), MaxPackManifestBytes)
 	}
 	var manifest PackManifest
-	if err := decodePackJSON(data, &manifest, true); err != nil {
+	if err := decodeManifestJSON(data, &manifest); err != nil {
 		return PackManifest{}, fmt.Errorf("guard pack manifest: decode: %w", err)
 	}
 	if err := validateManifestIdentity(manifest); err != nil {
@@ -161,6 +161,17 @@ func DecodePackManifestWithVerifier(data []byte, verifier SignatureVerifier) (Pa
 		return PackManifest{}, err
 	}
 	return manifest, nil
+}
+
+func decodeManifestJSON(data []byte, manifest *PackManifest) error {
+	if err := decodePackJSON(data, manifest, true); err != nil {
+		return err
+	}
+	if manifest.SchemaVersion != WeightedPackManifestVersion {
+		return nil
+	}
+	*manifest = PackManifest{}
+	return decodePreviewJSON(data, manifest)
 }
 
 // Keep v1 field matching, but reject two names targeting the same field.

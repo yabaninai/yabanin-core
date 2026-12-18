@@ -19,7 +19,7 @@ type weightedRule struct {
 
 var weightedID = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
 
-func decodeWeightedRules(data []byte) ([]weightedRule, error) {
+func decodePreviewJSON(data []byte, dst any) error {
 	// JSON null would otherwise decode to a valid zero in a mixed weight array.
 	dec := jsontext.NewDecoder(bytes.NewReader(data))
 	for {
@@ -28,13 +28,17 @@ func decodeWeightedRules(data []byte) ([]weightedRule, error) {
 			break
 		}
 		if err != nil || token.Kind() == 'n' {
-			return nil, errors.New("invalid weighted detector JSON")
+			return errors.New("invalid preview JSON")
 		}
 	}
+	return jsonv2.Unmarshal(data, dst, jsonv2.RejectUnknownMembers(true))
+}
+
+func decodeWeightedRules(data []byte) ([]weightedRule, error) {
 	var file struct {
 		Rules []weightedRule `json:"rules"`
 	}
-	if err := jsonv2.Unmarshal(data, &file, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := decodePreviewJSON(data, &file); err != nil {
 		return nil, errors.New("invalid weighted detector fields")
 	}
 	if len(file.Rules) == 0 || len(file.Rules) > MaxDetectorsPerPack {
@@ -77,6 +81,11 @@ func compileWeightedRule(manifest PackManifest, rule weightedRule) (VersionedDet
 	check, err := digitcheck.Compile(rule.Steps)
 	if err != nil {
 		return nil, err
+	}
+	// Non-overlapping regex matches must not let a failed prefix hide a valid suffix.
+	width := len(rule.Steps[0].Weights) + len(rule.Steps)
+	if rule.Pattern != fmt.Sprintf(`\b[0-9]{%d}\b`, width) {
+		return nil, errors.New("weighted pattern must match a whole numeric word of the declared width")
 	}
 	detector, err := compilePackRule(manifest, rule.RegexDetectorSpec)
 	if err != nil {
