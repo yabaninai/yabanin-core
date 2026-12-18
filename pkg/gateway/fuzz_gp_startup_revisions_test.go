@@ -12,7 +12,7 @@ import (
 func fuzzGpStartupRevisions(f *fuzzSeedRegistrar) {
 	f.Helper()
 	gpGapDispatch(f, gpStartupStored, gpStartupOverride, gpStartupBadPrior,
-		gpStartupRaces, gpStartupInvalidSelections, gpStartupSubstitutedOverride)
+		gpStartupRaces, gpStartupInvalidSelections, gpStartupSubstitutedOverride, gpStartupWatcher)
 }
 
 func gpStartupFixture(t *testing.T, text string) (string, policystore.GuardPackState, policystore.GuardPackState) {
@@ -72,15 +72,41 @@ func gpStartupBadPrior(t *testing.T, text string) {
 	t.Helper()
 	text = text[:min(len(text), 10)]
 	root, golden, alpha := gpStartupFixture(t, text)
-	alpha.PreviousVersion, alpha.PreviousManifestSHA256 = golden.ActiveVersion, golden.ActiveManifestSHA256
-	writeVersionedPack(t, root, "golden", "1", "CHANGED"+text)
-	store := &bootstrapRevisions{startupRevisions: startupRevisions{remaining: []policystore.GuardPackState{alpha, alpha}}}
-	life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root, nil, nil, config.GuardPackStartupDatabase)
-	require.NoError(t, err)
-	require.ErrorContains(t, life.Rollback(t.Context()), "not restorable")
-	assertGuardPackRevisionEffects(t, life.ActiveHook(), "unrestorable", "ALPHA"+text, "GOLDEN"+text, "CHANGED"+text)
-	require.Zero(t, store.writes)
-	require.Empty(t, store.remaining)
+	alpha.PreviousVersion = golden.ActiveVersion
+	for _, digest := range []string{"", golden.ActiveManifestSHA256} {
+		alpha.PreviousManifestSHA256 = digest
+		if digest != "" {
+			writeVersionedPack(t, root, "golden", "1", "CHANGED"+text)
+		}
+		store := &bootstrapRevisions{startupRevisions: startupRevisions{remaining: []policystore.GuardPackState{alpha, alpha}}}
+		life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root, nil, nil, config.GuardPackStartupDatabase)
+		require.NoError(t, err)
+		require.ErrorContains(t, life.Rollback(t.Context()), "not restorable")
+		assertGuardPackRevisionEffects(t, life.ActiveHook(), "unrestorable", "ALPHA"+text, "GOLDEN"+text, "CHANGED"+text)
+		require.Zero(t, store.writes)
+		require.Empty(t, store.remaining)
+	}
+}
+
+func gpStartupWatcher(t *testing.T, text string) {
+	t.Helper()
+	gpGapGuardIsolateMetrics(t)
+	text = text[:min(len(text), 10)]
+	root, golden, alpha := gpStartupFixture(t, text)
+	store := &scriptedGuardStore{state: golden}
+	w := newGuardPackWatcher(store, testLogger(), guardhooks.ModeDeny, root, nil, nil)
+	w.probeOnce(t.Context())
+	require.Equal(t, "golden@1", w.appliedVersion())
+	setGuardStoreState(store, alpha)
+	writeVersionedPack(t, root, "alpha", "2", "CHANGED"+text)
+	w.probeOnce(t.Context())
+	require.Equal(t, "golden@1", w.appliedVersion())
+	assertGuardPackRevisionEffects(t, w.currentHook(), "substituted", "GOLDEN"+text, "CHANGED"+text, "ALPHA"+text)
+	writeVersionedPack(t, root, "alpha", "2", "ALPHA"+text)
+	w.probeOnce(t.Context())
+	require.Equal(t, "alpha@2", w.appliedVersion())
+	assertGuardPackRevisionEffects(t, w.currentHook(), "recovered", "ALPHA"+text, "GOLDEN"+text, "CHANGED"+text)
+	require.Empty(t, store.casCalls())
 }
 
 func gpStartupRaces(t *testing.T, text string) {
