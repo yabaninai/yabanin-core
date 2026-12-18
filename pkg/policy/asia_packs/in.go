@@ -37,10 +37,9 @@ func (p *IndiaPack) DefaultRules() policy.ResidencyRule {
 	}
 }
 
-// Evaluate applies DPDP/RBI rules. The blacklist is checked FIRST and is a
-// hard-deny (fail-closed) regardless of family or override relaxations on
-// jurisdiction — the blacklist cannot be relaxed by an allowed-jurisdiction
-// override.
+// Evaluate checks the effective blacklist before jurisdiction and family.
+// A non-nil override replaces every default, so a nil or empty blacklist
+// in the override clears the default exclusions.
 func (p *IndiaPack) Evaluate(_ context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	rules := p.DefaultRules()
 	if override != nil {
@@ -48,21 +47,18 @@ func (p *IndiaPack) Evaluate(_ context.Context, in policy.EvalContext, override 
 	}
 	d := policy.Decision{Region: p.Region(), PackID: p.ID()}
 
-	// 1. Blacklist (hard-deny, fail-closed).
 	if blacklisted(in.ModelRegion, rules.BlacklistedCountries) {
 		d.Allowed = false
 		d.Reason = "model upstream region is on the DPDP government blacklist"
 		d.Violations = append(d.Violations, "blacklist:"+string(in.ModelRegion))
 		return d
 	}
-	// 2. Jurisdiction check.
 	if !regionAllowed(in.ModelRegion, rules.AllowedJurisdictions) {
 		d.Allowed = false
 		d.Reason = "model upstream region not in DPDP/RBI allowed jurisdictions"
 		d.Violations = append(d.Violations, "jurisdiction:"+string(in.ModelRegion))
 		return d
 	}
-	// 3. Family whitelist check.
 	if !familyAllowed(in.UpstreamFamily, rules.AllowedModelFamilies) {
 		d.Allowed = false
 		d.Reason = "model family not whitelisted for IN pack"
