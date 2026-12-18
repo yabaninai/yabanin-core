@@ -56,7 +56,7 @@ func putActive(ctx context.Context, db packWriter, c PackConfig) (PackConfig, er
 		ON CONFLICT (org_id, region) WHERE enabled = true DO UPDATE
 			SET pack_id = EXCLUDED.pack_id,
 			    config = EXCLUDED.config,
-			    updated_at = now()
+			    updated_at = GREATEST(clock_timestamp(), policy_packs.updated_at + interval '1 microsecond')
 		RETURNING `+packFields, *c.OrgID, c.Region, c.PackID, c.Config))
 }
 
@@ -244,7 +244,7 @@ func (s *Store) UpsertPolicyPack(ctx context.Context, orgID, region, packID stri
 		ON CONFLICT (org_id, region) WHERE enabled = true DO UPDATE
 			SET pack_id = EXCLUDED.pack_id,
 			    config = EXCLUDED.config,
-			    updated_at = now()
+			    updated_at = GREATEST(clock_timestamp(), policy_packs.updated_at + interval '1 microsecond')
 	`, orgID, region, packID, configJSON)
 	if err != nil {
 		return fmt.Errorf("upsert policy pack: %w", err)

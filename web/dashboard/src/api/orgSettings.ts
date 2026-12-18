@@ -230,6 +230,14 @@ export async function deletePolicyPack(orgId: string, packId: string, opts?: Req
     {}, 'DELETE', opts)
 }
 
+export function disablePolicyPack(
+  orgId: string, packId: string, updatedAt: string, opts?: RequestOptions,
+): Promise<void> {
+  return deletePolicyPack(orgId, packId, {
+    ...opts, headers: { ...opts?.headers, 'If-Match': JSON.stringify(updatedAt) },
+  })
+}
+
 // PB2.7 org home-region assignment. The routes are mounted only when the
 // region handler is wired — a 404 means "not available on this deployment"
 // and renders as an honest partial note, never as fake data.

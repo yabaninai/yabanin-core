@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   getOrgBudgetSettings, updateOrgGraceFloor, updateOrgReservationsMode,
   updateOrgDefaultOutputCap, isReservationsMode, isValidGraceFloorCents,
-  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack, createPolicyPack,
+  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack, createPolicyPack, disablePolicyPack,
 } from './orgSettings.ts'
 import { ApiError, resetCsrf } from './transport.ts'
 
@@ -203,4 +203,20 @@ test('create requires an absent record and carries the audit header without retr
     headers: { 'X-Audit-Reason': 'restore' },
   }), (e: unknown) => e instanceof ApiError && e.status === 412)
   assert.equal(calls.filter(call => call.init.method === 'PUT').length, 1)
+})
+
+test('disable targets the exact row and preserves microseconds and audit reason on conflict', async () => {
+  installFetch(call => {
+    if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'csrf-disable' } }
+    assert.equal(call.url, '/api/organizations/org-pk/policy-packs/row-1')
+    const headers = new Headers(call.init.headers)
+    assert.equal(headers.get('If-Match'), '"2026-12-18T12:00:00.123456Z"')
+    assert.equal(headers.get('X-Audit-Reason'), 'disable')
+    assert.equal(headers.get('X-CSRF-Token'), 'csrf-disable')
+    return { status: 412, body: { error: 'record changed' } }
+  })
+  await assert.rejects(disablePolicyPack('org-pk', 'row-1', '2026-12-18T12:00:00.123456Z', {
+    headers: { 'X-Audit-Reason': 'disable' },
+  }), (e: unknown) => e instanceof ApiError && e.status === 412)
+  assert.equal(calls.filter(call => call.init.method === 'DELETE').length, 1)
 })

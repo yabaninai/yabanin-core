@@ -43,3 +43,9 @@ export function packRecordMatches(
   const [current, duplicate] = rows.filter((candidate) => isActiveInRegion(candidate, region))
   return current !== undefined && duplicate === undefined && matchesSnapshot(row, current)
 }
+
+export function canDisablePack(
+  org: string, row: OrgPolicyPack, rows: readonly OrgPolicyPack[] | null,
+): row is OrgPolicyPack & { id: string; updated_at: string } {
+  return Boolean(row.id && row.updated_at?.trim()) && packRecordMatches(org, row, rows)
+}

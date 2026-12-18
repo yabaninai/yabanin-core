@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -49,7 +50,15 @@ func TestPolicyPackScope(t *testing.T) {
 	}
 	first := save(a, true)
 	other := save(b, true)
-	require.Equal(t, first.ID, save(a, true).ID)
+	tag := func(p policystore.PackConfig) string {
+		return `"` + p.UpdatedAt.Format(time.RFC3339Nano) + `"`
+	}
+	second := save(a, true)
+	require.Equal(t, first.ID, second.ID)
+	require.True(t, second.UpdatedAt.After(first.UpdatedAt))
+	checkPackDelete(t, h, a+first.ID.String(), http.StatusPreconditionFailed, tag(first))
+	checkPackDelete(t, h, b+first.ID.String(), http.StatusPreconditionFailed, tag(second))
+	checkPackDelete(t, h, a+first.ID.String(), http.StatusBadRequest, tag(second), tag(second))
 	remove(b, first.ID, http.StatusNotFound)
 	require.True(t, active(first.ID))
 	require.True(t, active(other.ID))
@@ -58,7 +67,8 @@ func TestPolicyPackScope(t *testing.T) {
 	require.False(t, active(save(a, false).ID))
 	restored := save(a, true)
 	require.NotEqual(t, first.ID, restored.ID)
-	remove(a, restored.ID, http.StatusOK)
+	checkPackDelete(t, h, a+restored.ID.String(), http.StatusOK, tag(restored))
+	checkPackDelete(t, h, a+restored.ID.String(), http.StatusPreconditionFailed, tag(restored))
 	require.False(t, active(restored.ID))
 	remove(a, restored.ID, http.StatusNotFound)
 	require.True(t, active(other.ID))
@@ -121,4 +131,25 @@ func TestPolicyPackCreateCondition(t *testing.T) {
 	h.SetPolicyPackStore(base)
 	put(http.StatusServiceUnavailable, true, "*")
 	require.Len(t, base.upserts, 2)
+}
+
+func checkPackDelete(t *testing.T, h *AdminHandlers, path string, want int, tags ...string) {
+	t.Helper()
+	response := doReq(http.MethodDelete, path, nil, func(w http.ResponseWriter, r *http.Request) {
+		for _, tag := range tags {
+			r.Header.Add("If-Match", tag)
+		}
+		h.DeletePolicyPack()(w, r)
+	})
+	require.Equal(t, want, response.Code)
+}
+
+func TestPolicyPackDeleteCondition(t *testing.T) {
+	h, _, _ := newHandlerWithMocks()
+	path := "/api/organizations/" + uuid.NewString() + "/policy-packs/" + uuid.NewString()
+	for _, invalid := range []string{"", "*", "2026-01-01T00:00:00Z",
+		`W/"2026-01-01T00:00:00Z"`, `"2026-01-01T00:00:00.1000001Z"`, `"2026-01-01T00:00:00+00:00"`, `"invalid"`} {
+		checkPackDelete(t, h, path, http.StatusBadRequest, invalid)
+	}
+	checkPackDelete(t, h, path, http.StatusServiceUnavailable, `"2026-01-01T00:00:00.12Z"`)
 }

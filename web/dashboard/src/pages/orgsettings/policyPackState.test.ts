@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { OrgPolicyPack } from '../../api/orgSettings.ts'
-import { packAddState, packRecordMatches } from './policyPackState.ts'
+import { canDisablePack, packAddState, packRecordMatches } from './policyPackState.ts'
 
 const org = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const otherOrg = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -184,4 +184,11 @@ test('record does not match when the selected row is disabled', () => {
 
 test('record does not match when the list row is disabled', () => {
   assert.equal(packRecordMatches(org, row, [{ ...row, enabled: false }]), false)
+})
+
+test('a row with no update timestamp cannot be disabled', () => {
+  const incomplete = { ...row, updated_at: undefined }
+  assert.equal(canDisablePack(org, incomplete, [incomplete]), false)
+  assert.equal(canDisablePack(org, row, rows), true)
+  assert.equal(canDisablePack(otherOrg, row, rows), false)
 })

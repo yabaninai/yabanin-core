@@ -62,7 +62,16 @@ Updating the active record retains its UUID. Omitting `enabled` enables the
 record. Setting it to false saves a disabled record and removes that region
 from the active list. A later enabled write creates a new active UUID.
 DELETE requires the active record UUID under the same organization. A
-disabled, unknown or differently scoped UUID returns HTTP 404.
+disabled, unknown or differently scoped UUID returns HTTP 404 when
+no condition is supplied.
+
+For concurrent edits, send `If-None-Match: *` on an enabled PUT to add
+a record only if that region is free. On DELETE, copy the row's exact
+UTC `updated_at` string into `If-Match`, including its double quotes.
+Preserve all fractional digits. Both operations return HTTP 412 if the
+condition fails. Reload the list before deciding whether to try again.
+The dashboard requires a timestamp to disable a record. Undo creates a
+new record only if no replacement is active.
 
 ```bash
 # Set org residency region

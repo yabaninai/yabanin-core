@@ -2372,15 +2372,23 @@ paths:
   /api/organizations/{id}/policy-packs/{packID}:
     delete:
       summary: Disable an active policy pack by record UUID within this organization
+      description: |
+        Send If-Match with the exact UTC updated_at string from the active row,
+        including its double quotes, to disable only that snapshot. For example,
+        an updated_at value of "2026-12-18T12:00:00.123456Z" uses that same quoted
+        value in the header. Supply one value. A failed condition changes nothing.
       operationId: deletePolicyPack
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: packID, in: path, required: true, schema: { type: string } }
+        - { name: If-Match, in: header, required: false, schema: { type: string } }
       responses:
         "200": { description: Pack disabled }
-        "400": { description: Invalid organization or record UUID }
-        "404": { description: No matching active record in this organization }
+        "400": { description: Invalid organization, record UUID or condition }
+        "404": { description: No matching active record on an unconditional request }
+        "412": { description: Active record missing or changed since the supplied snapshot }
+        "503": { description: Requested store operation unavailable }
   /api/organizations/{id}/residency:
     get:
       summary: Get the org residency region

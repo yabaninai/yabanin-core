@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -212,6 +213,58 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 	}
 }
 
+type policyPackConditionalDeleter interface {
+	DeleteForOrgAt(context.Context, uuid.UUID, uuid.UUID, time.Time) (bool, error)
+}
+
+var _ policyPackConditionalDeleter = (*policystore.Store)(nil)
+
+func packDeleteTime(values []string) (time.Time, error) {
+	invalid := errors.New("expected one If-Match with quoted UTC updated_at")
+	if len(values) != 1 || len(values[0]) < 2 {
+		return time.Time{}, invalid
+	}
+	tag := values[0]
+	at, err := time.Parse(time.RFC3339Nano, tag[1:len(tag)-1])
+	if err != nil || at.IsZero() || at.Nanosecond()%1000 != 0 || tag != `"`+at.UTC().Format(time.RFC3339Nano)+`"` {
+		return time.Time{}, invalid
+	}
+	return at, nil
+}
+
+func disablePolicyPack(r *http.Request, store PolicyPackStore, orgID, id uuid.UUID) (int, error) {
+	if tags := r.Header.Values("If-Match"); len(tags) > 0 {
+		at, err := packDeleteTime(tags)
+		if err != nil {
+			return http.StatusBadRequest, err
+		}
+		conditional, ok := store.(policyPackConditionalDeleter)
+		if !ok {
+			return http.StatusServiceUnavailable, errPackWriteUnsupported
+		}
+		deleted, err := conditional.DeleteForOrgAt(r.Context(), orgID, id, at)
+		if err != nil {
+			return http.StatusInternalServerError, fmt.Errorf("disable policy pack: %w", err)
+		}
+		if !deleted {
+			return http.StatusPreconditionFailed, errors.New("active policy pack changed or unavailable")
+		}
+		return http.StatusOK, nil
+	}
+	scoped, ok := store.(scopedPolicyPackStore)
+	if !ok {
+		return http.StatusServiceUnavailable, errPackWriteUnsupported
+	}
+	deleted, err := scoped.DeleteForOrg(r.Context(), orgID, id)
+	if err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("delete policy pack: %w", err)
+	}
+	if !deleted {
+		return http.StatusNotFound, errors.New("active policy pack not found")
+	}
+	return http.StatusOK, nil
+}
+
 // DeletePolicyPack handles DELETE /api/organizations/{id}/policy-packs/{packID}.
 func (h *AdminHandlers) DeletePolicyPack() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -230,18 +283,8 @@ func (h *AdminHandlers) DeletePolicyPack() http.HandlerFunc {
 			h.respondError(w, r, fmt.Errorf("invalid org id"), http.StatusBadRequest)
 			return
 		}
-		scoped, ok := h.org.policyPacks.(scopedPolicyPackStore)
-		if !ok {
-			h.respondError(w, r, fmt.Errorf("scoped deletion unavailable"), http.StatusServiceUnavailable)
-			return
-		}
-		deleted, err := scoped.DeleteForOrg(r.Context(), orgID, id)
-		if err != nil {
-			h.respondError(w, r, fmt.Errorf("delete policy pack: %w", err), http.StatusInternalServerError)
-			return
-		}
-		if !deleted {
-			h.respondError(w, r, fmt.Errorf("active policy pack not found"), http.StatusNotFound)
+		if status, err := disablePolicyPack(r, h.org.policyPacks, orgID, id); err != nil {
+			h.respondError(w, r, err, status)
 			return
 		}
 		h.auditLogActionWithCtx(r.Context(), r, "delete", "policy_pack", fmt.Sprintf("org=%s id=%s", orgID, id))

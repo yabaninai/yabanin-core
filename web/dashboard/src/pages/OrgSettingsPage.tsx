@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  ApiError, createPolicyPack, createPricingEntry, deletePolicyPack, deletePricingEntry, getOrgCacheSettings, getOrgOriginalRetention,
+  ApiError, createPolicyPack, createPricingEntry, disablePolicyPack, deletePricingEntry, getOrgCacheSettings, getOrgOriginalRetention,
   getOrgRegion, getOrgResidency, getOrgRoutingSettings, listA2aAgents,
   listMcpServers, listPolicyPacks, listPricing, updateA2aAgent, updateMcpServer,
   updateOrgCacheSettings, updateOrgOriginalRetention, updateOrgRegion, updateOrgResidency,
-  updateOrgRoutingSettings, updatePricingEntry, upsertPolicyPack,
+  updateOrgRoutingSettings, updatePricingEntry,
   pricingExportCsvUrl,
   type A2aAgent, type McpServer, type OrgCacheSettings, type OrgPolicyPack,
   type OrgOriginalRetention, type OrgRegionAssignment, type OrgResidency, type OrgRoutingSettings,
   type PricingEntry,
 } from '../api/client'
-import { packAddState, packRecordMatches } from './orgsettings/policyPackState'
+import { packAddState, canDisablePack } from './orgsettings/policyPackState'
 import { OrgSelect } from '../components/OrgSelect'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice } from '../components/astra/StateNotice'
@@ -258,9 +258,8 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
   const routeModeAction = useAction({ id: 'orgSettings.routing.mode', risk: 'medium', reversible: true })
   const routeThresholdAction = useAction({ id: 'orgSettings.routing.threshold', risk: 'medium', reversible: true })
   const residencyAction = useAction({ id: 'orgSettings.residency.set', risk: 'medium', reversible: true })
-  const packToggleAction = useAction({ id: 'orgSettings.pack.toggle', risk: 'low', reversible: true })
   const packAddAction = useAction({ id: 'orgSettings.pack.add', risk: 'medium', reversible: true })
-  const packRemoveAction = useAction({ id: 'orgSettings.pack.remove', risk: 'high', reversible: false })
+  const packRemoveAction = useAction({ id: 'orgSettings.pack.remove', risk: 'high', reversible: true })
   const regionHomeAction = useAction({ id: 'orgSettings.region.home', risk: 'medium', reversible: true })
   const regionPinAction = useAction({ id: 'orgSettings.region.pin', risk: 'low', reversible: true })
   const mcpToggleAction = useAction({ id: 'orgSettings.mcp.toggle', risk: 'low', reversible: true })
@@ -364,14 +363,6 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
     })
   }, [org, reload, residency, residencyAction, t])
 
-  const checkCurrentPack = useCallback(async (pack: OrgPolicyPack) => {
-    const current = await listPolicyPacks(org, { cache: 'no-store' })
-    if (!packRecordMatches(org, pack, current)) {
-      reload()
-      throw new Error(t('orgSettings.packStale'))
-    }
-  }, [org, reload, t])
-
   const addRecord = useCallback(async (region: string, config: unknown, packId?: string, reason?: string) => {
     try {
       await createPolicyPack(org, region, { pack_id: packId, config }, auditReasonOpts(reason ?? ''))
@@ -381,18 +372,6 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
       throw new Error(t('orgSettings.packExists'))
     }
   }, [org, reload, t])
-
-  const togglePack = useCallback((pack: OrgPolicyPack) => {
-    packToggleAction.run({
-      confirmLabel: t('orgSettings.packDisable'),
-      execute: async () => {
-        await checkCurrentPack(pack)
-        await upsertPolicyPack(org, pack.region, { pack_id: pack.pack_id, config: pack.config, enabled: false })
-      },
-      undo: async () => addRecord(pack.region, pack.config, pack.pack_id),
-      onDone: reload,
-    })
-  }, [addRecord, checkCurrentPack, org, packToggleAction, reload, t])
 
   const openPackAdd = useCallback(() => {
     packAddAction.run({
@@ -414,23 +393,29 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
     })
   }, [addRecord, loading, org, packAddAction, packs, packsError, reload, t])
 
-  const openPackRemove = useCallback((pack: OrgPolicyPack) => {
+  const removePack = useCallback((pack: OrgPolicyPack) => {
     packRemoveAction.run({
-      entity: pack.pack_id || pack.region,
-      confirmLabel: t('orgSettings.packRemove'),
+      entity: pack.pack_id,
+      confirmLabel: t('orgSettings.packDisable'),
       impact: <span>{t('orgSettings.packRemoveImpact', { region: pack.region })}</span>,
       reason: { required: true },
       execute: async ({ reason }) => {
-        const id = pack.id
-        if (!id) throw new Error(t('orgSettings.packNoId'))
-        await checkCurrentPack(pack)
-        await deletePolicyPack(org, id, auditReasonOpts(reason))
+        if (!canDisablePack(org, pack, packs)) {
+          throw new Error(t('orgSettings.packStale'))
+        }
+        try {
+          await disablePolicyPack(org, pack.id, pack.updated_at, auditReasonOpts(reason))
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 412) throw e
+          reload()
+          throw new Error(t('orgSettings.packStale'))
+        }
       },
+      undoAfterConfirm: () => addRecord(pack.region, pack.config, pack.pack_id),
+      onError: setPacksError,
       onDone: reload,
     })
-  }, [checkCurrentPack, org, packRemoveAction, reload, t])
-
-  const removePack = openPackRemove
+  }, [addRecord, org, packRemoveAction, packs, reload, t])
 
   const openRegionHome = useCallback(() => {
     if (!region) return
@@ -738,17 +723,14 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
             onPageChange={() => {}}
             caption={t('orgSettings.packsCaption')}
             renderActions={r => (
-              <span className="flex flex-wrap gap-1.5">
-                <button type="button" className={rowBtnCls} disabled={loading || !packRecordMatches(org, r, packs)} onClick={() => togglePack(r)}>
-                  {t(r.enabled ? 'orgSettings.packDisable' : 'orgSettings.packEnable')}
-                </button>
-                <button type="button" className={rowBtnQuietCls} disabled={loading || !packRecordMatches(org, r, packs)} onClick={() => removePack(r)}>{t('orgSettings.packRemove')}</button>
-              </span>
+              <button type="button" className={rowBtnCls} disabled={loading || !canDisablePack(org, r, packs)} onClick={() => removePack(r)}>
+                {t('orgSettings.packDisable')}
+              </button>
             )}
           />
         )}
         <div>
-          <button type="button" className="btn-secondary" disabled={packs === null} onClick={openPackAdd}>{t('orgSettings.packAdd')}</button>
+          <button type="button" className="btn-secondary" disabled={loading || packs === null || !!packsError} onClick={openPackAdd}>{t('orgSettings.packAdd')}</button>
         </div>
       </>
     )
@@ -1001,7 +983,6 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
       {routeModeAction.ui}
       {routeThresholdAction.ui}
       {residencyAction.ui}
-      {packToggleAction.ui}
       {packAddAction.ui}
       {packRemoveAction.ui}
       {regionHomeAction.ui}
