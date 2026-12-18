@@ -229,6 +229,7 @@ EOF
   cp "$WORK/config-$scenario.yaml" "$OUT/config-$scenario.yaml"
 
   YABANIN_CONFIG="$WORK/config-$scenario.yaml" \
+  YABANIN_RESIDENCY_ASSETS="${YABANIN_RESIDENCY_ASSETS-$ROOT/packs/residency}" \
   YABANIN_PROVIDER_ADDR="http://127.0.0.1:$MOCK_PORT" \
   YABANIN_AUTH_MODE=header \
   YABANIN_API_KEY="$KEY" \
