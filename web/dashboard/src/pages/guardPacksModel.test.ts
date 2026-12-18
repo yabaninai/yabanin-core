@@ -4,11 +4,44 @@ import { activateGuardPack, rollbackGuardPack } from '../api/guardPacks.ts'
 import { resetCsrf } from '../api/transport.ts'
 import {
   activateRequestBody, activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal,
-  findingSelections, guardPackErrorView, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
+  findingSelections, guardPackErrorView, matchesSimulation, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
   simulationInvalidatesReview, statusView,
 } from './guardPacksModel.ts'
 
 const manifestSha256 = '0123456789abcdef'.repeat(4)
+
+describe('guard pack simulation response', () => {
+  const finding = { detector: 'pack:α:rule 1', category: 'secret', start: 0, end: 6, confidence: 1 }
+  const reply = {
+    status: 'simulated', pack_id: 'alpha', pack_version: '1', manifest_sha256: manifestSha256, digest: 'd'.repeat(64),
+    total_findings: 1, truncated: false, findings: [finding], categories: ['secret'],
+  }
+  const matches = (value: unknown) => matchesSimulation(value, 'alpha', '1')
+
+  it('accepts opaque metadata, empty categories and exact truncation at 100', () => {
+    assert.ok(matches(reply))
+    assert.ok(matches({ ...reply, categories: undefined }))
+    assert.ok(matches({ ...reply, categories: null, total_findings: 0, findings: [] }))
+    const findings = Array(100).fill(finding)
+    assert.ok(matches({ ...reply, total_findings: 100, findings }))
+    assert.ok(matches({ ...reply, total_findings: 101, truncated: true, findings }))
+    assert.ok(!matches({ ...reply, total_findings: 101, findings: [...findings, finding] }))
+  })
+
+  it('rejects untrusted identities, counts and finding metadata', () => {
+    for (const value of [undefined, null, [], false, 0, 'text']) assert.ok(!matches(value))
+    for (const patch of [
+      { status: 'valid' }, { pack_id: 'beta' }, { pack_version: '2' }, { manifest_sha256: null }, { digest: {} },
+      { total_findings: 0.5 }, { total_findings: -1 }, { total_findings: Number.MAX_SAFE_INTEGER + 1 },
+      { truncated: 'false' }, { truncated: true }, { total_findings: 2 }, { total_findings: 101, truncated: true },
+      { findings: undefined }, { findings: null }, { findings: [null] }, { findings: 'x' },
+      { categories: ['secret', {}] }, { categories: 'secret' },
+    ]) assert.ok(!matches({ ...reply, ...patch }))
+    for (const patch of [{ category: {} }, { detector: false }, { detector: '' }, { confidence: null }, { confidence: Infinity }]) {
+      assert.ok(!matches({ ...reply, findings: [{ ...finding, ...patch }] }))
+    }
+  })
+})
 
 describe('guard pack finding locations', () => {
   it('maps overlapping and repeated byte ranges in response order, preserving combining marks and line breaks', () => {

@@ -343,6 +343,119 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(page.getByTestId('guardpacks-simulate-pack')).toHaveText('Pack under preview: beta@7')
   })
 
+  await t.test('uneven wrapped lines still reveal findings without native range geometry', async t => {
+    const page = await mount(t, browser, code)
+    const input = page.getByTestId('guardpacks-sample-input')
+    const list = page.getByTestId('guardpacks-simulation-findings')
+    await page.route(`${packs}/simulate`, route => route.fulfill({ json: {
+      status: 'simulated', ...packProof('1'), total_findings: 2, truncated: false,
+      findings: [
+        { detector: 'before-wrap', category: 'fixture', confidence: 1, start: 240, end: 241 },
+        { detector: 'after-wrap', category: 'fixture', confidence: 1, start: 2641, end: 2642 },
+      ],
+    } }))
+    await input.fill('a\n'.repeat(120) + 'z'.repeat(2400) + '\n' + 'b\n'.repeat(80) + 'end')
+    await input.evaluate(el => {
+      Object.defineProperty(el, 'createValueRange', { value: undefined })
+      el.style.lineHeight = '20px'
+      el.style.padding = '0'
+    })
+    await page.getByTestId('guardpacks-simulate-run').click()
+    await expect(list).toBeVisible()
+    const height = await input.evaluate(el => el.scrollHeight)
+    assert.ok(height > 202 * 20, 'the long line must wrap')
+    for (const [name, start, top] of [['before-wrap', 240, 120 * 20], ['after-wrap', 2641, height - 81 * 20]] as const) {
+      await list.getByRole('button', { name: new RegExp(name) }).click()
+      await expectSampleSelection(input, start, start + 1)
+      assert.ok(await input.evaluate((el, y) => el.scrollTop <= y && el.scrollTop + el.clientHeight >= y + 20, top), name)
+    }
+  })
+
+  await t.test('malformed simulation replies fail closed and permit a fresh simulation', async t => {
+    const page = await mount(t, browser, code)
+    const url = `${packs}/simulate`
+    const panel = page.getByTestId('guardpacks-simulate')
+    const run = panel.getByTestId('guardpacks-simulate-run')
+    const error = panel.getByTestId('guardpacks-simulate-error')
+    const verdict = panel.getByTestId('guardpacks-simulation')
+    const select = panel.getByRole('button', { name: /Select in sample/ })
+    const activate = page.getByTestId('guardpacks-activate-alpha')
+    const envelope = { status: 'simulated', ...packProof('1'), total_findings: 1, truncated: false }
+    const finding = { detector: 'fixture-detector', category: 'fixture-category', start: 0, end: 1, confidence: 1 }
+    const valid = { ...envelope, findings: [finding], categories: ['fixture-category'] }
+    const malformed = {
+      'missing findings': envelope,
+      'null finding': { ...valid, findings: [null] },
+      'object categories': { ...valid, categories: { length: 1 } },
+      'object finding category': { ...valid, findings: [{ ...finding, category: {} }] },
+      'string count': { ...valid, total_findings: '1' },
+      'null envelope': null,
+    }
+    const empty = { ...envelope, total_findings: 0, findings: [], categories: null }
+    let attempts = 0
+    page.on('request', request => { if (request.url() === url) attempts++ })
+    async function simulate(json: unknown) {
+      await page.route(url, route => route.fulfill({ json }), { times: 1 })
+      await run.click()
+    }
+
+    await panel.getByTestId('guardpacks-sample-input').fill(sample)
+    for (const [name, reply] of Object.entries(malformed)) {
+      await validateAlpha(page, '1')
+      await simulate(valid)
+      await expect(select).toBeEnabled()
+      await expect(activate).toBeEnabled()
+
+      await simulate(reply)
+      await expect(error, name).toHaveText(/\S/)
+      await expect(error).toBeVisible()
+      await expectActiveStatus(page)
+      await expect(run).toBeEnabled()
+      await expect(verdict).toHaveCount(0)
+      await expect(select).toHaveCount(0)
+      await expect(activate).toBeDisabled()
+      await expect(page.getByTestId('guardpacks-validation-alpha')).toHaveCount(0)
+
+      await simulate(empty)
+      await expect(verdict.getByTestId('guardpacks-simulation-total')).toHaveText('0 finding(s) (detector-level, all confidence tiers).')
+      await expect(error).toHaveCount(0)
+      await expect(activate).toBeDisabled()
+    }
+    assert.equal(attempts, 3 * Object.keys(malformed).length, 'only explicit runs may submit a simulation')
+  })
+
+  await t.test('simulation errors never show the submitted sample', async t => {
+    const page = await mount(t, browser, code)
+    const url = `${packs}/simulate`
+    const panel = page.getByTestId('guardpacks-simulate')
+    const input = panel.getByTestId('guardpacks-sample-input')
+    const run = panel.getByTestId('guardpacks-simulate-run')
+    const canaries = ['GPQ7Z', 'MRX83']
+    const submitted = canaries.join(' ')
+    const failures = [
+      { status: 409, json: { error: submitted } },
+      { contentType: 'application/json', body: `{"error":${submitted}}` },
+    ]
+    const attempts: Request[] = []
+    page.on('request', request => { if (request.url() === url) attempts.push(request) })
+    await input.fill(submitted)
+    for (const failure of failures) {
+      await page.route(url, route => route.fulfill(failure), { times: 1 })
+      await run.click()
+      await expect(run).toBeEnabled()
+      await expect(panel.getByTestId('guardpacks-simulate-error')).toHaveText(/\S/)
+      await expect(panel.getByTestId('guardpacks-simulation')).toHaveCount(0)
+      assert.ok(await input.evaluate((field, value) => field instanceof HTMLTextAreaElement && field.value === value, submitted),
+        'the original input retains the sample')
+      await expectNoSampleEcho(page.locator('body'), canaries)
+    }
+    assert.equal(attempts.length, failures.length, 'only explicit runs may submit a simulation')
+    for (const request of attempts) {
+      assert.equal(request.method(), 'POST')
+      assert.ok(request.postDataJSON()?.sample === submitted, 'the simulation submits the original sample')
+    }
+  })
+
   await t.test('activation pins the reviewed hash alongside a real zero revision', async t => {
     const inventory = { revision: 0 }
     const page = await mount(t, browser, code, inventory)
