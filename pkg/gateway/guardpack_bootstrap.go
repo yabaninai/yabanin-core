@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -63,6 +64,35 @@ func loadGuardPackBootstrapSource(packCfg config.GuardPackConfig, packID string,
 		return guardhooks.PackSource{}, fmt.Errorf("invalid version for guard pack %q", packID)
 	}
 	return guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest}, nil
+}
+
+func (s guardPackStartup) suppliedSources(sources []guardhooks.PackSource) ([]guardhooks.PackSource, error) {
+	if _, local := s.policy.(localGuardPolicyStore); local {
+		return sources, nil
+	}
+	if s.root == "" {
+		return nil, errors.New("a pack root is required for durable guard pack activation")
+	}
+	cfg := config.GuardPackConfig{Dir: s.root}
+	resolved := make([]guardhooks.PackSource, 0, len(sources))
+	for _, supplied := range sources {
+		id := filepath.Base(filepath.Clean(supplied.Root))
+		installed, err := loadGuardPackBootstrapSource(cfg, id, s.verifier)
+		if err != nil {
+			return nil, err
+		}
+		if !sameGuardPackSource(supplied, installed) {
+			return nil, fmt.Errorf("supplied guard pack %q does not match the installed source", id)
+		}
+		resolved = append(resolved, installed)
+	}
+	return resolved, nil
+}
+
+func sameGuardPackSource(a, b guardhooks.PackSource) bool {
+	left, leftErr := os.Stat(a.Root)
+	right, rightErr := os.Stat(b.Root)
+	return leftErr == nil && rightErr == nil && os.SameFile(left, right) && bytes.Equal(a.Manifest, b.Manifest)
 }
 
 func guardPackMode(mode guardhooks.Mode, configured string) (guardhooks.Mode, error) {

@@ -88,6 +88,7 @@ func checkGuardPackRoot(ctx context.Context, policy GuardPackPolicyStore, mode g
 
 // ReconcileGuardPackLifecycle restores the stored selection by default.
 // Environment mode reapplies the supplied sources through the policy store.
+// A durable bootstrap requires the same directories and manifest bytes under packRoot.
 func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
 	source, err := (config.Gateway{}).GuardPackStartup()
 	if err != nil {
@@ -106,7 +107,7 @@ var adoptStagedWithPrior = adoptWithPrior
 func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier, source config.GuardPackStartupMode) (*guardhooks.PackLifecycle, error) {
 	startup := guardPackStartup{policy: policy, log: l, mode: mode, builtinMode: mode, root: packRoot, verifier: verifier, source: source}
 	return startup.start(ctx, func() ([]guardhooks.PackSource, error) {
-		return sources, nil
+		return startup.suppliedSources(sources)
 	})
 }
 
