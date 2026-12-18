@@ -53,6 +53,20 @@ export interface GuardPackStatus {
   runtime: GuardPackRuntimeStatus
 }
 
+export interface GuardPackScenario {
+  ev_id: string
+  state: 'covered' | 'partial' | 'not_covered' | 'unknown'
+  reason: string
+}
+
+export interface GuardPackCoverage {
+  pack_id: string
+  pack_version: string
+  digest: string
+  key_id: string
+  scenarios: GuardPackScenario[]
+}
+
 export interface GuardPackValidation {
   status: 'valid'
   pack_id: string
@@ -61,6 +75,7 @@ export interface GuardPackValidation {
   /** SHA-256 of the full manifest, including its signature. */
   manifest_sha256: string
   detectors: number
+  signed_coverage?: GuardPackCoverage
 }
 
 export interface GuardPackFinding {

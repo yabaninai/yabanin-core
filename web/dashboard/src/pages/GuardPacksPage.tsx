@@ -6,7 +6,7 @@ import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import {
   activateGuardPack, guardPackStatus, listGuardPacks, rollbackGuardPack,
   simulateGuardPack, validateGuardPack,
-  type GuardPackList, type GuardPackRow, type GuardPackSimulation, type GuardPackValidation,
+  type GuardPackCoverage, type GuardPackList, type GuardPackRow, type GuardPackSimulation,
 } from '../api/guardPacks.ts'
 import { listAuditLogs, type AuditLogEntry } from '../api/audit.ts'
 import { ApiError } from '../api/transport.ts'
@@ -23,11 +23,15 @@ type MutationOutcome =
 
 type ValidationEntry =
   | { kind: 'pending'; packId: string; version: string }
-  | { kind: 'success'; review: GuardPackReview; result: GuardPackValidation }
+  | { kind: 'success'; review: GuardPackReview; detectors: number }
   | { kind: 'error'; message?: string }
 
 function hasPendingValidation(entries: ReadonlyMap<string, ValidationEntry>): boolean {
   return Array.from(entries.values()).some(entry => entry.kind === 'pending')
+}
+
+function accessDenied(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403)
 }
 
 function usePackValidation() {
@@ -49,10 +53,12 @@ function usePackValidation() {
     publish(next)
   }
 
-  function invalidateFromSimulation(packId: string, version: string, hash: unknown) {
+  function invalidateFromSimulation(packId: string, version: string, result: GuardPackSimulation | null, error?: unknown) {
+    if (accessDenied(error)) return clearValidation()
     const next = new Map(latest.current)
     for (const [dir, entry] of next) {
-      if (entry.kind === 'success' && simulationInvalidatesReview(entry.review, packId, version, hash)) next.delete(dir)
+      if (entry.kind !== 'success') continue
+      if (simulationInvalidatesReview(entry.review, packId, version, result?.manifest_sha256, result?.digest)) next.delete(dir)
     }
     if (next.size !== latest.current.size) publish(next)
   }
@@ -66,9 +72,12 @@ function usePackValidation() {
     try {
       const result = await validateGuardPack(pending.packId, pending.version)
       const review = createGuardPackReview(row, result)
-      entry = review ? { kind: 'success', review, result } : { kind: 'error' }
+      entry = review && Number.isSafeInteger(result.detectors) && result.detectors >= 0
+        ? { kind: 'success', review, detectors: result.detectors } : { kind: 'error' }
     } catch (err) {
+      if (latest.current.get(dir) !== pending) return
       entry = { kind: 'error', message: requestErrorMessage(err) }
+      if (accessDenied(err)) return publish(new Map([[dir, entry]]))
     }
     // An invalidated or replaced request cannot publish a verdict.
     if (latest.current.get(dir) === pending) setEntry(dir, entry)
@@ -236,11 +245,11 @@ export function GuardPacksPage() {
       const result = await simulateGuardPack(packId, version, sample, { signal: request.signal })
       request.signal.throwIfAborted()
       if (!matchesSimulation(result, packId, version)) throw new Error(t('guardPacks.errorKind.http'))
-      invalidateFromSimulation(packId, version, result.manifest_sha256)
+      invalidateFromSimulation(packId, version, result)
       if (sampleGeneration.current === generation) setSimulation(result)
     } catch (err) {
       if (request.signal.aborted) return
-      invalidateFromSimulation(packId, version, undefined)
+      invalidateFromSimulation(packId, version, null, err)
       if (sampleGeneration.current === generation) setSimulateError(simulationErrorMessage(t, err))
     } finally {
       endSimulation(request)
@@ -395,14 +404,64 @@ function PackInventory({ t, rows, activeVersion, loading, loadError, retry, vali
 function ValidationVerdict({ t, dir, entry }: { t: TFunc; dir: string; entry: ValidationEntry }) {
   if (entry.kind === 'pending') return null
   return (
-    <p role="status" className="astra-panel px-4 py-3 text-sm text-[color:var(--astra-ink)]" data-testid={`guardpacks-validation-${dir}`}>
-      {entry.kind === 'error'
-        ? t('guardPacks.validationFailed', { message: entry.message ?? t('guardPacks.errorKind.http') })
-        : <>
-          {t('guardPacks.validationOk', { pack: entry.review.packId, version: entry.review.version, detectors: entry.result.detectors })}
-          <ManifestHash value={entry.review.manifestSha256} testId={`guardpacks-validation-manifest-sha256-${dir}`} />
-        </>}
-    </p>
+    <div className="astra-panel px-4 py-3 text-sm text-[color:var(--astra-ink)]" data-testid={`guardpacks-validation-${dir}`}>
+      <p role="status">
+        {entry.kind === 'error'
+          ? t('guardPacks.validationFailed', { message: entry.message ?? t('guardPacks.reviewInvalid') })
+          : <>
+            {t('guardPacks.validationOk', { pack: entry.review.packId, version: entry.review.version, detectors: entry.detectors })}
+            <ManifestHash value={entry.review.manifestSha256} testId={`guardpacks-validation-manifest-sha256-${dir}`} />
+          </>}
+      </p>
+      {entry.kind === 'success' && entry.review.signedCoverage && <SignedCoverage t={t} coverage={entry.review.signedCoverage} />}
+    </div>
+  )
+}
+
+function SignedCoverage({ t, coverage }: { t: TFunc; coverage: GuardPackCoverage }) {
+  const labels = {
+    covered: t('guardPacks.coverage.covered'),
+    partial: t('guardPacks.coverage.partial'),
+    not_covered: t('guardPacks.coverage.notCovered'),
+    unknown: t('guardPacks.coverage.unknown'),
+  }
+  const tones = {
+    covered: 'text-[color:var(--astra-info)]',
+    partial: 'text-[color:var(--astra-warning)]',
+    not_covered: 'text-[color:var(--astra-danger)]',
+    unknown: 'text-[color:var(--astra-text-muted)]',
+  }
+  return (
+    <details className="mt-3 border-t border-[color:var(--astra-rule)]" data-testid={`guardpacks-coverage-${coverage.pack_id}`}>
+      <summary className="cursor-pointer py-2 font-medium text-[color:var(--astra-action)] focus-visible:outline-[color:var(--astra-focus)]">
+        {t('guardPacks.coverage.title')}
+      </summary>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-xs">
+        <dt className="text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.signer')}</dt>
+        <dd><code dir="ltr" className="break-all">{coverage.key_id}</code></dd>
+        <dt className="text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.digest')}</dt>
+        <dd><code dir="ltr" className="break-all">{coverage.digest}</code></dd>
+      </dl>
+      <table className="w-full table-fixed text-start text-sm">
+        <caption className="py-3 text-start text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.scope')}</caption>
+        <thead className="bg-[color:var(--astra-surface-muted)]">
+          <tr>
+            <th scope="col" className="w-32 px-3 py-2 text-start font-medium">{t('guardPacks.coverage.scenario')}</th>
+            <th scope="col" className="w-52 px-3 py-2 text-start font-medium">{t('guardPacks.coverage.claim')}</th>
+            <th scope="col" className="px-3 py-2 text-start font-medium">{t('guardPacks.coverage.reason')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {coverage.scenarios.map(row => (
+            <tr key={row.ev_id} className="border-b border-[color:var(--astra-rule)] align-top">
+              <th scope="row" className="px-3 py-2 text-start font-normal"><code dir="ltr">{row.ev_id}</code></th>
+              <td className={`px-3 py-2 font-medium ${tones[row.state]}`}>{labels[row.state]}</td>
+              <td className="whitespace-pre-wrap px-3 py-2 [overflow-wrap:anywhere]"><bdi>{row.reason}</bdi></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
   )
 }
 

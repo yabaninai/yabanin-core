@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry } from '../api/audit.ts'
 import { isGuardPackRevision } from '../api/guardPackRequests.ts'
-import type { GuardPackFinding, GuardPackRow, GuardPackSimulation } from '../api/guardPacks.ts'
+import type { GuardPackCoverage, GuardPackFinding, GuardPackRow, GuardPackSimulation, GuardPackValidation } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
 
@@ -13,15 +13,17 @@ export interface GuardPackReview {
   packId: string
   version: string
   manifestSha256: string
+  signedCoverage?: GuardPackCoverage
 }
 
-type ReviewResponse = Partial<Record<'status' | 'pack_id' | 'pack_version' | 'manifest_sha256', unknown>>
+type ReviewResponse = Partial<Record<keyof GuardPackValidation, unknown>>
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
 export function reviewablePackRow(row: GuardPackRow): row is GuardPackRow & { pack_id: string; pack_version: string } {
+  if (row.signature_declared !== undefined && typeof row.signature_declared !== 'boolean') return false
   return !row.error && row.dir === row.pack_id && nonEmptyString(row.pack_id) && nonEmptyString(row.pack_version)
 }
 
@@ -29,26 +31,53 @@ export function isManifestSha256(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value)
 }
 
+function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  return keys.length === fields.length && fields.every(field => keys.includes(field))
+}
+
+function validScenario(row: unknown, index: number): boolean {
+  if (!hasFields(row, ['ev_id', 'state', 'reason']) || row.ev_id !== `EV-A0${index + 1}`) return false
+  if (row.state === 'covered' || row.state === 'unknown') return row.reason === ''
+  if (row.state !== 'partial' && row.state !== 'not_covered') return false
+  return typeof row.reason === 'string' && row.reason.length > 0 && new TextEncoder().encode(row.reason).length <= 256
+}
+
+function matchesCoverage(value: unknown, result: ReviewResponse): value is GuardPackCoverage {
+  if (!hasFields(value, ['pack_id', 'pack_version', 'digest', 'key_id', 'scenarios'])) return false
+  if (value.pack_id !== result.pack_id || value.pack_version !== result.pack_version || value.digest !== result.digest) return false
+  if (typeof value.key_id !== 'string' || !/^[!-~]{1,128}$/.test(value.key_id)) return false
+  return Array.isArray(value.scenarios) && value.scenarios.length === 8 && Array.from(value.scenarios).every(validScenario)
+}
+
 export function createGuardPackReview(row: GuardPackRow, result: ReviewResponse | null | undefined): GuardPackReview | null {
   if (!reviewablePackRow(row) || result?.status !== 'valid') return null
   if (result.pack_id !== row.pack_id || result.pack_version !== row.pack_version) return null
-  if (!isManifestSha256(result.manifest_sha256)) return null
-  return { dir: row.dir, packId: row.pack_id, version: row.pack_version, manifestSha256: result.manifest_sha256 }
+  if (!isManifestSha256(result.manifest_sha256) || !isManifestSha256(result.digest)) return null
+  const review = { dir: row.dir, packId: row.pack_id, version: row.pack_version, manifestSha256: result.manifest_sha256 }
+  if (row.signature_declared === true) {
+    return matchesCoverage(result.signed_coverage, result) ? { ...review, signedCoverage: result.signed_coverage } : null
+  }
+  return 'signed_coverage' in result ? null : review
 }
 
 export function reviewForRow(row: GuardPackRow, review: GuardPackReview | undefined): GuardPackReview | null {
   if (!review || !reviewablePackRow(row)) return null
   if (review.dir !== row.dir || review.packId !== row.pack_id || review.version !== row.pack_version) return null
+  if ((row.signature_declared === true) !== !!review.signedCoverage) return null
   return isManifestSha256(review.manifestSha256) ? review : null
 }
 
 export function simulationInvalidatesReview(
-  review: Pick<GuardPackReview, 'packId' | 'version'> & { manifestSha256?: string },
+  review: Pick<GuardPackReview, 'packId' | 'version' | 'signedCoverage'> & { manifestSha256?: string },
   packId: string,
   version: string,
   manifestSha256: unknown,
+  digest?: string,
 ): boolean {
   if (review.packId !== packId || review.version !== version) return false
+  if (review.signedCoverage && review.signedCoverage.digest !== digest) return true
   return review.manifestSha256 === undefined || review.manifestSha256 !== manifestSha256
 }
 
