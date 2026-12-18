@@ -44,6 +44,21 @@ func (h *Hook) ManifestSHA256() string {
 	return h.manifestSHA256
 }
 
+func (p *PackLifecycle) validateStagedIdentities(packs []VerifiedPack) error {
+	if _, durable := p.policy.(PolicyRevisionCAS); !durable {
+		return nil
+	}
+	for _, pack := range packs {
+		if !ValidDurablePackID(pack.Manifest.PackID) {
+			return errors.New("guard pack stage: invalid durable pack ID")
+		}
+		if !ValidDurablePackVersion(pack.Manifest.PackVersion) {
+			return errors.New("guard pack stage: invalid durable pack version")
+		}
+	}
+	return nil
+}
+
 func sourceManifestHash(sources []PackSource, verified []VerifiedPack) (string, error) {
 	if len(sources) == 1 {
 		sum := sha256.Sum256(sources[0].Manifest)

@@ -264,6 +264,9 @@ func (p *PackLifecycle) StageSources(sources []PackSource) (VerifiedPack, error)
 	if err != nil {
 		return VerifiedPack{}, err
 	}
+	if err := p.validateStagedIdentities(verified); err != nil {
+		return VerifiedPack{}, err
+	}
 	evaluator, err := NewExtendedEvaluator(detectors...)
 	if err != nil {
 		return VerifiedPack{}, err
