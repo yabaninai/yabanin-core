@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+
+: "${1:?missing image payload directory}" "${SOURCE_DATE_EPOCH:?missing image epoch}"
+if [ -L packs ] || [ -L packs/residency ]; then
+    echo "Expected local residency directories" >&2
+    exit 1
+fi
+packs=$1/packs
+mkdir "$packs"
+mkdir "$packs/residency"
+chmod 0755 "$packs" "$packs/residency"
+
+for name in sg_pdpa_mas.json in_dpdp_rbi.json; do
+    src=packs/residency/$name
+    if [ ! -f "$src" ] || [ -L "$src" ]; then
+        echo "Expected regular residency file: $src" >&2
+        exit 1
+    fi
+    cp "$src" "$packs/residency/$name"
+    chmod 0644 "$packs/residency/$name"
+done
+
+cd "$packs"
+sha256sum -c - <<'PINS'
+cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b  residency/sg_pdpa_mas.json
+ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076  residency/in_dpdp_rbi.json
+PINS
+touch -h -d "@${SOURCE_DATE_EPOCH}" . residency residency/*.json

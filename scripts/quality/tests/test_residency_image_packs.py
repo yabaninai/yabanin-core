@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Offline staging checks for both gateway image recipes."""
 import hashlib
 import os
 import shutil
@@ -95,6 +97,16 @@ class ResidencyImagePacks(unittest.TestCase):
                 result = self._stage(output)
                 self.assertGreater(result.returncode, 0, result)
 
+    def test_refuses_linked_source_directories(self):
+        for directory in ("packs", "packs/residency"):
+            with self.subTest(directory=directory):
+                _, output = self._fixture()
+                original = output.parent / directory
+                moved = output.parent / "other"
+                original.rename(moved)
+                original.symlink_to(moved, target_is_directory=True)
+                self.assertGreater(self._stage(output).returncode, 0)
+
     def test_refuses_existing_packs(self):
         _, output = self._fixture()
         packs = output / "packs"
@@ -119,6 +131,7 @@ class ResidencyImageRecipes(unittest.TestCase):
         builder, runtime = self.stages("Dockerfile")
         payload, = (step for step in builder if "tar -C /payload " in step)
         stage = "&& sh scripts/release/stage-residency-packs.sh /payload/app &&"
+        self.assertIn(stage, payload)
         self.assertLess(payload.index(stage), payload.index("tar -C /payload -cf /payload.tar app usr"))
         self.assertEqual([s for s in runtime if s.startswith("COPY ")],
                          ["COPY --from=builder /payload.tar /payload.tar"])

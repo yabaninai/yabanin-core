@@ -45,3 +45,10 @@ profile.out
 **/node_modules
 artifacts/
 **/__pycache__
+
+# Only the two public residency policies belong in the build context.
+packs/*
+!packs/residency
+packs/residency/*
+!packs/residency/sg_pdpa_mas.json
+!packs/residency/in_dpdp_rbi.json
