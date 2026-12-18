@@ -39,15 +39,21 @@ Use --expected-digest to pin the current canonical payload digest.
 Use --coverage with --trusted-key and --expected-digest to report the signed
 scenario declarations for one pack. This mode reads no stdin and cannot be
 combined with a previous pack. Declarations do not establish effectiveness.
-Use --compare-coverage with --manifest, --previous-manifest, --trusted-key,
---expected-digest and --expected-previous-digest to compare signed declarations
-without reading stdin. Both digests and versions must differ, and pack IDs must
-match. --previous-trusted-key optionally specifies the previous publisher key.
-Otherwise both signatures use --trusted-key. Each option may be supplied once.
-With --previous-manifest, use --expected-previous-digest to pin the earlier
-payload independently. Verification failure leaves stdin unread.
-Preview a before-request text input from stdin without activating the pack.
-Use at most 1 MiB of UTF-8 text.
+
+Signed comparison modes are mutually exclusive.
+  --compare-coverage compares scenario declarations without reading stdin.
+  --compare-sample reads one synthetic sample from stdin. Use 1 to 16384 UTF-8
+    bytes without NUL. Whitespace is preserved. The JSON report contains the
+    current and previous matches in the same format as the admin comparison.
+Both require --manifest, --previous-manifest, --trusted-key,
+--expected-digest and --expected-previous-digest. Both digests and versions
+must differ, and pack IDs must match. Use --previous-trusted-key when the
+previous publisher key differs. Otherwise both signatures use --trusted-key.
+Each option may be supplied once. Verification failure leaves stdin unread.
+
+The default preview simulates a before-request check without activating the
+pack. Use at most 1 MiB of UTF-8 text from stdin. With --previous-manifest,
+use --expected-previous-digest to pin the earlier payload independently.
 The manifest must resolve inside the pack directory.
 Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores
 and hyphens. Only v1 allows colons. Matches use half-open byte offsets in
@@ -69,25 +75,25 @@ matches_changed compares only the reported matches.`,
 		RunE: runPackPreview,
 	}
 	cmd.Flags().StringArray("manifest", nil, "Pack manifest `PATH` whose directory is the pack root")
-	cmd.Flags().BoolFunc("coverage", "Report signed scenario declarations without reading stdin", func(value string) error {
-		if value != "true" || cmd.Flags().Changed("coverage") {
-			return errPackPreview
-		}
-		return nil
-	})
-	cmd.Flags().BoolFunc("compare-coverage", "Compare two signed scenario declarations without reading stdin", func(value string) error {
-		if value != "true" || cmd.Flags().Changed("compare-coverage") {
-			return errPackPreview
-		}
-		return nil
-	})
+	registerPackMode(cmd, "coverage", "Report signed scenario declarations without reading stdin")
+	registerPackMode(cmd, "compare-coverage", "Compare two signed scenario declarations without reading stdin")
+	registerPackMode(cmd, "compare-sample", "Compare two signed packs on one synthetic sample from stdin")
 	cmd.Flags().StringArray("previous-manifest", nil, "Compare with a previous local pack manifest")
 	cmd.Flags().StringArray("trusted-key", nil, "Require signatures verified by one `KEY_ID=HEX_OR_BASE64` Ed25519 public key")
-	cmd.Flags().StringArray("previous-trusted-key", nil, "Coverage comparison only: verify the previous pack with `KEY_ID=HEX_OR_BASE64`")
+	cmd.Flags().StringArray("previous-trusted-key", nil, "For --compare-coverage or --compare-sample, verify the previous pack with `KEY_ID=HEX_OR_BASE64`")
 	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
 	cmd.Flags().StringArray("expected-previous-digest", nil, "Require --previous-manifest to match the lowercase canonical digest `PREVIOUS_SHA256`")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
 	return cmd
+}
+
+func registerPackMode(cmd *cobra.Command, name, help string) {
+	cmd.Flags().BoolFunc(name, help, func(value string) error {
+		if value != "true" || cmd.Flags().Changed(name) {
+			return errPackPreview
+		}
+		return nil
+	})
 }
 
 func readPreviewText(r io.Reader) (string, error) {
@@ -99,8 +105,8 @@ func readPreviewText(r io.Reader) (string, error) {
 }
 
 func runPackPreview(cmd *cobra.Command, _ []string) error {
-	if cmd.Flags().Changed("compare-coverage") {
-		return runPackCoverageCompare(cmd)
+	if cmd.Flags().Changed("compare-coverage") || cmd.Flags().Changed("compare-sample") {
+		return runSignedPackComparison(cmd)
 	}
 	if cmd.Flags().Changed("previous-trusted-key") {
 		return errPackPreview
