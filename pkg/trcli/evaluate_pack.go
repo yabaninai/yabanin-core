@@ -3,8 +3,6 @@ package trcli
 import (
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -41,6 +39,11 @@ type previewDetector struct {
 	index string
 }
 
+func (d previewDetector) RequiresCompleteFindings() bool {
+	required, ok := d.VersionedDetector.(interface{ RequiresCompleteFindings() bool })
+	return ok && required.RequiresCompleteFindings()
+}
+
 func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding, error) {
 	findings, err := d.VersionedDetector.Detect(in)
 	for i := range findings {
@@ -52,16 +55,22 @@ func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding,
 func evaluatePackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
-		Long: `Verify a local detector pack. By default, only unsigned v1 packs are accepted.
+		Long: `Verify a local detector pack. By default, accept unsigned guardpacks.v1 and
+guardpacks.v2-preview.1 packs.
 With --trusted-key, every supplied pack must have a valid signature from that key.
-With --expected-digest, the current pack must match the given canonical digest.
+Use --expected-digest to pin the current canonical payload digest.
+With --previous-manifest, use --expected-previous-digest to pin the earlier
+payload independently. Verification failure leaves stdin unread.
 Preview a before-request text input from stdin without activating the pack.
 Use at most 1 MiB of UTF-8 text.
 The manifest must resolve inside the pack directory.
-Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
-hyphens or colons. Matches use half-open byte offsets in evaluator order.
-at_finding_limit is true when the evaluator reaches its cap, even if
-there are no further matches. With --previous-manifest, compare ordered matches
+Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores
+and hyphens. Only v1 allows colons. Matches use half-open byte offsets in
+evaluator order. V1 reports up to 10,000 matches per pack. Weighted preview
+fails without a report above 10,000 candidates per rule or 10,000 matches
+across all rules. at_finding_limit is true at 10,000 reported matches, even
+if there are no further matches.
+With --previous-manifest, compare ordered matches
 against another verified version of the same pack. Neither pack is activated.
 When either version reaches the cap, comparison_at_limit is true and
 matches_changed compares only the reported matches.`,
@@ -78,21 +87,9 @@ matches_changed compares only the reported matches.`,
 	cmd.Flags().String("previous-manifest", "", "Compare with a previous local pack manifest")
 	cmd.Flags().StringArray("trusted-key", nil, "Require signatures verified by one `KEY_ID=HEX_OR_BASE64` Ed25519 public key")
 	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
+	cmd.Flags().StringArray("expected-previous-digest", nil, "Require --previous-manifest to match the lowercase canonical digest `PREVIOUS_SHA256`")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
 	return cmd
-}
-
-func readPreviewFile(path string) ([]byte, error) {
-	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
-	if err != nil {
-		return nil, errPackPreview
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, guardhooks.MaxPackManifestBytes+1))
-	closeErr := file.Close()
-	if readErr != nil || closeErr != nil || len(data) > guardhooks.MaxPackManifestBytes {
-		return nil, errPackPreview
-	}
-	return data, nil
 }
 
 func readPreviewText(r io.Reader) (string, error) {
@@ -180,12 +177,9 @@ func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, err
 	if digest != "" && digest != current.meta.Digest {
 		return nil, nil, errPackPreview
 	}
-	var previous *loadedPreview
-	if cmd.Flags().Changed("previous-manifest") {
-		previous, err = previousPackPreview(cmd, current.meta.PackID, verifier)
-		if err != nil {
-			return nil, nil, err
-		}
+	previous, err := previousPackPreview(cmd, current.meta.PackID, verifier)
+	if err != nil {
+		return nil, nil, err
 	}
 	return current, previous, nil
 }
@@ -197,22 +191,7 @@ type loadedPreview struct {
 }
 
 func loadPackPreview(path string, verifier guardhooks.SignatureVerifier) (*loadedPreview, error) {
-	if verifier != nil {
-		if err := checkSignedPreviewFiles(path); err != nil {
-			return nil, err
-		}
-	}
-	manifest, err := readPreviewFile(path)
-	if err != nil {
-		return nil, errPackPreview
-	}
-	if verifier != nil {
-		meta, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-		if err != nil || meta.Signature == nil {
-			return nil, errPackPreview
-		}
-	}
-	pack, detectors, err := guardhooks.LoadDetectorPackWithVerifier(filepath.Dir(path), manifest, verifier)
+	pack, detectors, err := guardhooks.LoadDetectorPackPreview(path, verifier)
 	if err != nil {
 		return nil, errPackPreview
 	}

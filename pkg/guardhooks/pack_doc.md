@@ -8,13 +8,13 @@ validation in [pack.go](pack.go) and evaluation in [runtime.go](runtime.go).
 
 ## Pack format and limits
 
-The manifest uses `schema_version: "guardpacks.v1"` and
+A v1 manifest uses `schema_version: "guardpacks.v1"` and
 `runtime_api: "guardrails.v1"`. It requires nonempty `pack_id` and
 `pack_version`, plus a `files` array containing relative paths and their
 hexadecimal SHA-256 digests. The detector loader accepts exactly one entry,
 whose path is `detector.json`.
 
-`detector.json` contains a `detectors` array. Each rule requires nonempty
+In v1, `detector.json` contains a `detectors` array. Each rule requires nonempty
 `rule_id`, `rule_version`, `category`, and `pattern` fields. Patterns must
 compile with Go's `regexp` package (RE2 syntax). Detector identities include
 both pack and rule versions; duplicate complete identities are rejected.
@@ -32,8 +32,10 @@ Both documents require one JSON value with valid Unicode and unique keys
 in every object. Two spellings that resolve to the same field, such as
 `pattern` and `PATTERN`, also conflict. Remove duplicate fields before
 loading older packs and sign the corrected content again when applicable.
-The manifest rejects unknown fields. The detector file still permits
-extension fields. File verification rejects duplicate or unsafe paths,
+The manifest rejects unknown fields. V1 still permits extension fields
+except the reserved preview fields `rules` and `weighted_digits`.
+See [weighted digit rules](../../docs/extensions/guard-packs.md#experimental-weighted-digit-rules)
+for strict preview syntax. File verification rejects duplicate or unsafe paths,
 paths resolving outside the pack root, and digest mismatches. The loader
 checks the bytes it compiles against the declared digest as well as performing
 the initial file verification.
@@ -73,26 +75,43 @@ trust independently. It does not certify rule quality or prove coverage.
 
 ## Preview a signed transfer
 
-Obtain the Ed25519 public key and the expected canonical digest independently
-of the transferred directory. Use a stable, read-only copy of the pack. For
-example, with the public key in `PUBLIC_KEY` and the digest in `PACK_SHA256`:
+`yb evaluate pack` previews `guardpacks.v1` and `guardpacks.v2-preview.1`
+locally without staging or activating either pack. The optional
+`--previous-manifest` compares two versions with the same pack ID.
+
+The optional digest pins are independent and each may appear only once.
+`--expected-digest CURRENT_SHA256` pins the current pack.
+`--expected-previous-digest PREVIOUS_SHA256` requires `--previous-manifest`
+and pins the previous pack. Both flags take the lowercase SHA-256 digest of
+the canonical manifest payload. Formatting changes alone do not change this digest.
+
+Without `--trusted-key`, preview accepts only unsigned packs. With it, every
+supplied pack must have a valid signature from that Ed25519 public key, given
+in hexadecimal or standard base64. The signed reports include `key_id`.
+
+For a signed comparison, obtain the public key and both digests independently
+of the transferred packs and use stable, read-only copies. Replace `publisher`
+with the trusted key ID.
 
 ```bash
 yb evaluate pack --manifest current/manifest.json \
   --previous-manifest previous/manifest.json \
-  --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$PACK_SHA256" < sample.txt
+  --trusted-key "publisher=$PUBLIC_KEY" \
+  --expected-digest "$CURRENT_SHA256" \
+  --expected-previous-digest "$PREVIOUS_SHA256" < sample.txt
 ```
 
-Replace `publisher` with the trusted key ID. Supply one hex or standard base64
-public key. Both manifests must be signed by that key and represent the same
-pack ID. Omit `--previous-manifest` for a single preview. Each signed report
-includes `key_id`. The optional lowercase `--expected-digest` pins only the
-current payload. A signature alone cannot distinguish an older signed copy.
+Invalid pin options, digest mismatches, and pack verification failures produce
+no report and do not read stdin.
+Preview evaluates up to 1 MiB of UTF-8 text without NUL bytes as before-request
+input. The report lists matches in evaluator order with rule IDs, rule versions,
+and half-open byte offsets. A comparison nests the previous report under
+`previous` and sets `matches_changed` if the ordered reported matches differ.
 
-Without `--trusted-key`, preview accepts only unsigned local packs. A digest
-can also pin those packs. Verification failure produces no report and does
-not consume the sample. Success reports byte offsets in up to 1 MiB of UTF-8
-text. Neither operation stages or activates a pack.
+V1 reports up to 10,000 matches per pack. Weighted preview fails without a
+report above 10,000 candidates per rule or 10,000 matches per pack.
+`at_finding_limit` is true at 10,000 reported matches, even if there are no
+more matches. `comparison_at_limit` is true when either report is at that limit.
 
 ## Inputs and evaluation
 

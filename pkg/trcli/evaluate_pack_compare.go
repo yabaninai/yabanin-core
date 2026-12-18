@@ -16,12 +16,25 @@ type packPreviewComparison struct {
 }
 
 func previousPackPreview(cmd *cobra.Command, id string, verifier guardhooks.SignatureVerifier) (*loadedPreview, error) {
+	digest, err := packPreviewOption(cmd, "expected-previous-digest")
+	if err != nil {
+		return nil, err
+	}
+	if !cmd.Flags().Changed("previous-manifest") {
+		if digest != "" {
+			return nil, errPackPreview
+		}
+		return nil, nil
+	}
 	path, err := cmd.Flags().GetString("previous-manifest")
 	if err != nil || path == "" {
 		return nil, errPackPreview
 	}
 	previous, err := loadPackPreview(path, verifier)
 	if err != nil || previous.meta.PackID != id {
+		return nil, errPackPreview
+	}
+	if digest != "" && digest != previous.meta.Digest {
 		return nil, errPackPreview
 	}
 	return previous, nil

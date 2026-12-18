@@ -26,7 +26,11 @@ func ReadPackManifest(root string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := readPackFile(dir, rel, "guard pack manifest", "manifest.json", MaxPackManifestBytes)
+	return readPackManifestAt(dir, rel)
+}
+
+func readPackManifestAt(dir *os.Root, name string) ([]byte, error) {
+	data, err := readPackFile(dir, name, "guard pack manifest", name, MaxPackManifestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -34,6 +38,54 @@ func ReadPackManifest(root string) ([]byte, error) {
 		return nil, ErrPackManifestTooLarge
 	}
 	return data, nil
+}
+
+// LoadDetectorPackPreview opens a local manifest and its detector relative to
+// one pinned directory. A supplied verifier requires a signed manifest.
+func LoadDetectorPackPreview(path string, verifier SignatureVerifier) (VerifiedPack, []VersionedDetector, error) {
+	// Cleaning the parent would bypass symlinks followed by "..".
+	parent, name := filepath.Split(path)
+	if name == "" {
+		return VerifiedPack{}, nil, errors.New("guard pack preview: missing manifest filename")
+	}
+	if parent == "" {
+		parent = "."
+	}
+	dir, err := os.OpenRoot(parent)
+	if err != nil {
+		return VerifiedPack{}, nil, fmt.Errorf("guard pack preview: open root: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	raw, err := readPackManifestAt(dir, name)
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	manifest, err := decodeDetectorManifest(raw, verifier)
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	if verifier != nil && manifest.Signature == nil {
+		return VerifiedPack{}, nil, errors.New("guard pack preview: signature required")
+	}
+	if err := validateVerificationManifest(manifest); err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	return previewDetectorPackAt(dir, manifest)
+}
+
+func previewDetectorPackAt(dir *os.Root, manifest PackManifest) (VerifiedPack, []VersionedDetector, error) {
+	// Only unsigned previews historically accept absolute in-pack detector links.
+	var data []byte
+	var err error
+	if manifest.Signature == nil {
+		data, err = loadVerifiedDetectorFileAt(dir, manifest)
+	} else {
+		data, err = readVerifiedDetector(dir, "detector.json", manifest)
+	}
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	return compileVerifiedDetectorPack(manifest, data)
 }
 
 func openPackRoot(path string) (*os.Root, error) {

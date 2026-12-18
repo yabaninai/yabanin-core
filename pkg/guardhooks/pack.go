@@ -15,8 +15,16 @@ import (
 	"strings"
 )
 
-// GuardPackManifestVersion identifies the supported offline manifest schema.
+// GuardPackManifestVersion identifies the original offline manifest schema.
 const GuardPackManifestVersion = "guardpacks.v1"
+
+// WeightedPackManifestVersion opts into strict weighted digit rules.
+// Older runtimes must reject it before interpreting the detector payload.
+const WeightedPackManifestVersion = "guardpacks.v2-preview.1"
+
+func supportedPackSchema(schema string) bool {
+	return schema == GuardPackManifestVersion || schema == WeightedPackManifestVersion
+}
 
 // Signature scheme v1: ed25519 over the canonical pack payload (the exact
 // bytes sha256 of which is the VerifiedPack.Digest). The scheme version is
@@ -131,7 +139,7 @@ func DecodePackManifestWithVerifier(data []byte, verifier SignatureVerifier) (Pa
 		return PackManifest{}, fmt.Errorf("guard pack manifest: size %d exceeds %d-byte limit", len(data), MaxPackManifestBytes)
 	}
 	var manifest PackManifest
-	if err := decodePackJSON(data, &manifest, true); err != nil {
+	if err := decodeManifestJSON(data, &manifest); err != nil {
 		return PackManifest{}, fmt.Errorf("guard pack manifest: decode: %w", err)
 	}
 	if err := validateManifestIdentity(manifest); err != nil {
@@ -155,6 +163,17 @@ func DecodePackManifestWithVerifier(data []byte, verifier SignatureVerifier) (Pa
 	return manifest, nil
 }
 
+func decodeManifestJSON(data []byte, manifest *PackManifest) error {
+	if err := decodePackJSON(data, manifest, true); err != nil {
+		return err
+	}
+	if manifest.SchemaVersion != WeightedPackManifestVersion {
+		return nil
+	}
+	*manifest = PackManifest{}
+	return decodePreviewJSON(data, manifest)
+}
+
 // Keep v1 field matching, but reject two names targeting the same field.
 func decodePackJSON(data []byte, dst any, strictFields bool) error {
 	decoder := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1(),
@@ -170,7 +189,7 @@ func decodePackJSON(data []byte, dst any, strictFields bool) error {
 }
 
 func validateManifestIdentity(manifest PackManifest) error {
-	if manifest.SchemaVersion != GuardPackManifestVersion {
+	if !supportedPackSchema(manifest.SchemaVersion) {
 		return fmt.Errorf("guard pack manifest: incompatible schema version %q", manifest.SchemaVersion)
 	}
 	if manifest.PackID == "" || manifest.PackVersion == "" {
@@ -274,6 +293,10 @@ func verifyPackAt(root *os.Root, manifest PackManifest) (VerifiedPack, error) {
 	if err := verifyPackFiles(root, manifest.Files); err != nil {
 		return VerifiedPack{}, err
 	}
+	return verifiedPackMetadata(manifest)
+}
+
+func verifiedPackMetadata(manifest PackManifest) (VerifiedPack, error) {
 	canonical, err := canonicalPackPayload(manifest)
 	if err != nil {
 		return VerifiedPack{}, fmt.Errorf("guard pack verification: encode manifest: %w", err)
@@ -283,7 +306,7 @@ func verifyPackAt(root *os.Root, manifest PackManifest) (VerifiedPack, error) {
 }
 
 func validateVerificationManifest(manifest PackManifest) error {
-	if manifest.SchemaVersion != GuardPackManifestVersion || manifest.RuntimeAPI != RuntimeVersion || manifest.PackID == "" || manifest.PackVersion == "" || len(manifest.Files) == 0 {
+	if !supportedPackSchema(manifest.SchemaVersion) || manifest.RuntimeAPI != RuntimeVersion || manifest.PackID == "" || manifest.PackVersion == "" || len(manifest.Files) == 0 {
 		return errors.New("guard pack verification: invalid or incompatible manifest")
 	}
 	manifestBytes, err := json.Marshal(manifest)
