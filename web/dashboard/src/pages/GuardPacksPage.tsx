@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '../components/astra/PageHeader'
-import { StateNotice } from '../components/astra/StateNotice'
+import { StateNotice, type StateNoticeProps } from '../components/astra/StateNotice'
 import { DataTable, type DataTableColumn } from '../components/astra/DataTable'
 import {
   activateGuardPack, guardPackStatus, listGuardPacks, rollbackGuardPack,
@@ -146,6 +146,14 @@ export function GuardPacksPage() {
   const writesBlocked = busy || revision === null
   const validating = hasPendingValidation(validation)
 
+  const retry = busy ? undefined : {
+    label: t('common.retry'),
+    onClick: () => {
+      resetSimulation()
+      void refresh()
+    },
+  }
+
   const runValidate = (row: GuardPackRow) => {
     if (writingRef.current || simulatingRef.current || loading || !reviewablePackRow(row)) return
     setOutcome(null)
@@ -231,9 +239,9 @@ export function GuardPacksPage() {
 
       <p className="max-w-3xl text-sm text-[color:var(--astra-text-muted)]">{t('guardPacks.intro')}</p>
 
-      <PackStatus t={t} status={status} loading={loading} loadError={statusError} />
+      <PackStatus t={t} status={status} loading={loading} loadError={statusError} retry={retry} />
       <PackInventory t={t} rows={rows} activeVersion={status?.activeVersion ?? ''}
-        loading={loading} loadError={listError} validation={validation}
+        loading={loading} loadError={listError} retry={retry} validation={validation}
         writing={writing} busy={busy} writesBlocked={writesBlocked}
         onValidate={runValidate} onActivate={runActivate} onSelect={row => { resetSimulation(); setSelectedDir(row.dir) }} />
       <PackSimulation t={t} row={selectedRow} sample={sample} onSampleChange={text => { resetSimulation(); setSample(text) }}
@@ -244,8 +252,8 @@ export function GuardPacksPage() {
   )
 }
 
-function PackStatus({ t, status, loading, loadError }: {
-  t: TFunc; status: GuardPackStatusView | null; loading: boolean; loadError: string
+function PackStatus({ t, status, loading, loadError, retry }: {
+  t: TFunc; status: GuardPackStatusView | null; loading: boolean; loadError: string; retry: StateNoticeProps['action']
 }) {
   return (
       <section aria-labelledby="guardpacks-status" data-testid="guardpacks-status" className="space-y-2">
@@ -253,13 +261,15 @@ function PackStatus({ t, status, loading, loadError }: {
           {t('guardPacks.statusTitle')}
         </h2>
         {loading && <StateNotice state="loading" message={t('table.fetchingScope')} />}
-        {!loading && loadError && <StateNotice state="error" title={t('guardPacks.revisionUnavailable')} message={loadError} />}
-        {!loading && !loadError && status && <PackStatusValues t={t} status={status} />}
+        {!loading && loadError && <StateNotice state="error" title={t('guardPacks.revisionUnavailable')} message={loadError} action={retry} />}
+        {!loading && !loadError && status && <PackStatusValues t={t} status={status} retry={retry} />}
       </section>
   )
 }
 
-function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView }) {
+function PackStatusValues({ t, status, retry }: {
+  t: TFunc; status: GuardPackStatusView; retry: StateNoticeProps['action']
+}) {
   return (
     <div className="astra-panel grid gap-3 px-4 py-3 text-sm sm:grid-cols-2 lg:grid-cols-4" data-testid="guardpacks-status-values">
       <StatusCell label={t('guardPacks.statusActive')} value={status.activeVersion} testId="guardpacks-status-active">
@@ -286,7 +296,7 @@ function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView
         </p>
       ) : (
         <div className="sm:col-span-2 lg:col-span-4">
-          <StateNotice state="warning" message={t('guardPacks.revisionUnavailable')} />
+          <StateNotice state="warning" message={t('guardPacks.revisionUnavailable')} action={retry} />
         </div>
       )}
       <p className="text-[12px] text-[color:var(--astra-text-muted)] sm:col-span-2 lg:col-span-4">{status.check}</p>
@@ -297,8 +307,8 @@ function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView
   )
 }
 
-function PackInventory({ t, rows, activeVersion, loading, loadError, validation, writing, busy, writesBlocked, onValidate, onActivate, onSelect }: {
-  t: TFunc; rows: GuardPackRow[]; activeVersion: string; loading: boolean; loadError: string
+function PackInventory({ t, rows, activeVersion, loading, loadError, retry, validation, writing, busy, writesBlocked, onValidate, onActivate, onSelect }: {
+  t: TFunc; rows: GuardPackRow[]; activeVersion: string; loading: boolean; loadError: string; retry: StateNoticeProps['action']
   validation: ReadonlyMap<string, ValidationEntry>; writing: boolean; busy: boolean; writesBlocked: boolean
   onValidate: (row: GuardPackRow) => void; onActivate: (row: GuardPackRow) => Promise<void>; onSelect: (row: GuardPackRow) => void
 }) {
@@ -307,6 +317,7 @@ function PackInventory({ t, rows, activeVersion, loading, loadError, validation,
         <h2 id="guardpacks-packs" className="text-base font-semibold text-[color:var(--astra-ink)]">
           {t('guardPacks.packsTitle')}
         </h2>
+        {!loading && loadError && <StateNotice state="error" message={loadError} action={retry} />}
         {!loading && !loadError && rows.length === 0 && (
           <StateNotice state="empty" message={t('guardPacks.emptyPacks')} />
         )}

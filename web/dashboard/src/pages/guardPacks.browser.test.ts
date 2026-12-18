@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { chromium, expect, type Browser, type Locator, type Page } from '@playwright/test'
+import { chromium, expect, type Browser, type Locator, type Page, type Request } from '@playwright/test'
 import { build } from 'vite'
 
 const origin = 'http://dashboard.test'
@@ -39,7 +39,7 @@ async function pageBundle() {
   return chunk.code
 }
 
-type Inventory = { version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean }
+type Inventory = { version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean; listUnavailable?: boolean }
 
 async function mount(t: TestContext, browser: Browser, code: string, inventory: Inventory = {}) {
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1360, height: 900 }, serviceWorkers: 'block' })
@@ -49,14 +49,17 @@ async function mount(t: TestContext, browser: Browser, code: string, inventory: 
   await page.route(`${origin}/`, route => route.fulfill({ contentType: 'text/html', body: '<main id="root"></main>' }))
   await page.route(`${origin}/auth/csrf`, route => route.fulfill({ json: { csrf_token: 'fixture' } }))
   await page.route(url => url.origin === origin && url.pathname === '/api/audit-logs', route => route.fulfill({ json: { audit_logs: [] } }))
-  await page.route(packs, route => route.fulfill({ json: {
-    active_version: inventory.listedActive ?? 'beta@7',
-    previous_version: '',
-    packs: [
-      { dir: 'alpha', pack_id: 'alpha', pack_version: inventory.version ?? '1', files: 1, signature_declared: false },
-      { dir: 'beta', pack_id: 'beta', pack_version: '7', files: 1, signature_declared: false },
-    ],
-  } }))
+  await page.route(packs, route => {
+    if (inventory.listUnavailable) return route.fulfill({ status: 503, json: { error: 'inventory unavailable' } })
+    return route.fulfill({ json: {
+      active_version: inventory.listedActive ?? 'beta@7',
+      previous_version: '',
+      packs: [
+        { dir: 'alpha', pack_id: 'alpha', pack_version: inventory.version ?? '1', files: 1, signature_declared: false },
+        { dir: 'beta', pack_id: 'beta', pack_version: '7', files: 1, signature_declared: false },
+      ],
+    } })
+  })
   await page.route(`${packs}/status`, route => {
     if (inventory.unavailable) return route.fulfill({ status: 503, json: { error: 'status unavailable' } })
     return route.fulfill({ json: {
@@ -122,6 +125,26 @@ async function reviewAlpha(page: Page, version: AlphaVersion) {
 async function validateAlpha(page: Page, version: AlphaVersion) {
   await reviewAlpha(page, version)
   await expect(page.getByTestId('guardpacks-activate-alpha')).toBeEnabled()
+}
+
+async function retryReads(page: Page, panel: 'status' | 'packs', revision: number) {
+  const retry = page.getByTestId('guardpacks-' + panel).getByRole('button', { name: 'Retry', exact: true })
+  const requests: string[] = []
+  const record = (request: Request) => {
+    if (request.url().startsWith(packs) || request.method() !== 'GET') requests.push(request.method() + ' ' + request.url())
+  }
+  page.on('request', record)
+  try {
+    await retry.press('Enter')
+    await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision ' + revision)
+    await expect(retry).toHaveCount(0)
+    await expect(page.getByTestId('guardpacks-rollback')).toBeEnabled()
+    await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
+    await expect(page.getByTestId('guardpacks-validation-manifest-sha256-alpha')).toHaveCount(0)
+    assert.deepEqual(requests.sort(), [`GET ${packs}`, `GET ${packs}/status`])
+  } finally {
+    page.off('request', record)
+  }
 }
 
 test('Guard Packs desktop keeps inventory, review and activation consistent', async t => {
@@ -222,7 +245,8 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
   }
 
   await t.test('a failed status read keeps inventory and dry runs available but prevents both writes', async t => {
-    const page = await mount(t, browser, code, { unavailable: true })
+    const inventory = { unavailable: true, revision: 6 }
+    const page = await mount(t, browser, code, inventory)
     await expect(page.getByTestId('guardpacks-status')).toContainText('status unavailable')
     await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
     await reviewAlpha(page, '1')
@@ -238,6 +262,34 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(page.getByTestId('guardpacks-simulation-manifest-sha256')).toHaveText(alphaManifests['1'])
     await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
     await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
+
+    inventory.unavailable = false
+    await retryReads(page, 'status', 6)
+    await expect(page.getByTestId('guardpacks-simulation')).toHaveCount(0)
+    await expect(page.getByTestId('guardpacks-sample-input')).toHaveValue(sample)
+    await validateAlpha(page, '1')
+  })
+
+  await t.test('failed inventory can be retried in place with a fresh revision', async t => {
+    const inventory: Inventory = { listUnavailable: true, revision: 4 }
+    const page = await mount(t, browser, code, inventory)
+    await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 4')
+    await expect(page.getByTestId('guardpacks-packs')).toContainText('inventory unavailable')
+    await expect(page.getByTestId('guardpacks-validate-alpha')).toHaveCount(0)
+    inventory.listUnavailable = false
+    inventory.revision = 5
+    await retryReads(page, 'packs', 5)
+    await validateAlpha(page, '1')
+  })
+
+  await t.test('retry replaces a missing revision with an observed zero', async t => {
+    const inventory: Inventory = { revision: undefined }
+    const page = await mount(t, browser, code, inventory)
+    await expect(page.getByTestId('guardpacks-rollback')).toBeDisabled()
+    await reviewAlpha(page, '1')
+    inventory.revision = 0
+    await retryReads(page, 'status', 0)
+    await validateAlpha(page, '1')
   })
 
   const refusals = [
