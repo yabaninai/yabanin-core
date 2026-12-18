@@ -41,6 +41,11 @@ type previewDetector struct {
 	index string
 }
 
+func (d previewDetector) RequiresCompleteFindings() bool {
+	required, ok := d.VersionedDetector.(interface{ RequiresCompleteFindings() bool })
+	return ok && required.RequiresCompleteFindings()
+}
+
 func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding, error) {
 	findings, err := d.VersionedDetector.Detect(in)
 	for i := range findings {
@@ -52,16 +57,20 @@ func (d previewDetector) Detect(in guardhooks.Invocation) ([]guardhooks.Finding,
 func evaluatePackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "pack", Short: "Preview a local detector pack offline (no activation)",
-		Long: `Verify a local detector pack. By default, only unsigned v1 packs are accepted.
+		Long: `Verify a local detector pack. By default, accept unsigned guardpacks.v1 and
+guardpacks.v2-preview.1 packs.
 With --trusted-key, every supplied pack must have a valid signature from that key.
 With --expected-digest, the current pack must match the given canonical digest.
 Preview a before-request text input from stdin without activating the pack.
 Use at most 1 MiB of UTF-8 text.
 The manifest must resolve inside the pack directory.
-Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores,
-hyphens or colons. Matches use half-open byte offsets in evaluator order.
-at_finding_limit is true when the evaluator reaches its cap, even if
-there are no further matches. With --previous-manifest, compare ordered matches
+Pack and rule identifiers allow 1–128 ASCII letters, digits, dots, underscores
+and hyphens. Only v1 allows colons. Matches use half-open byte offsets in
+evaluator order. V1 reports up to 10,000 matches per pack. Weighted preview
+fails without a report above 10,000 candidates per rule or 10,000 matches
+across all rules. at_finding_limit is true at 10,000 reported matches, even
+if there are no further matches.
+With --previous-manifest, compare ordered matches
 against another verified version of the same pack. Neither pack is activated.
 When either version reaches the cap, comparison_at_limit is true and
 matches_changed compares only the reported matches.`,
