@@ -368,27 +368,43 @@ func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhoo
 	var sources []guardhooks.PackSource
 	seen := make(map[string]struct{})
 	for _, part := range strings.Split(identity, ",") {
-		packID, version, ok := strings.Cut(strings.TrimSpace(part), "@")
-		if !ok || packID == "" || version == "" || filepath.Base(packID) != packID || packID == "." || packID == ".." {
-			return nil, fmt.Errorf("malformed durable guard pack identity %q", part)
+		packID, version, err := parseGuardPackIdentity(part)
+		if err != nil {
+			return nil, err
 		}
 		if _, dup := seen[packID]; dup {
 			continue
 		}
 		seen[packID] = struct{}{}
-		manifestPath := filepath.Join(packRoot, packID, "manifest.json")
-		manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID is validated as a single clean path component; the root is operator-configured.
+		source, err := readGuardPackSource(packRoot, packID, version, verifier)
 		if err != nil {
-			return nil, fmt.Errorf("read manifest for durable pack %q: %w", packID, err)
+			return nil, err
 		}
-		decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-		if err != nil {
-			return nil, fmt.Errorf("decode manifest for durable pack %q: %w", packID, err)
-		}
-		if decoded.PackID != packID || decoded.PackVersion != version {
-			return nil, fmt.Errorf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
-		}
-		sources = append(sources, guardhooks.PackSource{Root: filepath.Join(packRoot, packID), Manifest: manifest})
+		sources = append(sources, source)
 	}
 	return sources, nil
+}
+
+func parseGuardPackIdentity(part string) (string, string, error) {
+	packID, version, ok := strings.Cut(strings.TrimSpace(part), "@")
+	if !ok || packID == "" || version == "" || filepath.Base(packID) != packID || packID == "." || packID == ".." {
+		return "", "", fmt.Errorf("malformed durable guard pack identity %q", part)
+	}
+	return packID, version, nil
+}
+
+func readGuardPackSource(packRoot, packID, version string, verifier guardhooks.SignatureVerifier) (guardhooks.PackSource, error) {
+	manifestPath := filepath.Join(packRoot, packID, "manifest.json")
+	manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID is validated as a single clean path component; the root is operator-configured.
+	if err != nil {
+		return guardhooks.PackSource{}, fmt.Errorf("read manifest for durable pack %q: %w", packID, err)
+	}
+	decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
+	if err != nil {
+		return guardhooks.PackSource{}, fmt.Errorf("decode manifest for durable pack %q: %w", packID, err)
+	}
+	if decoded.PackID != packID || decoded.PackVersion != version {
+		return guardhooks.PackSource{}, fmt.Errorf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
+	}
+	return guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest}, nil
 }
