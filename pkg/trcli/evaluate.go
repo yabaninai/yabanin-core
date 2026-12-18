@@ -39,5 +39,6 @@ func evaluateCmd() *cobra.Command {
 	cmd.AddCommand(evaluateRoutingCmd())
 	cmd.AddCommand(evaluateGuardsCmd())
 	cmd.AddCommand(evaluatePackCmd())
+	cmd.AddCommand(evaluateResidencyCmd())
 	return cmd
 }
