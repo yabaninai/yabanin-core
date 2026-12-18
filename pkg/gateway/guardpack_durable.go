@@ -371,8 +371,7 @@ func hydrateGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore,
 // directory fails resolution and the caller degrades loudly instead of
 // enforcing the wrong pack.
 func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhooks.SignatureVerifier) ([]guardhooks.PackSource, error) {
-	identity = strings.TrimSpace(identity)
-	if identity == "" {
+	if strings.TrimSpace(identity) == "" {
 		return nil, errors.New("empty durable guard pack identity")
 	}
 	if identity == coreDurableVersion {
@@ -402,8 +401,8 @@ func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhoo
 }
 
 func parseGuardPackIdentity(part string) (string, string, error) {
-	packID, version, ok := strings.Cut(strings.TrimSpace(part), "@")
-	if !ok || packID == "" || version == "" || filepath.Base(packID) != packID || packID == "." || packID == ".." {
+	packID, version, ok := strings.Cut(part, "@")
+	if !ok || !guardhooks.ValidDurablePackID(packID) || !guardhooks.ValidDurablePackVersion(version) {
 		return "", "", fmt.Errorf("malformed durable guard pack identity %q", part)
 	}
 	return packID, version, nil

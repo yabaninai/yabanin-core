@@ -44,7 +44,7 @@ func guardPackBootstrapSources(packCfg config.GuardPackConfig, l *slog.Logger, v
 }
 
 func loadGuardPackBootstrapSource(packCfg config.GuardPackConfig, packID string, verifier guardhooks.SignatureVerifier) (guardhooks.PackSource, error) {
-	if !filepath.IsLocal(packID) || filepath.Base(packID) != packID || packID == "." {
+	if !guardhooks.ValidDurablePackID(packID) {
 		return guardhooks.PackSource{}, fmt.Errorf("invalid active pack ID %q", packID)
 	}
 	manifestPath := packCfg.GuardPackManifestPath(packID)
@@ -58,6 +58,9 @@ func loadGuardPackBootstrapSource(packCfg config.GuardPackConfig, packID string,
 	}
 	if decoded.PackID != packID {
 		return guardhooks.PackSource{}, fmt.Errorf("pack ID %q does not match directory %q", decoded.PackID, packID)
+	}
+	if !guardhooks.ValidDurablePackVersion(decoded.PackVersion) {
+		return guardhooks.PackSource{}, fmt.Errorf("invalid version for guard pack %q", packID)
 	}
 	return guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest}, nil
 }
