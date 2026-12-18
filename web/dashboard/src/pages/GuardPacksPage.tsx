@@ -26,6 +26,10 @@ type ValidationEntry =
   | { kind: 'success'; review: GuardPackReview; result: GuardPackValidation }
   | { kind: 'error'; message?: string }
 
+function hasPendingValidation(entries: ReadonlyMap<string, ValidationEntry>): boolean {
+  return Array.from(entries.values()).some(entry => entry.kind === 'pending')
+}
+
 function usePackValidation() {
   const [validation, setValidation] = useState<ReadonlyMap<string, ValidationEntry>>(() => new Map())
   const latest = useRef(validation)
@@ -48,9 +52,7 @@ function usePackValidation() {
   function invalidateFromSimulation(packId: string, version: string, hash: unknown) {
     const next = new Map(latest.current)
     for (const [dir, entry] of next) {
-      if (entry.kind === 'error') continue
-      const review = entry.kind === 'pending' ? entry : entry.review
-      if (simulationInvalidatesReview(review, packId, version, hash)) next.delete(dir)
+      if (entry.kind === 'success' && simulationInvalidatesReview(entry.review, packId, version, hash)) next.delete(dir)
     }
     if (next.size !== latest.current.size) publish(next)
   }
@@ -74,6 +76,7 @@ function usePackValidation() {
 
   return {
     validation, validate, clearValidation, invalidateFromSimulation,
+    hasPending: () => hasPendingValidation(latest.current),
     currentReview: (row: GuardPackRow) => entryReview(row, latest.current.get(row.dir)),
   }
 }
@@ -124,7 +127,7 @@ function usePackInventory(clearValidation: () => void) {
 
 export function GuardPacksPage() {
   const { t } = useTranslation()
-  const { validation, validate, clearValidation, invalidateFromSimulation, currentReview } = usePackValidation()
+  const { validation, validate, clearValidation, invalidateFromSimulation, hasPending, currentReview } = usePackValidation()
   const { list, status, loadError, loading, refresh } = usePackInventory(clearValidation)
 
   const [sample, setSample] = useState('')
@@ -145,9 +148,10 @@ export function GuardPacksPage() {
 
   const rows = packRows(list?.packs)
   const writesBlocked = writing || simulating || loading
+  const validating = hasPendingValidation(validation)
 
   const runValidate = (row: GuardPackRow) => {
-    if (writingRef.current || loading || !reviewablePackRow(row)) return
+    if (writingRef.current || simulatingRef.current || loading || !reviewablePackRow(row)) return
     setOutcome(null)
     void validate(row)
   }
@@ -175,7 +179,9 @@ export function GuardPacksPage() {
       setOutcome({ kind: 'activated', activeVersion: result.active_version, previousVersion: result.previous_version })
       await refresh()
     } catch (err) {
-      setOutcome({ kind: 'error', view: guardPackErrorView(err) })
+      const view = guardPackErrorView(err)
+      setOutcome({ kind: 'error', view })
+      if (view.kind === 'notFound' || view.kind === 'conflict' || view.kind === 'conflictState') await refresh()
     } finally {
       endWrite()
     }
@@ -195,7 +201,7 @@ export function GuardPacksPage() {
   }
 
   const runSimulate = async (row: GuardPackRow) => {
-    if (writingRef.current || simulatingRef.current || !reviewablePackRow(row)) return
+    if (writingRef.current || simulatingRef.current || loading || hasPending() || !reviewablePackRow(row)) return
     simulatingRef.current = true
     setSimulating(true)
     resetSimulation()
@@ -226,12 +232,12 @@ export function GuardPacksPage() {
       <p className="max-w-3xl text-sm text-[color:var(--astra-text-muted)]">{t('guardPacks.intro')}</p>
 
       <PackStatus t={t} status={status} loading={loading} loadError={loadError} />
-      <PackInventory t={t} rows={rows} activeVersion={list?.active_version ?? ''}
+      <PackInventory t={t} rows={rows} activeVersion={status?.activeVersion ?? ''}
         loading={loading} loadError={loadError} validation={validation}
         writing={writing} writesBlocked={writesBlocked}
         onValidate={runValidate} onActivate={runActivate} onSelect={row => { resetSimulation(); setSelectedDir(row.dir) }} />
       <PackSimulation t={t} row={selectedRow} sample={sample} onSampleChange={text => { resetSimulation(); setSample(text) }}
-        simulation={simulation} error={simulateError} disabled={simulating || writing} onSimulate={runSimulate} />
+        simulation={simulation} error={simulateError} disabled={writesBlocked || validating} onSimulate={runSimulate} />
       <PackMutations t={t} outcome={outcome} disabled={writesBlocked} onRollback={runRollback} />
       <PackJournal t={t} outcome={outcome} />
     </div>
@@ -317,7 +323,7 @@ function PackInventory({ t, rows, activeVersion, loading, loadError, validation,
                   <button
                     type="button"
                     className="btn-secondary"
-                    disabled={writing || !reviewablePackRow(row) || entry?.kind === 'pending'}
+                    disabled={writesBlocked || !reviewablePackRow(row) || entry?.kind === 'pending'}
                     data-testid={`guardpacks-validate-${key}`}
                     onClick={() => onValidate(row)}
                   >
