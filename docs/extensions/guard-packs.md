@@ -134,6 +134,69 @@ through the existing lifecycle and verify the saved state, replica loads,
 and startup configuration. Do not relabel a preview artifact as v1 or rely
 on a preview predecessor as a rollback target after downgrading.
 
+## Reviewed INN-12 replacement
+
+An additive pack leaves the built-in detectors in place. Use
+`guardpacks.v2-preview.2` for a signed replacement. Only `ru` with one
+weighted rule named `inn12` is eligible. The rule must have
+`"replaces_builtin": "ru:inn12"`, category `innsnils` and a whole-word
+12-digit pattern. Both the dedicated INN-12 detector and the 12-digit
+branch of the combined INN detector yield to this rule. INN-10 and SNILS
+stay enabled. The [previous](../../pkg/guardhooks/testdata/replacement/ru/versions/1/detector.json)
+and [revised](../../pkg/guardhooks/testdata/replacement/ru/versions/2/detector.json)
+test inputs illustrate different check digits. They contain no signer
+keys and are not installed automatically.
+
+1. Review both signed versions offline. Compare their results on the
+   same synthetic input using [yb evaluate pack](../../pkg/guardhooks/pack_doc.md#preview-a-signed-transfer).
+   Obtain the trusted public key and expected canonical SHA-256 values
+   independently of the pack directory.
+2. Configure the public key on admin and every gateway replica. Set
+   `YABANIN_GUARD_PACK_REPLACEMENT_DIGESTS` on those processes to a
+   comma-separated list of approved canonical digests, including the
+   rollback version. Each entry is 64 lowercase hexadecimal characters.
+   Omit spaces and duplicates. Invalid settings fail verifier setup.
+   The signed file's `manifest_sha256` cannot authorize a replacement.
+3. Install both versions on every replica before activation. In the
+   inventory, validate and simulate the intended row. Validate the
+   previous version as well. Activation checks the exact manifest bytes
+   reviewed and the current durable revision. Approval alone does not
+   change the selection.
+4. Verify actual masking or denial, then repeat after restart. Keep the
+   previous signed files and approvals through rollback. A server missing
+   an approval cannot stage or restore that replacement. Requests already
+   admitted keep their guard selection until they finish.
+
+## Install multiple revisions
+
+Keep each pair of files together.
+
+```text
+PACK_ROOT/
+  ru/
+    versions/
+      1/
+        manifest.json
+        detector.json
+      2/
+        manifest.json
+        detector.json
+```
+
+For admin actions, send `pack_id` and `version` separately. The inventory
+field `dir` identifies a row, for example `ru/versions/2`. Explicit selection
+and durable recovery prefer an exact nested directory. An unreadable,
+linked or malformed revision blocks that selection. With no such directory,
+the flat pair under `ru/` remains eligible only for its declared version.
+Choose simple directory names without separators or surrounding spaces.
+Keep old path-shaped versions in the flat layout.
+
+Startup by pack ID from the environment still uses the flat files.
+Avoid two different copies of the same revision. A saved hash mismatch
+prevents recovery. The inventory admits up to 256 entries at the root and
+256 more across all version directories, including stray entries.
+Exceeding either limit fails the listing.
+
 ## Verify and stage before activation
 
 `LoadDetectorPack` verifies an unsigned pack and compiles its detectors;
@@ -298,7 +361,8 @@ already-persisted active state.
 
 ## Signatures and detection limits
 
-Unsigned local packs are accepted even when verifier keys are configured.
+Unsigned v1 and preview.1 local packs are accepted even with verifier keys.
+Preview.2 requires a signature and explicit digest approval for activation.
 Configuring keys does **not** enforce a signed-only pack policy. A manifest
 that declares a signature must pass verification; without a verifier it is
 rejected, and an unsupported scheme or algorithm is also rejected.

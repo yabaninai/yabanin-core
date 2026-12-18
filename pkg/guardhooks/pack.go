@@ -114,18 +114,19 @@ type VerifiedPack struct {
 
 // DecodePackManifest strictly decodes a manifest and checks schema/runtime
 // compatibility before any pack is considered loadable. The core permits an
-// absent signature for local user packs. A present signature cannot be
+// absent signature for additive local packs. A present signature cannot be
 // accepted without an explicitly configured verifier.
 func DecodePackManifest(data []byte) (PackManifest, error) {
 	return DecodePackManifestWithVerifier(data, nil)
 }
 
-// DecodePackManifestWithVerifier applies the explicit signature policy:
+// DecodePackManifestWithVerifier requires a signature for replacements.
+// The remaining signature policy also applies to additive packs.
 //
 //	manifest        verifier configured   result
 //	--------------  --------------------  -------------------------------------
-//	unsigned        no                    loads (free/BYO local pack cycle)
-//	unsigned        yes                   loads (the verifier is not consulted)
+//	unsigned additive no                    loads (free/BYO local pack cycle)
+//	unsigned additive yes                   loads (the verifier is not consulted)
 //	signed, valid   yes                   loads
 //	signed, bad     yes                   rejected fail-closed, loud error,
 //	                                      nothing staged

@@ -33,7 +33,7 @@ in every object. Two spellings that resolve to the same field, such as
 `pattern` and `PATTERN`, also conflict. Remove duplicate fields before
 loading older packs and sign the corrected content again when applicable.
 The manifest rejects unknown fields. V1 still permits extension fields
-except the reserved preview fields `rules` and `weighted_digits`.
+except the reserved preview fields `rules`, `weighted_digits` and `replaces_builtin`.
 See [weighted digit rules](../../docs/extensions/guard-packs.md#experimental-weighted-digit-rules)
 for strict preview syntax. File verification rejects duplicate or unsafe paths,
 paths resolving outside the pack root, and digest mismatches. The loader
@@ -59,7 +59,15 @@ signature is rejected if no verifier is configured, its scheme is unsupported,
 or verification fails. `LoadDetectorPack` supplies no verifier, so it rejects
 signed manifests.
 
-**Unsigned manifests remain accepted, including when a verifier is configured.**
+Unsigned v1 and preview.1 manifests remain accepted with a verifier.
+[Preview.2 replacements](../../docs/extensions/guard-packs.md#reviewed-inn-12-replacement)
+also require a signature for inspection. For activation, pass the trusted
+verifier through `WithReplacementPins` with the approved canonical digests
+before calling `LoadDetectorPackWithVerifier` or creating a lifecycle.
+`NewExtendedEvaluator` rejects unapproved replacements and competing
+claims. `NewEvaluator` supports isolated inspection. An unapproved
+replacement in a hook produces a detector failure in every enabled mode.
+
 Configuring trusted keys is not a requirement that every pack be signed.
 A caller requiring signed packs must enforce that requirement separately.
 `VerifyPack` verifies file integrity; it is not a substitute for manifest
@@ -75,8 +83,8 @@ trust independently. It does not certify rule quality or prove coverage.
 
 ## Preview a signed transfer
 
-`yb evaluate pack` previews `guardpacks.v1` and `guardpacks.v2-preview.1`
-locally without staging or activating either pack. The optional
+`yb evaluate pack` previews v1, preview.1 and signed preview.2 packs
+locally without staging or activation. The optional
 `--previous-manifest` compares two versions with the same pack ID.
 
 The optional digest pins are independent and each may appear only once.

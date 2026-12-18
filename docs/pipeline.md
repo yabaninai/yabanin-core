@@ -229,8 +229,8 @@ currently a no-op placeholder — routing semantics are a later decision.
 
 ### Opt-in local pack detector
 
-A Go host can register one reviewed `guardpacks.v2-preview.1` rule on a
-specific engine before compiling its policies. The default builtin registry
+A Go host can register one reviewed `guardpacks.v2-preview.1` rule or a
+signed `guardpacks.v2-preview.2` rule before compiling policies. The default builtin registry
 and gateway do not register pack rules. Supply a trusted canonical manifest
 SHA-256 in lowercase hex and all four fields of `guardhooks.RuleVersion`
 (pack ID, pack version, rule ID and rule version).
@@ -250,8 +250,8 @@ policy.Steps = append(policy.Steps, pipeline.StepSpec{
 })
 ```
 
-A verifier requires a signed pack. A nil verifier accepts only unsigned local
-packs. Registration checks the files once and returns a detector name bound
+A verifier requires a signed pack. A nil verifier accepts only unsigned
+preview.1 packs. Registration checks the files once and returns a detector name bound
 to the digest and selected rule. The compiled detector ignores later disk
 edits. For an update, review the new digest, register the new rule and compile
 a policy referencing its returned name. Policy parameters accept only
