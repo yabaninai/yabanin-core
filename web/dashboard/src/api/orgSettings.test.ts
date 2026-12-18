@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   getOrgBudgetSettings, updateOrgGraceFloor, updateOrgReservationsMode,
   updateOrgDefaultOutputCap, isReservationsMode, isValidGraceFloorCents,
-  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack,
+  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack, createPolicyPack,
 } from './orgSettings.ts'
 import { ApiError, resetCsrf } from './transport.ts'
 
@@ -185,4 +185,22 @@ test('upsertPolicyPack keeps enabled and omits absent pack_id (server defaults i
   const sent = JSON.parse(String(calls[calls.length - 1].init.body))
   assert.deepEqual(Object.keys(sent).sort(), ['config', 'enabled'], 'exactly the three known keys, none extra (strict decode)')
   assert.equal(sent.enabled, true)
+})
+
+
+test('create requires an absent record and carries the audit header without retrying conflicts', async () => {
+  installFetch(call => {
+    if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'csrf-add' } }
+    assert.equal(call.url, '/api/organizations/org-pk/policy-packs/SG')
+    const headers = new Headers(call.init.headers)
+    assert.equal(headers.get('If-None-Match'), '*')
+    assert.equal(headers.get('X-Audit-Reason'), 'restore')
+    assert.equal(headers.get('X-CSRF-Token'), 'csrf-add')
+    assert.deepEqual(JSON.parse(String(call.init.body)), { config: { custom: true }, enabled: true })
+    return { status: 412, body: { error: 'already exists' } }
+  })
+  await assert.rejects(createPolicyPack('org-pk', 'SG', { config: { custom: true } }, {
+    headers: { 'X-Audit-Reason': 'restore' },
+  }), (e: unknown) => e instanceof ApiError && e.status === 412)
+  assert.equal(calls.filter(call => call.init.method === 'PUT').length, 1)
 })

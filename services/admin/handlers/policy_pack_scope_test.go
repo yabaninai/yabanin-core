@@ -77,3 +77,48 @@ func TestLegacyPolicyStoreCannotDisableOrDelete(t *testing.T) {
 	require.Equal(t, http.StatusOK, doReq(http.MethodPut, path+"SG", body, h.UpsertPolicyPack()).Code)
 	require.Len(t, store.upserts, 1)
 }
+
+type conditionalPackStore struct {
+	*mockPolicyPackStore
+	conflict bool
+}
+
+func (s *conditionalPackStore) CreateForOrg(ctx context.Context, c policystore.PackConfig) (policystore.PackConfig, error) {
+	if s.conflict {
+		return policystore.PackConfig{}, policystore.ErrPackExists
+	}
+	s.conflict = true
+	return s.Upsert(ctx, c)
+}
+
+func TestPolicyPackCreateCondition(t *testing.T) {
+	h, base, _ := newHandlerWithMocks()
+	store := &conditionalPackStore{mockPolicyPackStore: base}
+	h.SetPolicyPackStore(store)
+	path := "/api/organizations/" + uuid.NewString() + "/policy-packs/SG"
+	put := func(want int, enabled bool, headers ...string) {
+		t.Helper()
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			for _, value := range headers {
+				r.Header.Add("If-None-Match", value)
+			}
+			h.UpsertPolicyPack()(w, r)
+		}
+		body := upsertPolicyPackBody{Config: json.RawMessage(`{"sentinel":true}`), Enabled: &enabled}
+		response := doReq(http.MethodPut, path, body, handler)
+		require.Equal(t, want, response.Code)
+	}
+	put(http.StatusBadRequest, false, "*")
+	put(http.StatusBadRequest, true, "")
+	put(http.StatusBadRequest, true, "another")
+	put(http.StatusBadRequest, true, "*", "*")
+	require.Empty(t, base.upserts)
+	put(http.StatusOK, true, "*")
+	put(http.StatusPreconditionFailed, true, "*")
+	require.Len(t, base.upserts, 1)
+	put(http.StatusOK, true)
+	require.Len(t, base.upserts, 2)
+	h.SetPolicyPackStore(base)
+	put(http.StatusServiceUnavailable, true, "*")
+	require.Len(t, base.upserts, 2)
+}

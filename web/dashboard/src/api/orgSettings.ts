@@ -216,6 +216,14 @@ export async function upsertPolicyPack(
     body, 'PUT', opts)
 }
 
+export function createPolicyPack(
+  orgId: string, region: string, body: { pack_id?: string; config: unknown }, opts?: RequestOptions,
+): Promise<OrgPolicyPack> {
+  return upsertPolicyPack(orgId, region, { ...body, enabled: true }, {
+    ...opts, headers: { ...opts?.headers, 'If-None-Match': '*' },
+  })
+}
+
 export async function deletePolicyPack(orgId: string, packId: string, opts?: RequestOptions): Promise<void> {
   await postJSON(
     `/organizations/${encodeURIComponent(orgId)}/policy-packs/${encodeURIComponent(packId)}`,

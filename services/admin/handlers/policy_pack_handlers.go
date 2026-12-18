@@ -31,14 +31,34 @@ type scopedPolicyPackStore interface {
 
 var _ scopedPolicyPackStore = (*policystore.Store)(nil)
 
-var errPackDisableUnsupported = errors.New("disabling policy packs unavailable")
+var (
+	errPackWriteUnsupported = errors.New("requested policy pack operation unavailable")
+	errPackPrecondition     = errors.New("expected If-None-Match: * with an enabled policy pack")
+)
 
-func savePolicyPack(ctx context.Context, store PolicyPackStore, c policystore.PackConfig) (policystore.PackConfig, error) {
+type policyPackCreator interface {
+	CreateForOrg(context.Context, policystore.PackConfig) (policystore.PackConfig, error)
+}
+
+var _ policyPackCreator = (*policystore.Store)(nil)
+
+func savePolicyPack(r *http.Request, store PolicyPackStore, c policystore.PackConfig) (policystore.PackConfig, error) {
+	ctx := r.Context()
+	if conditions := r.Header.Values("If-None-Match"); len(conditions) != 0 {
+		if len(conditions) != 1 || conditions[0] != "*" || !c.Enabled {
+			return policystore.PackConfig{}, errPackPrecondition
+		}
+		creator, ok := store.(policyPackCreator)
+		if !ok {
+			return policystore.PackConfig{}, errPackWriteUnsupported
+		}
+		return creator.CreateForOrg(ctx, c)
+	}
 	if scoped, ok := store.(scopedPolicyPackStore); ok {
 		return scoped.SaveForOrg(ctx, c)
 	}
 	if !c.Enabled {
-		return policystore.PackConfig{}, errPackDisableUnsupported
+		return policystore.PackConfig{}, errPackWriteUnsupported
 	}
 	return store.Upsert(ctx, c)
 }
@@ -121,6 +141,19 @@ func parsePolicyOrg(value string) (uuid.UUID, error) {
 	return id, nil
 }
 
+func packWriteStatus(err error) int {
+	switch {
+	case errors.Is(err, errPackPrecondition):
+		return http.StatusBadRequest
+	case errors.Is(err, policystore.ErrPackExists):
+		return http.StatusPreconditionFailed
+	case errors.Is(err, errPackWriteUnsupported):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
 // UpsertPolicyPack handles PUT /api/organizations/{id}/policy-packs/{region}.
 func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -160,19 +193,15 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 
 		enabled := body.Enabled == nil || *body.Enabled
 
-		out, err := savePolicyPack(r.Context(), h.org.policyPacks, policystore.PackConfig{
+		out, err := savePolicyPack(r, h.org.policyPacks, policystore.PackConfig{
 			OrgID:   &orgUUID,
 			Region:  region,
 			PackID:  body.PackID,
 			Config:  body.Config,
 			Enabled: enabled,
 		})
-		if errors.Is(err, errPackDisableUnsupported) {
-			h.respondError(w, r, err, http.StatusServiceUnavailable)
-			return
-		}
 		if err != nil {
-			h.respondError(w, r, fmt.Errorf("upsert policy pack: %w", err), http.StatusInternalServerError)
+			h.respondError(w, r, fmt.Errorf("save policy pack: %w", err), packWriteStatus(err))
 			return
 		}
 
