@@ -18,6 +18,8 @@ const (
 	residencyTestPinsEnv   = "YABANIN_RESIDENCY_PACK_PINS"
 	residencyTestSG        = "sg_pdpa_mas"
 	residencyTestIN        = "in_dpdp_rbi"
+	residencyTestID        = "id_pdp"
+	residencyTestJP        = "jp_appi"
 )
 
 func TestLoadResidencyPacksDisabled(t *testing.T) {
@@ -41,13 +43,14 @@ func TestLoadResidencyPacksDefaults(t *testing.T) {
 }
 
 func TestLoadResidencyPacksSelection(t *testing.T) {
-	assets := t.TempDir()
-	t.Setenv(residencyTestAssetsEnv, assets)
+	assets := stageResidencyPackAssets(t)
+	if err := os.Remove(filepath.Join(assets, residencyTestSG+".json")); err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	sg := readResidencyPackFixture(t, residencyTestSG)
 	in := readResidencyPackFixture(t, residencyTestIN)
 	writeResidencyPackFixture(t, root, residencyTestSG, sg)
-	writeResidencyPackFixture(t, assets, residencyTestIN, in)
 
 	sgPin := residencyPackTestPin(residencyTestSG, sg)
 	bothPins := sgPin + "," + residencyPackTestPin(residencyTestIN, in)
@@ -56,8 +59,15 @@ func TestLoadResidencyPacksSelection(t *testing.T) {
 	assertResidencyPackLoadFailure(t, root, bothPins, true)
 
 	writeResidencyPackFixture(t, root, residencyTestIN, in)
+	assertResidencyRegistry(t, requireResidencyPackLoad(t, root, bothPins))
+	allPins := bothPins
+	for _, id := range []string{residencyTestID, residencyTestJP} {
+		data := readResidencyPackFixture(t, id)
+		writeResidencyPackFixture(t, root, id, data)
+		allPins += "," + residencyPackTestPin(id, data)
+	}
 	t.Setenv(residencyTestAssetsEnv, t.TempDir())
-	second := requireResidencyPackLoad(t, root, bothPins)
+	second := requireResidencyPackLoad(t, root, allPins)
 	if second == first {
 		t.Fatal("startup loads share a registry")
 	}
@@ -102,6 +112,8 @@ func TestLoadResidencyPacksRejectsInvalidDocument(t *testing.T) {
 	}{
 		{"digest mismatch", residencyTestSG, append(bytes.Clone(sg), ' '), sg},
 		{"malformed JSON", residencyTestSG, []byte(`{"pack_id":`), nil},
+		{"malformed JP", residencyTestJP, []byte(`{"region":`), nil},
+		{"ID substituted with JP", residencyTestID, readResidencyPackFixture(t, residencyTestJP), nil},
 		{"wrong region", residencyTestSG, bytes.Replace(in, []byte(`"in_dpdp_rbi"`), []byte(`"sg_pdpa_mas"`), 1), nil},
 		{"unknown ID", unknown, bytes.Replace(sg, []byte(`"sg_pdpa_mas"`), []byte(`"unknown_pack"`), 1), nil},
 		{"mismatched file ID", residencyTestSG, bytes.Replace(sg, []byte(`"sg_pdpa_mas"`), []byte(`"in_dpdp_rbi"`), 1), nil},
@@ -119,53 +131,53 @@ func TestLoadResidencyPacksRejectsInvalidDocument(t *testing.T) {
 }
 
 func TestLoadResidencyPacksRejectsInvalidAssets(t *testing.T) {
-	sg := readResidencyPackFixture(t, residencyTestSG)
-	in := readResidencyPackFixture(t, residencyTestIN)
-	for _, tc := range []struct {
-		name   string
-		sg, in []byte
-	}{
-		{"missing SG", nil, in},
-		{"missing IN", sg, nil},
-		{"tampered SG", append(bytes.Clone(sg), ' '), in},
-		{"tampered IN", sg, append(bytes.Clone(in), ' ')},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			if tc.sg != nil {
-				writeResidencyPackFixture(t, root, residencyTestSG, tc.sg)
+	for _, id := range residencyTestIDs {
+		t.Run("missing "+id, func(t *testing.T) {
+			root := stageResidencyPackAssets(t)
+			if err := os.Remove(filepath.Join(root, id+".json")); err != nil {
+				t.Fatal(err)
 			}
-			if tc.in != nil {
-				writeResidencyPackFixture(t, root, residencyTestIN, tc.in)
-			}
-			t.Setenv(residencyTestAssetsEnv, root)
+			assertResidencyPackLoadFailure(t, "", "", true)
+		})
+		t.Run("tampered "+id, func(t *testing.T) {
+			root := stageResidencyPackAssets(t)
+			original := readResidencyPackFixture(t, id)
+			writeResidencyPackFixture(t, root, id, append(original, ' '))
 			assertResidencyPackLoadFailure(t, "", "", true)
 		})
 	}
 }
 
 func TestLoadResidencyPacksPartialOverrideRequiresDefault(t *testing.T) {
-	t.Setenv(residencyTestAssetsEnv, t.TempDir())
 	root := t.TempDir()
-	sg := readResidencyPackFixture(t, residencyTestSG)
-	in := readResidencyPackFixture(t, residencyTestIN)
-	writeResidencyPackFixture(t, root, residencyTestSG, sg)
-	writeResidencyPackFixture(t, root, residencyTestIN, in)
-	t.Run("missing IN default", func(t *testing.T) {
-		assertResidencyPackLoadFailure(t, root, residencyPackTestPin(residencyTestSG, sg), true)
-	})
-	t.Run("missing SG default", func(t *testing.T) {
-		assertResidencyPackLoadFailure(t, root, residencyPackTestPin(residencyTestIN, in), true)
-	})
+	for _, id := range residencyTestIDs {
+		writeResidencyPackFixture(t, root, id, readResidencyPackFixture(t, id))
+	}
+	for _, tc := range []struct{ selected, missing string }{
+		{residencyTestSG, residencyTestIN}, {residencyTestIN, residencyTestSG},
+		{residencyTestID, residencyTestJP}, {residencyTestJP, residencyTestID},
+	} {
+		t.Run("missing "+tc.missing, func(t *testing.T) {
+			assets := stageResidencyPackAssets(t)
+			if err := os.Remove(filepath.Join(assets, tc.missing+".json")); err != nil {
+				t.Fatal(err)
+			}
+			pin := residencyPackTestPin(tc.selected, readResidencyPackFixture(t, tc.selected))
+			assertResidencyPackLoadFailure(t, root, pin, true)
+		})
+	}
 }
 
-func stageResidencyPackAssets(t *testing.T) {
+var residencyTestIDs = [...]string{residencyTestSG, residencyTestIN, residencyTestID, residencyTestJP}
+
+func stageResidencyPackAssets(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, id := range []string{residencyTestSG, residencyTestIN} {
+	for _, id := range residencyTestIDs {
 		writeResidencyPackFixture(t, root, id, readResidencyPackFixture(t, id))
 	}
 	t.Setenv(residencyTestAssetsEnv, root)
+	return root
 }
 
 func readResidencyPackFixture(t *testing.T, id string) []byte {
@@ -222,7 +234,9 @@ func assertResidencyRegistry(t *testing.T, registry *policy.Registry) {
 	if got := len(registry.List()); got != 4 {
 		t.Errorf("startup registry contains %d packs, want 4", got)
 	}
-	for region, id := range map[policy.Region]string{"SG": residencyTestSG, "IN": residencyTestIN} {
+	for region, id := range map[policy.Region]string{
+		"SG": residencyTestSG, "IN": residencyTestIN, "ID": residencyTestID, "JP": residencyTestJP,
+	} {
 		pack := registry.Get(region)
 		selected, ok := pack.(*policy.MembershipPack)
 		if !ok || selected == nil {
@@ -230,12 +244,6 @@ func assertResidencyRegistry(t *testing.T, registry *policy.Registry) {
 		}
 		if selected.ID() != id || selected.Version() != "1" {
 			t.Errorf("pack for %s has ID %q and version %q, want %q and version 1", region, selected.ID(), selected.Version(), id)
-		}
-	}
-	for _, region := range []policy.Region{"ID", "JP"} {
-		pack := registry.Get(region)
-		if _, external := pack.(*policy.MembershipPack); external || pack == nil {
-			t.Errorf("pack for %s has type %T, want a built-in pack", region, pack)
 		}
 	}
 }

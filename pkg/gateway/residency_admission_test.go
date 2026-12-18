@@ -30,6 +30,8 @@ import (
 const (
 	residencyAdmissionOrgSG = "00000000-0000-4000-8000-000000000001"
 	residencyAdmissionOrgIN = "00000000-0000-4000-8000-000000000002"
+	residencyAdmissionOrgID = "00000000-0000-4000-8000-000000000003"
+	residencyAdmissionOrgJP = "00000000-0000-4000-8000-000000000004"
 )
 
 func TestChatCompletions_ResidencyPackAdmission(t *testing.T) {
@@ -115,9 +117,14 @@ func residencyAdmissionUpstream(t *testing.T, calls *atomic.Int32) string {
 func residencyAdmissionGateway(reg *policy.Registry, endpoint string) *gateway {
 	res := stubModelResolver{
 		"residency-sg": {ModelName: "residency-sg", Provider: "openai", Region: "SG", UpstreamURL: endpoint, Enabled: true},
+		"residency-id": {ModelName: "residency-id", Provider: "openai", Region: "ID", UpstreamURL: endpoint, Enabled: true},
+		"residency-jp": {ModelName: "residency-jp", Provider: "openai", Region: "JP", UpstreamURL: endpoint, Enabled: true},
 		"residency-us": {ModelName: "residency-us", Provider: "openai", Region: "US", UpstreamURL: endpoint, Enabled: true},
 	}
-	regions := map[string]policy.Region{residencyAdmissionOrgSG: "SG", residencyAdmissionOrgIN: "IN"}
+	regions := map[string]policy.Region{
+		residencyAdmissionOrgSG: "SG", residencyAdmissionOrgIN: "IN",
+		residencyAdmissionOrgID: "ID", residencyAdmissionOrgJP: "JP",
+	}
 	enforcer := policy.NewEnforcer(reg, func(_ context.Context, org string) policy.Region {
 		return regions[org]
 	}, nil, nil)
