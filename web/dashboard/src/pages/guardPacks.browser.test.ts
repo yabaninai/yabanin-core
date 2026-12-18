@@ -271,6 +271,31 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect.poll(() => input.evaluate((el: HTMLTextAreaElement) => el.selectionStart === el.selectionEnd)).toBe(true)
   })
 
+  await t.test('finding actions reveal offscreen matches in the existing textarea', async t => {
+    const page = await mount(t, browser, code)
+    const input = page.getByTestId('guardpacks-sample-input')
+    const list = page.getByTestId('guardpacks-simulation-findings')
+    await page.route(`${packs}/simulate`, route => route.fulfill({ json: {
+      status: 'simulated', ...packProof('1'), total_findings: 2, truncated: false,
+      findings: [
+        { detector: 'last-line', category: 'fixture', confidence: 1, start: 320, end: 323 },
+        { detector: 'first-line', category: 'fixture', confidence: 1, start: 0, end: 1 },
+      ],
+    } }))
+    await input.fill('a\n'.repeat(160) + 'end')
+    await page.getByTestId('guardpacks-simulate-run').click()
+    await expect(list).toBeVisible()
+    await input.evaluate(el => { el.scrollTop = 0 })
+    const below = () => input.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)
+    assert.ok(await below() > 100)
+    await list.getByRole('button', { name: /last-line/ }).click()
+    await expectSampleSelection(input, 320, 323)
+    await expect.poll(below).toBeLessThan(8)
+    await list.getByRole('button', { name: /first-line/ }).press('Space')
+    await expectSampleSelection(input, 0, 1)
+    await expect.poll(() => input.evaluate(el => el.scrollTop)).toBeLessThan(8)
+  })
+
   await t.test('edited samples and old replies cannot restore finding actions', async t => {
     const page = await mount(t, browser, code)
     const url = `${packs}/simulate`
