@@ -159,14 +159,18 @@ func TestBuiltinRequestINN12PreservesOtherRules(t *testing.T) {
 		want       Span
 	}{
 		{"inn10", "7707083893", TextTypePlain, builtinINN12Span(0, 10, "ru:inn")},
-		{"snils", "112-233-445 95", TextTypePlain, builtinINN12Span(0, 14, "ru:snils")},
+		{"snils-flex", "112-233-445 95", TextTypePlain, builtinINN12Span(0, 14, "ru:snils-flex")},
+		{"snils", "112-233-445 55", TextTypePlain, builtinINN12Span(0, 14, "ru:snils")},
 		{"credential", credential, TextTypeJSON, Span{Label: "secrets.credential_keys", Category: string(guardhooks.CatCredential), Start: 1, End: len(credential) - 1, Confidence: 1, Detector: "credential:key-value"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyReplacementFixture(t, b, bound, ClassifyRequest{Text: tc.text, TextType: tc.kind})
+			req := ClassifyRequest{Text: tc.text, TextType: tc.kind}
 			want := ClassifyResult{Labels: []ClassifiedLabel{{Key: tc.want.Label, Confidence: 1, SpanCount: 1}}, Spans: []Span{tc.want}}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatal("unexpected classification of unrelated rule")
+			if got := classifyReplacementFixture(t, b, t.Context(), req); !reflect.DeepEqual(got, want) {
+				t.Fatal("unexpected classification without replacement")
+			}
+			if got := classifyReplacementFixture(t, b, bound, req); !reflect.DeepEqual(got, want) {
+				t.Fatal("replacement changed an unrelated classification")
 			}
 		})
 	}
