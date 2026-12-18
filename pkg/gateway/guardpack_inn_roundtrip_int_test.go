@@ -30,7 +30,10 @@ const (
 
 func signINNRevision(t *testing.T, root string, key ed25519.PrivateKey, version string) signedStandPack {
 	t.Helper()
-	rules, err := os.ReadFile(filepath.Join("../guardhooks/testdata/replacement/ru/versions", version, "detector.json"))
+	fixtures, err := os.OpenRoot("../guardhooks/testdata/replacement/ru/versions")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, fixtures.Close()) }()
+	rules, err := fixtures.ReadFile(filepath.Join(version, "detector.json"))
 	require.NoError(t, err)
 	manifest := guardhooks.PackManifest{
 		SchemaVersion: guardhooks.ReplacementPackManifestVersion, RuntimeAPI: guardhooks.RuntimeVersion,

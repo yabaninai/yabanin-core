@@ -63,8 +63,11 @@ func signStandPack(t *testing.T, dir string, key ed25519.PrivateKey, manifest gu
 	}
 	signed, err := json.Marshal(manifest)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "detector.json"), rules, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), signed, 0o600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, root.WriteFile("detector.json", rules, 0o600))
+	require.NoError(t, root.WriteFile("manifest.json", signed, 0o600))
 	return signedStandPack{
 		version: manifest.PackVersion, manifestHash: fmt.Sprintf("%x", sha256.Sum256(signed)),
 		digest: fmt.Sprintf("%x", sha256.Sum256(payload)),

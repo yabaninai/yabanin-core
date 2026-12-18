@@ -2,7 +2,7 @@ package guardhooks
 
 import (
 	"os"
-	"path/filepath"
+
 	"slices"
 
 	"testing"
@@ -22,7 +22,12 @@ func replacementParitySource(t *testing.T, schema string, replacement bool) (Pac
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "detector.json"), content, 0o600); err != nil {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := dir.WriteFile("detector.json", content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	author := newSigningFixture(t)

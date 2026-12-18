@@ -35,8 +35,11 @@ func writePackRuleFixture(t *testing.T, schema, rules string, id guardhooks.Rule
 	data := []byte(rules)
 	manifest := fmt.Sprintf(`{"schema_version":%q,"pack_id":%q,"pack_version":%q,"runtime_api":"guardrails.v1","files":[{"path":"detector.json","sha256":"%x"}]}`, schema, id.PackID, id.PackVersion, sha256.Sum256(data))
 	path := filepath.Join(dir, "manifest.json")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "detector.json"), data, 0o600))
-	require.NoError(t, os.WriteFile(path, []byte(manifest), 0o600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, root.WriteFile("detector.json", data, 0o600))
+	require.NoError(t, root.WriteFile("manifest.json", []byte(manifest), 0o600))
 	return PackRule{
 		ManifestPath: path, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(manifest))),
 		Rule: id,
