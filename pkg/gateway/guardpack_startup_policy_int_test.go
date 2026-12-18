@@ -141,3 +141,28 @@ func TestGuardPackStartupPolicyBuiltinRollback_Integration(t *testing.T) {
 	require.Equal(t, "core", choice.PreviousVersion)
 	require.Equal(t, startupManifestHash(t, root, "golden"), choice.ActiveManifestSHA256)
 }
+
+func TestGuardPackStartupPolicyUnsetDirectory_Integration(t *testing.T) {
+	pool := startupPolicyPool(t)
+	root := t.TempDir()
+	w := startupPolicyWiring(t, pool, "", "database", "")
+	_, err := startGuardPackBootstrapGateway(t, w)
+	require.NoError(t, err)
+	writeVersionedPack(t, root, "golden", "1", "GOLDEN123")
+	w = startupPolicyWiring(t, pool, root, "database", "golden")
+	assertGuardPackBootstrapEgress(t, w, "GOLDEN123", "ALPHA123")
+	row := guardPackBootstrapRow(t, pool)
+	t.Setenv("YABANIN_GUARD_PACK_DIR", "")
+	for _, mode := range []string{"database", "env"} {
+		t.Setenv("YABANIN_GUARD_PACK_STARTUP", mode)
+		gw, err := startGuardPackBootstrapGateway(t, w)
+		require.ErrorContains(t, err, "YABANIN_GUARD_PACK_DIR")
+		require.Nil(t, gw.guardWatch)
+		require.Equal(t, row, guardPackBootstrapRow(t, pool))
+	}
+	cas := policystore.NewGuardPolicyCAS(pool)
+	require.NoError(t, mustHydrated(t, t.Context(), cas, root).Rollback(t.Context()))
+	t.Setenv("YABANIN_GUARD_PACK_STARTUP", "database")
+	_, err = startGuardPackBootstrapGateway(t, w)
+	require.NoError(t, err)
+}
