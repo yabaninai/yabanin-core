@@ -99,10 +99,11 @@ func TestGuardPackReloadFailuresDoNotMutate(t *testing.T) {
 			reloads := 0
 			router, cookie := guardPackReloadRouter(t, t.TempDir(), store, func(context.Context) (*guardhooks.PackLifecycle, error) {
 				reloads++
+				var lifecycle *guardhooks.PackLifecycle
 				if tc.reloadErr != nil {
-					return guardhooks.NewPackLifecycleAtRevision(before.Selection(), guardhooks.ModeDeny, store, nil), tc.reloadErr
+					lifecycle = guardhooks.NewPackLifecycleAtRevision(before.Selection(), guardhooks.ModeDeny, store, nil)
 				}
-				return nil, nil
+				return lifecycle, tc.reloadErr
 			})
 			postExpectedRevision(t, router, cookie, gpActivatePath, guardPackReloadActivateAtSeven, http.StatusInternalServerError)
 			if reloads != tc.reloads {

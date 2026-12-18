@@ -51,8 +51,8 @@ func unblockDetectorFIFO(path string, done <-chan error) bool {
 			_ = unix.Close(fd)
 		}
 		select {
-		case <-done:
-			return true
+		case _, received := <-done:
+			return received
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
