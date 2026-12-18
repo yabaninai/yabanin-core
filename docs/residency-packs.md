@@ -82,6 +82,39 @@ dispatch suppresses the copy. With both variables unset, lookup
 errors keep the legacy behavior of treating the organization as global. A
 successful lookup of a global organization still bypasses pack evaluation.
 
+### Transfer and check a decision offline
+
+The checkout includes both files. For a host without the checkout, package
+them locally on Linux with Python 3. The command creates a new archive and
+refuses to replace an existing one.
+
+```bash
+python3 scripts/residency_bundle.py residency.tar
+sha256sum residency.tar
+```
+
+Compare the archive digest with a trusted copy on the destination before
+extracting it. Extract into a new directory, check the files and keep the
+trusted pins above. The tar contains the two packs, LICENSE, NOTICE and
+SHA256SUMS. For a container, mount the verified directory read-only and
+use the absolute path inside the container.
+
+```bash
+mkdir residency-preview
+tar -xf residency.tar -C residency-preview
+(cd residency-preview && sha256sum --check SHA256SUMS)
+yb evaluate residency --dir "$PWD/residency-preview/packs/residency" \
+  --pack-id sg_pdpa_mas --region SG --model-region EU --family openai \
+  --expected-digest cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b
+```
+
+The example returns `allowed: true`. Repeat with `--model-region US` for
+`allowed: false` and the violation `jurisdiction:US`. Both decisions exit
+successfully. Read the JSON field `allowed` before acting on a result.
+Invalid input or a failed read exits with an error. The CLI evaluates the
+specified local file with no organization override. It leaves the gateway
+unchanged. Only the gateway can confirm live enforcement.
+
 ## Per-organization settings
 
 The residency region selects a registered rule set for gateway requests.
