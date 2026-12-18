@@ -86,9 +86,8 @@ func (s *Store) SaveForOrg(ctx context.Context, c PackConfig) (PackConfig, error
 		if err != nil {
 			return err
 		}
-		saved, err = readPack(tx.QueryRow(ctx, `
-			UPDATE policy_packs SET enabled = false
-			WHERE org_id = $1 AND id = $2 RETURNING `+packFields, *c.OrgID, row.ID))
+		saved, err = readPack(tx.QueryRow(ctx, disablePackSQL+`
+			AND org_id = $1 AND id = $2 RETURNING `+packFields, *c.OrgID, row.ID))
 		return err
 	})
 	if err != nil {
@@ -144,9 +143,8 @@ func (s *Store) DeleteForOrg(ctx context.Context, orgID, id uuid.UUID) (bool, er
 	if s.pool == nil {
 		return false, ErrNoDB
 	}
-	result, err := s.pool.Exec(ctx, `
-		UPDATE policy_packs SET enabled = false, updated_at = now()
-		WHERE org_id = $1 AND id = $2 AND enabled
+	result, err := s.pool.Exec(ctx, disablePackSQL+`
+		AND org_id = $1 AND id = $2
 	`, orgID, id)
 	if err != nil {
 		return false, fmt.Errorf("disable policy pack: %w", err)
@@ -156,9 +154,8 @@ func (s *Store) DeleteForOrg(ctx context.Context, orgID, id uuid.UUID) (bool, er
 
 // Delete disables a policy pack by its record ID.
 func (s *Store) Delete(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE policy_packs SET enabled = false, updated_at = now()
-		WHERE id = $1
+	_, err := s.pool.Exec(ctx, disablePackSQL+`
+		AND id = $1
 	`, id)
 	if err != nil {
 		return fmt.Errorf("delete policy pack: %w", err)
@@ -254,9 +251,8 @@ func (s *Store) UpsertPolicyPack(ctx context.Context, orgID, region, packID stri
 
 // DeletePolicyPack disables a policy pack for an org.
 func (s *Store) DeletePolicyPack(ctx context.Context, orgID string, region string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE policy_packs SET enabled = false, updated_at = now()
-		WHERE org_id::text = $1 AND region = $2
+	_, err := s.pool.Exec(ctx, disablePackSQL+`
+		AND org_id::text = $1 AND region = $2
 	`, orgID, region)
 	if err != nil {
 		return fmt.Errorf("delete policy pack: %w", err)

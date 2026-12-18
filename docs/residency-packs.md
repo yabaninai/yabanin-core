@@ -72,7 +72,10 @@ UTC `updated_at` string into `If-Match`, including its double quotes.
 Preserve all fractional digits. Both operations return HTTP 412 if the
 condition fails. Reload the list before deciding whether to try again.
 The dashboard requires a timestamp to disable a record. Undo creates a
-new record only if no replacement is active.
+new record only for the most recently disabled pack in a free region.
+If another operator adds and then disables a replacement, the earlier
+Undo returns HTTP 412. A tie in the recorded disable times also prevents
+an undo.
 
 To restore a disabled record, send the same conditional PUT with
 `{"restore_id":"<disabled record UUID>"}` as the entire body. The server
