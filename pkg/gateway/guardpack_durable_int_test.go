@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/policystore"
 	"github.com/reireirei/yabanin/pkg/testdb"
@@ -54,7 +55,7 @@ func TestGuardPackDurableReconcile_Integration(t *testing.T) {
 	cas := &countingGuardStore{GuardPackPolicyStore: policystore.NewGuardPolicyCAS(pool)}
 	reconcile := func(packIDs ...string) *guardhooks.PackLifecycle {
 		t.Helper()
-		lifecycle, err := reconcileGuardPackLifecycle(ctx, cas, logger, guardhooks.ModeDeny, packRoot, testPackSources(t, packRoot, packIDs...), nil)
+		lifecycle, err := reconcileGuardPackLifecycle(ctx, cas, logger, guardhooks.ModeDeny, packRoot, testPackSources(t, packRoot, packIDs...), nil, config.GuardPackStartupEnv)
 		if err != nil {
 			t.Fatalf("reconcile %v: %v", packIDs, err)
 		}

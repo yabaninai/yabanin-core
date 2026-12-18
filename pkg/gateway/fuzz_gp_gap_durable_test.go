@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/policystore"
@@ -100,7 +101,7 @@ func gpGapDurableStageFailure(t *testing.T, _ string) {
 	sources := testPackSources(t, root, "golden")
 	require.NoError(t, os.Remove(filepath.Join(root, "golden", "detector.json")))
 	store := &scriptedGuardStore{}
-	life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root, sources, nil)
+	life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root, sources, nil, config.GuardPackStartupEnv)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Nil(t, life)
 	require.Empty(t, store.casCalls())
@@ -176,7 +177,7 @@ func gpGapDurableRaceDegrades(t *testing.T, root, active, reason string) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	store := gpGapDurableWinnerStore(active, "core")
-	life, err := reconcileGuardPackLifecycle(t.Context(), store, logger, guardhooks.ModeDeny, root, testPackSources(t, root, "golden"), nil)
+	life, err := reconcileGuardPackLifecycle(t.Context(), store, logger, guardhooks.ModeDeny, root, testPackSources(t, root, "golden"), nil, config.GuardPackStartupEnv)
 	require.NoError(t, err)
 	require.Contains(t, logs.String(), "running with built-in guard hooks only")
 	require.Contains(t, logs.String(), reason)

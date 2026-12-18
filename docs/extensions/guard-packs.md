@@ -83,19 +83,34 @@ that need to load it; the gateway does not download the example from your
 shell's temporary directory. The standard quickstart does not configure these
 pack mounts or the lifecycle for you.
 
-On first startup, without a database, or with an older record at revision
-zero, a configured root requires active pack IDs. An inaccessible root
-logs a warning and keeps the built-in hooks. A broken requested pack under
-an accessible root prevents startup.
+### Choose the startup source
 
-Once a positive revision is stored, a gateway with a configured pack root
-loads the stored choice on restart, including a rollback to built-in hooks.
-Changing the initial IDs no longer overrides that choice. Use the activation
-API to change it. Keep the selected files available on every replica.
-An unreadable or changed active pack prevents startup. Missing files for
-the previous pack prevent rollback while the active rules keep working.
-`YABANIN_GUARD_PACK_MODE=shadow` overrides the pack's startup behavior to log
-mode; empty uses the configured guard mode, and other values are rejected.
+Set `YABANIN_GUARD_PACK_STARTUP` on every gateway replica. Change it by
+restarting the gateway. A blank value selects `database`. Surrounding
+whitespace and case are ignored. Other values prevent startup.
+
+| Value | With a database | Without a database |
+| --- | --- | --- |
+| `database` (default) | Restore the saved selection, including older records and rollbacks to built-in hooks. Use the environment IDs only when there is no record. | Load the environment IDs. |
+| `env` | Reapply the environment IDs through the revision check on each start. This can replace an activation or rollback made by an administrator. | Load the environment IDs. |
+
+Use the same mode and bootstrap IDs on every replica. In `env` mode, a
+successful change updates the shared record for the other replicas.
+Restarting with the same selection leaves its revision unchanged.
+Either mode keeps the live watcher and the existing integrity checks.
+A changed manifest cannot silently replace a pinned version. An older
+record without a digest can only identify the pack by ID and version.
+
+Keep `YABANIN_GUARD_PACK_DIR` configured and mount the selected files on
+every replica. A stored pack that cannot load in `database` mode prevents
+startup. In `env` mode, a missing root with a stored record also prevents
+startup. Without a stored record, an inaccessible root logs a warning and
+keeps the built-in hooks. An empty ID list when environment IDs are needed
+or an invalid requested pack in an accessible root prevents startup.
+
+`YABANIN_GUARD_PACK_MODE=shadow` puts loaded packs in log mode. An empty
+value uses the gateway guard mode. Other values are rejected. Built-in
+hooks keep the gateway guard mode when no pack is active.
 
 ## Admin lifecycle API
 

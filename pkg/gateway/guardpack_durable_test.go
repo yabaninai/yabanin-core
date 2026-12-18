@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/policystore"
 )
@@ -111,7 +112,7 @@ func testPackSources(t *testing.T, root string, ids ...string) []guardhooks.Pack
 
 func reconcileForTest(t *testing.T, store GuardPackPolicyStore, root string, ids ...string) (*guardhooks.PackLifecycle, error) {
 	t.Helper()
-	return reconcileGuardPackLifecycle(context.Background(), store, testLogger(), guardhooks.ModeDeny, root, testPackSources(t, root, ids...), nil)
+	return reconcileGuardPackLifecycle(context.Background(), store, testLogger(), guardhooks.ModeDeny, root, testPackSources(t, root, ids...), nil, config.GuardPackStartupEnv)
 }
 
 // TestReconcileGuardPackLifecycle_NoDBKeepsLocalFallback pins the no-pool

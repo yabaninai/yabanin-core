@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/policystore"
 )
@@ -111,7 +112,7 @@ func TestReconcileGuardPackLifecycle_ConfirmStartupRevision(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &startupRevisions{remaining: tt.reads}
-			life, err := reconcileForTest(t, store, root, "golden")
+			life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root, nil, nil, config.GuardPackStartupDatabase)
 			require.Empty(t, store.casCalls())
 			require.Empty(t, store.remaining)
 			if tt.wantErr != "" {
@@ -167,7 +168,7 @@ func TestReconcileGuardPackLifecycle_ConfirmBootstrap(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &bootstrapRevisions{startupRevisions: startupRevisions{remaining: tt.reads}}
-			startup := guardPackStartup{policy: store, log: testLogger(), mode: guardhooks.ModeDeny, root: root}
+			startup := guardPackStartup{source: config.GuardPackStartupEnv, policy: store, log: testLogger(), mode: guardhooks.ModeDeny, root: root}
 			life, err := startup.start(t.Context(), func() ([]guardhooks.PackSource, error) {
 				if tt.missingRoot {
 					return nil, errGuardPackRootUnavailable

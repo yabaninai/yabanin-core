@@ -664,6 +664,10 @@ func mcpAgentNameResolver(w *gatewayWiring) func(context.Context, string) string
 }
 
 func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
+	source, err := w.cfg.GuardPackStartup()
+	if err != nil {
+		return fmt.Errorf("startup refused (guard packs): %w", err)
+	}
 	mode, note := guardhooks.ResolveMode(w.cfg.GuardMode)
 	if note != "" {
 		w.l.Warn(note)
@@ -687,7 +691,7 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	}
 	startup := guardPackStartup{
 		policy: guardPackPolicyFor(w.pool), log: w.l, mode: activeMode, builtinMode: mode,
-		root: packCfg.Dir, verifier: verifier,
+		root: packCfg.Dir, verifier: verifier, source: source,
 	}
 	lifecycle, err := startup.start(ctx, func() ([]guardhooks.PackSource, error) {
 		return guardPackBootstrapSources(packCfg, w.l)

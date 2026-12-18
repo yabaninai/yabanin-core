@@ -704,7 +704,7 @@ func gpGapAdoptRefused(t *testing.T, text string) {
 	store := gpGapDurableWinnerStore("golden@1", "core")
 
 	life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root,
-		testPackSources(t, root, "golden"), nil)
+		testPackSources(t, root, "golden"), nil, config.GuardPackStartupEnv)
 
 	require.ErrorIs(t, err, refused)
 	require.Nil(t, life, "a refused adopt hands back no lifecycle")

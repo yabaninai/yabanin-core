@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/policystore"
 )
@@ -71,10 +72,14 @@ type GuardPackDurable struct {
 	Policy *policystore.GuardPolicyCAS
 }
 
-// ReconcileGuardPackLifecycle bootstraps from sources until a durable
-// revision exists. A restart then loads the selected files from packRoot.
+// ReconcileGuardPackLifecycle restores the stored selection by default.
+// Environment mode reapplies the supplied sources through the policy store.
 func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
-	return reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(pool), l, mode, packRoot, sources, verifier)
+	source, err := (config.Gateway{}).GuardPackStartup()
+	if err != nil {
+		return nil, err
+	}
+	return reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(pool), l, mode, packRoot, sources, verifier, source)
 }
 
 // adoptStagedWithPrior re-anchors the idempotent adopt to the durable record.
@@ -84,14 +89,15 @@ func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slo
 // still refuses startup.
 var adoptStagedWithPrior = adoptWithPrior
 
-func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
-	startup := guardPackStartup{policy: policy, log: l, mode: mode, builtinMode: mode, root: packRoot, verifier: verifier}
+func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier, source config.GuardPackStartupMode) (*guardhooks.PackLifecycle, error) {
+	startup := guardPackStartup{policy: policy, log: l, mode: mode, builtinMode: mode, root: packRoot, verifier: verifier, source: source}
 	return startup.start(ctx, func() ([]guardhooks.PackSource, error) {
 		return sources, nil
 	})
 }
 
 type guardPackStartup struct {
+	source      config.GuardPackStartupMode
 	policy      GuardPackPolicyStore
 	log         *slog.Logger
 	mode        guardhooks.Mode
@@ -105,11 +111,11 @@ func (s guardPackStartup) start(ctx context.Context, bootstrap func() ([]guardho
 	if err != nil {
 		return nil, fmt.Errorf("read durable guard pack state: %w", err)
 	}
-	if state.Revision > 0 {
+	if s.source != config.GuardPackStartupEnv && state.ActiveVersion != "" {
 		return s.resume(ctx, state)
 	}
 	sources, err := bootstrap()
-	if errors.Is(err, errGuardPackRootUnavailable) {
+	if errors.Is(err, errGuardPackRootUnavailable) && state.ActiveVersion == "" {
 		return s.confirmBootstrap(ctx, nil, state.Selection())
 	}
 	if err != nil {
@@ -169,7 +175,7 @@ func (s guardPackStartup) confirmBootstrap(ctx context.Context, lifecycle *guard
 func (s guardPackStartup) resume(ctx context.Context, state policystore.GuardPackState) (*guardhooks.PackLifecycle, error) {
 	for range 3 {
 		lifecycle, loadErr := s.loadSelection(state)
-		if state.Revision == 0 {
+		if state.Revision == 0 && s.source == config.GuardPackStartupEnv {
 			return lifecycle, loadErr
 		}
 		current, err := s.policy.ActiveGuardPackState(ctx)
@@ -194,28 +200,35 @@ func (s guardPackStartup) loadSelection(state policystore.GuardPackState) (*guar
 	}
 	lifecycle := guardhooks.NewPackLifecycleAtRevision(state.Selection(), mode, s.policy, s.verifier)
 	sources, resolveErr := resolveDurableGuardPackSources(s.root, state.ActiveVersion, s.verifier)
-	degrade := func(reason error) (*guardhooks.PackLifecycle, error) {
-		if state.Revision > 0 || state.ActiveManifestSHA256 != "" {
-			return nil, fmt.Errorf("cannot load the pinned guard pack winner: %w", reason)
-		}
-		s.log.Warn("guard pack activation raced a durable winner this replica cannot load — running with built-in guard hooks only",
-			"durable_active_version", state.ActiveVersion, "reason", fmt.Sprint(reason))
-		return lifecycle, nil
-	}
 	if resolveErr != nil {
-		return degrade(resolveErr)
+		return s.unavailableSelection(lifecycle, state, resolveErr)
 	}
 	if len(sources) == 0 {
+		if state.Revision == 0 && s.source == config.GuardPackStartupEnv {
+			return s.unavailableSelection(lifecycle, state, nil)
+		}
 		return lifecycle, nil
 	}
 	if _, err := lifecycle.StageSources(sources); err != nil {
-		return degrade(err)
+		return s.unavailableSelection(lifecycle, state, err)
 	}
 	if err := adoptWithPrior(lifecycle, s.log, s.mode, s.root, state, s.verifier); err != nil {
 		return nil, err
 	}
 	s.log.Debug("loaded durable guard packs",
 		"durable_active_version", state.ActiveVersion, "mode", s.mode)
+	return lifecycle, nil
+}
+
+func (s guardPackStartup) unavailableSelection(lifecycle *guardhooks.PackLifecycle, state policystore.GuardPackState, reason error) (*guardhooks.PackLifecycle, error) {
+	if state.Revision > 0 || state.ActiveManifestSHA256 != "" {
+		return nil, fmt.Errorf("cannot load the pinned guard pack winner: %w", reason)
+	}
+	if s.source != config.GuardPackStartupEnv {
+		return nil, fmt.Errorf("cannot load the stored guard pack: %w", reason)
+	}
+	s.log.Warn("guard pack startup lost the selection race — running with built-in guard hooks only",
+		"durable_active_version", state.ActiveVersion, "reason", fmt.Sprint(reason))
 	return lifecycle, nil
 }
 

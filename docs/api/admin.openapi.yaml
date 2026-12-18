@@ -2897,8 +2897,9 @@ paths:
   #    durable state. A store failure answers 5xx with the pack state
   #    unchanged (fail-closed). Unsigned local packs load freely;
   #    a DECLARED signature fails closed without a configured verifier.
-  #    Once a durable revision exists, gateways with a pack root load that
-  #    revision on restart. YABANIN_GUARD_ACTIVE_PACKS supplies bootstrap IDs.
+  #    Gateways with a pack root restore the saved selection by default.
+  #    YABANIN_GUARD_PACK_STARTUP=env reapplies the configured IDs on restart
+  #    and can supersede a prior API activation or rollback.
   /api/guard-packs/activate:
     post:
       summary: Verify, stage and activate one on-disk guard detector pack by id + version (durable CAS; no restart needed for consumers of the lifecycle)
