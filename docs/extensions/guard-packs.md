@@ -264,6 +264,8 @@ its session and CSRF requirements; do not substitute a gateway API key.
 | `GET /api/guard-packs` | Discover packs under the configured local root |
 | `GET /api/guard-packs/status` | Inspect durable and runtime state |
 | `POST /api/guard-packs/validate` | Validate the requested pack |
+| `POST /api/guard-packs/compare-coverage` | Compare signed declarations for two versions |
+| `POST /api/guard-packs/compare-sample` | Compare matches from those two detector sets on the same sample |
 | `POST /api/guard-packs/simulate` | Evaluate sample text without activation |
 | `POST /api/guard-packs/activate` | Stage and activate a pack through the durable policy store |
 | `POST /api/guard-packs/rollback` | Attempt to restore the previous active version |
@@ -325,6 +327,27 @@ send `POST /api/guard-packs/compare-coverage` with `pack_id` and two objects
 named `current` and `previous`. Each needs `version`, `manifest_sha256`,
 `digest` and the verified `key_id`. Use the exact validation results.
 If either version changes on disk, validate it again before comparing.
+
+For a second, independent check, enter a synthetic example in the
+comparison panel. The panel has its own field and clears it on submission.
+The single-version simulation draft stays separate. The comparison runs
+only the two requested detector sets. It makes no activation decision and
+does not exercise the rest of the gateway policy.
+
+To reproduce it with the admin API, send the same two selections to
+`POST /api/guard-packs/compare-sample` with one extra top-level field,
+`sample`. Use 1 to 16,384 UTF-8 bytes with no NUL. Whitespace matters.
+With both versions verified, each of `current` and `previous` identifies
+its pack, version, signing key and payload digest. Each side also includes
+`matches` in evaluator order and `at_finding_limit`. Each match gives the
+rule ID, rule version and half-open byte range in the original sample.
+For example, in `Ω ALPHA_8 BETA_1`, `BETA_1` occupies bytes [11, 17).
+
+`matches_changed` compares these ordered matches, including rule versions.
+At 10,000 findings on either side, `comparison_at_limit` is true. Results
+at the limit cannot establish that the complete match sets are identical.
+Use a smaller input for another check. A failed comparison returns no
+partial report. Review the selected versions again before retrying.
 
 To activate the reviewed manifest, copy `manifest_sha256` into the optional
 `expected_manifest_sha256` string on the activation request. Use 64 lowercase
