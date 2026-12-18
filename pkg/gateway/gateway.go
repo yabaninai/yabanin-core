@@ -54,7 +54,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/mlpack"
 	"github.com/reireirei/yabanin/pkg/policy"
-	asiapacks "github.com/reireirei/yabanin/pkg/policy/asia_packs"
 	"github.com/reireirei/yabanin/pkg/pricing"
 	"github.com/reireirei/yabanin/pkg/provider"
 	"github.com/reireirei/yabanin/pkg/regionrouter"
@@ -264,11 +263,16 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	if len(policy) > 0 {
 		pw = policy[0]
 	}
+	residency, err := loadResidencyPacks(cfg, pool != nil)
+	if err != nil {
+		return nil, err
+	}
 	w, err := newGatewayWiring(cfg, rdb, pool, l, ctx, pw, jwtw, circuits)
 	if err != nil {
 		return nil, err
 	}
 
+	w.residency = residency
 	gw := newGatewaySkeleton(ctx, w)
 	if err := buildGatewayEgress(ctx, w, gw); err != nil {
 		return nil, err
@@ -304,6 +308,7 @@ type gatewayWiring struct {
 	pub        *eventpub.RedisPublisher
 	dbPricer   pricing.Pricer
 	adminStore *adminstore.Store
+	residency  *policy.Registry
 	// policy is the env-resolved wiring (kill-switch mode + callout allow-list);
 	// zero value = pipeline off.
 	policy PolicyWiring
@@ -1285,25 +1290,7 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 			}
 		}
 
-		// PA.5: residency policy-packs + enforcer.
-		policyReg := policy.NewRegistry()
-		policyReg.Register(asiapacks.NewSingaporePack())
-		policyReg.Register(asiapacks.NewIndiaPack())
-		policyReg.Register(asiapacks.NewIndonesiaPack())
-		policyReg.Register(asiapacks.NewJapanPack())
-		gw.residencyEnforcer = policy.NewEnforcer(
-			policyReg,
-			func(ctx context.Context, orgID string) policy.Region {
-				region, err := w.adminStore.GetOrgResidencyRegion(ctx, orgID)
-				if err != nil {
-					w.l.Debug("residency region lookup failed", "org_id", orgID, "error", err)
-					return policy.RegionGlobal
-				}
-				return policy.Region(region)
-			},
-			nil, // remap pool: nil → deny-only for MVP (remap unit-tested in pkg/policy)
-			w.l.With("component", "residency-enforcer"),
-		)
+		gw.residencyEnforcer = w.residencyEnforcer()
 		w.l.Info("residency policy-packs registered", "packs", "SG,IN,ID,JP")
 
 		if h := gw.guardHook(); h != nil && h.Enabled() {
