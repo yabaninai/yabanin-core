@@ -1679,8 +1679,8 @@
   },
   "guardPacks": {
     "title": "Detector packs",
-    "purpose": "The guard detector-pack lifecycle: inspect on-disk packs, dry-run them, then activate or roll back — with a durable audit trail.",
-    "intro": "Validate a pack to review its manifest and enable activation. If the files change, validate again.",
+    "purpose": "Inspect and test local detector packs. Activations and rollbacks are audited.",
+    "intro": "Validate the manifest before activation. Revalidate if the files change.",
     "statusTitle": "Runtime status",
     "statusActive": "Requested active version",
     "statusPrevious": "Previous version",
@@ -1708,7 +1708,7 @@
     "validationOk": "Valid: {{pack}}@{{version}} — {{detectors}} detector(s), digest recorded.",
     "validationFailed": "Not loadable: {{message}}",
     "simulateTitle": "Simulate (detect-only preview)",
-    "simulateIntro": "Runs the combined built-in + pack detectors over your sample in audit-only mode. Findings only — nothing is blocked, redacted or changed.",
+    "simulateIntro": "Check your sample with built-in and pack detectors. The preview never blocks, masks or edits text.",
     "simulatePack": "Pack under preview: {{pack}}@{{version}}",
     "sampleLabel": "Sample text",
     "simulateRun": "Run simulation",
@@ -1718,7 +1718,7 @@
     "findingOffsets": "UTF-8 byte ranges",
     "selectFinding": "Select in sample",
     "findingUnavailable": "Invalid range",
-    "simulateNoPack": "Select a healthy pack row (Simulate) to preview its detectors.",
+    "simulateNoPack": "Choose Simulate on a valid pack to preview it.",
     "mutationsTitle": "Activation",
     "rollback": "Roll back to previous version",
     "activated": "Activated. Requested active version: {{active}}; previous: {{previous}}.",
@@ -1733,7 +1733,7 @@
       "http": "Request failed"
     },
     "journalTitle": "Journal (guard pack)",
-    "journalIntro": "The guard_pack entries from the audit journal's first page (the endpoint has no resource filter). Activations and rollbacks are journaled; validate and simulate are read-only dry runs and are not.",
+    "journalIntro": "Only pack activations and rollbacks on the first audit page appear here. Validation and simulation leave no entries.",
     "journalUnavailable": "The audit journal is unavailable.",
     "journalEmpty": "No guard pack entries on the journal's first page yet.",
     "journalLink": "Open the full audit log"
