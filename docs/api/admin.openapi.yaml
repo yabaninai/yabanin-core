@@ -69,6 +69,29 @@ components:
                 description: >-
                   Signed reason of 1 to 256 UTF-8 bytes for partial and
                   not_covered. Empty string for covered and unknown.
+    GuardPackCoverageSelection:
+      type: object
+      additionalProperties: false
+      description: Pins from one successful validation of a signed pack.
+      required: [version, manifest_sha256, digest, key_id]
+      properties:
+        version: {type: string, minLength: 1, maxLength: 128, description: Exact pack_version in the validation result (up to 128 UTF-8 bytes).}
+        manifest_sha256: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the original manifest including its signature.}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the canonical signed payload.}
+        key_id: {type: string, pattern: '^[!-~]{1,128}$'}
+    GuardPackCoverageComparison:
+      type: object
+      additionalProperties: false
+      required: [current, previous, changed_scenarios]
+      properties:
+        current: { $ref: "#/components/schemas/SignedGuardPackCoverage" }
+        previous: { $ref: "#/components/schemas/SignedGuardPackCoverage" }
+        changed_scenarios:
+          type: array
+          description: Scenario IDs in order with a different state or reason. Empty for a change of signer or version alone.
+          maxItems: 8
+          uniqueItems: true
+          items: {type: string, pattern: '^EV-A0[1-8]$'}
     GuardPackValidation:
       type: object
       required: [status, pack_id, pack_version, digest, manifest_sha256, detectors]
@@ -3101,6 +3124,39 @@ paths:
         "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
         "404": { description: Unknown pack or version (same fail-closed identity checks as activate) }
         "409": { description: "The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file)" }
+        "503": { description: Guard pack lifecycle or pack directory not configured }
+  /api/guard-packs/compare-coverage:
+    post:
+      summary: Compare signed declarations from two validated versions of one installed guard pack
+      operationId: compareGuardPackCoverage
+      x-permission: root
+      description: >-
+        The root session must supply a valid CSRF token. Both selections are
+        verified again against installed files and trusted keys. The caller picks
+        the direction. Comparison neither stages a pack nor evaluates a sample.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, current, previous]
+              properties:
+                pack_id: {type: string, minLength: 1, maxLength: 256, description: One local directory name of at most 256 UTF-8 bytes.}
+                current: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+                previous: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+      responses:
+        "200":
+          description: Both verified publisher declarations and changed scenario IDs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GuardPackCoverageComparison" }
+        "400": { description: "Invalid or incomplete selection, duplicate or unknown JSON member, same version twice or request exceeding 4 KiB" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
+        "404": { description: Unknown pack or version }
+        "409": { description: "Unsigned or untrusted pack, mismatched pins or failed file or detector verification" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/simulate:
     post:

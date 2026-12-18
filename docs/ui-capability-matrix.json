@@ -4953,6 +4953,43 @@
     }
    ],
    "not_rebound": "the 307 earlier records and the family totals describe the calibration base; apart from the page evidence in the corrected records, this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
+  },
+  {
+   "task_base": "2904b2352dfa57f4a75004ed5b9a77d806d88b33",
+   "calibration_base": "10845803286fa5541a8314e3753dfbeb28ea85c7",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 312,
+   "route_registrations_unique_method_path": 310,
+   "openapi_operations": 282,
+   "openapi_paths": 190,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "capability_records": 316,
+   "states": {
+    "verified": 257,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r09-post-api-guard-packs-compare-coverage",
+     "method": "POST",
+     "path": "/api/guard-packs/compare-coverage",
+     "handler": "h.guardPacks.handleCompareCoverage",
+     "handler_ref": "services/admin/handlers/guardpacks.go:91",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+     "ui_surface": "guard-packs",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/guardpacks.go:91 (mountGuard)",
+      "openapi": "compareGuardPackCoverage"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "corrected": []
   }
  ]
 }

@@ -26,8 +26,13 @@ const (
 
 func signedCoverageFixture(t *testing.T, declarations string) (string, ed25519.PublicKey, string) {
 	t.Helper()
+	return signedCoverageVersion(t, "1", "publisher", declarations)
+}
+
+func signedCoverageVersion(t *testing.T, version, keyID, declarations string) (string, ed25519.PublicKey, string) {
+	t.Helper()
 	dir := t.TempDir()
-	writeGuardPackFixture(t, dir, "alpha", "1", gpDetect)
+	writeGuardPackFixture(t, dir, "alpha", version, gpDetect)
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, root.Close()) }()
@@ -38,18 +43,24 @@ func signedCoverageFixture(t *testing.T, declarations string) (string, ed25519.P
 	require.NoError(t, err)
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(payload)))
 	signed := strings.TrimSuffix(payload, "}") +
-		fmt.Sprintf(`,"signature":{"version":"guardpack-sig.v1","key_id":"publisher","algorithm":"ed25519","value":%q}}`, signature)
+		fmt.Sprintf(`,"signature":{"version":"guardpack-sig.v1","key_id":%q,"algorithm":"ed25519","value":%q}}`, keyID, signature)
 	require.NoError(t, root.WriteFile("alpha/manifest.json", []byte(signed), 0o600))
 	return dir, public, fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
 }
 
 func signedCoverageRouter(t *testing.T, dir string, public ed25519.PublicKey) (http.Handler, func()) {
 	t.Helper()
-	verifier, err := guardhooks.NewEd25519Verifier(map[string]ed25519.PublicKey{"publisher": public})
+	return signedCoverageKeyring(t, dir, map[string]ed25519.PublicKey{"publisher": public})
+}
+
+func signedCoverageKeyring(t *testing.T, dir string, keys map[string]ed25519.PublicKey) (http.Handler, func()) {
+	t.Helper()
+	verifier, err := guardhooks.NewEd25519Verifier(keys)
 	require.NoError(t, err)
 	store := &pinStore{}
 	lifecycle := guardhooks.NewPackLifecycleWithVerifier("core", guardhooks.ModeDeny, store, verifier)
 	h := handlers.New(&stubStore{}, gpSecret, "localhost", nil)
+	t.Cleanup(h.Stop)
 	h.SetGuardPackHandlers(handlers.NewGuardPackHandlers(dir, lifecycle, store, verifier))
 	router := h.SetupRouter()
 	cookie := makeSessionCookie(t, "root@x.test", true, gpSecret)

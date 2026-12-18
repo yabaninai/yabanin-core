@@ -201,7 +201,7 @@ func TestBoundaryCorpusOrgScopeMutations(t *testing.T) {
 func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 	// Pin the inventory size independently of the route and spec comparison.
 	// Updating both sources together could otherwise hide accidental removals.
-	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 307,
+	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 308,
 		"admin route inventory changed — update the golden/spec consciously, never silently")
 
 	// The T06 dashboard alias is served by the documented admin surface.

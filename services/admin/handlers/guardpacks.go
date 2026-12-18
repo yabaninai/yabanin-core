@@ -81,17 +81,14 @@ func (h *AdminHandlers) SetGuardPackHandlers(g *GuardPackHandlers) {
 	}
 }
 
-// mountGuard registers the guard detector-pack lifecycle routes on the
-// root-only CRUD group (router.go mountRootAdmin — MustBeRoot + orgscope,
-// same chain as the other global operational mutations). Mounted
-// unconditionally: nil handlers answer 503. The read/dry-run surface
-// (guardpacks_read.go: list/status/validate/simulate) rides the same group.
+// All pack operations, including dry runs, share the root and organization checks.
 func (h *AdminHandlers) mountGuard(r chi.Router) {
 	r.Post("/api/guard-packs/activate", h.guardPacks.handleActivate)
 	r.Post("/api/guard-packs/rollback", h.guardPacks.handleRollback)
 	r.Get("/api/guard-packs", h.guardPacks.handleList)
 	r.Get("/api/guard-packs/status", h.guardPacks.handleStatus)
 	r.Post("/api/guard-packs/validate", h.guardPacks.handleValidate)
+	r.Post("/api/guard-packs/compare-coverage", h.guardPacks.handleCompareCoverage)
 	r.Post("/api/guard-packs/simulate", h.guardPacks.handleSimulate)
 }
 
@@ -255,7 +252,7 @@ func matchInstalledPack(w http.ResponseWriter, decoded guardhooks.PackManifest, 
 		return false
 	}
 	if decoded.PackVersion != version {
-		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack version not found: " + packID + "@" + version})
+		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack version not found"})
 		return false
 	}
 	return true
