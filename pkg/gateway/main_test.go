@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/pricing"
@@ -21,6 +22,15 @@ import (
 // provenance on the default pricer, so the fixture's provenance breaks no
 // pin. Golden files stay byte-identical because the rates are unchanged.
 func TestMain(m *testing.M) {
+	if _, configured := os.LookupEnv("YABANIN_RESIDENCY_ASSETS"); !configured {
+		dir, err := filepath.Abs("../../packs/residency")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("YABANIN_RESIDENCY_ASSETS", dir); err != nil {
+			panic(err)
+		}
+	}
 	pf := pricing.PriceFile{
 		Source: "audit-price01-fixture", Date: "2026-11-02", Currency: "USD", Units: "per_1m_tokens",
 		Models: []pricing.PriceFileModel{

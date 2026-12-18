@@ -142,10 +142,15 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 
 	t.Setenv("YABANIN_RESIDENCY_PACK_DIR", "")
 	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", "")
-	legacy := residencyStartupEnforcer(t, boot)
-	require.Equal(t, sgAllow, check(legacy, sgOrg, "EU"))
-	require.Equal(t, inAllow, check(legacy, inOrg, "SG"))
-	requireResidencyStartupDenial(t, check(legacy, sgOrg, "US"), "jurisdiction:US")
+	t.Setenv("YABANIN_RESIDENCY_ASSETS", dir)
+	requireResidencyStartupFailure(t, boot, "sg_pdpa_mas", "digest mismatch")
+	require.NoError(t, os.WriteFile(sgPath, sg, 0o600))
+	requireResidencyStartupFailure(t, boot, "in_dpdp_rbi", "regular file")
+	require.NoError(t, os.WriteFile(inPath, in, 0o600))
+	defaults := residencyStartupEnforcer(t, boot)
+	require.Equal(t, sgAllow, check(defaults, sgOrg, "EU"))
+	require.Equal(t, inAllow, check(defaults, inOrg, "SG"))
+	requireResidencyStartupDenial(t, check(defaults, sgOrg, "US"), "jurisdiction:US")
 	require.Equal(t, inAllow, check(second, inOrg, "EU"))
 
 	pool.Close()
@@ -154,5 +159,5 @@ func TestResidencyPinnedGatewayStartup(t *testing.T) {
 	require.False(t, denied.Allowed)
 	require.NotEmpty(t, denied.Reason)
 	require.Empty(t, denied.RemappedModel)
-	require.Equal(t, policy.Decision{Allowed: true, Region: policy.RegionGlobal, PackID: "none"}, check(legacy, inOrg, "SG"))
+	require.Equal(t, denied, check(defaults, inOrg, "SG"))
 }

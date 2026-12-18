@@ -36,7 +36,7 @@ func TestConfigureShadowDispatcherResidencyLookup(t *testing.T) {
 		}
 	})
 	store := adminstore.New(pool, log, nil)
-	registry := registerResidency(residencyDefaults())
+	registry := requireResidencyPackLoad(t, "", "")
 
 	for _, tc := range []struct {
 		name       string
@@ -48,7 +48,7 @@ func TestConfigureShadowDispatcherResidencyLookup(t *testing.T) {
 		wantReason string
 	}{
 		{"lookup_error_with_packs", closedStore, registry, pinnedOrg, "", false, shadow.SkipResidency},
-		{"legacy_lookup_error", closedStore, nil, pinnedOrg, "", true, shadow.SkipNone},
+		{"lookup_error_without_registry", closedStore, nil, pinnedOrg, "", false, shadow.SkipResidency},
 		{"pinned_org", store, registry, pinnedOrg, "sg", false, shadow.SkipResidency},
 		{"global_org", store, registry, globalOrg, "global", true, shadow.SkipNone},
 	} {

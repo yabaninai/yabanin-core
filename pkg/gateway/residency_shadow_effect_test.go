@@ -41,7 +41,7 @@ func TestResidencyShadowLookupFailureEffect(t *testing.T) {
 	const globalOrg = "00000000-0000-4000-8000-000000000002"
 	log := testLogger()
 	store := shadowRegionStore(t, pinnedOrg, globalOrg)
-	w := &gatewayWiring{l: log, adminStore: store, residency: registerResidency(residencyDefaults())}
+	w := &gatewayWiring{l: log, adminStore: store, residency: requireResidencyPackLoad(t, "", "")}
 	primary := w.residencyEnforcer().Enforce(t.Context(), pinnedOrg, "primary", "SG", "openai")
 	require.True(t, primary.Allowed)
 	require.Equal(t, "sg_pdpa_mas", primary.PackID)
@@ -92,7 +92,7 @@ func TestResidencyShadowLookupFailureEffect(t *testing.T) {
 func TestResidencyShadowMissingStore(t *testing.T) {
 	gwGapRestoreShadow(t)
 	gw := shadowTestGateway(t, "http://127.0.0.1:1", "http://127.0.0.1:1")
-	w := &gatewayWiring{l: testLogger(), residency: registerResidency(residencyDefaults()), cfg: gw.cfg}
+	w := &gatewayWiring{l: testLogger(), residency: requireResidencyPackLoad(t, "", ""), cfg: gw.cfg}
 	configureShadowDispatcher(w, gw)
 	require.NotNil(t, gw.shadow)
 	mirror, reason := gw.shadow.ShouldMirror(t.Context(), "primary", "org")

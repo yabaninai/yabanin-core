@@ -3,58 +3,28 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 
-	"github.com/reireirei/yabanin/internal/packfile"
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/policy"
 	asiapacks "github.com/reireirei/yabanin/pkg/policy/asia_packs"
 )
 
-// A nil registry means the deployment did not select external files.
 func loadResidencyPacks(cfg config.Gateway, hasDB bool) (*policy.Registry, error) {
 	dir, pins, err := cfg.ResidencyPacks()
-	if err != nil || len(pins) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	if !hasDB {
-		return nil, errors.New("residency packs require a database for organization lookup")
+		if len(pins) > 0 {
+			return nil, errors.New("residency packs require a database for organization lookup")
+		}
+		return nil, nil
 	}
-	root, err := packfile.OpenDirectory(dir)
+	packs, err := asiapacks.LoadResidencyDefaults(dir, pins)
 	if err != nil {
-		return nil, errors.New("cannot open residency pack directory")
-	}
-	reg, loadErr := residencyRegistry(root, pins)
-	if err := errors.Join(loadErr, root.Close()); err != nil {
 		return nil, err
 	}
-	return reg, nil
-}
-
-func residencyRegistry(root *os.Root, pins map[string]string) (*policy.Registry, error) {
-	packs := residencyDefaults()
-	loaded := 0
-	for i, base := range packs {
-		digest, selected := pins[base.ID()]
-		if !selected {
-			continue
-		}
-		pack, err := policy.LoadMembership(root, base.ID(), base.Region(), digest)
-		if err != nil {
-			return nil, fmt.Errorf("residency pack %s: %w", base.ID(), err)
-		}
-		packs[i] = pack
-		loaded++
-	}
-	if loaded != len(pins) {
-		return nil, errors.New("unsupported residency pack selection")
-	}
 	return registerResidency(packs), nil
-}
-
-func residencyDefaults() []policy.Pack {
-	return []policy.Pack{asiapacks.NewSingaporePack(), asiapacks.NewIndiaPack()}
 }
 
 func registerResidency(packs []policy.Pack) *policy.Registry {
@@ -70,7 +40,7 @@ func registerResidency(packs []policy.Pack) *policy.Registry {
 func (w *gatewayWiring) residencyEnforcer() *policy.Enforcer {
 	reg := w.residency
 	if reg == nil {
-		reg = registerResidency(residencyDefaults())
+		reg = policy.NewRegistry()
 	}
 	return policy.NewEnforcer(reg, w.orgResidencyRegion, nil, w.l.With("component", "residency-enforcer"))
 }
@@ -81,11 +51,8 @@ func (w *gatewayWiring) orgResidencyRegion(ctx context.Context, orgID string) po
 		return policy.Region(region)
 	}
 	w.l.Debug("residency region lookup failed", "org_id", orgID, "error", err)
-	if w.residency != nil {
-		// No pack can register this region. The enforcer denies unknown regions.
-		return "UNAVAILABLE"
-	}
-	return policy.RegionGlobal
+	// No pack can register this region. The enforcer denies unknown regions.
+	return "UNAVAILABLE"
 }
 
 // Shadow dispatch performs a second lookup, which can fail after admission.
@@ -95,7 +62,7 @@ func (w *gatewayWiring) suppressShadow(ctx context.Context, orgID string) bool {
 	}
 	region, err := w.adminStore.GetOrgResidencyRegion(ctx, orgID)
 	if err != nil {
-		return w.residency != nil
+		return true
 	}
 	return region != "" && region != "global"
 }

@@ -3,6 +3,7 @@ package adminstore
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
@@ -97,6 +98,9 @@ func TestVerifiedChatReplacementDropsRegion_Integration(t *testing.T) {
 		Region: &region, Provider: &provider, UpstreamURL: &url, UpstreamAPIKey: &key,
 	})
 	require.NoError(t, err)
+	assets, err := filepath.Abs("../../packs/residency")
+	require.NoError(t, err)
+	t.Setenv("YABANIN_RESIDENCY_ASSETS", assets)
 	pack := asiapacks.NewSingaporePack()
 	check := func(row OrgCustomModel) policy.Decision {
 		return pack.Evaluate(ctx, policy.EvalContext{
