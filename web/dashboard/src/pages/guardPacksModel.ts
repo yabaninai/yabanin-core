@@ -31,6 +31,10 @@ export function isManifestSha256(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value)
 }
 
+function hasPackDigests(value: ReviewResponse): value is ReviewResponse & Pick<GuardPackValidation, 'manifest_sha256' | 'digest'> {
+  return isManifestSha256(value.manifest_sha256) && isManifestSha256(value.digest)
+}
+
 function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const keys = Object.keys(value)
@@ -54,7 +58,7 @@ function matchesCoverage(value: unknown, result: ReviewResponse): value is Guard
 export function createGuardPackReview(row: GuardPackRow, result: ReviewResponse | null | undefined): GuardPackReview | null {
   if (!reviewablePackRow(row) || result?.status !== 'valid') return null
   if (result.pack_id !== row.pack_id || result.pack_version !== row.pack_version) return null
-  if (!isManifestSha256(result.manifest_sha256) || !isManifestSha256(result.digest)) return null
+  if (!hasPackDigests(result)) return null
   const review = { dir: row.dir, packId: row.pack_id, version: row.pack_version, manifestSha256: result.manifest_sha256 }
   if (row.signature_declared === true) {
     return matchesCoverage(result.signed_coverage, result) ? { ...review, signedCoverage: result.signed_coverage } : null
@@ -95,7 +99,7 @@ function simulationCountsMatch({ total_findings: total, findings, truncated }: G
 export function matchesSimulation(value: unknown, packId: string, version: string): boolean {
   const reply = value as GuardPackSimulation | null
   if (reply?.status !== 'simulated' || reply.pack_id !== packId || reply.pack_version !== version) return false
-  if (!isManifestSha256(reply.manifest_sha256) || !isManifestSha256(reply.digest)) return false
+  if (!hasPackDigests(reply)) return false
   const categories = reply.categories
   if (categories != null && (!Array.isArray(categories) || !categories.every(nonEmptyString))) return false
   return simulationCountsMatch(reply) && reply.findings.every(findingMetadataValid)
