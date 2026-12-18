@@ -3,19 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { compareGuardPackCoverage, type GuardPackCoverage, type GuardPackScenario } from '../api/guardPacks.ts'
 import { ApiError } from '../api/transport.ts'
 import { StateNotice } from '../components/astra/StateNotice'
+import { SigningIdentity } from './GuardPackIdentity'
+import { GuardPackSampleComparison } from './GuardPackSampleComparison.tsx'
 import { canCompare, comparisonRequest, confirmedChanges, type SignedReview } from './guardPacksModel.ts'
-
-function CoverageIdentity({ coverage }: { coverage: GuardPackCoverage }) {
-  const { t } = useTranslation()
-  return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-xs font-normal">
-      <dt className="text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.signer')}</dt>
-      <dd><code dir="ltr" className="break-all">{coverage.key_id}</code></dd>
-      <dt className="text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.digest')}</dt>
-      <dd><code dir="ltr" className="break-all">{coverage.digest}</code></dd>
-    </dl>
-  )
-}
 
 function SignedClaim({ state }: { state: GuardPackScenario['state'] }) {
   const { t } = useTranslation()
@@ -41,7 +31,7 @@ export function SignedCoverage({ dir, coverage }: { dir: string; coverage: Guard
       <summary className="cursor-pointer py-2 font-medium text-[color:var(--astra-action)] focus-visible:outline-[color:var(--astra-focus)]">
         {t('guardPacks.coverage.title')}
       </summary>
-      <CoverageIdentity coverage={coverage} />
+      <SigningIdentity source={coverage} />
       <table className="w-full table-fixed text-start text-sm">
         <caption className="py-3 text-start text-[color:var(--astra-text-muted)]">{t('guardPacks.coverage.scope')}</caption>
         <thead className="bg-[color:var(--astra-surface-muted)]">
@@ -123,19 +113,23 @@ export function CoverageComparison({ candidates, error, onFailure }: {
         <VersionChoice side="previous" choices={alternatives} value={previousDir} onChange={setPreviousDir} />
       </div>
       <CompareAction key={JSON.stringify([currentDir, previousDir])}
-        current={current} previous={previous} onFailure={onFailure} />
+        current={current} previous={previous} onFailure={onFailure}
+        onDismiss={() => { setCurrentDir(''); setPreviousDir('') }} />
     </section>
   )
 }
 
 type Pair = { current: SignedReview; previous: SignedReview }
 
-function CompareAction({ current, previous, onFailure }: Partial<Pair> & { onFailure: RejectComparison }) {
+function CompareAction({ current, previous, onFailure, onDismiss }: Partial<Pair> & {
+  onFailure: RejectComparison; onDismiss: () => void
+}) {
   const { t } = useTranslation()
   const [changes, setChanges] = useState<string[] | null>(null)
   const [loading, setLoading] = useState(false)
   const request = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => request.current?.abort(), [])
+  const pair = current && previous ? { current, previous } : null
 
   async function submit() {
     if (!current || !previous || request.current) return
@@ -160,11 +154,17 @@ function CompareAction({ current, previous, onFailure }: Partial<Pair> & { onFai
 
   return (
     <>
-      <button type="button" className="btn-secondary" data-testid="guardpacks-comparison-submit"
-        aria-busy={loading} disabled={!current || !previous || loading} onClick={() => void submit()}>
-        {loading ? t('common.loading') : t('guardPacks.compare.submit')}
-      </button>
-      {changes && current && previous && <ComparisonTable current={current} previous={previous} changes={changes} />}
+      <div className="flex items-center justify-between gap-3">
+        <button type="button" className="btn-secondary" data-testid="guardpacks-comparison-submit"
+          aria-busy={loading} disabled={!pair || loading} onClick={() => void submit()}>
+          {loading ? t('common.loading') : t('guardPacks.compare.submit')}
+        </button>
+        {pair && <button type="button" className="btn-secondary" data-testid="guardpacks-comparison-dismiss" onClick={onDismiss}>
+          {t('common.dismiss')}
+        </button>}
+      </div>
+      {pair && changes && <ComparisonTable {...pair} changes={changes} />}
+      {pair && <GuardPackSampleComparison {...pair} onError={err => onFailure(failureReason(err))} />}
     </>
   )
 }
@@ -173,7 +173,7 @@ function VersionHeader({ label, review }: { label: string; review: SignedReview 
   return (
     <th scope="col" className="space-y-2 px-3 py-3 text-start align-top font-medium [overflow-wrap:anywhere]">
       <p>{label} · <bdi>{review.packId}@{review.version}</bdi></p>
-      <CoverageIdentity coverage={review.signedCoverage} />
+      <SigningIdentity source={review.signedCoverage} />
     </th>
   )
 }

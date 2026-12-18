@@ -12,6 +12,7 @@
 // gateway process; see guardpacks_read.go).
 
 import { fetchJSON, postJSON, type RequestOptions } from './http.ts'
+import { decodeComparison } from './guardPackComparisonJSON.ts'
 import { activateRequestBody, revisionPrecondition, simulateRequestBody } from './guardPackRequests.ts'
 
 /** One on-disk pack directory (GET /api/guard-packs). */
@@ -133,7 +134,13 @@ export async function validateGuardPack(packId: string, version: string, opts?: 
 }
 
 export async function compareGuardPackCoverage(body: GuardPackComparisonRequest, opts?: RequestOptions): Promise<unknown> {
-  return postJSON<unknown>('/guard-packs/compare-coverage', body, 'POST', opts)
+  return postJSON('/guard-packs/compare-coverage', body, 'POST', opts, decodeComparison)
+}
+
+export async function compareGuardPackSample(
+  body: GuardPackComparisonRequest & { sample: string }, opts?: RequestOptions,
+): Promise<unknown> {
+  return postJSON('/guard-packs/compare-sample', body, 'POST', opts, decodeComparison)
 }
 
 /**

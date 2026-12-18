@@ -49,7 +49,7 @@ function hasPackDigests(value: ReviewResponse): value is ReviewResponse & Pick<G
   return isManifestSha256(value.manifest_sha256) && isManifestSha256(value.digest)
 }
 
-function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
+export function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const keys = Object.keys(value)
   return keys.length === fields.length && fields.every(field => keys.includes(field))

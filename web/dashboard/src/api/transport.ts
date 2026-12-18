@@ -263,6 +263,21 @@ export type MutationResult<T> =
   | { ok: true; status: number; body?: T }
   | { ok: false; status: number; error: ApiError }
 
+export type ResponseDecoder<T> = (response: Response) => Promise<T>
+
+async function mutationResult<T>(
+  res: Response, firstAttempt: boolean, opts?: RequestOptions, decode?: ResponseDecoder<T>,
+): Promise<MutationResult<T>> {
+  // Reported before any body read, which may itself fail (toApiError).
+  if (!res.ok) opts?.onAttempt?.(true, res.status)
+  // A replayed 401 is reported like any other non-2xx final response.
+  if (res.status === 401 && firstAttempt) throw unauthorized()
+  if (!res.ok) return { ok: false, status: res.status, error: await toApiError(res) }
+  if (res.status === 204) return { ok: true, status: res.status }
+  const body = decode ? await decode(res) : (await res.json()) as T
+  return { ok: true, status: res.status, body }
+}
+
 // The mutation's request headers without the CSRF token, which the attempt
 // sets last so no caller can override it.
 function mutationHeaders(init: RequestInit, opts: RequestOptions | undefined): Headers {
@@ -274,7 +289,7 @@ function mutationHeaders(init: RequestInit, opts: RequestOptions | undefined): H
 }
 
 async function mutationAttempt<T>(
-  url: string, init: RequestInit, opts: RequestOptions | undefined, firstAttempt: boolean,
+  url: string, init: RequestInit, opts: RequestOptions | undefined, firstAttempt: boolean, decode?: ResponseDecoder<T>,
 ): Promise<MutationResult<T>> {
   const signal = opts?.signal
   opts?.onAttempt?.(false)
@@ -291,14 +306,7 @@ async function mutationAttempt<T>(
   try {
     opts?.onAttempt?.(true)
     const res = await fetch(url, { ...init, credentials: 'include', headers, signal: scope.signal })
-    // Reported before any body read, which may itself fail (toApiError).
-    if (!res.ok) opts?.onAttempt?.(true, res.status)
-    // First attempt only: a replayed 401 is reported as a plain error like
-    // every other non-2xx of the final response (the historical contract).
-    if (res.status === 401 && firstAttempt) throw unauthorized()
-    if (!res.ok) return { ok: false, status: res.status, error: await toApiError(res) }
-    if (res.status === 204) return { ok: true, status: res.status }
-    return { ok: true, status: res.status, body: (await res.json()) as T }
+    return await mutationResult(res, firstAttempt, opts, decode)
   } finally {
     scope.dispose()
   }
@@ -309,15 +317,15 @@ function csrfForbidden(err: ApiError): boolean {
 }
 
 export async function sendMutation<T = unknown>(
-  url: string, init: RequestInit, opts?: RequestOptions,
+  url: string, init: RequestInit, opts?: RequestOptions, decode?: ResponseDecoder<T>,
 ): Promise<MutationResult<T>> {
-  let outcome = await mutationAttempt<T>(url, init, opts, true)
+  let outcome = await mutationAttempt<T>(url, init, opts, true, decode)
   if (!outcome.ok && outcome.status === 403 && csrfForbidden(outcome.error)) {
     // Single safe replay (documented contract): the server rejected the CSRF
     // token, not the mutation — the request was never accepted, so resending
     // cannot duplicate anything. A second rejection is reported as-is.
     resetCsrf()
-    outcome = await mutationAttempt<T>(url, init, opts, false)
+    outcome = await mutationAttempt<T>(url, init, opts, false, decode)
   }
   return outcome
 }

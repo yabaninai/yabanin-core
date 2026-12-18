@@ -22,7 +22,7 @@
 // owner for every request. The domain modules (./orgs, ./keys, …) are the
 // endpoint surface; ./client re-exports everything for compatibility.
 
-import { readJSON, sendMutation, type RequestOptions } from './transport.ts'
+import { readJSON, sendMutation, type RequestOptions, type ResponseDecoder } from './transport.ts'
 
 export { ApiError } from './transport.ts'
 export type { RequestOptions } from './transport.ts'
@@ -31,12 +31,14 @@ export async function fetchJSON<T>(url: string, opts?: RequestOptions): Promise<
   return readJSON<T>(`/api${url}`, opts)
 }
 
-export async function postJSON<T>(url: string, body: unknown, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST', opts?: RequestOptions): Promise<T> {
+export async function postJSON<T>(
+  url: string, body: unknown, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST', opts?: RequestOptions, decode?: ResponseDecoder<T>,
+): Promise<T> {
   const outcome = await sendMutation<T>(`/api${url}`, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  }, opts)
+  }, opts, decode)
   if (!outcome.ok) throw outcome.error
   return outcome.body as T
 }
