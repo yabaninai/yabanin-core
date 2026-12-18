@@ -1,0 +1,16 @@
+{
+  "schema_version": "policy.membership.v1",
+  "pack_id": "jp_appi",
+  "pack_version": "1",
+  "region": "JP",
+  "defaults": {
+    "allowed_jurisdictions": ["JP"],
+    "allowed_model_families": ["openai", "azure-openai", "anthropic", "sovereign_jp", "open_weights"],
+    "data_residency": "JP",
+    "cross_border_allowed": false
+  },
+  "checks": [
+    {"kind": "jurisdiction", "reason": "model upstream region not in APPI allowed jurisdictions"},
+    {"kind": "family", "reason": "model family not whitelisted for JP pack"}
+  ]
+}
