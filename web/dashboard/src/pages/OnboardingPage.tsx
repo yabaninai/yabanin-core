@@ -65,12 +65,13 @@ function OrderedSteps({ completed, org, signals, evidence, client, setClient }: 
   return <OnboardingSteps org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
 }
 
-function OrderedWizardSteps({ completed, blocked, wizard, signals }: {
+function OrderedWizardSteps({ completed, blocked, org, signals }: {
   completed: boolean
   blocked: boolean
-  wizard: ReturnType<typeof useOnboardingWizard>
+  org: string
   signals: OnboardingSignals
 }): ReactNode {
+  const wizard = useOnboardingWizard(org, !blocked)
   if (completed) return null
   return (
     <>
@@ -132,13 +133,7 @@ export function OnboardingPage() {
 
   const evidenceIdentity = useSetupRequestEvidence(org, requestIdParam)
 
-  // The wizard's reads/writes are the MustBeRoot app-config surfaces
-  // (residency/policy-packs: router_orgs.go mountOrgsRoot; tool-policy
-  // presets: router_mcp.go mountMCP), so the whole flow renders for root
-  // and degrades to an honest note for everyone else — the server
-  // arbitrates either way.
-  const wizardRootBlocked = !perms.loading && perms.me !== null && !isRoot
-  const wizard = useOnboardingWizard(org, isRoot)
+  const wizardRootBlocked = !isRoot
   // Step 4 access mirrors the two server route gates: org.update for
   // original retention, root for cache settings (the server arbitrates).
   const features = featureAccess(perms)
@@ -223,8 +218,9 @@ export function OnboardingPage() {
     )
   }
 
-  const alreadyCompleted = flagState === 'ready' && flag?.completed === true
-  const previouslySkipped = flagState === 'ready' && flag?.skipped === true
+  const readyFlag = flagState === 'ready' ? flag : null
+  const alreadyCompleted = readyFlag?.completed === true
+  const previouslySkipped = readyFlag?.skipped === true
 
   const evidence = (
     <SetupRequestEvidence
@@ -266,7 +262,7 @@ export function OnboardingPage() {
       <ol className="space-y-4" aria-label={t('welcome.title')}>
         <OrderedSteps completed={alreadyCompleted} org={org} signals={signals} evidence={evidence} client={client} setClient={setClient} />
         <FeatureChoicesStep key={org} org={org} access={features} revisit={alreadyCompleted} />
-        <OrderedWizardSteps completed={alreadyCompleted} blocked={wizardRootBlocked} wizard={wizard} signals={signals} />
+        <OrderedWizardSteps key={`wizard:${org}:${isRoot}`} completed={alreadyCompleted} blocked={wizardRootBlocked} org={org} signals={signals} />
       </ol>
     </div>
   )

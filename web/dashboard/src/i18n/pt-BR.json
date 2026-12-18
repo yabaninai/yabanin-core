@@ -1291,6 +1291,8 @@
     "wizardNoChanges": "Os perfis escolhidos não alteram a configuração.",
     "wizardItemResidency": "Definir região de residência {{region}}",
     "wizardItemPack": "Salvar o registro do pacote {{pack}}",
+    "wizardPackKept": "Registro existente mantido",
+    "wizardPackConflict": "O registro do pacote não corresponde. Confira as configurações da organização.",
     "wizardItemPreset": "Aplicar preset de política de ferramentas {{preset}}",
     "wizardAppliedCounts": "{{created}} criadas, {{skipped}} existentes ignoradas",
     "wizardApply": "Aplicar configuração",

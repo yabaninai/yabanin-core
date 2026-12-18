@@ -1279,6 +1279,8 @@
     "wizardNoChanges": "選択したプロファイルでは構成は変更されません。",
     "wizardItemResidency": "常駐地域を {{region}} に設定",
     "wizardItemPack": "パック {{pack}} の登録情報を保存",
+    "wizardPackKept": "既存の登録情報を保持しました",
+    "wizardPackConflict": "パックの登録情報が一致しません。組織設定を確認してください。",
     "wizardItemPreset": "ツールポリシープリセット {{preset}} を適用",
     "wizardAppliedCounts": "{{created}} 件作成、既存 {{skipped}} 件スキップ",
     "wizardApply": "構成を適用",

@@ -212,7 +212,7 @@ function WizardApplyItem({ item, outcome, live, onRetry, retryDisabled }: {
           {outcome.detail}
         </span>
       )}
-      {failed && !ok && (
+      {failed && (
         <>
           <span
             className="text-xs"

@@ -140,28 +140,7 @@ export function dashboardHomeLink(isRoot: boolean): string {
   return isRoot ? '#overview' : '#requests-explorer'
 }
 
-//
-// D1 "app-config + checklist"): the wizard mutates ONLY app config through
-// EXISTING endpoints —
-//   - privacy  → PUT /api/organizations/{id}/residency (region) and
-//                PUT /api/organizations/{id}/policy-packs/{region}
-//                (server defaults the pack id per region);
-//   - security → POST /api/organizations/{id}/tool-policies/presets/{preset}
-//                (preset application is idempotent-shaped: existing rows are
-//                skipped, so a re-run after an interrupted apply is safe —
-//                the resume story of the negative scenario);
-//   - deployment → NO mutation: infra (DB/Redis/env) is pkg/config +
-//     compose/helm territory; the deployment preset only picks the read-only
-//     checklist shown on the review step.
-// Both write surfaces are MustBeRoot today (router_mcp.go mountMCP,
-// router_orgs.go mountOrgsRoot): non-root callers get the honest partial
-// note instead of the flow, and the server still arbitrates every call.
-//
-// Like the 3-step flow above, the wizard derives its state LIVE (residency
-// region read + tool-policy rows count) — nothing about the wizard persists
-// in the onboarding flag, so a closed wizard re-opens to the same derived
-// state and previously applied parts show done.
-
+// A deployment choice only changes the checklist. The region and tool preset use root-only writes.
 export const WIZARD_RESIDENCY_PRESETS = ['none', ...RESIDENCY_REGIONS] as const
 export const WIZARD_SECURITY_PRESETS = ['open', 'network-readonly', 'network-off', 'internal-only'] as const
 export const WIZARD_DEPLOYMENT_PRESETS = ['compose', 'helm', 'managed'] as const
@@ -176,17 +155,11 @@ export interface WizardSelection {
   deployment: WizardDeploymentPreset
 }
 
-// Live-derived wizard signals (root-only reads today; null = unknown — the
-// read failed or was not attempted for the caller's role). The pack signal
-// is its OWN read (GET /policy-packs): residency never answers pack
-// questions (AUDIT-P1-05 — a residency match is not proof the pack
-// applied, and a failed pack write must not be masked by one).
+// A region match cannot prove a pack record exists. Each signal has its own read.
 export interface WizardSignals {
   residencyRegion: string | null
   toolPolicyCount: number | null
-  /** Regions whose policy pack is CONFIRMED applied by the dedicated
-      GET /policy-packs read (canonical pack_id, pack enabled); null = the
-      read failed or was not attempted. */
+  /** Enabled canonical records for this organization, or null if the read is unavailable. */
   packRegions: string[] | null
 }
 
@@ -208,33 +181,30 @@ export function wizardPresetFromRegion(region: string): WizardResidencyPreset {
   return isResidencyRegion(region) ? region : 'none'
 }
 
-/** Minimal structural shape of one GET /policy-packs row the pack
-    derivation reads (mirrors api/orgSettings OrgPolicyPack; this lib stays
-    fetch-free and dependency-free). */
 export interface WizardPackRow {
+  org_id?: unknown
   region?: unknown
   pack_id?: unknown
   enabled?: unknown
 }
 
-/** Regions whose policy-pack row matches the wizard's claim: a row exists
-    for the region, its pack_id is the region's canonical pack (the one the
-    review summary shows and the apply sends), and the pack is not disabled.
-    Rows that cannot prove the claim (unknown region, foreign pack_id,
-    explicit enabled:false, malformed shape) are skipped. Only an explicit
-    enabled:false disables: the server always marshals a boolean enabled, so
-    an undefined one means contract drift, and this derivation treats it as
-    enabled like any other non-false value — drift cases recover through the
-    explicit apply/retry outcome, not a guess. */
-export function wizardAppliedPackRegions(rows: readonly WizardPackRow[] | null | undefined): string[] {
-  const applied: string[] = []
-  for (const row of rows ?? []) {
-    if (typeof row.region !== 'string' || !isResidencyRegion(row.region)) continue
-    if (REGION_PACK_IDS[row.region] !== row.pack_id) continue
-    if (row.enabled === false) continue
-    applied.push(row.region)
-  }
-  return applied
+function inPackScope(row: WizardPackRow, org: string): boolean {
+  return typeof row?.org_id === 'string' && row.org_id.toLowerCase() === org.toLowerCase()
+    && typeof row.region === 'string' && isResidencyRegion(row.region)
+}
+
+export function wizardPackState(rows: readonly WizardPackRow[], org: string, region: ResidencyRegion) {
+  if (!org || !rows.every(row => inPackScope(row, org))) return 'conflict'
+  const matches = rows.filter(row => row.region === region)
+  if (matches.length === 0) return 'missing'
+  const [pack] = matches
+  if (matches.length !== 1 || pack.enabled !== true || pack.pack_id !== REGION_PACK_IDS[region]) return 'conflict'
+  return 'matching'
+}
+
+export function wizardAppliedPackRegions(rows: readonly WizardPackRow[] | null | undefined, org: string): string[] {
+  if (!Array.isArray(rows)) return []
+  return RESIDENCY_REGIONS.filter(region => wizardPackState(rows, org, region) === 'matching')
 }
 
 /** One explicit per-item result of the wizard's own apply run. */

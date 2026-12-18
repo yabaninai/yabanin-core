@@ -26,7 +26,7 @@ import { describe, it } from 'node:test'
 
 import {
   DEFAULT_WIZARD_SELECTION, REGION_PACK_IDS, WIZARD_RESIDENCY_PRESETS, WIZARD_SECURITY_PRESETS,
-  wizardAppliedPackRegions, wizardItemDisplayState, wizardItemLiveState,
+  wizardAppliedPackRegions, wizardPackState, wizardItemDisplayState, wizardItemLiveState,
   wizardPlan, wizardPlanDone, wizardPlanItemKey, wizardPresetFromRegion,
   type WizardSelection, type WizardSignals,
 } from './onboarding.ts'
@@ -63,9 +63,9 @@ describe('wizard plan derivation (R066-02)', () => {
       { kind: 'residency', id: 'JP' },
       { kind: 'pack', id: 'JP' },
     ])
-    const row = { region: 'JP', pack_id: 'jp_appi', enabled: true }
-    assert.deepEqual(wizardAppliedPackRegions([row]), ['JP'])
-    assert.deepEqual(wizardAppliedPackRegions([{ ...row, pack_id: 'id_pdp' }, { ...row, enabled: false }]), [])
+    const row = { org_id: 'orgB', region: 'JP', pack_id: 'jp_appi', enabled: true }
+    assert.deepEqual(wizardAppliedPackRegions([row], 'orgB'), ['JP'])
+    assert.deepEqual(wizardAppliedPackRegions([{ ...row, pack_id: 'id_pdp' }, { ...row, enabled: false }], 'orgB'), [])
   })
 
   it('a residency selection produces residency + pack writes, in that order', () => {
@@ -126,24 +126,28 @@ describe('wizard live-state truth table (resume safety)', () => {
   })
 
   it('wizardAppliedPackRegions proves only canonical enabled rows (server vocabulary)', () => {
-    // Canonical + enabled = applied.
-    assert.deepEqual(
-      wizardAppliedPackRegions([{ region: 'SG', pack_id: 'sg_pdpa_mas', enabled: true }]),
-      ['SG'],
-    )
-    // Explicitly disabled, foreign pack_id, or unknown region never prove it.
-    assert.deepEqual(
-      wizardAppliedPackRegions([
-        { region: 'SG', pack_id: 'sg_pdpa_mas', enabled: false },
-        { region: 'IN', pack_id: 'sg_pdpa_mas', enabled: true },
-        { region: 'EU', pack_id: 'eu_whatever', enabled: true },
-      ]),
-      [],
-    )
-    // Malformed rows cannot prove application.
-    assert.deepEqual(wizardAppliedPackRegions([{}, { region: 'SG' }, { pack_id: 'sg_pdpa_mas' }]), [])
-    assert.deepEqual(wizardAppliedPackRegions(null), [])
-    assert.deepEqual(wizardAppliedPackRegions(undefined), [])
+    const row = { org_id: 'orgA', region: 'SG', pack_id: 'sg_pdpa_mas', enabled: true }
+    assert.deepEqual(wizardAppliedPackRegions([row], 'orgA'), ['SG'])
+    for (const patch of [
+      { enabled: false }, { enabled: undefined }, { enabled: 'true' },
+      { region: 'IN' }, { region: 'EU' }, { org_id: 'orgB' }, { org_id: undefined },
+    ]) {
+      assert.deepEqual(wizardAppliedPackRegions([{ ...row, ...patch }], 'orgA'), [])
+    }
+    assert.deepEqual(wizardAppliedPackRegions([{}, { region: 'SG' }, { pack_id: 'sg_pdpa_mas' }], 'orgA'), [])
+    assert.deepEqual(wizardAppliedPackRegions(null, 'orgA'), [])
+    assert.deepEqual(wizardAppliedPackRegions(undefined, 'orgA'), [])
+  })
+
+  it('distinguishes an absent JP record from conflicts before creation', () => {
+    const row = { org_id: 'orgB', region: 'JP', pack_id: 'jp_appi', enabled: true }
+    assert.equal(wizardPackState([], 'orgB', 'JP'), 'missing')
+    assert.equal(wizardPackState([row], 'orgB', 'JP'), 'matching')
+    assert.equal(wizardPackState([row], 'orgA', 'JP'), 'conflict')
+    assert.equal(wizardPackState([row, row], 'orgB', 'JP'), 'conflict')
+    for (const patch of [{ pack_id: 'id_pdp' }, { enabled: false }, { region: 'jp' }, { region: 'ZZ' }]) {
+      assert.equal(wizardPackState([{ ...row, ...patch }], 'orgB', 'JP'), 'conflict')
+    }
   })
 
   it('wizardItemDisplayState: a failed outcome is NEVER promoted by any live signal (AUDIT-P1-05)', () => {
@@ -258,10 +262,10 @@ describe('OnboardingPage structure (source-level pins)', () => {
   it('applies only through the existing api modules (no new endpoint surface)', () => {
     assert.ok(pageSource.includes('applyToolPolicyPreset'), 'preset apply must reuse api/toolPolicy')
     assert.ok(pageSource.includes('updateOrgResidency'), 'residency apply must reuse api/orgSettings')
-    assert.ok(pageSource.includes('upsertPolicyPack'), 'pack apply must reuse api/orgSettings')
+    assert.ok(!pageSource.includes('upsertPolicyPack'), 'wizard must not replace a saved configuration')
     // The handler requires a config field and rejects unknown fields.
     assert.ok(
-      pageSource.includes("upsertPolicyPack(org, item.id, { pack_id: REGION_PACK_IDS[item.id], config: {} })"),
+      pageSource.includes("createPolicyPack(org, region, { pack_id: REGION_PACK_IDS[region], config: {} }, { signal })"),
       'wizard pack apply must send the explicit canonical pack_id and a non-null config document',
     )
   })
@@ -271,7 +275,7 @@ describe('OnboardingPage structure (source-level pins)', () => {
     // failed read stays null (unknown), never a residency-derived answer.
     const refreshBlock = pageSource.match(/const refreshWizardSignals =[\s\S]*?\n\s*\},\s*\[\]\)/)?.[0] ?? ''
     assert.ok(refreshBlock.includes('listPolicyPacks(orgId)'), 'refresh must re-read GET /policy-packs')
-    assert.ok(refreshBlock.includes('wizardAppliedPackRegions(packs.value)'), 'pack signal = canonical applied rows')
+    assert.ok(refreshBlock.includes('wizardAppliedPackRegions(packs.value, orgId)'), 'pack signal = canonical applied rows')
     const initialBlock = pageSource.match(/const \[residency, presetList, policies, packs\] =[\s\S]*?\n\s*\}\)\(\)/)?.[0] ?? ''
     assert.ok(initialBlock.includes('listPolicyPacks(org)'), 'the initial per-org load must include the pack read too')
     // Every wizard-signals construction carries the pack signal.

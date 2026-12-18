@@ -1304,6 +1304,8 @@
     "wizardNoChanges": "The selected profiles make no configuration changes.",
     "wizardItemResidency": "Set residency region {{region}}",
     "wizardItemPack": "Save pack record {{pack}}",
+    "wizardPackKept": "Existing record kept",
+    "wizardPackConflict": "The pack record does not match. Check Organization settings.",
     "wizardItemPreset": "Apply tool-policy preset {{preset}}",
     "wizardAppliedCounts": "created {{created}}, skipped {{skipped}} existing",
     "wizardApply": "Apply configuration",

@@ -1285,6 +1285,8 @@
     "wizardNoChanges": "चुनी गई प्रोफ़ाइल कोई कॉन्फ़िगरेशन बदलाव नहीं करती।",
     "wizardItemResidency": "निवास क्षेत्र {{region}} सेट करें",
     "wizardItemPack": "पैक {{pack}} का रिकॉर्ड सहेजें",
+    "wizardPackKept": "मौजूदा रिकॉर्ड रखा गया",
+    "wizardPackConflict": "पैक का रिकॉर्ड मेल नहीं खाता। संगठन की सेटिंग जाँचें।",
     "wizardItemPreset": "टूल-नीति प्रीसेट {{preset}} लागू करें",
     "wizardAppliedCounts": "{{created}} बनाई, मौजूदा {{skipped}} छोड़ीं",
     "wizardApply": "कॉन्फ़िगरेशन लागू करें",

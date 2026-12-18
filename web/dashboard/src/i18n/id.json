@@ -1279,6 +1279,8 @@
     "wizardNoChanges": "Profil terpilih tidak mengubah konfigurasi.",
     "wizardItemResidency": "Atur region residensi {{region}}",
     "wizardItemPack": "Simpan catatan paket {{pack}}",
+    "wizardPackKept": "Catatan yang ada dipertahankan",
+    "wizardPackConflict": "Catatan paket tidak cocok. Periksa pengaturan organisasi.",
     "wizardItemPreset": "Terapkan preset kebijakan alat {{preset}}",
     "wizardAppliedCounts": "{{created}} dibuat, {{skipped}} yang sudah ada dilewati",
     "wizardApply": "Terapkan konfigurasi",

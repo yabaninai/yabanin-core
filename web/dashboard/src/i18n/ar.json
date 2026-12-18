@@ -1309,6 +1309,8 @@
     "wizardNoChanges": "الملفات المختارة لا تُجري أي تغييرات على التكوين.",
     "wizardItemResidency": "تعيين منطقة الإقامة {{region}}",
     "wizardItemPack": "حفظ سجل الحزمة {{pack}}",
+    "wizardPackKept": "تم الاحتفاظ بالسجل الحالي",
+    "wizardPackConflict": "سجل الحزمة غير مطابق. تحقّق من إعدادات المؤسسة.",
     "wizardItemPreset": "تطبيق إعداد سياسة الأدوات المسبق {{preset}}",
     "wizardAppliedCounts": "أُنشئ {{created}}، وتخطي {{skipped}} موجودًا",
     "wizardApply": "تطبيق التكوين",
