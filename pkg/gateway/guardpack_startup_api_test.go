@@ -83,7 +83,7 @@ func TestGuardPackStartupPolicyRejectsSubstitutedPrior_Integration(t *testing.T)
 	writeVersionedPack(t, root, "golden", "1", "CHANGED123")
 	switched := reconcile("alpha")
 	row := guardPackBootstrapRow(t, pool)
-	require.Error(t, switched.Rollback(ctx))
+	require.ErrorContains(t, switched.Rollback(ctx), "not restorable")
 	require.Equal(t, row, guardPackBootstrapRow(t, pool))
 	assertGuardPackRevisionEffects(t, switched.ActiveHook(), "refused rollback", "ALPHA123", "GOLDEN123", "CHANGED123")
 }

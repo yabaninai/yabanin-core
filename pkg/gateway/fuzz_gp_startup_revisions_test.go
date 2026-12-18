@@ -63,6 +63,8 @@ func gpStartupSubstitutedOverride(t *testing.T, text string) {
 	require.NoError(t, err)
 	require.Equal(t, 1, store.writes)
 	require.Empty(t, store.remaining)
+	require.ErrorContains(t, life.Rollback(t.Context()), "not restorable")
+	require.Equal(t, 1, store.writes, "refuse before attempting another CAS")
 	assertGuardPackRevisionEffects(t, life.ActiveHook(), "replaced", "ALPHA"+text, "CHANGED"+text, "GOLDEN"+text)
 }
 
