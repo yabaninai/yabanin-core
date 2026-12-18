@@ -56,6 +56,17 @@ type inn12Replacement struct {
 	authorized bool
 }
 
+func (r *inn12Replacement) Detect(in Invocation) ([]Finding, error) {
+	matches, err := r.VersionedDetector.Detect(in)
+	if err != nil {
+		return nil, err
+	}
+	for i := range matches {
+		matches[i].Locale = "ru"
+	}
+	return matches, nil
+}
+
 func (*inn12Replacement) RequiresCompleteFindings() bool { return true }
 
 func validReplacementID(m PackManifest) bool {
