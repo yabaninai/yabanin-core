@@ -147,6 +147,20 @@ patterns, not comprehensive detection of every identifier or attack.
 
 ## Coverage declarations
 
+Use the approved public key and canonical digest to inspect a single signed
+pack offline. Obtain both independently of the transferred files.
+
+```bash
+yb evaluate pack --manifest current/manifest.json --coverage \
+  --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$CURRENT_SHA256"
+```
+
+The command verifies the signature, digest, declared files and detector rules.
+It prints the pack ID, version, key ID, digest and eight ordered scenario rows.
+The `reason` field carries the publisher's explanation for `partial` and
+`not_covered` and is empty otherwise. This mode reads no sample, performs no
+activation and accepts no previous manifest or previous digest.
+
 Coverage metadata is optional and implemented today. A `coverage` entry
 contains `rule_id`, `ev_ids`, and `evidence_test`. Scenario identifiers come
 from the package's closed `EV-A01` through `EV-A08` registry. Loading checks
