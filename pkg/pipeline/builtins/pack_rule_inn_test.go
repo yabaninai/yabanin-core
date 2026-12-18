@@ -39,6 +39,7 @@ func TestPackRuleINN12(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := packRuleRegistrationPolicy(detector, map[string]any{"action": "deny"})
 			spec.Mode = tc.mode
+			spec.Steps[0].ID = "pack-step"
 			policy, err := eng.CompilePolicy(spec)
 			if err != nil {
 				t.Fatalf("compile weighted INN12 policy: %v", err)
