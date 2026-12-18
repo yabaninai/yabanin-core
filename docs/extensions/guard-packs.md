@@ -302,9 +302,9 @@ yb evaluate pack --manifest current/manifest.json --coverage \
 ```
 
 To compare two signed versions of the same pack offline, use distinct
-approved payload digests. Supply `--previous-trusted-key` only in this
-mode when the earlier version used a different signing key. Omit the
-option to verify both versions with the current key.
+approved payload digests. For `--compare-coverage` or `--compare-sample`,
+supply `--previous-trusted-key` when the earlier version used a different
+signing key. Omit it to verify both versions with the current key.
 
 ```bash
 yb evaluate pack --compare-coverage --manifest current/manifest.json \
@@ -318,7 +318,13 @@ The JSON includes a coverage report for each of `current` and `previous`.
 `changed_scenarios` lists EV-A01 through EV-A08 in order when a state
 or signed reason differs. Identical declarations yield `[]`, even after
 key rotation. The command reads no sample and leaves both versions
-untouched. Test actual matches separately with a synthetic sample.
+untouched. To check what each version detects on a synthetic example,
+replace `--compare-coverage` with `--compare-sample` in that command and
+redirect the input from a private file with `< synthetic.txt`. Keep both
+digests and keys. The command verifies the pair before reading stdin and
+returns the same report as the admin sample comparison below. Use one
+mode per invocation. The older text preview still expects one publisher
+key for both versions.
 
 In the dashboard, validate two signed versions of the same pack. Select
 which is current and which is previous. Compare the declarations before
