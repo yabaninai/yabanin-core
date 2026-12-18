@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strconv"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
