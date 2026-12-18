@@ -138,8 +138,9 @@ with a mismatched selection fails. Restore the reviewed files, or publish
 changed content under a new version and activate it explicitly.
 
 Revision zero denotes an old selection without a recorded hash. Review and
-activate a new version to pin it. Upgrade all readers before relying on
-this check. Before removing migration 0040, return to the built-in chain.
+activate a new version to pin it. Rollback from a pinned pack cannot
+promote an unpinned predecessor. Review and explicitly activate those
+files if needed. Upgrade all readers before relying on this check. Before removing migration 0040, return to the built-in chain.
 Downgrading discards revision and rollback hashes.
 
 Activation uses a compare-and-swap operation in the durable policy store before

@@ -197,6 +197,9 @@ func adoptWithPrior(lifecycle *guardhooks.PackLifecycle, l *slog.Logger, mode gu
 	if previous == "" || previous == coreDurableVersion {
 		return lifecycle.AdoptStaged(previous, nil)
 	}
+	if state.Revision > 0 && state.PreviousManifestSHA256 == "" {
+		return lifecycle.AdoptStagedUnrestorable(previous, errors.New("previous guard pack has no durable manifest hash"))
+	}
 	prior, err := loadDurablePrior(mode, packRoot, previous, verifier)
 	if err == nil && state.PreviousManifestSHA256 != "" && prior.ManifestSHA256() != state.PreviousManifestSHA256 {
 		err = errors.New("previous guard pack manifest does not match durable revision")

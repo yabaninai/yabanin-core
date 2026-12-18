@@ -107,3 +107,32 @@ func TestGuardPackRevisionRollbackAfterRestart_Integration(t *testing.T) {
 	restarted := mustHydrated(t, ctx, cas, root)
 	assertGuardPackRevisionEffects(t, restarted.ActiveHook(), "restart", original, next, other)
 }
+
+func TestGuardPackRevisionUnpinnedHistory_Integration(t *testing.T) {
+	pool := testdb.Postgres(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		_, err := pool.Exec(context.Background(), "DELETE FROM guard_pack_state WHERE id = 1")
+		require.NoError(t, err)
+	})
+	_, err := pool.Exec(ctx, "INSERT INTO guard_pack_state (id, active_version, previous_version) VALUES (1, 'legacy@1', 'core')")
+	require.NoError(t, err)
+	cas := policystore.NewGuardPolicyCAS(pool)
+	root := t.TempDir()
+	writeVersionedPack(t, root, "legacy", "1", "LEGACY_ORIGINAL")
+	writeVersionedPack(t, root, "reviewed", "2", "NEW_REVIEWED")
+	live := mustHydrated(t, ctx, cas, root)
+	assertGuardPackRevisionEffects(t, live.ActiveHook(), "legacy", "LEGACY_ORIGINAL", "NEW_REVIEWED")
+	_, err = stageAndActivate(t, live, root, "reviewed")
+	require.NoError(t, err)
+	require.Error(t, live.Rollback(ctx))
+	writeVersionedPack(t, root, "legacy", "1", "LEGACY_ALTERED")
+	restarted := mustHydrated(t, ctx, cas, root)
+	require.Error(t, restarted.Rollback(ctx))
+	assertGuardPackRevisionEffects(t, restarted.ActiveHook(), "unpinned history", "NEW_REVIEWED", "LEGACY_ALTERED")
+	state, err := cas.ActiveGuardPackState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Revision)
+	require.Equal(t, "reviewed@2", state.ActiveVersion)
+	require.Empty(t, state.PreviousManifestSHA256)
+}

@@ -388,10 +388,10 @@ func (p *PackLifecycle) Activate(ctx context.Context) error {
 	if err := p.commitSelection(ctx, p.stagedVersion(), p.staged); err != nil {
 		return fmt.Errorf("guard pack activate: policy CAS: %w", err)
 	}
-	// The new prior is the chain that was actually active, so a later
-	// rollback restores a real hook; any adopt-time unrestorable marker is
-	// obsolete from here on.
 	p.priorUnrestorable = nil
+	if p.revision == 1 && p.current != BuiltinChainVersion {
+		p.priorUnrestorable = errors.New("previous guard pack has no durable manifest hash")
+	}
 	p.prior, p.active = p.active, p.staged
 	p.previous, p.current = p.current, p.stagedVersion()
 	p.staged = nil
