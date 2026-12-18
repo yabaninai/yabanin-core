@@ -343,6 +343,44 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(page.getByTestId('guardpacks-simulate-pack')).toHaveText('Pack under preview: beta@7')
   })
 
+  await t.test('proportional wrapped findings remain visible with and without range geometry', async t => {
+    const page = await mount(t, browser, code)
+    const input = page.getByTestId('guardpacks-sample-input')
+    const run = page.getByTestId('guardpacks-simulate-run')
+    const select = page.getByTestId('guardpacks-simulation-findings').getByRole('button')
+    await page.route(`${packs}/simulate`, route => route.fulfill({ json: {
+      status: 'simulated', ...packProof('1'), total_findings: 1, truncated: false,
+      findings: [{ detector: 'middle', category: 'fixture', confidence: 1, start: 3000, end: 3006 }],
+    } }))
+    await input.evaluate(el => {
+      el.style.font = '14px/20px sans-serif'
+      el.style.width = '750px'
+    })
+    for (const fallback of [false, true]) {
+      if (fallback) await input.evaluate(el => { Object.defineProperty(el, 'createValueRange', { value: undefined }) })
+      for (const [first, last] of [['W', 'i'], ['i', 'W']]) {
+        await input.fill(first.repeat(3000) + '🚀Я' + last.repeat(3000))
+        await run.click()
+        await expect(select).toBeEnabled()
+        await input.evaluate(el => { el.scrollTop = 0 })
+        await select.click()
+        await expectSampleSelection(input, 3000, 3003)
+        const visible = await input.evaluate((el: HTMLTextAreaElement) => {
+          // The prototype remains available to the test when the field hides its method.
+          const prototype = HTMLTextAreaElement.prototype as HTMLTextAreaElement & {
+            createValueRange(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect(): void }
+          }
+          const range = prototype.createValueRange.call(el, el.selectionStart, el.selectionEnd)
+          const rect = range.getBoundingClientRect()
+          range.disconnect()
+          const field = el.getBoundingClientRect()
+          return rect.height > 0 && rect.top >= field.top && rect.bottom <= field.bottom
+        })
+        assert.ok(visible, `middle of ${first}-first sample, fallback=${fallback}`)
+      }
+    }
+  })
+
   await t.test('uneven wrapped lines still reveal findings without native range geometry', async t => {
     const page = await mount(t, browser, code)
     const input = page.getByTestId('guardpacks-sample-input')
@@ -357,6 +395,7 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await input.fill('a\n'.repeat(120) + 'z'.repeat(2400) + '\n' + 'b\n'.repeat(80) + 'end')
     await input.evaluate(el => {
       Object.defineProperty(el, 'createValueRange', { value: undefined })
+      Object.defineProperty(document, 'caretPositionFromPoint', { value: undefined })
       el.style.lineHeight = '20px'
       el.style.padding = '0'
     })
