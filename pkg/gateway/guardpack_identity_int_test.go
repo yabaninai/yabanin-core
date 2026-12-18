@@ -24,7 +24,6 @@ func TestGuardPackBootstrapDirectoryIdentity_Integration(t *testing.T) {
 			root := t.TempDir()
 			const golden, beta, alpha = "IDENTITY_GOLDEN", "IDENTITY_BETA", "IDENTITY_ALPHA"
 			writeVersionedPack(t, root, "golden", "1", golden)
-			writeVersionedPack(t, root, "beta", "1", beta)
 			w := startupPolicyWiring(t, pool, root, "database", "golden")
 			previous, previousDigest, revision := "core", "", 1
 			var before string
@@ -32,6 +31,11 @@ func TestGuardPackBootstrapDirectoryIdentity_Integration(t *testing.T) {
 				assertGuardPackBootstrapEgress(t, w, golden, beta)
 				before = guardPackBootstrapRow(t, pool)
 				previous, previousDigest, revision = "golden@1", startupManifestHash(t, root, "golden"), 2
+				priv, pub := signingKeyFixture(t)
+				writeSignedGuardPackFixture(t, root, "beta", "1", beta, priv, "release")
+				t.Setenv("YABANIN_GUARD_PACK_VERIFY_KEYS_DIR", writeVerifierKeyDir(t, "release", pub))
+			} else {
+				writeVersionedPack(t, root, "beta", "1", beta)
 			}
 
 			betaDir, alphaDir := filepath.Join(root, "beta"), filepath.Join(root, "alpha")
@@ -39,16 +43,17 @@ func TestGuardPackBootstrapDirectoryIdentity_Integration(t *testing.T) {
 			t.Setenv("YABANIN_GUARD_PACK_STARTUP", policy)
 			t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "alpha")
 			gw, err := startGuardPackBootstrapGateway(t, w)
-			require.ErrorContains(t, err, "pack ID")
+			require.ErrorContains(t, err, `pack ID "beta" does not match directory "alpha"`)
 			require.Nil(t, gw.guardLifecycle)
 			require.Nil(t, gw.guardWatch)
+			require.NotNil(t, gw.guardHooks)
+			require.Empty(t, gw.guardHooks.ManifestSHA256())
 			if policy == "env" {
 				require.Equal(t, before, guardPackBootstrapRow(t, pool), "refused override changed the selected row")
 			} else {
 				assertNoRow()
 			}
 
-			// Correct the directory without changing the requested pack or startup policy.
 			require.NoError(t, os.Rename(alphaDir, betaDir))
 			writeVersionedPack(t, root, "alpha", "1", alpha)
 			assertGuardPackBootstrapEgress(t, w, alpha, beta+" "+golden)
@@ -60,6 +65,12 @@ func TestGuardPackBootstrapDirectoryIdentity_Integration(t *testing.T) {
 			require.Equal(t, startupManifestHash(t, root, "alpha"), state.ActiveManifestSHA256)
 			require.Equal(t, previous, state.PreviousVersion)
 			require.Equal(t, previousDigest, state.PreviousManifestSHA256)
+
+			row := guardPackBootstrapRow(t, pool)
+			t.Setenv("YABANIN_GUARD_PACK_STARTUP", "database")
+			t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "beta")
+			assertGuardPackBootstrapEgress(t, w, alpha, beta+" "+golden)
+			require.Equal(t, row, guardPackBootstrapRow(t, pool))
 		})
 	}
 }

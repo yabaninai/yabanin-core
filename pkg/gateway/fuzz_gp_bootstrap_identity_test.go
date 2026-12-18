@@ -22,8 +22,8 @@ func gpBootstrapIdentityRenamed(t *testing.T, text string) {
 	golden := filepath.Join(root, "golden")
 	renamed := filepath.Join(root, "renamed")
 	require.NoError(t, os.Rename(golden, renamed))
-	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "renamed")
-	gpBootstrapIdentityRefused(t)
+	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "decoy,renamed")
+	gpBootstrapIdentityRefused(t, `pack ID "golden" does not match directory "renamed"`)
 
 	require.NoError(t, os.Rename(renamed, golden))
 	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "golden")
@@ -44,7 +44,8 @@ func gpBootstrapIdentityMalformed(t *testing.T, text string) {
 	manifest := filepath.Join(root, "golden", "manifest.json")
 	truncated := `{"pack_id":"golden","pack_version":"` + text + `"`
 	require.NoError(t, os.WriteFile(manifest, []byte(truncated), 0o600))
-	gpBootstrapIdentityRefused(t)
+	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "decoy,golden")
+	gpBootstrapIdentityRefused(t, "guard pack manifest: decode")
 }
 
 func gpBootstrapIdentityFixture(t *testing.T, sample string) string {
@@ -54,15 +55,17 @@ func gpBootstrapIdentityFixture(t *testing.T, sample string) string {
 	writeVersionedPack(t, root, "decoy", "1", "^"+guardPackNoDBDecoy+"$")
 	signedWiringEnv(t, root, "")
 	t.Setenv(guardPackNoDBStartupEnv, "env")
-	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "golden")
 	return root
 }
 
-func gpBootstrapIdentityRefused(t *testing.T) {
+func gpBootstrapIdentityRefused(t *testing.T, reason string) {
 	t.Helper()
 	gw, err := gpBootstrapIdentityLoad(t)
-	require.Error(t, err)
+	require.ErrorContains(t, err, reason)
 	require.Nil(t, gw.guardLifecycle)
+	require.NotNil(t, gw.guardHooks)
+	require.Empty(t, gw.guardHooks.ManifestSHA256())
+	require.Nil(t, gw.guardWatch)
 }
 
 func gpBootstrapIdentityLoad(t *testing.T) (*gateway, error) {
