@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice } from '../components/astra/StateNotice'
@@ -256,8 +256,13 @@ function PackStatus({ t, status, loading, loadError }: {
 function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView }) {
   return (
     <div className="astra-panel grid gap-3 px-4 py-3 text-sm sm:grid-cols-2 lg:grid-cols-4" data-testid="guardpacks-status-values">
-      <StatusCell label={t('guardPacks.statusActive')} value={status.activeVersion} testId="guardpacks-status-active" />
-      <StatusCell label={t('guardPacks.statusPrevious')} value={status.previousVersion} testId="guardpacks-status-previous" />
+      <StatusCell label={t('guardPacks.statusActive')} value={status.activeVersion} testId="guardpacks-status-active">
+        {status.activeManifestSha256 && <ManifestHash value={status.activeManifestSha256} testId="guardpacks-status-active-sha256" />}
+        {status.activeUnpinned && <p className="mt-1 text-xs text-[color:var(--astra-text-muted)]">{t('guardPacks.statusUnpinned')}</p>}
+      </StatusCell>
+      <StatusCell label={t('guardPacks.statusPrevious')} value={status.previousVersion} testId="guardpacks-status-previous">
+        {status.previousManifestSha256 && <ManifestHash value={status.previousManifestSha256} testId="guardpacks-status-previous-sha256" />}
+      </StatusCell>
       <StatusCell label={t('guardPacks.statusStaged')} value={status.stagedVersion === '' ? '—' : status.stagedVersion} testId="guardpacks-status-staged" />
       <div className="min-w-0">
         <p className="text-[12px] uppercase tracking-wide text-[color:var(--astra-text-muted)]">{t('guardPacks.statusLoadCheck')}</p>
@@ -269,6 +274,11 @@ function PackStatusValues({ t, status }: { t: TFunc; status: GuardPackStatusView
           </p>
         )}
       </div>
+      {status.revision > 0 && (
+        <p className="text-[12px] font-medium text-[color:var(--astra-ink)] sm:col-span-2 lg:col-span-4" data-testid="guardpacks-status-revision">
+          {t('guardPacks.statusRevision', { revision: status.revision })}
+        </p>
+      )}
       <p className="text-[12px] text-[color:var(--astra-text-muted)] sm:col-span-2 lg:col-span-4">{status.check}</p>
       {!status.activePackLoadable && status.loadError && (
         <p className="text-[12px] text-[color:var(--astra-ink)] sm:col-span-2 lg:col-span-4" data-testid="guardpacks-status-load-error-detail">{status.loadError}</p>
@@ -361,7 +371,7 @@ function ManifestHash({ value, testId }: { value: string; testId: string }) {
   return (
     <span className="mt-1 flex items-baseline gap-2 text-xs" dir="ltr">
       <span className="shrink-0 text-[color:var(--astra-text-muted)]">SHA-256</span>
-      <code className="select-text break-all" data-testid={testId}>{value}</code>
+      <code className="select-text break-all" data-testid={testId} title={value}>{value}</code>
     </span>
   )
 }
@@ -533,11 +543,12 @@ function PackJournal({ t, outcome }: { t: TFunc; outcome: MutationOutcome | null
   )
 }
 
-function StatusCell(props: { label: string; value: string; testId: string }) {
+function StatusCell(props: { label: string; value: string; testId: string; children?: ReactNode }) {
   return (
     <div className="min-w-0">
       <p className="text-[12px] uppercase tracking-wide text-[color:var(--astra-text-muted)]">{props.label}</p>
       <p className="truncate font-medium text-[color:var(--astra-ink)]" data-testid={props.testId} title={props.value}>{props.value}</p>
+      {props.children}
     </div>
   )
 }

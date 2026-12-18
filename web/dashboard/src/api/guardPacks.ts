@@ -42,6 +42,10 @@ export interface GuardPackRuntimeStatus {
 export interface GuardPackStatus {
   active_version: string
   previous_version: string
+  /** Durable state revision; zero denotes unpinned legacy or fresh state. */
+  revision: number
+  active_manifest_sha256?: string
+  previous_manifest_sha256?: string
   updated_by?: string
   /** RFC3339; absent when no durable activation was ever recorded. */
   updated_at?: string

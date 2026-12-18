@@ -149,18 +149,80 @@ describe('audit journal client-side filter', () => {
 
 describe('status normalization (no zero dates, no fabricated health)', () => {
   it('full body maps field-for-field', () => {
+    const previousManifestSha256 = 'f'.repeat(64)
     const view = statusView({
-      active_version: 'alpha@1', previous_version: 'core',
+      active_version: 'alpha@1', previous_version: 'alpha@2', revision: 7,
+      active_manifest_sha256: manifestSha256, previous_manifest_sha256: previousManifestSha256,
       updated_by: 'root@x.test', updated_at: '2026-10-24T00:00:00Z',
       staged_version: 'beta@3',
       runtime: { active_pack_loadable: true, check: 'load check text' },
     })
     assert.deepEqual(view, {
-      activeVersion: 'alpha@1', previousVersion: 'core',
+      activeVersion: 'alpha@1', previousVersion: 'alpha@2', revision: 7,
+      activeManifestSha256: manifestSha256, previousManifestSha256, activeUnpinned: false,
       updatedBy: 'root@x.test', updatedAt: '2026-10-24T00:00:00Z',
       stagedVersion: 'beta@3',
       activePackLoadable: true, loadError: null, check: 'load check text',
     })
+  })
+  it('shows neither proof nor an unpinned warning for fresh built-in state', () => {
+    const view = statusView({ active_version: '', previous_version: 'core', revision: 0 })
+    assert.equal(view.revision, 0)
+    assert.equal(view.activeManifestSha256, null)
+    assert.equal(view.previousManifestSha256, null)
+    assert.equal(view.activeUnpinned, false)
+  })
+  it('marks legacy custom state without proof as unpinned', () => {
+    for (const raw of [{ active_version: 'alpha@1,beta@2', revision: 0 }, { active_version: 'alpha@1' }]) {
+      const view = statusView(raw)
+      assert.equal(view.revision, 0)
+      assert.equal(view.activeManifestSha256, null)
+      assert.equal(view.previousManifestSha256, null)
+      assert.equal(view.activeUnpinned, true)
+    }
+  })
+  it('keeps previous proof independently after rollback to built-in', () => {
+    const view = statusView({
+      active_version: 'core', previous_version: 'alpha@1', revision: 2,
+      active_manifest_sha256: 'b'.repeat(64), previous_manifest_sha256: manifestSha256,
+    })
+    assert.equal(view.revision, 2)
+    assert.equal(view.activeManifestSha256, null)
+    assert.equal(view.previousManifestSha256, manifestSha256)
+    assert.equal(view.activeUnpinned, false)
+  })
+  it('keeps durable active proof and runtime failure details independently', () => {
+    const view = statusView({
+      active_version: 'alpha@1', previous_version: 'core', revision: 3,
+      active_manifest_sha256: manifestSha256,
+      runtime: { active_pack_loadable: false, load_error: 'manifest mismatch', check: 'load check text' },
+    })
+    assert.equal(view.activeManifestSha256, manifestSha256)
+    assert.equal(view.previousManifestSha256, null)
+    assert.equal(view.activeUnpinned, false)
+    assert.equal(view.activePackLoadable, false)
+    assert.equal(view.loadError, 'manifest mismatch')
+    assert.equal(view.check, 'load check text')
+  })
+  it('rejects malformed proof for either version', () => {
+    for (const hash of [undefined, null, 123, '', manifestSha256.toUpperCase(), manifestSha256.slice(1), `${manifestSha256}\n`, 'z'.repeat(64)]) {
+      const view = statusView({
+        active_version: 'alpha@1', previous_version: 'beta@2', revision: 3,
+        active_manifest_sha256: hash, previous_manifest_sha256: hash,
+      })
+      assert.equal(view.revision, 3)
+      assert.equal(view.activeManifestSha256, null)
+      assert.equal(view.previousManifestSha256, null)
+      assert.equal(view.activeUnpinned, true)
+    }
+  })
+  it('does not claim pinning for a zero or invalid revision', () => {
+    for (const revision of [0, -1, 1.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const view = statusView({ active_version: 'alpha@1', revision, active_manifest_sha256: manifestSha256 })
+      assert.equal(view.revision, 0)
+      assert.equal(view.activeManifestSha256, null)
+      assert.equal(view.activeUnpinned, true)
+    }
   })
   it('a missing updated_at is unknown (null), never a zero date', () => {
     assert.equal(statusView({ active_version: 'core', staged_version: '', runtime: { active_pack_loadable: true } }).updatedAt, null)

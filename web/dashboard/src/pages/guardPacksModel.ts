@@ -149,6 +149,10 @@ export function filterGuardPackJournal(entries: AuditLogEntry[]): AuditLogEntry[
 export interface GuardPackStatusView {
   activeVersion: string
   previousVersion: string
+  revision: number
+  activeManifestSha256: string | null
+  previousManifestSha256: string | null
+  activeUnpinned: boolean
   updatedBy: string | null
   /** Null when no durable activation was ever recorded (never a zero date). */
   updatedAt: string | null
@@ -158,30 +162,51 @@ export interface GuardPackStatusView {
   check: string
 }
 
-/**
- * Normalizes the raw status body. Defensive against a degraded/stub body
- * (missing runtime object) by falling to the honest unknown state rather
- * than crashing or claiming health.
- */
-export function statusView(raw: Partial<{
+type GuardPackStatusInput = Partial<{
   active_version: string
   previous_version: string
+  revision: unknown
+  active_manifest_sha256: unknown
+  previous_manifest_sha256: unknown
   updated_by?: string
   updated_at?: string
   staged_version: string
   runtime: { active_pack_loadable?: boolean; load_error?: string; check?: string }
-}> | null | undefined): GuardPackStatusView {
-  const runtime = raw?.runtime ?? {}
-  const updatedAt = typeof raw?.updated_at === 'string' && raw.updated_at !== '' ? raw.updated_at : null
+}>
+
+function statusText(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+function statusRevision(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0
+}
+
+function statusProof(version: string, revision: number, hash: unknown): string | null {
+  return version !== 'core' && revision > 0 && isManifestSha256(hash) ? hash : null
+}
+
+/** A missing runtime check never implies a healthy pack. */
+export function statusView(raw: GuardPackStatusInput | null | undefined): GuardPackStatusView {
+  const body: GuardPackStatusInput = raw ?? {}
+  const runtime = body.runtime ?? {}
+  const activeVersion = durableVersionLabel(statusText(body.active_version) ?? '')
+  const previousVersion = durableVersionLabel(statusText(body.previous_version) ?? '')
+  const revision = statusRevision(body.revision)
+  const activeManifestSha256 = statusProof(activeVersion, revision, body.active_manifest_sha256)
   return {
-    activeVersion: durableVersionLabel(raw?.active_version ?? ''),
-    previousVersion: durableVersionLabel(raw?.previous_version ?? ''),
-    updatedBy: typeof raw?.updated_by === 'string' && raw.updated_by !== '' ? raw.updated_by : null,
-    updatedAt,
-    stagedVersion: typeof raw?.staged_version === 'string' ? raw.staged_version : '',
+    activeVersion,
+    previousVersion,
+    revision,
+    activeManifestSha256,
+    previousManifestSha256: statusProof(previousVersion, revision, body.previous_manifest_sha256),
+    activeUnpinned: activeVersion !== 'core' && activeManifestSha256 === null,
+    updatedBy: statusText(body.updated_by),
+    updatedAt: statusText(body.updated_at),
+    stagedVersion: statusText(body.staged_version) ?? '',
     activePackLoadable: runtime.active_pack_loadable === true,
-    loadError: typeof runtime.load_error === 'string' && runtime.load_error !== '' ? runtime.load_error : null,
-    check: typeof runtime.check === 'string' ? runtime.check : '',
+    loadError: statusText(runtime.load_error),
+    check: statusText(runtime.check) ?? '',
   }
 }
 
