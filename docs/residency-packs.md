@@ -142,6 +142,29 @@ for another region. The gateway accepts external files only for
 `sg_pdpa_mas` in SG, `in_dpdp_rbi` in IN, `id_pdp` in ID and `jp_appi` in JP. A CLI decision cannot
 confirm gateway acceptance or live enforcement.
 
+### Compare a proposed change before restart
+
+Keep the previously approved directory intact. Place the proposed file
+with the same pack ID and region in a separate directory and obtain its
+SHA-256 from a trusted source. Change `pack_version` whenever the file
+bytes change. For example, with `NEXT_SHA256` set to the approved digest,
+check whether the proposed Singapore rule still permits the EU destination.
+
+```bash
+yb evaluate residency --dir "$PWD/proposed" --pack-id sg_pdpa_mas \
+  --region SG --model-region EU --family openai \
+  --expected-digest "$NEXT_SHA256" \
+  --previous-dir "$PWD/residency-preview/packs/residency" \
+  --expected-previous-digest cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b
+```
+
+The top-level fields describe the proposal. `previous` contains the
+earlier decision on the same input. `decision_changed` is true if the
+allowance, reason or ordered violations differ. A new version with the
+same decision reports false. Both inputs must verify before any result
+is printed. The command leaves the gateway and organization settings
+untouched.
+
 ## Per-organization settings
 
 In organization settings or the onboarding wizard, select Singapore (SG),
