@@ -2959,7 +2959,7 @@ paths:
       operationId: getGuardPackStatus
       x-permission: root
       responses:
-        "200": { description: "Status: {active_version, previous_version, updated_by, updated_at, staged_version, runtime: {active_pack_loadable, load_error?, check}} — the load check is the same manifest decode + SHA-256 verification + detector compile every replica's adoption performs; a load failure keeps replicas on the last known-good hook and counts in gateway_guard_pack_watch_failures_total (which this endpoint deliberately does not restate)" }
+        "200": { description: "Status includes active_version, previous_version, revision, optional active_manifest_sha256 and previous_manifest_sha256, updated_by, updated_at, staged_version and runtime (active_pack_loadable, optional load_error, check). Revision zero has no saved proof. The local load check tests the requested version, saved proof and detector compilation. It does not measure replica adoption." }
         "500": { description: Guard policy store failed }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/validate:

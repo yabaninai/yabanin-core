@@ -1658,6 +1658,8 @@
     "statusStaged": "스테이징된 후보 (이 프로세스)",
     "statusLoadCheck": "활성 팩 로드 검사",
     "statusLoadOk": "이 서버에서 로드 가능",
+    "statusRevision": "리비전 {{revision}}",
+    "statusUnpinned": "저장된 매니페스트 해시 없음",
     "statusLoadFailed": "로드 불가 — 복제본은 마지막 정상 훅 유지",
     "packsTitle": "디스크의 팩",
     "packsCaption": "디스크의 탐지 팩",

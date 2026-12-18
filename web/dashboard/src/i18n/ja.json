@@ -1658,6 +1658,8 @@
     "statusStaged": "ステージ済み候補 (このプロセス)",
     "statusLoadCheck": "アクティブパックのロード検証",
     "statusLoadOk": "このサーバーで読み込み可能",
+    "statusRevision": "リビジョン {{revision}}",
+    "statusUnpinned": "マニフェストのハッシュは未保存です",
     "statusLoadFailed": "ロード不可 — レプリカは最後に正常なフックを維持",
     "packsTitle": "ディスク上のパック",
     "packsCaption": "ディスク上の検出パック",

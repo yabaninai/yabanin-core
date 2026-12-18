@@ -1687,6 +1687,8 @@
     "statusStaged": "Staged candidate (this process)",
     "statusLoadCheck": "Active pack load check",
     "statusLoadOk": "Loadable on this server",
+    "statusRevision": "Revision {{revision}}",
+    "statusUnpinned": "No saved manifest hash",
     "statusLoadFailed": "Does not load — replicas keep the last known-good hook",
     "packsTitle": "On-disk packs",
     "packsCaption": "Detector packs on disk",

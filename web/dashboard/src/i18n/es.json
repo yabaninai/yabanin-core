@@ -1678,6 +1678,8 @@
     "statusStaged": "Candidato preparado (este proceso)",
     "statusLoadCheck": "Comprobación de carga del paquete activo",
     "statusLoadOk": "Se puede cargar en este servidor",
+    "statusRevision": "Revisión {{revision}}",
+    "statusUnpinned": "No se ha guardado el hash del manifiesto",
     "statusLoadFailed": "No carga — las réplicas mantienen el último hook correcto",
     "packsTitle": "Paquetes en disco",
     "packsCaption": "Paquetes de detectores en disco",

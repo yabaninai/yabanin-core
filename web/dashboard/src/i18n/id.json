@@ -1658,6 +1658,8 @@
     "statusStaged": "Kandidat yang di-stage (proses ini)",
     "statusLoadCheck": "Pemeriksaan muat paket aktif",
     "statusLoadOk": "Dapat dimuat di server ini",
+    "statusRevision": "Revisi {{revision}}",
+    "statusUnpinned": "Hash manifes belum disimpan",
     "statusLoadFailed": "Tidak dapat termuat — replika mempertahankan hook terakhir yang sehat",
     "packsTitle": "Paket di disk",
     "packsCaption": "Paket detektor di disk",

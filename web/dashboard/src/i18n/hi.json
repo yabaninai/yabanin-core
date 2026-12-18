@@ -1668,6 +1668,8 @@
     "statusStaged": "स्टेज किया गया उम्मीदवार (यह प्रोसेस)",
     "statusLoadCheck": "सक्रिय पैक लोड जाँच",
     "statusLoadOk": "इस सर्वर पर लोड किया जा सकता है",
+    "statusRevision": "संशोधन {{revision}}",
+    "statusUnpinned": "मैनिफ़ेस्ट हैश सहेजा नहीं गया है",
     "statusLoadFailed": "लोड नहीं होता — रेप्लिका अंतिम सही हुक बनाए रखते हैं",
     "packsTitle": "डिस्क पर पैक",
     "packsCaption": "डिस्क पर डिटेक्टर पैक",

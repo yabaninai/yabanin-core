@@ -1708,6 +1708,8 @@
     "statusStaged": "مرشّح مُحضَّر (هذه العملية)",
     "statusLoadCheck": "فحص تحميل الحزمة النشطة",
     "statusLoadOk": "يمكن تحميلها على هذا الخادم",
+    "statusRevision": "المراجعة {{revision}}",
+    "statusUnpinned": "لم يتم حفظ بصمة ملف التعريف",
     "statusLoadFailed": "لا تُحمَّل — تحتفظ النسخ المكررة بآخر خطاف سليم",
     "packsTitle": "الحزم على القرص",
     "packsCaption": "حزم الكواشف على القرص",

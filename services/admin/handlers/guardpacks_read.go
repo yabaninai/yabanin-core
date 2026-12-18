@@ -197,6 +197,9 @@ type guardPackRuntimeStatus struct {
 }
 
 type guardPackStatusResponse struct {
+	Revision               int64  `json:"revision"`
+	ActiveManifestSHA256   string `json:"active_manifest_sha256,omitempty"`
+	PreviousManifestSHA256 string `json:"previous_manifest_sha256,omitempty"`
 	// Durable requested state (the coordination point every replica watches).
 	ActiveVersion   string `json:"active_version"`
 	PreviousVersion string `json:"previous_version"`
@@ -229,15 +232,18 @@ func (g *GuardPackHandlers) handleStatus(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "guard policy store failed"})
 		return
 	}
-	loadable, loadErr := checkDurablePackLoadable(g.packDir, state.ActiveVersion, g.verifier)
+	loadable, loadErr := checkDurablePackLoadable(g.packDir, state.Selection(), g.verifier)
 	resp := guardPackStatusResponse{
-		ActiveVersion:   state.ActiveVersion,
-		PreviousVersion: state.PreviousVersion,
-		StagedVersion:   g.lifecycle.StagedVersion(),
+		Revision:               state.Revision,
+		ActiveManifestSHA256:   state.ActiveManifestSHA256,
+		PreviousManifestSHA256: state.PreviousManifestSHA256,
+		ActiveVersion:          state.ActiveVersion,
+		PreviousVersion:        state.PreviousVersion,
+		StagedVersion:          g.lifecycle.StagedVersion(),
 		Runtime: guardPackRuntimeStatus{
 			ActivePackLoadable: loadable,
 			LoadError:          loadErr,
-			Check:              "durable active version loaded from the pack root (the same load the runtime materialization performs; a failure keeps replicas on the last known-good hook and counts in gateway_guard_pack_watch_failures_total)",
+			Check:              "Local files are checked against the requested version and any saved manifest hash. Monitor replica failures with gateway_guard_pack_watch_failures_total.",
 		},
 	}
 	if !state.UpdatedAt.IsZero() {
@@ -247,23 +253,38 @@ func (g *GuardPackHandlers) handleStatus(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// checkDurablePackLoadable mirrors the runtime adoption's resolution
-// (pkg/gateway resolveDurableGuardPackSources + LoadPackHookWithVerifier
-// semantics): split the durable identity on ",", resolve each pack@version
-// under the pack root, decode (under the surface's verifier) + fully load
-// it. Read-only — nothing is staged or activated, and no lifecycle state is
-// touched.
-func checkDurablePackLoadable(packDir, identity string, verifier guardhooks.SignatureVerifier) (bool, string) {
-	identity = strings.TrimSpace(identity)
+// Check the whole group without staging it on this process.
+func checkDurablePackLoadable(packDir string, selected guardhooks.PackRevision, verifier guardhooks.SignatureVerifier) (bool, string) {
+	identity := strings.TrimSpace(selected.Version)
 	if identity == "" || identity == guardhooks.BuiltinChainVersion {
 		return true, ""
 	}
+	sources, reason := statusPackSources(packDir, identity, verifier)
+	if reason != "" {
+		return false, reason
+	}
+	hook, err := guardhooks.LoadPackHookWithVerifier(guardhooks.ModeLog, verifier, sources)
+	if err != nil {
+		return false, fmt.Sprintf("load durable pack %s: %v", identity, err)
+	}
+	if selected.ManifestSHA256 != "" && hook.ManifestSHA256() != selected.ManifestSHA256 {
+		return false, fmt.Sprintf("manifest for %s does not match the requested revision", identity)
+	}
+	return true, ""
+}
+
+func validDurableDirectory(id string) bool {
+	return id != "" && filepath.Base(id) == id && id != "." && id != ".."
+}
+
+func statusPackSources(packDir, identity string, verifier guardhooks.SignatureVerifier) ([]guardhooks.PackSource, string) {
+	var sources []guardhooks.PackSource
 	seen := make(map[string]bool)
 	for _, part := range strings.Split(identity, ",") {
 		part = strings.TrimSpace(part)
 		packID, version, ok := strings.Cut(part, "@")
-		if !ok || packID == "" || version == "" || filepath.Base(packID) != packID || packID == "." || packID == ".." {
-			return false, fmt.Sprintf("malformed durable guard pack identity %q", part)
+		if !ok || version == "" || !validDurableDirectory(packID) {
+			return nil, fmt.Sprintf("malformed durable guard pack identity %q", part)
 		}
 		if seen[packID] {
 			continue
@@ -272,20 +293,18 @@ func checkDurablePackLoadable(packDir, identity string, verifier guardhooks.Sign
 		root := filepath.Join(packDir, packID)
 		manifest, err := readPackFileBounded(filepath.Join(root, "manifest.json"), guardhooks.MaxPackManifestBytes)
 		if err != nil {
-			return false, fmt.Sprintf("read manifest for durable pack %q: %v", packID, err)
+			return nil, fmt.Sprintf("read manifest for durable pack %q: %v", packID, err)
 		}
 		decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
 		if err != nil {
-			return false, fmt.Sprintf("decode manifest for durable pack %q: %v", packID, err)
+			return nil, fmt.Sprintf("decode manifest for durable pack %q: %v", packID, err)
 		}
 		if decoded.PackID != packID || decoded.PackVersion != version {
-			return false, fmt.Sprintf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
+			return nil, fmt.Sprintf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
 		}
-		if _, _, err := guardhooks.LoadDetectorPackWithVerifier(root, manifest, verifier); err != nil {
-			return false, fmt.Sprintf("load durable pack %s@%s: %v", packID, version, err)
-		}
+		sources = append(sources, guardhooks.PackSource{Root: root, Manifest: manifest})
 	}
-	return true, ""
+	return sources, ""
 }
 
 // guardPackSimulateBody is the simulate request: the pack identity plus the
