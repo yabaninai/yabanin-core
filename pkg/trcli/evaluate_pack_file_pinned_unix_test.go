@@ -4,6 +4,8 @@ package trcli
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -88,4 +90,58 @@ func TestEvaluatePackFilePinnedRoot(t *testing.T) {
 			t.Fatalf("expected rejection of tampered original after retargeting, got preview=%t, err=%v", preview != nil, err)
 		}
 	})
+}
+
+func TestEvaluatePackFilePathFollowsParent(t *testing.T) {
+	decoy, _ := writePreviewFixture(t)
+	target, digest := writeCompareFixture(t, "example.pack", "2", previewFixture)
+	nested := filepath.Join(filepath.Dir(target), "inner")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(decoy), "to-inner")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatal(err)
+	}
+	// A lexical clean would select the decoy beside the link.
+	path := link + "/../manifest.json"
+	out, _, err := executePackPreview("TOKEN_42", "--manifest", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report packPreviewReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.PackVersion != "2" || report.Digest != digest {
+		t.Fatalf("resolved the wrong pack: %+v", report)
+	}
+}
+
+func TestEvaluatePackFileDetectorLinks(t *testing.T) {
+	path, _ := writePreviewFixture(t)
+	detector := filepath.Join(filepath.Dir(path), "detector.json")
+	payload := filepath.Join(filepath.Dir(path), "payload")
+	if err := os.Rename(detector, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(payload, detector); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := executePackPreview("TOKEN_42", "--manifest", path); err != nil {
+		t.Fatalf("unsigned in-pack absolute detector link: %v", err)
+	}
+	public, private := trustKey(t)
+	signTrustFixture(t, path, "signer", private)
+	args := []string{"--trusted-key", "signer=" + hex.EncodeToString(public), "--manifest", path}
+	assertTrustDenied(t, args...)
+	if err := os.Remove(detector); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(payload), detector); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := executePackPreview("TOKEN_42", args...); err != nil {
+		t.Fatalf("signed in-pack relative detector link: %v", err)
+	}
 }
