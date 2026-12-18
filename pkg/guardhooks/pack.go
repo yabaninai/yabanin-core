@@ -293,6 +293,10 @@ func verifyPackAt(root *os.Root, manifest PackManifest) (VerifiedPack, error) {
 	if err := verifyPackFiles(root, manifest.Files); err != nil {
 		return VerifiedPack{}, err
 	}
+	return verifiedPackMetadata(manifest)
+}
+
+func verifiedPackMetadata(manifest PackManifest) (VerifiedPack, error) {
 	canonical, err := canonicalPackPayload(manifest)
 	if err != nil {
 		return VerifiedPack{}, fmt.Errorf("guard pack verification: encode manifest: %w", err)

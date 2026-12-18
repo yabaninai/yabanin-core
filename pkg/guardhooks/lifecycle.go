@@ -87,25 +87,39 @@ func LoadDetectorPack(root string, manifestBytes []byte) (VerifiedPack, []Versio
 // signature policy applied: a manifest declaring a signature is verified
 // against the configured verifier (nil keeps the fail-closed default).
 func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier SignatureVerifier) (VerifiedPack, []VersionedDetector, error) {
-	manifest, err := DecodePackManifestWithVerifier(manifestBytes, verifier)
+	manifest, err := decodeDetectorManifest(manifestBytes, verifier)
 	if err != nil {
 		return VerifiedPack{}, nil, err
-	}
-	// Reject unsupported pack shapes before any file is opened or hashed so a
-	// manifest with many entries cannot spend verification work.
-	if len(manifest.Files) != 1 || manifest.Files[0].Path != "detector.json" {
-		return VerifiedPack{}, nil, errors.New("guard pack load: expected exactly one detector.json file")
 	}
 	dir, err := openPackForVerification(root, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	verified, err := verifyPackAt(dir, manifest)
-	if err != nil {
+	if err := verifyPackFiles(dir, manifest.Files); err != nil {
 		return VerifiedPack{}, nil, err
 	}
 	data, err := loadVerifiedDetectorFileAt(dir, manifest)
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	return compileVerifiedDetectorPack(manifest, data)
+}
+
+func decodeDetectorManifest(data []byte, verifier SignatureVerifier) (PackManifest, error) {
+	manifest, err := DecodePackManifestWithVerifier(data, verifier)
+	if err != nil {
+		return PackManifest{}, err
+	}
+	// Reject unsupported shapes before hashing any declared file.
+	if len(manifest.Files) != 1 || manifest.Files[0].Path != "detector.json" {
+		return PackManifest{}, errors.New("guard pack load: expected exactly one detector.json file")
+	}
+	return manifest, nil
+}
+
+func compileVerifiedDetectorPack(manifest PackManifest, data []byte) (VerifiedPack, []VersionedDetector, error) {
+	verified, err := verifiedPackMetadata(manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
@@ -198,7 +212,11 @@ func loadVerifiedDetectorFileAt(root *os.Root, manifest PackManifest) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	data, err := readPackFile(root, rel, "guard pack load", "detector.json", MaxDetectorFileBytes)
+	return readVerifiedDetector(root, rel, manifest)
+}
+
+func readVerifiedDetector(root *os.Root, name string, manifest PackManifest) ([]byte, error) {
+	data, err := readPackFile(root, name, "guard pack load", "detector.json", MaxDetectorFileBytes)
 	if err != nil {
 		return nil, err
 	}
