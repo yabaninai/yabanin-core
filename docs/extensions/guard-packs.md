@@ -318,6 +318,14 @@ or signed reason differs. Identical declarations yield `[]`, even after
 key rotation. The command reads no sample and leaves both versions
 untouched. Test actual matches separately with a synthetic sample.
 
+In the dashboard, validate two signed versions of the same pack. Select
+which is current and which is previous. Compare the declarations before
+sending a sample. To run the same check with a root session and CSRF token,
+send `POST /api/guard-packs/compare-coverage` with `pack_id` and two objects
+named `current` and `previous`. Each needs `version`, `manifest_sha256`,
+`digest` and the verified `key_id`. Use the exact validation results.
+If either version changes on disk, validate it again before comparing.
+
 To activate the reviewed manifest, copy `manifest_sha256` into the optional
 `expected_manifest_sha256` string on the activation request. Use 64 lowercase
 hex characters. The dashboard requires a successful validation and always

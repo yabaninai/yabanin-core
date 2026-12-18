@@ -187,7 +187,7 @@ async function expectComparisonReadOnly(page: Page) {
 async function expectSignedReviewsCleared(page: Page) {
   await expect(page.getByTestId('guardpacks-comparison')).toHaveCount(0)
   await expect(page.getByTestId('guardpacks-comparison-result')).toHaveCount(0)
-  await expect(page.getByTestId('guardpacks-coverage-alpha')).toHaveCount(0)
+  await expect(page.getByTestId(/^guardpacks-coverage-alpha(?:\/versions\/[12])?$/)).toHaveCount(0)
   await expect(page.getByTestId('guardpacks-activate-alpha/versions/1')).toBeDisabled()
   await expect(page.getByTestId('guardpacks-activate-alpha/versions/2')).toBeDisabled()
 }
