@@ -21,10 +21,11 @@ func TestReadPinnedRejectsFIFOWithoutWriter(t *testing.T) {
 		name      = "pipe.json"
 	)
 	if dir := os.Getenv(childRoot); dir != "" {
-		info, err := os.Lstat(filepath.Join(dir, name))
+		fixtures := openFixtureRoot(t, dir)
+		info, err := fixtures.Lstat(name)
 		require.NoError(t, err)
 		require.NotZero(t, info.Mode()&os.ModeNamedPipe)
-		requirePinnedRejection(t, openFixtureRoot(t, dir), name, fixtureDigest(nil))
+		requirePinnedRejection(t, fixtures, name, fixtureDigest(nil))
 		root, err := packfile.OpenDirectory(filepath.Join(dir, name))
 		require.Error(t, err)
 		require.Nil(t, root)
@@ -39,7 +40,7 @@ func TestReadPinnedRejectsFIFOWithoutWriter(t *testing.T) {
 	// A subprocess can be killed if opening the writerless FIFO blocks.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^"+t.Name()+"$")
+	cmd := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^TestReadPinnedRejectsFIFOWithoutWriter$")
 	cmd.Env = append(cmd.Environ(), childRoot+"="+dir)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, ctx.Err(), "writerless FIFO check did not finish: %s", output)

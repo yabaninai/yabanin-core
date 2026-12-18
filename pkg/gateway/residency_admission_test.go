@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -40,10 +39,8 @@ func TestChatCompletions_ResidencyPackAdmission(t *testing.T) {
 	packDir, err := filepath.Abs(t.TempDir())
 	require.NoError(t, err)
 	t.Setenv("YABANIN_RESIDENCY_PACK_DIR", packDir)
-	packPath := filepath.Join(packDir, "sg_pdpa_mas.json")
-	original, err := os.ReadFile("../../packs/residency/sg_pdpa_mas.json")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(packPath, original, 0o600))
+	original := readResidencyPackFixture(t, residencyTestSG)
+	writeResidencyPackFixture(t, packDir, residencyTestSG, original)
 	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", fmt.Sprintf("sg_pdpa_mas=%x", sha256.Sum256(original)))
 
 	reg, err := loadResidencyPacks(config.Gateway{}, true)
@@ -63,7 +60,7 @@ func TestChatCompletions_ResidencyPackAdmission(t *testing.T) {
 	require.Equal(t, 1, bytes.Count(original, oldList))
 	updated := bytes.Replace(original, oldList, []byte(`"allowed_jurisdictions": ["US"]`), 1)
 	require.NotEqual(t, original, updated)
-	require.NoError(t, os.WriteFile(packPath, updated, 0o600))
+	writeResidencyPackFixture(t, packDir, residencyTestSG, updated)
 	t.Run("running-snapshot", func(t *testing.T) {
 		denyUS.check(t, running, &calls)
 		allowSG.check(t, running, &calls)

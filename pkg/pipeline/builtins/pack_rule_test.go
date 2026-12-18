@@ -63,6 +63,14 @@ func TestPackRuleInventory(t *testing.T) {
 	requirePackRuleRegistrationRefused(t, cfg)
 }
 
+func writeRuleManifest(t *testing.T, path string, data []byte) {
+	t.Helper()
+	root, err := os.OpenRoot(filepath.Dir(path))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, root.WriteFile(filepath.Base(path), data, 0o600))
+}
+
 func TestPackRuleTrust(t *testing.T) {
 	cfg := inventoryPack(t, "guardpacks.v2-preview.1", inventoryRules)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -75,7 +83,7 @@ func TestPackRuleTrust(t *testing.T) {
 	require.NoError(t, err)
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(private, raw))
 	signed := strings.TrimSuffix(string(raw), "}") + fmt.Sprintf(`,"signature":{"version":"guardpack-sig.v1","key_id":"test","algorithm":"ed25519","value":%q}}`, signature)
-	require.NoError(t, os.WriteFile(cfg.ManifestPath, []byte(signed), 0o600))
+	writeRuleManifest(t, cfg.ManifestPath, []byte(signed))
 	_, err = RegisterPackRule(pipeline.NewRegistry(), cfg)
 	require.NoError(t, err)
 	cfg.Verifier = nil

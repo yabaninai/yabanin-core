@@ -14,7 +14,8 @@ const (
 	maxSize = 64 << 10
 	// MaxIDBytes leaves room for the extension in a 128-byte file name.
 	MaxIDBytes = 123
-	DigestLen  = sha256.Size * 2
+	// DigestLen counts hex characters in a SHA-256 pin.
+	DigestLen = sha256.Size * 2
 )
 
 var errFileSize = errors.New("packfile: invalid file size")

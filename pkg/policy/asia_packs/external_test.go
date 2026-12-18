@@ -308,7 +308,19 @@ func externalPin(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(da
 
 func externalFixture(t *testing.T, id string) []byte {
 	t.Helper()
-	data, err := os.ReadFile("../../../packs/residency/" + id + ".json")
+	return readShippedFixture(t, id+".json")
+}
+
+func readShippedFixture(t *testing.T, filename string) []byte {
+	t.Helper()
+	root, err := os.OpenRoot("../../../packs/residency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := root.ReadFile(filename)
+	if closeErr := root.Close(); closeErr != nil {
+		t.Error(closeErr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

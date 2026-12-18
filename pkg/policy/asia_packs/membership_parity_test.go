@@ -2,7 +2,6 @@ package asiapacks
 
 import (
 	"context"
-	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -42,10 +41,7 @@ func TestMembershipConstructorParity(t *testing.T) {
 
 func readMembershipFixture(t *testing.T, filename string) policy.Pack {
 	t.Helper()
-	data, err := os.ReadFile("../../../packs/residency/" + filename)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := readShippedFixture(t, filename)
 	pack, err := policy.ReadMembership(data)
 	if err != nil {
 		t.Fatalf("read %s: %v", filename, err)

@@ -11,14 +11,11 @@ import (
 
 func loadResidencyPacks(cfg config.Gateway, hasDB bool) (*policy.Registry, error) {
 	dir, pins, err := cfg.ResidencyPacks()
-	if err != nil {
-		return nil, err
+	if err == nil && !hasDB && len(pins) > 0 {
+		err = errors.New("residency packs require a database for organization lookup")
 	}
-	if !hasDB {
-		if len(pins) > 0 {
-			return nil, errors.New("residency packs require a database for organization lookup")
-		}
-		return nil, nil
+	if err != nil || !hasDB {
+		return nil, err
 	}
 	packs, err := asiapacks.LoadResidencyDefaults(dir, pins)
 	if err != nil {

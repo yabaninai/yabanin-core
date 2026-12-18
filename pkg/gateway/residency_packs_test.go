@@ -180,9 +180,23 @@ func stageResidencyPackAssets(t *testing.T) string {
 	return root
 }
 
+func residencyFixtureRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return root
+}
+
 func readResidencyPackFixture(t *testing.T, id string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "packs", "residency", id+".json"))
+	data, err := residencyFixtureRoot(t, "../../packs/residency").ReadFile(id + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +205,7 @@ func readResidencyPackFixture(t *testing.T, id string) []byte {
 
 func writeResidencyPackFixture(t *testing.T, root, id string, data []byte) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(root, id+".json"), data, 0o600); err != nil {
+	if err := residencyFixtureRoot(t, root).WriteFile(id+".json", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

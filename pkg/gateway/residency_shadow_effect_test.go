@@ -67,7 +67,7 @@ func TestResidencyShadowLookupFailureEffect(t *testing.T) {
 	require.NotNil(t, gw.shadow)
 	before := testutil.ToFloat64(shadow.SkippedTotal.WithLabelValues(shadow.SkipResidency))
 	gw.fireShadow(t.Context(), nonStreamBody("primary", "hello"), "primary", pinnedOrg, "", "", "pinned-request")
-	require.Equal(t, before+1, testutil.ToFloat64(shadow.SkippedTotal.WithLabelValues(shadow.SkipResidency)))
+	require.InDelta(t, before+1, testutil.ToFloat64(shadow.SkippedTotal.WithLabelValues(shadow.SkipResidency)), 0)
 	require.Zero(t, calls.Load())
 
 	completed := make(chan struct{}, 1)

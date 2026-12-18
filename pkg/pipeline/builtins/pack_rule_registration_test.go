@@ -105,9 +105,7 @@ func TestPackRuleRegistrationMissingDetector(t *testing.T) {
 		t.Fatalf("read fixture manifest: %v", err)
 	}
 	cfg.ManifestPath = filepath.Join(t.TempDir(), "manifest.json")
-	if err := os.WriteFile(cfg.ManifestPath, manifest, 0o600); err != nil {
-		t.Fatalf("copy fixture manifest: %v", err)
-	}
+	writeRuleManifest(t, cfg.ManifestPath, manifest)
 	requirePackRuleRegistrationRefused(t, cfg)
 }
 
