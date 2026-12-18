@@ -2933,7 +2933,7 @@ paths:
       x-permission: root
       responses:
         "200": { description: "Rolled back: {status: rolled_back, active_version, previous_version}" }
-        "409": { description: "Conflict: the reviewed manifest changed, another mutation is in progress, the durable active version moved, no active pack, or no prior version to restore" }
+        "409": { description: "Conflict: another mutation is in progress, the durable active version moved, no active pack, or no prior version to restore" }
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle not configured }
 
