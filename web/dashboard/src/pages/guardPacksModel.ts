@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry } from '../api/audit.ts'
 import { isGuardPackRevision } from '../api/guardPackRequests.ts'
-import type { GuardPackRow } from '../api/guardPacks.ts'
+import type { GuardPackFinding, GuardPackRow } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
 
@@ -50,6 +50,48 @@ export function simulationInvalidatesReview(
 ): boolean {
   if (review.packId !== packId || review.version !== version) return false
   return review.manifestSha256 === undefined || review.manifestSha256 !== manifestSha256
+}
+
+function utf8Width(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1
+  if (codePoint <= 0x7ff) return 2
+  // A lone surrogate is decoded as U+FFFD by the server, also three bytes.
+  return codePoint <= 0xffff ? 3 : 4
+}
+
+/** Maps half-open UTF-8 byte ranges to textarea UTF-16 indices. */
+export function findingSelections(
+  sample: string,
+  findings: readonly Pick<GuardPackFinding, 'start' | 'end'>[],
+): ([number, number] | null)[] {
+  const boundaries = new Map<number, number | null>()
+  const ranges = findings.map((finding): [number, number] | null => {
+    if (!finding) return null
+    const { start, end } = finding
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) return null
+    boundaries.set(start, null)
+    boundaries.set(end, null)
+    return [start, end]
+  })
+  if (boundaries.size === 0) return ranges
+
+  let byteOffset = 0
+  let unitOffset = 0
+  while (unitOffset <= sample.length) {
+    if (boundaries.has(byteOffset)) boundaries.set(byteOffset, unitOffset)
+    const codePoint = sample.codePointAt(unitOffset)
+    if (codePoint === undefined) break
+    const width = utf8Width(codePoint)
+    byteOffset += width
+    unitOffset += width === 4 ? 2 : 1
+  }
+
+  return ranges.map((range): [number, number] | null => {
+    if (range === null) return null
+    const start = boundaries.get(range[0])
+    const end = boundaries.get(range[1])
+    return typeof start === 'number' && typeof end === 'number' ? [start, end] : null
+  })
 }
 
 // ----- 2. durable identity parsing (gateway Cut semantics) ------------------

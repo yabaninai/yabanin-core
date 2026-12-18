@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice, type StateNoticeProps } from '../components/astra/StateNotice'
@@ -11,7 +11,7 @@ import {
 import { listAuditLogs, type AuditLogEntry } from '../api/audit.ts'
 import { ApiError } from '../api/transport.ts'
 import {
-  activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, guardPackErrorView,
+  activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal, findingSelections, guardPackErrorView,
   isManifestSha256, packRows, reviewablePackRow, reviewForRow, simulationInvalidatesReview, statusView,
   type GuardPackErrorView, type GuardPackReview, type GuardPackStatusView,
 } from './guardPacksModel.ts'
@@ -416,6 +416,7 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
   t: TFunc; row: GuardPackRow | null; sample: string; onSampleChange: (sample: string) => void
   simulation: GuardPackSimulation | null; error: string; disabled: boolean; onSimulate: (row: GuardPackRow) => Promise<void>
 }) {
+  const input = useRef<HTMLTextAreaElement>(null)
   return (
       <section aria-labelledby="guardpacks-simulate" data-testid="guardpacks-simulate" className="space-y-3">
         <h2 id="guardpacks-simulate" className="text-base font-semibold text-[color:var(--astra-ink)]">
@@ -431,6 +432,7 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
               {t('guardPacks.sampleLabel')}
             </label>
             <textarea
+              ref={input}
               id="guardpacks-sample"
               className="w-full rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2 text-sm text-[color:var(--astra-ink)]"
               rows={4}
@@ -448,7 +450,7 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
               {t('guardPacks.simulateRun')}
             </button>
             {error && <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulate-error">{error}</p>}
-            {simulation && <SimulationVerdict t={t} simulation={simulation} />}
+            {simulation && <SimulationVerdict t={t} simulation={simulation} sample={sample} input={input} />}
           </div>
         ) : (
           <StateNotice state="empty" message={t('guardPacks.simulateNoPack')} />
@@ -457,7 +459,30 @@ function PackSimulation({ t, row, sample, onSampleChange, simulation, error, dis
   )
 }
 
-function SimulationVerdict({ t, simulation }: { t: TFunc; simulation: GuardPackSimulation }) {
+function SimulationVerdict({ t, simulation, sample, input }: {
+  t: TFunc; simulation: GuardPackSimulation; sample: string; input: RefObject<HTMLTextAreaElement>
+}) {
+  const ranges = useMemo(() => findingSelections(sample, simulation.findings), [sample, simulation.findings])
+  const selected = useRef<[number, number] | null>(null)
+
+  useEffect(() => {
+    const field = input.current
+    return () => {
+      const range = selected.current
+      if (field && range && field.selectionStart === range[0] && field.selectionEnd === range[1]) {
+        field.setSelectionRange(range[1], range[1])
+      }
+    }
+  }, [input, simulation])
+
+  function select(range: [number, number]) {
+    const field = input.current
+    if (!field || field.value !== sample) return
+    selected.current = range
+    field.setSelectionRange(...range)
+    field.focus()
+  }
+
   return (
     <div className="space-y-2" data-testid="guardpacks-simulation">
       <p className="text-sm text-[color:var(--astra-ink)]" data-testid="guardpacks-simulation-total">
@@ -474,17 +499,43 @@ function SimulationVerdict({ t, simulation }: { t: TFunc; simulation: GuardPackS
         </p>
       )}
       {simulation.findings.length > 0 && (
-        <ul className="space-y-1 text-sm" data-testid="guardpacks-simulation-findings">
-          {simulation.findings.map((f, i) => (
-            <li key={`${f.detector}:${f.start}:${i}`} className="text-[color:var(--astra-ink)]">
-              <span className="font-[family-name:var(--astra-font-code)]">{f.detector}</span>
-              {' · '}{f.category}{' · '}[{f.start}, {f.end})
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-1 text-sm">
+          <p id="guardpacks-offsets" className="text-[color:var(--astra-text-muted)]">{t('guardPacks.findingOffsets')}</p>
+          <ul aria-labelledby="guardpacks-offsets" className="space-y-1" data-testid="guardpacks-simulation-findings">
+            {simulation.findings.map((finding, i) => {
+              const range = ranges[i]
+              const details = (
+                <span dir="ltr" className="overflow-wrap-anywhere text-left">
+                  <span className="font-[family-name:var(--astra-font-code)]">{finding.detector}</span>
+                  {' · '}{finding.category}{' · '}[{offsetLabel(finding.start)}, {offsetLabel(finding.end)})
+                </span>
+              )
+              return (
+                <li key={i}>
+                  {range ? (
+                    <button type="button" aria-controls="guardpacks-sample" onClick={() => select(range)}
+                      className="btn-secondary w-full justify-between gap-3 whitespace-normal py-2">
+                      {details}
+                      <span className="shrink-0 text-[color:var(--astra-action)]">{t('guardPacks.selectFinding')}</span>
+                    </button>
+                  ) : (
+                    <div className="flex justify-between gap-3 px-4 py-2 text-[color:var(--astra-text-muted)]">
+                      {details}
+                      <span className="shrink-0">{t('guardPacks.findingUnavailable')}</span>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
       )}
     </div>
   )
+}
+
+function offsetLabel(value: number) {
+  return Number.isSafeInteger(value) ? value : '—'
 }
 
 function PackMutations({ t, outcome, disabled, onRollback }: {
