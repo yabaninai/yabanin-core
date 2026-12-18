@@ -30,9 +30,8 @@ func (s *startupConflict) CompareAndSwapRevision(_ context.Context, from, to gua
 
 func startupManifestHash(t *testing.T, root, id string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, id, "manifest.json"))
-	require.NoError(t, err)
-	digest := sha256.Sum256(data)
+	source := testPackSources(t, root, id)[0]
+	digest := sha256.Sum256(source.Manifest)
 	return hex.EncodeToString(digest[:])
 }
 
