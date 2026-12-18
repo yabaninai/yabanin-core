@@ -60,7 +60,9 @@ func evaluatePackCmd() *cobra.Command {
 		Long: `Verify a local detector pack. By default, accept unsigned guardpacks.v1 and
 guardpacks.v2-preview.1 packs.
 With --trusted-key, every supplied pack must have a valid signature from that key.
-With --expected-digest, the current pack must match the given canonical digest.
+Use --expected-digest to pin the current canonical payload digest.
+With --previous-manifest, use --expected-previous-digest to pin the earlier
+payload independently. Verification failure leaves stdin unread.
 Preview a before-request text input from stdin without activating the pack.
 Use at most 1 MiB of UTF-8 text.
 The manifest must resolve inside the pack directory.
@@ -87,6 +89,7 @@ matches_changed compares only the reported matches.`,
 	cmd.Flags().String("previous-manifest", "", "Compare with a previous local pack manifest")
 	cmd.Flags().StringArray("trusted-key", nil, "Require signatures verified by one `KEY_ID=HEX_OR_BASE64` Ed25519 public key")
 	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
+	cmd.Flags().StringArray("expected-previous-digest", nil, "Require --previous-manifest to match the lowercase canonical digest `PREVIOUS_SHA256`")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error { return errPackPreview })
 	return cmd
 }
@@ -189,12 +192,9 @@ func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, err
 	if digest != "" && digest != current.meta.Digest {
 		return nil, nil, errPackPreview
 	}
-	var previous *loadedPreview
-	if cmd.Flags().Changed("previous-manifest") {
-		previous, err = previousPackPreview(cmd, current.meta.PackID, verifier)
-		if err != nil {
-			return nil, nil, err
-		}
+	previous, err := previousPackPreview(cmd, current.meta.PackID, verifier)
+	if err != nil {
+		return nil, nil, err
 	}
 	return current, previous, nil
 }
