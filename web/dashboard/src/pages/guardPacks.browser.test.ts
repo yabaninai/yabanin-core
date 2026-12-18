@@ -39,7 +39,7 @@ async function pageBundle() {
   return chunk.code
 }
 
-type Inventory = { version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean; listUnavailable?: boolean }
+type Inventory = { version?: AlphaVersion; listedActive?: string; revision?: unknown; unavailable?: boolean; listUnavailable?: boolean; signed?: boolean }
 
 async function mount(t: TestContext, browser: Browser, code: string, inventory: Inventory = {}) {
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1360, height: 900 }, serviceWorkers: 'block' })
@@ -55,7 +55,11 @@ async function mount(t: TestContext, browser: Browser, code: string, inventory: 
       active_version: inventory.listedActive ?? 'beta@7',
       previous_version: '',
       packs: [
-        { dir: 'alpha', pack_id: 'alpha', pack_version: inventory.version ?? '1', files: 1, signature_declared: false },
+        {
+          dir: 'alpha', pack_id: 'alpha', pack_version: inventory.version ?? '1', files: 1,
+          signature_declared: inventory.signed ?? false,
+          coverage: [{ rule_id: 'raw-only', ev_ids: ['EV-A01'], evidence_test: 'inventory-only' }],
+        },
         { dir: 'beta', pack_id: 'beta', pack_version: '7', files: 1, signature_declared: false },
       ],
     } })
@@ -84,6 +88,24 @@ function packProof(version: AlphaVersion) {
 
 function validationReply(version: AlphaVersion) {
   return { status: 'valid', ...packProof(version), detectors: 1 }
+}
+
+function signedReply() {
+  const validation = validationReply('1')
+  const signedCoverage = {
+    pack_id: 'alpha', pack_version: '1', digest: validation.digest, key_id: 'test-2026',
+    scenarios: [
+      { ev_id: 'EV-A01', state: 'unknown', reason: '' },
+      { ev_id: 'EV-A02', state: 'covered', reason: '' },
+      { ev_id: 'EV-A03', state: 'partial', reason: '<em>Needs review</em>' },
+      { ev_id: 'EV-A04', state: 'not_covered', reason: 'Outside pack scope' },
+      { ev_id: 'EV-A05', state: 'unknown', reason: '' },
+      { ev_id: 'EV-A06', state: 'covered', reason: '' },
+      { ev_id: 'EV-A07', state: 'unknown', reason: '' },
+      { ev_id: 'EV-A08', state: 'unknown', reason: '' },
+    ],
+  }
+  return { ...validation, signed_coverage: signedCoverage }
 }
 
 async function expectActiveStatus(page: Page) {
@@ -178,6 +200,98 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(page.getByTestId('guardpacks-status-revision')).toHaveText('Revision 4')
     await expect(packRow(page, 'beta').getByRole('cell', { name: 'Requested', exact: true })).toBeVisible()
     await expect(packRow(page, 'alpha').getByRole('cell', { name: '—', exact: true })).toBeVisible()
+  })
+
+  await t.test('signed coverage opens by keyboard without requests and clears on a digest mismatch', async t => {
+    const page = await mount(t, browser, code, { signed: true })
+    const validate = page.getByTestId('guardpacks-validate-alpha')
+    const activate = page.getByTestId('guardpacks-activate-alpha')
+    const coverage = page.getByTestId('guardpacks-coverage-alpha')
+    const summary = coverage.locator('summary')
+    const url = `${packs}/validate`
+    const body = { pack_id: 'alpha', version: '1' }
+    const validation = signedReply()
+    await expect(validate).toBeEnabled()
+    await expect(coverage).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText('inventory-only')
+    await page.route(url, route => route.fulfill({ json: validation }), { times: 1 })
+    await clickPost(page, 'validate', validate, body)
+    await expect(activate).toBeEnabled()
+    const manifest = page.getByTestId('guardpacks-validation-manifest-sha256-alpha')
+    await expect(manifest).toHaveText(alphaManifests['1'])
+    await expect(page.getByTestId('guardpacks-validation-alpha').locator('details')).toHaveCount(1)
+    await expect(summary).toHaveText('Signed coverage')
+    await expect(coverage).toHaveJSProperty('open', false)
+
+    const requests: Request[] = []
+    page.on('request', request => { requests.push(request) })
+    await summary.press('Enter')
+    await expect(coverage).toHaveJSProperty('open', true)
+    await expect(coverage.getByText('test-2026')).toBeVisible()
+    await expect(coverage.getByText('d'.repeat(64))).toBeVisible()
+    await expect(coverage.getByRole('rowheader')).toHaveCount(8)
+    const rows = coverage.locator('tr').filter({ has: page.locator('td') })
+    await expect(rows).toHaveCount(8)
+    assert.deepEqual(await rows.evaluateAll(elements => elements.map(row =>
+      Array.from(row.querySelectorAll('th[scope="row"], td'), cell => cell.textContent?.trim()),
+    )), [
+      ['EV-A01', 'Unknown', ''],
+      ['EV-A02', 'Covered', ''],
+      ['EV-A03', 'Partially covered', '<em>Needs review</em>'],
+      ['EV-A04', 'Not covered', 'Outside pack scope'],
+      ['EV-A05', 'Unknown', ''],
+      ['EV-A06', 'Covered', ''],
+      ['EV-A07', 'Unknown', ''],
+      ['EV-A08', 'Unknown', ''],
+    ])
+    await expect(coverage.locator('td em')).toHaveCount(0)
+    assert.equal(requests.length, 0, 'opening coverage must not make any request')
+
+    await page.route(url, route => route.fulfill({ json: {
+      ...validation, signed_coverage: { ...validation.signed_coverage, digest: validation.manifest_sha256 },
+    } }), { times: 1 })
+    await Promise.all([page.waitForResponse(url), clickPost(page, 'validate', validate, body)])
+    await expect(validate).toBeEnabled()
+    await expect(coverage).toHaveCount(0)
+    await expect(activate).toBeDisabled()
+    assert.deepEqual(requests.filter(request => request.method() !== 'GET').map(request => request.url()), [url])
+  })
+
+  await t.test('changed simulation and revoked access clear signed reviews before any write', async t => {
+    const page = await mount(t, browser, code, { signed: true })
+    const disclosure = page.getByTestId('guardpacks-coverage-alpha')
+    const activate = page.getByTestId('guardpacks-activate-alpha')
+    const posts: string[] = []
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()) })
+    const approve = async () => {
+      await page.route(`${packs}/validate`, route => route.fulfill({ json: signedReply() }), { times: 1 })
+      await page.getByTestId('guardpacks-validate-alpha').click()
+      await expect(activate).toBeEnabled()
+      await expect(disclosure).toBeVisible()
+    }
+
+    await approve()
+    await page.route(`${packs}/simulate`, route => route.fulfill({ json: {
+      status: 'simulated', ...packProof('1'), manifest_sha256: 'e'.repeat(64), total_findings: 0, truncated: false, findings: [],
+    } }))
+    await page.getByTestId('guardpacks-sample-input').fill(sample)
+    await page.getByTestId('guardpacks-simulate-run').click()
+    await expect(disclosure).toHaveCount(0)
+    await expect(activate).toBeDisabled()
+
+    await approve()
+    await page.route(`${packs}/validate`, route => route.fulfill({ status: 403, json: { error: 'access denied' } }))
+    await page.getByTestId('guardpacks-validate-beta').click()
+    await expect(page.getByTestId('guardpacks-validation-beta')).toContainText('access denied')
+    await expect(disclosure).toHaveCount(0)
+    await expect(activate).toBeDisabled()
+    assert.deepEqual(posts, ['validate', 'simulate', 'validate', 'validate'].map(action => `${packs}/${action}`))
+  })
+
+  await t.test('unsigned validation does not offer signed coverage', async t => {
+    const page = await mount(t, browser, code)
+    await validateAlpha(page, '1')
+    await expect(page.getByTestId('guardpacks-coverage-alpha')).toHaveCount(0)
   })
 
   await t.test('validation and simulation block one another while replies are pending', async t => {
@@ -605,11 +719,11 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
 
   for (const action of ['validate', 'simulate']) {
     await t.test(`retry supersedes an unfinished ${action} request`, async t => {
-      const inventory = { unavailable: true, revision: 6 }
+      const inventory = { unavailable: true, revision: 6, signed: action === 'validate' }
       const page = await mount(t, browser, code, inventory)
       const url = `${packs}/${action}`
       const oldHash = 'e'.repeat(64)
-      const stale = action === 'validate' ? { ...validationReply('1'), manifest_sha256: oldHash } : {
+      const stale = action === 'validate' ? { ...signedReply(), manifest_sha256: oldHash } : {
         status: 'simulated', ...packProof('1'), manifest_sha256: oldHash, total_findings: 0, truncated: false, findings: [],
       }
       let release!: () => void
@@ -623,6 +737,7 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
       const [pending] = await Promise.all([page.waitForRequest(url), trigger.click()])
       try {
         inventory.unavailable = false
+        inventory.signed = false
         await retryReads(page, 'status', 6)
         await validateAlpha(page, '1')
       } finally {
@@ -630,6 +745,7 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
       }
       const response = await pending.response()
       if (response) await response.finished()
+      await expect(page.getByTestId('guardpacks-coverage-alpha')).toHaveCount(0)
       await expect(page.getByTestId('guardpacks-validation-manifest-sha256-alpha')).toHaveText(alphaManifests['1'])
       await expect(page.getByTestId('guardpacks-activate-alpha')).toBeEnabled()
       await expect(page.getByTestId('guardpacks-simulation')).toHaveCount(0)

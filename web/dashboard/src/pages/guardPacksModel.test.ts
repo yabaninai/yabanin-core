@@ -156,6 +156,100 @@ describe('guard pack activation review', () => {
   })
 })
 
+describe('signed guard pack activation review', () => {
+  const identity = { pack_id: 'alpha', pack_version: '2.0' }
+  const unsignedRow = { dir: 'alpha', ...identity }
+  const signedRow = { ...unsignedRow, signature_declared: true }
+  const digest = 'd'.repeat(64)
+  const valid = { status: 'valid', ...identity, digest, manifest_sha256: manifestSha256 }
+  const scenarios = [
+    { ev_id: 'EV-A01', state: 'covered', reason: '' },
+    { ev_id: 'EV-A02', state: 'unknown', reason: '' },
+    { ev_id: 'EV-A03', state: 'partial', reason: 'é'.repeat(128) },
+    { ev_id: 'EV-A04', state: 'not_covered', reason: 'x' },
+    { ev_id: 'EV-A05', state: 'covered', reason: '' },
+    { ev_id: 'EV-A06', state: 'covered', reason: '' },
+    { ev_id: 'EV-A07', state: 'covered', reason: '' },
+    { ev_id: 'EV-A08', state: 'covered', reason: '' },
+  ]
+  const coverage = { ...identity, digest, key_id: '!', scenarios }
+  const reviewWithCoverage = (signed_coverage: unknown) => {
+    const result = { ...valid, signed_coverage }
+    return createGuardPackReview(signedRow, result)
+  }
+
+  it('requires validation coverage only for inventory that declares a signature', () => {
+    const signedResult = { ...valid, signed_coverage: coverage }
+    const inventoryWithCoverage = { ...signedRow, signed_coverage: coverage }
+    const review = createGuardPackReview(signedRow, signedResult)
+    assert.ok(review)
+    assert.equal(reviewForRow(unsignedRow, review), null)
+    assert.equal(reviewForRow(signedRow, review), review)
+    assert.equal(simulationInvalidatesReview(review, 'alpha', '2.0', manifestSha256, digest), false)
+    assert.equal(simulationInvalidatesReview(review, 'alpha', '2.0', manifestSha256, '1'.repeat(64)), true)
+    assert.equal(createGuardPackReview(signedRow, valid), null)
+    assert.equal(reviewWithCoverage(null), null)
+    assert.equal(createGuardPackReview(inventoryWithCoverage, valid), null)
+    for (const row of [unsignedRow, { ...unsignedRow, signature_declared: false }]) {
+      assert.ok(createGuardPackReview(row, valid))
+      assert.equal(createGuardPackReview(row, signedResult), null)
+    }
+  })
+
+  it('binds coverage to the validated pack identity and canonical digest', () => {
+    assert.equal(reviewWithCoverage({ ...coverage, pack_id: 'beta' }), null)
+    assert.equal(reviewWithCoverage({ ...coverage, pack_version: '2.1' }), null)
+    assert.equal(reviewWithCoverage({ ...coverage, digest: 'e'.repeat(64) }), null)
+    const missingDigest = { ...valid, digest: undefined, signed_coverage: coverage }
+    assert.equal(createGuardPackReview(signedRow, missingDigest), null)
+    for (const invalidDigest of [digest.toUpperCase(), 'z'.repeat(64), digest.slice(1), `${digest}\n`]) {
+      const result = { ...valid, digest: invalidDigest, signed_coverage: { ...coverage, digest: invalidDigest } }
+      assert.equal(createGuardPackReview(signedRow, result), null, `matching digest ${JSON.stringify(invalidDigest)}`)
+    }
+  })
+
+  it('requires exact coverage fields and a visible ASCII key ID', () => {
+    assert.ok(reviewWithCoverage({ ...coverage, key_id: `!${'k'.repeat(126)}~` }))
+    assert.equal(reviewWithCoverage({ ...identity, digest, scenarios }), null, 'missing key ID')
+    assert.equal(reviewWithCoverage({ ...coverage, extra: true }), null, 'extra coverage field')
+    for (const key_id of ['', 'k'.repeat(129), 'a b', 'a\n', 'é', '\x7f']) {
+      assert.equal(reviewWithCoverage({ ...coverage, key_id }), null, `key ID ${JSON.stringify(key_id)}`)
+    }
+  })
+
+  it('requires exactly EV-A01 through EV-A08 in order', () => {
+    const [first, second, ...rest] = scenarios
+    for (const [label, rows] of Object.entries({
+      'missing row': scenarios.slice(0, 7),
+      'null row': [null, second, ...rest],
+      'missing rows': null,
+      'extra row': [...scenarios, { ...first, ev_id: 'EV-A09' }],
+      'wrong ID': [{ ...first, ev_id: 'EV-A00' }, second, ...rest],
+      'duplicate ID': [first, first, ...rest],
+      'swapped order': [second, first, ...rest],
+      'extra field': [{ ...first, extra: true }, second, ...rest],
+    })) {
+      assert.equal(reviewWithCoverage({ ...coverage, scenarios: rows }), null, label)
+    }
+  })
+
+  it('enforces state-specific reason rules and the UTF-8 byte limit', () => {
+    const tail = scenarios.slice(1)
+    for (const [label, fields] of Object.entries({
+      'missing reason': { state: 'covered' },
+      'non-string reason': { state: 'covered', reason: 0 },
+      'reason for covered': { state: 'covered', reason: 'x' },
+      'reason for unknown': { state: 'unknown', reason: 'x' },
+      'empty partial reason': { state: 'partial', reason: '' },
+      'empty not_covered reason': { state: 'not_covered', reason: '' },
+      '257-byte reason': { state: 'partial', reason: `${'é'.repeat(128)}x` },
+      'unrecognized state': { state: 'pending', reason: '' },
+    })) {
+      assert.equal(reviewWithCoverage({ ...coverage, scenarios: [{ ev_id: 'EV-A01', ...fields }, ...tail] }), null, label)
+    }
+  })
+})
+
 describe('durable identity parsing (gateway Cut semantics)', () => {
   it('splits at the FIRST @ (versions may contain @)', () => {
     assert.deepEqual(parseIdentityPart('alpha@1'), { packId: 'alpha', version: '1' })
