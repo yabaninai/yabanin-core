@@ -227,9 +227,9 @@ func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, vers
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "guard pack directory not configured"})
 		return nil, "", false
 	}
-	source, err := guardhooks.ReadInstalledPack(g.packDir, packID, version)
+	source, nested, err := guardhooks.ReadInstalledPack(g.packDir, packID, version)
 	if err != nil {
-		writeGuardPackReadError(w, err)
+		writeGuardPackReadError(w, err, nested)
 		return nil, "", false
 	}
 	decoded, err := guardhooks.DecodePackManifestWithVerifier(source.Manifest, g.verifier)
@@ -239,20 +239,31 @@ func (g *GuardPackHandlers) loadPackManifest(w http.ResponseWriter, packID, vers
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack manifest is not activatable: " + err.Error()})
 		return nil, "", false
 	}
-	if decoded.PackID != packID {
-		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack not found"})
-		return nil, "", false
-	}
-	if decoded.PackVersion != version {
-		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack version not found: " + packID + "@" + version})
+	if !matchInstalledPack(w, decoded, packID, version, nested) {
 		return nil, "", false
 	}
 	return source.Manifest, source.Root, true
 }
 
-func writeGuardPackReadError(w http.ResponseWriter, err error) {
+func matchInstalledPack(w http.ResponseWriter, decoded guardhooks.PackManifest, packID, version string, nested bool) bool {
+	if nested && (decoded.PackID != packID || decoded.PackVersion != version) {
+		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack manifest does not match the selected directory"})
+		return false
+	}
+	if decoded.PackID != packID {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack not found"})
+		return false
+	}
+	if decoded.PackVersion != version {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack version not found: " + packID + "@" + version})
+		return false
+	}
+	return true
+}
+
+func writeGuardPackReadError(w http.ResponseWriter, err error, nested bool) {
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case !nested && errors.Is(err, os.ErrNotExist):
 		writeJSON(w, http.StatusNotFound, apiError{Error: "guard pack not found"})
 	case errors.Is(err, guardhooks.ErrPackManifestTooLarge):
 		writeJSON(w, http.StatusConflict, apiError{Error: guardhooks.ErrPackManifestTooLarge.Error()})

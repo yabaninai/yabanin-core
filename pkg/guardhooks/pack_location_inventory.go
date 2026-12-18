@@ -81,7 +81,7 @@ func (i *packInventory) inspect(base *os.Root, id string) error {
 		return nil
 	}
 	if err != nil {
-		i.visit(id, PackManifest{}, errors.New("versions directory is not readable"))
+		i.inspectBrokenVersions(pack, id)
 		return nil
 	}
 	defer func() { _ = versions.Close() }()
@@ -95,6 +95,14 @@ func (i *packInventory) inspect(base *os.Root, id string) error {
 		i.inspectVersion(versions, id, entry.Name())
 	}
 	return nil
+}
+
+func (i *packInventory) inspectBrokenVersions(pack *os.Root, id string) {
+	// Only an opaque flat version can be selected without consulting versions/.
+	if manifest, err := i.read(pack, id); err == nil && !packVersionDirectory(manifest.PackVersion) {
+		i.visit(id, manifest, nil)
+	}
+	i.visit(id+"/"+packVersionsDir, PackManifest{}, errors.New("versions directory is not readable"))
 }
 
 func (i *packInventory) inspectFlat(pack *os.Root, id string, entries []os.DirEntry) {

@@ -91,27 +91,30 @@ func readLocatedManifest(dir *os.Root) (PackSource, error) {
 }
 
 // ReadInstalledPack prefers id/versions/version over id when an exact
-// directory exists. Callers must verify the manifest and its identity.
-func ReadInstalledPack(root, id, version string) (PackSource, error) {
+// directory exists. A true second result identifies this exact location.
+// Callers must verify the manifest and its identity.
+func ReadInstalledPack(root, id, version string) (PackSource, bool, error) {
 	if root == "" || !ValidDurablePackID(id) || !ValidDurablePackVersion(version) {
-		return PackSource{}, os.ErrInvalid
+		return PackSource{}, false, os.ErrInvalid
 	}
 	pack, err := openInstalledPack(root, id)
 	if err != nil {
-		return PackSource{}, err
+		return PackSource{}, false, err
 	}
 	defer func() { _ = pack.Close() }()
 	if packVersionDirectory(version) {
 		selected, err := openPackVersion(pack, version)
 		if err == nil {
 			defer func() { _ = selected.Close() }()
-			return readLocatedManifest(selected)
+			source, readErr := readLocatedManifest(selected)
+			return source, true, readErr
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return PackSource{}, err
+			return PackSource{}, false, err
 		}
 	}
-	return readLocatedManifest(pack)
+	source, readErr := readLocatedManifest(pack)
+	return source, false, readErr
 }
 
 // DurablePackSources restores the exact id@version selection used by
@@ -141,7 +144,7 @@ func DurablePackSources(root, identity string, verifier SignatureVerifier) ([]Pa
 }
 
 func readDurablePack(root, id, version string, verifier SignatureVerifier) (PackSource, error) {
-	source, err := ReadInstalledPack(root, id, version)
+	source, _, err := ReadInstalledPack(root, id, version)
 	if err != nil {
 		return PackSource{}, fmt.Errorf("read manifest for durable pack %q: %w", id, err)
 	}

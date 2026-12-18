@@ -22,6 +22,17 @@ func TestInstalledPackLegacyVersionIsNeverAPath(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(pack, "manifest.json"), manifest, 0o600))
 			// Any attempt to look inside versions would fail.
 			require.NoError(t, os.Symlink("missing", filepath.Join(pack, "versions")))
+			rows := map[string]string{}
+			err := InspectInstalledPacks(root, verifier, func(dir string, manifest PackManifest, err error) {
+				if dir == "alpha/versions" {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+				rows[dir] = manifest.PackVersion
+			})
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{"alpha": version, "alpha/versions": ""}, rows)
 			sources, err := DurablePackSources(root, "alpha@"+version, verifier)
 			require.NoError(t, err)
 			require.Equal(t, []PackSource{{Root: pack, Manifest: manifest}}, sources)

@@ -97,10 +97,10 @@ func TestGuardPackLocationBrokenVersionNeverFallsBack(t *testing.T) {
 		name   string
 		status int
 	}{
-		{"missing manifest", http.StatusNotFound},
+		{"missing manifest", http.StatusConflict},
 		{"malformed manifest", http.StatusConflict},
-		{"different version", http.StatusNotFound},
-		{"different ID", http.StatusNotFound},
+		{"different version", http.StatusConflict},
+		{"different ID", http.StatusConflict},
 		{"file", http.StatusConflict},
 		{"symlink", http.StatusConflict},
 	} {
