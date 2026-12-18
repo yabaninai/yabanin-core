@@ -6,20 +6,43 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
-func resolvePackFile(rootReal, name, label string) (string, error) {
-	// Preserve absolute in-pack links; the subsequent root-relative open enforces confinement.
-	realPath, err := filepath.EvalSymlinks(filepath.Join(rootReal, filepath.FromSlash(name)))
+func openPackRoot(path string) (*os.Root, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(abs)
+}
+
+func resolvePackFile(root *os.Root, name, label string) (string, error) {
+	local := filepath.FromSlash(name)
+	if _, err := root.Stat(local); err == nil {
+		return local, nil
+	}
+
+	// os.Root rejects absolute symlinks. Resolve those only while the name
+	// still denotes this directory, and always open through the same handle.
+	base, err := filepath.EvalSymlinks(root.Name())
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", label, err)
 	}
-	rel, err := filepath.Rel(rootReal, realPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	realPath, err := filepath.EvalSymlinks(filepath.Join(base, local))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", label, err)
+	}
+	rel, err := filepath.Rel(base, realPath)
+	if err != nil || !filepath.IsLocal(rel) || !samePackRoot(root, base) {
 		return "", fmt.Errorf("%s escapes pack root", label)
 	}
 	return rel, nil
+}
+
+func samePackRoot(root *os.Root, base string) bool {
+	pinned, pinnedErr := root.Stat(".")
+	current, currentErr := os.Stat(base)
+	return pinnedErr == nil && currentErr == nil && os.SameFile(pinned, current)
 }
 
 func readPackFile(root *os.Root, name, scope, label string) ([]byte, error) {

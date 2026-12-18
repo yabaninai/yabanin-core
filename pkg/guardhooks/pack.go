@@ -251,18 +251,27 @@ func canonicalPackPayload(manifest PackManifest) ([]byte, error) {
 
 // VerifyPack performs a fully offline SHA-256 check for every declared file.
 func VerifyPack(root string, manifest PackManifest) (VerifiedPack, error) {
-	if err := validateVerificationManifest(manifest); err != nil {
+	dir, err := openPackForVerification(root, manifest)
+	if err != nil {
 		return VerifiedPack{}, err
 	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: resolve root: %w", err)
+	defer func() { _ = dir.Close() }()
+	return verifyPackAt(dir, manifest)
+}
+
+func openPackForVerification(root string, manifest PackManifest) (*os.Root, error) {
+	if err := validateVerificationManifest(manifest); err != nil {
+		return nil, err
 	}
-	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	dir, err := openPackRoot(root)
 	if err != nil {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: resolve root: %w", err)
+		return nil, fmt.Errorf("guard pack verification: resolve root: %w", err)
 	}
-	if err := verifyPackFiles(rootReal, manifest.Files); err != nil {
+	return dir, nil
+}
+
+func verifyPackAt(root *os.Root, manifest PackManifest) (VerifiedPack, error) {
+	if err := verifyPackFiles(root, manifest.Files); err != nil {
 		return VerifiedPack{}, err
 	}
 	canonical, err := canonicalPackPayload(manifest)
@@ -287,13 +296,7 @@ func validateVerificationManifest(manifest PackManifest) error {
 	return nil
 }
 
-func verifyPackFiles(rootReal string, files []PackFile) error {
-	root, err := os.OpenRoot(rootReal)
-	if err != nil {
-		return fmt.Errorf("guard pack verification: resolve root: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-
+func verifyPackFiles(root *os.Root, files []PackFile) error {
 	seen := make(map[string]struct{}, len(files))
 	for _, file := range files {
 		if err := validatePackPath(file.Path); err != nil {
@@ -312,7 +315,7 @@ func verifyPackFiles(rootReal string, files []PackFile) error {
 
 func verifyPackFile(root *os.Root, file PackFile) error {
 	label := fmt.Sprintf("%q", file.Path)
-	rel, err := resolvePackFile(root.Name(), file.Path, "guard pack verification: file "+label)
+	rel, err := resolvePackFile(root, file.Path, "guard pack verification: file "+label)
 	if err != nil {
 		return err
 	}

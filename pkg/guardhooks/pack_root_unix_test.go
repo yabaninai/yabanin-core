@@ -3,6 +3,7 @@
 package guardhooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -30,10 +31,23 @@ func TestPackRootVerificationStaysPinned(t *testing.T) {
 	if err := verifyPackFile(root, file); err != nil {
 		t.Errorf("original digest must verify on the retained root: %v", err)
 	}
+	manifest := PackManifest{Files: []PackFile{file}}
+	got, err := loadVerifiedDetectorFileAt(root, manifest)
+	requirePackRootSetup(t, err)
+	if !bytes.Equal(got, original) {
+		t.Errorf("loaded %q instead of the verified bytes", got)
+	}
 	file.SHA256 = sha256Sum(other)
 	const mismatch = `guard pack verification: sha256 mismatch for "detector.json"`
 	if err := verifyPackFile(root, file); err == nil || err.Error() != mismatch {
 		t.Errorf("replacement digest: got %v, want %q", err, mismatch)
+	}
+
+	// Only the replacement has the expected bytes now.
+	requirePackRootSetup(t, os.WriteFile(filepath.Join(replacement, "detector.json"), original, 0o600))
+	requirePackRootSetup(t, root.WriteFile("detector.json", other, 0o600))
+	if got, err := loadVerifiedDetectorFileAt(root, manifest); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") || got != nil {
+		t.Errorf("tampered verified root returned %q, %v", got, err)
 	}
 }
 

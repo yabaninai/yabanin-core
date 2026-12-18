@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -82,16 +81,16 @@ func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier Si
 	if len(manifest.Files) != 1 || manifest.Files[0].Path != "detector.json" {
 		return VerifiedPack{}, nil, errors.New("guard pack load: expected exactly one detector.json file")
 	}
-	// Hash and load under the same resolved root, then check the bytes compiled.
-	rootReal, err := resolvePackRoot(root)
+	dir, err := openPackForVerification(root, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	verified, err := VerifyPack(rootReal, manifest)
+	defer func() { _ = dir.Close() }()
+	verified, err := verifyPackAt(dir, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	data, err := loadVerifiedDetectorFile(rootReal, manifest)
+	data, err := loadVerifiedDetectorFileAt(dir, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
@@ -148,30 +147,9 @@ func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (VersionedDe
 	}, nil
 }
 
-// resolvePackRoot gives verification and loading the same normalized root path.
-func resolvePackRoot(root string) (string, error) {
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return "", fmt.Errorf("guard pack load: resolve pack root: %w", err)
-	}
-	rootReal, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		return "", fmt.Errorf("guard pack load: resolve pack root: %w", err)
-	}
-	return rootReal, nil
-}
-
-// loadVerifiedDetectorFile reads detector.json under the symlink-resolved
-// pack root and re-hashes the loaded bytes against the manifest's declared
-// digest so the evaluators compile only bytes matching what VerifyPack checked.
-func loadVerifiedDetectorFile(rootReal string, manifest PackManifest) ([]byte, error) {
-	root, err := os.OpenRoot(rootReal)
-	if err != nil {
-		return nil, fmt.Errorf("guard pack load: read detector.json: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-
-	rel, err := resolvePackFile(rootReal, "detector.json", "guard pack load: read detector.json")
+// Recheck the exact bytes passed to the compiler under the verified directory handle.
+func loadVerifiedDetectorFileAt(root *os.Root, manifest PackManifest) ([]byte, error) {
+	rel, err := resolvePackFile(root, "detector.json", "guard pack load: read detector.json")
 	if err != nil {
 		return nil, err
 	}
