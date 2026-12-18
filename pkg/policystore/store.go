@@ -69,7 +69,7 @@ func (s *Store) SaveForOrg(ctx context.Context, c PackConfig) (PackConfig, error
 		return PackConfig{}, fmt.Errorf("organization id is required")
 	}
 	if !IsValidRegion(c.Region) {
-		return PackConfig{}, fmt.Errorf("invalid region %q: must be SG, IN, or ID", c.Region)
+		return PackConfig{}, fmt.Errorf("invalid region %q: must be SG, IN, ID, or JP", c.Region)
 	}
 	if c.Enabled {
 		pack, err := putActive(ctx, s.pool, c)
@@ -179,9 +179,9 @@ type PackConfig struct {
 // ErrNoDB is returned when the store has no database pool.
 var ErrNoDB = fmt.Errorf("policystore: no database pool configured")
 
-// IsValidRegion checks if a region string is a recognized Asia region (SG/IN/ID).
+// IsValidRegion reports whether the region has a supported residency pack.
 func IsValidRegion(r string) bool {
-	return r == "SG" || r == "IN" || r == "ID"
+	return r == "SG" || r == "IN" || r == "ID" || r == "JP"
 }
 
 // PolicyPackRecord represents a row from the policy_packs table.

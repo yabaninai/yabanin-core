@@ -198,7 +198,7 @@ func (h *AdminHandlers) UpsertPolicyPack() http.HandlerFunc {
 			return
 		}
 		if !policystore.IsValidRegion(region) {
-			h.respondError(w, r, fmt.Errorf("invalid region %q (valid: SG, IN, ID)", region), http.StatusBadRequest)
+			h.respondError(w, r, fmt.Errorf("invalid region %q (valid: SG, IN, ID, JP)", region), http.StatusBadRequest)
 			return
 		}
 
@@ -371,7 +371,7 @@ func (h *AdminHandlers) UpdateOrgResidency() http.HandlerFunc {
 			return
 		}
 		if body.Region != "" && !policystore.IsValidRegion(body.Region) {
-			h.respondError(w, r, fmt.Errorf("invalid residency_region %q (valid: SG, IN, ID, or empty)", body.Region), http.StatusBadRequest)
+			h.respondError(w, r, fmt.Errorf("invalid residency_region %q (valid: SG, IN, ID, JP, or empty)", body.Region), http.StatusBadRequest)
 			return
 		}
 		if err := h.org.residency.UpdateOrgResidencyRegion(r.Context(), orgID, body.Region); err != nil {
@@ -393,6 +393,8 @@ func defaultPackID(region string) string {
 		return "in_dpdp_rbi"
 	case "ID":
 		return "id_pdp"
+	case "JP":
+		return "jp_appi"
 	default:
 		return ""
 	}

@@ -21,7 +21,7 @@ func (s *Store) CreateForOrg(ctx context.Context, c PackConfig) (PackConfig, err
 		return PackConfig{}, errors.New("organization id is required")
 	}
 	if !IsValidRegion(c.Region) {
-		return PackConfig{}, fmt.Errorf("invalid region %q: must be SG, IN, or ID", c.Region)
+		return PackConfig{}, fmt.Errorf("invalid region %q: must be SG, IN, ID, or JP", c.Region)
 	}
 	if !c.Enabled {
 		return PackConfig{}, errors.New("policy pack must be enabled")
