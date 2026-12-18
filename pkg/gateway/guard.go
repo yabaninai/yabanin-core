@@ -32,11 +32,10 @@ func (gw *gateway) guardContext(ctx context.Context) context.Context {
 	return guardhooks.WithRequestHook(ctx, gw.guardHook())
 }
 
-func (gw *gateway) bindRequestGuard(r *http.Request) context.Context {
+func (gw *gateway) bindRequestGuard(r *http.Request) {
 	if _, bound := guardhooks.RequestHook(r.Context()); !bound {
 		*r = *r.WithContext(guardhooks.WithRequestHook(r.Context(), gw.guardHook()))
 	}
-	return r.Context()
 }
 
 // guardApply and guardFailureOutcome are the two decisions of the enforce

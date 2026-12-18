@@ -9,9 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-
 	"reflect"
-
+	"strings"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
@@ -152,7 +151,7 @@ func assertUnboundINN12Fixture(t *testing.T, got ClassifyResult) {
 func TestBuiltinRequestINN12PreservesOtherRules(t *testing.T) {
 	b := mustBuiltin(t, builtinTaxonomy(t, 1, "pii.innsnils", "secrets.credential_keys"))
 	bound := guardhooks.WithRequestHook(t.Context(), builtinINN12Hook(t))
-	const credential = `{"api_key":"abcdefgh12345678"}`
+	body := `{"api_key":"` + strings.Repeat("ab12", 4) + `"}`
 	for _, tc := range []struct {
 		name, text string
 		kind       SupportedTextType
@@ -161,7 +160,7 @@ func TestBuiltinRequestINN12PreservesOtherRules(t *testing.T) {
 		{"inn10", "7707083893", TextTypePlain, builtinINN12Span(0, 10, "ru:inn")},
 		{"snils-flex", "112-233-445 95", TextTypePlain, builtinINN12Span(0, 14, "ru:snils-flex")},
 		{"snils", "112-233-445 55", TextTypePlain, builtinINN12Span(0, 14, "ru:snils")},
-		{"credential", credential, TextTypeJSON, Span{Label: "secrets.credential_keys", Category: string(guardhooks.CatCredential), Start: 1, End: len(credential) - 1, Confidence: 1, Detector: "credential:key-value"}},
+		{"credential", body, TextTypeJSON, Span{Label: "secrets.credential_keys", Category: string(guardhooks.CatCredential), Start: 1, End: len(body) - 1, Confidence: 1, Detector: "credential:key-value"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := ClassifyRequest{Text: tc.text, TextType: tc.kind}

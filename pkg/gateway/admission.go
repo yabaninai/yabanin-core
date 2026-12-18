@@ -135,7 +135,8 @@ type admissionCore struct {
 // slot. A false result means the response has already been written. Callers
 // still check residency and the final candidate after routing.
 func (gw *gateway) admissionCore(w http.ResponseWriter, r *http.Request, l *slog.Logger, in admissionCoreInput) (admissionCore, bool) {
-	ctx := gw.bindRequestGuard(r)
+	gw.bindRequestGuard(r)
+	ctx := r.Context()
 	out := gw.newAdmissionIdentity(r, in.Model)
 	if !gw.applyAdmissionGuards(ctx, w, l, in, &out) {
 		return admissionCore{}, false

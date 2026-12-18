@@ -1777,7 +1777,8 @@ func (gw *gateway) policyPostUpstream(r *http.Request, endpoint, model, provider
 
 	meta := policyMetaWithTeam(r, orgID, model, providerName)
 	q := policyQuery{endpoint: endpoint, hook: pipeline.HookPostUpstream, model: model, keyLabels: principalKeyLabels(r.Context())}
-	decisions, mutated, denied := rt.evaluate(gw.bindRequestGuard(r), orgID, q, policyResponsePayload(endpoint, body, meta))
+	gw.bindRequestGuard(r)
+	decisions, mutated, denied := rt.evaluate(r.Context(), orgID, q, policyResponsePayload(endpoint, body, meta))
 	payloadJSON := marshalPolicyDecisions(decisions)
 
 	if denied {

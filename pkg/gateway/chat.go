@@ -117,7 +117,8 @@ type chatContext struct {
 //	finalizeChatJSON      usage/accounting, events, cache write, response
 func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// The dispatch context branches before admission adds workload labels.
-	ctx := gw.bindRequestGuard(r)
+	gw.bindRequestGuard(r)
+	ctx := r.Context()
 	cc, ok := gw.normalizeChatRequest(w, r)
 	if !ok {
 		return
