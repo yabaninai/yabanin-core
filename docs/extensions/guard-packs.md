@@ -68,6 +68,72 @@ Each detector has a rule ID, rule version, category, and a pattern
 using Go regular-expression syntax. Test realistic positive, negative, and
 boundary inputs before relying on a detector's decisions.
 
+## Experimental weighted digit rules
+
+Opt in by setting `schema_version` to `guardpacks.v2-preview.1` and keeping
+`runtime_api` at `guardrails.v1`. The preview uses `rules` instead of `detectors` in
+`detector.json`. Every rule requires `weighted_digits`. Never put
+`weighted_digits` in a `guardpacks.v1` pack. A v1 reader can ignore unknown
+detector fields and run the regex alone.
+
+This synthetic inventory rule matches `12340` but not the decoy `12341`,
+even though both pass the regex and the first check.
+
+```json
+{
+  "rules": [
+    {
+      "rule_id": "inventory",
+      "rule_version": "1",
+      "category": "secret",
+      "pattern": "\\b[0-9]{5}\\b",
+      "weighted_digits": [
+        {"weights": [2, 2, 3], "modulus": 11, "remainder": 10},
+        {"weights": [3, 1, 7, 9], "modulus": 13, "remainder": 10}
+      ]
+    }
+  ]
+}
+```
+
+Use the exact pattern `\b[0-9]{N}\b` with the total digit count in place of
+`N`. The word boundaries use Go's ASCII definition. Adjacent ASCII letters,
+digits and underscores prevent a match. Each step multiplies the
+preceding digits by its weights in order, sums the products, then takes
+the result modulo `modulus` and again modulo `remainder`. The result must
+equal the next digit. The first step sets the initial prefix length, and
+each later step adds one weight to include the previous check digit.
+The match must have exactly the prefix length plus the number of steps, and
+all steps must pass.
+
+- Use 1 to 4 steps, a nonempty prefix, and at most 64 digits total.
+  Each step needs integer weights from 0 to 255 with at least one nonzero
+  weight, a `modulus` from 2 to 65,535, and a `remainder` from 2 to 10.
+- Use 1 to 256 rules with unique rule IDs and categories that support span
+  redaction. `credential` is not allowed. Pack and rule IDs and versions
+  must be 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `_`, `.`, and `-`.
+  Pack IDs must also be local directory names. `core.guardrails` is reserved.
+  Preview field names are case-sensitive. Unknown or duplicate fields and
+  `null` are rejected.
+- More than 10,000 regex candidates for one rule in an evaluation causes
+  a detector error even if none would pass the digit checks. An evaluator
+  with a weighted rule also rejects more than 10,000 total findings,
+  including findings from earlier rules. It returns no partial results.
+
+Update the manifest's `files` entry with the SHA-256 of the exact
+`detector.json` bytes. Signed packs still use `guardpack-sig.v1` with
+Ed25519 and are rejected without a configured verifier. Changing the
+schema or file digest requires a new signature.
+
+Readers without preview support reject the schema before loading the
+payload. Confirm every pack reader supports it before activation, and
+simulate both the match and the decoy first.
+Failed staging leaves the active chain untouched. Keep the previous verified
+artifacts for rollback. Before downgrading, restore a compatible selection
+through the existing lifecycle and verify the saved state, replica loads,
+and startup configuration. Do not relabel a preview artifact as v1 or rely
+on a preview predecessor as a rollback target after downgrading.
+
 ## Verify and stage before activation
 
 `LoadDetectorPack` verifies an unsigned pack and compiles its detectors;
