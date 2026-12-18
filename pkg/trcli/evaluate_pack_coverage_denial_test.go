@@ -33,7 +33,9 @@ func writeCoverageClaim(t *testing.T) (string, string) {
 	t.Helper()
 	path, _ := writePreviewFixture(t)
 	// These compact bytes are the canonical signature payload, without the envelope.
-	payload := fmt.Sprintf(`{"schema_version":"guardpacks.v1","pack_id":"example.pack","pack_version":"1.0","runtime_api":"guardrails.v1","files":[{"path":"detector.json","sha256":"%x"}],"coverage":[{"rule_id":"a-rule","ev_ids":["EV-A04"],"evidence_test":"CoverageEvidenceCanary"}]}`, sha256.Sum256([]byte(previewFixture)))
+	payload := fmt.Sprintf(`{"schema_version":"guardpacks.v1","pack_id":"example.pack","pack_version":"1.0","runtime_api":"guardrails.v1",`+
+		`"files":[{"path":"detector.json","sha256":"%x"}],`+
+		`"coverage":[{"rule_id":"a-rule","ev_ids":["EV-A04"],"evidence_test":"CoverageEvidenceCanary"}]}`, sha256.Sum256([]byte(previewFixture)))
 	writePreviewTestFile(t, path, payload)
 	return path, payload
 }
@@ -67,6 +69,10 @@ func TestEvaluatePackCoverageRejectOptions(t *testing.T) {
 		"preview flag":            append(base, "--preview-stdin"),
 		"import flag":             append(base, "--import-dir=unused"),
 		"repeated coverage":       append(base, "--coverage"),
+		"empty coverage":          {"--coverage=", manifest, pin, key},
+		"empty manifest":          {"--coverage", "--manifest=", pin, key},
+		"empty key":               {"--coverage", manifest, pin, "--trusted-key="},
+		"empty pin":               {"--coverage", manifest, "--expected-digest=", key},
 		"false coverage":          {"--coverage=false", manifest, pin, key},
 		"repeated manifest":       append(base, manifest),
 		"repeated digest":         append(base, pin),

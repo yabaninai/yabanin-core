@@ -109,3 +109,17 @@ func assertCoverageJSON(t *testing.T, output []byte, expected string) {
 		t.Fatalf("coverage report = %s, want %s", output, expected)
 	}
 }
+
+func TestEvaluatePackSignedPreviewUnaffectedByCoverage(t *testing.T) {
+	path, payload := writeCoverageClaim(t)
+	public, private := trustKey(t)
+	signTrustFixture(t, path, "signer", private)
+	out, stderr, err := executePackPreview("TOKEN_9", "--manifest", path+".old", "--manifest", path,
+		"--trusted-key", "signer="+hex.EncodeToString(public), coverageDigestFlag(payload))
+	if err != nil || stderr != "" {
+		t.Fatalf("default preview failed: %v, stderr=%q", err, stderr)
+	}
+	const expected = `{"at_finding_limit":false,"offline":true,"activated":false,"pack_id":"example.pack","pack_version":"1.0",` +
+		`"digest":"%x","key_id":"signer","matches":[{"rule_id":"a-rule","rule_version":"1","start_byte":0,"end_byte":7}]}`
+	assertCoverageJSON(t, []byte(out), fmt.Sprintf(expected, sha256.Sum256([]byte(payload))))
+}

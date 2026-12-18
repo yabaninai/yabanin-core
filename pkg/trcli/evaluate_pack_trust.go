@@ -33,3 +33,15 @@ func packPreviewVerifier(cmd *cobra.Command) (guardhooks.SignatureVerifier, erro
 	}
 	return verifier, nil
 }
+
+func packPreviewManifestPath(cmd *cobra.Command) (string, error) {
+	if cmd.Flags().Changed("coverage") {
+		return packPreviewOption(cmd, "manifest")
+	}
+	// Preview and comparison historically use the last --manifest value.
+	paths, err := cmd.Flags().GetStringArray("manifest")
+	if err != nil || len(paths) == 0 {
+		return "", errPackPreview
+	}
+	return paths[len(paths)-1], nil
+}

@@ -59,6 +59,9 @@ func evaluatePackCmd() *cobra.Command {
 guardpacks.v2-preview.1 packs.
 With --trusted-key, every supplied pack must have a valid signature from that key.
 Use --expected-digest to pin the current canonical payload digest.
+Use --coverage with --trusted-key and --expected-digest to report the signed
+scenario declarations for one pack. This mode reads no stdin and cannot be
+combined with a previous pack. Declarations do not establish effectiveness.
 With --previous-manifest, use --expected-previous-digest to pin the earlier
 payload independently. Verification failure leaves stdin unread.
 Preview a before-request text input from stdin without activating the pack.
@@ -83,7 +86,13 @@ matches_changed compares only the reported matches.`,
 		},
 		RunE: runPackPreview,
 	}
-	cmd.Flags().String("manifest", "", "Path to the pack manifest; its directory is the pack root")
+	cmd.Flags().StringArray("manifest", nil, "Pack manifest `PATH` whose directory is the pack root")
+	cmd.Flags().BoolFunc("coverage", "Report signed scenario declarations without reading stdin", func(value string) error {
+		if value != "true" || cmd.Flags().Changed("coverage") {
+			return errPackPreview
+		}
+		return nil
+	})
 	cmd.Flags().String("previous-manifest", "", "Compare with a previous local pack manifest")
 	cmd.Flags().StringArray("trusted-key", nil, "Require signatures verified by one `KEY_ID=HEX_OR_BASE64` Ed25519 public key")
 	cmd.Flags().StringArray("expected-digest", nil, "Require the current pack to match the lowercase canonical digest `CURRENT_SHA256`")
@@ -142,9 +151,16 @@ func previewMatches(findings []guardhooks.Finding, ids []guardhooks.RuleVersion)
 }
 
 func runPackPreview(cmd *cobra.Command, _ []string) error {
+	coverage := cmd.Flags().Changed("coverage")
+	if coverage && !validPackCoverageOptions(cmd) {
+		return errPackPreview
+	}
 	current, previous, err := resolvePackPreview(cmd)
 	if err != nil {
 		return err
+	}
+	if coverage {
+		return writePackCoverage(cmd, current)
 	}
 	text, err := readPreviewText(cmd.InOrStdin())
 	if err != nil {
@@ -158,7 +174,7 @@ func runPackPreview(cmd *cobra.Command, _ []string) error {
 }
 
 func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, error) {
-	path, err := cmd.Flags().GetString("manifest")
+	path, err := packPreviewManifestPath(cmd)
 	if err != nil || path == "" {
 		return nil, nil, errPackPreview
 	}
@@ -186,6 +202,7 @@ func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, err
 
 type loadedPreview struct {
 	meta      packPreviewReport
+	manifest  guardhooks.PackManifest
 	evaluator *guardhooks.Evaluator
 	ids       []guardhooks.RuleVersion
 }
@@ -205,6 +222,7 @@ func loadPackPreview(path string, verifier guardhooks.SignatureVerifier) (*loade
 	}
 	return &loadedPreview{
 		meta:      packPreviewReport{Offline: true, PackID: pack.Manifest.PackID, PackVersion: pack.Manifest.PackVersion, Digest: pack.Digest, KeyID: keyID},
+		manifest:  pack.Manifest,
 		evaluator: evaluator, ids: ids,
 	}, nil
 }
