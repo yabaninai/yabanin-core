@@ -39,11 +39,18 @@ daemon or Go caches.
 The dashboard component suites run in the Playwright-managed Chromium
 (`npx --prefix web/dashboard playwright install chromium`): `npm --prefix
 web/dashboard run test:browser`, or `python3 scripts/quality/quality.py run
-dashboard-browser` for the gate with its evidence manifest. The changed-file
-selection runs them for every change under `web/dashboard/src`, for
-`web/dashboard/package.json`, for a suite fixture under
-`web/dashboard/test-fixtures`, and for the gate's runner, parser and tests;
-the `full` profile runs them on every scheduled run.
+dashboard-browser` for the gate with its evidence manifest. The plain command
+first starts Chromium with its sandbox and refuses, naming the gate, when that
+launch fails. On a host where AppArmor restricts unprivileged user namespaces
+and the `chrome` profile is installed, run
+`QUALITY_CHROMIUM_APPARMOR=1 python3 scripts/quality/quality.py run dashboard-browser`
+from the repository root: the gate then runs the one sandboxed spec under
+that profile.
+The changed-file selection runs them for every change under `web/dashboard/src`,
+for `web/dashboard/package.json`, for a suite fixture under
+`web/dashboard/test-fixtures`, for the plain command's hook
+`web/dashboard/scripts/check-browser-sandbox.mjs`, and for the gate's runner,
+parser and tests; the `full` profile runs them on every scheduled run.
 They are separate from `npm test`, which must
 keep running without a browser; a browser that cannot launch, or a test that
 skipped itself or is marked todo, fails the gate instead of passing silently.

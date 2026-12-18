@@ -12,7 +12,8 @@ import { gatewayKeysLink } from '../../lib/onboarding'
 import {
   autoSelectedSetupKey, firstBudgetPhase, setupKeyTeamCandidates,
   type SetupKeyTeamCandidate,
-} from './firstTeamBudget'
+// The extension is required: without it the specifier differs from this file only by case.
+} from './firstTeamBudget.ts'
 
 // A new organization needs a team budget before its first gateway request.
 // API keys can belong to a non-default team, so key listings cannot identify the default.

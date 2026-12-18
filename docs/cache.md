@@ -21,7 +21,7 @@ Request
   │     HNSW index with cosine similarity threshold (≥0.95)
   │
   └─→ [Upstream LLM API]
-        ↓ synchronous Redis write + queued pgvector write
+        ↓ synchronous Redis write + queued pgvector write (with an embedding service)
 ```
 
 ## Components

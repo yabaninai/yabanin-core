@@ -27,7 +27,7 @@ const PLURAL_SUFFIXES = ['zero', 'one', 'two', 'few', 'many', 'other'] as const
 const DYNAMIC_ALLOWLIST: Record<string, string> = {
   'pages/budgets/CapsStatusSection.tsx': 'cap labelKey from the CAP_LABELS map over the server\'s closed cap-id vocabulary (usd_monthly_budget / carbon_monthly_grams / credits_floor, currencies brief §6.2) + status key budgets.capsStatus.status.<status> over the closed ok/near/over/unknown set',
   'pages/budgets/UnitsSpendSection.tsx': 'family/fidelity labelKey maps over the server\'s closed adminstore vocabularies (money/resource/impact, exact/estimated/simulated/unknown, currencies brief §6.1) + the coverage-note key list built from the rollup counts',
-  'App.tsx': 'nav section / breadcrumb labelKey fields from the navigation registry',
+  'lib/commandPalette.ts': 'page and section labelKey fields from the navigation registry',
   'components/shell/Breadcrumbs.tsx': 'section/page labelKey passed as props from the navigation registry (IMP-31)',
   'components/shell/Sidebar.tsx': 'nav section/item labelKey fields from the access-filtered sections (IMP-31)',
   'components/shell/UserMenu.tsx': 'locale endonym labels resolved through a lookup map (IMP-31)',

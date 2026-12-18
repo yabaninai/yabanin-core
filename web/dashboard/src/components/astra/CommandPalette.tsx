@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Search } from 'lucide-react'
-import { filterCommands, groupCommands, type CommandOption } from '../../lib/commandPalette'
+import type { NavSectionView } from '../shell/Sidebar'
+import { buildCommands, filterCommands, groupCommands, type CommandOption } from '../../lib/commandPalette'
 
 // The ⌘K / Ctrl+K command palette — a search field over the visible
 // navigation (the access-filtered NAV_SECTIONS) plus a few navigation
@@ -21,9 +22,10 @@ import { filterCommands, groupCommands, type CommandOption } from '../../lib/com
 // approach as .astra-drawer in index.css).
 
 export interface CommandPaletteProps {
-  commands: CommandOption[]
+  sections: NavSectionView[]
+  canAccess: (access: { anyOrg: string[] }) => boolean
   /** Runs a command; the palette closes itself first. */
-  onRun: (id: string) => void
+  onRun: (command: CommandOption) => void
   onClose: () => void
 }
 
@@ -32,8 +34,9 @@ export interface CommandPaletteProps {
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
-export function CommandPalette({ commands, onRun, onClose }: CommandPaletteProps) {
+export function CommandPalette({ sections, canAccess, onRun, onClose }: CommandPaletteProps) {
   const { t } = useTranslation()
+  const commands = useMemo(() => buildCommands(sections, canAccess, t), [sections, canAccess, t])
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -92,7 +95,7 @@ export function CommandPalette({ commands, onRun, onClose }: CommandPaletteProps
     const command = filtered[index]
     if (!command) return
     onClose()
-    onRun(command.id)
+    onRun(command)
   }
 
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {

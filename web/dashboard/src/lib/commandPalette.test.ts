@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ERRORS_ONLY_YQL, actionHref, filterCommands, groupCommands, type CommandOption } from './commandPalette.ts'
+import { ERRORS_ONLY_YQL, actionHref, buildCommands, filterCommands, groupCommands, type CommandOption } from './commandPalette.ts'
 
 const CMDS: CommandOption[] = [
   { id: 'overview', label: 'Overview', section: 'Overview' },
@@ -51,4 +51,25 @@ test('actionHref merges the current query, drops inspect and skips blanks', () =
   } finally {
     globals.window = originalWindow
   }
+})
+
+test('palette includes only visible local pages and explicitly permitted actions', () => {
+  const sections = [{
+    labelKey: 'nav',
+    items: [
+      { id: 'overview', labelKey: 'home', icon: null },
+      { id: 'ee', labelKey: 'private', icon: null, href: '/ee/', locked: true },
+    ],
+  }]
+  const t = (key: string) => 'translated:' + key
+  const visible = buildCommands(sections, () => false, t)
+  assert.deepEqual(visible, [
+    { id: 'overview', label: 'translated:home', section: 'translated:nav', keywords: ['overview'] },
+  ])
+  const keys = buildCommands(sections, access => access.anyOrg.includes('keys.manage'), t)
+  assert.deepEqual(keys.map(item => item.id), ['overview', 'palette-key-create'])
+  assert.equal(keys[1].href, '#keys')
+  const requests = buildCommands(sections, access => access.anyOrg.includes('requests.read'), t)
+  assert.deepEqual(requests.map(item => item.id), ['overview', 'palette-requests-errors'])
+  assert.equal(requests[1].href, '#requests-explorer?query=status+%3E%3D+400')
 })

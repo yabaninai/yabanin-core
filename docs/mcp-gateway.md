@@ -494,8 +494,8 @@ Decisions are counted in `gateway_toolpolicy_decisions_total{org,server,tool,out
 | `YABANIN_GUARD_MODE` | `off` | `off` / `log` / `redact` / `deny` — the parameter-guard mode applied to tool inputs (inherited from the chat-path guard hooks). |
 
 Deployment wiring: the admin service parses
-`YABANIN_MCP_ALLOWED_UPSTREAMS` from the environment (`config.Load("")` is
-env-only — a mounted config.yaml is not read) and passes the list to the
+`YABANIN_MCP_ALLOWED_UPSTREAMS` from the environment (a mounted `config.yaml`
+does not override the admin's MCP list) and passes the list to the
 registry CRUD; the gateway parses the same variable for the invoke-time
 re-check, the credential-token-URL guard and the server-side tool executor —
 ONE list governs registration and every dial-out. In compose deployments the

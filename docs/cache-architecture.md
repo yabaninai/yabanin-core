@@ -22,8 +22,8 @@ graph TB
     end
 
     subgraph "Cache Write"
-        GW -->|"upstream success"| ASync[Async Writer Pool<br/>4 workers]
-        ASync --> RedisWrite[(Redis)]
+        GW -->|"upstream success"| RedisWrite[(Redis exact)]
+        GW -->|"embedding service configured"| ASync[Async Writer Pool<br/>4 workers]
         ASync --> PGWrite[(pgvector + embedding)]
     end
 
@@ -83,17 +83,17 @@ graph TB
 ### Write Path (after successful upstream response)
 1. Check `shouldCache()` — skip error responses, empty bodies, no-store orgs
 2. **Redis exact write** — synchronous; latency depends on Redis availability and network
-3. **Async pgvector write** — 4-worker pool, computes embedding, upserts into cache_entries
+3. **Async pgvector write** — 4-worker pool, computes embedding, upserts into cache_entries; skipped when no embedding service is configured, since only the Redis exact layer can be written
 
 ## Privacy Model
 
 | Mode | Lookup | Write | Description |
 |------|--------|-------|-------------|
 | `off` | ❌ | ❌ | No caching at all |
-| `exact` | ✅ (Redis only) | ✅ (Redis + pgvector) | Only exact-key matching |
-| `semantic` | ✅ (Redis + pgvector) | ✅ (Redis + pgvector) | Full semantic cache |
+| `exact` | ✅ (Redis; optional pgvector exact fallback) | ✅ (Redis; pgvector when an embedder is configured) | Only exact-key matching |
+| `semantic` | ✅ (Redis + pgvector) | ✅ (Redis; pgvector when an embedder is configured) | Full semantic cache |
 
-Toggle is admin-only with audit logging. Changes trigger automatic cache invalidation for the affected org.
+Toggle is admin-only with audit logging. Changes trigger automatic cache invalidation for the affected org. Without an embedding service the gateway wires a no-op embedder, so no pgvector job is queued and only the Redis exact layer is written.
 
 ## Threshold Tuning
 
@@ -107,7 +107,8 @@ Toggle is admin-only with audit logging. Changes trigger automatic cache invalid
 Measure the entire cache path on your deployment. Exact lookup includes Redis
 I/O; semantic lookup adds an embedding request and a pgvector query. Redis
 writes are synchronous, while pgvector writes use a bounded asynchronous
-queue and can be dropped when that queue is full. Cache writes are not a
+queue, are not queued without an embedding service and can be dropped when
+that queue is full. Cache writes are not a
 durable request-history mechanism.
 
 The 384-dimensional vector alone takes 1,536 bytes as float32 values, before

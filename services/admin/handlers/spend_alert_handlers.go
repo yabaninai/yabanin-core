@@ -32,10 +32,19 @@ func (h *AdminHandlers) GetOrgSpendAlertSettings() http.HandlerFunc {
 		orgID := chi.URLParam(r, "id")
 		rs, err := h.store.GetOrgSpendAlertSettings(r.Context(), orgID)
 		if err != nil {
-			h.respondError(w, r, fmt.Errorf("spend alert settings: %w", err), http.StatusNotFound)
+			if errors.Is(err, adminstore.ErrNotFound) {
+				h.respondError(w, r, errors.New("organization not found"), http.StatusNotFound)
+				return
+			}
+			h.respondError(w, r, fmt.Errorf("spend alert settings: %w", err), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, rs)
+		payload, err := json.Marshal(rs)
+		if err != nil {
+			h.respondError(w, r, fmt.Errorf("encode spend alert settings: %w", err), http.StatusInternalServerError)
+			return
+		}
+		writeJSONPayload(w, http.StatusOK, payload)
 	}
 }
 

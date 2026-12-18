@@ -44,12 +44,19 @@ export class ApiError extends Error {
 // automatically (undefined → default 30s for reads, none for mutations;
 // 0 disables the timer). `headers` carries extra request headers,
 // e.g. X-Audit-Reason; the CSRF token is still set by the client and cannot
-// be overridden here.
+// be overridden here. `onAttempt` reports each attempt of a mutation: false
+// when it starts, true right before its request is handed to fetch, and the
+// status once the server answered it with a non-2xx (401 included). A caller
+// can so tell a
+// request that left from a failure that happened earlier (for example a CSRF
+// token load), and a rejection from a lost reply even when the error body
+// cannot be read; a replayed attempt starts over.
 export interface RequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   headers?: Record<string, string>
   cache?: RequestCache
+  onAttempt?: (dispatched: boolean, rejectedWith?: number) => void
 }
 
 /** Documented default read timeout — armed even when no options are passed. */
@@ -270,6 +277,7 @@ async function mutationAttempt<T>(
   url: string, init: RequestInit, opts: RequestOptions | undefined, firstAttempt: boolean,
 ): Promise<MutationResult<T>> {
   const signal = opts?.signal
+  opts?.onAttempt?.(false)
   // A caller that already went away (its screen unmounted, its org switched)
   // loads no token. This also guards the replay after a late CSRF rejection.
   signal?.throwIfAborted()
@@ -281,7 +289,10 @@ async function mutationAttempt<T>(
   signal?.throwIfAborted()
   const scope = createScope(signal, mutationTimeout(opts))
   try {
+    opts?.onAttempt?.(true)
     const res = await fetch(url, { ...init, credentials: 'include', headers, signal: scope.signal })
+    // Reported before any body read, which may itself fail (toApiError).
+    if (!res.ok) opts?.onAttempt?.(true, res.status)
     // First attempt only: a replayed 401 is reported as a plain error like
     // every other non-2xx of the final response (the historical contract).
     if (res.status === 401 && firstAttempt) throw unauthorized()

@@ -839,10 +839,11 @@ func (cs *CacheService) partitionLookup(ctx context.Context, key string, ri Rout
 	return &CacheHit{Data: unsealed, SourceType: "exact", Similarity: 1.0, ModelUsed: prov.ModelUsed}, false
 }
 
-// Write stores a response in both Redis and pgvector under the given route
-// identity. The stored bytes carry the identity as provenance, so later
-// lookups can verify model used, org, namespace version and generation
-// parameters before serving the entry.
+// Write stores a response in the Redis exact layer under the given route
+// identity and queues the pgvector copy only when an embedder is configured
+// (see pgVectorSupported). The stored bytes carry the identity as provenance,
+// so later lookups can verify model used, org, namespace version and
+// generation parameters before serving the entry.
 func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON, response json.RawMessage, tokensIn, tokensOut int) error {
 	ri = ri.Resolved()
 	// Normalize once here so the synchronous Redis hash, the queued pgvector
@@ -876,8 +877,33 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 		return err
 	}
 
-	// Enqueue for async write to pgvector. The worker re-seals from the job's
-	// identity fields (defense in depth); the exact layer stores `sealed`.
+	if cs.pgVectorSupported() {
+		cs.submitWriterJob(ri, promptJSON, response, tokensIn, tokensOut)
+	}
+
+	// Write to Redis synchronously for fast exact lookups.
+	hash := ComputePromptHash(promptJSON)
+	// N03-P05-T04: publish to partition waiters BEFORE the Put — under a
+	// Redis partition the Put fails, yet the coalesced waiters must still
+	// receive the leader's response. On a healthy backend this is a no-op
+	// (no active flight for the key).
+	cs.partition.publish(MakeKey(ri.OrgID, ri.Model, hash), sealed)
+	return cs.exact.Put(ctx, ri.OrgID, ri.Model, hash, sealed)
+}
+
+// pgVectorSupported reports whether to queue the pgvector copy. It skips
+// only the gateway's NoopClient, wired when no embedding service is
+// configured: that job could only fail at Store.Put, which refuses a
+// vectorless entry. A configured client still goes through the writer, so
+// its failures remain visible.
+func (cs *CacheService) pgVectorSupported() bool {
+	_, noop := cs.embedder.(*embeddings.NoopClient)
+	return !noop
+}
+
+// submitWriterJob queues the pgvector copy; the worker re-seals from the
+// job's identity fields (defense in depth).
+func (cs *CacheService) submitWriterJob(ri RouteIdentity, promptJSON, response json.RawMessage, tokensIn, tokensOut int) {
 	queued := cs.writer.Submit(writerJob{
 		orgID:      ri.OrgID,
 		modelTier:  ri.Model,
@@ -900,15 +926,6 @@ func (cs *CacheService) Write(ctx context.Context, ri RouteIdentity, promptJSON,
 
 	q, _, _ := cs.writer.Stats()
 	RecordWriteQueueSize(q)
-
-	// Write to Redis synchronously for fast exact lookups.
-	hash := ComputePromptHash(promptJSON)
-	// N03-P05-T04: publish to partition waiters BEFORE the Put — under a
-	// Redis partition the Put fails, yet the coalesced waiters must still
-	// receive the leader's response. On a healthy backend this is a no-op
-	// (no active flight for the key).
-	cs.partition.publish(MakeKey(ri.OrgID, ri.Model, hash), sealed)
-	return cs.exact.Put(ctx, ri.OrgID, ri.Model, hash, sealed)
 }
 
 // Delete removes a cache entry from both backends. The prompt is normalized

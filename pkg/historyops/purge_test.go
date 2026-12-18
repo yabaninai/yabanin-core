@@ -184,3 +184,19 @@ func TestExecutePurgeBatchRejectsCorruptedPlanBeforeDB(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrInvalidRequest, "family outside selection")
 }
+
+func TestPlaceToolRow(t *testing.T) {
+	work := &purgeSelection{
+		plannedReqIDs:  map[string]bool{"planned": true},
+		attachedTools:  map[string][]int64{},
+		attachedInvocs: map[string][]int64{},
+	}
+	placeToolRow(work, 11, "planned", true)
+	placeToolRow(work, 12, "unplanned", true)
+	placeToolRow(work, 21, "planned", false)
+	placeToolRow(work, 22, "unplanned", false)
+	assert.Equal(t, map[string][]int64{"planned": {11}}, work.attachedTools)
+	assert.Equal(t, map[string][]int64{"planned": {21}}, work.attachedInvocs)
+	assert.Equal(t, []int64{12}, work.toolIDs)
+	assert.Equal(t, []int64{22}, work.invocationIDs)
+}

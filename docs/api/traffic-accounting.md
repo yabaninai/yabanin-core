@@ -8,10 +8,11 @@ rollup writer in `services/loggerd/consumer/rollup.go`. Surfaces other than
 the analytics query API and the rollup writer (boards, explorer, cost
 report) are not bound here; the cost report appears only in §1.4.
 
-Reading base: every `path:line` anchor was read at commit `af1e8e6f8b08`
-on `main` and is exact only there. Section 1 states what the code does
-today, Section 2 what is not bound and Section 3 proposals (none
-implemented). Short names: `stream.go`, `event_mapper.go`, `refusal.go`,
+Reading base: the `path:line` anchors in §§1–3 were read at commit `af1e8e6f8b08`
+on `main` and are exact only there. Section 1 describes that revision,
+Section 2 its limits and Section 3 proposals, not shipped behavior.
+Section 4 gives a worked example for the raw reader at
+`10845803286f`. Short names: `stream.go`, `event_mapper.go`, `refusal.go`,
 `rollup.go` are in `services/loggerd/consumer/`; `analytics_query_sql.go`,
 `analytics_query.go`, `cost_analytics.go` in `pkg/adminstore/`.
 
@@ -525,3 +526,104 @@ change desired from each is frozen only after that decision.
    This is a decision, not an executable acceptance case: the exact
    error and attempt populations and their controls are not decided yet
    and are to be frozen when that decision is made.
+
+## 4. Reconciling terminal rows with client calls
+
+**What does `requests` count?** In this query it counts recorded terminal
+rows, not distinct client calls or upstream exchanges. A retry can add an
+exchange without adding a row. A judge can add a row without adding a
+client call. A budget refusal can add a row without any exchange.
+
+For an organization where the caller has `analytics.read`, substitute its
+UUID for `ORG` and request JSON:
+
+```http
+GET /api/analytics/query?org_id=ORG&from=2026-09-01T10:00:00Z&to=2026-09-01T11:00:00Z&tz=UTC&granularity=none&metrics=requests,errors,retried_requests,fallback_requests
+```
+
+`mountAnalytics` routes this to `apiAnalyticsQuery` in
+`services/admin/handlers/`. In `pkg/adminstore/`, `ParseAnalyticsQuery`
+accepts the four metrics and `analyticsSource` selects raw for `none`.
+`RunAnalyticsQuery` uses `buildAnalyticsSQL` and `readAnalyticsResult`;
+`scanTotals` reads the ungrouped totals. Neither the request nor the
+response supplies the parentage or exchange ledger below.
+
+### Three independent counts
+
+Use a quiet fixture with the following `request_logs` rows in UTC on
+September 1, 2026. Times are `created_at`. All five belong to ORG, with
+`ab_group` NULL. The counter pair is `(attempt_count, retry_count)`.
+The last column is independent test evidence, **not** a classification
+inferred from status, counters or model names.
+
+| `id` | Time | `request_id` | `status_code` | Counters | Witness |
+| --- | --- | --- | ---: | --- | --- |
+| 101 | 10:00 | shared | 200 | (1, 2) | Client A succeeds after two retries: 503, 503, 200 |
+| 102 | 10:10 | shared | 502 | (2, 0) | Client B fails after fallback: 503, 502 |
+| 103 | 10:09 | shared | 200 | (NULL, NULL) | One successful judge exchange for B before B's upstream calls |
+| 104 | 10:30 | denied | 429 | (1, 0) | Budget refusal before dispatch; column defaults, not a measured attempt |
+| 105 | 10:40 | old | 200 | (NULL, NULL) | Legacy row without a parent or call witness |
+
+Give 101–103 distinct `invocation_id` values; use NULL for 104–105.
+Add three more rows like 101 with fresh identities: 106 at 10:05 with
+`ab_group='shadow'`, 107 at 10:05 in another organization and 108 at
+11:00 in ORG. Use these as synthetic SQL inputs, not a replay of the
+event mapper. No other rows participate. Check the stored fixture by ID
+before comparing any aggregate.
+
+1. **Rows.** Check the population independently, binding ORG as `$1`:
+
+   ```sql
+   SELECT id FROM request_logs
+   WHERE org_id = $1 AND ab_group IS DISTINCT FROM 'shadow'
+     AND created_at >= '2026-09-01T10:00:00Z'
+     AND created_at < '2026-09-01T11:00:00Z'
+   ORDER BY id;
+   ```
+
+   Require exactly `101,102,103,104,105` in ID order. Only 102 and 104 have status
+   at least 400; only 101 has positive retries; only 102 has more than one
+   recorded candidate. Expect HTTP 200, `source=raw` and these `totals`:
+
+   ```json
+   {"requests":5,"errors":2,"retried_requests":1,"fallback_requests":1}
+   ```
+
+2. **Client calls.** Use the harness's ingress and parent links, not
+   `DISTINCT request_id` or `DISTINCT invocation_id`. For 101–103 the
+   former counts one and the latter three. A and B are two
+   accepted calls: one success and one failure. The judge is a child, not
+   a third accepted call. Keep the witnessed pre-dispatch refusal separate
+   and leave 105 unattributed. These are known subtotals, not a complete
+   client count for the window.
+3. **Exchanges.** Count unique receipts at the controlled upstreams:
+   A1, A2 and A3 for A, B1 and B2 for B's direct chain and J1 for B's
+   judge. Match each receipt to its fixture call, not its status. That is six
+   witnessed exchanges, not six client requests. A failed exchange still
+   counts. The refusal has a witnessed zero; 105 has no measurement.
+   See [Attempt telemetry](ATTEMPT-TELEMETRY.md) for the distinction
+   between a candidate, a retry pass and an outbound call.
+
+### Checks for a future flow reader (not current API fields)
+
+At each stage, partition the incoming **parents** into those continuing,
+those ending there and those whose next step is unknown. Count each once
+in that partition. Do not sum edges across stages or fan out a parent's
+terminal status across its retries. Of three witnessed submissions, two
+continue to direct dispatch and one ends in refusal. Of those two, one
+succeeds and one fails. Neither the three intermediate 503 responses nor
+the judge completion creates another parent terminal.
+Without trustworthy links, keep attribution unknown. Without complete
+exchange evidence, report incomplete coverage rather than an exact total.
+
+Check membership as well as totals: replacing 101 with 108 preserves all
+four numbers but violates the window. Including 106 or 107 adds a sixth
+row. Merging A and B by correlation loses one accepted call. Remove A1
+from the reader's evidence while keeping the
+independent upstream ledger intact: the raw totals must not change, but
+five observed exchanges must not pass as a complete six. For a separate
+no-send control, let B's first candidate fail locally before dispatch
+instead of returning 503. With the same stored counter pair and final
+502, the raw totals still match; the independent ledger now lacks B1
+and has five exchanges. No formula over the two counters can distinguish
+those runs.
