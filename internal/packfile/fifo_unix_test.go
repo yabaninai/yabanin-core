@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reireirei/yabanin/internal/packfile"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -24,6 +25,9 @@ func TestReadPinnedRejectsFIFOWithoutWriter(t *testing.T) {
 		require.NoError(t, err)
 		require.NotZero(t, info.Mode()&os.ModeNamedPipe)
 		requirePinnedRejection(t, openFixtureRoot(t, dir), name, fixtureDigest(nil))
+		root, err := packfile.OpenDirectory(filepath.Join(dir, name))
+		require.Error(t, err)
+		require.Nil(t, root)
 		return
 	}
 
