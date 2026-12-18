@@ -150,7 +150,8 @@ func assertUnboundINN12Fixture(t *testing.T, got ClassifyResult) {
 
 func TestBuiltinRequestINN12PreservesOtherRules(t *testing.T) {
 	b := mustBuiltin(t, builtinTaxonomy(t, 1, "pii.innsnils", "secrets.credential_keys"))
-	bound := guardhooks.WithRequestHook(t.Context(), builtinINN12Hook(t))
+	parent := t.Context()
+	bound := guardhooks.WithRequestHook(parent, builtinINN12Hook(t))
 	body := `{"api_key":"` + strings.Repeat("ab12", 4) + `"}`
 	for _, tc := range []struct {
 		name, text string
@@ -165,7 +166,7 @@ func TestBuiltinRequestINN12PreservesOtherRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := ClassifyRequest{Text: tc.text, TextType: tc.kind}
 			want := ClassifyResult{Labels: []ClassifiedLabel{{Key: tc.want.Label, Confidence: 1, SpanCount: 1}}, Spans: []Span{tc.want}}
-			if got := classifyReplacementFixture(t, b, t.Context(), req); !reflect.DeepEqual(got, want) {
+			if got := classifyReplacementFixture(t, b, parent, req); !reflect.DeepEqual(got, want) {
 				t.Fatal("unexpected classification without replacement")
 			}
 			if got := classifyReplacementFixture(t, b, bound, req); !reflect.DeepEqual(got, want) {
