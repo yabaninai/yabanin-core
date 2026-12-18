@@ -293,11 +293,15 @@ func (p *PackLifecycle) StageSources(sources []PackSource) (VerifiedPack, error)
 	if err != nil {
 		return VerifiedPack{}, err
 	}
+	proof, err := sourceManifestHash(sources, verified)
+	if err != nil {
+		return VerifiedPack{}, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.shadow = NewWithEvaluator(ModeLog, evaluator)
 	p.staged = NewWithEvaluator(p.mode, evaluator)
-	p.staged.manifestSHA256 = sourceManifestHash(sources)
+	p.staged.manifestSHA256 = proof
 	p.shadow.manifestSHA256 = p.staged.manifestSHA256
 	if len(verified) == 1 {
 		return verified[0], nil
@@ -324,7 +328,7 @@ func LoadPackHookWithVerifier(mode Mode, verifier SignatureVerifier, sources []P
 	if len(sources) == 0 {
 		return nil, errors.New("guard pack load: at least one source is required")
 	}
-	_, detectors, err := loadPackDetectors(sources, verifier)
+	verified, detectors, err := loadPackDetectors(sources, verifier)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +337,10 @@ func LoadPackHookWithVerifier(mode Mode, verifier SignatureVerifier, sources []P
 		return nil, err
 	}
 	hook := NewWithEvaluator(mode, evaluator)
-	hook.manifestSHA256 = sourceManifestHash(sources)
+	hook.manifestSHA256, err = sourceManifestHash(sources, verified)
+	if err != nil {
+		return nil, err
+	}
 	return hook, nil
 }
 

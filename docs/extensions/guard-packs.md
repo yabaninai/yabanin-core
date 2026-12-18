@@ -132,7 +132,8 @@ omitting the field retain the previous version-only request behavior.
 
 With migration 0040 each activation stores a revision and the SHA-256 of
 the exact manifest. The manifest binds the detector file. A set of packs
-uses one ordered hash of the individual manifest hashes. A replica with
+uses one hash over the individual manifest hashes in pack ID order.
+Each pack ID must be unique. A replica with
 different bytes keeps its last working rules and retries. A cold start
 with a mismatched selection fails. Restore the reviewed files, or publish
 changed content under a new version and activate it explicitly.

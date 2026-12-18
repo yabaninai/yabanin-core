@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
+	"slices"
 )
 
 // PackRevision binds a deployment's version label to the exact reviewed manifests.
@@ -35,19 +37,27 @@ func (h *Hook) ManifestSHA256() string {
 	return h.manifestSHA256
 }
 
-func sourceManifestHash(sources []PackSource) string {
+func sourceManifestHash(sources []PackSource, verified []VerifiedPack) (string, error) {
 	if len(sources) == 1 {
 		sum := sha256.Sum256(sources[0].Manifest)
-		return hex.EncodeToString(sum[:])
+		return hex.EncodeToString(sum[:]), nil
 	}
-	// Fixed-width leaves preserve source order without ambiguous concatenation.
+	// Replicas resolve the sorted evaluator IDs, not the writer's input order.
+	leaves := make(map[string][sha256.Size]byte, len(sources))
+	for i, source := range sources {
+		id := verified[i].Manifest.PackID
+		if _, exists := leaves[id]; exists {
+			return "", errors.New("guard pack load: multiple manifests share one pack ID")
+		}
+		leaves[id] = sha256.Sum256(source.Manifest)
+	}
 	hash := sha256.New()
 	hash.Write([]byte("guardpacks.v1/manifests\x00"))
-	for _, source := range sources {
-		sum := sha256.Sum256(source.Manifest)
+	for _, id := range slices.Sorted(maps.Keys(leaves)) {
+		sum := leaves[id]
 		hash.Write(sum[:])
 	}
-	return hex.EncodeToString(hash.Sum(nil))
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (p *PackLifecycle) commitSelection(ctx context.Context, version string, hook *Hook) error {
