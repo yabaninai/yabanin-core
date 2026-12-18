@@ -12,7 +12,7 @@ import (
 
 func fuzzGpBootstrapIdentity(f *fuzzSeedRegistrar) {
 	f.Helper()
-	gpGapDispatch(f, gpBootstrapIdentityRenamed, gpBootstrapIdentityMalformed)
+	gpGapDispatch(f, gpBootstrapIdentityRenamed, gpBootstrapIdentityMalformed, gpBootstrapIdentityRoot)
 }
 
 func gpBootstrapIdentityRenamed(t *testing.T, text string) {
@@ -46,6 +46,18 @@ func gpBootstrapIdentityMalformed(t *testing.T, text string) {
 	require.NoError(t, os.WriteFile(manifest, []byte(truncated), 0o600))
 	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", "decoy,golden")
 	gpBootstrapIdentityRefused(t, "guard pack manifest: decode")
+}
+
+func gpBootstrapIdentityRoot(t *testing.T, text string) {
+	t.Helper()
+	root := t.TempDir()
+	id := string(filepath.Separator)
+	require.Equal(t, root, filepath.Join(root, id))
+	writeVersionedPack(t, root, id, "1", regexp.QuoteMeta(text))
+	signedWiringEnv(t, root, "")
+	t.Setenv(guardPackNoDBStartupEnv, "database")
+	t.Setenv("YABANIN_GUARD_ACTIVE_PACKS", id)
+	gpBootstrapIdentityRefused(t, "invalid active pack ID")
 }
 
 func gpBootstrapIdentityFixture(t *testing.T, sample string) string {
