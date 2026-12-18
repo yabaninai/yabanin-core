@@ -10,6 +10,7 @@ from pathlib import Path
 
 SG = ("sg_pdpa_mas", "SG", "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b")
 IN = ("in_dpdp_rbi", "IN", "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076")
+SG_V2 = (SG[0], SG[1], "32cca87d28b55d9254a21ecca757fb134cdb13bf6875fca4e9275c42a07590f1")
 ERROR = "residency preview: invalid input or evaluation failed"
 
 
@@ -29,29 +30,36 @@ def stage_packs(directory):
         (directory / name).write_bytes(data)
 
 
-def preview(binary, workdir, directory, pack, model_region, digest=None):
+def preview(binary, workdir, directory, pack, model_region, digest=None, *, family="openai"):
     pack_id, region, pin = pack
     return subprocess.run(
         [str(binary), "evaluate", "residency", "--dir", str(directory), "--pack-id", pack_id,
-         "--region", region, "--model-region", model_region, "--family", "openai",
+         "--region", region, "--model-region", model_region, "--family", family,
          "--expected-digest", pin if digest is None else digest],
         cwd=workdir, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
         timeout=10, check=False,
     )
 
 
-def check_decision(run_preview, directory, pack, model_region, reason="", violation=None):
+def unique_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate JSON member in residency decision")
+    return result
+
+
+def check_decision(run_preview, directory, pack, model_region, reason="", violation=None,
+                   *, version="1", family="openai"):
     pack_id, region, pin = pack
-    case = f"{region}/{model_region}"
-    result = run_preview(directory, pack, model_region)
+    case = f"{region}/{model_region} v{version} {family}"
+    result = run_preview(directory, pack, model_region, family=family)
     require(result.returncode == 0 and not result.stderr,
             f"{case}: exit={result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}")
     try:
-        actual = json.loads(result.stdout)
+        actual = json.loads(result.stdout, object_pairs_hook=unique_object)
     except json.JSONDecodeError as exc:
         raise AssertionError(f"{case}: invalid JSON: {exc}; stdout={result.stdout!r}") from exc
     expected = {
-        "pack_id": pack_id, "pack_version": "1", "digest": pin, "region": region,
+        "pack_id": pack_id, "pack_version": version, "digest": pin, "region": region,
         "allowed": violation is None, "reason": reason, "violations": [violation] if violation else [],
         "offline": True, "activated": False,
     }
@@ -60,18 +68,31 @@ def check_decision(run_preview, directory, pack, model_region, reason="", violat
 
 
 def check_rejection(case, result):
-    require(result.returncode > 0 and not result.stdout and ERROR in result.stderr,
-            f"{case}: expected rejection; exit={result.returncode}, "
-            f"stdout={result.stdout!r}, stderr={result.stderr!r}")
+    expected = f"Error: {ERROR}\ntr: {ERROR}\n"
+    require(result.returncode == 1 and not result.stdout and result.stderr == expected,
+            f"{case}: expected a sanitized rejection, exit={result.returncode}")
 
 
 def check_failures(run_preview, directory, workdir):
     check_rejection("malformed digest", run_preview(directory, SG, "EU", "not-a-digest"))
     check_rejection("wrong digest", run_preview(directory, SG, "EU", "0" * 64))
     check_rejection("missing pack file", run_preview(workdir, SG, "EU"))
+
+
+def check_replacement(run_preview, directory):
     copy = directory / f"{SG[0]}.json"
-    copy.write_bytes(copy.read_bytes() + b" ")
+    data = copy.read_bytes()
+    copy.write_bytes(data + b" ")
     check_rejection("changed raw bytes with original digest", run_preview(directory, SG, "EU"))
+    changed = data.replace(b'"pack_version": "1"', b'"pack_version": "2"')
+    changed = changed.replace(b'"SG", "EU"', b'"SG", "US"')
+    require(hashlib.sha256(changed).hexdigest() == SG_V2[2], "unexpected SG replacement bytes")
+    copy.write_bytes(changed)
+    check_rejection("replacement with original digest", run_preview(directory, SG, "US"))
+    check_decision(run_preview, directory, SG_V2, "US", version="2")
+    check_decision(run_preview, directory, SG_V2, "EU",
+                   "model upstream region not in PDPA/MAS allowed jurisdictions", "jurisdiction:EU",
+                   version="2")
 
 
 def main(argv=None):
@@ -87,9 +108,12 @@ def main(argv=None):
         check_decision(run_preview, directory, IN, "SG")
         check_decision(run_preview, directory, SG, "US",
                        "model upstream region not in PDPA/MAS allowed jurisdictions", "jurisdiction:US")
+        check_decision(run_preview, directory, SG, "EU",
+                       "model family not whitelisted for SG pack", "family:OpenAI", family="OpenAI")
         check_decision(run_preview, directory, IN, "CN",
                        "model upstream region is on the DPDP government blacklist", "blacklist:CN")
         check_failures(run_preview, directory, workdir)
+        check_replacement(run_preview, directory)
 
 
 if __name__ == "__main__":
