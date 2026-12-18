@@ -663,23 +663,12 @@ func mcpAgentNameResolver(w *gatewayWiring) func(context.Context, string) string
 	}
 }
 
-// loadGuardHooks loads, verifies, stages, and activates configured local packs
-// during construction. The lifecycle is retained on gateway for the lifetime
-// of the request runtime; a broken configured pack is a startup error.
 func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	mode, note := guardhooks.ResolveMode(w.cfg.GuardMode)
 	if note != "" {
 		w.l.Warn(note)
 	}
 	gw.guardHooks = guardhooks.New(mode)
-	// Pack-signature verifier (scheme guardpack-sig.v1), resolved ONCE from
-	// the shared env config and threaded through every load surface below —
-	// the startup reconciliation, the prior/hydration loads and the runtime
-	// watcher's materializations. Three states: a configured-but-broken key
-	// set refuses the startup (fail loud — never run without the
-	// verification the operator asked for); nothing configured keeps the nil
-	// verifier (unsigned packs load freely, declared signatures fail closed
-	// exactly as before); a valid key set verifies every signed pack.
 	verifyCfg := w.cfg.GuardPackVerify()
 	verifier, verifierConfigured, err := guardhooks.NewVerifierFromConfig(verifyCfg.KeysDir, verifyCfg.InlineKeys)
 	if err != nil {
@@ -692,68 +681,28 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	if packCfg.Dir == "" {
 		return nil
 	}
-	if len(packCfg.ActivePacks) == 0 {
-		return errors.New("startup refused (guard pack): pack directory configured but no active pack IDs configured")
+	activeMode, err := guardPackMode(mode, packCfg.Mode)
+	if err != nil {
+		return err
 	}
-	// A configured root that is absent or not a directory is treated like the
-	// feature being unconfigured: warn and keep the built-in hooks only, the
-	// same wiring-granularity fail-open the other optional facets use (e.g.
-	// key rate limits without redis). A root that exists but holds a broken
-	// pack stays a startup error below: the operator asked for guard packs,
-	// and serving without them must never happen silently.
-	if info, statErr := os.Stat(packCfg.Dir); statErr != nil || !info.IsDir() {
-		if statErr != nil {
-			w.l.Warn("guard pack directory is not accessible — running with built-in guard hooks only", "dir", packCfg.Dir, "reason", statErr.Error())
-		} else {
-			w.l.Warn("guard pack path is not a directory — running with built-in guard hooks only", "dir", packCfg.Dir)
-		}
+	startup := guardPackStartup{
+		policy: guardPackPolicyFor(w.pool), log: w.l, mode: activeMode,
+		root: packCfg.Dir, verifier: verifier,
+	}
+	lifecycle, err := startup.start(ctx, func() ([]guardhooks.PackSource, error) {
+		return guardPackBootstrapSources(packCfg, w.l)
+	})
+	if errors.Is(err, errGuardPackRootUnavailable) {
 		return nil
 	}
-	activeMode := mode
-	switch strings.ToLower(packCfg.Mode) {
-	case "":
-	case "shadow":
-		activeMode = guardhooks.ModeLog
-	default:
-		return fmt.Errorf("startup refused (guard pack): invalid YABANIN_GUARD_PACK_MODE %q (expected empty or shadow)", packCfg.Mode)
-	}
-	sources := make([]guardhooks.PackSource, 0, len(packCfg.ActivePacks))
-	seen := make(map[string]struct{}, len(packCfg.ActivePacks))
-	for _, packID := range packCfg.ActivePacks {
-		if filepath.Base(packID) != packID || packID == "." || packID == ".." {
-			return fmt.Errorf("startup refused (guard pack): invalid active pack ID %q", packID)
-		}
-		if _, exists := seen[packID]; exists {
-			return fmt.Errorf("startup refused (guard pack): duplicate active pack ID %q", packID)
-		}
-		seen[packID] = struct{}{}
-		manifestPath := packCfg.GuardPackManifestPath(packID)
-		manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID must be a single path component and root is operator-configured.
-		if err != nil {
-			return fmt.Errorf("startup refused (guard pack %q): read manifest: %w", packID, err)
-		}
-		sources = append(sources, guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest})
-	}
-	// Guard-pack wiring: the coordination point is the durable
-	// guard_pack_state row when a DB pool exists, so gateway startups and
-	// admin-API activations converge (replicas adopt API activations; a lost
-	// startup race adopts the durable winner). Without a pool the local
-	// no-op store keeps the legacy env-based semantics bit-for-bit — no
-	// coordination to fail, no behavior change for no-DB deployments
-	// (see guardpack_durable.go for the shared reconciliation contract).
-	lifecycle, err := reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(w.pool), w.l, activeMode, packCfg.Dir, sources, verifier)
 	if err != nil {
-		return fmt.Errorf("startup refused (guard packs %v): %w", packCfg.ActivePacks, err)
+		return fmt.Errorf("startup refused (guard packs): %w", err)
 	}
 	gw.guardLifecycle = lifecycle
-	if lifecycle != nil {
-		gw.guardHooks = lifecycle.ActiveHook()
-		// Only a durable version source can propagate pack activations across
-		// replicas.
-		if w.pool != nil {
-			gw.guardWatch = newGuardPackWatcher(guardPackPolicyFor(w.pool), w.l, activeMode, packCfg.Dir, lifecycle.ActiveHook(), verifier)
-			go gw.guardWatch.Run(ctx)
-		}
+	gw.guardHooks = lifecycle.ActiveHook()
+	if w.pool != nil {
+		gw.guardWatch = newGuardPackWatcher(startup.policy, w.l, activeMode, packCfg.Dir, gw.guardHooks, verifier)
+		go gw.guardWatch.Run(ctx)
 	}
 	return nil
 }
