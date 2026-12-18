@@ -299,6 +299,25 @@ yb evaluate pack --manifest current/manifest.json --coverage \
   --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$CURRENT_SHA256"
 ```
 
+To compare two signed versions of the same pack offline, use distinct
+approved payload digests. Supply `--previous-trusted-key` only in this
+mode when the earlier version used a different signing key. Omit the
+option to verify both versions with the current key.
+
+```bash
+yb evaluate pack --compare-coverage --manifest current/manifest.json \
+  --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$CURRENT_SHA256" \
+  --previous-manifest previous/manifest.json \
+  --expected-previous-digest "$PREVIOUS_SHA256" \
+  --previous-trusted-key "earlier-publisher=$PREVIOUS_PUBLIC_KEY"
+```
+
+The JSON includes a coverage report for each of `current` and `previous`.
+`changed_scenarios` lists EV-A01 through EV-A08 in order when a state
+or signed reason differs. Identical declarations yield `[]`, even after
+key rotation. The command reads no sample and leaves both versions
+untouched. Test actual matches separately with a synthetic sample.
+
 To activate the reviewed manifest, copy `manifest_sha256` into the optional
 `expected_manifest_sha256` string on the activation request. Use 64 lowercase
 hex characters. The dashboard requires a successful validation and always
