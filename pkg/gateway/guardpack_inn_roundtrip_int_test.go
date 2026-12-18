@@ -30,28 +30,7 @@ const (
 
 func signINNRevision(t *testing.T, root string, key ed25519.PrivateKey, version string) signedStandPack {
 	t.Helper()
-	data, err := os.ReadFile("../guardhooks/testdata/weighted/ru/detector.json")
-	require.NoError(t, err)
-	var file struct {
-		Rules []map[string]json.RawMessage `json:"rules"`
-	}
-	require.NoError(t, json.Unmarshal(data, &file))
-	require.Len(t, file.Rules, 1)
-	rule := file.Rules[0]
-	rule["replaces_builtin"] = json.RawMessage(`"ru:inn12"`)
-	switch version {
-	case "1":
-		// Keep the displaced coefficients solely as a signed rollback target.
-		rule["weighted_digits"] = json.RawMessage(`[
-			{"weights":[2,4,10,3,5,9,4,6,8,7],"modulus":11,"remainder":10},
-			{"weights":[7,2,4,10,3,5,9,4,6,8,2],"modulus":11,"remainder":10}
-		]`)
-	case "2":
-		rule["rule_version"] = json.RawMessage(`"2"`)
-	default:
-		t.Fatal("unknown INN fixture revision")
-	}
-	rules, err := json.Marshal(file)
+	rules, err := os.ReadFile(filepath.Join("../guardhooks/testdata/replacement/ru/versions", version, "detector.json"))
 	require.NoError(t, err)
 	manifest := guardhooks.PackManifest{
 		SchemaVersion: guardhooks.ReplacementPackManifestVersion, RuntimeAPI: guardhooks.RuntimeVersion,
@@ -123,6 +102,7 @@ func TestSignedINN12Replacement_Integration(t *testing.T) {
 	require.NoError(t, err)
 	first := signINNRevision(t, root, key, "1")
 	second := signINNRevision(t, root, key, "2")
+	require.Equal(t, "330bf670fbddc3cf80bfcae85ce9852858d2495019ec4b0e8b8070db5d2a5602", second.digest)
 	pinned, err := guardhooks.WithReplacementPins(verifier, first.digest+","+second.digest)
 	require.NoError(t, err)
 	stand := startInventoryStand(t, pool, root, pinned)

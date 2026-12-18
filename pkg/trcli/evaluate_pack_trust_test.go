@@ -187,12 +187,12 @@ func TestEvaluatePackTrustTampering(t *testing.T) {
 }
 
 func TestEvaluatePackSignedINN12Replacement(t *testing.T) {
-	const digest = "752c16dcf4264a158c35f54781f083acf26c17c37e81a43d105952c2fd6730ae"
-	raw, err := os.ReadFile("../guardhooks/testdata/weighted/ru/detector.json")
+	const digest = "330bf670fbddc3cf80bfcae85ce9852858d2495019ec4b0e8b8070db5d2a5602"
+	raw, err := os.ReadFile("../guardhooks/testdata/replacement/ru/versions/2/detector.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules := strings.Replace(string(raw), `"rule_id":`, `"replaces_builtin":"ru:inn12","rule_id":`, 1)
+	rules := string(raw)
 	path, _ := writePreviewPack(t, "guardpacks.v2-preview.2", "ru", "2", rules)
 	public, private := trustKey(t)
 	key := "publisher=" + hex.EncodeToString(public)
@@ -208,7 +208,7 @@ func TestEvaluatePackSignedINN12Replacement(t *testing.T) {
 	require.JSONEq(t, `{
 		"offline":true, "activated":false, "at_finding_limit":false,
 		"pack_id":"ru", "pack_version":"2", "key_id":"publisher", "digest":"`+digest+`",
-		"matches":[{"rule_id":"inn12","rule_version":"1","start_byte":7,"end_byte":19}]
+		"matches":[{"rule_id":"inn12","rule_version":"2","start_byte":7,"end_byte":19}]
 	}`, out)
 
 	other, _ := trustKey(t)

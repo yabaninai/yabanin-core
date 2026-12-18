@@ -82,7 +82,7 @@ func (h *Hook) Scan(text string) []Hit {
 		return nil
 	}
 	_, hits, err := h.evaluate(text)
-	if err != nil && h.evaluator.requireComplete {
+	if err != nil && (h.evaluator == nil || h.evaluator.requireComplete) {
 		return []Hit{h.failureHit()}
 	}
 	return hits
@@ -107,6 +107,9 @@ func scanEligible(f Finding, text string) bool {
 }
 
 func (h *Hook) evaluate(text string) (Evaluation, []Hit, error) {
+	if h.evaluator == nil {
+		return Evaluation{}, nil, errors.New("guardrails: nil evaluator")
+	}
 	if r := h.evaluator.replacement; r != nil && !r.authorized {
 		return Evaluation{}, nil, errUnapprovedReplacement
 	}

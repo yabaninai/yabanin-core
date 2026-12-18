@@ -19,6 +19,10 @@ func TestReplacementTrustPolicy(t *testing.T) {
 			t.Error("accepted invalid digest list")
 		}
 	}
+}
+func TestReplacementVerifierSettings(t *testing.T) {
+	key := newSigningFixture(t)
+	digest := strings.Repeat("ab", 32)
 	if _, _, err := NewVerifierWithReplacementPins("", nil, digest); err == nil {
 		t.Error("configured pins without trust keys")
 	}

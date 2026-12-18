@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
@@ -13,11 +13,11 @@ import (
 )
 
 func TestPackRuleSignedINN12Replacement(t *testing.T) {
-	const digest = "752c16dcf4264a158c35f54781f083acf26c17c37e81a43d105952c2fd6730ae"
-	raw, err := os.ReadFile("../../guardhooks/testdata/weighted/ru/detector.json")
+	const digest = "330bf670fbddc3cf80bfcae85ce9852858d2495019ec4b0e8b8070db5d2a5602"
+	raw, err := os.ReadFile("../../guardhooks/testdata/replacement/ru/versions/2/detector.json")
 	require.NoError(t, err)
-	rules := strings.Replace(string(raw), `"rule_id":`, `"replaces_builtin":"ru:inn12","rule_id":`, 1)
-	id := guardhooks.RuleVersion{PackID: "ru", PackVersion: "2", RuleID: "inn12", RuleVersion: "1"}
+	rules := string(raw)
+	id := guardhooks.RuleVersion{PackID: "ru", PackVersion: "2", RuleID: "inn12", RuleVersion: "2"}
 	cfg := writePackRuleFixture(t, "guardpacks.v2-preview.2", rules, id)
 	require.Equal(t, digest, cfg.Digest)
 	requirePackRuleRegistrationRefused(t, cfg)

@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+
 	"testing"
 )
 
@@ -13,12 +13,13 @@ func replacementParitySource(t *testing.T, schema string, replacement bool) (Pac
 	if ReplacementPackManifestVersion != "guardpacks.v2-preview.2" {
 		t.Fatal("unexpected replacement schema version")
 	}
-	content, err := os.ReadFile("testdata/weighted/ru/detector.json")
+	path := "testdata/weighted/ru/detector.json"
+	if replacement {
+		path = "testdata/replacement/ru/versions/2/detector.json"
+	}
+	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if replacement {
-		content = []byte(strings.Replace(string(content), `"rule_id": "inn12",`, `"rule_id": "inn12", "replaces_builtin": "ru:inn12",`, 1))
 	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "detector.json"), content, 0o600); err != nil {
@@ -26,7 +27,7 @@ func replacementParitySource(t *testing.T, schema string, replacement bool) (Pac
 	}
 	author := newSigningFixture(t)
 	manifest := PackManifest{
-		SchemaVersion: schema, PackID: "ru", PackVersion: "1", RuntimeAPI: RuntimeVersion,
+		SchemaVersion: schema, PackID: "ru", PackVersion: "2", RuntimeAPI: RuntimeVersion,
 		Files: []PackFile{{Path: "detector.json", SHA256: sha256Sum(content)}},
 	}
 	return PackSource{Root: root, Manifest: author.signManifest(t, manifest, testSignKeyID)}, testVerifier(t, author)
@@ -108,7 +109,7 @@ func TestReplacementParityRawFindings(t *testing.T) {
 			}
 			count := 0
 			for _, finding := range result.Findings {
-				if finding.Detector == "ru:inn12" || (finding.Detector == "ru:inn" && finding.End-finding.Start == 12) {
+				if legacyTwelve(finding) {
 					t.Error("replaced builtin INN12 produced a raw finding")
 				}
 				if finding.Detector == "pack:ru:inn12" {
@@ -147,4 +148,8 @@ func TestReplacementParityPreviewOneRemainsAdditive(t *testing.T) {
 	if hook.Redact("ИНН 500100732217!") != "ИНН [REDACTED_ID]!" {
 		t.Error("preview.1 must retain legacy INN12 redaction")
 	}
+}
+
+func legacyTwelve(f Finding) bool {
+	return f.Detector == "ru:inn12" || (f.Detector == "ru:inn" && f.End-f.Start == 12)
 }
