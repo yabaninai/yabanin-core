@@ -692,14 +692,13 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	lifecycle, err := startup.start(ctx, func() ([]guardhooks.PackSource, error) {
 		return guardPackBootstrapSources(packCfg, w.l)
 	})
-	if errors.Is(err, errGuardPackRootUnavailable) {
-		return nil
-	}
 	if err != nil {
 		return fmt.Errorf("startup refused (guard packs): %w", err)
 	}
 	gw.guardLifecycle = lifecycle
-	gw.guardHooks = lifecycle.ActiveHook()
+	if lifecycle != nil {
+		gw.guardHooks = lifecycle.ActiveHook()
+	}
 	if w.pool != nil {
 		gw.guardWatch = newGuardPackWatcher(startup.policy, w.l, activeMode, packCfg.Dir, gw.guardHooks, verifier)
 		go gw.guardWatch.Run(ctx)

@@ -108,6 +108,9 @@ func (s guardPackStartup) start(ctx context.Context, bootstrap func() ([]guardho
 		return s.resume(ctx, state)
 	}
 	sources, err := bootstrap()
+	if errors.Is(err, errGuardPackRootUnavailable) {
+		return s.confirmBootstrap(ctx, nil, state.Selection())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -125,13 +128,14 @@ func (s guardPackStartup) activateBootstrap(ctx context.Context, state policysto
 		if err := adoptStagedWithPrior(lifecycle, s.log, s.mode, s.root, state, s.verifier); err != nil {
 			return nil, err
 		}
-		s.log.Info("guard detector packs adopted from the durable policy state", "active_version", current, "mode", s.mode)
-		return lifecycle, nil
+		return s.confirmBootstrap(ctx, lifecycle, state.Selection())
 	}
 	staged := lifecycle.StagedVersion()
 	if err := lifecycle.Activate(ctx); err == nil {
-		s.log.Info("guard detector packs activated", "active_version", staged, "mode", s.mode)
-		return lifecycle, nil
+		selected := guardhooks.PackRevision{
+			Version: staged, Revision: state.Revision + 1, ManifestSHA256: lifecycle.ActiveHook().ManifestSHA256(),
+		}
+		return s.confirmBootstrap(ctx, lifecycle, selected)
 	} else if !errors.Is(err, policystore.ErrGuardPackConflict) {
 		return nil, err
 	}
@@ -140,6 +144,23 @@ func (s guardPackStartup) activateBootstrap(ctx context.Context, state policysto
 		return nil, fmt.Errorf("re-read durable guard pack state after CAS conflict: %w", err)
 	}
 	return s.resume(ctx, state)
+}
+
+func (s guardPackStartup) confirmBootstrap(ctx context.Context, lifecycle *guardhooks.PackLifecycle, expected guardhooks.PackRevision) (*guardhooks.PackLifecycle, error) {
+	if _, durable := s.policy.(guardhooks.PolicyRevisionCAS); !durable {
+		return lifecycle, nil
+	}
+	current, err := s.policy.ActiveGuardPackState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("confirm guard pack bootstrap: %w", err)
+	}
+	if current.Selection() == expected {
+		return lifecycle, nil
+	}
+	if current.Revision <= expected.Revision {
+		return nil, errors.New("guard pack bootstrap revision did not advance")
+	}
+	return s.resume(ctx, current)
 }
 
 // A selection can change while we read the manifests. Never publish a
