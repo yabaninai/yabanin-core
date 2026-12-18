@@ -193,11 +193,11 @@ func resolvePackPreview(cmd *cobra.Command) (*loadedPreview, *loadedPreview, err
 	if digest != "" && digest != current.meta.Digest {
 		return nil, nil, errPackPreview
 	}
-	previous, err := previousPackPreview(cmd, current.meta.PackID, verifier)
-	if err != nil {
-		return nil, nil, err
+	if !cmd.Flags().Changed("previous-manifest") && !cmd.Flags().Changed("expected-previous-digest") {
+		return current, nil, nil
 	}
-	return current, previous, nil
+	previous, err := previousPackPreview(cmd, current.meta.PackID, verifier)
+	return current, previous, err
 }
 
 type loadedPreview struct {

@@ -20,12 +20,6 @@ func previousPackPreview(cmd *cobra.Command, id string, verifier guardhooks.Sign
 	if err != nil {
 		return nil, err
 	}
-	if !cmd.Flags().Changed("previous-manifest") {
-		if digest != "" {
-			return nil, errPackPreview
-		}
-		return nil, nil
-	}
 	path, err := cmd.Flags().GetString("previous-manifest")
 	if err != nil || path == "" {
 		return nil, errPackPreview

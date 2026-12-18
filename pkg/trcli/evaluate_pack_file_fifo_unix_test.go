@@ -53,7 +53,7 @@ func assertPackFIFORejected(t *testing.T, path string, args []string) {
 	case err = <-done:
 	case <-time.After(time.Second):
 		cleanupErr := releasePackFIFOReader(path, done)
-		t.Fatalf("pack evaluation blocked on a FIFO with no peer (cleanup error: %v)", cleanupErr)
+		t.Fatalf("pack evaluation blocked on a FIFO with no peer (result after unblocking: %v)", cleanupErr)
 	}
 
 	const want = "pack preview: invalid input or evaluation failed"
@@ -75,8 +75,8 @@ func releasePackFIFOReader(path string, done <-chan error) error {
 	defer deadline.Stop()
 	for {
 		select {
-		case <-done:
-			return nil
+		case err := <-done:
+			return err
 		case <-deadline.C:
 			return errors.New("command did not exit during FIFO cleanup")
 		case <-retry.C:
