@@ -120,10 +120,19 @@ func TestPackRuleBudget(t *testing.T) {
 	require.True(t, ok)
 	step, err := factory(nil)
 	require.NoError(t, err)
+	require.Equal(t, name, step.Name())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	before := pipeline.Finding{Step: "prior"}
 	out := &pipeline.Result{Findings: []pipeline.Finding{before}}
+	for _, in := range []*pipeline.Payload{
+		reqPayload(full + "124"),
+		{Kind: pipeline.KindRequest, Body: make([]byte, (1<<20)+1)},
+		{Kind: pipeline.KindRequest, Messages: []pipeline.Message{{Content: "123"}, {Content: strings.Repeat("x", (1<<20)-3)}}},
+	} {
+		require.Error(t, step.Run(t.Context(), &pipeline.Pipeline{}, in, out))
+		require.Equal(t, []pipeline.Finding{before}, out.Findings)
+	}
 	require.ErrorIs(t, step.Run(ctx, &pipeline.Pipeline{}, reqPayload("123"), out), context.Canceled)
 	require.Equal(t, []pipeline.Finding{before}, out.Findings)
 }
@@ -148,6 +157,12 @@ func TestPackRuleRequestProjection(t *testing.T) {
 		assertRan(t, got)
 		require.Empty(t, got.Findings)
 	}
-	got := engine.Run(t.Context(), []pipeline.Compiled{policy}, reqPayload("123"))
-	require.Equal(t, pipeline.ActionDeny, got.Verdict)
+	for _, in := range []*pipeline.Payload{
+		reqPayload("123"),
+		{Kind: pipeline.KindRequest, StreamChunk: "123"},
+	} {
+		got := engine.Run(t.Context(), []pipeline.Compiled{policy}, in)
+		assertRan(t, got)
+		require.Equal(t, pipeline.ActionDeny, got.Verdict)
+	}
 }

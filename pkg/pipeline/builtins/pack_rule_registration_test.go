@@ -100,7 +100,7 @@ func TestPackRuleRegistrationMissingManifest(t *testing.T) {
 
 func TestPackRuleRegistrationMissingDetector(t *testing.T) {
 	cfg := packRuleRegistrationConfig()
-	manifest, err := os.ReadFile(cfg.ManifestPath)
+	manifest, err := os.ReadFile(filepath.Clean(cfg.ManifestPath))
 	if err != nil {
 		t.Fatalf("read fixture manifest: %v", err)
 	}
@@ -112,6 +112,9 @@ func TestPackRuleRegistrationMissingDetector(t *testing.T) {
 }
 
 func TestPackRuleRegistrationDuplicate(t *testing.T) {
+	if _, err := RegisterPackRule(nil, packRuleRegistrationConfig()); err == nil {
+		t.Fatal("registration without a registry succeeded")
+	}
 	e, name := registerPackRuleForTest(t)
 	if _, err := RegisterPackRule(e.Steps(), packRuleRegistrationConfig()); err == nil {
 		t.Error("duplicate registration succeeded")
