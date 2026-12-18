@@ -17,6 +17,12 @@ func TestMembershipLegacyParity(t *testing.T) {
 	t.Run("in_dpdp_rbi", func(t *testing.T) {
 		assertIndiaMembership(t, readMembershipFixture(t, "in_dpdp_rbi.json"))
 	})
+	t.Run("id_pdp", func(t *testing.T) {
+		assertIndonesiaMembership(t, readMembershipFixture(t, "id_pdp.json"))
+	})
+	t.Run("jp_appi", func(t *testing.T) {
+		assertJapanMembership(t, readMembershipFixture(t, "jp_appi.json"))
+	})
 }
 
 func TestMembershipConstructorParity(t *testing.T) {
@@ -25,6 +31,12 @@ func TestMembershipConstructorParity(t *testing.T) {
 	})
 	t.Run("in_dpdp_rbi", func(t *testing.T) {
 		assertIndiaMembership(t, NewIndiaPack())
+	})
+	t.Run("id_pdp", func(t *testing.T) {
+		assertIndonesiaMembership(t, NewIndonesiaPack())
+	})
+	t.Run("jp_appi", func(t *testing.T) {
+		assertJapanMembership(t, NewJapanPack())
 	})
 }
 
@@ -49,7 +61,7 @@ func assertSingaporeMembership(t *testing.T, pack policy.Pack) {
 		DataResidency:        "SG",
 		CrossBorderAllowed:   true,
 		BlacklistedCountries: nil,
-	}, func(tc membershipParityCase) policy.Decision { return tc.singapore })
+	}, singaporeIndiaCases("SG"), func(tc membershipParityCase) policy.Decision { return tc.first })
 }
 
 func assertIndiaMembership(t *testing.T, pack policy.Pack) {
@@ -60,18 +72,38 @@ func assertIndiaMembership(t *testing.T, pack policy.Pack) {
 		DataResidency:        "IN",
 		CrossBorderAllowed:   true,
 		BlacklistedCountries: []policy.Region{"CN"},
-	}, func(tc membershipParityCase) policy.Decision { return tc.india })
+	}, singaporeIndiaCases("IN"), func(tc membershipParityCase) policy.Decision { return tc.second })
+}
+
+func assertIndonesiaMembership(t *testing.T, pack policy.Pack) {
+	t.Helper()
+	assertMembershipLegacyParity(t, pack, "id_pdp", "ID", policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"ID", "SG"},
+		AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_id", "open_weights"},
+		DataResidency:        "ID",
+		CrossBorderAllowed:   true,
+	}, indonesiaJapanCases("ID"), func(tc membershipParityCase) policy.Decision { return tc.first })
+}
+
+func assertJapanMembership(t *testing.T, pack policy.Pack) {
+	t.Helper()
+	assertMembershipLegacyParity(t, pack, "jp_appi", "JP", policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"JP"},
+		AllowedModelFamilies: []string{"openai", "azure-openai", "anthropic", "sovereign_jp", "open_weights"},
+		DataResidency:        "JP",
+		CrossBorderAllowed:   false,
+	}, indonesiaJapanCases("JP"), func(tc membershipParityCase) policy.Decision { return tc.second })
 }
 
 type membershipParityCase struct {
-	name             string
-	region           policy.Region
-	family           string
-	override         *policy.ResidencyRule
-	singapore, india policy.Decision
+	name          string
+	region        policy.Region
+	family        string
+	override      *policy.ResidencyRule
+	first, second policy.Decision
 }
 
-func membershipParityCases(home policy.Region) []membershipParityCase {
+func singaporeIndiaCases(home policy.Region) []membershipParityCase {
 	const (
 		sgJurisdiction = "model upstream region not in PDPA/MAS allowed jurisdictions"
 		inJurisdiction = "model upstream region not in DPDP/RBI allowed jurisdictions"
@@ -140,7 +172,54 @@ func membershipParityCases(home policy.Region) []membershipParityCase {
 	}
 }
 
-func assertMembershipLegacyParity(t *testing.T, pack policy.Pack, id string, region policy.Region, rules policy.ResidencyRule, expected func(membershipParityCase) policy.Decision) {
+func indonesiaJapanCases(home policy.Region) []membershipParityCase {
+	const (
+		idJurisdiction = "model upstream region not in UU PDP allowed jurisdictions"
+		jpJurisdiction = "model upstream region not in APPI allowed jurisdictions"
+		idFamily       = "model family not whitelisted for ID pack"
+		jpFamily       = "model family not whitelisted for JP pack"
+	)
+	allow := policy.Decision{Allowed: true}
+	deny := func(reason, violation string) policy.Decision {
+		return policy.Decision{Reason: reason, Violations: []string{violation}}
+	}
+	empty := &policy.ResidencyRule{AllowedJurisdictions: []policy.Region{}, AllowedModelFamilies: []string{}}
+	nilFamily := &policy.ResidencyRule{AllowedJurisdictions: []policy.Region{home}}
+	emptyFamily := &policy.ResidencyRule{AllowedJurisdictions: []policy.Region{home}, AllowedModelFamilies: []string{}}
+	replacement := &policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"US"}, AllowedModelFamilies: []string{"custom"},
+		BlacklistedCountries: []policy.Region{"US"},
+	}
+	return []membershipParityCase{
+		{"id", "ID", "openai", nil, allow, deny(jpJurisdiction, "jurisdiction:ID")},
+		{"jp", "JP", "openai", nil, deny(idJurisdiction, "jurisdiction:JP"), allow},
+		{"sg", "SG", "openai", nil, allow, deny(jpJurisdiction, "jurisdiction:SG")},
+		{"cn", "CN", "openai", nil, deny(idJurisdiction, "jurisdiction:CN"), deny(jpJurisdiction, "jurisdiction:CN")},
+		{"both", "US", "unknown", nil, deny(idJurisdiction, "jurisdiction:US"), deny(jpJurisdiction, "jurisdiction:US")},
+		{"lower-id", "id", "openai", nil, deny(idJurisdiction, "jurisdiction:id"), deny(jpJurisdiction, "jurisdiction:id")},
+		{"lower-jp", "jp", "openai", nil, deny(idJurisdiction, "jurisdiction:jp"), deny(jpJurisdiction, "jurisdiction:jp")},
+		{"mixed-family", home, "OpenAI", nil, deny(idFamily, "family:OpenAI"), deny(jpFamily, "family:OpenAI")},
+		{"space-family", home, "openai ", nil, deny(idFamily, "family:openai "), deny(jpFamily, "family:openai ")},
+		{"blank", "", "", nil, deny(idJurisdiction, "jurisdiction:"), deny(jpJurisdiction, "jurisdiction:")},
+		{"blank-family", home, "", nil, deny(idFamily, "family:"), deny(jpFamily, "family:")},
+		{"zero-override", home, "openai", &policy.ResidencyRule{}, deny(idJurisdiction, "jurisdiction:ID"), deny(jpJurisdiction, "jurisdiction:JP")},
+		{"empty-override", home, "openai", empty, deny(idJurisdiction, "jurisdiction:ID"), deny(jpJurisdiction, "jurisdiction:JP")},
+		{"nil-family", home, "openai", nilFamily, deny(idFamily, "family:openai"), deny(jpFamily, "family:openai")},
+		{"empty-family", home, "openai", emptyFamily, deny(idFamily, "family:openai"), deny(jpFamily, "family:openai")},
+		{"ignore-blacklist", "US", "custom", replacement, allow, allow},
+		{"replacement-jurisdiction", home, "custom", replacement, deny(idJurisdiction, "jurisdiction:ID"), deny(jpJurisdiction, "jurisdiction:JP")},
+		{"replacement-family", "US", "openai", replacement, deny(idFamily, "family:openai"), deny(jpFamily, "family:openai")},
+		{"restore-home", home, "openai", nil, allow, allow},
+		{"restore-us", "US", "custom", nil, deny(idJurisdiction, "jurisdiction:US"), deny(jpJurisdiction, "jurisdiction:US")},
+		{"family-azure-openai", home, "azure-openai", nil, allow, allow},
+		{"family-anthropic", home, "anthropic", nil, allow, allow},
+		{"family-sovereign_id", home, "sovereign_id", nil, allow, deny(jpFamily, "family:sovereign_id")},
+		{"family-sovereign_jp", home, "sovereign_jp", nil, deny(idFamily, "family:sovereign_jp"), allow},
+		{"family-open_weights", home, "open_weights", nil, allow, allow},
+	}
+}
+
+func assertMembershipLegacyParity(t *testing.T, pack policy.Pack, id string, region policy.Region, rules policy.ResidencyRule, cases []membershipParityCase, expected func(membershipParityCase) policy.Decision) {
 	t.Helper()
 	if got := pack.ID(); got != id {
 		t.Fatalf("pack ID: got %q, want %q", got, id)
@@ -157,7 +236,7 @@ func assertMembershipLegacyParity(t *testing.T, pack policy.Pack, id string, reg
 	})
 	registry.Register(pack)
 	assertMembershipRulesIsolation(t, pack, rules)
-	for _, tc := range membershipParityCases(region) {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			want := expected(tc)
 			want.Region, want.PackID = region, id

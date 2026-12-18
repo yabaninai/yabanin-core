@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ import (
 const (
 	externalSG  = "sg_pdpa_mas"
 	externalIN  = "in_dpdp_rbi"
+	externalID  = "id_pdp"
+	externalJP  = "jp_appi"
 	externalEnv = "YABANIN_RESIDENCY_ASSETS"
 )
 
@@ -64,31 +67,40 @@ func TestExternalExecutableLocation(t *testing.T) {
 
 func TestExternalSnapshots(t *testing.T) {
 	sg, in := externalFixture(t, externalSG), externalFixture(t, externalIN)
-	t.Setenv(externalEnv, externalAssets(t, sg, in))
-	assertExternalPair(t, externalLoad(t, "", nil), "EU", "US")
+	id, jp := externalFixture(t, externalID), externalFixture(t, externalJP)
+	t.Setenv(externalEnv, externalAssets(t, sg, in, id, jp))
+	assertExternalPacks(t, externalLoad(t, "", nil), "EU", "US")
 
 	changed := bytes.Replace(sg, []byte(`"EU"`), []byte(`"US"`), 1)
-	t.Setenv(externalEnv, externalAssets(t, nil, in))
-	dir := externalAssets(t, changed, nil)
+	t.Setenv(externalEnv, externalAssets(t, nil, in, id, jp))
+	dir := externalAssets(t, changed, nil, nil, nil)
 	pins := map[string]string{externalSG: externalPin(changed)}
 	snapshot := externalLoad(t, dir, pins)
-	assertExternalPair(t, snapshot, "US", "EU")
+	assertExternalPacks(t, snapshot, "US", "EU")
 
-	t.Setenv(externalEnv, t.TempDir())
+	t.Setenv(externalEnv, externalAssets(t, nil, nil, id, jp))
 	externalWrite(t, dir, externalIN, in)
 	pins[externalIN] = externalPin(in)
-	assertExternalPair(t, externalLoad(t, dir, pins), "US", "EU")
+	assertExternalPacks(t, externalLoad(t, dir, pins), "US", "EU")
+
+	t.Setenv(externalEnv, t.TempDir())
+	externalWrite(t, dir, externalID, id)
+	externalWrite(t, dir, externalJP, jp)
+	pins[externalID] = externalPin(id)
+	pins[externalJP] = externalPin(jp)
+	assertExternalPacks(t, externalLoad(t, dir, pins), "US", "EU")
 
 	externalWrite(t, dir, externalSG, sg)
 	pins[externalSG] = externalPin(sg)
-	assertExternalPair(t, externalLoad(t, dir, pins), "EU", "US")
-	assertExternalPair(t, snapshot, "US", "EU")
+	assertExternalPacks(t, externalLoad(t, dir, pins), "EU", "US")
+	assertExternalPacks(t, snapshot, "US", "EU")
 }
 
 func TestExternalRejectsConfiguration(t *testing.T) {
 	sg, in := externalFixture(t, externalSG), externalFixture(t, externalIN)
-	t.Setenv(externalEnv, externalAssets(t, sg, in))
-	dir, pin := externalAssets(t, nil, in), externalPin(in)
+	id, jp := externalFixture(t, externalID), externalFixture(t, externalJP)
+	t.Setenv(externalEnv, externalAssets(t, sg, in, id, jp))
+	dir, pin := externalAssets(t, nil, in, nil, nil), externalPin(in)
 	t.Run("directory without pins", func(t *testing.T) { assertExternalRejected(t, dir, nil) })
 	badJSON := []byte(`{"defaults":`)
 	wrongID := bytes.Replace(in, []byte(`"in_dpdp_rbi"`), []byte(`"sg_pdpa_mas"`), 1)
@@ -104,9 +116,9 @@ func TestExternalRejectsConfiguration(t *testing.T) {
 		{"uppercase digest", dir, externalIN, strings.ToUpper(pin)},
 		{"raw bytes mismatch", dir, externalIN, externalPin(append([]byte("\n"), in...))},
 		{"missing pinned file", t.TempDir(), externalIN, pin},
-		{"invalid pinned JSON", externalAssets(t, nil, badJSON), externalIN, externalPin(badJSON)},
-		{"wrong pack ID", externalAssets(t, nil, wrongID), externalIN, externalPin(wrongID)},
-		{"wrong region", externalAssets(t, nil, wrongRegion), externalIN, externalPin(wrongRegion)},
+		{"invalid pinned JSON", externalAssets(t, nil, badJSON, nil, nil), externalIN, externalPin(badJSON)},
+		{"wrong pack ID", externalAssets(t, nil, wrongID, nil, nil), externalIN, externalPin(wrongID)},
+		{"wrong region", externalAssets(t, nil, wrongRegion, nil, nil), externalIN, externalPin(wrongRegion)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertExternalRejected(t, tc.dir, map[string]string{tc.id: tc.digest})
@@ -116,10 +128,11 @@ func TestExternalRejectsConfiguration(t *testing.T) {
 
 func TestExternalRejectsUnavailableShippedAssets(t *testing.T) {
 	sg, in := externalFixture(t, externalSG), externalFixture(t, externalIN)
-	dir := externalAssets(t, sg, nil)
+	id, jp := externalFixture(t, externalID), externalFixture(t, externalJP)
+	dir := externalAssets(t, sg, in, id, jp)
 	for _, tc := range []struct{ name, assets string }{
-		{"changed shipped bytes", externalAssets(t, sg, append([]byte("\n"), in...))},
-		{"missing shipped file", dir},
+		{"changed shipped bytes", externalAssets(t, sg, append([]byte("\n"), in...), id, jp)},
+		{"missing shipped file", externalAssets(t, sg, nil, id, jp)},
 		{"relative assets", "../../../packs/residency"},
 		{"unavailable explicit directory", filepath.Join(t.TempDir(), "absent")},
 	} {
@@ -131,6 +144,61 @@ func TestExternalRejectsUnavailableShippedAssets(t *testing.T) {
 	}
 }
 
+func TestExternalSelectiveReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		id, pin string
+	}{
+		{externalID, "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac"},
+		{externalJP, "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			original := externalFixture(t, tc.id)
+			if got := externalPin(original); got != tc.pin {
+				t.Fatalf("fixture digest = %s, want %s", got, tc.pin)
+			}
+			sg, in := externalFixture(t, externalSG), externalFixture(t, externalIN)
+			id, jp := externalFixture(t, externalID), externalFixture(t, externalJP)
+			shipped := externalAssets(t, sg, in, id, jp)
+			t.Setenv(externalEnv, shipped)
+			assertExternalPacks(t, externalLoad(t, "", nil), "EU", "US")
+			if err := os.Remove(filepath.Join(shipped, tc.id+".json")); err != nil {
+				t.Fatal(err)
+			}
+			assertExternalRejected(t, "", nil)
+			externalWrite(t, shipped, tc.id, append([]byte("\n"), original...))
+			assertExternalRejected(t, "", nil)
+
+			dir := t.TempDir()
+			changed := bytes.Replace(original, []byte(`"openai"`), []byte(`"custom"`), 1)
+			externalWrite(t, dir, tc.id, changed)
+			assertExternalRejected(t, dir, map[string]string{tc.id: tc.pin})
+			snapshot := externalLoad(t, dir, map[string]string{tc.id: externalPin(changed)})
+			assertExternalCustomFamily(t, snapshot, tc.id)
+			externalWrite(t, shipped, tc.id, original)
+			malformed := []byte(`{"pack_id":`)
+			externalWrite(t, dir, tc.id, malformed)
+			assertExternalRejected(t, dir, map[string]string{tc.id: externalPin(malformed)})
+			externalWrite(t, dir, tc.id, sg)
+			assertExternalRejected(t, dir, map[string]string{tc.id: externalPin(sg)})
+			assertExternalPacks(t, externalLoad(t, "", nil), "EU", "US")
+			assertExternalCustomFamily(t, snapshot, tc.id)
+		})
+	}
+}
+
+func assertExternalCustomFamily(t *testing.T, packs []policy.Pack, selected string) {
+	t.Helper()
+	assertExternalOrder(t, packs)
+	for _, pack := range packs {
+		id := pack.ID()
+		assertExternalDecision(t, pack, pack.Region(), nil, id != selected)
+		in := policy.EvalContext{ModelRegion: pack.Region(), UpstreamFamily: "custom"}
+		if got := pack.Evaluate(t.Context(), in, nil); got.Allowed != (id == selected) {
+			t.Fatalf("selected %s, got %+v for custom family on %s", selected, got, id)
+		}
+	}
+}
+
 func TestExternalConstructorTiming(t *testing.T) {
 	for _, tc := range []struct {
 		id          string
@@ -139,6 +207,8 @@ func TestExternalConstructorTiming(t *testing.T) {
 	}{
 		{externalSG, "SG", func() policy.Pack { return NewSingaporePack() }, func() policy.Pack { return &SingaporePack{} }},
 		{externalIN, "IN", func() policy.Pack { return NewIndiaPack() }, func() policy.Pack { return &IndiaPack{} }},
+		{externalID, "ID", func() policy.Pack { return NewIndonesiaPack() }, func() policy.Pack { return &IndonesiaPack{} }},
+		{externalJP, "JP", func() policy.Pack { return NewJapanPack() }, func() policy.Pack { return &JapanPack{} }},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			dir := t.TempDir()
@@ -153,31 +223,52 @@ func TestExternalConstructorTiming(t *testing.T) {
 			}
 			assertExternalDecision(t, eager, tc.region, nil, true)
 			assertExternalDecision(t, lazy, tc.region, nil, true)
+			assertExternalIdentity(t, eager, tc.id, tc.region)
+			assertExternalIdentity(t, lazy, tc.id, tc.region)
 			assertExternalClosed(t, tc.zero(), tc.id, tc.region)
 		})
 	}
 }
 
-func assertExternalPair(t *testing.T, packs []policy.Pack, sgAllowed, sgDenied policy.Region) {
+func assertExternalOrder(t *testing.T, packs []policy.Pack) {
 	t.Helper()
-	if len(packs) != 2 {
-		t.Fatalf("got %d packs, want 2", len(packs))
+	if len(packs) != 4 {
+		t.Fatalf("got %d packs, want 4", len(packs))
 	}
 	assertExternalIdentity(t, packs[0], externalSG, "SG")
 	assertExternalIdentity(t, packs[1], externalIN, "IN")
+	assertExternalIdentity(t, packs[2], externalID, "ID")
+	assertExternalIdentity(t, packs[3], externalJP, "JP")
+}
+
+func assertExternalPacks(t *testing.T, packs []policy.Pack, sgAllowed, sgDenied policy.Region) {
+	t.Helper()
+	assertExternalOrder(t, packs)
 	assertExternalDecision(t, packs[0], sgAllowed, nil, true)
 	assertExternalDecision(t, packs[0], sgDenied, nil, false)
 	assertExternalDecision(t, packs[1], "IN", nil, true)
 	assertExternalDecision(t, packs[1], "CN", nil, false)
+	assertExternalDecision(t, packs[2], "ID", nil, true)
+	assertExternalDecision(t, packs[2], "SG", nil, true)
+	assertExternalDecision(t, packs[2], "JP", nil, false)
+	assertExternalDecision(t, packs[3], "JP", nil, true)
+	assertExternalDecision(t, packs[3], "ID", nil, false)
+	assertExternalDecision(t, packs[3], "SG", nil, false)
+	if got := packs[3].DefaultRules().AllowedJurisdictions; !slices.Equal(got, []policy.Region{"JP"}) {
+		t.Fatalf("%s jurisdictions: got %v, want [JP]", externalJP, got)
+	}
 }
 
 func assertExternalClosed(t *testing.T, pack policy.Pack, id string, region policy.Region) {
 	t.Helper()
 	assertExternalIdentity(t, pack, id, region)
-	assertExternalDecision(t, pack, region, &policy.ResidencyRule{
+	in := policy.EvalContext{ModelRegion: region, UpstreamFamily: "openai"}
+	override := &policy.ResidencyRule{
 		AllowedJurisdictions: []policy.Region{region}, AllowedModelFamilies: []string{"openai"},
-	}, false)
-	assertExternalDecision(t, pack, region, nil, false)
+	}
+	want := policy.Decision{PackID: id, Region: region, Reason: "residency pack unavailable"}
+	assertMembershipParityDecision(t, "missing asset", pack.Evaluate(t.Context(), in, nil), want)
+	assertMembershipParityDecision(t, "missing asset with override", pack.Evaluate(t.Context(), in, override), want)
 	assertMembershipParityRules(t, "missing asset", pack.DefaultRules(), policy.ResidencyRule{})
 }
 
@@ -224,12 +315,12 @@ func externalFixture(t *testing.T, id string) []byte {
 	return data
 }
 
-func externalAssets(t *testing.T, sg, in []byte) string {
+func externalAssets(t *testing.T, sg, in, id, jp []byte) string {
 	t.Helper()
 	dir := t.TempDir()
-	for id, data := range map[string][]byte{externalSG: sg, externalIN: in} {
+	for name, data := range map[string][]byte{externalSG: sg, externalIN: in, externalID: id, externalJP: jp} {
 		if data != nil {
-			externalWrite(t, dir, id, data)
+			externalWrite(t, dir, name, data)
 		}
 	}
 	return dir
@@ -243,7 +334,7 @@ func externalWrite(t *testing.T, dir, id string, data []byte) {
 }
 
 func TestExternalConcurrentFirstUse(t *testing.T) {
-	t.Setenv(externalEnv, externalAssets(t, externalFixture(t, externalSG), nil))
+	t.Setenv(externalEnv, externalAssets(t, externalFixture(t, externalSG), nil, nil, nil))
 	var pack SingaporePack
 	var group sync.WaitGroup
 	for range 8 {
