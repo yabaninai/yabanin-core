@@ -1,0 +1,147 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/pkg/policy"
+	"github.com/reireirei/yabanin/pkg/testdb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func residencyStartupOrg(t *testing.T, db *pgxpool.Pool, store *adminstore.Store, region string) string {
+	t.Helper()
+	org, err := store.CreateOrganization(t.Context(), "Residency fixture", "residency-"+uuid.NewString())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		_, err := db.Exec(ctx, "DELETE FROM org_credits WHERE org_id = $1", org.ID)
+		assert.NoError(t, err)
+		assert.NoError(t, store.DeleteOrganization(ctx, org.ID))
+	})
+	require.NoError(t, store.UpdateOrgResidencyRegion(t.Context(), org.ID, region))
+	return org.ID
+}
+
+func residencyStartupPins(sg, in []byte) string {
+	return fmt.Sprintf("sg_pdpa_mas=%x,in_dpdp_rbi=%x", sha256.Sum256(sg), sha256.Sum256(in))
+}
+
+func residencyStartupEnforcer(t *testing.T, boot func() (*gateway, error)) residencyChecker {
+	t.Helper()
+	gw, err := boot()
+	require.NoError(t, err)
+	require.NotNil(t, gw)
+	require.NotNil(t, gw.residencyEnforcer)
+	return gw.residencyEnforcer
+}
+
+func requireResidencyStartupFailure(t *testing.T, boot func() (*gateway, error)) {
+	t.Helper()
+	gw, err := boot()
+	require.Error(t, err)
+	require.Nil(t, gw, "a partially configured gateway escaped startup")
+}
+
+func TestResidencyPinnedGatewayStartup(t *testing.T) {
+	for _, key := range []string{"YABANIN_ML_PACK_DIR", "YABANIN_EMBEDDER_ENABLED", "YABANIN_EMBEDDER_MODEL", "YABANIN_CLASSIFIER_SERVICE_URL", "YABANIN_KMS_KEYSET_FILE"} {
+		t.Setenv(key, "")
+	}
+	db := testdb.Postgres(t)
+	log := slog.New(slog.DiscardHandler)
+	store := adminstore.New(db, log, nil)
+	sgOrg := residencyStartupOrg(t, db, store, "SG")
+	inOrg := residencyStartupOrg(t, db, store, "IN")
+	// Only the gateway uses this pool. Fixture cleanup retains an independent connection.
+	pool := testdb.PostgresPool(t, func(pc *pgxpool.Config) { pc.MaxConns = 8 })
+	rdb := testdb.Redis(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	boot := func() (*gateway, error) {
+		cfg := packCompositionConfig(false)
+		cfg.EventStream = "residency-" + uuid.NewString()
+		return buildGateway(cfg, rdb, pool, log, ctx, JWTWiring{}, CircuitScopeWiring{})
+	}
+	check := func(enforcer residencyChecker, org string, dest policy.Region) policy.Decision {
+		return enforcer.Enforce(t.Context(), org, "example-model", dest, "openai")
+	}
+
+	sg, err := os.ReadFile("../../packs/residency/sg_pdpa_mas.json")
+	require.NoError(t, err)
+	in, err := os.ReadFile("../../packs/residency/in_dpdp_rbi.json")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	sgPath, inPath := filepath.Join(dir, "sg_pdpa_mas.json"), filepath.Join(dir, "in_dpdp_rbi.json")
+	require.NoError(t, os.WriteFile(sgPath, sg, 0o600))
+	require.NoError(t, os.WriteFile(inPath, in, 0o600))
+	t.Setenv("YABANIN_RESIDENCY_PACK_DIR", dir)
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(sg, in))
+	first := residencyStartupEnforcer(t, boot)
+	sgAllow := policy.Decision{Allowed: true, Region: "SG", PackID: "sg_pdpa_mas"}
+	inAllow := policy.Decision{Allowed: true, Region: "IN", PackID: "in_dpdp_rbi"}
+	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
+	require.Equal(t, inAllow, check(first, inOrg, "SG"))
+	require.Equal(t, []string{"blacklist:CN"}, check(first, inOrg, "CN").Violations)
+
+	nextSG := bytes.Replace(sg, []byte(`"EU"`), []byte(`"US"`), 1)
+	nextIN := bytes.Replace(in, []byte(`"SG"`), []byte(`"EU"`), 1)
+	require.NotEqual(t, sg, nextSG)
+	require.NotEqual(t, in, nextIN)
+	require.NoError(t, os.WriteFile(sgPath, nextSG, 0o600))
+	require.NoError(t, os.WriteFile(inPath, nextIN, 0o600))
+	requireResidencyStartupFailure(t, boot)
+	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
+	require.Equal(t, inAllow, check(first, inOrg, "SG"))
+
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, nextIN))
+	second := residencyStartupEnforcer(t, boot)
+	require.Equal(t, sgAllow, check(second, sgOrg, "US"))
+	require.Equal(t, inAllow, check(second, inOrg, "EU"))
+	require.Equal(t, []string{"jurisdiction:EU"}, check(second, sgOrg, "EU").Violations)
+	require.Equal(t, []string{"jurisdiction:SG"}, check(second, inOrg, "SG").Violations)
+	require.Equal(t, sgAllow, check(first, sgOrg, "EU"))
+	require.Equal(t, inAllow, check(first, inOrg, "SG"))
+
+	require.NoError(t, store.UpdateOrgResidencyRegion(t.Context(), sgOrg, "IN"))
+	require.Equal(t, inAllow, check(second, sgOrg, "EU"))
+	require.NoError(t, store.UpdateOrgResidencyRegion(t.Context(), sgOrg, "SG"))
+	require.Equal(t, sgAllow, check(second, sgOrg, "US"))
+
+	invalid := []byte(`{"schema_version":"policy.membership.v1"}`)
+	require.NoError(t, os.WriteFile(inPath, invalid, 0o600))
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, invalid))
+	requireResidencyStartupFailure(t, boot)
+	require.NoError(t, os.Remove(inPath))
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", residencyStartupPins(nextSG, nextIN))
+	requireResidencyStartupFailure(t, boot)
+	require.Equal(t, sgAllow, check(second, sgOrg, "US"))
+	require.Equal(t, inAllow, check(second, inOrg, "EU"))
+
+	t.Setenv("YABANIN_RESIDENCY_PACK_DIR", "")
+	t.Setenv("YABANIN_RESIDENCY_PACK_PINS", "")
+	legacy := residencyStartupEnforcer(t, boot)
+	require.Equal(t, sgAllow, check(legacy, sgOrg, "EU"))
+	require.Equal(t, inAllow, check(legacy, inOrg, "SG"))
+	require.Equal(t, []string{"jurisdiction:US"}, check(legacy, sgOrg, "US").Violations)
+	require.Equal(t, inAllow, check(second, inOrg, "EU"))
+
+	pool.Close()
+	require.Error(t, pool.Ping(t.Context()))
+	denied := check(second, inOrg, "EU")
+	require.False(t, denied.Allowed)
+	require.NotEmpty(t, denied.Reason)
+	require.Empty(t, denied.RemappedModel)
+	require.Equal(t, policy.Decision{Allowed: true, Region: policy.RegionGlobal, PackID: "none"}, check(legacy, inOrg, "SG"))
+}
