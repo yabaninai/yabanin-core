@@ -135,6 +135,7 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 
 		fuzzGpStartupRoot,
 		fuzzGpStartupRevisions,
+		fuzzGpBootstrapIdentity,
 	)
 }
 
