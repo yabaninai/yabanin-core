@@ -97,6 +97,26 @@ async function clickPost(page: Page, action: string, button: Locator, body: obje
   assert.deepEqual(request.postDataJSON(), body)
 }
 
+async function expectSampleSelection(input: Locator, start: number, end: number) {
+  await expect(input).toBeFocused()
+  await expect(input).toHaveJSProperty('selectionStart', start)
+  await expect(input).toHaveJSProperty('selectionEnd', end)
+}
+
+async function expectNoSampleEcho(panel: Locator, canaries: string[]) {
+  const echo = await panel.evaluate((panel, canaries) => {
+    const containsCanary = (value: string) => canaries.some(canary => value.includes(canary))
+    const elements = [panel, ...panel.querySelectorAll('*')]
+    return {
+      text: elements.some(element => !element.matches('textarea') && Array.from(element.childNodes)
+        .some(node => node.nodeType === Node.TEXT_NODE && containsCanary(node.textContent ?? ''))),
+      attributes: elements.some(element =>
+        Array.from(element.attributes).some(attribute => containsCanary(attribute.value))),
+    }
+  }, canaries)
+  assert.deepEqual(echo, { text: false, attributes: false })
+}
+
 async function expectBlockedDuringPost(
   page: Page, action: string, trigger: Locator, blocked: Locator, fixture: { body: object; reply: object },
 ) {
@@ -191,6 +211,111 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
     await expect(simulatedHash).toHaveText(changedHash)
     await expect(page.getByTestId('guardpacks-activate-alpha')).toBeDisabled()
     await expect(page.getByTestId('guardpacks-validation-manifest-sha256-alpha')).toHaveCount(0)
+  })
+
+  await t.test('finding actions select exact Unicode ranges without re-sending the sample', async t => {
+    const page = await mount(t, browser, code)
+    const panel = page.getByTestId('guardpacks-simulate')
+    const input = panel.getByTestId('guardpacks-sample-input')
+    const unicodeSample = 'xЖ🚀Яz'
+    const canaries = ['Ж', '🚀', 'Я']
+    const findings = [
+      { detector: 'letter-to-emoji', start: 1, end: 7 },
+      { detector: 'emoji-to-letter', start: 3, end: 9 },
+      { detector: 'split-letter', start: 2, end: 7 },
+      { detector: 'split-emoji', start: 1, end: 5 },
+      ...Array.from({ length: 96 }, (_, i) => ({ detector: `extra-${i}`, start: 3, end: 7 })),
+    ]
+    const posts: Request[] = []
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request) })
+    await page.route(`${packs}/simulate`, route => route.fulfill({ json: {
+      status: 'simulated', ...packProof('1'), total_findings: 104, truncated: true,
+      findings: findings.map(finding => ({ ...finding, category: 'fixture-category', confidence: 1 })),
+    } }), { times: 1 })
+    await input.fill(unicodeSample)
+    await panel.getByTestId('guardpacks-simulate-run').click()
+    await expect(panel.getByTestId('guardpacks-simulation-total')).toHaveText('104 finding(s) — showing the first 100.')
+
+    const list = panel.getByTestId('guardpacks-simulation-findings')
+    const rows = list.locator('li')
+    const actions = list.getByRole('button', { name: /Select in sample/ }).and(list.locator('button:enabled'))
+    await expect(rows).toHaveCount(100)
+    await expect(actions).toHaveCount(98)
+    await expectNoSampleEcho(panel, canaries)
+
+    const letters = rows.filter({ hasText: 'letter-to-emoji' })
+    await expect(letters).toContainText('letter-to-emoji · fixture-category · [1, 7)')
+    const mouseAction = actions.and(letters.locator('button'))
+    await expect(mouseAction).toHaveAccessibleName(/letter-to-emoji/)
+    await mouseAction.click()
+    await expectSampleSelection(input, 1, 4)
+
+    const emoji = rows.filter({ hasText: 'emoji-to-letter' })
+    await expect(emoji).toContainText('emoji-to-letter · fixture-category · [3, 9)')
+    const keyboardAction = actions.and(emoji.locator('button'))
+    await expect(keyboardAction).toHaveAccessibleName(/emoji-to-letter/)
+    await keyboardAction.press('Enter')
+    await expectSampleSelection(input, 2, 5)
+
+    for (const [detector, range] of [['split-letter', '[2, 7)'], ['split-emoji', '[1, 5)']]) {
+      const row = rows.filter({ hasText: detector })
+      await expect(row).toContainText(`${detector} · fixture-category · ${range}`)
+      await expect(row.locator('button:enabled')).toHaveCount(0)
+    }
+    await expectNoSampleEcho(panel, canaries)
+    assert.equal(posts.length, 1, 'only the explicit simulation may send a POST')
+    assert.equal(posts[0].url(), `${packs}/simulate`)
+    assert.ok(posts[0].postDataJSON().sample === unicodeSample, 'the simulation submits the original sample')
+    await page.getByTestId('guardpacks-simulate-pick-beta').click()
+    await expect(list).toHaveCount(0)
+    await expect.poll(() => input.evaluate((el: HTMLTextAreaElement) => el.selectionStart === el.selectionEnd)).toBe(true)
+  })
+
+  await t.test('edited samples and old replies cannot restore finding actions', async t => {
+    const page = await mount(t, browser, code)
+    const url = `${packs}/simulate`
+    const input = page.getByTestId('guardpacks-sample-input')
+    const run = page.getByTestId('guardpacks-simulate-run')
+    const verdict = page.getByTestId('guardpacks-simulation')
+    const reply = {
+      status: 'simulated', ...packProof('1'), total_findings: 1, truncated: false,
+      findings: [{ detector: 'draft-detector', category: 'fixture-category', start: 0, end: 1, confidence: 1 }],
+    }
+    await page.route(url, route => route.fulfill({ json: reply }), { times: 1 })
+    await input.fill('first draft')
+    await run.click()
+    await expect(verdict.getByRole('button', { name: /Select in sample/ })).toBeEnabled()
+    await expect(verdict.getByTestId('guardpacks-simulation-total')).toHaveText('1 finding(s) (detector-level, all confidence tiers).')
+    await input.fill('other draft')
+    await expect(verdict).toHaveCount(0)
+
+    for (const invalidate of [
+      () => input.fill('third draft'),
+      () => page.getByTestId('guardpacks-simulate-pick-beta').click(),
+    ]) {
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      await page.route(url, async route => {
+        await held
+        await route.fulfill({ json: reply })
+      }, { times: 1 })
+      let pending: Request
+      try {
+        [pending] = await Promise.all([page.waitForRequest(url), run.click()])
+        await expect(run).toBeDisabled()
+        await invalidate()
+      } finally {
+        release()
+      }
+      const response = await pending.response()
+      assert.ok(response)
+      assert.equal(response.status(), 200)
+      await response.finished()
+      await expect(run).toBeEnabled()
+      await expect(verdict).toHaveCount(0)
+      await expect(page.getByTestId('guardpacks-simulate-error')).toHaveCount(0)
+    }
+    await expect(page.getByTestId('guardpacks-simulate-pack')).toHaveText('Pack under preview: beta@7')
   })
 
   await t.test('activation pins the reviewed hash alongside a real zero revision', async t => {

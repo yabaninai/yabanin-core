@@ -4,11 +4,42 @@ import { activateGuardPack, rollbackGuardPack } from '../api/guardPacks.ts'
 import { resetCsrf } from '../api/transport.ts'
 import {
   activateRequestBody, activePackDir, createGuardPackReview, durableVersionLabel, filterGuardPackJournal,
-  guardPackErrorView, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
+  findingSelections, guardPackErrorView, packRows, parseIdentityPart, reviewForRow, simulateRequestBody,
   simulationInvalidatesReview, statusView,
 } from './guardPacksModel.ts'
 
 const manifestSha256 = '0123456789abcdef'.repeat(4)
+
+describe('guard pack finding locations', () => {
+  it('maps overlapping and repeated byte ranges in response order, preserving combining marks and line breaks', () => {
+    const ranges = [
+      { start: 7, end: 10 }, { start: 1, end: 7 }, { start: 3, end: 8 },
+      { start: 7, end: 10 }, { start: 8, end: 10 }, { start: 10, end: 12 }, { start: 0, end: 12 },
+    ]
+    assert.deepEqual(findingSelections('Aя😺e\u0301\nZ', ranges), [
+      [4, 6], [1, 4], [2, 5], [4, 6], [5, 6], [6, 8], [0, 8],
+    ])
+  })
+
+  it('never rounds, coerces or clamps malformed findings and keeps adjacent valid findings usable', () => {
+    const malformed = [
+      { start: -1, end: 2 }, { start: 0, end: 7 }, { start: 2, end: 2 }, { start: 6, end: 0 },
+      { start: 1, end: 2 }, { start: 0, end: 3 }, { start: 4, end: 6 }, { start: 2, end: 5 },
+      { start: 0.5, end: 6 }, { start: 0, end: NaN }, { start: 0, end: Infinity },
+      { start: 2, end: Number.MAX_SAFE_INTEGER + 1 }, { start: '0', end: 6 }, { start: 2 }, { end: 6 },
+      { start: null, end: 6 }, { start: 0, end: true },
+    ] as { start: number; end: number }[]
+    const findings = [{ start: 0, end: 2 }, ...malformed, { start: 2, end: 6 }]
+    assert.deepEqual(findingSelections('я😺', findings), [[0, 1], ...malformed.map(() => null), [1, 3]])
+    assert.deepEqual(findingSelections('', [{ start: 0, end: 1 }]), [null])
+    assert.deepEqual(findingSelections('abc', []), [])
+  })
+
+  it('locates a three-byte character at the end of a large sample for every returned detector', () => {
+    const findings = Array.from({ length: 100 }, () => ({ start: 120000, end: 120003 }))
+    assert.deepEqual(findingSelections('😺'.repeat(30000) + '終', findings), findings.map(() => [60000, 60001]))
+  })
+})
 
 describe('guard packs wire payloads', () => {
   it('simulate body carries pack_id/version/sample verbatim', () => {
