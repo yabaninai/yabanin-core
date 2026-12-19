@@ -56,5 +56,10 @@ packs/residency/*
 !packs/residency/jp_appi.json
 !packs/verticals
 packs/verticals/*
+!packs/verticals/carbon_brsr.json
+!packs/verticals/defense_itar.json
 !packs/verticals/education_ferpa.json
+!packs/verticals/finance_rbi.json
+!packs/verticals/halal_bpjph.json
+!packs/verticals/healthcare_phi.json
 !packs/verticals/legal_privilege.json

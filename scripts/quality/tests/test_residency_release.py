@@ -14,7 +14,10 @@ VERIFIER = REPO / "scripts/release/airgap-verify.sh"
 BINARIES = ("yabanin", "yabanin-gateway")
 PROFILES = tuple(f"packs/residency/{name}.json" for name in (
     "sg_pdpa_mas", "in_dpdp_rbi", "id_pdp", "jp_appi",
-)) + ("packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json")
+)) + tuple(f"packs/verticals/{name}.json" for name in (
+    "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
+    "halal_bpjph", "healthcare_phi", "legal_privilege",
+))
 
 
 class ResidencyRelease(unittest.TestCase):

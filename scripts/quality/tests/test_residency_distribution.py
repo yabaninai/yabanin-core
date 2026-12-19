@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parents[3]
 GATE = ROOT / "scripts/release/release_gate_check.sh"
 PROFILES = tuple(f"packs/residency/{name}.json" for name in (
     "sg_pdpa_mas", "in_dpdp_rbi", "id_pdp", "jp_appi",
-)) + ("packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json")
+)) + tuple(f"packs/verticals/{name}.json" for name in (
+    "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
+    "halal_bpjph", "healthcare_phi", "legal_privilege",
+))
 
 
 def digest(path):
@@ -84,7 +87,8 @@ class DistributionTest(unittest.TestCase):
                         self.refused(self.check(root, name, remaining), path)
                         self.refused(self.check(root, name, [*PROFILES, path]), path)
                         (root / path).write_bytes(b"{}")
-                        self.refused(self.check(root, name, PROFILES), "expected a pinned profile")
+                        self.refused(self.check(root, name, PROFILES),
+                                     "expected a pinned profile and one matching SHA256SUMS entry: " + path)
                         (root / path).unlink()
                         self.refused(self.check(root, name, remaining), path)
                         (root / path).symlink_to(ROOT / path)
