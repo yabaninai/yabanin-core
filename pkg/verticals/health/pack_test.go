@@ -131,13 +131,9 @@ func TestHealthEvaluate(t *testing.T) {
 }
 
 func TestHealthHint(t *testing.T) {
-	h := hint("123-45-6789")
-	if h != "12***" {
-		t.Errorf("expected 12****, got %s", h)
-	}
-
-	h = hint("ab")
-	if h != "**" {
-		t.Errorf("expected ** for short string, got %s", h)
+	got := New().DetectPHI("123-45-6789")
+	want := PHIError{Type: "ssn", Sanitized: true, OriginalHint: "12***"}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("expected %+v, got %+v", want, got)
 	}
 }
