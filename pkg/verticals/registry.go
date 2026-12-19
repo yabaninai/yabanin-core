@@ -164,6 +164,9 @@ func preTransformOne(ctx context.Context, v Vertical, in Request) (context.Conte
 	}
 	in.ModelRequested = resp.Model
 	in.Prompt = resp.Prompt
+	if in.Metadata == nil && len(resp.Metadata) > 0 {
+		in.Metadata = make(map[string]string, len(resp.Metadata))
+	}
 	for k, mv := range resp.Metadata {
 		in.Metadata[k] = mv
 	}
