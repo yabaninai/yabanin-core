@@ -69,3 +69,30 @@ func TestPackServicesEntryLimit(t *testing.T) {
 		require.Nil(t, rows)
 	})
 }
+
+func TestPackServicesPricePin(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	doc := packServiceLimitDocument(1)
+	for _, tc := range []struct {
+		name, pin string
+		want      PackServicePricePin
+		invalid   bool
+	}{
+		{name: "omitted"},
+		{name: "valid", pin: fmt.Sprintf(`,"price":{"provider":"pack-service","model":"test-check","sha256":%q}`, digest), want: PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: digest}},
+		{name: "digest missing", pin: `,"price":{"provider":"pack-service","model":"test-check"}`, invalid: true},
+		{name: "invalid digest", pin: `,"price":{"provider":"pack-service","model":"test-check","sha256":"sha256:abcd"}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := decodePackServices([]byte(strings.Replace(doc, `"max_cost":0`, `"max_cost":0`+tc.pin, 1)))
+			if tc.invalid {
+				require.ErrorContains(t, err, "invalid service price pin")
+				require.Nil(t, rows)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, tc.want, rows[0].Price)
+		})
+	}
+}

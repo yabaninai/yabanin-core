@@ -24,6 +24,19 @@ import (
 const maxServicesFile = 256 << 10
 const maxBindings = 256
 
+// PackServicePricePin selects a row in an operator snapshot; the digest also pins its as-of date.
+type PackServicePricePin struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	SHA256   string `json:"sha256"`
+}
+
+// Valid reports whether the row identity and snapshot digest are explicit and canonical.
+func (p PackServicePricePin) Valid() bool {
+	digest, ok := strings.CutPrefix(p.SHA256, "sha256:")
+	return ok && packfile.ValidDigest(digest) && packfile.ValidID(p.Provider) && packfile.ValidID(p.Model)
+}
+
 type PackService struct {
 	OrgID              string            `json:"org_id"`
 	ID                 string            `json:"id"`
@@ -48,7 +61,9 @@ type PackService struct {
 	RequestByteCap     int               `json:"request_byte_cap"`
 	ReplyByteCap       int               `json:"reply_byte_cap"`
 	MaxInFlight        int               `json:"max_in_flight"`
-	MaxCost            int64             `json:"-"`
+	MaxCost            int64             `json:"-"` // Integer micro-USD.
+
+	Price PackServicePricePin `json:"price,omitzero"`
 }
 
 // PackServices loads one startup snapshot. An unset path grants no bindings.
@@ -151,7 +166,7 @@ func (b PackService) Validate() error {
 	if err != nil || org == uuid.Nil || org.String() != b.OrgID {
 		return errors.New("expected canonical org UUID")
 	}
-	if err := b.validateLabels(); err != nil {
+	if err := b.validateIdentifiers(); err != nil {
 		return err
 	}
 	for _, pin := range []profile.SchemaPin{b.Input, b.Output} {
@@ -165,7 +180,7 @@ func (b PackService) Validate() error {
 	return b.validateEndpoint()
 }
 
-func (b PackService) validateLabels() error {
+func (b PackService) validateIdentifiers() error {
 	for _, label := range []struct{ name, value string }{{"id", b.ID}, {"target", b.Target}, {"revision", b.Revision}, {"credential_ref", b.CredentialRef}, {"operation", b.Operation}, {"purpose", b.Purpose}, {"data_class", b.DataClass}, {"recipient_role", b.RecipientRole}} {
 		if !packfile.ValidID(label.value) {
 			return fmt.Errorf("invalid %s label", label.name)
@@ -173,6 +188,9 @@ func (b PackService) validateLabels() error {
 	}
 	if len(b.PermittedFields) != 1 || !packfile.ValidID(b.PermittedFields[0]) {
 		return errors.New("expected one permitted field")
+	}
+	if b.Price != (PackServicePricePin{}) && !b.Price.Valid() {
+		return errors.New("invalid service price pin")
 	}
 	return nil
 }
