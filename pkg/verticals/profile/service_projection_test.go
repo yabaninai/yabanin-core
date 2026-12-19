@@ -20,13 +20,38 @@ func TestSealedServiceBody(t *testing.T) {
 	require.NoError(t, err)
 	for _, meta := range []map[string]string{{"org_id": "spoof", "text": "private"}, {"text": "hidden", "org_id": "other"}} {
 		in := verticals.Request{OrgID: "spoof", SystemPrompt: "decoy", ModelRequested: "fake", Metadata: meta, Prompt: "é X7"}
-		out, err := s.ProjectInput(d, in)
+		out, err := s.ProjectInput(d, in, 16)
 		require.NoError(t, err)
 		require.Equal(t, `{"text":"é X7"}`, string(out))
 		in.Prompt = "<&>"
-		out, err = s.ProjectInput(d, in)
+		out, err = s.ProjectInput(d, in, 16)
 		require.NoError(t, err)
 		require.Equal(t, `{"text":"<&>"}`, string(out))
+	}
+}
+
+func TestProjectionBindingByteCap(t *testing.T) {
+	d := projectionDecl()
+	s, err := CompileServiceSchemas(d)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, prompt, body string
+		bindingCap         int
+		want               error
+	}{
+		{"exact fit", "é X", `{"text":"é X"}`, 15, nil},
+		{"one byte over", "é X7", "", 15, ErrProjectionOverflow},
+		{"unset cap", "é X", "", 0, ErrProjectionOverflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := s.ProjectInput(d, verticals.Request{Prompt: tc.prompt}, tc.bindingCap)
+			require.ErrorIs(t, err, tc.want)
+			if tc.want != nil {
+				require.Nil(t, out)
+				return
+			}
+			require.Equal(t, tc.body, string(out))
+		})
 	}
 }
 
@@ -49,7 +74,7 @@ func TestProjectionRefusals(t *testing.T) {
 	} {
 		c := d
 		tc.change(&c)
-		out, err := s.ProjectInput(c, tc.in)
+		out, err := s.ProjectInput(c, tc.in, 16)
 		require.ErrorIs(t, err, tc.want)
 		require.Nil(t, out)
 	}

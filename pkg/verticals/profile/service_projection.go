@@ -180,12 +180,8 @@ func (n *serviceSchemaNode) compileRequired(raw jsontext.Value) (*serviceSchemaN
 	return n, nil
 }
 
-// ProjectInput returns a fresh body; only the declared prompt field crosses the service boundary.
-func (s *ServiceSchemas) ProjectInput(d ServiceDecl, in verticals.Request) ([]byte, error) {
-	return projectServiceInput(d, s, in)
-}
-
-func projectServiceInput(d ServiceDecl, s *ServiceSchemas, in verticals.Request) ([]byte, error) {
+// ProjectInput seals the declared prompt field within both the declaration and resolved binding byte caps.
+func (s *ServiceSchemas) ProjectInput(d ServiceDecl, in verticals.Request, bindingRequestByteCap int) ([]byte, error) {
 	if s == nil || s.input == nil || s.inputPin != d.Input || s.outputPin != d.Output {
 		return nil, ErrDigestMismatch
 	}
@@ -195,10 +191,11 @@ func projectServiceInput(d ServiceDecl, s *ServiceSchemas, in verticals.Request)
 	if in.Prompt == "" {
 		return nil, ErrProjectionMissingField
 	}
-	if d.RequestByteCap <= 0 || d.RequestByteCap > 1<<20 || len(in.Prompt) > d.RequestByteCap {
+	capBytes := min(d.RequestByteCap, bindingRequestByteCap)
+	if capBytes <= 0 || d.RequestByteCap > 1<<20 || len(in.Prompt) > capBytes {
 		return nil, ErrProjectionOverflow
 	}
-	return s.input.sealString(d.Projection.Wire, in.Prompt, d.RequestByteCap)
+	return s.input.sealString(d.Projection.Wire, in.Prompt, capBytes)
 }
 
 func (n *serviceSchemaNode) sealString(name, value string, capBytes int) ([]byte, error) {
