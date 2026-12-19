@@ -179,7 +179,7 @@ describe('CORE-TRACE-03 review fixes (IMP-TRACE03 review 2026-11-02)', () => {
 
   it('F3: correlation decisions are separately mounted for each complete selection', () => {
     assert.match(explorerSource, /drawerSupplement=\{<CorrelationDecisions key=\{inspectSelection\}/)
-    assert.match(explorerSource, /relatedListHref\('policy-decisions', currentHashQuery\(\), \{ org, request: inspectId \}\)/)
+    assert.match(explorerSource, /relatedListHref\('policy-decisions', relatedParams, \{ org, request: inspectId \}\)/)
     const preview = readFileSync(join(here, 'CorrelationDecisions.tsx'), 'utf8')
     assert.match(preview, /correlationDecisionsScope/)
     assert.match(preview, /decisionActual/)

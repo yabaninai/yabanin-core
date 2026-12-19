@@ -19,6 +19,7 @@ import type { CommandOption } from './lib/commandPalette'
 import { getOrgOnboarding } from './api/onboarding'
 import { listOrganizations } from './api/orgs'
 import { readLastOrg } from './lib/orgScope'
+import { navigationHash } from './lib/viewState'
 
 const CommandPalette = lazy(() => import('./components/astra/CommandPalette').then(m => ({ default: m.CommandPalette })))
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })))
@@ -254,9 +255,7 @@ function AppShell() {
   }, [])
 
   const goto = (id: Page) => {
-    // Keep the organization and locale across page changes.
-    const prevQuery = window.location.hash.split('?')[1]
-    window.location.hash = id + (prevQuery ? `?${prevQuery}` : '')
+    window.location.hash = navigationHash(window.location.hash, id)
     setPage(id)
     // Mobile disclosure: close after navigation and return focus to the toggle.
     if (navOpen) {

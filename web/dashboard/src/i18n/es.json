@@ -923,6 +923,8 @@
     "headerRegionClaim": "Afirmación de región"
   },
   "explorer": {
+    "viewLabel": "Vista de solicitudes",
+    "invalidLinkQuery": "Este enlace contiene una consulta no válida. Bórrala o introduce un filtro válido para cargar las solicitudes.",
     "title": "Explorador de solicitudes",
     "purpose": "Lista de solicitudes filtrada en el servidor, con enlaces de línea de procedencia y contexto de coste.",
     "privacyOn": "Modo de privacidad: activado",

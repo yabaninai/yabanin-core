@@ -19,6 +19,7 @@
 import { useSyncExternalStore } from 'react'
 import { isPeriodPreset, PERIOD_PRESETS, presetRange, type PeriodPreset } from './periodPresets.ts'
 import { readLastOrg, rememberOrg } from './orgScope.ts'
+import { clearRequestSelection, readViewOrg, readViewWindow, REQUEST_VIEW_ROUTE, splitViewHash } from './viewState.ts'
 
 /** The unified period presets (plan «Единые пресеты периода»). */
 export const GLOBAL_PRESETS = PERIOD_PRESETS
@@ -111,14 +112,25 @@ function readScopeWindow(q: URLSearchParams, remembered: string | undefined, now
   return { period, ...presetRange(period, now) }
 }
 
+function readRequestScope(hash: URLSearchParams, memory: MemoryScope, now: Date): GlobalScopeState {
+  const search = new URLSearchParams(window.location.search)
+  const org = readViewOrg(hash) ?? readViewOrg(search) ?? readLastOrg()
+  const tz = hash.get('tz') ?? memory.tz ?? ''
+  const viewWindow = readViewWindow(hash)
+  if (viewWindow?.period === 'custom') return { org, tz, ...viewWindow }
+  const period = viewWindow?.period ?? scopePreset(null, memory.preset)
+  return { org, tz, period, ...presetRange(period, now) }
+}
+
 /**
  * Scope for the CURRENT location: explicit hash params first (deep-link
  * priority), remembered preset/tz next, defaults last. `from`/`to` are always
  * concrete: a preset resolves to its window anchored at `now`.
  */
 export function readGlobalScope(now = new Date()): GlobalScopeState {
-  const q = readHashQuery()
+  const { route, params: q } = splitViewHash(typeof window === 'undefined' ? '' : window.location.hash)
   const mem = readMemory()
+  if (route === REQUEST_VIEW_ROUTE) return readRequestScope(q, mem, now)
   return {
     org: readScopeOrg(q),
     ...readScopeWindow(q, mem.preset, now),
@@ -146,13 +158,17 @@ function writeOrgQuery(q: URLSearchParams, org: string, explicit: boolean): void
   if (org || explicit || q.has('org')) q.set('org', org)
 }
 
+function writeScopeHashQuery(scope: GlobalScopeState, explicitOrg: boolean): { path: string; q: URLSearchParams } {
+  const { route, params: q } = splitViewHash(window.location.hash)
+  if (route === REQUEST_VIEW_ROUTE && explicitOrg && scope.org !== readGlobalScope().org) clearRequestSelection(q)
+  writeOrgQuery(q, scope.org, explicitOrg)
+  return { path: route.replace(/^#+/, ''), q }
+}
+
 export function writeGlobalScope(scope: GlobalScopeState, explicitOrg = false): void {
   if (typeof window === 'undefined') return
   try {
-    const hash = window.location.hash
-    const path = hash.split('?')[0].replace(/^#+/, '')
-    const q = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '')
-    writeOrgQuery(q, scope.org, explicitOrg)
+    const { path, q } = writeScopeHashQuery(scope, explicitOrg)
     if (scope.period === 'custom') {
       q.set('from', scope.from)
       q.set('to', scope.to)

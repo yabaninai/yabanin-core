@@ -923,6 +923,8 @@
     "headerRegionClaim": "Alegação de região"
   },
   "explorer": {
+    "viewLabel": "Visualização de requisições",
+    "invalidLinkQuery": "Este link contém uma consulta inválida. Limpe a consulta ou insira um filtro válido para carregar as requisições.",
     "title": "Explorador de requisições",
     "purpose": "Lista de requisições filtrada no servidor, com links de origem jurisdicional e contexto de custo.",
     "privacyOn": "Modo de privacidade: ativado",

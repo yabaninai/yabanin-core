@@ -913,6 +913,8 @@
     "headerRegionClaim": "리전 주장"
   },
   "explorer": {
+    "viewLabel": "요청 보기",
+    "invalidLinkQuery": "이 링크에 잘못된 쿼리가 포함되어 있습니다. 요청을 불러오려면 쿼리를 지우거나 유효한 필터를 입력하세요.",
     "title": "요구 탐색기",
     "purpose": "서버 측 필터링이 적용된 요청 목록과 요구 계보 링크 및 비용 컨텍스트입니다.",
     "privacyOn": "개인정보 보호 모드: 켜짐",
