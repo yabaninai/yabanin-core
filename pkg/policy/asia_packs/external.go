@@ -61,7 +61,7 @@ func readResidencyAssets(dir string, assets []residencyAsset, packs map[string]p
 		return nil
 	}
 	if dir == "" {
-		dir = shippedResidencyDir()
+		dir = shippedResidencyDir(os.Executable)
 	}
 	root, err := packfile.OpenDirectory(dir)
 	if err != nil {
@@ -77,11 +77,11 @@ func readResidencyAssets(dir string, assets []residencyAsset, packs map[string]p
 	return root.Close()
 }
 
-func shippedResidencyDir() string {
+func shippedResidencyDir(lookup func() (string, error)) string {
 	if dir, ok := os.LookupEnv("YABANIN_RESIDENCY_ASSETS"); ok {
 		return dir
 	}
-	executable, err := os.Executable()
+	executable, err := lookup()
 	if err != nil {
 		return ""
 	}

@@ -60,8 +60,22 @@ func TestExternalExecutableLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := filepath.Join(filepath.Dir(executable), "packs", "residency")
-	if got := shippedResidencyDir(); got != want {
+	if got := shippedResidencyDir(os.Executable); got != want {
 		t.Fatalf("default location %q, want %q", got, want)
+	}
+}
+
+func TestExternalExecutableUnavailable(t *testing.T) {
+	unavailable := func() (string, error) { return "/unverified/gateway", os.ErrNotExist }
+	t.Setenv(externalEnv, "/approved")
+	if got := shippedResidencyDir(unavailable); got != "/approved" {
+		t.Fatalf("configured location was ignored: %q", got)
+	}
+	if err := os.Unsetenv(externalEnv); err != nil {
+		t.Fatal(err)
+	}
+	if got := shippedResidencyDir(unavailable); got != "" {
+		t.Fatalf("resolved assets after failed executable lookup: %q", got)
 	}
 }
 
