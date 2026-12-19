@@ -1,7 +1,9 @@
 # View contract matrix — units, identity, coverage, missing-state, retention
 
-Task: CV-00-03 (`plans/CORE.md`), frozen at product base
-`34eb9783af26e7780d4ffa8a7c3e2deaf7593428` (branch `task/cv00-03`).
+The dashboard-route inventory was originally recorded at product base
+`34eb9783af26e7780d4ffa8a7c3e2deaf7593428`. The current routing and inspector
+bindings use `file:function`. The separate canonical visualization-type
+inventory in §8 records producer gaps; it does not freeze those contracts.
 
 This matrix freezes five contracts for twenty dashboard views:
 
@@ -16,13 +18,11 @@ This matrix freezes five contracts for twenty dashboard views:
 5. **RETENTION** — how long the underlying rows survive and what deletion
    policy governs them.
 
-Per-field provenance (wire type → source column/lineage) is already frozen in
-`docs/visualizers/field-provenance.md` (CV-00-02) and
-`docs/visualizers/field-matrix.md` (CV-00-01); this matrix cites and extends
-those contracts at view grain and does not re-derive field lineage.
+For field-level provenance see [field-provenance.md](field-provenance.md)
+and the earlier [field matrix](field-matrix.md).
 
-Every citation is `path:line` at the frozen base. Section 6 records the
-mechanical verification.
+The older `path:line` citations refer to the original route audit. Section 6
+records that audit's mechanical verification, not a check of this revision.
 
 ---
 
@@ -37,8 +37,8 @@ The dashboard routes are the `Page` union in `web/dashboard/src/App.tsx:68-80`
   `feedback`, `lineage`, `requests-explorer`, `analytics`, `dashboards`,
   `tool-calls`, `tasks`, `policy-decisions`, `audit-log`, `budgets`,
   `exports`.
-- **R2 — routing topology (1):** `routing-map` — configuration topology
-  joined with observed provider health (a task-named source surface).
+- **R2 — routing topology (1):** `routing-map` — configuration topology,
+  recorded transitions and provider health presented as separate reads.
 - **R3 — data catalogs feeding recorded-data semantics (2):** `rates` (the
   sealed reference-rate catalog that prices recorded traffic) and `models`
   (the model registry that recorded rows join against for provider/pricing
@@ -52,8 +52,8 @@ data — `keys`, `agents`, `orgs`, `rules`, `tool-policy`, `policy-editor`,
 They inherit the shared contracts in section 2 where they use the same
 components; freezing their five contracts is residual work (section 7).
 
-Route → nav gate: each view's header below cites its gate line in
-`web/dashboard/src/App.tsx` (lines 117-222).
+The route headings record dashboard navigation gates from
+`web/dashboard/src/App.tsx`, not the store's row visibility decisions.
 
 ---
 
@@ -286,33 +286,47 @@ Route → nav gate: each view's header below cites its gate line in
 - **RETENTION:** append-only, archive-only — expired rows go to cold buckets
   and hot rows stay (§2.3, `services/loggerd/consumer/retention.go:217-219`).
 
-### V-09 Requests explorer (`requests-explorer`, anyOrg `requests.read`, `web/dashboard/src/App.tsx:127`)
+### V-09 Requests explorer (`requests-explorer`, anyOrg `requests.read`)
 
-- **Source:** `listRequests` (`web/dashboard/src/pages/RequestExplorerPage.tsx:721, 758`) with
-  `PAGE_SIZE = 25` (web/dashboard/src/pages/RequestExplorerPage.tsx:44, :1288, :1305); stats strip `requestStats`
-  (`web/dashboard/src/api/requests.ts:216`; fields :60-63, shape-guard :76-79); detail
-  `getRequestDetail` (web/dashboard/src/pages/RequestExplorerPage.tsx:862); CSV export
-  of selected rows (:925-927, :1273);
-  cross-links to the policy decision log (web/dashboard/src/pages/RequestExplorerPage.tsx:6).
-- **UNITS:** money USD via `formatMoneyCell` (web/dashboard/src/pages/RequestExplorerPage.tsx:981;
-  import :14; definition `web/dashboard/src/lib/columnFormat.ts:55`); latency ms;
-  success rate = fraction × 100 at one decimal (web/dashboard/src/pages/RequestExplorerPage.tsx:1093); latency stats
-  rounded ms with `ms` unit (web/dashboard/src/pages/RequestExplorerPage.tsx:1094-1095); token pairs "input / output".
-- **IDENTITY:** row identity = `request_id` (wire row `RequestRow`,
-  `web/dashboard/src/api/requests.ts`); selection/bulk export bind ids
-  (web/dashboard/src/pages/RequestExplorerPage.tsx:625-646 —
-  stale ids never export silently); detail binds the same id
-  (web/dashboard/src/pages/RequestExplorerPage.tsx:862).
-- **COVERAGE:** server-paged at 25/page with URL state; filters = the YQL
-  filter vocabulary (field-matrix freeze); stats cover the same filtered
-  scope (`statsSource` label web/dashboard/src/pages/RequestExplorerPage.tsx:1092).
-- **MISSING-STATE:** privacy mode is a `partial` notice, not hidden rows
-  (web/dashboard/src/pages/RequestExplorerPage.tsx:1190); `warning` for unknown request in detail (:1353); stats degrade to
-  `loading`/`unknown` metric states rather than fake zeros (web/dashboard/src/pages/RequestExplorerPage.tsx:1081-1095);
-  load error retries from page 1 (:1257).
+- **Source:** `web/dashboard/src/api/requests.ts:listRequests` reads
+  `services/admin/handlers/request_list.go:apiOrgRequests` →
+  `pkg/adminstore/request_list.go:ListRequests`. The stats strip reads
+  `services/admin/handlers/request_list.go:apiOrgRequestStats` →
+  `pkg/adminstore/request_list.go:RequestStats`. The inspector uses
+  `web/dashboard/src/api/requests.ts:getRequestDetail` →
+  `services/admin/handlers/request_list.go:apiOrgRequestDetail`.
+- **UNITS:** money USD via `web/dashboard/src/lib/columnFormat.ts:formatMoneyCell`;
+  latency in ms. The stats producer
+  `pkg/adminstore/request_list.go:RequestStats` supplies `total_requests`,
+  `success_rate` (fraction of rows with status below 400),
+  `average_latency_ms`, `p95_latency_ms`, `total_tokens_in`,
+  `total_tokens_out` and `total_cost_usd`. The stats strip displays the rate
+  as a percent and rounds latency to whole milliseconds.
+- **IDENTITY:** `pkg/adminstore/request_list.go:listRequestsOn` serves the
+  physical `row_key` (`request_logs.id`, exact decimal string), alongside
+  `org_id` and the non-unique `request_id` correlation. The inspector click
+  (`web/dashboard/src/pages/RequestExplorerPage.tsx:openInspector`) forwards
+  the correlation and key; `services/admin/handlers/request_list.go:selectedRequestRowKey`
+  and `services/admin/handlers/request_list.go:readRequestDetailRow` select
+  `pkg/adminstore/request_detail.go:GetRequestDetailRowInCorrelation` without
+  a payload grant. Correlation-only links are legacy, not exact selections.
+- **COVERAGE:** `web/dashboard/src/pages/RequestExplorerPage.tsx:RequestExplorerPage`
+  requests 25 rows/page with URL state; list and stats use the same filter
+  parser (`services/admin/handlers/request_list.go:parseRequestListFilters`).
+  The cross-link to policy decisions filters by correlation, not physical row.
+- **MISSING-STATE:** the detail producer returns a generic 404 for a hidden,
+  foreign, wrong-correlation or missing selected row after route admission;
+  malformed selection returns 400, never a sibling. Selected-row metadata
+  comes from `pkg/adminstore/request_detail.go:loadRequestDetail`;
+  `response_view` comes from `pkg/adminstore/response_view.go:ParseResponseEnvelope`;
+  `tool_calls` and `tool_call_invocations` come from
+  `pkg/adminstore/request_detail.go:attachRequestChildren`, with payload access
+  and invocation binding. Redacted or unattributed evidence is not a zero or
+  a fact about the other sibling. See [field provenance](field-provenance.md#request-row-selection-and-inspector-evidence).
 - **RETENTION:** rides `request_logs` per-team export-before-delete (§2.3);
-  detail bodies are the stored (redacted/truncated) snapshot — the request
-  body is not stored by design (`web/dashboard/src/api/requests.ts:114-116`).
+  `pkg/adminstore/request_detail.go:loadRequestDetail` reads only stored
+  response/originals snapshots where authorized. There is no client request
+  body field.
 
 ### V-10 Analytics (`analytics`, anyOrg `analytics.read`, `web/dashboard/src/App.tsx:128`)
 
@@ -500,31 +514,42 @@ Route → nav gate: each view's header below cites its gate line in
 - **RETENTION:** receiver config is live state, not retained records;
   `spend_today` derives from recorded traffic (rides `request_logs`, §2.3).
 
-### V-18 Routing map (`routing-map`, anyOrg `routing.manage`, `web/dashboard/src/App.tsx:189`)
+### V-18 Routing map (`routing-map`, anyOrg `routing.manage`)
 
-- **Source:** `getRoutingMap` (registry topology, `web/dashboard/src/pages/RoutingMapPage.tsx:88`)
-  + `getProviderHealth(org, period)` (:111) with the period derived from the
-  shared GlobalScope period — no second period control (:68-70,
-  `web/dashboard/src/api/routing.ts:15-18`).
-- **UNITS:** provider health `error_rate` is a fraction 0..1 (rendered %,
-  never a raw float), `p50_ms`/`p95_ms` in ms (`web/dashboard/src/api/routing.ts:12-13,
-  70-71, 81`); chain hops are config labels.
-- **IDENTITY:** graph node ids `model:<name>` / `alias:<name>` / `rule:<id>`
-  / `missing:<name>` (`web/dashboard/src/lib/routingGraph.ts:22-23`); provider×model health
-  rows join on model name; drill binds model rows to the request explorer
-  (`web/dashboard/src/pages/RoutingMapPage.tsx:7-10`).
-- **COVERAGE:** health `period` vocabulary `1h | 24h | 7d | 30d` | Go
-  duration, clamped server-side to 90d
-  (`web/dashboard/src/api/routing.ts:15`; `services/admin/handlers/provider_health.go:19,
-  51-52`); an empty window serializes as honest zeros for the served window
-  (`web/dashboard/src/api/routing.ts:13-14`); topology = the org's registry at read time.
-- **MISSING-STATE:** a chain/alias/rule target NOT in the registry becomes a
-  `missing` phantom node — visible, never silently dropped or guessed
-  (`web/dashboard/src/lib/routingGraph.ts:14, 20`); foreign org = 404 invisible
-  (`web/dashboard/src/api/routing.ts:3-6`).
-- **RETENTION:** topology is live config; health aggregates are computed
-  over the requested window from recorded traffic (rides `request_logs`,
-  §2.3).
+- **Source:** `services/admin/handlers/routing_map.go:RoutingMap` →
+  `pkg/adminstore/routing_map.go:GetRoutingMap` for topology;
+  `services/admin/handlers/routing_snapshot.go:RoutingSnapshot` for the map
+  and enabled overrides at capture; `services/admin/handlers/routing_actual.go:RoutingActual`
+  → `pkg/adminstore/routing_actual.go:GetActualRouting` for transitions;
+  `services/admin/handlers/provider_health.go:ProviderHealth` →
+  `pkg/adminstore/provider_health.go:GetProviderHealth` for separate health
+  aggregates. See [field provenance](field-provenance.md#configured-topology-and-recorded-transitions)
+  for the field-level symbols.
+- **UNITS:** `pkg/adminstore/routing_actual.go:groupActualRouting` supplies
+  `edges[].requests` as non-shadow log-row counts, edge `share` as a fraction
+  of attributed rows and `coverage.share` as a fraction of all matching rows.
+  `pkg/adminstore/provider_health.go:groupProviderHealth` serves `error_rate`
+  as a fraction and `p50_ms`/`p95_ms` in milliseconds. Chain hops are config labels.
+- **IDENTITY:** `web/dashboard/src/lib/routingGraph.ts:buildRoutingGraph`
+  uses configuration nodes (`model:<name>`, `alias:<name>`, `rule:<id>`,
+  `missing:<name>`); actual pairs key on `edges[].from` and `edges[].to`
+  (`web/dashboard/src/pages/routingMapModel.ts:edgeRowId`). Health groups by
+  the model's **current** registry provider, not its request-time provider.
+- **COVERAGE:** `services/admin/handlers/provider_health.go:parseHealthPeriod`
+  resolves actual/health windows (default 24h, capped at 90d). Use the returned
+  `from` and `to`, not the requested period label. Actual `coverage` reports
+  `total_requests`, `attributed_requests`, `unattributed_requests` and `share`
+  from `pkg/adminstore/routing_actual.go:groupActualRouting`; that is attribution,
+  not retention completeness. Registry and aliases are global; rules are org-scoped.
+  `web/dashboard/src/pages/routingMapModel.ts:edgeDrillParams` links to the
+  used model in the reported window, not to an exact transition cohort.
+- **MISSING-STATE:** a missing configuration target becomes a phantom node
+  in `web/dashboard/src/lib/routingGraph.ts:buildRoutingGraph`, never an
+  observed edge. `pkg/adminstore/routing_actual.go:GetActualRouting` returns
+  `[]` for no observed pairs. An empty recorded `to` is shown as not recorded,
+  not as a configured destination. Foreign org reads return 404.
+- **RETENTION:** map and snapshot are live configuration reads; actual and
+  health use retained `request_logs` over the served window (§2.3).
 
 ### V-19 Rates (`rates`, any session, `web/dashboard/src/App.tsx:222`)
 
@@ -619,8 +644,10 @@ Route → nav gate: each view's header below cites its gate line in
 
 ## 5. What this matrix does NOT freeze
 
-- Per-field wire→column lineage: frozen in `field-provenance.md` /
-  `field-matrix.md` (CV-00-01/02) and cited, not re-derived.
+- Per-field wire→column lineage: see `field-provenance.md` and the earlier
+  `field-matrix.md`.
+- Canonical visualization-type units, identity, coverage, missing state and
+  retention: the gap inventory in §8 is an input, not a contract freeze.
 - The 16 residual views (section 1) and any future route.
 - Backend privilege wiring beyond the nav gates cited (handler-level gates
   are cited where they shape a view contract, e.g. V-14).
@@ -669,3 +696,34 @@ exhaustive.
   remain specified in the field-matrix/provenance docs.
 - This matrix freezes UI-facing contracts only; it does not change behavior,
   endpoints or retention policies.
+
+## 8. Canonical visualization types and producer gaps
+
+`V01`–`V20` below name visualization types, not dashboard routes `V-01`–`V-20`
+in §3. A **gap** means the type's required facts are not served by the cited
+substrate; it does not negate the narrower facts that are available. No route
+count, raw field, client-side estimate, or separately permissioned view fills
+a producer gap on its own.
+
+| Type | Current producer or partial substrate (`file:function`) | Producer gap |
+| --- | --- | --- |
+| V01 Configuration topology | `services/admin/handlers/routing_map.go:RoutingMap` / `pkg/adminstore/routing_map.go:GetRoutingMap` | Configuration facts available; no recorded traffic is implied. |
+| V02 Recorded traffic Sankey | `pkg/adminstore/routing_actual.go:GetActualRouting` | **Gap:** requested→used alone does not supply an agent→model→provider stage contract, recorded provider attribution or per-stage coverage. |
+| V03 Request journey | `services/admin/handlers/request_list.go:readRequestDetailRow` / `pkg/adminstore/request_detail.go:GetRequestDetailRowInCorrelation` | **Gap:** selected row and its snapshot are real; no ordered per-attempt/admission journey or policy-step join in that detail. |
+| V04 Attempt waterfall | `pkg/adminstore/request_detail.go:loadRequestDetail` serves summary counters and nullable request TTFT | **Gap:** no per-attempt identity, interval, timing or outcome producer. |
+| V05 Task and tool swimlanes | `pkg/adminstore/request_detail.go:loadRequestDetail` / `pkg/adminstore/request_detail.go:attachRequestChildren` | **Gap:** task and occurrences are not proposal/execution/result records or causal parent links. |
+| V06 Traffic and failure heatmaps | `pkg/adminstore/analytics_query.go:RunAnalyticsQuery` | **Gap:** no recorded provider bucket dimension or collection/retention coverage for hatched gaps. |
+| V07 Latency distribution | `pkg/adminstore/request_stats.go:LatencyPercentiles` | **Gap:** percentiles alone do not supply a histogram, ECDF or bounded sample. |
+| V08 Cost versus latency scatter | `pkg/adminstore/request_list.go:ListRequests` serves per-row cost and latency | **Gap:** no bounded paired sampling contract with price provenance and exact excluded-unknown count. |
+| V09 Usage contribution treemap | `pkg/adminstore/analytics_query.go:RunAnalyticsQuery` serves scoped token/cost aggregates and pricing coverage | **Gap:** no recorded provider/model hierarchy with reconciled known/unknown pricing and contribution totals at that grain. |
+| V10 Error and retry time series | `pkg/adminstore/analytics_query.go:RunAnalyticsQuery` serves request error and retry counts | **Gap:** no attempt-error series or collection watermark. Request outcomes are not attempt outcomes. |
+| V11 Recorded policy explanation graph | `pkg/adminstore/policydecisions.go:ListPolicyDecisions` / `services/admin/handlers/policy_decisions.go:decisionViews` | **Gap:** separate log can expose recorded steps; no request-journey join that preserves permissions, order and retention differences. |
+| V12 Region and destination flow | `pkg/adminstore/lineage.go:ListLineageByOrgFiltered`; detail's `home_region` via `pkg/adminstore/request_detail.go:loadRequestDetail` | **Gap:** no scoped flow producer joining recorded/unknown region provenance with sanitized destination; writer region is not inference region. |
+| V13 Period and route comparison | `pkg/adminstore/analytics_query.go:readAnalyticsComparison` serves previous-window totals | **Gap:** no full recorded-route comparison with matched per-stage and retention coverage. |
+| V14 Historical replay | `pkg/adminstore/request_detail.go:loadRequestDetail` serves the row timestamp and snapshot | **Gap:** no ordered recorded history of attempts to replay. |
+| V15 Dependency neighborhood | `pkg/adminstore/request_detail.go:attachRequestChildren` serves attributed tool occurrences | **Gap:** no bounded authorized dependency producer distinguishing causal links from associations. |
+| V16 Dense routing adjacency matrix | `pkg/adminstore/routing_map.go:GetRoutingMap` (configured) and `pkg/adminstore/routing_actual.go:GetActualRouting` (observed requested→used) | **Gap:** no full V02 aggregate for the canonical observed mode. The currently served pair coverage cannot stand in for it. |
+| V17 Tail-cohort comparison | `pkg/adminstore/request_stats.go:LatencyPercentiles` / `pkg/adminstore/request_list.go:ListRequests` | **Gap:** no reviewed bounded tail cohort with an exact comparable baseline and drill predicate. |
+| V18 Execution icicle and critical-path inspection | `pkg/adminstore/request_detail.go:loadRequestDetail` / `pkg/adminstore/request_detail.go:attachRequestChildren` | **Gap:** no nested attempt/tool spans, timing, or causal hierarchy for a critical path. |
+| V19 Runtime signal and enforcement timeline | `pkg/runtimesignal/store.go:Snapshot` provides a per-replica in-memory snapshot | **Gap:** no serving contract that aligns advisory and shadow signals with independently recorded durable enforcement. |
+| V20 Cost forecast and budget runway | `pkg/adminstore/currencies_budgets.go:GetBudgetCapsStatus` and `pkg/adminstore/cost_analytics.go:GetCostAnalytics` serve caps and observed spend | **Gap:** no protected, versioned producer for forecast scenarios, uncertainty and runway. `web/dashboard/src/lib/budgetForecast.ts:forecastMonthly` is a client estimate, not that producer. |
