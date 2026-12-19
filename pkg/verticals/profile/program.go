@@ -150,7 +150,10 @@ func (p *Program) Add(name, value string) error {
 	if s == nil {
 		return ErrCapability
 	}
-	s[value] = true
+	if !recordFits(s, value, "") {
+		return ErrLimit
+	}
+	s[strings.Clone(value)] = true
 	p.epoch++
 	return nil
 }

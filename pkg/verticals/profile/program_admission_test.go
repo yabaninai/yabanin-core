@@ -38,7 +38,7 @@ func rejectVariant(t *testing.T, src, from, to string) {
 func TestResourceAdmission(t *testing.T) {
 	for _, tc := range []struct{ from, to string }{
 		{`"divisor":2`, `"divisor":0`}, {`"scale":10`, `"scale":0`}, {`"key":"small"`, `"key":"large"`}, {`"fraction":0.5`, `"fraction":1.1`},
-		{`"kind":"model"`, `"kind":"model","decimals":1`}, {`"decimals":3`, `"decimals":-1`}, {`"org_keys":["","all"]`, `"org_keys":[]`}, {`"rate":4`, `"rate":null`},
+		{`"kind":"model"`, `"kind":"model","decimals":1`}, {`"decimals":3`, `"decimals":-1`}, {`"aggregate":true`, `"org_keys":[]`}, {`"rate":4`, `"rate":null`},
 	} {
 		t.Run(tc.to, func(t *testing.T) { rejectVariant(t, resourceDoc(), tc.from, tc.to) })
 	}

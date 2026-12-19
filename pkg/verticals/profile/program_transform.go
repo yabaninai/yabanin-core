@@ -27,7 +27,7 @@ func (s responseSelection) valid() bool {
 
 type action func(*execution) error
 type pendingPut struct {
-	table      map[string]string
+	table      string
 	key, value string
 }
 type execution struct {
@@ -144,9 +144,32 @@ func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
 	if epoch != p.epoch {
 		return verticals.Response{Deny: true}, ErrConcurrent
 	}
-	return t.commit(), nil
+	return t.commit()
 }
-func (t *execution) commit() verticals.Response {
+func (t *execution) validatePuts() error {
+	additions := map[string]map[string]bool{}
+	for _, put := range t.puts {
+		table := t.p.tables[put.table]
+		if !recordFits(table, put.key, put.value) {
+			return ErrLimit
+		}
+		if _, ok := table[put.key]; ok {
+			continue
+		}
+		if additions[put.table] == nil {
+			additions[put.table] = map[string]bool{}
+		}
+		additions[put.table][put.key] = true
+		if len(additions[put.table]) > maxRecords-len(table) {
+			return ErrLimit
+		}
+	}
+	return nil
+}
+func (t *execution) commit() (verticals.Response, error) {
+	if err := t.validatePuts(); err != nil {
+		return verticals.Response{Deny: true}, err
+	}
 	metadata := t.in.Metadata
 	x := &t.p.pipeline
 	init := x.Init == "on_success" && len(x.actions) > 0
@@ -155,13 +178,13 @@ func (t *execution) commit() verticals.Response {
 	}
 	maps.Copy(metadata, t.metadata)
 	for _, put := range t.puts {
-		put.table[put.key] = put.value
+		t.p.tables[put.table][strings.Clone(put.key)] = put.value
 	}
 	resp := verticals.Response{Model: t.model, Prompt: t.text, Metadata: metadata}
 	if x.Response != nil {
 		x.Response.selectFields(t.in, &resp)
 	}
-	return resp
+	return resp, nil
 }
 func (s responseSelection) selectFields(in verticals.Request, out *verticals.Response) {
 	if s.Model == "requested" {
@@ -299,7 +322,7 @@ func (i insertion) apply(t *execution) error {
 	if len(f) > 0 {
 		v := keyValue(i.Field, t.in.OrgID, t.in.ModelRequested)
 		key := i.Prefix + v[:min(i.Bytes, len(v))]
-		t.puts = append(t.puts, pendingPut{t.p.tables[i.State], key, i.Value})
+		t.puts = append(t.puts, pendingPut{i.State, key, i.Value})
 	}
 	return nil
 }

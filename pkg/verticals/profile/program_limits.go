@@ -12,6 +12,13 @@ var ErrConcurrent = errors.New("vertical profile: program inputs changed before 
 
 const maxText = 1 << 20
 
+const maxRecords = 1024
+
+func recordFits[V any](records map[string]V, key, value string) bool {
+	_, exists := records[key]
+	return len(key) <= 512 && len(value) <= 512 && (exists || len(records) < maxRecords)
+}
+
 type workBudget struct{ matches, bytes int }
 
 func newWork(in verticals.Request) (*workBudget, error) {

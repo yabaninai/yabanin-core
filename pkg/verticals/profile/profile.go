@@ -130,7 +130,7 @@ func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, 
 		return nil, ErrUnavailable
 	}
 	if p.program != nil {
-		return p.program.render(orgID, from, until)
+		return p.program.Report(orgID, from, until, ReportOptions{})
 	}
 	report := struct {
 		Vertical   string `json:"vertical"`

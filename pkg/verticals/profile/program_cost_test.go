@@ -13,7 +13,7 @@ import (
 
 const resourceProgram = `"program":{"version":1,"estimate":{"field":"model_requested","divisor":2,"scale":10,"default_limit":30,"fallback":7,"rows":[{"key":"large","unit":"ticks","rate":20},{"key":"small","unit":"ticks","rate":4}]},
 "evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[{"op":"substitute_if_over","fraction":0.5,"missing_current":12,"metadata":[{"name":"changed","kind":"string","value":"yes"},{"name":"chosen","kind":"model"},{"name":"used","kind":"usage","decimals":2},{"name":"cap","kind":"limit","decimals":1}]}]},
-"report":{"encoding":"json_v1","fields":[{"name":"begin","kind":"arg","arg":"from"},{"name":"end","kind":"arg","arg":"until"},{"name":"stock","kind":"sum_usage","org_keys":["","all"],"decimals":3}]}}}`
+"report":{"encoding":"json_v1","fields":[{"name":"begin","kind":"arg","arg":"from"},{"name":"end","kind":"arg","arg":"until"},{"name":"stock","kind":"sum_usage","aggregate":true,"decimals":3}]}}}`
 
 func resourceDoc() string {
 	header, _, _ := strings.Cut(inventory, `"program":`)
@@ -92,11 +92,20 @@ func TestResourceReport(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, r.SetBudget("a", profile.Budget{Usage: 1.25}))
 	require.NoError(t, r.SetBudget("b", profile.Budget{Usage: -0.5}))
-	for _, tc := range []struct{ org, want string }{{"a", "0.000"}, {"ALL", "0.000"}, {"all", "0.750"}, {"", "0.750"}} {
+	for _, tc := range []struct{ org, want string }{{"a", "1.250"}, {"b", "-0.500"}, {"all", "0.000"}, {"", "0.000"}} {
 		out, err := p.Report(t.Context(), tc.org, "<", `"`, "")
 		require.NoError(t, err)
 		require.Equal(t, `{"begin":"\u003c","end":"\"","stock":`+tc.want+`}`, string(out))
 	}
+	out, err := r.Report("all", "", "", profile.ReportOptions{AllowAggregate: true})
+	require.NoError(t, err)
+	require.Equal(t, `{"begin":"","end":"","stock":0.750}`, string(out))
+	local, err := loadExample(t, strings.Replace(resourceDoc(), `"aggregate":true`, `"aggregate":false`, 1)).Program()
+	require.NoError(t, err)
+	require.NoError(t, local.SetBudget("other", profile.Budget{Usage: 9}))
+	out, err = local.Report("all", "", "", profile.ReportOptions{AllowAggregate: true})
+	require.NoError(t, err)
+	require.Equal(t, `{"begin":"","end":"","stock":0.000}`, string(out))
 	for _, v := range []float64{math.Inf(1), math.NaN()} {
 		require.Error(t, r.SetBudget("a", profile.Budget{Usage: v}))
 		require.Error(t, r.SetBudget("a", profile.Budget{Limit: v}))

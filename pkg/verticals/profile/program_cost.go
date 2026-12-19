@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 )
 
 var ErrNumeric = errors.New("vertical profile: invalid numeric operand or result")
@@ -75,6 +76,11 @@ func (p *Program) SetFactor(f Factor) error {
 	if !finite(f.Rate) {
 		return ErrNumeric
 	}
+	if !recordFits(p.cost.factors, f.Key, f.Unit) {
+		return ErrLimit
+	}
+	f.Key = strings.Clone(f.Key)
+	f.Unit = strings.Clone(f.Unit)
 	p.cost.factors[f.Key] = f
 	p.epoch++
 	return nil
@@ -102,7 +108,10 @@ func (p *Program) SetBudget(org string, b Budget) error {
 	if !finite(b.Limit) || !finite(b.Usage) || b.Remaining < 0 {
 		return ErrNumeric
 	}
-	p.cost.budgets[org] = b
+	if !recordFits(p.cost.budgets, org, "") {
+		return ErrLimit
+	}
+	p.cost.budgets[strings.Clone(org)] = b
 	p.epoch++
 	return nil
 }

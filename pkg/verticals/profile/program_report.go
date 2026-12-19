@@ -3,9 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
-	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +22,11 @@ type reportField struct {
 	name  string
 	value func(*Program, reportArgs) (string, error)
 }
-type reportArgs struct{ org, from, until string }
+type ReportOptions struct{ AllowAggregate bool }
+type reportArgs struct {
+	org, from, until string
+	options          ReportOptions
+}
 
 func (e *export) compile(p *Program) bool {
 	if e.Encoding != "legacy_raw_strings" && e.Encoding != "json_v1" {
@@ -118,35 +120,38 @@ func cardinality(raw jsontext.Value, p *Program) reportField {
 
 type sumField struct {
 	fieldHeader
-	OrgKeys  []string `json:"org_keys"`
-	Decimals *int     `json:"decimals"`
+	Aggregate bool `json:"aggregate"`
+	Decimals  *int `json:"decimals"`
 }
 
 func usageField(raw jsontext.Value, p *Program) reportField {
 	var f sumField
-	if strict(raw, &f) != nil || p.cost == nil || !precision(f.Decimals) || len(f.OrgKeys) == 0 || len(f.OrgKeys) > 16 {
+	if strict(raw, &f) != nil || p.cost == nil || !precision(f.Decimals) {
 		return reportField{}
 	}
 	return reportField{f.Name, f.sum}
 }
 func (f sumField) sum(p *Program, args reportArgs) (string, error) {
-	var sum float64
-	if slices.Contains(f.OrgKeys, args.org) {
+	sum := p.cost.budget(args.org).Usage
+	if f.Aggregate && args.options.AllowAggregate {
+		sum = 0
 		for _, key := range slices.Sorted(maps.Keys(p.cost.budgets)) {
 			sum += p.cost.budgets[key].Usage
 		}
 	}
-	if math.IsInf(sum, 0) || math.IsNaN(sum) {
-		return "", fmt.Errorf("report field %q is not finite: %v", f.Name, sum)
+	if !finite(sum) {
+		return "", ErrNumeric
 	}
 	return strconv.FormatFloat(sum, 'f', *f.Decimals, 64), nil
 }
-func (p *Program) render(org, from, until string) ([]byte, error) {
+
+// Report permits aggregate fields only when the adapter has authorized the caller.
+func (p *Program) Report(org, from, until string, options ReportOptions) ([]byte, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var b strings.Builder
 	b.WriteByte('{')
-	args := reportArgs{org, from, until}
+	args := reportArgs{org, from, until, options}
 	for i, f := range p.export.compiled {
 		v, err := f.value(p, args)
 		if err != nil {
