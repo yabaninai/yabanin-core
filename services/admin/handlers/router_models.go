@@ -56,4 +56,5 @@ func (h *AdminHandlers) mountRoutingViews(r chi.Router) {
 	r.Get("/api/routing/actual", h.RoutingActual())
 	r.Get("/api/routing/snapshot", h.RoutingSnapshot())
 	r.Get("/api/providers/health", h.ProviderHealth())
+	r.Get("/api/routing/flow", h.RoutingFlow())
 }

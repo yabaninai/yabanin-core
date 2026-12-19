@@ -3566,6 +3566,21 @@
    },
    "next_leaf": null
   },
+   {
+    "capability_id": "cap-routing-flow",
+    "method": "GET",
+    "path": "/api/routing/flow",
+    "handler": "h.RoutingFlow()",
+    "handler_ref": "services/admin/handlers/router_models.go:59",
+    "grant_scope": "admin session; root or analytics.read on the selected organization",
+    "ui_surface": "none (API-only)",
+    "state": "verified",
+    "evidence": {
+     "registration": "services/admin/handlers/router_models.go:59 (mountRoutingViews)",
+     "openapi": "getRoutingFlow"
+    },
+    "next_leaf": "Recorded-traffic visualization and scoped drilldown"
+   },
   {
    "capability_id": "cap-232-get-api-routing-map",
    "method": "GET",

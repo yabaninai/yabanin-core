@@ -46,6 +46,13 @@ components:
       in: cookie
       name: yabanin_admin_session
   schemas:
+    RoutingFlowCounts:
+      type: object
+      required: [terminal_rows, attributed_rows, unattributed_rows]
+      properties:
+        terminal_rows: { type: integer, format: int64, minimum: 0, description: Persisted non-shadow terminal rows }
+        attributed_rows: { type: integer, format: int64, minimum: 0, description: Rows with timely reconciled client terminal attribution }
+        unattributed_rows: { type: integer, format: int64, minimum: 0, description: All other terminal rows in the population }
     Error:
       type: object
       properties:
@@ -3746,6 +3753,77 @@ paths:
         - { name: org_id, in: query, required: true, schema: { type: string } }
         - { name: period, in: query, schema: { type: string, default: 24h } }
       responses: { "200": { description: Requested-to-used edges plus coverage } }
+  /api/routing/flow:
+    get:
+      summary: Page through recorded client, route and requested-to-used model transitions
+      description: >-
+        Requires an admin session and analytics.read for the selected organization; root may read any organization.
+        Counts are persisted non-shadow terminal rows, not an exact client-call count or a count of upstream exchanges.
+        The half-open UTC window is at most 90 days and cannot end in the future.
+        Empty filters are ignored. Nonempty filters match the corresponding stored value exactly.
+        Pages share an ordering but not a database snapshot; late arrivals or retention can change later pages.
+      operationId: getRoutingFlow
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: route, in: query, schema: { type: string } }
+        - { name: agent_id, in: query, schema: { type: string, format: uuid } }
+        - { name: model_requested, in: query, schema: { type: string } }
+        - { name: model_used, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, default: 0, minimum: 0 } }
+      responses:
+        "200":
+          description: One page of recorded terminal groups and coverage over the entire filtered window.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org_id, from, to, limit, offset, rows, coverage, next_offset]
+                properties:
+                  org_id: { type: string, format: uuid }
+                  from: { type: string, format: date-time, description: Effective inclusive UTC bound }
+                  to: { type: string, format: date-time, description: Effective exclusive UTC bound }
+                  route: { type: string }
+                  agent_id: { type: string, format: uuid }
+                  model_requested: { type: string }
+                  model_used: { type: string }
+                  limit: { type: integer, minimum: 1, maximum: 200 }
+                  offset: { type: integer, format: int64, minimum: 0 }
+                  next_offset: { type: integer, format: int64, nullable: true, minimum: 0 }
+                  rows:
+                    type: array
+                    maxItems: 200
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/RoutingFlowCounts'
+                        - type: object
+                          required: [agent_id, route, model_requested, model_used, provider, attribution]
+                          properties:
+                            agent_id: { type: string, format: uuid, nullable: true }
+                            route: { type: string, nullable: true }
+                            model_requested: { type: string, nullable: true }
+                            model_used: { type: string, nullable: true }
+                            provider: { type: string, nullable: true, description: Null because historical provider identity is not recorded }
+                            attribution:
+                              type: string
+                              enum: [client_terminal, judge, shadow_invocation, cache, late, terminal_unknown, unlinked]
+                  coverage:
+                    allOf:
+                      - $ref: '#/components/schemas/RoutingFlowCounts'
+                      - type: object
+                        required: [attribution_share, client_calls_exact, provider_identity]
+                        properties:
+                          attribution_share: { type: number, nullable: true, minimum: 0, maximum: 1, description: Attributed fraction or null when no terminal rows }
+                          client_calls_exact: { type: boolean, enum: [false] }
+                          provider_identity: { type: string, enum: [not_recorded] }
+        "400": { description: Invalid organization ID or query parameters }
+        "401": { description: Admin session required }
+        "404": { description: Organization is outside the caller's grant scope }
+        "500": { description: Traffic read failed or timed out }
+        "501": { description: Store does not support the traffic read }
   /api/routing/snapshot:
     get:
       summary: Point-in-time routing snapshot (routing map plus active rule overrides in evaluation order)

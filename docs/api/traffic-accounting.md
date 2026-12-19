@@ -604,7 +604,7 @@ before comparing any aggregate.
    See [Attempt telemetry](ATTEMPT-TELEMETRY.md) for the distinction
    between a candidate, a retry pass and an outbound call.
 
-### Checks for a future flow reader (not current API fields)
+### Checks for parent and exchange accounting (not current API fields)
 
 At each stage, partition the incoming **parents** into those continuing,
 those ending there and those whose next step is unknown. Count each once
@@ -627,3 +627,58 @@ instead of returning 503. With the same stored counter pair and final
 502, the raw totals still match; the independent ledger now lacks B1
 and has five exchanges. No formula over the two counters can distinguish
 those runs.
+
+## 5. Recorded terminal transitions
+
+`GET /api/routing/flow?org_id=ORG&from=2026-09-01T10:00:00Z&to=2026-09-01T11:00:00Z`
+requires an admin session and `analytics.read` on `ORG`; root can select any
+organization. The existing `/api/routing/actual` and analytics row-count APIs
+are unchanged.
+
+The query uses `request_logs.created_at` in a half-open `[from,to)` window.
+Both RFC3339 bounds are required, the end cannot be in the future, and the
+span is at most 90 days. The response echoes effective UTC bounds, rounded up
+to PostgreSQL microseconds to preserve membership. Optional `route`,
+`agent_id`, `model_requested` and `model_used` filters match recorded values
+exactly; an omitted or empty filter does not constrain the read.
+
+Each row groups a recorded agent (if present), gateway endpoint, requested
+model, terminal model and attribution bucket. A missing field is null, not a
+synthetic node or a count of zero. The endpoint is not a rule ID. Historical
+provider IDs are not recorded, so `provider` is null even when a model is
+still in the registry. A configured route, alias, provider or fallback does
+not establish that any call followed it. No upstream URL is returned. A
+recorded used model on a failed or cached terminal is not proof of a provider
+exchange. The route is the stored endpoint label, which can be a schema
+default on refusal or legacy rows; it does not prove dispatch.
+
+| Count | Meaning |
+| --- | --- |
+| `terminal_rows` | All matching persisted terminal rows except `ab_group='shadow'`. |
+| `attributed_rows` | `client_terminal` rows: a same-org invocation links to a reconciled chat/stream admission and a matching-kind completed/failed fact; the recorded reconciliation time precedes `to`. |
+| `unattributed_rows` | The remaining terminal rows, including child and ambiguous terminals. |
+
+`judge` and `shadow_invocation` identify non-client admissions on rows in the
+population. `cache` identifies a recorded cache hit whose model is not evidence
+of contacting a provider. `late` identifies an otherwise attributable terminal
+reconciled at or after the window end. Its row remains in the terminal measure
+but does not become a client attribution. `terminal_unknown` has no recorded
+used model or qualifying client link (including persisted pre-dispatch refusals
+that cannot be typed from the log alone). `unlinked` retains other rows with no
+qualifying link, including legacy history. Status, request ID and attempt
+counters do not establish a client link. Not every call has a durable admission
+or terminal row, and not every row has a reliable delivery timestamp: the API
+never claims an exact client-call count, ingestion watermark or exchange count.
+Moving the end bound may change a row's attribution from `late` to
+`client_terminal`; only the raw terminal measure partitions across adjacent
+windows independently of that cutoff.
+
+Coverage uses the same SQL snapshot as the page but spans the **entire**
+filtered window. Its attribution share is null for an empty population, zero
+if rows exist but none are attributed. Rows are ordered by descending terminal
+count, then agent, route, requested model, used model and attribution. The
+default `limit` is 50, maximum 200; start with `offset=0` and use `next_offset`
+with the same bounds and filters until it is null. Separate reads are not a
+frozen snapshot: newly persisted late rows or retention may change even an
+older window. Do not sum repeated coverage across pages or sum stage edges
+as if they were distinct calls.
