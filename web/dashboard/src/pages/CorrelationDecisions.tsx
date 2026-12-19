@@ -1,25 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listPolicyDecisions, type PolicyDecision } from '../api/client'
 import { createDecisionPreviewLoader, type DecisionPreviewState } from './decisionPreviewLoader'
 
 type Loader = ReturnType<typeof createDecisionPreviewLoader<PolicyDecision>>
 
-export function CorrelationDecisions({ org, requestId, decisionsLink }: {
-  org: string; requestId: string; decisionsLink: string
+export function CorrelationDecisions({ org, requestId, decisionsLink, inScope }: {
+  org: string; requestId: string; decisionsLink: string; inScope: () => boolean
 }) {
   const { t } = useTranslation()
   const [state, setState] = useState<DecisionPreviewState<PolicyDecision>>({ status: 'loading' })
   const loader = useRef<Loader | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const current = createDecisionPreviewLoader(
-      () => org ? listPolicyDecisions(org, 1, { requestId }).then(result => result.rows) : Promise.reject(),
-      setState,
+      signal => org ? listPolicyDecisions(org, 1, { requestId }, undefined, { signal }).then(result => result.rows) : Promise.reject(),
+      setState, inScope,
     )
     loader.current = current
     current.load()
     return () => { current.dispose(); loader.current = null }
-  }, [org, requestId])
+  }, [org, requestId, inScope])
 
   return (
     <section aria-label={t('explorer.correlationDecisionsHeading')} className="flex flex-col gap-2" data-testid="inspector-policy-decisions">

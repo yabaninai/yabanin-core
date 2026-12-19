@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { revealExchange, type RequestDetail } from '../api/requests'
+import { readRequestDetailKey, useRequestViewFlight } from '../hooks/useRequestView'
 import { requestBodyText } from './requestBodyText'
 import { exchangeFailure, type ExchangeDenial, type ExchangeFailure } from './requestExchangeDenial.ts'
 import { answerStatusText } from './answerStatusText'
@@ -20,28 +21,31 @@ function question(raw: unknown): string | undefined {
 // Parent keys this component to the exact selected row; closing the drawer,
 // enabling privacy, or switching rows discards the disclosed content. A
 // refusal names itself only: no fallback read, no other row selector.
-export function RequestExchange({org, id, rowKeys}: {org: string; id: string; rowKeys: string[]}) {
+export function RequestExchange({org, id, rowKeys, selection}: {
+  org: string; id: string; rowKeys: string[]; selection: string
+}) {
   const { t } = useTranslation()
   const [data, setData] = useState<RequestDetail | null>(null)
   const [failure, setFailure] = useState<ExchangeFailure | null>(null)
   const [busy, setBusy] = useState(false)
-  const flight = useRef<AbortController | null>(null)
-  useEffect(() => () => flight.current?.abort(), [])
+  const pending = useRef(false)
+  const flight = useRequestViewFlight(selection, readRequestDetailKey)
   async function show() {
-    if (flight.current) return
-    const ctrl = new AbortController()
-    flight.current = ctrl
+    if (pending.current) return
+    const read = flight.start()
+    if (!read) return
+    pending.current = true
     setBusy(true); setFailure(null)
     try {
       // Only a row reaches setData: revealExchange rejects a malformed
       // grant and an answer that is not a row, like any transport failure.
-      const result = await revealExchange(org, id, rowKeys, ctrl.signal)
-      if (!ctrl.signal.aborted) setData(result)
+      const result = await revealExchange(org, id, rowKeys, read.signal)
+      if (read.current()) setData(result)
     } catch (e) {
-      if (!ctrl.signal.aborted) setFailure(exchangeFailure(e))
+      if (read.current()) setFailure(exchangeFailure(e))
     } finally {
-      flight.current = null
-      if (!ctrl.signal.aborted) setBusy(false)
+      pending.current = false
+      if (read.current()) setBusy(false)
     }
   }
   return <section className="flex flex-col gap-2" data-testid="request-exchange">

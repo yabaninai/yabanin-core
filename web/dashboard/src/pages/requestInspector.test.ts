@@ -16,10 +16,10 @@ const FAILED = { kind: 'failed' }
 
 describe('request inspector helpers', () => {
   it('decision retries and disposal reject superseded successes and failures', async () => {
-    const pending: Array<{ resolve: (rows: string[]) => void; reject: () => void }> = []
+    const pending: Array<{ signal: AbortSignal; resolve: (rows: string[]) => void; reject: () => void }> = []
     const states: Array<DecisionPreviewState<string>> = []
-    const loader = createDecisionPreviewLoader(() => new Promise<string[]>((resolve, reject) => {
-      pending.push({ resolve, reject })
+    const loader = createDecisionPreviewLoader((signal: AbortSignal) => new Promise<string[]>((resolve, reject) => {
+      pending.push({ signal, resolve, reject })
     }), state => states.push(state))
     loader.load()
     await Promise.resolve()
@@ -28,6 +28,8 @@ describe('request inspector helpers', () => {
     pending[0].resolve(['stale'])
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.deepEqual(states, [{ status: 'loading' }, { status: 'loading' }])
+    assert.equal(pending[0].signal?.aborted, true, 'retry aborts the transport it replaces')
+    assert.equal(pending[1].signal?.aborted, false)
     pending[1].reject()
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.deepEqual(states.at(-1), { status: 'failed' })
@@ -42,6 +44,7 @@ describe('request inspector helpers', () => {
     pending[3].reject()
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.deepEqual(states.at(-1), { status: 'loading' })
+    assert.equal(pending[3].signal?.aborted, true, 'leaving the scope aborts the preview')
   })
   it('exposes only the completed detail for the entire current selection', () => {
     const key = (org: string, id: string, rows: string[]) => JSON.stringify([org, id, rows])

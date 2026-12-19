@@ -1,26 +1,26 @@
-import { useMemo, useSyncExternalStore } from 'react'
-import { readGlobalScope, subscribeGlobalScope } from '../lib/globalScope.ts'
+import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { readGlobalScope, scopeKey, subscribeGlobalScope, type GlobalScopeState } from '../lib/globalScope.ts'
 import { parseYQL } from '../lib/queryLang.ts'
+import { createRequestFlight } from '../lib/requestFlight.ts'
 import {
-  isViewResourceId, parseViewState, REQUEST_VIEW_ROUTE, serializeViewState, splitViewHash, writeViewQuery,
-  type RequestSelection, type ViewWindow,
+  clearRequestSelection, isViewResourceId, parseViewState, REQUEST_VIEW_ROUTE, serializeViewState, splitViewHash, writeViewQuery,
+  type ParsedRequestView, type RequestSelection, type ViewWindow,
 } from '../lib/viewState.ts'
 
-const QUERY_WRITE = 'request-view-query-write'
+const VIEW_WRITE = 'request-view-write'
 
 function currentHash(): string {
   return typeof window === 'undefined' ? '' : window.location.hash
 }
 
 export function subscribeRequestView(adopt: () => void): () => void {
-  // The global scope and query commit in place; view changes use native hash history.
   const target = window
   const stopScope = subscribeGlobalScope(adopt)
   target.addEventListener('hashchange', adopt)
-  target.addEventListener(QUERY_WRITE, adopt)
+  target.addEventListener(VIEW_WRITE, adopt)
   return () => {
     target.removeEventListener('hashchange', adopt)
-    target.removeEventListener(QUERY_WRITE, adopt)
+    target.removeEventListener(VIEW_WRITE, adopt)
     stopScope()
   }
 }
@@ -33,14 +33,71 @@ export function useRequestView() {
   }, [hash])
 }
 
+export function requestFiltersKey(scope: GlobalScopeState, query: ParsedRequestView['query']): string {
+  return JSON.stringify([scopeKey(scope), query])
+}
+
+export function requestViewKey(filtersKey: string, view: ParsedRequestView['view']): string {
+  return JSON.stringify([filtersKey, view])
+}
+
+export function requestDetailKey(viewKey: string, selected: RequestSelection | undefined): string {
+  return JSON.stringify([viewKey, selected?.id, selected?.rowKeys])
+}
+
+export function readRequestViewKey(): string {
+  const { route, params } = splitViewHash(currentHash())
+  if (route !== REQUEST_VIEW_ROUTE) return ''
+  const { query, view } = parseViewState(params)
+  return requestViewKey(requestFiltersKey(readGlobalScope(), query), view)
+}
+
+export function readRequestDetailKey(): string {
+  const { route, params } = splitViewHash(currentHash())
+  if (route !== REQUEST_VIEW_ROUTE) return ''
+  const { view, query, selected } = parseViewState(params)
+  return requestDetailKey(requestViewKey(requestFiltersKey(readGlobalScope(), query), view), selected)
+}
+
+export function createRequestViewFlight(key: string, readKey: () => string) {
+  let connected = false
+  const flight = createRequestFlight(() => connected && readKey() === key)
+  return {
+    start: flight.start,
+    cancel: flight.cancel,
+    connect() {
+      connected = true
+      const unsubscribe = subscribeRequestView(() => { if (readKey() !== key) flight.cancel() })
+      return () => { connected = false; unsubscribe(); flight.cancel() }
+    },
+  }
+}
+
+export function useRequestViewFlight(key: string, readKey: () => string) {
+  const flight = useMemo(() => createRequestViewFlight(key, readKey), [key, readKey])
+  useLayoutEffect(flight.connect, [flight])
+  return flight
+}
+
+export function clearMissingRequestSelection(expectedKey: string): void {
+  if (readRequestDetailKey() !== expectedKey) return
+  const { route, params } = splitViewHash(currentHash())
+  clearRequestSelection(params)
+  replaceRequestView(route, params)
+}
+
 export function applyRequestQuery(query: string): void {
   const { route, params } = splitViewHash(currentHash())
   if (route !== REQUEST_VIEW_ROUTE || !parseYQL(query).ok) return
   if (query === parseViewState(params).query) return
   writeViewQuery(params, query)
+  replaceRequestView(route, params)
+}
+
+function replaceRequestView(route: string, params: URLSearchParams): void {
   const suffix = params.size ? `?${params}` : ''
   window.history.replaceState(window.history.state, '', `${route}${suffix}`)
-  window.dispatchEvent(new Event(QUERY_WRITE))
+  window.dispatchEvent(new Event(VIEW_WRITE))
 }
 
 export function setRequestView(view: string, selection?: RequestSelection): void {
@@ -64,5 +121,8 @@ function navigateRequestView(state: ReturnType<typeof parseViewState>, base: URL
   const windowScope: ViewWindow = period === 'custom' ? { period, from, to } : { period }
   const params = serializeViewState({ ...state, org, window: windowScope }, base)
   const hash = `${REQUEST_VIEW_ROUTE}?${params}`
-  if (currentHash() !== hash) window.location.hash = hash
+  if (currentHash() === hash) return
+  window.location.hash = hash
+  // Supersede reads now; the browser delivers hashchange asynchronously.
+  window.dispatchEvent(new Event(VIEW_WRITE))
 }

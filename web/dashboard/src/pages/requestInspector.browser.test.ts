@@ -46,28 +46,6 @@ function barrier() {
   const promise = new Promise<void>(resolve => { release = resolve })
   return { promise, release }
 }
-async function observeResponseBodies(page: Page) {
-  await page.addInitScript(() => {
-    const bodies: string[] = []
-    Object.assign(window, { inspectorBodies: bodies })
-    const text = Response.prototype.text
-    const json = Response.prototype.json
-    Response.prototype.text = async function () {
-      const value = await text.call(this)
-      bodies.push(value)
-      return value
-    }
-    Response.prototype.json = async function () {
-      const value: unknown = await json.call(this)
-      bodies.push(JSON.stringify(value))
-      return value
-    }
-  })
-}
-async function settleBody(page: Page, canary: string) {
-  await page.waitForFunction(value => (window as unknown as { inspectorBodies: string[] }).inspectorBodies.some(body => body.includes(value)), canary)
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-}
 let browser: Browser
 let script: string
 
@@ -213,12 +191,11 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await expect(page.getByText(/Signature verified/)).toHaveCount(0)
   })
 
-  test('late sibling and organization decisions and details cannot replace the current selection', { timeout: 15000 }, async t => {
+  test('switching sibling or organization aborts stale decision and detail requests', { timeout: 15000 }, async t => {
     const page = await browser.newPage()
     const first = barrier(), second = barrier(), firstSeen = barrier(), secondSeen = barrier()
     const firstDetail = barrier(), secondDetail = barrier(), firstDetailSeen = barrier(), secondDetailSeen = barrier()
     t.after(async () => { first.release(); second.release(); firstDetail.release(); secondDetail.release(); await page.close() })
-    await observeResponseBodies(page)
     await prepareInspector(page, true)
     const calls: string[] = []
     page.on('request', request => {
@@ -230,55 +207,55 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     let aDecisions = 0
     await page.route('**/api/organizations/A/policy-decisions?*', async route => {
       const n = ++aDecisions
-      if (n === 1) { firstSeen.release(); await first.promise }
-      if (n === 3) { secondSeen.release(); await second.promise }
-      const policy = ['old-sibling-decision', 'current-sibling-decision', 'old-org-decision'][n - 1]
-      await route.fulfill({ json: decisionPage([decision(policy)]) })
+      if (n === 1) { firstSeen.release(); await first.promise; return }
+      if (n === 3) { secondSeen.release(); await second.promise; return }
+      await route.fulfill({ json: decisionPage([decision('current-sibling-decision')]) })
     })
     await page.route('**/api/organizations/B/policy-decisions?*', route => route.fulfill({
       json: decisionPage([decision('current-org-decision', 'B')]),
     }))
     await page.route('**/api/organizations/A/requests/r1?row_key=17', async route => {
       firstDetailSeen.release(); await firstDetail.promise
-      await route.fulfill({ json: { ...detail, model_used: 'old-sibling-model' } })
     })
     await page.route('**/api/organizations/A/requests/r1?row_key=18', async route => {
       await route.fulfill({ json: { ...detail, model_used: 'current-sibling-model' } })
     })
     await page.route('**/api/organizations/A/requests/r1?row_key=19', async route => {
       secondDetailSeen.release(); await secondDetail.promise
-      await route.fulfill({ json: { ...detail, model_used: 'old-org-model' } })
     })
+    await page.route('**/api/organizations/B/requests?*', route => route.fulfill({
+      json: decisionPage([{ ...detail, org_id: 'B', row_key: '19', cost_usd: 0 }]),
+    }))
     await page.route('**/api/organizations/B/requests/r1?row_key=19', route => route.fulfill({
       json: { ...detail, org_id: 'B', model_used: 'current-org-model' },
     }))
     await openInspector(page)
     await Promise.all([firstSeen.promise, firstDetailSeen.promise])
     await expect(page.getByTestId('inspector-decisions-loading')).toBeVisible()
+    const siblingAbort = [
+      page.waitForEvent('requestfailed', req => req.url().includes('/A/policy-decisions?')),
+      page.waitForEvent('requestfailed', req => req.url().endsWith('/A/requests/r1?row_key=17')),
+    ]
     await page.evaluate(() => { location.hash = '#requests-explorer?org=A&inspect=request:r1&row_key=18' })
     const drawer = page.getByRole('dialog')
     const preview = page.getByTestId('inspector-policy-decisions')
     await expect(drawer).toContainText('current-sibling-model')
     await expect(preview).toContainText('current-sibling-decision @v3')
+    await Promise.all(siblingAbort)
     first.release(); firstDetail.release()
-    await Promise.all([settleBody(page, 'old-sibling-decision'), settleBody(page, 'old-sibling-model')])
-    await expect(drawer).toContainText('current-sibling-model')
-    await expect(preview).toContainText('current-sibling-decision @v3')
-    await expect(drawer).not.toContainText('old-sibling-model')
-    await expect(preview).not.toContainText('old-sibling-decision')
     await page.evaluate(() => { location.hash = '#requests-explorer?org=A&inspect=request:r1&row_key=19' })
     await Promise.all([secondSeen.promise, secondDetailSeen.promise])
     await expect(page.getByTestId('inspector-decisions-loading')).toBeVisible()
     await expect(drawer).not.toContainText('current-sibling-model')
+    const orgAbort = [
+      page.waitForEvent('requestfailed', req => req.url().includes('/A/policy-decisions?')),
+      page.waitForEvent('requestfailed', req => req.url().endsWith('/A/requests/r1?row_key=19')),
+    ]
     await page.evaluate(() => { location.hash = '#requests-explorer?org=B&inspect=request:r1&row_key=19' })
     await expect(drawer).toContainText('current-org-model')
     await expect(preview).toContainText('current-org-decision @v3')
+    await Promise.all(orgAbort)
     second.release(); secondDetail.release()
-    await Promise.all([settleBody(page, 'old-org-decision'), settleBody(page, 'old-org-model')])
-    await expect(drawer).toContainText('current-org-model')
-    await expect(preview).toContainText('current-org-decision @v3')
-    await expect(drawer).not.toContainText('old-org-model')
-    await expect(preview).not.toContainText('old-org-decision')
     assert.deepEqual(calls.filter(c => c.includes('/requests/r1')), [
       META_READ, 'GET /api/organizations/A/requests/r1?row_key=18',
       'GET /api/organizations/A/requests/r1?row_key=19', 'GET /api/organizations/B/requests/r1?row_key=19',

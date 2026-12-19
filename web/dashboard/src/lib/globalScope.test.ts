@@ -316,6 +316,123 @@ function stubRequestLocation(t: TestContext, hash: string) {
 }
 
 describe('request view hook URL binding', () => {
+  for (const [dimension, hash] of [
+    ['organization', '#requests-explorer?org=B&period=30d&query=status+%3D+503'],
+    ['window', '#requests-explorer?org=A&period=7d&query=status+%3D+503'],
+    ['query', '#requests-explorer?org=A&period=30d&query=status+%3D+200'],
+    ['view', '#requests-explorer?org=A&period=30d&query=status+%3D+503&inspect=request:r1'],
+  ]) {
+    it(`aborts list, stats and label fetches on ${dimension} change and rejects their late replies`, async t => {
+      const { location, events } = stubRequestLocation(t, '#requests-explorer?org=A&period=30d&query=status+%3D+503')
+      const { createRequestViewFlight, readRequestViewKey, applyRequestQuery } = await import('../hooks/useRequestView.ts')
+      const { readRequestResults, resultsForScope } = await import('../pages/useRequestExplorerResults.ts')
+      const key = readRequestViewKey()
+      const flight = createRequestViewFlight(key, readRequestViewKey)
+      t.after(flight.connect())
+      const calls: Array<{ path: string; signal: AbortSignal; reply: (response: Response) => void }> = []
+      t.mock.method(globalThis, 'fetch', (path: string, options: RequestInit) => new Promise<Response>(reply => {
+        calls.push({ path: new URL(path, location).pathname, signal: options.signal!, reply })
+      }))
+      const read = flight.start()
+      assert.ok(read)
+      let cache = { ...resultsForScope(key, 'old filters'), page: 3, selectedIds: ['17'], labelKeys: ['old-label'], modelHints: ['old-model'] }
+      const filters = {
+        orgId: 'A', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', query: 'status = 503',
+      }
+      const patch = (update: Partial<typeof cache>) => { cache = { ...cache, ...update } }
+      const prime = readRequestResults(read, filters, 3, 25, false, patch)
+      calls[0].reply(Response.json([{ key: 'primed-label' }]))
+      calls[1].reply(Response.json({ data: [{ request_id: 'primed-row' }] }))
+      calls[2].reply(Response.json({ total_requests: 42, success_rate: 0.5, average_latency_ms: 15, p95_latency_ms: 30,
+        total_tokens_in: 22, total_tokens_out: 11, total_cost_usd: 0.25 }))
+      await prime
+      assert.equal(cache.rows[0].request_id, 'primed-row')
+      assert.equal(cache.stats?.total_requests, 42)
+      assert.deepEqual(cache.labelKeys, ['primed-label'])
+      calls.length = 0
+      const refresh = flight.start()
+      assert.ok(refresh)
+      const pending = readRequestResults(refresh, filters, 3, 25, true, patch)
+      assert.deepEqual(calls.map(call => call.path), [
+        '/api/analytics/label-keys', '/api/organizations/A/requests', '/api/organizations/A/requests/stats',
+      ])
+      assert.ok(calls.every(call => !call.signal.aborted))
+      if (dimension === 'query') applyRequestQuery('status = 200')
+      else { location.hash = hash; events.dispatchEvent(new Event('hashchange')) }
+      assert.ok(calls.every(call => call.signal.aborted))
+      assert.equal(flight.start(), null, 'a retained callback cannot start an old-scope fetch')
+      cache = resultsForScope(readRequestViewKey(), dimension === 'view' ? 'old filters' : 'new filters', cache)
+      calls[0].reply(Response.json([{ key: 'late-label' }]))
+      calls[1].reply(Response.json({ data: [{ request_id: 'late-row' }] }))
+      calls[2].reply(Response.json({ error: 'late stats response' }, { status: 503 }))
+      await pending
+      assert.deepEqual(cache.rows, [])
+      assert.deepEqual(cache.selectedIds, [])
+      assert.deepEqual(cache.labelKeys, [])
+      assert.deepEqual(cache.modelHints, [])
+      assert.equal(cache.page, dimension === 'view' ? 3 : 1)
+      assert.equal(cache.loaded, false)
+      assert.equal(cache.statsFailed, false)
+      assert.equal(cache.stats, null)
+      assert.equal(cache.asOf, null)
+    })
+  }
+
+  it('aborts the selected detail on close and will not publish a late error after Back reopens it', async t => {
+    const original = '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17'
+    const { location, events } = stubRequestLocation(t, original)
+    const { createRequestViewFlight, readRequestDetailKey, setRequestView } = await import('../hooks/useRequestView.ts')
+    const { readDrawerDetail } = await import('../pages/requestInspectorSelection.ts')
+    const selection = readRequestDetailKey()
+    const flight = createRequestViewFlight(selection, readRequestDetailKey)
+    t.after(flight.connect())
+    let reply!: (response: Response) => void
+    let signal: AbortSignal | undefined
+    t.mock.method(globalThis, 'fetch', (path: string, options: RequestInit) => new Promise<Response>(resolve => {
+      assert.equal(path, '/api/organizations/A/requests/r1?row_key=17')
+      signal = options.signal ?? undefined
+      reply = resolve
+    }))
+    const read = flight.start()
+    assert.ok(read)
+    const publications: unknown[] = []
+    const pending = readDrawerDetail(read, 'A', 'r1', ['17'], selection, result => publications.push(result))
+    assert.equal(signal?.aborted, false)
+    setRequestView('table')
+    assert.equal(signal?.aborted, true)
+    assert.equal(location.hash, '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=table&selected=request%3Ar1&row_key=17')
+    location.hash = original
+    events.dispatchEvent(new Event('hashchange'))
+    reply(Response.json({ error: 'late old detail' }, { status: 404 }))
+    await pending
+    assert.deepEqual(publications, [])
+  })
+
+  it('drops a carried physical selection only after results exclude it, without rewriting scope', async t => {
+    const { location, writes } = stubRequestLocation(t,
+      '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17&locale=en')
+    const { applyRequestQuery, clearMissingRequestSelection, readRequestDetailKey } = await import('../hooks/useRequestView.ts')
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    const { selectedRequestRowId } = await import('./inspectUrl.ts')
+    const oldKey = readRequestDetailKey()
+    const selected = checkRequestSelection(null, 'status = 503', 'r1/17', true)
+    applyRequestQuery('status = 200')
+    const held = checkRequestSelection(selected, 'status = 200', 'r1/17', false)
+    assert.equal(held.status, 'pending')
+    assert.equal(selectionIsMissing(held, false, false), false, 'loading is not evidence of absence')
+    clearMissingRequestSelection(oldKey)
+    assert.equal(writes.length, 1, 'an old response cannot clear the current URL')
+    const row = selectedRequestRowId('r1', ['17'], [{ request_id: 'r1', row_key: '18' }])
+    assert.equal(row, undefined, 'a sibling with the same correlation is not the selected row')
+    assert.equal(selectionIsMissing(held, true, row !== undefined), true)
+    const matching = checkRequestSelection(held, 'status = 200', 'r1/17', true)
+    assert.equal(matching.status, 'matched')
+    assert.equal(selectionIsMissing(matching, true, true), false)
+    clearMissingRequestSelection(readRequestDetailKey())
+    assert.equal(location.hash, '#requests-explorer?org=A&period=30d&query=status+%3D+200&locale=en')
+    assert.equal(writes.length, 2)
+  })
+
   it('reads the actual hook on entry and traversal and changes views atomically', async t => {
     const initial = '#requests-explorer?org=org-a&period=30d&model=alpha&locale=en'
     const { location, writes, events } = stubRequestLocation(t, initial)
