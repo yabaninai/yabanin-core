@@ -2,10 +2,22 @@ package verticals
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
+
+	"github.com/reireirei/yabanin/pkg/verticals/internal/library"
 )
+
+var ErrTrafficIneligible = errors.New("vertical is not eligible for request traffic")
+
+func trafficEligible(v Vertical) bool {
+	if marker, marked := v.(interface{ TrafficEligible() bool }); marked && !marker.TrafficEligible() {
+		return false
+	}
+	return !library.Contains(v.ID())
+}
 
 // Registry manages the lifecycle of all registered vertical packs.
 type Registry struct {
@@ -86,6 +98,9 @@ func (r *Registry) EnableFor(orgID, verticalID string) error {
 
 	if _, exists := r.verts[verticalID]; !exists {
 		return fmt.Errorf("vertical %q not registered", verticalID)
+	}
+	if library.Contains(verticalID) {
+		return fmt.Errorf("%w: %s", ErrTrafficIneligible, verticalID)
 	}
 	for _, id := range r.orgMap[orgID] {
 		if id == verticalID {

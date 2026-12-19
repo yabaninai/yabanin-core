@@ -43,6 +43,9 @@ func TestPinnedProgramBinding(t *testing.T) {
 	dir := t.TempDir()
 	pin := writeProfile(t, dir, inventory)
 	asset := installed.Asset{ID: "example.local", Region: "GLOBAL", Digest: pin}
+	var serving installed.Snapshot
+	require.ErrorContains(t, serving.Bind(asset, dir, pin).Err(), "unsupported program")
+	asset.AllowProgram = true
 	var first, second, broken installed.Snapshot
 	rev := first.Bind(asset, dir, pin)
 	p, err := rev.Program()
@@ -84,7 +87,7 @@ func TestConcurrentRehearsal(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "rehearsal.local.json"), []byte(rehearsal), 0600))
 	pin := fmt.Sprintf("%x", sha256.Sum256([]byte(rehearsal)))
 	var s installed.Snapshot
-	rev := s.Bind(installed.Asset{ID: "rehearsal.local", Region: "GLOBAL"}, dir, pin)
+	rev := s.Bind(installed.Asset{ID: "rehearsal.local", Region: "GLOBAL", AllowProgram: true}, dir, pin)
 	r, err := rev.Program()
 	require.NoError(t, err)
 	require.NoError(t, r.Add("cast", "stage"))
