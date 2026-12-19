@@ -1740,6 +1740,10 @@
       "limit": "Al menos una versión alcanzó las 10 000 coincidencias. Solo se compararon las filas notificadas.",
       "total": "Coincidencias notificadas · {{total}}",
       "capped": "Límite alcanzado",
+      "firstDifference": "Primera diferencia en la coincidencia {{position}}",
+      "jumpCurrent": "Ir a la diferencia en la versión actual",
+      "jumpPrevious": "Ir a la diferencia en la versión anterior",
+      "missing": "No hay coincidencia en esta posición",
       "rule": "ID de regla"
     },
     "simulateTitle": "Simulación (vista previa solo de detección)",

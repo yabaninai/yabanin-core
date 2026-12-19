@@ -1740,6 +1740,10 @@
       "limit": "Pelo menos uma versão atingiu 10.000 correspondências. Apenas as linhas relatadas foram comparadas.",
       "total": "Correspondências relatadas · {{total}}",
       "capped": "Limite atingido",
+      "firstDifference": "Primeira diferença na correspondência {{position}}",
+      "jumpCurrent": "Ir para a diferença na versão atual",
+      "jumpPrevious": "Ir para a diferença na versão anterior",
+      "missing": "Não há correspondência nesta posição",
       "rule": "ID da regra"
     },
     "simulateTitle": "Simulação (pré-visualização apenas de detecção)",
