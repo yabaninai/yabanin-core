@@ -40,6 +40,21 @@ steps produce named abstentions, not a below-threshold result. Intentionally sli
 does not count as truncation. The detector retains no state; callers can pass its `Finding` to `Step`
 with their own metadata. Neither `Step` nor the store persists the detector's accompanying measurements.
 
+### Provider concentration
+
+`ProviderConcentrationDetector` counts dispatches in the newest `WindowSize` events (1–4096), or all
+available events if fewer are supplied, provided the denominator reaches `MinSamples` (1–`WindowSize`).
+It emits one `provider_concentration` flag when the top label's count divided by that denominator reaches
+the configured share (greater than zero and at most one). It counts by provider by default; `GroupByModel` counts by
+provider/model pair. Labels are case-sensitive registry names, at most 128 bytes, using ASCII letters,
+digits or `._:/@-`. The model may be omitted only in provider-only mode. Evidence reports the top label,
+its count, the denominator and the share. Ties go to the bytewise smallest provider, then model.
+
+Callers supply one replica's dispatches for one scope, such as an organization/key pair. The same
+bounded-input, sequence and abstention rules apply as for context inflation, with `MinSamples` as the
+minimum input size. The detector retains no window between calls and does not choose routes. To start
+a new window, supply only dispatches from the new window; there is no automatic rotation detection.
+
 ## 1. The contract (proposal)
 
 1. **Bounded per-replica state.** A replica's signal observations live in an in-memory store with a hard
