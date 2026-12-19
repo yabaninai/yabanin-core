@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/config"
@@ -45,7 +46,7 @@ func newServiceAccountingFixtureForBinding(t *testing.T, store invocationStore, 
 	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
 	b.Price = config.PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: prices.Provenance().SHA256}
 	m := &packServiceAdmissionFixture{bound: 10_000}
-	plan, err := planPackServiceHop(t.Context(), m, prices, *b, decl, sealed, scopes)
+	plan, err := planPackServiceHop(packServiceTestContext(t, t.Context()), m, prices, *b, decl, sealed, scopes)
 	require.NoError(t, err)
 	parent := newInvocationIdentity(scopes.OrgID, "shared-correlation", "session", "7", "9", "parent-model")
 	f := &serviceAccountingFixture{gw: &gateway{gatewayCore: gatewayCore{invocations: store, log: slog.Default()}},
@@ -58,7 +59,7 @@ func TestPackServiceStartRefusalNeverSends(t *testing.T) {
 	store := &fakeInvocationStore{admitErr: io.EOF}
 	f := newServiceAccountingFixture(t, store)
 	sends := 0
-	send := func(*packServiceDispatch) packServiceOutcome {
+	send := func(context.Context, *packServiceDispatch) packServiceOutcome {
 		sends++
 		return packServiceOutcome{state: packServiceSucceeded}
 	}
@@ -81,6 +82,72 @@ func TestPackServiceDispatchRequiresPermit(t *testing.T) {
 	requirePackServiceFailure(t, out, packServiceRefused, errPackServiceReservation)
 }
 
+type packServiceLateReservation struct{ packServiceAdmissionFixture }
+
+func (a *packServiceLateReservation) Reserve(ctx context.Context, p *budget.Plan) (*budget.Reservation, error) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		return nil, context.Canceled
+	}
+	return a.packServiceAdmissionFixture.Reserve(ctx, p)
+}
+
+func TestPackServiceAdmissionDeadlineReleasesLateReservation(t *testing.T) {
+	sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	b := sink.binding()
+	f := newServiceAccountingFixtureForBinding(t, &fakeInvocationStore{}, &b)
+	_, decl, sealed, _ := packServiceBudgetFixture(t, "é X7")
+	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
+	meter := &packServiceLateReservation{packServiceAdmissionFixture{bound: 10_000}}
+	ctx, cancel := context.WithTimeout(f.ctx, 250*time.Millisecond)
+	defer cancel()
+	plan, err := planPackServiceHop(ctx, meter, prices, b, decl, sealed, budget.Request{OrgID: b.OrgID})
+	if err == nil {
+		req, tr := packServiceTestPrepare(t, b), sink.transport(t, true)
+		_, _, _ = f.gw.beginPackServiceHop(f.ctx, plan, func(ctx context.Context, permit *packServiceDispatch) packServiceOutcome {
+			return sendPackServiceRequest(ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
+		})
+	}
+	require.Zero(t, sink.count.Load())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, plan)
+	require.Len(t, meter.reserved, 1)
+	require.Len(t, meter.spend, 1)
+	require.NotNil(t, meter.spend[0].rsv)
+	require.Zero(t, meter.spend[0].wallet)
+	require.Zero(t, meter.spend[0].base)
+}
+
+func TestPackServiceTransportKeepsAdmissionDeadline(t *testing.T) {
+	sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	b := sink.binding()
+	f := newServiceAccountingFixtureForBinding(t, &fakeInvocationStore{}, &b)
+	_, decl, sealed, _ := packServiceBudgetFixture(t, "é X7")
+	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
+	absolute := time.Now().Add(3 * time.Second)
+	ctx, cancel := context.WithDeadline(f.ctx, absolute)
+	defer cancel()
+	plan, err := planPackServiceHop(ctx, f.meter, prices, b, decl, sealed, budget.Request{OrgID: b.OrgID})
+	require.NoError(t, err)
+	req, tr := packServiceTestPrepare(t, b), sink.transport(t, true)
+	seen := make(chan time.Time, 1)
+	validate := func(ctx context.Context, _ []byte) error {
+		d, _ := ctx.Deadline()
+		seen <- d
+		return nil
+	}
+	// A broader transport context must not override the deadline attached to the permit.
+	hop, out, err := f.gw.beginPackServiceHop(f.ctx, plan, func(_ context.Context, permit *packServiceDispatch) packServiceOutcome {
+		return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, validate)
+	})
+	require.NoError(t, err)
+	require.Equal(t, packServiceSucceeded, out.state)
+	require.EqualValues(t, 1, sink.count.Load())
+	require.True(t, receivePackServiceTest(t, seen).Equal(absolute))
+	require.NoError(t, hop.finishPackServiceHop(f.ctx))
+}
+
 func TestPackServiceDispatchRejectsMismatchedBindingOrBody(t *testing.T) {
 	for _, change := range []struct {
 		name string
@@ -98,8 +165,8 @@ func TestPackServiceDispatchRejectsMismatchedBindingOrBody(t *testing.T) {
 			req := packServiceTestPrepare(t, b)
 			change.edit(req)
 			tr := sink.transport(t, true)
-			hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(permit *packServiceDispatch) packServiceOutcome {
-				return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
+			hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(ctx context.Context, permit *packServiceDispatch) packServiceOutcome {
+				return sendPackServiceRequest(ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
 			})
 			require.NoError(t, err)
 			require.Zero(t, sink.count.Load())
@@ -117,9 +184,9 @@ func TestPackServiceConcurrentDispatchConsumesOnePermit(t *testing.T) {
 	b.MaxInFlight = sends
 	f := newServiceAccountingFixtureForBinding(t, store, &b)
 	req, tr := packServiceTestPrepare(t, b), sink.transport(t, true)
-	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(permit *packServiceDispatch) packServiceOutcome {
+	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(ctx context.Context, permit *packServiceDispatch) packServiceOutcome {
 		success := testConcurrentPackServiceSends(t, sends, func() packServiceOutcome {
-			return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
+			return sendPackServiceRequest(ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
 		})
 		require.EqualValues(t, 1, sink.count.Load())
 		return success
@@ -172,11 +239,11 @@ func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 		}
 		return nil
 	}
-	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(permit *packServiceDispatch) packServiceOutcome {
+	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(ctx context.Context, permit *packServiceDispatch) packServiceOutcome {
 		require.Len(t, store.admitted, 1)
 		require.Equal(t, "chat", store.admitted[0].Kind)
 		require.NotEqual(t, f.parent.ID(), store.admitted[0].InvocationID)
-		return sendPackServiceRequest(f.ctx, transport, req, permit, packServiceTestCredential, validateMatch)
+		return sendPackServiceRequest(ctx, transport, req, permit, packServiceTestCredential, validateMatch)
 	})
 	require.NoError(t, err)
 	require.Equal(t, match, string(out.reply))
@@ -207,7 +274,7 @@ func TestPackServiceForeignParentCannotClaimPaidSend(t *testing.T) {
 	store := &fakeInvocationStore{}
 	f := newServiceAccountingFixture(t, store)
 	ctx := withInvocationIdentity(f.ctx, newTestIdentity())
-	_, _, err := f.gw.beginPackServiceHop(ctx, f.plan, func(*packServiceDispatch) packServiceOutcome {
+	_, _, err := f.gw.beginPackServiceHop(ctx, f.plan, func(context.Context, *packServiceDispatch) packServiceOutcome {
 		t.Fatal("sent under a different tenant's reservation")
 		return packServiceOutcome{}
 	})
@@ -231,7 +298,7 @@ func TestPackServiceLostTerminalAckNeverResends(t *testing.T) {
 	store := &serviceAckLossStore{}
 	f := newServiceAccountingFixture(t, store)
 	sends := 0
-	send := func(*packServiceDispatch) packServiceOutcome {
+	send := func(context.Context, *packServiceDispatch) packServiceOutcome {
 		sends++
 		return packServiceOutcome{state: packServiceSucceeded, reply: []byte(`{"revision":"v1","findings":[]}`)}
 	}
@@ -254,7 +321,7 @@ func TestPackServiceTimeoutWithoutUsageRemainsUnknown(t *testing.T) {
 	f := newServiceAccountingFixture(t, store)
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	hop, out, err := f.gw.beginPackServiceHop(ctx, f.plan, func(*packServiceDispatch) packServiceOutcome {
+	hop, out, err := f.gw.beginPackServiceHop(ctx, f.plan, func(context.Context, *packServiceDispatch) packServiceOutcome {
 		cancel()
 		return packServiceOutcome{state: packServiceAttemptFailed, err: context.DeadlineExceeded}
 	})

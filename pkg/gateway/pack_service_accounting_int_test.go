@@ -35,9 +35,9 @@ func TestPackServiceHopPostgresAccounting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := newInvocationIdentity(org, uuid.NewString(), "", "", "", "parent-model")
 			ctx := withInvocationIdentity(t.Context(), parent)
-			plan, err := planPackServiceHop(ctx, admission, prices, b, decl, sealed, budget.Request{OrgID: org})
+			plan, err := planPackServiceHop(packServiceTestContext(t, ctx), admission, prices, b, decl, sealed, budget.Request{OrgID: org})
 			require.NoError(t, err)
-			hop, _, err := gw.beginPackServiceHop(ctx, plan, func(*packServiceDispatch) packServiceOutcome {
+			hop, _, err := gw.beginPackServiceHop(ctx, plan, func(ctx context.Context, _ *packServiceDispatch) packServiceOutcome {
 				var id string
 				require.NoError(t, pool.QueryRow(ctx, `SELECT invocation_id::text FROM request_admissions
 					WHERE org_id=$1 AND client_request_id=$2 AND kind='chat' AND state='admitted'`, org, parent.clientRequestID).Scan(&id))

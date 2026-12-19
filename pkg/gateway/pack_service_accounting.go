@@ -22,7 +22,7 @@ type packServiceHop struct {
 }
 
 // send runs synchronously: once admitted, even a refused send needs a terminal.
-func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopPlan, send func(*packServiceDispatch) packServiceOutcome) (*packServiceHop, packServiceOutcome, error) {
+func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopPlan, send func(context.Context, *packServiceDispatch) packServiceOutcome) (*packServiceHop, packServiceOutcome, error) {
 	d := plan.dispatch
 	if d == nil || !d.state.CompareAndSwap(packServiceReserved, packServiceStarting) {
 		return nil, packServiceOutcome{}, errPackServiceReservation
@@ -34,6 +34,12 @@ func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopP
 		d.admission.Finalize(d.reservation, 0, 0)
 		return nil, packServiceOutcome{}, errPackServiceBinding
 	}
+	ctx, cancel := context.WithDeadline(ctx, d.deadline)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		d.admission.Finalize(d.reservation, 0, 0)
+		return nil, packServiceOutcome{}, err
+	}
 	id := newInvocationIdentity(org, parent.clientRequestID, parent.sessionID, parent.apiKeyID, parent.sessionKeyID, d.binding.Price.Model)
 	start := time.Now()
 	if err := id.beginPaidDispatch(ctx, gw.invocations, invocationKindChat); err != nil {
@@ -41,7 +47,7 @@ func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopP
 		return nil, packServiceOutcome{}, err
 	}
 	d.state.Store(packServiceReady)
-	out := send(d)
+	out := send(ctx, d)
 	hop := &packServiceHop{gw: gw, id: id, plan: plan}
 	hop.event = hop.terminalEvent(out, time.Since(start))
 	return hop, out, nil

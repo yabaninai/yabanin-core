@@ -108,7 +108,7 @@ func packServiceTestCredential() (string, error) { return "sample-token", nil }
 func packServiceTestValidate(context.Context, []byte) error { return nil }
 
 func sendPackServiceTransportFixture(ctx context.Context, tr *packServiceTransport, req *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) error) packServiceOutcome {
-	permit := &packServiceDispatch{binding: req.binding, bodyDigest: sha256.Sum256(req.body)}
+	permit := &packServiceDispatch{binding: req.binding, bodyDigest: sha256.Sum256(req.body), deadline: time.Now().Add(req.binding.Deadline)}
 	permit.state.Store(packServiceReady)
 	return sendPackServiceRequest(ctx, tr, req, permit, credential, validate)
 }

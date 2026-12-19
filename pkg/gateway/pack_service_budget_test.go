@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/config"
@@ -74,7 +75,7 @@ func packServiceBudgetFixture(t *testing.T, prompt string) (resolver.ServiceBind
 		Input:          profile.SchemaPin{ID: "service.text-input.v1", SHA256: "190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7"},
 		Output:         profile.SchemaPin{ID: "service.findings.v1", SHA256: "2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5"},
 		Projection:     profile.ServiceProjection{Field: "prompt", Wire: "text", Type: "string"},
-		RequestByteCap: 64, MaxCost: 10_000,
+		RequestByteCap: 64, MaxCost: 10_000, Deadline: 5 * time.Second,
 	}
 	binding := resolver.ServiceBinding{OrgID: "aaa01111-1111-4111-8111-111111111111", MaxCost: 10_000, RequestByteCap: 64}
 	schemas, err := profile.CompileServiceSchemas(decl)
@@ -86,14 +87,22 @@ func packServiceBudgetFixture(t *testing.T, prompt string) (resolver.ServiceBind
 	return binding, decl, sealed, parent
 }
 
+func packServiceTestContext(t *testing.T, parent context.Context) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func TestPackServiceHopPricesAndReservesCodePoints(t *testing.T) {
 	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
 	binding, decl, sealed, parent := packServiceBudgetFixture(t, "é X7")
 	binding.Price = config.PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: prices.Provenance().SHA256}
 	require.Equal(t, `{"text":"é X7"}`, string(sealed))
 	admission := &packServiceAdmissionFixture{bound: 10_000}
+	ctx := packServiceTestContext(t, t.Context())
 	for range 2 {
-		plan, err := planPackServiceHop(t.Context(), admission, prices, binding, decl, sealed, parent)
+		plan, err := planPackServiceHop(ctx, admission, prices, binding, decl, sealed, parent)
 		require.NoError(t, err)
 		require.NotNil(t, plan.dispatch)
 		require.Equal(t, 4, plan.Quantity)
@@ -128,7 +137,7 @@ func TestPackServiceHopWalletAdmission(t *testing.T) {
 			store := budget.NewReservationStoreWithConfig(db, nil, budget.ReservationConfig{})
 			rates := budget.ScopedRateSource{Base: budget.BaseRateSource{Units: prices}}
 			admission := budget.NewAdmission(store, rates, nil, "service-test", budget.ModeEnforce, g2EnforceLoader, budget.AdmissionConfig{})
-			plan, err := planPackServiceHop(t.Context(), admission, prices, binding, decl, sealed, budget.Request{OrgID: binding.OrgID})
+			plan, err := planPackServiceHop(packServiceTestContext(t, t.Context()), admission, prices, binding, decl, sealed, budget.Request{OrgID: binding.OrgID})
 			if tc.denied {
 				require.ErrorIs(t, err, budget.ErrInsufficientCapacity)
 				require.Zero(t, plan)
@@ -147,11 +156,12 @@ func TestPackServiceHopWalletAdmission(t *testing.T) {
 func TestPackServiceHopRequiresSealedTextAndMatchingOrg(t *testing.T) {
 	binding, decl, sealed, parent := packServiceBudgetFixture(t, "é X7")
 	admission := &packServiceAdmissionFixture{}
-	plan, err := planPackServiceHop(t.Context(), admission, nil, binding, decl, []byte(`{"text":"é X7","decoy":"other"}`), parent)
+	ctx := packServiceTestContext(t, t.Context())
+	plan, err := planPackServiceHop(ctx, admission, nil, binding, decl, []byte(`{"text":"é X7","decoy":"other"}`), parent)
 	require.ErrorIs(t, err, errPackServiceProjection)
 	require.Zero(t, plan)
 	parent.OrgID = "bbb01111-1111-4111-8111-111111111111"
-	plan, err = planPackServiceHop(t.Context(), admission, nil, binding, decl, sealed, parent)
+	plan, err = planPackServiceHop(ctx, admission, nil, binding, decl, sealed, parent)
 	require.ErrorIs(t, err, errPackServiceReservation)
 	require.Zero(t, plan)
 	require.Empty(t, admission.planned)
@@ -164,7 +174,7 @@ func TestPackServiceHopExplicitZeroPrice(t *testing.T) {
 	binding.Price = config.PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: prices.Provenance().SHA256}
 	binding.MaxCost, decl.MaxCost = 0, 0
 	admission := &packServiceAdmissionFixture{}
-	plan, err := planPackServiceHop(t.Context(), admission, prices, binding, decl, sealed, parent)
+	plan, err := planPackServiceHop(packServiceTestContext(t, t.Context()), admission, prices, binding, decl, sealed, parent)
 	require.NoError(t, err)
 	require.NotNil(t, plan.dispatch)
 	require.Zero(t, plan.Bound)
@@ -207,7 +217,7 @@ func TestPackServiceHopRefusesBeforeDispatch(t *testing.T) {
 			if tc.change != nil {
 				tc.change(&binding, &decl)
 			}
-			plan, err := planPackServiceHop(t.Context(), &tc.admission, tc.prices, binding, decl, sealed, parent)
+			plan, err := planPackServiceHop(packServiceTestContext(t, t.Context()), &tc.admission, tc.prices, binding, decl, sealed, parent)
 			var denial packServiceBudgetError
 			require.ErrorAs(t, err, &denial)
 			require.ErrorIs(t, err, tc.want)

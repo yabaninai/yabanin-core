@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/reireirei/yabanin/pkg/budget"
@@ -59,6 +60,7 @@ type packServiceDispatch struct {
 	reservation *budget.Reservation
 	binding     resolver.ServiceBinding
 	bodyDigest  [sha256.Size]byte
+	deadline    time.Time
 	team, agent string
 }
 
@@ -70,6 +72,10 @@ func (d *packServiceDispatch) consume(p *preparedPackServiceRequest) bool {
 // planPackServiceHop carries over only the parent's authenticated budget scopes.
 // An unreserved plan never authorizes dispatch, regardless of reservation mode.
 func planPackServiceHop(ctx context.Context, admission packServiceAdmission, prices *pricing.UnitFilePricer, binding resolver.ServiceBinding, decl profile.ServiceDecl, sealed []byte, parent budget.Request) (packServiceHopPlan, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return packServiceHopPlan{}, errPackServiceReservation
+	}
 	qty, err := packServiceQuantity(sealed, decl.Projection.Wire, min(binding.RequestByteCap, decl.RequestByteCap))
 	if err != nil {
 		return packServiceHopPlan{}, err
@@ -95,7 +101,7 @@ func planPackServiceHop(ctx context.Context, admission packServiceAdmission, pri
 		return packServiceHopPlan{}, err
 	}
 	plan.dispatch = &packServiceDispatch{
-		admission: admission, reservation: rsv, binding: binding, bodyDigest: digest, team: req.TeamID, agent: req.AgentID,
+		admission: admission, reservation: rsv, binding: binding, bodyDigest: digest, deadline: deadline, team: req.TeamID, agent: req.AgentID,
 	}
 	return plan, nil
 }
@@ -133,6 +139,31 @@ func pricePackServiceHop(ctx context.Context, prices *pricing.UnitFilePricer, bi
 }
 
 func reservePackServiceHop(ctx context.Context, admission packServiceAdmission, req budget.Request, bound money.MicroUSD) (*budget.Reservation, error) {
+	plan, err := planPackServiceReservation(ctx, admission, req, bound)
+	if err != nil {
+		return nil, err
+	}
+	rsv, err := admission.Reserve(ctx, plan)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// A local escrow fit can succeed even after the reservation context expires.
+		if rsv != nil {
+			admission.Finalize(rsv, 0, 0)
+		}
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errPackServiceReservation, err)
+	}
+	if rsv == nil || len(rsv.Scopes) == 0 {
+		return nil, errPackServiceReservation
+	}
+	return rsv, nil
+}
+
+func planPackServiceReservation(ctx context.Context, admission packServiceAdmission, req budget.Request, bound money.MicroUSD) (*budget.Plan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if admission == nil {
 		return nil, errPackServiceReservation
 	}
@@ -146,14 +177,10 @@ func reservePackServiceHop(ctx context.Context, admission packServiceAdmission, 
 	if !packServiceScopesPriced(plan, req.OrgID, bound) {
 		return nil, errPackServiceReservation
 	}
-	rsv, err := admission.Reserve(ctx, plan)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errPackServiceReservation, err)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if rsv == nil || len(rsv.Scopes) == 0 {
-		return nil, errPackServiceReservation
-	}
-	return rsv, nil
+	return plan, nil
 }
 
 func packServiceScopesPriced(plan *budget.Plan, orgID string, bound money.MicroUSD) bool {

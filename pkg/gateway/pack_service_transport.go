@@ -121,7 +121,7 @@ func sendPackServiceRequest(parent context.Context, tr *packServiceTransport, p 
 	if !permit.consume(p) {
 		return packServiceOutcome{err: errPackServiceReservation}
 	}
-	ctx, cancel := context.WithTimeout(parent, p.binding.Deadline)
+	ctx, cancel := context.WithDeadline(parent, permit.deadline)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return packServiceOutcome{err: err}
