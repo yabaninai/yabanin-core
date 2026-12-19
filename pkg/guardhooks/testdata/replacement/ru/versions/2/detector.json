@@ -1,0 +1,46 @@
+{
+  "rules": [
+    {
+      "rule_id": "inn12",
+      "rule_version": "2",
+      "category": "innsnils",
+      "pattern": "\\b[0-9]{12}\\b",
+      "weighted_digits": [
+        {
+          "weights": [
+            7,
+            2,
+            4,
+            10,
+            3,
+            5,
+            9,
+            4,
+            6,
+            8
+          ],
+          "modulus": 11,
+          "remainder": 10
+        },
+        {
+          "weights": [
+            3,
+            7,
+            2,
+            4,
+            10,
+            3,
+            5,
+            9,
+            4,
+            6,
+            8
+          ],
+          "modulus": 11,
+          "remainder": 10
+        }
+      ],
+      "replaces_builtin": "ru:inn12"
+    }
+  ]
+}

@@ -1,59 +1,18 @@
-// listQuery(page, pageSize, sort, dir) must sign EVERY range with an explicit
-// page_size — today it omits it, so the server slices at its own default (50)
-// while page labels assume the page's PAGE_SIZE (25 on Orgs/Models): the
-// "1–25 of N" line describes rows the server never sent. Page counts come
-// only from the response's pagination (total_pages/total), never from a
-// local counter.
-//
-// applied, client.ts neither exports listQuery nor loads under
-// node --experimental-strip-types (extensionless relative imports); a static
-// import would crash the whole file instead of failing these assertions one
-// api/http.ts — update the path then.
+// These list functions sign page_size through listQuery (the builder's reason
+// is in api/http.ts). The wrapper tests assert the request each one sends.
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-
-// Post-patch signatures (client.ts is frozen until the HOT-PATCH lands).
-type ListQuery = (page: number, pageSize: number, sort?: string, dir?: 'asc' | 'desc') => string
-interface ListOpts {
-  signal?: AbortSignal
-  sort?: string
-  dir?: 'asc' | 'desc'
-  pageSize?: number
-}
-
-async function clientModule(): Promise<Record<string, unknown>> {
-  try {
-    return await import('../api/client.ts') as unknown as Record<string, unknown>
-  } catch (e) {
-    assert.fail(
-      `client.ts must import under node --test (got: ${String(e)}). ` +
-      'HOT-PATCH IMP-05 part 1 (export listQuery + .ts import extensions) is not applied yet.',
-    )
-  }
-}
-
-async function listQueryFn(): Promise<ListQuery> {
-  const mod = await clientModule()
-  assert.equal(
-    typeof mod.listQuery,
-    'function',
-    'client.ts must export listQuery — HOT-PATCH IMP-05 part 1 is not applied yet ' +
-    '(the query builder is the pagination contract, D-05).',
-  )
-  return mod.listQuery as ListQuery
-}
+import { listQuery, listOrganizations, listAPIKeys, listAuditLogs, listAdminUsers } from '../api/client.ts'
 
 // ---- listQuery itself: the signed range --------------------------------
 
-test('listQuery signs every range with page_size (D-05)', async () => {
-  const listQuery = await listQueryFn()
+test('listQuery signs every range with page_size (D-05)', () => {
   const q = new URLSearchParams(listQuery(2, 25))
   assert.equal(q.get('page'), '2')
   assert.equal(q.get('page_size'), '25')
 })
 
-test('listQuery carries sort/dir when given and omits them otherwise', async () => {
-  const listQuery = await listQueryFn()
+test('listQuery carries sort/dir when given and omits them otherwise', () => {
   const sorted = new URLSearchParams(listQuery(3, 25, 'name', 'desc'))
   assert.equal(sorted.get('page'), '3')
   assert.equal(sorted.get('page_size'), '25')
@@ -65,8 +24,7 @@ test('listQuery carries sort/dir when given and omits them otherwise', async () 
   assert.equal(plain.get('dir'), null)
 })
 
-test('listQuery defaults: page=1 with the server page size (50)', async () => {
-  const listQuery = await listQueryFn()
+test('listQuery defaults: page=1 with the server page size (50)', () => {
   const q = new URLSearchParams(listQuery(1, 50))
   assert.equal(q.get('page'), '1')
   assert.equal(q.get('page_size'), '50')
@@ -74,7 +32,7 @@ test('listQuery defaults: page=1 with the server page size (50)', async () => {
   assert.equal(q.get('dir'), null)
 })
 
-// ---- wrapper level: every list endpoint routes through listQuery --------
+// ---- wrapper level: the four list functions send the signed range --------
 
 const realFetch = globalThis.fetch
 let lastUrl = ''
@@ -93,18 +51,7 @@ afterEach(() => {
 
 const EMPTY_PAGE = { data: [], pagination: { page: 1, page_size: 50, total: 0, total_pages: 0 } }
 
-async function listFn(mod: Record<string, unknown>, name: string): Promise<(page?: number, opts?: ListOpts) => Promise<unknown>> {
-  assert.equal(
-    typeof mod[name],
-    'function',
-    `client.ts must export ${name} — HOT-PATCH IMP-05 part 2 (call sites) is not applied yet.`,
-  )
-  return mod[name] as (page?: number, opts?: ListOpts) => Promise<unknown>
-}
-
 test('listOrganizations sends page_size and keeps the AUX-03 sort/dir', async () => {
-  const mod = await clientModule()
-  const listOrganizations = await listFn(mod, 'listOrganizations')
   stubListBody(EMPTY_PAGE)
   await listOrganizations(2, { pageSize: 25, sort: 'name', dir: 'asc' })
   const url = new URL(lastUrl, 'http://localhost')
@@ -116,8 +63,6 @@ test('listOrganizations sends page_size and keeps the AUX-03 sort/dir', async ()
 })
 
 test('listOrganizations falls back to the server page size (50)', async () => {
-  const mod = await clientModule()
-  const listOrganizations = await listFn(mod, 'listOrganizations')
   stubListBody(EMPTY_PAGE)
   await listOrganizations(1)
   const url = new URL(lastUrl, 'http://localhost')
@@ -126,8 +71,6 @@ test('listOrganizations falls back to the server page size (50)', async () => {
 })
 
 test('listAPIKeys routes its pageSize through listQuery (no ad-hoc suffix)', async () => {
-  const mod = await clientModule()
-  const listAPIKeys = await listFn(mod, 'listAPIKeys')
   stubListBody(EMPTY_PAGE)
   await listAPIKeys('org-1', 2, { pageSize: 25 })
   const url = new URL(lastUrl, 'http://localhost')
@@ -138,10 +81,6 @@ test('listAPIKeys routes its pageSize through listQuery (no ad-hoc suffix)', asy
 })
 
 test('listAuditLogs and listAdminUsers send page_size too', async () => {
-  const mod = await clientModule()
-  const listAuditLogs = await listFn(mod, 'listAuditLogs')
-  const listAdminUsers = await listFn(mod, 'listAdminUsers')
-
   stubListBody({ audit_logs: [], total: 0, page: 3, page_size: 25 })
   await listAuditLogs(3, { pageSize: 25 })
   const auditUrl = new URL(lastUrl, 'http://localhost')

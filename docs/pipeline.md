@@ -227,6 +227,56 @@ currently a no-op placeholder — routing semantics are a later decision.
 
 ## 6. External steps
 
+### Opt-in local pack detector
+
+On gateway requests, `builtin/national-pii` uses the INN-12 revision
+selected at admission, including when a new revision is activated while
+the request runs. A policy cannot combine a request-selected INN-12
+with a fixed one, or select two different revisions of the same pack
+and rule. Compile separate policies for offline comparisons.
+
+A Go host can register one reviewed `guardpacks.v2-preview.1` rule or a
+signed `guardpacks.v2-preview.2` rule before compiling policies. The default builtin registry
+and gateway do not register pack rules. Supply a trusted canonical manifest
+SHA-256 in lowercase hex and all four fields of `guardhooks.RuleVersion`
+(pack ID, pack version, rule ID and rule version).
+
+```go
+name, err := builtins.RegisterPackRule(engine.Steps(), builtins.PackRule{
+    ManifestPath: path,
+    Digest:       reviewedDigest,
+    Rule:         reviewedRule,
+    Verifier:     verifier,
+})
+if err != nil {
+    return err
+}
+policy.Steps = append(policy.Steps, pipeline.StepSpec{
+    ID: "lot-check", Detector: name, Params: map[string]any{"action": "deny"},
+})
+```
+
+A verifier requires a signed pack. A nil verifier accepts only unsigned
+preview.1 packs. Registration checks the files once and returns a detector name bound
+to the digest and selected rule. The compiled detector ignores later disk
+edits. For an update, review the new digest, register the new rule and compile
+a policy referencing its returned name. Policy parameters accept only
+`action` with `flag` (default) or `deny`. The detector never masks text.
+Shadow mode records the proposed action without enforcing it.
+
+Use this step on `pre_upstream` requests. It inspects the nonempty message
+contents joined by a newline, falling back to the body and then the chunk
+when the preceding sources are empty. Offsets are half-open `start:end`
+byte positions in this text. Findings contain the rule category and high
+severity with empty evidence. The step skips non-request payloads and
+does not inspect headers, routing metadata or unselected content. It does
+not decode structured fields, attachments or media.
+
+The selected text must be valid UTF-8 without NUL and at most 1 MiB.
+More than 10,000 numeric candidates, including failed checksums, exceed
+the step budget. Evaluation errors add no partial findings and follow
+the policy's `on_error` setting (default `fail_closed`).
+
 ### 6.1 Callout (HTTP detectors/mutators)
 
 A `callout:` step POSTs a payload projection to an external scanner and maps

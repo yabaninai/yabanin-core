@@ -101,12 +101,20 @@ func (b *BridgeExecutor) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{Status: "error", Error: "bridge_unavailable"}, fmt.Errorf("bridge_unavailable: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeBodyLimit))
+	return decodeBridgeResult(resp)
+}
+
+func decodeBridgeResult(resp *http.Response) (Result, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeBodyLimit+1))
 	if err != nil {
 		return Result{Status: "error"}, err
 	}
+	// A valid prefix cannot establish write state for an oversized response.
+	if len(body) > bridgeBodyLimit {
+		return Result{Status: "error"}, fmt.Errorf("bridge response exceeds body limit")
+	}
 	var out Result
-	if err := json.Unmarshal(body, &out); err != nil {
+	if !validBridgeReplyGuards(body) || json.Unmarshal(body, &out) != nil {
 		return Result{Status: "error"}, fmt.Errorf("bridge returned invalid JSON")
 	}
 	// Any non-2xx status is explicit — the error result carries the
@@ -122,6 +130,78 @@ func (b *BridgeExecutor) Run(ctx context.Context, req Request) (Result, error) {
 		return out, fmt.Errorf("%s", out.Error)
 	}
 	return out, nil
+}
+
+// Scan only top-level failover fields so other data keeps json.Unmarshal's
+// legacy behavior, including summaries cut mid-surrogate by the sidecar.
+func validBridgeReplyGuards(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return true // The result decoder handles non-object input.
+	}
+	seen := make(map[string]bool, 4)
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return false
+		}
+		name := key.(string)
+		guard := bridgeReplyGuard(name)
+		if guard == "" {
+			continue
+		}
+		if name != guard || seen[guard] || !validBridgeGuardType(guard, value) {
+			return false
+		}
+		seen[guard] = true
+	}
+	return true
+}
+
+func bridgeReplyGuard(name string) string {
+	switch {
+	case strings.EqualFold(name, "status"):
+		return "status"
+	case strings.EqualFold(name, "write_state"):
+		return "write_state"
+	case strings.EqualFold(name, "wrote"):
+		return "wrote"
+	case strings.EqualFold(name, "changed_files"):
+		return "changed_files"
+	default:
+		return ""
+	}
+}
+
+func validBridgeGuardType(guard string, value json.RawMessage) bool {
+	// Decode has already checked the JSON tokens; the first byte gives the type.
+	switch guard {
+	case "status", "write_state":
+		return value[0] == '"'
+	case "wrote":
+		return value[0] == 't' || value[0] == 'f'
+	case "changed_files":
+		return validBridgeChangedFiles(value)
+	default:
+		return false
+	}
+}
+
+func validBridgeChangedFiles(value json.RawMessage) bool {
+	var paths []*string
+	if err := json.Unmarshal(value, &paths); err != nil || paths == nil {
+		return false
+	}
+	for _, path := range paths {
+		if path == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func isLoopbackBridge(raw string) bool {

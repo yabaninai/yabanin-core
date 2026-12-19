@@ -1,59 +1,16 @@
 package handlers
 
-// N02-P08 (T02/T06): the read + dry-run half of the admin guard detector-pack
-// surface, so the dashboard can drive the edit→validate→simulate→activate→
-// runtime→audit chain through the API:
-//
-//	GET  /api/guard-packs         — the on-disk pack inventory (one row per
-//	                                <packDir> entry: manifest identity or the
-//	                                reason it is not loadable) plus the durable
-//	                                active/previous versions.
-//	GET  /api/guard-packs/status  — the honest runtime read: the durable
-//	                                requested state, the staged (not yet
-//	                                activated) candidate, and whether the
-//	                                durable active version still LOADS from
-//	                                disk. Loadability is the same verification
-//	                                every replica's runtime adoption performs;
-//	                                a load failure here is exactly the state
-//	                                that keeps replicas on their last known-good
-//	                                hook and increments
-//	                                gateway_guard_pack_watch_failures_total.
-//	POST /api/guard-packs/validate — dry-run the full loader (SHA-256 file
-//	                                verification + detector compile) without
-//	                                staging anything. Parity with the activate
-//	                                path's Stage step, minus the mutation.
-//	POST /api/guard-packs/simulate — detect-only dry run: load the pack, run
-//	                                the combined built-in + pack evaluator
-//	                                over the caller's sample (audit-only
-//	                                semantics — findings only, no action,
-//	                                no state change).
-//
-// Honesty contract: this surface never fabricates runtime
-// telemetry. The durable row is the REQUESTED version; the per-replica
-// APPLIED version and the watch-failure counter live in the gateway process
-// (its /metrics and adoption logs) and are not restated here — the status
-// endpoint reports the durable state plus the load check instead, so the
-// failure-relevant condition is observable without inventing a count or an
-// applied version this process cannot know.
-//
-// All four routes ride the same root-only group as activate/rollback
-// (mountGuard → mountRootAdmin): they expose the operator-configured pack
-// root and run loader work over it. Read-only routes are not journaled;
-// validate/simulate mutate nothing (no durable write, no lifecycle state,
-// no production policy change — the N02-P08 feedback invariant).
-
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/reireirei/yabanin/internal/packcoverage"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 )
 
@@ -69,12 +26,8 @@ const guardPackSimulateBodyLimit = 128 * 1024
 // response carries the total and a truncated flag instead.
 const maxSimulateFindings = 100
 
-// guardPackListRow is one on-disk pack directory. A directory whose manifest
-// cannot be read or decoded is listed WITH its error (the operator must see
-// the broken pack, not have it silently disappear from the inventory).
 type guardPackListRow struct {
-	// Dir is the on-disk directory name (always present, even for a row
-	// whose manifest does not declare a usable identity).
+	// Dir is the relative installation path, also present for broken entries.
 	Dir string `json:"dir"`
 	// PackID/PackVersion come from the decoded manifest; empty on an error row.
 	PackID      string `json:"pack_id,omitempty"`
@@ -128,19 +81,17 @@ func (g *GuardPackHandlers) handleList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "guard policy store failed"})
 		return
 	}
-	entries, err := os.ReadDir(g.packDir)
+	packs := make([]guardPackListRow, 0)
+	err = guardhooks.InspectInstalledPacks(g.packDir, g.verifier, func(dir string, manifest guardhooks.PackManifest, err error) {
+		packs = append(packs, inventoryPackDir(dir, manifest, err))
+	})
 	if err != nil {
-		// The configured root is unreadable: that is an operator-visible
-		// environment fault, not an empty inventory.
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: "guard pack directory is not readable"})
-		return
-	}
-	packs := make([]guardPackListRow, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+		message := "guard pack directory is not readable"
+		if errors.Is(err, guardhooks.ErrPackInventoryLimit) {
+			message = guardhooks.ErrPackInventoryLimit.Error()
 		}
-		packs = append(packs, inventoryPackDir(filepath.Join(g.packDir, entry.Name()), entry.Name(), g.verifier))
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: message})
+		return
 	}
 	sort.Slice(packs, func(i, j int) bool { return packs[i].Dir < packs[j].Dir })
 	writeJSON(w, http.StatusOK, guardPackListResponse{
@@ -150,34 +101,27 @@ func (g *GuardPackHandlers) handleList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// inventoryPackDir reads <dir>/manifest.json and reports either the declared
-// identity or the reason the pack is not loadable (never hides a directory).
-// The manifest is decoded under the surface's verifier: with one configured,
-// a correctly signed pack lists as healthy; without one, a declared
-// signature is reported as the reason the pack is not loadable.
-func inventoryPackDir(root, name string, verifier guardhooks.SignatureVerifier) guardPackListRow {
-	manifest, err := readPackFileBounded(filepath.Join(root, "manifest.json"), guardhooks.MaxPackManifestBytes)
+func inventoryPackDir(dir string, manifest guardhooks.PackManifest, err error) guardPackListRow {
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return guardPackListRow{Dir: name, Error: "manifest.json not found"}
-		}
-		return guardPackListRow{Dir: name, Error: "manifest.json is not readable"}
+		return guardPackListRow{Dir: dir, Error: err.Error()}
 	}
-	decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-	if err != nil {
-		return guardPackListRow{Dir: name, Error: "manifest is not loadable: " + err.Error()}
+	if !selectablePackIdentity(manifest.PackID, manifest.PackVersion) {
+		return guardPackListRow{Dir: dir, Error: "pack identity cannot be activated through the admin API"}
 	}
 	return guardPackListRow{
-		Dir:               name,
-		PackID:            decoded.PackID,
-		PackVersion:       decoded.PackVersion,
-		Files:             len(decoded.Files),
-		SignatureDeclared: decoded.Signature != nil,
-		// Additive surfacing: the declaration the decoded
-		// manifest carries, verbatim — nil (key omitted) when the pack
-		// declares none.
-		Coverage: decoded.Coverage,
+		Dir:               dir,
+		PackID:            manifest.PackID,
+		PackVersion:       manifest.PackVersion,
+		Files:             len(manifest.Files),
+		SignatureDeclared: manifest.Signature != nil,
+		Coverage:          manifest.Coverage,
 	}
+}
+
+func selectablePackIdentity(id, version string) bool {
+	return len(id) <= 256 && len(version) <= maxGuardPackVersionLen &&
+		id == strings.TrimSpace(id) && version == strings.TrimSpace(version) &&
+		guardhooks.ValidDurablePackID(id) && guardhooks.ValidDurablePackVersion(version)
 }
 
 // guardPackRuntimeStatus is the loadability half of the status endpoint.
@@ -194,6 +138,9 @@ type guardPackRuntimeStatus struct {
 }
 
 type guardPackStatusResponse struct {
+	Revision               int64  `json:"revision"`
+	ActiveManifestSHA256   string `json:"active_manifest_sha256,omitempty"`
+	PreviousManifestSHA256 string `json:"previous_manifest_sha256,omitempty"`
 	// Durable requested state (the coordination point every replica watches).
 	ActiveVersion   string `json:"active_version"`
 	PreviousVersion string `json:"previous_version"`
@@ -226,15 +173,18 @@ func (g *GuardPackHandlers) handleStatus(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "guard policy store failed"})
 		return
 	}
-	loadable, loadErr := checkDurablePackLoadable(g.packDir, state.ActiveVersion, g.verifier)
+	loadable, loadErr := checkDurablePackLoadable(g.packDir, state.Selection(), g.verifier)
 	resp := guardPackStatusResponse{
-		ActiveVersion:   state.ActiveVersion,
-		PreviousVersion: state.PreviousVersion,
-		StagedVersion:   g.lifecycle.StagedVersion(),
+		Revision:               state.Revision,
+		ActiveManifestSHA256:   state.ActiveManifestSHA256,
+		PreviousManifestSHA256: state.PreviousManifestSHA256,
+		ActiveVersion:          state.ActiveVersion,
+		PreviousVersion:        state.PreviousVersion,
+		StagedVersion:          g.lifecycle.Load().StagedVersion(),
 		Runtime: guardPackRuntimeStatus{
 			ActivePackLoadable: loadable,
 			LoadError:          loadErr,
-			Check:              "durable active version loaded from the pack root (the same load the runtime materialization performs; a failure keeps replicas on the last known-good hook and counts in gateway_guard_pack_watch_failures_total)",
+			Check:              "Local files are checked against the requested version and any saved manifest hash. Monitor replica failures with gateway_guard_pack_watch_failures_total.",
 		},
 	}
 	if !state.UpdatedAt.IsZero() {
@@ -244,43 +194,22 @@ func (g *GuardPackHandlers) handleStatus(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// checkDurablePackLoadable mirrors the runtime adoption's resolution
-// (pkg/gateway resolveDurableGuardPackSources + LoadPackHookWithVerifier
-// semantics): split the durable identity on ",", resolve each pack@version
-// under the pack root, decode (under the surface's verifier) + fully load
-// it. Read-only — nothing is staged or activated, and no lifecycle state is
-// touched.
-func checkDurablePackLoadable(packDir, identity string, verifier guardhooks.SignatureVerifier) (bool, string) {
-	identity = strings.TrimSpace(identity)
+// Check the whole group without staging it on this process.
+func checkDurablePackLoadable(packDir string, selected guardhooks.PackRevision, verifier guardhooks.SignatureVerifier) (bool, string) {
+	identity := selected.Version
 	if identity == "" || identity == guardhooks.BuiltinChainVersion {
 		return true, ""
 	}
-	seen := make(map[string]bool)
-	for _, part := range strings.Split(identity, ",") {
-		part = strings.TrimSpace(part)
-		packID, version, ok := strings.Cut(part, "@")
-		if !ok || packID == "" || version == "" || filepath.Base(packID) != packID || packID == "." || packID == ".." {
-			return false, fmt.Sprintf("malformed durable guard pack identity %q", part)
-		}
-		if seen[packID] {
-			continue
-		}
-		seen[packID] = true
-		root := filepath.Join(packDir, packID)
-		manifest, err := readPackFileBounded(filepath.Join(root, "manifest.json"), guardhooks.MaxPackManifestBytes)
-		if err != nil {
-			return false, fmt.Sprintf("read manifest for durable pack %q: %v", packID, err)
-		}
-		decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-		if err != nil {
-			return false, fmt.Sprintf("decode manifest for durable pack %q: %v", packID, err)
-		}
-		if decoded.PackID != packID || decoded.PackVersion != version {
-			return false, fmt.Sprintf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
-		}
-		if _, _, err := guardhooks.LoadDetectorPackWithVerifier(root, manifest, verifier); err != nil {
-			return false, fmt.Sprintf("load durable pack %s@%s: %v", packID, version, err)
-		}
+	sources, err := guardhooks.DurablePackSources(packDir, identity, verifier)
+	if err != nil {
+		return false, err.Error()
+	}
+	hook, err := guardhooks.LoadPackHookWithVerifier(guardhooks.ModeLog, verifier, sources)
+	if err != nil {
+		return false, fmt.Sprintf("load durable pack %s: %v", identity, err)
+	}
+	if selected.ManifestSHA256 != "" && hook.ManifestSHA256() != selected.ManifestSHA256 {
+		return false, fmt.Sprintf("manifest for %s does not match the requested revision", identity)
 	}
 	return true, ""
 }
@@ -303,13 +232,14 @@ type guardPackFinding struct {
 }
 
 type guardPackSimulateResponse struct {
-	Status        string             `json:"status"`
-	PackID        string             `json:"pack_id"`
-	PackVersion   string             `json:"pack_version"`
-	Digest        string             `json:"digest"`
-	TotalFindings int                `json:"total_findings"`
-	Truncated     bool               `json:"truncated"`
-	Findings      []guardPackFinding `json:"findings"`
+	ManifestSHA256 string             `json:"manifest_sha256"`
+	Status         string             `json:"status"`
+	PackID         string             `json:"pack_id"`
+	PackVersion    string             `json:"pack_version"`
+	Digest         string             `json:"digest"`
+	TotalFindings  int                `json:"total_findings"`
+	Truncated      bool               `json:"truncated"`
+	Findings       []guardPackFinding `json:"findings"`
 	// Categories is the deduped category set at the SCAN confidence
 	// threshold (Hook.Scan parity) — the categories the runtime would act
 	// on, as opposed to the raw offset-level findings above which include
@@ -331,9 +261,6 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 	}
 	packID := strings.TrimSpace(body.PackID)
 	version := strings.TrimSpace(body.Version)
-	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
-		return
-	}
 	manifest, root, ok := g.loadPackManifest(w, packID, version)
 	if !ok {
 		return
@@ -343,9 +270,6 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
 		return
 	}
-	// The same combined evaluator a staged candidate runs with (built-ins
-	// first, pack detectors after), so the preview matches what activation
-	// would enforce.
 	evaluator, err := guardhooks.NewExtendedEvaluator(detectors...)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed simulation: " + err.Error()})
@@ -385,23 +309,26 @@ func (g *GuardPackHandlers) handleSimulate(w http.ResponseWriter, r *http.Reques
 		categories = append(categories, string(hit.Category))
 	}
 	writeJSON(w, http.StatusOK, guardPackSimulateResponse{
-		Status:        "simulated",
-		PackID:        verified.Manifest.PackID,
-		PackVersion:   verified.Manifest.PackVersion,
-		Digest:        verified.Digest,
-		TotalFindings: total,
-		Truncated:     truncated,
-		Findings:      findings,
-		Categories:    categories,
+		ManifestSHA256: guardManifestHash(manifest),
+		Status:         "simulated",
+		PackID:         verified.Manifest.PackID,
+		PackVersion:    verified.Manifest.PackVersion,
+		Digest:         verified.Digest,
+		TotalFindings:  total,
+		Truncated:      truncated,
+		Findings:       findings,
+		Categories:     categories,
 	})
 }
 
 type guardPackValidateResponse struct {
-	Status      string `json:"status"`
-	PackID      string `json:"pack_id"`
-	PackVersion string `json:"pack_version"`
-	Digest      string `json:"digest"`
-	Detectors   int    `json:"detectors"`
+	ManifestSHA256 string               `json:"manifest_sha256"`
+	Status         string               `json:"status"`
+	PackID         string               `json:"pack_id"`
+	PackVersion    string               `json:"pack_version"`
+	Digest         string               `json:"digest"`
+	Detectors      int                  `json:"detectors"`
+	SignedCoverage *packcoverage.Report `json:"signed_coverage,omitempty"`
 }
 
 // handleValidate serves POST /api/guard-packs/validate: the activate path's
@@ -413,15 +340,12 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 	if g.unwired(w) {
 		return
 	}
-	var body guardPackActivateBody
+	var body guardPackValidateBody
 	if !decodeGuardPackBody(w, r, &body) {
 		return
 	}
 	packID := strings.TrimSpace(body.PackID)
 	version := strings.TrimSpace(body.Version)
-	if !validGuardPackID(w, packID) || !validGuardPackVersion(w, version) {
-		return
-	}
 	manifest, root, ok := g.loadPackManifest(w, packID, version)
 	if !ok {
 		return
@@ -431,35 +355,19 @@ func (g *GuardPackHandlers) handleValidate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
 		return
 	}
+	if _, err := guardhooks.NewExtendedEvaluator(detectors...); err != nil {
+		writeJSON(w, http.StatusConflict, apiError{Error: "guard pack failed verification: " + err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, guardPackValidateResponse{
-		Status:      "valid",
-		PackID:      verified.Manifest.PackID,
-		PackVersion: verified.Manifest.PackVersion,
-		Digest:      verified.Digest,
-		Detectors:   len(detectors),
+		ManifestSHA256: guardManifestHash(manifest),
+		Status:         "valid",
+		PackID:         verified.Manifest.PackID,
+		PackVersion:    verified.Manifest.PackVersion,
+		Digest:         verified.Digest,
+		Detectors:      len(detectors),
+		SignedCoverage: packcoverage.Signed(verified),
 	})
-}
-
-// readPackFileBounded reads at most limit+1 bytes so a hostile file cannot
-// spend unbounded memory before the manifest size check runs (readBoundedFile
-// parity without the HTTP writes).
-func readPackFileBounded(path string, limit int) ([]byte, error) {
-	file, err := os.Open(path) // #nosec G304 -- the path is <operator-configured root>/<validated single-component pack id>/manifest.json
-	if err != nil {
-		return nil, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if len(data) > limit {
-		return nil, fmt.Errorf("manifest exceeds %d-byte limit", limit)
-	}
-	return data, nil
 }
 
 // decodeBodyWithLimit is decodeGuardPackBody with an explicit cap (the

@@ -15,7 +15,7 @@ import { Sidebar, SidebarNav, type NavSectionView } from './components/shell/Sid
 import { Breadcrumbs } from './components/shell/Breadcrumbs'
 import { loginNextUrl } from './api/transport'
 import { VersionBanner } from './components/astra/VersionBanner'
-import { ERRORS_ONLY_YQL, actionHref, type CommandOption } from './lib/commandPalette'
+import type { CommandOption } from './lib/commandPalette'
 import { getOrgOnboarding } from './api/onboarding'
 import { listOrganizations } from './api/orgs'
 import { readLastOrg } from './lib/orgScope'
@@ -311,40 +311,14 @@ function AppShell() {
     [perms.loading, perms.me],
   )
 
-  // Resolve labels at render time so locale changes reach the palette.
-  const pageCommands: CommandOption[] = NAV_SECTIONS.flatMap(section =>
-    section.items
-      .filter(item => navVisible(item.access))
-      .map(item => ({ id: item.id, label: t(item.labelKey), section: t(section.labelKey), keywords: [item.id] })),
-  )
-  const actionCommands: CommandOption[] = [
-    // Requests with the errors-only YQL applied; same right as the page.
-    ...(navVisible({ anyOrg: ['requests.read'] }) ? [{
-      id: 'palette-requests-errors',
-      label: t('palette.actionRequestsErrors'),
-      section: t('palette.sectionActions'),
-      href: actionHref('requests-explorer', { query: ERRORS_ONLY_YQL }),
-    }] : []),
-    // Creating a key happens on the keys screen; the right is narrower
-    // than reading it (keys.manage vs the page's manage-any gate).
-    ...(navVisible({ anyOrg: ['keys.manage'] }) ? [{
-      id: 'palette-key-create',
-      label: t('palette.actionNewKey'),
-      section: t('palette.sectionActions'),
-    }] : []),
-  ]
-  const commands = [...pageCommands, ...actionCommands]
-
-  const runCommand = (id: string) => {
-    const command = commands.find(c => c.id === id)
-    if (!command) return
+  const runCommand = (command: CommandOption) => {
     if (command.href) {
-      const target = command.href.slice(1).split('?')[0]
       window.location.hash = command.href
+      const target = readPage()
       if (target === page) setPageNonce(n => n + 1)
-      else setPage(readPage())
+      else setPage(target)
     } else {
-      goto(id as Page)
+      goto(command.id as Page)
     }
   }
 
@@ -431,7 +405,8 @@ function AppShell() {
       {/* Navigation shortcuts use the same permissions as the sidebar. */}
       {paletteOpen && (
         <Suspense fallback={null}><CommandPalette
-          commands={commands}
+          sections={visibleSections}
+          canAccess={navVisible}
           onRun={runCommand}
           onClose={() => setPaletteOpen(false)}
         /></Suspense>

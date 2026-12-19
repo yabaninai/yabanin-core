@@ -204,8 +204,54 @@ verify_blob_sig() { # verify_blob_sig <stage> <sig-or-bundle> <target> <subject-
 	fi
 }
 
+check_release_file() {
+	local base="$1" path="$2" pin="${3:-}"
+	[ -f "$base/$path" ] && [ ! -L "$base/$path" ] || return 1
+	# The remainder after the two-character separator is a literal filename.
+	awk -v path="$path" -v pin="$pin" '
+		length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ &&
+			(substr($0, 65) == "  " path || substr($0, 65) == " *" path) {
+				count++
+				digest = tolower($1)
+			}
+		END { exit count != 1 || (pin != "" && digest != pin) }
+	' "$base/SHA256SUMS"
+}
+
+check_gateway_packs() {
+	local base="$1" file pin standalone=0
+	for file in yabanin yabanin-gateway; do
+		if [ -e "$base/$file" ] || [ -L "$base/$file" ]; then
+			standalone=1
+			[ -f "$base/SHA256SUMS" ] && [ ! -L "$base/SHA256SUMS" ] || return 1
+			check_release_file "$base" "$file" || return 1
+		fi
+	done
+	[ "$standalone" -eq 1 ] || return 0
+	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] && [ ! -L "$base/packs/verticals" ] || return 1
+	while read -r pin file; do
+		check_release_file "$base" "packs/$file" "$pin" || return 1
+	done <<'PINS'
+cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b  residency/sg_pdpa_mas.json
+ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076  residency/in_dpdp_rbi.json
+f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac  residency/id_pdp.json
+4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e  residency/jp_appi.json
+2469bdc934cdac84d862acf85963889db00adf924d9209a3f1953b6b0f24f012  verticals/carbon_brsr.json
+b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29  verticals/defense_itar.json
+67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612  verticals/education_ferpa.json
+08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f  verticals/finance_rbi.json
+fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3  verticals/halal_bpjph.json
+82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767  verticals/healthcare_phi.json
+3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424  verticals/legal_privilege.json
+PINS
+}
+
 # --- Stage 1: release artifacts (SHA256SUMS) --------------------------------
-check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
+if check_gateway_packs "$ARTIFACTS"; then
+	check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
+else
+	report FAIL residency "expected regular gateway and pinned residency and vertical files, each listed once in SHA256SUMS"
+fi
 
 # --- Stage 2: bundle-level manifest (manifest.sha256), when provided --------
 [ -n "$MANIFEST" ] && check_manifest bundle "$MANIFEST"

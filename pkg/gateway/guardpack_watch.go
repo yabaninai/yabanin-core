@@ -8,6 +8,7 @@ package cli
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -28,11 +29,12 @@ const (
 // replica. It owns the atomic hook snapshot the request path reads and is
 // the only runtime mutator of that snapshot (single writer, atomic readers).
 type guardPackWatcher struct {
-	store    GuardPackPolicyStore
-	packRoot string
-	mode     guardhooks.Mode
-	log      *slog.Logger
-	interval time.Duration
+	store       GuardPackPolicyStore
+	packRoot    string
+	mode        guardhooks.Mode
+	builtinMode guardhooks.Mode
+	log         *slog.Logger
+	interval    time.Duration
 	// verifier is the static pack-signature verifier resolved once at
 	// startup (nil = no verifier configured): every materialized manifest is
 	// decoded under it, so a signed durable pack can only be adopted after
@@ -46,7 +48,7 @@ type guardPackWatcher struct {
 	// until the first probe materializes the row (the startup hook is
 	// trusted for requests in that window — it reflects the row by the
 	// startup reconciliation contract).
-	applied atomic.Value // string
+	applied atomic.Pointer[guardhooks.PackRevision]
 }
 
 // newGuardPackWatcher builds the watcher around the startup hook. The
@@ -58,12 +60,13 @@ func newGuardPackWatcher(store GuardPackPolicyStore, l *slog.Logger, mode guardh
 		initial = guardhooks.New(mode)
 	}
 	w := &guardPackWatcher{
-		store:    store,
-		packRoot: packRoot,
-		mode:     mode,
-		log:      l,
-		interval: guardPackWatchInterval,
-		verifier: verifier,
+		store:       store,
+		packRoot:    packRoot,
+		mode:        mode,
+		builtinMode: mode,
+		log:         l,
+		interval:    guardPackWatchInterval,
+		verifier:    verifier,
 	}
 	w.hook.Store(initial)
 	return w
@@ -80,8 +83,10 @@ func (w *guardPackWatcher) currentHook() *guardhooks.Hook {
 // appliedVersion reports the durable version identity currently enforced
 // ("" until the first successful probe).
 func (w *guardPackWatcher) appliedVersion() string {
-	applied, _ := w.applied.Load().(string)
-	return applied
+	if applied := w.applied.Load(); applied != nil {
+		return applied.Version
+	}
+	return ""
 }
 
 // Run probes until ctx is cancelled. The first probe fires immediately so a
@@ -134,14 +139,15 @@ func (w *guardPackWatcher) probeOnce(ctx context.Context) {
 			"applied_version", w.appliedVersion(), "reason", err.Error())
 		return
 	}
-	requested := state.ActiveVersion
-	if requested == "" {
-		requested = coreDurableVersion
-	}
-	if requested == w.appliedVersion() {
+	selection := state.Selection()
+	if applied := w.applied.Load(); applied != nil && *applied == selection {
 		return
 	}
+	requested := selection.Version
 	hook, err := w.materialize(requested)
+	if err == nil && selection.ManifestSHA256 != "" && hook.ManifestSHA256() != selection.ManifestSHA256 {
+		err = errors.New("guard pack manifest does not match durable revision")
+	}
 	if err != nil {
 		metrics.GuardPackWatchFailuresTotal.Inc()
 		w.log.Warn("guard pack runtime adoption failed — keeping last known-good hook",
@@ -150,7 +156,7 @@ func (w *guardPackWatcher) probeOnce(ctx context.Context) {
 		return
 	}
 	w.hook.Store(hook)
-	w.applied.Store(requested)
+	w.applied.Store(&selection)
 	metrics.GuardPackRuntimeAdoptionsTotal.Inc()
 	w.log.Info("guard pack runtime adoption applied",
 		"requested_version", requested, "applied_version", requested, "mode", string(w.mode))
@@ -165,7 +171,7 @@ func (w *guardPackWatcher) probeOnce(ctx context.Context) {
 // here, and probeOnce keeps the last known-good hook enforcing).
 func (w *guardPackWatcher) materialize(requested string) (*guardhooks.Hook, error) {
 	if requested == coreDurableVersion {
-		return guardhooks.New(w.mode), nil
+		return guardhooks.New(w.builtinMode), nil
 	}
 	sources, err := resolveDurableGuardPackSources(w.packRoot, requested, w.verifier)
 	if err != nil {

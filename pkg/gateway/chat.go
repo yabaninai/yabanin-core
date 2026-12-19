@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/cache"
 	"github.com/reireirei/yabanin/pkg/classifier"
@@ -23,6 +25,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/clientip"
 	apierrors "github.com/reireirei/yabanin/pkg/errors"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
+	"github.com/reireirei/yabanin/pkg/labels"
 	"github.com/reireirei/yabanin/pkg/logctx"
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/openai"
@@ -116,7 +119,7 @@ type chatContext struct {
 //	executeChatJSON       breaker + per-model retry + fallback chain
 //	finalizeChatJSON      usage/accounting, events, cache write, response
 func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
-	// Keep the entry context; admission updates *r with request-scoped labels.
+	gw.bindRequestGuard(r)
 	ctx := r.Context()
 	cc, ok := gw.normalizeChatRequest(w, r)
 	if !ok {
@@ -132,6 +135,9 @@ func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Settlement uses admission's workload. Keep the dispatch labels unchanged
+	// because the stream judge reads them when planning its own budget.
+	ctx = context.WithValue(ctx, chatEventLabelsKey{}, labelsFrom(r.Context()))
 	if gw.serveChatCache(ctx, cc) {
 		return
 	}
@@ -139,6 +145,17 @@ func (gw *gateway) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gw.dispatchChatCompletion(ctx, cc)
+}
+
+type chatEventLabelsKey struct{}
+
+func chatEventLabels(ctx context.Context) labels.Set {
+	if ctx != nil {
+		if admitted, ok := ctx.Value(chatEventLabelsKey{}).(labels.Set); ok {
+			return admitted
+		}
+	}
+	return labelsFrom(ctx)
 }
 
 func (gw *gateway) prepareChatDispatch(ctx context.Context, w http.ResponseWriter, r *http.Request, cc *chatContext) (context.Context, *reservationGate, bool) {
@@ -319,19 +336,28 @@ func (gw *gateway) transformChatProjection(ctx context.Context, w http.ResponseW
 	if gw.verticalReg == nil || cc.orgID == "" {
 		return true
 	}
+	// API keys and JWTs may spell the same organization UUID differently.
+	org := cc.orgID
+	if id, err := uuid.Parse(org); err == nil {
+		org = id.String()
+	}
 	request := verticals.Request{
-		OrgID:          cc.orgID,
+		OrgID:          org,
 		ModelRequested: cc.requestedModel,
 		Prompt:         extractUserPrompt(cc.req.Messages),
 		SystemPrompt:   extractSystemMessage(cc.req.Messages),
 		Metadata:       make(map[string]string),
 	}
-	newCtx, transformed, err := gw.verticalReg.PreTransform(ctx, cc.orgID, request)
+	newCtx, transformed, err := gw.verticalReg.PreTransform(ctx, org, request)
 	if err != nil {
-		cc.l.Warn("vertical transform denied request", "error", err, "org_id", cc.orgID)
-		apierrors.Write(w, http.StatusForbidden, apierrors.ErrorCodePermissionDenied,
-			fmt.Sprintf("compliance check failed: %s", err))
+		// A profile error may contain the matched term.
+		metrics.VerticalChatOutcomesTotal.WithLabelValues("denied").Inc()
+		cc.l.Warn("vertical transform denied request", "org_id", org)
+		apierrors.Write(w, http.StatusForbidden, apierrors.ErrorCodePermissionDenied, "compliance check failed")
 		return false
+	}
+	if len(transformed.Metadata) > 0 {
+		metrics.VerticalChatOutcomesTotal.WithLabelValues("annotated").Inc()
 	}
 	cc.r = cc.r.WithContext(newCtx)
 	return applyChatVerticalResult(w, cc, transformed)
@@ -860,7 +886,7 @@ func (gw *gateway) executeChatJSON(ctx context.Context, cc *chatContext) (*chatE
 			ClassifierSource:     cc.classifierSource,
 			AttemptCount:         len(attempts),
 			RetryCount:           ex.totalRetries,
-			Labels:               labelsFrom(ctx),
+			Labels:               chatEventLabels(ctx),
 		}
 		// The reserve tuples ride the failure event (§5.3 Finalize); no usage
 		// accrued — the worker bills nothing and the idle return sweeps the escrow.
@@ -1319,7 +1345,7 @@ func (gw *gateway) finishChatCacheHit(ctx context.Context, cc *chatContext, hit 
 			ClassifierSource:      cc.classifierSource,
 			RoutingDecision:       gw.decisionJSON(decisionSourceCacheHit(hit.SourceType), cc.dec),
 			Policy:                cc.policyEvent,
-			Labels:                labelsFrom(ctx),
+			Labels:                chatEventLabels(ctx),
 		},
 		// Cache hits never reserve: publish without a settle.
 		noSettle: true,
@@ -1365,7 +1391,7 @@ func (gw *gateway) serveChatCachePolicyDenied(ctx context.Context, cc *chatConte
 			ClassifierSource:     cc.classifierSource,
 			RoutingDecision:      gw.decisionJSON(decisionSourceCacheHit(hit.SourceType), cc.dec),
 			Policy:               policyJSON,
-			Labels:               labelsFrom(ctx),
+			Labels:               chatEventLabels(ctx),
 		},
 		// Cache hits never reserve: publish without a settle.
 		noSettle: true,
@@ -1489,7 +1515,7 @@ func (gw *gateway) finalizeChatJSON(ctx context.Context, cc *chatContext, ex *ch
 		ModelOriginCountry:         finalInfo.Provider,
 		LogStorageRegion:           gw.cfg.Region,
 		ProviderEntityJurisdiction: finalInfo.Provider,
-		Labels:                     labelsFrom(ctx),
+		Labels:                     chatEventLabels(ctx),
 	}
 	_, ferr := gw.finishRequest(ctx, requestFinish{
 		base:        base,
@@ -1829,7 +1855,7 @@ func (gw *gateway) finishPolicyDeniedJSON(ctx context.Context, cc *chatContext, 
 			ModelOriginCountry:         finalInfo.Provider,
 			LogStorageRegion:           gw.cfg.Region,
 			ProviderEntityJurisdiction: finalInfo.Provider,
-			Labels:                     labelsFrom(ctx),
+			Labels:                     chatEventLabels(ctx),
 		},
 		attestModel: finalModelName,
 		info:        finalInfo,

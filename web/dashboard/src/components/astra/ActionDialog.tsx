@@ -37,6 +37,8 @@ export interface ActionRunOptions {
   impact?: ReactNode
   execute: (args: { value: string; reason: string }) => Promise<void>
   undo?: () => Promise<void>
+  /** Offer an inverse operation only after the confirmation succeeds. */
+  undoAfterConfirm?: () => Promise<void>
   onDone?: () => void
   onError?: (message: string) => void
 }
@@ -284,6 +286,11 @@ export function useAction(descriptor: ActionDescriptor) {
     setToast(null)
   }, [])
 
+  const offerUndo = useCallback((opts: ActionRunOptions, undo: () => Promise<void>) => {
+    setToast({ undo, onDone: opts.onDone, onError: opts.onError })
+    toastTimer.current = setTimeout(() => setToast(null), UNDO_MS)
+  }, [])
+
   const run = useCallback(
     (opts: ActionRunOptions) => {
       clearToast()
@@ -295,8 +302,7 @@ export function useAction(descriptor: ActionDescriptor) {
           .then(() => {
             opts.onDone?.()
             setBusy(false)
-            setToast({ undo: opts.undo!, onDone: opts.onDone, onError: opts.onError })
-            toastTimer.current = setTimeout(() => setToast(null), UNDO_MS)
+            offerUndo(opts, opts.undo!)
           })
           .catch((err) => {
             setBusy(false)
@@ -313,7 +319,7 @@ export function useAction(descriptor: ActionDescriptor) {
         nameRequired: descriptor.risk === 'high' && !!opts.entity,
       })
     },
-    [clearToast, descriptor],
+    [clearToast, descriptor, offerUndo],
   )
 
   const cancel = useCallback(() => {
@@ -321,25 +327,26 @@ export function useAction(descriptor: ActionDescriptor) {
   }, [])
 
   const confirm = useCallback(async () => {
-    if (!pending || busy) return
+    if (!pending) return
     const { opts, nameRequired } = pending
-    // Two-field actions confirm against the typed-name state; entity-only
-    // actions confirm against the shared value (historical semantics).
-    const typedName = opts.input ? name : value
-    if (nameRequired && typedName.trim() !== (opts.entity ?? '').trim()) return
-    if (opts.reason?.required && !reason.trim()) return
+    if (!confirmEnabled({
+      busy, hasInput: opts.input != null, inputValue: value, nameRequired,
+      nameValue: opts.input ? name : value, entity: opts.entity,
+      reasonRequired: opts.reason?.required, reasonValue: reason,
+    })) return
     setBusy(true)
     setDialogError('')
     try {
       await opts.execute({ value: value.trim(), reason: reason.trim() })
       setPending(null)
       opts.onDone?.()
+      if (descriptor.reversible && opts.undoAfterConfirm) offerUndo(opts, opts.undoAfterConfirm)
     } catch (err) {
       setDialogError(messageOf(err))
     } finally {
       setBusy(false)
     }
-  }, [busy, pending, value, name, reason])
+  }, [busy, pending, value, name, reason, descriptor.reversible, offerUndo])
 
   const undoToast = useCallback(async () => {
     if (!toast) return

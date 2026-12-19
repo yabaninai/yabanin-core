@@ -1,14 +1,8 @@
 // Package dataclass — the offline builtin classifier.
 //
-// BuiltinClassifier is the local, zero-transport implementation of the
-// SPI: guardhooks detectors are the evidence source, the org taxonomy
-// decides which categories become labels. The scan runs through the
-// public guardhooks evaluator (EvaluateBuiltins), which wraps exactly
-// DefaultDetectors() plus the credential-key rule (credkeys) in one
-// versioned envelope — the dispatch's FindAll/DefaultDetectors/credkeys
-// anchors — so the classifier and the gateway share ONE detector source
-// of truth. guardhooks is consumed through its public API only; no
-// guardhooks file is edited from here (dispatch fence E08-P01).
+// BuiltinClassifier maps guardhooks findings to the bound org taxonomy.
+// The builtin detector set is used unless the request pins an approved
+// replacement for INN-12.
 //
 // The label vocabulary is opt-in: a guardhooks category fires as a
 // label only when the bound taxonomy declares the category's canonical
@@ -56,9 +50,8 @@ var categoryLabelKeys = map[guardhooks.Category]string{
 // BuiltinClassifier is the offline Classifier over one bound org
 // taxonomy. Construction validates and canonicalizes the taxonomy; the
 // bound Version is the pin every ClassifyRequest.TaxonomyVersion must
-// match. Classify is deterministic: same bound taxonomy plus same
-// request yields a bit-identical result (pinned by the shared SPI
-// contract suite and the dedicated batteries below).
+// match. Classify is deterministic for the same taxonomy, request and
+// request-bound detector selection.
 type BuiltinClassifier struct {
 	taxonomy Taxonomy
 	labels   map[guardhooks.Category]string // categories the taxonomy opted into
@@ -88,18 +81,14 @@ func NewBuiltinClassifier(tax Taxonomy) (*BuiltinClassifier, error) {
 // TaxonomyVersion returns the bound taxonomy's version pin.
 func (b *BuiltinClassifier) TaxonomyVersion() int64 { return b.taxonomy.Version }
 
-// Classify scans the payload through the guardhooks builtin evaluator
-// and folds the findings into taxonomy labels. The Finding locale is
-// passed through to the spans verbatim (the national detector origin:
-// "ru" for the RU PII detectors, "" for locale-less ones). Context
-// carries cancellation only: the evaluator checks ctx between detectors
-// and a cancellation refuses mid-scan instead of returning half a
-// verdict.
+// Classify scans with the request's builtin detector selection and folds
+// findings into taxonomy labels without changing their locale. A canceled
+// scan returns an error rather than partial evidence.
 func (b *BuiltinClassifier) Classify(ctx context.Context, req ClassifyRequest) (ClassifyResult, error) {
 	if err := CheckClassifyRequest(ctx, req, b.taxonomy.Version); err != nil {
 		return ClassifyResult{}, err
 	}
-	evaluation, err := guardhooks.EvaluateBuiltins(guardhooks.Invocation{
+	evaluation, err := guardhooks.EvaluateRequestBuiltins(guardhooks.Invocation{
 		Context: ctx,
 		Version: guardhooks.RuntimeVersion,
 		Phase:   guardhooks.PhaseBefore,

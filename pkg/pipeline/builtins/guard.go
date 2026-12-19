@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"sort"
 
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/pipeline"
@@ -37,6 +38,13 @@ type detectorCore struct {
 // Name returns the step implementation name.
 func (d *detectorCore) Name() string { return d.name }
 
+func (d *detectorCore) PolicyRuleBinding() (packID, ruleID, source string) {
+	if d.name == NameNationalPII {
+		return "ru", "inn12", d.name
+	}
+	return "", "", ""
+}
+
 // Run scans the payload text and appends spanned findings per detected
 // category, every one carrying the step's configured action.
 func (d *detectorCore) Run(ctx context.Context, p *pipeline.Pipeline, in *pipeline.Payload, out *pipeline.Result) error {
@@ -50,44 +58,85 @@ func (d *detectorCore) Run(ctx context.Context, p *pipeline.Pipeline, in *pipeli
 	if text == "" {
 		return nil
 	}
-	// guardhooks.FindAll runs the compile-once linear detector set and
-	// returns matches ordered by start, overlaps of one category deduped.
-	// It is uninterruptible but linear in input; the policy's per-step
-	// timeout bounds the call.
-	for _, f := range guardhooks.FindAll(text, guardhooks.DefaultDetectors()) {
+	var matches []guardhooks.Finding
+	var protected []int
+	if d.name == NameNationalPII {
+		var err error
+		matches, err = guardhooks.PolicyFindings(ctx, text)
+		if err != nil {
+			return err
+		}
+		protected = inn12Starts(matches)
+	} else {
+		matches = guardhooks.FindAll(text, guardhooks.DefaultDetectors())
+	}
+	pending, err := d.policyFindings(ctx, p, text, matches, protected)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	out.Findings = append(out.Findings, pending...)
+	return nil
+}
+
+func (d *detectorCore) policyFindings(ctx context.Context, p *pipeline.Pipeline, text string, matches []guardhooks.Finding, protected []int) ([]pipeline.Finding, error) {
+	var pending []pipeline.Finding
+	for _, f := range matches {
 		if f.Confidence < scanConfidence || !d.cats[f.Category] {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		ev := clipEvidence(text[f.Start:f.End], maxEvidence)
-		if f.Category == guardhooks.CatSecret {
-			ev = evidenceSecret
-		}
-		out.Findings = append(out.Findings, finding(
+		pending = append(pending, finding(
 			p.StepID(), string(f.Category), severityFor(f.Confidence, d.name),
-			span(f.Start, f.End), ev, d.act,
+			span(f.Start, f.End), guardEvidence(text, f, protected), d.act,
 		))
 	}
-	// Credential-keyed values (e.g. "authorization": "…") are secret material
-	// by their KEY. guardhooks exposes the check through Hook.Scan;
-	// the hit is reported without a span (the whole pair is sensitive).
+	// Credential keys identify sensitive values without a span.
 	if d.cred {
 		for _, h := range guardhooks.New(guardhooks.ModeLog).Scan(text) {
 			if h.Category != guardhooks.CatCredential {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
-				return err
+				return nil, err
 			}
-			out.Findings = append(out.Findings, finding(
+			pending = append(pending, finding(
 				p.StepID(), string(h.Category), sevHigh,
 				"", evidenceCredential, d.act,
 			))
 		}
 	}
-	return nil
+	return pending, nil
+}
+
+func inn12Starts(matches []guardhooks.Finding) []int {
+	var starts []int
+	for _, f := range matches {
+		if f.Confidence < scanConfidence || f.End-f.Start != 12 {
+			continue
+		}
+		switch f.Detector {
+		case "ru:inn", "ru:inn12", "pack:ru:inn12":
+			starts = append(starts, f.Start)
+		}
+	}
+	return starts
+}
+
+func guardEvidence(text string, f guardhooks.Finding, protected []int) string {
+	if f.Category == guardhooks.CatSecret {
+		return evidenceSecret
+	}
+	// A longer PAN finding can also contain an INN-12. Policy findings are sorted by start.
+	i := sort.Search(len(protected), func(i int) bool { return protected[i]+12 > f.Start })
+	if i < len(protected) && protected[i] < f.End {
+		return ""
+	}
+	return clipEvidence(text[f.Start:f.End], maxEvidence)
 }
 
 // severityFor maps detector confidence to the builtin severity scale:
@@ -119,7 +168,7 @@ func NewNationalPII(params map[string]any) (pipeline.Step, error) {
 		return nil, err
 	}
 	return &detectorCore{
-		name:  "builtin/national-pii",
+		name:  NameNationalPII,
 		cats:  nationalPIICategories(),
 		kinds: kinds,
 		act:   act,

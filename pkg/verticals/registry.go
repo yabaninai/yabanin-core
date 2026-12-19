@@ -2,9 +2,24 @@ package verticals
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"sync"
 )
+
+// ErrTrafficIneligible reports that a vertical cannot be enabled for request traffic.
+var ErrTrafficIneligible = errors.New("vertical is not eligible for request traffic")
+
+// TrafficEligibility lets a vertical opt out of request traffic without changing the legacy default.
+type TrafficEligibility interface {
+	TrafficEligible() bool
+}
+
+func trafficEligible(v Vertical) bool {
+	marker, marked := v.(TrafficEligibility)
+	return !marked || marker.TrafficEligible()
+}
 
 // Registry manages the lifecycle of all registered vertical packs.
 type Registry struct {
@@ -83,8 +98,12 @@ func (r *Registry) EnableFor(orgID, verticalID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, exists := r.verts[verticalID]; !exists {
+	v, exists := r.verts[verticalID]
+	if !exists {
 		return fmt.Errorf("vertical %q not registered", verticalID)
+	}
+	if !trafficEligible(v) {
+		return fmt.Errorf("%w: %s", ErrTrafficIneligible, verticalID)
 	}
 	for _, id := range r.orgMap[orgID] {
 		if id == verticalID {
@@ -131,17 +150,25 @@ func (r *Registry) List() []string {
 	return ids
 }
 
+// MetadataReplacer lets a vertical return a complete metadata map, including
+// deletions, when ReplacesMetadata is true. Other verticals return updates
+// that the registry merges into the request.
+type MetadataReplacer interface {
+	ReplacesMetadata() bool
+}
+
 // PreTransform runs Transform on all enabled verticals for an org in sequence.
-// Each vertical's output becomes the next vertical's input.
+// The chain owns its metadata copy. Each output becomes the next input.
 func (r *Registry) PreTransform(ctx context.Context, orgID string, in Request) (context.Context, Request, error) {
 	vIDs := r.EnabledFor(orgID)
 	if len(vIDs) == 0 {
 		return ctx, in, nil
 	}
 
+	in.Metadata = maps.Clone(in.Metadata)
 	for _, vid := range vIDs {
 		v := r.Get(vid)
-		if v == nil {
+		if v == nil || !trafficEligible(v) {
 			continue
 		}
 		var err error
@@ -153,7 +180,6 @@ func (r *Registry) PreTransform(ctx context.Context, orgID string, in Request) (
 	return ctx, in, nil
 }
 
-// PreTransformSingle runs Transform on one vertical.
 func preTransformOne(ctx context.Context, v Vertical, in Request) (context.Context, Request, error) {
 	newCtx, resp, err := v.Transform(ctx, in)
 	if err != nil {
@@ -164,8 +190,13 @@ func preTransformOne(ctx context.Context, v Vertical, in Request) (context.Conte
 	}
 	in.ModelRequested = resp.Model
 	in.Prompt = resp.Prompt
-	for k, mv := range resp.Metadata {
-		in.Metadata[k] = mv
+	if replacer, ok := v.(MetadataReplacer); ok && replacer.ReplacesMetadata() {
+		in.Metadata = maps.Clone(resp.Metadata)
+		return newCtx, in, nil
 	}
+	if in.Metadata == nil && len(resp.Metadata) > 0 {
+		in.Metadata = make(map[string]string, len(resp.Metadata))
+	}
+	maps.Copy(in.Metadata, resp.Metadata)
 	return newCtx, in, nil
 }

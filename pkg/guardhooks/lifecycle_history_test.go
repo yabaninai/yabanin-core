@@ -314,3 +314,34 @@ func TestLoadPackHook(t *testing.T) {
 		t.Fatal("broken manifest must fail")
 	}
 }
+
+func TestConcurrentStageSourcesReturnsOwnIdentity(t *testing.T) {
+	lifecycle := NewPackLifecycle(BuiltinChainVersion, ModeDeny, &lifecycleCAS{})
+	start := make(chan struct{})
+	var writers sync.WaitGroup
+	for _, prefix := range []string{"alpha", "beta", "gamma", "delta"} {
+		var sources []PackSource
+		for _, suffix := range []string{"one", "two"} {
+			dir := t.TempDir()
+			manifest := writeLifecyclePackIn(t, dir, prefix+"."+suffix, "secret", prefix+"-"+suffix)
+			sources = append(sources, PackSource{Root: dir, Manifest: manifest})
+		}
+		want := prefix + ".one@1," + prefix + ".two@1"
+		writers.Go(func() {
+			<-start
+			for range 24 {
+				pack, err := lifecycle.StageSources(sources)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if pack.Manifest.PackVersion != want {
+					t.Errorf("staged %q, got %q", want, pack.Manifest.PackVersion)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	writers.Wait()
+}

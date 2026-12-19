@@ -48,8 +48,9 @@ func ParseMode(raw string) (Mode, bool) {
 // Hook is a configured guard-hooks instance. It is immutable and safe for
 // concurrent use: all state is the mode + the package-level compiled regexes.
 type Hook struct {
-	mode      Mode
-	evaluator *Evaluator
+	manifestSHA256 string
+	mode           Mode
+	evaluator      *Evaluator
 }
 
 // New builds a Hook for the given mode. modeOff returns a no-op hook.
@@ -74,19 +75,44 @@ func (h *Hook) Mode() Mode { return h.mode }
 
 // Scan detects sensitive categories in text under the active mode and returns
 // one Hit per category with the outcome that mode prescribes. In off mode it
-// returns nil (no work). It never modifies text.
+// returns nil (no work). It never modifies text. A weighted evaluator
+// reports CatDetectorFailure when it cannot produce a complete result.
 func (h *Hook) Scan(text string) []Hit {
 	if h.mode == ModeOff {
 		return nil
 	}
 	_, hits, err := h.evaluate(text)
-	if err != nil {
-		return nil
+	if err != nil && (h.evaluator == nil || h.evaluator.requireComplete) {
+		return []Hit{h.failureHit()}
 	}
 	return hits
 }
 
+func (h *Hook) failureHit() Hit {
+	if h.mode == ModeDeny || h.mode == ModeRedact {
+		return Hit{Category: CatDetectorFailure, Outcome: OutcomeDeny}
+	}
+	return Hit{Category: CatDetectorFailure, Outcome: OutcomeLog}
+}
+
+func scanEligible(f Finding, text string) bool {
+	if f.Confidence < scanConfidence {
+		return false
+	}
+	// Legacy INN findings still require the original scan checksum.
+	if f.Detector == "ru:inn10" || f.Detector == "ru:inn12" {
+		return validateINN(text[f.Start:f.End])
+	}
+	return true
+}
+
 func (h *Hook) evaluate(text string) (Evaluation, []Hit, error) {
+	if h.evaluator == nil {
+		return Evaluation{}, nil, errors.New("guardrails: nil evaluator")
+	}
+	if r := h.evaluator.replacement; r != nil && !r.authorized {
+		return Evaluation{}, nil, errUnapprovedReplacement
+	}
 	evaluation, err := h.evaluator.Evaluate(Invocation{
 		Context: context.Background(), Version: RuntimeVersion, Phase: PhaseBefore, Kind: ContentText, Text: text,
 	})
@@ -95,13 +121,7 @@ func (h *Hook) evaluate(text string) (Evaluation, []Hit, error) {
 	}
 	found := map[Category]bool{}
 	for _, f := range evaluation.Findings {
-		if f.Confidence < scanConfidence {
-			continue
-		}
-		// The 12-digit card checksum is not the legacy INN check. A number the
-		// existing detector rejects must stay a non-hit so guard recall and the
-		// decoy corpus do not move.
-		if (f.Detector == "ru:inn10" || f.Detector == "ru:inn12") && !validateINN(text[f.Start:f.End]) {
+		if !scanEligible(f, text) {
 			continue
 		}
 		found[f.Category] = true
@@ -130,26 +150,26 @@ func (h *Hook) Apply(text string) ([]byte, []Hit, error) {
 	}
 	evaluation, hits, err := h.evaluate(text)
 	if err != nil {
-		if h.mode == ModeDeny || h.mode == ModeRedact {
-			return nil, []Hit{{Category: CatDetectorFailure, Outcome: OutcomeDeny}}, ErrDenied
+		failed := h.failureHit()
+		if failed.Outcome == OutcomeDeny {
+			return nil, []Hit{failed}, ErrDenied
 		}
-		return nil, []Hit{{Category: CatDetectorFailure, Outcome: OutcomeLog}}, nil
+		return nil, []Hit{failed}, nil
 	}
 	if len(hits) == 0 {
 		return nil, nil, nil
 	}
-	// Redact mode mutates by the validated evaluator spans first so custom
-	// pack findings are actually removed; the legacy built-in regex pass then
-	// runs on the mutated text for credential-keyed values (key-preserving,
-	// MC-2) and sub-threshold formats. An unsafe span set fails closed: the
-	// request is denied rather than forwarded with a reported-but-unredacted
-	// secret.
-	mutateText := text
-	if h.mode == ModeRedact {
-		// A credential-category finding the
-		// built-in key-value mutator cannot fully address would otherwise ship
-		// under a credential:redact hit. Fail closed — deny the whole request,
-		// never forward a reported-but-unredacted secret.
+	return h.applyVerdict(text, evaluation, hits)
+}
+
+func (h *Hook) applyVerdict(text string, evaluation Evaluation, hits []Hit) ([]byte, []Hit, error) {
+	action := VerdictAuditOnly
+	switch h.mode {
+	case ModeDeny:
+		action = VerdictDeny
+	case ModeRedact:
+		action = VerdictRedact
+		// Credential keys must survive, so raw spans cannot mask these values.
 		if unsafeCredentialFindings(text, evaluation.Findings) {
 			return nil, denyHits(hits),
 				fmt.Errorf("%w: credential finding outside the built-in key-value shape (fail closed, MC-2)", ErrDenied)
@@ -159,19 +179,10 @@ func (h *Hook) Apply(text string) ([]byte, []Hit, error) {
 			return nil, []Hit{{Category: CatDetectorFailure, Outcome: OutcomeDeny}},
 				fmt.Errorf("%w: safe span redaction failed: %w", ErrDenied, redactErr)
 		}
-		mutateText = redacted
-	}
-	var action Verdict
-	switch h.mode {
-	case ModeDeny:
-		action = VerdictDeny
-	case ModeRedact:
-		action = VerdictRedact
-	default:
-		action = VerdictAuditOnly
+		text = redacted
 	}
 	mutated, verdict, err := Apply(evaluation, action, func() []byte {
-		return []byte(h.Redact(mutateText))
+		return []byte(h.redactBuiltins(text))
 	})
 	if err != nil {
 		return nil, hits, err
@@ -202,17 +213,31 @@ func denyHits(hits []Hit) []Hit {
 	return out
 }
 
-// Redact returns a copy of text with matched categories replaced (only the
-// matched substrings, not whole lines). It is a no-op in off/log mode.
-// INN/SNILS/PAN are redacted only when the checksum validates, so an innocent
-// digit run is never rewritten.
+// Redact masks matched substrings only in ModeRedact. With a weighted rule
+// active, a failed evaluation or unsafe mutation returns an empty string.
+// Use Apply for the explicit denial and its audit hits.
 func (h *Hook) Redact(text string) string {
 	if h.mode != ModeRedact {
 		return text
 	}
-	text = redactRU(text)
+	if h.evaluator != nil && h.evaluator.requireComplete {
+		out, _, err := h.Apply(text)
+		if err != nil {
+			return ""
+		}
+		if out != nil {
+			return string(out)
+		}
+	}
+	// Standalone redaction also masks built-in matches below the scan threshold.
+	return h.redactBuiltins(text)
+}
+
+func (h *Hook) redactBuiltins(text string) string {
+	external := h.evaluator != nil && h.evaluator.replacement != nil
+	text = redactRU(text, external)
 	text = redactValidated(text, snilsRe, validateSNILS, redactions[CatINNSNILS])
-	text = redactValidated(text, innRe, validateINN, redactions[CatINNSNILS])
+	text = redactValidated(text, builtinINNPattern(external), validateINN, redactions[CatINNSNILS])
 	text = redactValidated(text, panRe, func(s string) bool { _, ok := validatePAN(s); return ok }, redactions[CatPAN])
 	// I18N-13 national PII: redact only checksum/format-validated matches so an
 	// innocent digit run is never rewritten.

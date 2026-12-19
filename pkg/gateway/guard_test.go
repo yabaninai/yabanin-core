@@ -251,13 +251,19 @@ func TestShadowPackModeKeepsEgressPassThrough(t *testing.T) {
 	if err := loadGuardHooks(context.Background(), w, gw); err != nil {
 		t.Fatal(err)
 	}
+	logs.Reset()
 	body := []byte("SHADOW_BLOCK_VALUE")
 	out, err := gw.applyEgressGuards(body)
 	if err != nil || !bytes.Equal(out, body) {
 		t.Fatalf("shadow pack mode must forward unchanged: %q, %v", out, err)
 	}
-	if !strings.Contains(logs.String(), "shadow") {
-		t.Fatalf("shadow detection not audited: %q", logs.String())
+	for _, field := range []string{"guard hook detection", "mode=log", "categories=secret:log"} {
+		if !strings.Contains(logs.String(), field) {
+			t.Fatalf("shadow audit missing %q: %q", field, logs.String())
+		}
+	}
+	if bytes.Contains(logs.Bytes(), body) {
+		t.Fatal("shadow audit disclosed the sample")
 	}
 }
 

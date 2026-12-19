@@ -2,12 +2,27 @@ package defense
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
+
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv("YABANIN_VERTICAL_ASSETS"); !ok {
+		dir, err := filepath.Abs("../../../packs/verticals")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("YABANIN_VERTICAL_ASSETS", dir); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestDefenseID(t *testing.T) {
 	p := New()
@@ -40,7 +55,6 @@ func TestDefenseEvaluate(t *testing.T) {
 	p := New()
 	ctx := context.Background()
 
-	// Allowed: US region, sovereign family.
 	dec := p.Evaluate(ctx, policy.EvalContext{
 		ModelRequested: "sovereign-model",
 		ModelRegion:    "US",
@@ -50,7 +64,6 @@ func TestDefenseEvaluate(t *testing.T) {
 		t.Errorf("expected allowed for US/sovereign, got denied: %s", dec.Reason)
 	}
 
-	// Denied: non-US region.
 	dec = p.Evaluate(ctx, policy.EvalContext{
 		ModelRequested: "gpt-4o",
 		ModelRegion:    "SG",
@@ -59,7 +72,6 @@ func TestDefenseEvaluate(t *testing.T) {
 		t.Error("expected denied for non-US defense")
 	}
 
-	// Denied: sanctioned country.
 	dec = p.Evaluate(ctx, policy.EvalContext{
 		ModelRequested: "gpt-4o",
 		ModelRegion:    "CN",
@@ -72,12 +84,10 @@ func TestDefenseEvaluate(t *testing.T) {
 func TestDefenseSovereignPool(t *testing.T) {
 	p := New()
 
-	// Empty pool = all allowed by pool check.
 	if !p.IsInSovereignPool("any-model") {
 		t.Error("empty pool should allow any model")
 	}
 
-	// Add to sovereign pool.
 	p.AddToSovereignPool("sovereign-a")
 	if !p.IsInSovereignPool("sovereign-a") {
 		t.Error("sovereign-a should be in pool")
@@ -86,9 +96,7 @@ func TestDefenseSovereignPool(t *testing.T) {
 		t.Error("commodity-model should not be in sovereign pool")
 	}
 
-	// Add another model so pool isn't empty after removing sovereign-a.
 	p.AddToSovereignPool("defense-model-ref")
-	// Now remove sovereign-a — should be gone but ref remains.
 	p.RemoveFromSovereignPool("sovereign-a")
 	if p.IsInSovereignPool("sovereign-a") {
 		t.Error("sovereign-a should be removed after removal")
@@ -97,7 +105,6 @@ func TestDefenseSovereignPool(t *testing.T) {
 		t.Error("defense-model-ref should still be in pool")
 	}
 
-	// Test with two models: add both, remove one.
 	p.AddToSovereignPool("defense-model-x")
 	p.AddToSovereignPool("defense-model-y")
 	if !p.IsInSovereignPool("defense-model-x") {
@@ -120,8 +127,8 @@ func TestDefenseScreenPrompt(t *testing.T) {
 		prompt   string
 		expected int
 	}{
-		{"ITAR term", "This document contains controlled technical data per ITAR", 2}, // itar + controlled technical data
-		{"Munitions", "Guided missile radar cross-section analysis", 2},               // munitions, radar cross-section
+		{"ITAR term", "This document contains controlled technical data per ITAR", 2},
+		{"Missile and radar", "Guided missile radar cross-section analysis", 2},
 		{"Clean prompt", "Hello world this is a test", 0},
 	}
 
@@ -144,7 +151,6 @@ func TestDefenseTransform(t *testing.T) {
 	p := New()
 	ctx := context.Background()
 
-	// In sovereign pool — should pass.
 	p.AddToSovereignPool("defense-model")
 	in := verticals.Request{
 		OrgID:          "org-1",
@@ -164,7 +170,6 @@ func TestDefenseTransform(t *testing.T) {
 		t.Error("expected itar_screened=true for ITAR-flagged prompt")
 	}
 
-	// Not in pool — should deny.
 	in.ModelRequested = "commodity-model"
 	_, resp, err = p.Transform(ctx, in)
 	if err == nil {
@@ -174,7 +179,6 @@ func TestDefenseTransform(t *testing.T) {
 		t.Error("expected deny response for non-sovereign model")
 	}
 
-	// Report should produce valid JSON.
 	report, err := p.Report(ctx, "org-1", "2024-01-01", "2024-12-31", "saas")
 	if err != nil {
 		t.Fatalf("report error: %v", err)

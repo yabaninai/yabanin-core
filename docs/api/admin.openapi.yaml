@@ -20,6 +20,11 @@ info:
     - `org:<perm>` — RequireOrgPermission, org-scoped role permission
       (pkg/adminstore/permissions.go); root bypasses.
 
+    Guard-pack operations are deployment-global and require a root admin cookie
+    session. They do not require `X-Yabanin-Org-Id`. All guard-pack POSTs,
+    including dry runs, require CSRF validation (send `X-CSRF-Token` matching
+    the `yabanin_csrf_token` cookie); GETs are exempt.
+
     Intentionally not inventoried here: GET /metrics (Prometheus,
     methodless registration). The DB-gated groups mount only with a live
     Postgres pool, so the no-DB lock-step walk cannot see them; the
@@ -35,11 +40,131 @@ servers:
   - url: http://localhost:9091
 
 components:
+  securitySchemes:
+    AdminSessionCookie:
+      type: apiKey
+      in: cookie
+      name: yabanin_admin_session
   schemas:
     Error:
       type: object
       properties:
         error: {type: string}
+    MCPUserCredential:
+      type: object
+      additionalProperties: false
+      required: [id, org_id, server_id, server_name, agent_key_id, kind, secret_last4, has_secret, status, version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        org_id: {type: string, format: uuid}
+        server_id: {type: string, format: uuid}
+        server_name: {type: string}
+        agent_key_id: {type: string, format: uuid}
+        kind: {type: string, enum: [headers, oauth]}
+        secret_last4: {type: string}
+        has_secret: {type: boolean}
+        status: {type: string, enum: [pending, active, orphaned, needs_reauth, needs_update]}
+        version: {type: integer, format: int64}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, description: Omitted if the credential does not expire}
+        updated_at: {type: string, format: date-time}
+    SignedGuardPackCoverage:
+      type: object
+      additionalProperties: false
+      description: >-
+        Signed publisher declarations for the exact verified pack, in scenario
+        order. Loading the detector does not measure its effectiveness.
+      required: [pack_id, pack_version, digest, key_id, scenarios]
+      properties:
+        pack_id: {type: string, minLength: 1}
+        pack_version: {type: string, minLength: 1}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        key_id: {type: string, pattern: '^[!-~]{1,128}$'}
+        scenarios:
+          type: array
+          minItems: 8
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [ev_id, state, reason]
+            properties:
+              ev_id: {type: string, pattern: '^EV-A0[1-8]$'}
+              state: {type: string, enum: [covered, partial, not_covered, unknown]}
+              reason:
+                type: string
+                maxLength: 256
+                description: >-
+                  Signed reason of 1 to 256 UTF-8 bytes for partial and
+                  not_covered. Empty string for covered and unknown.
+    GuardPackCoverageSelection:
+      type: object
+      additionalProperties: false
+      description: Pins from one successful validation of a signed pack.
+      required: [version, manifest_sha256, digest, key_id]
+      properties:
+        version: {type: string, minLength: 1, maxLength: 128, description: Exact pack_version in the validation result (up to 128 UTF-8 bytes).}
+        manifest_sha256: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the original manifest including its signature.}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the canonical signed payload.}
+        key_id: {type: string, pattern: '^[!-~]{1,128}$'}
+    GuardPackCoverageComparison:
+      type: object
+      additionalProperties: false
+      required: [current, previous, changed_scenarios]
+      properties:
+        current: { $ref: "#/components/schemas/SignedGuardPackCoverage" }
+        previous: { $ref: "#/components/schemas/SignedGuardPackCoverage" }
+        changed_scenarios:
+          type: array
+          description: Scenario IDs in order with a different state or reason. Empty for a change of signer or version alone.
+          maxItems: 8
+          uniqueItems: true
+          items: {type: string, pattern: '^EV-A0[1-8]$'}
+    GuardPackSampleReport:
+      type: object
+      additionalProperties: false
+      required: [pack_id, pack_version, key_id, digest, at_finding_limit, matches]
+      properties:
+        pack_id: {type: string, minLength: 1}
+        pack_version: {type: string, minLength: 1}
+        key_id: {type: string, pattern: '^[!-~]{1,128}$'}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        at_finding_limit:
+          type: boolean
+          description: True at exactly 10000 reported matches even if none were omitted.
+        matches:
+          type: array
+          description: Ordered pack matches with zero-based UTF-8 byte offsets. The end is exclusive.
+          maxItems: 10000
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule_id, rule_version, start_byte, end_byte]
+            properties:
+              rule_id: {type: string, minLength: 1}
+              rule_version: {type: string, minLength: 1}
+              start_byte: {type: integer, minimum: 0, maximum: 16384}
+              end_byte: {type: integer, minimum: 0, maximum: 16384}
+    GuardPackSampleComparison:
+      type: object
+      additionalProperties: false
+      required: [current, previous, matches_changed, comparison_at_limit]
+      properties:
+        current: { $ref: "#/components/schemas/GuardPackSampleReport" }
+        previous: { $ref: "#/components/schemas/GuardPackSampleReport" }
+        matches_changed: {type: boolean, description: True when the two ordered arrays of reported matches differ.}
+        comparison_at_limit: {type: boolean, description: True if either side reached its reporting limit.}
+    GuardPackValidation:
+      type: object
+      required: [status, pack_id, pack_version, digest, manifest_sha256, detectors]
+      properties:
+        status: {type: string, enum: [valid]}
+        pack_id: {type: string}
+        pack_version: {type: string}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the canonical payload.}
+        manifest_sha256: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the original manifest including its signature.}
+        detectors: {type: integer, minimum: 0}
+        signed_coverage: { $ref: "#/components/schemas/SignedGuardPackCoverage" }
     DimensionalMeter:
       type: object
       additionalProperties: false
@@ -1967,6 +2092,58 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses: { "200": { description: Credential deleted } }
 
+  /api/organizations/{id}/mcp/user-credentials:
+    get:
+      summary: List masked per-user MCP credentials for an organization
+      description: Returns all credential rows for the organization in the path, including orphaned rows. Returns an empty array if there are no rows. Credential values and ciphertext are never returned.
+      operationId: listMCPUserCredentials
+      x-permission: root
+      security: [{AdminSessionCookie: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: Masked credential rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MCPUserCredential'}
+        "401": {description: Admin session missing or invalid}
+        "403": {description: Root operator required}
+        "500": {description: Internal error}
+        "503": {description: Credential store not configured}
+  /api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}:
+    delete:
+      summary: Revoke a per-user MCP credential
+      description: The organization is taken from the path. Deletion and the operator's audit journal entry commit together. A repeat request for the deleted row returns 404.
+      operationId: deleteMCPUserCredential
+      x-permission: root
+      security: [{AdminSessionCookie: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: server, in: path, required: true, schema: {type: string}}
+        - {name: agent_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}, description: Must match the yabanin_csrf_token cookie}
+        - {name: X-Audit-Reason, in: header, schema: {type: string, maxLength: 512}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation]
+              properties:
+                confirmation: {type: string, description: Exact server/agent_id pair from the path}
+      responses:
+        "204": {description: Credential deleted}
+        "400": {description: Invalid organization UUID or missing or incorrect confirmation}
+        "401": {description: Admin session missing or invalid}
+        "403": {description: Root operator or valid CSRF token required}
+        "404": {description: MCP server or credential not found}
+        "500": {description: Internal error}
+        "503": {description: Credential store not configured}
+
   # ── Root-only: tool policies ──────────────────────────────────────────
   /api/tool-policies:
     post:
@@ -2342,7 +2519,7 @@ paths:
       responses: { "200": { description: Settings updated } }
   /api/organizations/{id}/policy-packs:
     get:
-      summary: List org residency policy packs
+      summary: List active org residency policy pack records
       operationId: listPolicyPacks
       x-permission: root
       parameters:
@@ -2350,22 +2527,52 @@ paths:
       responses: { "200": { description: Packs } }
   /api/organizations/{id}/policy-packs/{region}:
     put:
-      summary: Upsert an org residency policy pack
+      summary: Save an org residency policy pack record
+      description: |
+        Returns the stored row and UUID. Updating an active record retains its UUID.
+        Enabled defaults to true. Setting enabled to false saves a disabled record
+        and removes the region from the active list. This unconditional operation
+        replaces configuration and pack ID on any active row before disabling it.
+        Use conditional DELETE to retain the contents. Stored JSON does not change
+        gateway rules. The residency region selects the verified residency pack.
+        Send If-None-Match with the wildcard value to create an active record
+        only if the region has none. A conflict leaves the existing record intact.
+        To undo a disable, use the same condition and supply only restore_id,
+        the UUID of the most recently disabled row in this organization and
+        region. A later disable or a tie for the latest timestamp returns 412.
+        The server copies the pack ID, configuration and version to a new active UUID.
+        If-Match is unsupported for PUT. If-None-Match is unsupported for DELETE.
       operationId: upsertPolicyPack
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
-        - { name: region, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Pack saved } }
+        - { name: region, in: path, required: true, schema: { type: string, enum: [SG, IN, ID, JP] } }
+        - { name: If-None-Match, in: header, required: false, schema: { type: string, enum: ["*"] } }
+      responses:
+        "200": { description: Pack saved }
+        "400": { description: Invalid input or unsupported creation condition }
+        "412": { description: Region already occupied or disabled source unavailable }
+        "503": { description: Requested store operation unavailable }
   /api/organizations/{id}/policy-packs/{packID}:
     delete:
-      summary: Delete an org residency policy pack
+      summary: Disable an active policy pack by record UUID within this organization
+      description: |
+        Send If-Match with the exact UTC updated_at string from the active row,
+        including its double quotes, to disable only that snapshot. For example,
+        an updated_at value of "2026-12-18T12:00:00.123456Z" uses that same quoted
+        value in the header. Supply one value. A failed condition changes nothing.
       operationId: deletePolicyPack
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: packID, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Pack deleted } }
+        - { name: If-Match, in: header, required: false, schema: { type: string } }
+      responses:
+        "200": { description: Pack disabled }
+        "400": { description: "Invalid organization, record UUID or condition" }
+        "404": { description: No matching active record on an unconditional request }
+        "412": { description: Active record missing or changed since the supplied snapshot }
+        "503": { description: Requested store operation unavailable }
   /api/organizations/{id}/residency:
     get:
       summary: Get the org residency region
@@ -2380,7 +2587,22 @@ paths:
       x-permission: root
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
-      responses: { "200": { description: Residency updated } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                residency_region:
+                  type: string
+                  enum: [SG, IN, ID, JP, ""]
+                  description: Selects a loaded residency pack. Send an empty string to clear the selection. A legacy empty object also clears it. Null values, duplicate keys and alternate field names are rejected without changing the selection.
+      responses:
+        "200": { description: Residency updated }
+        "400": { description: Invalid residency region or payload }
+        "503": { description: Organization residency store unavailable }
 
   # ── Org region routing (PB2.7; DB-gated group, locked to the fully-wired
   #    golden walk; root + org-scope) ─────────────────────────────────────
@@ -2897,28 +3119,99 @@ paths:
   #    durable state. A store failure answers 5xx with the pack state
   #    unchanged (fail-closed). Unsigned local packs load freely;
   #    a DECLARED signature fails closed without a configured verifier.
-  #    The env-based startup activation (YABANIN_GUARD_PACK_DIR /
-  #    YABANIN_GUARD_ACTIVE_PACKS) is unchanged; this API is layered on top.
+  #    Gateways with a pack root restore the saved selection by default.
+  #    YABANIN_GUARD_PACK_STARTUP=env reapplies the configured IDs on restart
+  #    and can supersede a prior API activation or rollback.
   /api/guard-packs/activate:
     post:
       summary: Verify, stage and activate one on-disk guard detector pack by id + version (durable CAS; no restart needed for consumers of the lifecycle)
+      description: >-
+        A stale expected_revision returns 409 without writing pack state, even if
+        the active version changed and then returned to its earlier value. Do not
+        retry automatically. Read GET /api/guard-packs/status again and review the
+        current state before submitting a new request. A replica that lost the
+        durable CAS can handle a fresh, explicitly pinned request without restarting.
       operationId: activateGuardPack
       x-permission: root
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pack_id, version]
+              additionalProperties: false
+              properties:
+                pack_id: { type: string }
+                version: { type: string }
+                expected_revision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Optional durable revision from GET /api/guard-packs/status. Pins the reviewed deployment state, not the candidate manifest bytes.
+                expected_manifest_sha256:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  description: Optional SHA-256 of the exact manifest bytes returned as manifest_sha256 by validation or simulation. A mismatch returns 409 before staging.
       responses:
         "200": { description: "Activated: {status: activated, active_version, previous_version} — the version identity is pack@version (multi-pack candidates join them)" }
-        "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
+        "400":
+          description: >-
+            Invalid body (4 KiB limit), including extra fields, duplicate keys,
+            an invalid expected_manifest_sha256, or an invalid expected_revision
+            (null, negative, non-integer, or outside int64 range). The pack_id
+            must be a single path component; version must be 1..128 bytes.
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack (no manifest under the configured pack root) or unknown version (manifest declares a different pack_version) }
-        "409": { description: "Conflict: the durable active version moved (another activation won — body carries {error, current: {active_version, previous_version}}), or the pack failed manifest/detector verification (fail-closed, nothing changed)" }
+        "409":
+          description: >-
+            Stale expected_revision, changed manifest, concurrent mutation,
+            durable state conflict, or failed manifest/detector verification.
+            Durable state conflicts include current state when available
+            (revision, active_version, previous_version).
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/rollback:
     post:
       summary: Restore the previous active guard pack version through the same durable CAS (the lifecycle's staged-but-unactivated candidate is dropped)
+      description: >-
+        A stale expected_revision returns 409 without writing pack state, even if
+        the active version changed and then returned to its earlier value. Do not
+        retry automatically. Read GET /api/guard-packs/status again and review the
+        current state before submitting a new request. A replica that lost the
+        durable CAS can handle a fresh, explicitly pinned request without restarting.
       operationId: rollbackGuardPack
       x-permission: root
+      requestBody:
+        required: false
+        description: Omit the body or send an empty JSON object to retain the legacy rollback behavior without a revision pin.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expected_revision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Optional durable revision from GET /api/guard-packs/status. Pins the state whose previous version will be restored.
       responses:
         "200": { description: "Rolled back: {status: rolled_back, active_version, previous_version}" }
-        "409": { description: "Conflict: the durable active version moved, no active pack, or no prior version to restore" }
+        "400":
+          description: >-
+            Invalid body (4 KiB limit), including extra fields, duplicate keys,
+            or an invalid expected_revision (null, negative, non-integer, or
+            outside int64 range).
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
+        "409":
+          description: >-
+            Stale expected_revision, concurrent mutation, durable state conflict,
+            no active pack, or no prior version to restore. Durable state
+            conflicts include current state when available (revision,
+            active_version, previous_version).
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle not configured }
 
@@ -2936,6 +3229,8 @@ paths:
       x-permission: root
       responses:
         "200": { description: "Inventory: {packs: [{dir, pack_id, pack_version, files, signature_declared, error?}], active_version, previous_version} — a broken pack directory is listed WITH its error, never hidden; active/previous are the durable requested versions (empty = built-in chain)" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission required }
         "500": { description: "Guard policy store failed, or the configured pack root is unreadable" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/status:
@@ -2944,7 +3239,9 @@ paths:
       operationId: getGuardPackStatus
       x-permission: root
       responses:
-        "200": { description: "Status: {active_version, previous_version, updated_by, updated_at, staged_version, runtime: {active_pack_loadable, load_error?, check}} — the load check is the same manifest decode + SHA-256 verification + detector compile every replica's adoption performs; a load failure keeps replicas on the last known-good hook and counts in gateway_guard_pack_watch_failures_total (which this endpoint deliberately does not restate)" }
+        "200": { description: "Status includes active_version, previous_version, revision, optional active_manifest_sha256 and previous_manifest_sha256, updated_by, updated_at, staged_version and runtime (active_pack_loadable, optional load_error, check). Revision zero has no saved proof. The local load check tests the requested version, saved proof and detector compilation. It does not measure replica adoption." }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission required }
         "500": { description: Guard policy store failed }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/validate:
@@ -2952,20 +3249,123 @@ paths:
       summary: Dry-run the pack loader for one on-disk pack by id + version (manifest decode + SHA-256 file verification + detector compile) without staging or activating anything
       operationId: validateGuardPack
       x-permission: root
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, version]
+              properties:
+                pack_id: { type: string, description: One local directory name of at most 256 UTF-8 bytes. }
+                version: { type: string, description: 1 to 128 UTF-8 bytes without commas. }
       responses:
-        "200": { description: "Valid: {status: valid, pack_id, pack_version, digest, detectors} — identical verification semantics to the activate path's stage step, so a valid preview cannot pass where activation would fail" }
-        "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
+        "200":
+          description: Successful dry run. Only signed packs include signed_coverage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GuardPackValidation" }
+        "400": { description: "Invalid body (4 KiB limit), including unknown or duplicate fields, or invalid pack_id or version" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack or version (same fail-closed identity checks as activate) }
         "409": { description: "The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file)" }
+        "503": { description: Guard pack lifecycle or pack directory not configured }
+  /api/guard-packs/compare-coverage:
+    post:
+      summary: Compare signed declarations from two validated versions of one installed guard pack
+      operationId: compareGuardPackCoverage
+      x-permission: root
+      description: >-
+        The root session must supply a valid CSRF token. Both selections are
+        verified again against installed files and trusted keys. The caller picks
+        the direction. Comparison neither stages a pack nor evaluates a sample.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, current, previous]
+              properties:
+                pack_id: {type: string, minLength: 1, maxLength: 256, description: One local directory name of at most 256 UTF-8 bytes.}
+                current: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+                previous: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+      responses:
+        "200":
+          description: Both verified publisher declarations and changed scenario IDs.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GuardPackCoverageComparison" }
+        "400": { description: "Invalid or incomplete selection, duplicate or unknown JSON member, same version twice or request exceeding 4 KiB" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
+        "404": { description: Unknown pack or version }
+        "409": { description: "Unsigned or untrusted pack, mismatched pins or failed file or detector verification" }
+        "503": { description: Guard pack lifecycle or pack directory not configured }
+  /api/guard-packs/compare-sample:
+    post:
+      summary: Compare matches from two signed detector packs against one synthetic sample
+      operationId: compareGuardPackSample
+      x-permission: root
+      description: >-
+        The root session must supply a valid CSRF token and two distinct signed
+        versions of one pack. Both versions are verified again. Only the
+        selected detectors run. No activation, staging or policy enforcement.
+        Sample whitespace is preserved. The body is limited to 128 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, current, previous, sample]
+              properties:
+                pack_id: {type: string, minLength: 1, maxLength: 256, description: One local directory name of at most 256 UTF-8 bytes.}
+                current: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+                previous: { $ref: "#/components/schemas/GuardPackCoverageSelection" }
+                sample: {type: string, minLength: 1, maxLength: 16384, description: Synthetic sample of 1 to 16384 UTF-8 bytes without NUL.}
+      responses:
+        "200":
+          description: Match identities and byte ranges for both versions. The sample is never returned.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GuardPackSampleComparison" }
+        "400": { description: "Invalid or incomplete selection, identical versions, invalid sample, duplicate or unknown JSON member or oversized body" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
+        "404": { description: Unknown pack or version }
+        "409": { description: "Unsigned or untrusted pack, mismatched pins, failed verification or failed evaluation" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/simulate:
     post:
       summary: Detect-only dry run — load one on-disk pack (full verification, no staging) and evaluate the posted sample text through the combined built-in + pack evaluator (audit-only semantics; findings carry offsets and detector identity, never actions or state changes)
       operationId: simulateGuardPack
       x-permission: root
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, version]
+              properties:
+                pack_id: { type: string, description: One local directory name of at most 256 UTF-8 bytes. }
+                version: { type: string, description: 1 to 128 UTF-8 bytes without commas. }
+                sample: { type: string, description: Omitted or empty input is treated as an empty sample. }
       responses:
-        "200": { description: "Simulated: {status: simulated, pack_id, pack_version, digest, total_findings, truncated, findings: [{detector, category, start, end, confidence}]} — the sample is scanned by the same chain a staged candidate runs with (built-ins first, pack detectors after); the findings array is capped at 100 with total_findings + truncated carrying the full count" }
-        "400": { description: Invalid body (pack_id single path component; version 1..128 characters; body cap 128 KiB) }
+        "200": { description: "Simulated: {status: simulated, pack_id, pack_version, digest, manifest_sha256, total_findings, truncated, findings: [{detector, category, start, end, confidence}]} — the sample is scanned by the same chain a staged candidate runs with (built-ins first, pack detectors after); the findings array is capped at 100 with total_findings + truncated carrying the full count" }
+        "400": { description: "Invalid body (128 KiB limit), including unknown fields, or invalid pack_id or version" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack or version }
         "409": { description: The pack failed verification or the simulation could not run }
         "503": { description: Guard pack lifecycle or pack directory not configured }

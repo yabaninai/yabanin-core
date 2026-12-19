@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, t
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown, Menu, Search, X } from 'lucide-react'
 import { OrgSwitcher } from './OrgSwitcher'
-import { PERIOD_PRESETS, type PeriodPreset } from '../../lib/analyticsQuery'
+import { PERIOD_PRESETS, type PeriodPreset } from '../../lib/periodPresets'
 import type { ShellScopeController } from '../../hooks/useGlobalScope'
 
 const UserMenu = lazy(() => import('./UserMenu').then(m => ({ default: m.UserMenu })))

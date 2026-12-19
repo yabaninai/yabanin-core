@@ -277,6 +277,64 @@ def fixture_subjects(td, ev, head):
     return images
 
 
+VERTICAL_PACK_PATHS = tuple(f"packs/verticals/{name}.json" for name in (
+    "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
+    "halal_bpjph", "healthcare_phi", "legal_privilege",
+))
+
+
+def fixture_gateway_packs(root: Path, dist: Path) -> list[str]:
+    for base in (root, dist):
+        (base / "packs/residency").mkdir(parents=True)
+        (base / "packs/verticals").mkdir()
+    sums = []
+    for rel in ("packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
+                "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
+                *VERTICAL_PACK_PATHS):
+        data = (HERE.parents[1] / rel).read_bytes()
+        (root / rel).write_bytes(data)
+        (dist / rel).write_bytes(data)
+        sums.append(f"{hashlib.sha256(data).hexdigest()}  {rel}")
+    return sums
+
+
+def fixture_distribution(td: Path) -> tuple[dict, str]:
+    dr = td / "dist/release"
+    dr.mkdir(parents=True)
+    sums, bin_shas = [], {}
+    for name in re_ev.BINARIES:
+        data = b"binary-fixture-" + name.encode()
+        (dr / name).write_bytes(data)
+        bin_shas[name] = hashlib.sha256(data).hexdigest()
+        (dr / (name + ".buildinfo")).write_text("go toolchain fixture\n")
+        sums.append(bin_shas[name] + "  " + name)
+    sums.extend(fixture_gateway_packs(td, dr))
+    (dr / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    (dr / "THIRD-PARTY-NOTICES.md").write_text(DRAFT)
+    (dr / "NOTICE").write_text(NOTICE)
+    recipe_bytes = json.dumps({"git_commit": "0123456789" * 4}) + "\n"
+    (dr / "recipe.json").write_text(recipe_bytes)
+    payload_files = {"project/LICENSE": "Apache License 2.0 project fixture\n",
+                     "project/NOTICE": "project NOTICE fixture\n",
+                     "go-toolchain/LICENSE": TOOLCHAIN_LICENSE,
+                     "modules/example.com/pkg@v1.2.3/LICENSE": MODULE_LICENSE}
+    for name in re_ev.BINARIES:
+        payload = td / "artifacts/release-evidence/image-notices" / name
+        for rel, text in payload_files.items():
+            p = payload / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        inv = {"schema_version": 1, "binary_sha256": bin_shas[name],
+               "go_version": "1.27.4 (fixture)",
+               "modules": [{"path": "example.com/pkg", "version": "v1.2.3",
+                            "source_path": "example.com/pkg", "source_version": "v1.2.3",
+                            "source_sum": "h1:fixture"}],
+               "files": [{"path": rel, "sha256": sha_text(text)}
+                         for rel, text in sorted(payload_files.items())]}
+        (payload / "inventory.json").write_text(json.dumps(inv, indent=2) + "\n")
+    return bin_shas, recipe_bytes
+
+
 def build_fixture(td: Path, ev_mutator=None):
     td = Path(td)
     (td / "deploy/quickstart").mkdir(parents=True)
@@ -327,38 +385,7 @@ def build_fixture(td: Path, ev_mutator=None):
     man.parent.mkdir(parents=True, exist_ok=True)
     man.write_text(json.dumps({"base_index_digest": ALPINE_DIGEST}) + "\n")
 
-    dr = td / "dist/release"
-    dr.mkdir(parents=True)
-    sums, bin_shas = [], {}
-    for name in re_ev.BINARIES:
-        data = b"binary-fixture-" + name.encode()
-        (dr / name).write_bytes(data)
-        bin_shas[name] = hashlib.sha256(data).hexdigest()
-        (dr / (name + ".buildinfo")).write_text("go toolchain fixture\n")
-        sums.append(bin_shas[name] + "  " + name)
-    (dr / "SHA256SUMS").write_text("\n".join(sums) + "\n")
-    (dr / "THIRD-PARTY-NOTICES.md").write_text(DRAFT)
-    (dr / "NOTICE").write_text(NOTICE)
-    recipe_bytes = json.dumps({"git_commit": "0123456789" * 4}) + "\n"
-    (dr / "recipe.json").write_text(recipe_bytes)
-    payload_files = {"project/LICENSE": "Apache License 2.0 project fixture\n",
-                     "project/NOTICE": "project NOTICE fixture\n",
-                     "go-toolchain/LICENSE": TOOLCHAIN_LICENSE,
-                     "modules/example.com/pkg@v1.2.3/LICENSE": MODULE_LICENSE}
-    for name in re_ev.BINARIES:
-        payload = td / "artifacts/release-evidence/image-notices" / name
-        for rel, text in payload_files.items():
-            p = payload / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
-        inv = {"schema_version": 1, "binary_sha256": bin_shas[name],
-               "go_version": "1.27.4 (fixture)",
-               "modules": [{"path": "example.com/pkg", "version": "v1.2.3",
-                            "source_path": "example.com/pkg", "source_version": "v1.2.3",
-                            "source_sum": "h1:fixture"}],
-               "files": [{"path": rel, "sha256": sha_text(text)}
-                         for rel, text in sorted(payload_files.items())]}
-        (payload / "inventory.json").write_text(json.dumps(inv, indent=2) + "\n")
+    bin_shas, recipe_bytes = fixture_distribution(td)
     # A PATH shim standing in for the go toolchain -- the verifier's
     # `go version -m` module-set re-derivation is exercised against canned
     # build info matching the fixture inventories. Writing the marker
@@ -590,6 +617,139 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
     def test_intact_fixture_passes(self):
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(run_verify(*build_fixture(Path(td))), [])
+
+    def test_vertical_pack_bindings(self):
+        for rel in VERTICAL_PACK_PATHS:
+            with self.subTest(profile=rel), tempfile.TemporaryDirectory() as td:
+                self.check_vertical_binding(Path(td), rel)
+
+    def check_vertical_binding(self, root, rel):
+        dist = root / "dist/release"
+        lines = fixture_gateway_packs(root, dist)
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines), [])
+        own, = (line for line in lines if line.endswith("  " + rel))
+        rest = [line for line in lines if line != own]
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
+                         [f"distribution: {rel}: expected exactly one SHA256SUMS entry, found 0"])
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, [*lines, own]),
+                         [f"distribution: {rel}: expected exactly one SHA256SUMS entry, found 2"])
+        staged = dist / rel
+        staged.unlink()
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines),
+                         [f"distribution: {rel}: release copy is not a regular file"])
+        staged.symlink_to(root / rel)
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines),
+                         [f"distribution: {rel}: release copy is not a regular file"])
+        staged.unlink()
+        neighbor = next(path for path in VERTICAL_PACK_PATHS if path != rel)
+        substituted = (root / neighbor).read_bytes()
+        staged.write_bytes(substituted)
+        rest.append(f"{hashlib.sha256(substituted).hexdigest()}  {rel}")
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
+                         [f"distribution: {rel}: release copy differs from source"])
+
+    def test_gateway_profiles_cannot_repin_themselves(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dist = root / "dist/release"
+            lines = fixture_gateway_packs(root, dist)
+            self.assertEqual(len(lines), 11)
+            for line in lines:
+                rel = line.split()[1]
+                with self.subTest(profile=rel):
+                    source, staged = root / rel, dist / rel
+                    original = source.read_bytes()
+                    replacement = original + b" "
+                    source.write_bytes(replacement)
+                    staged.write_bytes(replacement)
+                    changed = f"{hashlib.sha256(replacement).hexdigest()}  {rel}"
+                    updated = [changed if item == line else item for item in lines]
+                    failures = re_ev._gateway_pack_failures(root, dist, updated)
+                    source.write_bytes(original)
+                    staged.write_bytes(original)
+                    self.assertEqual(failures, [f"distribution: {rel}: digest differs from release pin"])
+            self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines), [])
+
+    def test_residency_pack_checksum_entry_required(self):
+        rel = "packs/residency/sg_pdpa_mas.json"
+
+        def omit(td, ev):
+            sums = td / "dist/release/SHA256SUMS"
+            sums.write_text("".join(line for line in sums.read_text().splitlines(keepends=True)
+                                    if not line.endswith(f"  {rel}\n")))
+
+        self.verify_fails(omit, f"{rel}: expected exactly one SHA256SUMS entry, found 0")
+
+    def test_residency_pack_checksum_must_match(self):
+        rel = "packs/residency/in_dpdp_rbi.json"
+
+        def wrong_digest(td, ev):
+            dist = td / "dist/release"
+            sums = dist / "SHA256SUMS"
+            digest = hashlib.sha256((dist / rel).read_bytes()).hexdigest()
+            sums.write_text(sums.read_text().replace(f"{digest}  {rel}\n", f"{'0' * 64}  {rel}\n"))
+
+        self.verify_fails(wrong_digest, f"{rel}: sha drift versus SHA256SUMS")
+
+    def test_residency_pack_substitution_fails_with_matching_checksum(self):
+        rel = "packs/residency/id_pdp.json"
+
+        def substitute(td, ev):
+            dist = td / "dist/release"
+            sums = dist / "SHA256SUMS"
+            original_data = (dist / rel).read_bytes()
+            data = original_data.replace(b"id_pdp", b"xx_pdp")
+            self.assertNotEqual(data, original_data)
+            self.assertEqual(len(data), len(original_data))
+            old = hashlib.sha256(original_data).hexdigest()
+            new = hashlib.sha256(data).hexdigest()
+            original = f"{old}  {rel}\n"
+            manifest = sums.read_text()
+            self.assertIn(original, manifest)
+            (dist / rel).write_bytes(data)
+            sums.write_text(manifest.replace(original, f"{new}  {rel}\n"))
+
+        self.verify_fails(substitute, f"{rel}: release copy differs from source")
+
+    def test_residency_pack_duplicate_checksum_entry_fails(self):
+        rel = "packs/residency/jp_appi.json"
+
+        def duplicate(td, ev):
+            sums = td / "dist/release/SHA256SUMS"
+            manifest = sums.read_text()
+            line = next(line for line in manifest.splitlines() if line.endswith(f"  {rel}"))
+            sums.write_text(manifest + line + "\n")
+
+        self.verify_fails(duplicate, f"{rel}: expected exactly one SHA256SUMS entry, found 2")
+
+    def test_residency_pack_release_copy_required(self):
+        rel = "packs/residency/jp_appi.json"
+        self.verify_fails(lambda td, ev: (td / "dist/release" / rel).unlink(),
+                          f"{rel}: release copy is not a regular file")
+
+    def test_residency_pack_symlinks_fail(self):
+        rel = "packs/residency/sg_pdpa_mas.json"
+        cases = (
+            (rel, f"{rel}: source is not a regular file"),
+            (f"dist/release/{rel}", f"{rel}: release copy is not a regular file"),
+            ("packs", "packs is not a non-symlink directory"),
+            ("packs/residency", "packs/residency is not a non-symlink directory"),
+            ("dist/release/packs", "dist/release/packs is not a non-symlink directory"),
+            ("dist/release/packs/residency", "dist/release/packs/residency is not a non-symlink directory"),
+            ("packs/verticals", "packs/verticals is not a non-symlink directory"),
+            ("dist/release/packs/verticals", "dist/release/packs/verticals is not a non-symlink directory"),
+            ("dist", "dist/release must not traverse symlink directories"),
+            ("dist/release", "dist/release must not traverse symlink directories"),
+            ("dist/release/SHA256SUMS", "dist/release/SHA256SUMS must not be a symlink"),
+        )
+        for path, failure in cases:
+            with self.subTest(path=path):
+                def symlink(td, ev, path=path):
+                    link = td / path
+                    target = link.rename(link.with_name(link.name + "-target"))
+                    link.symlink_to(target.name, target_is_directory=target.is_dir())
+
+                self.verify_fails(symlink, f"distribution: {failure}")
 
     def test_missing_notice_fails(self):
         self.verify_fails(

@@ -91,8 +91,7 @@ func TestGatewayGoldenStartupLogs(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(runCtx, bin, args...) //nolint:gosec // G204: bin is built by this test into t.TempDir(), args are fixed subcommands, not user input
-		// Hermetic env: strip YABANIN_*/LOG_FORMAT so the host stand cannot
-		// leak into the golden comparison; only YABANIN_CONFIG is injected.
+		// Keep the host configuration out of both startup logs.
 		for _, kv := range os.Environ() {
 			key, _, _ := strings.Cut(kv, "=")
 			if strings.HasPrefix(key, "YABANIN_") || key == "LOG_FORMAT" {
@@ -100,7 +99,11 @@ func TestGatewayGoldenStartupLogs(t *testing.T) {
 			}
 			cmd.Env = append(cmd.Env, kv)
 		}
-		cmd.Env = append(cmd.Env, "YABANIN_CONFIG="+cfgPath)
+		cmd.Env = append(cmd.Env,
+			"YABANIN_CONFIG="+cfgPath,
+			"YABANIN_RESIDENCY_ASSETS="+filepath.Join(repoRoot, "packs", "residency"),
+			"YABANIN_VERTICAL_ASSETS="+filepath.Join(repoRoot, "packs", "verticals"),
+		)
 		cmd.Dir = dir
 
 		var out, errOut syncBuffer

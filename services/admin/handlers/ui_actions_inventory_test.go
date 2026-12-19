@@ -35,6 +35,9 @@ func (a uiAction) key() string { return a.Method + " " + a.Path }
 type uiDynamicCall struct {
 	File string // "file:line"
 	Why  string
+	// site is the call when its URL argument is computed. It is the zero
+	// value for a literal that cannot be parsed, which no pin may satisfy.
+	site callSite
 }
 
 // templateHole matches a ${…} hole of a TypeScript template literal (no
@@ -310,108 +313,291 @@ func stripQuerySuffixHole(raw string) (string, bool) {
 	return raw, false
 }
 
-// callSite is one parsed call: the helper name, the raw first-argument
-// literal and the raw text of the remaining arguments (method extraction).
+// callSite is one parsed call: the helper name, the first argument, the raw
+// text of the remaining arguments (method extraction) and the offset of the
+// helper name. urlLiteral is the literal's value when literal is true and the
+// raw expression of the first argument otherwise; both are empty for a call
+// whose argument list does not parse.
 type callSite struct {
 	helper     string
 	urlLiteral string
 	restArgs   string
 	argStart   int // offset of the helper name in the source (for line numbers)
+	literal    bool
+	unparsed   bool
+	// argsOpen: the raw argument text ends inside a comment or a string
+	// literal, so a bracket inside that construct cut the list short.
+	argsOpen bool
 }
 
-// findCallSites locates helper( … ) and fetch( … ) call sites with a
-// string/comment-aware scan. The first argument must be a complete '…',
-// "…" or `…` literal; anything else produces no site here (helpers) and the
-// caller's completeness checks keep dynamic fetch targets out of scope.
-func findCallSites(src string, helpers []string) []callSite {
-	var out []callSite
-	i := 0
-	for i < len(src) {
-		// Skip comments so documented names never parse as calls.
-		switch {
-		case strings.HasPrefix(src[i:], "//"):
-			if j := strings.Index(src[i:], "\n"); j >= 0 {
-				i += j
-				continue
-			}
-			i = len(src)
-			continue
-		case strings.HasPrefix(src[i:], "/*"):
-			if j := strings.Index(src[i:], "*/"); j >= 0 {
-				i += j + 2
-				continue
-			}
-			i = len(src)
-			continue
+// skipNonCode moves past a comment or a string literal that starts at i.
+// ok is false when i is at neither, so the caller reads the character as code.
+func skipNonCode(src string, i int) (next int, ok bool) {
+	switch {
+	case strings.HasPrefix(src[i:], "//"):
+		if j := strings.Index(src[i:], "\n"); j >= 0 {
+			return i + j, true
 		}
-		if q := src[i]; q == '\'' || q == '"' || q == '`' {
-			// Skip over any literal so names inside strings never match.
-			if _, next, ok := scanTSLiteral(src, i); ok {
-				i = next
-				continue
-			}
-			i++
-			continue
+		return len(src), true
+	case strings.HasPrefix(src[i:], "/*"):
+		if j := strings.Index(src[i:], "*/"); j >= 0 {
+			return i + j + 2, true
 		}
-		matched := ""
-		for _, h := range helpers {
-			if strings.HasPrefix(src[i:], h) {
-				before := byte(0)
-				if i > 0 {
-					before = src[i-1]
-				}
-				if i+len(h) < len(src) && (isIdentPart(before) || isIdentPart(src[i+len(h)])) {
-					continue // longer identifier, not the helper
-				}
-				matched = h
-				break
-			}
+		return len(src), true
+	}
+	if q := src[i]; q == '\'' || q == '"' || q == '`' {
+		if _, end, lit := scanTSLiteral(src, i); lit {
+			return end, true
 		}
-		if matched == "" {
-			i++
-			continue
+		return i + 1, true
+	}
+	return i, false
+}
+
+// isKeywordAt reports whether word starts at i as a whole word: a longer
+// identifier is not the word.
+func isKeywordAt(src string, i int, word string) bool {
+	if !strings.HasPrefix(src[i:], word) {
+		return false
+	}
+	end := i + len(word)
+	before := byte(0)
+	if i > 0 {
+		before = src[i-1]
+	}
+	return !isIdentPart(before) && (end >= len(src) || !isIdentPart(src[end]))
+}
+
+// helperNameAt returns the helper whose name starts at i, or "" when none does.
+func helperNameAt(src string, helpers []string, i int) string {
+	for _, h := range helpers {
+		if isKeywordAt(src, i, h) {
+			return h
 		}
-		j := i + len(matched)
-		// Optional generic type arguments <…> between the name and "(".
-		if j < len(src) && src[j] == '<' {
-			depth := 0
-			for ; j < len(src); j++ {
-				if src[j] == '<' {
-					depth++
-				} else if src[j] == '>' {
-					depth--
-					if depth == 0 {
-						j++
-						break
-					}
-				}
-			}
-			if depth != 0 {
-				return out // unterminated generic: stop scanning this file
-			}
-		}
-		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n') {
+	}
+	return ""
+}
+
+// isCallSpace reports the whitespace a call may put between its parts.
+func isCallSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+// skipCallGap moves past the whitespace and comments that may separate a
+// helper name from its type arguments or from its "(".
+func skipCallGap(src string, j int) int {
+	for j < len(src) {
+		if next, ok := skipNonCode(src, j); ok {
+			j = next
+		} else if !isCallSpace(src[j]) {
+			break
+		} else {
 			j++
 		}
-		if j >= len(src) || src[j] != '(' {
-			i = j
+	}
+	return j
+}
+
+// isPropertyName reports whether the word at i continues a member access,
+// as obj.function does: the word is then a property name, not the keyword.
+func isPropertyName(src string, i int) bool {
+	j := i
+	for j > 0 && isCallSpace(src[j-1]) {
+		j--
+	}
+	return j > 0 && src[j-1] == '.'
+}
+
+// skipDeclaration moves past a function declaration that starts at i, with
+// its name when it has one: that name is declared, not called. ok is false
+// when i is not the keyword.
+func skipDeclaration(src string, i int) (next int, ok bool) {
+	if !isKeywordAt(src, i, "function") || isPropertyName(src, i) {
+		return i, false
+	}
+	j := skipCallGap(src, i+len("function"))
+	if j < len(src) && src[j] == '*' {
+		j = skipCallGap(src, j+1)
+	}
+	if j >= len(src) || !isIdentPart(src[j]) {
+		return j, true
+	}
+	for j < len(src) && isIdentPart(src[j]) {
+		j++
+	}
+	return j, true
+}
+
+// skipTypeArgs moves past the generic type arguments (<…>) that follow a
+// helper name. String-literal types and comments are skipped, and the > of
+// => inside a function type does not close them. ok is false for an
+// unterminated generic: the rest of the file cannot be scanned reliably.
+func skipTypeArgs(src string, j int) (next int, ok bool) {
+	if j >= len(src) || src[j] != '<' {
+		return j, true
+	}
+	for depth, j := 1, j+1; j < len(src); j++ {
+		if next, nonCode := skipNonCode(src, j); nonCode {
+			if next >= len(src) {
+				return len(src), false
+			}
+			j = next - 1
 			continue
 		}
-		args, ok := scanCallArgs(src, j+1)
+		switch {
+		case src[j] == '<':
+			depth++
+		case src[j] == '>' && src[j-1] != '=':
+			depth--
+			if depth == 0 {
+				return j + 1, true
+			}
+		}
+	}
+	return len(src), false
+}
+
+// callState is what follows a helper name.
+type callState int
+
+const (
+	notCall  callState = iota // no "(" follows: a reference, not a call
+	parsed                    // the argument list was read
+	unparsed                  // "(" follows, but the argument list does not parse
+)
+
+// callArgsAt reads the call whose helper name ends at nameEnd and returns the
+// raw text between its parentheses and the offset to scan next.
+func callArgsAt(src string, nameEnd int) (args string, next int, state callState) {
+	j, ok := skipTypeArgs(src, skipCallGap(src, nameEnd))
+	if !ok {
+		return "", len(src), notCall
+	}
+	j = skipCallGap(src, j)
+	if j+1 < len(src) && src[j] == '?' && src[j+1] == '.' {
+		j = skipCallGap(src, j+2) // an optional call, helper?.(…)
+	}
+	if j >= len(src) || src[j] != '(' {
+		return "", j, notCall
+	}
+	args, ok = scanCallArgs(src, j+1)
+	if !ok {
+		return "", j, unparsed
+	}
+	return args, j + 1, parsed
+}
+
+// openCommentAt reports whether a comment starting at i never closes in text.
+func openCommentAt(text string, i int) bool {
+	return (strings.HasPrefix(text[i:], "//") && !strings.Contains(text[i:], "\n")) ||
+		(strings.HasPrefix(text[i:], "/*") && !strings.Contains(text[i+2:], "*/"))
+}
+
+// endsInNonCode reports whether text ends inside a comment or a string
+// literal. An argument list was then cut at a bracket inside that construct,
+// so its arguments were not read completely.
+func endsInNonCode(text string) bool {
+	for i := 0; i < len(text); {
+		if openCommentAt(text, i) {
+			return true
+		}
+		next, ok := skipNonCode(text, i)
 		if !ok {
-			i = j
+			i++
 			continue
 		}
-		first, rest, hasFirst := splitCallArgs(args)
-		if !hasFirst {
-			i = j
+		if next == i+1 && (text[i] == '\'' || text[i] == '"' || text[i] == '`') {
+			return true
+		}
+		i = next
+	}
+	return false
+}
+
+// siteArguments fills the first argument of a parsed call: whether it is
+// exactly one '…', "…" or `…` literal, and otherwise its raw expression.
+func siteArguments(site *callSite, args string) {
+	site.argsOpen = endsInNonCode(args)
+	first, rest, _ := splitCallArgs(args)
+	site.urlLiteral, site.restArgs, site.literal = firstArgLiteral(first, rest)
+	if !site.literal {
+		site.urlLiteral, site.restArgs = strings.TrimSpace(first), rest
+	}
+}
+
+// findHelperCalls locates helper( … ) call sites with a string/comment-aware
+// scan. A call whose argument list does not parse is returned as unparsed.
+// Scanning resumes inside the parentheses and inside the ${…} holes of a
+// template literal, so helper calls nested there are found as well.
+func findHelperCalls(src string, helpers []string) []callSite {
+	var out []callSite
+	for i := 0; i < len(src); {
+		if next, ok := skipNonCode(src, i); ok {
+			if src[i] == '`' {
+				out = append(out, templateHoleCalls(src, i, next, helpers)...)
+			}
+			i = next
 			continue
 		}
-		urlLit, restArgs, litOK := firstArgLiteral(first, rest)
-		if litOK {
-			out = append(out, callSite{helper: matched, urlLiteral: urlLit, restArgs: restArgs, argStart: i})
+		if next, ok := skipDeclaration(src, i); ok {
+			i = next
+			continue
 		}
-		i = j + 1
+		helper := helperNameAt(src, helpers, i)
+		if helper == "" {
+			i++
+			continue
+		}
+		args, next, state := callArgsAt(src, i+len(helper))
+		if state == notCall {
+			i = next
+			continue
+		}
+		site := callSite{helper: helper, argStart: i, unparsed: state == unparsed}
+		if state == parsed {
+			siteArguments(&site, args)
+		}
+		out = append(out, site)
+		i = next
+	}
+	return out
+}
+
+// templateHoleCalls returns the helper calls inside the ${…} holes of the
+// template literal that spans src[start:end], at their offsets in src. The
+// template's text is not code; the expressions in its holes are.
+func templateHoleCalls(src string, start, end int, helpers []string) []callSite {
+	var out []callSite
+	for i := start + 1; i+1 < end; {
+		if src[i] == '\\' {
+			i += 2
+			continue
+		}
+		if src[i] != '$' || src[i+1] != '{' {
+			i++
+			continue
+		}
+		holeEnd, ok := scanTSExpr(src, i+2, 1)
+		if !ok {
+			return out
+		}
+		hole := findHelperCalls(src[i+2:holeEnd-1], helpers)
+		for k := range hole {
+			hole[k].argStart += i + 2
+		}
+		out = append(out, hole...)
+		i = holeEnd
+	}
+	return out
+}
+
+// findCallSites returns the call sites whose first argument is one complete
+// '…', "…" or `…` literal. The others are left to findComputedURLCalls, and
+// scanFileActions keeps dynamic fetch targets out of scope.
+func findCallSites(src string, helpers []string) []callSite {
+	var out []callSite
+	for _, site := range findHelperCalls(src, helpers) {
+		if site.literal {
+			out = append(out, site)
+		}
 	}
 	return out
 }
@@ -520,8 +706,8 @@ func scanTSExpr(src string, start, braceDepth int) (int, bool) {
 }
 
 // scanCallArgs returns the raw text between the call's parentheses,
-// balancing (), [] and {} and skipping literals; comments are not expected
-// inside dashboard call arguments and abort the parse (no site).
+// balancing (), [] and {} and skipping literals. A comment is not skipped: a
+// bracket inside one ends the list there or aborts the parse.
 func scanCallArgs(src string, start int) (string, bool) {
 	depth := 0
 	i := start
@@ -799,10 +985,7 @@ var uiActionBaselines = struct {
 	// surfaces are skipped there); the route stays enforced by the gateway
 	// 41-route golden, which the tier check consults.
 	gatewayInfra map[string]string
-	// unserved: the UI renders an explicit unavailable state for an admin
-	// surface that is deliberately NOT served yet (MC-4 contract hole; the
-	// store method exists, the route does not). If one of these starts
-	// resolving anywhere, the hole is closed and the entry must be removed.
+	// unserved: deliberately unmounted UI targets must carry a reason.
 	unserved map[string]string
 }{
 	goldenOnly: map[string]string{}, // #nosec G101 -- URL-path inventory keys, not credentials
@@ -810,10 +993,7 @@ var uiActionBaselines = struct {
 		"POST /api/mcp/auth/{}/begin":  "gateway agent-principal OAuth begin; /api/mcp/* excluded from the public REST spec by design",
 		"POST /api/mcp/credentials/{}": "gateway agent-principal headers credential; /api/mcp/* excluded from the public REST spec by design",
 	},
-	unserved: map[string]string{ // #nosec G101 -- URL-path inventory keys, not credentials
-		"GET /api/organizations/{}/mcp/user-credentials":          "MC-4 contract hole: admin surface not served; UI renders the explicit unavailable state on 404",
-		"DELETE /api/organizations/{}/mcp/user-credentials/{}/{}": "MC-4 contract hole: proposed admin surface, route deliberately not registered",
-	},
+	unserved: map[string]string{},
 }
 
 // classifyUIAction resolves one action against the four surfaces and

@@ -4,20 +4,18 @@ package education
 
 import (
 	"context"
-	"fmt"
-	"strings"
-	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
 )
 
-// Constants.
+// These identifiers remain available to callers that display the shipped profile.
 const (
 	ID          = "education_ferpa"
 	RegionName  = policy.Region("US")
 	PackName    = "Education FERPA Compliance"
-	Description = "FERPA student data protection: detects and redacts PII from educational records before upstream inference, enforces US-only data residency for student data."
+	Description = "Flags education keywords in the last chat message without changing its text. Configure routing separately."
 )
 
 // ResidencyRule mirrors policy.ResidencyRule.
@@ -29,112 +27,72 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules returns the built-in rule set.
-func DefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"US"},
-		AllowedModelFamilies: []string{"sovereign_us", "open_weights"},
-		DataResidency:        "US", // Student data must stay in US (FERPA).
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: nil,
-	}
+// DefaultRules reads a new copy of the shipped defaults.
+func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
+
+// Pack keeps a verified snapshot. Do not copy it after first use.
+type Pack struct{ snapshot installed.Snapshot }
+
+func asset() installed.Asset {
+	return installed.Asset{LegacyOnly: true, ID: ID, Region: RegionName, Digest: "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612"}
 }
 
-// Pack is the Education vertical pack.
-type Pack struct {
-	mu   sync.RWMutex
-	rule ResidencyRule
+func (p *Pack) current() *installed.Revision {
+	return p.snapshot.Bind(asset(), "", "")
 }
 
-// New creates a new Education pack with default rules.
+// New loads the shipped profile. An unavailable profile denies all operations.
 func New() *Pack {
-	return &Pack{rule: DefaultRules()}
+	p := &Pack{}
+	p.current()
+	return p
 }
 
-// ID implements verticals.Vertical.
+// Load verifies an operator-pinned file. Pass two empty strings for the shipped file.
+func Load(dir, digest string) (*Pack, error) {
+	p := &Pack{}
+	if err := p.snapshot.Bind(asset(), dir, digest).Err(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// ID is the stable assignment key across profile revisions.
 func (p *Pack) ID() string { return ID }
 
-// Region implements policy.Pack.
+// Region identifies the profile scope independently of its allowed destinations.
 func (p *Pack) Region() policy.Region { return RegionName }
 
-// Name returns the human-readable pack name.
-func (p *Pack) Name() string { return PackName }
+// Name reads the verified title, or returns an empty string on load failure.
+func (p *Pack) Name() string { return p.current().Name() }
 
-// Description returns a short description of the pack's compliance scope.
-func (p *Pack) Description() string { return Description }
+// Description reads the verified summary, or returns an empty string on load failure.
+func (p *Pack) Description() string { return p.current().Description() }
 
-// DefaultRules is exposed for DB seeding / admin UI.
-func (p *Pack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
-	}
-}
+// DefaultRules returns a copy including any instance override.
+func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
 
-// SetRules updates the pack's residency rules.
+// Digest identifies the verified file. It is empty when the profile is unavailable.
+func (p *Pack) Digest() string { return p.current().Digest() }
+
+// SetRules replaces this instance’s residency settings without changing the file pin.
 func (p *Pack) SetRules(r ResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
+	p.current().SetRules(policy.ResidencyRule(r))
 }
 
-// Evaluate implements policy.Pack.
-func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
-	}
-
-	var violations []string
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in allowed jurisdictions", in.ModelRegion))
-	}
-
-	return policy.Decision{
-		Allowed:    len(violations) == 0,
-		Region:     RegionName,
-		PackID:     ID,
-		Reason:     "",
-		Violations: violations,
-	}
+// Evaluate checks the model region, preferring an explicit override to instance settings.
+func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
+	return p.current().Evaluate(ctx, in, override)
 }
 
-// Transform implements verticals.Vertical — student data redaction.
+// Transform applies the verified prompt markers without rewriting the prompt.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	if strings.Contains(strings.ToLower(in.Prompt), "student") ||
-		strings.Contains(strings.ToLower(in.Prompt), "grade") ||
-		strings.Contains(strings.ToLower(in.Prompt), "gpa") {
-		if in.Metadata == nil {
-			in.Metadata = make(map[string]string)
-		}
-		in.Metadata["ferpa_flagged"] = "true"
-		in.Metadata["education_data_detected"] = "true"
-	}
-
-	resp := verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}
-	return ctx, resp, nil
+	return p.current().Transform(ctx, in)
 }
 
-// Report implements verticals.Vertical.
-func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
-	return []byte(fmt.Sprintf(
-		`{"vertical":"education","org_id":"%s","from":"%s","until":"%s","compliance":"ferpa"}`,
-		orgID, from, until,
-	)), nil
+// Report exports the configured compliance label for the requested organization and period.
+func (p *Pack) Report(ctx context.Context, orgID, from, until, mode string) ([]byte, error) {
+	return p.current().Report(ctx, orgID, from, until, mode)
 }
 
 var _ verticals.Vertical = (*Pack)(nil)

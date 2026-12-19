@@ -2,7 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -21,7 +24,26 @@ var gpGapGuardKey = "sk-" + strings.Repeat("A", 24)
 func fuzzGpGapGuards(f *fuzzSeedRegistrar) {
 	f.Helper()
 	gpGapDispatch(f, gpGapGuardOff, gpGapGuardClean, gpGapGuardLog, gpGapGuardRedacts, gpGapGuardDenies,
-		gpGapGuardShadowDetects, gpGapGuardShadowFails, gpGapGuardFaultDenies)
+		gpGapGuardShadowDetects, gpGapGuardShadowFails, gpGapGuardFaultDenies, gpGapGuardSnapshot)
+}
+
+func gpGapGuardSnapshot(t *testing.T, text string) {
+	t.Helper()
+	gw := goldenChatGateway(t, "http://unused.invalid")
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/completions", nil)
+	body := []byte(`{"prompt":"` + text + " " + gpGapGuardKey + `"}`)
+	in := admissionCoreInput{Model: "gpt-4o", Body: body}
+	_, ok := gw.admissionCore(httptest.NewRecorder(), req, gw.log, in)
+	require.True(t, ok)
+	gw.guardHooks = guardhooks.New(guardhooks.ModeDeny)
+	out, err := gw.applyRequestGuards(gw.guardContext(req.Context()), body)
+	require.NoError(t, err)
+	require.Equal(t, body, out)
+	for _, ctx := range []context.Context{t.Context(), gw.guardContext(t.Context())} {
+		out, err := gw.applyRequestGuards(ctx, body)
+		require.ErrorIs(t, err, guardhooks.ErrDenied)
+		require.Nil(t, out)
+	}
 }
 
 func gpGapGuardOff(t *testing.T, text string) {

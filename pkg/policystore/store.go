@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -23,110 +24,138 @@ func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// Upsert creates or updates a policy pack override for an org.
-func (s *Store) Upsert(ctx context.Context, c PackConfig) (PackConfig, error) {
-	if s.pool == nil {
-		return PackConfig{}, ErrNoDB
-	}
-	if !IsValidRegion(c.Region) {
-		return PackConfig{}, fmt.Errorf("invalid region %q: must be SG, IN, or ID", c.Region)
-	}
+const packFields = "id, org_id, region, pack_id, config, version, enabled, created_at, updated_at"
 
-	id := uuid.New()
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO policy_packs (id, org_id, region, pack_id, config)
-		VALUES ($1, $2, $3, $4, $5)
+func readPack(row pgx.Row) (PackConfig, error) {
+	var c PackConfig
+	var orgID uuid.UUID
+	err := row.Scan(&c.ID, &orgID, &c.Region, &c.PackID, &c.Config, &c.Version, &c.Enabled, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return PackConfig{}, err
+	}
+	c.OrgID = &orgID
+	c.CreatedAt = c.CreatedAt.UTC()
+	c.UpdatedAt = c.UpdatedAt.UTC()
+	return c, nil
+}
+
+// Upsert preserves the active-by-default contract for callers without an enabled flag.
+func (s *Store) Upsert(ctx context.Context, c PackConfig) (PackConfig, error) {
+	c.Enabled = true
+	return s.SaveForOrg(ctx, c)
+}
+
+type packWriter interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func putActive(ctx context.Context, db packWriter, c PackConfig) (PackConfig, error) {
+	return readPack(db.QueryRow(ctx, `
+		INSERT INTO policy_packs (org_id, region, pack_id, config)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (org_id, region) WHERE enabled = true DO UPDATE
 			SET pack_id = EXCLUDED.pack_id,
 			    config = EXCLUDED.config,
-			    updated_at = now()
-	`, id, c.OrgID.String(), c.Region, c.PackID, c.Config)
-	if err != nil {
-		return PackConfig{}, fmt.Errorf("upsert policy pack: %w", err)
-	}
-
-	return PackConfig{
-		ID:        id,
-		OrgID:     c.OrgID,
-		Region:    c.Region,
-		PackID:    c.PackID,
-		Config:    c.Config,
-		Version:   1,
-		Enabled:   true,
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-	}, nil
+			    updated_at = GREATEST(clock_timestamp(), policy_packs.updated_at + interval '1 microsecond')
+		RETURNING `+packFields, *c.OrgID, c.Region, c.PackID, c.Config))
 }
 
-// GetByOrgRegion retrieves a single policy pack for an org.
+// SaveForOrg honors the explicit enabled state provided by the admin API.
+func (s *Store) SaveForOrg(ctx context.Context, c PackConfig) (PackConfig, error) {
+	if s.pool == nil {
+		return PackConfig{}, ErrNoDB
+	}
+	if c.OrgID == nil || *c.OrgID == uuid.Nil {
+		return PackConfig{}, fmt.Errorf("organization id is required")
+	}
+	if !IsValidRegion(c.Region) {
+		return PackConfig{}, fmt.Errorf("invalid region %q: must be SG, IN, ID, or JP", c.Region)
+	}
+	if c.Enabled {
+		pack, err := putActive(ctx, s.pool, c)
+		if err != nil {
+			return PackConfig{}, fmt.Errorf("upsert policy pack: %w", err)
+		}
+		return pack, nil
+	}
+	// Only active rows participate in the unique index. Resolve the current
+	// identity under that index and disable it before the transaction commits.
+	var saved PackConfig
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		row, err := putActive(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		saved, err = readPack(tx.QueryRow(ctx, disablePackSQL+`
+			AND org_id = $1 AND id = $2 RETURNING `+packFields, *c.OrgID, row.ID))
+		return err
+	})
+	if err != nil {
+		return PackConfig{}, fmt.Errorf("save disabled policy pack: %w", err)
+	}
+	return saved, nil
+}
+
+// GetByOrgRegion retrieves the active policy pack for an organization and region.
 func (s *Store) GetByOrgRegion(ctx context.Context, orgID, region string) (*PackConfig, error) {
 	if s.pool == nil {
 		return nil, ErrNoDB
 	}
-	var id uuid.UUID
-	var packID string
-	var cfg json.RawMessage
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, pack_id, config FROM policy_packs
+	pack, err := readPack(s.pool.QueryRow(ctx, `
+		SELECT `+packFields+` FROM policy_packs
 		WHERE org_id::text = $1 AND region = $2 AND enabled = true
-	`, orgID, region).Scan(&id, &packID, &cfg)
+	`, orgID, region))
 	if err != nil {
 		return nil, fmt.Errorf("get policy pack: %w", err)
 	}
-
-	return &PackConfig{
-		ID:        id,
-		Region:    region,
-		PackID:    packID,
-		Config:    cfg,
-		Version:   1,
-		Enabled:   true,
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-	}, nil
+	return &pack, nil
 }
 
-// List retrieves all enabled policy packs for an org.
+// List returns active policy packs for an organization.
 func (s *Store) List(ctx context.Context, orgID string) ([]PackConfig, error) {
 	if s.pool == nil {
 		return nil, ErrNoDB
 	}
-
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, region, pack_id, config::text, version, enabled, created_at, updated_at
-		FROM policy_packs
-		WHERE org_id::text = $1 AND enabled = true
-		ORDER BY region
+		SELECT `+packFields+` FROM policy_packs
+		WHERE org_id::text = $1 AND enabled = true ORDER BY region
 	`, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("list policy packs: %w", err)
 	}
 	defer rows.Close()
-
 	var records []PackConfig
 	for rows.Next() {
-		var id uuid.UUID
-		var region, packID string
-		var cfg json.RawMessage
-		var version int
-		var enabled bool
-		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&id, &region, &packID, &cfg, &version, &enabled, &createdAt, &updatedAt); err != nil {
-			continue
+		pack, err := readPack(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan policy pack: %w", err)
 		}
-		records = append(records, PackConfig{
-			ID: id, Region: region, PackID: packID, Config: cfg,
-			Version: version, Enabled: enabled, CreatedAt: createdAt, UpdatedAt: updatedAt,
-		})
+		records = append(records, pack)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read policy packs: %w", err)
 	}
 	return records, nil
 }
 
+// DeleteForOrg disables an active row only within the requested organization.
+func (s *Store) DeleteForOrg(ctx context.Context, orgID, id uuid.UUID) (bool, error) {
+	if s.pool == nil {
+		return false, ErrNoDB
+	}
+	result, err := s.pool.Exec(ctx, disablePackSQL+`
+		AND org_id = $1 AND id = $2
+	`, orgID, id)
+	if err != nil {
+		return false, fmt.Errorf("disable policy pack: %w", err)
+	}
+	return result.RowsAffected() == 1, nil
+}
+
 // Delete disables a policy pack by its record ID.
 func (s *Store) Delete(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE policy_packs SET enabled = false, updated_at = now()
-		WHERE id = $1
+	_, err := s.pool.Exec(ctx, disablePackSQL+`
+		AND id = $1
 	`, id)
 	if err != nil {
 		return fmt.Errorf("delete policy pack: %w", err)
@@ -150,9 +179,9 @@ type PackConfig struct {
 // ErrNoDB is returned when the store has no database pool.
 var ErrNoDB = fmt.Errorf("policystore: no database pool configured")
 
-// IsValidRegion checks if a region string is a recognized Asia region (SG/IN/ID).
+// IsValidRegion reports whether the region has a supported residency pack.
 func IsValidRegion(r string) bool {
-	return r == "SG" || r == "IN" || r == "ID"
+	return r == "SG" || r == "IN" || r == "ID" || r == "JP"
 }
 
 // PolicyPackRecord represents a row from the policy_packs table.
@@ -212,7 +241,7 @@ func (s *Store) UpsertPolicyPack(ctx context.Context, orgID, region, packID stri
 		ON CONFLICT (org_id, region) WHERE enabled = true DO UPDATE
 			SET pack_id = EXCLUDED.pack_id,
 			    config = EXCLUDED.config,
-			    updated_at = now()
+			    updated_at = GREATEST(clock_timestamp(), policy_packs.updated_at + interval '1 microsecond')
 	`, orgID, region, packID, configJSON)
 	if err != nil {
 		return fmt.Errorf("upsert policy pack: %w", err)
@@ -222,9 +251,8 @@ func (s *Store) UpsertPolicyPack(ctx context.Context, orgID, region, packID stri
 
 // DeletePolicyPack disables a policy pack for an org.
 func (s *Store) DeletePolicyPack(ctx context.Context, orgID string, region string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE policy_packs SET enabled = false, updated_at = now()
-		WHERE org_id::text = $1 AND region = $2
+	_, err := s.pool.Exec(ctx, disablePackSQL+`
+		AND org_id::text = $1 AND region = $2
 	`, orgID, region)
 	if err != nil {
 		return fmt.Errorf("delete policy pack: %w", err)

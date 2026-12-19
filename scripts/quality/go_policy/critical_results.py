@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Validate real mutation and fuzz coverage against source-bound declarations."""
 from fractions import Fraction
+from functools import lru_cache
 import heapq
 import json
 import math
@@ -9,19 +10,18 @@ from pathlib import Path
 import re
 
 
+@lru_cache(maxsize=4096)
+def _profile_path(file):
+    return Path(file).as_posix()
+
+
 def same_file(actual, expected):
-    actual = Path(actual).as_posix()
+    actual = _profile_path(actual)
     return actual == expected or actual.endswith('/' + expected)
 
 
 class ProfileIndex:
-    """Precomputed per-file index over one coverage profile's blocks.
-
-    Same-block verdicts, same semantics: queries that previously scanned
-    every profile row now scan only the rows of files matching the same
-    same_file rule, and the naive row iteration stays available so no
-    consumer's result can change.
-    """
+    """Group blocks by normalized path and preserve source order for full rows."""
 
     __slots__ = ('rows', '_by_file', '_matched', '_by_file_pos',
                  '_matched_rows')
@@ -31,7 +31,7 @@ class ProfileIndex:
         by_file = {}
         by_file_pos = {}
         for index, (file, line, count, _) in enumerate(self.rows):
-            key = Path(file).as_posix()
+            key = _profile_path(file)
             by_file.setdefault(key, []).append((line, count))
             by_file_pos.setdefault(key, []).append(index)
         self._by_file = by_file

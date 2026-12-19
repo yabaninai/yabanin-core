@@ -40,8 +40,8 @@ func TestAccountingCrossTenantScoping(t *testing.T) {
 	// Exactly one billed row per org, bound to that org only.
 	s.requireSharedCorrelationBilled(t, rid, orgA, orgB)
 
-	idA := s.requireCrossTenantDebit(t, rid, orgA)
-	idB := s.requireCrossTenantDebit(t, rid, orgB)
+	idA := s.requireSettledDebit(t, rid, orgA, "cross-tenant")
+	idB := s.requireSettledDebit(t, rid, orgB, "cross-tenant")
 	if idA == idB {
 		t.Fatal("independent tenant requests received the same invocation ID")
 	}
@@ -56,19 +56,19 @@ func TestAccountingCrossTenantScoping(t *testing.T) {
 }
 
 // Debit settlement is asynchronous even after request admission reconciliation.
-func (s *stand) requireCrossTenantDebit(t *testing.T, rid, org string) string {
+func (s *stand) requireSettledDebit(t *testing.T, rid, org, phase string) string {
 	t.Helper()
 	requireEventually(t, time.Minute, 100*time.Millisecond, func() bool {
 		return s.oracleCount(t, `SELECT count(*) FROM settlement_jobs
 			WHERE request_id=$1 AND org_id=$2 AND status='settled'
 			  AND charge_kind IN ('resale_deduction','team_spend')`, rid, org) == 2
-	}, "the tenant must settle both the wallet debit and the team spend")
-	id := s.requireUUIDKeyedCharge(t, rid, org, "cross-tenant")
+	}, "%s: tenant %s must settle the wallet debit and team spend for %s", phase, org, rid)
+	id := s.requireUUIDKeyedCharge(t, rid, org, phase)
 	c := s.oracleUsageByInvocation(t, id, org)
 	if c.SumCents > 0 || c.TopupRows != 0 {
 		t.Fatalf("unexpected wallet totals for invocation %s: %+v", id, c)
 	}
-	s.requireSettlementIntents(t, rid, org, "cross-tenant", map[string]int{"resale_deduction": 1, "team_spend": 1})
+	s.requireSettlementIntents(t, rid, org, phase, map[string]int{"resale_deduction": 1, "team_spend": 1})
 	const scopedCharges = `SELECT count(*) FROM settlement_jobs j
 		WHERE j.org_id=$1 AND j.request_id=$2 AND j.invocation_id=$3::uuid
 		  AND j.amount_micro_usd=$4 AND j.status='settled'

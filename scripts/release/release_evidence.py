@@ -113,9 +113,11 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/quality"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import license_check  # noqa: E402  (reuse: FORBIDDEN, source_files, source_fingerprint)
+import residency_bundle
 import oci_build_receipt
 import mock_release_receipt
 import dashboard_evidence  # noqa: E402  (single recorded token equivalence)
@@ -1872,19 +1874,69 @@ def _notice_binding_failures(root: Path, dist: Path, d: dict) -> list:
     return fails
 
 
+_GATEWAY_PACKS = (
+    "packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
+    "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
+    "packs/verticals/carbon_brsr.json", "packs/verticals/defense_itar.json",
+    "packs/verticals/education_ferpa.json", "packs/verticals/finance_rbi.json",
+    "packs/verticals/halal_bpjph.json", "packs/verticals/healthcare_phi.json",
+    "packs/verticals/legal_privilege.json",
+)
+
+
+def _pack_file_failure(source: Path, shipped: Path, digests: list[str], pin: str | None) -> str | None:
+    if source.is_symlink() or not source.is_file():
+        return "source is not a regular file"
+    if shipped.is_symlink() or not shipped.is_file():
+        return "release copy is not a regular file"
+    data = source.read_bytes()
+    if shipped.stat().st_size != len(data) or shipped.read_bytes() != data:
+        return "release copy differs from source"
+    if len(digests) != 1:
+        return f"expected exactly one SHA256SUMS entry, found {len(digests)}"
+    if digests[0] != hashlib.sha256(data).hexdigest():
+        return "sha drift versus SHA256SUMS"
+    if digests[0] != pin:
+        return "digest differs from release pin"
+    return None
+
+
+def _gateway_pack_failures(root: Path, dist: Path, lines: list[str]) -> list[str]:
+    for directory in (root / "packs", root / "packs/residency", root / "packs/verticals",
+                      dist / "packs", dist / "packs/residency", dist / "packs/verticals"):
+        if directory.is_symlink() or not directory.is_dir():
+            return [f"distribution: {directory.relative_to(root)} is not a non-symlink directory"]
+
+    records = [line.partition(" ") for line in lines]
+    fails = []
+    pins = dict(residency_bundle.RESIDENCY_INPUTS + residency_bundle.VERTICAL_INPUTS)
+    for rel in _GATEWAY_PACKS:
+        digests = [digest for digest, _, field in records if field in (" " + rel, "*" + rel)]
+        problem = _pack_file_failure(root / rel, dist / rel, digests, pins.get(rel))
+        if problem:
+            fails.append(f"distribution: {rel}: {problem}")
+    return fails
+
+
 def distribution_failures(root: Path, ev: dict) -> list:
     d = ev.get("distribution", {})
     dist = root / "dist/release"
+    if dist.parent.is_symlink() or dist.is_symlink():
+        return ["distribution: dist/release must not traverse symlink directories"]
     sums = dist / "SHA256SUMS"
+    if sums.is_symlink():
+        return ["distribution: dist/release/SHA256SUMS must not be a symlink"]
     if not sums.is_file():
         return ["distribution: dist/release/SHA256SUMS absent (run release-artifacts.sh)"]
+    lines = sums.read_text().splitlines()
     actual = {}
-    for line in sums.read_text().splitlines():
+    for line in lines:
         digest, _, name = line.partition("  ")
         actual[name.strip()] = digest
     evb = {b.get("name"): b for b in d.get("binaries", [])}
     fails = _binary_binding_failures(root, dist, actual, evb)
     fails.extend(_notice_binding_failures(root, dist, d))
+    fails.extend(_gateway_pack_failures(root, dist, lines))
     return fails
 
 

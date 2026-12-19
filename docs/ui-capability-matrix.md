@@ -4,6 +4,8 @@ Static reconciliation of every route registration on the Yabanin admin service
 against the published OpenAPI snapshot and the dashboard client surface.
 The authoritative full record set is `docs/ui-capability-matrix.json`;
 this file is the human-readable summary and the drift register.
+The audit describes `ffc01005`. The inventory at `10845803` compares
+operations by method, path and `operationId`.
 
 ## Sources and method
 
@@ -25,7 +27,7 @@ this file is the human-readable summary and the drift register.
 | `protocol_only` | transport/protocol/health/data-plane endpoint excluded from the admin capability surface (per-entry reason below) |
 | `unavailable` | surface referenced by the dashboard (or gateway) with no admin-route registration |
 
-## Summary
+## Historical summary at `ffc01005`
 
 | metric | value |
 |---|---|
@@ -44,6 +46,89 @@ operationIds and cover all 273 distinct snapshot operations exactly, except
 `GET /api/me`, which two mounts cover (R4). The remaining 10 `protocol_only`
 entries (metrics, OIDC×2, SAML×5, EE session, `/v1/feedback`) and 18 `partial` pairs are
 registered but undocumented.
+
+## Inventory at `10845803`
+
+Counts and record evidence are for `ffc01005` unless this section says
+otherwise. For `10845803286fa5541a8314e3753dfbeb28ea85c7`, read the 307
+`capabilities` records together with the eight in `rebinds[0].added` of the
+JSON; for each entry in `rebinds[0].corrected`, replace the `capabilities`
+record with the same `capability_id` by the entry's `record`; none was removed.
+
+| metric | `ffc01005` | `10845803` |
+|---|---|---|
+| route registration sites | 303 | 311 |
+| unique method+path pairs | 301 | 309 |
+| OpenAPI operations (paths) | 273 (183) | 281 (189) |
+| registered but absent from `admin.openapi.yaml` | 28 | 28 (the same set) |
+| snapshot operations without a registration | 0 | 0 |
+| dashboard hash routes (the `Page` union in `App.tsx`) | 36 | 36 (the same set) |
+
+The comparison covers method, path and `operationId`; other parts of an
+operation may differ between the two bases.
+
+| method | path | registration | grant and org selector | `operationId` | dashboard |
+|---|---|---|---|---|---|
+| GET | `/api/admin/meters` | `router_dimensions.go:9` | root, or `analytics.read` on `org_id` | `listDimensionalMeters` | none |
+| POST | `/api/admin/meters` | `router_dimensions.go:10` | root, or `budgets.manage` on `org_id` | `registerDimensionalMeter` | none |
+| POST | `/api/admin/dimensions/observations` | `router_dimensions.go:11` | root, or `budgets.manage` on `org_id` | `ingestDimensionalObservations` | none |
+| POST | `/api/admin/dimensions/import/csv` | `router_dimensions.go:12` | root, or `budgets.manage` on `org_id` | `importDimensionalObservationsCSV` | none |
+| GET | `/api/admin/dimensions/components` | `router_dimensions.go:13` | root, or `analytics.read` on `org_id` | `queryDimensionalComponents` | `cost` (`dimensions.ts:68`) |
+| GET | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:42` | root; nonzero `{id}` UUID; a nonempty `X-Yabanin-Org-Id` must equal the UUID's canonical string | `listVerifiedChatModels` | `org-settings` (`verifiedChat.ts:27`) |
+| POST | `/api/orgs/{id}/verified-chat-models` | `verified_chat.go:43` | root; nonzero `{id}` UUID; a nonempty `X-Yabanin-Org-Id` must equal the UUID's canonical string | `activateVerifiedChatModel` | `org-settings` (`verifiedChat.ts:31`) |
+| DELETE | `/api/orgs/{id}/verified-chat-models/{name}` | `verified_chat.go:44` | root; nonzero `{id}` UUID; a nonempty `X-Yabanin-Org-Id` must equal the UUID's canonical string | `disableVerifiedChatModel` | `org-settings` (`verifiedChat.ts:35-36`) |
+
+- All eight require an admin session; CSRF validation applies to the
+  mutations, not to GET. Each is documented in `admin.openapi.yaml`.
+- "None" means no dashboard client call for that operation was found in this
+  revision.
+- The dimension routes take the organization in the `org_id` query parameter
+  and check root or the role's permission inside each handler; a member
+  without the permission gets 404.
+- The `cost` and `org-settings` navigation entries are root-only, which is
+  narrower than the dimension read gate.
+- The verified-chat routes are always registered behind `MustBeRoot`;
+  `SetVerifiedChat` enables the service only with `VerifiedChatOnly` and a
+  store. Without the service, GET answers 400 for an invalid scope and
+  otherwise 200 with `available: false`; POST and DELETE answer 404 before
+  checking the scope.
+- Only these three endpoint registrations have a path that is not a literal.
+  (The SCIM subrouter also takes its prefix from a `const`, at
+  `router_scim.go:20`.)
+- R1 and R2 are unchanged. The 273-operation count and the "frozen"
+  description apply to `ffc01005` only.
+- With the eight added records the inventory holds 315: `verified` 256,
+  `partial` 19, `protocol_only` 36, `unavailable` 4. The 307 earlier records
+  and the family totals describe `ffc01005`: apart from the page evidence
+  supplied for the three corrected records below, this inventory does
+  not establish current grants or page coverage for them and has no
+  grant×page×endpoint mapping.
+
+### Corrections to three `ffc01005` records
+
+Three `capabilities` records say `none (API-only)` where the dashboard calls
+the operation. The calls exist at `ffc01005` as well. The `grant_scope` string
+of each corrected record is inherited from the audited record, not
+re-established: for the two GET records `session+CSRF` names the middleware
+group, and GET requests are exempt from CSRF validation
+(`pkg/adminauth/auth.go:561`). Line numbers are for `10845803`. No replacement
+UI evidence is supplied for the other 286 `capabilities` records with the
+label `none (API-only)`.
+
+| capability | method | path | dashboard |
+|---|---|---|---|
+| `cap-180` | GET | `/api/organizations/{id}/spend-alert` | `budgets`, `exports` and `overview`, root only |
+| `cap-181` | PATCH | `/api/organizations/{id}/spend-alert` | `budgets` and `exports`, root only |
+| `cap-206` | GET | `/api/orgs/{id}/provider-credentials` | `org-settings` and `onboarding` |
+
+- `budgets` and `exports` are `anyOrg` navigation items (`App.tsx:119-120`);
+  each page gates the spend-alert controls with `isRoot` (`BudgetsPage.tsx:874`,
+  `ExportsPage.tsx:173`), as the correction under R7 records.
+- `org-settings` renders the provider-keys section, and so sends the list
+  request, only on that tab of a nonempty organization once permission loading
+  has finished, for root or a null `perms.me` (`OrgSettingsPage.tsx:94-95`,
+  `:123`, `:869`); `onboarding` requests the list for the organization in its
+  URL without a permission check (`OnboardingPage.tsx:105`).
 
 ## Drift register
 
@@ -78,13 +163,11 @@ for one path is a contract hazard worth resolving in a follow-up leaf.
 snapshot has a single `me` operation. Both records are kept with their distinct
 grant scopes; no action needed beyond keeping both documented.
 
-### R5 — MCP user-credentials: dashboard calls with no admin route
+### R5 — MCP user-credentials: agent self-service only
 
-`mcpCredentials.ts` calls `GET`/`DELETE /api/organizations/{id}/mcp/user-credentials`.
-No admin route mounts them (verified across `services/`); the store method
-(`adminstore.Store.ListMCPUserCredentials`) exists and the client renders an honest
-"endpoint not available" state on 404. Recorded as `unavailable` (cap-u01/u02);
-suggested leaf: mount the read root-only+S01 or retire the client call.
+The list and single-row delete routes are now registered and documented (cap-u01/u02).
+They require an agent bearer key and enforce ownership and enabled server grants.
+A dashboard admin session does not provide that identity, even for root.
 
 ### R6 — Dashboard depends on gateway agent-principal MCP flows
 
@@ -102,6 +185,13 @@ Every root-only endpoint family consumed by the dashboard is reached only from
 `classifier`, `overview`), and org-permission-gated clients map to `anyOrg` items.
 The full grant×page×endpoint mapping remains CUI-00-02 work; nothing observed here
 contradicts it.
+
+Correction at `10845803`: the claim about the navigation items fails for two
+root-only operations. `budgets` and `exports` are `anyOrg` navigation items
+(`App.tsx:119-120`) from which the pages call the spend-alert operations (GET
+and PATCH), gating the controls inside each page with `isRoot`. The calls and
+the navigation gates are the same at `ffc01005`. Navigation visibility and
+operation access are separate facts.
 
 ### R8 — Snapshot hygiene (positive)
 
@@ -173,16 +263,16 @@ registration. The drift is entirely in the undocumented-registered direction (R1
 | PUT | `/api/sovereign/policy/{org_id}` | `services/admin/handlers/router_models.go:41` | — |
 | GET | `/api/templates/marketplace` | `services/admin/handlers/router_ops.go:44` | — |
 
-## Unavailable records (4)
+## Current per-user MCP credential surfaces
 
-| id | method | path | why |
+| id | method | path | current status |
 |---|---|---|---|
-| cap-u01-GET-api-organizations-id-mcp-user-credentials | GET | `/api/organizations/{id}/mcp/user-credentials` | no admin route; store method exists |
-| cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent | DELETE | `/api/organizations/{id}/mcp/user-credentials/{server}/{agentId}` | no admin route; store method exists |
-| cap-u03-POST-api-mcp-credentials-server | POST | `/api/mcp/credentials/{server}` | gateway surface, not an admin route |
-| cap-u04-POST-api-mcp-auth-server-begin | POST | `/api/mcp/auth/{server}/begin` | gateway surface, not an admin route |
+| cap-u01-GET-api-organizations-id-mcp-user-credentials | GET | `/api/organizations/{id}/mcp/user-credentials` | Root session; lists all masked rows for the path organization. |
+| cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent | DELETE | `/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}` | Root session, CSRF and typed `server/agent_id`; revocation and operator audit commit together. |
+| cap-u03-POST-api-mcp-credentials-server | POST | `/api/mcp/credentials/{server}` | Gateway agent surface; not offered in the root dashboard. |
+| cap-u04-POST-api-mcp-auth-server-begin | POST | `/api/mcp/auth/{server}/begin` | Gateway agent surface; not offered in the root dashboard. |
 
-## Capability families (all 307 records)
+## Historical capability families (307 records at `ffc01005`)
 
 | mount (guard family) | records | states |
 |---|---|---|
@@ -241,6 +331,36 @@ Per-record detail (handler, `handler_ref`, grant scope, UI evidence, conditional
 - Method counts treat the two normalized registrations (`payload-grants`, `/metrics`)
   as POST and GET respectively; both carry an `availability`-style note in evidence.
 
+## Guard-pack admin routes at `82122a77`
+
+The rebind for `82122a777cef231f01db8b70631592d821842d47` supplies eight
+replacement records in `rebinds[3].corrected`. Apply them by `capability_id`
+after the earlier rebinds, whether the record was in `capabilities` or an
+earlier `added` array. The earlier snapshots and their counts are unchanged;
+only the guard-pack records are rebound here.
+
+`mountGuard` in `services/admin/handlers/guardpacks.go` registers
+the following deployment-global operations. All require an admin cookie session
+and `MustBeRoot`. The protected router applies CSRF validation to POST, not
+GET. The root group also installs `OrgScopeMiddleware`, but guard-pack paths
+are not org-scoped and do not require `X-Yabanin-Org-Id`.
+
+| Method | Path | Effective guard | OpenAPI operation ID |
+|---|---|---|---|
+| GET | `/api/guard-packs` | Root session | `listGuardPacks` |
+| GET | `/api/guard-packs/status` | Root session | `getGuardPackStatus` |
+| POST | `/api/guard-packs/validate` | Root session + CSRF | `validateGuardPack` |
+| POST | `/api/guard-packs/compare-coverage` | Root session + CSRF | `compareGuardPackCoverage` |
+| POST | `/api/guard-packs/compare-sample` | Root session + CSRF | `compareGuardPackSample` |
+| POST | `/api/guard-packs/simulate` | Root session + CSRF | `simulateGuardPack` |
+| POST | `/api/guard-packs/activate` | Root session + CSRF | `activateGuardPack` |
+| POST | `/api/guard-packs/rollback` | Root session + CSRF | `rollbackGuardPack` |
+
+All eight are documented admin operations; none is internal-only. The dashboard
+API client in `web/dashboard/src/api/guardPacks.ts` calls all eight. The router
+guards and org-scope list are in `services/admin/handlers/router.go` and
+`services/admin/handlers/authz.go`, respectively.
+
 ## Regeneration
 
 Re-run the extraction against the same base: registration literals from
@@ -248,3 +368,17 @@ Re-run the extraction against the same base: registration literals from
 client calls from `web/dashboard/src/api/*.ts`; then join on normalized
 (method, path-template) pairs. This file and the JSON are generated together and
 must not be edited apart.
+
+`python3 scripts/capability_inventory.py --root . --sites --check` is a
+read-only recount of the registrations and the OpenAPI operations that lists
+every method and path pair, with its count, on which the inventory and the
+source disagree. A registration whose path is neither a string literal nor a
+const is reported instead of counted. It compares method and path only: record
+states, operation IDs, UI evidence and permissions are not checked. The
+dashboard client calls are still read by hand.
+`--check` rejects missing inventory records and OpenAPI operations without a
+registration. It also rejects guard-pack registrations without an OpenAPI
+operation; unrelated undocumented routes are reported without failing this check.
+The inventory at `10845803` compares operations
+at that revision. For the three corrected records, also check the cited page
+and component call sites and their in-page conditions.

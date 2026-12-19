@@ -4669,33 +4669,31 @@
    "capability_id": "cap-u01-GET-api-organizations-id-mcp-user-credentials",
    "method": "GET",
    "path": "/api/organizations/{id}/mcp/user-credentials",
-   "handler": "no admin route (store method adminstore.Store.ListMCPUserCredentials exists)",
-   "handler_ref": "web/dashboard/src/api/mcpCredentials.ts:142-150",
-   "grant_scope": "unreachable (would be root-only + org-scope family if mounted)",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:145]",
-   "state": "unavailable",
+   "handler": "h.listMCPUserCredentials",
+   "handler_ref": "services/admin/handlers/router_mcp.go:57",
+   "grant_scope": "revalidated root session; organization selected by the path",
+   "ui_surface": "mcp-credentials (masked per-user registry)",
+   "state": "verified",
    "evidence": {
-    "registration": "none \u2014 no route literal in services/admin/handlers (verified by grep over services/)",
-    "openapi": "absent from snapshot",
-    "ui": "mcpCredentials.ts:145 \u2014 client renders explicit \"endpoint not available\" state on 404"
+    "registration": "services/admin/handlers/router_mcp.go:57 (mountMCP)",
+    "openapi": "listMCPUserCredentials"
    },
-   "next_leaf": "backend wiring leaf: mount ListMCPUserCredentials (root-only + S01) or retire the client call"
+   "next_leaf": null
   },
   {
    "capability_id": "cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent",
    "method": "DELETE",
-   "path": "/api/organizations/{id}/mcp/user-credentials/{server}/{agentId}",
-   "handler": "no admin route",
-   "handler_ref": "web/dashboard/src/api/mcpCredentials.ts:163-171",
-   "grant_scope": "unreachable",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:165]",
-   "state": "unavailable",
+   "path": "/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}",
+   "handler": "h.deleteMCPUserCredential",
+   "handler_ref": "services/admin/handlers/router_mcp.go:58",
+   "grant_scope": "revalidated root session, CSRF and server/agent_id confirmation; organization selected by the path",
+   "ui_surface": "mcp-credentials (revoke with typed confirmation)",
+   "state": "verified",
    "evidence": {
-    "registration": "none",
-    "openapi": "absent from snapshot",
-    "ui": "mcpCredentials.ts:165 \u2014 same honest-404 handling as the list call"
+    "registration": "services/admin/handlers/router_mcp.go:58 (mountMCP)",
+    "openapi": "deleteMCPUserCredential"
    },
-   "next_leaf": "same wiring leaf as cap-u01"
+   "next_leaf": null
   },
   {
    "capability_id": "cap-u03-POST-api-mcp-credentials-server",
@@ -4704,12 +4702,12 @@
    "handler": "gateway mcpSubmitUserCredential (agent-principal yag_ surface, NOT admin service)",
    "handler_ref": "pkg/gateway/mcpcredflow.go:77; pkg/gateway/gateway.go:2018 family",
    "grant_scope": "gateway agent principal (yag_ key); deployment-dependent reachability from dashboard origin",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:176]",
+   "ui_surface": "none in the operator dashboard",
    "state": "unavailable",
    "evidence": {
     "registration": "gateway service, not the admin router",
     "openapi": "absent from admin snapshot (gateway surface)",
-    "ui": "mcpCredentials.ts:176 \u2014 exposed for per-row actions; fails honestly when origin does not proxy"
+    "ui": "operator registry does not initiate agent-principal credential submission"
    },
    "next_leaf": "deployment proxy decision + document as gateway capability (CUI-00-02 scope)"
   },
@@ -4720,14 +4718,524 @@
    "handler": "gateway mcpOAuthBegin (agent-principal surface, NOT admin service)",
    "handler_ref": "pkg/gateway/mcpcredflow.go:119; pkg/gateway/gateway.go:2018 family",
    "grant_scope": "gateway agent principal (yag_ key); deployment-dependent",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:183]",
+   "ui_surface": "none in the operator dashboard",
    "state": "unavailable",
    "evidence": {
     "registration": "gateway service, not the admin router",
     "openapi": "absent from admin snapshot (gateway surface)",
-    "ui": "mcpCredentials.ts:183"
+    "ui": "operator registry does not initiate agent-principal OAuth"
    },
    "next_leaf": "same as cap-u03"
+  }
+ ],
+ "rebinds": [
+  {
+   "task_base": "10845803286fa5541a8314e3753dfbeb28ea85c7",
+   "calibration_base": "ffc01005dfde91953161ea02b96feae8756c0e1c",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 311,
+   "route_registrations_unique_method_path": 309,
+   "route_registrations_with_non_literal_path": 3,
+   "openapi_operations": 281,
+   "openapi_paths": 189,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "ui_hash_routes_in_dashboard": 36,
+   "dashboard_hash_routes_added_or_removed": 0,
+   "capability_records": 315,
+   "states": {
+    "verified": 256,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r01-get-api-admin-meters",
+     "method": "GET",
+     "path": "/api/admin/meters",
+     "handler": "h.DimensionalMetersList()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:9",
+     "grant_scope": "admin session; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:9 (mountDimensions)",
+      "openapi": "listDimensionalMeters"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r02-post-api-admin-meters",
+     "method": "POST",
+     "path": "/api/admin/meters",
+     "handler": "h.DimensionalMetersRegister()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:10",
+     "grant_scope": "admin session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:10 (mountDimensions)",
+      "openapi": "registerDimensionalMeter"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r03-post-api-admin-dimensions-observations",
+     "method": "POST",
+     "path": "/api/admin/dimensions/observations",
+     "handler": "h.DimensionalObservationsIngest()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:11",
+     "grant_scope": "admin session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:11 (mountDimensions)",
+      "openapi": "ingestDimensionalObservations"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r04-post-api-admin-dimensions-import-csv",
+     "method": "POST",
+     "path": "/api/admin/dimensions/import/csv",
+     "handler": "h.DimensionalCSVImport()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:12",
+     "grant_scope": "admin session+CSRF; in-handler org gate (requireOrgRead): root, or a role with budgets.manage on the org_id",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:12 (mountDimensions)",
+      "openapi": "importDimensionalObservationsCSV"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r05-get-api-admin-dimensions-components",
+     "method": "GET",
+     "path": "/api/admin/dimensions/components",
+     "handler": "h.DimensionalComponentsQuery()",
+     "handler_ref": "services/admin/handlers/router_dimensions.go:13",
+     "grant_scope": "admin session; in-handler org gate (requireOrgRead): root, or a role with analytics.read on the org_id",
+     "ui_surface": "cost [dimensions.ts:68]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_dimensions.go:13 (mountDimensions)",
+      "openapi": "queryDimensionalComponents",
+      "ui": "dimensions.ts:68"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r06-get-api-orgs-id-verified-chat-models",
+     "method": "GET",
+     "path": "/api/orgs/{id}/verified-chat-models",
+     "handler": "h.listVerifiedChat",
+     "handler_ref": "services/admin/handlers/verified_chat.go:42",
+     "grant_scope": "admin session+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
+     "ui_surface": "org-settings [verifiedChat.ts:27]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/verified_chat.go:42 (mountVerifiedChat, path from a const)",
+      "openapi": "listVerifiedChatModels",
+      "ui": "verifiedChat.ts:27",
+      "availability": "always registered; SetVerifiedChat wires the service only with VerifiedChatOnly and a store. Without it, GET answers 400 for an invalid scope and otherwise 200 with available:false; POST and DELETE answer 404 before checking the scope"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r07-post-api-orgs-id-verified-chat-models",
+     "method": "POST",
+     "path": "/api/orgs/{id}/verified-chat-models",
+     "handler": "h.verifyChat",
+     "handler_ref": "services/admin/handlers/verified_chat.go:43",
+     "grant_scope": "admin session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
+     "ui_surface": "org-settings [verifiedChat.ts:31]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/verified_chat.go:43 (mountVerifiedChat, path from a const)",
+      "openapi": "activateVerifiedChatModel",
+      "ui": "verifiedChat.ts:31",
+      "availability": "always registered; SetVerifiedChat wires the service only with VerifiedChatOnly and a store. Without it, GET answers 400 for an invalid scope and otherwise 200 with available:false; POST and DELETE answer 404 before checking the scope"
+     },
+     "next_leaf": null
+    },
+    {
+     "capability_id": "cap-r08-delete-api-orgs-id-verified-chat-models-name",
+     "method": "DELETE",
+     "path": "/api/orgs/{id}/verified-chat-models/{name}",
+     "handler": "h.disableVerifiedChat",
+     "handler_ref": "services/admin/handlers/verified_chat.go:44",
+     "grant_scope": "admin session+CSRF+root(MustBeRoot); handler requires a nonzero path UUID; a nonempty X-Yabanin-Org-Id must equal its canonical string",
+     "ui_surface": "org-settings [verifiedChat.ts:35; verifiedChat.ts:36]",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/verified_chat.go:44 (mountVerifiedChat, path from a const)",
+      "openapi": "disableVerifiedChatModel",
+      "ui": "verifiedChat.ts:35; verifiedChat.ts:36",
+      "availability": "always registered; SetVerifiedChat wires the service only with VerifiedChatOnly and a store. Without it, GET answers 400 for an invalid scope and otherwise 200 with available:false; POST and DELETE answer 404 before checking the scope"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "corrected": [
+    {
+     "capability_id": "cap-180-get-api-organizations-id-spend-alert",
+     "changes": [
+      "ui_surface",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-180-get-api-organizations-id-spend-alert",
+      "method": "GET",
+      "path": "/api/organizations/{id}/spend-alert",
+      "handler": "h.GetOrgSpendAlertSettings()",
+      "handler_ref": "services/admin/handlers/router_billing.go:58",
+      "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+      "ui_surface": "budgets [budgets.ts:50]; exports [budgets.ts:50]; overview [budgets.ts:50]",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/router_billing.go:58 (mountBillingRoot)",
+       "openapi": "getOrgSpendAlertSettings",
+       "ui": "budgets.ts:50; called by BudgetsPage.tsx:291, ExportsPage.tsx:70 and components/astra/SignalInbox.tsx:110 (rendered by OverviewPage.tsx:427), each behind isRoot"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-181-patch-api-organizations-id-spend-alert",
+     "changes": [
+      "ui_surface",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-181-patch-api-organizations-id-spend-alert",
+      "method": "PATCH",
+      "path": "/api/organizations/{id}/spend-alert",
+      "handler": "h.UpdateOrgSpendAlertSettings()",
+      "handler_ref": "services/admin/handlers/router_billing.go:59",
+      "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+      "ui_surface": "budgets [budgets.ts:59]; exports [budgets.ts:59]",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/router_billing.go:59 (mountBillingRoot)",
+       "openapi": "updateOrgSpendAlertSettings",
+       "ui": "budgets.ts:59; called by BudgetsPage.tsx:482, 498, 511 and 514 and by ExportsPage.tsx:100, 118, 131 and 134 (threshold, webhook, disable and undo), initiated from controls in the root-only alerts section of each page"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-206-get-api-orgs-id-provider-credentials",
+     "changes": [
+      "ui_surface",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-206-get-api-orgs-id-provider-credentials",
+      "method": "GET",
+      "path": "/api/orgs/{id}/provider-credentials",
+      "handler": "h.orgCreds.handleList",
+      "handler_ref": "services/admin/handlers/org_credentials.go:268",
+      "grant_scope": "session+CSRF+org:keys.manage (BYOK variant)",
+      "ui_surface": "org-settings [providerCredentials.ts:82]; onboarding [providerCredentials.ts:82]",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/org_credentials.go:268 (mountOrgCredentials)",
+       "openapi": "listOrgCredentials",
+       "ui": "providerCredentials.ts:82; called by pages/orgsettings/ProviderKeysSection.tsx:40 (the provider-keys tab, OrgSettingsPage.tsx:869) and by OnboardingPage.tsx:105"
+      },
+      "next_leaf": null
+     }
+    }
+   ],
+   "not_rebound": "the 307 earlier records and the family totals describe the calibration base; apart from the page evidence in the corrected records, this inventory does not establish current grants or page coverage for them and has no grant\u00d7page\u00d7endpoint mapping"
+  },
+  {
+   "task_base": "2904b2352dfa57f4a75004ed5b9a77d806d88b33",
+   "calibration_base": "10845803286fa5541a8314e3753dfbeb28ea85c7",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 312,
+   "route_registrations_unique_method_path": 310,
+   "openapi_operations": 282,
+   "openapi_paths": 190,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "capability_records": 316,
+   "states": {
+    "verified": 257,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r09-post-api-guard-packs-compare-coverage",
+     "method": "POST",
+     "path": "/api/guard-packs/compare-coverage",
+     "handler": "h.guardPacks.handleCompareCoverage",
+     "handler_ref": "services/admin/handlers/guardpacks.go:91",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+     "ui_surface": "guard-packs",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/guardpacks.go:91 (mountGuard)",
+      "openapi": "compareGuardPackCoverage"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "corrected": []
+  },
+  {
+   "task_base": "faa6015c6ecbff07cd89edf761a827f2cff70414",
+   "calibration_base": "2904b2352dfa57f4a75004ed5b9a77d806d88b33",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 313,
+   "route_registrations_unique_method_path": 311,
+   "openapi_operations": 283,
+   "openapi_paths": 191,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "capability_records": 317,
+   "states": {
+    "verified": 258,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r10-post-api-guard-packs-compare-sample",
+     "method": "POST",
+     "path": "/api/guard-packs/compare-sample",
+     "handler": "h.guardPacks.handleCompareSample",
+     "handler_ref": "services/admin/handlers/guardpacks.go:92",
+     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+     "ui_surface": "guard-packs",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/guardpacks.go:92 (mountGuard)",
+      "openapi": "compareGuardPackSample"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "corrected": []
+  },
+  {
+   "task_base": "82122a777cef231f01db8b70631592d821842d47",
+   "calibration_base": "faa6015c6ecbff07cd89edf761a827f2cff70414",
+   "scope": "guard-pack registrations, grants, OpenAPI operation IDs and dashboard client calls only",
+   "added": [],
+   "removed": [],
+   "corrected": [
+    {
+     "capability_id": "cap-065-get-api-guard-packs",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-065-get-api-guard-packs",
+      "method": "GET",
+      "path": "/api/guard-packs",
+      "handler": "h.guardPacks.handleList",
+      "handler_ref": "services/admin/handlers/guardpacks.go:88",
+      "grant_scope": "root admin session; deployment-global; GET is CSRF-exempt",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:88 (mountGuard)",
+       "openapi": "listGuardPacks",
+       "ui": "guardPacks.ts:123-125"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-066-post-api-guard-packs-activate",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-066-post-api-guard-packs-activate",
+      "method": "POST",
+      "path": "/api/guard-packs/activate",
+      "handler": "h.guardPacks.handleActivate",
+      "handler_ref": "services/admin/handlers/guardpacks.go:86",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:86 (mountGuard)",
+       "openapi": "activateGuardPack",
+       "ui": "guardPacks.ts:154-159"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-067-post-api-guard-packs-rollback",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-067-post-api-guard-packs-rollback",
+      "method": "POST",
+      "path": "/api/guard-packs/rollback",
+      "handler": "h.guardPacks.handleRollback",
+      "handler_ref": "services/admin/handlers/guardpacks.go:87",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:87 (mountGuard)",
+       "openapi": "rollbackGuardPack",
+       "ui": "guardPacks.ts:161-163"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-068-post-api-guard-packs-simulate",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-068-post-api-guard-packs-simulate",
+      "method": "POST",
+      "path": "/api/guard-packs/simulate",
+      "handler": "h.guardPacks.handleSimulate",
+      "handler_ref": "services/admin/handlers/guardpacks.go:93",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:93 (mountGuard)",
+       "openapi": "simulateGuardPack",
+       "ui": "guardPacks.ts:150-152"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-069-get-api-guard-packs-status",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-069-get-api-guard-packs-status",
+      "method": "GET",
+      "path": "/api/guard-packs/status",
+      "handler": "h.guardPacks.handleStatus",
+      "handler_ref": "services/admin/handlers/guardpacks.go:89",
+      "grant_scope": "root admin session; deployment-global; GET is CSRF-exempt",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:89 (mountGuard)",
+       "openapi": "getGuardPackStatus",
+       "ui": "guardPacks.ts:127-129"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-070-post-api-guard-packs-validate",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-070-post-api-guard-packs-validate",
+      "method": "POST",
+      "path": "/api/guard-packs/validate",
+      "handler": "h.guardPacks.handleValidate",
+      "handler_ref": "services/admin/handlers/guardpacks.go:90",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:90 (mountGuard)",
+       "openapi": "validateGuardPack",
+       "ui": "guardPacks.ts:132-134"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-r09-post-api-guard-packs-compare-coverage",
+     "changes": [
+      "grant_scope",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-r09-post-api-guard-packs-compare-coverage",
+      "method": "POST",
+      "path": "/api/guard-packs/compare-coverage",
+      "handler": "h.guardPacks.handleCompareCoverage",
+      "handler_ref": "services/admin/handlers/guardpacks.go:91",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:91 (mountGuard)",
+       "openapi": "compareGuardPackCoverage",
+       "ui": "guardPacks.ts:136-138"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-r10-post-api-guard-packs-compare-sample",
+     "changes": [
+      "grant_scope",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-r10-post-api-guard-packs-compare-sample",
+      "method": "POST",
+      "path": "/api/guard-packs/compare-sample",
+      "handler": "h.guardPacks.handleCompareSample",
+      "handler_ref": "services/admin/handlers/guardpacks.go:92",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:92 (mountGuard)",
+       "openapi": "compareGuardPackSample",
+       "ui": "guardPacks.ts:140-144"
+      },
+      "next_leaf": null
+     }
+    }
+   ]
   }
  ]
 }

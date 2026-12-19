@@ -15,8 +15,8 @@ import (
 const RuntimeVersion = "guardrails.v1"
 
 // MaxFindingsPerDetection bounds retained findings across a single evaluator
-// request. Further findings are dropped and counted in the
-// gateway_guard_findings_truncated_total counter (pkg/metrics).
+// request. Evaluators with weighted rules reject overflow. Others truncate
+// and count the dropped findings in gateway_guard_findings_truncated_total.
 const MaxFindingsPerDetection = 10_000
 
 // Phase identifies whether content is observed before or after an operation.
@@ -142,19 +142,33 @@ type Evaluation struct {
 
 // Evaluator runs built-in and extension detectors through the same SPI.
 type Evaluator struct {
-	detectors []VersionedDetector
+	detectors       []VersionedDetector
+	requireComplete bool
+	replacement     *inn12Replacement
+}
+
+func (d regexVersionedDetector) RequiresCompleteFindings() bool { return d.check != nil }
+
+func requiresCompleteFindings(d VersionedDetector) bool {
+	required, ok := d.(interface{ RequiresCompleteFindings() bool })
+	return ok && required.RequiresCompleteFindings()
 }
 
 var builtinEvaluator = BuiltinEvaluator()
 
 // NewEvaluator validates and creates an evaluator over versioned detectors.
 func NewEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
+	replacement, err := replacementScope(detectors)
+	if err != nil {
+		return nil, err
+	}
+	return newEvaluator(detectors, replacement)
+}
+
+func newEvaluator(detectors []VersionedDetector, replacement *inn12Replacement) (*Evaluator, error) {
 	seen := make(map[RuleVersion]struct{}, len(detectors))
 	registered := make([]VersionedDetector, 0, len(detectors))
 	for _, d := range detectors {
-		if d == nil {
-			return nil, errors.New("guardrails: nil detector")
-		}
 		id := d.Identity()
 		if id.PackID == "" || id.PackVersion == "" || id.RuleID == "" || id.RuleVersion == "" {
 			return nil, errors.New("guardrails: detector identity must include pack and rule versions")
@@ -175,15 +189,25 @@ func NewEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
 		}
 		return cmpString(ai.RuleVersion, bi.RuleVersion)
 	})
-	return &Evaluator{detectors: registered}, nil
+	// A detector preceding a weighted rule can exhaust the entire budget.
+	return &Evaluator{detectors: registered, replacement: replacement, requireComplete: slices.ContainsFunc(registered, requiresCompleteFindings)}, nil
 }
 
 // NewExtendedEvaluator combines the immutable built-in chain with additional
 // pack detectors while applying the same identity and duplicate validation.
 func NewExtendedEvaluator(detectors ...VersionedDetector) (*Evaluator, error) {
-	all := append([]VersionedDetector(nil), builtinEvaluator.detectors...)
-	all = append(all, detectors...)
-	return NewEvaluator(all...)
+	external, err := replacementScope(detectors)
+	if err != nil {
+		return nil, err
+	}
+	base := builtinEvaluator.detectors
+	if external != nil {
+		if !external.authorized {
+			return nil, errUnapprovedReplacement
+		}
+		base = wrapBuiltins(defaultDetectors(true))
+	}
+	return newEvaluator(append(slices.Clip(base), detectors...), external)
 }
 
 func cmpString(a, b string) int {
@@ -215,26 +239,36 @@ func (e *Evaluator) Evaluate(in Invocation) (Evaluation, error) {
 		if err := in.Context.Err(); err != nil {
 			return Evaluation{}, err
 		}
-		findings, err := detectSafely(d, in)
+		dropped, err := e.collectFindings(&result, d, in, len(content))
 		if err != nil {
-			return Evaluation{}, fmt.Errorf("guardrails detector %s/%s: %w", d.Identity().PackID, d.Identity().RuleID, err)
+			return Evaluation{}, err
 		}
-		for _, f := range findings {
-			if f.Start < 0 || f.End < f.Start || f.End > len(content) {
-				return Evaluation{}, fmt.Errorf("guardrails detector %s/%s returned invalid span", d.Identity().PackID, d.Identity().RuleID)
-			}
-			if len(result.Findings) >= MaxFindingsPerDetection {
-				truncated++
-				continue
-			}
-			result.Findings = append(result.Findings, f)
-		}
+		truncated += dropped
 	}
 	if truncated > 0 {
 		metrics.GuardFindingsTruncatedTotal.Add(float64(truncated))
 		slog.Warn("guard findings truncated", "limit", MaxFindingsPerDetection, "dropped_at_least", truncated)
 	}
 	return result, nil
+}
+
+func (e *Evaluator) collectFindings(result *Evaluation, d VersionedDetector, in Invocation, size int) (int, error) {
+	findings, err := detectSafely(d, in)
+	if err != nil {
+		return 0, fmt.Errorf("guardrails detector %s/%s: %w", d.Identity().PackID, d.Identity().RuleID, err)
+	}
+	remaining := MaxFindingsPerDetection - len(result.Findings)
+	if e.requireComplete && len(findings) > remaining {
+		return 0, errors.New("guardrails: combined finding limit exceeded")
+	}
+	for _, f := range findings {
+		if f.Start < 0 || f.End < f.Start || f.End > size {
+			return 0, fmt.Errorf("guardrails detector %s/%s returned invalid span", d.Identity().PackID, d.Identity().RuleID)
+		}
+	}
+	keep := min(remaining, len(findings))
+	result.Findings = append(result.Findings, findings[:keep]...)
+	return len(findings) - keep, nil
 }
 
 // detectSafely keeps a faulty extension from panicking through a gateway
@@ -300,15 +334,18 @@ func (d builtinAdapter) Detect(in Invocation) ([]Finding, error) {
 // BuiltinEvaluator registers the shipped offline detectors using the same
 // extension SPI and evaluator as customer detectors.
 func BuiltinEvaluator() *Evaluator {
-	detectors := DefaultDetectors()
+	e, _ := NewEvaluator(wrapBuiltins(DefaultDetectors())...)
+	return e
+}
+
+func wrapBuiltins(detectors []Detector) []VersionedDetector {
 	wrapped := make([]VersionedDetector, 0, len(detectors))
 	for _, d := range detectors {
 		wrapped = append(wrapped, builtinAdapter{Detector: d})
 	}
 	// credential-key detection is a built-in rule with the same contract.
 	wrapped = append(wrapped, credentialKeyDetector{})
-	e, _ := NewEvaluator(wrapped...)
-	return e
+	return wrapped
 }
 
 type credentialKeyDetector struct{}

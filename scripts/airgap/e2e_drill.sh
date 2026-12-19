@@ -16,18 +16,21 @@
 #     docker network (no external route, no external DNS): postgres + redis
 #     + migrate + local-model + gateway.
 #   Phase E (assertions):               while the stack serves on the
-#     internal network: external DNS resolution FAILS, external TCP FAILS,
-#     and the FIRST request to the local model via the gateway returns 200
-#     with the local model's deterministic answer — i.e. the request was
-#     served with zero external DNS/network calls (the path does not exist).
+#     internal network: external DNS resolution fails, an in-network TCP
+#     control connects, the network has no default route and the same
+#     client's attempt to reach 1.1.1.1:80 fails at once,
+#     and the FIRST request to the local model via the gateway returns one
+#     direct 200 with the stand-in's deterministic completion, the stand-in
+#     having counted that one chat request.
 #   Phase F (license grace evidence):   the ratified fixed 7-day grace
 #     (Active / Expired-degraded / HardExpired, no phone-home) as executable
 #     proof via the pkg/license tests.
 #
 # Local model: the drill uses deploy/mock-provider (OpenAI-compatible
 # /v1/chat/completions) as the LOCAL stand-in — same service shape as the
-# production vLLM path (deploy/onprem/vllm-*-values.yaml, models_registry
-# row 'local-vllm-llama3-70b', provider 'vllm'). A GPU vLLM drill is a
+# production vLLM path (deploy/onprem/vllm-*-values.yaml, provider 'vllm').
+# Migrations ship no models_registry rows, so the drill registers its own
+# local model (D6) the way an operator would. A GPU vLLM drill is a
 # cluster exercise; see docs/ops/runbooks/airgap-first-request.md.
 #
 # Limitation (documented, honest): one docker daemon plays both the
@@ -55,6 +58,13 @@ TAG="${DRILL_TAG:-r057drill}"
 REG="${DRILL_REGISTRY:-localhost:5001}"
 PROJ="yabanin-airgap-drill"
 NET="yabanin-airgap-drill-net"
+# The gateway egress guard admits a private upstream only by IP literal: a
+# name that resolves into a reserved range is refused (see the quickstart
+# compose). The stand-in therefore holds a static address on a dedicated
+# subnet, and the gateway origin and the registry row name that literal.
+DRILL_SUBNET="${DRILL_SUBNET:-10.208.0.0/24}"
+LOCALMODEL_IP="${DRILL_LOCALMODEL_IP:-10.208.0.9}"
+LOCALMODEL_URL="http://$LOCALMODEL_IP:8081"
 LOCALMODEL_TAR="yabanin-drill-localmodel.tar"
 FALLBACK_KEY="${DRILL_FALLBACK_KEY:-drill-egress-key}"
 MODEL_NAME="local-vllm-llama3-70b"
@@ -100,6 +110,7 @@ esac
 command -v docker >/dev/null 2>&1 || { echo "FAIL: docker required" >&2; exit 2; }
 docker compose version >/dev/null 2>&1 || { echo "FAIL: docker compose v2 required" >&2; exit 2; }
 command -v go >/dev/null 2>&1 || { echo "FAIL: go required (license grace evidence)" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 required (first-request completion read)" >&2; exit 2; }
 # A08: format-2 bundles must be SIGNED — the installer refuses unsigned new
 # bundles, so the drill generates an ephemeral cosign key-pair and installs
 # against its public key (never a key found inside the bundle).
@@ -193,8 +204,9 @@ if [ -f "$WORK/drill-compose.yml" ]; then
   compose -f "$WORK/drill-compose.yml" down -v --remove-orphans >/dev/null 2>&1 || true
 fi
 docker network rm "$NET" >/dev/null 2>&1 || true
-docker network create --internal "$NET" >/dev/null || die "internal network create failed"
-pass "network $NET created with --internal"
+docker network create --internal --subnet "$DRILL_SUBNET" "$NET" >/dev/null \
+  || die "internal network create failed (is $DRILL_SUBNET free on this host?)"
+pass "network $NET created with --internal, subnet $DRILL_SUBNET"
 
 step "D2. compose stack (postgres, redis, migrate, localmodel, gateway)"
 cat > "$WORK/drill-compose.yml" <<YAML
@@ -235,7 +247,9 @@ services:
     image: $REG/yabanin-drill-localmodel:$TAG
     environment:
       MOCK_PROVIDER_PORT: "8081"
-    networks: [$NET]
+    networks:
+      $NET:
+        ipv4_address: $LOCALMODEL_IP
   gateway:
     image: $REG/yabanin-gateway:$TAG
     command: ["gateway"]
@@ -245,6 +259,7 @@ services:
       YABANIN_REDIS_ADDR: redis:6379
       YABANIN_CACHE_HMAC_SECRET: "$HMAC_SECRET"
       YABANIN_GATEWAY_LISTEN: ":8082"
+      YABANIN_PROVIDER_ADDR: $LOCALMODEL_URL
       YABANIN_FALLBACK_KEY: "$FALLBACK_KEY"
     networks: [$NET]
     depends_on:
@@ -282,7 +297,16 @@ compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin
   || die "app-role bootstrap failed (without it the resolver degrades to fallback-only)"
 pass "yabanin_app role provisioned (deploy/quickstart/bootstrap-app-role.sql)"
 
-step "D5. enable the local model row + seed the drill identity (install-guide step 6 shape)"
+step "D5. fresh-install registry check: migrations must ship no models_registry rows"
+# A fresh install lists only the models an operator configures; the drill
+# is that operator and registers its own local model in the next step.
+reg_rows="$(compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
+  -tAc 'SELECT count(*) FROM models_registry' 2>>"$evidence" | tr -d '[:space:]')" \
+  || die "cannot read models_registry after migrate"
+[ "$reg_rows" = "0" ] || die "fresh install must ship no models_registry rows, found: '$reg_rows'"
+pass "models_registry empty after migrate (no example models)"
+
+step "D6. register the drill's local model + seed the drill identity (install-guide step 6 shape)"
 # auth_mode=header with a wired DB resolver is fail-closed for unknown keys,
 # so the drill request uses a real api_keys row (sha256 hash) with org,
 # team, credits and a team budget — the same objects the admin UI would
@@ -290,10 +314,11 @@ step "D5. enable the local model row + seed the drill identity (install-guide st
 # a no-budget deny, so seeding after a request would poison the drill.
 API_KEY="${DRILL_API_KEY:-drill-$(openssl rand -hex 12 2>/dev/null || echo fixedkey)}"
 step "   drill api key: $API_KEY (drill-only credential)"
-compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin -v key="$API_KEY" <<'SQL' >>"$evidence" 2>&1 \
+compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
+  -v ON_ERROR_STOP=1 -v key="$API_KEY" -v model="$MODEL_NAME" -v upstream="$LOCALMODEL_URL" <<'SQL' >>"$evidence" 2>&1 \
   || die "models_registry/api_keys seed failed"
-UPDATE models_registry SET enabled=true, upstream_url='http://localmodel:8081'
-  WHERE model_name='local-vllm-llama3-70b';
+INSERT INTO models_registry (model_name, display_name, tier, provider, upstream_url, enabled)
+VALUES (:'model', 'Drill local model (vLLM stand-in)', 'smart', 'vllm', :'upstream', true);
 INSERT INTO organizations (name, slug) VALUES ('drill-org','drill-org')
   ON CONFLICT DO NOTHING;
 INSERT INTO organizations_teams (org_id, slug, name)
@@ -312,13 +337,20 @@ INSERT INTO team_budgets (team_id, monthly_limit_usd, hard_limit)
   WHERE o.slug='drill-org' AND t.slug='drill-team' AND t.org_id=o.id
   ON CONFLICT DO NOTHING;
 SQL
-pass "models_registry: $MODEL_NAME -> http://localmodel:8081 enabled; org/team/key/credits/budget seeded"
+# Independent read-back: the registry holds exactly one row, the drill's
+# enabled local model.
+reg_row="$(compose -f "$WORK/drill-compose.yml" exec -T postgres psql -U yabanin -d yabanin \
+  -v ON_ERROR_STOP=1 -v model="$MODEL_NAME" -v upstream="$LOCALMODEL_URL" -tA 2>>"$evidence" \
+  <<<"SELECT count(*), bool_and(model_name = :'model' AND provider = 'vllm' AND upstream_url = :'upstream' AND enabled) FROM models_registry;" | tr -d '[:space:]')" \
+  || die "cannot read back the registered local model"
+[ "$reg_row" = "1|t" ] || die "registry must hold exactly the enabled drill model, got: '$reg_row'"
+pass "models_registry: $MODEL_NAME (provider vllm) -> $LOCALMODEL_URL enabled; org/team/key/credits/budget seeded"
 
-step "D6. restart the gateway (it started before the role existed and logged"
+step "D7. restart the gateway (it started before the role existed and logged"
 step "    'resolver will use fallback only')"
 compose -f "$WORK/drill-compose.yml" restart gateway >>"$evidence" 2>&1 || die "gateway restart failed"
 
-step "D7. wait for gateway /healthz (in-network probe; published ports do not"
+step "D8. wait for gateway /healthz (in-network probe; published ports do not"
 step "    exist on --internal networks — everything stays inside the drill net)"
 gw_ok=0
 for _ in $(seq 1 60); do
@@ -341,28 +373,74 @@ if ! docker run --rm --network "$NET" redis:7-alpine nslookup gateway >/dev/null
 fi
 pass "nslookup gateway OK (service discovery intact)"
 
-step "E3. zero-egress assertion: external TCP must fail on the drill network"
-if docker run --rm --network "$NET" redis:7-alpine wget -T 3 -t 1 -q -O /dev/null http://1.1.1.1/ >/dev/null 2>&1; then
-  die "external TCP connect succeeded on the internal network — egress isolation NOT proven"
-fi
-pass "wget http://1.1.1.1/ FAILED (no external route)"
+# tcp_exit HOST PORT runs one TCP connection attempt from a container on the
+# drill network and prints the client's exit status. No HTTP is spoken: an
+# error response would also follow an open connection.
+tcp_exit() {
+  docker run --rm --network "$NET" redis:7-alpine sh -c \
+    'timeout 5 nc -w 3 "$1" "$2" </dev/null >/dev/null 2>&1; echo "exit=$?"' sh "$1" "$2" 2>>"$evidence"
+}
+
+step "E3. egress assertion: the drill network has no route to an external address"
+# The in-network control connects with the same client first: a probe that
+# cannot run or a broken network then fails the drill instead of passing as
+# isolation.
+ctl="$(tcp_exit gateway 8082)" || die "in-network TCP control could not run"
+case "$ctl" in
+  exit=0 | exit=124) pass "TCP connection to gateway:8082 established ($ctl)" ;;
+  *) die "in-network TCP control did not connect: the probe or the network is broken, not isolated ($ctl)" ;;
+esac
+# A Docker --internal network gives its containers the subnet route only. The
+# routing table is read because a failed connection alone would not tell a
+# missing route from a reachable host's refusal.
+routes="$(docker run --rm --network "$NET" redis:7-alpine cat /proc/net/route 2>>"$evidence")" \
+  || die "cannot read the routing table of a container on the drill network"
+printf '%s\n' "$routes" | awk 'NR > 1 && $2 == "00000000" { default_route = 1 } END { exit default_route }' \
+  || die "the drill network has a default route: $(printf '%s' "$routes" | tr '\n' ' ')"
+ext="$(tcp_exit 1.1.1.1 80)" || die "external TCP probe could not run"
+[ "$ext" = "exit=1" ] || die "the external connection attempt did not fail at once ($ext)"
+pass "no default route on the drill network; the connection attempt to 1.1.1.1:80 failed at once ($ext)"
+
+# chat_count reads the stand-in's own count of chat requests from inside the
+# drill network.
+chat_count() {
+  docker run --rm --network "$NET" redis:7-alpine wget -q -T 5 -O - "http://$LOCALMODEL_IP:8081/chat-count" 2>>"$evidence" | tr -d '[:space:]'
+}
 
 step "E4. FIRST REQUEST to the local model through the gateway (in-network probe)"
 first_body="$WORK/first-request.json"
-code="$(docker run --rm --network "$NET" redis:7-alpine wget -qO- \
+first_headers="$WORK/first-response-headers.txt"
+count_before="$(chat_count)" || die "cannot read the stand-in's chat counter before the request"
+# The client's exit status is kept, the whole transfer is bounded, and the
+# status line is read from the response headers (busybox wget -S indents
+# them): a body string alone does not show whether the gateway answered.
+wget_rc=0
+timeout 30 docker run --rm --network "$NET" redis:7-alpine wget -S -T 10 -q -O - \
   --header="Authorization: Bearer $API_KEY" \
   --header="Content-Type: application/json" \
   --post-data="{\"model\":\"$MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"first air-gap request\"}],\"max_tokens\":32}" \
-  http://gateway:8082/v1/chat/completions 2>/dev/null || true)"
-if [ -z "$code" ]; then
-  die "first request returned empty body"
-fi
-printf '%s\n' "$code" > "$first_body"
-grep -q "Mock response to: first air-gap request" "$first_body" \
-  || die "first request answer is not the local model's deterministic output: $code"
-grep -q "\"model\":\"$MODEL_NAME\"" "$first_body" || die "answer does not echo the local model name: $code"
-pass "HTTP 200 from gateway -> local model, deterministic answer verified"
-step "   body: $code"
+  http://gateway:8082/v1/chat/completions > "$first_body" 2> "$first_headers" || wget_rc=$?
+response="$(tr -d '\r' < "$first_headers" | sed -n -E '/^[[:space:]]*(HTTP\/|wget:)/p' | tr '\n' ' ')"
+[ "$wget_rc" = 0 ] || die "first request did not complete (client exit $wget_rc): $response"
+# One status line only: a followed redirect would print two.
+statuses="$(tr -d '\r' < "$first_headers" | sed -n -E 's/^[[:space:]]*HTTP\/[0-9.]+ ([0-9]{3}).*/\1/p' | tr '\n' ' ')"
+[ "$statuses" = "200 " ] || die "first request must be one direct HTTP 200, got status line(s) '$statuses': $response"
+# A complete completion of the stand-in, not two strings somewhere in a body.
+python3 -B - "$first_body" "$MODEL_NAME" <<'PY' >>"$evidence" 2>&1 || die "first request body is not the stand-in's completion: $(head -c 400 "$first_body")"
+import json, sys
+
+body = json.load(open(sys.argv[1]))
+(choice,) = body["choices"]
+assert body["model"] == sys.argv[2], body.get("model")
+assert choice["message"]["role"] == "assistant", choice
+assert choice["message"]["content"] == "Mock response to: first air-gap request", choice
+assert choice["finish_reason"] == "stop", choice
+print("completion ok: model", body["model"], "content", repr(choice["message"]["content"]))
+PY
+count_after="$(chat_count)" || die "cannot read the stand-in's chat counter after the request"
+case "$count_before$count_after" in *[!0-9]*) die "stand-in chat counter is not a number: '$count_before' -> '$count_after'" ;; esac
+[ "$((count_after - count_before))" = 1 ] || die "the stand-in counted $((count_after - count_before)) chat requests, not the one the gateway made: $count_before -> '$count_after'"
+pass "HTTP $statuses from gateway -> local model; the stand-in counted one chat request; deterministic completion verified"
 
 # ---------------------------------------------------------------- Phase F ---
 step "F1. license grace — ratified FIXED 7-day grace (R057 D1), executable evidence"
@@ -375,7 +453,7 @@ else
   die "pkg/license grace tests failed"
 fi
 
-step "=== DRILL PASSED: bundle -> load -> first request to a local model, zero egress ==="
+step "=== DRILL PASSED: bundle -> load -> first request to a local model; no external DNS answer, no default route on the drill network ==="
 step "evidence: $evidence"
 
 if [ "$KEEP" = "1" ]; then

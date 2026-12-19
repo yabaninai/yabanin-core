@@ -1,19 +1,203 @@
 // The audit endpoint has no resource filter. Restrict the local filter to the returned page.
 
 import type { AuditLogEntry } from '../api/audit.ts'
+import { isGuardPackRevision } from '../api/guardPackRequests.ts'
+import type { GuardPackComparisonRequest, GuardPackCoverage, GuardPackFinding, GuardPackRow, GuardPackSimulation, GuardPackValidation } from '../api/guardPacks.ts'
 
 export type { RequestOptions } from '../api/http.ts'
 
-// ----- 1. wire payloads -----------------------------------------------------
+export { activateRequestBody, simulateRequestBody } from '../api/guardPackRequests.ts'
 
-/** The exact POST /api/guard-packs/simulate body. */
-export function simulateRequestBody(packId: string, version: string, sample: string): { pack_id: string; version: string; sample: string } {
-  return { pack_id: packId, version, sample }
+export interface GuardPackReview {
+  dir: string
+  packId: string
+  version: string
+  manifestSha256: string
+  signedCoverage?: GuardPackCoverage
 }
 
-/** The exact POST /api/guard-packs/activate body. */
-export function activateRequestBody(packId: string, version: string): { pack_id: string; version: string } {
-  return { pack_id: packId, version }
+type ReviewResponse = Partial<Record<keyof GuardPackValidation, unknown>>
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isPackPathSegment(value: unknown): value is string {
+  return nonEmptyString(value) && value !== '.' && value !== '..' && !/[\\/:]|\p{Cc}/u.test(value)
+}
+
+function hasPackRowIdentity({ dir, pack_id: packId, pack_version: version }: GuardPackRow): boolean {
+  if (!isPackPathSegment(packId) || /[,@]/.test(packId) || !nonEmptyString(version) || version.includes(',')) return false
+  return dir === packId || (isPackPathSegment(version) && version.trim() === version && dir === `${packId}/versions/${version}`)
+}
+
+export function reviewablePackRow(row: GuardPackRow): row is GuardPackRow & { pack_id: string; pack_version: string } {
+  if (row.signature_declared !== undefined && typeof row.signature_declared !== 'boolean') return false
+  return !row.error && hasPackRowIdentity(row)
+}
+
+export function selectSimulationPackRow(rows: GuardPackRow[], selectedDir: string): GuardPackRow | null {
+  const healthy = rows.filter(reviewablePackRow)
+  return healthy.find(row => row.dir === selectedDir) ?? healthy[0] ?? null
+}
+
+export function isManifestSha256(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value)
+}
+
+function hasPackDigests(value: ReviewResponse): value is ReviewResponse & Pick<GuardPackValidation, 'manifest_sha256' | 'digest'> {
+  return isManifestSha256(value.manifest_sha256) && isManifestSha256(value.digest)
+}
+
+export function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  return keys.length === fields.length && fields.every(field => keys.includes(field))
+}
+
+function validScenario(row: unknown, index: number): boolean {
+  if (!hasFields(row, ['ev_id', 'state', 'reason']) || row.ev_id !== `EV-A0${index + 1}`) return false
+  if (row.state === 'covered' || row.state === 'unknown') return row.reason === ''
+  if (row.state !== 'partial' && row.state !== 'not_covered') return false
+  return typeof row.reason === 'string' && row.reason.length > 0 && new TextEncoder().encode(row.reason).length <= 256
+}
+
+function matchesCoverage(value: unknown, result: ReviewResponse): value is GuardPackCoverage {
+  if (!hasFields(value, ['pack_id', 'pack_version', 'digest', 'key_id', 'scenarios'])) return false
+  if (value.pack_id !== result.pack_id || value.pack_version !== result.pack_version || value.digest !== result.digest) return false
+  if (typeof value.key_id !== 'string' || !/^[!-~]{1,128}$/.test(value.key_id)) return false
+  return Array.isArray(value.scenarios) && value.scenarios.length === 8 && Array.from(value.scenarios).every(validScenario)
+}
+
+export function createGuardPackReview(row: GuardPackRow, result: ReviewResponse | null | undefined): GuardPackReview | null {
+  if (!reviewablePackRow(row) || result?.status !== 'valid') return null
+  if (result.pack_id !== row.pack_id || result.pack_version !== row.pack_version) return null
+  if (!hasPackDigests(result)) return null
+  const review = { dir: row.dir, packId: row.pack_id, version: row.pack_version, manifestSha256: result.manifest_sha256 }
+  if (row.signature_declared === true) {
+    return matchesCoverage(result.signed_coverage, result) ? { ...review, signedCoverage: result.signed_coverage } : null
+  }
+  return 'signed_coverage' in result ? null : review
+}
+
+export function reviewForRow(row: GuardPackRow, review: GuardPackReview | undefined): GuardPackReview | null {
+  if (!review || !reviewablePackRow(row)) return null
+  if (review.dir !== row.dir || review.packId !== row.pack_id || review.version !== row.pack_version) return null
+  if ((row.signature_declared === true) !== !!review.signedCoverage) return null
+  return isManifestSha256(review.manifestSha256) ? review : null
+}
+
+export type SignedReview = GuardPackReview & { signedCoverage: GuardPackCoverage }
+
+export function canCompare(current: SignedReview, previous: SignedReview): boolean {
+  return current.packId === previous.packId && current.version !== previous.version
+    && current.signedCoverage.digest !== previous.signedCoverage.digest
+}
+
+export function comparableReviews(reviews: (GuardPackReview | null)[]): SignedReview[] {
+  const signed = reviews.filter((review): review is SignedReview => !!review?.signedCoverage)
+  return signed.filter(current => signed.some(previous => canCompare(current, previous)))
+}
+
+function coveragePin({ version, manifestSha256, signedCoverage }: SignedReview) {
+  return { version, manifest_sha256: manifestSha256, digest: signedCoverage.digest, key_id: signedCoverage.key_id }
+}
+
+export function comparisonRequest(current: SignedReview, previous: SignedReview): GuardPackComparisonRequest | null {
+  if (!canCompare(current, previous)) return null
+  return { pack_id: current.packId, current: coveragePin(current), previous: coveragePin(previous) }
+}
+
+function sameCoverage(value: unknown, expected: GuardPackCoverage): boolean {
+  if (!matchesCoverage(value, expected) || value.key_id !== expected.key_id) return false
+  return value.scenarios.every(({ state, reason }, i) =>
+    state === expected.scenarios[i].state && reason === expected.scenarios[i].reason)
+}
+
+export function confirmedChanges(value: unknown, current: SignedReview, previous: SignedReview): string[] | null {
+  if (!canCompare(current, previous) || !hasFields(value, ['current', 'previous', 'changed_scenarios'])) return null
+  if (!sameCoverage(value.current, current.signedCoverage) || !sameCoverage(value.previous, previous.signedCoverage)) return null
+  const changed = current.signedCoverage.scenarios.flatMap((row, i) => {
+    const before = previous.signedCoverage.scenarios[i]
+    return row.state !== before.state || row.reason !== before.reason ? [row.ev_id] : []
+  })
+  const ids = value.changed_scenarios
+  if (!Array.isArray(ids) || ids.length !== changed.length) return null
+  return changed.every((id, i) => id === ids[i]) ? changed : null
+}
+
+export function simulationInvalidatesReview(
+  review: Pick<GuardPackReview, 'packId' | 'version' | 'signedCoverage'> & { manifestSha256?: string },
+  packId: string,
+  version: string,
+  manifestSha256: unknown,
+  digest?: string,
+): boolean {
+  if (review.packId !== packId || review.version !== version) return false
+  if (review.signedCoverage && review.signedCoverage.digest !== digest) return true
+  return review.manifestSha256 === undefined || review.manifestSha256 !== manifestSha256
+}
+
+function findingMetadataValid(finding: GuardPackFinding | null): boolean {
+  return !!finding && nonEmptyString(finding.detector) && nonEmptyString(finding.category)
+    && Number.isFinite(finding.confidence) && finding.confidence >= 0 && finding.confidence <= 1
+}
+
+function simulationCountsMatch({ total_findings: total, findings, truncated }: GuardPackSimulation) {
+  const limit = 100
+  return Number.isSafeInteger(total) && total >= 0 && truncated === (total > limit)
+    && Array.isArray(findings) && findings.length === Math.min(total, limit)
+}
+
+export function matchesSimulation(value: unknown, packId: string, version: string): boolean {
+  const reply = value as GuardPackSimulation | null
+  if (reply?.status !== 'simulated' || reply.pack_id !== packId || reply.pack_version !== version) return false
+  if (!hasPackDigests(reply)) return false
+  const categories = reply.categories
+  if (categories != null && (!Array.isArray(categories) || !categories.every(nonEmptyString))) return false
+  return simulationCountsMatch(reply) && reply.findings.every(findingMetadataValid)
+}
+
+function utf8Width(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1
+  if (codePoint <= 0x7ff) return 2
+  // A lone surrogate is decoded as U+FFFD by the server, also three bytes.
+  return codePoint <= 0xffff ? 3 : 4
+}
+
+/** Maps half-open UTF-8 byte ranges to textarea UTF-16 indices. */
+export function findingSelections(
+  sample: string,
+  findings: readonly Pick<GuardPackFinding, 'start' | 'end'>[],
+): ([number, number] | null)[] {
+  const boundaries = new Map<number, number | null>()
+  const ranges = findings.map((finding): [number, number] | null => {
+    if (!finding) return null
+    const { start, end } = finding
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) return null
+    boundaries.set(start, null)
+    boundaries.set(end, null)
+    return [start, end]
+  })
+  if (boundaries.size === 0) return ranges
+
+  let byteOffset = 0
+  let unitOffset = 0
+  while (unitOffset <= sample.length) {
+    if (boundaries.has(byteOffset)) boundaries.set(byteOffset, unitOffset)
+    const codePoint = sample.codePointAt(unitOffset)
+    if (codePoint === undefined) break
+    const width = utf8Width(codePoint)
+    byteOffset += width
+    unitOffset += width === 4 ? 2 : 1
+  }
+
+  return ranges.map((range): [number, number] | null => {
+    if (range === null) return null
+    const start = boundaries.get(range[0])
+    const end = boundaries.get(range[1])
+    return typeof start === 'number' && typeof end === 'number' ? [start, end] : null
+  })
 }
 
 // ----- 2. durable identity parsing (gateway Cut semantics) ------------------
@@ -29,16 +213,11 @@ export function parseIdentityPart(part: string): { packId: string; version: stri
   return { packId: part.slice(0, at), version: part.slice(at + 1) }
 }
 
-/**
- * The pack directory the durable active version names — null for the
- * built-in chain ('' or 'core') and for a joined multi-pack identity, where
- * no single row is "the active one".
- */
-export function activePackDir(activeVersion: string): string | null {
-  const trimmed = activeVersion.trim()
-  if (trimmed === '' || trimmed === 'core') return null
-  if (trimmed.includes(',')) return null
-  return parseIdentityPart(trimmed)?.packId ?? null
+/** Only a single durable pack identity can name an active row. */
+export function isActivePackRow(row: GuardPackRow, activeVersion: string): boolean {
+  if (activeVersion.includes(',')) return false
+  const active = parseIdentityPart(activeVersion)
+  return active !== null && reviewablePackRow(row) && row.pack_id === active.packId && row.pack_version === active.version
 }
 
 /** Human label for a durable version: the built-in chain is named, not blank. */
@@ -101,6 +280,10 @@ export function filterGuardPackJournal(entries: AuditLogEntry[]): AuditLogEntry[
 export interface GuardPackStatusView {
   activeVersion: string
   previousVersion: string
+  revision: number | null
+  activeManifestSha256: string | null
+  previousManifestSha256: string | null
+  activeUnpinned: boolean
   updatedBy: string | null
   /** Null when no durable activation was ever recorded (never a zero date). */
   updatedAt: string | null
@@ -110,30 +293,47 @@ export interface GuardPackStatusView {
   check: string
 }
 
-/**
- * Normalizes the raw status body. Defensive against a degraded/stub body
- * (missing runtime object) by falling to the honest unknown state rather
- * than crashing or claiming health.
- */
-export function statusView(raw: Partial<{
+type GuardPackStatusInput = Partial<{
   active_version: string
   previous_version: string
+  revision: unknown
+  active_manifest_sha256: unknown
+  previous_manifest_sha256: unknown
   updated_by?: string
   updated_at?: string
   staged_version: string
   runtime: { active_pack_loadable?: boolean; load_error?: string; check?: string }
-}> | null | undefined): GuardPackStatusView {
-  const runtime = raw?.runtime ?? {}
-  const updatedAt = typeof raw?.updated_at === 'string' && raw.updated_at !== '' ? raw.updated_at : null
+}>
+
+function statusText(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+function statusProof(version: string, revision: number | null, hash: unknown): string | null {
+  return version !== 'core' && revision !== null && revision > 0 && isManifestSha256(hash) ? hash : null
+}
+
+/** A missing runtime check never implies a healthy pack. */
+export function statusView(raw: GuardPackStatusInput | null | undefined): GuardPackStatusView {
+  const body: GuardPackStatusInput = raw ?? {}
+  const runtime = body.runtime ?? {}
+  const activeVersion = durableVersionLabel(statusText(body.active_version) ?? '')
+  const previousVersion = durableVersionLabel(statusText(body.previous_version) ?? '')
+  const revision = isGuardPackRevision(body.revision) ? body.revision : null
+  const activeManifestSha256 = statusProof(activeVersion, revision, body.active_manifest_sha256)
   return {
-    activeVersion: durableVersionLabel(raw?.active_version ?? ''),
-    previousVersion: durableVersionLabel(raw?.previous_version ?? ''),
-    updatedBy: typeof raw?.updated_by === 'string' && raw.updated_by !== '' ? raw.updated_by : null,
-    updatedAt,
-    stagedVersion: typeof raw?.staged_version === 'string' ? raw.staged_version : '',
+    activeVersion,
+    previousVersion,
+    revision,
+    activeManifestSha256,
+    previousManifestSha256: statusProof(previousVersion, revision, body.previous_manifest_sha256),
+    activeUnpinned: activeVersion !== 'core' && activeManifestSha256 === null,
+    updatedBy: statusText(body.updated_by),
+    updatedAt: statusText(body.updated_at),
+    stagedVersion: statusText(body.staged_version) ?? '',
     activePackLoadable: runtime.active_pack_loadable === true,
-    loadError: typeof runtime.load_error === 'string' && runtime.load_error !== '' ? runtime.load_error : null,
-    check: typeof runtime.check === 'string' ? runtime.check : '',
+    loadError: statusText(runtime.load_error),
+    check: statusText(runtime.check) ?? '',
   }
 }
 

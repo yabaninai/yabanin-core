@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -44,6 +45,8 @@ import (
 	"github.com/reireirei/yabanin/pkg/ssrf"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
 	"github.com/reireirei/yabanin/pkg/tracing"
+	"github.com/reireirei/yabanin/pkg/upstream"
+	"github.com/reireirei/yabanin/pkg/verifiedchat"
 	"github.com/reireirei/yabanin/pkg/whitelist"
 	"github.com/reireirei/yabanin/services/admin/handlers"
 )
@@ -560,12 +563,15 @@ func adminWireDataPlane(ctx context.Context, h *handlers.AdminHandlers, pool *pg
 	}
 
 	cacheStore := cache.NewStore(pool)
+	var mcpCredBumper handlers.MCPCredsVersionBumper
 	if rdb != nil {
+		mcpCredBumper = cli.NewMCPCredsVersionStore(rdb, logger.With("component", "mcpcreds-versions"))
 		redisStore := cache.NewRedisStore(rdb, 24*time.Hour)
 		h.SetCacheInvalidator(cache.NewInvalidator(redisStore, cacheStore, rdb))
 		// cache.Warmer was removed (it wrote unsigned entries the gateway
 		// always rejected); POST /api/cache/warm answers 410 from the handler.
 	}
+	h.SetMCPUserCredentialStore(store, mcpCredBumper)
 	h.SetPolicyLoader(cache.NewPolicyCache(60 * time.Second))
 
 	// Unwired deployments answer 501 on the experiment routes.
@@ -731,11 +737,66 @@ func adminServe(ctx context.Context, srv *http.Server, store *adminstore.Store, 
 	wg.Wait()
 }
 
+func validateChatUpstreams(cfg config.Gateway) error {
+	invalid := errors.New("admin: invalid verified chat upstream URL")
+	endpoints := cfg.AllowedUpstreams
+	if len(endpoints) == 0 {
+		// The sole fallback must also be eligible for a verified probe.
+		if !verifiedchat.Allowed(cfg, "openai-compat", cfg.Provider) {
+			return invalid
+		}
+		endpoints = []string{cfg.Provider}
+	}
+
+	// The gateway builds clients from the entire list, not just the probed URL.
+	for _, endpoint := range endpoints {
+		// Even empty query or fragment delimiters swallow an appended request path.
+		parsed, err := url.Parse(endpoint)
+		if err != nil || strings.ContainsAny(endpoint, "?#") || strings.Contains(parsed.Hostname(), "*") ||
+			endpoint != strings.TrimSpace(endpoint) || upstream.ValidateBaseURL(endpoint) != nil {
+			return invalid
+		}
+	}
+	return nil
+}
+
+func adminLoadConfig() (config.All, error) {
+	cfg, err := config.Load("")
+	if err != nil || !cfg.Gateway.VerifiedChatOnly {
+		return cfg, err
+	}
+
+	path := config.PathFromEnv()
+	if path == "" {
+		if _, err := os.Lstat("config.yaml"); !errors.Is(err, os.ErrNotExist) {
+			path = "config.yaml"
+		}
+	}
+	if path != "" {
+		selected, err := config.Load(path)
+		if err != nil {
+			// YAML diagnostics can include values from unrelated secret fields.
+			return config.All{}, errors.New("admin: cannot read or parse verified chat configuration")
+		}
+		if !selected.Gateway.VerifiedChatOnly {
+			return config.All{}, errors.New("admin: selected gateway configuration disables verified chat")
+		}
+
+		// Share only the exact destinations and empty-list fallback with the gateway.
+		cfg.Gateway.AllowedUpstreams = selected.Gateway.AllowedUpstreams
+		cfg.Gateway.Provider = selected.Gateway.Provider
+	}
+	if err := validateChatUpstreams(cfg.Gateway); err != nil {
+		return config.All{}, err
+	}
+	return cfg, nil
+}
+
 // AdminServer starts the admin HTTP control-plane server and blocks until
 // SIGINT/SIGTERM. Config, license and datastore failures return an error
 // (fail-closed: the caller must not start a degraded admin plane).
 func AdminServer(ctx context.Context) error {
-	cfg, err := config.Load("")
+	cfg, err := adminLoadConfig()
 	if err != nil {
 		logging.New(cfg.Admin.LogLevel, cfg.Admin.LogFormat).Error("failed to load config", "error", err)
 		return err

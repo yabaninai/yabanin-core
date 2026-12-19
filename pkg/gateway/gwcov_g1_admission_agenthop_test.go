@@ -97,7 +97,7 @@ func TestGWCovG1_AdmissionGuardsRebuildFailureAnswers400(t *testing.T) {
 		Rebuild: func([]byte) error { return errors.New("g1: projection rebuild failed") },
 	}
 
-	ok := gw.applyAdmissionGuards(rec, judgeHopLogger(t), in, out)
+	ok := gw.applyAdmissionGuards(t.Context(), rec, judgeHopLogger(t), in, out)
 
 	require.False(t, ok, "an un-rebuildable guarded body must stop the admission core")
 	require.Equal(t, http.StatusBadRequest, rec.Code)

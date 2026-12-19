@@ -241,7 +241,7 @@ func TestGoldenEvent_ChatJSON_Completed(t *testing.T) {
 		RoutingDecision:            "",
 		AttemptCount:               1,
 		RetryCount:                 0,
-		Labels:                     map[string]string{},
+		Labels:                     map[string]string{"workload": "agent:agent-g1"},
 		InferenceRegion:            "",
 		ModelOriginCountry:         "openai",
 		LogStorageRegion:           "",
@@ -314,7 +314,7 @@ func TestGoldenEvent_ChatSSE_Completed(t *testing.T) {
 		RoutingDecision:            "",
 		AttemptCount:               1,
 		RetryCount:                 0,
-		Labels:                     map[string]string{},
+		Labels:                     map[string]string{"workload": "agent:agent-g1"},
 		InferenceRegion:            "",
 		ModelOriginCountry:         "",
 		LogStorageRegion:           "",
@@ -364,7 +364,7 @@ func TestGoldenEvent_ChatJSON_UpstreamFailed(t *testing.T) {
 		TierUsed:                   "",
 		AttemptCount:               1,
 		RetryCount:                 0,
-		Labels:                     map[string]string{},
+		Labels:                     map[string]string{"workload": "agent:agent-g1"},
 		InferenceRegion:            "",
 		ModelOriginCountry:         "",
 		LogStorageRegion:           "",
@@ -445,7 +445,7 @@ func TestGoldenEvent_CacheHit_Exact(t *testing.T) {
 		CounterfactualCostUSD: provider.ComputeCost(provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}, "openai", "gpt-4o").EstimatedCostUSD,
 		TierUsed:              "",
 		RoutingDecision:       "",
-		Labels:                map[string]string{},
+		Labels:                map[string]string{"workload": "agent:agent-g1"},
 	}, func(t *testing.T, ev *eventpub.Event) {
 		t.Helper()
 		assert.Positive(t, ev.CounterfactualCostUSD,
@@ -506,7 +506,7 @@ func TestGoldenEvent_CacheHit_Semantic(t *testing.T) {
 		CacheSimilarity:       0.92,
 		ProcessedResponse:     goldenProcessedFromDoc(t, []byte(goldenCachedDoc), "gpt-4o"),
 		CounterfactualCostUSD: provider.ComputeCost(provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}, "openai", "gpt-4o").EstimatedCostUSD,
-		Labels:                map[string]string{},
+		Labels:                map[string]string{"workload": "agent:agent-g1"},
 	}, nil)
 }
 

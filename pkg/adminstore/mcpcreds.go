@@ -597,7 +597,7 @@ func (s *Store) ListMCPUserCredentials(ctx context.Context, orgID string, server
 	var out []MCPUserCredential
 	err := s.withOrgTx(ctx, orgID, func(tx auditTx) error {
 		query := `SELECT ` + mcpUserCredColumns + ` FROM mcp_user_credentials u
-			 JOIN mcp_servers s ON s.id = u.server_id
+			 JOIN mcp_servers s ON s.id = u.server_id AND s.org_id = u.org_id
 			 WHERE u.org_id = $1::uuid`
 		args := []any{orgID}
 		if serverName != nil && *serverName != "" {
@@ -628,28 +628,41 @@ func (s *Store) ListMCPUserCredentials(ctx context.Context, orgID string, server
 // DeleteMCPUserCredential removes the agent's credential on the server
 // (revoke). Deleting a missing credential is ErrNotFound.
 func (s *Store) DeleteMCPUserCredential(ctx context.Context, orgID, serverName, agentKeyID string) error {
-	var deleted int64
-	err := s.withOrgTx(ctx, orgID, func(tx auditTx) error {
-		serverID, err := resolveMCPServerID(ctx, tx, orgID, serverName)
+	return s.withOrgTx(ctx, orgID, func(tx auditTx) error {
+		_, err := deleteMCPUserCredentialInTx(ctx, tx, orgID, serverName, agentKeyID)
+		return err
+	})
+}
+
+// DeleteMCPUserCredentialWithAudit makes the operator's revocation and journal entry indivisible.
+func (s *Store) DeleteMCPUserCredentialWithAudit(ctx context.Context, orgID, serverName, agentKeyID string, audit AuditLogEntryRecord) error {
+	return s.withOrgTx(ctx, orgID, func(tx auditTx) error {
+		id, err := deleteMCPUserCredentialInTx(ctx, tx, orgID, serverName, agentKeyID)
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx,
-			`DELETE FROM mcp_user_credentials WHERE org_id = $1::uuid AND server_id = $2::uuid AND agent_key_id = $3::uuid`,
-			orgID, serverID, agentKeyID)
+		details, err := json.Marshal(map[string]string{"org_id": orgID, "server": serverName, "agent_id": agentKeyID, "credential_id": id})
 		if err != nil {
-			return fmt.Errorf("delete mcp user credential: %w", err)
+			return fmt.Errorf("encode mcp user credential audit details: %w", err)
 		}
-		deleted = tag.RowsAffected()
-		return nil
+		audit.Action, audit.Resource, audit.Details = "delete", "mcp_user_credential", string(details)
+		return appendAuditLogInTx(ctx, tx, audit)
 	})
+}
+
+func deleteMCPUserCredentialInTx(ctx context.Context, tx auditTx, orgID, serverName, agentKeyID string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `DELETE FROM mcp_user_credentials u USING mcp_servers s
+		WHERE u.org_id = $1::uuid AND s.name = $2 AND u.agent_key_id = $3::uuid
+		  AND s.id = u.server_id AND s.org_id = u.org_id
+		RETURNING u.id::text`, orgID, serverName, agentKeyID).Scan(&id)
+	if IsNotFound(err) {
+		return "", ErrNotFound
+	}
 	if err != nil {
-		return err
+		return "", fmt.Errorf("delete mcp user credential: %w", err)
 	}
-	if deleted == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return id, nil
 }
 
 // SetMCPUserCredentialStatus moves the agent's credential to the given

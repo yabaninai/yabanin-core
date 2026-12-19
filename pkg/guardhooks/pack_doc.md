@@ -8,13 +8,13 @@ validation in [pack.go](pack.go) and evaluation in [runtime.go](runtime.go).
 
 ## Pack format and limits
 
-The manifest uses `schema_version: "guardpacks.v1"` and
+A v1 manifest uses `schema_version: "guardpacks.v1"` and
 `runtime_api: "guardrails.v1"`. It requires nonempty `pack_id` and
 `pack_version`, plus a `files` array containing relative paths and their
 hexadecimal SHA-256 digests. The detector loader accepts exactly one entry,
 whose path is `detector.json`.
 
-`detector.json` contains a `detectors` array. Each rule requires nonempty
+In v1, `detector.json` contains a `detectors` array. Each rule requires nonempty
 `rule_id`, `rule_version`, `category`, and `pattern` fields. Patterns must
 compile with Go's `regexp` package (RE2 syntax). Detector identities include
 both pack and rule versions; duplicate complete identities are rejected.
@@ -28,9 +28,14 @@ both pack and rule versions; duplicate complete identities are rejected.
 | Retained findings per evaluation | At most 10,000 across all detectors |
 | Input content bytes at the evaluator | No size limit at this layer |
 
-Manifest decoding rejects unknown fields and trailing JSON values. The
-`detector.json` decoder uses `json.Unmarshal`; it does not provide the same
-unknown-field rejection. File verification rejects duplicate or unsafe paths,
+Both documents require one JSON value with valid Unicode and unique keys
+in every object. Two spellings that resolve to the same field, such as
+`pattern` and `PATTERN`, also conflict. Remove duplicate fields before
+loading older packs and sign the corrected content again when applicable.
+The manifest rejects unknown fields. V1 still permits extension fields
+except the reserved preview fields `rules`, `weighted_digits` and `replaces_builtin`.
+See [weighted digit rules](../../docs/extensions/guard-packs.md#experimental-weighted-digit-rules)
+for strict preview syntax. File verification rejects duplicate or unsafe paths,
 paths resolving outside the pack root, and digest mismatches. The loader
 checks the bytes it compiles against the declared digest as well as performing
 the initial file verification.
@@ -54,7 +59,15 @@ signature is rejected if no verifier is configured, its scheme is unsupported,
 or verification fails. `LoadDetectorPack` supplies no verifier, so it rejects
 signed manifests.
 
-**Unsigned manifests remain accepted, including when a verifier is configured.**
+Unsigned v1 and preview.1 manifests remain accepted with a verifier.
+[Preview.2 replacements](../../docs/extensions/guard-packs.md#reviewed-inn-12-replacement)
+also require a signature for inspection. For activation, pass the trusted
+verifier through `WithReplacementPins` with the approved canonical digests
+before calling `LoadDetectorPackWithVerifier` or creating a lifecycle.
+`NewExtendedEvaluator` rejects unapproved replacements and competing
+claims. `NewEvaluator` supports isolated inspection. An unapproved
+replacement in a hook produces a detector failure in every enabled mode.
+
 Configuring trusted keys is not a requirement that every pack be signed.
 A caller requiring signed packs must enforce that requirement separately.
 `VerifyPack` verifies file integrity; it is not a substitute for manifest
@@ -67,6 +80,46 @@ envelope itself. Canonicalization uses the typed manifest representation in
 digest identifies that canonical payload, not an archive. Verification binds
 the payload to a configured public key; the operator must establish the key's
 trust independently. It does not certify rule quality or prove coverage.
+
+## Preview a signed transfer
+
+`yb evaluate pack` previews v1, preview.1 and signed preview.2 packs
+locally without staging or activation. The optional
+`--previous-manifest` compares two versions with the same pack ID.
+
+The optional digest pins are independent and each may appear only once.
+`--expected-digest CURRENT_SHA256` pins the current pack.
+`--expected-previous-digest PREVIOUS_SHA256` requires `--previous-manifest`
+and pins the previous pack. Both flags take the lowercase SHA-256 digest of
+the canonical manifest payload. Formatting changes alone do not change this digest.
+
+Without `--trusted-key`, preview accepts only unsigned packs. With it, every
+supplied pack must have a valid signature from that Ed25519 public key, given
+in hexadecimal or standard base64. The signed reports include `key_id`.
+
+For a signed comparison, obtain the public key and both digests independently
+of the transferred packs and use stable, read-only copies. Replace `publisher`
+with the trusted key ID.
+
+```bash
+yb evaluate pack --manifest current/manifest.json \
+  --previous-manifest previous/manifest.json \
+  --trusted-key "publisher=$PUBLIC_KEY" \
+  --expected-digest "$CURRENT_SHA256" \
+  --expected-previous-digest "$PREVIOUS_SHA256" < sample.txt
+```
+
+Invalid pin options, digest mismatches, and pack verification failures produce
+no report and do not read stdin.
+Preview evaluates up to 1 MiB of UTF-8 text without NUL bytes as before-request
+input. The report lists matches in evaluator order with rule IDs, rule versions,
+and half-open byte offsets. A comparison nests the previous report under
+`previous` and sets `matches_changed` if the ordered reported matches differ.
+
+V1 reports up to 10,000 matches per pack. Weighted preview fails without a
+report above 10,000 candidates per rule or 10,000 matches per pack.
+`at_finding_limit` is true at 10,000 reported matches, even if there are no
+more matches. `comparison_at_limit` is true when either report is at that limit.
 
 ## Inputs and evaluation
 
@@ -101,6 +154,20 @@ patterns, not comprehensive detection of every identifier or attack.
   implementations or a universal resource bound.
 
 ## Coverage declarations
+
+Use the approved public key and canonical digest to inspect a single signed
+pack offline. Obtain both independently of the transferred files.
+
+```bash
+yb evaluate pack --manifest current/manifest.json --coverage \
+  --trusted-key "publisher=$PUBLIC_KEY" --expected-digest "$CURRENT_SHA256"
+```
+
+The command verifies the signature, digest, declared files and detector rules.
+It prints the pack ID, version, key ID, digest and eight ordered scenario rows.
+The `reason` field carries the publisher's explanation for `partial` and
+`not_covered` and is empty otherwise. This mode reads no sample, performs no
+activation and accepts no previous manifest or previous digest.
 
 Coverage metadata is optional and implemented today. A `coverage` entry
 contains `rule_id`, `ev_ids`, and `evidence_test`. Scenario identifiers come

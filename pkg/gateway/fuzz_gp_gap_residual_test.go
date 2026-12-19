@@ -29,6 +29,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/pipeline/builtins"
 	"github.com/reireirei/yabanin/pkg/pipeline/llmjudge"
 	"github.com/reireirei/yabanin/pkg/pipeline/streaming"
+	"github.com/reireirei/yabanin/pkg/policystore"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/verticals"
 	halalpack "github.com/reireirei/yabanin/pkg/verticals/halal"
@@ -145,6 +146,9 @@ func gpGapCompliancePackRefused(t *testing.T, text string) {
 	}
 	t.Cleanup(func() { newVerticalRegistry = previous })
 
+	registry, err := loadVerticalRegistry(w.cfg, true, w.l)
+	require.NoError(t, err)
+	w.verticalReg = registry
 	buildGatewayCompliance(t.Context(), w, gw)
 
 	require.Contains(t, logs.String(), "vertical pack registration failed")
@@ -695,7 +699,7 @@ func gpGapAdoptRefused(t *testing.T, text string) {
 	root := gpGapDurablePack(t)
 	refused := errors.New("adopt " + text)
 	previous := adoptStagedWithPrior
-	adoptStagedWithPrior = func(*guardhooks.PackLifecycle, *slog.Logger, guardhooks.Mode, string, string, guardhooks.SignatureVerifier) error {
+	adoptStagedWithPrior = func(*guardhooks.PackLifecycle, *slog.Logger, guardhooks.Mode, string, policystore.GuardPackState, guardhooks.SignatureVerifier) error {
 		return refused
 	}
 	t.Cleanup(func() { adoptStagedWithPrior = previous })
@@ -703,7 +707,7 @@ func gpGapAdoptRefused(t *testing.T, text string) {
 	store := gpGapDurableWinnerStore("golden@1", "core")
 
 	life, err := reconcileGuardPackLifecycle(t.Context(), store, testLogger(), guardhooks.ModeDeny, root,
-		testPackSources(t, root, "golden"), nil)
+		testPackSources(t, root, "golden"), nil, config.GuardPackStartupEnv)
 
 	require.ErrorIs(t, err, refused)
 	require.Nil(t, life, "a refused adopt hands back no lifecycle")

@@ -53,12 +53,10 @@ const FAILURE_KEYS = [
   // PromptsPage (list states)
   'prompts.empty',
   'prompts.createOrgFirst',
-  // McpCredentialsPage (rights / load / unavailable copy)
+  // McpCredentialsPage (scope and permissions)
   'mcpCreds.notLoaded',
   'mcpCreds.checkingRights',
   'mcpCreds.noAccess',
-  'mcpCreds.userUnavailable',
-  'mcpCreds.userUnavailableDetails',
   'mcpCreds.userEmpty',
   'mcpCreds.serversEmpty',
   'mcpCreds.grantsEmpty',

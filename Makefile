@@ -321,9 +321,9 @@ _quality-dashboard:
 # test:browser. Kept out of `npm test` (the unit list must run without a
 # browser runtime), so this gate is mandatory when selected — a browser that
 # cannot launch, or a self-skipped or todo test, fails it, never a silent
-# pass. Selected by the quality changed-run for every change under
-# web/dashboard/src, web/dashboard/test-fixtures and web/dashboard/package.json
-# (scripts/quality/quality.py classify), and by the full profile.
+# pass. Selected by the quality changed-run for the dashboard paths its
+# selector names (scripts/quality/quality.py classify, listed in
+# scripts/quality/README.md), and by the full profile.
 _quality-dashboard-browser:
 	bash scripts/quality/dashboard-browser.sh
 

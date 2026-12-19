@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  createPricingEntry, deletePolicyPack, deletePricingEntry, getOrgCacheSettings, getOrgOriginalRetention,
+  ApiError, createPolicyPack, createPricingEntry, disablePolicyPack, deletePricingEntry, getOrgCacheSettings, getOrgOriginalRetention,
   getOrgRegion, getOrgResidency, getOrgRoutingSettings, listA2aAgents,
   listMcpServers, listPolicyPacks, listPricing, updateA2aAgent, updateMcpServer,
   updateOrgCacheSettings, updateOrgOriginalRetention, updateOrgRegion, updateOrgResidency,
-  updateOrgRoutingSettings, updatePricingEntry, upsertPolicyPack,
-  pricingExportCsvUrl,
+  updateOrgRoutingSettings, updatePricingEntry,
+  pricingExportCsvUrl, restorePolicyPack,
   type A2aAgent, type McpServer, type OrgCacheSettings, type OrgPolicyPack,
   type OrgOriginalRetention, type OrgRegionAssignment, type OrgResidency, type OrgRoutingSettings,
   type PricingEntry,
 } from '../api/client'
+import { packAddState, canDisablePack } from './orgsettings/policyPackState'
 import { OrgSelect } from '../components/OrgSelect'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice } from '../components/astra/StateNotice'
@@ -144,6 +145,7 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
   const [residencyError, setResidencyError] = useState('')
   const [packs, setPacks] = useState<OrgPolicyPack[] | null>(null)
   const [packsError, setPacksError] = useState('')
+  const [undoError, setUndoError] = useState('')
   const [region, setRegion] = useState<OrgRegionAssignment | null>(null)
   const [regionError, setRegionError] = useState('')
   const [regionUnavailable, setRegionUnavailable] = useState(false)
@@ -257,9 +259,8 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
   const routeModeAction = useAction({ id: 'orgSettings.routing.mode', risk: 'medium', reversible: true })
   const routeThresholdAction = useAction({ id: 'orgSettings.routing.threshold', risk: 'medium', reversible: true })
   const residencyAction = useAction({ id: 'orgSettings.residency.set', risk: 'medium', reversible: true })
-  const packToggleAction = useAction({ id: 'orgSettings.pack.toggle', risk: 'low', reversible: true })
   const packAddAction = useAction({ id: 'orgSettings.pack.add', risk: 'medium', reversible: true })
-  const packRemoveAction = useAction({ id: 'orgSettings.pack.remove', risk: 'high', reversible: false })
+  const packRemoveAction = useAction({ id: 'orgSettings.pack.remove', risk: 'high', reversible: true })
   const regionHomeAction = useAction({ id: 'orgSettings.region.home', risk: 'medium', reversible: true })
   const regionPinAction = useAction({ id: 'orgSettings.region.pin', risk: 'low', reversible: true })
   const mcpToggleAction = useAction({ id: 'orgSettings.mcp.toggle', risk: 'low', reversible: true })
@@ -363,21 +364,18 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
     })
   }, [org, reload, residency, residencyAction, t])
 
-  const togglePack = useCallback((pack: OrgPolicyPack) => {
-    const next = !pack.enabled
-    packToggleAction.run({
-      confirmLabel: t(next ? 'orgSettings.packEnable' : 'orgSettings.packDisable'),
-      execute: async () => {
-        await upsertPolicyPack(org, pack.region, { pack_id: pack.pack_id, config: pack.config ?? {}, enabled: next })
-      },
-      undo: async () => {
-        await upsertPolicyPack(org, pack.region, { pack_id: pack.pack_id, config: pack.config ?? {}, enabled: pack.enabled })
-      },
-      onDone: reload,
-    })
-  }, [org, packToggleAction, reload, t])
+  const addRecord = useCallback(async (region: string, reason: string) => {
+    try {
+      await createPolicyPack(org, region, { config: {} }, auditReasonOpts(reason))
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 412) throw e
+      reload()
+      throw new Error(t('orgSettings.packExists'))
+    }
+  }, [org, reload, t])
 
   const openPackAdd = useCallback(() => {
+    setUndoError('')
     packAddAction.run({
       confirmLabel: t('orgSettings.packAddSave'),
       was: t('orgSettings.packNone'),
@@ -388,31 +386,45 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
         if (!isResidencyRegion(region)) {
           throw new Error(t('orgSettings.invalidResidency', { regions: RESIDENCY_REGIONS.join(', ') }))
         }
-        // config is required non-null
-        // JSON — {} = the pack's built-in rules; the server still defaults
-        // the pack id per region (the form deliberately has no pack input).
-        await upsertPolicyPack(org, region, { config: {}, enabled: true }, auditReasonOpts(reason))
+        const state = packAddState(org, packs, loading, packsError, region)
+        if (state === 'exists') throw new Error(t('orgSettings.packExists'))
+        if (state !== 'ready') throw new Error(t('orgSettings.packStale'))
+        await addRecord(region, reason)
       },
       onDone: reload,
     })
-  }, [org, packAddAction, reload, t])
+  }, [addRecord, loading, org, packAddAction, packs, packsError, reload, t])
 
-  const openPackRemove = useCallback((pack: OrgPolicyPack) => {
+  const removePack = useCallback((pack: OrgPolicyPack) => {
+    if (!canDisablePack(org, pack, packs)) return
+    setUndoError('')
     packRemoveAction.run({
-      entity: pack.pack_id || pack.region,
-      confirmLabel: t('orgSettings.packRemove'),
+      entity: pack.pack_id,
+      confirmLabel: t('orgSettings.packDisable'),
       impact: <span>{t('orgSettings.packRemoveImpact', { region: pack.region })}</span>,
       reason: { required: true },
       execute: async ({ reason }) => {
-        const id = pack.id
-        if (!id) throw new Error(t('orgSettings.packNoId'))
-        await deletePolicyPack(org, id, auditReasonOpts(reason))
+        try {
+          await disablePolicyPack(org, pack.id, pack.updated_at, auditReasonOpts(reason))
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 412) throw e
+          reload()
+          throw new Error(t('orgSettings.packStale'))
+        }
       },
+      undoAfterConfirm: async () => {
+        try {
+          await restorePolicyPack(org, pack.region, pack.id)
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 412) throw e
+          reload()
+          throw new Error(t('orgSettings.packStale'))
+        }
+      },
+      onError: setUndoError,
       onDone: reload,
     })
-  }, [org, packRemoveAction, reload, t])
-
-  const removePack = openPackRemove
+  }, [org, packRemoveAction, packs, reload, t])
 
   const openRegionHome = useCallback(() => {
     if (!region) return
@@ -612,7 +624,326 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
 
   const inputCls = 'control w-full min-w-0'
 
-  // ----- render -----
+  function renderCache() {
+    return (
+      <section aria-labelledby="orgsettings-cache-title" className="flex flex-col gap-3">
+        <h2 id="orgsettings-cache-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.cacheTitle')}</h2>
+        {cacheError ? (
+          <StateNotice state="error" message={cacheError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : cache ? (
+          <div className="astra-panel flex flex-col gap-3 p-4">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <span>
+                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.cacheEnabledLabel')}: </span>
+                <EnabledChip enabled={cache.cache_enabled} onLabel={t('orgSettings.on')} offLabel={t('orgSettings.off')} />
+              </span>
+              <span>
+                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.cacheModeLabel')}: </span>
+                <span style={{ fontFamily: 'var(--astra-font-code)' }}>{cache.cache_mode}</span>
+              </span>
+            </div>
+            <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.cacheNote')}</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn-secondary" onClick={toggleCache}>
+                {t(cache.cache_enabled ? 'orgSettings.cacheDisable' : 'orgSettings.cacheEnable')}
+              </button>
+              <button type="button" className="btn-secondary" onClick={openCacheMode}>{t('orgSettings.cacheChangeMode')}</button>
+            </div>
+          </div>
+        ) : (
+          <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.cacheLoading')} />
+        )}
+      </section>
+    )
+  }
+
+  function renderRetention() {
+    return (
+      <section aria-labelledby="orgsettings-originals-title" className="flex flex-col gap-3">
+        <h2 id="orgsettings-originals-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.originalsTitle')}</h2>
+        {originalRetentionError ? (
+          <StateNotice state="error" message={originalRetentionError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : originalRetention ? (
+          <div className="astra-panel flex flex-col gap-3 p-4">
+            <div className="text-sm">
+              <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.originalsState')}: </span>
+              <EnabledChip enabled={originalRetention.effective_enabled} onLabel={t('orgSettings.on')} offLabel={t('orgSettings.off')} />
+              {originalRetention.inherited && <span className="ml-2 text-[color:var(--astra-text-muted)]">{t('orgSettings.originalsInherited')}</span>}
+            </div>
+            <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.originalsNote')}</p>
+            <button type="button" className="btn-secondary self-start" onClick={toggleOriginalRetention}>
+              {t(originalRetention.effective_enabled ? 'orgSettings.originalsDisable' : 'orgSettings.originalsEnable')}
+            </button>
+          </div>
+        ) : (
+          <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.originalsLoading')} />
+        )}
+      </section>
+    )
+  }
+
+  function renderRouting() {
+    return (
+      <section aria-labelledby="orgsettings-routing-title" className="flex flex-col gap-3">
+        <h2 id="orgsettings-routing-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.routingTitle')}</h2>
+        {routingError ? (
+          <StateNotice state="error" message={routingError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : routing ? (
+          <div className="astra-panel flex flex-col gap-3 p-4">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <span>
+                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.routingModeLabel')}: </span>
+                <span style={{ fontFamily: 'var(--astra-font-code)' }}>{routing.routing_mode}</span>
+              </span>
+              <span>
+                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.routingThresholdLabel')}: </span>
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{routing.routing_threshold_confidence}</span>
+              </span>
+            </div>
+            <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.routingNote')}</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn-secondary" onClick={openRouteMode}>{t('orgSettings.routingChangeMode')}</button>
+              <button type="button" className="btn-secondary" onClick={openRouteThreshold}>{t('orgSettings.routingChangeThreshold')}</button>
+            </div>
+          </div>
+        ) : (
+          <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.routingLoading')} />
+        )}
+      </section>
+    )
+  }
+
+  function renderPolicyPacks() {
+    return (
+      <>
+        <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.packsTitle')}</h3>
+        <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.packsNote')}</p>
+        {undoError && (
+          <StateNotice state="error" message={undoError} action={{ label: t('common.dismiss'), onClick: () => setUndoError('') }} />
+        )}
+        {packsError ? (
+          <StateNotice state="error" message={packsError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : (
+          <DataTable
+            columns={packColumns}
+            rows={packs ?? []}
+            getRowId={r => r.id ?? `${r.region}:${r.pack_id}`}
+            loading={packs === null && loading}
+            empty={t('orgSettings.packsEmpty')}
+            page={1}
+            pageSize={50}
+            onPageChange={() => {}}
+            caption={t('orgSettings.packsCaption')}
+            renderActions={r => (
+              <button type="button" className={rowBtnCls} disabled={loading || !canDisablePack(org, r, packs)} onClick={() => removePack(r)}>
+                {t('orgSettings.packDisable')}
+              </button>
+            )}
+          />
+        )}
+        <div>
+          <button type="button" className="btn-secondary" disabled={loading || packs === null || !!packsError} onClick={openPackAdd}>{t('orgSettings.packAdd')}</button>
+        </div>
+      </>
+    )
+  }
+
+  function renderHomeRegion() {
+    if (regionError) return <StateNotice state="error" message={regionError} action={{ label: t('common.retry'), onClick: reload }} />
+    if (regionUnavailable) return <StateNotice state="partial" message={t('orgSettings.regionUnavailable')} />
+    if (!region) return <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.regionLoading')} />
+    return (
+      <div className="astra-panel flex flex-col gap-3 p-4">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+          <span>
+            <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.regionHomeLabel')}: </span>
+            <span style={{ fontFamily: 'var(--astra-font-code)' }}>{region.home_region}</span>
+          </span>
+          <span>
+            <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.regionPinnedLabel')}: </span>
+            <EnabledChip enabled={region.residency_pinned} onLabel={t('orgSettings.on')} offLabel={t('orgSettings.off')} />
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-secondary" onClick={openRegionHome}>{t('orgSettings.regionChangeHome')}</button>
+          <button type="button" className="btn-secondary" onClick={toggleRegionPin}>
+            {t(region.residency_pinned ? 'orgSettings.regionUnpin' : 'orgSettings.regionPin')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  function renderResidency() {
+    return (
+      <section aria-labelledby="orgsettings-residency-title" className="flex flex-col gap-3">
+        <h2 id="orgsettings-residency-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.residencyTitle')}</h2>
+        {residencyError ? (
+          <StateNotice state="error" message={residencyError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : residency ? (
+          <div className="astra-panel flex flex-col gap-3 p-4">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <span>
+                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.residencyLabel')}: </span>
+                {residency.residency_region
+                  ? <span style={{ fontFamily: 'var(--astra-font-code)' }}>{residency.residency_region}</span>
+                  : <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.residencyNone')}</span>}
+              </span>
+            </div>
+            <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.residencyNote')}</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn-secondary" onClick={openResidency}>{t('orgSettings.residencyChange')}</button>
+            </div>
+          </div>
+        ) : (
+          <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.residencyLoading')} />
+        )}
+
+        {renderPolicyPacks()}
+        <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.regionTitle')}</h3>
+        {renderHomeRegion()}
+      </section>
+    )
+  }
+
+  function renderIntegrations() {
+    return (
+      <section aria-labelledby="orgsettings-integrations-title" className="flex flex-col gap-3">
+        <h2 id="orgsettings-integrations-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.integrationsTitle')}</h2>
+
+        <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.mcpTitle')}</h3>
+        {mcpError ? (
+          <StateNotice state="error" message={mcpError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : (
+          <DataTable
+            columns={mcpColumns}
+            rows={mcp ?? []}
+            getRowId={r => r.id || r.name}
+            loading={mcp === null && loading}
+            empty={t('orgSettings.mcpEmpty')}
+            page={1}
+            pageSize={50}
+            onPageChange={() => {}}
+            caption={t('orgSettings.mcpCaption')}
+            renderActions={r => (
+              <button type="button" className={rowBtnCls} onClick={() => toggleMcp(r)}>
+                {t(r.enabled ? 'orgSettings.mcpDisable' : 'orgSettings.mcpEnable', { name: r.name })}
+              </button>
+            )}
+          />
+        )}
+
+        <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.a2aTitle')}</h3>
+        {a2aError ? (
+          <StateNotice state="error" message={a2aError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : (
+          <DataTable
+            columns={a2aColumns}
+            rows={a2a ?? []}
+            getRowId={r => r.id || r.name}
+            loading={a2a === null && loading}
+            empty={t('orgSettings.a2aEmpty')}
+            page={1}
+            pageSize={50}
+            onPageChange={() => {}}
+            caption={t('orgSettings.a2aCaption')}
+            renderActions={r => (
+              <button type="button" className={rowBtnCls} onClick={() => toggleA2a(r)}>
+                {t(r.enabled ? 'orgSettings.a2aDisable' : 'orgSettings.a2aEnable', { name: r.name })}
+              </button>
+            )}
+          />
+        )}
+      </section>
+    )
+  }
+
+  function renderPricing() {
+    return (
+      <section aria-labelledby="orgsettings-pricing-title" className="flex flex-col gap-3">
+        <h2 id="orgsettings-pricing-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.pricingTitle')}</h2>
+        <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.pricingNote')}</p>
+
+        <div className="card flex flex-col gap-3 p-4">
+          <h3 className="text-sm font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.pricingCreate')}</h3>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.colProvider')}</span>
+              <input className={inputCls} value={createForm.provider} onChange={e => setCreateForm(f => ({ ...f, provider: e.target.value }))} autoComplete="off" />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.colModel')}</span>
+              <input className={inputCls} value={createForm.model} onChange={e => setCreateForm(f => ({ ...f, model: e.target.value }))} autoComplete="off" />
+            </label>
+            {(['input_per_m', 'output_per_m', 'cache_write_per_m', 'cache_read_per_m'] as const).map((field, i) => (
+              <label key={field} className="flex flex-col gap-1 text-sm">
+                <span className="text-[color:var(--astra-text-muted)]">{[t('orgSettings.colInput'), t('orgSettings.colOutput'), t('orgSettings.colCacheW'), t('orgSettings.colCacheR')][i]}</span>
+                <input
+                  className={inputCls}
+                  inputMode="decimal"
+                  value={createForm[field]}
+                  onChange={e => setCreateForm(f => ({ ...f, [field]: e.target.value }))}
+                  autoComplete="off"
+                />
+              </label>
+            ))}
+          </div>
+          {createError && <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>{t('actions.errorLabel')}: {createError}</p>}
+          <div>
+            <button type="button" className="btn-primary" onClick={() => void submitCreate()} disabled={creating}>{t('orgSettings.pricingCreateSave')}</button>
+          </div>
+        </div>
+
+        {pricingError ? (
+          <StateNotice state="error" message={pricingError} action={{ label: t('common.retry'), onClick: reload }} />
+        ) : (
+          <DataTable
+            columns={pricingColumns}
+            rows={pricing ?? []}
+            getRowId={r => String(r.id)}
+            loading={pricing === null && loading}
+            empty={t('orgSettings.pricingEmpty')}
+            page={1}
+            pageSize={50}
+            onPageChange={() => {}}
+            caption={t('orgSettings.pricingCaption')}
+            renderExpanded={r => editingId === r.id && (
+              <div className="flex flex-col gap-2 p-3">
+                <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+                  {(['input_per_m', 'output_per_m', 'cache_write_per_m', 'cache_read_per_m'] as const).map((field, i) => (
+                    <label key={field} className="flex flex-col gap-1 text-sm">
+                      <span className="text-[color:var(--astra-text-muted)]">{[t('orgSettings.colInput'), t('orgSettings.colOutput'), t('orgSettings.colCacheW'), t('orgSettings.colCacheR')][i]}</span>
+                      <input
+                        className={inputCls}
+                        inputMode="decimal"
+                        value={editDraft[field]}
+                        onChange={e => setEditDraft(d => ({ ...d, [field]: e.target.value }))}
+                        autoComplete="off"
+                      />
+                    </label>
+                  ))}
+                </div>
+                {editError && <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>{t('actions.errorLabel')}: {editError}</p>}
+                <div className="flex gap-2">
+                  <button type="button" className="btn-primary" onClick={() => void submitEdit(r)}>{t('common.save')}</button>
+                  <button type="button" className="btn-secondary" onClick={() => setEditingId(null)}>{t('common.cancel')}</button>
+                </div>
+              </div>
+            )}
+            renderActions={r => (
+              <span className="flex flex-wrap gap-1.5">
+                <button type="button" className={rowBtnCls} disabled={editing} onClick={() => startEdit(r)}>{t('common.edit')}</button>
+                <button type="button" className={rowBtnQuietCls} onClick={() => openPricingDelete(r)}>{t('orgSettings.pricingDelete')}</button>
+              </span>
+            )}
+          />
+        )}
+        <div>
+          <a href={pricingExportCsvUrl()} className="btn-secondary w-fit" download>{t('orgSettings.pricingExportCsv')}</a>
+        </div>
+      </section>
+    )
+  }
 
   return (
     <>
@@ -635,175 +966,14 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
         ))}
       </div>
 
-      {/* ===== Cache ===== */}
-      {activeTab === 'cache' && (
-        <section aria-labelledby="orgsettings-cache-title" className="flex flex-col gap-3">
-          <h2 id="orgsettings-cache-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.cacheTitle')}</h2>
-          {cacheError ? (
-            <StateNotice state="error" message={cacheError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : cache ? (
-            <div className="astra-panel flex flex-col gap-3 p-4">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.cacheEnabledLabel')}: </span>
-                  <EnabledChip enabled={cache.cache_enabled} onLabel={t('orgSettings.on')} offLabel={t('orgSettings.off')} />
-                </span>
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.cacheModeLabel')}: </span>
-                  <span style={{ fontFamily: 'var(--astra-font-code)' }}>{cache.cache_mode}</span>
-                </span>
-              </div>
-              <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.cacheNote')}</p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-secondary" onClick={toggleCache}>
-                  {t(cache.cache_enabled ? 'orgSettings.cacheDisable' : 'orgSettings.cacheEnable')}
-                </button>
-                <button type="button" className="btn-secondary" onClick={openCacheMode}>{t('orgSettings.cacheChangeMode')}</button>
-              </div>
-            </div>
-          ) : (
-            <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.cacheLoading')} />
-          )}
-        </section>
-      )}
+      {activeTab === 'cache' && renderCache()}
 
-      {activeTab === 'originals' && (
-        <section aria-labelledby="orgsettings-originals-title" className="flex flex-col gap-3">
-          <h2 id="orgsettings-originals-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.originalsTitle')}</h2>
-          {originalRetentionError ? (
-            <StateNotice state="error" message={originalRetentionError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : originalRetention ? (
-            <div className="astra-panel flex flex-col gap-3 p-4">
-              <div className="text-sm">
-                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.originalsState')}: </span>
-                <EnabledChip enabled={originalRetention.effective_enabled} onLabel={t('orgSettings.on')} offLabel={t('orgSettings.off')} />
-                {originalRetention.inherited && <span className="ml-2 text-[color:var(--astra-text-muted)]">{t('orgSettings.originalsInherited')}</span>}
-              </div>
-              <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.originalsNote')}</p>
-              <button type="button" className="btn-secondary self-start" onClick={toggleOriginalRetention}>
-                {t(originalRetention.effective_enabled ? 'orgSettings.originalsDisable' : 'orgSettings.originalsEnable')}
-              </button>
-            </div>
-          ) : (
-            <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.originalsLoading')} />
-          )}
-        </section>
-      )}
+      {activeTab === 'originals' && renderRetention()}
 
-      {/* ===== Routing ===== */}
-      {activeTab === 'routing' && (
-        <section aria-labelledby="orgsettings-routing-title" className="flex flex-col gap-3">
-          <h2 id="orgsettings-routing-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.routingTitle')}</h2>
-          {routingError ? (
-            <StateNotice state="error" message={routingError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : routing ? (
-            <div className="astra-panel flex flex-col gap-3 p-4">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.routingModeLabel')}: </span>
-                  <span style={{ fontFamily: 'var(--astra-font-code)' }}>{routing.routing_mode}</span>
-                </span>
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.routingThresholdLabel')}: </span>
-                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>{routing.routing_threshold_confidence}</span>
-                </span>
-              </div>
-              <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.routingNote')}</p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-secondary" onClick={openRouteMode}>{t('orgSettings.routingChangeMode')}</button>
-                <button type="button" className="btn-secondary" onClick={openRouteThreshold}>{t('orgSettings.routingChangeThreshold')}</button>
-              </div>
-            </div>
-          ) : (
-            <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.routingLoading')} />
-          )}
-        </section>
-      )}
+      {activeTab === 'routing' && renderRouting()}
 
-      {/* ===== Residency & region ===== */}
-      {activeTab === 'residency' && (
-        <section aria-labelledby="orgsettings-residency-title" className="flex flex-col gap-3">
-          <h2 id="orgsettings-residency-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.residencyTitle')}</h2>
-          {residencyError ? (
-            <StateNotice state="error" message={residencyError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : residency ? (
-            <div className="astra-panel flex flex-col gap-3 p-4">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.residencyLabel')}: </span>
-                  {residency.residency_region
-                    ? <span style={{ fontFamily: 'var(--astra-font-code)' }}>{residency.residency_region}</span>
-                    : <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.residencyNone')}</span>}
-                </span>
-              </div>
-              <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.residencyNote')}</p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-secondary" onClick={openResidency}>{t('orgSettings.residencyChange')}</button>
-              </div>
-            </div>
-          ) : (
-            <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.residencyLoading')} />
-          )}
+      {activeTab === 'residency' && renderResidency()}
 
-          <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.packsTitle')}</h3>
-          {packsError ? (
-            <StateNotice state="error" message={packsError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : (
-            <DataTable
-              columns={packColumns}
-              rows={packs ?? []}
-              getRowId={r => r.id ?? `${r.region}:${r.pack_id}`}
-              loading={packs === null && loading}
-              empty={t('orgSettings.packsEmpty')}
-              page={1}
-              pageSize={50}
-              onPageChange={() => {}}
-              caption={t('orgSettings.packsCaption')}
-              renderActions={r => (
-                <span className="flex flex-wrap gap-1.5">
-                  <button type="button" className={rowBtnCls} onClick={() => togglePack(r)}>
-                    {t(r.enabled ? 'orgSettings.packDisable' : 'orgSettings.packEnable')}
-                  </button>
-                  <button type="button" className={rowBtnQuietCls} onClick={() => removePack(r)}>{t('orgSettings.packRemove')}</button>
-                </span>
-              )}
-            />
-          )}
-          <div>
-            <button type="button" className="btn-secondary" onClick={openPackAdd}>{t('orgSettings.packAdd')}</button>
-          </div>
-
-          <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.regionTitle')}</h3>
-          {regionError ? (
-            <StateNotice state="error" message={regionError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : regionUnavailable ? (
-            <StateNotice state="partial" message={t('orgSettings.regionUnavailable')} />
-          ) : region ? (
-            <div className="astra-panel flex flex-col gap-3 p-4">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.regionHomeLabel')}: </span>
-                  <span style={{ fontFamily: 'var(--astra-font-code)' }}>{region.home_region}</span>
-                </span>
-                <span>
-                  <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.regionPinnedLabel')}: </span>
-                  <EnabledChip enabled={region.residency_pinned} onLabel={t('orgSettings.on')} offLabel={t('orgSettings.off')} />
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-secondary" onClick={openRegionHome}>{t('orgSettings.regionChangeHome')}</button>
-                <button type="button" className="btn-secondary" onClick={toggleRegionPin}>
-                  {t(region.residency_pinned ? 'orgSettings.regionUnpin' : 'orgSettings.regionPin')}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <StateNotice state={loading ? 'loading' : 'not-loaded'} message={t('orgSettings.regionLoading')} />
-          )}
-        </section>
-      )}
-
-      {/* ===== Alerts (pointer — spend alert lives on Budgets & alerts) ===== */}
       {activeTab === 'alerts' && (
         <section aria-labelledby="orgsettings-alerts-title" className="flex flex-col gap-3">
           <h2 id="orgsettings-alerts-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.alertsTitle')}</h2>
@@ -814,152 +984,17 @@ function OrgSettingsBody({ org, activeTab, onTab }: { org: string; activeTab: Ta
         </section>
       )}
 
-      {/* ===== Integrations (MCP / A2A) ===== */}
-      {activeTab === 'integrations' && (
-        <section aria-labelledby="orgsettings-integrations-title" className="flex flex-col gap-3">
-          <h2 id="orgsettings-integrations-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.integrationsTitle')}</h2>
+      {activeTab === 'integrations' && renderIntegrations()}
 
-          <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.mcpTitle')}</h3>
-          {mcpError ? (
-            <StateNotice state="error" message={mcpError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : (
-            <DataTable
-              columns={mcpColumns}
-              rows={mcp ?? []}
-              getRowId={r => r.id || r.name}
-              loading={mcp === null && loading}
-              empty={t('orgSettings.mcpEmpty')}
-              page={1}
-              pageSize={50}
-              onPageChange={() => {}}
-              caption={t('orgSettings.mcpCaption')}
-              renderActions={r => (
-                <button type="button" className={rowBtnCls} onClick={() => toggleMcp(r)}>
-                  {t(r.enabled ? 'orgSettings.mcpDisable' : 'orgSettings.mcpEnable', { name: r.name })}
-                </button>
-              )}
-            />
-          )}
-
-          <h3 className="text-base font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.a2aTitle')}</h3>
-          {a2aError ? (
-            <StateNotice state="error" message={a2aError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : (
-            <DataTable
-              columns={a2aColumns}
-              rows={a2a ?? []}
-              getRowId={r => r.id || r.name}
-              loading={a2a === null && loading}
-              empty={t('orgSettings.a2aEmpty')}
-              page={1}
-              pageSize={50}
-              onPageChange={() => {}}
-              caption={t('orgSettings.a2aCaption')}
-              renderActions={r => (
-                <button type="button" className={rowBtnCls} onClick={() => toggleA2a(r)}>
-                  {t(r.enabled ? 'orgSettings.a2aDisable' : 'orgSettings.a2aEnable', { name: r.name })}
-                </button>
-              )}
-            />
-          )}
-        </section>
-      )}
-
-      {/* ===== Provider keys (org provider credentials) ===== */}
       {activeTab === 'provider-keys' && <ProviderKeysSection org={org} />}
 
-      {/* ===== Pricing ===== */}
-      {activeTab === 'pricing' && (
-        <section aria-labelledby="orgsettings-pricing-title" className="flex flex-col gap-3">
-          <h2 id="orgsettings-pricing-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.pricingTitle')}</h2>
-          <p className="text-sm text-[color:var(--astra-text-muted)]">{t('orgSettings.pricingNote')}</p>
-
-          <div className="card flex flex-col gap-3 p-4">
-            <h3 className="text-sm font-semibold text-[color:var(--astra-ink)]">{t('orgSettings.pricingCreate')}</h3>
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.colProvider')}</span>
-                <input className={inputCls} value={createForm.provider} onChange={e => setCreateForm(f => ({ ...f, provider: e.target.value }))} autoComplete="off" />
-              </label>
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="text-[color:var(--astra-text-muted)]">{t('orgSettings.colModel')}</span>
-                <input className={inputCls} value={createForm.model} onChange={e => setCreateForm(f => ({ ...f, model: e.target.value }))} autoComplete="off" />
-              </label>
-              {(['input_per_m', 'output_per_m', 'cache_write_per_m', 'cache_read_per_m'] as const).map((field, i) => (
-                <label key={field} className="flex flex-col gap-1 text-sm">
-                  <span className="text-[color:var(--astra-text-muted)]">{[t('orgSettings.colInput'), t('orgSettings.colOutput'), t('orgSettings.colCacheW'), t('orgSettings.colCacheR')][i]}</span>
-                  <input
-                    className={inputCls}
-                    inputMode="decimal"
-                    value={createForm[field]}
-                    onChange={e => setCreateForm(f => ({ ...f, [field]: e.target.value }))}
-                    autoComplete="off"
-                  />
-                </label>
-              ))}
-            </div>
-            {createError && <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>{t('actions.errorLabel')}: {createError}</p>}
-            <div>
-              <button type="button" className="btn-primary" onClick={() => void submitCreate()} disabled={creating}>{t('orgSettings.pricingCreateSave')}</button>
-            </div>
-          </div>
-
-          {pricingError ? (
-            <StateNotice state="error" message={pricingError} action={{ label: t('common.retry'), onClick: reload }} />
-          ) : (
-            <DataTable
-              columns={pricingColumns}
-              rows={pricing ?? []}
-              getRowId={r => String(r.id)}
-              loading={pricing === null && loading}
-              empty={t('orgSettings.pricingEmpty')}
-              page={1}
-              pageSize={50}
-              onPageChange={() => {}}
-              caption={t('orgSettings.pricingCaption')}
-              renderExpanded={r => editingId === r.id && (
-                <div className="flex flex-col gap-2 p-3">
-                  <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-                    {(['input_per_m', 'output_per_m', 'cache_write_per_m', 'cache_read_per_m'] as const).map((field, i) => (
-                      <label key={field} className="flex flex-col gap-1 text-sm">
-                        <span className="text-[color:var(--astra-text-muted)]">{[t('orgSettings.colInput'), t('orgSettings.colOutput'), t('orgSettings.colCacheW'), t('orgSettings.colCacheR')][i]}</span>
-                        <input
-                          className={inputCls}
-                          inputMode="decimal"
-                          value={editDraft[field]}
-                          onChange={e => setEditDraft(d => ({ ...d, [field]: e.target.value }))}
-                          autoComplete="off"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  {editError && <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>{t('actions.errorLabel')}: {editError}</p>}
-                  <div className="flex gap-2">
-                    <button type="button" className="btn-primary" onClick={() => void submitEdit(r)}>{t('common.save')}</button>
-                    <button type="button" className="btn-secondary" onClick={() => setEditingId(null)}>{t('common.cancel')}</button>
-                  </div>
-                </div>
-              )}
-              renderActions={r => (
-                <span className="flex flex-wrap gap-1.5">
-                  <button type="button" className={rowBtnCls} disabled={editing} onClick={() => startEdit(r)}>{t('common.edit')}</button>
-                  <button type="button" className={rowBtnQuietCls} onClick={() => openPricingDelete(r)}>{t('orgSettings.pricingDelete')}</button>
-                </span>
-              )}
-            />
-          )}
-          <div>
-            <a href={pricingExportCsvUrl()} className="btn-secondary w-fit" download>{t('orgSettings.pricingExportCsv')}</a>
-          </div>
-        </section>
-      )}
+      {activeTab === 'pricing' && renderPricing()}
 
       {cacheToggleAction.ui}
       {cacheModeAction.ui}
       {routeModeAction.ui}
       {routeThresholdAction.ui}
       {residencyAction.ui}
-      {packToggleAction.ui}
       {packAddAction.ui}
       {packRemoveAction.ui}
       {regionHomeAction.ui}

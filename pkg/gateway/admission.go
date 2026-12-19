@@ -135,8 +135,10 @@ type admissionCore struct {
 // slot. A false result means the response has already been written. Callers
 // still check residency and the final candidate after routing.
 func (gw *gateway) admissionCore(w http.ResponseWriter, r *http.Request, l *slog.Logger, in admissionCoreInput) (admissionCore, bool) {
+	gw.bindRequestGuard(r)
+	ctx := r.Context()
 	out := gw.newAdmissionIdentity(r, in.Model)
-	if !gw.applyAdmissionGuards(w, l, in, &out) {
+	if !gw.applyAdmissionGuards(ctx, w, l, in, &out) {
 		return admissionCore{}, false
 	}
 	if !gw.resolveAdmissionModel(w, r, l, in, &out) {
@@ -185,8 +187,8 @@ func (gw *gateway) newAdmissionIdentity(r *http.Request, model string) admission
 // deny → 400, no forward; redact → body is rewritten; log/off → pass-through.
 // RT-04 (chat): the typed projection is rebuilt from the GUARDED body before
 // anything downstream consumes it.
-func (gw *gateway) applyAdmissionGuards(w http.ResponseWriter, l *slog.Logger, in admissionCoreInput, out *admissionCore) bool {
-	body, err := gw.applyEgressGuards(in.Body)
+func (gw *gateway) applyAdmissionGuards(ctx context.Context, w http.ResponseWriter, l *slog.Logger, in admissionCoreInput, out *admissionCore) bool {
+	body, err := gw.applyRequestGuards(ctx, in.Body)
 	if err != nil {
 		l.Warn("guard hooks denied request", "error", err)
 		apierrors.Write(w, http.StatusBadRequest, "guard_denied",

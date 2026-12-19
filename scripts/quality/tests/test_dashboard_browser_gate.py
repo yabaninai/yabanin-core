@@ -49,7 +49,7 @@ def resolve(importer, specifier):
     for candidate in (base, *(Path(f"{base}{suffix}") for suffix in SOURCE_SUFFIXES),
                       *(base / f"index{suffix}" for suffix in SOURCE_SUFFIXES)):
         if candidate.is_file():
-            return candidate
+            return candidate.resolve()
     return None
 
 
@@ -58,7 +58,7 @@ def reachable_sources(start):
     entry naming no file reaches nothing; node itself ignores such a path)."""
     if not start.is_file():
         return set()
-    seen, queue = set(), [start]
+    seen, queue = set(), [start.resolve()]
     while queue:
         path = queue.pop()
         if path in seen:
@@ -92,6 +92,21 @@ def tap(plan, *lines, **counts):
 
 
 class UnitListTests(unittest.TestCase):
+    def test_cycle_keeps_transitive_browser_dependency(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            entry = root / "pages" / "unit.ts"
+            api = root / "api" / "client.ts"
+            browser = root / "api" / "renderer.ts"
+            entry.parent.mkdir()
+            api.parent.mkdir()
+            entry.write_text("import '../api/client.ts'", encoding="utf-8")
+            api.write_text("import '../pages/unit.ts'; import('./renderer')", encoding="utf-8")
+            browser.write_text("import 'playwright'", encoding="utf-8")
+            sources = reachable_sources(entry)
+            self.assertEqual(sources, {entry, api, browser})
+            self.assertEqual({path for path in sources if uses_browser(path)}, {browser})
+
     def test_unit_list_reaches_no_browser_library(self):
         # The original defect: a listed unit file imported the Chromium
         # suite, so every `npm test` run launched a browser or failed.
@@ -136,6 +151,10 @@ class GateSelectionTests(unittest.TestCase):
         for path in ("web/dashboard/test-fixtures/useScopedQuery.harness.tsx",
                      "web/dashboard/src/hooks/useScopedQuery.test.ts"):
             self.assertIn(GATE, quality.classify([path]), path)
+
+    def test_plain_command_hook_selects_gate_and_a_neighbor_script_does_not(self):
+        self.assertIn(GATE, quality.classify(["web/dashboard/scripts/check-browser-sandbox.mjs"]))
+        self.assertNotIn(GATE, quality.classify(["web/dashboard/scripts/check-test-registry.ts"]))
 
     def test_gate_runs_in_the_light_lane(self):
         self.assertNotIn(GATE, quality.HEAVY_GATES)

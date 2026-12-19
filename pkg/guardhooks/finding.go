@@ -56,9 +56,13 @@ func (d patternDetector) Detect(text string) []Finding {
 // DefaultDetectors wraps the detectors Scan already uses. Checksum matches
 // are confidence 1.0. Format matches are 0.9.
 func DefaultDetectors() []Detector {
+	return defaultDetectors(false)
+}
+
+func defaultDetectors(externalINN12 bool) []Detector {
 	base := []Detector{
 		patternDetector{name: "ru:snils", category: CatINNSNILS, re: snilsRe, confidence: 1, locale: "ru", valid: validateSNILS},
-		patternDetector{name: "ru:inn", category: CatINNSNILS, re: innRe, confidence: 1, locale: "ru", valid: validateINN},
+		patternDetector{name: "ru:inn", category: CatINNSNILS, re: builtinINNPattern(externalINN12), confidence: 1, locale: "ru", valid: validateINN},
 		patternDetector{name: "luhn:pan", category: CatPAN, re: panRe, confidence: 1, valid: func(s string) bool {
 			_, ok := validatePAN(s)
 			return ok
@@ -80,7 +84,7 @@ func DefaultDetectors() []Detector {
 		patternDetector{name: "ke:nin", category: CatKE, re: keNINRe, confidence: 1, locale: "ke", valid: validateKENIN},
 		patternDetector{name: "eg:nin", category: CatEG, re: egNINRe, confidence: 1, locale: "eg", valid: validateEGNIN},
 	}
-	return append(base, ruDetectors()...)
+	return append(base, builtinRU(externalINN12)...)
 }
 
 // FindAll runs detectors and returns matches ordered by Start. Two matches of
@@ -93,6 +97,10 @@ func FindAll(text string, ds []Detector) []Finding {
 		}
 		all = append(all, d.Detect(text)...)
 	}
+	return orderedFindings(all)
+}
+
+func orderedFindings(all []Finding) []Finding {
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].Start != all[j].Start {
 			return all[i].Start < all[j].Start

@@ -2,19 +2,12 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFocusTrap } from './useFocusTrap'
 
-// item 3). A form in the right-side panel (the .astra-drawer shell shared
-// with EntityDrawer) instead of a permanent creation form above the list.
-//
 // Contract:
 //   * Escape closes (and focus returns to the opener) — via the shared
 //     useFocusTrap; Escape is ignored while a submit is in flight so an
 //     impatient keypress cannot drop a half-sent request silently;
-//   * the submit button goes through the useAction submit semantics:
-//     busy disables the controls, success closes the drawer, a failure
-//     renders inline (role=alert) and keeps the drawer open with the
-//     fields intact. Descriptor-risk flows (type-the-name, reason,
-//     undo toast) keep using ActionDialog — a create form never opens a
-//     second modal on top of the drawer;
+//   * while a submit is in flight, Close, Cancel and Submit are disabled;
+//   * a create form never opens a second modal on top of the drawer;
 //   * `open` is controlled: nothing renders while closed, and the trap
 //     only ever arms for an open panel (the panel mounts fresh per open).
 
@@ -33,6 +26,10 @@ export interface FormDrawerProps {
    * mutation. Resolve = close; reject = inline error, drawer stays open.
    */
   onSubmit: () => Promise<void>
+  /** Non-submit actions in the footer; use type="button" for buttons. */
+  actions?: ReactNode
+  /** Compact feedback that must stay visible while the form body scrolls. */
+  actionStatus?: ReactNode
   children: ReactNode
 }
 
@@ -42,15 +39,12 @@ export function FormDrawer(props: FormDrawerProps) {
 }
 
 function FormDrawerPanel({
-  kind, title, submitLabel, onClose, onSubmit, children,
+  kind, title, submitLabel, onClose, onSubmit, actions, actionStatus, children,
 }: FormDrawerProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const panelRef = useRef<HTMLDivElement | null>(null)
-  // The trap arms once per mount with a stable escape closure; while busy
-  // the escape must not close, so the closure reads a ref and the guard
-  // lives here rather than in the generic hook.
   const onCloseRef = useRef(onClose)
   useEffect(() => {
     onCloseRef.current = onClose
@@ -109,13 +103,20 @@ function FormDrawerPanel({
             void submit()
           }}
         >
-          <div className="flex min-h-0 flex-1 flex-col gap-4">{children}</div>
+          {/* The body scrolls in its own box so overflow cannot paint under the footer. The negative
+              margin offsets padding that leaves room for focus outlines; the scroll padding makes the
+              browser stop with a keyboard-focused control inside that room. */}
+          <div className="-m-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto scroll-py-2 p-2">
+            {children}
+          </div>
           {error && (
             <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>
               {t('actions.errorLabel')}: {error}
             </p>
           )}
-          <div className="flex justify-end gap-2 border-t border-[color:var(--astra-rule)] pt-3">
+          {actionStatus}
+          <div className="flex items-center justify-end gap-2 border-t border-[color:var(--astra-rule)] pt-3">
+            {actions && <div className="mr-auto">{actions}</div>}
             <button
               type="button"
               className="btn-secondary"

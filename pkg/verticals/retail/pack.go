@@ -5,8 +5,9 @@ package retail
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
-	"strings"
+	"strconv"
 	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -119,7 +120,7 @@ func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules 
 	}
 }
 
-// DetectPCI scans text for PCI-DSS sensitive data patterns.
+// DetectPCI returns the first raw match per pattern. Keep these values out of logs and metadata.
 func (p *Pack) DetectPCI(text string) []string {
 	var findings []string
 	for _, pat := range p.cardPatterns {
@@ -130,32 +131,32 @@ func (p *Pack) DetectPCI(text string) []string {
 	return findings
 }
 
-// Transform implements verticals.Vertical — PCI-DSS data redaction.
+// ReplacesMetadata prevents the registry from restoring discarded fields.
+func (*Pack) ReplacesMetadata() bool { return true }
+
+// Transform redacts every match. pci_detected counts matching patterns.
+// The legacy card_numbers_found field is discarded even on clean prompts.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	findings := p.DetectPCI(in.Prompt)
+	metadata := maps.Clone(in.Metadata)
+	delete(metadata, "card_numbers_found")
+	delete(metadata, "pci_detected")
+	delete(metadata, "pci_redacted")
 
-	if len(findings) > 0 {
-		// Redact all sensitive patterns from the prompt.
-		result := in.Prompt
+	if count := len(p.DetectPCI(in.Prompt)); count > 0 {
 		for _, pat := range p.cardPatterns {
-			result = pat.ReplaceAllString(result, "[REDACTED]")
+			in.Prompt = pat.ReplaceAllString(in.Prompt, "[REDACTED]")
 		}
-		in.Prompt = result
-
-		if in.Metadata == nil {
-			in.Metadata = make(map[string]string)
+		if metadata == nil {
+			metadata = make(map[string]string)
 		}
-		in.Metadata["pci_detected"] = fmt.Sprintf("%d", len(findings))
-		in.Metadata["pci_redacted"] = "true"
-		in.Metadata["card_numbers_found"] = strings.Join(findings, ",")
+		metadata["pci_detected"] = strconv.Itoa(count)
+		metadata["pci_redacted"] = "true"
 	}
-
-	resp := verticals.Response{
+	return ctx, verticals.Response{
 		Model:    in.ModelRequested,
 		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}
-	return ctx, resp, nil
+		Metadata: metadata,
+	}, nil
 }
 
 // Report implements verticals.Vertical.

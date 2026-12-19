@@ -1,0 +1,18 @@
+{
+  "schema_version": "policy.membership.v1",
+  "pack_id": "in_dpdp_rbi",
+  "pack_version": "1",
+  "region": "IN",
+  "defaults": {
+    "allowed_jurisdictions": ["IN", "SG"],
+    "allowed_model_families": ["openai", "azure-openai", "anthropic", "sovereign_in", "open_weights"],
+    "data_residency": "IN",
+    "cross_border_allowed": true,
+    "blacklisted_countries": ["CN"]
+  },
+  "checks": [
+    {"kind": "blacklist", "reason": "model upstream region is on the DPDP government blacklist"},
+    {"kind": "jurisdiction", "reason": "model upstream region not in DPDP/RBI allowed jurisdictions"},
+    {"kind": "family", "reason": "model family not whitelisted for IN pack"}
+  ]
+}

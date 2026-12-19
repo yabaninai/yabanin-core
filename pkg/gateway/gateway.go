@@ -54,7 +54,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/mlpack"
 	"github.com/reireirei/yabanin/pkg/policy"
-	asiapacks "github.com/reireirei/yabanin/pkg/policy/asia_packs"
 	"github.com/reireirei/yabanin/pkg/pricing"
 	"github.com/reireirei/yabanin/pkg/provider"
 	"github.com/reireirei/yabanin/pkg/regionrouter"
@@ -72,14 +71,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 	"github.com/reireirei/yabanin/pkg/verifiedchat"
 	"github.com/reireirei/yabanin/pkg/verticals"
-	carbonpack "github.com/reireirei/yabanin/pkg/verticals/carbon"
-	defensepack "github.com/reireirei/yabanin/pkg/verticals/defense"
-	educationpack "github.com/reireirei/yabanin/pkg/verticals/education"
-	financepack "github.com/reireirei/yabanin/pkg/verticals/finance"
-	halalpack "github.com/reireirei/yabanin/pkg/verticals/halal"
-	healthpack "github.com/reireirei/yabanin/pkg/verticals/health"
-	legalpack "github.com/reireirei/yabanin/pkg/verticals/legal"
-	retailpack "github.com/reireirei/yabanin/pkg/verticals/retail"
 	"github.com/reireirei/yabanin/pkg/whitelist"
 )
 
@@ -264,11 +255,21 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	if len(policy) > 0 {
 		pw = policy[0]
 	}
+	residency, err := loadResidencyPacks(cfg, pool != nil)
+	if err != nil {
+		return nil, err
+	}
+	registry, err := loadVerticalRegistry(cfg, pool != nil, l)
+	if err != nil {
+		return nil, err
+	}
 	w, err := newGatewayWiring(cfg, rdb, pool, l, ctx, pw, jwtw, circuits)
 	if err != nil {
 		return nil, err
 	}
 
+	w.residency = residency
+	w.verticalReg = registry
 	gw := newGatewaySkeleton(ctx, w)
 	if err := buildGatewayEgress(ctx, w, gw); err != nil {
 		return nil, err
@@ -295,15 +296,17 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 // request context is not stored here: every facet builder takes it as its
 // first parameter so it stays inherited end-to-end.
 type gatewayWiring struct {
-	cfg        config.Gateway
-	rdb        *redis.Client
-	pool       *pgxpool.Pool
-	l          *slog.Logger
-	enc        *encryption.Encryptor
-	signer     *auth.CacheSigner
-	pub        *eventpub.RedisPublisher
-	dbPricer   pricing.Pricer
-	adminStore *adminstore.Store
+	cfg         config.Gateway
+	rdb         *redis.Client
+	pool        *pgxpool.Pool
+	l           *slog.Logger
+	enc         *encryption.Encryptor
+	signer      *auth.CacheSigner
+	pub         *eventpub.RedisPublisher
+	dbPricer    pricing.Pricer
+	adminStore  *adminstore.Store
+	residency   *policy.Registry
+	verticalReg *verticals.Registry
 	// policy is the env-resolved wiring (kill-switch mode + callout allow-list);
 	// zero value = pipeline off.
 	policy PolicyWiring
@@ -663,25 +666,18 @@ func mcpAgentNameResolver(w *gatewayWiring) func(context.Context, string) string
 	}
 }
 
-// loadGuardHooks loads, verifies, stages, and activates configured local packs
-// during construction. The lifecycle is retained on gateway for the lifetime
-// of the request runtime; a broken configured pack is a startup error.
 func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
+	source, err := w.cfg.GuardPackStartup()
+	if err != nil {
+		return fmt.Errorf("startup refused (guard packs): %w", err)
+	}
 	mode, note := guardhooks.ResolveMode(w.cfg.GuardMode)
 	if note != "" {
 		w.l.Warn(note)
 	}
 	gw.guardHooks = guardhooks.New(mode)
-	// Pack-signature verifier (scheme guardpack-sig.v1), resolved ONCE from
-	// the shared env config and threaded through every load surface below —
-	// the startup reconciliation, the prior/hydration loads and the runtime
-	// watcher's materializations. Three states: a configured-but-broken key
-	// set refuses the startup (fail loud — never run without the
-	// verification the operator asked for); nothing configured keeps the nil
-	// verifier (unsigned packs load freely, declared signatures fail closed
-	// exactly as before); a valid key set verifies every signed pack.
 	verifyCfg := w.cfg.GuardPackVerify()
-	verifier, verifierConfigured, err := guardhooks.NewVerifierFromConfig(verifyCfg.KeysDir, verifyCfg.InlineKeys)
+	verifier, verifierConfigured, err := guardhooks.NewVerifierWithReplacementPins(verifyCfg.KeysDir, verifyCfg.InlineKeys, verifyCfg.ReplacementDigests)
 	if err != nil {
 		return fmt.Errorf("startup refused (guard pack verifier): %w", err)
 	}
@@ -690,70 +686,30 @@ func loadGuardHooks(ctx context.Context, w *gatewayWiring, gw *gateway) error {
 	}
 	packCfg := w.cfg.GuardPacks()
 	if packCfg.Dir == "" {
-		return nil
+		return checkGuardPackRoot(ctx, guardPackPolicyFor(w.pool), mode)
 	}
-	if len(packCfg.ActivePacks) == 0 {
-		return errors.New("startup refused (guard pack): pack directory configured but no active pack IDs configured")
-	}
-	// A configured root that is absent or not a directory is treated like the
-	// feature being unconfigured: warn and keep the built-in hooks only, the
-	// same wiring-granularity fail-open the other optional facets use (e.g.
-	// key rate limits without redis). A root that exists but holds a broken
-	// pack stays a startup error below: the operator asked for guard packs,
-	// and serving without them must never happen silently.
-	if info, statErr := os.Stat(packCfg.Dir); statErr != nil || !info.IsDir() {
-		if statErr != nil {
-			w.l.Warn("guard pack directory is not accessible — running with built-in guard hooks only", "dir", packCfg.Dir, "reason", statErr.Error())
-		} else {
-			w.l.Warn("guard pack path is not a directory — running with built-in guard hooks only", "dir", packCfg.Dir)
-		}
-		return nil
-	}
-	activeMode := mode
-	switch strings.ToLower(packCfg.Mode) {
-	case "":
-	case "shadow":
-		activeMode = guardhooks.ModeLog
-	default:
-		return fmt.Errorf("startup refused (guard pack): invalid YABANIN_GUARD_PACK_MODE %q (expected empty or shadow)", packCfg.Mode)
-	}
-	sources := make([]guardhooks.PackSource, 0, len(packCfg.ActivePacks))
-	seen := make(map[string]struct{}, len(packCfg.ActivePacks))
-	for _, packID := range packCfg.ActivePacks {
-		if filepath.Base(packID) != packID || packID == "." || packID == ".." {
-			return fmt.Errorf("startup refused (guard pack): invalid active pack ID %q", packID)
-		}
-		if _, exists := seen[packID]; exists {
-			return fmt.Errorf("startup refused (guard pack): duplicate active pack ID %q", packID)
-		}
-		seen[packID] = struct{}{}
-		manifestPath := packCfg.GuardPackManifestPath(packID)
-		manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID must be a single path component and root is operator-configured.
-		if err != nil {
-			return fmt.Errorf("startup refused (guard pack %q): read manifest: %w", packID, err)
-		}
-		sources = append(sources, guardhooks.PackSource{Root: filepath.Dir(manifestPath), Manifest: manifest})
-	}
-	// Guard-pack wiring: the coordination point is the durable
-	// guard_pack_state row when a DB pool exists, so gateway startups and
-	// admin-API activations converge (replicas adopt API activations; a lost
-	// startup race adopts the durable winner). Without a pool the local
-	// no-op store keeps the legacy env-based semantics bit-for-bit — no
-	// coordination to fail, no behavior change for no-DB deployments
-	// (see guardpack_durable.go for the shared reconciliation contract).
-	lifecycle, err := reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(w.pool), w.l, activeMode, packCfg.Dir, sources, verifier)
+	activeMode, err := guardPackMode(mode, packCfg.Mode)
 	if err != nil {
-		return fmt.Errorf("startup refused (guard packs %v): %w", packCfg.ActivePacks, err)
+		return err
+	}
+	startup := guardPackStartup{
+		policy: guardPackPolicyFor(w.pool), log: w.l, mode: activeMode, builtinMode: mode,
+		root: packCfg.Dir, verifier: verifier, source: source,
+	}
+	lifecycle, err := startup.start(ctx, func() ([]guardhooks.PackSource, error) {
+		return guardPackBootstrapSources(packCfg, w.l, verifier)
+	})
+	if err != nil {
+		return fmt.Errorf("startup refused (guard packs): %w", err)
 	}
 	gw.guardLifecycle = lifecycle
 	if lifecycle != nil {
 		gw.guardHooks = lifecycle.ActiveHook()
-		// Only a durable version source can propagate pack activations across
-		// replicas.
-		if w.pool != nil {
-			gw.guardWatch = newGuardPackWatcher(guardPackPolicyFor(w.pool), w.l, activeMode, packCfg.Dir, lifecycle.ActiveHook(), verifier)
-			go gw.guardWatch.Run(ctx)
-		}
+	}
+	if w.pool != nil {
+		gw.guardWatch = newGuardPackWatcher(startup.policy, w.l, activeMode, packCfg.Dir, gw.guardHooks, verifier)
+		gw.guardWatch.builtinMode = mode
+		go gw.guardWatch.Run(ctx)
 	}
 	return nil
 }
@@ -1317,8 +1273,7 @@ func wireClassifier(ctx context.Context, w *gatewayWiring, gw *gateway) (*classi
 // PB1 jurisdictional lineage attestation behind its own LineageEnabled gate.
 func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	if w.pool != nil {
-		// PC2: register vertical compliance packs.
-		registerVerticalPacks(w, gw)
+		gw.verticalReg = w.verticalReg
 
 		// CI task tag (YABANIN_TASK). A value that does not match the task-tag
 		// format is ignored (warn + off): the per-request header path validates its
@@ -1332,25 +1287,7 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 			}
 		}
 
-		// PA.5: residency policy-packs + enforcer.
-		policyReg := policy.NewRegistry()
-		policyReg.Register(asiapacks.NewSingaporePack())
-		policyReg.Register(asiapacks.NewIndiaPack())
-		policyReg.Register(asiapacks.NewIndonesiaPack())
-		policyReg.Register(asiapacks.NewJapanPack())
-		gw.residencyEnforcer = policy.NewEnforcer(
-			policyReg,
-			func(ctx context.Context, orgID string) policy.Region {
-				region, err := w.adminStore.GetOrgResidencyRegion(ctx, orgID)
-				if err != nil {
-					w.l.Debug("residency region lookup failed", "org_id", orgID, "error", err)
-					return policy.RegionGlobal
-				}
-				return policy.Region(region)
-			},
-			nil, // remap pool: nil → deny-only for MVP (remap unit-tested in pkg/policy)
-			w.l.With("component", "residency-enforcer"),
-		)
+		gw.residencyEnforcer = w.residencyEnforcer()
 		w.l.Info("residency policy-packs registered", "packs", "SG,IN,ID,JP")
 
 		if h := gw.guardHook(); h != nil && h.Enabled() {
@@ -1366,31 +1303,6 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	if w.cfg.LineageEnabled && w.pool != nil {
 		wireLineage(ctx, w, gw)
 	}
-}
-
-// registerVerticalPacks fills the vertical compliance registry with the
-// built-in packs; a refused registration is logged and skipped.
-func registerVerticalPacks(w *gatewayWiring, gw *gateway) {
-	vReg := newVerticalRegistry()
-	packs := []verticals.Vertical{
-		halalpack.New(),
-		carbonpack.New(),
-		healthpack.New(),
-		financepack.New(),
-		defensepack.New(),
-		educationpack.New(),
-		legalpack.New(),
-		retailpack.New(),
-	}
-	for _, p := range packs {
-		if err := vReg.Register(p); err != nil {
-			w.l.Warn("vertical pack registration failed", "id", p.ID(), "error", err)
-		} else {
-			w.l.Info("vertical pack registered", "id", p.ID())
-		}
-	}
-	gw.verticalReg = vReg
-	w.l.Info("vertical registry initialized", "packs", len(packs))
 }
 
 // wireLineage wires PB1 jurisdictional lineage attestation: the key store
@@ -1473,22 +1385,8 @@ func configureShadowDispatcher(w *gatewayWiring, gw *gateway) {
 		w.l.Warn("shadow-mode disabled: invalid configuration", "error", err)
 	} else {
 		gw.shadow = shadow.NewDispatcher(vcfg, w.l.With("component", "shadow"))
-		// Residency-pinned orgs are never mirrored: their data may not
-		// leave the pinned region, and the shadow provider is arbitrary.
-		// Same adminStore lookup the residency enforcer uses (PA.5).
-		gw.shadow.SetPinnedOrgFunc(func(ctx context.Context, orgID string) bool {
-			if w.adminStore == nil {
-				return false
-			}
-			region, rerr := w.adminStore.GetOrgResidencyRegion(ctx, orgID)
-			if rerr != nil {
-				// Fail-safe for shadow: unknown region ⇒ not pinned.
-				// The residency enforcer itself is fail-closed at
-				// request time and will deny if the org is regulated.
-				return false
-			}
-			return region != "" && region != "global"
-		})
+		gw.shadow.SetPinnedOrgFunc(w.suppressShadow)
+
 		w.l.Info("shadow-mode initialized", "model", vcfg.Model, "sample_rate", vcfg.SampleRate,
 			"timeout", vcfg.Timeout, "max_concurrent", vcfg.MaxConcurrent, "daily_budget_usd", vcfg.DailyBudgetUSD)
 	}

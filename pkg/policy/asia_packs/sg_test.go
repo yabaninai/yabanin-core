@@ -2,6 +2,7 @@ package asiapacks
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -84,5 +85,66 @@ func TestSingaporePack_OverrideRelaxes_Allowed(t *testing.T) {
 	d := p.Evaluate(context.Background(), sgCtx("US", "openai"), &override)
 	if !d.Allowed {
 		t.Fatalf("expected override to allow US, got: %s", d.Reason)
+	}
+}
+
+func TestSingaporeDecisionParity(t *testing.T) {
+	pack := NewSingaporePack()
+	registry := policy.NewRegistry()
+	registry.Register(pack)
+	enforcer := policy.NewEnforcer(registry, func(context.Context, string) policy.Region { return "SG" }, nil, nil)
+
+	allowed := policy.Decision{Region: "SG", PackID: "sg_pdpa_mas", Allowed: true}
+	deniedRegion := policy.Decision{
+		Region: "SG", PackID: "sg_pdpa_mas", Violations: []string{"jurisdiction:US"},
+		Reason: "model upstream region not in PDPA/MAS allowed jurisdictions",
+	}
+	deniedFamily := policy.Decision{
+		Region: "SG", PackID: "sg_pdpa_mas", Violations: []string{"family:unknown"},
+		Reason: "model family not whitelisted for SG pack",
+	}
+	for _, tc := range []struct {
+		region policy.Region
+		family string
+		want   policy.Decision
+	}{
+		{"SG", "openai", allowed},
+		{"EU", "openai", allowed},
+		{"US", "openai", deniedRegion},
+		{"SG", "unknown", deniedFamily},
+		{"US", "unknown", deniedRegion},
+	} {
+		t.Run(string(tc.region)+"/"+tc.family, func(t *testing.T) {
+			in := sgCtx(tc.region, tc.family)
+			direct := pack.Evaluate(t.Context(), in, nil)
+			routed := enforcer.Enforce(t.Context(), in.OrgID, in.ModelRequested, in.ModelRegion, in.UpstreamFamily)
+			if !reflect.DeepEqual(direct, tc.want) || !reflect.DeepEqual(routed, tc.want) {
+				t.Fatalf("direct %+v, enforced %+v, want %+v", direct, routed, tc.want)
+			}
+		})
+	}
+}
+
+func TestSingaporeOverrideReplacesDefaultsForOneEvaluation(t *testing.T) {
+	pack := NewSingaporePack()
+	usOnly := &policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"US"},
+		AllowedModelFamilies: []string{"openai"},
+	}
+	for _, tc := range []struct {
+		override   *policy.ResidencyRule
+		region     policy.Region
+		allowed    bool
+		violations []string
+	}{
+		{usOnly, "SG", false, []string{"jurisdiction:SG"}},
+		{usOnly, "US", true, nil},
+		{nil, "SG", true, nil},
+		{nil, "US", false, []string{"jurisdiction:US"}},
+	} {
+		got := pack.Evaluate(t.Context(), sgCtx(tc.region, "openai"), tc.override)
+		if got.Allowed != tc.allowed || !reflect.DeepEqual(got.Violations, tc.violations) {
+			t.Fatalf("override %+v, region %s: got %+v, want allowed=%v violations=%v", tc.override, tc.region, got, tc.allowed, tc.violations)
+		}
 	}
 }

@@ -4,11 +4,27 @@ Runtime signals are **bounded, per-replica, advisory observations** produced whi
 detectors (agent-loop repetition, context inflation, provider concentration), retry and recursion pressure,
 and other short-lived runtime facts about a replica's own traffic.
 
-**Status: planned, not implemented.** The reading base for every `path:line` anchor on this page is commit
-`af1e8e6f8b08ee75752d3d4615c96194388b73e4`; at that commit nothing in the request path produces, stores or
-exposes runtime signals (§3). Section 1 proposes a contract for future work, §2 records what exists and must
-not be redefined, and §4 lists what an implementation owes. The site sidebar (`web/site/sidebars.ts`) has no
-entry for this page at the reading base.
+**Status: standalone shadow store; no request-path integration.** The reading base for the historical
+`path:line` anchors below is commit `af1e8e6f8b08ee75752d3d4615c96194388b73e4`. Sections 2 and 3 describe that
+base; §4 specifies what a wired implementation owes.
+
+## Standalone shadow package
+
+`pkg/runtimesignal` accepts Go records only. The pure `Step` maps up to 16 findings
+to observations, or returns a typed reason without emitting any if validation fails. Each record carries
+the replica, kind, raw action, producer timestamp, and optional logical request, organization, session,
+agent and task identifiers. Identifiers are opaque ASCII tokens of at most 128 bytes; raw actions are
+limited to 64 bytes. Replay identity is `(replica, kind, logical request key, raw action)`; a missing
+request key disables coalescing. The package does not mint or infer gateway request keys.
+
+Each store has a fresh replica ID, a fixed overall capacity (1–4096 observations), a fixed per-kind limit
+no larger than that capacity, and a positive TTL. The store clock governs retention from insertion through
+the exact expiry instant. Duplicates do not refresh TTL. Capacity overflow refuses the incoming observation
+before insertion; it does not evict live observations. The snapshot reports stored, expired and capacity-drop
+counts and the last capacity-drop time. Fresh coverage means **no signals observed**, not zero request
+activity; loss or expiry makes coverage partial. Malformed submissions return typed errors separately.
+The stricter retained action wins in the advisory view, with the first retained spelling on a rank tie.
+No gateway, pipeline registry, durable admission, routing or billing behavior is changed.
 
 ## 1. The contract (proposal)
 

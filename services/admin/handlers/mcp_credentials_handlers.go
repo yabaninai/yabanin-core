@@ -262,10 +262,14 @@ func isPgError(err error) bool {
 // successful CRUD (MC-2 contract: nanos version per org). A failed bump is a
 // warning, never a failed response — the gateway TTL bounds staleness.
 func (h *AdminHandlers) bumpMCPCredsVersion(r *http.Request, orgID string) {
-	if h.mcp.credsVersionBumper == nil {
+	h.bumpMCPVersion(r, orgID, h.mcp.credsVersionBumper)
+}
+
+func (h *AdminHandlers) bumpMCPVersion(r *http.Request, orgID string, bumper MCPCredsVersionBumper) {
+	if bumper == nil {
 		return
 	}
-	if err := h.mcp.credsVersionBumper.SetMCPCredsVersion(r.Context(), orgID, time.Now().UnixNano()); err != nil {
+	if err := bumper.SetMCPCredsVersion(r.Context(), orgID, time.Now().UnixNano()); err != nil {
 		if h.store != nil && h.store.Log() != nil {
 			h.store.Log().Warn("mcp credential version bump failed; gateway cache expires via TTL",
 				"org_id", orgID, "error", err.Error())

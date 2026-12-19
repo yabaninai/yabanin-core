@@ -60,6 +60,7 @@ func FuzzGatewayTrafficSeedPostures(f *testing.F) {
 		fuzzSeedAudioTranscriptionsSeedScenarios,
 		fuzzSeedNativeToolGateDualReading,
 		fuzzSeedVerifiedChat,
+		fuzzSeedVerticalStartup,
 	)
 }
 
@@ -132,6 +133,10 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 		fuzzAdGapRateLimit,
 		fuzzAdGapReservationDenials,
 		fuzzAdGapReservation,
+
+		fuzzGpStartupRoot,
+		fuzzGpStartupRevisions,
+		fuzzGpBootstrapIdentity,
 	)
 }
 

@@ -164,7 +164,7 @@ export async function updateOrgRoutingSettings(
   if (!outcome.ok) throw outcome.error
 }
 
-// Residency region: "" clears enforcement; valid values are SG/IN/ID.
+// An empty residency region clears enforcement.
 export interface OrgResidency {
   org_id: string
   residency_region: string
@@ -201,13 +201,7 @@ export async function listPolicyPacks(orgId: string, opts?: RequestOptions): Pro
   return Array.isArray(rows) ? rows : []
 }
 
-/** PUT upsert for one region. Wire contract:
-    `config` is REQUIRED and must be non-null JSON (missing/null → 400 before
-    the store is touched, never a 500 from the store's NOT NULL constraint);
-    `pack_id` may be omitted and the server defaults it per region; the body
-    is strict-decoded, so send exactly pack_id/config/enabled and nothing
-    else. `config: {}` is the honest "pack defaults, no overrides" document
-    (override loading reads it later). */
+/** Store a non-null configuration document for the organization. */
 export async function upsertPolicyPack(
   orgId: string, region: string, body: { pack_id?: string; config: unknown; enabled?: boolean }, opts?: RequestOptions,
 ): Promise<OrgPolicyPack> {
@@ -216,10 +210,32 @@ export async function upsertPolicyPack(
     body, 'PUT', opts)
 }
 
+export function createPolicyPack(
+  orgId: string, region: string, body: { pack_id?: string; config: unknown }, opts?: RequestOptions,
+): Promise<OrgPolicyPack> {
+  return upsertPolicyPack(orgId, region, { ...body, enabled: true }, {
+    ...opts, headers: { ...opts?.headers, 'If-None-Match': '*' },
+  })
+}
+
+export function restorePolicyPack(orgId: string, region: string, sourceId: string): Promise<OrgPolicyPack> {
+  return postJSON<OrgPolicyPack>(
+    `/organizations/${encodeURIComponent(orgId)}/policy-packs/${encodeURIComponent(region)}`,
+    { restore_id: sourceId }, 'PUT', { headers: { 'If-None-Match': '*' } })
+}
+
 export async function deletePolicyPack(orgId: string, packId: string, opts?: RequestOptions): Promise<void> {
   await postJSON(
     `/organizations/${encodeURIComponent(orgId)}/policy-packs/${encodeURIComponent(packId)}`,
     {}, 'DELETE', opts)
+}
+
+export function disablePolicyPack(
+  orgId: string, packId: string, updatedAt: string, opts?: RequestOptions,
+): Promise<void> {
+  return deletePolicyPack(orgId, packId, {
+    ...opts, headers: { ...opts?.headers, 'If-Match': JSON.stringify(updatedAt) },
+  })
 }
 
 // PB2.7 org home-region assignment. The routes are mounted only when the

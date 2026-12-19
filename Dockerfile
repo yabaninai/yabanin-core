@@ -66,6 +66,7 @@ RUN case "${SOURCE_DATE_EPOCH:-}" in \
 # It does not replace the release source companion or human license review.
 RUN mkdir -p /payload/app \
         && cp /bin/yabanin /payload/app/yabanin \
+        && sh scripts/release/stage-gateway-packs.sh /payload/app \
         && go run ./scripts/release/image-notices \
             -binary /bin/yabanin -source /app \
             -output /payload/usr/share/licenses/yabanin -epoch "${SOURCE_DATE_EPOCH}" \

@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/reireirei/yabanin/pkg/guardhooks/internal/digitcheck"
 )
 
 // DetectorPackFile is the portable, declarative detector format accepted by
@@ -39,6 +39,7 @@ type regexVersionedDetector struct {
 	identity RuleVersion
 	category Category
 	pattern  *regexp.Regexp
+	check    *digitcheck.Check
 }
 
 func (d regexVersionedDetector) Identity() RuleVersion { return d.identity }
@@ -48,9 +49,20 @@ func (d regexVersionedDetector) Detect(in Invocation) ([]Finding, error) {
 		return nil, err
 	}
 	spans := d.pattern.FindAllStringIndex(text, MaxFindingsPerDetection+1)
+	label := d.identity.PackID + ":" + d.identity.RuleID
+	if d.check != nil {
+		if len(spans) > MaxFindingsPerDetection {
+			return nil, errors.New("guard pack: weighted rule candidate limit exceeded")
+		}
+		// External labels must not trigger legacy filters keyed by built-in detector name.
+		label = "pack:" + label
+	}
 	out := make([]Finding, 0, len(spans))
 	for _, span := range spans {
-		out = append(out, Finding{Category: d.category, Start: span[0], End: span[1], Confidence: 1, Detector: d.identity.PackID + ":" + d.identity.RuleID})
+		if d.check != nil && !d.check.Match(text[span[0]:span[1]]) {
+			continue
+		}
+		out = append(out, Finding{Category: d.category, Start: span[0], End: span[1], Confidence: 1, Detector: label})
 	}
 	return out, nil
 }
@@ -75,109 +87,150 @@ func LoadDetectorPack(root string, manifestBytes []byte) (VerifiedPack, []Versio
 // signature policy applied: a manifest declaring a signature is verified
 // against the configured verifier (nil keeps the fail-closed default).
 func LoadDetectorPackWithVerifier(root string, manifestBytes []byte, verifier SignatureVerifier) (VerifiedPack, []VersionedDetector, error) {
-	manifest, err := DecodePackManifestWithVerifier(manifestBytes, verifier)
+	manifest, err := decodeDetectorManifest(manifestBytes, verifier)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	// Reject unsupported pack shapes before any file is opened or hashed so a
-	// manifest with many entries cannot spend verification work.
+	dir, err := openPackForVerification(root, manifest)
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	if err := verifyPackFiles(dir, manifest.Files); err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	data, err := loadVerifiedDetectorFileAt(dir, manifest)
+	if err != nil {
+		return VerifiedPack{}, nil, err
+	}
+	verified, detectors, err := compileVerifiedDetectorPack(manifest, data)
+	if err == nil {
+		authorizeReplacement(detectors, verifier, verified.Digest)
+	}
+	return verified, detectors, err
+}
+
+func decodeDetectorManifest(data []byte, verifier SignatureVerifier) (PackManifest, error) {
+	manifest, err := DecodePackManifestWithVerifier(data, verifier)
+	if err != nil {
+		return PackManifest{}, err
+	}
+	// Reject unsupported shapes before hashing any declared file.
 	if len(manifest.Files) != 1 || manifest.Files[0].Path != "detector.json" {
-		return VerifiedPack{}, nil, errors.New("guard pack load: expected exactly one detector.json file")
+		return PackManifest{}, errors.New("guard pack load: expected exactly one detector.json file")
 	}
-	// Resolve the pack root once and drive verification AND the detector.json
-	// read through the same resolved directory (review F1): VerifyPack works
-	// on the symlink-resolved tree, so a symlinked root must never be
-	// verified at one location and read at another.
-	rootReal, err := resolvePackRoot(root)
+	return manifest, nil
+}
+
+func compileVerifiedDetectorPack(manifest PackManifest, data []byte) (VerifiedPack, []VersionedDetector, error) {
+	verified, err := verifiedPackMetadata(manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
 	}
-	verified, err := VerifyPack(rootReal, manifest)
+	detectors, err := compilePackDetectors(data, manifest)
 	if err != nil {
 		return VerifiedPack{}, nil, err
-	}
-	// The bytes below are what the evaluators compile — re-hash them against
-	// the manifest (review F1 TOCTOU): content swapped between VerifyPack's
-	// hash pass and this read fails closed instead of being staged.
-	data, err := loadVerifiedDetectorFile(rootReal, manifest)
-	if err != nil {
-		return VerifiedPack{}, nil, err
-	}
-	var spec DetectorPackFile
-	decoderErr := json.Unmarshal(data, &spec)
-	if decoderErr != nil {
-		return VerifiedPack{}, nil, fmt.Errorf("guard pack load: decode detector.json: %w", decoderErr)
-	}
-	if len(spec.Detectors) == 0 {
-		return VerifiedPack{}, nil, errors.New("guard pack load: detector.json has no detectors")
-	}
-	if len(spec.Detectors) > MaxDetectorsPerPack {
-		return VerifiedPack{}, nil, fmt.Errorf("guard pack load: %d detectors exceeds the %d-detector limit", len(spec.Detectors), MaxDetectorsPerPack)
-	}
-	detectors := make([]VersionedDetector, 0, len(spec.Detectors))
-	ruleIDs := make(map[string]struct{}, len(spec.Detectors))
-	for _, item := range spec.Detectors {
-		if item.RuleID == "" || item.RuleVersion == "" || item.Category == "" || item.Pattern == "" {
-			return VerifiedPack{}, nil, errors.New("guard pack load: detector rule_id, rule_version, category and pattern are required")
-		}
-		pattern, err := regexp.Compile(item.Pattern)
-		if err != nil {
-			return VerifiedPack{}, nil, fmt.Errorf("guard pack load: detector %q pattern: %w", item.RuleID, err)
-		}
-		ruleIDs[item.RuleID] = struct{}{}
-		detectors = append(detectors, regexVersionedDetector{
-			identity: RuleVersion{PackID: manifest.PackID, PackVersion: manifest.PackVersion, RuleID: item.RuleID, RuleVersion: item.RuleVersion},
-			category: item.Category, pattern: pattern,
-		})
-	}
-	// Coverage enforcement: this loader is the only point
-	// where the manifest's coverage block and the pack's own detector rules
-	// coexist, so the "unknown rule_id ⇒ pack invalid" rule lands here — a
-	// coverage claim may never point at another pack's rules or at nothing.
-	if err := ValidateCoverageAgainstRules(manifest.Coverage, ruleIDs); err != nil {
-		return VerifiedPack{}, nil, err
-	}
-	if _, err := NewEvaluator(detectors...); err != nil {
-		return VerifiedPack{}, nil, fmt.Errorf("guard pack load: %w", err)
 	}
 	return verified, detectors, nil
 }
 
-// resolvePackRoot resolves the operator-configured pack root to its real
-// (symlink-free) absolute path, the same normalization VerifyPack applies —
-// hoisted here so every load-side filesystem access addresses the exact
-// directory that was verified.
-func resolvePackRoot(root string) (string, error) {
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return "", fmt.Errorf("guard pack load: resolve pack root: %w", err)
-	}
-	rootReal, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		return "", fmt.Errorf("guard pack load: resolve pack root: %w", err)
-	}
-	return rootReal, nil
+// Keep legacy extensions, but do not silently run a preview as plain regex.
+type legacyRule struct {
+	RegexDetectorSpec
+	Replaces json.RawMessage `json:"replaces_builtin"`
+	Weighted json.RawMessage `json:"weighted_digits"`
 }
 
-// loadVerifiedDetectorFile reads detector.json under the symlink-resolved
-// pack root and re-hashes the loaded bytes against the manifest's declared
-// digest. VerifyPack hashed an earlier read of the same path; the bytes this
-// function returns are exactly what the evaluators will compile, so a file
-// swapped between verification and load is
-// rejected here fail-closed — nothing unverified is ever staged.
-func loadVerifiedDetectorFile(rootReal string, manifest PackManifest) ([]byte, error) {
-	path := filepath.Join(rootReal, "detector.json") // File name is fixed by the loader contract and checked against the manifest by the caller.
-	file, err := os.Open(path)                       // #nosec G304 -- the only accepted relative path is the fixed detector.json under the verified pack root.
+func decodeLegacyRules(data []byte) ([]legacyRule, error) {
+	var spec struct {
+		Detectors []legacyRule    `json:"detectors"`
+		Rules     json.RawMessage `json:"rules"`
+		Replaces  json.RawMessage `json:"replaces_builtin"`
+		Weighted  json.RawMessage `json:"weighted_digits"`
+	}
+	decoderErr := decodePackJSON(data, &spec, false)
+	if decoderErr != nil {
+		return nil, fmt.Errorf("guard pack load: decode detector.json: %w", decoderErr)
+	}
+	if len(spec.Detectors) == 0 {
+		return nil, errors.New("guard pack load: detector.json has no detectors")
+	}
+	if len(spec.Detectors) > MaxDetectorsPerPack {
+		return nil, fmt.Errorf("guard pack load: %d detectors exceeds the %d-detector limit", len(spec.Detectors), MaxDetectorsPerPack)
+	}
+
+	for _, item := range spec.Detectors {
+		if spec.Replaces != nil || item.Replaces != nil {
+			return nil, errors.New("guard pack load: replacement requires " + ReplacementPackManifestVersion)
+		}
+		if spec.Rules != nil || spec.Weighted != nil || item.Weighted != nil {
+			return nil, errors.New("guard pack load: preview fields require " + WeightedPackManifestVersion)
+		}
+	}
+	return spec.Detectors, nil
+}
+
+func compilePackDetectors(data []byte, manifest PackManifest) ([]VersionedDetector, error) {
+	if manifest.SchemaVersion == ReplacementPackManifestVersion {
+		return compileReplacement(data, manifest)
+	}
+	if manifest.SchemaVersion == WeightedPackManifestVersion {
+		return compileWeightedRules(data, manifest)
+	}
+	rules, err := decodeLegacyRules(data)
 	if err != nil {
-		return nil, fmt.Errorf("guard pack load: read detector.json: %w", err)
+		return nil, err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(file, MaxDetectorFileBytes+1))
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, fmt.Errorf("guard pack load: read detector.json: %w", readErr)
+	detectors := make([]VersionedDetector, 0, len(rules))
+	ruleIDs := make(map[string]struct{}, len(rules))
+	for _, item := range rules {
+		detector, err := compilePackRule(manifest, item.RegexDetectorSpec)
+		if err != nil {
+			return nil, err
+		}
+		ruleIDs[item.RuleID] = struct{}{}
+		detectors = append(detectors, detector)
 	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("guard pack load: close detector.json: %w", closeErr)
+	return validatePackDetectors(manifest, detectors, ruleIDs)
+}
+
+func validatePackDetectors(manifest PackManifest, detectors []VersionedDetector, ruleIDs map[string]struct{}) ([]VersionedDetector, error) {
+	if err := ValidateCoverageAgainstRules(manifest.Coverage, ruleIDs); err != nil {
+		return nil, err
+	}
+	if _, err := NewEvaluator(detectors...); err != nil {
+		return nil, fmt.Errorf("guard pack load: %w", err)
+	}
+	return detectors, nil
+}
+
+func compilePackRule(manifest PackManifest, item RegexDetectorSpec) (*regexVersionedDetector, error) {
+	if item.RuleID == "" || item.RuleVersion == "" || item.Category == "" || item.Pattern == "" {
+		return nil, errors.New("guard pack load: detector rule_id, rule_version, category and pattern are required")
+	}
+	pattern, err := regexp.Compile(item.Pattern)
+	if err != nil {
+		return nil, fmt.Errorf("guard pack load: detector %q pattern: %w", item.RuleID, err)
+	}
+	return &regexVersionedDetector{
+		identity: RuleVersion{PackID: manifest.PackID, PackVersion: manifest.PackVersion, RuleID: item.RuleID, RuleVersion: item.RuleVersion},
+		category: item.Category, pattern: pattern,
+	}, nil
+}
+
+// Recheck the exact bytes passed to the compiler under the verified directory handle.
+func loadVerifiedDetectorFileAt(root *os.Root, manifest PackManifest) ([]byte, error) {
+	rel, err := resolvePackFile(root, "detector.json", "guard pack load: read detector.json")
+	if err != nil {
+		return nil, err
+	}
+	return readVerifiedDetector(root, rel, manifest)
+}
+
+func readVerifiedDetector(root *os.Root, name string, manifest PackManifest) ([]byte, error) {
+	data, err := readPackFile(root, name, "guard pack load", "detector.json", MaxDetectorFileBytes)
+	if err != nil {
+		return nil, err
 	}
 	if len(data) > MaxDetectorFileBytes {
 		return nil, fmt.Errorf("guard pack load: detector.json exceeds %d-byte limit", MaxDetectorFileBytes)
@@ -210,23 +263,22 @@ const BuiltinChainVersion = "core"
 // NewPackLifecycleWithVerifier); activation/rollback history semantics are
 // independent of it.
 type PackLifecycle struct {
-	mu       sync.RWMutex
-	current  string
-	previous string
-	policy   PolicyVersionCAS
-	mode     Mode
-	active   *Hook
-	shadow   *Hook
-	staged   *Hook
-	prior    *Hook
+	mu            sync.RWMutex
+	current       string
+	currentSHA256 string
+	revision      int64
+	previous      string
+	policy        PolicyVersionCAS
+	mode          Mode
+	active        *Hook
+	shadow        *Hook
+	staged        *Hook
+	prior         *Hook
 	// verifier is the optional pack-signature verifier consulted for every
 	// staged manifest. nil preserves the fail-closed default: a declared
 	// signature cannot be staged without a verifier.
 	verifier SignatureVerifier
-	// priorUnrestorable records why the previous pack could not be loaded at
-	// adopt time. A rollback must then fail closed BEFORE the CAS instead of
-	// swapping the version label while the hook chain falls back to the
-	// built-ins — never claim enforcement of a chain it does not have.
+	// Refuse rollback before CAS when the previous hook could not be verified or loaded.
 	priorUnrestorable error
 }
 
@@ -287,14 +339,23 @@ func (p *PackLifecycle) StageSources(sources []PackSource) (VerifiedPack, error)
 	if err != nil {
 		return VerifiedPack{}, err
 	}
+	if err := p.validateStagedIdentities(verified); err != nil {
+		return VerifiedPack{}, err
+	}
 	evaluator, err := NewExtendedEvaluator(detectors...)
 	if err != nil {
 		return VerifiedPack{}, err
 	}
+	proof, err := sourceManifestHash(sources, verified)
+	if err != nil {
+		return VerifiedPack{}, err
+	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.shadow = NewWithEvaluator(ModeLog, evaluator)
 	p.staged = NewWithEvaluator(p.mode, evaluator)
-	p.mu.Unlock()
+	p.staged.manifestSHA256 = proof
+	p.shadow.manifestSHA256 = p.staged.manifestSHA256
 	if len(verified) == 1 {
 		return verified[0], nil
 	}
@@ -320,7 +381,7 @@ func LoadPackHookWithVerifier(mode Mode, verifier SignatureVerifier, sources []P
 	if len(sources) == 0 {
 		return nil, errors.New("guard pack load: at least one source is required")
 	}
-	_, detectors, err := loadPackDetectors(sources, verifier)
+	verified, detectors, err := loadPackDetectors(sources, verifier)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +389,12 @@ func LoadPackHookWithVerifier(mode Mode, verifier SignatureVerifier, sources []P
 	if err != nil {
 		return nil, err
 	}
-	return NewWithEvaluator(mode, evaluator), nil
+	hook := NewWithEvaluator(mode, evaluator)
+	hook.manifestSHA256, err = sourceManifestHash(sources, verified)
+	if err != nil {
+		return nil, err
+	}
+	return hook, nil
 }
 
 func combinedPackDigest(packs []VerifiedPack) string {
@@ -379,13 +445,14 @@ func (p *PackLifecycle) Activate(ctx context.Context) error {
 	if p.policy == nil {
 		return errors.New("guard pack activate: policy CAS API is not configured")
 	}
-	if err := p.policy.CompareAndSwap(ctx, p.current, p.stagedVersion()); err != nil {
+	unrestorable := p.unpinnedPrior(p.current)
+	if p.currentSHA256 != "" && p.active == nil {
+		unrestorable = errors.New("previous guard pack was not loaded")
+	}
+	if err := p.commitSelection(ctx, p.stagedVersion(), p.staged); err != nil {
 		return fmt.Errorf("guard pack activate: policy CAS: %w", err)
 	}
-	// The new prior is the chain that was actually active, so a later
-	// rollback restores a real hook; any adopt-time unrestorable marker is
-	// obsolete from here on.
-	p.priorUnrestorable = nil
+	p.priorUnrestorable = unrestorable
 	p.prior, p.active = p.active, p.staged
 	p.previous, p.current = p.current, p.stagedVersion()
 	p.staged = nil
@@ -430,16 +497,15 @@ func (p *PackLifecycle) AdoptStaged(previous string, prior *Hook) error {
 	if p.staged == nil {
 		return errors.New("guard pack adopt: no staged pack")
 	}
-	staged := p.stagedVersion()
-	if staged != p.current {
-		return fmt.Errorf("guard pack adopt: staged version %q does not match the durable active version %q", staged, p.current)
+	if err := p.checkStagedSelection(); err != nil {
+		return err
 	}
 	if prior == nil && previous != "" && previous != BuiltinChainVersion {
 		return fmt.Errorf("guard pack adopt: previous pack %q has no loaded hook chain; load it or adopt it as unrestorable", previous)
 	}
-	p.priorUnrestorable = nil
+	p.priorUnrestorable = p.unpinnedPrior(previous)
 	p.prior, p.active = prior, p.staged
-	p.previous, p.current = previous, staged
+	p.previous = previous
 	p.staged = nil
 	return nil
 }
@@ -467,13 +533,12 @@ func (p *PackLifecycle) AdoptStagedUnrestorable(previous string, reason error) e
 	if p.staged == nil {
 		return errors.New("guard pack adopt: no staged pack")
 	}
-	staged := p.stagedVersion()
-	if staged != p.current {
-		return fmt.Errorf("guard pack adopt: staged version %q does not match the durable active version %q", staged, p.current)
+	if err := p.checkStagedSelection(); err != nil {
+		return err
 	}
 	p.priorUnrestorable = reason
 	p.prior, p.active = nil, p.staged
-	p.previous, p.current = previous, staged
+	p.previous = previous
 	p.staged = nil
 	return nil
 }
@@ -503,7 +568,7 @@ func (p *PackLifecycle) Rollback(ctx context.Context) error {
 	if p.policy == nil {
 		return errors.New("guard pack rollback: policy CAS API is not configured")
 	}
-	if err := p.policy.CompareAndSwap(ctx, p.current, p.previous); err != nil {
+	if err := p.commitSelection(ctx, p.previous, p.prior); err != nil {
 		return fmt.Errorf("guard pack rollback: policy CAS: %w", err)
 	}
 	p.current, p.previous = p.previous, p.current
@@ -553,4 +618,14 @@ func (p *PackLifecycle) stagedVersion() string {
 		}
 	}
 	return strings.Join(versions, ",")
+}
+
+func (p *PackLifecycle) checkStagedSelection() error {
+	if staged := p.stagedVersion(); staged != p.current {
+		return fmt.Errorf("guard pack adopt: staged version %q does not match the durable active version %q", staged, p.current)
+	}
+	if p.currentSHA256 != "" && p.staged.ManifestSHA256() != p.currentSHA256 {
+		return errors.New("guard pack adopt: manifest does not match durable revision")
+	}
+	return nil
 }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   getOrgBudgetSettings, updateOrgGraceFloor, updateOrgReservationsMode,
   updateOrgDefaultOutputCap, isReservationsMode, isValidGraceFloorCents,
-  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack,
+  GRACE_FLOOR_MIN_CENTS, upsertPolicyPack, createPolicyPack, disablePolicyPack, restorePolicyPack,
 } from './orgSettings.ts'
 import { ApiError, resetCsrf } from './transport.ts'
 
@@ -158,10 +158,7 @@ test('validators: mode set and grace range incl. NULL vs 0', () => {
 })
 
 
-// The strict-decode + required-config contract on PUT /api/organizations/{id}/policy-packs/{region}.
-// {} (wizard) and {enabled:true} (settings pack-add) are both 400s:
-// "config is required and must be non-null JSON".
-test('upsertPolicyPack PUTs a non-null config document (required by pkfix1 contract)', async () => {
+test('upsertPolicyPack PUTs a non-null config document', async () => {
   installFetch(call => {
     if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'tok-pk' } }
     assert.equal(call.url, '/api/organizations/org-pk/policy-packs/SG')
@@ -185,4 +182,52 @@ test('upsertPolicyPack keeps enabled and omits absent pack_id (server defaults i
   const sent = JSON.parse(String(calls[calls.length - 1].init.body))
   assert.deepEqual(Object.keys(sent).sort(), ['config', 'enabled'], 'exactly the three known keys, none extra (strict decode)')
   assert.equal(sent.enabled, true)
+})
+
+
+test('create requires an absent record and carries the audit header without retrying conflicts', async () => {
+  installFetch(call => {
+    if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'csrf-add' } }
+    assert.equal(call.url, '/api/organizations/org-pk/policy-packs/SG')
+    const headers = new Headers(call.init.headers)
+    assert.equal(headers.get('If-None-Match'), '*')
+    assert.equal(headers.get('X-Audit-Reason'), 'restore')
+    assert.equal(headers.get('X-CSRF-Token'), 'csrf-add')
+    assert.deepEqual(JSON.parse(String(call.init.body)), { config: { custom: true }, enabled: true })
+    return { status: 412, body: { error: 'already exists' } }
+  })
+  await assert.rejects(createPolicyPack('org-pk', 'SG', { config: { custom: true } }, {
+    headers: { 'X-Audit-Reason': 'restore' },
+  }), (e: unknown) => e instanceof ApiError && e.status === 412)
+  assert.equal(calls.filter(call => call.init.method === 'PUT').length, 1)
+})
+
+test('disable targets the exact row and preserves microseconds and audit reason on conflict', async () => {
+  installFetch(call => {
+    if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'csrf-disable' } }
+    assert.equal(call.url, '/api/organizations/org-pk/policy-packs/row-1')
+    const headers = new Headers(call.init.headers)
+    assert.equal(headers.get('If-Match'), '"2026-12-18T12:00:00.123456Z"')
+    assert.equal(headers.get('X-Audit-Reason'), 'disable')
+    assert.equal(headers.get('X-CSRF-Token'), 'csrf-disable')
+    return { status: 412, body: { error: 'record changed' } }
+  })
+  await assert.rejects(disablePolicyPack('org-pk', 'row-1', '2026-12-18T12:00:00.123456Z', {
+    headers: { 'X-Audit-Reason': 'disable' },
+  }), (e: unknown) => e instanceof ApiError && e.status === 412)
+  assert.equal(calls.filter(call => call.init.method === 'DELETE').length, 1)
+})
+
+test('undo refers to a disabled record without round-tripping config through JavaScript', async () => {
+  installFetch(call => {
+    if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'csrf-undo' } }
+    assert.equal(call.url, '/api/organizations/org-pk/policy-packs/SG')
+    assert.equal(call.init.method, 'PUT')
+    assert.equal(new Headers(call.init.headers).get('If-None-Match'), '*')
+    assert.deepEqual(JSON.parse(String(call.init.body)), { restore_id: 'source' })
+    return { status: 412, body: { error: 'unavailable' } }
+  })
+  await assert.rejects(restorePolicyPack('org-pk', 'SG', 'source'),
+    (e: unknown) => e instanceof ApiError && e.status === 412)
+  assert.equal(calls.filter(call => call.init.method === 'PUT').length, 1)
 })

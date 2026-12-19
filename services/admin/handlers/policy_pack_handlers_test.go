@@ -28,8 +28,16 @@ func (m *mockPolicyPackStore) Upsert(_ context.Context, c policystore.PackConfig
 		return m.upsertFn(c)
 	}
 	m.upserts = append(m.upserts, c)
-	return policystore.PackConfig{ID: uuid.New(), Region: c.Region, PackID: c.PackID, Config: c.Config, Enabled: true, Version: 1}, nil
+	return policystore.PackConfig{ID: uuid.New(), Region: c.Region, PackID: c.PackID, Config: c.Config, Enabled: c.Enabled, Version: 1}, nil
 }
+func (m *mockPolicyPackStore) SaveForOrg(ctx context.Context, c policystore.PackConfig) (policystore.PackConfig, error) {
+	return m.Upsert(ctx, c)
+}
+
+func (m *mockPolicyPackStore) DeleteForOrg(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return m.delErr == nil, m.delErr
+}
+
 func (m *mockPolicyPackStore) GetByOrgRegion(_ context.Context, _, _ string) (*policystore.PackConfig, error) {
 	return m.getOut, nil
 }
@@ -40,6 +48,7 @@ func (m *mockPolicyPackStore) Delete(_ context.Context, _ uuid.UUID) error { ret
 
 // mockOrgResidency implements OrgResidencyStore.
 type mockOrgResidency struct {
+	org    string
 	region string
 	set    string
 	calls  int
@@ -48,7 +57,8 @@ type mockOrgResidency struct {
 func (m *mockOrgResidency) GetOrgResidencyRegion(_ context.Context, _ string) (string, error) {
 	return m.region, nil
 }
-func (m *mockOrgResidency) UpdateOrgResidencyRegion(_ context.Context, _ string, region string) error {
+func (m *mockOrgResidency) UpdateOrgResidencyRegion(_ context.Context, org, region string) error {
+	m.org = org
 	m.set = region
 	m.calls++
 	return nil
@@ -295,11 +305,27 @@ func TestUpdateOrgResidency_Validation(t *testing.T) {
 		calls int
 	}{
 		{"valid set", `{"residency_region":"SG"}`, http.StatusOK, "SG", 1},
+		{"valid IN", `{"residency_region":"IN"}`, http.StatusOK, "IN", 1},
+		{"valid ID", `{"residency_region":"ID"}`, http.StatusOK, "ID", 1},
+		{"valid JP", `{"residency_region":"JP"}`, http.StatusOK, "JP", 1},
+		{"escaped exact key and value", `{"residency_\u0072egion":"\u0053G"}`, http.StatusOK, "SG", 1},
 		{"valid clear with empty string", `{"residency_region":""}`, http.StatusOK, "", 1},
 		{"empty object clears (legacy zero-value)", `{}`, http.StatusOK, "", 1},
+		{"array", `[]`, http.StatusBadRequest, "", 0},
+		{"bare string", `"JP"`, http.StatusBadRequest, "", 0},
+		{"lowercase code", `{"residency_region":"in"}`, http.StatusBadRequest, "", 0},
+		{"unregistered region", `{"residency_region":"US"}`, http.StatusBadRequest, "", 0},
+		{"top-level null", `null`, http.StatusBadRequest, "", 0},
+		{"null region", `{"residency_region":null}`, http.StatusBadRequest, "", 0},
+		{"duplicate region", `{"residency_region":"SG","residency_region":"IN"}`, http.StatusBadRequest, "", 0},
+		{"duplicate escaped region", `{"residency_region":"SG","residency_\u0072egion":"IN"}`, http.StatusBadRequest, "", 0},
+		{"wrong-case key", `{"Residency_Region":"SG"}`, http.StatusBadRequest, "", 0},
 		{"unknown field rejected before store", `{"region":"SG"}`, http.StatusBadRequest, "", 0},
 		{"unknown extra field rejected", `{"residency_region":"SG","note":"x"}`, http.StatusBadRequest, "", 0},
+		{"invalid UTF-8", "{\"residency_region\":\"SG\xff\"}", http.StatusBadRequest, "", 0},
+		{"wrong type", `{"residency_region":123}`, http.StatusBadRequest, "", 0},
 		{"trailing data", `{"residency_region":"SG"} x`, http.StatusBadRequest, "", 0},
+		{"trailing JSON", `{"residency_region":"SG"} {}`, http.StatusBadRequest, "", 0},
 		{"no body", ``, http.StatusBadRequest, "", 0},
 	}
 	for _, tc := range cases {
@@ -308,6 +334,9 @@ func TestUpdateOrgResidency_Validation(t *testing.T) {
 			w := doRawReq("PUT", "/api/organizations/"+org+"/residency", tc.body, h.UpdateOrgResidency())
 			if w.Code != tc.want {
 				t.Fatalf("got %d want %d body=%s", w.Code, tc.want, w.Body.String())
+			}
+			if tc.calls != 0 && or.org != org {
+				t.Fatalf("updated organization %q, want %q", or.org, org)
 			}
 			if or.calls != tc.calls || or.set != tc.set {
 				t.Fatalf("store calls=%d set=%q, want calls=%d set=%q", or.calls, or.set, tc.calls, tc.set)

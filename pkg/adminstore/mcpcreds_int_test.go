@@ -205,6 +205,52 @@ func TestMCPUserCredential_GrantCeilingAndStatuses_Integration(t *testing.T) {
 	require.True(t, IsNotFound(err))
 }
 
+func TestMC4OperatorDeleteJournalIntegration(t *testing.T) {
+	fx := newMCPCredFixture(t)
+	ctx := t.Context()
+	row, err := fx.store.UpsertMCPUserCredential(ctx, fx.orgA, fx.serverA, fx.agentA, MCPCredKindHeaders, mcpCredHeadersSecret, nil)
+	require.NoError(t, err)
+	otherAgent := seedMCPServerAndAgent(t, fx.pool, fx.orgB, fx.serverA)
+	otherRow, err := fx.store.UpsertMCPUserCredential(ctx, fx.orgB, fx.serverA, otherAgent, MCPCredKindHeaders, mcpCredHeadersSecret, nil)
+	require.NoError(t, err)
+
+	audit := AuditLogEntryRecord{ID: "mc4-occupied-" + row.ID, AdminID: "root-operator", Reason: "disconnect"}
+	require.NoError(t, fx.store.InsertAuditLog(ctx, audit.ID, "seed", "test", "", audit.AdminID, "", ""))
+	require.ErrorContains(t, fx.store.DeleteMCPUserCredentialWithAudit(ctx, fx.orgA, fx.serverA, fx.agentA, audit), "insert audit row")
+	require.True(t, mc4CredentialExists(t, fx, row.ID), "audit failure must roll back deletion")
+
+	audit.ID = "mc4-revoke-" + row.ID
+	require.NoError(t, fx.store.DeleteMCPUserCredentialWithAudit(ctx, fx.orgA, fx.serverA, fx.agentA, audit))
+	audit.ID = "mc4-replay-" + row.ID
+	require.ErrorIs(t, fx.store.DeleteMCPUserCredentialWithAudit(ctx, fx.orgA, fx.serverA, fx.agentA, audit), ErrNotFound)
+	require.False(t, mc4CredentialExists(t, fx, row.ID))
+	require.True(t, mc4CredentialExists(t, fx, otherRow.ID))
+	assertMC4JournalRow(t, fx, row.ID)
+}
+
+func mc4CredentialExists(t *testing.T, fx mcpCredFixture, id string) bool {
+	t.Helper()
+	var exists bool
+	require.NoError(t, fx.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM mcp_user_credentials WHERE id = $1::uuid)`, id).Scan(&exists))
+	return exists
+}
+
+func assertMC4JournalRow(t *testing.T, fx mcpCredFixture, id string) {
+	t.Helper()
+	var count int
+	require.NoError(t, fx.pool.QueryRow(t.Context(), `SELECT count(*) FROM admin_audit_logs WHERE resource = 'mcp_user_credential'
+		AND strpos(details, $1) > 0`, id).Scan(&count))
+	require.Equal(t, 1, count)
+	var action, admin, reason, details string
+	require.NoError(t, fx.pool.QueryRow(t.Context(), `SELECT action, admin_id, reason, details FROM admin_audit_logs WHERE id = $1`,
+		"mc4-revoke-"+id).Scan(&action, &admin, &reason, &details))
+	require.Equal(t, "delete", action)
+	require.Equal(t, "root-operator", admin)
+	require.Equal(t, "disconnect", reason)
+	require.JSONEq(t, fmt.Sprintf(`{"org_id":%q,"server":%q,"agent_id":%q,"credential_id":%q}`, fx.orgA, fx.serverA, fx.agentA, id), details)
+	assertChainIntact(t, fx.store)
+}
+
 // TestMCPUserCredential_OrphanRestore_Integration: revoking the grant
 // orphans the row (runtime misses), returning the grant restores it —
 // headers → active, oauth-without-tokens → pending.

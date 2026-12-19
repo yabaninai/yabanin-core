@@ -21,9 +21,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"reflect"
 	"regexp"
-	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -66,33 +65,7 @@ func (s routeSpec) key() string { return s.Method + " " + s.Pattern }
 //	          specific permission name is documentation data validated
 //	          against adminstore.AllPermissions()
 func classifyRoute(middlewares []func(http.Handler) http.Handler) string {
-	has := func(fragment string) bool {
-		for _, mw := range middlewares {
-			name := runtime.FuncForPC(reflect.ValueOf(mw).Pointer()).Name()
-			if strings.Contains(name, fragment) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("scimAuthMiddleware"):
-		return "scim"
-	case has(".RequireOrgPermission"):
-		return "org"
-	case has(".RequireGlobalAuditRead"):
-		return "global"
-	case has("MustBeRoot"):
-		return "root"
-	case has("AuthFromHeader"):
-		return "service"
-	case has("PortalAuthMiddleware"):
-		return "portal"
-	case has("ChiAuthMiddleware"):
-		return "session"
-	default:
-		return "public"
-	}
+	return classFromChain(strings.Join(chainClasses(middlewares), "+"))
 }
 
 // inventoryHandlers builds the canonical no-DB router used by the inventory
@@ -218,7 +191,7 @@ func parseOpenAPIRoutes(tb testing.TB, path string) map[string]routeSpec {
 func permissionProblems(key, perm string) []string {
 	var problems []string
 	switch {
-	case perm == "public", perm == "session", perm == "portal", perm == "service", perm == "root", perm == "scim":
+	case slices.Contains([]string{"public", "session", "portal", "service", "root", "scim", "agent"}, perm):
 	case strings.HasPrefix(perm, "global:"):
 		name := strings.TrimPrefix(perm, "global:")
 		if name != string(adminstore.GlobalRoleSecurityAuditor) {
@@ -237,7 +210,7 @@ func permissionProblems(key, perm string) []string {
 			problems = append(problems, fmt.Sprintf("%s: unknown org permission %q (see pkg/adminstore/permissions.go)", key, name))
 		}
 	default:
-		problems = append(problems, fmt.Sprintf("%s: invalid x-permission %q (want public|session|portal|service|root|scim|global:<role>|org:<perm>)", key, perm))
+		problems = append(problems, fmt.Sprintf("%s: invalid x-permission %q (want public|session|portal|service|root|scim|agent|global:<role>|org:<perm>)", key, perm))
 	}
 	return problems
 }
@@ -369,32 +342,13 @@ func goldenChainsByRoute(tb testing.TB) map[string]routeChain {
 // scoped guard, so the order only matters for hypothetical multi-guard
 // chains.
 func classFromChain(chain string) string {
-	has := func(class string) bool {
-		for _, tok := range strings.Split(chain, "+") {
-			if tok == class {
-				return true
-			}
+	tokens := strings.Split(chain, "+")
+	for _, class := range []string{"scim", "org", "global", "root", "service", "portal", "session"} {
+		if slices.Contains(tokens, class) {
+			return class
 		}
-		return false
 	}
-	switch {
-	case has("scim"):
-		return "scim"
-	case has("org"):
-		return "org"
-	case has("global"):
-		return "global"
-	case has("root"):
-		return "root"
-	case has("service"):
-		return "service"
-	case has("portal"):
-		return "portal"
-	case has("session"):
-		return "session"
-	default:
-		return "public"
-	}
+	return "public"
 }
 
 // permissionClass reduces a spec x-permission value to the comparable walk

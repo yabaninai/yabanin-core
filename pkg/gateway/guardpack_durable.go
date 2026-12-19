@@ -10,12 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/guardhooks"
 	"github.com/reireirei/yabanin/pkg/policystore"
 )
@@ -71,17 +70,29 @@ type GuardPackDurable struct {
 	Policy *policystore.GuardPolicyCAS
 }
 
-// ReconcileGuardPackLifecycle is the shared lifecycle constructor: the
-// gateway startup (loadGuardHooks) and any runner driving env-configured
-// packs build their lifecycle here, over the coordination point selected by
-// guardPackPolicyFor. The pack-signature verifier resolved once at process
-// startup is applied to every manifest this lifecycle stages and to every
-// durable pack it resolves (nil keeps the fail-closed no-verifier default).
-// When the durable winner of a lost startup race is not loadable locally,
-// the returned lifecycle serves the built-in hook chain and a loud warning
-// has been logged.
+func checkGuardPackRoot(ctx context.Context, policy GuardPackPolicyStore, mode guardhooks.Mode) error {
+	if mode == guardhooks.ModeOff {
+		return nil
+	}
+	state, err := policy.ActiveGuardPackState(ctx)
+	if err != nil {
+		return fmt.Errorf("startup refused (guard packs): read stored selection: %w", err)
+	}
+	if state.Selection().Version != coreDurableVersion {
+		return errors.New("startup refused: YABANIN_GUARD_PACK_DIR is required for the stored guard pack")
+	}
+	return nil
+}
+
+// ReconcileGuardPackLifecycle restores the stored selection by default.
+// Environment mode reapplies the supplied sources through the policy store.
+// A durable bootstrap requires the same directories and manifest bytes under packRoot.
 func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
-	return reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(pool), l, mode, packRoot, sources, verifier)
+	source, err := (config.Gateway{}).GuardPackStartup()
+	if err != nil {
+		return nil, err
+	}
+	return reconcileGuardPackLifecycle(ctx, guardPackPolicyFor(pool), l, mode, packRoot, sources, verifier, source)
 }
 
 // adoptStagedWithPrior re-anchors the idempotent adopt to the durable record.
@@ -91,81 +102,161 @@ func ReconcileGuardPackLifecycle(ctx context.Context, pool *pgxpool.Pool, l *slo
 // still refuses startup.
 var adoptStagedWithPrior = adoptWithPrior
 
-// reconcileGuardPackLifecycle stages the candidate sources and publishes
-// them through the policy store, rebasing the lifecycle's version identity
-// onto the durable record first (see the file comment for the full
-// semantics). A non-nil error without a CAS conflict (unreadable record,
-// stage failure, store failure) refuses the startup.
-func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
-	state, err := policy.ActiveGuardPackState(ctx)
+func reconcileGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, sources []guardhooks.PackSource, verifier guardhooks.SignatureVerifier, source config.GuardPackStartupMode) (*guardhooks.PackLifecycle, error) {
+	startup := guardPackStartup{policy: policy, log: l, mode: mode, builtinMode: mode, root: packRoot, verifier: verifier, source: source}
+	return startup.start(ctx, func() ([]guardhooks.PackSource, error) {
+		return startup.suppliedSources(sources)
+	})
+}
+
+type guardPackStartup struct {
+	source      config.GuardPackStartupMode
+	policy      GuardPackPolicyStore
+	log         *slog.Logger
+	mode        guardhooks.Mode
+	builtinMode guardhooks.Mode
+	root        string
+	verifier    guardhooks.SignatureVerifier
+}
+
+func (s guardPackStartup) start(ctx context.Context, bootstrap func() ([]guardhooks.PackSource, error)) (*guardhooks.PackLifecycle, error) {
+	state, err := s.policy.ActiveGuardPackState(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read durable guard pack state: %w", err)
 	}
-	current, previous := coreDurableVersion, ""
-	if state.ActiveVersion != "" {
-		current, previous = state.ActiveVersion, state.PreviousVersion
+	if s.source != config.GuardPackStartupEnv && state.ActiveVersion != "" {
+		return s.resume(ctx, state)
 	}
-	lifecycle := guardhooks.NewPackLifecycleWithVerifier(current, mode, policy, verifier)
+	sources, err := bootstrap()
+	if errors.Is(err, errGuardPackRootUnavailable) && state.ActiveVersion == "" {
+		return s.confirmBootstrap(ctx, nil, state.Selection())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.activateBootstrap(ctx, state, sources)
+}
+
+// Activate saves the current hook as its rollback target. A version alone
+// cannot restore the detectors that were enforcing it.
+func (s guardPackStartup) bootstrapLifecycle(state policystore.GuardPackState) *guardhooks.PackLifecycle {
+	if state.ActiveManifestSHA256 != "" {
+		current, err := s.loadSelection(state)
+		if err == nil {
+			return current
+		}
+		s.log.Warn("stored guard pack unavailable for local rollback", "active_version", state.ActiveVersion)
+	}
+	return guardhooks.NewPackLifecycleAtRevision(state.Selection(), s.mode, s.policy, s.verifier)
+}
+
+func (s guardPackStartup) activateBootstrap(ctx context.Context, state policystore.GuardPackState, sources []guardhooks.PackSource) (*guardhooks.PackLifecycle, error) {
+	current := state.Selection().Version
+	lifecycle := s.bootstrapLifecycle(state)
 	if _, err := lifecycle.StageSources(sources); err != nil {
 		return nil, err
 	}
 	if staged := lifecycle.StagedVersion(); staged == current {
-		// Idempotent adopt: the durable record already names exactly this
-		// version (a restart with unchanged env, or a twin replica). The
-		// durable adapter refuses from == to, so the CAS must not run.
-		if err := adoptStagedWithPrior(lifecycle, l, mode, packRoot, previous, verifier); err != nil {
+		// The legacy store rejects a CAS from a version to itself.
+		if err := adoptStagedWithPrior(lifecycle, s.log, s.mode, s.root, state, s.verifier); err != nil {
 			return nil, err
 		}
-		l.Info("guard detector packs adopted from the durable policy state", "active_version", current, "mode", mode)
-		return lifecycle, nil
+		s.log.Info("guard detector packs adopted from the durable policy state", "active_version", current, "mode", s.mode)
+		return s.confirmBootstrap(ctx, lifecycle, state.Selection())
 	}
 	staged := lifecycle.StagedVersion()
 	if err := lifecycle.Activate(ctx); err == nil {
-		l.Info("guard detector packs activated", "active_version", staged, "mode", mode)
-		return lifecycle, nil
+		selected := guardhooks.PackRevision{
+			Version: staged, Revision: state.Revision + 1, ManifestSHA256: lifecycle.ActiveHook().ManifestSHA256(),
+		}
+		s.log.Info("guard detector packs activated", "active_version", staged, "mode", s.mode)
+		return s.confirmBootstrap(ctx, lifecycle, selected)
 	} else if !errors.Is(err, policystore.ErrGuardPackConflict) {
 		return nil, err
 	}
-	// Lost the race: exactly-one-winner semantics mean another writer (an
-	// admin-API activation or a twin replica's startup) moved the durable
-	// row between our read and our CAS. The loser reads the winner's version
-	// and adopts it when it is loadable locally.
-	return adoptDurableWinner(ctx, policy, l, mode, packRoot, verifier)
-}
-
-// adoptDurableWinner re-reads the durable record after a lost CAS and adopts
-// the winner's version from the pack root. When the winner is not loadable
-// on this replica (its packs are missing or fail verification — including a
-// declared signature this surface's verifier rejects — or the winner is the
-// built-in chain), the returned lifecycle is rebased onto the durable truth
-// while its hook chain stays the built-in one — a loud warning has been
-// logged, matching the hydration degrade posture.
-func adoptDurableWinner(ctx context.Context, policy GuardPackPolicyStore, l *slog.Logger, mode guardhooks.Mode, packRoot string, verifier guardhooks.SignatureVerifier) (*guardhooks.PackLifecycle, error) {
-	state, err := policy.ActiveGuardPackState(ctx)
+	state, err := s.policy.ActiveGuardPackState(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("re-read durable guard pack state after CAS conflict: %w", err)
 	}
-	lifecycle := guardhooks.NewPackLifecycleWithVerifier(state.ActiveVersion, mode, policy, verifier)
-	sources, resolveErr := resolveDurableGuardPackSources(packRoot, state.ActiveVersion, verifier)
-	degrade := func(reason error) (*guardhooks.PackLifecycle, error) {
-		l.Warn("guard pack activation raced a durable winner this replica cannot load — running with built-in guard hooks only",
-			"durable_active_version", state.ActiveVersion, "reason", fmt.Sprint(reason))
+	return s.resume(ctx, state)
+}
+
+func (s guardPackStartup) confirmBootstrap(ctx context.Context, lifecycle *guardhooks.PackLifecycle, expected guardhooks.PackRevision) (*guardhooks.PackLifecycle, error) {
+	if _, durable := s.policy.(guardhooks.PolicyRevisionCAS); !durable {
 		return lifecycle, nil
 	}
+	current, err := s.policy.ActiveGuardPackState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("confirm guard pack bootstrap: %w", err)
+	}
+	if current.Selection() == expected {
+		return lifecycle, nil
+	}
+	if current.Revision <= expected.Revision {
+		return nil, errors.New("guard pack bootstrap revision did not advance")
+	}
+	return s.resume(ctx, current)
+}
+
+// A selection can change while we read the manifests. Never publish a
+// snapshot known to be stale, or loop forever during repeated activations.
+func (s guardPackStartup) resume(ctx context.Context, state policystore.GuardPackState) (*guardhooks.PackLifecycle, error) {
+	for range 3 {
+		lifecycle, loadErr := s.loadSelection(state)
+		if state.Revision == 0 && s.source == config.GuardPackStartupEnv {
+			return lifecycle, loadErr
+		}
+		current, err := s.policy.ActiveGuardPackState(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("confirm durable guard pack revision: %w", err)
+		}
+		if current.Selection() == state.Selection() {
+			return lifecycle, loadErr
+		}
+		if current.Revision <= state.Revision {
+			return nil, errors.New("durable guard pack revision did not advance")
+		}
+		state = current
+	}
+	return nil, errors.New("durable guard pack selection kept changing during startup")
+}
+
+func (s guardPackStartup) loadSelection(state policystore.GuardPackState) (*guardhooks.PackLifecycle, error) {
+	mode := s.mode
+	if state.ActiveVersion == coreDurableVersion {
+		mode = s.builtinMode
+	}
+	lifecycle := guardhooks.NewPackLifecycleAtRevision(state.Selection(), mode, s.policy, s.verifier)
+	sources, resolveErr := resolveDurableGuardPackSources(s.root, state.ActiveVersion, s.verifier)
 	if resolveErr != nil {
-		return degrade(resolveErr)
+		return s.unavailableSelection(lifecycle, state, resolveErr)
 	}
 	if len(sources) == 0 {
-		return degrade(nil) // the winner is the built-in chain (durable rollback)
+		if state.Revision == 0 && s.source == config.GuardPackStartupEnv {
+			return s.unavailableSelection(lifecycle, state, nil)
+		}
+		return lifecycle, nil
 	}
 	if _, err := lifecycle.StageSources(sources); err != nil {
-		return degrade(err)
+		return s.unavailableSelection(lifecycle, state, err)
 	}
-	if err := adoptWithPrior(lifecycle, l, mode, packRoot, state.PreviousVersion, verifier); err != nil {
+	if err := adoptWithPrior(lifecycle, s.log, s.mode, s.root, state, s.verifier); err != nil {
 		return nil, err
 	}
-	l.Warn("guard pack activation raced a durable winner — adopted the durable active packs",
-		"durable_active_version", state.ActiveVersion, "mode", mode)
+	s.log.Debug("loaded durable guard packs",
+		"durable_active_version", state.ActiveVersion, "mode", s.mode)
+	return lifecycle, nil
+}
+
+func (s guardPackStartup) unavailableSelection(lifecycle *guardhooks.PackLifecycle, state policystore.GuardPackState, reason error) (*guardhooks.PackLifecycle, error) {
+	if state.Revision > 0 || state.ActiveManifestSHA256 != "" {
+		return nil, fmt.Errorf("cannot load the pinned guard pack winner: %w", reason)
+	}
+	if s.source != config.GuardPackStartupEnv {
+		return nil, fmt.Errorf("cannot load the stored guard pack: %w", reason)
+	}
+	s.log.Warn("guard pack startup lost the selection race — running with built-in guard hooks only",
+		"durable_active_version", state.ActiveVersion, "reason", fmt.Sprint(reason))
 	return lifecycle, nil
 }
 
@@ -192,11 +283,18 @@ func loadDurablePrior(mode guardhooks.Mode, packRoot, previous string, verifier 
 // the active chain keeps enforcing, while a rollback fails closed with an
 // explicit error before the CAS — never serving the built-in chain under the
 // previous pack's version label.
-func adoptWithPrior(lifecycle *guardhooks.PackLifecycle, l *slog.Logger, mode guardhooks.Mode, packRoot, previous string, verifier guardhooks.SignatureVerifier) error {
+func adoptWithPrior(lifecycle *guardhooks.PackLifecycle, l *slog.Logger, mode guardhooks.Mode, packRoot string, state policystore.GuardPackState, verifier guardhooks.SignatureVerifier) error {
+	previous := state.PreviousVersion
 	if previous == "" || previous == coreDurableVersion {
 		return lifecycle.AdoptStaged(previous, nil)
 	}
+	if state.Revision > 0 && state.PreviousManifestSHA256 == "" {
+		return lifecycle.AdoptStagedUnrestorable(previous, errors.New("previous guard pack has no durable manifest hash"))
+	}
 	prior, err := loadDurablePrior(mode, packRoot, previous, verifier)
+	if err == nil && state.PreviousManifestSHA256 != "" && prior.ManifestSHA256() != state.PreviousManifestSHA256 {
+		err = errors.New("previous guard pack manifest does not match durable revision")
+	}
 	if err != nil {
 		l.Warn("durable previous guard pack not usable on this surface — rollback will refuse until an activation re-anchors history",
 			"previous_version", previous, "reason", err.Error())
@@ -231,11 +329,8 @@ func hydrateGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore,
 	if err != nil {
 		return nil, err
 	}
-	current := state.ActiveVersion
-	if current == "" {
-		current = coreDurableVersion
-	}
-	lifecycle := guardhooks.NewPackLifecycleWithVerifier(current, mode, policy, verifier)
+	current := state.Selection().Version
+	lifecycle := guardhooks.NewPackLifecycleAtRevision(state.Selection(), mode, policy, verifier)
 	if current == coreDurableVersion {
 		// No durable pack activation (or rolled back to the built-in chain):
 		// the lifecycle starts on the built-in identity with no active hook,
@@ -253,7 +348,7 @@ func hydrateGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore,
 		// the previous version label. An unloadable previous degrades to an
 		// unrestorable adopt (warned); rollback then answers an explicit
 		// error until an activation re-anchors the history.
-		resolveErr = adoptWithPrior(lifecycle, l, mode, packDir, state.PreviousVersion, verifier)
+		resolveErr = adoptWithPrior(lifecycle, l, mode, packDir, state, verifier)
 	}
 	if resolveErr != nil {
 		l.Warn("admin guard-pack lifecycle: durable active packs not usable on this surface — activate works, rollback answers 409 until an activation is staged",
@@ -264,48 +359,15 @@ func hydrateGuardPackLifecycle(ctx context.Context, policy GuardPackPolicyStore,
 	return lifecycle, nil
 }
 
-// resolveDurableGuardPackSources maps a durable active-version identity back
-// to on-disk pack sources: "pack@version" (single) or the joined
-// "id@version,id@version" multi-pack form — exactly the identity
-// PackLifecycle.StagedVersion produces. "core" (the built-in chain) resolves
-// to no sources. Each manifest is decoded under this surface's verifier (a
-// declared signature without one fails closed here, so a signed durable pack
-// is never resolved into a load path that could not verify it) and must
-// declare exactly the requested identity, so a moved or rewritten pack
-// directory fails resolution and the caller degrades loudly instead of
-// enforcing the wrong pack.
 func resolveDurableGuardPackSources(packRoot, identity string, verifier guardhooks.SignatureVerifier) ([]guardhooks.PackSource, error) {
-	identity = strings.TrimSpace(identity)
-	if identity == "" {
+	if strings.TrimSpace(identity) == "" {
 		return nil, errors.New("empty durable guard pack identity")
 	}
 	if identity == coreDurableVersion {
 		return nil, nil
 	}
-	var sources []guardhooks.PackSource
-	seen := make(map[string]struct{})
-	for _, part := range strings.Split(identity, ",") {
-		packID, version, ok := strings.Cut(strings.TrimSpace(part), "@")
-		if !ok || packID == "" || version == "" || filepath.Base(packID) != packID || packID == "." || packID == ".." {
-			return nil, fmt.Errorf("malformed durable guard pack identity %q", part)
-		}
-		if _, dup := seen[packID]; dup {
-			continue
-		}
-		seen[packID] = struct{}{}
-		manifestPath := filepath.Join(packRoot, packID, "manifest.json")
-		manifest, err := os.ReadFile(manifestPath) // #nosec G304 -- packID is validated as a single clean path component; the root is operator-configured.
-		if err != nil {
-			return nil, fmt.Errorf("read manifest for durable pack %q: %w", packID, err)
-		}
-		decoded, err := guardhooks.DecodePackManifestWithVerifier(manifest, verifier)
-		if err != nil {
-			return nil, fmt.Errorf("decode manifest for durable pack %q: %w", packID, err)
-		}
-		if decoded.PackID != packID || decoded.PackVersion != version {
-			return nil, fmt.Errorf("durable pack %s@%s not found on disk (manifest declares %s@%s)", packID, version, decoded.PackID, decoded.PackVersion)
-		}
-		sources = append(sources, guardhooks.PackSource{Root: filepath.Join(packRoot, packID), Manifest: manifest})
+	if packRoot == "" {
+		return nil, errors.New("YABANIN_GUARD_PACK_DIR is required for the stored guard pack")
 	}
-	return sources, nil
+	return guardhooks.DurablePackSources(packRoot, identity, verifier)
 }

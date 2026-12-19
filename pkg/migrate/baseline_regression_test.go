@@ -19,29 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/credits"
 	"github.com/reireirei/yabanin/services/run"
 )
 
-// pgvector stands through the shipped seams only — migrate.Run, the real
-// deploy-layer role bootstrap file, and services/run.ApplySeed:
-//
-//  1. clean install succeeds end-to-end: baseline head applied, role
-//     bootstrap, seed, shipped seed scope, regional RLS enforced while the
-//     seeded tables stay non-regional ("новая установка успешна");
-//  2. a populated head-version stand: migrate is a no-op success and foreign /
-//     client rows are never deleted, reseeded or duplicated
-//     ("чужие/клиентские данные не удалены");
-//  3. the named failure scenario ("RLS seed bootstrap несовместим с чистой
-//     БД") as a runtime mutation experiment: the same app-role seed insert
-//     succeeds on the shipped baseline, fails with the RLS violation on a
-//     mis-baselined schema (a seeded table RLS-locked the way a future bad
-//     re-squash would), and succeeds again after rollback — broken is
-//     observably different from fixed. The static arm of the same
-//     broken/fixed proof lives in baseline_seed_rls_test.go.
-//
-// External prerequisites (Docker) are hard requirements here: the stands are
-// not skipped and no green mock stands in for the database.
+// Stands use the shipped seams only (migrate.Run, role bootstrap, ApplySeed,
+// admin store); Docker is required and the stands are never skipped.
 
 // r059FixedUUIDs are stable uuid literals for canary rows (hex-safe).
 const (
@@ -115,12 +99,6 @@ func appRoleConn(t *testing.T, ctx context.Context, connStr, region string) *pgx
 	return conn
 }
 
-// TestRun_CleanInstallSeedRegression — contract example 1: a clean DB
-// converges to the baseline head (0001 unified baseline + follow-ups), the
-// deploy-layer role
-// bootstrap applies, the real seed bootstraps the stand with the shipped
-// seed scope, and regional RLS is enforced end-to-end while the seeded
-// tables stay non-regional.
 func TestRun_CleanInstallSeedRegression(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -134,21 +112,17 @@ func TestRun_CleanInstallSeedRegression(t *testing.T) {
 	require.Equal(t, 1, up.Applied)
 	require.Equal(t, int64(jointScenario.headVersion), up.Version)
 
-	// Shipped seed scope before any seed run: 21 disabled model templates
-	// (incl. the I18N-14 regional set pinned by
-	// TestRegionalModelsMigration_PresentAndHonest).
-	var baselineModels int
-	require.NoError(t, ownerPool.QueryRow(ctx,
-		`SELECT count(*) FROM models_registry`).Scan(&baselineModels))
-	require.Equal(t, 21, baselineModels, "baseline must ship only the disabled model templates")
+	// The list is read through the production store as well as counted: a
+	// filter there can hide a row.
 	require.Equal(t, int64(0), countTable(t, ctx, ownerPool,
-		`SELECT count(*) FROM models_registry WHERE enabled`),
-		"a fresh install must not advertise unconfigured models as enabled")
-	require.Equal(t, int64(0), countTable(t, ctx, ownerPool,
-		`SELECT count(*) FROM models_registry WHERE model_name IN
-		 ('smart', 'cheap', 'turbo', 'gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo',
-		  'claude-3-5-sonnet', 'claude-3-opus')`),
-		"unconfigured example models must be absent, not merely disabled")
+		`SELECT count(*) FROM models_registry`),
+		"a fresh install must not ship example models")
+	store := adminstore.New(ownerPool, slog.Default(), nil)
+	listed, total, err := store.ListModels(ctx, adminstore.NewPageFilter(1, 100))
+	require.NoError(t, err)
+	require.Empty(t, listed)
+	require.Equal(t, int64(0), total,
+		"the admin model list must be empty until an operator configures a model")
 
 	// Deploy layer: the real role bootstrap file.
 	bootstrapAppRole(t, ctx, connStr)
@@ -197,8 +171,17 @@ func TestRun_CleanInstallSeedRegression(t *testing.T) {
 		`SELECT count(*) FROM models_registry WHERE model_name = 'mock-model' AND provider = 'openai-compat'
 		 AND upstream_url = 'http://mock-openai:8081' AND upstream_api_key IS NULL AND enabled`))
 	require.Equal(t, int64(1), countTable(t, ctx, ownerPool,
+		`SELECT count(*) FROM models_registry`),
+		"the registry must hold exactly the configured model")
+	require.Equal(t, int64(1), countTable(t, ctx, ownerPool,
 		`SELECT count(*) FROM models_registry WHERE enabled`),
 		"the mock seed must enable only its explicitly configured model")
+	listed, total, err = store.ListModels(ctx, adminstore.NewPageFilter(1, 100))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, listed, 1, "the admin list must show exactly the configured model")
+	require.Equal(t, "mock-model", listed[0].ModelName)
+	require.Equal(t, "openai-compat", listed[0].Provider)
 	require.Equal(t, int64(1), countTable(t, ctx, ownerPool,
 		`SELECT count(*) FROM org_credits WHERE org_id = $1 AND balance_cents = 105000`, res.OrgID),
 		"seed credits are the $1,000 grant plus the beta starter grant, applied once")
@@ -267,10 +250,6 @@ func TestRun_CleanInstallSeedRegression(t *testing.T) {
 	require.NotEmpty(t, seededUnderOtherRegion)
 }
 
-// TestRun_PopulatedBaselineNoopPreservesForeignData — contract example 3: a
-// populated version-1 stand (operator/customer data on top of the baseline)
-// gets a no-op success from migrate, and neither the baseline nor a seed run
-// on top deletes, re-applies or duplicates foreign rows.
 func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
@@ -296,6 +275,15 @@ func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 		_, err := ownerPool.Exec(ctx, stmt)
 		require.NoError(t, err, "canary insert must succeed: %s", stmt)
 	}
+	// The example rows an installation that predates their removal still
+	// carries: disabled by the operator, they are operator-owned rows.
+	legacy := retiredExampleModels()
+	for _, model := range legacy {
+		_, err := ownerPool.Exec(ctx, `
+			INSERT INTO models_registry (model_name, display_name, provider, enabled)
+			VALUES ($1, $1, $2, false)`, model, retiredExampleAdapters[model])
+		require.NoError(t, err, "legacy example row %s must be insertable", model)
+	}
 
 	// Migrate again on the populated stand: no-op success, version stays at
 	// the head.
@@ -303,8 +291,8 @@ func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 	require.NoError(t, err, "migrate on a populated head-version stand must be a no-op success")
 	require.Equal(t, int64(jointScenario.headVersion), again.Version)
 
-	// Every foreign row survives byte-identical; the baseline did not
-	// re-apply or regenerate seeds.
+	// Every foreign row checked here survives unchanged; the baseline did not
+	// re-apply or regenerate seeds, and no disabled row was pruned.
 	var name string
 	require.NoError(t, ownerPool.QueryRow(ctx,
 		`SELECT name FROM organizations WHERE id = $1::uuid`, r059ForeignOrg).Scan(&name))
@@ -318,9 +306,12 @@ func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 	require.Equal(t, int64(1), countTable(t, ctx, ownerPool,
 		`SELECT count(*) FROM models_registry WHERE model_name = 'client-custom-model'
 		 AND upstream_url = 'https://client.example.com/v1'`))
-	require.Equal(t, int64(22), countTable(t, ctx, ownerPool,
+	require.Equal(t, int64(len(legacy)), countTable(t, ctx, ownerPool,
+		`SELECT count(*) FROM models_registry WHERE model_name = ANY($1) AND NOT enabled`, legacy),
+		"the operator's disabled rows must survive migrate untouched")
+	require.Equal(t, int64(len(legacy)+1), countTable(t, ctx, ownerPool,
 		`SELECT count(*) FROM models_registry`),
-		"21 baseline templates + the client model: migrate must not re-apply baseline seeds")
+		"operator-owned rows only: migrate must neither re-apply the retired examples nor prune them")
 
 	// A seed run on the populated stand adds its own org and touches none of
 	// the foreign rows.
@@ -348,10 +339,143 @@ func TestRun_PopulatedBaselineNoopPreservesForeignData(t *testing.T) {
 	require.Equal(t, int64(1), countTable(t, ctx, ownerPool,
 		`SELECT count(*) FROM api_keys WHERE org_id = $1::uuid AND name = 'corp-root'`, r059ForeignOrg),
 		"seed must not duplicate or replace foreign keys")
+	require.Equal(t, int64(len(legacy)), countTable(t, ctx, ownerPool,
+		`SELECT count(*) FROM models_registry WHERE model_name = ANY($1) AND NOT enabled`, legacy),
+		"seed must leave the operator's disabled rows untouched")
+	require.Equal(t, int64(len(legacy)+2), countTable(t, ctx, ownerPool,
+		`SELECT count(*) FROM models_registry`),
+		"the seed adds only its own model next to the operator-owned rows")
+	require.Equal(t, int64(2), countTable(t, ctx, ownerPool,
+		`SELECT count(*) FROM models_registry WHERE enabled`),
+		"the client model and the seed model are the only enabled rows")
 	var version int64
 	require.NoError(t, ownerPool.QueryRow(ctx,
 		`SELECT version FROM schema_migrations`).Scan(&version))
 	require.Equal(t, int64(jointScenario.headVersion), version)
+}
+
+func TestRun_FreshInstallListsOnlyOperatorModels(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	connStr, ownerPool, _ := spinBaselineStand(t, ctx)
+
+	_, err := Run(ctx, connStr, "sg")
+	require.NoError(t, err, "fresh-DB baseline apply must succeed")
+	store := adminstore.New(ownerPool, slog.Default(), nil)
+
+	listed := func() (names []string, total int64) {
+		t.Helper()
+		rows, total, err := store.ListModels(ctx, adminstore.NewPageFilter(1, 100))
+		require.NoError(t, err)
+		for _, m := range rows {
+			names = append(names, m.ModelName)
+		}
+		return names, total
+	}
+
+	names, total := listed()
+	require.Empty(t, names, "the admin model list must be empty on a fresh install")
+	require.Equal(t, int64(0), total)
+	// The id sequence is unused, as on a registry that never held a row.
+	var seqValue int64
+	var seqCalled bool
+	require.NoError(t, ownerPool.QueryRow(ctx,
+		`SELECT last_value, is_called FROM public.models_registry_id_seq`).Scan(&seqValue, &seqCalled))
+	require.Equal(t, int64(1), seqValue)
+	require.False(t, seqCalled, "no id may be consumed before the operator configures a model")
+
+	// Explicit setup, first-run shape: the shipped seed.
+	t.Setenv(credits.StarterGrantEnvVar, "0")
+	_, err = run.ApplySeed(ctx, ownerPool, nil, run.SeedOptions{
+		OrgName:       "Operator Stand",
+		Slug:          "operator-stand",
+		ModelName:     "mock-model",
+		Provider:      "openai-compat",
+		UpstreamURL:   "http://mock-openai:8081",
+		AdminEmail:    "operator-admin@example.com",
+		AdminPassword: strPtrR059("pw-operator"),
+	}, slog.Default(), new(strings.Builder))
+	require.NoError(t, err, "the first-run seed must configure its model on the empty registry")
+	names, total = listed()
+	require.Equal(t, []string{"mock-model"}, names)
+	require.Equal(t, int64(1), total)
+
+	// Explicit setup, Add shape: a retired example's name with its own
+	// adapter is admitted — the baseline is empty, not filtering by name.
+	upstream := "https://llm.api.cloud.yandex.net"
+	added, err := store.CreateModelWithParams(ctx, adminstore.CreateModelParams{
+		ModelName: "yandexgpt", DisplayName: "YandexGPT", Tier: "smart",
+		Provider: "yandex", UpstreamURL: &upstream,
+	})
+	require.NoError(t, err, "the adapter of a retired example row must still be admitted")
+	require.True(t, added.Enabled)
+	names, total = listed()
+	require.Equal(t, int64(2), total)
+	require.ElementsMatch(t, []string{"mock-model", "yandexgpt"}, names)
+
+	// An operator-disabled model is operator-owned: it stays listed. The
+	// flag is read through SQL, because a disable that wrote nothing would
+	// leave the list unchanged too.
+	require.NoError(t, store.UpdateModelEnabled(ctx, "yandexgpt", false))
+	var disabled bool
+	require.NoError(t, ownerPool.QueryRow(ctx,
+		`SELECT NOT enabled FROM models_registry WHERE model_name = 'yandexgpt'`).Scan(&disabled))
+	require.True(t, disabled, "the operator's disable must be persisted")
+	names, total = listed()
+	require.Equal(t, int64(2), total, "an operator-disabled model must not be filtered out of the admin list")
+	require.ElementsMatch(t, []string{"mock-model", "yandexgpt"}, names)
+
+	// A deleted model is physically gone and not resurrected by a later migrate.
+	require.NoError(t, store.DeleteModel(ctx, "yandexgpt"))
+	require.Equal(t, int64(0), countTable(t, ctx, ownerPool,
+		`SELECT count(*) FROM models_registry WHERE model_name = 'yandexgpt'`),
+		"a deleted model must leave no row")
+	again, err := Run(ctx, connStr, "sg")
+	require.NoError(t, err)
+	require.Equal(t, int64(jointScenario.headVersion), again.Version)
+	names, total = listed()
+	require.Equal(t, []string{"mock-model"}, names, "migrate must not bring a deleted model back")
+	require.Equal(t, int64(1), total)
+}
+
+// TestRun_RecordedVersionUpgradeKeepsOperatorModels is the upgrade half of
+// the contract: registry rows an operator already owns when the later shipped
+// migrations apply are the same rows afterwards, by id, name and state.
+func TestRun_RecordedVersionUpgradeKeepsOperatorModels(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	connStr, ownerPool, _ := spinBaselineStand(t, ctx)
+	stamp1CohortApply(t, ctx, connStr)
+
+	// An enabled and a disabled operator model, and a disabled example row an
+	// older installation still carries.
+	rows := [][2]any{{"kept-enabled", true}, {"kept-disabled", false}, {regionalExampleModels[0], false}}
+	for _, r := range rows {
+		_, err := ownerPool.Exec(ctx, `INSERT INTO models_registry (model_name, display_name, provider, enabled)
+			VALUES ($1, $1, 'custom', $2)`, r[0], r[1])
+		require.NoError(t, err, "operator row %v must be insertable at the recorded version", r[0])
+	}
+	snapshot := func() [][3]any {
+		t.Helper()
+		found, err := ownerPool.Query(ctx, `SELECT id, model_name, enabled FROM models_registry ORDER BY id`)
+		require.NoError(t, err)
+		defer found.Close()
+		var out [][3]any
+		for found.Next() {
+			var id int32
+			var name string
+			var enabled bool
+			require.NoError(t, found.Scan(&id, &name, &enabled))
+			out = append(out, [3]any{id, name, enabled})
+		}
+		require.NoError(t, found.Err())
+		return out
+	}
+	before := snapshot()
+	up, err := Run(ctx, connStr, "sg")
+	require.NoError(t, err, "the recorded version must upgrade over the shipped migrations")
+	require.Equal(t, int64(jointScenario.headVersion), up.Version)
+	require.Equal(t, before, snapshot(), "an upgrade must keep every operator-owned row with its id and state")
 }
 
 // TestRun_MisBaselineRLSBreaksSeedBootstrap — runtime negative evidence for

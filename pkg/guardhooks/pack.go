@@ -1,9 +1,12 @@
 package guardhooks
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +15,19 @@ import (
 	"strings"
 )
 
-// GuardPackManifestVersion identifies the supported offline manifest schema.
+// GuardPackManifestVersion identifies the original offline manifest schema.
 const GuardPackManifestVersion = "guardpacks.v1"
+
+// WeightedPackManifestVersion opts into strict weighted digit rules.
+// Older runtimes must reject it before interpreting the detector payload.
+const WeightedPackManifestVersion = "guardpacks.v2-preview.1"
+
+// ReplacementPackManifestVersion requires a signed, explicitly targeted rule.
+const ReplacementPackManifestVersion = "guardpacks.v2-preview.2"
+
+func supportedPackSchema(schema string) bool {
+	return schema == GuardPackManifestVersion || schema == WeightedPackManifestVersion || schema == ReplacementPackManifestVersion
+}
 
 // Signature scheme v1: ed25519 over the canonical pack payload (the exact
 // bytes sha256 of which is the VerifiedPack.Digest). The scheme version is
@@ -100,18 +114,19 @@ type VerifiedPack struct {
 
 // DecodePackManifest strictly decodes a manifest and checks schema/runtime
 // compatibility before any pack is considered loadable. The core permits an
-// absent signature for local user packs. A present signature cannot be
+// absent signature for additive local packs. A present signature cannot be
 // accepted without an explicitly configured verifier.
 func DecodePackManifest(data []byte) (PackManifest, error) {
 	return DecodePackManifestWithVerifier(data, nil)
 }
 
-// DecodePackManifestWithVerifier applies the explicit signature policy:
+// DecodePackManifestWithVerifier requires a signature for replacements.
+// The remaining signature policy also applies to additive packs.
 //
 //	manifest        verifier configured   result
 //	--------------  --------------------  -------------------------------------
-//	unsigned        no                    loads (free/BYO local pack cycle)
-//	unsigned        yes                   loads (the verifier is not consulted)
+//	unsigned additive no                    loads (free/BYO local pack cycle)
+//	unsigned additive yes                   loads (the verifier is not consulted)
 //	signed, valid   yes                   loads
 //	signed, bad     yes                   rejected fail-closed, loud error,
 //	                                      nothing staged
@@ -128,75 +143,21 @@ func DecodePackManifestWithVerifier(data []byte, verifier SignatureVerifier) (Pa
 		return PackManifest{}, fmt.Errorf("guard pack manifest: size %d exceeds %d-byte limit", len(data), MaxPackManifestBytes)
 	}
 	var manifest PackManifest
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
+	if err := decodeManifestJSON(data, &manifest); err != nil {
 		return PackManifest{}, fmt.Errorf("guard pack manifest: decode: %w", err)
 	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return PackManifest{}, errors.New("guard pack manifest: trailing JSON data")
+	if err := validateManifestIdentity(manifest); err != nil {
+		return PackManifest{}, err
 	}
-	if manifest.SchemaVersion != GuardPackManifestVersion {
-		return PackManifest{}, fmt.Errorf("guard pack manifest: incompatible schema version %q", manifest.SchemaVersion)
+	if err := verifyManifestSignature(manifest, verifier); err != nil {
+		return PackManifest{}, err
 	}
-	if manifest.PackID == "" || manifest.PackVersion == "" {
-		return PackManifest{}, errors.New("guard pack manifest: pack_id and pack_version are required")
+	if err := validateManifestFiles(manifest.Files); err != nil {
+		return PackManifest{}, err
 	}
-	if manifest.RuntimeAPI != RuntimeVersion {
-		return PackManifest{}, fmt.Errorf("guard pack manifest: incompatible runtime API %q", manifest.RuntimeAPI)
-	}
-	if len(manifest.Files) == 0 {
-		return PackManifest{}, errors.New("guard pack manifest: files must not be empty")
-	}
-	if manifest.Signature != nil {
-		if verifier == nil {
-			return PackManifest{}, errors.New("guard pack manifest: signature declared but no verifier configured")
-		}
-		// The scheme gates run before the verifier so an envelope this build
-		// cannot understand is rejected explicitly even if a custom verifier
-		// implementation would have accepted it — a declared signature is
-		// never silently re-interpreted under a scheme it was not made for.
-		if manifest.Signature.Version != SignatureVersionV1 {
-			return PackManifest{}, fmt.Errorf("guard pack manifest: unsupported signature scheme version %q", manifest.Signature.Version)
-		}
-		if manifest.Signature.Algorithm != SignatureAlgorithmEd25519 {
-			return PackManifest{}, fmt.Errorf("guard pack manifest: unsupported signature algorithm %q", manifest.Signature.Algorithm)
-		}
-		canonical, err := canonicalPackPayload(manifest)
-		if err != nil {
-			return PackManifest{}, fmt.Errorf("guard pack manifest: encode signature payload: %w", err)
-		}
-		if err := verifier.Verify(manifest, canonical); err != nil {
-			return PackManifest{}, fmt.Errorf("guard pack manifest: signature verification failed: %w", err)
-		}
-	}
-	if len(manifest.Files) > MaxPackManifestFiles {
-		return PackManifest{}, fmt.Errorf("guard pack manifest: %d files exceeds the %d-file limit", len(manifest.Files), MaxPackManifestFiles)
-	}
-	seen := make(map[string]struct{}, len(manifest.Files))
-	for _, file := range manifest.Files {
-		if err := validatePackPath(file.Path); err != nil {
-			return PackManifest{}, err
-		}
-		if _, ok := seen[file.Path]; ok {
-			return PackManifest{}, fmt.Errorf("guard pack manifest: duplicate file %q", file.Path)
-		}
-		seen[file.Path] = struct{}{}
-		decoded, err := hex.DecodeString(file.SHA256)
-		if err != nil || len(decoded) != sha256.Size {
-			return PackManifest{}, fmt.Errorf("guard pack manifest: invalid sha256 for %q", file.Path)
-		}
-	}
-	// Coverage block: manifest-level shape validation — ev_ids
-	// from the closed EV-A01…A08 registry, bounded unique rule_ids, evidence
-	// references present. Runs on every decode path (signed and unsigned):
-	// a malformed claim makes the manifest invalid before anything loads it.
 	if err := validateCoverageShape(manifest.Coverage); err != nil {
 		return PackManifest{}, err
 	}
-	// not_covered block: shape validation plus the coverage∩not_covered=∅
-	// contradiction rule — both run on every decode path, so an invalid
-	// denial makes the manifest invalid before anything loads it.
 	if err := validateNotCoveredShape(manifest.NotCovered); err != nil {
 		return PackManifest{}, err
 	}
@@ -204,6 +165,94 @@ func DecodePackManifestWithVerifier(data []byte, verifier SignatureVerifier) (Pa
 		return PackManifest{}, err
 	}
 	return manifest, nil
+}
+
+func decodeManifestJSON(data []byte, manifest *PackManifest) error {
+	if err := decodePackJSON(data, manifest, true); err != nil {
+		return err
+	}
+	if manifest.SchemaVersion == GuardPackManifestVersion {
+		return nil
+	}
+	*manifest = PackManifest{}
+	return decodePreviewJSON(data, manifest)
+}
+
+// Keep v1 field matching, but reject two names targeting the same field.
+func decodePackJSON(data []byte, dst any, strictFields bool) error {
+	decoder := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1(),
+		jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(false),
+		jsonv2.RejectUnknownMembers(strictFields))
+	if err := jsonv2.UnmarshalDecode(decoder, dst); err != nil {
+		return err
+	}
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		return errors.New("trailing JSON data")
+	}
+	return nil
+}
+
+func validateManifestIdentity(manifest PackManifest) error {
+	if !supportedPackSchema(manifest.SchemaVersion) {
+		return fmt.Errorf("guard pack manifest: incompatible schema version %q", manifest.SchemaVersion)
+	}
+	if manifest.SchemaVersion == ReplacementPackManifestVersion && manifest.Signature == nil {
+		return errors.New("guard pack manifest: replacement requires a signature")
+	}
+	if manifest.PackID == "" || manifest.PackVersion == "" {
+		return errors.New("guard pack manifest: pack_id and pack_version are required")
+	}
+	if manifest.RuntimeAPI != RuntimeVersion {
+		return fmt.Errorf("guard pack manifest: incompatible runtime API %q", manifest.RuntimeAPI)
+	}
+	if len(manifest.Files) == 0 {
+		return errors.New("guard pack manifest: files must not be empty")
+	}
+	return nil
+}
+
+func verifyManifestSignature(manifest PackManifest, verifier SignatureVerifier) error {
+	if manifest.Signature == nil {
+		return nil
+	}
+	if verifier == nil {
+		return errors.New("guard pack manifest: signature declared but no verifier configured")
+	}
+	if manifest.Signature.Version != SignatureVersionV1 {
+		return fmt.Errorf("guard pack manifest: unsupported signature scheme version %q", manifest.Signature.Version)
+	}
+	if manifest.Signature.Algorithm != SignatureAlgorithmEd25519 {
+		return fmt.Errorf("guard pack manifest: unsupported signature algorithm %q", manifest.Signature.Algorithm)
+	}
+	canonical, err := canonicalPackPayload(manifest)
+	if err != nil {
+		return fmt.Errorf("guard pack manifest: encode signature payload: %w", err)
+	}
+	if err := verifier.Verify(manifest, canonical); err != nil {
+		return fmt.Errorf("guard pack manifest: signature verification failed: %w", err)
+	}
+	return nil
+}
+
+func validateManifestFiles(files []PackFile) error {
+	if len(files) > MaxPackManifestFiles {
+		return fmt.Errorf("guard pack manifest: %d files exceeds the %d-file limit", len(files), MaxPackManifestFiles)
+	}
+	seen := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		if err := validatePackPath(file.Path); err != nil {
+			return err
+		}
+		if _, ok := seen[file.Path]; ok {
+			return fmt.Errorf("guard pack manifest: duplicate file %q", file.Path)
+		}
+		seen[file.Path] = struct{}{}
+		decoded, err := hex.DecodeString(file.SHA256)
+		if err != nil || len(decoded) != sha256.Size {
+			return fmt.Errorf("guard pack manifest: invalid sha256 for %q", file.Path)
+		}
+	}
+	return nil
 }
 
 // canonicalPackPayload marshals the signature-covered manifest projection:
@@ -228,68 +277,90 @@ func canonicalPackPayload(manifest PackManifest) ([]byte, error) {
 
 // VerifyPack performs a fully offline SHA-256 check for every declared file.
 func VerifyPack(root string, manifest PackManifest) (VerifiedPack, error) {
-	if manifest.SchemaVersion != GuardPackManifestVersion || manifest.RuntimeAPI != RuntimeVersion || manifest.PackID == "" || manifest.PackVersion == "" || len(manifest.Files) == 0 {
-		return VerifiedPack{}, errors.New("guard pack verification: invalid or incompatible manifest")
-	}
-	manifestBytes, err := json.Marshal(manifest)
+	dir, err := openPackForVerification(root, manifest)
 	if err != nil {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: encode manifest: %w", err)
+		return VerifiedPack{}, err
 	}
-	if len(manifestBytes) > MaxPackManifestBytes {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: manifest size %d exceeds %d-byte limit", len(manifestBytes), MaxPackManifestBytes)
+	defer func() { _ = dir.Close() }()
+	return verifyPackAt(dir, manifest)
+}
+
+func openPackForVerification(root string, manifest PackManifest) (*os.Root, error) {
+	if err := validateVerificationManifest(manifest); err != nil {
+		return nil, err
 	}
-	rootAbs, err := filepath.Abs(root)
+	dir, err := openPackVerificationRoot(root, manifest)
 	if err != nil {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: resolve root: %w", err)
+		return nil, fmt.Errorf("guard pack verification: resolve root: %w", err)
 	}
-	rootReal, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		return VerifiedPack{}, fmt.Errorf("guard pack verification: resolve root: %w", err)
+	return dir, nil
+}
+
+func verifyPackAt(root *os.Root, manifest PackManifest) (VerifiedPack, error) {
+	if err := verifyPackFiles(root, manifest.Files); err != nil {
+		return VerifiedPack{}, err
 	}
-	seen := make(map[string]struct{}, len(manifest.Files))
-	for _, file := range manifest.Files {
-		if err := validatePackPath(file.Path); err != nil {
-			return VerifiedPack{}, err
-		}
-		if _, ok := seen[file.Path]; ok {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: duplicate file %q", file.Path)
-		}
-		seen[file.Path] = struct{}{}
-		fullPath := filepath.Join(rootReal, filepath.FromSlash(file.Path))
-		realPath, err := filepath.EvalSymlinks(fullPath)
-		if err != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: file %q: %w", file.Path, err)
-		}
-		rel, err := filepath.Rel(rootReal, realPath)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: file %q escapes pack root", file.Path)
-		}
-		handle, err := os.Open(realPath)
-		if err != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: read %q: %w", file.Path, err)
-		}
-		contents, readErr := io.ReadAll(io.LimitReader(handle, MaxDetectorFileBytes+1))
-		closeErr := handle.Close()
-		if readErr != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: read %q: %w", file.Path, readErr)
-		}
-		if closeErr != nil {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: close %q: %w", file.Path, closeErr)
-		}
-		if len(contents) > MaxDetectorFileBytes {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: file %q exceeds %d-byte limit", file.Path, MaxDetectorFileBytes)
-		}
-		sum := sha256.Sum256(contents)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), file.SHA256) {
-			return VerifiedPack{}, fmt.Errorf("guard pack verification: sha256 mismatch for %q", file.Path)
-		}
-	}
+	return verifiedPackMetadata(manifest)
+}
+
+func verifiedPackMetadata(manifest PackManifest) (VerifiedPack, error) {
 	canonical, err := canonicalPackPayload(manifest)
 	if err != nil {
 		return VerifiedPack{}, fmt.Errorf("guard pack verification: encode manifest: %w", err)
 	}
 	manifestDigest := sha256.Sum256(canonical)
 	return VerifiedPack{Manifest: manifest, Digest: hex.EncodeToString(manifestDigest[:])}, nil
+}
+
+func validateVerificationManifest(manifest PackManifest) error {
+	if !supportedPackSchema(manifest.SchemaVersion) || manifest.RuntimeAPI != RuntimeVersion || manifest.PackID == "" || manifest.PackVersion == "" || len(manifest.Files) == 0 {
+		return errors.New("guard pack verification: invalid or incompatible manifest")
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("guard pack verification: encode manifest: %w", err)
+	}
+	if len(manifestBytes) > MaxPackManifestBytes {
+		return fmt.Errorf("guard pack verification: manifest size %d exceeds %d-byte limit", len(manifestBytes), MaxPackManifestBytes)
+	}
+	return nil
+}
+
+func verifyPackFiles(root *os.Root, files []PackFile) error {
+	seen := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		if err := validatePackPath(file.Path); err != nil {
+			return err
+		}
+		if _, ok := seen[file.Path]; ok {
+			return fmt.Errorf("guard pack verification: duplicate file %q", file.Path)
+		}
+		seen[file.Path] = struct{}{}
+		if err := verifyPackFile(root, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyPackFile(root *os.Root, file PackFile) error {
+	label := fmt.Sprintf("%q", file.Path)
+	rel, err := resolvePackFile(root, file.Path, "guard pack verification: file "+label)
+	if err != nil {
+		return err
+	}
+	contents, err := readPackFile(root, rel, "guard pack verification", label, MaxDetectorFileBytes)
+	if err != nil {
+		return err
+	}
+	if len(contents) > MaxDetectorFileBytes {
+		return fmt.Errorf("guard pack verification: file %q exceeds %d-byte limit", file.Path, MaxDetectorFileBytes)
+	}
+	sum := sha256.Sum256(contents)
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), file.SHA256) {
+		return fmt.Errorf("guard pack verification: sha256 mismatch for %q", file.Path)
+	}
+	return nil
 }
 
 func validatePackPath(path string) error {
