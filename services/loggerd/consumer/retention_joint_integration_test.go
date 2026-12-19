@@ -114,12 +114,19 @@ func TestIntegration_OriginalRetention_JointToggleAndReadMatrix(t *testing.T) {
 		assert.NotContains(t, string(detail.Response), cpSentinelUpReq)
 		assert.Equal(t, eventpublisher.PromptDigest(cpSentinelPayload), detail.PromptHash)
 
-		// Export (the same store walk the export endpoint streams): no
-		// original sentinel reaches any emitted record.
+		// Export (the same store walk the export endpoint streams): an
+		// originals-scoped export is refused while retention is off, and the
+		// processed-only walk emits no original sentinel.
 		var exported []*adminstore.RequestDetail
 		_, err = store.StreamRequestExport(readCtx(orgOff, true),
 			adminstore.RequestListFilters{OrgID: orgOff, RequestID: requestID},
 			adminstore.RequestPayloadAccess{Grant: true, Originals: true, OrgWideMetadata: true},
+			100, func(d *adminstore.RequestDetail) error { exported = append(exported, d); return nil })
+		require.ErrorIs(t, err, adminstore.ErrOriginalRetentionDisabled)
+		require.Empty(t, exported)
+		_, err = store.StreamRequestExport(readCtx(orgOff, false),
+			adminstore.RequestListFilters{OrgID: orgOff, RequestID: requestID},
+			adminstore.RequestPayloadAccess{Grant: true, Originals: false, OrgWideMetadata: true},
 			100, func(d *adminstore.RequestDetail) error { exported = append(exported, d); return nil })
 		require.NoError(t, err)
 		require.Len(t, exported, 1)
