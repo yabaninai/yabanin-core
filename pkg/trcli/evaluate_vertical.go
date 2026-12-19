@@ -152,6 +152,10 @@ func (f *verticalPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	return f.preview(cmd, current, previous)
+}
+
+func (f *verticalPreviewFlags) preview(cmd *cobra.Command, current, previous *profile.Pack) error {
 	sample, err := readVerticalSample(cmd.InOrStdin())
 	if err != nil {
 		return err
@@ -196,13 +200,16 @@ type programComparison struct {
 func compareVertical(result, prior verticalPreviewResult) any {
 	if result.program || prior.program {
 		prompt, model := result.prompt != prior.prompt, result.model != prior.model
-		changed := prompt || model || result.Denied != prior.Denied || !maps.Equal(result.counts, prior.counts) || !maps.Equal(result.Metadata, prior.Metadata)
+		changed := prompt || model || verticalDecisionChanged(result, prior) || !maps.Equal(result.counts, prior.counts)
 		return programComparison{result.facts(), prior.facts(), changed, prompt, model}
 	}
 	return verticalComparisonResult{
 		verticalPreviewResult: result,
 		Previous:              prior,
-		DecisionChanged: result.Denied != prior.Denied || result.Reason != prior.Reason ||
-			!maps.Equal(result.Metadata, prior.Metadata),
+		DecisionChanged:       verticalDecisionChanged(result, prior),
 	}
+}
+
+func verticalDecisionChanged(result, prior verticalPreviewResult) bool {
+	return result.Denied != prior.Denied || result.Reason != prior.Reason || !maps.Equal(result.Metadata, prior.Metadata)
 }

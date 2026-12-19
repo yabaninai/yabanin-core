@@ -3,12 +3,13 @@ package trcli
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
+	"testing"
+
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 	"github.com/stretchr/testify/require"
-	"strings"
-	"testing"
 )
 
 const previewProgram = `"program":{"version":1,"state":{"allowed":{"kind":"string_set","empty":"allow"}},"matchers":{"tag":{"kind":"re2","source":"prompt","collect":"all_occurrences","hint":{"prefix_runes":0,"mask_all_through":0,"suffix":"*"},"rules":[{"id":"tag","pattern":"abc","replacement":"xyz"}]}},"estimate":{"field":"model_requested","divisor":1,"scale":1,"default_limit":0,"fallback":1,"rows":[{"key":"tiny","unit":"u","rate":1}]},"evaluate":{"reason":"empty","checks":[]},"transform":{"effect":"mandatory","metadata_init":"on_write","steps":[{"op":"require_member","state":"allowed","field":"model_requested","message":"not allowed %q"},{"op":"redact","matcher":"tag","count_from":"original"},{"op":"substitute_if_over","fraction":1,"missing_current":2,"metadata":[]}]},"report":{"encoding":"json_v1","fields":[{"name":"n","kind":"number","value":1}]}}}`
@@ -74,4 +75,28 @@ func TestVerticalProgramMetadataOnlyComparison(t *testing.T) {
 	require.Equal(t, false, got["prompt_changed"])
 	require.Equal(t, false, got["model_changed"])
 	require.NotContains(t, out.String(), "canary")
+}
+
+func TestVerticalProgramReasonOnlyComparison(t *testing.T) {
+	const previousReason = `PREVIOUS_REASON_CANARY %q`
+	const currentReason = `CURRENT_REASON_CANARY %q`
+	a := programFixture(t, strings.Replace(previewProgram, "not allowed %q", previousReason, 1), "1")
+	b := programFixture(t, strings.Replace(previewProgram, "not allowed %q", currentReason, 1), "2")
+	f := verticalPreviewFlags{dir: []string{b.dir}, id: []string{b.id}, region: []string{b.region}, digest: []string{b.digest}, previousDir: []string{a.dir}, previousDigest: []string{a.digest}}
+	current, previous, err := f.load()
+	require.NoError(t, err)
+	// Fresh sets allow every model; seed both revisions to exercise their denial messages.
+	for _, pack := range []*profile.Pack{current, previous} {
+		program, err := pack.Program()
+		require.NoError(t, err)
+		require.NoError(t, program.Add("allowed", "only"))
+	}
+	var out, stderr bytes.Buffer
+	cmd := evaluateVerticalCmd()
+	cmd.SetIn(strings.NewReader(`{"prompt":"abc"}`))
+	cmd.SetOut(&out)
+	cmd.SetErr(&stderr)
+	require.NoError(t, f.preview(cmd, current, previous))
+	require.JSONEq(t, `{"denied":true,"reason_class":"policy_denial","finding_counts":{},"previous":{"denied":true,"reason_class":"policy_denial","finding_counts":{}},"decision_changed":true,"prompt_changed":false,"model_changed":false}`, out.String())
+	require.Empty(t, stderr.String())
 }
