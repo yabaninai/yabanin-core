@@ -52,7 +52,7 @@ type Pack struct {
 
 func bind(dir, digest string) *installed.Revision {
 	var snapshot installed.Snapshot
-	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: "08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f"}, dir, digest)
+	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: "08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f", AllowProgram: true}, dir, digest)
 }
 
 // New loads the shipped profile. An unavailable profile denies all operations.

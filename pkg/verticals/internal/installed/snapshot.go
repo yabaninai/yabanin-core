@@ -18,10 +18,11 @@ import (
 
 // Asset fixes the expected identity and shipped digest of one profile.
 type Asset struct {
-	LegacyOnly bool
-	ID         string
-	Region     policy.Region
-	Digest     string
+	LegacyOnly   bool
+	AllowProgram bool
+	ID           string
+	Region       policy.Region
+	Digest       string
 }
 
 // Snapshot keeps the first load result, including failure. Repair requires a new instance.
@@ -63,10 +64,10 @@ func (a Asset) load(dir, digest string) (*profile.Pack, error) {
 		dir = shippedDirectory()
 		digest = a.Digest
 	}
-	if a.LegacyOnly {
-		return profile.LoadLegacy(dir, a.ID, a.Region, digest)
+	if !a.LegacyOnly && a.AllowProgram {
+		return profile.Load(dir, a.ID, a.Region, digest)
 	}
-	return profile.Load(dir, a.ID, a.Region, digest)
+	return profile.LoadLegacy(dir, a.ID, a.Region, digest)
 }
 
 func shippedDirectory() string {

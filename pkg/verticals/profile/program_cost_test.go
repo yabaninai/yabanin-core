@@ -128,6 +128,16 @@ func TestPinnedNumericOperands(t *testing.T) {
 	}
 }
 
+func TestPinnedDivisorRequiresPositiveInt(t *testing.T) {
+	for _, value := range []string{"-1", "0", "1.5", "9223372036854775808", "1e999"} {
+		dir := t.TempDir()
+		pin := writeProfile(t, dir, strings.Replace(resourceDoc(), `"divisor":2`, `"divisor":`+value, 1))
+		_, err := profile.Load(dir, "example.local", "GLOBAL", pin)
+		require.ErrorIs(t, err, profile.ErrNumeric, value)
+		require.ErrorIs(t, err, profile.ErrInvalid)
+	}
+}
+
 func TestNumericRollback(t *testing.T) {
 	p := loadExample(t, resourceDoc())
 	r, err := p.Program()

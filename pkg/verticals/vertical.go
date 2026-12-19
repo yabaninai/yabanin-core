@@ -53,6 +53,9 @@ type Response struct {
 // EvaluateRequest runs a Vertical's residency evaluation + Transform in sequence.
 // Returns the transformed context, response body, and any error.
 func EvaluateRequest(ctx context.Context, v Vertical, in Request, overrideRules *policy.ResidencyRule) (context.Context, Response, error) {
+	if !trafficEligible(v) {
+		return ctx, Response{Deny: true, DenyReason: ErrTrafficIneligible.Error()}, ErrTrafficIneligible
+	}
 	evalCtx := policy.EvalContext{
 		OrgID:          in.OrgID,
 		ModelRequested: in.ModelRequested,

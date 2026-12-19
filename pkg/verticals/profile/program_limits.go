@@ -22,7 +22,7 @@ func recordFits[V any](records map[string]V, key, value string) bool {
 type workBudget struct{ matches, bytes int }
 
 func (p *Program) transformBudget(in verticals.Request) (*workBudget, error) {
-	if len(p.matchers) == 0 && !p.pipeline.readsText {
+	if !p.pipeline.readsText {
 		return nil, nil
 	}
 	return newWork(in)

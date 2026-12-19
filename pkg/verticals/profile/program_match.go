@@ -132,8 +132,9 @@ func (r *expression) compile() bool {
 	if err != nil || expansionSize(tree) > 4096 {
 		return false
 	}
+	// The restart prefix consumes one rune instruction in addition to the original program.
 	prog, err := syntax.Compile(tree.Simplify())
-	if err != nil || len(prog.Inst) > 4096 {
+	if err != nil || len(prog.Inst)+1 > 4096 {
 		return false
 	}
 	r.re, err = regexp.Compile(r.Pattern)

@@ -2,10 +2,23 @@ package verticals
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
 )
+
+var ErrTrafficIneligible = errors.New("vertical is not eligible for request traffic")
+
+// TrafficEligibility lets a vertical opt out of request traffic without changing the legacy default.
+type TrafficEligibility interface {
+	TrafficEligible() bool
+}
+
+func trafficEligible(v Vertical) bool {
+	marker, marked := v.(TrafficEligibility)
+	return !marked || marker.TrafficEligible()
+}
 
 // Registry manages the lifecycle of all registered vertical packs.
 type Registry struct {
@@ -84,8 +97,12 @@ func (r *Registry) EnableFor(orgID, verticalID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, exists := r.verts[verticalID]; !exists {
+	v, exists := r.verts[verticalID]
+	if !exists {
 		return fmt.Errorf("vertical %q not registered", verticalID)
+	}
+	if !trafficEligible(v) {
+		return fmt.Errorf("%w: %s", ErrTrafficIneligible, verticalID)
 	}
 	for _, id := range r.orgMap[orgID] {
 		if id == verticalID {
@@ -150,7 +167,7 @@ func (r *Registry) PreTransform(ctx context.Context, orgID string, in Request) (
 	in.Metadata = maps.Clone(in.Metadata)
 	for _, vid := range vIDs {
 		v := r.Get(vid)
-		if v == nil {
+		if v == nil || !trafficEligible(v) {
 			continue
 		}
 		var err error
