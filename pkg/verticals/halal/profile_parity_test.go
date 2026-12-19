@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -38,10 +39,10 @@ func TestProfileDefaultsParity(t *testing.T) {
 	p, err := halal.Load("", "")
 	require.NoError(t, err)
 	legacy := New()
-	require.Equal(t, legacy.ID(), halal.ID)
-	require.Equal(t, legacy.Region(), halal.RegionName)
-	require.Equal(t, legacy.Name(), halal.PackName)
-	require.Equal(t, legacy.Description(), halal.Description)
+	require.Equal(t, halal.ID, legacy.ID())
+	require.Equal(t, halal.RegionName, legacy.Region())
+	require.Equal(t, halal.PackName, legacy.Name())
+	require.Equal(t, halal.Description, legacy.Description())
 	require.Equal(t, legacy.ID(), p.ID())
 	require.Equal(t, legacy.Region(), p.Region())
 	require.Equal(t, legacy.Name(), p.Name())
@@ -222,7 +223,7 @@ func TestProfileTransformBypassesTextBudget(t *testing.T) {
 			require.NoError(t, err)
 			_, got, err := p.Transform(t.Context(), in)
 			require.NoError(t, err)
-			require.True(t, want.Prompt == got.Prompt, "passthrough changed the prompt")
+			require.Equal(t, want.Prompt, got.Prompt, "passthrough changed the prompt")
 			want.Prompt, got.Prompt = "", ""
 			require.Equal(t, want, got)
 		})
@@ -248,7 +249,7 @@ func TestProfileReportParity(t *testing.T) {
 
 func shippedProfile(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), ID+".json"))
+	raw, err := fs.ReadFile(os.DirFS(os.Getenv("YABANIN_VERTICAL_ASSETS")), ID+".json")
 	require.NoError(t, err)
 	return raw
 }

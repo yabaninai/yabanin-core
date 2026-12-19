@@ -9,6 +9,7 @@ import (
 	"strings"
 )
 
+// ErrNumeric reports an invalid cost operand or a non-finite calculation result.
 var ErrNumeric = errors.New("vertical profile: invalid numeric operand or result")
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
@@ -42,11 +43,14 @@ func validOperand(name, value string) bool {
 	return err == nil && nonnegative(x)
 }
 
+// Factor is a keyed rate and its unit label for the cost model.
 type Factor struct {
 	Key  string  `json:"key"`
 	Unit string  `json:"unit"`
 	Rate float64 `json:"rate"`
 }
+
+// Budget holds an organization's configured limit, usage, and remaining units.
 type Budget struct {
 	Limit, Usage float64
 	Remaining    int
@@ -95,6 +99,7 @@ func (c *costModel) seed(raw jsontext.Value) bool {
 	return true
 }
 
+// GetFactor returns the configured factor or a zero factor for an unknown key.
 func (p *Program) GetFactor(key string) (Factor, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -103,6 +108,8 @@ func (p *Program) GetFactor(key string) (Factor, error) {
 	}
 	return p.cost.factors[key], nil
 }
+
+// SetFactor stores a keyed factor with a finite, nonnegative rate.
 func (p *Program) SetFactor(f Factor) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -124,6 +131,8 @@ func (p *Program) SetFactor(f Factor) error {
 	p.epoch++
 	return nil
 }
+
+// GetBudget returns the organization's budget or one with only the default limit set.
 func (p *Program) GetBudget(org string) (Budget, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -138,6 +147,8 @@ func (c *costModel) budget(org string) Budget {
 	}
 	return Budget{Limit: c.DefaultLimit}
 }
+
+// SetBudget replaces the organization's budget after validating its values.
 func (p *Program) SetBudget(org string, b Budget) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -154,12 +165,16 @@ func (p *Program) SetBudget(org string, b Budget) error {
 	p.epoch++
 	return nil
 }
+
+// EstimateUnits divides the prompt's byte length by the configured divisor, rounding down.
 func (p *Program) EstimateUnits(prompt string) (int, error) {
 	if p.cost == nil {
 		return 0, ErrCapability
 	}
 	return len(prompt) / p.cost.Divisor, nil
 }
+
+// Estimate calculates a cost for nonnegative units, using the configured fallback when no positive rate exists.
 func (p *Program) Estimate(key string, units int) (float64, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

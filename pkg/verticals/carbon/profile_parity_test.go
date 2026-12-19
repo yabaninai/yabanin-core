@@ -92,8 +92,8 @@ func TestProfileParityEstimates(t *testing.T) {
 		units int
 		want  float64
 	}{{"missing", 0, 50}, {"gpt-4o", 100_000, 5}} {
-		require.Equal(t, tc.want, legacy.EstimateGrams(tc.model, tc.units))
-		require.Equal(t, tc.want, p.EstimateGrams(tc.model, tc.units))
+		require.InDelta(t, tc.want, legacy.EstimateGrams(tc.model, tc.units), 0)
+		require.InDelta(t, tc.want, p.EstimateGrams(tc.model, tc.units), 0)
 	}
 	require.Equal(t, carbon.EmissionFactor{}, p.GetFactor("missing"))
 }
@@ -104,10 +104,10 @@ func TestProfileParityFactorOverwrite(t *testing.T) {
 		p.SetFactor("gpt-4o", "replacement", tc.rate)
 		legacy.SetFactor("gpt-4o", "replacement", tc.rate)
 		require.Equal(t, carbon.EmissionFactor{Model: "gpt-4o", Provider: "replacement", GramsPer1M: tc.rate}, p.GetFactor("gpt-4o"))
-		require.Equal(t, tc.grams, legacy.EstimateGrams("gpt-4o", 100_000))
-		require.Equal(t, tc.grams, p.EstimateGrams("gpt-4o", 100_000))
+		require.InDelta(t, tc.grams, legacy.EstimateGrams("gpt-4o", 100_000), 0)
+		require.InDelta(t, tc.grams, p.EstimateGrams("gpt-4o", 100_000), 0)
 	}
-	require.Equal(t, 50.0, p.EstimateGrams("gpt-4o", 0))
+	require.InDelta(t, 50.0, p.EstimateGrams("gpt-4o", 0), 0)
 }
 
 func TestProfileParityBudgetRemap(t *testing.T) {
@@ -234,7 +234,7 @@ func TestProfileParityIsolatedState(t *testing.T) {
 	p.SetBudget("org-a", 1)
 	p.SetFactor("gpt-4o", "changed", 0)
 	require.Equal(t, carbon.Budget{LimitGrams: 1000}, fresh.GetBudget("org-a"))
-	require.Equal(t, 0.0, p.GetFactor("gpt-4o").GramsPer1M)
+	require.InDelta(t, 0.0, p.GetFactor("gpt-4o").GramsPer1M, 0)
 	for model, factor := range legacy.factors {
 		require.Equal(t, carbon.EmissionFactor(factor), fresh.GetFactor(model))
 		require.Equal(t, carbon.EmissionFactor(factor), carbon.New().GetFactor(model))

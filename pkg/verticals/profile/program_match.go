@@ -10,6 +10,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
 
+// Finding carries a match classification and the detector's message or masked hint.
 type Finding struct {
 	Type, Message, Hint string
 	Code                int
@@ -169,6 +170,8 @@ func (h hint) project(s string) string {
 	}
 	return string(r[:h.Prefix]) + h.Suffix
 }
+
+// Findings runs the named detector under the program's input and matching limits.
 func (p *Program) Findings(name string, in verticals.Request) ([]Finding, error) {
 	m := p.matchers[name]
 	if m == nil {
@@ -178,7 +181,7 @@ func (p *Program) Findings(name string, in verticals.Request) ([]Finding, error)
 	if err != nil {
 		return nil, err
 	}
-	return m.find(in, w)
+	return m.find(in, &w)
 }
 func (m *detector) find(in verticals.Request, w *workBudget) ([]Finding, error) {
 	if m.sub != nil {
@@ -225,6 +228,7 @@ func (s *substring) find(in verticals.Request, w *workBudget) ([]Finding, error)
 	return out, nil
 }
 
+// Redact applies the named regex detector's rewrites and returns findings from the original text.
 func (p *Program) Redact(name, text string) (string, []Finding, error) {
 	m := p.matchers[name]
 	if m == nil || m.sub != nil {
@@ -235,11 +239,11 @@ func (p *Program) Redact(name, text string) (string, []Finding, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	f, err := m.find(in, w)
+	f, err := m.find(in, &w)
 	if err != nil {
 		return "", nil, err
 	}
-	out, err := m.rewrite(text, w)
+	out, err := m.rewrite(text, &w)
 	if err != nil {
 		return "", nil, err
 	}
@@ -247,7 +251,7 @@ func (p *Program) Redact(name, text string) (string, []Finding, error) {
 	if p.pipeline.Effect == "mandatory" {
 		mandatory = p.pipeline.rewrites
 	}
-	if err := verifyResidual(out, w, m.rules, mandatory); err != nil {
+	if err := verifyResidual(out, &w, m.rules, mandatory); err != nil {
 		return "", nil, err
 	}
 	return out, f, nil

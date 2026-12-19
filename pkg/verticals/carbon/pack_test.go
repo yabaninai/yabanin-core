@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -71,10 +72,13 @@ func TestCarbonEstimateTokens(t *testing.T) {
 }
 
 func TestCarbonEstimateTokensRecoversAfterAssetRepair(t *testing.T) {
-	asset := ID + ".json"
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), asset))
+	const asset = ID + ".json"
+	data, err := fs.ReadFile(os.DirFS(os.Getenv("YABANIN_VERTICAL_ASSETS")), asset)
 	require.NoError(t, err)
 	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	t.Setenv("YABANIN_VERTICAL_ASSETS", dir)
 	prior := shippedEstimator
 	shippedEstimator = new(estimatorCache)
@@ -87,12 +91,11 @@ func TestCarbonEstimateTokensRecoversAfterAssetRepair(t *testing.T) {
 		defer func() { require.Equal(t, err, recover()) }()
 		EstimateTokens("ééabcdx")
 	}()
-	path := filepath.Join(dir, asset)
-	require.NoError(t, os.WriteFile(path, data, 0o600))
+	require.NoError(t, root.WriteFile(asset, data, 0o600))
 	n, err = EstimateTokensChecked("ééabcdx")
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
-	require.NoError(t, os.Remove(path))
+	require.NoError(t, root.Remove(asset))
 	require.Equal(t, 2, EstimateTokens("ééabcdx"))
 }
 
@@ -305,7 +308,9 @@ func TestCarbonReport_RefusesNonFiniteTotal(t *testing.T) {
 	for _, org := range []string{"org-a", "org-b"} {
 		data, err := p.Report(t.Context(), org, "F", "U", "saas")
 		require.NoError(t, err)
-		require.Equal(t, 0.0, decodeReport(t, data)["total_gco2e_grams"])
+		total, ok := decodeReport(t, data)["total_gco2e_grams"].(float64)
+		require.True(t, ok, "report total must be a JSON number")
+		require.InDelta(t, 0.0, total, 0)
 		require.Equal(t, b, p.GetBudget(org))
 	}
 }

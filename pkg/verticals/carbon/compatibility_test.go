@@ -3,9 +3,9 @@ package carbon_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,26 +18,39 @@ import (
 )
 
 func TestProfilePinControls(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), ID+".json"))
-	require.NoError(t, err)
+	data := shippedCarbonAsset(t)
 	pin := fmt.Sprintf("%x", sha256.Sum256(data))
-	dir := t.TempDir()
-	path := filepath.Join(dir, ID+".json")
-	require.NoError(t, os.WriteFile(path, data, 0o600))
-	p, err := carbon.Load(dir, pin)
+	root := tempCarbonAssets(t)
+	require.NoError(t, root.WriteFile(ID+".json", data, 0o600))
+	p, err := carbon.Load(root.Name(), pin)
 	require.NoError(t, err)
 	require.NotImplements(t, (*interface{ Digest() string })(nil), p)
-	require.NoError(t, os.Remove(path))
-	assertLoadError(t, dir, pin, profile.ErrUnavailable)
-	require.Equal(t, 5.0, p.EstimateGrams("gpt-4o", 100_000))
+	require.NoError(t, root.Remove(ID+".json"))
+	assertLoadError(t, root.Name(), pin, profile.ErrUnavailable)
+	require.InDelta(t, 5.0, p.EstimateGrams("gpt-4o", 100_000), 0)
 	tampered := []byte(strings.Replace(string(data), `"experimental"`, `"Experimental"`, 1))
 	require.NotEqual(t, data, tampered)
-	require.NoError(t, os.WriteFile(path, tampered, 0o600))
-	assertLoadError(t, dir, pin, profile.ErrDigestMismatch)
+	require.NoError(t, root.WriteFile(ID+".json", tampered, 0o600))
+	assertLoadError(t, root.Name(), pin, profile.ErrDigestMismatch)
 	wrong := []byte(strings.Replace(string(data), `"pack_id": "carbon_brsr"`, `"pack_id": "wrong_pack"`, 1))
 	require.NotEqual(t, data, wrong)
-	require.NoError(t, os.WriteFile(path, wrong, 0o600))
-	assertLoadError(t, dir, fmt.Sprintf("%x", sha256.Sum256(wrong)), profile.ErrInvalid)
+	require.NoError(t, root.WriteFile(ID+".json", wrong, 0o600))
+	assertLoadError(t, root.Name(), fmt.Sprintf("%x", sha256.Sum256(wrong)), profile.ErrInvalid)
+}
+
+func shippedCarbonAsset(t *testing.T) []byte {
+	t.Helper()
+	data, err := fs.ReadFile(os.DirFS(os.Getenv("YABANIN_VERTICAL_ASSETS")), ID+".json")
+	require.NoError(t, err)
+	return data
+}
+
+func tempCarbonAssets(t *testing.T) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	return root
 }
 
 func assertLoadError(t *testing.T, dir, digest string, want error) {
@@ -48,38 +61,39 @@ func assertLoadError(t *testing.T, dir, digest string, want error) {
 }
 
 func TestExplicitPinRunsSelectedAsset(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), ID+".json"))
-	require.NoError(t, err)
+	data := shippedCarbonAsset(t)
 	changed := strings.NewReplacer(`"pack_version": "1"`, `"pack_version": "2"`,
 		`"divisor": 4`, `"divisor": 2`, `"default_limit": 1000`, `"default_limit": 10`,
 		`"fallback": 50`, `"fallback": 12`, `"experimental"`, `"explicit_pin"`).Replace(string(data))
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ID+".json"), []byte(changed), 0o600))
-	p, err := carbon.Load(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(changed))))
+	root := tempCarbonAssets(t)
+	require.NoError(t, root.WriteFile(ID+".json", []byte(changed), 0o600))
+	p, err := carbon.Load(root.Name(), fmt.Sprintf("%x", sha256.Sum256([]byte(changed))))
 	require.NoError(t, err)
 	require.Equal(t, carbon.Budget{LimitGrams: 10}, p.GetBudget("org"))
-	require.Equal(t, 12.0, p.EstimateGrams("missing", 0))
+	require.InDelta(t, 12.0, p.EstimateGrams("missing", 0), 0)
 	p.SetBudget("org", 1)
 	prompt := strings.Repeat("x", 200_000)
 	assertTransform(t, p, verticals.Request{OrgID: "org", ModelRequested: "gpt-4o", Prompt: prompt},
 		verticals.Response{Model: "claude-haiku", Prompt: prompt, Metadata: remapMetadata("claude-haiku")})
 	report, err := p.Report(t.Context(), "org", "F", "U", "")
 	require.NoError(t, err)
-	require.Equal(t, `{"vertical":"carbon","org_id":"org","from":"F","until":"U","total_gco2e_grams":0.0000,"status":"explicit_pin","data":"in_memory_estimates"}`, string(report))
+	const want = `{"vertical":"carbon","org_id":"org","from":"F","until":"U","total_gco2e_grams":0.0000,"status":"explicit_pin","data":"in_memory_estimates"}`
+	if got := string(report); got != want {
+		t.Fatalf("report = %q, want %q", got, want)
+	}
 	require.Equal(t, 1, carbon.EstimateTokens("abcd"))
 }
 
 func TestExplicitPinRequiresCostProgram(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), ID+".json"))
-	require.NoError(t, err)
+	data := shippedCarbonAsset(t)
 	header, _, ok := strings.Cut(string(data), `"program":`)
 	require.True(t, ok)
 	withoutCost := []byte(header + `"program":{"version":1,"requires":{"local_operators":{"min_major":1,"max_major":1}},
 	"evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[]},
 	"report":{"encoding":"json_v1","fields":[{"name":"test","kind":"number","value":1}]}}}`)
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ID+".json"), withoutCost, 0o600))
-	assertLoadError(t, dir, fmt.Sprintf("%x", sha256.Sum256(withoutCost)), profile.ErrCapability)
+	root := tempCarbonAssets(t)
+	require.NoError(t, root.WriteFile(ID+".json", withoutCost, 0o600))
+	assertLoadError(t, root.Name(), fmt.Sprintf("%x", sha256.Sum256(withoutCost)), profile.ErrCapability)
 }
 
 func TestZeroValueFailsClosedWithAssetPresent(t *testing.T) {

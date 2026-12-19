@@ -54,7 +54,7 @@ func (p *Pack) DefaultRules() policy.ResidencyRule {
 	return rules
 }
 
-// A call override replaces residency data without changing the evaluator.
+// Evaluate checks admission; a call override replaces residency data without changing the evaluator.
 func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	if p == nil || p.id == "" {
 		return policy.Decision{Reason: ErrUnavailable.Error()}

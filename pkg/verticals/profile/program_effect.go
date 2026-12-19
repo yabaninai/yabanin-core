@@ -7,6 +7,7 @@ import (
 	"regexp/syntax"
 )
 
+// ErrRedaction reports that a required pattern still matches the redacted text.
 var ErrRedaction = errors.New("vertical profile: mandatory redaction still matches")
 
 func (x *pipeline) validateEffect() error {

@@ -39,5 +39,5 @@ func checkShippedVerticalRegionMismatch(t *testing.T, pack verticalTestPack, sam
 	err := runVerticalPreview(strings.NewReader(sample), &out, &stderr, pack.args())
 	require.ErrorIs(t, err, errVerticalPreview)
 	require.Zero(t, out.Len())
-	require.False(t, strings.Contains(stderr.String(), "PREVIEW_INPUT_CANARY"), "preview echoed sample input")
+	require.NotContains(t, stderr.String(), "PREVIEW_INPUT_CANARY", "preview echoed sample input")
 }

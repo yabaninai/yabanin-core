@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -38,8 +39,8 @@ func TestFinanceProfileDefaultsParity(t *testing.T) {
 	require.Equal(t, old.Region(), p.Region())
 	require.Equal(t, old.Name(), p.Name())
 	require.Equal(t, old.Description(), p.Description())
-	require.Equal(t, old.Name(), finance.PackName)
-	require.Equal(t, old.Description(), finance.Description)
+	require.Equal(t, finance.PackName, old.Name())
+	require.Equal(t, finance.Description, old.Description())
 	require.Equal(t, old.DefaultRules(), p.DefaultRules())
 	require.Equal(t, finance.ResidencyRule(DefaultRules()), finance.DefaultRules())
 	custom := policy.ResidencyRule{AllowedJurisdictions: []policy.Region{"CN"}, AllowedModelFamilies: []string{"other"}}
@@ -62,7 +63,10 @@ func TestFinanceApprovalRequestWireFormat(t *testing.T) {
 	require.NoError(t, err)
 	got, err := json.Marshal(in)
 	require.NoError(t, err)
-	require.Equal(t, `{"request_id":"r","org_id":"o","model_used":"m","reason":"review","status":"pending","created_at":"now"}`, string(got))
+	const want = `{"request_id":"r","org_id":"o","model_used":"m","reason":"review","status":"pending","created_at":"now"}`
+	if string(got) != want {
+		t.Fatalf("approval request = %q, want %q", got, want)
+	}
 	require.Equal(t, previous, got)
 }
 
@@ -335,12 +339,15 @@ func TestFinanceProfileConcurrentMembershipAndTransforms(t *testing.T) {
 	}
 	report, err := p.Report(t.Context(), "", "", "", "")
 	require.NoError(t, err)
-	require.Equal(t, `{"vertical":"finance","org_id":"","from":"","until":"","compliance":"rbi","pending_approvals":1}`, string(report))
+	const want = `{"vertical":"finance","org_id":"","from":"","until":"","compliance":"rbi","pending_approvals":1}`
+	if got := string(report); got != want {
+		t.Fatalf("report = %q, want %q", got, want)
+	}
 }
 
 func shippedProfile(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), finance.ID+".json"))
+	raw, err := fs.ReadFile(os.DirFS(os.Getenv("YABANIN_VERTICAL_ASSETS")), finance.ID+".json")
 	require.NoError(t, err)
 	return raw
 }

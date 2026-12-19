@@ -52,7 +52,7 @@ func TestResourceRecords(t *testing.T) {
 	}{{"large", 2, 4}, {"large", 0, 0}, {"missing", 99, 7}, {"small", 0, 0}} {
 		got, err := r.Estimate(tc.key, tc.units)
 		require.NoError(t, err)
-		require.Equal(t, tc.want, got)
+		require.InDelta(t, tc.want, got, 0)
 	}
 }
 
@@ -97,17 +97,17 @@ func TestResourceReport(t *testing.T) {
 	for _, tc := range []struct{ org, want string }{{"a", "1.250"}, {"b", "0.000"}, {"all", "0.000"}, {"", "0.000"}} {
 		out, err := p.Report(t.Context(), tc.org, "<", `"`, "")
 		require.NoError(t, err)
-		require.Equal(t, `{"begin":"\u003c","end":"\"","stock":`+tc.want+`}`, string(out))
+		requireReportBytes(t, `{"begin":"\u003c","end":"\"","stock":`+tc.want+`}`, out)
 	}
 	out, err := r.Report("all", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
-	require.Equal(t, `{"begin":"","end":"","stock":1.250}`, string(out))
+	requireReportBytes(t, `{"begin":"","end":"","stock":1.250}`, out)
 	local, err := loadExample(t, strings.Replace(resourceDoc(), `"aggregate":true`, `"aggregate":false`, 1)).Program()
 	require.NoError(t, err)
 	require.NoError(t, local.SetBudget("other", profile.Budget{Usage: 9}))
 	out, err = local.Report("all", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
-	require.Equal(t, `{"begin":"","end":"","stock":0.000}`, string(out))
+	requireReportBytes(t, `{"begin":"","end":"","stock":0.000}`, out)
 	for _, v := range []float64{math.Inf(1), math.NaN()} {
 		require.Error(t, r.SetBudget("a", profile.Budget{Usage: v}))
 		require.Error(t, r.SetBudget("a", profile.Budget{Limit: v}))
@@ -163,13 +163,13 @@ func TestSelectorSumReport(t *testing.T) {
 	for _, org := range []string{"", "all"} {
 		out, err := p.Report(org, "", "", profile.ReportOptions{AllowAggregate: true})
 		require.NoError(t, err)
-		require.Equal(t, `{"begin":"","end":"","stock":3.7500}`, string(out))
+		requireReportBytes(t, `{"begin":"","end":"","stock":3.7500}`, out)
 		_, err = p.Report(org, "", "", profile.ReportOptions{})
 		require.ErrorIs(t, err, profile.ErrScope)
 	}
 	out, err := p.Report("one", "", "", profile.ReportOptions{})
 	require.NoError(t, err)
-	require.Equal(t, `{"begin":"","end":"","stock":0.0000}`, string(out))
+	requireReportBytes(t, `{"begin":"","end":"","stock":0.0000}`, out)
 	for _, org := range []string{"one", "two"} {
 		require.NoError(t, p.SetBudget(org, profile.Budget{Usage: math.MaxFloat64}))
 	}

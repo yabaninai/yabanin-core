@@ -12,9 +12,13 @@ import (
 )
 
 const (
-	ID          = "finance_rbi"
-	RegionName  = policy.Region("IN")
-	PackName    = "Finance RBI Compliance"
+	// ID is the registry and asset identifier of the finance profile.
+	ID = "finance_rbi"
+	// RegionName is the finance profile's registration region.
+	RegionName = policy.Region("IN")
+	// PackName is the shipped finance profile's display name.
+	PackName = "Finance RBI Compliance"
+	// Description is the shipped finance profile's summary.
 	Description = "Indian financial services compliance: model allow-listing, human-in-the-loop regulatory approval for sensitive requests, and RBI audit trail generation."
 
 	allowListState = "allowed_models"
@@ -78,8 +82,13 @@ func Load(dir, digest string) (*Pack, error) {
 	return p, nil
 }
 
-func (p *Pack) ID() string            { return ID }
+// ID returns the finance profile identifier even when the profile is unavailable.
+func (p *Pack) ID() string { return ID }
+
+// Region returns the finance profile's registration region.
 func (p *Pack) Region() policy.Region { return RegionName }
+
+// Name returns the selected revision's display name, or empty if unavailable.
 func (p *Pack) Name() string {
 	if p.revision == nil {
 		return ""
@@ -87,6 +96,7 @@ func (p *Pack) Name() string {
 	return p.revision.Name()
 }
 
+// Description returns the selected revision's summary, or empty if unavailable.
 func (p *Pack) Description() string {
 	if p.revision == nil {
 		return ""
@@ -149,6 +159,7 @@ func (p *Pack) IsModelAllowed(model string) bool {
 	return err == nil && allowed
 }
 
+// Evaluate applies the finance admission checks with an optional residency override.
 func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -161,6 +172,7 @@ func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *po
 	return p.revision.Evaluate(ctx, in, override)
 }
 
+// Transform applies finance request checks and returns any denial detail in the error.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
