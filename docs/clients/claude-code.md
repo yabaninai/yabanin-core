@@ -1,37 +1,48 @@
 # Claude Code
 
-Point Claude Code at the gateway Messages API. The live Claude Code CLI is
-`not verified` in the [compatibility matrix](../compatibility.md): a real
-Claude Code binary e2e was observed on 2.1.331 (2026-12-01, npm
-`@anthropic-ai/claude-code`, executable SHA-256
-`4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1`)
-driving the gateway on a live port against a local mock upstream
-(`TestMessages_ClaudeCLI_RealE2E_*`, gated on `YB_CLAUDE_BIN`), and that
-run is partial evidence, not a verification — no accounting row was read
-back from a durable ledger, the client has no one-request buffered round
-trip, and it does not retry a truncated stream. What that run shows, and
-what it does not:
+Point Claude Code at the gateway Messages API. The
+[compatibility matrix](compatibility-matrix.md#45-claude-code-native-messages)
+distinguishes the real-client mock-upstream evidence from full qualification.
+
+## Real-binary evidence
+
+The real-binary suite uses Claude Code 2.1.331
+from `@anthropic-ai/claude-code-linux-x64`. The provisioning steps in
+`.github/workflows/ci.yml` and `.github/workflows/quality.yml` install that
+version, verify executable SHA-256
+`4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1`, and export
+its path as `YB_CLAUDE_BIN`. In `pkg/gateway/messages_claude_real_test.go`,
+`requirePinnedClaude` checks the same digest before executing the binary,
+then checks `--version` against `claudeExpectedVersion`. The real-binary
+cases skip if `YB_CLAUDE_BIN` is unset or Go runs in `-short` mode.
+
+The `TestMessages_ClaudeCLI_RealE2E_*` cases drive the gateway on a loopback
+port using native Messages routing (`provider=anthropic`) to a scripted
+mock. They exercise:
 
 - Streaming round trip: the scripted reply reaches the client in exactly
   one upstream request.
-- Buffered reply: the 2.1.331 CLI never sends `stream:false` first. It
-  reaches that format only through its own non-streaming fallback, which
-  the test triggers with a scripted 404 on the streaming request (one
-  failed, zero-usage dispatch). A one-request buffered round trip is not
-  demonstrated.
+- Buffered reply: in the suite, the pinned CLI sends `stream:false` only
+  after a scripted 404 on its streaming request. That failed dispatch records
+  zero usage; the buffered reply takes a second dispatch. A one-request
+  buffered round trip is not demonstrated.
 - Denied tool: with an org deny policy on `Bash`, the call is stripped,
   the command never executes and the client ends on the surviving text.
-- Truncated stream after a closed tool block: the client records the cut
-  as an API error message (visible in its `stream-json` output; the plain
-  `-p` stdout shows only the final answer, modulo surrounding whitespace)
-  and does not retry the interrupted
-  request (its SDK retry counter stays at 0); it executes the delivered
-  tool once and continues with a new tool-result turn. A client retry is
-  not demonstrated.
-- Accounting: observed in-process as the gateway's emitted events and the
-  terminal facts handed to its invocation store, which is in-memory in the
-  test. No row is read back from a durable ledger, and no paid upstream
-  was run.
+- Truncated stream after a closed tool block: only the cut, not the uncut
+  control, reports an API error in `stream-json` output. The CLI executes
+  the delivered tool once and sends a new tool-result turn. The SDK retry
+  counter stays at zero; this is not a retry of the interrupted request.
+- Broken relay control: the scripted recipient refuses requests when the
+  forwarder removes `max_tokens` or renames `messages`; the CLI does not
+  receive the scripted answer.
+- Accounting: the streaming/fallback, denied-tool and truncated follow-up
+  cases correlate emitted gateway events with terminal facts in an in-memory
+  invocation store, using the admitted invocation ID.
+
+This evidence does not establish fidelity against a real native or paid
+Anthropic upstream, durable ledger persistence or read-back, or rights to
+use a personal-subscription login. The suite uses a test gateway token in
+`ANTHROPIC_AUTH_TOKEN`, not an Anthropic account login.
 
 Anthropic does not officially support Claude Code with non-Claude models.
 
@@ -171,24 +182,11 @@ gateway key above and the gateway authenticates upstream with the org key.
   pinned by gateway acceptance controls against a local mock upstream:
   the retry owner is the client — the gateway dispatches exactly one
   upstream request per client request and never re-dispatches on its own.
-- Fixture coverage complements the real-binary controls: the real-binary
-  e2e runs only when `YB_CLAUDE_BIN` resolves to the documented executable
-  (other bytes fail the run; unset skips with an explicit not-run reason —
-  the package still exits 0, so require the named cases to pass, not just
-  a green `go test`). Every case asserts the CLI's final stdout after
-  trimming surrounding whitespace, and the typed upstream request bodies:
-  the literal `messages` and `max_tokens` members (the token limit an
-  integer), the model mapping, an explicit stream flag, the Bash tool
-  entry, and the user's prompt as the last text block of the first user
-  turn, on the streaming, fallback and buffered dispatches alike. A
-  known-red control (`_WireOracleRejectsBrokenRequest`) breaks each of
-  those two members between the client and the gateway and requires the
-  scripted upstream to refuse every such relay. The run-local execution
-  counter is asserted by the three tool cases (`_DeniedTool`,
-  `_TruncatedStreamFollowUp`, `_TruncatedStreamClientObservation`), the SDK
-  retry counter at the gateway edge only by the two truncated-stream cases,
-  and the in-process accounting events and invocation-store terminal facts
-  by every case except `_TruncatedStreamClientObservation`.
+- In the real-binary success cases, the upstream assertions check the
+  literal `messages` and integer `max_tokens` members, model mapping,
+  explicit stream flag, Bash tool definition, and prompt text. A passing
+  package result alone is not evidence that the real binary ran; check that
+  the named cases passed rather than skipped.
 
 ## Check
 
