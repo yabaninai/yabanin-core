@@ -275,6 +275,8 @@ func orgScopedPattern(path string) string {
 	return path
 }
 
+const userMCPRoutePrefix = "/api/organizations/{id}/mcp/user-credentials/"
+
 // isOrgScoped reports whether the request targets exactly one org's data.
 // Org-AGGREGATE endpoints (low-balance, cost/global, audit-logs) are
 // deliberately not here: they are cross-org by design and stay under the
@@ -282,9 +284,8 @@ func orgScopedPattern(path string) string {
 // HEAD/OPTIONS are read-only and pass through).
 func isOrgScoped(r *http.Request) bool {
 	pattern := orgScopedPattern(r.URL.Path)
-	const userCredPrefix = "/api/organizations/{id}/mcp/user-credentials/"
-	if tail, ok := strings.CutPrefix(pattern, userCredPrefix); ok && strings.Count(tail, "/") == 1 {
-		pattern = userCredPrefix + "{server}/{agent_id}"
+	if tail, ok := strings.CutPrefix(pattern, userMCPRoutePrefix); ok && strings.Count(tail, "/") == 1 {
+		pattern = userMCPRoutePrefix + "{server}/{agent_id}"
 	}
 	for _, p := range orgScopedPaths {
 		if pattern == p {
@@ -320,7 +321,7 @@ var orgScopedPaths = []string{
 	"/api/organizations/{id}/mcp/servers/{name}",
 	// The server-level MCP credential (PUT/DELETE mutate; GET passes).
 	"/api/organizations/{id}/mcp/servers/{name}/credential",
-	"/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}",
+	userMCPRoutePrefix + "{server}/{agent_id}",
 }
 
 // OrgScopeMiddleware enforces the org dimension of the authorization matrix.

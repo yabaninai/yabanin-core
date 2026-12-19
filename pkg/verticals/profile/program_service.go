@@ -12,11 +12,13 @@ import (
 	"github.com/reireirei/yabanin/internal/packfile"
 )
 
+// SchemaPin binds a schema ID to an exact SHA-256 digest.
 type SchemaPin struct {
 	ID     string `json:"id"`
 	SHA256 string `json:"sha256"`
 }
 
+// ServiceProjection maps a logical input field to its name and type on the wire.
 type ServiceProjection struct {
 	Field string `json:"field"`
 	Wire  string `json:"wire"`
@@ -41,6 +43,7 @@ type ServiceDecl struct {
 	Effect         string            `json:"effect"`
 }
 
+// Services returns a copy of the compiled service declarations.
 func (p *Program) Services() []ServiceDecl { return slices.Clone(p.services) }
 
 // ServiceCheck returns the referenced service ID, or empty when no check was requested.

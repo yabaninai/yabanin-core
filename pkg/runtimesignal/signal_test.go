@@ -51,7 +51,7 @@ func TestReplayIdentity(t *testing.T) {
 func TestStep(t *testing.T) {
 	a := sample("replica", "request", signal.KindContextInflation, signal.ActionThrottle)
 	b := sample("replica", "request", signal.KindRecursionPressure, "")
-	a.Metadata.Scope.TaskID = strings.Repeat("x", 128)
+	a.Scope.TaskID = strings.Repeat("x", 128)
 	b.Metadata = a.Metadata
 	c := a
 	c.Action = signal.Action(strings.Repeat("x", 64))

@@ -9,7 +9,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,15 +32,15 @@ func TestBridgeExecutor_ImplementFailoverRequiresNotStarted(t *testing.T) {
 		{"null-changed-file", "invalid JSON", `{"status":"error","write_state":"not_started","changed_files":[null]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			bridgeURL := startFailureBridge(t, root, tc.name)
+			root := newBridgeWorkspace(t)
+			bridgeURL := startFailureBridge(t, root.Name(), tc.name)
 			primaryURL := bridgeURL
 			if tc.name != "nonzero" {
 				primaryURL = interruptBridgeReply(t, bridgeURL, tc.reply)
 			}
-			out, err := delegateImplement(t, root, primaryURL, bridgeURL)
+			out, err := delegateImplement(t, root.Name(), primaryURL, bridgeURL)
 			assertWorkspaceFile(t, root, "written-before-failure", "first executor wrote\n")
-			if calls, readErr := os.ReadFile(filepath.Join(root, "fallback-ran")); !os.IsNotExist(readErr) {
+			if calls, readErr := root.ReadFile("fallback-ran"); !os.IsNotExist(readErr) {
 				t.Fatalf("expected zero fallback calls, got %q (read error: %v)", calls, readErr)
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Executor != "codex" {
@@ -52,13 +51,13 @@ func TestBridgeExecutor_ImplementFailoverRequiresNotStarted(t *testing.T) {
 }
 
 func TestBridgeExecutor_PreLaunchFailureAllowsImplementFailover(t *testing.T) {
-	root := t.TempDir()
-	bridgeURL := startFailureBridge(t, root, "spawn-error")
-	out, err := delegateImplement(t, root, bridgeURL, bridgeURL)
+	root := newBridgeWorkspace(t)
+	bridgeURL := startFailureBridge(t, root.Name(), "spawn-error")
+	out, err := delegateImplement(t, root.Name(), bridgeURL, bridgeURL)
 	if err != nil || out.Status != "ok" || out.SelectReason != "failover:cursor" {
 		t.Fatalf("expected successful failover, got %+v (%v)", out, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "written-before-failure")); !os.IsNotExist(err) {
+	if _, err := root.Stat("written-before-failure"); !os.IsNotExist(err) {
 		t.Fatalf("primary must not have written, stat error: %v", err)
 	}
 	assertWorkspaceFile(t, root, "fallback-ran", "call\n")
@@ -73,9 +72,9 @@ func delegateImplement(t *testing.T, root, primaryURL, fallbackURL string) (Resu
 	return o.Delegate(ctx, Request{Task: "write", Mode: ModeImplement, Provider: ProviderAuto})
 }
 
-func assertWorkspaceFile(t *testing.T, root, path, want string) {
+func assertWorkspaceFile(t *testing.T, root *os.Root, path, want string) {
 	t.Helper()
-	got, err := os.ReadFile(filepath.Join(root, path))
+	got, err := root.ReadFile(path)
 	if err != nil || string(got) != want {
 		t.Fatalf("%s = %q (%v), want %q", path, got, err, want)
 	}

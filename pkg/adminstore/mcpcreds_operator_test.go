@@ -73,10 +73,10 @@ func (*mc4Tx) Query(context.Context, string, ...any) (pgx.Rows, error) {
 }
 
 func (tx *mc4Tx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	switch {
-	case sql == "SELECT set_config('app.current_org', $1, true)":
+	switch sql {
+	case "SELECT set_config('app.current_org', $1, true)":
 		require.Equal(tx.t, []any{"org-a"}, args)
-	case sql == "SELECT pg_advisory_xact_lock(hashtext(current_database() || ':admin_audit_logs:append'))":
+	case "SELECT pg_advisory_xact_lock(hashtext(current_database() || ':admin_audit_logs:append'))":
 		require.True(tx.t, tx.deleteRow)
 	default:
 		require.Contains(tx.t, sql, "INSERT INTO admin_audit_logs")

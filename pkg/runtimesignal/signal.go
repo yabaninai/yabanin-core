@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// MaxIDBytes, MaxActionBytes, and MaxFindings bound producer data in one event.
 const (
 	MaxIDBytes     = 128
 	MaxActionBytes = 64
@@ -15,6 +16,7 @@ const (
 // Kind identifies a built-in signal source. Values index fixed store buckets.
 type Kind uint8
 
+// KindAgentLoop and the other built-in kinds identify separate store buckets.
 const (
 	KindAgentLoop Kind = iota + 1
 	KindContextInflation
@@ -27,6 +29,7 @@ const (
 // Action preserves the producer's raw spelling, including unknown values.
 type Action string
 
+// ActionDeny through ActionAllow are the recognized advisory action spellings.
 const (
 	ActionDeny     Action = "deny"
 	ActionThrottle Action = "throttle"
@@ -68,11 +71,13 @@ type Metadata struct {
 	Scope      Scope
 }
 
+// Finding pairs a producer's signal kind with its raw action.
 type Finding struct {
 	Kind   Kind
 	Action Action
 }
 
+// Signal is one finding with its request and replica metadata.
 type Signal struct {
 	Metadata
 	Finding
@@ -86,6 +91,7 @@ type ReplayIdentity struct {
 	Action     Action
 }
 
+// ReplayIdentity returns a deduplication key only when the request key is known.
 func (s Signal) ReplayIdentity() (ReplayIdentity, bool) {
 	if s.RequestKey == "" {
 		return ReplayIdentity{}, false
@@ -93,8 +99,10 @@ func (s Signal) ReplayIdentity() (ReplayIdentity, bool) {
 	return ReplayIdentity{ReplicaID: s.ReplicaID, Kind: s.Kind, RequestKey: s.RequestKey, Action: s.Action}, true
 }
 
+// DropReason classifies validation failures without exposing rejected values.
 type DropReason string
 
+// DropMalformed and DropOversized distinguish invalid fields from size violations.
 const (
 	DropMalformed DropReason = "malformed"
 	DropOversized DropReason = "oversized"
@@ -143,6 +151,7 @@ func validateFinding(f Finding) error {
 	return nil
 }
 
+// Validate checks a signal's metadata and finding without retaining either.
 func Validate(s Signal) error {
 	if err := validateMetadata(s.Metadata); err != nil {
 		return err

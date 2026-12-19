@@ -7,8 +7,10 @@ import (
 	"time"
 )
 
+// MaxCapacity bounds the total number of observations retained by one store.
 const MaxCapacity = 4096
 
+// Config sets the replica and per-kind capacity limits and retention policy.
 type Config struct {
 	Capacity        int
 	PerKindCapacity int
@@ -16,8 +18,10 @@ type Config struct {
 	Clock           func() time.Time // nil uses time.Now; injected clocks must not reenter the store.
 }
 
+// Outcome reports what the store did with a valid finding.
 type Outcome string
 
+// Recorded, Duplicate, and the capacity drop outcomes describe retention decisions.
 const (
 	Recorded           Outcome = "recorded"
 	Duplicate          Outcome = "duplicate"
@@ -25,9 +29,9 @@ const (
 	DroppedKindFull    Outcome = "kind_full"
 )
 
+// Observation is a retained signal with timestamps from the store clock.
 type Observation struct {
 	Signal
-	// Retention uses the store clock, not the producer's observation time.
 	StoredAt  time.Time
 	ExpiresAt time.Time
 }
@@ -41,14 +45,17 @@ type Coverage struct {
 	LastDropAt time.Time
 }
 
+// CoverageState summarizes retention and loss for one replica.
 type CoverageState string
 
+// NoSignalsObserved, Observed, and Partial distinguish empty, retained, and lossy coverage.
 const (
 	NoSignalsObserved CoverageState = "no signals observed"
 	Observed          CoverageState = "observed"
 	Partial           CoverageState = "partial"
 )
 
+// State reports partial coverage after any drop or expiry, even if nothing remains.
 func (c Coverage) State() CoverageState {
 	if c.Dropped != 0 || c.Expired != 0 {
 		return Partial
@@ -59,6 +66,7 @@ func (c Coverage) State() CoverageState {
 	return NoSignalsObserved
 }
 
+// Snapshot captures one replica's live observations and cumulative counters as of a store time.
 type Snapshot struct {
 	ReplicaID    string
 	TTL          time.Duration
@@ -98,6 +106,7 @@ type Store struct {
 	coverage   Coverage
 }
 
+// NewStore validates the retention settings and creates an empty store with a fresh replica ID.
 func NewStore(cfg Config) (*Store, error) {
 	if cfg.Capacity < 1 || cfg.Capacity > MaxCapacity {
 		return nil, &ValidationError{Reason: DropMalformed, Field: "capacity"}
@@ -119,8 +128,10 @@ func NewStore(cfg Config) (*Store, error) {
 	}, nil
 }
 
+// ReplicaID returns the identity that incoming signals must carry.
 func (s *Store) ReplicaID() string { return s.replicaID }
 
+// Append validates and attempts to retain a single signal for this replica.
 func (s *Store) Append(entry Signal) (Outcome, error) {
 	if err := Validate(entry); err != nil {
 		return "", err

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -63,17 +62,14 @@ func TestBridgeExecutor_FakeSidecar(t *testing.T) {
 }
 
 func TestBridgeExecutor_OverflowAfterWriteStopsImplementFailover(t *testing.T) {
-	root := t.TempDir()
-	url := startFailureBridge(t, root, "overflow")
-	o := NewOrchestrator(root, NewBridgeExecutor("codex", url), NewBridgeExecutor("cursor", url))
+	root := newBridgeWorkspace(t)
+	url := startFailureBridge(t, root.Name(), "overflow")
+	o := NewOrchestrator(root.Name(), NewBridgeExecutor("codex", url), NewBridgeExecutor("cursor", url))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	out, err := o.Delegate(ctx, Request{Task: "overflow", Mode: ModeImplement, Provider: ProviderAuto})
-	got, readErr := os.ReadFile(filepath.Join(root, "written-before-overflow"))
-	if readErr != nil || string(got) != "first executor wrote\n" {
-		t.Fatalf("expected workspace write before failure: %q (%v)", got, readErr)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, "fallback-ran")); !os.IsNotExist(statErr) {
+	assertWorkspaceFile(t, root, "written-before-overflow", "first executor wrote\n")
+	if _, statErr := root.Stat("fallback-ran"); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no fallback write, stat error: %v", statErr)
 	}
 	if err == nil || err.Error() != "executor_error" {
@@ -106,6 +102,20 @@ func assertOverflowResult(t *testing.T, out Result) {
 	}
 }
 
+func newBridgeWorkspace(t *testing.T) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return root
+}
+
 func startFailureBridge(t *testing.T, root, scenario string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -113,7 +123,7 @@ func startFailureBridge(t *testing.T, root, scenario string) string {
 		t.Skip("Node.js is needed to run the subscription bridge")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	bridge := exec.CommandContext(ctx, node, "--experimental-strip-types", "testdata/failure-bridge.mjs", root, scenario)
+	bridge := exec.CommandContext(ctx, node, "--experimental-strip-types", "testdata/failure-bridge.mjs", root, scenario) // #nosec G204 -- Node runs a checked-in fixture with a test-owned directory and scenario.
 	bridge.Env = []string{}
 	bridge.Stderr = os.Stderr
 	stdout, err := bridge.StdoutPipe()

@@ -47,6 +47,7 @@ type Request struct {
 // WriteState describes whether a failed implement attempt could have written.
 type WriteState string
 
+// WriteStateNotStarted confirms the executor never launched; WriteStateUnknown permits no such inference.
 const (
 	WriteStateNotStarted WriteState = "not_started"
 	WriteStateUnknown    WriteState = "unknown"
