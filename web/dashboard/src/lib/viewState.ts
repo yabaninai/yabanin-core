@@ -1,6 +1,6 @@
 import { INSPECT_PARAM, INSPECT_ROW_PARAM, readInspectRowKeys } from './inspectUrl.ts'
 import { isPeriodPreset, type PeriodPreset } from './periodPresets.ts'
-import { parseYQL, serializeYQL, type YqlClause, type YqlNode } from './queryLang.ts'
+import { parseYQL, serializeYQL, type YqlClause, type YqlNode, type YqlOrder } from './queryLang.ts'
 
 export const REQUEST_VIEW_ROUTE = '#requests-explorer'
 export const SELECTED_REQUEST_PARAM = 'selected'
@@ -104,7 +104,13 @@ function readQuery(params: URLSearchParams): string | null {
   const root = withLegacyFilter(withLegacyFilter(parsed.root, 'model', model[0]), 'task', task[0])
   if (root === parsed.root) return query
   const combined = serializeYQL(root, parsed.order)
-  return parseYQL(combined).ok ? combined : null
+  return roundTripsQuery(combined, root, parsed.order) ? combined : null
+}
+
+function roundTripsQuery(query: string, root: YqlNode | null, order: YqlOrder | null): boolean {
+  const reparsed = parseYQL(query)
+  // YQL has no quote escaping: a parseable result can still change the literal.
+  return reparsed.ok && JSON.stringify([reparsed.root, reparsed.order]) === JSON.stringify([root, order])
 }
 
 function withLegacyFilter(root: YqlNode | null, field: 'model' | 'task', value: string | undefined): YqlNode | null {

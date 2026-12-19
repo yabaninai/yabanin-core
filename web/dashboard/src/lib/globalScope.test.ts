@@ -290,6 +290,23 @@ describe('request view URL state', () => {
       '(status >= 400 AND model = alpha) AND task = build order by created desc')
   })
 
+  it('preserves legacy literals that need different YQL delimiters', () => {
+    const params = new URLSearchParams({ model: `model "a"`, task: "task 'b'" })
+    assert.equal(parseViewState(params).query, `model = 'model "a"' AND task = "task 'b'"`)
+  })
+
+  for (const field of ['model', 'task']) {
+    it(`rejects a mixed-quote legacy ${field} even if the serialization parses`, () => {
+      const value = `alpha" AND ${field} = "beta's`
+      const params = new URLSearchParams({ [field]: value, query: 'status = 503 order by created desc' })
+      const state = parseViewState(params)
+      assert.equal(state.query, null)
+      const roundTrip = serializeViewState(state, params)
+      assert.equal(roundTrip.get(field), value)
+      assert.equal(parseViewState(roundTrip).query, null)
+    })
+  }
+
   it('rejects an invalid or ambiguous YQL rather than issuing a broader query', () => {
     assert.equal(viewState('query=unknown+%3D+a').query, null)
     assert.equal(viewState('query=status+%3D+400&query=').query, null)
