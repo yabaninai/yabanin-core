@@ -333,7 +333,13 @@ Per-record detail (handler, `handler_ref`, grant scope, UI evidence, conditional
 - Method counts treat the two normalized registrations (`payload-grants`, `/metrics`)
   as POST and GET respectively; both carry an `availability`-style note in evidence.
 
-## Guard-pack admin routes
+## Guard-pack admin routes at `82122a77`
+
+The rebind for `82122a777cef231f01db8b70631592d821842d47` supplies eight
+replacement records in `rebinds[3].corrected`. Apply them by `capability_id`
+after the earlier rebinds, whether the record was in `capabilities` or an
+earlier `added` array. The earlier snapshots and their counts are unchanged;
+only the guard-pack records are rebound here.
 
 `mountGuard` in `services/admin/handlers/guardpacks.go` registers
 the following deployment-global operations. All require an admin cookie session
