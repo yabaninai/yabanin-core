@@ -1,23 +1,23 @@
-// Package finance provides the finance vertical pack for RBI model allow-listing
-// and human-in-the-loop regulatory approval.
+// Package finance adapts the verified finance vertical profile.
 package finance
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
-// Constants.
 const (
 	ID          = "finance_rbi"
 	RegionName  = policy.Region("IN")
 	PackName    = "Finance RBI Compliance"
 	Description = "Indian financial services compliance: model allow-listing, human-in-the-loop regulatory approval for sensitive requests, and RBI audit trail generation."
+
+	allowListState = "allowed_models"
 )
 
 // ResidencyRule mirrors policy.ResidencyRule.
@@ -29,203 +29,155 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules returns the built-in rule set.
-func DefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"IN", "GLOBAL"},
-		AllowedModelFamilies: []string{"openai", "anthropic", "google", "sovereign_sg", "open_weights"},
-		DataResidency:        "IN", // Financial data must reside in India (RBI DPDP).
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: nil,
-	}
-}
+// DefaultRules reads a new copy of the shipped defaults.
+func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 
-// ApprovalRequest represents a human-in-the-loop approval pend.
+// ApprovalRequest is a transport type; the pack does not persist approvals.
 type ApprovalRequest struct {
 	RequestID string `json:"request_id"`
 	OrgID     string `json:"org_id"`
 	ModelUsed string `json:"model_used"`
 	Reason    string `json:"reason"`
-	Status    string `json:"status"` // "pending" | "approved" | "rejected"
+	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
 }
 
-// Pack is the Finance vertical pack.
+// Pack keeps a verified snapshot. Its zero value is unavailable; do not copy it after first use.
 type Pack struct {
-	mu   sync.RWMutex
-	rule ResidencyRule
-	// allowList holds models explicitly approved for this org. Empty = all allowed.
-	allowList map[string]bool
-	// pendingApprovals tracks requests needing human sign-off.
-	pendingApprovals map[string]string
+	revision *installed.Revision
+	// Membership changes cannot invalidate an in-flight transform's epoch.
+	mu        sync.RWMutex
+	updateErr error
 }
 
-// New creates a new Finance pack with default rules.
+func bind(dir, digest string) *installed.Revision {
+	var snapshot installed.Snapshot
+	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: "08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f"}, dir, digest)
+}
+
+// New loads the shipped profile. An unavailable profile denies all operations.
 func New() *Pack {
-	return &Pack{
-		rule:             DefaultRules(),
-		allowList:        make(map[string]bool),
-		pendingApprovals: make(map[string]string),
-	}
+	return &Pack{revision: bind("", "")}
 }
 
-// ID implements verticals.Vertical.
-func (p *Pack) ID() string { return ID }
+// Load verifies an operator-pinned file. Pass two empty strings for the shipped file.
+func Load(dir, digest string) (*Pack, error) {
+	p := &Pack{revision: bind(dir, digest)}
+	program, err := p.program()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := program.Contains(allowListState, ""); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
 
-// Region implements policy.Pack.
+func (p *Pack) ID() string            { return ID }
 func (p *Pack) Region() policy.Region { return RegionName }
+func (p *Pack) Name() string {
+	if p.revision == nil {
+		return ""
+	}
+	return p.revision.Name()
+}
 
-// Name returns the human-readable pack name.
-func (p *Pack) Name() string { return PackName }
+func (p *Pack) Description() string {
+	if p.revision == nil {
+		return ""
+	}
+	return p.revision.Description()
+}
 
-// Description returns a short description of the pack's compliance scope.
-func (p *Pack) Description() string { return Description }
-
-// DefaultRules is exposed for DB seeding / admin UI.
+// DefaultRules returns a copy including any instance override.
 func (p *Pack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
+	if p.revision == nil {
+		return policy.ResidencyRule{}
+	}
+	return p.revision.DefaultRules()
+}
+
+// SetRules replaces this instance's residency settings without changing the file pin.
+func (p *Pack) SetRules(r ResidencyRule) {
+	if p.revision != nil {
+		p.revision.SetRules(policy.ResidencyRule(r))
 	}
 }
 
-// SetRules updates the pack's residency rules.
-func (p *Pack) SetRules(r ResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
+func (p *Pack) program() (*profile.Program, error) {
+	if p.revision == nil {
+		return nil, profile.ErrUnavailable
+	}
+	return p.revision.Program()
 }
 
-// AddToAllowList adds a model to the org's approved list.
+// AddToAllowList adds an exact model string to this instance's allow-list.
+// A failed addition blocks admission because this API cannot return the error.
 func (p *Pack) AddToAllowList(model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.allowList[model] = true
+	if program, err := p.program(); err == nil {
+		if err := program.Add(allowListState, model); err != nil {
+			p.updateErr = err
+		}
+	}
 }
 
-// RemoveFromAllowList removes a model from the allow-list.
+// RemoveFromAllowList removes a model from this instance's allow-list.
 func (p *Pack) RemoveFromAllowList(model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.allowList, model)
+	if program, err := p.program(); err == nil {
+		_ = program.Remove(allowListState, model)
+	}
 }
 
-// IsModelAllowed checks if a model is in the org's allow-list.
+// IsModelAllowed accepts every model when the verified allow-list is empty.
 func (p *Pack) IsModelAllowed(model string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if len(p.allowList) == 0 {
-		return true // empty allow-list = all allowed (nil maps have len 0)
+	program, err := p.program()
+	if err != nil || p.updateErr != nil {
+		return false
 	}
-	_, exists := p.allowList[model]
-	return exists
+	allowed, err := program.Contains(allowListState, model)
+	return err == nil && allowed
 }
 
-// Evaluate implements policy.Pack.
-func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
-	}
-
-	var violations []string
-
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in allowed jurisdictions", in.ModelRegion))
-	}
-
-	if len(rule.AllowedModelFamilies) > 0 && !policy.FamilyIn(in.UpstreamFamily, rule.AllowedModelFamilies) {
-		violations = append(violations, fmt.Sprintf("model family %q not in allowed families", in.UpstreamFamily))
-	}
-
-	// Check allow-list.
+func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	p.mu.RLock()
-	if len(p.allowList) > 0 && !p.allowList[in.ModelRequested] {
-		violations = append(violations, fmt.Sprintf("model %q not in RBI allow-list", in.ModelRequested))
+	defer p.mu.RUnlock()
+	if p.revision == nil {
+		return policy.Decision{PackID: ID, Region: RegionName, Reason: "vertical pack unavailable"}
 	}
-	p.mu.RUnlock()
-
-	return policy.Decision{
-		Allowed:    len(violations) == 0,
-		Region:     RegionName,
-		PackID:     ID,
-		Reason:     "",
-		Violations: violations,
+	if p.updateErr != nil {
+		return policy.Decision{PackID: ID, Region: RegionName}
 	}
+	return p.revision.Evaluate(ctx, in, override)
 }
 
-// Transform implements verticals.Vertical — checks model allow-list and injects
-// regulatory_decision flag for human-in-the-loop approval.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	if !p.IsModelAllowed(in.ModelRequested) {
-		return ctx, verticals.Response{
-			Deny:     true,
-			Model:    "",
-			Prompt:   "",
-			Metadata: nil,
-		}, fmt.Errorf("model %q not in finance allow-list", in.ModelRequested)
-	}
-
-	if in.Metadata == nil {
-		in.Metadata = make(map[string]string)
-	}
-
-	// Flag sensitive requests for human-in-the-loop.
-	// In production this would check org config for regulatory_decision=true.
-	if isSensitive(in.Prompt, in.SystemPrompt) {
-		in.Metadata["regulatory_decision"] = "true"
-		in.Metadata["requires_approval"] = "true"
-		p.mu.Lock()
-		reqID := fmt.Sprintf("req-%s", in.ModelRequested[:min(8, len(in.ModelRequested))])
-		p.pendingApprovals[reqID] = "pending"
-		p.mu.Unlock()
-	}
-
-	resp := verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}
-	return ctx, resp, nil
-}
-
-// isSensitive checks if a request looks like it needs regulatory approval.
-func isSensitive(prompt, systemPrompt string) bool {
-	lower := strings.ToLower(prompt + " " + systemPrompt)
-	sensitiveWords := []string{
-		"credit score", "loan approval", "risk assessment", "AML",
-		"kyc", "fraud detection", "trading strategy", "portfolio",
-		"margin call", "liquidity ratio", "basel",
-	}
-	for _, w := range sensitiveWords {
-		if strings.Contains(lower, w) {
-			return true
-		}
-	}
-	return false
-}
-
-// Report implements verticals.Vertical — generates RBI audit trail.
-func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
 	p.mu.RLock()
-	pending := len(p.pendingApprovals)
-	p.mu.RUnlock()
-
-	return []byte(fmt.Sprintf(
-		`{"vertical":"finance","org_id":"%s","from":"%s","until":"%s","compliance":"rbi","pending_approvals":%d}`,
-		orgID, from, until, pending,
-	)), nil
+	defer p.mu.RUnlock()
+	if p.revision == nil {
+		return ctx, verticals.Response{Deny: true}, profile.ErrUnavailable
+	}
+	if p.updateErr != nil {
+		return ctx, verticals.Response{Deny: true}, p.updateErr
+	}
+	ctx, out, err := p.revision.Transform(ctx, in)
+	// The legacy adapter returned the denial detail only in the error.
+	out.DenyReason = ""
+	return ctx, out, err
 }
 
-// Ensure Pack implements verticals.Vertical at compile time.
+// Report preserves the legacy instance-wide count; orgID is a label, not a tenant filter.
+func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, error) {
+	program, err := p.program()
+	if err != nil {
+		return nil, err
+	}
+	return program.Report(orgID, from, until, profile.ReportOptions{AllowAggregate: true})
+}
+
 var _ verticals.Vertical = (*Pack)(nil)
