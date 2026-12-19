@@ -194,9 +194,11 @@ func TestCircuit_PerEndpoint_StreamFallbackOnIndependentEndpoint(t *testing.T) {
 		FailoverModels: []string{"f1"},
 	}
 
+	var identity *invocationIdentity
 	serve := func() *httptest.ResponseRecorder {
+		identity = newTestIdentity()
 		rec := httptest.NewRecorder()
-		gw.serveStream(rec, context.Background(), info,
+		gw.serveStream(rec, withInvocationIdentity(context.Background(), identity), info,
 			streamBody(t, "m1", "hi"), false, "sess", "org", "", "task", "req", testLogger(), routingDecision{}, "", 0, "", "", "", false)
 		return rec
 	}
@@ -214,6 +216,12 @@ func TestCircuit_PerEndpoint_StreamFallbackOnIndependentEndpoint(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "data: [DONE]")
 	assert.Equal(t, 1, primary.totalCalls(), "open breaker must not touch its endpoint")
 	assert.Equal(t, 2, healthy.totalCalls(), "independent endpoint keeps serving streams")
+	rows := identity.attempts.snapshot().Records
+	require.Len(t, rows, 2)
+	require.Equal(t, "not_executed", rows[0].Outcome)
+	require.True(t, rows[0].NoSend)
+	require.Nil(t, rows[0].Status, "the breaker's local 503 is not an HTTP response")
+	require.Equal(t, "f1", rows[1].CandidateID)
 }
 
 func TestCircuit_PerEndpoint_ConcurrentRequests(t *testing.T) {

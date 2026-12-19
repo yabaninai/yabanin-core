@@ -838,7 +838,7 @@ func (gw *gateway) executeChatJSON(ctx context.Context, cc *chatContext) (*chatE
 	}
 
 	start := time.Now()
-	finalInfo, lastCode, attempts, lastErr := gw.executeFallback(ctx, cc.info, perModel)
+	finalInfo, lastCode, attempts, lastErr := gw.executeFallback(ctx, cc.info, observedCandidates(ctx, start, perModel))
 
 	// Emit fallback metrics: when the chain has >1 attempt, each transition
 	// from one model to the next is a fallback event (P3.19).
@@ -985,7 +985,9 @@ func (gw *gateway) tryChatModel(ctx context.Context, cc *chatContext, mi resolve
 }
 
 func forwardChatAttempt(ctx context.Context, client *upstream.Client, fwdBody []byte, mi resolver.ModelInfo, key string, ex *chatExecution) retry.Result {
+	ctx, observation := observePass(ctx, mi)
 	hdrs, b, sentBody, ferr := client.ForwardJSONCapturing(ctx, fwdBody, mi.ModelName, key, mi.UpstreamTimeout)
+	observation.finish(ctx, ferr)
 	if ferr != nil {
 		return chatRetryError(ferr)
 	}

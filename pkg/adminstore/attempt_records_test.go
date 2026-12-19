@@ -18,7 +18,7 @@ func TestAttemptCaptureShape(t *testing.T) {
 	skew := int64(8)
 	b.FirstByteMS = &skew
 	c := AttemptCapture{Dispatched: 3, LifecycleComplete: true, Records: []AttemptRecord{b, a}}
-	rows, coverage, err := c.shape()
+	rows, coverage, err := c.Shape()
 	require.NoError(t, err)
 	require.Equal(t, "partial", coverage)
 	require.Equal(t, 1, rows[0].Ordinal)
@@ -39,12 +39,12 @@ func TestAttemptCaptureBounds(t *testing.T) {
 		n    int
 		want string
 	}{{256, "complete"}, {257, "partial"}} {
-		got, coverage, err := (AttemptCapture{tc.n, true, rows}).shape()
+		got, coverage, err := (AttemptCapture{Dispatched: tc.n, LifecycleComplete: true, Records: rows}).Shape()
 		require.NoError(t, err)
 		require.Len(t, got, 256)
 		require.Equal(t, tc.want, coverage)
 	}
-	_, _, err := (AttemptCapture{257, true, append(rows, answeredAttempt(257))}).shape()
+	_, _, err := (AttemptCapture{Dispatched: 257, LifecycleComplete: true, Records: append(rows, answeredAttempt(257))}).Shape()
 	require.Error(t, err)
 }
 
@@ -57,9 +57,9 @@ func TestAttemptCaptureRejectsInvalidMetadata(t *testing.T) {
 	} {
 		row := answeredAttempt(1)
 		change(&row)
-		_, _, err := (AttemptCapture{1, true, []AttemptRecord{row}}).shape()
+		_, _, err := (AttemptCapture{Dispatched: 1, LifecycleComplete: true, Records: []AttemptRecord{row}}).Shape()
 		require.Error(t, err)
 	}
-	_, _, err := (AttemptCapture{2, true, []AttemptRecord{answeredAttempt(1), answeredAttempt(1)}}).shape()
+	_, _, err := (AttemptCapture{Dispatched: 2, LifecycleComplete: true, Records: []AttemptRecord{answeredAttempt(1), answeredAttempt(1)}}).Shape()
 	require.Error(t, err)
 }

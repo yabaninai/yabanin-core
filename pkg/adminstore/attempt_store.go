@@ -18,34 +18,40 @@ const attemptPageSQL = `SELECT ` + attemptColumns + `, continuation::text FROM r
 // AppendRequestAttempts publishes a terminal capture atomically. Retrying an identical
 // normalized set succeeds; observations never outlive or recreate their log projection.
 func (s *Store) AppendRequestAttempts(ctx context.Context, org, inv string, rowKey int64, c AttemptCapture) error {
-	records, coverage, err := c.shape()
+	return s.withOrgTx(ctx, org, func(tx auditTx) error {
+		return AppendRequestAttempts(ctx, tx, org, inv, rowKey, c)
+	})
+}
+
+// AppendRequestAttempts joins the parent projection's transaction; a crash cannot
+// acknowledge a terminal delivery while leaving its capture unsealed.
+func AppendRequestAttempts(ctx context.Context, tx auditTx, org, inv string, rowKey int64, c AttemptCapture) error {
+	records, coverage, err := c.Shape()
 	if err != nil {
 		return err
 	}
-	return s.withOrgTx(ctx, org, func(tx auditTx) error {
-		// Serialize replay with first delivery and with the exact parent's purge.
-		var key int64
-		err := tx.QueryRow(ctx, `SELECT id FROM request_logs WHERE org_id=$1::uuid AND invocation_id=$2::uuid AND id=$3 FOR UPDATE`, org, inv, rowKey).Scan(&key)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+	// Serialize replay with first delivery and with the exact parent's purge.
+	var key int64
+	err = tx.QueryRow(ctx, `SELECT id FROM request_logs WHERE org_id=$1::uuid AND invocation_id=$2::uuid AND id=$3 FOR UPDATE`, org, inv, rowKey).Scan(&key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var old string
+	var version int
+	err = tx.QueryRow(ctx, `SELECT coverage,schema_version FROM request_attempt_sets WHERE org_id=$1::uuid AND invocation_id=$2::uuid`, org, inv).Scan(&old, &version)
+	if err == nil {
+		if old != coverage || version != 1 {
+			return ErrAttemptConflict
 		}
-		if err != nil {
-			return err
-		}
-		var old string
-		var version int
-		err = tx.QueryRow(ctx, `SELECT coverage,schema_version FROM request_attempt_sets WHERE org_id=$1::uuid AND invocation_id=$2::uuid`, org, inv).Scan(&old, &version)
-		if err == nil {
-			if old != coverage || version != 1 {
-				return ErrAttemptConflict
-			}
-			return compareSealedAttempts(ctx, tx, org, inv, records)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		return insertAttemptSet(ctx, tx, org, inv, key, records, coverage)
-	})
+		return compareSealedAttempts(ctx, tx, org, inv, records)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return insertAttemptSet(ctx, tx, org, inv, key, records, coverage)
 }
 
 func insertAttemptSet(ctx context.Context, tx auditTx, org, inv string, key int64, records []AttemptRecord, coverage string) error {
