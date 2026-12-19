@@ -143,3 +143,29 @@ func TestNumericRollback(t *testing.T) {
 	require.Empty(t, out.Prompt)
 	require.Equal(t, map[string]string{"old": "yes"}, in.Metadata)
 }
+
+func TestSelectorSumReport(t *testing.T) {
+	raw := strings.Replace(resourceDoc(), `"kind":"sum_usage","aggregate":true,"decimals":3`, `"kind":"sum","keys":["","all"],"default":"0.0000"`, 1)
+	p, err := loadExample(t, raw).Program()
+	require.NoError(t, err)
+	require.NoError(t, p.SetBudget("one", profile.Budget{Usage: 1.25}))
+	require.NoError(t, p.SetBudget("two", profile.Budget{Usage: 2.5}))
+	for _, org := range []string{"", "all"} {
+		out, err := p.Report(org, "", "", profile.ReportOptions{AllowAggregate: true})
+		require.NoError(t, err)
+		require.Equal(t, `{"begin":"","end":"","stock":3.7500}`, string(out))
+		_, err = p.Report(org, "", "", profile.ReportOptions{})
+		require.ErrorIs(t, err, profile.ErrScope)
+	}
+	out, err := p.Report("one", "", "", profile.ReportOptions{})
+	require.NoError(t, err)
+	require.Equal(t, `{"begin":"","end":"","stock":0.0000}`, string(out))
+	for _, org := range []string{"one", "two"} {
+		require.NoError(t, p.SetBudget(org, profile.Budget{Usage: math.MaxFloat64}))
+	}
+	out, err = p.Report("all", "", "", profile.ReportOptions{AllowAggregate: true})
+	require.Nil(t, out)
+	require.ErrorIs(t, err, profile.ErrNumeric)
+	require.ErrorContains(t, err, "+Inf")
+	rejectVariant(t, raw, `"0.0000"`, `"0,1"`)
+}

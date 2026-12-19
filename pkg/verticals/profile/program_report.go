@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -62,21 +63,28 @@ func (e *export) field(raw jsontext.Value, p *Program) reportField {
 			return constant(s.Name, encodedString(s.Value))
 		}
 	case "number":
-		var n struct {
-			fieldHeader
-			Value jsontext.Value `json:"value"`
-		}
-		if strict(raw, &n) == nil && n.Value.Kind() == '0' {
-			return constant(n.Name, string(n.Value))
-		}
+		return numberField(raw)
 	case "arg":
 		return e.argField(raw)
 	case "cardinality":
 		return cardinality(raw, p)
 	case "sum_usage":
 		return usageField(raw, p)
+	case "sum":
+		return selectorField(raw, p)
 	}
 	return reportField{}
+}
+
+func numberField(raw jsontext.Value) reportField {
+	var n struct {
+		fieldHeader
+		Value jsontext.Value `json:"value"`
+	}
+	if strict(raw, &n) != nil || n.Value.Kind() != '0' {
+		return reportField{}
+	}
+	return constant(n.Name, string(n.Value))
 }
 func constant(name, val string) reportField {
 	return reportField{name, func(*Program, reportArgs) (string, error) { return val, nil }}
@@ -145,15 +153,56 @@ func usageField(raw jsontext.Value, p *Program) reportField {
 func (f sumField) sum(p *Program, args reportArgs) (string, error) {
 	sum := p.cost.budget(args.org).Usage
 	if f.Aggregate && args.options.AllowAggregate {
-		sum = 0
-		for _, key := range slices.Sorted(maps.Keys(p.cost.budgets)) {
-			sum += p.cost.budgets[key].Usage
-		}
+		sum = p.cost.totalUsage()
 	}
+	return formatUsage(sum, *f.Decimals)
+}
+
+func (c *costModel) totalUsage() float64 {
+	var sum float64
+	for _, key := range slices.Sorted(maps.Keys(c.budgets)) {
+		sum += c.budgets[key].Usage
+	}
+	return sum
+}
+
+func formatUsage(sum float64, decimals int) (string, error) {
 	if !finite(sum) {
-		return "", ErrNumeric
+		return "", fmt.Errorf("%w: usage total %v", ErrNumeric, sum)
 	}
-	return strconv.FormatFloat(sum, 'f', *f.Decimals, 64), nil
+	return strconv.FormatFloat(sum, 'f', decimals, 64), nil
+}
+
+type selectorSum struct {
+	fieldHeader
+	Keys    []string `json:"keys"`
+	Default string   `json:"default"`
+}
+
+func selectorField(raw jsontext.Value, p *Program) reportField {
+	var f selectorSum
+	if !variant(raw, &f, "keys default") || p.cost == nil || len(f.Keys) == 0 || len(f.Keys) > 256 {
+		return reportField{}
+	}
+	v := jsontext.Value(f.Default)
+	if v.Kind() != '0' || !v.IsValid() {
+		return reportField{}
+	}
+	n, err := strconv.ParseFloat(f.Default, 64)
+	if err != nil || !finite(n) {
+		return reportField{}
+	}
+	return reportField{f.Name, f.sum}
+}
+
+func (f selectorSum) sum(p *Program, args reportArgs) (string, error) {
+	if !slices.Contains(f.Keys, args.org) {
+		return f.Default, nil
+	}
+	if !args.options.AllowAggregate {
+		return "", ErrScope
+	}
+	return formatUsage(p.cost.totalUsage(), 4)
 }
 
 // Report permits aggregate fields only when the adapter has authorized the caller.
