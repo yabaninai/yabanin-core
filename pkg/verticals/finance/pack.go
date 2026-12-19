@@ -63,11 +63,16 @@ func New() *Pack {
 // Load verifies an operator-pinned file. Pass two empty strings for the shipped file.
 func Load(dir, digest string) (*Pack, error) {
 	p := &Pack{revision: bind(dir, digest)}
-	program, err := p.program()
-	if err != nil {
+	if _, err := p.program(); err != nil {
 		return nil, err
 	}
-	if _, err := program.Contains(allowListState, ""); err != nil {
+	if err := p.revision.VerifyBindings(dir,
+		[]installed.Binding{{Op: "set_allow", State: allowListState, Field: "model_requested"}},
+		[]installed.Binding{
+			{Op: "require_member", State: allowListState, Field: "model_requested"},
+			{Op: "annotate", Matcher: "sensitive"},
+			{Op: "put_on_match", State: "pending_approvals", Field: "model_requested", Matcher: "sensitive"},
+		}); err != nil {
 		return nil, err
 	}
 	return p, nil

@@ -74,6 +74,12 @@ func Load(dir, digest string) (*Pack, error) {
 	if _, err := p.program(); err != nil {
 		return nil, err
 	}
+	if err := p.revision.VerifyBindings(dir, nil, []installed.Binding{
+		{Op: "require_member", State: poolState, Field: "model_requested"},
+		{Op: "annotate", Matcher: screeningMatcher},
+	}); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
