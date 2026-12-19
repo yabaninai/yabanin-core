@@ -71,10 +71,15 @@ admission until replaced: `AddToAllowList` cannot return the error.
 
 ## Integration status
 
-These are library capabilities, not a complete activated administrative
-workflow. The [shipped inventory](../vertical-profiles.md#install-and-verify)
-includes the finance asset. Finance is not eligible for gateway digest-based
-assignments; pinning a library instance does not enable it in the gateway.
+Gateway images and standalone distributions ship all seven vertical assets.
+Each asset, including finance, is selectable through an operator pin in
+`YABANIN_VERTICAL_PACK_PINS` with `YABANIN_VERTICAL_PACK_DIR`. Unpinned IDs use
+their shipped revision. A failed selected load stops database-backed startup
+and names the pack ID. Only education and legal receive chat assignments.
+Finance, carbon, defense, halal and healthcare appear as library rows. Their
+plain adapters support `Register`, `EnableFor` and `PreTransform` in direct Go
+registries. See the
+[selection and assignment guide](../vertical-profiles.md#enable-a-revision).
 The admin handler rejects activation on the current route. Legacy enable and
 disable acknowledgements do not persist organization assignments, and the
 enabled-vertical list remains empty.

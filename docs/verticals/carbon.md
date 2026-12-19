@@ -121,11 +121,15 @@ On the published route, enable requests for any other vertical name are
 refused. Disable requests are not answered on the published route: they
 fail with 400 and change nothing.
 An HTTP response does not prove that traffic is passing through this pack.
-The short handler name differs from the pack identifier. The gateway loads the
-shipped adapter but does not accept an explicit carbon pin or match a carbon
-assignment to a verified digest. Its chat transform applies prompt changes, not
-model substitutions, so the library's remap does not establish upstream model
-selection.
+The short handler name differs from the pack identifier. Gateway images and
+standalone distributions ship all seven vertical assets. Each asset, including
+carbon, is selectable through an operator pin in `YABANIN_VERTICAL_PACK_PINS`
+with `YABANIN_VERTICAL_PACK_DIR`. Unpinned IDs use their shipped revision. A
+failed selected load stops database-backed startup and names the pack ID.
+Only education and legal receive chat assignments. Carbon, defense, finance,
+halal and healthcare appear as library rows. Their plain adapters support
+`Register`, `EnableFor` and `PreTransform` in direct Go registries. See the
+[selection and assignment guide](../vertical-profiles.md#enable-a-revision).
 
 Before using the library in an integration, verify organization isolation,
 configuration persistence, gateway invocation, denial behavior, restart

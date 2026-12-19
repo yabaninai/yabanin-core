@@ -73,11 +73,16 @@ the evaluator in the verified program.
 
 ## Integration status
 
-The gateway does not accept pinned halal selections or assignments. Loading
-the asset through the Go API does not activate it for an organization.
-The [shipped inventory](../vertical-profiles.md#install-and-verify) includes
-the halal asset. Go callers running a separate executable must install the
-verified file where their executable can load it.
+Gateway images and standalone distributions ship all seven vertical assets.
+Each asset, including halal, is selectable through an operator pin in
+`YABANIN_VERTICAL_PACK_PINS` with `YABANIN_VERTICAL_PACK_DIR`. Unpinned IDs use
+their shipped revision. A failed selected load stops database-backed startup
+and names the pack ID. Only education and legal receive chat assignments.
+Halal, carbon, defense, finance and healthcare appear as library rows. Their
+plain adapters support `Register`, `EnableFor` and `PreTransform` in direct Go
+registries. Go callers running a separate executable must install the verified
+file where their executable can load it. See the
+[selection and assignment guide](../vertical-profiles.md#enable-a-revision).
 
 The published admin enable route recognizes `halal` but refuses activation.
 Legacy acknowledgements do not persist an organization assignment, and the

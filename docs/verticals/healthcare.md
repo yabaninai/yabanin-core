@@ -109,12 +109,17 @@ compiled-in defaults.
 
 ## Integration status
 
-This migration changes the library, not the gateway assignment set. The
-gateway does not support selecting or assigning `healthcare_phi` by digest.
-The gateway image's pack inventory does not stage `healthcare_phi.json`, and
-gateway startup can register an unavailable healthcare instance without an
-error. Supply the asset explicitly for library use. The generic
-`yb evaluate vertical` command does not apply the healthcare adapter's binding check.
+Gateway images and standalone distributions ship all seven vertical assets.
+Each asset, including healthcare, is selectable through an operator pin in
+`YABANIN_VERTICAL_PACK_PINS` with `YABANIN_VERTICAL_PACK_DIR`. Unpinned IDs use
+their shipped revision. A failed selected load stops database-backed startup
+and names the pack ID. Only education and legal receive chat assignments.
+Healthcare, carbon, defense, finance and halal appear as library rows. Their
+plain adapters support `Register`, `EnableFor` and `PreTransform` in direct Go
+registries. See the
+[selection and assignment guide](../vertical-profiles.md#enable-a-revision).
+The generic `yb evaluate vertical` command applies the profile host's validation.
+The healthcare adapter also applies its helper-binding check during loading.
 The administrative handler name `healthcare` is not the pack identifier, and
 an administrative HTTP acknowledgement is not evidence of enforcement.
 

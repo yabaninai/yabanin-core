@@ -7,9 +7,9 @@ description: Install and verify vertical assets, preview shipped defaults, and a
 
 A database-backed gateway loads seven external Apache-2.0 assets at startup.
 Only education and legal are assignable to organization chat traffic, and
-neither runs on requests without an assignment. The other five register as
-library presets for library and administrative use, not as assignable chat
-profiles. An admin acknowledgement does not enable request enforcement.
+each runs on requests with an assignment. Carbon, defense, finance, halal and
+healthcare register as library rows. Their plain Go adapters support direct
+Go registries through `Register`, `EnableFor` and `PreTransform`.
 
 | Profile | Region | Effect of the shipped version 1 |
 | --- | --- | --- |
@@ -27,8 +27,9 @@ of legal compliance. Configure [residency](residency-packs.md) separately.
 
 Verify your release and its `SHA256SUMS` before installing it. Keep
 `packs/verticals` and `packs/residency` beside the gateway executable. Both
-gateway images include the complete inventory. To relocate the vertical files,
-set `YABANIN_VERTICAL_ASSETS` to the absolute directory containing the shipped
+gateway images and standalone distributions include all seven vertical assets.
+To relocate the vertical files, set `YABANIN_VERTICAL_ASSETS` to the absolute
+directory containing the shipped
 JSON files; the shipped pins still apply. Unset it to use the executable-adjacent
 directory. The gateway does not search the working directory.
 
@@ -42,9 +43,9 @@ directory. The gateway does not search the working directory.
 | [`healthcare_phi`](verticals/healthcare.md) | `healthcare_phi.json` | `GLOBAL` | Library preset | `82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767` |
 | `legal_privilege` | `legal_privilege.json` | `GLOBAL` | Assignable chat | `3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424` |
 
-Missing, modified or invalid required files stop startup even without
-assignments. A gateway without a database needs no vertical files and
-rejects explicit profile selections and assignments.
+Missing, modified or invalid selected files stop database-backed startup,
+naming the failed pack ID, even without assignments. A gateway without a database
+needs no vertical files and rejects explicit profile selections and assignments.
 
 ## Preview a decision
 
@@ -121,11 +122,12 @@ export YABANIN_VERTICAL_PACK_PINS="legal_privilege=${NEXT_SHA:?}"
 export YABANIN_VERTICAL_ASSIGNMENTS="${ORG_ID:?}=legal_privilege@${NEXT_SHA:?}"
 ```
 
-Use lowercase SHA-256 values. Separate multiple pins with commas. For education
-and legal, a listed pin selects that file from the override directory; it takes
-precedence over the shipped file with no fallback on verification failure.
-Unlisted profiles and all five library presets still use the shipped files.
-Unsupported profile IDs, duplicate entries and stale assignments stop startup.
+Use lowercase SHA-256 values. Separate multiple pins with commas. Each of the
+seven assets is individually selectable by operator pin. A listed pin selects
+that file from the override directory, and an unlisted ID uses its shipped
+revision. A failed selected load stops database-backed startup and names the ID.
+Only education and legal accept chat assignments. Unsupported profile IDs,
+duplicate entries and stale assignments stop startup.
 The gateway checks organization UUID syntax at startup. Confirm the target
 organization exists and has the intended UUID before adding an assignment. The
 running gateway keeps its snapshot until restart. To roll back, restore the

@@ -78,13 +78,21 @@ partial findings.
 
 ## Integration status
 
-These are library capabilities, not a complete activated administrative
-workflow. `services/admin/handlers/vertical_handlers.go` currently acknowledges
-enable/disable requests without persisting organization assignments and returns
-an empty enabled-vertical list. An HTTP acknowledgement does not prove that
-traffic is passing through this pack. The short handler name differs from
-the pack identifier. No copy-and-paste activation recipe is offered here
-because it would imply functionality the handler does not provide.
+Gateway images and standalone distributions ship all seven vertical assets.
+Each asset, including defense, is selectable through an operator pin in
+`YABANIN_VERTICAL_PACK_PINS` with `YABANIN_VERTICAL_PACK_DIR`. Unpinned IDs use
+their shipped revision. A failed selected load stops database-backed startup
+and names the pack ID. Only education and legal receive chat assignments.
+Defense, carbon, finance, halal and healthcare appear as library rows. Their
+plain adapters support `Register`, `EnableFor` and `PreTransform` in direct Go
+registries. See the
+[selection and assignment guide](../vertical-profiles.md#enable-a-revision).
+
+The published admin enable route, which binds `{orgID}`, refuses defense
+activation with HTTP 400. Legacy mounts binding `{id}` retain enable/disable
+acknowledgements without persisting organization assignments. The published
+disable route returns HTTP 400, and the admin list returns an empty list.
+The short handler name is `defense`, while the pack ID is `defense_itar`.
 
 Before using the library in an integration, verify organization isolation,
 configuration persistence, gateway invocation, denial behavior, restart
