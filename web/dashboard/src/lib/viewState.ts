@@ -53,17 +53,24 @@ export function readViewOrg(params: URLSearchParams): string | undefined {
   return isViewResourceId(org) ? org : ''
 }
 
-function timestamp(value: string): number {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN
+function timestampNanos(value: string): bigint | undefined {
+  const parts = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!parts) return undefined
+  const [, seconds, fraction = '', zone] = parts
   const day = value.slice(0, 10)
   const midnight = new Date(`${day}T00:00:00Z`)
-  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) return NaN
-  if (value.slice(11, 13) === '24') return NaN
-  return Date.parse(value)
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) return undefined
+  if (value.slice(11, 13) === '24') return undefined
+  const milliseconds = Date.parse(seconds + zone)
+  if (!Number.isFinite(milliseconds)) return undefined
+  // Go's RFC3339 parser truncates fractional seconds to nine digits.
+  return BigInt(milliseconds) * 1_000_000n + BigInt(fraction.slice(0, 9).padEnd(9, '0'))
 }
 
 export function pinnedViewWindow(from: string, to: string): Extract<ViewWindow, { period: 'custom' }> | undefined {
-  if (!(timestamp(from) < timestamp(to))) return undefined
+  const start = timestampNanos(from)
+  const end = timestampNanos(to)
+  if (start === undefined || end === undefined || start >= end) return undefined
   return { period: 'custom', from, to }
 }
 

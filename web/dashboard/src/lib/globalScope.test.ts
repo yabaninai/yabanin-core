@@ -257,6 +257,15 @@ describe('request view URL state', () => {
     it(`rejects an invalid time window: ${query}`, () => assert.equal(viewState(query).window, undefined))
   }
 
+  it('compares pinned instants at nanosecond precision across timezone offsets', () => {
+    const from = '2026-12-01T09:00:00.000100001+01:00'
+    const to = '2026-12-01T08:00:00.000100002Z'
+    const window = (from: string, to: string) => parseViewState(new URLSearchParams({ from, to })).window
+    assert.deepEqual(window(from, to), { period: 'custom', from, to })
+    assert.equal(window(to, from), undefined)
+    assert.equal(window(from, '2026-12-01T08:00:00.0001000019Z'), undefined, 'Go truncates digits beyond nanoseconds')
+  })
+
   for (const query of [
     'view=unknown&inspect=request:r1', 'view=inspector&view=table&inspect=request:r1',
     'view=inspector', 'inspect=model:m1', 'inspect=request:r1&inspect=request:r2', 'inspect=request:..',
@@ -316,6 +325,40 @@ function stubRequestLocation(t: TestContext, hash: string) {
 }
 
 describe('request view hook URL binding', () => {
+  it('round-trips exact sub-millisecond bounds into both list and stats requests', async t => {
+    const from = '2026-12-01T09:00:00.000100+01:00'
+    const to = '2026-12-01T08:00:00.000900Z'
+    const query = 'status = 503'
+    const params = new URLSearchParams({ org: 'A', from, to, query })
+    const { location } = stubRequestLocation(t, `#requests-explorer?${params}`)
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: (key: string) => key === 'yabanin.globalScope.v1' ? '{"preset":"90d"}' : null,
+    } })
+    t.after(() => Reflect.deleteProperty(globalThis, 'localStorage'))
+    const { setRequestView } = await import('../hooks/useRequestView.ts')
+    const { resolveRequestFilters } = await import('../pages/requestExplorerWindow.ts')
+    const { readRequestResults } = await import('../pages/useRequestExplorerResults.ts')
+    setRequestView('inspector', { id: 'r1', rowKeys: ['17'] })
+    const now = new Date('2026-12-02T00:00:00Z')
+    const scope = readGlobalScope(now)
+    const state = parseViewState(splitViewHash(location.hash).params)
+    assert.equal(state.view, 'inspector')
+    assert.notEqual(state.query, null)
+
+    const calls: URL[] = []
+    t.mock.method(globalThis, 'fetch', (path: string) => {
+      calls.push(new URL(path, location))
+      return Promise.resolve(Response.json([]))
+    })
+    await readRequestResults({ signal: new AbortController().signal, current: () => true },
+      resolveRequestFilters(scope, state.query!, now), 1, 25, false, () => {})
+    assert.deepEqual(calls.filter(call => call.pathname !== '/api/analytics/label-keys').map(({ pathname, searchParams }) =>
+      [pathname, searchParams.get('from'), searchParams.get('to'), searchParams.get('query')]), [
+      ['/api/organizations/A/requests', from, to, query],
+      ['/api/organizations/A/requests/stats', from, to, query],
+    ])
+  })
+
   for (const [dimension, hash] of [
     ['organization', '#requests-explorer?org=B&period=30d&query=status+%3D+503'],
     ['window', '#requests-explorer?org=A&period=7d&query=status+%3D+503'],
