@@ -1721,8 +1721,8 @@
       "total": "Kecocokan yang dilaporkan · {{total}}",
       "capped": "Batas tercapai",
       "firstDifference": "Perbedaan pertama pada kecocokan ke-{{position}}",
-      "jumpCurrent": "Lihat perbedaan di versi saat ini",
-      "jumpPrevious": "Lihat perbedaan di versi sebelumnya",
+      "jumpCurrent": "Ke perbedaan di versi saat ini",
+      "jumpPrevious": "Ke perbedaan di versi sebelumnya",
       "missing": "Tidak ada kecocokan pada posisi ini",
       "rule": "ID aturan"
     },

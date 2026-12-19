@@ -1723,7 +1723,7 @@
       "firstDifference": "첫 번째 차이는 {{position}}번째 일치 항목에 있습니다",
       "jumpCurrent": "현재 버전의 차이로 이동",
       "jumpPrevious": "이전 버전의 차이로 이동",
-      "missing": "이 위치에 일치하는 항목이 없습니다",
+      "missing": "이 위치에 일치 항목이 없습니다",
       "rule": "규칙 ID"
     },
     "simulateTitle": "시뮬레이션 (탐지 전용 미리보기)",

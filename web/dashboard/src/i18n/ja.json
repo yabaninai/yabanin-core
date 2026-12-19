@@ -1723,7 +1723,7 @@
       "firstDifference": "{{position}} 件目の一致で最初の差異が見つかりました",
       "jumpCurrent": "現在のバージョンの差異に移動",
       "jumpPrevious": "以前のバージョンの差異に移動",
-      "missing": "この位置に一致する項目はありません",
+      "missing": "この位置に一致結果はありません",
       "rule": "ルール ID"
     },
     "simulateTitle": "シミュレーション (検出のみのプレビュー)",

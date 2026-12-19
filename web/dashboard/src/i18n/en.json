@@ -1750,8 +1750,8 @@
       "total": "Reported matches · {{total}}",
       "capped": "Limit reached",
       "firstDifference": "First difference at match {{position}}",
-      "jumpCurrent": "Jump in current version",
-      "jumpPrevious": "Jump in previous version",
+      "jumpCurrent": "Go to difference in current version",
+      "jumpPrevious": "Go to difference in previous version",
       "missing": "No match at this position",
       "rule": "Rule ID"
     },
