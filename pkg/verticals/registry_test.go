@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/reireirei/yabanin/pkg/policy"
 )
 
@@ -148,4 +150,31 @@ func (v *testVertical) Transform(ctx context.Context, in Request) (context.Conte
 }
 func (v *testVertical) Report(_ context.Context, orgID, from, until, mode string) ([]byte, error) {
 	return []byte(`{"vertical":"test","org_id":"` + orgID + `"}`), nil
+}
+
+type sparseVertical struct{ *testVertical }
+
+func (v *sparseVertical) Transform(ctx context.Context, in Request) (context.Context, Response, error) {
+	return ctx, Response{
+		Model:    in.ModelRequested,
+		Prompt:   in.Prompt,
+		Metadata: map[string]string{"seen": in.Metadata["v1_transformed"]},
+	}, nil
+}
+
+func TestRegistryMetadataChain(t *testing.T) {
+	reg := NewRegistry()
+	for _, v := range []Vertical{&testVertical{id: "first"}, &sparseVertical{&testVertical{id: "next"}}} {
+		require.NoError(t, reg.Register(v))
+		require.NoError(t, reg.EnableFor("selected", v.ID()))
+	}
+
+	in := Request{Metadata: map[string]string{"source": "caller"}}
+	_, out, err := reg.PreTransform(t.Context(), "selected", in)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"source": "caller", "v1_transformed": "true", "seen": "true"}, out.Metadata)
+	require.Equal(t, map[string]string{"source": "caller"}, in.Metadata)
+	_, untouched, err := reg.PreTransform(t.Context(), "neighbor", in)
+	require.NoError(t, err)
+	require.Equal(t, in, untouched)
 }
