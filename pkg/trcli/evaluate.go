@@ -40,5 +40,6 @@ func evaluateCmd() *cobra.Command {
 	cmd.AddCommand(evaluateGuardsCmd())
 	cmd.AddCommand(evaluatePackCmd())
 	cmd.AddCommand(evaluateResidencyCmd())
+	cmd.AddCommand(evaluateVerticalCmd())
 	return cmd
 }
