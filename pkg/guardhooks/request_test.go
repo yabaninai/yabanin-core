@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRequestHookSelection(t *testing.T) {
@@ -65,4 +67,47 @@ func TestRequestPolicyFailure(t *testing.T) {
 	if _, err := PolicyFindings(unapproved, ""); !errors.Is(err, errUnapprovedReplacement) {
 		t.Error("unapproved policy replacement")
 	}
+	got, err := EvaluateRequestBuiltins(Invocation{
+		Context: unapproved, Version: RuntimeVersion, Phase: PhaseBefore, Kind: ContentText, Text: "500100732259",
+	})
+	require.ErrorIs(t, err, errUnapprovedReplacement)
+	require.Equal(t, Evaluation{}, got)
+}
+
+func TestEvaluateRequestBuiltinsKeepsCredentialsAndUsesPinnedINN(t *testing.T) {
+	hook := replacementParityHook(t)
+	const text = `500100732217 500100732259 {"api_key":"fixture"}`
+	const (
+		legacy = "ru:inn12"
+		active = "pack:ru:inn12"
+	)
+	credential := Finding{Category: CatCredential, Start: 27, End: 46, Confidence: 1, Detector: "credential:key-value"}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want []Finding
+	}{
+		{"default", t.Context(), []Finding{
+			credential,
+			{Category: CatINNSNILS, Start: 0, End: 12, Confidence: 1, Locale: "ru", Detector: "ru:inn"},
+			{Category: CatINNSNILS, Start: 0, End: 12, Confidence: 0.6, Locale: "ru", Detector: legacy},
+			{Category: CatINNSNILS, Start: 13, End: 25, Confidence: 1, Locale: "ru", Detector: legacy},
+		}},
+		{"pinned", WithRequestHook(t.Context(), hook), []Finding{
+			credential,
+			{Category: CatINNSNILS, Start: 13, End: 25, Confidence: 1, Locale: "ru", Detector: active},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EvaluateRequestBuiltins(Invocation{
+				Context: tc.ctx, Version: RuntimeVersion, Phase: PhaseBefore, Kind: ContentText, Text: text,
+			})
+			require.NoError(t, err)
+			require.Equal(t, VerdictAllow, got.Verdict)
+			require.ElementsMatch(t, tc.want, got.Findings)
+		})
+	}
+	got, err := EvaluateRequestBuiltins(Invocation{Version: RuntimeVersion, Phase: PhaseBefore, Kind: ContentText, Text: text})
+	require.EqualError(t, err, "guardrails: nil context")
+	require.Equal(t, Evaluation{}, got)
 }
