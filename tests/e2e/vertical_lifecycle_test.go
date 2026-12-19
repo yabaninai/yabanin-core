@@ -64,15 +64,17 @@ func assertVerticalChain(t *testing.T, reg *verticals.Registry, prompt, expected
 func assertVerticalReports(t *testing.T, reg *verticals.Registry) {
 	t.Helper()
 	exact := map[string]string{
-		"halal_bpjph": `{"vertical":"halal","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"bpjph","status":"attested"}`,
-		"finance_rbi": `{"vertical":"finance","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"rbi","pending_approvals":1}`,
+		"halal_bpjph":    `{"vertical":"halal","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"bpjph","status":"attested"}`,
+		"carbon_brsr":    `{"vertical":"carbon","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","total_gco2e_grams":0.0000,"status":"experimental","data":"in_memory_estimates"}`,
+		"defense_itar":   `{"vertical":"defense","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"itar","sovereign_pool_size":0}`,
+		"healthcare_phi": `{"vertical":"healthcare","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"hipaa_dpdp_pdpa","redactions":0,"violations":0}`,
+		"finance_rbi":    `{"vertical":"finance","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"rbi","pending_approvals":1}`,
 	}
 	for _, id := range reg.EnabledFor(verticalOrg) {
 		report, err := reg.Get(id).Report(t.Context(), verticalOrg, "2024-01-01", "2024-12-31", "saas")
 		require.NoError(t, err, id)
 		require.NotEmpty(t, report, id)
-		if want, ok := exact[id]; ok {
-			require.Equal(t, []byte(want), report, id)
-		}
+		require.Contains(t, exact, id)
+		require.Equal(t, []byte(exact[id]), report, id)
 	}
 }
