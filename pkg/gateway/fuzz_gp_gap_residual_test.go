@@ -146,9 +146,9 @@ func gpGapCompliancePackRefused(t *testing.T, text string) {
 	}
 	t.Cleanup(func() { newVerticalRegistry = previous })
 
-	packs, err := loadVerticalPacks(w.cfg, true)
+	registry, err := loadVerticalRegistry(w.cfg, true, w.l)
 	require.NoError(t, err)
-	w.verticalPacks = packs
+	w.verticalReg = registry
 	buildGatewayCompliance(t.Context(), w, gw)
 
 	require.Contains(t, logs.String(), "vertical pack registration failed")

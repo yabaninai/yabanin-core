@@ -63,6 +63,9 @@ func (p *Pack) Name() string                       { return p.current().Name() }
 func (p *Pack) Description() string                { return p.current().Description() }
 func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
 
+// Digest identifies the verified file. It is empty when the profile is unavailable.
+func (p *Pack) Digest() string { return p.current().Digest() }
+
 func (p *Pack) SetRules(r ResidencyRule) {
 	p.current().SetRules(policy.ResidencyRule(r))
 }
