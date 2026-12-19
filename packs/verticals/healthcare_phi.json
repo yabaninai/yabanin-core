@@ -1,0 +1,60 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "healthcare_phi",
+  "pack_version": "1",
+  "region": "GLOBAL",
+  "name": "Healthcare PHI Redaction",
+  "description": "PHI redaction for DPDP/PDPA/HIPAA compliance: detects and redacts health-related PII before upstream inference, returns structured violation counts.",
+  "defaults": {
+    "allowed_jurisdictions": ["SG", "IN", "US", "EU", "GLOBAL"],
+    "allowed_model_families": ["openai", "anthropic", "google", "sovereign_sg", "open_weights"],
+    "data_residency": "US",
+    "cross_border_allowed": false
+  },
+  "program": {
+    "version": 1,
+    "requires": {
+      "local_operators": {"min_major": 1, "max_major": 1}
+    },
+    "evaluate": {
+      "reason": "empty",
+      "checks": [{"op": "region_allow", "message": "model region %q not in allowed jurisdictions"}]
+    },
+    "matchers": {
+      "phi": {
+        "kind": "re2",
+        "source": "prompt",
+        "collect": "all_occurrences",
+        "hint": {"prefix_runes": 2, "mask_all_through": 3, "suffix": "***"},
+        "rules": [
+          {"id": "ssn", "pattern": "\\b\\d{3}-\\d{2}-\\d{4}\\b", "replacement": "[REDACTED:ssn]"},
+          {"id": "email", "pattern": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z|a-z]{2,}\\b", "replacement": "[REDACTED:email]"},
+          {"id": "phone", "pattern": "\\b\\d{3}[-.]?\\d{3}[-.]?\\d{4}\\b", "replacement": "[REDACTED:phone]"},
+          {"id": "diagnosis", "pattern": "\\b(?:medical|health|diagnosis|prescription|treatment)\\b.*\\b(?:[A-Z][a-z]+(?:\\s[A-Z][a-z]+)*)\\b", "replacement": "[REDACTED:diagnosis]"},
+          {"id": "medication", "pattern": "\\b(?: aspirin | ibuprofen | acetaminophen | morphine | fentanyl | oxycodone )\\b", "replacement": "[REDACTED:medication]"}
+        ]
+      }
+    },
+    "transform": {
+      "effect": "mandatory",
+      "conflict": "sequential",
+      "metadata_init": "on_write",
+      "steps": [
+        {"op": "redact", "matcher": "phi", "count_from": "original", "count_key": "phi_detected", "types_key": "phi_types"},
+        {"op": "annotate", "matcher": "phi", "literals": {"prompt_redacted": "true"}}
+      ]
+    },
+    "report": {
+      "encoding": "legacy_raw_strings",
+      "fields": [
+        {"name": "vertical", "kind": "string", "value": "healthcare"},
+        {"name": "org_id", "kind": "arg", "arg": "org_id"},
+        {"name": "from", "kind": "arg", "arg": "from"},
+        {"name": "until", "kind": "arg", "arg": "until"},
+        {"name": "compliance", "kind": "string", "value": "hipaa_dpdp_pdpa"},
+        {"name": "redactions", "kind": "number", "value": 0},
+        {"name": "violations", "kind": "number", "value": 0}
+      ]
+    }
+  }
+}

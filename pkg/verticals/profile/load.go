@@ -25,15 +25,16 @@ var (
 )
 
 type document struct {
-	SchemaVersion string        `json:"schema_version"`
-	PackID        string        `json:"pack_id"`
-	PackVersion   string        `json:"pack_version"`
-	Region        policy.Region `json:"region"`
-	Name          string        `json:"name"`
-	Description   string        `json:"description"`
-	Defaults      defaults      `json:"defaults"`
-	Transform     transform     `json:"transform"`
-	Report        reportLabels  `json:"report"`
+	SchemaVersion string         `json:"schema_version"`
+	PackID        string         `json:"pack_id"`
+	PackVersion   string         `json:"pack_version"`
+	Region        policy.Region  `json:"region"`
+	Name          string         `json:"name"`
+	Description   string         `json:"description"`
+	Defaults      defaults       `json:"defaults"`
+	Transform     jsontext.Value `json:"transform"`
+	Report        jsontext.Value `json:"report"`
+	Program       jsontext.Value `json:"program"`
 }
 
 type defaults struct {
@@ -67,6 +68,15 @@ type reportLabels struct {
 // Load verifies the raw SHA-256 and selected identity of dir/<id>.json.
 // The directory must be absolute. Loading does not register or enable a pack.
 func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
+	return load(dir, id, region, digest, false)
+}
+
+// LoadLegacy verifies the same pinned bytes but admits only marker-based profiles.
+func LoadLegacy(dir, id string, region policy.Region, digest string) (*Pack, error) {
+	return load(dir, id, region, digest, true)
+}
+
+func load(dir, id string, region policy.Region, digest string, legacyOnly bool) (*Pack, error) {
 	data, err := readPinned(dir, id, digest)
 	if err != nil {
 		return nil, err
@@ -75,19 +85,43 @@ func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
 	if jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)) != nil || !doc.validHeader(id, region) {
 		return nil, ErrInvalid
 	}
-	rules, err := doc.Defaults.rules()
+	if legacyOnly && doc.Program != nil {
+		return nil, invalidField("unsupported program in legacy adapter")
+	}
+	rules, err := doc.Defaults.rules(doc.Program != nil)
 	if err != nil {
 		return nil, err
 	}
-	match, err := doc.Transform.compile()
-	if err != nil {
-		return nil, err
-	}
-	return &Pack{
+	p := &Pack{
 		id: doc.PackID, version: doc.PackVersion, region: doc.Region,
 		name: doc.Name, description: doc.Description,
-		defaults: rules, matcher: match, report: doc.Report,
-	}, nil
+		defaults: rules,
+	}
+	if err := doc.bind(p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (d *document) bind(p *Pack) error {
+	if d.Program != nil {
+		if d.Transform != nil || d.Report != nil {
+			return ErrInvalid
+		}
+		var err error
+		p.program, err = compileProgram(d.Program)
+		return err
+	}
+	var t transform
+	if strict(d.Transform, &t) != nil || strict(d.Report, &p.report) != nil {
+		return ErrInvalid
+	}
+	if !token.MatchString(p.report.Vertical) || !token.MatchString(p.report.Compliance) {
+		return ErrInvalid
+	}
+	var err error
+	p.matcher, err = t.compile()
+	return err
 }
 
 func readPinned(dir, id, digest string) ([]byte, error) {
@@ -115,8 +149,7 @@ func readPinned(dir, id, digest string) ([]byte, error) {
 func (d *document) validHeader(id string, region policy.Region) bool {
 	return d.SchemaVersion == "vertical.profile.v1" && d.PackID == id && d.Region == region &&
 		(region == policy.RegionGlobal || country.MatchString(string(region))) && token.MatchString(d.PackVersion) &&
-		validText(d.Name, 128) && validText(d.Description, 512) &&
-		token.MatchString(d.Report.Vertical) && token.MatchString(d.Report.Compliance)
+		validText(d.Name, 128) && validText(d.Description, 512)
 }
 
 func validText(s string, limit int) bool {
@@ -138,22 +171,43 @@ func validList[T ~string](items []T, pattern *regexp.Regexp) bool {
 	return true
 }
 
-func (d *defaults) rules() (policy.ResidencyRule, error) {
-	if d.CrossBorderAllowed == nil || !country.MatchString(string(d.DataResidency)) ||
-		!validList(d.AllowedJurisdictions, country) || !validList(d.AllowedModelFamilies, token) {
+var programRegion = regexp.MustCompile(`^([A-Z]{2}|GLOBAL)$`)
+
+func (d *defaults) rules(program bool) (policy.ResidencyRule, error) {
+	regions := country
+	if program {
+		regions = programRegion
+	}
+	if d.CrossBorderAllowed == nil || !regions.MatchString(string(d.DataResidency)) ||
+		!validList(d.AllowedJurisdictions, regions) || !validList(d.AllowedModelFamilies, token) {
 		return policy.ResidencyRule{}, ErrInvalid
 	}
-	var blocked []policy.Region
-	if d.BlacklistedCountries != nil {
-		if jsonv2.Unmarshal(d.BlacklistedCountries, &blocked) != nil || !validList(blocked, country) {
-			return policy.ResidencyRule{}, ErrInvalid
-		}
+	blocked, err := d.blocked(program)
+	if err != nil {
+		return policy.ResidencyRule{}, err
 	}
 	return policy.ResidencyRule{
 		AllowedJurisdictions: d.AllowedJurisdictions, AllowedModelFamilies: d.AllowedModelFamilies,
 		DataResidency: d.DataResidency, CrossBorderAllowed: *d.CrossBorderAllowed,
 		BlacklistedCountries: blocked,
 	}, nil
+}
+
+func (d *defaults) blocked(program bool) ([]policy.Region, error) {
+	if d.BlacklistedCountries == nil {
+		return nil, nil
+	}
+	var out []policy.Region
+	if strict(d.BlacklistedCountries, &out) != nil {
+		return nil, ErrInvalid
+	}
+	if program && out != nil && len(out) == 0 {
+		return out, nil
+	}
+	if !validList(out, country) {
+		return nil, ErrInvalid
+	}
+	return out, nil
 }
 
 func (t *transform) compile() (matcher, error) {

@@ -34,7 +34,7 @@ func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 type Pack struct{ snapshot installed.Snapshot }
 
 func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612"}
+	return installed.Asset{LegacyOnly: true, ID: ID, Region: RegionName, Digest: "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612"}
 }
 
 func (p *Pack) current() *installed.Revision {

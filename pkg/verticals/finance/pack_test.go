@@ -2,12 +2,27 @@ package finance
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
+
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv("YABANIN_VERTICAL_ASSETS"); !ok {
+		dir, err := filepath.Abs("../../../packs/verticals")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("YABANIN_VERTICAL_ASSETS", dir); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestFinanceID(t *testing.T) {
 	p := New()
@@ -144,7 +159,7 @@ func TestFinanceTransform(t *testing.T) {
 	}
 }
 
-func TestFinanceIsSensitive(t *testing.T) {
+func TestFinanceSensitiveTransform(t *testing.T) {
 	tests := []struct {
 		name     string
 		prompt   string
@@ -154,13 +169,25 @@ func TestFinanceIsSensitive(t *testing.T) {
 		{"Loan approval", "Determine loan approval decision", true},
 		{"General query", "What is the weather today?", false},
 		{"Trading", "Analyze trading strategy for portfolio", true},
+		{"Risk", "Perform a risk assessment", true},
+		{"KYC", "Check KYC", true},
+		{"Fraud", "Review fraud detection", true},
+		{"Portfolio", "Build a portfolio", true},
+		{"Margin", "Handle a margin call", true},
+		{"Liquidity", "Compute the liquidity ratio", true},
+		{"Basel", "Explain Basel", true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isSensitive(tt.prompt, "")
-			if got != tt.expected {
-				t.Errorf("expected %v for %q, got %v", tt.expected, tt.prompt, got)
+			_, out, err := New().Transform(t.Context(), verticals.Request{Prompt: tt.prompt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, flag := range []string{"regulatory_decision", "requires_approval"} {
+				if got := out.Metadata[flag] == "true"; got != tt.expected {
+					t.Errorf("expected %s=%v for %q, got %v", flag, tt.expected, tt.prompt, got)
+				}
 			}
 		})
 	}

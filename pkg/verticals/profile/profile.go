@@ -1,4 +1,7 @@
-// Package profile loads pinned verticals that annotate or deny marker matches.
+// Package profile loads digest-pinned vertical policies and their local operators.
+// Successful program transforms may update and return caller-owned metadata; callers must serialize access.
+// Units and key prefixes count bytes (keys may split UTF-8); hints count runes.
+// legacy_raw_strings may emit malformed JSON; consumers requiring safe JSON must use json_v1.
 package profile
 
 import (
@@ -14,7 +17,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
 
-// Pack is a read-only snapshot of a vertical.profile.v1 document.
+// Pack binds immutable profile instructions to instance-local state.
 type Pack struct {
 	id, version       string
 	name, description string
@@ -22,6 +25,7 @@ type Pack struct {
 	defaults          policy.ResidencyRule
 	matcher           matcher
 	report            reportLabels
+	program           *Program
 }
 
 var _ verticals.Vertical = (*Pack)(nil)
@@ -50,10 +54,16 @@ func (p *Pack) DefaultRules() policy.ResidencyRule {
 	return rules
 }
 
-// Evaluate checks only model jurisdiction. An empty override removes that check.
+// A call override replaces residency data without changing the evaluator.
 func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	if p == nil || p.id == "" {
 		return policy.Decision{Reason: ErrUnavailable.Error()}
+	}
+	if p.program != nil {
+		if override == nil {
+			override = &p.defaults
+		}
+		return p.program.evaluate(in, override, policy.Decision{PackID: p.id, Region: p.region})
 	}
 	allowed := p.defaults.AllowedJurisdictions
 	if override != nil {
@@ -92,10 +102,14 @@ func (m *matcher) match(in verticals.Request) string {
 	return ""
 }
 
-// Transform applies the first declared match to the caller's metadata map.
+// Transform preserves the caller's context and writes annotations to its metadata map.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	if p == nil || p.id == "" {
 		return ctx, verticals.Response{Deny: true, DenyReason: ErrUnavailable.Error()}, ErrUnavailable
+	}
+	if p.program != nil {
+		resp, err := p.program.transform(in)
+		return ctx, resp, err
 	}
 	term := p.matcher.match(in)
 	if term != "" {
@@ -113,10 +127,13 @@ func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Con
 	return ctx, verticals.Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: in.Metadata}, nil
 }
 
-// Report preserves the vertical export's field order and escapes caller data.
+// Report preserves the vertical export's field order and declared string encoding.
 func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, error) {
 	if p == nil || p.id == "" {
 		return nil, ErrUnavailable
+	}
+	if p.program != nil {
+		return p.program.Report(orgID, from, until, ReportOptions{})
 	}
 	report := struct {
 		Vertical   string `json:"vertical"`

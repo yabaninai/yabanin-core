@@ -1,30 +1,29 @@
-// Package health provides the healthcare vertical pack for PHI redaction
-// and DPDP/PDPA/HIPAA compliance enforcement.
+// Package health adapts the pinned healthcare pattern-redaction profile.
 package health
 
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"strings"
-	"sync"
+	"os"
+	"path/filepath"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
+)
+
+// These constants remain source-compatible; runtime rules and display text come from the profile.
+const (
+	ID          = "healthcare_phi"
+	RegionName  = policy.Region("GLOBAL")
+	PackName    = "Healthcare PHI Redaction"
+	Description = "PHI redaction for DPDP/PDPA/HIPAA compliance: detects and redacts health-related PII before upstream inference, returns structured violation counts."
 )
 
 const (
-	// ID is the stable pack identifier.
-	ID = "healthcare_phi"
-
-	// RegionName is the jurisdiction region for this pack.
-	RegionName = policy.Region("GLOBAL")
-
-	// PackName is the human-readable pack name.
-	PackName = "Healthcare PHI Redaction"
-
-	// Description is a short description of the pack's compliance scope.
-	Description = "PHI redaction for DPDP/PDPA/HIPAA compliance: detects and redacts health-related PII before upstream inference, returns structured violation counts."
+	shippedDigest = "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767"
+	matcherName   = "phi"
 )
 
 // ResidencyRule mirrors policy.ResidencyRule.
@@ -36,196 +35,191 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules returns the built-in rule set.
-func DefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"SG", "IN", "US", "EU", "GLOBAL"},
-		AllowedModelFamilies: []string{"openai", "anthropic", "google", "sovereign_sg", "open_weights"},
-		DataResidency:        "US", // PHI must not leave data residency jurisdiction.
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: nil,
-	}
-}
+// DefaultRules returns a copy of the shipped defaults, or an empty rule if unavailable.
+func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 
-// PHIError represents a PHI detection violation.
+// PHIError describes a pattern match. Sanitized is a legacy flag, not proof of a rewrite.
 type PHIError struct {
-	Type         string `json:"type"`          // "ssn", "name_dob", "phone", "email", "medication", "diagnosis"
-	Sanitized    bool   `json:"sanitized"`     // whether the value was redacted
-	OriginalHint string `json:"original_hint"` // first 2 chars + "***" for audit trail
+	Type         string `json:"type"`
+	Sanitized    bool   `json:"sanitized"`
+	OriginalHint string `json:"original_hint"`
 }
 
-// Pack is the Healthcare vertical pack.
+// Pack holds a pinned snapshot. The zero value is unavailable.
+// Use New or Load for independent instances; value copies share rules and program state.
 type Pack struct {
-	mu   sync.RWMutex
-	rule ResidencyRule
-
-	// PHI detection patterns.
-	patterns []*regexp.Regexp
-	pTypes   []string
+	revision *installed.Revision
+	program  *profile.Program
+	err      error
 }
 
-// New creates a new Healthcare pack with default rules and PHI detection patterns.
-func New() *Pack {
-	p := &Pack{rule: DefaultRules()}
+// New loads the shipped profile. Verification failure leaves the pack unavailable.
+func New() *Pack { return bind("", "") }
 
-	// Build PHI detection patterns.
-	typePatterns := []struct {
-		re  string
-		typ string
-	}{
-		{`\b\d{3}-\d{2}-\d{4}\b`, "ssn"},                                 // SSN format
-		{`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b`, "email"}, // email
-		{`\b\d{3}[-.]?\d{3}[-.]?\d{4}\b`, "phone"},                       // phone
-		{`\b(?:medical|health|diagnosis|prescription|treatment)\b.*\b(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)*)\b`, "diagnosis"},
-		{`\b(?: aspirin | ibuprofen | acetaminophen | morphine | fentanyl | oxycodone )\b`, "medication"},
+// Load verifies an operator-pinned file. Pass two empty strings for the shipped file.
+func Load(dir, digest string) (*Pack, error) {
+	p := bind(dir, digest)
+	if p.err != nil {
+		return nil, p.err
 	}
-	for _, tp := range typePatterns {
-		p.patterns = append(p.patterns, regexp.MustCompile(tp.re))
-		p.pTypes = append(p.pTypes, tp.typ)
-	}
-
-	return p
+	return p, nil
 }
 
-// ID implements verticals.Vertical.
+func bind(dir, digest string) *Pack {
+	if dir == "" && digest == "" {
+		dir, digest = shippedDirectory(), shippedDigest
+		if dir == "" {
+			return &Pack{err: fmt.Errorf("vertical pack %s: %w", ID, profile.ErrUnavailable)}
+		}
+	}
+	var snapshot installed.Snapshot
+	r := snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest, AllowProgram: true}, dir, digest)
+	program, err := r.Program()
+	if err != nil {
+		return &Pack{err: err}
+	}
+	if err := verifyRedactionBinding(dir, r.Digest()); err != nil {
+		return &Pack{err: err}
+	}
+	return &Pack{revision: r, program: program}
+}
+
+func shippedDirectory() string {
+	if dir, ok := os.LookupEnv("YABANIN_VERTICAL_ASSETS"); ok {
+		return dir
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), "packs", "verticals")
+}
+
+func (p *Pack) unavailable() error {
+	if p == nil {
+		return profile.ErrUnavailable
+	}
+	if p.err != nil {
+		return p.err
+	}
+	if p.revision == nil {
+		return profile.ErrUnavailable
+	}
+	return nil
+}
+
+// ID returns the stable pack identifier.
 func (p *Pack) ID() string { return ID }
 
-// Region implements policy.Pack.
+// Region returns the registration jurisdiction, not the set of allowed destinations.
 func (p *Pack) Region() policy.Region { return RegionName }
 
-// Name returns the human-readable pack name.
-func (p *Pack) Name() string { return PackName }
+// Name returns the verified title or an empty string when unavailable.
+func (p *Pack) Name() string {
+	if p.unavailable() != nil {
+		return ""
+	}
+	return p.revision.Name()
+}
 
-// Description returns a short description of the pack's compliance scope.
-func (p *Pack) Description() string { return Description }
+// Description returns the verified summary or an empty string when unavailable.
+func (p *Pack) Description() string {
+	if p.unavailable() != nil {
+		return ""
+	}
+	return p.revision.Description()
+}
 
-// DefaultRules is exposed for DB seeding / admin UI.
+// DefaultRules returns a copy of the active residency rules.
 func (p *Pack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
+	if p.unavailable() != nil {
+		return policy.ResidencyRule{}
 	}
+	return p.revision.DefaultRules()
 }
 
-// SetRules updates the pack's residency rules.
+// SetRules replaces this instance's residency rules without changing its pin.
 func (p *Pack) SetRules(r ResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
-}
-
-// Evaluate implements policy.Pack.
-func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
-	}
-
-	var violations []string
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in allowed jurisdictions", in.ModelRegion))
-	}
-
-	return policy.Decision{
-		Allowed:    len(violations) == 0,
-		Region:     RegionName,
-		PackID:     ID,
-		Reason:     "",
-		Violations: violations,
+	if p.unavailable() == nil {
+		p.revision.SetRules(policy.ResidencyRule(r))
 	}
 }
 
-// DetectPHI scans text for PHI patterns and returns detected violations.
+// Evaluate checks the verified policy, preferring a call override to the instance rules.
+func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
+	if p.unavailable() != nil {
+		return policy.Decision{PackID: ID, Region: RegionName, Reason: profile.ErrUnavailable.Error()}
+	}
+	return p.revision.Evaluate(ctx, in, override)
+}
+
+// DetectPHI preserves the legacy signature and panics instead of hiding a host failure.
 func (p *Pack) DetectPHI(text string) []PHIError {
-	var errors []PHIError
-	for i, pat := range p.patterns {
-		matches := pat.FindAllString(text, -1)
-		for _, match := range matches {
-			errors = append(errors, PHIError{
-				Type:         p.pTypes[i],
-				Sanitized:    true,
-				OriginalHint: hint(match),
-			})
-		}
+	findings, err := p.DetectPHIChecked(text)
+	if err != nil {
+		panic(err)
 	}
-	return errors
+	return findings
 }
 
-// RedactPHI removes PHI from text using detected patterns.
+// DetectPHIChecked returns findings in rule order and then in occurrence order.
+func (p *Pack) DetectPHIChecked(text string) ([]PHIError, error) {
+	if err := p.unavailable(); err != nil {
+		return nil, err
+	}
+	findings, err := p.program.Findings(matcherName, verticals.Request{Prompt: text})
+	if err != nil {
+		return nil, err
+	}
+	return phiErrors(findings), nil
+}
+
+// RedactPHI preserves the legacy signature and panics instead of returning unchecked text.
 func (p *Pack) RedactPHI(text string) (string, []PHIError) {
-	errors := p.DetectPHI(text)
-	result := text
-	for i, pat := range p.patterns {
-		result = pat.ReplaceAllString(result, "[REDACTED:"+p.pTypes[i]+"]")
+	redacted, findings, err := p.RedactPHIChecked(text)
+	if err != nil {
+		panic(err)
 	}
-	return result, errors
+	return redacted, findings
 }
 
-// hint returns first 2 chars + "***" for audit trail.
-func hint(s string) string {
-	runes := []rune(s)
-	if len(runes) <= 3 {
-		return strings.Repeat("*", len(runes))
+// RedactPHIChecked returns verified rewritten text and findings from the original input.
+func (p *Pack) RedactPHIChecked(text string) (string, []PHIError, error) {
+	if err := p.unavailable(); err != nil {
+		return "", nil, err
 	}
-	return string(runes[:2]) + "***"
+	redacted, findings, err := p.program.Redact(matcherName, text)
+	if err != nil {
+		return "", nil, err
+	}
+	return redacted, phiErrors(findings), nil
 }
 
-// Transform implements verticals.Vertical — redacts PHI from prompts.
+func phiErrors(findings []profile.Finding) []PHIError {
+	if len(findings) == 0 {
+		return nil
+	}
+	out := make([]PHIError, len(findings))
+	for i, f := range findings {
+		out[i] = PHIError{Type: f.Type, Sanitized: true, OriginalHint: f.Hint}
+	}
+	return out
+}
+
+// Transform runs the verified redaction pipeline.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	errors := p.DetectPHI(in.Prompt)
-
-	if len(errors) > 0 {
-		// Return response with metadata about violations — do NOT hard-deny,
-		// let the caller decide. The prompt is redacted and passed through.
-		// RedactPHI returns (redactedText, detectedErrors). We always use the redacted text.
-		in.Prompt, _ = p.RedactPHI(in.Prompt)
-		if in.Metadata == nil {
-			in.Metadata = make(map[string]string)
-		}
-		in.Metadata["phi_detected"] = fmt.Sprintf("%d", len(errors))
-		in.Metadata["phi_types"] = stringifyTypes(errors)
-		in.Metadata["prompt_redacted"] = "true"
+	if err := p.unavailable(); err != nil {
+		return ctx, verticals.Response{Deny: true, DenyReason: profile.ErrUnavailable.Error()}, err
 	}
-
-	resp := verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}
-	return ctx, resp, nil
+	return p.revision.Transform(ctx, in)
 }
 
-// stringifyTypes returns comma-separated error types.
-func stringifyTypes(errors []PHIError) string {
-	types := make(map[string]bool)
-	for _, e := range errors {
-		types[e.Type] = true
+// Report returns the verified export for the supplied arguments.
+func (p *Pack) Report(ctx context.Context, orgID, from, until, mode string) ([]byte, error) {
+	if err := p.unavailable(); err != nil {
+		return nil, err
 	}
-	var result []string
-	for t := range types {
-		result = append(result, t)
-	}
-	return strings.Join(result, ",")
+	return p.revision.Report(ctx, orgID, from, until, mode)
 }
 
-// Report implements verticals.Vertical — generates a healthcare compliance report.
-func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
-	// In production this would query the audit log for PHI detection events.
-	return []byte(fmt.Sprintf(
-		`{"vertical":"healthcare","org_id":"%s","from":"%s","until":"%s","compliance":"hipaa_dpdp_pdpa","redactions":0,"violations":0}`,
-		orgID, from, until,
-	)), nil
-}
-
-// Ensure Pack implements verticals.Vertical at compile time.
 var _ verticals.Vertical = (*Pack)(nil)

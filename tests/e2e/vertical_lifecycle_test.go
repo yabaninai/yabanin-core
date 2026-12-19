@@ -4,7 +4,6 @@
 package e2e
 
 import (
-	"context"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/verticals"
@@ -13,84 +12,69 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals/finance"
 	"github.com/reireirei/yabanin/pkg/verticals/halal"
 	"github.com/reireirei/yabanin/pkg/verticals/health"
+	"github.com/stretchr/testify/require"
 )
 
-// TestVerticalLifecycle runs through the full lifecycle of all 5 vertical packs.
+const verticalOrg = "test-org"
+
 func TestVerticalLifecycle(t *testing.T) {
-	ctx := context.Background()
+	reg := shippedVerticalRegistry(t)
+	const input = "Patient SSN: 123-45-6789 needs credit score analysis for loan approval"
+	const redacted = "Patient SSN: [REDACTED:ssn] needs credit score analysis for loan approval"
+	assertVerticalChain(t, reg, input, redacted, map[string]string{
+		"phi_detected": "1", "phi_types": "ssn", "prompt_redacted": "true",
+		"regulatory_decision": "true", "requires_approval": "true",
+	})
+	assertVerticalChain(t, reg, "ITAR medical credit score Example", "ITAR [REDACTED:diagnosis]", map[string]string{
+		"itar_screened": "true", "flagged_terms": "1",
+		"phi_detected": "1", "phi_types": "diagnosis", "prompt_redacted": "true",
+	})
+	assertVerticalReports(t, reg)
 
-	// Create registry.
+	require.NoError(t, reg.DisableFor(verticalOrg, "healthcare_phi"))
+	require.Equal(t, []string{"halal_bpjph", "carbon_brsr", "defense_itar", "finance_rbi"}, reg.EnabledFor(verticalOrg))
+	require.NotNil(t, reg.Get("healthcare_phi"))
+	assertVerticalChain(t, reg, input, input, map[string]string{
+		"regulatory_decision": "true", "requires_approval": "true",
+	})
+}
+
+func shippedVerticalRegistry(t *testing.T) *verticals.Registry {
+	t.Helper()
 	reg := verticals.NewRegistry()
-
-	// Register all 5 verticals.
-	packs := []verticals.Vertical{
-		halal.New(),
-		carbon.New(),
-		health.New(),
-		defense.New(),
-		finance.New(),
+	for _, p := range []verticals.Vertical{halal.New(), carbon.New(), defense.New(), health.New(), finance.New()} {
+		require.NoError(t, reg.Register(p), p.ID())
+		require.NoError(t, reg.EnableFor(verticalOrg, p.ID()), p.ID())
 	}
+	require.Equal(t, []string{"halal_bpjph", "carbon_brsr", "defense_itar", "healthcare_phi", "finance_rbi"}, reg.EnabledFor(verticalOrg))
+	return reg
+}
 
-	for _, p := range packs {
-		if err := reg.Register(p); err != nil {
-			t.Fatalf("register %s: %v", p.ID(), err)
-		}
-	}
+func assertVerticalChain(t *testing.T, reg *verticals.Registry, prompt, expected string, metadata map[string]string) {
+	t.Helper()
+	in := verticals.Request{OrgID: verticalOrg, ModelRequested: "gpt-4o", Prompt: prompt, Metadata: make(map[string]string)}
+	_, got, err := reg.PreTransform(t.Context(), verticalOrg, in)
+	require.NoError(t, err)
+	require.Equal(t, expected, got.Prompt)
+	require.Equal(t, metadata, got.Metadata)
+	require.Equal(t, "gpt-4o", got.ModelRequested)
+	require.Empty(t, in.Metadata)
+}
 
-	// Enable all verticals for a test org.
-	for _, p := range packs {
-		if err := reg.EnableFor("test-org", p.ID()); err != nil {
-			t.Fatalf("enable %s: %v", p.ID(), err)
-		}
+func assertVerticalReports(t *testing.T, reg *verticals.Registry) {
+	t.Helper()
+	exact := map[string]string{
+		"halal_bpjph":    `{"vertical":"halal","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"bpjph","status":"attested"}`,
+		"carbon_brsr":    `{"vertical":"carbon","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","total_gco2e_grams":0.0000,"status":"experimental","data":"in_memory_estimates"}`,
+		"defense_itar":   `{"vertical":"defense","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"itar","sovereign_pool_size":0}`,
+		"healthcare_phi": `{"vertical":"healthcare","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"hipaa_dpdp_pdpa","redactions":0,"violations":0}`,
+		"finance_rbi":    `{"vertical":"finance","org_id":"test-org","from":"2024-01-01","until":"2024-12-31","compliance":"rbi","pending_approvals":1}`,
 	}
-
-	// Verify enabled list.
-	enabled := reg.EnabledFor("test-org")
-	if len(enabled) != 5 {
-		t.Errorf("expected 5 enabled verticals, got %d", len(enabled))
+	for _, id := range reg.EnabledFor(verticalOrg) {
+		report, err := reg.Get(id).Report(t.Context(), verticalOrg, "2024-01-01", "2024-12-31", "saas")
+		require.NoError(t, err, id)
+		require.NotEmpty(t, report, id)
+		require.Contains(t, exact, id)
+		require.Equal(t, []byte(exact[id]), report, id)
 	}
-
-	// Pre-transform should run all 5 transforms.
-	in := verticals.Request{
-		OrgID:          "test-org",
-		ModelRequested: "gpt-4o",
-		Prompt:         "Patient SSN: 123-45-6789 needs credit score analysis for loan approval",
-		Metadata:       make(map[string]string),
-	}
-
-	newCtx, newIn, err := reg.PreTransform(ctx, "test-org", in)
-	if err != nil {
-		// Defense might deny if no sovereign models configured — that's expected.
-		t.Logf("pre-transform result: %v (may be expected for defense)", err)
-	}
-
-	// Verify metadata accumulation from multiple verticals.
-	if newIn.Metadata["phi_detected"] == "" {
-		t.Log("warning: phi_detected not set — health transform may have been skipped")
-	}
-	_ = newCtx
-
-	// Generate reports for all verticals.
-	for _, p := range packs {
-		report, err := p.Report(ctx, "test-org", "2024-01-01", "2024-12-31", "saas")
-		if err != nil {
-			t.Errorf("report %s: %v", p.ID(), err)
-			continue
-		}
-		if len(report) == 0 {
-			t.Errorf("empty report for %s", p.ID())
-		}
-		t.Logf("%s report: %s", p.ID(), string(report))
-	}
-
-	// Disable defense vertical.
-	if err := reg.DisableFor("test-org", "defense_itar"); err != nil {
-		t.Errorf("disable defense: %v", err)
-	}
-	enabled = reg.EnabledFor("test-org")
-	if len(enabled) != 4 {
-		t.Errorf("expected 4 enabled after disable, got %d", len(enabled))
-	}
-
-	t.Log("Vertical lifecycle test completed successfully")
 }

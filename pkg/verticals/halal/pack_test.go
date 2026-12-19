@@ -2,12 +2,27 @@ package halal
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
+
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv("YABANIN_VERTICAL_ASSETS"); !ok {
+		dir, err := filepath.Abs("../../../packs/verticals")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("YABANIN_VERTICAL_ASSETS", dir); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestHalalID(t *testing.T) {
 	p := New()

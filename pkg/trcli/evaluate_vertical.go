@@ -24,21 +24,26 @@ type verticalPreviewFlags struct {
 }
 
 type verticalPreviewResult struct {
-	PackID      string            `json:"pack_id"`
-	PackVersion string            `json:"pack_version"`
-	Digest      string            `json:"digest"`
-	Region      policy.Region     `json:"region"`
-	Denied      bool              `json:"denied"`
-	Reason      string            `json:"reason"`
-	Metadata    map[string]string `json:"metadata"`
-	Offline     bool              `json:"offline"`
-	Activated   bool              `json:"activated"`
+	prompt, model string
+	program       bool
+	counts        map[string]int
+	PackID        string            `json:"pack_id"`
+	PackVersion   string            `json:"pack_version"`
+	Digest        string            `json:"digest"`
+	Region        policy.Region     `json:"region"`
+	Denied        bool              `json:"denied"`
+	Reason        string            `json:"reason"`
+	Metadata      map[string]string `json:"metadata"`
+	Offline       bool              `json:"offline"`
+	Activated     bool              `json:"activated"`
 }
 
 type verticalComparisonResult struct {
 	verticalPreviewResult
 	Previous        verticalPreviewResult `json:"previous"`
 	DecisionChanged bool                  `json:"decision_changed"`
+	PromptChanged   *bool                 `json:"prompt_changed,omitempty"`
+	ModelChanged    *bool                 `json:"model_changed,omitempty"`
 }
 
 func evaluateVerticalCmd() *cobra.Command {
@@ -118,11 +123,24 @@ func readVerticalSample(in io.Reader) (verticals.Request, error) {
 
 func previewVertical(ctx context.Context, pack *profile.Pack, digest string, sample verticals.Request) (verticalPreviewResult, error) {
 	sample.Metadata = make(map[string]string)
-	_, response, err := pack.Transform(ctx, sample)
+	prog, programErr := pack.Program()
+	isProgram := programErr == nil
+	var response verticals.Response
+	var counts map[string]int
+	var err error
+	if isProgram {
+		response, counts, err = prog.TransformWithCounts(sample)
+	} else {
+		_, response, err = pack.Transform(ctx, sample)
+	}
+	if isProgram && err != nil && response.DenyReason == "" {
+		return verticalPreviewResult{}, errors.New("vertical preview: program execution failed")
+	}
 	if err != nil && (!response.Deny || errors.Is(err, profile.ErrUnavailable)) {
 		return verticalPreviewResult{}, errVerticalPreview
 	}
 	return verticalPreviewResult{
+		prompt: response.Prompt, model: response.Model, program: isProgram, counts: counts,
 		PackID: pack.ID(), PackVersion: pack.Version(), Digest: digest, Region: pack.Region(),
 		Denied: response.Deny, Reason: response.DenyReason, Metadata: response.Metadata,
 		Offline: true, Activated: false,
@@ -134,6 +152,10 @@ func (f *verticalPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	return f.preview(cmd, current, previous)
+}
+
+func (f *verticalPreviewFlags) preview(cmd *cobra.Command, current, previous *profile.Pack) error {
 	sample, err := readVerticalSample(cmd.InOrStdin())
 	if err != nil {
 		return err
@@ -150,10 +172,44 @@ func (f *verticalPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	return enc.Encode(verticalComparisonResult{
+	return enc.Encode(compareVertical(result, prior))
+}
+
+type decisionFacts struct {
+	Denied        bool           `json:"denied"`
+	ReasonClass   string         `json:"reason_class"`
+	FindingCounts map[string]int `json:"finding_counts"`
+}
+
+func (r verticalPreviewResult) facts() decisionFacts {
+	reason := "allowed"
+	if r.Denied {
+		reason = "policy_denial"
+	}
+	return decisionFacts{r.Denied, reason, r.counts}
+}
+
+type programComparison struct {
+	decisionFacts
+	Previous        decisionFacts `json:"previous"`
+	DecisionChanged bool          `json:"decision_changed"`
+	PromptChanged   bool          `json:"prompt_changed"`
+	ModelChanged    bool          `json:"model_changed"`
+}
+
+func compareVertical(result, prior verticalPreviewResult) any {
+	if result.program || prior.program {
+		prompt, model := result.prompt != prior.prompt, result.model != prior.model
+		changed := prompt || model || verticalDecisionChanged(result, prior) || !maps.Equal(result.counts, prior.counts)
+		return programComparison{result.facts(), prior.facts(), changed, prompt, model}
+	}
+	return verticalComparisonResult{
 		verticalPreviewResult: result,
 		Previous:              prior,
-		DecisionChanged: result.Denied != prior.Denied || result.Reason != prior.Reason ||
-			!maps.Equal(result.Metadata, prior.Metadata),
-	})
+		DecisionChanged:       verticalDecisionChanged(result, prior),
+	}
+}
+
+func verticalDecisionChanged(result, prior verticalPreviewResult) bool {
+	return result.Denied != prior.Denied || result.Reason != prior.Reason || !maps.Equal(result.Metadata, prior.Metadata)
 }

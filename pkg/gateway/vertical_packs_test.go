@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,12 +12,112 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
+	"github.com/stretchr/testify/require"
 )
 
 const (
 	educationID = "education_ferpa"
 	legalID     = "legal_privilege"
 )
+
+func TestPinnedProgramCannotRegister(t *testing.T) {
+	for _, id := range []string{educationID, legalID} {
+		t.Run(id, func(t *testing.T) { checkPinnedProgram(t, id) })
+	}
+}
+
+func checkPinnedProgram(t *testing.T, id string) {
+	t.Helper()
+	shipped := verticalTestEnv(t)
+	packs, err := loadVerticalPacks(config.Gateway{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := findVertical(t, packs, educationID)
+	header, _, _ := strings.Cut(string(verticalAsset(t, shipped, id)), `"transform":`)
+	data := []byte(header + `"program":{"version":1,"requires":{"local_operators":{"min_major":1,"max_major":1}},"evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[]},"report":{"encoding":"json_v1","fields":[{"name":"test","kind":"number","value":1}]}}}`)
+	// The first revision remains the only one available to serving traffic.
+	dir := t.TempDir()
+	writeVerticalAsset(t, dir, id, data)
+	t.Setenv("YABANIN_VERTICAL_PACK_DIR", dir)
+	t.Setenv("YABANIN_VERTICAL_PACK_PINS", verticalPin(id, data))
+	registry, err := loadVerticalRegistry(config.Gateway{}, true, slog.Default())
+	if registry != nil || err == nil || !strings.Contains(err.Error(), "unsupported program") {
+		t.Fatalf("registry=%v err=%v", registry, err)
+	}
+	requireEducationTransform(t, active, "student", true)
+}
+
+func TestVerticalRejectsUndeclaredProgramAdapter(t *testing.T) {
+	checkUndeclaredProgram(t)
+}
+
+func checkUndeclaredProgram(t *testing.T) {
+	t.Helper()
+	dir := verticalTestEnv(t)
+	id := "future_program"
+	data := []byte(strings.Replace(string(verticalAsset(t, dir, "healthcare_phi")), `"healthcare_phi"`, `"future_program"`, 1))
+	external := t.TempDir()
+	writeVerticalAsset(t, external, id, data)
+	p, err := profile.Load(external, id, "GLOBAL", fmt.Sprintf("%x", sha256.Sum256(data)))
+	require.NoError(t, err)
+	_, err = p.Program()
+	require.NoError(t, err)
+	previous := verticalDescriptors
+	verticalDescriptors = append(slices.Clone(previous), packDescriptor{id: id, trafficEligible: true, load: func(string, string) (verticals.Vertical, error) { return p, nil }})
+	t.Cleanup(func() { verticalDescriptors = previous })
+	reg, err := loadVerticalRegistry(config.Gateway{}, true, testLogger())
+	require.ErrorContains(t, err, id)
+	require.Nil(t, reg)
+}
+
+var libraryIDs = []string{"halal_bpjph", "carbon_brsr", "healthcare_phi", "finance_rbi", "defense_itar"}
+
+func verticalAssetsExcept(t *testing.T, source, absent string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, id := range slices.Concat(libraryIDs, []string{educationID, legalID}) {
+		if id != absent {
+			writeVerticalAsset(t, dir, id, verticalAsset(t, source, id))
+		}
+	}
+	return dir
+}
+
+func TestVerticalLibraryAssets(t *testing.T) {
+	shipped := verticalTestEnv(t)
+	for _, id := range libraryIDs {
+		t.Run(id, func(t *testing.T) {
+			assets := verticalAssetsExcept(t, shipped, id)
+			t.Setenv("YABANIN_VERTICAL_ASSETS", assets)
+			requireVerticalFailure(t, true, id)
+			data := append(verticalAsset(t, shipped, id), '\n')
+			writeVerticalAsset(t, assets, id, data)
+			requireVerticalFailure(t, true, id)
+			external := t.TempDir()
+			writeVerticalAsset(t, external, id, data)
+			pin := verticalPin(id, data)
+			t.Setenv("YABANIN_VERTICAL_PACK_DIR", external)
+			t.Setenv("YABANIN_VERTICAL_PACK_PINS", pin)
+			reg, err := loadVerticalRegistry(config.Gateway{}, true, testLogger())
+			require.NoError(t, err)
+			require.NotNil(t, reg.Get(id))
+			require.ErrorIs(t, reg.EnableFor(verticalOrgA, id), verticals.ErrTrafficIneligible)
+			in := verticals.Request{Prompt: "student"}
+			_, out, err := reg.PreTransform(t.Context(), verticalOrgA, in)
+			require.NoError(t, err)
+			require.Equal(t, in, out)
+			_, response, err := verticals.EvaluateRequest(t.Context(), reg.Get(id), in, nil)
+			require.ErrorIs(t, err, verticals.ErrTrafficIneligible)
+			require.True(t, response.Deny)
+			_, response, err = reg.Get(id).Transform(t.Context(), in)
+			require.ErrorIs(t, err, verticals.ErrTrafficIneligible)
+			require.True(t, response.Deny)
+			requireAssignmentFailure(t, verticalShippedAssignment+","+assignment(verticalOrgA, id, strings.TrimPrefix(pin, id+"=")), true, verticalOrgA)
+		})
+	}
+}
 
 func verticalTestEnv(t *testing.T) string {
 	t.Helper()
@@ -116,7 +217,7 @@ func TestLoadVerticalPacksUnselectedAssetFailure(t *testing.T) {
 				if selected == educationID {
 					other = legalID
 				}
-				external, assets := t.TempDir(), t.TempDir()
+				external, assets := t.TempDir(), verticalAssetsExcept(t, shipped, other)
 				data := verticalAsset(t, shipped, selected)
 				writeVerticalAsset(t, external, selected, data)
 				if damaged {
@@ -185,7 +286,6 @@ func TestLoadVerticalPacksExternalSnapshot(t *testing.T) {
 	requireEducationTransform(t, old, "student", false)
 
 	writeVerticalAsset(t, external, educationID, changed)
-	t.Setenv("YABANIN_VERTICAL_ASSETS", t.TempDir())
 	t.Setenv("YABANIN_VERTICAL_PACK_PINS", verticalPin(educationID, changed)+","+verticalPin(legalID, legal))
 	packs, err = loadVerticalPacks(config.Gateway{}, true)
 	if err != nil || len(packs) != 8 {

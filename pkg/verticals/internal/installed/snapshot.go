@@ -18,9 +18,11 @@ import (
 
 // Asset fixes the expected identity and shipped digest of one profile.
 type Asset struct {
-	ID     string
-	Region policy.Region
-	Digest string
+	LegacyOnly   bool
+	AllowProgram bool
+	ID           string
+	Region       policy.Region
+	Digest       string
 }
 
 // Snapshot keeps the first load result, including failure. Repair requires a new instance.
@@ -62,7 +64,10 @@ func (a Asset) load(dir, digest string) (*profile.Pack, error) {
 		dir = shippedDirectory()
 		digest = a.Digest
 	}
-	return profile.Load(dir, a.ID, a.Region, digest)
+	if !a.LegacyOnly && a.AllowProgram {
+		return profile.Load(dir, a.ID, a.Region, digest)
+	}
+	return profile.LoadLegacy(dir, a.ID, a.Region, digest)
 }
 
 func shippedDirectory() string {
@@ -78,6 +83,14 @@ func shippedDirectory() string {
 
 // Err reports the original verification failure, if any.
 func (r *Revision) Err() error { return r.err }
+
+// Program exposes helpers from the same pinned instance used by the vertical operations.
+func (r *Revision) Program() (*profile.Program, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.pack.Program()
+}
 
 // Digest is empty unless the profile matched the selected pin.
 func (r *Revision) Digest() string {
