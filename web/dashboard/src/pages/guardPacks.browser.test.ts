@@ -19,6 +19,10 @@ async function pageBundle() {
     import { createRoot } from 'react-dom/client'
     import { GuardPacksPage } from './GuardPacksPage'
     import '../i18n/index'
+    import styles from '../index.css?inline'
+    const sheet = document.createElement('style')
+    sheet.textContent = styles
+    document.head.append(sheet)
     createRoot(document.getElementById('root')).render(<GuardPacksPage />)
   `
   const result = await build({
@@ -246,7 +250,10 @@ async function whileComparisonPending(
     release()
   }
   const late = await pending.response()
-  if (late) await late.finished()
+  if (fixture.action === 'compare-sample') {
+    assert.equal(late, null)
+    assert.match(pending.failure()?.errorText ?? '', /ERR_ABORTED/)
+  } else if (late) await late.finished()
   await expect(page.getByTestId('guardpacks-comparison-error')).toHaveCount(0)
   await expectComparisonReadOnly(page)
 }
@@ -405,6 +412,20 @@ async function jumpToDifference(page: Page, side: 'current' | 'previous', key: '
   return target
 }
 
+async function expectScrolledMatch(target: Locator) {
+  const viewport = await target.evaluate(row => {
+    const table = row.closest('table')!
+    const pane = table.parentElement!
+    const header = table.tHead!
+    return {
+      scrolled: pane.scrollTop > 0 && pane.scrollHeight > pane.clientHeight,
+      sticky: getComputedStyle(header).position === 'sticky',
+      visible: row.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
+    }
+  })
+  assert.deepEqual(viewport, { scrolled: true, sticky: true, visible: true })
+}
+
 function numberedMatches(count: number) {
   return Array.from({ length: count }, (_, index) => ({
     rule_id: 'number-' + (index + 1), rule_version: 'r1', start_byte: 4, end_byte: 8,
@@ -438,6 +459,8 @@ async function matchNavigationTests(t: TestContext, browser: Browser, code: stri
     await expect(field('previous').locator('tbody tr').first()).toContainText('number-101')
 
     await jumpToDifference(page, 'current', 'Enter')
+    await expectScrolledMatch(now)
+    await expectScrolledMatch(prior)
     await expect(now.getByRole('cell')).toHaveText(['number-100', 'r2', '[4, 8)'])
     await expect(prior.getByRole('cell')).toHaveText(['number-100', 'r1', '[4, 8)'])
     await field('current-next').click()
@@ -543,6 +566,8 @@ async function sampleComparisonTests(t: TestContext, browser: Browser, code: str
     await clickPost(page, 'compare-sample', run, { ...comparisonBody, sample: text })
     await expect(input).toHaveValue('')
     await expect(field('limit')).toBeVisible()
+    await expect(field('current').getByText('Limit reached', { exact: true })).toBeVisible()
+    await expect(field('previous').getByText('Limit reached', { exact: true })).toHaveCount(0)
     const rows = field('current').locator('tbody tr')
     await expect(rows).toHaveCount(50)
     await expect(rows.last()).toContainText('[49, 50)')
@@ -550,11 +575,15 @@ async function sampleComparisonTests(t: TestContext, browser: Browser, code: str
     await expect(rows).toHaveCount(50)
     await expect(rows.first()).toContainText('[50, 51)')
     await expect(field('limit')).toBeVisible()
+    await expect(field('current').getByText('Limit reached', { exact: true })).toBeVisible()
+    await expect(field('previous').getByText('Limit reached', { exact: true })).toHaveCount(0)
     await field('current-prev').click()
     await expect(rows.first()).toContainText('[0, 1)')
     const missing = await jumpToDifference(page, 'previous', 'Enter')
     await expect(missing).toContainText('No match at this position')
     await expect(field('limit')).toBeVisible()
+    await expect(field('current').getByText('Limit reached', { exact: true })).toBeVisible()
+    await expect(field('previous').getByText('Limit reached', { exact: true })).toHaveCount(0)
     await expectComparisonReadOnly(page)
     assert.deepEqual(requests, [compareSampleURL])
   })
