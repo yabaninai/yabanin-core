@@ -102,10 +102,23 @@ and restart, or unset both override variables and restart with the shipped files
 ### Go initialization
 
 `NewSingaporePack`, `NewIndiaPack`, `NewIndonesiaPack` and `NewJapanPack`
-each resolve their own external default file. If the file cannot be loaded, the pack denies requests. Keep each pack as a pointer
-and do not copy it after first use. For explicit initialization, use
-`LoadResidencyDefaults(dir string, pins map[string]string) ([]policy.Pack, error)`
-and handle the returned error before using the packs.
+each load one file from `YABANIN_RESIDENCY_ASSETS` or the executable's
+`packs/residency` directory and verify its published digest. The constructors
+ignore the gateway's `YABANIN_RESIDENCY_PACK_DIR` and
+`YABANIN_RESIDENCY_PACK_PINS` settings.
+
+For explicit initialization, call `LoadResidencyDefaults(dir, pins)` with
+an absolute directory and a Go `map[string]string` from pack ID to lowercase
+SHA-256 digest. Only listed packs come from that directory. All others use
+shipped files and digests. To verify all shipped files at startup, call
+`LoadResidencyDefaults("", nil)`. Handle any error before using the packs.
+
+Each instance keeps the first load result, including a failure. Constructors
+load immediately. A zero-value pack loads on its first `DefaultRules` or
+`Evaluate` call. If loading fails, the pack denies requests even when
+`Evaluate` receives a rule override. After restoring or replacing a file,
+create a new instance to load it again. Keep the pack as a pointer and
+avoid copying it after first use.
 
 ### Transfer and check a decision offline
 
