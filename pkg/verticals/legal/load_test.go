@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +13,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
+
+// writeRevision stores a profile revision inside the private fixture directory.
+func writeRevision(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.WriteFile(name, data, 0o600))
+}
 
 func TestShippedLegalDefaults(t *testing.T) {
 	require.Equal(t, ResidencyRule{
@@ -27,7 +35,7 @@ func TestLoadPinnedLegalRevision(t *testing.T) {
 	raw, err := os.ReadFile("../../../packs/verticals/legal_privilege.json")
 	require.NoError(t, err)
 	revision := strings.NewReplacer(`"pack_version": "1"`, `"pack_version": "2"`, `"privileged communication"`, `"restricted counsel memo"`).Replace(string(raw))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "legal_privilege.json"), []byte(revision), 0o600))
+	writeRevision(t, dir, "legal_privilege.json", []byte(revision))
 	pin := fmt.Sprintf("%x", sha256.Sum256([]byte(revision)))
 	pack, err := Load(dir, pin)
 	require.NoError(t, err)
@@ -70,7 +78,7 @@ func TestLegalRejectsPinnedProgramBeforeCompilation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			data := []byte(tc.doc)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "legal_privilege.json"), data, 0o600))
+			writeRevision(t, dir, "legal_privilege.json", data)
 			pin := fmt.Sprintf("%x", sha256.Sum256(data))
 			_, err := profile.Load(dir, "legal_privilege", "GLOBAL", pin)
 			if tc.compilable {

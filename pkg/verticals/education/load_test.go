@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +13,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
+
+// writeRevision stores a profile revision inside the private fixture directory.
+func writeRevision(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.WriteFile(name, data, 0o600))
+}
 
 func TestShippedEducationDefaults(t *testing.T) {
 	require.Equal(t, ResidencyRule{
@@ -27,7 +35,7 @@ func TestLoadPinnedEducationRevision(t *testing.T) {
 	raw, err := os.ReadFile("../../../packs/verticals/education_ferpa.json")
 	require.NoError(t, err)
 	revision := strings.NewReplacer(`"pack_version": "1"`, `"pack_version": "2"`, `"student", "grade", "gpa"`, `"transcript"`).Replace(string(raw))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "education_ferpa.json"), []byte(revision), 0o600))
+	writeRevision(t, dir, "education_ferpa.json", []byte(revision))
 	pin := fmt.Sprintf("%x", sha256.Sum256([]byte(revision)))
 	pack, err := Load(dir, pin)
 	require.NoError(t, err)
@@ -69,7 +77,7 @@ func TestEducationRejectsPinnedProgramBeforeCompilation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			data := []byte(tc.doc)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "education_ferpa.json"), data, 0o600))
+			writeRevision(t, dir, "education_ferpa.json", data)
 			pin := fmt.Sprintf("%x", sha256.Sum256(data))
 			_, err := profile.Load(dir, "education_ferpa", "US", pin)
 			if tc.compilable {
