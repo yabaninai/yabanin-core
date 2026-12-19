@@ -1,0 +1,245 @@
+package config
+
+import (
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/reireirei/yabanin/internal/packfile"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
+)
+
+const maxServicesFile = 256 << 10
+const maxBindings = 256
+
+type PackService struct {
+	OrgID              string            `json:"org_id"`
+	ID                 string            `json:"id"`
+	Target             string            `json:"target"`
+	Revision           string            `json:"revision"`
+	Enabled            bool              `json:"enabled"`
+	Method             string            `json:"method"`
+	Origin             string            `json:"origin"`
+	Path               string            `json:"path"`
+	Operation          string            `json:"operation"`
+	Purpose            string            `json:"purpose"`
+	DataClass          string            `json:"data_class"`
+	RecipientRole      string            `json:"recipient_role"`
+	PermittedFields    []string          `json:"permitted_fields"`
+	ProcessingLocation string            `json:"processing_location"`
+	StorageLocation    string            `json:"storage_location"`
+	EvidenceExpires    time.Time         `json:"evidence_expires"`
+	Input              profile.SchemaPin `json:"input"`
+	Output             profile.SchemaPin `json:"output"`
+	CredentialRef      string            `json:"credential_ref"`
+	Deadline           time.Duration     `json:"-"`
+	RequestByteCap     int               `json:"request_byte_cap"`
+	ReplyByteCap       int               `json:"reply_byte_cap"`
+	MaxInFlight        int               `json:"max_in_flight"`
+	MaxCost            int64             `json:"-"`
+}
+
+// PackServices loads one startup snapshot. An unset path grants no bindings.
+func (Gateway) PackServices() ([]PackService, error) {
+	name := os.Getenv("YABANIN_PACK_SERVICES_FILE")
+	if name == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(name) {
+		return nil, errors.New("pack services: expected absolute file path")
+	}
+	before, err := os.Lstat(name)
+	if err != nil || !before.Mode().IsRegular() {
+		return nil, errors.New("pack services: expected regular file")
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		return nil, errors.New("pack services: file changed")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxServicesFile+1))
+	if err != nil {
+		return nil, err
+	}
+	return decodePackServices(raw)
+}
+
+func decodePackServices(raw []byte) ([]PackService, error) {
+	if len(raw) > maxServicesFile {
+		return nil, errors.New("pack services: file size limit")
+	}
+	var doc struct {
+		Bindings []jsontext.Value `json:"bindings"`
+	}
+	if err := decodeServiceJSON(raw, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Bindings == nil || len(doc.Bindings) > maxBindings {
+		return nil, errors.New("pack services: expected bounded bindings array")
+	}
+	seen := make(map[[2]string]bool, len(doc.Bindings))
+	rows := make([]PackService, 0, len(doc.Bindings))
+	for i, row := range doc.Bindings {
+		b, err := decodeBinding(row)
+		if err != nil {
+			return nil, fmt.Errorf("binding %d: %w", i, err)
+		}
+		key := [2]string{b.OrgID, b.ID}
+		if seen[key] {
+			return nil, fmt.Errorf("binding %d: duplicate binding", i)
+		}
+		seen[key] = true
+		rows = append(rows, b)
+	}
+	return rows, nil
+}
+
+func decodeBinding(row jsontext.Value) (PackService, error) {
+	var wire struct {
+		PackService
+		Duration string `json:"deadline"`
+		Cost     *int64 `json:"max_cost"`
+	}
+	if err := decodeServiceJSON(row, &wire); err != nil {
+		return PackService{}, err
+	}
+	if wire.Cost == nil {
+		return PackService{}, errors.New("expected explicit cost cap")
+	}
+	d, err := time.ParseDuration(wire.Duration)
+	if err != nil {
+		return PackService{}, errors.New("invalid deadline")
+	}
+	b := wire.PackService
+	b.Deadline = d
+	b.MaxCost = *wire.Cost
+	return b, b.Validate()
+}
+
+func decodeServiceJSON(raw []byte, dst any) error {
+	err := jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true))
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, jsontext.ErrDuplicateName):
+		return errors.New("pack services: duplicate key")
+	case errors.Is(err, jsonv2.ErrUnknownName):
+		return errors.New("pack services: unknown member")
+	default:
+		return errors.New("pack services: invalid JSON or field type")
+	}
+}
+
+func (b PackService) Validate() error {
+	org, err := uuid.Parse(b.OrgID)
+	if err != nil || org == uuid.Nil || org.String() != b.OrgID {
+		return errors.New("expected canonical org UUID")
+	}
+	if err := b.validateLabels(); err != nil {
+		return err
+	}
+	for _, pin := range []profile.SchemaPin{b.Input, b.Output} {
+		if !packfile.ValidID(pin.ID) || !packfile.ValidDigest(pin.SHA256) {
+			return errors.New("invalid schema pin")
+		}
+	}
+	if err := b.validateLimits(); err != nil {
+		return err
+	}
+	return b.validateEndpoint()
+}
+
+func (b PackService) validateLabels() error {
+	for _, label := range []struct{ name, value string }{{"id", b.ID}, {"target", b.Target}, {"revision", b.Revision}, {"credential_ref", b.CredentialRef}, {"operation", b.Operation}, {"purpose", b.Purpose}, {"data_class", b.DataClass}, {"recipient_role", b.RecipientRole}} {
+		if !packfile.ValidID(label.value) {
+			return fmt.Errorf("invalid %s label", label.name)
+		}
+	}
+	if len(b.PermittedFields) != 1 || !packfile.ValidID(b.PermittedFields[0]) {
+		return errors.New("expected one permitted field")
+	}
+	return nil
+}
+
+func (b PackService) validateLimits() error {
+	switch {
+	case b.Deadline <= 0 || b.Deadline > 30*time.Second:
+		return errors.New("invalid deadline")
+	case b.RequestByteCap <= 0 || b.RequestByteCap > 1<<20:
+		return errors.New("invalid request byte cap")
+	case b.ReplyByteCap <= 0 || b.ReplyByteCap > 1<<20:
+		return errors.New("invalid reply byte cap")
+	case b.MaxInFlight <= 0 || b.MaxInFlight > 64:
+		return errors.New("invalid in-flight cap")
+	case b.MaxCost < 0:
+		return errors.New("invalid cost cap")
+	}
+	return nil
+}
+
+var literalPath = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
+var dnsLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+func (b PackService) validateEndpoint() error {
+	if b.Method != "POST" {
+		return errors.New("expected POST method")
+	}
+	if !literalPath.MatchString(b.Path) || path.Clean(b.Path) != b.Path {
+		return errors.New("expected exact absolute path")
+	}
+	u, err := url.Parse(b.Origin)
+	if err != nil || u.Scheme != "https" || u.Path != "" {
+		return errors.New("expected HTTPS origin without path")
+	}
+	if u.User != nil {
+		return errors.New("origin userinfo forbidden")
+	}
+	if strings.ContainsAny(b.Origin, "?#") {
+		return errors.New("origin query or fragment forbidden")
+	}
+	return validateServiceHost(u)
+}
+
+func validateServiceHost(u *url.URL) error {
+	if strings.HasSuffix(u.Host, ":") {
+		return errors.New("empty origin port")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || n == 0 {
+			return errors.New("invalid origin port")
+		}
+	}
+	return validateOriginName(u.Hostname(), u.Host)
+}
+
+func validateOriginName(host, authority string) error {
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Zone() == "" && (!ip.Is6() || strings.HasPrefix(authority, "[")) {
+		return nil
+	}
+	if len(host) > 253 || strings.Contains(authority, "[") {
+		return errors.New("invalid origin host")
+	}
+	for _, part := range strings.Split(host, ".") {
+		if !dnsLabel.MatchString(part) {
+			return errors.New("invalid origin host")
+		}
+	}
+	return nil
+}
