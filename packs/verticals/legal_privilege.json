@@ -1,0 +1,32 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "legal_privilege",
+  "pack_version": "1",
+  "region": "GLOBAL",
+  "name": "Legal Privilege & Ethics",
+  "description": "Attorney-client privilege protection: detects privileged legal communications, prevents them from reaching upstream models, and enforces strict data residency.",
+  "defaults": {
+    "allowed_jurisdictions": ["US", "EU", "SG"],
+    "allowed_model_families": ["sovereign_us", "sovereign_sg", "open_weights"],
+    "data_residency": "US",
+    "cross_border_allowed": false
+  },
+  "transform": {
+    "source": "prompt_system",
+    "markers": ["attorney-client", "privileged communication", "work product doctrine", "confidential legal advice"],
+    "action": "deny",
+    "metadata": {
+      "legal_privilege_detected": "true"
+    },
+    "deny": {
+      "marker_key": "privilege_term",
+      "reason_prefix": "attorney-client privilege detected —",
+      "reason_suffix": "blocked",
+      "error_prefix": "legal privilege violation:"
+    }
+  },
+  "report": {
+    "vertical": "legal",
+    "compliance": "attorney_privilege"
+  }
+}
