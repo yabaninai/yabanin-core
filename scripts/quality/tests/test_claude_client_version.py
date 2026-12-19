@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 GO_TEST = "pkg/gateway/messages_claude_real_test.go"
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 DIGEST = r"[0-9a-f]{64}"
@@ -27,6 +27,12 @@ class ClaudeClientVersionTests(unittest.TestCase):
     def test_guide_version_matches_go_pin(self):
         versions = self.matches("docs/clients/claude-code.md", rf"^The real-binary suite uses Claude Code ({VERSION})$")
         self.assertEqual(versions, [self.go_pin("claudeExpectedVersion", VERSION)])
+
+    def test_documented_executable_digests_match_go_pin(self):
+        digest = self.go_pin("claudeExpectedSHA256", DIGEST)
+        for path in ("docs/clients/claude-code.md", "docs/clients/compatibility-matrix.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.matches(path, rf"executable SHA-256\s+`({DIGEST})`"), [digest], path)
 
     def test_workflow_package_and_executable_match_go_pins(self):
         version = self.go_pin("claudeExpectedVersion", VERSION)
