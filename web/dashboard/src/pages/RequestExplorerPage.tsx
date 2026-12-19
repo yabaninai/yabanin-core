@@ -566,7 +566,7 @@ function storedString(lineage: unknown, fallback?: string) {
   return typeof lineage === 'string' ? lineage : fallback || undefined
 }
 
-function inspectorRecord(id: string, loading: boolean, detail: RequestDetail | null, privacy: boolean) {
+function inspectorRecord(id: string, loading: boolean, detail: RequestDetail | null, privacy: boolean, rowKeys: string[]) {
   if (loading || !id) return null
   return {
     id,
@@ -575,6 +575,7 @@ function inspectorRecord(id: string, loading: boolean, detail: RequestDetail | n
     // Requests predating lineage tracing still have a timestamp in the request log.
     timing: storedString(detail?.created_at),
     raw: privacy ? undefined : detail ?? undefined,
+    attempts: detail ? { orgId: detail.org_id, requestId: detail.request_id, rowKeys } : undefined,
   }
 }
 
@@ -1280,7 +1281,7 @@ export function RequestExplorerPage() {
         <RequestInspector
           variant="drawer"
           loading={inspectorLoading}
-          record={inspectorRecord(inspectId, inspectorLoading, visibleInspectDetail, privacy)}
+          record={inspectorRecord(inspectId, inspectorLoading, visibleInspectDetail, privacy, inspectRowKeys)}
           fields={[
             ...exchangeFields(t, visibleInspectDetail, privacy, isRoot, org, inspectId, inspectRowKeys),
             ...buildDetailFields(t, visibleInspectDetail, privacy, (key, value) => addLabelClause(key, value)),

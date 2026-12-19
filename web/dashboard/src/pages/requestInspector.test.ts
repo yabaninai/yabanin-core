@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { RequestAttempt, RequestAttemptPage } from '../api/requests.ts'
 import { ApiError } from '../api/transport.ts'
+import { attemptCoverageState, attemptWaterfall, appendAttemptPage, attemptRowKey } from '../lib/attemptWaterfall.ts'
 import { answerStatusText } from './answerStatusText.ts'
 import { exchangeFailure } from './requestExchangeDenial.ts'
 import { requestBodyText } from './requestBodyText.ts'
@@ -123,5 +125,86 @@ describe('request inspector helpers', () => {
     assert.equal(status({ status: 'partial', reason: 'capture_limit', truncated: true, content: 'answer' }),
       'explorer.detailAnswerPartial · capture_limit · explorer.detailAnswerTruncated')
     assert.equal(status({ status: 'complete', truncated: true, content: '' }), 'explorer.detailAnswerComplete · explorer.detailAnswerTruncated')
+  })
+})
+
+const first: RequestAttempt = {
+  ordinal: 1, hop: 1, pass: 1, candidate_id: 'target-a', provider: 'alpha', model_requested: 'demo-a',
+  outcome: 'executed', no_send: false, http_status: 200, termination: 'hedge_lost', error_class: 'canceled',
+  start_ms: 10, first_byte_ms: 30, end_ms: 90,
+}
+const second: RequestAttempt = {
+  ordinal: 2, hop: 2, pass: 1, candidate_id: 'target-b', provider: 'beta', model_requested: 'demo-b',
+  outcome: 'executed', no_send: false, http_status: 200, termination: 'completed', error_class: '',
+  start_ms: 20, first_byte_ms: 40, end_ms: 70,
+}
+const third: RequestAttempt = {
+  ordinal: 3, hop: 3, pass: 1, candidate_id: 'target-c', provider: 'alpha', model_requested: 'demo-c',
+  outcome: 'not_executed', no_send: true, http_status: null, termination: 'policy_denied', error_class: 'policy',
+  start_ms: 100, first_byte_ms: null, end_ms: 100,
+}
+const firstPage: RequestAttemptPage = {
+  schema_version: 1, coverage: 'partial', invocation_id: '176c0cb0-10f9-4aaa-a8f5-b1e2dcf6cefd',
+  attempts: [first], next_cursor: 'a8d0ef87-fe07-4c4f-ab0b-68fd173eec27',
+}
+
+describe('attempts waterfall', () => {
+  it('preserves overlapping intervals, dispatch order, measured zero duration, and no-send', () => {
+    const view = attemptWaterfall([first, second, third])
+    assert.equal(view.endMs, 100)
+    assert.deepEqual(view.rows.map(({ attempt, startMs, endMs, firstByteMs, durationMs }) => (
+      [attempt.ordinal, startMs, endMs, firstByteMs, durationMs, attempt.no_send]
+    )), [[1, 10, 90, 30, 80, false], [2, 20, 70, 40, 50, false], [3, 100, 100, null, 0, true]])
+  })
+
+  it('does not draw clock skew, an open end, or a duration without a start', () => {
+    const view = attemptWaterfall([
+      { ...first, end_ms: 9 }, { ...second, end_ms: null }, { ...third, start_ms: 0 },
+    ])
+    assert.equal(view.endMs, 0)
+    assert.deepEqual(view.rows.map(({ startMs, endMs, firstByteMs, durationMs }) => (
+      [startMs, endMs, firstByteMs, durationMs]
+    )), [[null, null, null, null], [20, null, 40, null], [null, 100, null, null]])
+  })
+
+  it('ignores reversed first-byte clocks and unsafe integer offsets rather than drawing invented spans', () => {
+    const view = attemptWaterfall([
+      { ...first, first_byte_ms: 91 }, { ...second, end_ms: 9007199254740992 },
+    ])
+    assert.equal(view.endMs, 0)
+    assert.deepEqual(view.rows.map(({ startMs, firstByteMs, endMs, span }) => [startMs, firstByteMs, endMs, span]), [
+      [null, null, null, null], [20, 40, null, null],
+    ])
+  })
+
+  it('does not turn unknown or partial coverage into measured zero', () => {
+    const invocation_id = '176c0cb0-10f9-4aaa-a8f5-b1e2dcf6cefd'
+    assert.equal(attemptCoverageState({ schema_version: 1, coverage: 'unknown' }), 'unknown')
+    assert.equal(attemptCoverageState({ schema_version: 1, coverage: 'partial', invocation_id }), 'partial')
+    assert.equal(attemptCoverageState(firstPage), 'partial')
+    assert.equal(attemptCoverageState({ schema_version: 1, coverage: 'complete', invocation_id }), 'zero')
+    assert.equal(attemptCoverageState({ ...firstPage, coverage: 'complete' }), 'recorded')
+  })
+
+  it('appends the next sealed page without inventing a missing ordinal', () => {
+    const more: RequestAttemptPage = {
+      schema_version: 1, coverage: 'partial', invocation_id: firstPage.invocation_id, attempts: [third],
+    }
+    const loaded = appendAttemptPage(firstPage, more)
+    assert.deepEqual(loaded.attempts, [first, third])
+    assert.equal(loaded.next_cursor, undefined)
+    assert.equal(attemptCoverageState(loaded), 'partial')
+    assert.deepEqual(firstPage.attempts, [first])
+    assert.throws(() => appendAttemptPage(firstPage, firstPage), /invalid attempt continuation/)
+    assert.throws(() => appendAttemptPage(firstPage, { ...more, coverage: 'complete' }), /invalid attempt continuation/)
+    assert.throws(() => appendAttemptPage(firstPage, { ...more, invocation_id: 'different' }), /invalid attempt continuation/)
+    assert.throws(() => appendAttemptPage(firstPage, { ...more, attempts: undefined }), /invalid attempt continuation/)
+  })
+
+  it('requires an exact physical row selector with no correlation fallback', () => {
+    assert.equal(attemptRowKey(['9007199254740993']), '9007199254740993')
+    for (const keys of [[], [''], ['0'], ['-1'], ['17', '18']]) {
+      assert.equal(attemptRowKey(keys), undefined)
+    }
   })
 })
