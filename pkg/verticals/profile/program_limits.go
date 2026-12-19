@@ -2,7 +2,7 @@ package profile
 
 import (
 	"errors"
-	"regexp"
+	"unicode/utf8"
 
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
@@ -40,14 +40,46 @@ func (w *workBudget) charge(n int) error {
 	return nil
 }
 
-func (w *workBudget) spans(re *regexp.Regexp, text string) ([][]int, error) {
+func (r expression) next(text string, pos int) []int {
+	if pos == 0 {
+		return r.re.FindStringIndex(text)
+	}
+	_, width := utf8.DecodeLastRuneInString(text[:pos])
+	base := pos - width
+	span := r.restart.FindStringIndex(text[base:])
+	if span == nil {
+		return nil
+	}
+	_, width = utf8.DecodeRuneInString(text[base+span[0]:])
+	return []int{base + span[0] + width, base + span[1]}
+}
+
+func (w *workBudget) spans(r expression, text string) ([][]int, error) {
 	if err := w.charge(len(text)); err != nil {
 		return nil, err
 	}
-	spans := re.FindAllStringIndex(text, w.matches+1)
-	if len(spans) > w.matches {
-		return nil, ErrLimit
+	var spans [][]int
+	last := -1
+	for pos := 0; pos <= len(text); {
+		s := r.next(text, pos)
+		if s == nil {
+			break
+		}
+		if err := w.charge(len(text) - s[0]); err != nil {
+			return nil, err
+		}
+		if s[0] != s[1] || s[0] != last {
+			if w.matches == 0 {
+				return nil, ErrLimit
+			}
+			w.matches--
+			spans = append(spans, s)
+		}
+		last, pos = s[1], s[1]
+		if s[0] == s[1] {
+			_, width := utf8.DecodeRuneInString(text[pos:])
+			pos += max(1, width)
+		}
 	}
-	w.matches -= len(spans)
 	return spans, nil
 }
