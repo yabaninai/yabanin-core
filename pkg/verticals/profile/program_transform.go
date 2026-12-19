@@ -11,7 +11,8 @@ import (
 )
 
 type pipeline struct {
-	Effect   string `json:"effect"`
+	Conflict *string `json:"conflict"`
+	Effect   string  `json:"effect"`
 	rewrites []expression
 	Init     string             `json:"metadata_init"`
 	Steps    []jsontext.Value   `json:"steps"`
