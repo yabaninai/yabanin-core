@@ -4,9 +4,9 @@ Runtime signals are **bounded, per-replica, advisory observations** produced whi
 detectors (agent-loop repetition, context inflation, provider concentration), retry and recursion pressure,
 and other short-lived runtime facts about a replica's own traffic.
 
-**Status: standalone shadow store; no request-path integration.** The reading base for the historical
-`path:line` anchors below is commit `af1e8e6f8b08ee75752d3d4615c96194388b73e4`. Sections 2 and 3 describe that
-base; §4 specifies what a wired implementation owes.
+**Status: standalone shadow store and agent-loop detector; no request-path integration.** The reading
+base for the historical `path:line` anchors below is commit `af1e8e6f8b08ee75752d3d4615c96194388b73e4`.
+Sections 2 and 3 describe that base; §4 specifies what a wired implementation owes.
 
 ## Standalone shadow package
 
@@ -25,6 +25,34 @@ counts and the last capacity-drop time. Fresh coverage means **no signals observ
 activity; loss or expiry makes coverage partial. Malformed submissions return typed errors separately.
 The stricter retained action wins in the advisory view, with the first retained spelling on a rank tie.
 No gateway, pipeline registry, durable admission, routing or billing behavior is changed.
+
+### Agent-loop detector
+
+`DetectAgentLoop` is a pure built-in detector for a complete, arrival-ordered `LoopStream` from one
+logical request or agent episode. The producer supplies a replica-unique `RequestKey` stable across
+replays, and one record per step attempt: a nonempty opaque identity (at most 128 ASCII bytes, using
+`A–Z`, `a–z`, `0–9`, `.`, `_`, `:`, or `-`), a timestamp, and an outcome class (`succeeded`, `failed`,
+or `canceled`). For example, the producer can supply a stable identity for a tool plus its argument
+digest; this detector does not normalize or ingest raw arguments. All three outcome classes count alike.
+
+The threshold is **2–256 attempts**, the window **1 ms–5 min**, and the allowed backward timestamp
+skew **0–min(window, 1 s)**, all inclusive. The detector compares event timestamps (not the store
+clock) to the latest timestamp seen so far, then evaluates accepted events in timestamp order without
+modifying the input. It computes the peak count for any **one** byte-identical step identity within
+an inclusive rolling window anywhere in the stream. Attempts need not be consecutive. A count at or
+above the threshold produces exactly one advisory `agent_loop` finding with action `flag`, reason
+`LoopThresholdReached`, and the peak count, threshold, and window. No step identity is carried in the finding.
+
+A complete stream below threshold returns `LoopBelowThreshold` with no finding. An empty or truncated
+stream, more than 256 steps, a missing request key, a missing or invalid step identity, a missing
+timestamp, an unsupported outcome class, or an event behind the latest timestamp by more than the
+configured tolerance returns a distinct abstention reason and no finding. Invalid configuration or
+malformed signal metadata returns a validation error instead.
+
+The returned event can go through `Step` or `Store.Observe`. The store retains the first live
+observation for `(replica, agent_loop, request key, flag)`, so submitting the same stream again does
+not increase the retained count or refresh the observation's TTL. The detector does not deduplicate
+steps within a stream; the producer must not include transparent retries as separate attempts.
 
 ## 1. The contract (proposal)
 
