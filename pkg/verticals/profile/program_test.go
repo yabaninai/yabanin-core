@@ -101,7 +101,7 @@ func TestInventoryTransform(t *testing.T) {
 	got, out, err = p.Transform(ctx, in)
 	require.Same(t, ctx, got)
 	require.EqualError(t, err, `missing "blocked"`)
-	require.Equal(t, verticals.Response{Deny: true}, out)
+	require.Equal(t, verticals.Response{Deny: true, DenyReason: `missing "blocked"`}, out)
 	require.Equal(t, map[string]string{"old": "keep"}, in.Metadata)
 	size, err := r.Size("items")
 	require.NoError(t, err)
@@ -199,7 +199,11 @@ func TestPipelineRollback(t *testing.T) {
 			in := verticals.Request{ModelRequested: model, Prompt: tc.text, Metadata: map[string]string{"keep": "yes"}}
 			_, out, err := p.Transform(t.Context(), in)
 			require.Error(t, err)
-			require.Equal(t, verticals.Response{Deny: true}, out)
+			want := verticals.Response{Deny: true}
+			if tc.name == "late guard" {
+				want.DenyReason = `missing "blocked"`
+			}
+			require.Equal(t, want, out)
 			require.Equal(t, map[string]string{"keep": "yes"}, in.Metadata)
 			n, err := r.Size("items")
 			require.NoError(t, err)

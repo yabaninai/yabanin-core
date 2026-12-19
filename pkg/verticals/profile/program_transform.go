@@ -28,6 +28,11 @@ func (s responseSelection) valid() bool {
 }
 
 type action func(*execution) error
+
+type policyDenial string
+
+func (d policyDenial) Error() string { return string(d) }
+
 type pendingPut struct {
 	table      string
 	key, value string
@@ -122,7 +127,7 @@ func (c check) require(t *execution) error {
 	defer t.p.mu.RUnlock()
 	v := keyValue(c.Field, t.in.OrgID, t.in.ModelRequested)
 	if !member(t.p.sets[c.State], v) {
-		return fmt.Errorf(c.Message, v)
+		return policyDenial(fmt.Sprintf(c.Message, v))
 	}
 	return nil
 }
@@ -141,6 +146,9 @@ func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
 	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: w}
 	for _, run := range p.pipeline.actions {
 		if err := run(&t); err != nil {
+			if reason, ok := err.(policyDenial); ok {
+				return verticals.Response{Deny: true, DenyReason: string(reason)}, err
+			}
 			return verticals.Response{Deny: true}, err
 		}
 	}

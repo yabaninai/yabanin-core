@@ -24,21 +24,25 @@ type verticalPreviewFlags struct {
 }
 
 type verticalPreviewResult struct {
-	PackID      string            `json:"pack_id"`
-	PackVersion string            `json:"pack_version"`
-	Digest      string            `json:"digest"`
-	Region      policy.Region     `json:"region"`
-	Denied      bool              `json:"denied"`
-	Reason      string            `json:"reason"`
-	Metadata    map[string]string `json:"metadata"`
-	Offline     bool              `json:"offline"`
-	Activated   bool              `json:"activated"`
+	prompt, model string
+	program       bool
+	PackID        string            `json:"pack_id"`
+	PackVersion   string            `json:"pack_version"`
+	Digest        string            `json:"digest"`
+	Region        policy.Region     `json:"region"`
+	Denied        bool              `json:"denied"`
+	Reason        string            `json:"reason"`
+	Metadata      map[string]string `json:"metadata"`
+	Offline       bool              `json:"offline"`
+	Activated     bool              `json:"activated"`
 }
 
 type verticalComparisonResult struct {
 	verticalPreviewResult
 	Previous        verticalPreviewResult `json:"previous"`
 	DecisionChanged bool                  `json:"decision_changed"`
+	PromptChanged   *bool                 `json:"prompt_changed,omitempty"`
+	ModelChanged    *bool                 `json:"model_changed,omitempty"`
 }
 
 func evaluateVerticalCmd() *cobra.Command {
@@ -119,10 +123,16 @@ func readVerticalSample(in io.Reader) (verticals.Request, error) {
 func previewVertical(ctx context.Context, pack *profile.Pack, digest string, sample verticals.Request) (verticalPreviewResult, error) {
 	sample.Metadata = make(map[string]string)
 	_, response, err := pack.Transform(ctx, sample)
+	_, programErr := pack.Program()
+	isProgram := programErr == nil
+	if isProgram && err != nil && response.DenyReason == "" {
+		return verticalPreviewResult{}, errors.New("vertical preview: program execution failed")
+	}
 	if err != nil && (!response.Deny || errors.Is(err, profile.ErrUnavailable)) {
 		return verticalPreviewResult{}, errVerticalPreview
 	}
 	return verticalPreviewResult{
+		prompt: response.Prompt, model: response.Model, program: isProgram,
 		PackID: pack.ID(), PackVersion: pack.Version(), Digest: digest, Region: pack.Region(),
 		Denied: response.Deny, Reason: response.DenyReason, Metadata: response.Metadata,
 		Offline: true, Activated: false,
@@ -150,10 +160,22 @@ func (f *verticalPreviewFlags) run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	return enc.Encode(verticalComparisonResult{
+	return enc.Encode(compareVertical(result, prior))
+}
+
+func compareVertical(result, prior verticalPreviewResult) verticalComparisonResult {
+	out := verticalComparisonResult{
 		verticalPreviewResult: result,
 		Previous:              prior,
 		DecisionChanged: result.Denied != prior.Denied || result.Reason != prior.Reason ||
 			!maps.Equal(result.Metadata, prior.Metadata),
-	})
+	}
+	if result.program || prior.program {
+		prompt := result.prompt != prior.prompt
+		model := result.model != prior.model
+		out.PromptChanged = &prompt
+		out.ModelChanged = &model
+		out.DecisionChanged = out.DecisionChanged || prompt || model
+	}
+	return out
 }
