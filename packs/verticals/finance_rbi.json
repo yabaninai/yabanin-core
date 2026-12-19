@@ -1,0 +1,66 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "finance_rbi",
+  "pack_version": "1",
+  "region": "IN",
+  "name": "Finance RBI Compliance",
+  "description": "Indian financial services compliance: model allow-listing, human-in-the-loop regulatory approval for sensitive requests, and RBI audit trail generation.",
+  "defaults": {
+    "allowed_jurisdictions": ["IN", "GLOBAL"],
+    "allowed_model_families": ["openai", "anthropic", "google", "sovereign_sg", "open_weights"],
+    "data_residency": "IN",
+    "cross_border_allowed": false
+  },
+  "program": {
+    "version": 1,
+    "requires": {"local_operators": {"min_major": 1, "max_major": 1}},
+    "state": {
+      "allowed_models": {"kind": "string_set", "empty": "allow"},
+      "pending_approvals": {"kind": "string_map"}
+    },
+    "matchers": {
+      "sensitive": {
+        "kind": "substring",
+        "source": "prompt_system",
+        "fold": "input_only",
+        "collect": "first_rule",
+        "terms": [
+          "credit score", "loan approval", "risk assessment", "AML", "kyc",
+          "fraud detection", "trading strategy", "portfolio", "margin call",
+          "liquidity ratio", "basel"
+        ],
+        "type": "sensitive",
+        "message": "matched %q",
+        "code": 0
+      }
+    },
+    "evaluate": {
+      "reason": "empty",
+      "checks": [
+        {"op": "region_allow", "message": "model region %q not in allowed jurisdictions"},
+        {"op": "family_allow", "message": "model family %q not in allowed families"},
+        {"op": "set_allow", "state": "allowed_models", "field": "model_requested", "message": "model %q not in RBI allow-list"}
+      ]
+    },
+    "transform": {
+      "metadata_init": "on_success",
+      "response": {"model": "requested", "prompt": "original"},
+      "steps": [
+        {"op": "require_member", "state": "allowed_models", "field": "model_requested", "message": "model %q not in finance allow-list"},
+        {"op": "annotate", "matcher": "sensitive", "literals": {"regulatory_decision": "true", "requires_approval": "true"}},
+        {"op": "put_on_match", "matcher": "sensitive", "state": "pending_approvals", "field": "model_requested", "prefix": "req-", "bytes": 8, "value": "pending"}
+      ]
+    },
+    "report": {
+      "encoding": "legacy_raw_strings",
+      "fields": [
+        {"name": "vertical", "kind": "string", "value": "finance"},
+        {"name": "org_id", "kind": "arg", "arg": "org_id"},
+        {"name": "from", "kind": "arg", "arg": "from"},
+        {"name": "until", "kind": "arg", "arg": "until"},
+        {"name": "compliance", "kind": "string", "value": "rbi"},
+        {"name": "pending_approvals", "kind": "cardinality", "state": "pending_approvals"}
+      ]
+    }
+  }
+}
