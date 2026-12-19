@@ -104,6 +104,18 @@ func TestInvalidServiceAdmission(t *testing.T) {
 	}
 }
 
+func TestV1ServiceCheckRejectedBeforeMatcherCompilation(t *testing.T) {
+	dir := t.TempDir()
+	raw := strings.NewReplacer(
+		`"version":2`, `"version":1`,
+		`"services":[`+sampleService+`],`, `"matchers":{"broken":{"kind":"bad"}},`,
+	).Replace(serviceProfile)
+	p, err := Load(dir, "example.local", "GLOBAL", pinService(t, dir, raw))
+	require.Nil(t, p)
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "transform.steps[0].service_check: requires program version 2")
+}
+
 func TestServiceDeclarationWithoutCheck(t *testing.T) {
 	dir := t.TempDir()
 	raw := strings.NewReplacer(sampleCheck, "", `"mandatory"`, `"advisory"`).Replace(serviceProfile)

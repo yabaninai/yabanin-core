@@ -47,8 +47,8 @@ func (p *Program) Services() []ServiceDecl { return slices.Clone(p.services) }
 func (p *Program) ServiceCheck() string { return p.serviceCheck }
 
 func compileServices(d *programDoc, host CapabilitySet) ([]ServiceDecl, string, error) {
-	if d.Version == 1 && d.Services == nil {
-		return nil, "", nil
+	if d.Version == 1 {
+		return nil, "", validateV1ServiceSyntax(d)
 	}
 	if d.Version != 2 {
 		return nil, "", invalidField("program.version")
@@ -70,6 +70,18 @@ func compileServices(d *programDoc, host CapabilitySet) ([]ServiceDecl, string, 
 		}
 	}
 	return decls, check, nil
+}
+
+func validateV1ServiceSyntax(d *programDoc) error {
+	if d.Services != nil {
+		return invalidField("program.version")
+	}
+	for i, step := range d.Transform.Steps {
+		if discriminator(step, "op") == "service_check" {
+			return invalidField(fmt.Sprintf("transform.steps[%d].service_check: requires program version 2", i))
+		}
+	}
+	return nil
 }
 
 func serviceDeclarations(raw []jsontext.Value) ([]ServiceDecl, map[string]bool, error) {
