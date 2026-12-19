@@ -44,6 +44,7 @@ type PackService struct {
 	Input              profile.SchemaPin `json:"input"`
 	Output             profile.SchemaPin `json:"output"`
 	CredentialRef      string            `json:"credential_ref"`
+	SendTenantHeader   bool              `json:"send_tenant_header"`
 	Deadline           time.Duration     `json:"-"`
 	RequestByteCap     int               `json:"request_byte_cap"`
 	ReplyByteCap       int               `json:"reply_byte_cap"`
