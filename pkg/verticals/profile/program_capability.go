@@ -11,30 +11,61 @@ type majorRange struct {
 	Max int `json:"max_major"`
 }
 
-// Zero marks a known capability without an installed implementation.
-var registeredMajors = map[string]int{"local_operators": 1, "cost_records": 1, "remote_lookup": 0}
+// CapabilitySet describes installed host implementations; pack data cannot add entries.
+type CapabilitySet struct {
+	localOperators, costRecords, remoteLookup, remoteEvaluate int
+}
 
-type capabilityError struct{ name string }
+func defaultCapabilities() CapabilitySet {
+	return CapabilitySet{localOperators: 1, costRecords: 1}
+}
 
-func (e *capabilityError) Error() string   { return fmt.Sprintf("%s: %s", ErrCapability, e.name) }
+func (c CapabilitySet) major(name string) int {
+	switch name {
+	case "local_operators":
+		return c.localOperators
+	case "cost_records":
+		return c.costRecords
+	case "remote_lookup":
+		return c.remoteLookup
+	case "remote_evaluate":
+		return c.remoteEvaluate
+	}
+	return 0
+}
+
+type capabilityError struct {
+	name     string
+	required majorRange
+}
+
+func (e *capabilityError) Error() string {
+	return fmt.Sprintf("%s: %s requires [%d,%d]", ErrCapability, e.name, e.required.Min, e.required.Max)
+}
 func (e *capabilityError) Unwrap() []error { return []error{ErrCapability, ErrInvalid} }
 
-func (d *programDoc) resolve() error {
+func (c CapabilitySet) require(name string, r majorRange) error {
+	v := c.major(name)
+	if r.Min <= 0 || v < r.Min || v > r.Max {
+		return &capabilityError{name, r}
+	}
+	return nil
+}
+
+func (d *programDoc) resolve(host CapabilitySet) error {
 	for _, name := range slices.Sorted(maps.Keys(d.Requires)) {
 		if !token.MatchString(name) {
 			return fmt.Errorf("%w: program.requires.name", ErrInvalid)
 		}
-		r := d.Requires[name]
-		v := registeredMajors[name]
-		if r.Min <= 0 || r.Max < r.Min || v < r.Min || v > r.Max {
-			return &capabilityError{name}
+		if err := host.require(name, d.Requires[name]); err != nil {
+			return err
 		}
 	}
 	if _, ok := d.Requires["local_operators"]; !ok {
-		return &capabilityError{"local_operators"}
+		return &capabilityError{"local_operators", majorRange{1, 1}}
 	}
 	if _, ok := d.Requires["cost_records"]; d.Estimate != nil && !ok {
-		return &capabilityError{"cost_records"}
+		return &capabilityError{"cost_records", majorRange{1, 1}}
 	}
 	return nil
 }

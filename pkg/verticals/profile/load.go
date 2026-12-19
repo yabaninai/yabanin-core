@@ -68,15 +68,15 @@ type reportLabels struct {
 // Load verifies the raw SHA-256 and selected identity of dir/<id>.json.
 // The directory must be absolute. Loading does not register or enable a pack.
 func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
-	return load(dir, id, region, digest, false)
+	return load(dir, id, region, digest, false, defaultCapabilities())
 }
 
 // LoadLegacy verifies the same pinned bytes but admits only marker-based profiles.
 func LoadLegacy(dir, id string, region policy.Region, digest string) (*Pack, error) {
-	return load(dir, id, region, digest, true)
+	return load(dir, id, region, digest, true, defaultCapabilities())
 }
 
-func load(dir, id string, region policy.Region, digest string, legacyOnly bool) (*Pack, error) {
+func load(dir, id string, region policy.Region, digest string, legacyOnly bool, host CapabilitySet) (*Pack, error) {
 	data, err := readPinned(dir, id, digest)
 	if err != nil {
 		return nil, err
@@ -97,19 +97,19 @@ func load(dir, id string, region policy.Region, digest string, legacyOnly bool) 
 		name: doc.Name, description: doc.Description,
 		defaults: rules,
 	}
-	if err := doc.bind(p); err != nil {
+	if err := doc.bind(p, host); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-func (d *document) bind(p *Pack) error {
+func (d *document) bind(p *Pack, host CapabilitySet) error {
 	if d.Program != nil {
 		if d.Transform != nil || d.Report != nil {
 			return ErrInvalid
 		}
 		var err error
-		p.program, err = compileProgram(d.Program)
+		p.program, err = compileProgram(d.Program, host)
 		return err
 	}
 	var t transform

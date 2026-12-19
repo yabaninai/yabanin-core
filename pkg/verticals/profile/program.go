@@ -11,7 +11,7 @@ import (
 	"sync"
 )
 
-// ErrCapability means the verified program did not declare the requested operation.
+// ErrCapability means a required implementation or declared operation is unavailable.
 var ErrCapability = errors.New("vertical profile: capability unavailable")
 
 type programDoc struct {
@@ -85,7 +85,7 @@ func invalidOperator(path, field, tag string, known ...string) error {
 	return invalidField(path + "." + field)
 }
 
-func compileProgram(raw jsontext.Value) (*Program, error) {
+func compileProgram(raw jsontext.Value, host CapabilitySet) (*Program, error) {
 	var d programDoc
 	if !variant(raw, &d, "version evaluate transform report") || hasNull(raw) {
 		return nil, invalidField("program")
@@ -94,7 +94,7 @@ func compileProgram(raw jsontext.Value) (*Program, error) {
 		return nil, invalidField("program.version")
 	}
 	p := &Program{sets: make(map[string]map[string]bool), tables: make(map[string]map[string]string), matchers: make(map[string]*detector), evaluation: d.Evaluate, pipeline: d.Transform, export: d.Report}
-	if err := d.resolve(); err != nil {
+	if err := d.resolve(host); err != nil {
 		return nil, err
 	}
 	if err := p.compileFields(&d); err != nil {
