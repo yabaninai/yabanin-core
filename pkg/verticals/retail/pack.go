@@ -139,6 +139,8 @@ func (*Pack) ReplacesMetadata() bool { return true }
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	metadata := maps.Clone(in.Metadata)
 	delete(metadata, "card_numbers_found")
+	delete(metadata, "pci_detected")
+	delete(metadata, "pci_redacted")
 
 	if count := len(p.DetectPCI(in.Prompt)); count > 0 {
 		for _, pat := range p.cardPatterns {

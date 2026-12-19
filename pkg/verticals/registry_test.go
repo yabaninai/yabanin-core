@@ -178,3 +178,30 @@ func TestRegistryMetadataChain(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, in, untouched)
 }
+
+type replacementVertical struct {
+	*testVertical
+	fields map[string]string
+}
+
+func (*replacementVertical) ReplacesMetadata() bool { return true }
+
+func (v *replacementVertical) Transform(ctx context.Context, in Request) (context.Context, Response, error) {
+	return ctx, Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: v.fields}, nil
+}
+
+func TestRegistryOwnsReplacementMetadata(t *testing.T) {
+	reg := NewRegistry()
+	source := &replacementVertical{&testVertical{id: "replace"}, map[string]string{"v1_transformed": "owned"}}
+	for _, v := range []Vertical{source, &sparseVertical{&testVertical{id: "merge"}}} {
+		require.NoError(t, reg.Register(v))
+		require.NoError(t, reg.EnableFor("selected", v.ID()))
+	}
+	in := Request{Metadata: map[string]string{"obsolete": "old"}}
+	_, out, err := reg.PreTransform(t.Context(), "selected", in)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"seen": "owned", "v1_transformed": "owned"}, out.Metadata)
+	out.Metadata["v1_transformed"] = "consumer"
+	require.Equal(t, map[string]string{"v1_transformed": "owned"}, source.fields)
+	require.Equal(t, map[string]string{"obsolete": "old"}, in.Metadata)
+}

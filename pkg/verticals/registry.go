@@ -173,7 +173,7 @@ func preTransformOne(ctx context.Context, v Vertical, in Request) (context.Conte
 	in.ModelRequested = resp.Model
 	in.Prompt = resp.Prompt
 	if replacer, ok := v.(MetadataReplacer); ok && replacer.ReplacesMetadata() {
-		in.Metadata = resp.Metadata
+		in.Metadata = maps.Clone(resp.Metadata)
 		return newCtx, in, nil
 	}
 	if in.Metadata == nil && len(resp.Metadata) > 0 {

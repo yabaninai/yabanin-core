@@ -36,7 +36,7 @@ func TestRetailMetadataBoundary(t *testing.T) {
 			name:       "clean prompt with a legacy match",
 			prompt:     "order 42",
 			wantPrompt: "order 42",
-			input:      map[string]string{"card_numbers_found": "old-match", "source": "catalog"},
+			input:      map[string]string{"card_numbers_found": "old-match", "source": "catalog", "pci_detected": "stale", "pci_redacted": "true"},
 			want:       map[string]string{"source": "catalog"},
 		},
 		{
