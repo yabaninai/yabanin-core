@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  beginMcpUserOAuth, deleteMcpGrant, deleteMcpServerCredential, deleteMcpUserCredential,
-  getMcpServerCredential, listMcpGrants, listMcpServers,
-  putMcpServerCredential, submitMcpUserHeaders,
+  deleteMcpGrant, deleteMcpServerCredential, deleteMcpUserCredential,
+  getMcpServerCredential, listMcpGrants, listMcpServers, listMcpUserCredentials,
+  putMcpServerCredential,
   type McpCredKind, type McpGrant, type McpServer, type McpServerCredential,
   type McpUserCredential, type McpUserCredStatus,
 } from '../api/mcpCredentials.ts'
@@ -16,6 +16,7 @@ import { useAction, auditReasonOpts } from '../components/astra/ActionDialog'
 import { useFocusTrap } from '../components/astra/useFocusTrap'
 import { usePermissions } from '../hooks/usePermissions'
 import { useHashParam } from '../hooks/useHashParam'
+import { useScopedQuery } from '../hooks/useScopedQuery'
 import { formatDateTime } from '../i18n/format'
 import {
   buildHeadersPayload, buildOauthPayload, maskSecretLast4, statusLabelKey, statusTone,
@@ -64,12 +65,10 @@ function EnabledChip({ enabled, t }: { enabled: boolean; t: T }) {
 const EMPTY_OAUTH: OauthDraft = { clientId: '', clientSecret: '', authUrl: '', tokenUrl: '', scopes: '' }
 
 function CredValuesDialog({
-  heading, impact, kindLocked, busy, error, onSubmit, onCancel,
+  heading, impact, busy, error, onSubmit, onCancel,
 }: {
   heading: string
   impact: string
-  /** true = the kind is fixed to headers (per-user flow); no switcher. */
-  kindLocked: boolean
   busy: boolean
   error: string
   onSubmit: (kind: McpCredKind, payload: Record<string, string>) => void
@@ -120,21 +119,19 @@ function CredValuesDialog({
         <h2 className="text-lg font-medium">{heading}</h2>
         <p className="mt-2 text-sm text-[color:var(--astra-text-muted)]">{impact}</p>
 
-        {!kindLocked && (
-          <fieldset className="mt-3">
-            <legend className={labelCls}>{t('mcpCreds.kindLabel')}</legend>
-            <div className="flex gap-4 text-sm">
-              <label className="inline-flex items-center gap-1">
-                <input type="radio" name="mcp-cred-kind" checked={kind === 'headers'} onChange={() => setKind('headers')} />
-                {t('mcpCreds.kindHeaders')}
-              </label>
-              <label className="inline-flex items-center gap-1">
-                <input type="radio" name="mcp-cred-kind" checked={kind === 'oauth'} onChange={() => setKind('oauth')} />
-                {t('mcpCreds.kindOauth')}
-              </label>
-            </div>
-          </fieldset>
-        )}
+        <fieldset className="mt-3">
+          <legend className={labelCls}>{t('mcpCreds.kindLabel')}</legend>
+          <div className="flex gap-4 text-sm">
+            <label className="inline-flex items-center gap-1">
+              <input type="radio" name="mcp-cred-kind" checked={kind === 'headers'} onChange={() => setKind('headers')} />
+              {t('mcpCreds.kindHeaders')}
+            </label>
+            <label className="inline-flex items-center gap-1">
+              <input type="radio" name="mcp-cred-kind" checked={kind === 'oauth'} onChange={() => setKind('oauth')} />
+              {t('mcpCreds.kindOauth')}
+            </label>
+          </div>
+        </fieldset>
 
         {kind === 'headers' ? (
           <div className="mt-3 flex flex-col gap-2">
@@ -209,12 +206,6 @@ function CredValuesDialog({
   )
 }
 
-interface BeginInfo {
-  server: string
-  url: string
-  redirect: string
-}
-
 /** Server-level connect/rotate dialog wrapper — keeps the rotate/connect
  * heading choice on a plain identifier so the i18n keys gate can verify both
  * branches statically. */
@@ -234,7 +225,6 @@ function ServerCredDialog({
     <CredValuesDialog
       heading={t(rotating ? 'mcpCreds.rotateTitle' : 'mcpCreds.connectTitle', { name: server.name })}
       impact={t('mcpCreds.valuesImpact')}
-      kindLocked={false}
       busy={busy}
       error={error}
       onSubmit={onSubmit}
@@ -246,70 +236,51 @@ function ServerCredDialog({
 export function McpCredentialsPage() {
   const { t } = useTranslation()
   const [orgId, setOrgId] = useHashParam('org')
-  const perms = usePermissions(orgId.trim() || undefined)
-  const isRoot = perms.isRoot
+  const org = orgId.trim()
+  const { loading, isRoot } = usePermissions()
 
-  const [servers, setServers] = useState<McpServer[] | null>(null)
-  const [creds, setCreds] = useState<Record<string, McpServerCredential | null>>({})
-  const [grants, setGrants] = useState<Record<string, McpGrant[]>>({})
-  // The root dashboard session is not an agent principal.
-  const userCreds = null as McpUserCredential[] | null
-  const [loadError, setLoadError] = useState('')
-  const [loading, setLoading] = useState(false)
+  return (
+    <div className="space-y-6">
+      <PageHeader title={t('mcpCreds.title')} purpose={t('mcpCreds.purpose')} appliedScope={org || undefined} />
+      <div className="flex flex-wrap gap-3 items-end">
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-[color:var(--astra-text-muted)]">{t('mcpCreds.orgId')}</span>
+          <OrgSelect value={orgId} onChange={setOrgId} autoSelect className="sm:w-72" manualAriaLabel={t('mcpCreds.orgUuid')} />
+        </label>
+      </div>
+      <McpCredentialScope key={org} org={org} checkingRights={loading} isRoot={isRoot} />
+    </div>
+  )
+}
+
+function McpCredentialScope({ org, checkingRights, isRoot }: { org: string; checkingRights: boolean; isRoot: boolean }) {
+  const { t } = useTranslation()
+  if (!org) return <StateNotice state="not-loaded" message={t('mcpCreds.notLoaded')} />
+  if (checkingRights) return <StateNotice state="loading" message={t('mcpCreds.checkingRights')} />
+  if (!isRoot) return <StateNotice state="empty" message={t('mcpCreds.noAccess')} />
+  return <McpCredentialRegistries org={org} />
+}
+
+async function readMcpServerRegistry(org: string, signal: AbortSignal) {
+  const opts = { signal }
+  const servers = await listMcpServers(org, opts)
+  const [creds, grants] = await Promise.all([
+    Promise.all(servers.map(async s => [s.name, await getMcpServerCredential(org, s.name, opts)] as const)),
+    Promise.all(servers.map(async s => [s.name, await listMcpGrants(org, s.name, opts)] as const)),
+  ])
+  return { servers, creds: Object.fromEntries(creds), grants: Object.fromEntries(grants) }
+}
+
+function McpCredentialRegistries({ org }: { org: string }) {
+  const { t } = useTranslation()
+  const fetcher = useCallback((signal: AbortSignal) => readMcpServerRegistry(org, signal), [org])
+  const { data, loading, error, load } = useScopedQuery({ key: org, org, fetcher })
+  const waitingForRegistry = loading || data === null
 
   const [credDialog, setCredDialog] = useState<{ server: McpServer } | null>(null)
-  const [userDialog, setUserDialog] = useState<{ row: McpUserCredential } | null>(null)
   const [credBusy, setCredBusy] = useState(false)
   const [credError, setCredError] = useState('')
-  const [begin, setBegin] = useState<BeginInfo | null>(null)
-
-  // Discard delayed responses when the organization changes.
-  const orgEpoch = useRef(0)
-  const orgRef = useRef('')
-  useEffect(() => {
-    orgEpoch.current++
-    orgRef.current = orgId
-  }, [orgId])
-  const abortRef = useRef<AbortController | null>(null)
-
-  const org = orgId.trim()
-
-  const load = useCallback(async () => {
-    const seenOrg = orgRef.current
-    if (!seenOrg) return
-    if (perms.loading || !perms.isRoot) return
-    abortRef.current?.abort()
-    const ctrl = new AbortController()
-    abortRef.current = ctrl
-    const opts = { signal: ctrl.signal }
-    setLoading(true)
-    try {
-      const serverRows = await listMcpServers(seenOrg, opts)
-      const [credEntries, grantEntries] = await Promise.all([
-        Promise.all(serverRows.map(async s => [s.name, await getMcpServerCredential(seenOrg, s.name, opts)] as const)),
-        Promise.all(serverRows.map(async s => [s.name, await listMcpGrants(seenOrg, s.name, opts)] as const)),
-      ])
-      if (orgRef.current !== seenOrg || ctrl.signal.aborted) return
-      setServers(serverRows)
-      setCreds(Object.fromEntries(credEntries))
-      setGrants(Object.fromEntries(grantEntries))
-      setLoadError('')
-    } catch (e: unknown) {
-      if (ctrl.signal.aborted || orgRef.current !== seenOrg) return
-      setServers(null)
-      setLoadError(errorOf(e))
-    } finally {
-      if (!ctrl.signal.aborted && orgRef.current === seenOrg) setLoading(false)
-    }
-  }, [perms.loading, perms.isRoot])
-
-  useEffect(() => {
-    if (!org) return
-    const timer = setTimeout(() => { void load() }, 300)
-    return () => { clearTimeout(timer); abortRef.current?.abort() }
-  }, [load, org])
-
-  // ----- server-level credential actions (real admin surfaces) -----
+  const [grantRevision, setGrantRevision] = useState(0)
 
   const openConnect = useCallback((server: McpServer) => {
     setCredError('')
@@ -322,15 +293,15 @@ export function McpCredentialsPage() {
     setCredBusy(true)
     setCredError('')
     try {
-      const cred = await putMcpServerCredential(org, server.name, { kind, secret: payload })
-      setCreds(prev => ({ ...prev, [server.name]: cred }))
-      setCredDialog(null) // unmount clears the drafts — the values are gone
+      await putMcpServerCredential(org, server.name, { kind, secret: payload })
+      setCredDialog(null)
+      load()
     } catch (e: unknown) {
       setCredError(errorOf(e))
     } finally {
       setCredBusy(false)
     }
-  }, [credDialog, org])
+  }, [credDialog, load, org])
 
   const deleteCredAction = useAction({ id: 'mcpCreds.serverCred.delete', risk: 'high', reversible: false })
   const confirmDeleteCred = useCallback((server: McpServer) => {
@@ -338,15 +309,10 @@ export function McpCredentialsPage() {
       entity: server.name,
       confirmLabel: t('mcpCreds.deleteCredConfirm', { name: server.name }),
       impact: <span>{t('mcpCreds.deleteCredImpact')}</span>,
-      execute: async () => {
-        await deleteMcpServerCredential(org, server.name)
-        setCreds(prev => ({ ...prev, [server.name]: null }))
-      },
-      onDone: () => void load(),
+      execute: () => deleteMcpServerCredential(org, server.name),
+      onDone: () => load(),
     })
   }, [deleteCredAction, load, org, t])
-
-  // ----- grant actions (real admin surfaces; revoke → server-side orphaning) -----
 
   const revokeGrantAction = useAction({ id: 'mcpCreds.grant.revoke', risk: 'high', reversible: false })
   const confirmRevokeGrant = useCallback((server: McpServer, grant: McpGrant) => {
@@ -355,63 +321,12 @@ export function McpCredentialsPage() {
       confirmLabel: t('mcpCreds.revokeGrantConfirm', { agent: grant.agent_id, name: server.name }),
       impact: <span>{t('mcpCreds.revokeGrantImpact')}</span>,
       reason: {},
-      execute: async ({ reason }) => {
-        await deleteMcpGrant(org, server.name, grant.agent_id, auditReasonOpts(reason))
-        setGrants(prev => ({
-          ...prev,
-          [server.name]: (prev[server.name] ?? []).filter(g => g.id !== grant.id),
-        }))
-      },
-      onDone: () => void load(),
+      execute: ({ reason }) => deleteMcpGrant(org, server.name, grant.agent_id, auditReasonOpts(reason)),
+      onDone: () => { load(); setGrantRevision(revision => revision + 1) },
     })
   }, [org, revokeGrantAction, load, t])
 
-  // ----- per-user row actions (documented gateway surfaces; errors stay honest) -----
-
-  const submitUserHeaders = useCallback(async (row: McpUserCredential, payload: Record<string, string>) => {
-    setCredBusy(true)
-    setCredError('')
-    try {
-      await submitMcpUserHeaders(org, row.server_name, payload)
-      setUserDialog(null)
-      await load()
-    } catch (e: unknown) {
-      setCredError(errorOf(e))
-    } finally {
-      setCredBusy(false)
-    }
-  }, [load, org])
-
-  const startUserOAuth = useCallback(async (row: McpUserCredential) => {
-    setCredBusy(true)
-    setCredError('')
-    try {
-      const result = await beginMcpUserOAuth(org, row.server_name)
-      setBegin({ server: row.server_name, url: result.url, redirect: result.redirect })
-    } catch (e: unknown) {
-      setCredError(errorOf(e))
-    } finally {
-      setCredBusy(false)
-    }
-  }, [org])
-
-  const revokeUserCredAction = useAction({ id: 'mcpCreds.userCred.revoke', risk: 'high', reversible: false })
-  const confirmRevokeUserCred = useCallback((row: McpUserCredential) => {
-    const entity = `${row.server_name}/${row.agent_key_id}`
-    revokeUserCredAction.run({
-      entity,
-      confirmLabel: t('mcpCreds.revokeUserConfirm', { entity }),
-      impact: <span>{t('mcpCreds.revokeUserImpact')}</span>,
-      execute: async () => {
-        await deleteMcpUserCredential(org, row.server_name, row.agent_key_id)
-      },
-      onDone: () => void load(),
-    })
-  }, [org, revokeUserCredAction, load, t])
-
-  // ----- tables -----
-
-  const serverRows = useMemo(() => (servers ?? []).map(server => ({ server, cred: creds[server.name] ?? null })), [servers, creds])
+  const serverRows = useMemo(() => (data?.servers ?? []).map(server => ({ server, cred: data?.creds[server.name] ?? null })), [data])
 
   const serverColumns: DataTableColumn<{ server: McpServer; cred: McpServerCredential | null }>[] = [
     {
@@ -444,7 +359,7 @@ export function McpCredentialsPage() {
     },
   ]
 
-  const grantRows = useMemo(() => (servers ?? []).flatMap(server => (grants[server.name] ?? []).map(grant => ({ server, grant }))), [servers, grants])
+  const grantRows = useMemo(() => (data?.servers ?? []).flatMap(server => (data?.grants[server.name] ?? []).map(grant => ({ server, grant }))), [data])
 
   const grantColumns: DataTableColumn<{ server: McpServer; grant: McpGrant }>[] = [
     { key: 'server', header: t('mcpCreds.colServer'), type: 'text', getSortValue: r => r.server.name, render: r => <span style={{ fontFamily: 'var(--astra-font-code)' }}>{r.server.name}</span> },
@@ -453,6 +368,82 @@ export function McpCredentialsPage() {
     { key: 'tools', header: t('mcpCreds.colTools'), type: 'number', align: 'right', getSortValue: r => r.grant.allowed_tools.length, render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{r.grant.allowed_tools.length}</span> },
     { key: 'updated', header: t('mcpCreds.colUpdated'), type: 'text', getSortValue: r => r.grant.updated_at, render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatDateTime(r.grant.updated_at)}</span> },
   ]
+
+  const rowBtnCls = 'btn-secondary text-xs'
+
+  return (
+    <div className="space-y-6">
+      {error ? (
+        <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: () => load() }} />
+      ) : (
+        <>
+          <section aria-labelledby="mcp-creds-servers-title" className="flex flex-col gap-3">
+            <h2 id="mcp-creds-servers-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('mcpCreds.serversTitle')}</h2>
+            <p className="text-sm text-[color:var(--astra-text-muted)]">{t('mcpCreds.serversAbout')}</p>
+            <DataTable
+              columns={serverColumns} rows={serverRows} getRowId={r => r.server.id || r.server.name}
+              loading={waitingForRegistry} empty={t('mcpCreds.serversEmpty')}
+              page={1} pageSize={50} onPageChange={() => {}} caption={t('mcpCreds.serversCaption')}
+              renderActions={r => r.cred ? (
+                <span className="flex gap-2">
+                  <button type="button" className={rowBtnCls} onClick={() => openConnect(r.server)}>{t('mcpCreds.rotate')}</button>
+                  <button type="button" className={rowBtnCls} onClick={() => confirmDeleteCred(r.server)}>{t('common.delete')}</button>
+                </span>
+              ) : (
+                <button type="button" className="btn-primary text-xs" onClick={() => openConnect(r.server)}>{t('mcpCreds.connect')}</button>
+              )}
+            />
+          </section>
+          <section aria-labelledby="mcp-creds-grants-title" className="flex flex-col gap-3">
+            <h2 id="mcp-creds-grants-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('mcpCreds.grantsTitle')}</h2>
+            <p className="text-sm text-[color:var(--astra-text-muted)]">{t('mcpCreds.grantsAbout')}</p>
+            <DataTable
+              columns={grantColumns} rows={grantRows} getRowId={r => r.grant.id}
+              loading={waitingForRegistry} empty={t('mcpCreds.grantsEmpty')}
+              page={1} pageSize={50} onPageChange={() => {}} caption={t('mcpCreds.grantsCaption')}
+              renderActions={r => (
+                <button type="button" className={rowBtnCls} onClick={() => confirmRevokeGrant(r.server, r.grant)}>{t('mcpCreds.revoke')}</button>
+              )}
+            />
+          </section>
+        </>
+      )}
+      <McpUserCredentialRegistry key={grantRevision} org={org} />
+
+      {credDialog && (
+        <ServerCredDialog
+          server={credDialog.server}
+          cred={data?.creds[credDialog.server.name] ?? null}
+          busy={credBusy}
+          error={credError}
+          onSubmit={(kind, payload) => { void submitCred(kind, payload) }}
+          onCancel={() => setCredDialog(null)}
+        />
+      )}
+
+      {deleteCredAction.ui}
+      {revokeGrantAction.ui}
+    </div>
+  )
+}
+
+function McpUserCredentialRegistry({ org }: { org: string }) {
+  const { t } = useTranslation()
+  const fetcher = useCallback((signal: AbortSignal) => listMcpUserCredentials(org, { signal }), [org])
+  const { data, loading, error, load } = useScopedQuery({ key: org, org, fetcher })
+  const [page, setPage] = useState(1)
+  const revoke = useAction({ id: 'mcpCreds.userCred.revoke', risk: 'high', reversible: false })
+
+  const confirmRevoke = (row: McpUserCredential) => {
+    const entity = `${row.server_name}/${row.agent_key_id}`
+    revoke.run({
+      entity,
+      confirmLabel: t('mcpCreds.revokeUserConfirm', { entity }),
+      impact: <span>{t('mcpCreds.revokeUserImpact')}</span>,
+      execute: ({ value }) => deleteMcpUserCredential(org, row.server_name, row.agent_key_id, value),
+      onDone: () => { setPage(1); load() },
+    })
+  }
 
   const userColumns: DataTableColumn<McpUserCredential>[] = [
     { key: 'server', header: t('mcpCreds.colServer'), type: 'text', getSortValue: r => r.server_name, render: r => <span style={{ fontFamily: 'var(--astra-font-code)' }}>{r.server_name}</span> },
@@ -468,174 +459,23 @@ export function McpCredentialsPage() {
     { key: 'updated', header: t('mcpCreds.colUpdated'), type: 'text', getSortValue: r => r.updated_at, render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatDateTime(r.updated_at)}</span> },
   ]
 
-  const rowBtnCls = 'btn-secondary text-xs'
-
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title={t('mcpCreds.title')}
-        purpose={t('mcpCreds.purpose')}
-        appliedScope={org || undefined}
-      />
-
-      <div className="flex flex-wrap gap-3 items-end">
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-[color:var(--astra-text-muted)]">{t('mcpCreds.orgId')}</span>
-          <OrgSelect
-            value={orgId}
-            onChange={setOrgId}
-            autoSelect
-            className="sm:w-72"
-            manualAriaLabel={t('mcpCreds.orgUuid')}
-          />
-        </label>
-      </div>
-
-      {!org && <StateNotice state="not-loaded" message={t('mcpCreds.notLoaded')} />}
-      {org && perms.loading && <StateNotice state="loading" message={t('mcpCreds.checkingRights')} />}
-      {org && !perms.loading && !isRoot && <StateNotice state="empty" message={t('mcpCreds.noAccess')} />}
-
-      {org && !perms.loading && isRoot && (
-        <>
-          {loadError ? (
-            <StateNotice state="error" message={loadError} action={{ label: t('common.retry'), onClick: () => void load() }} />
-          ) : (
-            <>
-              {/* ===== Server-level credentials ===== */}
-              <section aria-labelledby="mcp-creds-servers-title" className="flex flex-col gap-3">
-                <h2 id="mcp-creds-servers-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('mcpCreds.serversTitle')}</h2>
-                <p className="text-sm text-[color:var(--astra-text-muted)]">{t('mcpCreds.serversAbout')}</p>
-                <DataTable
-                  columns={serverColumns}
-                  rows={serverRows}
-                  getRowId={r => r.server.id || r.server.name}
-                  loading={servers === null && loading}
-                  empty={t('mcpCreds.serversEmpty')}
-                  page={1}
-                  pageSize={50}
-                  onPageChange={() => {}}
-                  caption={t('mcpCreds.serversCaption')}
-                  renderActions={r => (
-                    r.cred ? (
-                      <span className="flex gap-2">
-                        <button type="button" className={rowBtnCls} onClick={() => openConnect(r.server)}>{t('mcpCreds.rotate')}</button>
-                        <button type="button" className={rowBtnCls} onClick={() => confirmDeleteCred(r.server)}>{t('common.delete')}</button>
-                      </span>
-                    ) : (
-                      <button type="button" className="btn-primary text-xs" onClick={() => openConnect(r.server)}>{t('mcpCreds.connect')}</button>
-                    )
-                  )}
-                />
-              </section>
-
-              {/* ===== Agent grants (revoking a grant orphans the agent's credentials) ===== */}
-              <section aria-labelledby="mcp-creds-grants-title" className="flex flex-col gap-3">
-                <h2 id="mcp-creds-grants-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('mcpCreds.grantsTitle')}</h2>
-                <p className="text-sm text-[color:var(--astra-text-muted)]">{t('mcpCreds.grantsAbout')}</p>
-                <DataTable
-                  columns={grantColumns}
-                  rows={grantRows}
-                  getRowId={r => r.grant.id}
-                  loading={servers === null && loading}
-                  empty={t('mcpCreds.grantsEmpty')}
-                  page={1}
-                  pageSize={50}
-                  onPageChange={() => {}}
-                  caption={t('mcpCreds.grantsCaption')}
-                  renderActions={r => (
-                    <button type="button" className={rowBtnCls} onClick={() => confirmRevokeGrant(r.server, r.grant)}>{t('mcpCreds.revoke')}</button>
-                  )}
-                />
-              </section>
-
-              {/* ===== Per-user credential rows ===== */}
-              <section aria-labelledby="mcp-creds-user-title" className="flex flex-col gap-3">
-                <h2 id="mcp-creds-user-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('mcpCreds.userTitle')}</h2>
-                <p className="text-sm text-[color:var(--astra-text-muted)]">{t('mcpCreds.userAbout')}</p>
-                {userCreds === null ? (
-                  <StateNotice
-                    state="not-loaded"
-                    message={t('mcpCreds.userUnavailable')}
-                    details={t('mcpCreds.userUnavailableDetails')}
-                  />
-                ) : (
-                  <DataTable
-                    columns={userColumns}
-                    rows={userCreds}
-                    getRowId={r => r.id}
-                    loading={loading && userCreds.length === 0}
-                    empty={t('mcpCreds.userEmpty')}
-                    page={1}
-                    pageSize={50}
-                    onPageChange={() => {}}
-                    caption={t('mcpCreds.userCaption')}
-                    renderActions={r => (
-                      <span className="flex gap-2">
-                        {r.kind === 'oauth' ? (
-                          <button type="button" className={rowBtnCls} onClick={() => void startUserOAuth(r)}>
-                            {t(r.status === 'needs_reauth' ? 'mcpCreds.reauth' : 'mcpCreds.beginOauth')}
-                          </button>
-                        ) : (
-                          <button type="button" className={rowBtnCls} onClick={() => setUserDialog({ row: r })}>
-                            {t(r.status === 'needs_reauth' ? 'mcpCreds.reauth' : 'mcpCreds.submitValues')}
-                          </button>
-                        )}
-                        <button type="button" className={rowBtnCls} onClick={() => confirmRevokeUserCred(r)}>{t('mcpCreds.revoke')}</button>
-                      </span>
-                    )}
-                  />
-                )}
-              </section>
-            </>
+    <section aria-labelledby="mcp-creds-user-title" className="flex flex-col gap-3">
+      <h2 id="mcp-creds-user-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">{t('mcpCreds.userTitle')}</h2>
+      <p className="text-sm text-[color:var(--astra-text-muted)]">{t('mcpCreds.userAbout')}</p>
+      {error ? (
+        <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: () => load() }} />
+      ) : (
+        <DataTable
+          columns={userColumns} rows={data ?? []} getRowId={r => r.id}
+          loading={data === null || loading} empty={t('mcpCreds.userEmpty')}
+          page={page} pageSize={50} onPageChange={setPage} caption={t('mcpCreds.userCaption')}
+          renderActions={r => (
+            <button type="button" className="btn-secondary text-xs" onClick={() => confirmRevoke(r)}>{t('mcpCreds.revoke')}</button>
           )}
-        </>
-      )}
-
-      {credError && !credDialog && !userDialog && (
-        <p role="alert" className="text-sm" style={{ color: 'var(--astra-danger)' }}>{credError}</p>
-      )}
-
-      {begin && (
-        <div className="astra-panel flex flex-col gap-2 p-4" data-testid="mcp-oauth-begin">
-          <p className="text-sm font-medium text-[color:var(--astra-ink)]">{t('mcpCreds.beginTitle', { name: begin.server })}</p>
-          <a className="btn-primary w-fit" href={begin.url} target="_blank" rel="noreferrer">{t('mcpCreds.beginOpen')}</a>
-          <p className="break-all text-xs text-[color:var(--astra-text-muted)]">
-            {t('mcpCreds.beginRedirect')}: <span style={{ fontFamily: 'var(--astra-font-code)' }}>{begin.redirect}</span>
-          </p>
-          <p className="text-xs text-[color:var(--astra-text-muted)]">{t('mcpCreds.beginNote')}</p>
-          <div className="flex gap-2">
-            <button type="button" className={rowBtnCls} onClick={() => void load()}>{t('mcpCreds.beginRefresh')}</button>
-            <button type="button" className={rowBtnCls} onClick={() => setBegin(null)}>{t('common.dismiss')}</button>
-          </div>
-        </div>
-      )}
-
-      {credDialog && (
-        <ServerCredDialog
-          server={credDialog.server}
-          cred={creds[credDialog.server.name] ?? null}
-          busy={credBusy}
-          error={credError}
-          onSubmit={(kind, payload) => { void submitCred(kind, payload) }}
-          onCancel={() => setCredDialog(null)}
         />
       )}
-
-      {userDialog && (
-        <CredValuesDialog
-          heading={t('mcpCreds.userValuesTitle', { name: userDialog.row.server_name, agent: userDialog.row.agent_key_id })}
-          impact={t('mcpCreds.userValuesImpact')}
-          kindLocked
-          busy={credBusy}
-          error={credError}
-          onSubmit={(_kind, payload) => { void submitUserHeaders(userDialog.row, payload) }}
-          onCancel={() => setUserDialog(null)}
-        />
-      )}
-
-      {deleteCredAction.ui}
-      {revokeGrantAction.ui}
-      {revokeUserCredAction.ui}
-    </div>
+      {revoke.ui}
+    </section>
   )
 }

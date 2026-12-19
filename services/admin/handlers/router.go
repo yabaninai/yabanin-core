@@ -286,7 +286,6 @@ type mcpDeps struct {
 	credsVersionBumper    MCPCredsVersionBumper
 	userCredLifecycle     MCPUserCredLifecycle
 	userCredStore         MCPUserCredentialStore
-	userCredResolver      *auth.Resolver
 	userCredVersionBumper MCPCredsVersionBumper
 	// dnsResolver overrides SSRF-guard DNS resolution (QG2-D3 test seam,
 	// same-package tests only; nil = bounded default resolver in production).
@@ -735,7 +734,6 @@ func (h *AdminHandlers) SetupRouter() http.Handler {
 	h.mountAudit(protected)                   // root-only audit journal + cross-org aggregates
 	h.mountRootAdmin(protected)               // root-only CRUD, one mount per domain file
 	h.mountFeedback(r)                        // classifier feedback (API-key auth, not admin-only)
-	h.mountMCPUserCredentials(r)
 
 	r.Mount("/", protected)
 

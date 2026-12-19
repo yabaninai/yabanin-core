@@ -54,12 +54,6 @@ func (h *AdminHandlers) mountMCP(r chi.Router) {
 	r.Put("/api/organizations/{id}/mcp/servers/{name}/credential", h.PutMCPServerCredential())
 	r.Get("/api/organizations/{id}/mcp/servers/{name}/credential", h.GetMCPServerCredential())
 	r.Delete("/api/organizations/{id}/mcp/servers/{name}/credential", h.DeleteMCPServerCredential())
-}
-
-func (h *AdminHandlers) mountMCPUserCredentials(r chi.Router) {
-	r.Group(func(r chi.Router) {
-		r.Use(h.mcpCredentialAgentAuth)
-		r.Get("/api/organizations/{id}/mcp/user-credentials", h.listMCPUserCredentials)
-		r.Delete("/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}", h.deleteMCPUserCredential)
-	})
+	r.Get("/api/organizations/{id}/mcp/user-credentials", h.listMCPUserCredentials)
+	r.Delete("/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}", h.deleteMCPUserCredential)
 }

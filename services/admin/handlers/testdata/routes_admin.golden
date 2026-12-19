@@ -1,5 +1,5 @@
 # IMP-60 golden admin route inventory (fully-wired SetupRouter).
-# Format: <METHOD> <pattern> <chain>; chain classes: public|service|agent|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.
+# Format: <METHOD> <pattern> <chain>; chain classes: public|service|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.
 # Regenerate ONLY with: ROUTES_GOLDEN_UPDATE=1 go test ./services/admin/handlers/ -run TestAdminRoutesGolden
 # 311 routes
 GET / session+csrf+root
@@ -138,8 +138,8 @@ GET /api/organizations/{id}/mcp/servers/{name}/grants session+csrf+root+orgscope
 POST /api/organizations/{id}/mcp/servers/{name}/grants session+csrf+root+orgscope
 DELETE /api/organizations/{id}/mcp/servers/{name}/grants/{agent_id} session+csrf+root+orgscope
 PATCH /api/organizations/{id}/mcp/servers/{name}/grants/{agent_id} session+csrf+root+orgscope
-GET /api/organizations/{id}/mcp/user-credentials agent
-DELETE /api/organizations/{id}/mcp/user-credentials/{server}/{agent_id} agent
+GET /api/organizations/{id}/mcp/user-credentials session+csrf+root+orgscope
+DELETE /api/organizations/{id}/mcp/user-credentials/{server}/{agent_id} session+csrf+root+orgscope
 GET /api/organizations/{id}/members session+csrf+org
 POST /api/organizations/{id}/members session+csrf+org
 POST /api/organizations/{id}/members/invite session+csrf+org

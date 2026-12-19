@@ -2552,8 +2552,6 @@
     "userAbout": "Satu baris per (server, kunci agen): kredensial yang benar-benar dipakai agen itu. Status mengikuti siklus hidup gateway.",
     "userEmpty": "Belum ada kredensial agen tersimpan.",
     "userCaption": "Kredensial MCP per pengguna (tersamarkan).",
-    "userUnavailable": "Kredensial per pengguna tidak tersedia di dasbor admin.",
-    "userUnavailableDetails": "Gunakan API admin dengan kunci agen Anda untuk melihat atau mencabut kredensial Anda sendiri.",
     "submitValues": "Kirim nilai",
     "beginOauth": "Mulai OAuth",
     "reauth": "Autentikasi ulang",

@@ -27,7 +27,7 @@ operations by method, path and `operationId`.
 | `protocol_only` | transport/protocol/health/data-plane endpoint excluded from the admin capability surface (per-entry reason below) |
 | `unavailable` | surface referenced by the dashboard (or gateway) with no admin-route registration |
 
-## Summary
+## Historical summary at `ffc01005`
 
 | metric | value |
 |---|---|
@@ -263,16 +263,16 @@ registration. The drift is entirely in the undocumented-registered direction (R1
 | PUT | `/api/sovereign/policy/{org_id}` | `services/admin/handlers/router_models.go:41` | — |
 | GET | `/api/templates/marketplace` | `services/admin/handlers/router_ops.go:44` | — |
 
-## Unavailable records (4)
+## Current per-user MCP credential surfaces
 
-| id | method | path | why |
+| id | method | path | current status |
 |---|---|---|---|
-| cap-u01-GET-api-organizations-id-mcp-user-credentials | GET | `/api/organizations/{id}/mcp/user-credentials` | no admin route; store method exists |
-| cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent | DELETE | `/api/organizations/{id}/mcp/user-credentials/{server}/{agentId}` | no admin route; store method exists |
-| cap-u03-POST-api-mcp-credentials-server | POST | `/api/mcp/credentials/{server}` | gateway surface, not an admin route |
-| cap-u04-POST-api-mcp-auth-server-begin | POST | `/api/mcp/auth/{server}/begin` | gateway surface, not an admin route |
+| cap-u01-GET-api-organizations-id-mcp-user-credentials | GET | `/api/organizations/{id}/mcp/user-credentials` | Root session; lists all masked rows for the path organization. |
+| cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent | DELETE | `/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}` | Root session, CSRF and typed `server/agent_id`; revocation and operator audit commit together. |
+| cap-u03-POST-api-mcp-credentials-server | POST | `/api/mcp/credentials/{server}` | Gateway agent surface; not offered in the root dashboard. |
+| cap-u04-POST-api-mcp-auth-server-begin | POST | `/api/mcp/auth/{server}/begin` | Gateway agent surface; not offered in the root dashboard. |
 
-## Capability families (all 307 records)
+## Historical capability families (307 records at `ffc01005`)
 
 | mount (guard family) | records | states |
 |---|---|---|

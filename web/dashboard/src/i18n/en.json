@@ -2581,8 +2581,6 @@
     "userAbout": "One row per (server, agent key): the credential that agent actually uses. Statuses follow the gateway lifecycle.",
     "userEmpty": "No agent credentials stored yet.",
     "userCaption": "Per-user MCP credentials (masked).",
-    "userUnavailable": "Per-user credentials are not available in the admin dashboard.",
-    "userUnavailableDetails": "Use the admin API with your agent key to list or revoke your own credentials.",
     "submitValues": "Submit values",
     "beginOauth": "Begin OAuth",
     "reauth": "Re-auth",

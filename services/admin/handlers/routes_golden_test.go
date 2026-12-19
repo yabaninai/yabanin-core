@@ -7,7 +7,7 @@ package handlers
 // management, the classifier feedback collector) and pins, per route, the
 // complete middleware chain in auth/CSRF/permission classes:
 //
-//	public | service | agent | portal+portal-csrf | session[+csrf][+root][+global][+orgscope][+org]
+//	public | service | portal+portal-csrf | session[+csrf][+root][+global][+orgscope][+org]
 //
 // A route added, removed, remounted, or moved to a different guard group
 // turns the test red with a line diff. Golden files are data: update them
@@ -135,7 +135,6 @@ func chainClasses(middlewares []func(http.Handler) http.Handler) []string {
 		{"RequireOrgPermission", "org"},
 		{"AuthFromHeader", "service"},
 		{"scimAuthMiddleware", "scim"},
-		{"mcpCredentialAgentAuth", "agent"},
 	}
 	var out []string
 	seen := make(map[string]bool)
@@ -211,7 +210,7 @@ func goldenChains(tb testing.TB) []routeChain {
 func renderGolden(routes []routeChain) string {
 	var b strings.Builder
 	b.WriteString("# IMP-60 golden admin route inventory (fully-wired SetupRouter).\n")
-	b.WriteString("# Format: <METHOD> <pattern> <chain>; chain classes: public|service|agent|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.\n")
+	b.WriteString("# Format: <METHOD> <pattern> <chain>; chain classes: public|service|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.\n")
 	b.WriteString("# Regenerate ONLY with: ROUTES_GOLDEN_UPDATE=1 go test ./services/admin/handlers/ -run TestAdminRoutesGolden\n")
 	fmt.Fprintf(&b, "# %d routes\n", len(routes))
 	for _, c := range routes {

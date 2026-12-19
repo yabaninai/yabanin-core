@@ -282,6 +282,10 @@ func orgScopedPattern(path string) string {
 // HEAD/OPTIONS are read-only and pass through).
 func isOrgScoped(r *http.Request) bool {
 	pattern := orgScopedPattern(r.URL.Path)
+	const userCredPrefix = "/api/organizations/{id}/mcp/user-credentials/"
+	if tail, ok := strings.CutPrefix(pattern, userCredPrefix); ok && strings.Count(tail, "/") == 1 {
+		pattern = userCredPrefix + "{server}/{agent_id}"
+	}
 	for _, p := range orgScopedPaths {
 		if pattern == p {
 			return true
@@ -316,6 +320,7 @@ var orgScopedPaths = []string{
 	"/api/organizations/{id}/mcp/servers/{name}",
 	// The server-level MCP credential (PUT/DELETE mutate; GET passes).
 	"/api/organizations/{id}/mcp/servers/{name}/credential",
+	"/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}",
 }
 
 // OrgScopeMiddleware enforces the org dimension of the authorization matrix.

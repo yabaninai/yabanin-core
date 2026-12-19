@@ -1,10 +1,3 @@
-// Unit tests for the MCP credentials client: frozen-contract shapes
-// (URL, method, body), secret hygiene (values ride the body exactly once —
-// never a URL, never retained by the module), the masked-read contract and
-// the honest `null` for the not-yet-mounted user-credentials list endpoint.
-// Runs under `node --test` with a stubbed fetch (providerCredentials.test.ts
-// pattern).
-
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -52,7 +45,7 @@ const CRED: McpServerCredential = {
 const USER_CRED: McpUserCredential = {
   id: 'uc-1', org_id: 'org-mc4', server_id: 'srv-1', server_name: 'search',
   agent_key_id: 'agent-9', kind: 'headers', secret_last4: 'xy98', status: 'active',
-  version: 1, expires_at: null, created_at: '2026-10-01T00:00:00Z',
+  version: 1, created_at: '2026-10-01T00:00:00Z',
   updated_at: '2026-10-03T00:00:00Z', has_secret: true,
 }
 
@@ -131,7 +124,7 @@ test('deleteMcpGrant DELETEs the per-agent grant route (revoking orphans user cr
   await deleteMcpGrant('org-mc4', 'search', 'agent-9')
 })
 
-test('listMcpUserCredentials parses the rows; a 404 or a non-array body reads as null (endpoint missing)', async () => {
+test('listMcpUserCredentials accepts only masked operator rows for the selected org', async () => {
   installFetch(call => {
     assert.equal(call.url, '/api/organizations/org-mc4/mcp/user-credentials')
     return { status: 200, body: [USER_CRED] }
@@ -143,22 +136,49 @@ test('listMcpUserCredentials parses the rows; a 404 or a non-array body reads as
   assert.equal(rows?.[0]?.secret_last4, 'xy98')
 
   installFetch(() => ({ status: 404, body: { error: 'not found' } }))
-  assert.equal(await listMcpUserCredentials('org-mc4'), null, 'a backend without the route answers null')
+  await assert.rejects(listMcpUserCredentials('org-mc4'), { status: 404 })
 
   installFetch(() => ({ status: 200, body: {} }))
-  assert.equal(await listMcpUserCredentials('org-mc4'), null, 'the {} stub fallback is null, not a fake empty list')
+  await assert.rejects(listMcpUserCredentials('org-mc4'), /credential/i)
 
   installFetch(() => ({ status: 200, body: { data: [USER_CRED] } }))
-  assert.equal((await listMcpUserCredentials('org-mc4'))?.length, 1)
+  await assert.rejects(listMcpUserCredentials('org-mc4'), /credential/i)
+
+  installFetch(() => ({ status: 200, body: [{ id: 'uc-1', name: 'search', created_at: USER_CRED.created_at }] }))
+  await assert.rejects(listMcpUserCredentials('org-mc4'), /credential/i)
+
+  installFetch(() => ({ status: 200, body: [{ ...USER_CRED, org_id: 'another-org' }] }))
+  await assert.rejects(listMcpUserCredentials('org-mc4'), /credential/i)
+
+  installFetch(() => ({ status: 200, body: [{ ...USER_CRED, secret_ct: 'fixture-ciphertext' }] }))
+  await assert.rejects(listMcpUserCredentials('org-mc4'), /credential/i)
 })
 
-test('deleteMcpUserCredential DELETEs the proposed per-(server, agent) admin route', async () => {
+test('deleteMcpUserCredential uses the admin session, CSRF and the typed confirmation', async () => {
   installFetch(csrfAware(call => {
     assert.equal(call.url, '/api/organizations/org-mc4/mcp/user-credentials/search/agent-9')
     assert.equal(call.init.method, 'DELETE')
-    return { status: 200, body: {} }
+    assert.equal(call.init.credentials, 'include')
+    assert.equal(new Headers(call.init.headers).get('X-CSRF-Token'), 'tok-mc4')
+    assert.equal(new Headers(call.init.headers).has('Authorization'), false)
+    assert.deepEqual(JSON.parse(String(call.init.body)), { confirmation: 'search/agent-9' })
+    return { status: 204, body: undefined }
   }))
-  await deleteMcpUserCredential('org-mc4', 'search', 'agent-9')
+  await deleteMcpUserCredential('org-mc4', 'search', 'agent-9', 'search/agent-9')
+})
+
+test('deleteMcpUserCredential does not retry when the response is lost', async () => {
+  let deleted = false
+  installFetch(csrfAware(() => {
+    if (deleted) return { status: 404, body: { error: 'mcp server or credential not found' } }
+    deleted = true
+    throw new TypeError('response lost')
+  }))
+  const revoke = () => deleteMcpUserCredential('org-mc4', 'search', 'agent-9', 'search/agent-9')
+  await assert.rejects(revoke())
+  assert.equal(calls.filter(call => call.init.method === 'DELETE').length, 1)
+  await assert.rejects(revoke(), { status: 404 })
+  assert.equal(calls.filter(call => call.init.method === 'DELETE').length, 2)
 })
 
 test('submitMcpUserHeaders POSTs the gateway flow route with the headers object once', async () => {

@@ -17,8 +17,6 @@ info:
     - `root` — MustBeRoot (platform operator only)
     - `scim` — OP-13 SCIM bearer token (scimAuthMiddleware, `/scim/v2`);
       organization-scoped to the token's org
-    - `agent` — agent-principal bearer key, limited to its own organization,
-      identity, and enabled MCP server grants; admin sessions do not bypass it.
     - `org:<perm>` — RequireOrgPermission, org-scoped role permission
       (pkg/adminstore/permissions.go); root bypasses.
 
@@ -43,24 +41,33 @@ servers:
 
 components:
   securitySchemes:
-    MCPAgentKey:
-      type: http
-      scheme: bearer
-      description: Active Yabanin agent-principal key (`yag_`).
+    AdminSessionCookie:
+      type: apiKey
+      in: cookie
+      name: yabanin_admin_session
   schemas:
     Error:
       type: object
       properties:
         error: {type: string}
-    MCPUserCredentialMetadata:
+    MCPUserCredential:
       type: object
       additionalProperties: false
-      required: [id, name, created_at]
+      required: [id, org_id, server_id, server_name, agent_key_id, kind, secret_last4, has_secret, status, version, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
-        name: {type: string, description: MCP server name}
+        org_id: {type: string, format: uuid}
+        server_id: {type: string, format: uuid}
+        server_name: {type: string}
+        agent_key_id: {type: string, format: uuid}
+        kind: {type: string, enum: [headers, oauth]}
+        secret_last4: {type: string}
+        has_secret: {type: boolean}
+        status: {type: string, enum: [pending, active, orphaned, needs_reauth, needs_update]}
+        version: {type: integer, format: int64}
         created_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time, description: Omitted if the credential does not expire}
+        updated_at: {type: string, format: date-time}
     SignedGuardPackCoverage:
       type: object
       additionalProperties: false
@@ -2087,41 +2094,52 @@ paths:
 
   /api/organizations/{id}/mcp/user-credentials:
     get:
-      summary: List your own MCP credential metadata
-      description: Only credentials owned by the calling agent on servers with an enabled grant are returned. Returns an empty array when no such credentials exist.
+      summary: List masked per-user MCP credentials for an organization
+      description: Returns all credential rows for the organization in the path, including orphaned rows. Returns an empty array if there are no rows. Credential values and ciphertext are never returned.
       operationId: listMCPUserCredentials
-      x-permission: agent
-      security: [{MCPAgentKey: []}]
+      x-permission: root
+      security: [{AdminSessionCookie: []}]
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       responses:
         "200":
-          description: Credential metadata (no credential values or masks)
+          description: Masked credential rows
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: '#/components/schemas/MCPUserCredentialMetadata'}
-        "401": {description: Agent bearer key missing}
-        "403": {description: "Inactive or wrong principal, wrong organization, or no enabled grant"}
+                items: {$ref: '#/components/schemas/MCPUserCredential'}
+        "401": {description: Admin session missing or invalid}
+        "403": {description: Root operator required}
         "500": {description: Internal error}
         "503": {description: Credential store not configured}
   /api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}:
     delete:
-      summary: Revoke one of your own MCP credentials
-      description: The agent must own the credential and hold an enabled grant on the named server. A repeat request with the same grant returns 404.
+      summary: Revoke a per-user MCP credential
+      description: The organization is taken from the path. Deletion and the operator's audit journal entry commit together. A repeat request for the deleted row returns 404.
       operationId: deleteMCPUserCredential
-      x-permission: agent
-      security: [{MCPAgentKey: []}]
+      x-permission: root
+      security: [{AdminSessionCookie: []}]
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
         - {name: server, in: path, required: true, schema: {type: string}}
         - {name: agent_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}, description: Must match the yabanin_csrf_token cookie}
         - {name: X-Audit-Reason, in: header, schema: {type: string, maxLength: 512}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation]
+              properties:
+                confirmation: {type: string, description: Exact server/agent_id pair from the path}
       responses:
         "204": {description: Credential deleted}
-        "401": {description: Agent bearer key missing}
-        "403": {description: "Inactive or wrong principal, wrong organization, or no enabled grant on this server"}
+        "400": {description: Missing or incorrect confirmation}
+        "401": {description: Admin session missing or invalid}
+        "403": {description: Root operator or valid CSRF token required}
         "404": {description: MCP server or credential not found}
         "500": {description: Internal error}
         "503": {description: Credential store not configured}

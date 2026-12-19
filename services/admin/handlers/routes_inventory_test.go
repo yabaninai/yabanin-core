@@ -58,7 +58,6 @@ func (s routeSpec) key() string { return s.Method + " " + s.Pattern }
 //	session — admin cookie session (ChiAuthMiddleware) + CSRF
 //	portal  — developer-portal session (PortalAuthMiddleware)
 //	service — X-Admin-Key header auth (AuthFromHeader, /internal)
-//	agent   — agent bearer key, bound to the organization in the path
 //	root    — MustBeRoot
 //	global  — RequireGlobalAuditRead (root or the global security auditor,
 //	          against adminstore.GlobalRoleSecurityAuditor
@@ -344,7 +343,7 @@ func goldenChainsByRoute(tb testing.TB) map[string]routeChain {
 // chains.
 func classFromChain(chain string) string {
 	tokens := strings.Split(chain, "+")
-	for _, class := range []string{"scim", "agent", "org", "global", "root", "service", "portal", "session"} {
+	for _, class := range []string{"scim", "org", "global", "root", "service", "portal", "session"} {
 		if slices.Contains(tokens, class) {
 			return class
 		}

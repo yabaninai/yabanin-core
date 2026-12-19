@@ -135,7 +135,17 @@ func (s *Store) InsertAuditLogEntry(ctx context.Context, rec AuditLogEntryRecord
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := auditlog.AppendInTx(ctx, pgxAppendTx{tx}, auditlog.Entry{
+	if err := appendAuditLogInTx(ctx, tx, rec); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit audit row: %w", err)
+	}
+	return nil
+}
+
+func appendAuditLogInTx(ctx context.Context, tx auditTx, rec AuditLogEntryRecord) error {
+	return auditlog.AppendInTx(ctx, pgxAppendTx{tx}, auditlog.Entry{
 		ID:        rec.ID,
 		Action:    rec.Action,
 		Resource:  rec.Resource,
@@ -147,14 +157,7 @@ func (s *Store) InsertAuditLogEntry(ctx context.Context, rec AuditLogEntryRecord
 		After:     rec.After,
 		Reason:    rec.Reason,
 		CreatedAt: rec.CreatedAt,
-	}); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit audit row: %w", err)
-	}
-	return nil
+	})
 }
 
 // auditEntryScan is the shared column list for journal reads. Snapshots are

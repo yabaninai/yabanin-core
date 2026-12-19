@@ -571,7 +571,7 @@ func adminWireDataPlane(ctx context.Context, h *handlers.AdminHandlers, pool *pg
 		// cache.Warmer was removed (it wrote unsigned entries the gateway
 		// always rejected); POST /api/cache/warm answers 410 from the handler.
 	}
-	h.SetMCPUserCredentialStore(store, pool, mcpCredBumper)
+	h.SetMCPUserCredentialStore(store, mcpCredBumper)
 	h.SetPolicyLoader(cache.NewPolicyCache(60 * time.Second))
 
 	// Unwired deployments answer 501 on the experiment routes.

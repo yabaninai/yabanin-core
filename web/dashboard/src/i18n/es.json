@@ -2572,8 +2572,6 @@
     "userAbout": "Una fila por (servidor, clave de agente): la credencial que ese agente usa de verdad. Los estados siguen el ciclo de vida del gateway.",
     "userEmpty": "Aún no hay credenciales de agente guardadas.",
     "userCaption": "Credenciales MCP por usuario (enmascaradas).",
-    "userUnavailable": "Las credenciales por usuario no están disponibles en el panel de administración.",
-    "userUnavailableDetails": "Usa la API de administración con tu clave de agente para consultar o revocar tus propias credenciales.",
     "submitValues": "Enviar valores",
     "beginOauth": "Iniciar OAuth",
     "reauth": "Reautenticar",

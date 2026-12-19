@@ -1,27 +1,7 @@
 package handlers
 
-// Boundary corpus (regression). The contract requires a corpus of
-// boundary examples over the packet's named aspects and confirmation that
-// the previously supported contract did not regress. The corpus complements
-// (does not duplicate) the T05 negative probes: where T05 proved the
-// DETECTORS fire on violated inputs, this corpus fixes the BOUNDARY VALUES
-// of the surfaces those detectors guard:
-//
-//  1. create-route boundary parity — every validation edge answers the same
-//     status on the dashboard alias (POST /api/tool-policies, org via body)
-//     and the scoped route (POST /api/organizations/{id}/tool-policies):
-//     one capability, one contract, no weaker alias;
-//  2. org-scope boundary — root consumes the body org_id (empty → 400), a
-//     non-root caller is bound to their middleware-pinned scope (empty →
-//     403, cross-org → 403, role-less → 403): the alias cannot become a
-//     privileged shortcut at the boundary either;
-//  3. UI-surface regression tripwires — the pin set is exactly the two MC-4
-//     holes, the T06 alias is served through the documented spec, and the
-//     walked inventory stays at the accepted size (280 + the adopted alias);
-//  4. archived/original payload prohibition — the T05 keep/strip verdict
-//     parity between the hot list and the archive search holds for boundary
-//     payload shapes (empty, unicode, 10 KiB, multiline, JSON-like, control
-//     chars), not just the probe shape.
+// Dashboard admin actions must resolve through the documented machine API
+// without weakening tenant scope or archived-payload protections.
 
 import (
 	"context"
@@ -203,7 +183,6 @@ func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 311,
 		"admin route inventory changed — update the golden/spec consciously, never silently")
 
-	// The T06 dashboard alias is served by the documented admin surface.
 	adminSpec := parseOpenAPIRoutes(t, adminOpenAPISpec)
 	gatewaySpec := gatewaySideOps(t, parseOpenAPIRoutes(t, gatewayOpenAPISpec))
 	adminGolden := parseGoldenRoutes(t, adminRoutesGolden)
@@ -219,7 +198,7 @@ func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 	} {
 		require.Equal(t, "admin-spec",
 			classifyUIAction(probe, adminSpec, gatewaySpec, adminGolden, gatewayGolden),
-			"agent self-service must resolve through the documented admin API")
+			"the operator registry must resolve through the documented admin API")
 	}
 }
 
