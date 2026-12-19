@@ -70,11 +70,22 @@ func (x *pipeline) compile(p *Program) error {
 		return invalidField("transform.response")
 	}
 	for _, raw := range x.Steps {
-		if !x.add(raw, p) {
-			return invalidOperator("transform.steps", discriminator(raw, "op"), "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
+		if err := x.compileStep(raw, p); err != nil {
+			return err
 		}
 	}
 	x.Steps = nil
+	return nil
+}
+func (x *pipeline) compileStep(raw jsontext.Value, p *Program) error {
+	if discriminator(raw, "op") == "substitute_if_over" {
+		if err := validateNumbers(raw, "missing_current", "fraction"); err != nil {
+			return err
+		}
+	}
+	if !x.add(raw, p) {
+		return invalidOperator("transform.steps", discriminator(raw, "op"), "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
+	}
 	return nil
 }
 func (x *pipeline) add(raw jsontext.Value, p *Program) bool {

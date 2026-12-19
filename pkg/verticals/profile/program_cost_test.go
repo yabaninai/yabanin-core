@@ -37,10 +37,11 @@ func TestResourceRecords(t *testing.T) {
 	b, err = r.GetBudget("a")
 	require.NoError(t, err)
 	require.Equal(t, profile.Budget{Remaining: 6}, b)
-	require.NoError(t, r.SetFactor(profile.Factor{Key: "small", Rate: -2}))
+	require.ErrorIs(t, r.SetFactor(profile.Factor{Key: "small", Rate: -2}), profile.ErrNumeric)
+	require.ErrorIs(t, r.SetFactor(profile.Factor{Rate: 1}), profile.ErrInvalid)
 	f, err = r.GetFactor("small")
 	require.NoError(t, err)
-	require.Equal(t, profile.Factor{Key: "small", Rate: -2}, f)
+	require.Equal(t, profile.Factor{Key: "small", Unit: "ticks", Rate: 4}, f)
 	units, err := r.EstimateUnits("界ab")
 	require.NoError(t, err)
 	require.Equal(t, 2, units)
@@ -48,7 +49,7 @@ func TestResourceRecords(t *testing.T) {
 		key   string
 		units int
 		want  float64
-	}{{"large", 2, 4}, {"large", 0, 0}, {"missing", 99, 7}, {"small", 0, 7}} {
+	}{{"large", 2, 4}, {"large", 0, 0}, {"missing", 99, 7}, {"small", 0, 0}} {
 		got, err := r.Estimate(tc.key, tc.units)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
@@ -91,15 +92,16 @@ func TestResourceReport(t *testing.T) {
 	r, err := p.Program()
 	require.NoError(t, err)
 	require.NoError(t, r.SetBudget("a", profile.Budget{Usage: 1.25}))
-	require.NoError(t, r.SetBudget("b", profile.Budget{Usage: -0.5}))
-	for _, tc := range []struct{ org, want string }{{"a", "1.250"}, {"b", "-0.500"}, {"all", "0.000"}, {"", "0.000"}} {
+	require.ErrorIs(t, r.SetBudget("b", profile.Budget{Usage: -0.5}), profile.ErrNumeric)
+	require.ErrorIs(t, r.SetBudget("b", profile.Budget{Limit: -1}), profile.ErrNumeric)
+	for _, tc := range []struct{ org, want string }{{"a", "1.250"}, {"b", "0.000"}, {"all", "0.000"}, {"", "0.000"}} {
 		out, err := p.Report(t.Context(), tc.org, "<", `"`, "")
 		require.NoError(t, err)
 		require.Equal(t, `{"begin":"\u003c","end":"\"","stock":`+tc.want+`}`, string(out))
 	}
 	out, err := r.Report("all", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
-	require.Equal(t, `{"begin":"","end":"","stock":0.750}`, string(out))
+	require.Equal(t, `{"begin":"","end":"","stock":1.250}`, string(out))
 	local, err := loadExample(t, strings.Replace(resourceDoc(), `"aggregate":true`, `"aggregate":false`, 1)).Program()
 	require.NoError(t, err)
 	require.NoError(t, local.SetBudget("other", profile.Budget{Usage: 9}))
@@ -110,6 +112,19 @@ func TestResourceReport(t *testing.T) {
 		require.Error(t, r.SetBudget("a", profile.Budget{Usage: v}))
 		require.Error(t, r.SetBudget("a", profile.Budget{Limit: v}))
 		require.Error(t, r.SetFactor(profile.Factor{Key: "large", Rate: v}))
+	}
+}
+
+func TestPinnedNumericOperands(t *testing.T) {
+	for _, field := range []string{`"fallback":7`, `"rate":4`, `"default_limit":30`, `"missing_current":12`} {
+		key, _, _ := strings.Cut(field, ":")
+		for _, value := range []string{"-1", "1e999"} {
+			dir := t.TempDir()
+			pin := writeProfile(t, dir, strings.Replace(resourceDoc(), field, key+":"+value, 1))
+			_, err := profile.Load(dir, "example.local", "GLOBAL", pin)
+			require.ErrorIs(t, err, profile.ErrNumeric, field)
+			require.ErrorIs(t, err, profile.ErrInvalid)
+		}
 	}
 }
 

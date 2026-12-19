@@ -104,9 +104,10 @@ func compileProgram(raw jsontext.Value) (*Program, error) {
 
 func (p *Program) compileFields(d *programDoc) error {
 	if d.Estimate != nil {
-		p.cost = compileCost(d.Estimate)
-		if p.cost == nil {
-			return invalidField("program.estimate")
+		var err error
+		p.cost, err = compileCost(d.Estimate)
+		if err != nil {
+			return err
 		}
 	}
 	if err := p.loadDefinitions(d); err != nil {

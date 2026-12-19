@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -11,6 +12,27 @@ import (
 var ErrNumeric = errors.New("vertical profile: invalid numeric operand or result")
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
+
+func nonnegative(x float64) bool { return finite(x) && x >= 0 }
+
+// Inspect raw numbers before struct decoding loses the distinction between overflow and a malformed field.
+func validateNumbers(raw jsontext.Value, names ...string) error {
+	var fields map[string]jsontext.Value
+	if strict(raw, &fields) != nil {
+		return ErrInvalid
+	}
+	for _, name := range names {
+		v := fields[name]
+		if v.Kind() != '0' {
+			continue
+		}
+		x, err := strconv.ParseFloat(string(v), 64)
+		if err != nil || !nonnegative(x) {
+			return fmt.Errorf("%w: %s: %w", ErrInvalid, name, ErrNumeric)
+		}
+	}
+	return nil
+}
 
 type Factor struct {
 	Key  string  `json:"key"`
@@ -32,20 +54,26 @@ type costModel struct {
 	budgets      map[string]Budget
 }
 
-func compileCost(raw jsontext.Value) *costModel {
+func compileCost(raw jsontext.Value) (*costModel, error) {
 	c := &costModel{}
+	if err := validateNumbers(raw, "fallback", "default_limit", "scale"); err != nil {
+		return nil, err
+	}
 	if !variant(raw, c, "field divisor scale fallback default_limit rows") || !keyField(c.Field) || c.Divisor <= 0 || c.Scale <= 0 || len(c.Rows) > 256 {
-		return nil
+		return nil, invalidField("program.estimate")
 	}
 	c.factors = make(map[string]Factor)
 	c.budgets = make(map[string]Budget)
 	for _, row := range c.Rows {
+		if err := validateNumbers(row, "rate"); err != nil {
+			return nil, err
+		}
 		if !c.seed(row) {
-			return nil
+			return nil, invalidField("program.estimate.rows")
 		}
 	}
 	c.Rows = nil
-	return c
+	return c, nil
 }
 func (c *costModel) seed(raw jsontext.Value) bool {
 	var f Factor
@@ -73,8 +101,11 @@ func (p *Program) SetFactor(f Factor) error {
 	if p.cost == nil {
 		return ErrCapability
 	}
-	if !finite(f.Rate) {
+	if !nonnegative(f.Rate) {
 		return ErrNumeric
+	}
+	if f.Key == "" {
+		return ErrInvalid
 	}
 	if !recordFits(p.cost.factors, f.Key, f.Unit) {
 		return ErrLimit
@@ -105,7 +136,7 @@ func (p *Program) SetBudget(org string, b Budget) error {
 	if p.cost == nil {
 		return ErrCapability
 	}
-	if !finite(b.Limit) || !finite(b.Usage) || b.Remaining < 0 {
+	if !nonnegative(b.Limit) || !nonnegative(b.Usage) || b.Remaining < 0 {
 		return ErrNumeric
 	}
 	if !recordFits(p.cost.budgets, org, "") {
@@ -205,8 +236,8 @@ func (s *substitution) apply(t *execution) error {
 	if usage <= b.Limit {
 		return nil
 	}
-	model := s.best(c, key)
-	if model == "" {
+	model, found := s.best(c, key)
+	if !found {
 		return nil
 	}
 	t.model = model
@@ -217,7 +248,7 @@ func (s *substitution) apply(t *execution) error {
 }
 
 // Only positive rates qualify; equal minima select the lexicographically first key.
-func (s substitution) best(c *costModel, current string) string {
+func (s substitution) best(c *costModel, current string) (string, bool) {
 	rate := c.factors[current].Rate
 	if rate <= 0 {
 		rate = s.Missing
@@ -231,7 +262,7 @@ func (s substitution) best(c *costModel, current string) string {
 			lowest = f.Rate
 		}
 	}
-	return best
+	return best, finite(lowest)
 }
 func (v projection) project(model string, usage, limit float64) string {
 	switch v.Kind {
