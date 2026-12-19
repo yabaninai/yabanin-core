@@ -124,6 +124,32 @@ func TestEvaluatePackSignedSampleUnchanged(t *testing.T) {
 	}
 }
 
+func TestEvaluatePackSignedSamplePreservesUnicodeBytes(t *testing.T) {
+	const rules = `{"detectors":[{"rule_id":"marker","rule_version":"1","category":"secret","pattern":"TOKEN_9"}]}`
+	const decomposed = "e\u0301 TOKEN_9"
+	current, previous, args := signedSamplePair(t, rules, rules)
+	const side = `{"pack_id":"example.pack","pack_version":%q,"key_id":"publisher","digest":%q,"at_finding_limit":false,"matches":[%s]}`
+	for _, tc := range []struct {
+		name, input string
+		start, end  int
+	}{
+		{"decomposed", decomposed, 4, 11},
+		{"precomposed", "\u00e9 TOKEN_9", 3, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			match := fmt.Sprintf(`{"rule_id":"marker","rule_version":"1","start_byte":%d,"end_byte":%d}`, tc.start, tc.end)
+			want := fmt.Sprintf(`{"current":%s,"previous":%s,"matches_changed":false,"comparison_at_limit":false}`,
+				fmt.Sprintf(side, "2", current.digest, match), fmt.Sprintf(side, "1", previous.digest, match))
+			assertSignedSampleJSON(t, tc.input, want, args...)
+		})
+	}
+	t.Run("wrong previous pin", func(t *testing.T) {
+		wrongPin := slices.Clone(args)
+		wrongPin[4] = "--expected-previous-digest=" + current.digest
+		assertPackPreviewRejected(t, decomposed, wrongPin...)
+	})
+}
+
 func TestEvaluatePackSignedSampleInvalidInput(t *testing.T) {
 	_, _, args := signedSamplePair(t, previewFixture, previewFixture)
 	for name, input := range map[string]string{"empty": "", "nul": "a\x00b", "utf8": string([]byte{0xff}), "oversize": strings.Repeat("x", 16385)} {
