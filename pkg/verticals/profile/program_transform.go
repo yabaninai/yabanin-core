@@ -145,6 +145,17 @@ func (c check) require(t *execution) error {
 }
 
 func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
+	return p.run(in, nil)
+}
+
+// TransformWithCounts counts findings by declared type, independently of mutable response metadata.
+func (p *Program) TransformWithCounts(in verticals.Request) (verticals.Response, map[string]int, error) {
+	counts := make(map[string]int)
+	out, err := p.run(in, counts)
+	return out, counts, err
+}
+
+func (p *Program) run(in verticals.Request, counts map[string]int) (verticals.Response, error) {
 	w, err := newWork(in)
 	if err != nil {
 		return verticals.Response{Deny: true}, err
@@ -156,6 +167,9 @@ func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
 	epoch := p.epoch
 	p.mu.RUnlock()
 	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: w}
+	if counts != nil {
+		defer t.countFindings(counts)
+	}
 	for _, run := range p.pipeline.actions {
 		if err := run(&t); err != nil {
 			if reason, ok := err.(policyDenial); ok {
@@ -167,9 +181,21 @@ func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
 	if err := t.verifyEffect(); err != nil {
 		return verticals.Response{Deny: true}, err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if epoch != p.epoch {
+	return t.commitAt(epoch)
+}
+
+func (t *execution) countFindings(counts map[string]int) {
+	for _, findings := range t.found {
+		for _, f := range findings {
+			counts[f.Type]++
+		}
+	}
+}
+
+func (t *execution) commitAt(epoch uint64) (verticals.Response, error) {
+	t.p.mu.Lock()
+	defer t.p.mu.Unlock()
+	if epoch != t.p.epoch {
 		return verticals.Response{Deny: true}, ErrConcurrent
 	}
 	return t.commit()

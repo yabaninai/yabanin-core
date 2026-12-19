@@ -37,16 +37,21 @@ func TestVerticalProgramDenial(t *testing.T) {
 }
 
 func TestVerticalProgramCompare(t *testing.T) {
-	a := programFixture(t, previewProgram, "1")
-	b := programFixture(t, strings.NewReplacer(`"xyz"`, `"uvw"`, `"tiny"`, `"small"`).Replace(previewProgram), "2")
+	doc := strings.Replace(previewProgram, `"metadata":[]`, `"metadata":[{"name":"chosen","kind":"model"},{"name":"note","kind":"string","value":"METADATA_CANARY"}]`, 1)
+	a := programFixture(t, strings.Replace(doc, `"tiny"`, `"MODEL_CANARY_A"`, 1), "1")
+	b := programFixture(t, strings.NewReplacer(`"xyz"`, `"uvw"`, `"tiny"`, `"MODEL_CANARY_B"`).Replace(doc), "2")
 	var out, stderr bytes.Buffer
-	err := runVerticalPreview(strings.NewReader(`{"prompt":"abc"}`), &out, &stderr, b.comparedTo(a))
+	err := runVerticalPreview(strings.NewReader(`{"prompt":"PROMPT_CANARY abc"}`), &out, &stderr, b.comparedTo(a))
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	for _, key := range []string{"decision_changed", "prompt_changed", "model_changed"} {
 		require.Equal(t, true, got[key])
 	}
+	for _, private := range []string{"METADATA_CANARY", "MODEL_CANARY", "PROMPT_CANARY", `"metadata"`} {
+		require.NotContains(t, out.String(), private)
+	}
+	require.Equal(t, map[string]any{"tag": float64(1)}, got["finding_counts"])
 }
 
 func TestVerticalProgramRuntimeFailure(t *testing.T) {
