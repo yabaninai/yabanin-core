@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func jsonStagePack(t *testing.T, version string, content []byte) (string, []byte) {
@@ -83,7 +86,7 @@ func TestDetectorJSONStageRejectsAmbiguity(t *testing.T) {
 	}
 }
 
-func TestRejectedPackKeepsEarlierStage(t *testing.T) {
+func TestRejectedDetectorJSONKeepsEarlierStage(t *testing.T) {
 	lifecycle, cas := jsonStageActive(t)
 	next, nextManifest := jsonStagePack(t, "2", []byte(`{"detectors":[{"rule_id":"next","rule_version":"2","category":"secret","pattern":"JSON_NEXT_[0-9]+"}]}`))
 	if _, err := lifecycle.Stage(next, nextManifest); err != nil {
@@ -106,6 +109,64 @@ func TestRejectedPackKeepsEarlierStage(t *testing.T) {
 	if _, _, err := lifecycle.ActiveHook().Apply("JSON_BAD OTHER"); err != nil {
 		t.Fatal("refused stage leaked into active policy")
 	}
+}
+
+func TestRejectedPackKeepsEarlierStage(t *testing.T) {
+	key := newSigningFixture(t)
+	verifier := testVerifier(t, key)
+	candidate := identityPackSource(t, "user.runtime", "2", "CANDIDATE_RUNTIME_MARKER")
+	var manifest PackManifest
+	require.NoError(t, json.Unmarshal(candidate.Manifest, &manifest))
+	valid := key.signManifest(t, manifest, testSignKeyID)
+	manifest.RuntimeAPI = "guardrails.v2"
+	incompatible := key.signManifest(t, manifest, testSignKeyID)
+	require.NoError(t, json.Unmarshal(incompatible, &manifest))
+	require.NoError(t, verifyManifestSignature(manifest, verifier))
+
+	t.Run("incompatible runtime", func(t *testing.T) {
+		cas := &recordingIdentityCAS{}
+		initial := PackRevision{Version: BuiltinChainVersion, Revision: 4}
+		live := NewPackLifecycleAtRevision(initial, ModeDeny, cas, verifier)
+		root, pending := writeSignedPack(t, key, "user.runtime", "1", testSignKeyID)
+		_, err := live.Stage(root, pending)
+		require.NoError(t, err)
+		target := PackRevision{Version: "user.runtime@1", ManifestSHA256: fmt.Sprintf("%x", sha256.Sum256(pending))}
+		shadow, staged := live.ShadowHook(), live.staged
+
+		rejected, err := live.Stage(candidate.Root, incompatible)
+		require.EqualError(t, err, `guard pack manifest: incompatible runtime API "guardrails.v2"`)
+		require.Equal(t, VerifiedPack{}, rejected)
+		require.Equal(t, target.Version, live.StagedVersion())
+		require.Same(t, shadow, live.ShadowHook())
+		require.Same(t, staged, live.staged)
+		require.Equal(t, target.ManifestSHA256, live.ShadowHook().ManifestSHA256())
+		require.Equal(t, target.ManifestSHA256, live.staged.ManifestSHA256())
+		require.Equal(t, initial, live.Selection())
+		require.Nil(t, live.active)
+		require.Zero(t, cas.legacyCalls)
+		require.Empty(t, cas.revisions)
+
+		require.NoError(t, live.Activate(t.Context()))
+		require.Equal(t, [][2]PackRevision{{initial, target}}, cas.revisions)
+		require.Equal(t, PackRevision{Version: target.Version, ManifestSHA256: target.ManifestSHA256, Revision: 5}, live.Selection())
+		require.Equal(t, target.ManifestSHA256, live.ActiveHook().ManifestSHA256())
+		require.Empty(t, live.StagedVersion())
+		_, _, err = live.ActiveHook().Apply("CUSTOM_SIGNED_MARKER_42")
+		require.ErrorIs(t, err, ErrDenied)
+		_, hits, err := live.ActiveHook().Apply("CANDIDATE_RUNTIME_MARKER")
+		require.NoError(t, err)
+		require.Empty(t, hits)
+	})
+
+	t.Run("compatible twin", func(t *testing.T) {
+		live := NewPackLifecycleWithVerifier(BuiltinChainVersion, ModeDeny, &recordingIdentityCAS{}, verifier)
+		_, err := live.Stage(candidate.Root, valid)
+		require.NoError(t, err)
+		require.Equal(t, "user.runtime@2", live.StagedVersion())
+		require.NoError(t, live.Activate(t.Context()))
+		_, _, err = live.ActiveHook().Apply("CANDIDATE_RUNTIME_MARKER")
+		require.ErrorIs(t, err, ErrDenied)
+	})
 }
 
 func TestDetectorExtensionJSON(t *testing.T) {
