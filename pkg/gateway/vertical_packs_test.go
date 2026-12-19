@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,27 @@ const (
 	educationID = "education_ferpa"
 	legalID     = "legal_privilege"
 )
+
+func TestPinnedProgramCannotRegister(t *testing.T) {
+	shipped := verticalTestEnv(t)
+	packs, err := loadVerticalPacks(config.Gateway{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := findVertical(t, packs, educationID)
+	header, _, _ := strings.Cut(string(verticalAsset(t, shipped, educationID)), `"transform":`)
+	data := []byte(header + `"program":{"version":1,"evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[]},"report":{"encoding":"json_v1","fields":[{"name":"test","kind":"number","value":1}]}}}`)
+	// The first revision remains the only one available to serving traffic.
+	dir := t.TempDir()
+	writeVerticalAsset(t, dir, educationID, data)
+	t.Setenv("YABANIN_VERTICAL_PACK_DIR", dir)
+	t.Setenv("YABANIN_VERTICAL_PACK_PINS", verticalPin(educationID, data))
+	registry, err := loadVerticalRegistry(config.Gateway{}, true, slog.Default())
+	if registry != nil || err == nil || !strings.Contains(err.Error(), "unsupported program") {
+		t.Fatalf("registry=%v err=%v", registry, err)
+	}
+	requireEducationTransform(t, active, "student", true)
+}
 
 func verticalTestEnv(t *testing.T) string {
 	t.Helper()

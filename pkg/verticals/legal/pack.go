@@ -75,6 +75,8 @@ func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultR
 // Digest identifies the verified file. It is empty when the profile is unavailable.
 func (p *Pack) Digest() string { return p.current().Digest() }
 
+func (p *Pack) HasProgram() bool { _, err := p.current().Program(); return err == nil }
+
 // SetRules replaces this instance’s residency settings without changing the file pin.
 func (p *Pack) SetRules(r ResidencyRule) {
 	p.current().SetRules(policy.ResidencyRule(r))
