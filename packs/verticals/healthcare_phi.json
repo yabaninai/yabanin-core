@@ -37,6 +37,7 @@
     },
     "transform": {
       "effect": "mandatory",
+      "conflict": "sequential",
       "metadata_init": "on_write",
       "steps": [
         {"op": "redact", "matcher": "phi", "count_from": "original", "count_key": "phi_detected", "types_key": "phi_types"},
