@@ -63,7 +63,11 @@ func TestAccountingFactsRecoveryWithoutLiveEvent(t *testing.T) {
 	s.requireSettlementIntents(t, rid, s.oracleDB.orgID, "facts recovery", wantKinds)
 	s.requireReconciledFromFacts(t, rid)
 	s.requireRecoveredChargeIdentity(t, rid, invocationID, "facts recovery")
+	before := s.requireSingleRecoveredAttempt(t, invocationID)
 	s.replayAfterFactsRecovery(t, rdb, rid, entries, wantKinds)
+	if got := s.requireSingleRecoveredAttempt(t, invocationID); got != before {
+		t.Fatal("late delivery changed the recovered attempt")
+	}
 	s.requireRecoveredChargeIdentity(t, rid, invocationID, "late live replay")
 	s.controlRequest(t, "facts-post")
 }

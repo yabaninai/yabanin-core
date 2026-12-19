@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/reireirei/yabanin/pkg/attemptmeta"
 )
 
 var terminalFieldSchema = (&Event{}).terminalFields("")
@@ -12,14 +14,22 @@ var terminalFieldSchema = (&Event{}).terminalFields("")
 // DecodeTerminalAccounting reconstructs the Redis scalar map from committed
 // facts. The admitted keys are authoritative and the producer defines the schema.
 func DecodeTerminalAccounting(data []byte, invocationID, orgID string) (map[string]any, error) {
-	var raw map[string]*string
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := terminalScalars(data)
+	if err != nil {
 		return nil, fmt.Errorf("decode terminal accounting: %w", err)
 	}
+	capture, present := raw[attemptmeta.Field]
+	delete(raw, attemptmeta.Field)
 	if len(raw) != len(terminalFieldSchema) {
 		return nil, errors.New("unexpected terminal accounting field count")
 	}
 	fields := make(map[string]any, len(raw))
+	if present {
+		fields[attemptmeta.Field] = ""
+		if capture != nil {
+			fields[attemptmeta.Field] = *capture
+		}
+	}
 	for key := range terminalFieldSchema {
 		v := raw[key]
 		if v == nil {
@@ -32,6 +42,31 @@ func DecodeTerminalAccounting(data []byte, invocationID, orgID string) (map[stri
 	}
 	if err := checkStoredAttribution(raw, invocationID, orgID); err != nil {
 		return nil, err
+	}
+	return fields, nil
+}
+
+func terminalScalars(data []byte) (map[string]*string, error) {
+	var fields map[string]*string
+	err := json.Unmarshal(data, &fields)
+	if err == nil {
+		return fields, nil
+	}
+	// Only a non-string attempt capture is recoverable. Revalidate every
+	// other scalar rather than trusting a partially unmarshaled accounting map.
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil || raw[attemptmeta.Field] == nil {
+		return nil, err
+	}
+	fields = make(map[string]*string, len(raw))
+	fields[attemptmeta.Field] = nil
+	delete(raw, attemptmeta.Field)
+	for k, v := range raw {
+		var scalar *string
+		if err := json.Unmarshal(v, &scalar); err != nil {
+			return nil, err
+		}
+		fields[k] = scalar
 	}
 	return fields, nil
 }

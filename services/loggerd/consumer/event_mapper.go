@@ -250,7 +250,8 @@ func parseReservationTuples(fields map[string]interface{}) []reservationTuple {
 // consumers that need verbatim values (tool-call extraction) and for the
 // attribution columns whose strict-UUID warning is logged by the consumer.
 type requestEvent struct {
-	raw map[string]interface{}
+	attemptCapture *adminstore.AttemptCapture // set only from the bound admission's terminal facts
+	raw            map[string]interface{}
 
 	// Identity.
 	orgID          string

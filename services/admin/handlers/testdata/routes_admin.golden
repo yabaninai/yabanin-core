@@ -178,6 +178,7 @@ GET /api/organizations/{id}/requests/archive-search session+csrf+org
 GET /api/organizations/{id}/requests/export session+csrf+org
 GET /api/organizations/{id}/requests/stats session+csrf+org
 GET /api/organizations/{id}/requests/{request_id} session+csrf+org
+GET /api/organizations/{id}/requests/{request_id}/attempts session+csrf+org
 GET /api/organizations/{id}/residency session+csrf+root+orgscope
 PUT /api/organizations/{id}/residency session+csrf+root+orgscope
 GET /api/organizations/{id}/routing session+csrf+root+orgscope

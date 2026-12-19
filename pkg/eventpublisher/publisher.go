@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/reireirei/yabanin/pkg/attemptmeta"
 	"github.com/reireirei/yabanin/pkg/config"
 )
 
@@ -20,19 +21,20 @@ type Event struct {
 	// DLQ replay) cannot shift billing into the wrong period. Zero means the
 	// producer did not set it — Publish stamps the publish time so every
 	// event still carries a usable timestamp. Serialized as "ts".
-	TS             int64  `json:"ts,omitempty"`
-	RequestID      string `json:"request_id,omitempty"`
-	InvocationID   string `json:"invocation_id,omitempty"`
-	SessionID      string `json:"session_id"`
-	Payload        string `json:"payload"`
-	OrgID          string `json:"org_id"`
-	ModelRequested string `json:"model_requested"`
-	ModelUsed      string `json:"model_used"`
-	UpstreamURL    string `json:"upstream_url"`
-	StatusCode     int64  `json:"status_code"`
-	DurationMs     int64  `json:"duration_ms"`
-	TokensIn       int64  `json:"tokens_in"`
-	TokensOut      int64  `json:"tokens_out"`
+	TS             int64                       `json:"ts,omitempty"`
+	RequestID      string                      `json:"request_id,omitempty"`
+	InvocationID   string                      `json:"invocation_id,omitempty"`
+	AttemptCapture *attemptmeta.AttemptCapture `json:"attempt_capture_v1,omitempty"`
+	SessionID      string                      `json:"session_id"`
+	Payload        string                      `json:"payload"`
+	OrgID          string                      `json:"org_id"`
+	ModelRequested string                      `json:"model_requested"`
+	ModelUsed      string                      `json:"model_used"`
+	UpstreamURL    string                      `json:"upstream_url"`
+	StatusCode     int64                       `json:"status_code"`
+	DurationMs     int64                       `json:"duration_ms"`
+	TokensIn       int64                       `json:"tokens_in"`
+	TokensOut      int64                       `json:"tokens_out"`
 	// CacheReadTokens and CacheCreationTokens come from the provider's
 	// usage payload (Anthropic cache_read_input_tokens / cache_creation_input_tokens,
 	// OpenAI prompt_tokens_details.cached_tokens). Zero when the provider
