@@ -2,24 +2,21 @@ package halal
 
 import (
 	"context"
-	"fmt"
-	"strings"
-	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
 )
 
-// Constants.
+// These constants identify the shipped profile.
 const (
 	ID          = "halal_bpjph"
-	RegionName  = policy.Region("GLOBAL") // Applies globally with jurisdiction rules
+	RegionName  = policy.Region("GLOBAL")
 	PackName    = "Halal BPJPH Compliance"
 	Description = "Indonesian Islamic finance compliance: lineage attestation for halal-certified model chains, supplier verification, and fatwa-aligned audit trails."
 )
 
-// ResidencyRule mirrors policy.ResidencyRule — inlined here so the pack is
-// mechanically migratable to pkg/policy later without circular deps.
+// ResidencyRule mirrors policy.ResidencyRule.
 type ResidencyRule struct {
 	AllowedJurisdictions []policy.Region `json:"allowed_jurisdictions"`
 	AllowedModelFamilies []string        `json:"allowed_model_families"`
@@ -28,26 +25,43 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules returns the built-in rule set.
-func DefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"SG", "IN", "ID", "GLOBAL"},
-		AllowedModelFamilies: []string{"openai", "anthropic", "google", "sovereign_sg", "open_weights"},
-		DataResidency:        "ID", // Data must reside in Indonesia for halal-certified orgs.
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: []policy.Region{},
-	}
-}
+// DefaultRules reads the shipped defaults, or returns a zero rule if unavailable.
+func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 
-// Pack is the Halal BPJPH compliance vertical pack.
+// Pack keeps a verified profile and instance-local rules. Do not copy it after first use.
+// A zero-value Pack is unavailable; use New or Load to verify a profile.
 type Pack struct {
-	mu   sync.RWMutex
-	rule ResidencyRule // mutable for admin overrides
+	revision *installed.Revision
 }
 
-// New creates a new Halal pack with default rules.
+const shippedDigest = "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3"
+
+func bind(dir, digest string) *installed.Revision {
+	var snapshot installed.Snapshot
+	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}, dir, digest)
+}
+
+var unavailableRevision installed.Revision
+
+func (p *Pack) current() *installed.Revision {
+	if p.revision == nil {
+		return &unavailableRevision
+	}
+	return p.revision
+}
+
+// New loads the shipped profile. If verification fails, the pack fails closed.
 func New() *Pack {
-	return &Pack{rule: DefaultRules()}
+	return &Pack{revision: bind("", "")}
+}
+
+// Load verifies an operator-pinned program. Pass two empty strings for the shipped file.
+func Load(dir, digest string) (*Pack, error) {
+	rev := bind(dir, digest)
+	if _, err := rev.Program(); err != nil {
+		return nil, err
+	}
+	return &Pack{revision: rev}, nil
 }
 
 // ID implements verticals.Vertical (via policy.Pack).
@@ -56,94 +70,37 @@ func (p *Pack) ID() string { return ID }
 // Region implements policy.Pack.
 func (p *Pack) Region() policy.Region { return RegionName }
 
-// Name returns the human-readable pack name.
-func (p *Pack) Name() string { return PackName }
+// Name returns the verified title, or an empty string when unavailable.
+func (p *Pack) Name() string { return p.current().Name() }
 
-// Description returns a short description of the pack's compliance scope.
-func (p *Pack) Description() string { return Description }
+// Description returns the verified summary, or an empty string when unavailable.
+func (p *Pack) Description() string { return p.current().Description() }
 
-// DefaultRules is exposed for DB seeding / admin UI.
-func (p *Pack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
-	}
-}
+// DefaultRules returns a private copy of the instance's rules.
+func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
 
-// SetRules updates the pack's residency rules (admin override).
+// SetRules copies rules into a verified instance without changing its pin.
 func (p *Pack) SetRules(r ResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
+	p.current().SetRules(policy.ResidencyRule(r))
 }
 
-// Evaluate implements policy.Pack.
-func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
+// Evaluate prefers an explicit override to this instance's rules.
+func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
+	d := p.current().Evaluate(ctx, in, override)
+	if p.revision == nil {
+		d.PackID, d.Region = ID, RegionName
 	}
-
-	var violations []string
-
-	// Check jurisdiction.
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in allowed jurisdictions", in.ModelRegion))
-	}
-
-	// Check model family.
-	if len(rule.AllowedModelFamilies) > 0 && !policy.FamilyIn(in.UpstreamFamily, rule.AllowedModelFamilies) {
-		violations = append(violations, fmt.Sprintf("model family %q not in allowed families", in.UpstreamFamily))
-	}
-
-	// Check blacklisted countries.
-	for _, bk := range rule.BlacklistedCountries {
-		if in.ModelRegion == bk {
-			violations = append(violations, fmt.Sprintf("blacklisted country %q blocked", bk))
-		}
-	}
-
-	allowed := len(violations) == 0
-	reason := ""
-	if !allowed {
-		reason = strings.Join(violations, "; ")
-	}
-
-	return policy.Decision{
-		Allowed:    allowed,
-		Region:     RegionName,
-		PackID:     ID,
-		Reason:     reason,
-		Violations: violations,
-	}
+	return d
 }
 
-// Transform implements verticals.Vertical — noop for halal (purely attestation).
+// Transform uses the verified profile's request pipeline.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	return ctx, verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}, nil
+	return p.current().Transform(ctx, in)
 }
 
-// Report implements verticals.Vertical — generates a halal compliance export.
-func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
-	return []byte(fmt.Sprintf(
-		`{"vertical":"halal","org_id":"%s","from":"%s","until":"%s","compliance":"bpjph","status":"attested"}`,
-		orgID, from, until,
-	)), nil
+// Report uses the verified profile's export format.
+func (p *Pack) Report(ctx context.Context, orgID string, from, until string, mode string) ([]byte, error) {
+	return p.current().Report(ctx, orgID, from, until, mode)
 }
 
-// Ensure Pack implements verticals.Vertical at compile time.
 var _ verticals.Vertical = (*Pack)(nil)
