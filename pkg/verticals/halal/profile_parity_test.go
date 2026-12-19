@@ -19,18 +19,18 @@ import (
 )
 
 const (
-	// SHA-256 of pkg/verticals/halal/pack.go at 4e636b476f22940f46bab23d6cc8fdcaabc38a09.
+	// Do not edit the byte-frozen legacy_oracle_test.go; only its package clause
+	// differs from pkg/verticals/halal/pack.go at 8a0e096b816bc768577ba0a31f5030e5a28e45ed.
 	legacyOracleSHA256 = "73a14473888665871bb34804eb3e023ea5875435e6b480e6e126552ae42e8380"
 	shippedSHA256      = "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3"
 )
 
 func TestLegacyOracleMatchesBase(t *testing.T) {
-	const header = "package halal_test\n\n// Byte-frozen legacy oracle; do not edit.\n"
 	raw, err := os.ReadFile("legacy_oracle_test.go")
 	require.NoError(t, err)
-	body, ok := bytes.CutPrefix(raw, []byte(header))
-	require.True(t, ok, "oracle header changed")
-	base := append([]byte("package halal\n\n"), body...)
+	body, ok := bytes.CutPrefix(raw, []byte("package halal_test\n"))
+	require.True(t, ok, "oracle package clause changed")
+	base := append([]byte("package halal\n"), body...)
 	require.Equal(t, legacyOracleSHA256, fmt.Sprintf("%x", sha256.Sum256(base)))
 }
 

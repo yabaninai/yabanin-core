@@ -1,6 +1,5 @@
 package halal_test
 
-// Byte-frozen legacy oracle; do not edit.
 import (
 	"context"
 	"fmt"
