@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,9 +14,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/pkg/regionrouter"
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
+
+const attemptRegion = "sg"
 
 func seedAttemptParent(t *testing.T, pool *pgxpool.Pool, org, request string) (string, int64) {
 	t.Helper()
@@ -23,7 +27,7 @@ func seedAttemptParent(t *testing.T, pool *pgxpool.Pool, org, request string) (s
 	_, err := pool.Exec(t.Context(), `INSERT INTO request_admissions (invocation_id,org_id,kind,client_request_id) VALUES ($1,$2,'stream',$3)`, inv, org, request)
 	require.NoError(t, err)
 	var key int64
-	require.NoError(t, pool.QueryRow(t.Context(), `INSERT INTO request_logs (org_id,invocation_id,request_id,home_region,model_requested,model_used,status_code,duration_ms) VALUES ($1,$2,$3,'sg','test','test',200,9) RETURNING id`, org, inv, request).Scan(&key))
+	require.NoError(t, pool.QueryRow(t.Context(), `INSERT INTO request_logs (org_id,invocation_id,request_id,home_region,model_requested,model_used,status_code,duration_ms) VALUES ($1,$2,$3,$4,'test','test',200,9) RETURNING id`, org, inv, request, attemptRegion).Scan(&key))
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM request_logs WHERE id=$1`, key)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM request_admissions WHERE invocation_id=$1`, inv)
@@ -48,15 +52,21 @@ func mountedAttemptGet(t *testing.T, r http.Handler, cookie *http.Cookie, org, r
 	if want == 200 {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 	} else {
-		require.NotContains(t, w.Body.String(), "coverage")
-		require.NotContains(t, w.Body.String(), "next_cursor")
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		for _, field := range []string{"invocation_id", "attempts", "coverage", "next_cursor"} {
+			require.NotContains(t, body, field)
+		}
+		if cursor != "" {
+			require.NotContains(t, w.Body.String(), cursor)
+		}
 	}
 	return page
 }
 
 func TestMountedRequestAttemptRetentionAndReplay_Postgres(t *testing.T) {
 	pool := testdb.Postgres(t)
-	h, store := dbRBACRouter(t, pool)
+	h, store := dbRBACRouter(t, testdb.PostgresApp(t, attemptRegion))
 	router := h.SetupRouter()
 	ctx := t.Context()
 	rid := uuid.NewString()
@@ -73,11 +83,7 @@ func TestMountedRequestAttemptRetentionAndReplay_Postgres(t *testing.T) {
 	before := mountedAttemptGet(t, router, reader, org.ID, rid, key, "", 200)
 	require.Equal(t, "unknown", before.Coverage)
 	require.Empty(t, before.Attempts)
-	capture := adminstore.AttemptCapture{Dispatched: 3, LifecycleComplete: true}
-	end := int64(9)
-	for _, n := range []int{3, 1, 2} {
-		capture.Records = append(capture.Records, adminstore.AttemptRecord{Ordinal: n, Hop: 1, Pass: n, CandidateID: "primary", Provider: "openai", ModelRequested: "test", Outcome: "executed", EndMS: &end, Termination: "completed"})
-	}
+	capture := threeAttemptCapture()
 	require.NoError(t, store.AppendRequestAttempts(ctx, org.ID, inv, key, capture))
 	require.NoError(t, store.AppendRequestAttempts(ctx, org.ID, inv, key, capture))
 	require.ErrorIs(t, store.AppendRequestAttempts(ctx, other.ID, inv, key, capture), adminstore.ErrNotFound)
@@ -113,9 +119,67 @@ func TestMountedRequestAttemptRetentionAndReplay_Postgres(t *testing.T) {
 	require.Empty(t, survivor.Attempts)
 }
 
+func threeAttemptCapture() adminstore.AttemptCapture {
+	capture := adminstore.AttemptCapture{Dispatched: 3, LifecycleComplete: true}
+	end := int64(9)
+	for _, n := range []int{3, 1, 2} {
+		capture.Records = append(capture.Records, adminstore.AttemptRecord{Ordinal: n, Hop: 1, Pass: n, CandidateID: "primary", Provider: "openai", ModelRequested: "test", Outcome: "executed", EndMS: &end, Termination: "completed"})
+	}
+	return capture
+}
+
+func TestMountedRequestAttemptRevokedCursor_Postgres(t *testing.T) {
+	owner := testdb.Postgres(t)
+	app := testdb.PostgresApp(t, attemptRegion)
+	ctx := t.Context()
+	var role string
+	var parentRLS, setsRLS, attemptsRLS bool
+	require.NoError(t, app.QueryRow(ctx, `SELECT current_user, row_security_active('request_logs'),
+		row_security_active('request_attempt_sets'), row_security_active('request_attempts')`).Scan(&role, &parentRLS, &setsRLS, &attemptsRLS))
+	require.Equal(t, regionrouter.AppRole, role)
+	require.True(t, parentRLS && setsRLS && attemptsRLS)
+
+	seed := adminstore.New(owner, slog.Default(), nil)
+	rid := uuid.NewString()
+	org, err := seed.CreateOrganization(ctx, "Attempt revocation", "attempt-revoke-"+rid)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.DeleteOrganization(context.Background(), org.ID) })
+	reader, err := seed.CreateAdminUser(ctx, "attempt-"+rid+"@sweep.test", "Attempt reader", "fixture-hash", false)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.DeleteAdminUser(context.Background(), reader.ID) })
+	_, err = seed.CreateOrgMembership(ctx, adminstore.OrgMembership{UserID: reader.ID, OrgID: org.ID, Role: adminstore.RoleReader})
+	require.NoError(t, err)
+	inv, key := seedAttemptParent(t, owner, org.ID, rid)
+	require.NoError(t, seed.AppendRequestAttempts(ctx, org.ID, inv, key, threeAttemptCapture()))
+
+	h, _ := dbRBACRouter(t, app)
+	router := h.SetupRouter()
+	cookie := sweepSessionCookie(t, "test-session-key", reader.ID)
+	first := mountedAttemptGet(t, router, cookie, org.ID, rid, key, "", http.StatusOK)
+	require.Equal(t, "complete", first.Coverage)
+	require.Len(t, first.Attempts, 2)
+	require.NotEmpty(t, first.NextCursor)
+
+	setAttemptRegion(t, owner, key, "e2e")
+	mountedAttemptGet(t, router, cookie, org.ID, rid, key, first.NextCursor, http.StatusNotFound)
+	setAttemptRegion(t, owner, key, attemptRegion)
+	last := mountedAttemptGet(t, router, cookie, org.ID, rid, key, first.NextCursor, http.StatusOK)
+	require.Len(t, last.Attempts, 1)
+	require.Equal(t, 3, last.Attempts[0].Ordinal)
+	require.NoError(t, seed.DeleteOrgMembership(ctx, reader.ID, org.ID))
+	mountedAttemptGet(t, router, cookie, org.ID, rid, key, first.NextCursor, http.StatusForbidden)
+}
+
+func setAttemptRegion(t *testing.T, pool *pgxpool.Pool, key int64, region string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `UPDATE request_logs SET home_region=$1 WHERE id=$2`, region, key)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+}
+
 func TestMountedRequestAttemptUnsupportedVersion_Postgres(t *testing.T) {
 	pool := testdb.Postgres(t)
-	h, store := dbRBACRouter(t, pool)
+	h, store := dbRBACRouter(t, testdb.PostgresApp(t, attemptRegion))
 	rid := uuid.NewString()
 	ctx := t.Context()
 	org, err := store.CreateOrganization(ctx, "Attempt version", "attempt-v-"+rid)
@@ -128,7 +192,7 @@ func TestMountedRequestAttemptUnsupportedVersion_Postgres(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `INSERT INTO request_attempt_sets (row_key,org_id,invocation_id,schema_version,coverage) VALUES ($1,$2,$3,2,'complete')`, key, org.ID, inv)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `INSERT INTO request_attempts (org_id,invocation_id,ordinal,hop,pass,candidate_id,provider,model_requested,outcome,no_send,termination,error_class) VALUES ($1,$2,1,1,1,'primary','test','model','unknown',false,'unknown','')`, org.ID, inv)
+	_, err = tx.Exec(ctx, `INSERT INTO request_attempts (org_id,invocation_id,ordinal,hop,pass,candidate_id,provider,model_requested,outcome,no_send,http_status,termination,error_class,end_ms) VALUES ($1,$2,1,1,1,'primary','test','model','executed',false,200,'completed','',9)`, org.ID, inv)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 	p := mountedAttemptGet(t, h.SetupRouter(), reader, org.ID, rid, key, "", 200)
