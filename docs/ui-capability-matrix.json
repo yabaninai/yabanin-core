@@ -5027,6 +5027,217 @@
    ],
    "removed": [],
    "corrected": []
+  },
+  {
+   "task_base": "82122a777cef231f01db8b70631592d821842d47",
+   "calibration_base": "faa6015c6ecbff07cd89edf761a827f2cff70414",
+   "scope": "guard-pack registrations, grants, OpenAPI operation IDs and dashboard client calls only",
+   "added": [],
+   "removed": [],
+   "corrected": [
+    {
+     "capability_id": "cap-065-get-api-guard-packs",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-065-get-api-guard-packs",
+      "method": "GET",
+      "path": "/api/guard-packs",
+      "handler": "h.guardPacks.handleList",
+      "handler_ref": "services/admin/handlers/guardpacks.go:88",
+      "grant_scope": "root admin session; deployment-global; GET is CSRF-exempt",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:88 (mountGuard)",
+       "openapi": "listGuardPacks",
+       "ui": "guardPacks.ts:123-125"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-066-post-api-guard-packs-activate",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-066-post-api-guard-packs-activate",
+      "method": "POST",
+      "path": "/api/guard-packs/activate",
+      "handler": "h.guardPacks.handleActivate",
+      "handler_ref": "services/admin/handlers/guardpacks.go:86",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:86 (mountGuard)",
+       "openapi": "activateGuardPack",
+       "ui": "guardPacks.ts:154-159"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-067-post-api-guard-packs-rollback",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-067-post-api-guard-packs-rollback",
+      "method": "POST",
+      "path": "/api/guard-packs/rollback",
+      "handler": "h.guardPacks.handleRollback",
+      "handler_ref": "services/admin/handlers/guardpacks.go:87",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:87 (mountGuard)",
+       "openapi": "rollbackGuardPack",
+       "ui": "guardPacks.ts:161-163"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-068-post-api-guard-packs-simulate",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-068-post-api-guard-packs-simulate",
+      "method": "POST",
+      "path": "/api/guard-packs/simulate",
+      "handler": "h.guardPacks.handleSimulate",
+      "handler_ref": "services/admin/handlers/guardpacks.go:93",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:93 (mountGuard)",
+       "openapi": "simulateGuardPack",
+       "ui": "guardPacks.ts:150-152"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-069-get-api-guard-packs-status",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-069-get-api-guard-packs-status",
+      "method": "GET",
+      "path": "/api/guard-packs/status",
+      "handler": "h.guardPacks.handleStatus",
+      "handler_ref": "services/admin/handlers/guardpacks.go:89",
+      "grant_scope": "root admin session; deployment-global; GET is CSRF-exempt",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:89 (mountGuard)",
+       "openapi": "getGuardPackStatus",
+       "ui": "guardPacks.ts:127-129"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-070-post-api-guard-packs-validate",
+     "changes": [
+      "handler_ref",
+      "grant_scope",
+      "ui_surface",
+      "evidence.registration",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-070-post-api-guard-packs-validate",
+      "method": "POST",
+      "path": "/api/guard-packs/validate",
+      "handler": "h.guardPacks.handleValidate",
+      "handler_ref": "services/admin/handlers/guardpacks.go:90",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:90 (mountGuard)",
+       "openapi": "validateGuardPack",
+       "ui": "guardPacks.ts:132-134"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-r09-post-api-guard-packs-compare-coverage",
+     "changes": [
+      "grant_scope",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-r09-post-api-guard-packs-compare-coverage",
+      "method": "POST",
+      "path": "/api/guard-packs/compare-coverage",
+      "handler": "h.guardPacks.handleCompareCoverage",
+      "handler_ref": "services/admin/handlers/guardpacks.go:91",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:91 (mountGuard)",
+       "openapi": "compareGuardPackCoverage",
+       "ui": "guardPacks.ts:136-138"
+      },
+      "next_leaf": null
+     }
+    },
+    {
+     "capability_id": "cap-r10-post-api-guard-packs-compare-sample",
+     "changes": [
+      "grant_scope",
+      "evidence.ui"
+     ],
+     "record": {
+      "capability_id": "cap-r10-post-api-guard-packs-compare-sample",
+      "method": "POST",
+      "path": "/api/guard-packs/compare-sample",
+      "handler": "h.guardPacks.handleCompareSample",
+      "handler_ref": "services/admin/handlers/guardpacks.go:92",
+      "grant_scope": "root admin session + CSRF; deployment-global",
+      "ui_surface": "guard-packs",
+      "state": "verified",
+      "evidence": {
+       "registration": "services/admin/handlers/guardpacks.go:92 (mountGuard)",
+       "openapi": "compareGuardPackSample",
+       "ui": "guardPacks.ts:140-144"
+      },
+      "next_leaf": null
+     }
+    }
+   ]
   }
  ]
 }

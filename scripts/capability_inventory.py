@@ -6,9 +6,10 @@ Usage: capability_inventory.py [--root DIR] [--sites] [--check]
 Read-only: prints counts and differences as JSON and writes nothing. It
 compares (method, path) pairs and their counts with the inventory; it does not
 validate a record's state, operation ID, UI evidence or permissions. --check
-exits 1 when the inventory and the source disagree or a registration cannot be
-resolved, and 2 with a message on stderr and no JSON when an input is missing,
-has an unexpected shape or uses syntax this reader does not support. Without
+exits 1 for inventory/source drift, unmounted OpenAPI operations, undocumented
+guard-pack registrations or unresolved registrations. It exits 2 with a message
+on stderr and no JSON when an input is missing, has an unexpected shape or uses
+syntax this reader does not support. Without
 --check the exit status is 0 even for differences and unresolved calls. A pair
 registered or recorded twice appears twice in the differences.
 
@@ -37,10 +38,10 @@ UNINVENTORIED = ("Head", "Options", "Connect", "Trace")
 METHODLESS = ("Handle", "HandleFunc")
 PATH_ITEM_KEYS = ("$ref", "summary", "description", "servers", "parameters")
 RECORD_FIELDS = ("method", "path", "state")
-# Differences that fail --check. A registered but undocumented route is only
-# listed, whatever state its record claims.
+GUARD_PACK_PATH = "/api/guard-packs"
+# Other undocumented routes are tracked without failing the check.
 CHECKED = ("unresolved", "registered_absent_from_inventory",
-           "inventory_absent_from_source", "openapi_not_registered")
+           "inventory_absent_from_source", "openapi_not_registered", "guard_pack_routes_not_in_openapi")
 
 VERB_CALL = re.compile(r"\.\s*(Get|Post|Put|Patch|Delete|Head|Options|Connect|Trace"
                        r"|Method|MethodFunc|Handle|HandleFunc)\s*\(")
@@ -648,6 +649,7 @@ def differences(sites, operations, records):
     registered = Counter((site["method"], site["path"]) for site in sites)
     inventoried = Counter((record["method"], record["path"]) for record in records if record["state"] != "unavailable")
     documented = set(operations)
+    undocumented = sorted(set(registered) - documented)
     return {
         "route_registration_sites": len(sites),
         "unique_method_path_pairs": len(registered),
@@ -656,7 +658,11 @@ def differences(sites, operations, records):
         "openapi_paths": len({path for _, path in operations}),
         "registered_absent_from_inventory": sorted((registered - inventoried).elements()),
         "inventory_absent_from_source": sorted((inventoried - registered).elements()),
-        "registered_not_in_openapi": sorted(set(registered) - documented),
+        "registered_not_in_openapi": undocumented,
+        "guard_pack_routes_not_in_openapi": [
+            (method, path) for method, path in undocumented
+            if path == GUARD_PACK_PATH or path.startswith(GUARD_PACK_PATH + "/")
+        ],
         "openapi_not_registered": sorted(documented - set(registered)),
     }
 
@@ -678,7 +684,7 @@ def main(argv=None):
                         help="repository root (default: the checkout holding this script)")
     parser.add_argument("--sites", action="store_true", help="also print every registration site")
     parser.add_argument("--check", action="store_true",
-                        help="exit 1 when the inventory and the source disagree")
+                        help="fail on inventory drift, unmounted operations or undocumented guard-pack routes")
     options = parser.parse_args(argv)
     try:
         report, sites = inventory_report(options.root)

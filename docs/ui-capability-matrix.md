@@ -333,6 +333,36 @@ Per-record detail (handler, `handler_ref`, grant scope, UI evidence, conditional
 - Method counts treat the two normalized registrations (`payload-grants`, `/metrics`)
   as POST and GET respectively; both carry an `availability`-style note in evidence.
 
+## Guard-pack admin routes at `82122a77`
+
+The rebind for `82122a777cef231f01db8b70631592d821842d47` supplies eight
+replacement records in `rebinds[3].corrected`. Apply them by `capability_id`
+after the earlier rebinds, whether the record was in `capabilities` or an
+earlier `added` array. The earlier snapshots and their counts are unchanged;
+only the guard-pack records are rebound here.
+
+`mountGuard` in `services/admin/handlers/guardpacks.go` registers
+the following deployment-global operations. All require an admin cookie session
+and `MustBeRoot`. The protected router applies CSRF validation to POST, not
+GET. The root group also installs `OrgScopeMiddleware`, but guard-pack paths
+are not org-scoped and do not require `X-Yabanin-Org-Id`.
+
+| Method | Path | Effective guard | OpenAPI operation ID |
+|---|---|---|---|
+| GET | `/api/guard-packs` | Root session | `listGuardPacks` |
+| GET | `/api/guard-packs/status` | Root session | `getGuardPackStatus` |
+| POST | `/api/guard-packs/validate` | Root session + CSRF | `validateGuardPack` |
+| POST | `/api/guard-packs/compare-coverage` | Root session + CSRF | `compareGuardPackCoverage` |
+| POST | `/api/guard-packs/compare-sample` | Root session + CSRF | `compareGuardPackSample` |
+| POST | `/api/guard-packs/simulate` | Root session + CSRF | `simulateGuardPack` |
+| POST | `/api/guard-packs/activate` | Root session + CSRF | `activateGuardPack` |
+| POST | `/api/guard-packs/rollback` | Root session + CSRF | `rollbackGuardPack` |
+
+All eight are documented admin operations; none is internal-only. The dashboard
+API client in `web/dashboard/src/api/guardPacks.ts` calls all eight. The router
+guards and org-scope list are in `services/admin/handlers/router.go` and
+`services/admin/handlers/authz.go`, respectively.
+
 ## Regeneration
 
 Re-run the extraction against the same base: registration literals from
@@ -348,6 +378,9 @@ source disagree. A registration whose path is neither a string literal nor a
 const is reported instead of counted. It compares method and path only: record
 states, operation IDs, UI evidence and permissions are not checked. The
 dashboard client calls are still read by hand.
+`--check` rejects missing inventory records and OpenAPI operations without a
+registration. It also rejects guard-pack registrations without an OpenAPI
+operation; unrelated undocumented routes are reported without failing this check.
 The inventory at `10845803` compares operations
 at that revision. For the three corrected records, also check the cited page
 and component call sites and their in-page conditions.

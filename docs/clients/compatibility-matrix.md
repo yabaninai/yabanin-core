@@ -1,28 +1,26 @@
 # Coding-client compatibility and acceptance matrix
 
 Source-bound snapshot at commit `6da73e63ec580812204a8e01bd07e9fc3f2e3954`
-(branch `task/cpc00-04`, worktree `core-cpc00-d`), written 2026-11-11. This
-document is the per-version, per-mode matrix of **supported**, **unsupported**
-and **unverified** coding-client features. One row exists for each actual
-client version and mode found in source at that commit; every row carries the
-exact existing evidence, the acceptance profile that validates the claim, and
-the concrete check a tester runs. Recording anything here grants nothing and
-installs no gate; a row is a claim bound to cited evidence, not a promise
-about newer client versions.
+(branch `task/cpc00-04`, worktree `core-cpc00-d`), written 2026-11-11, with
+Claude Code evidence bound separately to the named tests and workflow pins
+in §2 and §4.5–4.6. This matrix tracks **supported**, **unsupported** and
+**unverified** features per version and mode. Evidence is limited to the
+cited version; this matrix grants no rights and installs no gates.
 
 Companions: `docs/clients/mode-contracts.md` freezes the mode contracts
 (M1/M2/M3, S1–S6), `docs/clients/ownership-map.md` maps commands and
 credential paths, `docs/clients/modes-audit.md` classified evidence at its
 own earlier base, `docs/compatibility.md` owns the gateway protocol rows and
 `docs/clients/sdk-versions.md` the SDK packages. This matrix binds their
-claims to concrete client versions and modes at the base above.
+claims to concrete client versions and modes.
 
 Rules used throughout:
 
 - Credential safety: credential **names, flows and file paths only**. No
   credential value was read, printed or recorded while building this document.
-- Citation promise: every `path:line` citation below resolves at the commit
-  named above (checked mechanically; see §7).
+- Snapshot `path:line` references are relative to the original commit; see §7.
+  The Claude Code real-binary references use source symbols rather than line
+  numbers.
 - A client version not pinned anywhere in source cannot have a per-version
   compatibility claim; its rows below are per-protocol and stay unverified
   against any real binary.
@@ -53,7 +51,7 @@ recaptured).
 | 1.19.5 | OpenCode CLI | `pkg/gateway/testdata/compat/real/manifest.json:20`, `:35` (captures 2026-11-03); recorded loop note `pkg/gateway/chat_opencode_real_test.go:152-154` | E1 (harness + recorded note) + E2 |
 | 0.153.0 | `@openai/codex-sdk` (bridge codex runner) | `services/subscription-bridge/package.json:15-17` (optionalDependency pin) | E3 (fake runners only) |
 | (unpinned) | Cursor CLI (bridge cursor runner) | no version pin; binary override `services/subscription-bridge/src/runners.ts:150` | E3 |
-| (unpinned) | Claude Code | no pin; the loop suite states the binary is not exercised (`pkg/gateway/messages_claudecode_loop_test.go:3-5`) | E3 |
+| 2.1.331 | Claude Code | `claudeExpectedVersion` and `claudeExpectedSHA256` in `pkg/gateway/messages_claude_real_test.go`; `@anthropic-ai/claude-code-linux-x64` in `.github/workflows/ci.yml` and `.github/workflows/quality.yml` | E1 (mock upstream, in-memory accounting only; see §4.5) |
 | (unpinned) | Cline, Continue | no pin (`docs/compatibility.md:34-35` live rows `not verified`) | E3 |
 | (unpinned) | Aider | no pin; render/adapter only | E4 |
 | (scripted) | mock codex CLI | `pkg/gateway/responses_codex_cli_test.go:135`, `:271` — a scripted mock, explicitly **not** a real binary; regression harness only | E3 by construction |
@@ -81,8 +79,7 @@ concrete check a tester runs against the real product artifact.
 
 ### 4.1 Codex CLI × M1 × Responses (translated)
 
-The only client path with E1 evidence. All four real-binary scenarios build
-the gateway through `responsesTestGateway`
+All four real-binary scenarios build the gateway through `responsesTestGateway`
 (`pkg/gateway/responses_endpoint_test.go:24`), which never sets
 `ResponsesNativeProviders` (zero occurrences in
 `pkg/gateway/responses_codex_real_test.go`), so the real binary exercised the
@@ -153,20 +150,41 @@ translation (`:29`).
 | Changed-file reporting | unsupported | `realCursorRunner` returns `changed_files: []` unconditionally, `src/runners.ts:254` | IP-CODING | a real run that edits files still reports none; treat as known absent, verify workspace diff independently |
 | `--api-key` CLI arguments | unsupported | shared refusal `src/runners.ts:226-228` | IP-PLAN-AUTH | same probe as 4.3 |
 
-### 4.5 Claude Code (unpinned) × M1 × Messages (native `provider=anthropic`)
+### 4.5 Claude Code native Messages
+
+The real-binary suite in `pkg/gateway/messages_claude_real_test.go` runs
+`claude -p` through `POST /v1/messages` on a loopback port. `ccRealGateway`
+selects native Messages routing (`provider=anthropic`) to a scripted mock. The CI
+provisioning steps in §2 verify executable SHA-256
+`4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1` and set
+`YB_CLAUDE_BIN`; `requirePinnedClaude` checks the digest and `--version`.
+Run the named cases with that executable and without `-short`:
+
+```bash
+YB_CLAUDE_BIN=/path/to/pinned/claude go test ./pkg/gateway -count=1 -v -run '^TestMessages_ClaudeCLI_RealE2E_'
+```
+
+These cases use a test gateway token, not a personal-subscription login.
+The run described in the [gateway compatibility table](../compatibility.md)
+is partial E1 evidence, not full IP-CODING or IP-PLAN-AUTH qualification.
 
 | Feature | Status | Evidence | Profile | Acceptance check |
 | --- | --- | --- | --- | --- |
-| Native forwarding incl. `cache_control` | supported (fixture-shaped) | E3 `pkg/gateway/compat_test.go:59`; path `pkg/gateway/messages_endpoint.go:31-32` → `pkg/gateway/messages_native.go:100`, `:153`; claim `docs/clients/claude-code.md:43-45`; row `docs/compatibility.md:22` | IP-CODING | record a real Claude Code binary run against an anthropic-resolved model; independent parser asserts byte-faithful upstream body |
-| `count_tokens` passthrough for anthropic | supported (fixture-shaped) | E4 `pkg/gateway/messages_count.go:63` (estimate marker only on the translated path `:41`) | IP-CODING | count_tokens round-trip in the live run returns provider numbers, no `X-Yabanin-Estimated` marker |
-| Tool-specific deny gating on the native path | unsupported (absent enforcement; general policy still runs) | no toolgate reference in `pkg/gateway/messages_native.go` at this base (checked); general policy `:50`; chat-side gating exists only in `pkg/gateway/toolgate.go:47` and `pkg/gateway/stream.go:772`; documented `docs/clients/claude-code.md:57`; residual `docs/clients/modes-audit.md:101` | IP-CODING | org with a deny tool policy: native Messages forwards the tool anyway — enforce or explicitly reject is recorded residual work |
-| Real Claude Code binary | unverified | loop suite states the binary is not exercised, `pkg/gateway/messages_claudecode_loop_test.go:3-5`; row `docs/compatibility.md:32` | IP-CODING | a dated real-binary run replaces the fixture without changing the loop (`:3-5`) |
+| Streaming and buffered replies | partial real-binary evidence (mock upstream) | E1 `_StreamAndNonStream`: one streaming dispatch delivers the reply; a scripted streaming 404 (zero usage) triggers the CLI's buffered fallback on a second dispatch | IP-CODING | compare CLI output, dispatch counts and explicit `stream` flags; no one-request buffered round trip is demonstrated |
+| Organization `Bash` deny on native streaming replies | partial real-binary evidence (mock upstream) | E1 `_DeniedTool`: the CLI receives the surviving text, the execution counter stays zero, and no tool-result turn reaches the upstream | IP-CODING | check the printed answer, execution counter and upstream requests; native buffered deny has separate fixture evidence (`TestMessagesNative_ToolPolicyEnforced`) |
+| Truncation after a closed tool block | partial real-binary evidence (mock upstream) | E1 `_TruncatedStreamFollowUp` and `_TruncatedStreamClientObservation`: only the cut control reports an API error; one tool execution and a fresh tool-result turn, SDK retry counter zero | IP-CODING | compare cut with uncut; verify tool execution, tool result and retry counter. A retry of the interrupted request is not demonstrated |
+| Required wire members and accounting | partial real-binary evidence (in-process only) | E1 `_WireOracleRejectsBrokenRequest` refuses relays after removal of `max_tokens` or renaming of `messages`; `ccAssertAccounting` correlates terminal events with in-memory invocation-store facts by invocation ID | IP-CODING | require recipient refusal on broken bodies, and compare event type, usage and HTTP status to the scripted outcomes on the accounting cases |
+| Preservation of fields such as `cache_control`; `count_tokens` passthrough | source and fixture evidence, not real-binary qualification | `TestMessagesNative_StreamPassthrough` and `TestMessagesNative_CountTokensBoundary` use HTTP fixtures; `OverrideModelRaw` in `pkg/upstream/client.go` remaps `model` and re-encodes the request | IP-CODING | inspect the routed request with an independent parser and compare the token count to the upstream's response |
+| Real native or paid Anthropic upstream fidelity; durable ledger; personal-subscription login rights | unverified | the real-binary suite uses a scripted recipient, an in-memory invocation store and a test gateway token | IP-CODING / IP-PLAN-AUTH | separately qualify the real upstream, durable read-back and any authorized personal-subscription flow |
 
-### 4.6 Claude Code (unpinned) × M1 × Messages (translated)
+### 4.6 Claude Code × M1 × Messages (translated)
+
+The pinned real binary in §4.5 exercises only native routing. The translated
+path below has source and fixture evidence, not a run of that binary.
 
 | Feature | Status | Evidence | Profile | Acceptance check |
 | --- | --- | --- | --- | --- |
-| Translation to chat completions; `thinking`, hosted tools, `cache_control` dropped and announced via `X-Yabanin-Dropped` | supported (fixture-shaped) | E3 `pkg/gateway/messages_endpoint.go:36`, `:46`; `pkg/gateway/compat_test.go:59`; claim `docs/clients/claude-code.md:56`; row `docs/compatibility.md:21` | IP-CODING | fixture replay asserts the header lists every dropped field; a real-binary run must observe the same header |
+| Translation to chat completions; `thinking`, hosted tools, `cache_control` dropped and announced via `X-Yabanin-Dropped` | supported (fixture-shaped) | E3 `pkg/gateway/messages_endpoint.go:36`, `:46`; `pkg/gateway/compat_test.go:59`; see [Claude Code limits](claude-code.md#limits) | IP-CODING | fixture replay asserts the header lists every dropped field; a real-binary run must observe the same header |
 | `tool_use` / `tool_result` round-trip in the client format | supported (fixture-shaped) | E3 `pkg/gateway/compat_test.go:59`; row `docs/compatibility.md:21` | IP-CODING | multi-turn loop with a hermetic executor: `pkg/gateway/messages_claudecode_loop_test.go:334`; tool IDs survive the round-trip |
 | Consumer configuration matrix (strict/header auth generations, unknown-model policy, explicit refusal of unsupported shapes) | supported (fixture-shaped) | E3 `pkg/gateway/messages_consumer_compat_test.go:48`, `:115`, `:185`; row `docs/compatibility.md:23` | IP-PLAN-AUTH | re-run the three matrix tests; negative control: pure header-mode without resolver and static key must refuse every token (fail-closed) |
 | `x-api-key` header accepted (normalized into `Authorization`, never forwarded) | supported (fixture-shaped) | E4 `pkg/gateway/auth.go:73-78` | IP-PLAN-AUTH | send `x-api-key`; assert upstream sees only `Authorization` |
@@ -261,8 +279,9 @@ Recorded only; no fix is authorized by this matrix.
 1. **Native Responses path has no real-client evidence** (4.2): the pinned
    codex binary has never traversed it; first qualification run required
    before any native-fidelity claim.
-2. **Claude Code live row** stays unverified (4.5/4.6); a dated real-binary
-   run is required to move it.
+2. **Claude Code real-binary evidence is partial** (§4.5). The translated
+   path, paid/native provider fidelity, durable ledger and personal-subscription
+   login rights remain unverified (§4.5–4.6).
 3. **Bridge runners are fixture-only** (4.3/4.4): no test executes the
    pinned `@openai/codex-sdk` 0.153.0 or a real Cursor CLI; readiness is
    file-existence, not entitlement.
@@ -283,8 +302,8 @@ Recorded only; no fix is authorized by this matrix.
 
 ## 7. Citation verification
 
-Every `path:line` and `path:line-line` citation above was re-resolved
-mechanically against the worktree at
+The original snapshot's `path:line` and `path:line-line` citations were
+re-resolved mechanically against the worktree at
 `6da73e63ec580812204a8e01bd07e9fc3f2e3954` immediately before commit:
 176 unique `path:line`/`path:line-line` citations (208 occurrences), 176
 resolved, 0 unresolved, plus a content spot-check of every

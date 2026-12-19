@@ -223,6 +223,7 @@ class CapabilityInventoryTests(unittest.TestCase):
             "registered_absent_from_inventory": [],
             "inventory_absent_from_source": [],
             "registered_not_in_openapi": UNDOCUMENTED,
+            "guard_pack_routes_not_in_openapi": [],
             "openapi_not_registered": [],
             "inventory_records": 19,
             "unresolved": [],
@@ -239,6 +240,37 @@ class CapabilityInventoryTests(unittest.TestCase):
         self.control(1, route_registration_sites=17, unique_method_path_pairs=17,
                      inventory_absent_from_source=[["GET", "/api/widgets"]],
                      registered_absent_from_inventory=[])
+
+    def add_guard_pack_comparison(self):
+        path = "/api/guard-packs/compare-sample"
+        self.sources["guard-packs.go"] = (
+            "package handlers\n"
+            f'const guardCompareSampleRoute = "{path}"\n'
+            "func (h *AdminHandlers) mountGuardPacks(r chi.Router) {\n"
+            "\tr.Post(guardCompareSampleRoute, h.guardPacks.handleCompareSample)\n}\n"
+        )
+        self.substitute("spec", "components:\n",
+                        f"  {path}:\n    post:\n      operationId: compareGuardPackSample\ncomponents:\n")
+        self.inventory["capabilities"].append(record(20, "POST", path))
+        return ["POST", path]
+
+    def test_guard_pack_comparison_without_registration_fails_check(self):
+        pair = self.add_guard_pack_comparison()
+        self.control(0)
+        self.substitute("guard-packs.go", "\tr.Post(guardCompareSampleRoute, h.guardPacks.handleCompareSample)\n", "")
+        self.control(1, inventory_absent_from_source=[pair], openapi_not_registered=[pair])
+
+    def test_invented_guard_pack_operation_fails_check(self):
+        self.add_guard_pack_comparison()
+        self.substitute("spec", "      operationId: compareGuardPackSample\n",
+                        "      operationId: compareGuardPackSample\n    get:\n      operationId: inventedComparison\n")
+        self.control(1, inventory_absent_from_source=[],
+                     openapi_not_registered=[["GET", "/api/guard-packs/compare-sample"]])
+
+    def test_guard_pack_registration_without_openapi_fails_check(self):
+        pair = self.add_guard_pack_comparison()
+        self.substitute("spec", f"  {pair[1]}:\n    post:\n      operationId: compareGuardPackSample\n", "")
+        self.control(1, registered_absent_from_inventory=[], guard_pack_routes_not_in_openapi=[pair])
 
     def test_duplicated_registration_with_one_record_is_reported(self):
         line = '\tr.Get("/api/widgets", h.listWidgets())\n'
