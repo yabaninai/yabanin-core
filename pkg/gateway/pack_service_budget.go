@@ -28,6 +28,7 @@ const (
 type packServiceAdmission interface {
 	Plan(context.Context, budget.Request) (*budget.Plan, error)
 	Reserve(context.Context, *budget.Plan) (*budget.Reservation, error)
+	Finalize(*budget.Reservation, money.MicroUSD, money.MicroUSD)
 }
 
 type packServiceHopPlan struct {
@@ -38,9 +39,12 @@ type packServiceHopPlan struct {
 	PriceDigest string
 	PriceAsOf   string
 	Reservation *budget.Reservation
+	dispatch    *packServiceDispatch
 }
 
-func (p packServiceHopPlan) allowsDispatch() bool { return p.Reservation != nil }
+func (p packServiceHopPlan) allowsDispatch() bool {
+	return p.Reservation != nil && p.dispatch != nil && !p.dispatch.claimed.Load()
+}
 
 // planPackServiceHop carries over only the parent's authenticated budget scopes.
 // An unreserved plan never authorizes dispatch, regardless of reservation mode.
@@ -67,6 +71,7 @@ func planPackServiceHop(ctx context.Context, admission packServiceAdmission, pri
 	if err != nil {
 		return packServiceHopPlan{}, err
 	}
+	plan.dispatch = &packServiceDispatch{admission: admission, org: req.OrgID, team: req.TeamID, agent: req.AgentID, model: binding.Price.Model}
 	return plan, nil
 }
 

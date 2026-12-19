@@ -26,6 +26,7 @@ type packServiceAdmissionFixture struct {
 	noReservation bool
 	wouldDeny     *budget.Denial
 	bound         money.MicroUSD
+	spend         []packServiceSpend
 }
 
 func (a *packServiceAdmissionFixture) Plan(_ context.Context, req budget.Request) (*budget.Plan, error) {
@@ -51,6 +52,10 @@ func (a *packServiceAdmissionFixture) Reserve(_ context.Context, plan *budget.Pl
 	return &budget.Reservation{OrgID: plan.OrgID, Mode: plan.Mode, Scopes: []budget.ScopeReserve{
 		{Scope: budget.ScopeWallet, Key: plan.OrgID, Bound: a.bound, AllowanceID: 9},
 	}}, nil
+}
+
+func (a *packServiceAdmissionFixture) Finalize(rsv *budget.Reservation, wallet, base money.MicroUSD) {
+	a.spend = append(a.spend, packServiceSpend{rsv, wallet, base})
 }
 
 func packServicePriceFixture(t *testing.T, unit string, rate float64) *pricing.UnitFilePricer {
