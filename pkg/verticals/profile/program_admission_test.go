@@ -51,7 +51,7 @@ func TestMandatoryOverlap(t *testing.T) {
 }
 
 func TestSafeAdmissionDiagnostic(t *testing.T) {
-	for _, tc := range []struct{ from, to, field string }{{`"pattern":"item"`, `"pattern":"[PRIVATE"`, "matchers.re2"}, {`"count_from":"original"`, `"count_from":"PRIVATE"`, "transform.steps.redact"}, {`"op":"redact"`, `"op":"PRIVATE"`, "transform.steps.op"}} {
+	for _, tc := range []struct{ from, to, field string }{{`"pattern":"item"`, `"pattern":"[PRIVATE"`, "matchers.re2"}, {`"count_from":"original"`, `"count_from":"PRIVATE"`, "transform.steps.redact"}, {`"op":"redact"`, `"op":"PRIVATE"`, "transform.steps.op"}, {`"kind":"re2"`, `"kind":"PRIVATE"`, "program.matchers.kind"}, {`"op":"region_allow"`, `"op":"PRIVATE"`, "program.evaluate.checks[2].op"}, {`"message":"pool %q"`, `"message":"PRIVATE"`, "program.evaluate.checks[3].set_allow"}} {
 		dir := t.TempDir()
 		pin := writeProfile(t, dir, strings.Replace(inventory, tc.from, tc.to, 1))
 		_, err := profile.Load(dir, "example.local", policy.RegionGlobal, pin)

@@ -24,22 +24,22 @@ type check struct {
 	Field string `json:"field"`
 }
 
-func (e *evaluation) compile(p *Program) bool {
+func (e *evaluation) compile(p *Program) error {
 	if e.Checks == nil || len(e.Checks) > 32 {
-		return false
+		return invalidField("program.evaluate.checks")
 	}
 	if !e.validReason() {
-		return false
+		return invalidField("program.evaluate.reason")
 	}
-	for _, raw := range e.Checks {
+	for i, raw := range e.Checks {
 		c := check{}
 		if !c.compile(raw, p) || c.Op == "require_member" {
-			return false
+			return invalidOperator(fmt.Sprintf("program.evaluate.checks[%d]", i), "op", discriminator(raw, "op"), "set_allow", "region_allow", "family_allow", "region_block_each")
 		}
 		e.compiled = append(e.compiled, c)
 	}
 	e.Checks = nil
-	return true
+	return nil
 }
 
 func (e evaluation) validReason() bool {

@@ -78,11 +78,11 @@ func discriminator(raw jsontext.Value, key string) string {
 
 func invalidField(path string) error { return fmt.Errorf("%w: %s", ErrInvalid, path) }
 
-func invalidOperator(path, tag string, known ...string) error {
+func invalidOperator(path, field, tag string, known ...string) error {
 	if slices.Contains(known, tag) {
 		return invalidField(path + "." + tag)
 	}
-	return invalidField(path + ".op")
+	return invalidField(path + "." + field)
 }
 
 func compileProgram(raw jsontext.Value) (*Program, error) {
@@ -115,8 +115,8 @@ func (p *Program) compileFields(d *programDoc) error {
 		return err
 	}
 	p.requestDerived = make(map[string]bool)
-	if !p.evaluation.compile(p) {
-		return invalidField("program.evaluate")
+	if err := p.evaluation.compile(p); err != nil {
+		return err
 	}
 	if err := p.pipeline.compile(p); err != nil {
 		return err
@@ -150,7 +150,7 @@ func (p *Program) loadDefinitions(d *programDoc) error {
 	for name, raw := range d.Matchers {
 		m := compileDetector(raw)
 		if !token.MatchString(name) || m == nil {
-			return invalidOperator("program.matchers", discriminator(raw, "kind"), "substring", "re2")
+			return invalidOperator("program.matchers", "kind", discriminator(raw, "kind"), "substring", "re2")
 		}
 		p.matchers[name] = m
 	}

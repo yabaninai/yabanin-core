@@ -84,7 +84,7 @@ func (x *pipeline) compileStep(raw jsontext.Value, p *Program) error {
 		}
 	}
 	if !x.add(raw, p) {
-		return invalidOperator("transform.steps", discriminator(raw, "op"), "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
+		return invalidOperator("transform.steps", "op", discriminator(raw, "op"), "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
 	}
 	return nil
 }
