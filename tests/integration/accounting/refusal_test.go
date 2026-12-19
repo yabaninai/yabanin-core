@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestAccountingRefusalBeforeDispatch is the owner-approved predispatch
@@ -53,7 +55,8 @@ func TestAccountingRefusalBeforeDispatch(t *testing.T) {
 	// caused by the accounting outage, nothing else.
 	s.disarmAccountingWriteOutage(t)
 	s.controlRequest(t, "post-fault")
-	requireNoRetroactiveRefusalCharge(t, s, rid)
+	s.requireGroupDrainedWithin(t, s.redisClient(t), 2*time.Minute)
+	s.requireNoLateContactOrRetroBilling(t, []string{rid})
 	t.Logf("product: refusal case passed (request id %s)", rid)
 }
 
@@ -89,32 +92,12 @@ func requireNoProviderContactDuringRefusal(t *testing.T, s *stand, before fixtur
 
 func requireNoRefusalAccounting(t *testing.T, s *stand, rid string) {
 	t.Helper()
-	// Independent storage oracle: nothing was recorded or charged for the
-	// refused request (org-bound queries; cross-org rows cannot satisfy
-	// them).
-	if n := s.oracleRequestLogCount(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal case: %d request_logs row(s) exist for the refused request", n)
-	}
-	if c := s.oracleCreditTotals(t, rid, s.oracleDB.orgID); c.UsageRows+c.TopupRows != 0 {
-		t.Fatalf("product: refusal case: credit transactions exist for the refused request (%+v)", c)
-	}
-	if n := s.oracleSettlementJobs(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal case: %d settlement job(s) exist for the refused request", n)
-	}
-	if n := s.oracleAdmissionRowCount(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal case: %d admission row(s) exist for the refused request", n)
-	}
-}
-
-func requireNoRetroactiveRefusalCharge(t *testing.T, s *stand, rid string) {
-	t.Helper()
-	// The refused request must never retroactively bill.
-	if n := s.oracleRequestLogCount(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal case: %d request_logs row(s) appeared for the refused request after restoration", n)
-	}
-	if c := s.oracleCreditTotals(t, rid, s.oracleDB.orgID); c.UsageRows != 0 {
-		t.Fatalf("product: refusal case: %d usage transaction(s) appeared for the refused request after restoration", c.UsageRows)
-	}
+	org := s.oracleDB.orgID
+	require.Zero(t, s.oracleRequestLogCount(t, rid, org), "request logs for refused %s", rid)
+	require.Equal(t, creditTotals{}, s.oracleCreditTotals(t, rid, org), "credits for refused %s", rid)
+	require.Zero(t, s.oracleSettlementJobs(t, rid, org), "settlement jobs for refused %s", rid)
+	require.Zero(t, s.oracleAdmissionRowCount(t, rid, org), "admissions for refused %s", rid)
+	require.Zero(t, s.oracleTerminalFactsCount(t, rid, org), "terminal facts for refused %s", rid)
 }
 
 // armAccountingWriteOutage installs the real-infrastructure fault and

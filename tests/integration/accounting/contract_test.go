@@ -87,12 +87,7 @@ func fmtAdmissions(rows []admissionRow) string {
 	return b.String()
 }
 
-// controlRequestOpts issues a healthy control request with explicit
-// credentials and response mode, bound to orgID, and asserts the same full
-// round trip as controlRequest: client response, exactly one whole-ledger
-// provider contact, retained evidence and a durable billed row carrying the
-// independently known usage and rates. The org binding is explicit so a
-// second tenant's control can never be satisfied by the first tenant's rows.
+// Bind the reply and settled debit to the same tenant before the next fault.
 func (s *stand) controlRequestOpts(t *testing.T, label, orgID string, opts chatOptions) {
 	t.Helper()
 	before := s.fixture.Snapshot()
@@ -116,7 +111,10 @@ func (s *stand) controlRequestOpts(t *testing.T, label, orgID string, opts chatO
 	requireEventually(t, 60*time.Second, 500*time.Millisecond, func() bool {
 		return s.oracleRequestLogCount(t, rid, orgID) == 1
 	}, "harness: control request %s never became durable in request_logs", label)
-	s.requireBilledRow(t, rid, orgID, "harness: control "+label)
+	phase := "harness: control " + label
+	s.requireSettledDebit(t, rid, orgID, phase)
+	s.requireExactlyOneBilledRow(t, rid, orgID, phase)
+	s.requireBilledRow(t, rid, orgID, phase)
 	t.Logf("harness: control %s ok (request id %s)", label, rid)
 }
 

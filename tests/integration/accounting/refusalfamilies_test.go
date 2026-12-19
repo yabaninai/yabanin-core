@@ -336,11 +336,8 @@ func validateChatReply(t *testing.T, s *stand, body string) {
 // chatChunk is one parsed chat streaming frame.
 type chatChunk struct {
 	Choices []struct {
-		FinishReason *string `json:"finish_reason"`
-		Delta        struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"delta"`
+		FinishReason *string        `json:"finish_reason"`
+		Delta        map[string]any `json:"delta"`
 	} `json:"choices"`
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`
@@ -360,11 +357,15 @@ func validateChatSSE(t *testing.T, s *stand, body string) {
 	content := controlChatChunk(t, frames[1])
 	finish := controlChatChunk(t, frames[2])
 	require.Len(t, role.Choices, 1)
-	require.Equal(t, "assistant", role.Choices[0].Delta.Role)
-	require.Empty(t, role.Choices[0].Delta.Content)
+	require.Equal(t, map[string]any{"role": "assistant"}, role.Choices[0].Delta)
+	require.Nil(t, role.Choices[0].FinishReason)
+	require.Nil(t, role.Usage)
 	require.Len(t, content.Choices, 1)
-	require.Equal(t, fixtureAssistantContent, content.Choices[0].Delta.Content)
+	require.Equal(t, map[string]any{"content": fixtureAssistantContent}, content.Choices[0].Delta)
+	require.Nil(t, content.Choices[0].FinishReason)
+	require.Nil(t, content.Usage)
 	require.Len(t, finish.Choices, 1)
+	require.Equal(t, map[string]any{}, finish.Choices[0].Delta)
 	require.NotNil(t, finish.Choices[0].FinishReason)
 	require.Equal(t, "stop", *finish.Choices[0].FinishReason)
 	require.NotNil(t, finish.Usage)
@@ -656,18 +657,7 @@ func (s *stand) requireZeroContact(t *testing.T, family, rid string, before fixt
 		t.Fatalf("product: refusal %s: whole-ledger provider contact during the outage arrivals/dispatches/receipts = %d/%d/%d, want 0/0/0 — the request must never be dispatched, retried or failed over",
 			family, delta.arrivals, delta.dispatches, delta.receipts)
 	}
-	if n := s.oracleRequestLogCount(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal %s: %d request_logs row(s) exist for the refused request", family, n)
-	}
-	if c := s.oracleCreditTotals(t, rid, s.oracleDB.orgID); c.UsageRows+c.TopupRows != 0 {
-		t.Fatalf("product: refusal %s: credit transactions exist for the refused request (%+v)", family, c)
-	}
-	if n := s.oracleSettlementJobs(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal %s: %d settlement job(s) exist for the refused request", family, n)
-	}
-	if n := s.oracleAdmissionRowCount(t, rid, s.oracleDB.orgID); n != 0 {
-		t.Fatalf("product: refusal %s: %d admission row(s) exist for the refused request", family, n)
-	}
+	requireNoRefusalAccounting(t, s, rid)
 }
 
 // requireNoLateContactOrRetroBilling asserts, after all families
@@ -680,12 +670,7 @@ func (s *stand) requireNoLateContactOrRetroBilling(t *testing.T, targetRids []st
 			t.Fatalf("product: refusal families: late provider contact for refused %s: arrivals/dispatches/receipts = %d/%d/%d, want 0/0/0 — the provider must never be contacted under a refused id, even after recovery",
 				rid, a, d, r)
 		}
-		if n := s.oracleRequestLogCount(t, rid, s.oracleDB.orgID); n != 0 {
-			t.Fatalf("product: refusal families: %d request_logs row(s) appeared for refused %s after restoration", n, rid)
-		}
-		if c := s.oracleCreditTotals(t, rid, s.oracleDB.orgID); c.UsageRows != 0 {
-			t.Fatalf("product: refusal families: %d usage transaction(s) appeared for refused %s after restoration", c.UsageRows, rid)
-		}
+		requireNoRefusalAccounting(t, s, rid)
 	}
 }
 
