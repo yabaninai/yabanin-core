@@ -2,7 +2,6 @@
 // and human-in-the-loop regulatory approval.
 package finance_test
 
-// Keep this oracle byte-identical to the legacy source apart from the package clause and this comment.
 import (
 	"context"
 	"fmt"
