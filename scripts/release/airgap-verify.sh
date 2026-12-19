@@ -205,18 +205,21 @@ verify_blob_sig() { # verify_blob_sig <stage> <sig-or-bundle> <target> <subject-
 }
 
 check_release_file() {
-	local base="$1" path="$2"
+	local base="$1" path="$2" pin="${3:-}"
 	[ -f "$base/$path" ] && [ ! -L "$base/$path" ] || return 1
 	# The remainder after the two-character separator is a literal filename.
-	awk -v path="$path" '
+	awk -v path="$path" -v pin="$pin" '
 		length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ &&
-			(substr($0, 65) == "  " path || substr($0, 65) == " *" path) { count++ }
-		END { exit count != 1 }
+			(substr($0, 65) == "  " path || substr($0, 65) == " *" path) {
+				count++
+				digest = tolower($1)
+			}
+		END { exit count != 1 || (pin != "" && digest != pin) }
 	' "$base/SHA256SUMS"
 }
 
 check_gateway_packs() {
-	local base="$1" file standalone=0
+	local base="$1" file pin standalone=0
 	for file in yabanin yabanin-gateway; do
 		if [ -e "$base/$file" ] || [ -L "$base/$file" ]; then
 			standalone=1
@@ -226,19 +229,23 @@ check_gateway_packs() {
 	done
 	[ "$standalone" -eq 1 ] || return 0
 	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] && [ ! -L "$base/packs/verticals" ] || return 1
-	for file in id_pdp in_dpdp_rbi jp_appi sg_pdpa_mas; do
-		check_release_file "$base" "packs/residency/$file.json" || return 1
-	done
-	for file in education_ferpa legal_privilege; do
-		check_release_file "$base" "packs/verticals/$file.json" || return 1
-	done
+	while read -r pin file; do
+		check_release_file "$base" "packs/$file" "$pin" || return 1
+	done <<'PINS'
+cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b  residency/sg_pdpa_mas.json
+ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076  residency/in_dpdp_rbi.json
+f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac  residency/id_pdp.json
+4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e  residency/jp_appi.json
+8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48  verticals/education_ferpa.json
+0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740  verticals/legal_privilege.json
+PINS
 }
 
 # --- Stage 1: release artifacts (SHA256SUMS) --------------------------------
 if check_gateway_packs "$ARTIFACTS"; then
 	check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
 else
-	report FAIL residency "expected regular gateway, residency and vertical files, each listed once in SHA256SUMS"
+	report FAIL residency "expected regular gateway and pinned residency and vertical files, each listed once in SHA256SUMS"
 fi
 
 # --- Stage 2: bundle-level manifest (manifest.sha256), when provided --------

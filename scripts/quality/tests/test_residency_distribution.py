@@ -83,6 +83,8 @@ class DistributionTest(unittest.TestCase):
                         remaining = [p for p in PROFILES if p != path]
                         self.refused(self.check(root, name, remaining), path)
                         self.refused(self.check(root, name, [*PROFILES, path]), path)
+                        (root / path).write_bytes(b"{}")
+                        self.refused(self.check(root, name, PROFILES), "expected a pinned profile")
                         (root / path).unlink()
                         self.refused(self.check(root, name, remaining), path)
                         (root / path).symlink_to(ROOT / path)

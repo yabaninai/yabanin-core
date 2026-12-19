@@ -101,10 +101,6 @@ def stage_release(output, members):
         raise ValueError("expected a local release directory")
     packs = output / "packs"
     profiles = {path: data for path, data in members if path.startswith("packs/")}
-    if os.path.lexists(packs):
-        verify_staged(output, profiles)
-        return
-
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         staged = Path(scratch) / "packs"
         staged.mkdir()
@@ -117,6 +113,12 @@ def stage_release(output, members):
             target.write_bytes(data)
             target.chmod(0o644)
         staged.chmod(0o755)
+        # Reserve the name first. POSIX rename can replace an existing empty directory.
+        try:
+            packs.mkdir(mode=0o700)
+        except FileExistsError:
+            verify_staged(output, profiles)
+            return
         staged.rename(packs)
 
 

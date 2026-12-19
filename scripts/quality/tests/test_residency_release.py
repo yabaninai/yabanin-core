@@ -75,6 +75,13 @@ class ResidencyRelease(unittest.TestCase):
             with self.subTest(path=path):
                 self._assert_refused(root, [entry for entry in inventory if entry != path])
 
+    def test_regenerated_manifest_cannot_authorize_a_changed_profile(self):
+        for path in PROFILES:
+            with self.subTest(path=path):
+                root, inventory = self._standalone()
+                (root / path).write_bytes(b"{}")
+                self._assert_refused(root, inventory)
+
     def test_missing_file_also_omitted_from_inventory(self):
         for path in PROFILES:
             with self.subTest(path=path):
