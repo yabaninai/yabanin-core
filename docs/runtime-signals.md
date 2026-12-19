@@ -4,7 +4,7 @@ Runtime signals are **bounded, per-replica, advisory observations** produced whi
 detectors (agent-loop repetition, context inflation, provider concentration), retry and recursion pressure,
 and other short-lived runtime facts about a replica's own traffic.
 
-**Status: standalone shadow store; no request-path integration.** The reading base for the historical
+**Status: standalone shadow package; no request-path integration.** The reading base for the historical
 `path:line` anchors below is commit `af1e8e6f8b08ee75752d3d4615c96194388b73e4`. Sections 2 and 3 describe that
 base; §4 specifies what a wired implementation owes.
 
@@ -25,6 +25,20 @@ counts and the last capacity-drop time. Fresh coverage means **no signals observ
 activity; loss or expiry makes coverage partial. Malformed submissions return typed errors separately.
 The stricter retained action wins in the advisory view, with the first retained spelling on a rank tie.
 No gateway, pipeline registry, durable admission, routing or billing behavior is changed.
+
+### Context inflation
+
+`ContextInflationDetector` takes positive per-step token estimates (`uint32`), never request content.
+Supply one replica's steps for a single logical session (session ID and, when available, organization ID).
+The detector evaluates the newest configured number of steps (2–4096). It emits one `context_inflation`
+flag only if every estimate in that window increases and the last estimate divided by the first is at
+least the configured finite ratio (>1). Evidence reports both estimates, the step count and the ratio.
+
+The input is read-only and bounded to 4096 events. Sequences must be positive and contiguous throughout
+the supplied input. Duplicate or reversed sequences, gaps, reported truncation, invalid input and too few
+steps produce named abstentions, not a below-threshold result. Intentionally sliding past older events
+does not count as truncation. The detector retains no state; callers can pass its `Finding` to `Step`
+with their own metadata. Neither `Step` nor the store persists the detector's accompanying measurements.
 
 ## 1. The contract (proposal)
 
