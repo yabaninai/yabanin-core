@@ -53,7 +53,7 @@ func (p *Pack) DefaultRules() policy.ResidencyRule {
 // Evaluate checks only model jurisdiction. An empty override removes that check.
 func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	if p == nil || p.id == "" {
-		return policy.Decision{Reason: errProfile.Error()}
+		return policy.Decision{Reason: ErrUnavailable.Error()}
 	}
 	allowed := p.defaults.AllowedJurisdictions
 	if override != nil {
@@ -95,7 +95,7 @@ func (m *matcher) match(in verticals.Request) string {
 // Transform applies the first declared match to the caller's metadata map.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	if p == nil || p.id == "" {
-		return ctx, verticals.Response{Deny: true, DenyReason: errProfile.Error()}, errProfile
+		return ctx, verticals.Response{Deny: true, DenyReason: ErrUnavailable.Error()}, ErrUnavailable
 	}
 	term := p.matcher.match(in)
 	if term != "" {
@@ -116,7 +116,7 @@ func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Con
 // Report preserves the vertical export's field order and escapes caller data.
 func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, error) {
 	if p == nil || p.id == "" {
-		return nil, errProfile
+		return nil, ErrUnavailable
 	}
 	report := struct {
 		Vertical   string `json:"vertical"`
@@ -127,7 +127,7 @@ func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, 
 	}{p.report.Vertical, orgID, from, until, p.report.Compliance}
 	data, err := jsonv2.Marshal(report)
 	if err != nil {
-		return nil, errProfile
+		return nil, ErrInvalid
 	}
 	return data, nil
 }

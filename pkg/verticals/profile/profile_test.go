@@ -106,7 +106,7 @@ func TestProfileAnnotationSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	updated := writeProfile(t, dir, strings.Replace(raw, "secondary", "updated", 1))
 	stale, err := profile.Load(dir, "example.local", policy.RegionGlobal, pin)
-	require.Error(t, err)
+	require.ErrorIs(t, err, profile.ErrDigestMismatch)
 	require.Nil(t, stale)
 	newer, err := profile.Load(dir, "example.local", policy.RegionGlobal, updated)
 	require.NoError(t, err)
