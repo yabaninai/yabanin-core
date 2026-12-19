@@ -79,6 +79,14 @@ func shippedDirectory() string {
 // Err reports the original verification failure, if any.
 func (r *Revision) Err() error { return r.err }
 
+// Program exposes helpers from the same pinned instance used by the vertical operations.
+func (r *Revision) Program() (*profile.Program, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.pack.Program()
+}
+
 // Digest is empty unless the profile matched the selected pin.
 func (r *Revision) Digest() string {
 	if r.pack == nil {
