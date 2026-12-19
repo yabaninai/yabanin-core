@@ -50,6 +50,17 @@ func TestMandatoryOverlap(t *testing.T) {
 	rejectVariant(t, inventory, `"pattern":"item"`, `"pattern":"界1"`)
 }
 
+func TestSafeAdmissionDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ from, to, field string }{{`"pattern":"item"`, `"pattern":"[PRIVATE"`, "matchers.re2"}, {`"count_from":"original"`, `"count_from":"PRIVATE"`, "transform.steps.redact"}, {`"op":"redact"`, `"op":"PRIVATE"`, "transform.steps.op"}} {
+		dir := t.TempDir()
+		pin := writeProfile(t, dir, strings.Replace(inventory, tc.from, tc.to, 1))
+		_, err := profile.Load(dir, "example.local", policy.RegionGlobal, pin)
+		require.ErrorIs(t, err, profile.ErrInvalid)
+		require.ErrorContains(t, err, tc.field)
+		require.NotContains(t, err.Error(), "PRIVATE")
+	}
+}
+
 func TestProgramLimits(t *testing.T) {
 	for _, tc := range []struct {
 		at, entry string

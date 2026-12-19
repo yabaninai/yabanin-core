@@ -5,6 +5,8 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -73,22 +75,53 @@ func discriminator(raw jsontext.Value, key string) string {
 	return tag
 }
 
+func invalidField(path string) error { return fmt.Errorf("%w: %s", ErrInvalid, path) }
+
+func invalidOperator(path, tag string, known ...string) error {
+	if slices.Contains(known, tag) {
+		return invalidField(path + "." + tag)
+	}
+	return invalidField(path + ".op")
+}
+
 func compileProgram(raw jsontext.Value) (*Program, error) {
 	var d programDoc
-	if !variant(raw, &d, "version evaluate transform report") || d.Version != 1 || hasNull(raw) {
-		return nil, ErrInvalid
+	if !variant(raw, &d, "version evaluate transform report") || hasNull(raw) {
+		return nil, invalidField("program")
+	}
+	if d.Version != 1 {
+		return nil, invalidField("program.version")
 	}
 	p := &Program{sets: make(map[string]map[string]bool), tables: make(map[string]map[string]string), matchers: make(map[string]*detector), evaluation: d.Evaluate, pipeline: d.Transform, export: d.Report}
 	if err := d.resolve(); err != nil {
 		return nil, err
 	}
-	if !p.loadDefinitions(&d) || !p.evaluation.compile(p) || !p.pipeline.compile(p) || !p.export.compile(p) {
-		return nil, ErrInvalid
-	}
-	if err := p.pipeline.validateEffect(); err != nil {
+	if err := p.compileFields(&d); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+func (p *Program) compileFields(d *programDoc) error {
+	if d.Estimate != nil {
+		p.cost = compileCost(d.Estimate)
+		if p.cost == nil {
+			return invalidField("program.estimate")
+		}
+	}
+	if err := p.loadDefinitions(d); err != nil {
+		return err
+	}
+	if !p.evaluation.compile(p) {
+		return invalidField("program.evaluate")
+	}
+	if err := p.pipeline.compile(p); err != nil {
+		return err
+	}
+	if !p.export.compile(p) {
+		return invalidField("program.report.fields")
+	}
+	return p.pipeline.validateEffect()
 }
 
 func hasNull(raw jsontext.Value) bool {
@@ -102,27 +135,23 @@ func hasNull(raw jsontext.Value) bool {
 	return false
 }
 
-func (p *Program) loadDefinitions(d *programDoc) bool {
+func (p *Program) loadDefinitions(d *programDoc) error {
 	if len(d.Matchers) > 16 || len(d.State) > 16 {
-		return false
+		return invalidField("program.state or program.matchers")
 	}
 	for name, raw := range d.State {
 		if !token.MatchString(name) || !p.declareState(name, raw) {
-			return false
+			return invalidField("program.state.kind")
 		}
 	}
 	for name, raw := range d.Matchers {
 		m := compileDetector(raw)
 		if !token.MatchString(name) || m == nil {
-			return false
+			return invalidOperator("program.matchers", discriminator(raw, "kind"), "substring", "re2")
 		}
 		p.matchers[name] = m
 	}
-	if d.Estimate != nil {
-		p.cost = compileCost(d.Estimate)
-		return p.cost != nil
-	}
-	return true
+	return nil
 }
 
 func (p *Program) declareState(name string, raw jsontext.Value) bool {

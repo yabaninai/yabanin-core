@@ -1,4 +1,7 @@
 // Package profile loads digest-pinned vertical policies and their local operators.
+// Successful program transforms may update and return caller-owned metadata; callers must serialize access.
+// Units and key prefixes count bytes (keys may split UTF-8); hints count runes.
+// legacy_raw_strings may emit malformed JSON; consumers requiring safe JSON must use json_v1.
 package profile
 
 import (

@@ -32,6 +32,10 @@ func loadVerticalPacks(cfg config.Gateway, hasDB bool) ([]verticals.Vertical, er
 			return nil, errors.New("unsupported vertical pack selection")
 		}
 	}
+	return loadPinnedAdapters(dir, pins)
+}
+
+func loadPinnedAdapters(dir string, pins map[string]string) ([]verticals.Vertical, error) {
 	edu, err := educationpack.Load(verticalSource(dir, pins[educationpack.ID]))
 	if err != nil {
 		return nil, err

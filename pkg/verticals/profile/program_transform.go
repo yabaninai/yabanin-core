@@ -59,23 +59,23 @@ func (t *execution) find(name string) ([]Finding, error) {
 	return f, nil
 }
 
-func (x *pipeline) compile(p *Program) bool {
+func (x *pipeline) compile(p *Program) error {
 	if x.Init != "on_write" && x.Init != "on_success" {
-		return false
+		return invalidField("transform.metadata_init")
 	}
 	if x.Steps == nil || len(x.Steps) > 32 {
-		return false
+		return invalidField("transform.steps")
 	}
 	if x.Response != nil && !x.Response.valid() {
-		return false
+		return invalidField("transform.response")
 	}
 	for _, raw := range x.Steps {
 		if !x.add(raw, p) {
-			return false
+			return invalidOperator("transform.steps", discriminator(raw, "op"), "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
 		}
 	}
 	x.Steps = nil
-	return true
+	return nil
 }
 func (x *pipeline) add(raw jsontext.Value, p *Program) bool {
 	op := discriminator(raw, "op")
@@ -188,7 +188,7 @@ func (t *execution) commit() (verticals.Response, error) {
 	}
 	metadata := t.in.Metadata
 	x := &t.p.pipeline
-	init := x.Init == "on_success" && len(x.actions) > 0
+	init := x.Init == "on_success"
 	if metadata == nil && (len(t.metadata) > 0 || init) {
 		metadata = make(map[string]string)
 	}
