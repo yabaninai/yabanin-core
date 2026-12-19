@@ -20,13 +20,15 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
+// Do not edit the byte-frozen legacy_oracle_test.go; only its package clause
+// differs from pkg/verticals/finance/pack.go at 8a0e096b816bc768577ba0a31f5030e5a28e45ed.
 func TestFinanceLegacyOracleBytes(t *testing.T) {
 	const baseSHA256 = "0afcc7cbca91dbe2a0e7b7c3ed2ad23b352866a95e1750b2d9f32cb61d632292"
-	const fixtureClause = "\npackage finance_test\n\n// Keep this oracle byte-identical to the legacy source apart from the package clause and this comment.\n"
+	const fixtureClause = "\npackage finance_test\n"
 	raw, err := os.ReadFile("legacy_oracle_test.go")
 	require.NoError(t, err)
-	require.Equal(t, 1, bytes.Count(raw, []byte(fixtureClause)))
-	base := bytes.Replace(raw, []byte(fixtureClause), []byte("\npackage finance\n\n"), 1)
+	require.Equal(t, 1, bytes.Count(raw, []byte(fixtureClause)), "oracle package clause changed")
+	base := bytes.Replace(raw, []byte(fixtureClause), []byte("\npackage finance\n"), 1)
 	require.Equal(t, baseSHA256, fmt.Sprintf("%x", sha256.Sum256(base)))
 }
 
