@@ -2,6 +2,7 @@ package profile
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -183,7 +184,8 @@ func (p *Program) run(in verticals.Request, counts map[string]int) (verticals.Re
 	}
 	for _, run := range p.pipeline.actions {
 		if err := run(&t); err != nil {
-			if reason, ok := err.(policyDenial); ok {
+			var reason policyDenial
+			if errors.As(err, &reason) {
 				return verticals.Response{Deny: true, DenyReason: string(reason)}, err
 			}
 			return verticals.Response{Deny: true}, err
