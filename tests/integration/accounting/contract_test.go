@@ -101,8 +101,10 @@ func (s *stand) controlRequestOpts(t *testing.T, label, orgID string, opts chatO
 	if err != nil || status != httpOK {
 		t.Fatalf("harness: control request %s failed (status=%d err=%v body=%s): stand or fault restoration is broken, product assertions below would be meaningless", label, status, err, body)
 	}
-	if !strings.Contains(body, fixtureAssistantContent) {
-		t.Fatalf("harness: control request %s: unexpected body %q", label, body)
+	if opts.stream {
+		validateChatSSE(t, s, body)
+	} else {
+		validateChatReply(t, s, body)
 	}
 	s.fixture.VerifyEvidence()
 	delta := s.fixture.Since(before)

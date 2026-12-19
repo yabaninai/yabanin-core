@@ -57,6 +57,7 @@ func TestVerticalProfileDelivery(t *testing.T) {
 	s.controlRequestOpts(t, "restored", orgA, chatOptions{content: privileged, apiKey: s.apiKey})
 	s.controlRequestOpts(t, "restored-school", orgA, chatOptions{content: school, apiKey: s.apiKey})
 	metrics.check(t)
+	s.requireGroupDrainedWithin(t, s.redisClient(t), 2*time.Minute)
 	s.requireNoLateContactOrRetroBilling(t, denied)
 	s.fixture.VerifyEvidence()
 	require.Equal(t, fixtureTotals{arrivals: 7, dispatches: 7, receipts: 7}, s.fixture.Since(before))
