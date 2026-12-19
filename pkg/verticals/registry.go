@@ -96,10 +96,11 @@ func (r *Registry) EnableFor(orgID, verticalID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, exists := r.verts[verticalID]; !exists {
+	v, exists := r.verts[verticalID]
+	if !exists {
 		return fmt.Errorf("vertical %q not registered", verticalID)
 	}
-	if library.Contains(verticalID) {
+	if !trafficEligible(v) {
 		return fmt.Errorf("%w: %s", ErrTrafficIneligible, verticalID)
 	}
 	for _, id := range r.orgMap[orgID] {
@@ -165,7 +166,7 @@ func (r *Registry) PreTransform(ctx context.Context, orgID string, in Request) (
 	in.Metadata = maps.Clone(in.Metadata)
 	for _, vid := range vIDs {
 		v := r.Get(vid)
-		if v == nil {
+		if v == nil || !trafficEligible(v) {
 			continue
 		}
 		var err error
