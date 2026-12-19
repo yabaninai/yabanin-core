@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/cache"
 	"github.com/reireirei/yabanin/pkg/classifier"
@@ -334,19 +336,28 @@ func (gw *gateway) transformChatProjection(ctx context.Context, w http.ResponseW
 	if gw.verticalReg == nil || cc.orgID == "" {
 		return true
 	}
+	// API keys and JWTs may spell the same organization UUID differently.
+	org := cc.orgID
+	if id, err := uuid.Parse(org); err == nil {
+		org = id.String()
+	}
 	request := verticals.Request{
-		OrgID:          cc.orgID,
+		OrgID:          org,
 		ModelRequested: cc.requestedModel,
 		Prompt:         extractUserPrompt(cc.req.Messages),
 		SystemPrompt:   extractSystemMessage(cc.req.Messages),
 		Metadata:       make(map[string]string),
 	}
-	newCtx, transformed, err := gw.verticalReg.PreTransform(ctx, cc.orgID, request)
+	newCtx, transformed, err := gw.verticalReg.PreTransform(ctx, org, request)
 	if err != nil {
-		cc.l.Warn("vertical transform denied request", "error", err, "org_id", cc.orgID)
-		apierrors.Write(w, http.StatusForbidden, apierrors.ErrorCodePermissionDenied,
-			fmt.Sprintf("compliance check failed: %s", err))
+		// A profile error may contain the matched term.
+		metrics.VerticalChatOutcomesTotal.WithLabelValues("denied").Inc()
+		cc.l.Warn("vertical transform denied request", "org_id", org)
+		apierrors.Write(w, http.StatusForbidden, apierrors.ErrorCodePermissionDenied, "compliance check failed")
 		return false
+	}
+	if len(transformed.Metadata) > 0 {
+		metrics.VerticalChatOutcomesTotal.WithLabelValues("annotated").Inc()
 	}
 	cc.r = cc.r.WithContext(newCtx)
 	return applyChatVerticalResult(w, cc, transformed)
