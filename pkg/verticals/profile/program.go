@@ -81,6 +81,9 @@ func compileProgram(raw jsontext.Value) (*Program, error) {
 	if !p.loadDefinitions(&d) || !p.evaluation.compile(p) || !p.pipeline.compile(p) || !p.export.compile(p) {
 		return nil, ErrInvalid
 	}
+	if err := p.pipeline.validateEffect(); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 

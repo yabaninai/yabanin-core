@@ -1,0 +1,100 @@
+package profile
+
+import (
+	"errors"
+	"fmt"
+	"regexp/syntax"
+)
+
+var ErrRedaction = errors.New("vertical profile: mandatory redaction still matches")
+
+func (x *pipeline) validateEffect() error {
+	if len(x.rewrites) == 0 && x.Effect == "" {
+		return nil
+	}
+	switch x.Effect {
+	case "mandatory":
+		if x.Response != nil && x.Response.Prompt != "rewritten" {
+			return fmt.Errorf("%w: transform.response.prompt must be rewritten", ErrInvalid)
+		}
+		if !independentRules(x.rewrites) {
+			return fmt.Errorf("%w: potentially overlapping mandatory rewrites", ErrInvalid)
+		}
+	case "advisory":
+		if x.Response != nil && x.Response.Prompt != "original" {
+			return fmt.Errorf("%w: advisory transform.response.prompt", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: transform.effect", ErrInvalid)
+	}
+	return nil
+}
+
+// Distinct mandatory rules must have provably disjoint consumed alphabets. A single rule uses RE2's non-overlapping spans.
+func independentRules(rules []expression) bool {
+	if len(rules) < 2 {
+		return true
+	}
+	var used [129]bool
+	for _, r := range rules {
+		tree, err := syntax.Parse(r.Pattern, syntax.Perl)
+		var chars [129]bool
+		if err != nil || !consumedAlphabet(tree, &chars) {
+			return false
+		}
+		for i, on := range chars {
+			if used[i] && on {
+				return false
+			}
+			used[i] = used[i] || on
+		}
+	}
+	return true
+}
+
+// Non-ASCII shares one bucket; unsupported or nullable forms cannot establish disjointness.
+func consumedAlphabet(r *syntax.Regexp, chars *[129]bool) bool {
+	switch r.Op {
+	case syntax.OpLiteral:
+		if r.Flags&syntax.FoldCase != 0 {
+			return false
+		}
+		for _, v := range r.Rune {
+			chars[min(v, 128)] = true
+		}
+		return len(r.Rune) > 0
+	case syntax.OpCharClass:
+		for i := 0; i < len(r.Rune); i += 2 {
+			for v := min(r.Rune[i], 128); v <= min(r.Rune[i+1], 128); v++ {
+				chars[v] = true
+			}
+		}
+		return true
+	case syntax.OpPlus, syntax.OpConcat, syntax.OpCapture:
+		for _, sub := range r.Sub {
+			if !consumedAlphabet(sub, chars) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (t *execution) verifyEffect() error {
+	switch t.p.pipeline.Effect {
+	case "advisory":
+		t.text = t.in.Prompt
+		t.annotate("redaction_effect", "advisory")
+	case "mandatory":
+		for _, r := range t.p.pipeline.rewrites {
+			if err := t.w.charge(len(t.text)); err != nil {
+				return err
+			}
+			if r.re.MatchString(t.text) {
+				return ErrRedaction
+			}
+		}
+	}
+	return nil
+}

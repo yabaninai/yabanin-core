@@ -32,7 +32,9 @@ func rejectVariant(t *testing.T, src, from, to string) {
 	data := strings.Replace(src, from, to, 1)
 	require.NotEqual(t, src, data)
 	dir := t.TempDir()
-	rejectProfile(t, dir, "example.local", policy.RegionGlobal, writeProfile(t, dir, data), profile.ErrInvalid)
+	p, err := profile.Load(dir, "example.local", policy.RegionGlobal, writeProfile(t, dir, data))
+	require.Nil(t, p)
+	require.ErrorIs(t, err, profile.ErrInvalid)
 }
 
 func TestResourceAdmission(t *testing.T) {
@@ -42,6 +44,10 @@ func TestResourceAdmission(t *testing.T) {
 	} {
 		t.Run(tc.to, func(t *testing.T) { rejectVariant(t, resourceDoc(), tc.from, tc.to) })
 	}
+}
+
+func TestMandatoryOverlap(t *testing.T) {
+	rejectVariant(t, inventory, `"pattern":"item"`, `"pattern":"界1"`)
 }
 
 func TestProgramLimits(t *testing.T) {

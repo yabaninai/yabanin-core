@@ -11,6 +11,8 @@ import (
 )
 
 type pipeline struct {
+	Effect   string `json:"effect"`
+	rewrites []expression
 	Init     string             `json:"metadata_init"`
 	Steps    []jsontext.Value   `json:"steps"`
 	Response *responseSelection `json:"response"`
@@ -85,6 +87,9 @@ func (x *pipeline) add(raw jsontext.Value, p *Program) bool {
 		return false
 	}
 	x.actions = append(x.actions, run)
+	if op == "redact" {
+		x.rewrites = append(x.rewrites, p.matchers[discriminator(raw, "matcher")].rules...)
+	}
 	return true
 }
 func compileAction(op string, raw jsontext.Value, p *Program) action {
@@ -138,6 +143,9 @@ func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
 		if err := run(&t); err != nil {
 			return verticals.Response{Deny: true}, err
 		}
+	}
+	if err := t.verifyEffect(); err != nil {
+		return verticals.Response{Deny: true}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

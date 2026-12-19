@@ -17,7 +17,7 @@ const inventory = `{"schema_version":"vertical.profile.v1","pack_id":"example.lo
 "matchers":{"tags":{"kind":"substring","source":"prompt_system","fold":"input_only","collect":"all_rules","terms":["blue","UPPER","red"],"type":"tag","message":"tag %q","code":17},
 "serial":{"kind":"re2","source":"prompt","collect":"all_occurrences","hint":{"prefix_runes":1,"mask_all_through":2,"suffix":"~"},"rules":[{"id":"serial","pattern":"界[0-9]+","replacement":"item"},{"id":"item","pattern":"item","replacement":"box"}]}},
 "evaluate":{"reason":"join","separator":" | ","checks":[{"op":"family_allow","message":"family %q"},{"op":"region_block_each","message":"blocked %q"},{"op":"region_allow","message":"region %q"},{"op":"set_allow","state":"pool","field":"model_requested","message":"pool %q"}]},
-"transform":{"metadata_init":"on_success","steps":[{"op":"require_member","state":"pool","field":"model_requested","message":"missing %q"},{"op":"put_on_match","matcher":"tags","state":"items","field":"model_requested","prefix":"bin-","bytes":2,"value":"seen"},{"op":"annotate","matcher":"tags","literals":{"flag":"yes"},"count_key":"tags"},{"op":"redact","matcher":"serial","count_from":"original","count_key":"serials","types_key":"kinds"}]},
+"transform":{"effect":"mandatory","metadata_init":"on_success","steps":[{"op":"require_member","state":"pool","field":"model_requested","message":"missing %q"},{"op":"put_on_match","matcher":"tags","state":"items","field":"model_requested","prefix":"bin-","bytes":2,"value":"seen"},{"op":"annotate","matcher":"tags","literals":{"flag":"yes"},"count_key":"tags"},{"op":"redact","matcher":"serial","count_from":"original","count_key":"serials","types_key":"kinds"}]},
 "report":{"encoding":"json_v1","fields":[{"name":"shelf","kind":"string","value":"tools"},{"name":"owner","kind":"arg","arg":"org_id"},{"name":"entries","kind":"cardinality","state":"items"},{"name":"slots","kind":"number","value":3}]}}}`
 
 func TestInventoryPolicy(t *testing.T) {
@@ -147,11 +147,26 @@ func TestProgramProjections(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, f)
 	}
-	p := loadExample(t, strings.Replace(inventory, `"metadata_init":"on_success"`, `"response":{"model":"requested","prompt":"original"},"metadata_init":"on_success"`, 1))
+	p := loadExample(t, strings.Replace(inventory, `"effect":"mandatory"`, `"effect":"advisory","response":{"model":"requested","prompt":"original"}`, 1))
 	_, out, err := p.Transform(t.Context(), verticals.Request{Prompt: "界12"})
 	require.NoError(t, err)
 	require.Equal(t, "界12", out.Prompt)
 	require.Equal(t, "1", out.Metadata["serials"])
+	require.Equal(t, "advisory", out.Metadata["redaction_effect"])
+}
+
+func TestMandatoryResidual(t *testing.T) {
+	p := loadExample(t, strings.Replace(inventory, `"replacement":"box"`, `"replacement":"item"`, 1))
+	in := verticals.Request{Prompt: "red item", Metadata: map[string]string{"keep": "yes"}}
+	_, out, err := p.Transform(t.Context(), in)
+	require.ErrorIs(t, err, profile.ErrRedaction)
+	require.Equal(t, verticals.Response{Deny: true}, out)
+	require.Equal(t, map[string]string{"keep": "yes"}, in.Metadata)
+	r, err := p.Program()
+	require.NoError(t, err)
+	size, err := r.Size("items")
+	require.NoError(t, err)
+	require.Zero(t, size)
 }
 
 func TestProgramRawExport(t *testing.T) {
