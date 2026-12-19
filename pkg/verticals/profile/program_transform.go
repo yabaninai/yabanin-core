@@ -11,13 +11,14 @@ import (
 )
 
 type pipeline struct {
-	Conflict *string `json:"conflict"`
-	Effect   string  `json:"effect"`
-	rewrites []expression
-	Init     string             `json:"metadata_init"`
-	Steps    []jsontext.Value   `json:"steps"`
-	Response *responseSelection `json:"response"`
-	actions  []action
+	readsText bool
+	Conflict  *string `json:"conflict"`
+	Effect    string  `json:"effect"`
+	rewrites  []expression
+	Init      string             `json:"metadata_init"`
+	Steps     []jsontext.Value   `json:"steps"`
+	Response  *responseSelection `json:"response"`
+	actions   []action
 }
 type responseSelection struct {
 	Model  string `json:"model"`
@@ -80,6 +81,7 @@ func (x *pipeline) compile(p *Program) error {
 }
 func (x *pipeline) compileStep(raw jsontext.Value, p *Program) error {
 	if discriminator(raw, "op") == "substitute_if_over" {
+		x.readsText = true
 		if err := validateNumbers(raw, "missing_current", "fraction"); err != nil {
 			return err
 		}
@@ -157,7 +159,7 @@ func (p *Program) TransformWithCounts(in verticals.Request) (verticals.Response,
 }
 
 func (p *Program) run(in verticals.Request, counts map[string]int) (verticals.Response, error) {
-	w, err := newWork(in)
+	w, err := p.transformBudget(in)
 	if err != nil {
 		return verticals.Response{Deny: true}, err
 	}

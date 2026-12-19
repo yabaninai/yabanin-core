@@ -21,6 +21,13 @@ func recordFits[V any](records map[string]V, key, value string) bool {
 
 type workBudget struct{ matches, bytes int }
 
+func (p *Program) transformBudget(in verticals.Request) (*workBudget, error) {
+	if len(p.matchers) == 0 && !p.pipeline.readsText {
+		return nil, nil
+	}
+	return newWork(in)
+}
+
 func newWork(in verticals.Request) (*workBudget, error) {
 	remaining := maxText
 	for _, s := range []string{in.Prompt, in.SystemPrompt, in.ModelRequested, in.OrgID} {
