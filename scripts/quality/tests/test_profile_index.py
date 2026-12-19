@@ -99,6 +99,18 @@ class ProfileIndexVerdictTests(unittest.TestCase):
 
 
 class ProfileIndexLookupCostTests(unittest.TestCase):
+    def test_path_parsing_is_bounded_by_distinct_spellings(self):
+        rows = [('/work/./cost/file.go', 4, 0, 'cold'),
+                ('/work/cost/file.go', 5, 1, 'hit'),
+                ('/work/other/notfile.go', 5, 1, 'miss')] * 8
+        with mock.patch.object(critical_results, 'Path', wraps=Path) as parse:
+            index = critical_results.ProfileIndex(rows)
+            self.assertTrue(index.covered(5, 5, 'cost/file.go'))
+            self.assertFalse(index.covered(4, 4, 'file.go'))
+            self.assertFalse(index.covered(5, 5, 'ile.go'))
+            self.assertEqual(index.matched_rows('file.go'), [rows[0], rows[1]] * 8)
+        self.assertLessEqual(parse.call_count, 3)
+
     def test_index_lookup_performance_control(self):
         """3000 span queries over a 40k-row profile finish well bounded.
 
