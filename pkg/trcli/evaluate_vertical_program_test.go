@@ -61,3 +61,17 @@ func TestVerticalProgramRuntimeFailure(t *testing.T) {
 	require.ErrorContains(t, err, "program execution failed")
 	require.Empty(t, out.String())
 }
+
+func TestVerticalProgramMetadataOnlyComparison(t *testing.T) {
+	doc := strings.Replace(previewProgram, `"metadata":[]`, `"metadata":[{"name":"private_key_canary","kind":"string","value":"private_value_canary"}]`, 1)
+	a := programFixture(t, doc, "1")
+	b := programFixture(t, strings.Replace(doc, "private_value_canary", "previous_value_canary", 1), "2")
+	var out, stderr bytes.Buffer
+	require.NoError(t, runVerticalPreview(strings.NewReader(`{"prompt":"abc"}`), &out, &stderr, b.comparedTo(a)))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+	require.Equal(t, true, got["decision_changed"])
+	require.Equal(t, false, got["prompt_changed"])
+	require.Equal(t, false, got["model_changed"])
+	require.NotContains(t, out.String(), "canary")
+}

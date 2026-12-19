@@ -196,7 +196,7 @@ type programComparison struct {
 func compareVertical(result, prior verticalPreviewResult) any {
 	if result.program || prior.program {
 		prompt, model := result.prompt != prior.prompt, result.model != prior.model
-		changed := prompt || model || result.Denied != prior.Denied || !maps.Equal(result.counts, prior.counts)
+		changed := prompt || model || result.Denied != prior.Denied || !maps.Equal(result.counts, prior.counts) || !maps.Equal(result.Metadata, prior.Metadata)
 		return programComparison{result.facts(), prior.facts(), changed, prompt, model}
 	}
 	return verticalComparisonResult{
