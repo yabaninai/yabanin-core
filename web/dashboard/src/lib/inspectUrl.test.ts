@@ -75,6 +75,10 @@ test('relatedListHref: strips inspect, keeps scope params, applies extras', () =
     relatedListHref('requests-explorer', 'org=acme&inspect=request%3Areq-1&row_key=7'),
     '#requests-explorer?org=acme',
   )
+  assert.equal(
+    relatedListHref('requests-explorer', 'org=acme&view=requests&row_key=7', { inspect: 'request:r1' }),
+    '#requests-explorer?org=acme&inspect=request%3Ar1',
+  )
 })
 
 test('a malformed or mismatched selector highlights no sibling', () => {

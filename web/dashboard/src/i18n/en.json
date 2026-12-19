@@ -938,6 +938,8 @@
   },
   "explorer": {
     "title": "Request explorer",
+    "viewLabel": "Request view",
+    "invalidLinkQuery": "This link contains an invalid query. Clear it or enter a valid filter to load requests.",
     "purpose": "Server-side filtered request list with lineage links and cost context.",
     "privacyOn": "Privacy mode: on",
     "privacyOff": "Privacy mode: off",

@@ -913,6 +913,8 @@
     "headerRegionClaim": "Klaim wilayah"
   },
   "explorer": {
+    "viewLabel": "Tampilan permintaan",
+    "invalidLinkQuery": "Tautan ini berisi kueri yang tidak valid. Hapus kueri atau masukkan filter yang valid untuk memuat permintaan.",
     "title": "Eksplorasi permintaan",
     "purpose": "Daftar permintaan terfilter sisi server dengan tautan silsilah dan konteks biaya.",
     "privacyOn": "Mode privasi: aktif",
