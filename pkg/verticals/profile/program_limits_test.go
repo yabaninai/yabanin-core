@@ -41,6 +41,7 @@ func TestProgramStateCapacity(t *testing.T) {
 
 func TestPassthroughLargePrompt(t *testing.T) {
 	raw := strings.Replace(rehearsal, "rehearsal.local", "example.local", 1)
+	raw = strings.Replace(raw, `"evaluate":`, `"matchers":{"unused":{"kind":"substring","source":"prompt","fold":"both","collect":"first_rule","terms":["x"],"type":"hit","message":"hit %q","code":1}},"evaluate":`, 1)
 	in := verticals.Request{Prompt: strings.Repeat("x", (1<<20)+1)}
 	for _, steps := range []string{`[]`, `[{"op":"annotate","literals":{"flag":"yes"}}]`} {
 		p := loadExample(t, strings.Replace(raw, `"steps":[]`, `"steps":`+steps, 1))
@@ -51,4 +52,36 @@ func TestPassthroughLargePrompt(t *testing.T) {
 	p := loadExample(t, resourceDoc())
 	_, _, err := p.Transform(t.Context(), in)
 	require.ErrorIs(t, err, profile.ErrLimit)
+}
+
+func TestRestartRegexInstructionLimit(t *testing.T) {
+	for _, tc := range []struct {
+		suffix string
+		valid  bool
+	}{{"c{93}", true}, {"c{94}", false}} {
+		// 4,000 literal instructions plus suffix, fail, match and one restart rune.
+		pattern := `a{1000}b{1000}a{1000}b{1000}` + tc.suffix
+		dir := t.TempDir()
+		pin := writeProfile(t, dir, strings.NewReplacer(`界[0-9]+`, pattern, `"effect":"mandatory"`, `"effect":"advisory","response":{"model":"requested","prompt":"original"}`).Replace(inventory))
+		_, err := profile.Load(dir, "example.local", "GLOBAL", pin)
+		if tc.valid {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, profile.ErrInvalid)
+		}
+	}
+}
+
+func TestRewriteOutputLimit(t *testing.T) {
+	r, err := loadExample(t, strings.Replace(inventory, `"replacement":"box"`, `"replacement":"boxes"`, 1)).Program()
+	require.NoError(t, err)
+	prefix := strings.Repeat("a", (1<<20)-5)
+	out, findings, err := r.Redact("serial", prefix+"item")
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.Equal(t, prefix+"boxes", out)
+	out, findings, err = r.Redact("serial", prefix+"aitem")
+	require.ErrorIs(t, err, profile.ErrLimit)
+	require.Empty(t, out)
+	require.Empty(t, findings)
 }

@@ -80,14 +80,17 @@ func (x *pipeline) compile(p *Program) error {
 	return nil
 }
 func (x *pipeline) compileStep(raw jsontext.Value, p *Program) error {
-	if discriminator(raw, "op") == "substitute_if_over" {
-		x.readsText = true
+	op := discriminator(raw, "op")
+	if op == "substitute_if_over" {
 		if err := validateNumbers(raw, "missing_current", "fraction"); err != nil {
 			return err
 		}
 	}
 	if !x.add(raw, p) {
-		return invalidOperator("transform.steps", "op", discriminator(raw, "op"), "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
+		return invalidOperator("transform.steps", "op", op, "require_member", "annotate", "redact", "put_on_match", "substitute_if_over")
+	}
+	if op == "substitute_if_over" || discriminator(raw, "matcher") != "" {
+		x.readsText = true
 	}
 	return nil
 }

@@ -26,12 +26,20 @@ func validateNumbers(raw jsontext.Value, names ...string) error {
 		if v.Kind() != '0' {
 			continue
 		}
-		x, err := strconv.ParseFloat(string(v), 64)
-		if err != nil || !nonnegative(x) {
+		if !validOperand(name, string(v)) {
 			return fmt.Errorf("%w: %s: %w", ErrInvalid, name, ErrNumeric)
 		}
 	}
 	return nil
+}
+
+func validOperand(name, value string) bool {
+	if name == "divisor" {
+		n, err := strconv.Atoi(value)
+		return err == nil && n > 0
+	}
+	x, err := strconv.ParseFloat(value, 64)
+	return err == nil && nonnegative(x)
 }
 
 type Factor struct {
@@ -56,7 +64,7 @@ type costModel struct {
 
 func compileCost(raw jsontext.Value) (*costModel, error) {
 	c := &costModel{}
-	if err := validateNumbers(raw, "fallback", "default_limit", "scale"); err != nil {
+	if err := validateNumbers(raw, "divisor", "fallback", "default_limit", "scale"); err != nil {
 		return nil, err
 	}
 	if !variant(raw, c, "field divisor scale fallback default_limit rows") || !keyField(c.Field) || c.Divisor <= 0 || c.Scale <= 0 || len(c.Rows) > 256 {
