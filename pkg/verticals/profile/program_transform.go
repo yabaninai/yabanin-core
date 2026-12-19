@@ -37,15 +37,19 @@ type execution struct {
 	metadata    map[string]string
 	puts        []pendingPut
 	found       map[string][]Finding
+	w           *workBudget
 }
 
-func (t *execution) find(name string) []Finding {
+func (t *execution) find(name string) ([]Finding, error) {
 	if f, ok := t.found[name]; ok {
-		return f
+		return f, nil
 	}
-	f := t.p.matchers[name].find(t.in)
+	f, err := t.p.matchers[name].find(t.in, t.w)
+	if err != nil {
+		return nil, err
+	}
 	t.found[name] = f
-	return f
+	return f, nil
 }
 
 func (x *pipeline) compile(p *Program) bool {
@@ -109,6 +113,8 @@ func compileAction(op string, raw jsontext.Value, p *Program) action {
 	return nil
 }
 func (c check) require(t *execution) error {
+	t.p.mu.RLock()
+	defer t.p.mu.RUnlock()
 	v := keyValue(c.Field, t.in.OrgID, t.in.ModelRequested)
 	if !member(t.p.sets[c.State], v) {
 		return fmt.Errorf(c.Message, v)
@@ -117,16 +123,26 @@ func (c check) require(t *execution) error {
 }
 
 func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
+	w, err := newWork(in)
+	if err != nil {
+		return verticals.Response{Deny: true}, err
+	}
 	if len(p.pipeline.actions) == 0 {
 		return verticals.Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: in.Metadata}, nil
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}}
+	p.mu.RLock()
+	epoch := p.epoch
+	p.mu.RUnlock()
+	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: w}
 	for _, run := range p.pipeline.actions {
 		if err := run(&t); err != nil {
 			return verticals.Response{Deny: true}, err
 		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if epoch != p.epoch {
+		return verticals.Response{Deny: true}, ErrConcurrent
 	}
 	return t.commit(), nil
 }
@@ -194,7 +210,11 @@ func validLiterals(m map[string]string, count *string) bool {
 func (a annotation) apply(t *execution) error {
 	var f []Finding
 	if a.Matcher != nil {
-		f = t.find(*a.Matcher)
+		var err error
+		f, err = t.find(*a.Matcher)
+		if err != nil {
+			return err
+		}
 		if len(f) == 0 {
 			return nil
 		}
@@ -230,7 +250,10 @@ func (r *rewrite) compile(raw jsontext.Value, p *Program) bool {
 	return r.CountKey == "" || token.MatchString(r.CountKey)
 }
 func (r rewrite) apply(t *execution) error {
-	f := t.find(r.Matcher)
+	f, err := t.find(r.Matcher)
+	if err != nil {
+		return err
+	}
 	if len(f) > 0 {
 		if r.CountKey != "" {
 			t.annotate(r.CountKey, strconv.Itoa(len(f)))
@@ -239,7 +262,7 @@ func (r rewrite) apply(t *execution) error {
 			t.annotate(r.TypesKey, distinctTypes(f))
 		}
 	}
-	text, err := t.p.matchers[r.Matcher].rewrite(t.text, rewriteLimit(t.in.Prompt))
+	text, err := t.p.matchers[r.Matcher].rewrite(t.text, t.w)
 	t.text = text
 	return err
 }
@@ -269,7 +292,11 @@ func (i *insertion) compile(raw jsontext.Value, p *Program) bool {
 	return variant(raw, i, "op matcher state field prefix bytes value") && p.tables[i.State] != nil && p.matchers[i.Matcher] != nil && keyField(i.Field) && i.Bytes >= 0 && i.Bytes <= 256 && len(i.Prefix) <= 128 && len(i.Value) <= 256
 }
 func (i insertion) apply(t *execution) error {
-	if len(t.find(i.Matcher)) > 0 {
+	f, err := t.find(i.Matcher)
+	if err != nil {
+		return err
+	}
+	if len(f) > 0 {
 		v := keyValue(i.Field, t.in.OrgID, t.in.ModelRequested)
 		key := i.Prefix + v[:min(i.Bytes, len(v))]
 		t.puts = append(t.puts, pendingPut{t.p.tables[i.State], key, i.Value})

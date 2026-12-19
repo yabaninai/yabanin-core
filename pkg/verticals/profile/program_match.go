@@ -2,7 +2,6 @@ package profile
 
 import (
 	"encoding/json/jsontext"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -146,21 +145,29 @@ func (p *Program) Findings(name string, in verticals.Request) ([]Finding, error)
 	if m == nil {
 		return nil, ErrCapability
 	}
-	return m.find(in), nil
+	w, err := newWork(in)
+	if err != nil {
+		return nil, err
+	}
+	return m.find(in, w)
 }
-func (m *detector) find(in verticals.Request) []Finding {
+func (m *detector) find(in verticals.Request, w *workBudget) ([]Finding, error) {
 	if m.sub != nil {
-		return m.sub.find(in)
+		return m.sub.find(in, w)
 	}
 	var out []Finding
 	for _, r := range m.rules {
-		for _, s := range r.re.FindAllString(in.Prompt, -1) {
-			out = append(out, Finding{Type: r.ID, Hint: m.hint.project(s)})
+		spans, err := w.spans(r.re, in.Prompt)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range spans {
+			out = append(out, Finding{Type: r.ID, Hint: m.hint.project(in.Prompt[s[0]:s[1]])})
 		}
 	}
-	return out
+	return out, nil
 }
-func (s *substring) find(in verticals.Request) []Finding {
+func (s *substring) find(in verticals.Request, w *workBudget) ([]Finding, error) {
 	text := in.Prompt
 	if s.Source == "prompt_system" {
 		text += " " + in.SystemPrompt
@@ -168,14 +175,21 @@ func (s *substring) find(in verticals.Request) []Finding {
 	text = strings.ToLower(text)
 	var out []Finding
 	for _, term := range s.markers {
+		if err := w.charge(len(text)); err != nil {
+			return nil, err
+		}
 		if strings.Contains(text, term.folded) {
+			if w.matches == 0 {
+				return nil, ErrLimit
+			}
+			w.matches--
 			out = append(out, Finding{Type: s.Type, Message: fmt.Sprintf(s.Message, term.literal), Code: s.Code})
 			if s.Collect == "first_rule" {
 				break
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (p *Program) Redact(name, text string) (string, []Finding, error) {
@@ -183,45 +197,56 @@ func (p *Program) Redact(name, text string) (string, []Finding, error) {
 	if m == nil || m.sub != nil {
 		return "", nil, ErrCapability
 	}
-	out, err := m.rewrite(text, rewriteLimit(text))
+	in := verticals.Request{Prompt: text}
+	w, err := newWork(in)
 	if err != nil {
 		return "", nil, err
 	}
-	return out, m.find(verticals.Request{Prompt: text}), nil
+	f, err := m.find(in, w)
+	if err != nil {
+		return "", nil, err
+	}
+	out, err := m.rewrite(text, w)
+	if err != nil {
+		return "", nil, err
+	}
+	return out, f, nil
 }
 
 // The entire pipeline shares one expansion budget, even across repeated rewrite steps.
-func rewriteLimit(original string) int { return max(1<<20, len(original)*4) }
-func (m *detector) rewrite(text string, limit int) (string, error) {
+func (m *detector) rewrite(text string, w *workBudget) (string, error) {
 	for _, r := range m.rules {
 		var err error
-		text, err = r.replace(text, limit)
+		text, err = r.replace(text, w)
 		if err != nil {
 			return "", err
 		}
 	}
 	return text, nil
 }
-func (r expression) replace(text string, limit int) (string, error) {
-	matches := r.re.FindAllStringIndex(text, -1)
+func (r expression) replace(text string, w *workBudget) (string, error) {
+	matches, err := w.spans(r.re, text)
+	if err != nil {
+		return "", err
+	}
 	if len(matches) == 0 {
 		return text, nil
 	}
 	var b strings.Builder
 	last := 0
+	limit := min(maxText, w.bytes)
 	for _, span := range matches {
-		if b.Len()+span[0]-last+len(r.Replacement) > limit {
-			return "", errExpansion
+		gap := span[0] - last
+		if gap > limit-b.Len() || len(r.Replacement) > limit-b.Len()-gap {
+			return "", ErrLimit
 		}
 		b.WriteString(text[last:span[0]])
 		b.WriteString(r.Replacement)
 		last = span[1]
 	}
-	if b.Len()+len(text)-last > limit {
-		return "", errExpansion
+	if len(text)-last > limit-b.Len() {
+		return "", ErrLimit
 	}
 	b.WriteString(text[last:])
-	return b.String(), nil
+	return b.String(), w.charge(b.Len())
 }
-
-var errExpansion = errors.New("vertical profile: rewrite expansion limit exceeded")

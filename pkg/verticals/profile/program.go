@@ -25,6 +25,7 @@ type programDoc struct {
 // Program is a verified instruction set and its private mutable records. Do not copy it.
 type Program struct {
 	mu         sync.RWMutex
+	epoch      uint64
 	sets       map[string]map[string]bool
 	tables     map[string]map[string]string
 	matchers   map[string]*detector
@@ -150,6 +151,7 @@ func (p *Program) Add(name, value string) error {
 		return ErrCapability
 	}
 	s[value] = true
+	p.epoch++
 	return nil
 }
 func (p *Program) Remove(name, value string) error {
@@ -160,6 +162,7 @@ func (p *Program) Remove(name, value string) error {
 		return ErrCapability
 	}
 	delete(s, value)
+	p.epoch++
 	return nil
 }
 func (p *Program) Contains(name, value string) (bool, error) {

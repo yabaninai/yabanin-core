@@ -68,6 +68,7 @@ func (p *Program) SetFactor(f Factor) error {
 		return ErrCapability
 	}
 	p.cost.factors[f.Key] = f
+	p.epoch++
 	return nil
 }
 func (p *Program) GetBudget(org string) (Budget, error) {
@@ -91,6 +92,7 @@ func (p *Program) SetBudget(org string, b Budget) error {
 		return ErrCapability
 	}
 	p.cost.budgets[org] = b
+	p.epoch++
 	return nil
 }
 func (p *Program) EstimateUnits(prompt string) (int, error) {
@@ -159,6 +161,8 @@ func (s *substitution) compile(raw jsontext.Value, p *Program) bool {
 	return true
 }
 func (s *substitution) apply(t *execution) {
+	t.p.mu.RLock()
+	defer t.p.mu.RUnlock()
 	c := t.p.cost
 	key := keyValue(c.Field, t.in.OrgID, t.in.ModelRequested)
 	b := c.budget(t.in.OrgID)
