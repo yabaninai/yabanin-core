@@ -18,6 +18,7 @@ func programFixture(t *testing.T, program, version string) verticalTestPack {
 	edu, _ := verticalFixtures(t)
 	header, _, _ := strings.Cut(edu.document(t), `"transform":`)
 	header = strings.Replace(header, `"pack_version": "1"`, `"pack_version": "`+version+`"`, 1)
+	program = strings.Replace(program, `"version":1`, `"version":1,"requires":{"local_operators":{"min_major":1,"max_major":1},"cost_records":{"min_major":1,"max_major":1}}`, 1)
 	return edu.revision(t, header+program, version)
 }
 

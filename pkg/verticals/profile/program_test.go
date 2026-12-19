@@ -13,7 +13,7 @@ import (
 
 const inventory = `{"schema_version":"vertical.profile.v1","pack_id":"example.local","pack_version":"1","region":"GLOBAL","name":"Inventory","description":"Local inventory",
 "defaults":{"allowed_jurisdictions":["GLOBAL"],"allowed_model_families":["local"],"cross_border_allowed":false,"data_residency":"GLOBAL","blacklisted_countries":[]},
-"program":{"version":1,"state":{"pool":{"kind":"string_set","empty":"allow"},"items":{"kind":"string_map"}},
+"program":{"version":1,"requires":{"local_operators":{"min_major":1,"max_major":1}},"state":{"pool":{"kind":"string_set","empty":"allow"},"items":{"kind":"string_map"}},
 "matchers":{"tags":{"kind":"substring","source":"prompt_system","fold":"input_only","collect":"all_rules","terms":["blue","UPPER","red"],"type":"tag","message":"tag %q","code":17},
 "serial":{"kind":"re2","source":"prompt","collect":"all_occurrences","hint":{"prefix_runes":1,"mask_all_through":2,"suffix":"~"},"rules":[{"id":"serial","pattern":"界[0-9]+","replacement":"item"},{"id":"item","pattern":"item","replacement":"box"}]}},
 "evaluate":{"reason":"join","separator":" | ","checks":[{"op":"family_allow","message":"family %q"},{"op":"region_block_each","message":"blocked %q"},{"op":"region_allow","message":"region %q"},{"op":"set_allow","state":"pool","field":"model_requested","message":"pool %q"}]},

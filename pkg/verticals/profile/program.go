@@ -13,6 +13,7 @@ import (
 var ErrCapability = errors.New("vertical profile: capability unavailable")
 
 type programDoc struct {
+	Requires  map[string]majorRange     `json:"requires"`
 	Version   int                       `json:"version"`
 	State     map[string]jsontext.Value `json:"state"`
 	Matchers  map[string]jsontext.Value `json:"matchers"`
@@ -78,6 +79,9 @@ func compileProgram(raw jsontext.Value) (*Program, error) {
 		return nil, ErrInvalid
 	}
 	p := &Program{sets: make(map[string]map[string]bool), tables: make(map[string]map[string]string), matchers: make(map[string]*detector), evaluation: d.Evaluate, pipeline: d.Transform, export: d.Report}
+	if err := d.resolve(); err != nil {
+		return nil, err
+	}
 	if !p.loadDefinitions(&d) || !p.evaluation.compile(p) || !p.pipeline.compile(p) || !p.export.compile(p) {
 		return nil, ErrInvalid
 	}

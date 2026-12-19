@@ -11,7 +11,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
-const resourceProgram = `"program":{"version":1,"estimate":{"field":"model_requested","divisor":2,"scale":10,"default_limit":30,"fallback":7,"rows":[{"key":"large","unit":"ticks","rate":20},{"key":"small","unit":"ticks","rate":4}]},
+const resourceProgram = `"program":{"version":1,"requires":{"local_operators":{"min_major":1,"max_major":2},"cost_records":{"min_major":1,"max_major":1}},"estimate":{"field":"model_requested","divisor":2,"scale":10,"default_limit":30,"fallback":7,"rows":[{"key":"large","unit":"ticks","rate":20},{"key":"small","unit":"ticks","rate":4}]},
 "evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[{"op":"substitute_if_over","fraction":0.5,"missing_current":12,"metadata":[{"name":"changed","kind":"string","value":"yes"},{"name":"chosen","kind":"model"},{"name":"used","kind":"usage","decimals":2},{"name":"cap","kind":"limit","decimals":1}]}]},
 "report":{"encoding":"json_v1","fields":[{"name":"begin","kind":"arg","arg":"from"},{"name":"end","kind":"arg","arg":"until"},{"name":"stock","kind":"sum_usage","aggregate":true,"decimals":3}]}}}`
 

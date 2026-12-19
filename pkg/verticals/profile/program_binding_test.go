@@ -1,7 +1,12 @@
 package profile_test
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,4 +52,41 @@ func TestPinnedProgramBinding(t *testing.T) {
 	var legacy installed.Snapshot
 	_, err = legacy.Bind(asset, dir, newPin).Program()
 	require.ErrorIs(t, err, profile.ErrCapability)
+}
+
+const rehearsal = `{"schema_version":"vertical.profile.v1","pack_id":"rehearsal.local","pack_version":"1","region":"GLOBAL","name":"Rehearsal","description":"Cast list","defaults":{"allowed_jurisdictions":["GLOBAL"],"allowed_model_families":["demo"],"data_residency":"GLOBAL","cross_border_allowed":false},"program":{"version":1,"requires":{"local_operators":{"min_major":1,"max_major":1}},"state":{"cast":{"kind":"string_set","empty":"allow"}},"evaluate":{"reason":"join","separator":";","checks":[{"op":"set_allow","state":"cast","field":"org_id","message":"absent %q"},{"op":"region_allow","message":"location %q"}]},"transform":{"metadata_init":"on_write","steps":[]},"report":{"encoding":"json_v1","fields":[{"name":"actors","kind":"cardinality","state":"cast"}]}}}`
+
+func TestConcurrentRehearsal(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "rehearsal.local.json"), []byte(rehearsal), 0600))
+	pin := fmt.Sprintf("%x", sha256.Sum256([]byte(rehearsal)))
+	var s installed.Snapshot
+	rev := s.Bind(installed.Asset{ID: "rehearsal.local", Region: "GLOBAL"}, dir, pin)
+	r, err := rev.Program()
+	require.NoError(t, err)
+	require.NoError(t, r.Add("cast", "stage"))
+	in := policy.EvalContext{OrgID: "guest"}
+	require.Equal(t, `absent "guest"`, rev.Evaluate(t.Context(), in, &policy.ResidencyRule{}).Reason)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 100 {
+			rev.SetRules(policy.ResidencyRule{AllowedJurisdictions: []policy.Region{"US"}})
+			if err := r.Add("cast", "extra"); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	wg.Go(func() {
+		for range 100 {
+			allowed, err := r.Contains("cast", "stage")
+			if err != nil || !allowed {
+				t.Error("lost stage membership", err)
+			}
+			if rev.Evaluate(t.Context(), in, nil).Allowed {
+				t.Error("allowed guest")
+			}
+			_ = rev.DefaultRules()
+		}
+	})
+	wg.Wait()
 }

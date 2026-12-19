@@ -85,3 +85,17 @@ func TestProgramAbsentCapabilities(t *testing.T) {
 		require.ErrorIs(t, e, profile.ErrCapability)
 	}
 }
+
+func TestRequiredCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		major int
+	}{{"remote_lookup", 1}, {"unknown.operator", 1}, {"local_operators", 2}} {
+		dir := t.TempDir()
+		raw := strings.Replace(inventory, `"local_operators":{"min_major":1,"max_major":1}`, fmt.Sprintf(`"%s":{"min_major":%d,"max_major":%d}`, tc.name, tc.major, tc.major), 1)
+		p, err := profile.Load(dir, "example.local", policy.RegionGlobal, writeProfile(t, dir, raw))
+		require.Nil(t, p)
+		require.ErrorIs(t, err, profile.ErrCapability)
+		require.ErrorContains(t, err, tc.name)
+	}
+}

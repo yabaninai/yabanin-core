@@ -27,7 +27,7 @@ func TestPinnedProgramCannotRegister(t *testing.T) {
 	}
 	active := findVertical(t, packs, educationID)
 	header, _, _ := strings.Cut(string(verticalAsset(t, shipped, educationID)), `"transform":`)
-	data := []byte(header + `"program":{"version":1,"evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[]},"report":{"encoding":"json_v1","fields":[{"name":"test","kind":"number","value":1}]}}}`)
+	data := []byte(header + `"program":{"version":1,"requires":{"local_operators":{"min_major":1,"max_major":1}},"evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[]},"report":{"encoding":"json_v1","fields":[{"name":"test","kind":"number","value":1}]}}}`)
 	// The first revision remains the only one available to serving traffic.
 	dir := t.TempDir()
 	writeVerticalAsset(t, dir, educationID, data)
