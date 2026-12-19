@@ -7,6 +7,9 @@ and other short-lived runtime facts about a replica's own traffic.
 **Status: standalone shadow store and agent-loop detector; no request-path integration.** The reading
 base for the historical `path:line` anchors below is commit `af1e8e6f8b08ee75752d3d4615c96194388b73e4`.
 Sections 2 and 3 describe that base; §4 specifies what a wired implementation owes.
+**Status: standalone shadow package; no request-path integration.** The reading base for the historical
+`path:line` anchors below is commit `af1e8e6f8b08ee75752d3d4615c96194388b73e4`. Sections 2 and 3 describe that
+base; §4 specifies what a wired implementation owes.
 
 ## Standalone shadow package
 
@@ -53,6 +56,34 @@ The returned event can go through `Step` or `Store.Observe`. The store retains t
 observation for `(replica, agent_loop, request key, flag)`, so submitting the same stream again does
 not increase the retained count or refresh the observation's TTL. The detector does not deduplicate
 steps within a stream; the producer must not include transparent retries as separate attempts.
+### Context inflation
+
+`ContextInflationDetector` takes positive per-step token estimates (`uint32`), never request content.
+Supply one replica's steps for a single logical session (session ID and, when available, organization ID).
+The detector evaluates the newest configured number of steps (2–4096). It emits one `context_inflation`
+flag only if every estimate in that window increases and the last estimate divided by the first is at
+least the configured finite ratio (>1). Evidence reports both estimates, the step count and the ratio.
+
+The input is read-only and bounded to 4096 events. Sequences must be positive and contiguous throughout
+the supplied input. Duplicate or reversed sequences, gaps, reported truncation, invalid input and too few
+steps produce named abstentions, not a below-threshold result. Intentionally sliding past older events
+does not count as truncation. The detector retains no state; callers can pass its `Finding` to `Step`
+with their own metadata. Neither `Step` nor the store persists the detector's accompanying measurements.
+
+### Provider concentration
+
+`ProviderConcentrationDetector` counts dispatches in the newest `WindowSize` events (1–4096), or all
+available events if fewer are supplied, provided the denominator reaches `MinSamples` (1–`WindowSize`).
+It emits one `provider_concentration` flag when the top label's count divided by that denominator reaches
+the configured share (greater than zero and at most one). It counts by provider by default; `GroupByModel` counts by
+provider/model pair. Labels are case-sensitive registry names, at most 128 bytes, using ASCII letters,
+digits or `._:/@-`. The model may be omitted only in provider-only mode. Evidence reports the top label,
+its count, the denominator and the share. Ties go to the bytewise smallest provider, then model.
+
+Callers supply one replica's dispatches for one scope, such as an organization/key pair. The same
+bounded-input, sequence and abstention rules apply as for context inflation, with `MinSamples` as the
+minimum input size. The detector retains no window between calls and does not choose routes. To start
+a new window, supply only dispatches from the new window; there is no automatic rotation detection.
 
 ## 1. The contract (proposal)
 
