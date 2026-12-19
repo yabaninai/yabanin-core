@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/budget"
 	"github.com/reireirei/yabanin/pkg/cache"
@@ -28,6 +29,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/classifier"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/gateway/internal/routehint"
+	"github.com/reireirei/yabanin/pkg/metrics"
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/pricing"
 	"github.com/reireirei/yabanin/pkg/provider"
@@ -253,7 +255,7 @@ func fuzzSeedChatAdmission(f *fuzzSeedRegistrar) {
 		seedChatCases = append(seedChatCases, seedChatRow.seedChatRun)
 	}
 	seedChatCases = append(seedChatCases, seedChatTierCases()...)
-	seedChatReplay(f, append(seedChatCases, seedChatRule(false), seedChatRule(true), seedChatRuleOutage, seedChatOrgModel(false), seedChatOrgModel(true), seedChatVerticalDenied, seedChatRemapDenied(false), seedChatRemapDenied(true), seedChatGrantOutage(true), seedChatJudgeVersion))
+	seedChatReplay(f, append(seedChatCases, seedChatRule(false), seedChatRule(true), seedChatRuleOutage, seedChatOrgModel(false), seedChatOrgModel(true), seedChatVerticalDenied, seedChatRemapDenied(false), seedChatRemapDenied(true), seedChatGrantOutage(true), seedChatJudgeVersion, seedChatVerticalAnnotated))
 }
 
 func seedChatContext(t *testing.T, seedChatWriter http.ResponseWriter) *chatContext {
@@ -621,6 +623,33 @@ func seedChatOrgModel(seedChatFail bool) seedChatPosture {
 		require.Equal(t, "org_custom_model", seedChatCC.dec.Source)
 	}
 }
+
+func seedChatVerticalAnnotated(t *testing.T, prompt string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	cc := seedChatContext(t, rec)
+	cc.orgID = strings.ToUpper(verticalOrgA)
+	cc.req.Messages[0].Content = prompt
+	cc.body = []byte(strings.Replace(g2ValidRequestBody, "g2 test prompt", prompt, 1))
+	vertical := &rt04MaskVertical{masking: true}
+	registry := verticals.NewRegistry()
+	require.NoError(t, registry.Register(vertical))
+	require.NoError(t, registry.EnableFor(verticalOrgA, vertical.ID()))
+	gw := &gateway{verticalReg: registry}
+	annotated := metrics.VerticalChatOutcomesTotal.WithLabelValues("annotated")
+	before := testutil.ToFloat64(annotated)
+
+	require.True(t, gw.transformChatProjection(t.Context(), rec, cc))
+	received := vertical.received()
+	require.Equal(t, verticalOrgA, received.OrgID)
+	require.Equal(t, prompt, received.Prompt)
+	require.Len(t, cc.req.Messages, 1)
+	require.Equal(t, "[MASKED-PROMPT]", cc.req.Messages[0].Content)
+	require.JSONEq(t, `{"model":"gpt-4o-mini","messages":[{"role":"user","content":"[MASKED-PROMPT]"}]}`, string(cc.body))
+	require.Equal(t, "1", cc.r.Header.Get("X-Vertical-Applied"))
+	require.InDelta(t, before+1, testutil.ToFloat64(annotated), 1e-9)
+}
+
 func seedChatVerticalDenied(t *testing.T, seedChatText string) {
 	t.Helper()
 	seedChatUp, seedChatHits := g4JSONUpstream(t, 200, g2ValidCompletion)
