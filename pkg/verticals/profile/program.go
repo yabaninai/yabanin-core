@@ -1,0 +1,196 @@
+package profile
+
+import (
+	"bytes"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"strings"
+	"sync"
+)
+
+// ErrCapability means the verified program did not declare the requested operation.
+var ErrCapability = errors.New("vertical profile: capability unavailable")
+
+type programDoc struct {
+	Version   int                       `json:"version"`
+	State     map[string]jsontext.Value `json:"state"`
+	Matchers  map[string]jsontext.Value `json:"matchers"`
+	Evaluate  evaluation                `json:"evaluate"`
+	Transform pipeline                  `json:"transform"`
+	Report    export                    `json:"report"`
+	Estimate  jsontext.Value            `json:"estimate"`
+}
+
+// Program is a verified instruction set and its private mutable records. Do not copy it.
+type Program struct {
+	mu         sync.RWMutex
+	sets       map[string]map[string]bool
+	tables     map[string]map[string]string
+	matchers   map[string]*detector
+	evaluation evaluation
+	pipeline   pipeline
+	export     export
+	cost       *costModel
+}
+
+func (p *Pack) Program() (*Program, error) {
+	if p == nil || p.id == "" {
+		return nil, ErrUnavailable
+	}
+	if p.program == nil {
+		return nil, ErrCapability
+	}
+	return p.program, nil
+}
+
+func strict(raw jsontext.Value, out any) error {
+	return jsonv2.Unmarshal(raw, out, jsonv2.RejectUnknownMembers(true))
+}
+
+// A variant accepts only its own members; zero-valued required operands must still be explicit.
+func variant(raw jsontext.Value, out any, required string) bool {
+	var fields map[string]jsontext.Value
+	if strict(raw, out) != nil || strict(raw, &fields) != nil {
+		return false
+	}
+	for _, key := range strings.Fields(required) {
+		if fields[key] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func discriminator(raw jsontext.Value, key string) string {
+	var fields map[string]jsontext.Value
+	var tag string
+	if strict(raw, &fields) != nil || strict(fields[key], &tag) != nil {
+		return ""
+	}
+	return tag
+}
+
+func compileProgram(raw jsontext.Value) (*Program, error) {
+	var d programDoc
+	if !variant(raw, &d, "version evaluate transform report") || d.Version != 1 || hasNull(raw) {
+		return nil, ErrInvalid
+	}
+	p := &Program{sets: make(map[string]map[string]bool), tables: make(map[string]map[string]string), matchers: make(map[string]*detector), evaluation: d.Evaluate, pipeline: d.Transform, export: d.Report}
+	if !p.loadDefinitions(&d) || !p.evaluation.compile(p) || !p.pipeline.compile(p) || !p.export.compile(p) {
+		return nil, ErrInvalid
+	}
+	return p, nil
+}
+
+func hasNull(raw jsontext.Value) bool {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	for dec.PeekKind() != 0 {
+		t, err := dec.ReadToken()
+		if err != nil || t.Kind() == 'n' {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Program) loadDefinitions(d *programDoc) bool {
+	if len(d.Matchers) > 16 || len(d.State) > 16 {
+		return false
+	}
+	for name, raw := range d.State {
+		if !token.MatchString(name) || !p.declareState(name, raw) {
+			return false
+		}
+	}
+	for name, raw := range d.Matchers {
+		m := compileDetector(raw)
+		if !token.MatchString(name) || m == nil {
+			return false
+		}
+		p.matchers[name] = m
+	}
+	if d.Estimate != nil {
+		p.cost = compileCost(d.Estimate)
+		return p.cost != nil
+	}
+	return true
+}
+
+func (p *Program) declareState(name string, raw jsontext.Value) bool {
+	switch discriminator(raw, "kind") {
+	case "string_set":
+		var s struct {
+			Kind  string `json:"kind"`
+			Empty string `json:"empty"`
+		}
+		if strict(raw, &s) != nil || s.Empty != "allow" {
+			return false
+		}
+		p.sets[name] = make(map[string]bool)
+	case "string_map":
+		var s struct {
+			Kind string `json:"kind"`
+		}
+		if strict(raw, &s) != nil {
+			return false
+		}
+		p.tables[name] = make(map[string]string)
+	default:
+		return false
+	}
+	return true
+}
+
+func (p *Program) Add(name, value string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sets[name]
+	if s == nil {
+		return ErrCapability
+	}
+	s[value] = true
+	return nil
+}
+func (p *Program) Remove(name, value string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sets[name]
+	if s == nil {
+		return ErrCapability
+	}
+	delete(s, value)
+	return nil
+}
+func (p *Program) Contains(name, value string) (bool, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	s := p.sets[name]
+	if s == nil {
+		return false, ErrCapability
+	}
+	return member(s, value), nil
+}
+func member(s map[string]bool, value string) bool { return len(s) == 0 || s[value] }
+func (p *Program) Size(name string) (int, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.size(name)
+}
+func (p *Program) size(name string) (int, error) {
+	if s := p.sets[name]; s != nil {
+		return len(s), nil
+	}
+	if m := p.tables[name]; m != nil {
+		return len(m), nil
+	}
+	return 0, ErrCapability
+}
+
+func quotedMessage(s string) bool {
+	if !validText(s, 256) {
+		return false
+	}
+	verbs := strings.ReplaceAll(s, "%%", "")
+	return strings.Count(verbs, "%") == 1 && strings.Contains(verbs, "%q")
+}

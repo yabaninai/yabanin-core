@@ -1,0 +1,106 @@
+package profile_test
+
+import (
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
+)
+
+const resourceProgram = `"program":{"version":1,"estimate":{"field":"model_requested","divisor":2,"scale":10,"default_limit":30,"fallback":7,"rows":[{"key":"large","unit":"ticks","rate":20},{"key":"small","unit":"ticks","rate":4}]},
+"evaluate":{"reason":"empty","checks":[]},"transform":{"metadata_init":"on_write","steps":[{"op":"substitute_if_over","fraction":0.5,"missing_current":12,"metadata":[{"name":"changed","kind":"string","value":"yes"},{"name":"chosen","kind":"model"},{"name":"used","kind":"usage","decimals":2},{"name":"cap","kind":"limit","decimals":1}]}]},
+"report":{"encoding":"json_v1","fields":[{"name":"begin","kind":"arg","arg":"from"},{"name":"end","kind":"arg","arg":"until"},{"name":"stock","kind":"sum_usage","org_keys":["","all"],"decimals":3}]}}}`
+
+func resourceDoc() string {
+	header, _, _ := strings.Cut(inventory, `"program":`)
+	return header + resourceProgram
+}
+
+func TestResourceRecords(t *testing.T) {
+	r, err := loadExample(t, resourceDoc()).Program()
+	require.NoError(t, err)
+	f, err := r.GetFactor("large")
+	require.NoError(t, err)
+	require.Equal(t, profile.Factor{Key: "large", Unit: "ticks", Rate: 20}, f)
+	f, err = r.GetFactor("missing")
+	require.NoError(t, err)
+	require.Equal(t, profile.Factor{}, f)
+	b, err := r.GetBudget("a")
+	require.NoError(t, err)
+	require.Equal(t, profile.Budget{Limit: 30}, b)
+	require.NoError(t, r.SetBudget("a", profile.Budget{Limit: -1, Usage: 3, Remaining: -4}))
+	require.NoError(t, r.SetBudget("a", profile.Budget{Remaining: 6}))
+	b, err = r.GetBudget("a")
+	require.NoError(t, err)
+	require.Equal(t, profile.Budget{Remaining: 6}, b)
+	require.NoError(t, r.SetFactor(profile.Factor{Key: "small", Rate: -2}))
+	f, err = r.GetFactor("small")
+	require.NoError(t, err)
+	require.Equal(t, profile.Factor{Key: "small", Rate: -2}, f)
+	units, err := r.EstimateUnits("界ab")
+	require.NoError(t, err)
+	require.Equal(t, 2, units)
+	for _, tc := range []struct {
+		key   string
+		units int
+		want  float64
+	}{{"large", 2, 4}, {"large", 0, 0}, {"missing", 99, 7}, {"small", 0, 7}} {
+		got, err := r.Estimate(tc.key, tc.units)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+	}
+}
+
+func TestResourceSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, model string
+		usage, rate float64
+		want        []string
+		used        string
+	}{
+		{"at limit", "large", 26, 4, []string{"large"}, ""}, {"above limit tied minimum", "large", 26.1, 4, []string{"small", "tiny"}, "30.10"},
+		{"missing current", "absent", 26, 5, []string{"small", "tiny"}, "33.00"}, {"fraction boundary", "large", 29, 10, []string{"large"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := loadExample(t, resourceDoc())
+			r, err := p.Program()
+			require.NoError(t, err)
+			require.NoError(t, r.SetBudget("a", profile.Budget{Usage: tc.usage, Limit: 30}))
+			for _, key := range []string{"tiny", "small"} {
+				require.NoError(t, r.SetFactor(profile.Factor{Key: key, Rate: tc.rate}))
+			}
+			_, out, err := p.Transform(t.Context(), verticals.Request{OrgID: "a", ModelRequested: tc.model, Prompt: "界ab"})
+			require.NoError(t, err)
+			require.Contains(t, tc.want, out.Model)
+			require.Equal(t, "界ab", out.Prompt)
+			if tc.used == "" {
+				require.Nil(t, out.Metadata)
+			} else {
+				require.Equal(t, map[string]string{"chosen": out.Model, "cap": "30.0", "used": tc.used, "changed": "yes"}, out.Metadata)
+			}
+		})
+	}
+}
+
+func TestResourceReport(t *testing.T) {
+	p := loadExample(t, resourceDoc())
+	r, err := p.Program()
+	require.NoError(t, err)
+	require.NoError(t, r.SetBudget("a", profile.Budget{Usage: 1.25}))
+	require.NoError(t, r.SetBudget("b", profile.Budget{Usage: -0.5}))
+	for _, tc := range []struct{ org, want string }{{"a", "0.000"}, {"ALL", "0.000"}, {"all", "0.750"}, {"", "0.750"}} {
+		out, err := p.Report(t.Context(), tc.org, "<", `"`, "")
+		require.NoError(t, err)
+		require.Equal(t, `{"begin":"\u003c","end":"\"","stock":`+tc.want+`}`, string(out))
+	}
+	for _, v := range []float64{math.Inf(1), math.NaN()} {
+		require.NoError(t, r.SetBudget("a", profile.Budget{Usage: v}))
+		out, err := p.Report(t.Context(), "all", "", "", "")
+		require.ErrorContains(t, err, "not finite")
+		require.Nil(t, out)
+	}
+}
