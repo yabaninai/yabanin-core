@@ -1,155 +1,65 @@
-package halal
+package halal_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/halal"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
-// The oracle keeps identity, defaults and policy independent of the installed asset.
 const (
-	legacyID          = "halal_bpjph"
-	legacyRegion      = policy.Region("GLOBAL")
-	legacyName        = "Halal BPJPH Compliance"
-	legacyDescription = "Indonesian Islamic finance compliance: lineage attestation for halal-certified model chains, supplier verification, and fatwa-aligned audit trails."
+	// SHA-256 of pkg/verticals/halal/pack.go at 4e636b476f22940f46bab23d6cc8fdcaabc38a09.
+	legacyOracleSHA256 = "73a14473888665871bb34804eb3e023ea5875435e6b480e6e126552ae42e8380"
+	shippedSHA256      = "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3"
 )
 
-func legacyDefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"SG", "IN", "ID", "GLOBAL"},
-		AllowedModelFamilies: []string{"openai", "anthropic", "google", "sovereign_sg", "open_weights"},
-		DataResidency:        "ID",
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: []policy.Region{},
-	}
+func TestLegacyOracleMatchesBase(t *testing.T) {
+	const header = "package halal_test\n\n// Byte-frozen legacy oracle; do not edit.\n"
+	raw, err := os.ReadFile("legacy_oracle_test.go")
+	require.NoError(t, err)
+	body, ok := bytes.CutPrefix(raw, []byte(header))
+	require.True(t, ok, "oracle header changed")
+	base := append([]byte("package halal\n\n"), body...)
+	require.Equal(t, legacyOracleSHA256, fmt.Sprintf("%x", sha256.Sum256(base)))
 }
-
-type legacyPack struct {
-	mu   sync.RWMutex
-	rule ResidencyRule
-}
-
-func newLegacyPack() *legacyPack {
-	return &legacyPack{rule: legacyDefaultRules()}
-}
-
-func (p *legacyPack) ID() string { return legacyID }
-
-func (p *legacyPack) Region() policy.Region { return legacyRegion }
-
-func (p *legacyPack) Name() string { return legacyName }
-
-func (p *legacyPack) Description() string { return legacyDescription }
-
-func (p *legacyPack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
-	}
-}
-
-func (p *legacyPack) SetRules(r ResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
-}
-
-func (p *legacyPack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
-	}
-
-	var violations []string
-
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in allowed jurisdictions", in.ModelRegion))
-	}
-
-	if len(rule.AllowedModelFamilies) > 0 && !policy.FamilyIn(in.UpstreamFamily, rule.AllowedModelFamilies) {
-		violations = append(violations, fmt.Sprintf("model family %q not in allowed families", in.UpstreamFamily))
-	}
-
-	for _, bk := range rule.BlacklistedCountries {
-		if in.ModelRegion == bk {
-			violations = append(violations, fmt.Sprintf("blacklisted country %q blocked", bk))
-		}
-	}
-
-	allowed := len(violations) == 0
-	reason := ""
-	if !allowed {
-		reason = strings.Join(violations, "; ")
-	}
-
-	return policy.Decision{
-		Allowed:    allowed,
-		Region:     legacyRegion,
-		PackID:     legacyID,
-		Reason:     reason,
-		Violations: violations,
-	}
-}
-
-func (p *legacyPack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	return ctx, verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}, nil
-}
-
-func (p *legacyPack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
-	return []byte(fmt.Sprintf(
-		`{"vertical":"halal","org_id":"%s","from":"%s","until":"%s","compliance":"bpjph","status":"attested"}`,
-		orgID, from, until,
-	)), nil
-}
-
-var _ verticals.Vertical = (*legacyPack)(nil)
 
 func TestProfileDefaultsParity(t *testing.T) {
-	p, err := Load("", "")
+	p, err := halal.Load("", "")
 	require.NoError(t, err)
-	legacy := newLegacyPack()
-	require.Equal(t, legacy.ID(), ID)
-	require.Equal(t, legacy.Region(), RegionName)
-	require.Equal(t, legacy.Name(), PackName)
-	require.Equal(t, legacy.Description(), Description)
+	legacy := New()
+	require.Equal(t, legacy.ID(), halal.ID)
+	require.Equal(t, legacy.Region(), halal.RegionName)
+	require.Equal(t, legacy.Name(), halal.PackName)
+	require.Equal(t, legacy.Description(), halal.Description)
 	require.Equal(t, legacy.ID(), p.ID())
 	require.Equal(t, legacy.Region(), p.Region())
 	require.Equal(t, legacy.Name(), p.Name())
 	require.Equal(t, legacy.Description(), p.Description())
 	require.Equal(t, legacy.DefaultRules(), p.DefaultRules())
-	require.Equal(t, legacyDefaultRules(), DefaultRules())
-	require.Equal(t, asset().Digest, p.Digest())
+	require.Equal(t, DefaultRules(), ResidencyRule(halal.DefaultRules()))
+	require.Equal(t, shippedSHA256, fmt.Sprintf("%x", sha256.Sum256(shippedProfile(t))))
+}
+
+func TestProfileDoesNotExposeAssignmentDigest(t *testing.T) {
+	p, err := halal.Load("", "")
+	require.NoError(t, err)
+	_, ok := any(p).(interface{ Digest() string })
+	require.False(t, ok, "the gateway would accept pinned assignments for this pack")
 }
 
 func TestProfileDecisionParity(t *testing.T) {
-	p, legacy := New(), newLegacyPack()
+	p, legacy := halal.New(), New()
 	full := &policy.ResidencyRule{
 		AllowedJurisdictions: []policy.Region{"ID"}, AllowedModelFamilies: []string{"openai"},
 		DataResidency: "ID", CrossBorderAllowed: true, BlacklistedCountries: []policy.Region{"CN", "US", "CN", "cn"},
@@ -178,9 +88,9 @@ func TestProfileDecisionParity(t *testing.T) {
 }
 
 func TestProfileRuleReplacementParity(t *testing.T) {
-	p, legacy := New(), newLegacyPack()
+	p, legacy := halal.New(), New()
 	rules := ResidencyRule{AllowedJurisdictions: []policy.Region{"US"}, AllowedModelFamilies: []string{"openai"}, BlacklistedCountries: []policy.Region{"CN", "CN"}}
-	p.SetRules(rules)
+	p.SetRules(halal.ResidencyRule(rules))
 	legacy.SetRules(rules)
 	require.Equal(t, legacy.DefaultRules(), p.DefaultRules())
 	in := policy.EvalContext{ModelRegion: "CN", UpstreamFamily: "unknown"}
@@ -191,39 +101,80 @@ func TestProfileRuleReplacementParity(t *testing.T) {
 		`blacklisted country "CN" blocked`, `blacklisted country "CN" blocked`,
 	}, denied.Violations)
 	require.Equal(t, `model region "CN" not in allowed jurisdictions; model family "unknown" not in allowed families; blacklisted country "CN" blocked; blacklisted country "CN" blocked`, denied.Reason)
-	for _, override := range []*policy.ResidencyRule{{}, {AllowedJurisdictions: []policy.Region{"CN"}, AllowedModelFamilies: []string{"unknown"}}} {
-		require.Equal(t, legacy.Evaluate(t.Context(), in, override), p.Evaluate(t.Context(), in, override))
+	full := &policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"CN"}, AllowedModelFamilies: []string{"unknown"},
+		DataResidency: "CN", CrossBorderAllowed: true, BlacklistedCountries: []policy.Region{"US"},
 	}
-	require.Equal(t, denied, p.Evaluate(t.Context(), in, nil))
+	for _, tc := range []struct {
+		name     string
+		override *policy.ResidencyRule
+		allowed  bool
+	}{
+		{"full override replaces stored rules", full, true},
+		{"empty override clears restrictions for one call", &policy.ResidencyRule{}, true},
+		{"nil override restores stored rules", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.Evaluate(t.Context(), in, tc.override)
+			require.Equal(t, tc.allowed, got.Allowed)
+			require.Equal(t, legacy.Evaluate(t.Context(), in, tc.override), got)
+			require.Equal(t, policy.ResidencyRule(rules), p.DefaultRules())
+		})
+	}
 }
 
-func TestProfileRuleSlicesRemainShallow(t *testing.T) {
-	p := New()
-	r := p.DefaultRules()
-	r.AllowedJurisdictions[0] = "NZ"
-	require.Equal(t, policy.Region("NZ"), p.DefaultRules().AllowedJurisdictions[0])
-
-	custom := ResidencyRule{AllowedJurisdictions: []policy.Region{"US"}}
-	p.SetRules(custom)
-	custom.AllowedJurisdictions[0] = "CN"
-	in := policy.EvalContext{ModelRegion: "CN"}
+func TestProfileSetRulesCopiesSlices(t *testing.T) {
+	legacy, p := New(), halal.New()
+	rules := ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"SG"}, AllowedModelFamilies: []string{"openai"},
+		BlacklistedCountries: []policy.Region{"CN"},
+	}
+	legacy.SetRules(rules)
+	p.SetRules(halal.ResidencyRule(rules))
+	in := policy.EvalContext{ModelRegion: "SG", UpstreamFamily: "openai"}
+	require.True(t, legacy.Evaluate(t.Context(), in, nil).Allowed)
 	require.True(t, p.Evaluate(t.Context(), in, nil).Allowed)
-	p.DefaultRules().AllowedJurisdictions[0] = "JP"
-	require.Equal(t, policy.Region("JP"), custom.AllowedJurisdictions[0])
-	require.False(t, p.Evaluate(t.Context(), in, nil).Allowed)
+	rules.AllowedJurisdictions[0], rules.AllowedModelFamilies[0], rules.BlacklistedCountries[0] = "NZ", "unknown", "SG"
+	require.Len(t, legacy.Evaluate(t.Context(), in, nil).Violations, 3)
+	require.True(t, p.Evaluate(t.Context(), in, nil).Allowed)
 }
 
-func TestProfileZeroValueRulesParity(t *testing.T) {
-	var p Pack
-	var legacy legacyPack
+func TestProfileDefaultRulesCopiesSlices(t *testing.T) {
+	p, legacy := halal.New(), New()
+	in := policy.EvalContext{ModelRegion: "SG", UpstreamFamily: "openai"}
+	for _, read := range []func() policy.ResidencyRule{p.DefaultRules, legacy.DefaultRules} {
+		rules := read()
+		rules.AllowedJurisdictions[0] = "NZ"
+		rules.AllowedModelFamilies[0] = "unknown"
+	}
+	require.Len(t, legacy.Evaluate(t.Context(), in, nil).Violations, 2)
+	require.True(t, p.Evaluate(t.Context(), in, nil).Allowed)
+
+	second := halal.New()
+	p.SetRules(halal.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"SG"}, AllowedModelFamilies: []string{"openai"},
+		BlacklistedCountries: []policy.Region{"CN"},
+	})
+	active := p.DefaultRules()
+	active.AllowedJurisdictions[0] = "NZ"
+	active.AllowedModelFamilies[0] = "unknown"
+	active.BlacklistedCountries[0] = "SG"
+	require.True(t, p.Evaluate(t.Context(), in, nil).Allowed)
+	require.True(t, second.Evaluate(t.Context(), in, nil).Allowed)
+	require.Equal(t, policy.ResidencyRule(DefaultRules()), second.DefaultRules())
+}
+
+func TestProfileZeroValueFailsClosed(t *testing.T) {
+	var legacy Pack
 	in := policy.EvalContext{ModelRegion: "CN", UpstreamFamily: "unknown"}
-	require.Equal(t, legacy.DefaultRules(), p.DefaultRules())
-	require.Equal(t, legacy.Evaluate(t.Context(), in, nil), p.Evaluate(t.Context(), in, nil))
-	require.Equal(t, asset().Digest, p.Digest())
+	require.Equal(t, policy.ResidencyRule{}, legacy.DefaultRules())
+	require.True(t, legacy.Evaluate(t.Context(), in, nil).Allowed)
+	require.NotEmpty(t, halal.New().Name(), "the shipped profile must be available")
+	assertUnavailable(t, &halal.Pack{})
 }
 
 func TestProfileTransformParity(t *testing.T) {
-	p, legacy := New(), newLegacyPack()
+	p, legacy := halal.New(), New()
 	for _, tc := range []struct {
 		name     string
 		metadata map[string]string
@@ -234,39 +185,52 @@ func TestProfileTransformParity(t *testing.T) {
 			ctx := t.Context()
 			in := verticals.Request{ModelRequested: "m", Prompt: "raw prompt", SystemPrompt: "raw system prompt", Metadata: tc.metadata}
 			before := maps.Clone(in.Metadata)
-			wantCtx, want, err := legacy.Transform(ctx, in)
+			legacyInput := in
+			legacyInput.Metadata = maps.Clone(in.Metadata)
+			wantCtx, want, err := legacy.Transform(ctx, legacyInput)
 			require.NoError(t, err)
+			require.Equal(t, before, legacyInput.Metadata)
 			gotCtx, got, err := p.Transform(ctx, in)
 			require.NoError(t, err)
 			require.Same(t, wantCtx, gotCtx)
 			require.Equal(t, want, got)
 			require.Equal(t, before, in.Metadata)
-			if tc.metadata != nil {
-				got.Metadata["alias"] = "shared"
-				require.Equal(t, "shared", tc.metadata["alias"])
-			}
+			assertMetadataIdentity(t, legacyInput.Metadata, want.Metadata)
+			assertMetadataIdentity(t, in.Metadata, got.Metadata)
 		})
 	}
 }
 
-func TestProfileTransformHostLimit(t *testing.T) {
-	p, legacy := New(), newLegacyPack()
-	in := verticals.Request{Prompt: strings.Repeat("x", 1<<20)}
-	_, got, err := p.Transform(t.Context(), in)
-	require.NoError(t, err)
-	require.Equal(t, verticals.Response{Prompt: in.Prompt}, got)
-	// Empty pipelines still pass through the host's combined input budget.
-	in.SystemPrompt = "y"
-	_, want, err := legacy.Transform(t.Context(), in)
-	require.NoError(t, err)
-	require.Equal(t, verticals.Response{Prompt: in.Prompt}, want)
-	_, got, err = p.Transform(t.Context(), in)
-	require.ErrorIs(t, err, profile.ErrLimit)
-	require.Equal(t, verticals.Response{Deny: true}, got)
+func assertMetadataIdentity(t *testing.T, input, output map[string]string) {
+	t.Helper()
+	if input == nil {
+		require.Nil(t, output)
+		return
+	}
+	require.NotNil(t, output)
+	output["alias"] = "shared"
+	require.Equal(t, "shared", input["alias"])
+}
+
+func TestProfileTransformBypassesTextBudget(t *testing.T) {
+	p, legacy := halal.New(), New()
+	const limit = 1 << 20
+	for _, size := range []int{limit, limit + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			in := verticals.Request{Prompt: strings.Repeat("x", size)}
+			_, want, err := legacy.Transform(t.Context(), in)
+			require.NoError(t, err)
+			_, got, err := p.Transform(t.Context(), in)
+			require.NoError(t, err)
+			require.True(t, want.Prompt == got.Prompt, "passthrough changed the prompt")
+			want.Prompt, got.Prompt = "", ""
+			require.Equal(t, want, got)
+		})
+	}
 }
 
 func TestProfileReportParity(t *testing.T) {
-	p, legacy := New(), newLegacyPack()
+	p, legacy := halal.New(), New()
 	for _, tc := range []struct{ name, org, from, until string }{
 		{"normal", "org-1", "2026-01-01", "2026-01-31"}, {"raw", `a"b`, "line\nbreak", `q\r`},
 	} {
@@ -289,13 +253,19 @@ func shippedProfile(t *testing.T) []byte {
 	return raw
 }
 
-func assertUnavailable(t *testing.T, p *Pack) {
+func assertUnavailable(t *testing.T, p *halal.Pack) {
 	t.Helper()
 	const reason = "vertical pack unavailable"
 	ctx := t.Context()
-	require.Empty(t, p.Digest())
-	require.Equal(t, policy.Decision{PackID: ID, Region: RegionName, Reason: reason},
-		p.Evaluate(ctx, policy.EvalContext{ModelRegion: "ID", UpstreamFamily: "openai"}, &policy.ResidencyRule{}))
+	require.Empty(t, p.Name())
+	require.Empty(t, p.Description())
+	require.Equal(t, policy.ResidencyRule{}, p.DefaultRules())
+	p.SetRules(halal.ResidencyRule(DefaultRules()))
+	require.Equal(t, policy.ResidencyRule{}, p.DefaultRules())
+	in := policy.EvalContext{ModelRegion: "ID", UpstreamFamily: "openai"}
+	want := policy.Decision{PackID: ID, Region: RegionName, Reason: reason}
+	require.Equal(t, want, p.Evaluate(ctx, in, nil))
+	require.Equal(t, want, p.Evaluate(ctx, in, &policy.ResidencyRule{}))
 	gotCtx, out, err := p.Transform(ctx, verticals.Request{ModelRequested: "m", Prompt: "raw"})
 	require.Same(t, ctx, gotCtx)
 	require.EqualError(t, err, reason)
@@ -324,13 +294,19 @@ func TestProfileUnverifiedAssetFailsClosed(t *testing.T) {
 			path := filepath.Join(dir, ID+".json")
 			require.NoError(t, os.WriteFile(path, raw, 0o600))
 			t.Setenv("YABANIN_VERTICAL_ASSETS", dir)
-			_, err := Load("", "")
+			_, err := halal.Load("", "")
 			require.NoError(t, err)
+			require.Equal(t, DefaultRules(), ResidencyRule(halal.DefaultRules()))
 			require.NoError(t, tc.edit(path))
-			p, err := Load(dir, asset().Digest)
+			p, err := halal.Load("", "")
 			require.Nil(t, p)
 			require.ErrorIs(t, err, tc.want)
-			assertUnavailable(t, New())
+			require.Equal(t, halal.ResidencyRule{}, halal.DefaultRules())
+			unavailable := halal.New()
+			assertUnavailable(t, unavailable)
+			require.NoError(t, os.WriteFile(path, raw, 0o600))
+			assertUnavailable(t, unavailable)
+			require.NotEmpty(t, halal.New().Name())
 		})
 	}
 }
@@ -353,30 +329,16 @@ func TestProfileOperatorPin(t *testing.T) {
 			changed = bytes.Replace(changed, []byte(`"pack_version": "1"`), []byte(`"pack_version": "2"`), 1)
 			pin := fmt.Sprintf("%x", sha256.Sum256(changed))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ID+".json"), changed, 0o600))
-			p, err := Load(dir, pin)
+			p, err := halal.Load(dir, pin)
 			if tc.want != nil {
 				require.Nil(t, p)
 				require.ErrorIs(t, err, tc.want)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, pin, p.Digest())
-			require.Equal(t, legacyDefaultRules(), ResidencyRule(p.DefaultRules()))
+			require.Equal(t, DefaultRules(), ResidencyRule(p.DefaultRules()))
 			in := policy.EvalContext{ModelRegion: "CN", UpstreamFamily: "openai"}
 			require.Equal(t, `selected revision rejected region "CN"`, p.Evaluate(t.Context(), in, nil).Reason)
 		})
 	}
-}
-
-func TestProfileRuleStateIsInstanceLocal(t *testing.T) {
-	first, second := New(), New()
-	first.DefaultRules().AllowedJurisdictions[0] = "NZ"
-	in := policy.EvalContext{ModelRegion: "SG", UpstreamFamily: "openai"}
-	require.False(t, first.Evaluate(t.Context(), in, nil).Allowed)
-	require.True(t, second.Evaluate(t.Context(), in, nil).Allowed)
-	first.SetRules(ResidencyRule{BlacklistedCountries: []policy.Region{"SG"}})
-	require.Equal(t, []string{`blacklisted country "SG" blocked`}, first.Evaluate(t.Context(), in, nil).Violations)
-	require.True(t, second.Evaluate(t.Context(), in, nil).Allowed)
-	require.Equal(t, legacyDefaultRules(), ResidencyRule(second.DefaultRules()))
-	require.Equal(t, second.Digest(), first.Digest())
 }

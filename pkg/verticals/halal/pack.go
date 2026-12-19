@@ -2,7 +2,6 @@ package halal
 
 import (
 	"context"
-	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
@@ -26,41 +25,43 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules reads a new copy of the shipped defaults.
+// DefaultRules reads the shipped defaults, or returns a zero rule if unavailable.
 func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 
 // Pack keeps a verified profile and instance-local rules. Do not copy it after first use.
-// A zero-value Pack starts with empty rules; use New to apply the shipped defaults.
+// A zero-value Pack is unavailable; use New or Load to verify a profile.
 type Pack struct {
-	snapshot installed.Snapshot
-	mu       sync.RWMutex
-	rule     policy.ResidencyRule
+	revision *installed.Revision
 }
 
-func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3"}
+const shippedDigest = "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3"
+
+func bind(dir, digest string) *installed.Revision {
+	var snapshot installed.Snapshot
+	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}, dir, digest)
 }
+
+var unavailableRevision installed.Revision
 
 func (p *Pack) current() *installed.Revision {
-	return p.snapshot.Bind(asset(), "", "")
+	if p.revision == nil {
+		return &unavailableRevision
+	}
+	return p.revision
 }
 
-// New loads the shipped profile. An unavailable profile denies all operations.
+// New loads the shipped profile. If verification fails, the pack fails closed.
 func New() *Pack {
-	p := &Pack{}
-	p.rule = p.current().DefaultRules()
-	return p
+	return &Pack{revision: bind("", "")}
 }
 
 // Load verifies an operator-pinned program. Pass two empty strings for the shipped file.
 func Load(dir, digest string) (*Pack, error) {
-	p := &Pack{}
-	rev := p.snapshot.Bind(asset(), dir, digest)
+	rev := bind(dir, digest)
 	if _, err := rev.Program(); err != nil {
 		return nil, err
 	}
-	p.rule = rev.DefaultRules()
-	return p, nil
+	return &Pack{revision: rev}, nil
 }
 
 // ID implements verticals.Vertical (via policy.Pack).
@@ -75,33 +76,21 @@ func (p *Pack) Name() string { return p.current().Name() }
 // Description returns the verified summary, or an empty string when unavailable.
 func (p *Pack) Description() string { return p.current().Description() }
 
-// DefaultRules returns a shallow copy; callers must synchronize writes to shared slices.
-func (p *Pack) DefaultRules() policy.ResidencyRule {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.rule
-}
+// DefaultRules returns a private copy of the instance's rules.
+func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
 
-// Digest identifies the verified file. It is empty when the profile is unavailable.
-func (p *Pack) Digest() string { return p.current().Digest() }
-
-// SetRules replaces this instance's rules without copying the slices or changing the pin.
+// SetRules copies rules into a verified instance without changing its pin.
 func (p *Pack) SetRules(r ResidencyRule) {
-	if p.current().Digest() == "" {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = policy.ResidencyRule(r)
+	p.current().SetRules(policy.ResidencyRule(r))
 }
 
 // Evaluate prefers an explicit override to this instance's rules.
 func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
-	if override == nil {
-		rules := p.DefaultRules()
-		override = &rules
+	d := p.current().Evaluate(ctx, in, override)
+	if p.revision == nil {
+		d.PackID, d.Region = ID, RegionName
 	}
-	return p.current().Evaluate(ctx, in, override)
+	return d
 }
 
 // Transform uses the verified profile's request pipeline.
