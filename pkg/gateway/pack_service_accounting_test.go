@@ -14,6 +14,7 @@ import (
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/money"
 	"github.com/reireirei/yabanin/pkg/pricing"
+	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,11 +34,18 @@ type serviceAccountingFixture struct {
 
 func newServiceAccountingFixture(t *testing.T, store invocationStore) *serviceAccountingFixture {
 	t.Helper()
-	b, decl, sealed, scopes := packServiceBudgetFixture(t, "é X7")
+	b, _, _, _ := packServiceBudgetFixture(t, "é X7")
+	return newServiceAccountingFixtureForBinding(t, store, &b)
+}
+
+func newServiceAccountingFixtureForBinding(t *testing.T, store invocationStore, b *resolver.ServiceBinding) *serviceAccountingFixture {
+	t.Helper()
+	_, decl, sealed, scopes := packServiceBudgetFixture(t, "é X7")
+	scopes.OrgID = b.OrgID
 	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
 	b.Price = config.PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: prices.Provenance().SHA256}
 	m := &packServiceAdmissionFixture{bound: 10_000}
-	plan, err := planPackServiceHop(t.Context(), m, prices, b, decl, sealed, scopes)
+	plan, err := planPackServiceHop(t.Context(), m, prices, *b, decl, sealed, scopes)
 	require.NoError(t, err)
 	parent := newInvocationIdentity(scopes.OrgID, "shared-correlation", "session", "7", "9", "parent-model")
 	f := &serviceAccountingFixture{gw: &gateway{gatewayCore: gatewayCore{invocations: store, log: slog.Default()}},
@@ -50,7 +58,10 @@ func TestPackServiceStartRefusalNeverSends(t *testing.T) {
 	store := &fakeInvocationStore{admitErr: io.EOF}
 	f := newServiceAccountingFixture(t, store)
 	sends := 0
-	send := func() packServiceOutcome { sends++; return packServiceOutcome{state: packServiceSucceeded} }
+	send := func(*packServiceDispatch) packServiceOutcome {
+		sends++
+		return packServiceOutcome{state: packServiceSucceeded}
+	}
 	_, _, err := f.gw.beginPackServiceHop(f.ctx, f.plan, send)
 	require.ErrorIs(t, err, ErrInvocationStoreUnavailable)
 	store.admitErr = nil
@@ -59,16 +70,101 @@ func TestPackServiceStartRefusalNeverSends(t *testing.T) {
 	require.Zero(t, sends)
 	require.Empty(t, store.facts)
 	require.Empty(t, f.events)
-	require.Equal(t, []packServiceSpend{{f.plan.Reservation, 0, 0}}, f.meter.spend)
+	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 0, 0}}, f.meter.spend)
+}
+
+func TestPackServiceDispatchRequiresPermit(t *testing.T) {
+	sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	req := packServiceTestPrepare(t, sink.binding())
+	out := sendPackServiceRequest(t.Context(), sink.transport(t, true), req, nil, packServiceTestCredential, packServiceTestValidate)
+	require.Zero(t, sink.count.Load())
+	requirePackServiceFailure(t, out, packServiceRefused, errPackServiceReservation)
+}
+
+func TestPackServiceDispatchRejectsMismatchedBindingOrBody(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		edit func(*preparedPackServiceRequest)
+	}{
+		{"endpoint path", func(p *preparedPackServiceRequest) { p.binding.Path = "/different" }},
+		{"binding revision", func(p *preparedPackServiceRequest) { p.binding.Revision = "v2" }},
+		{"sealed body bytes", func(p *preparedPackServiceRequest) { p.body = []byte(`{"text": "é X7"}`) }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+			b := sink.binding()
+			b.RequestByteCap = 64
+			f := newServiceAccountingFixtureForBinding(t, &fakeInvocationStore{}, &b)
+			req := packServiceTestPrepare(t, b)
+			change.edit(req)
+			tr := sink.transport(t, true)
+			hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(permit *packServiceDispatch) packServiceOutcome {
+				return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
+			})
+			require.NoError(t, err)
+			require.Zero(t, sink.count.Load())
+			requirePackServiceFailure(t, out, packServiceRefused, errPackServiceReservation)
+			require.NoError(t, hop.finishPackServiceHop(f.ctx))
+		})
+	}
+}
+
+func TestPackServiceConcurrentDispatchConsumesOnePermit(t *testing.T) {
+	const sends = 8
+	sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	store := &fakeInvocationStore{}
+	b := sink.binding()
+	b.MaxInFlight = sends
+	f := newServiceAccountingFixtureForBinding(t, store, &b)
+	req, tr := packServiceTestPrepare(t, b), sink.transport(t, true)
+	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(permit *packServiceDispatch) packServiceOutcome {
+		success := testConcurrentPackServiceSends(t, sends, func() packServiceOutcome {
+			return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, packServiceTestValidate)
+		})
+		require.EqualValues(t, 1, sink.count.Load())
+		return success
+	})
+	require.NoError(t, err)
+	require.Equal(t, packServiceSucceeded, out.state)
+	require.NoError(t, hop.finishPackServiceHop(f.ctx))
+	require.Len(t, store.admitted, 1)
+	require.Len(t, store.facts, 1)
+	require.Len(t, f.meter.spend, 1)
+}
+
+func testConcurrentPackServiceSends(t *testing.T, sends int, send func() packServiceOutcome) packServiceOutcome {
+	t.Helper()
+	start := make(chan struct{})
+	done := make(chan packServiceOutcome, sends)
+	for range sends {
+		go func() {
+			<-start
+			done <- send()
+		}()
+	}
+	close(start)
+	var success packServiceOutcome
+	count := 0
+	for range sends {
+		got := receivePackServiceTest(t, done)
+		if got.state == packServiceSucceeded {
+			success = got
+			count++
+		} else {
+			requirePackServiceFailure(t, got, packServiceRefused, errPackServiceReservation)
+		}
+	}
+	require.Equal(t, 1, count)
+	return success
 }
 
 func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 	store := &fakeInvocationStore{}
-	f := newServiceAccountingFixture(t, store)
 	const match = `{"revision":"v1","findings":[{"field":"text","start":3,"end":5,"type":"marker"}]}`
 	sink := newPackServiceFixture(t, packServiceTestReply(match))
 	b := sink.binding()
-	b.OrgID, b.ReplyByteCap = f.parent.orgID, len(match)
+	b.OrgID, b.ReplyByteCap = "aaa01111-1111-4111-8111-111111111111", len(match)
+	f := newServiceAccountingFixtureForBinding(t, store, &b)
 	req, transport := packServiceTestPrepare(t, b), sink.transport(t, true)
 	validateMatch := func(_ context.Context, reply []byte) error {
 		if !bytes.Equal(reply, []byte(match)) {
@@ -76,11 +172,11 @@ func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 		}
 		return nil
 	}
-	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func() packServiceOutcome {
+	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(permit *packServiceDispatch) packServiceOutcome {
 		require.Len(t, store.admitted, 1)
 		require.Equal(t, "chat", store.admitted[0].Kind)
 		require.NotEqual(t, f.parent.ID(), store.admitted[0].InvocationID)
-		return sendPackServiceRequest(f.ctx, transport, req, packServiceTestCredential, validateMatch)
+		return sendPackServiceRequest(f.ctx, transport, req, permit, packServiceTestCredential, validateMatch)
 	})
 	require.NoError(t, err)
 	require.Equal(t, match, string(out.reply))
@@ -99,7 +195,7 @@ func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 	require.Equal(t, "priced", facts.Fields["cost_status"])
 	require.Equal(t, "0.01", facts.Fields["estimated_cost_usd"])
 	require.JSONEq(t, `[{"scope_kind":"wallet","scope_key":"aaa01111-1111-4111-8111-111111111111","period":"","allowance_id":9,"bound_micro_usd":10000}]`, facts.Fields["reservations"])
-	require.Equal(t, []packServiceSpend{{f.plan.Reservation, 10_000, 10_000}}, f.meter.spend)
+	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 10_000, 10_000}}, f.meter.spend)
 	require.Len(t, f.events, 2)
 	require.Equal(t, facts.InvocationID, f.events[0].InvocationID)
 	require.Equal(t, "request.invalid", f.events[1].EventType)
@@ -111,14 +207,14 @@ func TestPackServiceForeignParentCannotClaimPaidSend(t *testing.T) {
 	store := &fakeInvocationStore{}
 	f := newServiceAccountingFixture(t, store)
 	ctx := withInvocationIdentity(f.ctx, newTestIdentity())
-	_, _, err := f.gw.beginPackServiceHop(ctx, f.plan, func() packServiceOutcome {
+	_, _, err := f.gw.beginPackServiceHop(ctx, f.plan, func(*packServiceDispatch) packServiceOutcome {
 		t.Fatal("sent under a different tenant's reservation")
 		return packServiceOutcome{}
 	})
 	require.ErrorIs(t, err, errPackServiceBinding)
 	require.Empty(t, store.admitted)
 	require.Empty(t, store.facts)
-	require.Equal(t, []packServiceSpend{{f.plan.Reservation, 0, 0}}, f.meter.spend)
+	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 0, 0}}, f.meter.spend)
 }
 
 // The row lands before the disconnect; only an identical terminal projection may be replayed.
@@ -135,7 +231,7 @@ func TestPackServiceLostTerminalAckNeverResends(t *testing.T) {
 	store := &serviceAckLossStore{}
 	f := newServiceAccountingFixture(t, store)
 	sends := 0
-	send := func() packServiceOutcome {
+	send := func(*packServiceDispatch) packServiceOutcome {
 		sends++
 		return packServiceOutcome{state: packServiceSucceeded, reply: []byte(`{"revision":"v1","findings":[]}`)}
 	}
@@ -149,7 +245,7 @@ func TestPackServiceLostTerminalAckNeverResends(t *testing.T) {
 	require.Equal(t, 1, sends)
 	require.Equal(t, terminalFactsAttempts, store.factsCalls)
 	require.Len(t, store.facts, 1)
-	require.Equal(t, []packServiceSpend{{f.plan.Reservation, 10_000, 10_000}}, f.meter.spend)
+	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 10_000, 10_000}}, f.meter.spend)
 	require.Empty(t, f.events)
 }
 
@@ -158,7 +254,7 @@ func TestPackServiceTimeoutWithoutUsageRemainsUnknown(t *testing.T) {
 	f := newServiceAccountingFixture(t, store)
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	hop, out, err := f.gw.beginPackServiceHop(ctx, f.plan, func() packServiceOutcome {
+	hop, out, err := f.gw.beginPackServiceHop(ctx, f.plan, func(*packServiceDispatch) packServiceOutcome {
 		cancel()
 		return packServiceOutcome{state: packServiceAttemptFailed, err: context.DeadlineExceeded}
 	})
@@ -173,5 +269,5 @@ func TestPackServiceTimeoutWithoutUsageRemainsUnknown(t *testing.T) {
 	require.Equal(t, "none", fields["usage_source"])
 	require.Equal(t, "504", fields["status_code"])
 	require.Equal(t, "0", fields["estimated_cost_usd"])
-	require.Equal(t, []packServiceSpend{{f.plan.Reservation, 0, 0}}, f.meter.spend)
+	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 0, 0}}, f.meter.spend)
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net"
@@ -84,7 +85,7 @@ func (f *packServiceFixture) binding() resolver.ServiceBinding {
 		PermittedFields: []string{"prompt"}, CredentialRef: "sample-credential",
 		Input:          profile.SchemaPin{ID: "service.text-input.v1", SHA256: "190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7"},
 		Output:         profile.SchemaPin{ID: "service.findings.v1", SHA256: "2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5"},
-		RequestByteCap: 16, ReplyByteCap: 8, MaxInFlight: 1, Deadline: 5 * time.Second,
+		RequestByteCap: 16, ReplyByteCap: 8, MaxInFlight: 1, Deadline: 5 * time.Second, MaxCost: 10_000,
 	}
 }
 
@@ -105,6 +106,12 @@ func packServiceTestPrepare(t *testing.T, b resolver.ServiceBinding) *preparedPa
 func packServiceTestCredential() (string, error) { return "sample-token", nil }
 
 func packServiceTestValidate(context.Context, []byte) error { return nil }
+
+func sendPackServiceTransportFixture(ctx context.Context, tr *packServiceTransport, req *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) error) packServiceOutcome {
+	permit := &packServiceDispatch{binding: req.binding, bodyDigest: sha256.Sum256(req.body)}
+	permit.state.Store(packServiceReady)
+	return sendPackServiceRequest(ctx, tr, req, permit, credential, validate)
+}
 
 func receivePackServiceTest[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
@@ -131,7 +138,7 @@ func TestPackServiceExactRequest(t *testing.T) {
 	b.SendTenantHeader = true
 	runtime := f.transport(t, true)
 	req := packServiceTestPrepare(t, b)
-	got := sendPackServiceRequest(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
 	require.Equal(t, packServiceSucceeded, got.state)
 	require.NoError(t, got.err)
 	require.Equal(t, `{"ok":1}`, string(got.reply))
@@ -153,7 +160,7 @@ func TestPackServiceNoTenantHeaderOrCachedReply(t *testing.T) {
 	runtime := f.transport(t, true)
 	req := packServiceTestPrepare(t, f.binding())
 	for range 2 {
-		got := sendPackServiceRequest(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+		got := sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
 		require.Equal(t, packServiceSucceeded, got.state)
 		r := receivePackServiceTest(t, f.requests)
 		require.Empty(t, r.headers.Values("X-Yabanin-Org-Id"))
@@ -172,7 +179,7 @@ func TestPackServiceRequestOverCap(t *testing.T) {
 
 func TestPackServiceForbiddenListener(t *testing.T) {
 	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
-	got := sendPackServiceRequest(t.Context(), f.transport(t, false), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, false), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, ssrf.ErrReservedTarget)
 	require.Zero(t, f.conns.Load())
 	require.Zero(t, f.count.Load())
@@ -196,7 +203,7 @@ func TestPackServiceNoEnvironmentProxy(t *testing.T) {
 	})
 	b := f.binding()
 	b.Origin = "https://service.example.test"
-	got := sendPackServiceRequest(t.Context(), runtime, packServiceTestPrepare(t, b), packServiceTestCredential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), runtime, packServiceTestPrepare(t, b), packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, ssrf.ErrReservedTarget)
 	require.Zero(t, f.conns.Load())
 }
@@ -207,7 +214,7 @@ func TestPackServiceRedirect(t *testing.T) {
 		w.Header().Set("Location", other.server.URL+"/other")
 		w.WriteHeader(http.StatusSeeOther)
 	})
-	got := sendPackServiceRequest(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, errPackServiceStatus)
 	require.EqualValues(t, 1, f.count.Load())
 	require.Zero(t, other.conns.Load())
@@ -228,7 +235,7 @@ func TestPackServiceReplyCaps(t *testing.T) {
 				w.(http.Flusher).Flush()
 				packServiceTestReply(tc.body)(w, r)
 			})
-			got := sendPackServiceRequest(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
+			got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
 			require.Equal(t, tc.state, got.state)
 			require.ErrorIs(t, got.err, tc.err)
 			if tc.err == nil {
@@ -244,7 +251,7 @@ func TestPackServiceReplyCaps(t *testing.T) {
 func TestPackServiceCredentialFailure(t *testing.T) {
 	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
 	credential := func() (string, error) { return "", errors.New("synthetic private detail") }
-	got := sendPackServiceRequest(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), credential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), credential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, errPackServiceCredential)
 	require.NotContains(t, got.err.Error(), "synthetic private detail")
 	require.Zero(t, f.conns.Load())
@@ -264,10 +271,10 @@ func TestPackServiceCredentialDeadline(t *testing.T) {
 	}
 	runtime := f.transport(t, true)
 	req := packServiceTestPrepare(t, b)
-	got := sendPackServiceRequest(t.Context(), runtime, req, credential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), runtime, req, credential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, context.DeadlineExceeded)
 	receivePackServiceTest(t, started)
-	got = sendPackServiceRequest(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+	got = sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, errPackServiceSaturated)
 	require.Zero(t, f.conns.Load())
 }
@@ -290,7 +297,7 @@ func TestPackServiceTimeout(t *testing.T) {
 	})
 	b := f.binding()
 	b.Deadline = 500 * time.Millisecond
-	got := sendPackServiceRequest(t.Context(), f.transport(t, true), packServiceTestPrepare(t, b), packServiceTestCredential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, b), packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, context.DeadlineExceeded)
 	receivePackServiceTest(t, f.requests)
 	receivePackServiceTest(t, canceled)
@@ -318,7 +325,7 @@ func TestPackServiceReplyReadDeadline(t *testing.T) {
 		validated.Store(true)
 		return nil
 	}
-	got := sendPackServiceRequest(t.Context(), f.transport(t, true), packServiceTestPrepare(t, b), packServiceTestCredential, validate)
+	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, b), packServiceTestCredential, validate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, context.DeadlineExceeded)
 	receivePackServiceTest(t, flushed)
 	receivePackServiceTest(t, canceled)
@@ -340,15 +347,15 @@ func TestPackServiceSaturatedSlot(t *testing.T) {
 	first, second := packServiceTestPrepare(t, b), packServiceTestPrepare(t, b)
 	done := make(chan packServiceOutcome, 1)
 	go func() {
-		done <- sendPackServiceRequest(t.Context(), runtime, first, packServiceTestCredential, packServiceTestValidate)
+		done <- sendPackServiceTransportFixture(t.Context(), runtime, first, packServiceTestCredential, packServiceTestValidate)
 	}()
 	receivePackServiceTest(t, f.requests)
-	got := sendPackServiceRequest(t.Context(), runtime, second, packServiceTestCredential, packServiceTestValidate)
+	got := sendPackServiceTransportFixture(t.Context(), runtime, second, packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, errPackServiceSaturated)
 	require.EqualValues(t, 1, f.count.Load())
 	close(release)
 	require.Equal(t, packServiceSucceeded, receivePackServiceTest(t, done).state)
-	got = sendPackServiceRequest(t.Context(), runtime, second, packServiceTestCredential, packServiceTestValidate)
+	got = sendPackServiceTransportFixture(t.Context(), runtime, second, packServiceTestCredential, packServiceTestValidate)
 	require.Equal(t, packServiceSucceeded, got.state)
 	require.EqualValues(t, 2, f.count.Load())
 }
@@ -369,7 +376,7 @@ func TestPackServiceNoCrossRequestSingleflight(t *testing.T) {
 	done := make(chan packServiceOutcome, 2)
 	for range 2 {
 		go func() {
-			done <- sendPackServiceRequest(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+			done <- sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
 		}()
 	}
 	for range 2 {
@@ -396,10 +403,10 @@ func TestPackServiceValidationDeadline(t *testing.T) {
 	}
 	runtime := f.transport(t, true)
 	req := packServiceTestPrepare(t, b)
-	got := sendPackServiceRequest(t.Context(), runtime, req, packServiceTestCredential, validate)
+	got := sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, validate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, context.DeadlineExceeded)
 	require.ErrorIs(t, receivePackServiceTest(t, entered).Err(), context.DeadlineExceeded)
-	got = sendPackServiceRequest(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+	got = sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, got, packServiceRefused, errPackServiceSaturated)
 	require.EqualValues(t, 1, f.count.Load())
 }
@@ -411,7 +418,7 @@ func TestPackServiceValidationRejectsReply(t *testing.T) {
 		seen <- string(reply)
 		return errors.New("synthetic reply detail")
 	}
-	got := sendPackServiceRequest(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, validate)
+	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, validate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, errPackServiceValidation)
 	require.NotContains(t, got.err.Error(), "synthetic reply detail")
 	require.Equal(t, `{"ok":1}`, receivePackServiceTest(t, seen))

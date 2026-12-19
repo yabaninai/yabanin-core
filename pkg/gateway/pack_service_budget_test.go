@@ -95,14 +95,14 @@ func TestPackServiceHopPricesAndReservesCodePoints(t *testing.T) {
 	for range 2 {
 		plan, err := planPackServiceHop(t.Context(), admission, prices, binding, decl, sealed, parent)
 		require.NoError(t, err)
-		require.True(t, plan.allowsDispatch())
+		require.NotNil(t, plan.dispatch)
 		require.Equal(t, 4, plan.Quantity)
 		require.Equal(t, money.MicroUSD(10_000), plan.Bound)
 		require.Equal(t, pricing.UnitPerCharacter, plan.Unit)
 		require.Equal(t, 0.0025, plan.RateUSD)
 		require.Equal(t, binding.Price.SHA256, plan.PriceDigest)
 		require.Equal(t, "2026-12-19", plan.PriceAsOf)
-		require.Equal(t, money.MicroUSD(10_000), plan.Reservation.Scopes[0].Bound)
+		require.Equal(t, money.MicroUSD(10_000), plan.dispatch.reservation.Scopes[0].Bound)
 	}
 	qty := 4.0
 	req := budget.Request{OrgID: parent.OrgID, TeamID: "team", AgentID: "agent", SessionKeyID: "session",
@@ -131,13 +131,13 @@ func TestPackServiceHopWalletAdmission(t *testing.T) {
 			plan, err := planPackServiceHop(t.Context(), admission, prices, binding, decl, sealed, budget.Request{OrgID: binding.OrgID})
 			if tc.denied {
 				require.ErrorIs(t, err, budget.ErrInsufficientCapacity)
-				require.False(t, plan.allowsDispatch())
+				require.Zero(t, plan)
 				require.Zero(t, db.commits)
 				require.Zero(t, db.durableReserved)
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, plan.allowsDispatch())
+			require.NotNil(t, plan.dispatch)
 			require.Equal(t, 1, db.commits)
 			require.EqualValues(t, 10_000, db.durableReserved)
 		})
@@ -166,7 +166,7 @@ func TestPackServiceHopExplicitZeroPrice(t *testing.T) {
 	admission := &packServiceAdmissionFixture{}
 	plan, err := planPackServiceHop(t.Context(), admission, prices, binding, decl, sealed, parent)
 	require.NoError(t, err)
-	require.True(t, plan.allowsDispatch())
+	require.NotNil(t, plan.dispatch)
 	require.Zero(t, plan.Bound)
 	require.Len(t, admission.reserved, 1)
 }
@@ -214,7 +214,6 @@ func TestPackServiceHopRefusesBeforeDispatch(t *testing.T) {
 			if tc.cause != nil {
 				require.ErrorIs(t, err, tc.cause)
 			}
-			require.False(t, plan.allowsDispatch())
 			require.Zero(t, plan)
 			require.Len(t, tc.admission.planned, tc.plans)
 			require.Len(t, tc.admission.reserved, tc.reserves)

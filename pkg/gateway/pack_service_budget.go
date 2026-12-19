@@ -2,8 +2,12 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"reflect"
+	"slices"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/reireirei/yabanin/pkg/budget"
@@ -38,12 +42,29 @@ type packServiceHopPlan struct {
 	Bound       money.MicroUSD
 	PriceDigest string
 	PriceAsOf   string
-	Reservation *budget.Reservation
 	dispatch    *packServiceDispatch
 }
 
-func (p packServiceHopPlan) allowsDispatch() bool {
-	return p.Reservation != nil && p.dispatch != nil && !p.dispatch.claimed.Load()
+const (
+	packServiceReserved uint32 = iota
+	packServiceStarting
+	packServiceReady
+	packServiceSpent
+)
+
+// Plan copies share one permit, usable only after the durable invocation starts.
+type packServiceDispatch struct {
+	state       atomic.Uint32
+	admission   packServiceAdmission
+	reservation *budget.Reservation
+	binding     resolver.ServiceBinding
+	bodyDigest  [sha256.Size]byte
+	team, agent string
+}
+
+func (d *packServiceDispatch) consume(p *preparedPackServiceRequest) bool {
+	return d != nil && d.state.Load() == packServiceReady && reflect.DeepEqual(d.binding, p.binding) &&
+		d.bodyDigest == sha256.Sum256(p.body) && d.state.CompareAndSwap(packServiceReady, packServiceSpent)
 }
 
 // planPackServiceHop carries over only the parent's authenticated budget scopes.
@@ -67,11 +88,15 @@ func planPackServiceHop(ctx context.Context, admission packServiceAdmission, pri
 	if plan.Bound > money.MicroUSD(min(binding.MaxCost, decl.MaxCost)) {
 		return packServiceHopPlan{}, errPackServiceCostLimit
 	}
-	plan.Reservation, err = reservePackServiceHop(ctx, admission, req, plan.Bound)
+	binding.PermittedFields = slices.Clone(binding.PermittedFields)
+	digest := sha256.Sum256(sealed)
+	rsv, err := reservePackServiceHop(ctx, admission, req, plan.Bound)
 	if err != nil {
 		return packServiceHopPlan{}, err
 	}
-	plan.dispatch = &packServiceDispatch{admission: admission, org: req.OrgID, team: req.TeamID, agent: req.AgentID, model: binding.Price.Model}
+	plan.dispatch = &packServiceDispatch{
+		admission: admission, reservation: rsv, binding: binding, bodyDigest: digest, team: req.TeamID, agent: req.AgentID,
+	}
 	return plan, nil
 }
 

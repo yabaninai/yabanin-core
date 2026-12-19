@@ -5,20 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/reireirei/yabanin/pkg/budget"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/provider"
 )
-
-// Copies of a reserved plan share one dispatch right, including after an ambiguous write.
-type packServiceDispatch struct {
-	claimed                 atomic.Bool
-	admission               packServiceAdmission
-	org, team, agent, model string
-}
 
 type packServiceHop struct {
 	gw    *gateway
@@ -29,24 +21,27 @@ type packServiceHop struct {
 	err   error
 }
 
-// send performs one prepared, validated round trip. Once admitted, even a failed send needs a terminal.
-func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopPlan, send func() packServiceOutcome) (*packServiceHop, packServiceOutcome, error) {
+// send runs synchronously: once admitted, even a refused send needs a terminal.
+func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopPlan, send func(*packServiceDispatch) packServiceOutcome) (*packServiceHop, packServiceOutcome, error) {
 	d := plan.dispatch
-	if !plan.allowsDispatch() || !d.claimed.CompareAndSwap(false, true) {
+	if d == nil || !d.state.CompareAndSwap(packServiceReserved, packServiceStarting) {
 		return nil, packServiceOutcome{}, errPackServiceReservation
 	}
+	defer d.state.Store(packServiceSpent)
 	parent := invocationIdentityFrom(ctx)
-	if parent == nil || parent.orgID != d.org || plan.Reservation.OrgID != d.org || send == nil {
-		d.admission.Finalize(plan.Reservation, 0, 0)
+	org := d.binding.OrgID
+	if parent == nil || parent.orgID != org || d.reservation.OrgID != org || send == nil {
+		d.admission.Finalize(d.reservation, 0, 0)
 		return nil, packServiceOutcome{}, errPackServiceBinding
 	}
-	id := newInvocationIdentity(d.org, parent.clientRequestID, parent.sessionID, parent.apiKeyID, parent.sessionKeyID, d.model)
+	id := newInvocationIdentity(org, parent.clientRequestID, parent.sessionID, parent.apiKeyID, parent.sessionKeyID, d.binding.Price.Model)
 	start := time.Now()
 	if err := id.beginPaidDispatch(ctx, gw.invocations, invocationKindChat); err != nil {
-		d.admission.Finalize(plan.Reservation, 0, 0)
+		d.admission.Finalize(d.reservation, 0, 0)
 		return nil, packServiceOutcome{}, err
 	}
-	out := send()
+	d.state.Store(packServiceReady)
+	out := send(d)
 	hop := &packServiceHop{gw: gw, id: id, plan: plan}
 	hop.event = hop.terminalEvent(out, time.Since(start))
 	return hop, out, nil
@@ -54,9 +49,9 @@ func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopP
 
 func (h *packServiceHop) terminalEvent(out packServiceOutcome, duration time.Duration) *eventpub.Event {
 	d := h.plan.dispatch
-	b := eventBase{RequestID: h.id.clientRequestID, OrgID: d.org, SessionID: h.id.sessionID,
+	b := eventBase{RequestID: h.id.clientRequestID, OrgID: d.binding.OrgID, SessionID: h.id.sessionID,
 		APIKeyID: h.id.apiKeyID, SessionKeyID: h.id.sessionKeyID, TeamID: d.team, AgentID: d.agent,
-		ModelRequested: d.model, ModelUsed: d.model, Method: http.MethodPost, Endpoint: "pack_service",
+		ModelRequested: d.binding.Price.Model, ModelUsed: d.binding.Price.Model, Method: http.MethodPost, Endpoint: "pack_service",
 		DurationMs: duration.Milliseconds(), UsageSource: provider.UsageSourceNone,
 		// The consumer treats a numeric zero as unknown only under unknown_price.
 		EventType: "request.failed", CostStatus: "unknown_price", StatusCode: http.StatusBadGateway}
@@ -71,7 +66,7 @@ func (h *packServiceHop) terminalEvent(out packServiceOutcome, duration time.Dur
 		b.StatusCode = http.StatusGatewayTimeout
 	}
 	ev := b.build()
-	ev.Reservations = h.plan.Reservation.TuplesJSON()
+	ev.Reservations = d.reservation.TuplesJSON()
 	ev.Termination = string(termination)
 	return ev
 }
@@ -80,7 +75,8 @@ func (h *packServiceHop) terminalEvent(out packServiceOutcome, duration time.Dur
 func (h *packServiceHop) finishPackServiceHop(ctx context.Context) error {
 	h.once.Do(func() {
 		wallet, base := reservationActuals(0, h.event.EstimatedCostUSD)
-		h.plan.dispatch.admission.Finalize(h.plan.Reservation, wallet, base)
+		d := h.plan.dispatch
+		d.admission.Finalize(d.reservation, wallet, base)
 		ctx = withInvocationIdentity(ctx, h.id)
 		h.err = h.gw.stampAndCommitInvocationTerminal(ctx, h.event, h.gw.log)
 		if h.err == nil {

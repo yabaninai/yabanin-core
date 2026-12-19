@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -68,6 +69,7 @@ func preparePackServiceRequest(b resolver.ServiceBinding, sealedBody []byte) (*p
 	if len(sealedBody) > b.RequestByteCap {
 		return nil, errPackServiceRequestCap
 	}
+	b.PermittedFields = slices.Clone(b.PermittedFields)
 	return &preparedPackServiceRequest{binding: b, body: bytes.Clone(sealedBody)}, nil
 }
 
@@ -112,9 +114,12 @@ func (tr *packServiceTransport) release(key packServiceBindingKey) {
 
 // The caller binds credential to CredentialRef. Validation may read, but not retain or mutate, the reply.
 // Hooks must finish even after cancellation; the slot remains held until they return.
-func sendPackServiceRequest(parent context.Context, tr *packServiceTransport, p *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) error) packServiceOutcome {
+func sendPackServiceRequest(parent context.Context, tr *packServiceTransport, p *preparedPackServiceRequest, permit *packServiceDispatch, credential func() (string, error), validate func(context.Context, []byte) error) packServiceOutcome {
 	if tr == nil || p == nil {
 		return packServiceOutcome{err: errPackServiceBinding}
+	}
+	if !permit.consume(p) {
+		return packServiceOutcome{err: errPackServiceReservation}
 	}
 	ctx, cancel := context.WithTimeout(parent, p.binding.Deadline)
 	defer cancel()
