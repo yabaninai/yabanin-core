@@ -1,0 +1,45 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "halal_bpjph",
+  "pack_version": "1",
+  "region": "GLOBAL",
+  "name": "Halal BPJPH Compliance",
+  "description": "Indonesian Islamic finance compliance: lineage attestation for halal-certified model chains, supplier verification, and fatwa-aligned audit trails.",
+  "defaults": {
+    "allowed_jurisdictions": ["SG", "IN", "ID", "GLOBAL"],
+    "allowed_model_families": ["openai", "anthropic", "google", "sovereign_sg", "open_weights"],
+    "data_residency": "ID",
+    "cross_border_allowed": false,
+    "blacklisted_countries": []
+  },
+  "program": {
+    "version": 1,
+    "requires": {
+      "local_operators": {"min_major": 1, "max_major": 1}
+    },
+    "evaluate": {
+      "reason": "join",
+      "separator": "; ",
+      "checks": [
+        {"op": "region_allow", "message": "model region %q not in allowed jurisdictions"},
+        {"op": "family_allow", "message": "model family %q not in allowed families"},
+        {"op": "region_block_each", "message": "blacklisted country %q blocked"}
+      ]
+    },
+    "transform": {
+      "metadata_init": "on_write",
+      "steps": []
+    },
+    "report": {
+      "encoding": "legacy_raw_strings",
+      "fields": [
+        {"name": "vertical", "kind": "string", "value": "halal"},
+        {"name": "org_id", "kind": "arg", "arg": "org_id"},
+        {"name": "from", "kind": "arg", "arg": "from"},
+        {"name": "until", "kind": "arg", "arg": "until"},
+        {"name": "compliance", "kind": "string", "value": "bpjph"},
+        {"name": "status", "kind": "string", "value": "attested"}
+      ]
+    }
+  }
+}
