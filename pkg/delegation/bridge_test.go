@@ -64,7 +64,7 @@ func TestBridgeExecutor_FakeSidecar(t *testing.T) {
 
 func TestBridgeExecutor_OverflowAfterWriteStopsImplementFailover(t *testing.T) {
 	root := t.TempDir()
-	url := startOverflowBridge(t, root)
+	url := startFailureBridge(t, root, "overflow")
 	o := NewOrchestrator(root, NewBridgeExecutor("codex", url), NewBridgeExecutor("cursor", url))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -106,14 +106,14 @@ func assertOverflowResult(t *testing.T, out Result) {
 	}
 }
 
-func startOverflowBridge(t *testing.T, root string) string {
+func startFailureBridge(t *testing.T, root, scenario string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js is needed to run the subscription bridge")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	bridge := exec.CommandContext(ctx, node, "--experimental-strip-types", "testdata/overflow-bridge.mjs", root)
+	bridge := exec.CommandContext(ctx, node, "--experimental-strip-types", "testdata/failure-bridge.mjs", root, scenario)
 	bridge.Env = []string{}
 	bridge.Stderr = os.Stderr
 	stdout, err := bridge.StdoutPipe()

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import test from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
 import {
   buildCursorCliArgs,
   classifyCursorCliError,
@@ -142,7 +145,7 @@ test("capture preserves spawn errors", async () => {
   const out = await spawnCaptured(bin, [], { env: {}, timeoutMs: 2500 });
   const { error, ...result } = out;
   assert.equal(error?.code, "ENOENT");
-  assert.deepEqual(result, { code: null, signal: null, stdout: "", stderr: "" });
+  assert.deepEqual(result, { started: false, code: null, signal: null, stdout: "", stderr: "" });
 });
 
 test("capture does not spawn if already aborted", async () => {
@@ -150,13 +153,36 @@ test("capture does not spawn if already aborted", async () => {
   assert.deepEqual(out, { started: false, code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
 });
 
-test("an already aborted implement reports that the child never started", async (t) => {
+for (const [name, script, permissions, error] of [
+  ["missing interpreter", "#!./missing-interpreter\n", 0o700, "provider_not_authorized"],
+  ["invalid interpreter path", "#!/dev/null/missing-interpreter\n", 0o700, "executor_error"],
+  ["permission denied", "", 0o600, "executor_error"],
+] as const) {
+  test(`implement spawn error (${name}) reports that the child never started`, async (t) => {
+    const workspace = await mkdtemp(join(tmpdir(), "cursor-spawn-error-"));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const agent = join(workspace, "agent");
+    await writeFile(agent, script, { mode: permissions });
+    useCursorAgent(t, agent);
+    const runner = await realCursorRunner();
+    const out = await runner.run({ provider: "cursor", task: "write", mode: "implement", workspace }, new AbortController().signal);
+    assert.deepEqual(out, {
+      status: "error", executor: "cursor", summary: "", changed_files: [], error, write_state: "not_started",
+    });
+  });
+}
+
+function useCursorAgent(t: TestContext, agent: string) {
   const previous = process.env.YABANIN_CURSOR_AGENT;
-  process.env.YABANIN_CURSOR_AGENT = process.execPath;
+  process.env.YABANIN_CURSOR_AGENT = agent;
   t.after(() => {
     if (previous === undefined) delete process.env.YABANIN_CURSOR_AGENT;
     else process.env.YABANIN_CURSOR_AGENT = previous;
   });
+}
+
+test("an already aborted implement reports that the child never started", async (t) => {
+  useCursorAgent(t, process.execPath);
   const runner = await realCursorRunner();
   const out = await runner.run({ provider: "cursor", task: "write", mode: "implement", workspace: process.cwd() }, AbortSignal.abort());
   assert.deepEqual(JSON.parse(JSON.stringify(out)), {

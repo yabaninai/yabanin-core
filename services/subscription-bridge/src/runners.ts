@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -225,22 +225,18 @@ export async function realCursorRunner(): Promise<Runner> {
       const bin = findCursorAgent();
       const args = buildCursorCliArgs(req.mode, req.workspace, req.task);
       if (args.some((a) => a === "--api-key" || a.startsWith("--api-key="))) {
-        const err = new Error("provider_not_authorized");
-        (err as { startup?: boolean }).startup = true;
-        throw err;
+        return cursorNotStarted(req.mode, "provider_not_authorized");
       }
       const out = await spawnCaptured(bin, args, {
         cwd: req.workspace,
         env: cursorChildEnv(),
         signal,
       });
-      if (out.error?.code === "ENOENT") {
-        const err = new Error("provider_not_authorized");
-        (err as { startup?: boolean }).startup = true;
-        throw err;
-      }
       const interrupted = cursorInterrupted(out, signal, req.mode);
       if (interrupted) return interrupted;
+      if (out.started === false) {
+        return cursorNotStarted(req.mode, out.error?.code === "ENOENT" ? "provider_not_authorized" : "executor_error");
+      }
       if (out.code !== 0) {
         const classified = classifyCursorCliError(out.stderr, out.code);
         const err = new Error(classified.error);
@@ -256,6 +252,12 @@ export async function realCursorRunner(): Promise<Runner> {
       };
     },
   };
+}
+
+function cursorNotStarted(mode: Mode, error: string): DelegateResult {
+  const result: DelegateResult = { status: "error", executor: "cursor", summary: "", changed_files: [], error };
+  if (mode === "implement") result.write_state = "not_started";
+  return result;
 }
 
 function cursorInterrupted(out: SpawnResult, signal: AbortSignal, mode: Mode): DelegateResult | undefined {
@@ -314,12 +316,17 @@ export function spawnCaptured(
   if (opts.signal?.aborted) {
     return Promise.resolve({ started: false, code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
   }
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, {
+  let child: ChildProcessByStdio<null, Readable, Readable>;
+  try {
+    child = spawn(cmd, args, {
       cwd: opts.cwd,
       env: opts.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+  } catch (error) {
+    return Promise.resolve({ started: false, code: null, signal: null, stdout: "", stderr: "", error: error as NodeJS.ErrnoException });
+  }
+  return new Promise((resolve) => {
     let terminationReason: TerminationReason | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const terminate = (reason: TerminationReason) => {
@@ -352,7 +359,7 @@ export function spawnCaptured(
       const result: SpawnResult = { code, signal, stdout: stdout.text(), stderr: stderr.text() };
       if (spawnError) Object.assign(result, { code: null, signal: null, error: spawnError });
       if (terminationReason) result.termination_reason = terminationReason;
-      if (terminationReason || signal) result.started = child.pid !== undefined;
+      if (spawnError || terminationReason || signal) result.started = child.pid !== undefined;
       const stdoutBytes = stdout.overflowBytes();
       const stderrBytes = stderr.overflowBytes();
       if (stdoutBytes !== undefined) (result.truncation ??= {}).stdout_bytes = stdoutBytes;

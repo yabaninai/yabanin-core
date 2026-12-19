@@ -101,9 +101,17 @@ func (b *BridgeExecutor) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{Status: "error", Error: "bridge_unavailable"}, fmt.Errorf("bridge_unavailable: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeBodyLimit))
+	return decodeBridgeResult(resp)
+}
+
+func decodeBridgeResult(resp *http.Response) (Result, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeBodyLimit+1))
 	if err != nil {
 		return Result{Status: "error"}, err
+	}
+	// A valid prefix cannot establish write state for an oversized response.
+	if len(body) > bridgeBodyLimit {
+		return Result{Status: "error"}, fmt.Errorf("bridge response exceeds body limit")
 	}
 	var out Result
 	if err := json.Unmarshal(body, &out); err != nil {

@@ -44,7 +44,7 @@ type Request struct {
 	Timeout   time.Duration
 }
 
-// WriteState describes whether an interrupted implement child could have written.
+// WriteState describes whether a failed implement attempt could have written.
 type WriteState string
 
 const (
@@ -80,7 +80,7 @@ func (r Result) wroteFiles() bool {
 }
 
 func (r Result) blocksFailover(mode Mode) bool {
-	return r.wroteFiles() || (mode == ModeImplement && r.WriteState == WriteStateUnknown)
+	return r.wroteFiles() || (mode == ModeImplement && r.WriteState != WriteStateNotStarted)
 }
 
 // Executor runs one provider. Implementations must not log credentials or the
@@ -292,10 +292,7 @@ func (o *Orchestrator) runExecutor(ctx context.Context, exec Executor, reason st
 		}
 		return out, runErr
 	}
-	// A nil Go error means the transport call succeeded — the run
-	// itself is successful only on an explicit ok status. Empty, unknown or
-	// error statuses are a failed delegation (cooldown + honest error)
-	// instead of being rewritten to ok, and auto failover may continue.
+	// Transport success is not delegation success without an explicit ok status.
 	if out.Status != "ok" {
 		shown := out.Status
 		if shown == "" {
