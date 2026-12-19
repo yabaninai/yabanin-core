@@ -26,10 +26,11 @@ archive before installing anything.
 | `models/` | Verified declared model packs, or a marker explaining that none were included |
 | `manifest.sha256` and signature | Inventory covering the archive payload and its detached signature or Sigstore bundle |
 
-The bundler does **not** automatically copy the release binaries,
-`SHA256SUMS`, or the entire `dist/release` directory. Deliver these separately
-when needed, with their own verification materials. It copies the configured
-Compose profile verbatim; it does not replace image placeholders for you.
+The bundler does **not** automatically copy the release binaries, their
+[pack directories](../residency-packs.md#gateway-startup), `SHA256SUMS`, or
+the entire `dist/release` directory. Deliver these separately when needed,
+with their own verification materials. It copies the configured Compose
+profile verbatim; it does not replace image placeholders for you.
 
 Keep secrets out of the staging directory and custom install materials.
 Private signing keys, provider credentials, `.env` files and deployment

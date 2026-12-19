@@ -72,8 +72,8 @@ admission until replaced: `AddToAllowList` cannot return the error.
 ## Integration status
 
 These are library capabilities, not a complete activated administrative
-workflow. The current gateway image and standalone release staging do not
-include the finance asset. Finance is not eligible for gateway digest-based
+workflow. The [shipped inventory](../vertical-profiles.md#install-and-verify)
+includes the finance asset. Finance is not eligible for gateway digest-based
 assignments; pinning a library instance does not enable it in the gateway.
 The admin handler rejects activation on the current route. Legacy enable and
 disable acknowledgements do not persist organization assignments, and the

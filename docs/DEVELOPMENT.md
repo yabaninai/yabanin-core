@@ -44,6 +44,20 @@ PostgreSQL, Redis, the React dashboard, an embedder, or the optional MCP bridge.
 Use the [quickstart](quickstart.md) to supply a complete local mock environment.
 Do not run a second server against the quickstart's occupied ports.
 
+For a database-backed gateway, install `packs/residency` and `packs/verticals`
+beside the executable. When using `go run` or running a binary from a separate
+build directory, set the absolute shipped asset paths from the repository root:
+
+```bash
+export YABANIN_RESIDENCY_ASSETS="$PWD/packs/residency"
+export YABANIN_VERTICAL_ASSETS="$PWD/packs/verticals"
+```
+
+See the [shipped vertical inventory](vertical-profiles.md#install-and-verify)
+for file names, regions, SHA-256 pins, and assignment scope. A missing or
+tampered required asset prevents database-backed startup, even without
+assignments. `yb evaluate vertical` takes an explicit `--dir` for offline use.
+
 ## Source layout
 
 | Path | Responsibility |
