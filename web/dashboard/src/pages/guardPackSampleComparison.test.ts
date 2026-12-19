@@ -70,12 +70,24 @@ describe('first returned match difference', () => {
 })
 
 describe('signed pack sample comparison', () => {
-  it('preserves whitespace, enforces the UTF-8 limit and keeps only a boundary map', () => {
+  it('marks UTF-8 byte boundaries without splitting astral scalars', () => {
     assert.deepEqual(sampleBoundaries('A🌍 Ж'), Uint8Array.of(1, 1, 0, 0, 0, 1, 1, 0, 1))
     assert.deepEqual(sampleBoundaries(' \t\n'), Uint8Array.of(1, 1, 1, 1))
-    assert.equal(sampleBoundaries('🌍'.repeat(4096))?.length, 16_385)
-    for (const input of ['', '\0', 'ab\0cd', '\ud800', '\udfff', 'x'.repeat(16_385), '🌍'.repeat(4096) + 'a']) {
-      assert.equal(sampleBoundaries(input), null)
+    assert.deepEqual(sampleBoundaries('\ud800\udc00\udbff\udfff'), Uint8Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1))
+    assert.deepEqual(sampleBoundaries('\ufffd'), Uint8Array.of(1, 0, 0, 1))
+  })
+
+  it('caps samples at 16,384 UTF-8 bytes, not UTF-16 code units', () => {
+    const astral = '🌍'.repeat(4096)
+    assert.equal(sampleBoundaries(astral)?.length, 16_385)
+    assert.equal(sampleBoundaries('a'.repeat(16_384))?.length, 16_385)
+    assert.equal(sampleBoundaries(astral + 'a'), null)
+    assert.equal(sampleBoundaries('a'.repeat(16_385)), null)
+  })
+
+  it('rejects empty samples, NUL and unpaired surrogates even beside a valid pair', () => {
+    for (const input of ['', '\0', 'ab\0cd', '\ud800', '\udfff', '\udfff\ud800', '\ud800🌍', '🌍\udfff']) {
+      assert.equal(sampleBoundaries(input), null, JSON.stringify(input))
     }
   })
 

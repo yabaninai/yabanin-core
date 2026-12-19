@@ -29,7 +29,9 @@ export interface SampleComparison {
 
 // Retain only valid UTF-8 boundaries for checking the reply after the field has been cleared.
 export function sampleBoundaries(text: string): Uint8Array | null {
-  if (!text || text.length > MAX_SAMPLE_BYTES || text.includes('\0') || /[\uD800-\uDFFF]/u.test(text)) return null
+  if (!text || text.length > MAX_SAMPLE_BYTES || text.includes('\0')) return null
+  // Unicode mode matches lone surrogates, not pairs; TextEncoder would replace lone surrogates.
+  if (/[\uD800-\uDFFF]/u.test(text)) return null
   const bytes = new TextEncoder().encode(text)
   if (bytes.length > MAX_SAMPLE_BYTES) return null
   const boundaries = new Uint8Array(bytes.length + 1)
