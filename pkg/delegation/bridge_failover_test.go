@@ -16,18 +16,28 @@ import (
 )
 
 func TestBridgeExecutor_ImplementFailoverRequiresNotStarted(t *testing.T) {
-	for _, tc := range []struct{ name, wantErr string }{
-		{"nonzero", "provider_not_authorized"},
-		{"lost-response", "bridge_unavailable"},
-		{"unreadable-response", "invalid JSON"},
-		{"oversized-response", "bridge response exceeds body limit"},
+	for _, tc := range []struct{ name, wantErr, reply string }{
+		{"nonzero", "provider_not_authorized", ""},
+		{"lost-response", "bridge_unavailable", ""},
+		{"unreadable-response", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":"not a boolean"}`},
+		{"oversized-response", "bridge response exceeds body limit", `{"status":"error","write_state":"not_started"}` + strings.Repeat(" ", 1<<20) + "trailing garbage"},
+		{"duplicate-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":true,"wrote":false}`},
+		{"duplicate-write-state", "invalid JSON", `{"status":"error","write_state":"unknown","write_state":"not_started"}`},
+		{"duplicate-changed-files", "invalid JSON", `{"status":"error","write_state":"not_started","changed_files":["written-before-failure"],"changed_files":[]}`},
+		{"case-variant-write-state", "invalid JSON", `{"status":"error","Write_State":"not_started"}`},
+		{"case-variant-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","WROTE":true,"wrote":false}`},
+		{"case-variant-changed-files", "invalid JSON", `{"status":"error","write_state":"not_started","Changed_Files":["written-before-failure"]}`},
+		{"null-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":null}`},
+		{"null-write-state", "invalid JSON", `{"status":"error","write_state":null}`},
+		{"null-changed-files", "invalid JSON", `{"status":"error","write_state":"not_started","changed_files":null}`},
+		{"null-changed-file", "invalid JSON", `{"status":"error","write_state":"not_started","changed_files":[null]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			bridgeURL := startFailureBridge(t, root, tc.name)
 			primaryURL := bridgeURL
 			if tc.name != "nonzero" {
-				primaryURL = interruptBridgeReply(t, bridgeURL, tc.name)
+				primaryURL = interruptBridgeReply(t, bridgeURL, tc.reply)
 			}
 			out, err := delegateImplement(t, root, primaryURL, bridgeURL)
 			assertWorkspaceFile(t, root, "written-before-failure", "first executor wrote\n")
@@ -71,7 +81,7 @@ func assertWorkspaceFile(t *testing.T, root, path, want string) {
 	}
 }
 
-func interruptBridgeReply(t *testing.T, bridgeURL, scenario string) string {
+func interruptBridgeReply(t *testing.T, bridgeURL, reply string) string {
 	t.Helper()
 	target, err := url.Parse(bridgeURL)
 	if err != nil {
@@ -82,18 +92,12 @@ func interruptBridgeReply(t *testing.T, bridgeURL, scenario string) string {
 		if resp.Request.URL.Path != "/v1/delegate" {
 			return nil
 		}
-		var body string
-		switch scenario {
-		case "lost-response":
+		if reply == "" {
 			return errors.New("drop completed delegate response")
-		case "oversized-response":
-			body = `{"status":"error","write_state":"not_started"}` + strings.Repeat(" ", 1<<20) + "trailing garbage"
-		default:
-			body = `{"status":"error","write_state":"not_started","wrote":"not a boolean"}`
 		}
 		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(strings.NewReader(body))
-		resp.ContentLength = int64(len(body))
+		resp.Body = io.NopCloser(strings.NewReader(reply))
+		resp.ContentLength = int64(len(reply))
 		resp.Header.Del("Content-Length")
 		return nil
 	}
