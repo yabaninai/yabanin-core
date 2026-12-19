@@ -20,11 +20,14 @@ import (
 const assetDigest = "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767"
 
 func TestHealthcareLegacyOracleBytes(t *testing.T) {
-	// SHA-256 of 4e636b476f22940f46bab23d6cc8fdcaabc38a09:pkg/verticals/health/pack.go.
+	// Freeze 8a0e096b816bc768577ba0a31f5030e5a28e45ed:pkg/verticals/health/pack.go
+	// byte for byte except for the package clause, so parity uses the original implementation.
 	const baseDigest = "c0ce8de91cfaf51efdeeb42bf7eed1fe0591b1717f4086f5848c0a9905f2a237"
 	raw, err := os.ReadFile("legacy_oracle_test.go")
 	require.NoError(t, err)
-	base := strings.Replace(string(raw), "\npackage health_test\n", "\npackage health\n", 1)
+	const externalPackage = "\npackage health_test\n"
+	require.Contains(t, string(raw), externalPackage)
+	base := strings.Replace(string(raw), externalPackage, "\npackage health\n", 1)
 	require.Equal(t, baseDigest, digest(base))
 }
 
@@ -108,23 +111,93 @@ func TestHealthcareRejectsUnsafeRewrite(t *testing.T) {
 	}
 }
 
+func TestHealthcareRedactionBinding(t *testing.T) {
+	raw := shippedBytes(t)
+	const prompt = "000-00-0000"
+	const wrongMatcher = `redact step using matcher "phi"`
+	const rewrite = `{"op": "redact", "matcher": "phi", "count_from": "original", "count_key": "phi_detected", "types_key": "phi_types"},`
+	renamed := strings.ReplaceAll(raw, `"phi"`, `"renamed"`)
+	withUnusedPHI := strings.Replace(renamed, `"matchers": {`, `"matchers": {"phi": {
+		"kind": "re2", "source": "prompt", "collect": "all_occurrences",
+		"hint": {"prefix_runes": 0, "mask_all_through": 0, "suffix": "*"},
+		"rules": [{"id": "decoy", "pattern": "canary", "replacement": "[DECOY]"}]
+	},`, 1)
+	const effect = `"effect": "mandatory",`
+	const conflict = `"conflict": "sequential",`
+	advisory := strings.NewReplacer(effect, `"effect": "advisory",`, conflict, "").Replace(raw)
+	annotationOnly := strings.NewReplacer(effect, "", conflict, "", rewrite, "").Replace(raw)
+	for _, tc := range []struct{ name, raw, wantPrompt, reason string }{
+		{"renamed matcher and references", renamed, "[REDACTED:ssn]", wrongMatcher},
+		{"phi exists but is not the rewrite matcher", withUnusedPHI, "[REDACTED:ssn]", wrongMatcher},
+		{"advisory rewrite", advisory, prompt, "transform.effect must be mandatory"},
+		{"matcher used only for annotation", annotationOnly, prompt, wrongMatcher},
+		{"duplicate rewrite step", strings.Replace(raw, rewrite, rewrite+rewrite, 1), "[REDACTED:ssn]", wrongMatcher},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotEqual(t, raw, tc.raw)
+			dir := t.TempDir()
+			writeAsset(t, dir, tc.raw)
+			pin := digest(tc.raw)
+			generic, err := profile.Load(dir, health.ID, health.RegionName, pin)
+			require.NoError(t, err)
+			_, out, err := generic.Transform(t.Context(), verticals.Request{Prompt: prompt})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantPrompt, out.Prompt)
+			require.Equal(t, "true", out.Metadata["prompt_redacted"])
+
+			pack, err := health.Load(dir, pin)
+			require.Nil(t, pack)
+			require.ErrorIs(t, err, profile.ErrInvalid)
+			require.ErrorContains(t, err, tc.reason)
+		})
+	}
+}
+
 func TestHealthcareUnavailable(t *testing.T) {
-	checkUnavailable(t, &health.Pack{}, profile.ErrUnavailable)
-	dir := t.TempDir()
-	writeAsset(t, dir, shippedBytes(t)+"\n")
-	checkUnavailable(t, shippedIn(t, dir), profile.ErrDigestMismatch)
+	t.Run("zero value", func(t *testing.T) {
+		checkUnavailable(t, &health.Pack{}, profile.ErrUnavailable)
+		require.Equal(t, health.ResidencyRule(DefaultRules()), health.DefaultRules())
+		legacy := &Pack{}
+		require.Equal(t, PackName, legacy.Name())
+		require.Equal(t, Description, legacy.Description())
+		legacy.SetRules(ResidencyRule{AllowedJurisdictions: []policy.Region{"CN"}})
+		require.Equal(t, []policy.Region{"CN"}, legacy.DefaultRules().AllowedJurisdictions)
+	})
+	t.Run("missing asset", func(t *testing.T) {
+		checkUnavailable(t, shippedIn(t, t.TempDir()), profile.ErrUnavailable)
+		require.Equal(t, health.ResidencyRule{}, health.DefaultRules())
+		pack, err := health.Load("", "")
+		require.Nil(t, pack)
+		require.ErrorIs(t, err, profile.ErrUnavailable)
+	})
+	t.Run("digest mismatch", func(t *testing.T) {
+		dir := t.TempDir()
+		writeAsset(t, dir, shippedBytes(t)+"\n")
+		checkUnavailable(t, shippedIn(t, dir), profile.ErrDigestMismatch)
+	})
 }
 
 func checkUnavailable(t *testing.T, pack *health.Pack, cause error) {
 	t.Helper()
+	require.Equal(t, ID, pack.ID())
+	require.Equal(t, RegionName, pack.Region())
+	require.Empty(t, pack.Name())
+	require.Empty(t, pack.Description())
+	require.Equal(t, policy.ResidencyRule{}, pack.DefaultRules())
+	rules := policy.ResidencyRule{AllowedJurisdictions: []policy.Region{"US"}}
+	pack.SetRules(health.ResidencyRule(rules))
+	require.Equal(t, policy.ResidencyRule{}, pack.DefaultRules())
+
 	ctx := t.Context()
-	require.False(t, pack.Evaluate(ctx, policy.EvalContext{ModelRegion: "US"}, &policy.ResidencyRule{}).Allowed)
-	in := verticals.Request{Prompt: "clean", Metadata: map[string]string{"keep": "yes"}}
-	_, out, err := pack.Transform(ctx, in)
+	request := policy.EvalContext{ModelRegion: "US"}
+	want := policy.Decision{PackID: ID, Region: RegionName, Reason: profile.ErrUnavailable.Error()}
+	require.Equal(t, want, pack.Evaluate(ctx, request, nil))
+	require.Equal(t, want, pack.Evaluate(ctx, request, &rules))
+	in := verticals.Request{Prompt: "000-00-0000", ModelRequested: "gpt-4o", Metadata: map[string]string{"keep": "yes"}}
+	gotCtx, out, err := pack.Transform(ctx, in)
 	require.ErrorIs(t, err, cause)
-	require.True(t, out.Deny)
-	require.Empty(t, out.Prompt)
-	require.Nil(t, out.Metadata)
+	require.Same(t, ctx, gotCtx)
+	require.Equal(t, verticals.Response{Deny: true, DenyReason: profile.ErrUnavailable.Error()}, out)
 	require.Equal(t, map[string]string{"keep": "yes"}, in.Metadata)
 	data, err := pack.Report(ctx, "org", "from", "until", "saas")
 	require.ErrorIs(t, err, cause)
@@ -321,12 +394,12 @@ func checkLegacyTransform(t *testing.T, tc promptCase, oracle *Pack, pack *healt
 	ctx := t.Context()
 	_, want, err := oracle.Transform(ctx, tc.request())
 	require.NoError(t, err)
-	assertResponse(t, want, tc.rewritten, tc.wantMetadata)
+	assertLegacyResponse(t, want, tc.rewritten, tc.wantMetadata)
 	in := tc.request()
 	gotCtx, got, err := pack.Transform(ctx, in)
 	require.NoError(t, err)
 	require.Same(t, ctx, gotCtx)
-	assertResponse(t, got, want.Prompt, want.Metadata)
+	require.Equal(t, verticals.Response{Prompt: tc.rewritten, Model: "gpt-4o", Metadata: tc.wantMetadata}, got)
 	if in.Metadata != nil {
 		require.Equal(t, got.Metadata, in.Metadata)
 		got.Metadata["shared"] = "yes"
@@ -334,7 +407,7 @@ func checkLegacyTransform(t *testing.T, tc promptCase, oracle *Pack, pack *healt
 	}
 }
 
-func assertResponse(t *testing.T, got verticals.Response, prompt string, metadata map[string]string) {
+func assertLegacyResponse(t *testing.T, got verticals.Response, prompt string, metadata map[string]string) {
 	t.Helper()
 	want := verticals.Response{Prompt: prompt, Model: "gpt-4o", Metadata: maps.Clone(metadata)}
 	if want.Metadata["phi_types"] != "" {
