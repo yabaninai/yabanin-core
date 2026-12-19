@@ -11,10 +11,14 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
 
-var serviceSchemaDocuments = map[string]string{
-	"190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7": `{"$id":"service.text-input.v1","type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}`,
-	"2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5": `{"$id":"service.findings.v1","type":"object","properties":{"revision":{"type":"string"},"findings":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"field":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"type":{"type":"string"}},"required":["field","start","end","type"],"additionalProperties":false}}},"required":["revision","findings"],"additionalProperties":false}`,
-}
+const (
+	textInputSchemaID     = "service.text-input.v1"
+	textInputSchemaDigest = "190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7"
+	textInputSchemaDoc    = `{"$id":"service.text-input.v1","type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}`
+	findingsSchemaID      = "service.findings.v1"
+	findingsSchemaDigest  = "2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5"
+	findingsSchemaDoc     = `{"$id":"service.findings.v1","type":"object","properties":{"revision":{"type":"string"},"findings":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"field":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"type":{"type":"string"}},"required":["field","start","end","type"],"additionalProperties":false}}},"required":["revision","findings"],"additionalProperties":false}`
+)
 
 type ProjectionError string
 
@@ -25,6 +29,8 @@ const (
 	ErrProjectionMissingField ProjectionError = "service projection missing string field"
 	ErrProjectionDuplicateKey ProjectionError = "service schema duplicate key"
 	ErrProjectionReference    ProjectionError = "service schema references forbidden"
+	ErrProjectionInputSchema  ProjectionError = "unsupported service input schema pin"
+	ErrProjectionOutputSchema ProjectionError = "unsupported service output schema pin"
 )
 
 type ServiceSchemas struct {
@@ -40,27 +46,25 @@ type serviceSchemaNode struct {
 	maxItems   int
 }
 
-func CompileServiceSchemas(decl ServiceDecl) (*ServiceSchemas, error) {
-	return compileServiceSchemas(decl, serviceSchemaDocuments)
-}
-
-func compileServiceSchemas(d ServiceDecl, documents map[string]string) (*ServiceSchemas, error) {
-	input, err := compilePinnedSchema(d.Input, documents)
+func CompileServiceSchemas(d ServiceDecl) (*ServiceSchemas, error) {
+	if d.Input != (SchemaPin{ID: textInputSchemaID, SHA256: textInputSchemaDigest}) {
+		return nil, ErrProjectionInputSchema
+	}
+	if d.Output != (SchemaPin{ID: findingsSchemaID, SHA256: findingsSchemaDigest}) {
+		return nil, ErrProjectionOutputSchema
+	}
+	input, err := compilePinnedSchema(d.Input, textInputSchemaDoc)
 	if err != nil {
 		return nil, err
 	}
-	output, err := compilePinnedSchema(d.Output, documents)
+	output, err := compilePinnedSchema(d.Output, findingsSchemaDoc)
 	if err != nil {
 		return nil, err
 	}
 	return &ServiceSchemas{d.Input, d.Output, input, output}, nil
 }
 
-func compilePinnedSchema(pin SchemaPin, docs map[string]string) (*serviceSchemaNode, error) {
-	doc, ok := docs[pin.SHA256]
-	if !ok {
-		return nil, ErrDigestMismatch
-	}
+func compilePinnedSchema(pin SchemaPin, doc string) (*serviceSchemaNode, error) {
 	if len(doc) > 64<<10 {
 		return nil, ErrInvalid
 	}

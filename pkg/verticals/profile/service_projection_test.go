@@ -80,10 +80,31 @@ func TestProjectionRefusals(t *testing.T) {
 	}
 }
 
+func TestServiceSchemaRoleRefusals(t *testing.T) {
+	d := projectionDecl()
+	for _, tc := range []struct {
+		name, role    string
+		input, output SchemaPin
+		want          ProjectionError
+	}{
+		{"input reused as output", "output", d.Input, d.Input, ErrProjectionOutputSchema},
+		{"reversed pair", "input", d.Output, d.Input, ErrProjectionInputSchema},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := d
+			c.Input, c.Output = tc.input, tc.output
+			s, err := CompileServiceSchemas(c)
+			var roleError ProjectionError
+			require.ErrorAs(t, err, &roleError)
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorContains(t, roleError, tc.role)
+			require.Nil(t, s)
+		})
+	}
+}
+
 func TestPinnedServiceSchemaRefusals(t *testing.T) {
 	d := projectionDecl()
-	in := serviceSchemaDocuments[d.Input.SHA256]
-	out := serviceSchemaDocuments[d.Output.SHA256]
 	for _, tc := range []struct {
 		from, to string
 		want     error
@@ -95,14 +116,14 @@ func TestPinnedServiceSchemaRefusals(t *testing.T) {
 		{`"type":"string"`, `"type":"string","pattern":".*"`, ErrInvalid},
 		{`"service.text-input.v1"`, `"other.v1"`, ErrInvalid},
 	} {
-		doc := strings.Replace(in, tc.from, tc.to, 1)
-		c := d
-		c.Input.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(doc)))
-		s, err := compileServiceSchemas(c, map[string]string{c.Input.SHA256: doc, c.Output.SHA256: out})
+		doc := strings.Replace(textInputSchemaDoc, tc.from, tc.to, 1)
+		pin := d.Input
+		pin.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(doc)))
+		s, err := compilePinnedSchema(pin, doc)
 		require.ErrorIs(t, err, tc.want)
 		require.Nil(t, s)
 	}
-	s, err := compileServiceSchemas(d, map[string]string{d.Input.SHA256: in, d.Output.SHA256: out + " "})
+	s, err := compilePinnedSchema(d.Output, findingsSchemaDoc+" ")
 	require.ErrorIs(t, err, ErrDigestMismatch)
 	require.Nil(t, s)
 }
