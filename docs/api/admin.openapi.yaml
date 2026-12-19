@@ -20,6 +20,11 @@ info:
     - `org:<perm>` — RequireOrgPermission, org-scoped role permission
       (pkg/adminstore/permissions.go); root bypasses.
 
+    Guard-pack operations are deployment-global and require a root admin cookie
+    session. They do not require `X-Yabanin-Org-Id`. All guard-pack POSTs,
+    including dry runs, require CSRF validation (send `X-CSRF-Token` matching
+    the `yabanin_csrf_token` cookie); GETs are exempt.
+
     Intentionally not inventoried here: GET /metrics (Prometheus,
     methodless registration). The DB-gated groups mount only with a live
     Postgres pool, so the no-DB lock-step walk cannot see them; the
@@ -3077,11 +3082,19 @@ paths:
         "200": { description: "Activated: {status: activated, active_version, previous_version} — the version identity is pack@version (multi-pack candidates join them)" }
         "400":
           description: >-
-            Invalid body, including extra fields, duplicate keys, or an invalid
-            expected_revision (null, negative, non-integer, or outside int64 range).
-            pack_id must be a single path component; version must be 1..128 characters.
+            Invalid body (4 KiB limit), including extra fields, duplicate keys,
+            an invalid expected_manifest_sha256, or an invalid expected_revision
+            (null, negative, non-integer, or outside int64 range). The pack_id
+            must be a single path component; version must be 1..128 bytes.
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack (no manifest under the configured pack root) or unknown version (manifest declares a different pack_version) }
-        "409": { description: "Conflict: expected_revision is stale, the reviewed manifest changed, another mutation is in progress, the durable active version moved (another activation won — body carries {error, current: {active_version, previous_version}}), or the pack failed manifest/detector verification (fail-closed, nothing changed)" }
+        "409":
+          description: >-
+            Stale expected_revision, changed manifest, concurrent mutation,
+            durable state conflict, or failed manifest/detector verification.
+            Durable state conflicts include current state when available
+            (revision, active_version, previous_version).
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/rollback:
@@ -3113,9 +3126,17 @@ paths:
         "200": { description: "Rolled back: {status: rolled_back, active_version, previous_version}" }
         "400":
           description: >-
-            Invalid body, including extra fields, duplicate keys, or an invalid
-            expected_revision (null, negative, non-integer, or outside int64 range).
-        "409": { description: "Conflict: expected_revision is stale, another mutation is in progress, the durable active version moved, no active pack, or no prior version to restore" }
+            Invalid body (4 KiB limit), including extra fields, duplicate keys,
+            or an invalid expected_revision (null, negative, non-integer, or
+            outside int64 range).
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
+        "409":
+          description: >-
+            Stale expected_revision, concurrent mutation, durable state conflict,
+            no active pack, or no prior version to restore. Durable state
+            conflicts include current state when available (revision,
+            active_version, previous_version).
         "500": { description: Guard policy store failed; the pack state is unchanged }
         "503": { description: Guard pack lifecycle not configured }
 
@@ -3133,6 +3154,8 @@ paths:
       x-permission: root
       responses:
         "200": { description: "Inventory: {packs: [{dir, pack_id, pack_version, files, signature_declared, error?}], active_version, previous_version} — a broken pack directory is listed WITH its error, never hidden; active/previous are the durable requested versions (empty = built-in chain)" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission required }
         "500": { description: "Guard policy store failed, or the configured pack root is unreadable" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/status:
@@ -3142,6 +3165,8 @@ paths:
       x-permission: root
       responses:
         "200": { description: "Status includes active_version, previous_version, revision, optional active_manifest_sha256 and previous_manifest_sha256, updated_by, updated_at, staged_version and runtime (active_pack_loadable, optional load_error, check). Revision zero has no saved proof. The local load check tests the requested version, saved proof and detector compilation. It does not measure replica adoption." }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission required }
         "500": { description: Guard policy store failed }
         "503": { description: Guard pack lifecycle or pack directory not configured }
   /api/guard-packs/validate:
@@ -3149,13 +3174,26 @@ paths:
       summary: Dry-run the pack loader for one on-disk pack by id + version (manifest decode + SHA-256 file verification + detector compile) without staging or activating anything
       operationId: validateGuardPack
       x-permission: root
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, version]
+              properties:
+                pack_id: { type: string, description: One local directory name of at most 256 UTF-8 bytes. }
+                version: { type: string, description: 1 to 128 UTF-8 bytes without commas. }
       responses:
         "200":
           description: Successful dry run. Only signed packs include signed_coverage.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GuardPackValidation" }
-        "400": { description: Invalid body (pack_id must be a single path component; version 1..128 characters) }
+        "400": { description: "Invalid body (4 KiB limit), including unknown or duplicate fields, or invalid pack_id or version" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack or version (same fail-closed identity checks as activate) }
         "409": { description: "The pack failed verification (broken manifest/detectors, declared signature without a verifier, oversized file)" }
         "503": { description: Guard pack lifecycle or pack directory not configured }
@@ -3183,6 +3221,8 @@ paths:
       responses:
         "200":
           description: Both verified publisher declarations and changed scenario IDs.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GuardPackCoverageComparison" }
@@ -3234,9 +3274,23 @@ paths:
       summary: Detect-only dry run — load one on-disk pack (full verification, no staging) and evaluate the posted sample text through the combined built-in + pack evaluator (audit-only semantics; findings carry offsets and detector identity, never actions or state changes)
       operationId: simulateGuardPack
       x-permission: root
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pack_id, version]
+              properties:
+                pack_id: { type: string, description: One local directory name of at most 256 UTF-8 bytes. }
+                version: { type: string, description: 1 to 128 UTF-8 bytes without commas. }
+                sample: { type: string, description: Omitted or empty input is treated as an empty sample. }
       responses:
         "200": { description: "Simulated: {status: simulated, pack_id, pack_version, digest, manifest_sha256, total_findings, truncated, findings: [{detector, category, start, end, confidence}]} — the sample is scanned by the same chain a staged candidate runs with (built-ins first, pack detectors after); the findings array is capped at 100 with total_findings + truncated carrying the full count" }
-        "400": { description: Invalid body (pack_id single path component; version 1..128 characters; body cap 128 KiB) }
+        "400": { description: "Invalid body (128 KiB limit), including unknown fields, or invalid pack_id or version" }
+        "401": { description: Missing or invalid admin session }
+        "403": { description: Root permission or CSRF check failed }
         "404": { description: Unknown pack or version }
         "409": { description: The pack failed verification or the simulation could not run }
         "503": { description: Guard pack lifecycle or pack directory not configured }

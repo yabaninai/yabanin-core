@@ -1021,13 +1021,14 @@
    "method": "GET",
    "path": "/api/guard-packs",
    "handler": "h.guardPacks.handleList",
-   "handler_ref": "services/admin/handlers/guardpacks.go:120",
-   "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-   "ui_surface": "none (API-only)",
+   "handler_ref": "services/admin/handlers/guardpacks.go:88",
+   "grant_scope": "root admin session; deployment-global; GET is CSRF-exempt",
+   "ui_surface": "guard-packs",
    "state": "verified",
    "evidence": {
-    "registration": "services/admin/handlers/guardpacks.go:120 (mountGuard)",
-    "openapi": "listGuardPacks"
+    "registration": "services/admin/handlers/guardpacks.go:88 (mountGuard)",
+    "openapi": "listGuardPacks",
+    "ui": "guardPacks.ts:123-125"
    },
    "next_leaf": null
   },
@@ -1036,13 +1037,14 @@
    "method": "POST",
    "path": "/api/guard-packs/activate",
    "handler": "h.guardPacks.handleActivate",
-   "handler_ref": "services/admin/handlers/guardpacks.go:118",
-   "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-   "ui_surface": "none (API-only)",
+   "handler_ref": "services/admin/handlers/guardpacks.go:86",
+   "grant_scope": "root admin session + CSRF; deployment-global",
+   "ui_surface": "guard-packs",
    "state": "verified",
    "evidence": {
-    "registration": "services/admin/handlers/guardpacks.go:118 (mountGuard)",
-    "openapi": "activateGuardPack"
+    "registration": "services/admin/handlers/guardpacks.go:86 (mountGuard)",
+    "openapi": "activateGuardPack",
+    "ui": "guardPacks.ts:154-159"
    },
    "next_leaf": null
   },
@@ -1051,13 +1053,14 @@
    "method": "POST",
    "path": "/api/guard-packs/rollback",
    "handler": "h.guardPacks.handleRollback",
-   "handler_ref": "services/admin/handlers/guardpacks.go:119",
-   "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-   "ui_surface": "none (API-only)",
+   "handler_ref": "services/admin/handlers/guardpacks.go:87",
+   "grant_scope": "root admin session + CSRF; deployment-global",
+   "ui_surface": "guard-packs",
    "state": "verified",
    "evidence": {
-    "registration": "services/admin/handlers/guardpacks.go:119 (mountGuard)",
-    "openapi": "rollbackGuardPack"
+    "registration": "services/admin/handlers/guardpacks.go:87 (mountGuard)",
+    "openapi": "rollbackGuardPack",
+    "ui": "guardPacks.ts:161-163"
    },
    "next_leaf": null
   },
@@ -1066,13 +1069,14 @@
    "method": "POST",
    "path": "/api/guard-packs/simulate",
    "handler": "h.guardPacks.handleSimulate",
-   "handler_ref": "services/admin/handlers/guardpacks.go:123",
-   "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-   "ui_surface": "none (API-only)",
+   "handler_ref": "services/admin/handlers/guardpacks.go:93",
+   "grant_scope": "root admin session + CSRF; deployment-global",
+   "ui_surface": "guard-packs",
    "state": "verified",
    "evidence": {
-    "registration": "services/admin/handlers/guardpacks.go:123 (mountGuard)",
-    "openapi": "simulateGuardPack"
+    "registration": "services/admin/handlers/guardpacks.go:93 (mountGuard)",
+    "openapi": "simulateGuardPack",
+    "ui": "guardPacks.ts:150-152"
    },
    "next_leaf": null
   },
@@ -1081,13 +1085,14 @@
    "method": "GET",
    "path": "/api/guard-packs/status",
    "handler": "h.guardPacks.handleStatus",
-   "handler_ref": "services/admin/handlers/guardpacks.go:121",
-   "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-   "ui_surface": "none (API-only)",
+   "handler_ref": "services/admin/handlers/guardpacks.go:89",
+   "grant_scope": "root admin session; deployment-global; GET is CSRF-exempt",
+   "ui_surface": "guard-packs",
    "state": "verified",
    "evidence": {
-    "registration": "services/admin/handlers/guardpacks.go:121 (mountGuard)",
-    "openapi": "getGuardPackStatus"
+    "registration": "services/admin/handlers/guardpacks.go:89 (mountGuard)",
+    "openapi": "getGuardPackStatus",
+    "ui": "guardPacks.ts:127-129"
    },
    "next_leaf": null
   },
@@ -1096,13 +1101,14 @@
    "method": "POST",
    "path": "/api/guard-packs/validate",
    "handler": "h.guardPacks.handleValidate",
-   "handler_ref": "services/admin/handlers/guardpacks.go:122",
-   "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
-   "ui_surface": "none (API-only)",
+   "handler_ref": "services/admin/handlers/guardpacks.go:90",
+   "grant_scope": "root admin session + CSRF; deployment-global",
+   "ui_surface": "guard-packs",
    "state": "verified",
    "evidence": {
-    "registration": "services/admin/handlers/guardpacks.go:122 (mountGuard)",
-    "openapi": "validateGuardPack"
+    "registration": "services/admin/handlers/guardpacks.go:90 (mountGuard)",
+    "openapi": "validateGuardPack",
+    "ui": "guardPacks.ts:132-134"
    },
    "next_leaf": null
   },
@@ -4978,12 +4984,13 @@
      "path": "/api/guard-packs/compare-coverage",
      "handler": "h.guardPacks.handleCompareCoverage",
      "handler_ref": "services/admin/handlers/guardpacks.go:91",
-     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+     "grant_scope": "root admin session + CSRF; deployment-global",
      "ui_surface": "guard-packs",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/guardpacks.go:91 (mountGuard)",
-      "openapi": "compareGuardPackCoverage"
+      "openapi": "compareGuardPackCoverage",
+      "ui": "guardPacks.ts:136-138"
      },
      "next_leaf": null
     }
@@ -5015,12 +5022,13 @@
      "path": "/api/guard-packs/compare-sample",
      "handler": "h.guardPacks.handleCompareSample",
      "handler_ref": "services/admin/handlers/guardpacks.go:92",
-     "grant_scope": "session+CSRF+root(MustBeRoot)+org-scope(S01)",
+     "grant_scope": "root admin session + CSRF; deployment-global",
      "ui_surface": "guard-packs",
      "state": "verified",
      "evidence": {
       "registration": "services/admin/handlers/guardpacks.go:92 (mountGuard)",
-      "openapi": "compareGuardPackSample"
+      "openapi": "compareGuardPackSample",
+      "ui": "guardPacks.ts:140-144"
      },
      "next_leaf": null
     }
