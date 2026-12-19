@@ -68,6 +68,15 @@ type reportLabels struct {
 // Load verifies the raw SHA-256 and selected identity of dir/<id>.json.
 // The directory must be absolute. Loading does not register or enable a pack.
 func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
+	return load(dir, id, region, digest, false)
+}
+
+// LoadLegacy verifies the same pinned bytes but admits only marker-based profiles.
+func LoadLegacy(dir, id string, region policy.Region, digest string) (*Pack, error) {
+	return load(dir, id, region, digest, true)
+}
+
+func load(dir, id string, region policy.Region, digest string, legacyOnly bool) (*Pack, error) {
 	data, err := readPinned(dir, id, digest)
 	if err != nil {
 		return nil, err
@@ -75,6 +84,9 @@ func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
 	var doc document
 	if jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)) != nil || !doc.validHeader(id, region) {
 		return nil, ErrInvalid
+	}
+	if legacyOnly && doc.Program != nil {
+		return nil, invalidField("unsupported program in legacy adapter")
 	}
 	rules, err := doc.Defaults.rules(doc.Program != nil)
 	if err != nil {

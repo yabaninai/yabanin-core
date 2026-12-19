@@ -34,7 +34,7 @@ func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 type Pack struct{ snapshot installed.Snapshot }
 
 func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424"}
+	return installed.Asset{LegacyOnly: true, ID: ID, Region: RegionName, Digest: "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424"}
 }
 
 func (p *Pack) current() *installed.Revision {
@@ -74,8 +74,6 @@ func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultR
 
 // Digest identifies the verified file. It is empty when the profile is unavailable.
 func (p *Pack) Digest() string { return p.current().Digest() }
-
-func (p *Pack) HasProgram() bool { _, err := p.current().Program(); return err == nil }
 
 // SetRules replaces this instance’s residency settings without changing the file pin.
 func (p *Pack) SetRules(r ResidencyRule) {

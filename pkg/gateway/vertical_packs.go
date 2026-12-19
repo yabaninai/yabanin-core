@@ -44,9 +44,6 @@ func loadPinnedAdapters(dir string, pins map[string]string) ([]verticals.Vertica
 	if err != nil {
 		return nil, err
 	}
-	if edu.HasProgram() || legal.HasProgram() {
-		return nil, errors.New("gateway: unsupported program capability")
-	}
 	return []verticals.Vertical{
 		halalpack.New(), carbonpack.New(), healthpack.New(), financepack.New(),
 		defensepack.New(), edu, legal, retailpack.New(),

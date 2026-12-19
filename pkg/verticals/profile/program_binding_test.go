@@ -12,9 +12,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/reireirei/yabanin/pkg/policy"
+	"github.com/reireirei/yabanin/pkg/verticals/education"
 	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
+	"github.com/reireirei/yabanin/pkg/verticals/legal"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
+
+func TestLegacyAdaptersRefuseProgramMembers(t *testing.T) {
+	for _, body := range []string{inventory, strings.Replace(inventory, `"version":1`, `"version":-1`, 1)} {
+		for _, id := range []string{education.ID, legal.ID} {
+			dir := t.TempDir()
+			doc := strings.Replace(body, "example.local", id, 1)
+			if id == education.ID {
+				doc = strings.Replace(doc, `"region":"GLOBAL"`, `"region":"US"`, 1)
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, id+".json"), []byte(doc), 0600))
+			pin := fmt.Sprintf("%x", sha256.Sum256([]byte(doc)))
+			var err error
+			if id == education.ID {
+				_, err = education.Load(dir, pin)
+			} else {
+				_, err = legal.Load(dir, pin)
+			}
+			require.ErrorContains(t, err, "unsupported program")
+		}
+	}
+}
 
 func TestPinnedProgramBinding(t *testing.T) {
 	dir := t.TempDir()
