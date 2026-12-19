@@ -44,6 +44,7 @@ func (h *AdminHandlers) mountExplorer(protected chi.Router) {
 	requests.Get("/api/organizations/{id}/requests/export", h.apiOrgRequestExport())
 	requests.Get("/api/organizations/{id}/requests/archive-search", h.apiOrgArchiveSearch())
 	requests.Get("/api/organizations/{id}/requests/{request_id}", h.apiOrgRequestDetail())
+	requests.Get("/api/organizations/{id}/requests/{request_id}/attempts", h.apiOrgRequestAttempts())
 
 	lineageRead := protected.With(h.RequireOrgPermission(adminstore.PermLineageRead))
 	lineageRead.Get("/api/lineage/{request_id}", h.GetLineageByRequest())

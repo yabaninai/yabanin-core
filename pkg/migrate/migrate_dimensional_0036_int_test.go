@@ -5,7 +5,7 @@ package migrate
 // 0036_dimensional_lineage lifecycle audit on a disposable database
 // (Docker/testcontainers, same gate as the 0035 cycle audit):
 //   - the fresh install runs through the lineage migration and lands at the
-//     0040 head with the resolved-binding column (corrects_event_id) and
+//     embedded head with the resolved-binding column (corrects_event_id) and
 //     the lineage lookup index present,
 //   - the down to 0035 drops ONLY that additive structure — the dimensional
 //     table and its rows survive untouched,
@@ -61,7 +61,7 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 	// Fresh install: the full set including 0040 applies.
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 40, up1.Version, "the fresh install must land at the 0040 head")
+	require.EqualValues(t, 41, up1.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 	requireLineageColumnPresent(t, ctx, connStr, true,
 		"the 0036 up must add the resolved-binding column")
@@ -99,12 +99,12 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 		 WHERE dc.component_id = 'comp-cycle'`).Scan(&dimRowAfterDown))
 	require.Equal(t, dimRow, dimRowAfterDown, "the dimensional row must survive the 0036 down bit-for-bit")
 
-	// Re-upgrade to the 0040 head: the structure is back, the data is
+	// Re-upgrade to the embedded head: the structure is back, the data is
 	// unchanged, and the single-candidate backfill binds exactly the
 	// unambiguous, pair-compatible reference — never the ambiguous one.
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 40, up2.Version)
+	require.EqualValues(t, 41, up2.Version)
 	requireCSVIdentityNullRows(t, ctx, p)
 	requireLineageColumnPresent(t, ctx, connStr, true,
 		"re-upgrading must restore the binding column")
@@ -303,7 +303,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "the fresh install must apply the full schema")
-	require.EqualValues(t, 40, up1.Version, "the fresh install must land at the 0040 head")
+	require.EqualValues(t, 41, up1.Version)
 	p := mustPool(t, connStr)
 	seedLineageRows(t, ctx, p)
 
@@ -362,7 +362,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 	require.EqualValues(t, 35, down1.Version)
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 40, up2.Version)
+	require.EqualValues(t, 41, up2.Version)
 	requireBackfillBinding(t, ctx, p, true, "comp-cycle-c", "evt-cycle-p0",
 		"the actual 0036 backfill binds the single pair-compatible candidate")
 	requireBackfillBinding(t, ctx, p, false, "comp-cycle-c2", "",

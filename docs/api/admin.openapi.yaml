@@ -1625,6 +1625,62 @@ paths:
         "403": { description: Request history access denied (content policy) }
         "500": { description: Archive search store error }
         "503": { description: Archive search is unavailable }
+  /api/organizations/{id}/requests/{request_id}/attempts:
+    get:
+      summary: Read sealed attempt metadata for a selected physical request row
+      operationId: orgRequestAttempts
+      x-permission: org:requests.read
+      description: >
+        Rechecks request-detail metadata visibility on every page. Payload grants are not accepted.
+        Ascending dispatch ordinal, at most 256 per invocation. Unknown means no sealed v1 evidence;
+        partial includes capture gaps, missing ends and overflow. Only complete with no rows means
+        measured zero. Opaque continuations bind to the same immutable set and last returned ordinal.
+        Clocks are nullable integer milliseconds relative to logical request start, not wall time.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: request_id, in: path, required: true, schema: { type: string } }
+        - { name: row_key, in: query, required: true, schema: { type: string, description: Positive decimal request-log row key } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Metadata page; attempts and next_cursor omitted when absent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, coverage]
+                properties:
+                  schema_version: { type: integer, enum: [1] }
+                  coverage: { type: string, enum: [unknown, partial, complete] }
+                  invocation_id: { type: string, format: uuid }
+                  next_cursor: { type: string, format: uuid }
+                  attempts:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [ordinal, hop, pass, candidate_id, provider, model_requested, outcome, no_send, http_status, termination, error_class, start_ms, first_byte_ms, end_ms]
+                      properties:
+                        ordinal: { type: integer, minimum: 1, maximum: 256 }
+                        hop: { type: integer, minimum: 1 }
+                        pass: { type: integer, minimum: 1 }
+                        candidate_id: { type: string, maxLength: 128 }
+                        provider: { type: string, maxLength: 128 }
+                        model_requested: { type: string, maxLength: 128 }
+                        outcome: { type: string, enum: [executed, not_executed, unknown] }
+                        no_send: { type: boolean }
+                        http_status: { type: integer, nullable: true, minimum: 100, maximum: 599 }
+                        termination: { type: string, enum: [unknown, completed, client_cancel, upstream_error, idle_timeout, policy_denied, hedge_lost] }
+                        error_class: { type: string, enum: ['', transport, upstream, timeout, canceled, policy, retry_suppressed_executed_outcome, retry_suppressed_unknown_outcome] }
+                        start_ms: { type: integer, format: int64, minimum: 1, nullable: true }
+                        first_byte_ms: { type: integer, format: int64, minimum: 1, nullable: true }
+                        end_ms: { type: integer, format: int64, minimum: 1, nullable: true }
+        '400': { description: Invalid page parameters or continuation }
+        '403': { description: Request-read permission denied before lookup }
+        '404': { description: Missing or invisible physical row }
+        '500': { description: Database read failed }
+        '503': { description: Store unavailable }
   /api/organizations/{id}/requests/{request_id}:
     get:
       summary: Full request detail with stored response snapshot

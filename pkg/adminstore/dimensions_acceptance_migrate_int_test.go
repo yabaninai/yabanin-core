@@ -21,7 +21,7 @@ import (
 )
 
 func TestDimensionalAcceptance_MigrationCycleFreshStoreReadBack(t *testing.T) {
-	store, connStr := startStoreDB(t) // the real runner applied the full set: head 40
+	store, connStr := startStoreDB(t)
 	world := newMigrationAcceptanceWorld(t, store, connStr)
 	ctx := context.Background()
 
@@ -144,7 +144,7 @@ func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWo
 	t.Helper()
 	ctx := context.Background()
 
-	requireUpgradeTo(t, ctx, connStr, 40)
+	requireUpgradeTo(t, ctx, connStr, 41)
 	requireLineageColumnPresent(t, ctx, world.pool)
 	world.requireCSVIdentityNull(t, ctx)
 	world.requireLineage(t, ctx)
@@ -168,7 +168,7 @@ func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr 
 	// predecessor id leaves the reference ambiguous for the 0036 backfill.
 	requireDowngradeTo(t, ctx, connStr, 35)
 	acceptanceSeedRaw(t, ctx, world.pool, world.orgA, primary, "evt-1002b", world.ids.comp("cost.usd.chain"), "usage.cost", "USD", "0.11")
-	requireUpgradeTo(t, ctx, connStr, 40)
+	requireUpgradeTo(t, ctx, connStr, 41)
 	world.requireCSVIdentityNull(t, ctx)
 	require.Nil(t, world.boundEvent(t, ctx, world.orgA, primary, world.ids.comp("cost.usd.v2")), "an ambiguous reference is never guessed")
 	require.Equal(t, world.ids.event("1003"), world.mustBoundEvent(t, ctx, world.ids.comp("cost.usd.v3")))

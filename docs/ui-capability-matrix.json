@@ -5236,6 +5236,24 @@
      }
     }
    ]
+  },
+  {
+   "task_base": "990d6fdf032168adb59b55d4241601a9dd3895a5",
+   "scope": "request attempt metadata read",
+   "added": [{
+    "capability_id": "cap-get-org-request-attempts",
+    "method": "GET",
+    "path": "/api/organizations/{id}/requests/{request_id}/attempts",
+    "handler": "h.apiOrgRequestAttempts()",
+    "handler_ref": "services/admin/handlers/router_analytics.go:47",
+    "grant_scope": "org:requests.read; request-detail metadata visibility",
+    "ui_surface": "none (API-only)",
+    "state": "verified",
+    "evidence": {"registration": "services/admin/handlers/router_analytics.go:47 (mountExplorer)", "openapi": "orgRequestAttempts"},
+    "next_leaf": null
+   }],
+   "removed": [],
+   "corrected": []
   }
  ]
 }
