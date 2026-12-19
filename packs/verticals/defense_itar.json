@@ -1,0 +1,80 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "defense_itar",
+  "pack_version": "1",
+  "region": "US",
+  "name": "Defense ITAR Compliance",
+  "description": "ITAR screening + sovereign-only pool: hard-deny non-sovereign models for defense orgs, screen prompts for controlled technical data.",
+  "defaults": {
+    "allowed_jurisdictions": ["US"],
+    "allowed_model_families": ["sovereign_us", "open_weights"],
+    "data_residency": "US",
+    "cross_border_allowed": false,
+    "blacklisted_countries": ["CN", "RU", "IR", "KP"]
+  },
+  "program": {
+    "version": 1,
+    "requires": {"local_operators": {"min_major": 1, "max_major": 1}},
+    "state": {"pool": {"kind": "string_set", "empty": "allow"}},
+    "matchers": {
+      "screening": {
+        "kind": "substring",
+        "source": "prompt",
+        "collect": "all_rules",
+        "fold": "input_only",
+        "terms": [
+          "itar",
+          "controlled technical data",
+          "defense article",
+          "munitions",
+          "fire control",
+          "radar cross-section",
+          "guided missile",
+          "ballistic trajectory",
+          "encryption export",
+          "national defense",
+          "military application"
+        ],
+        "type": "itar_controlled",
+        "message": "potential ITAR-controlled term detected: %q",
+        "code": 403
+      }
+    },
+    "evaluate": {
+      "reason": "empty",
+      "checks": [
+        {"op": "region_allow", "message": "model region %q not in sovereign pool"},
+        {"op": "region_block_each", "message": "sanctioned country %q hard-denied by ITAR"}
+      ]
+    },
+    "transform": {
+      "metadata_init": "on_write",
+      "steps": [
+        {
+          "op": "require_member",
+          "state": "pool",
+          "field": "model_requested",
+          "message": "model %q not in sovereign pool — ITAR violation"
+        },
+        {
+          "op": "annotate",
+          "matcher": "screening",
+          "literals": {"itar_screened": "true"},
+          "count_key": "flagged_terms"
+        }
+      ],
+      "response": {"model": "requested", "prompt": "original"}
+    },
+    "report": {
+      "encoding": "legacy_raw_strings",
+      "fields": [
+        {"name": "vertical", "kind": "string", "value": "defense"},
+        {"name": "org_id", "kind": "arg", "arg": "org_id"},
+        {"name": "from", "kind": "arg", "arg": "from"},
+        {"name": "until", "kind": "arg", "arg": "until"},
+        {"name": "compliance", "kind": "string", "value": "itar"},
+        {"name": "sovereign_pool_size", "kind": "cardinality", "state": "pool"}
+      ]
+    }
+  }
+}

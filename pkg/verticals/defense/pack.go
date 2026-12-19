@@ -4,15 +4,14 @@ package defense
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
 )
 
-// Constants.
+// These identifiers remain available to callers that display the shipped profile.
 const (
 	ID          = "defense_itar"
 	RegionName  = policy.Region("US")
@@ -29,200 +28,154 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules returns the built-in rule set — defense is sovereign-only.
-func DefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"US"},
-		AllowedModelFamilies: []string{"sovereign_us", "open_weights"}, // NO commodity cloud models
-		DataResidency:        "US",
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: []policy.Region{"CN", "RU", "IR", "KP"},
-	}
-}
-
-// ScreeningError represents an ITAR screening violation.
+// ScreeningError is a keyword finding for the caller to review.
 type ScreeningError struct {
-	Type    string `json:"type"` // "itar_controlled", "sanctioned_country", "unapproved_model"
+	Type    string `json:"type"`
 	Message string `json:"message"`
-	Code    int    `json:"code"` // 403-like error code for the caller
+	Code    int    `json:"code"`
 }
 
-// Pack is the Defense vertical pack.
+// Pack keeps a verified snapshot and its instance-local records. Do not copy it after first use.
 type Pack struct {
-	mu   sync.RWMutex
-	rule ResidencyRule
-	// sovereignPool contains models explicitly approved for defense use.
-	sovereignPool map[string]bool
-	// screeningKeywords holds ITAR-related terms to screen.
-	screeningTerms []string
+	snapshot installed.Snapshot
+	mu       sync.RWMutex
+	poolErr  error
 }
 
-// New creates a new Defense pack with default rules and ITAR screening terms.
+const (
+	poolState        = "pool"
+	screeningMatcher = "screening"
+)
+
+func asset() installed.Asset {
+	return installed.Asset{ID: ID, Region: RegionName, Digest: "b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29"}
+}
+
+func (p *Pack) current() *installed.Revision {
+	return p.snapshot.Bind(asset(), "", "")
+}
+
+// New loads the shipped profile. An unavailable profile denies evaluation and transform.
 func New() *Pack {
-	p := &Pack{
-		rule:          DefaultRules(),
-		sovereignPool: make(map[string]bool),
-		screeningTerms: []string{
-			"itar", "controlled technical data", "defense article",
-			"munitions", "fire control", "radar cross-section",
-			"guided missile", "ballistic trajectory", "encryption export",
-			"national defense", "military application",
-		},
-	}
+	p := &Pack{}
+	p.current()
 	return p
 }
 
-// ID implements verticals.Vertical.
+// Load verifies an operator-pinned program. Pass two empty strings for the shipped file.
+func Load(dir, digest string) (*Pack, error) {
+	p := &Pack{}
+	if _, err := p.snapshot.Bind(asset(), dir, digest).Program(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// ID is the stable assignment key across profile revisions.
 func (p *Pack) ID() string { return ID }
 
-// Region implements policy.Pack.
+// Region identifies the profile scope independently of its allowed destinations.
 func (p *Pack) Region() policy.Region { return RegionName }
 
-// Name returns the human-readable pack name.
-func (p *Pack) Name() string { return PackName }
+// Name returns the verified title, or an empty string when unavailable.
+func (p *Pack) Name() string { return p.current().Name() }
 
-// Description returns a short description of the pack's compliance scope.
-func (p *Pack) Description() string { return Description }
+// Description returns the verified summary, or an empty string when unavailable.
+func (p *Pack) Description() string { return p.current().Description() }
 
-// DefaultRules is exposed for DB seeding / admin UI.
-func (p *Pack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
-	}
+// DefaultRules reads a new copy of the shipped defaults.
+func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
+
+// DefaultRules returns a copy including any instance override.
+func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
+
+// Digest identifies the verified file. It is empty when the profile is unavailable.
+func (p *Pack) Digest() string { return p.current().Digest() }
+
+// HasProgram reports whether the verified revision uses the program host.
+func (p *Pack) HasProgram() bool { _, err := p.current().Program(); return err == nil }
+
+// SetRules replaces this instance's residency settings without changing the file pin.
+func (p *Pack) SetRules(r ResidencyRule) { p.current().SetRules(policy.ResidencyRule(r)) }
+
+// Evaluate checks the model region, preferring an explicit override to instance settings.
+func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
+	return p.current().Evaluate(ctx, in, override)
 }
 
-// SetRules updates the pack's residency rules.
-func (p *Pack) SetRules(r ResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
-}
-
-// AddToSovereignPool adds a model to the sovereign-only pool.
+// AddToSovereignPool adds an exact model string to the instance pool.
 func (p *Pack) AddToSovereignPool(model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sovereignPool[model] = true
+	program, err := p.current().Program()
+	if err != nil {
+		return
+	}
+	// A void mutator cannot report a rejected update; do not use an incomplete pool.
+	if err := program.Add(poolState, model); err != nil {
+		p.poolErr = err
+	}
 }
 
-// RemoveFromSovereignPool removes a model from the sovereign pool.
+// RemoveFromSovereignPool removes an exact model string from the instance pool.
 func (p *Pack) RemoveFromSovereignPool(model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.sovereignPool, model)
+	program, err := p.current().Program()
+	if err != nil {
+		return
+	}
+	if err := program.Remove(poolState, model); err != nil {
+		p.poolErr = err
+	}
 }
 
-// IsInSovereignPool checks if a model is in the sovereign pool.
+// IsInSovereignPool applies the pool's membership rule; an empty pool permits any model.
 func (p *Pack) IsInSovereignPool(model string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if len(p.sovereignPool) == 0 {
-		return true // empty pool = all allowed (nil maps have len 0)
+	program, err := p.current().Program()
+	if err != nil || p.poolErr != nil {
+		return false
 	}
-	_, exists := p.sovereignPool[model]
-	return exists
+	allowed, err := program.Contains(poolState, model)
+	return err == nil && allowed
 }
 
-// Evaluate implements policy.Pack — defense pack has hard residency gate.
-func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
-	}
-
-	var violations []string
-
-	// Defense: model MUST be in a sovereign jurisdiction.
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in sovereign pool", in.ModelRegion))
-	}
-
-	// Blacklisted countries are hard-deny.
-	for _, bk := range rule.BlacklistedCountries {
-		if in.ModelRegion == bk {
-			violations = append(violations, fmt.Sprintf("sanctioned country %q hard-denied by ITAR", bk))
-		}
-	}
-
-	return policy.Decision{
-		Allowed:    len(violations) == 0,
-		Region:     RegionName,
-		PackID:     ID,
-		Reason:     "",
-		Violations: violations,
-	}
-}
-
-// ScreenPrompt checks a prompt for ITAR-controlled technical data.
+// ScreenPrompt returns ordered keyword findings, or nil when none can be returned.
 func (p *Pack) ScreenPrompt(prompt string) []ScreeningError {
-	var errors []ScreeningError
-	lower := strings.ToLower(prompt)
-	for _, term := range p.screeningTerms {
-		if strings.Contains(lower, term) {
-			errors = append(errors, ScreeningError{
-				Type:    "itar_controlled",
-				Message: fmt.Sprintf("potential ITAR-controlled term detected: %q", term),
-				Code:    403,
-			})
-		}
+	program, err := p.current().Program()
+	if err != nil {
+		return nil
 	}
-	return errors
+	findings, err := program.Findings(screeningMatcher, verticals.Request{Prompt: prompt})
+	if err != nil || len(findings) == 0 {
+		return nil
+	}
+	out := make([]ScreeningError, len(findings))
+	for i, f := range findings {
+		out[i] = ScreeningError{Type: f.Type, Message: f.Message, Code: f.Code}
+	}
+	return out
 }
 
-// Transform implements verticals.Vertical — hard-deny non-sovereign models and screen for ITAR terms.
+// Transform applies the instance model pool before screening without rewriting the prompt.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	// Check sovereign pool membership.
-	if len(p.sovereignPool) > 0 && !p.IsInSovereignPool(in.ModelRequested) {
-		return ctx, verticals.Response{
-			Deny:   true,
-			Model:  "",
-			Prompt: "",
-		}, fmt.Errorf("model %q not in sovereign pool — ITAR violation", in.ModelRequested)
-	}
-
-	// Screen for ITAR terms.
-	screens := p.ScreenPrompt(in.Prompt)
-	if len(screens) > 0 {
-		if in.Metadata == nil {
-			in.Metadata = make(map[string]string)
-		}
-		in.Metadata["itar_screened"] = "true"
-		in.Metadata["flagged_terms"] = fmt.Sprintf("%d", len(screens))
-
-		// In defense mode, flag for manual review rather than auto-deny.
-		// The gateway can choose to hard-deny or route to human review.
-	}
-
-	resp := verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}
-	return ctx, resp, nil
-}
-
-// Report implements verticals.Vertical — generates ITAR compliance report.
-func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
+	// Pool updates cannot race the host's read-to-commit epoch check.
 	p.mu.RLock()
-	poolSize := len(p.sovereignPool)
-	p.mu.RUnlock()
-
-	return []byte(fmt.Sprintf(
-		`{"vertical":"defense","org_id":"%s","from":"%s","until":"%s","compliance":"itar","sovereign_pool_size":%d}`,
-		orgID, from, until, poolSize,
-	)), nil
+	defer p.mu.RUnlock()
+	if p.poolErr != nil {
+		return ctx, verticals.Response{Deny: true}, p.poolErr
+	}
+	ctx, out, err := p.current().Transform(ctx, in)
+	// The legacy response exposes policy denial detail only through the error.
+	out.DenyReason = ""
+	return ctx, out, err
 }
 
-// Ensure Pack implements verticals.Vertical at compile time.
+// Report exports the instance pool size for the supplied organization and period.
+func (p *Pack) Report(ctx context.Context, orgID, from, until, mode string) ([]byte, error) {
+	return p.current().Report(ctx, orgID, from, until, mode)
+}
+
 var _ verticals.Vertical = (*Pack)(nil)
