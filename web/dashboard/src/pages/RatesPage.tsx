@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ApiError } from '../api/transport'
 import { getRatesCatalog, type RatesCatalog, type RefModelEntry } from '../api/currencies'
 import { PageHeader } from '../components/astra/PageHeader'
 import { StateNotice } from '../components/astra/StateNotice'
@@ -11,26 +10,45 @@ import { usePermissions } from '../hooks/usePermissions'
 import { useTableUrlState } from '../hooks/useTableUrlState'
 import { formatDateTime, formatNumber } from '../i18n/format'
 import { RatesPromotionSection } from './RatesPromotionSection'
+import { ratesCatalogFailure, tokenRateState, type RatesCatalogFailure } from './ratesPageState'
 
-// Currencies UI slice 2 (brief 2026-11-02 §6.1): read-only view of the
-// committed reference rates catalog — the pricing every gateway request is
-// priced with. Session-scoped: ANY authenticated admin session may read it
-// (no org gate, no store dependency — handler reads the sealed snapshot), so
-// the page has no org picker and no permission gating; the server arbitrates.
-//
-// The citation (version + digest + provenance + notices) is the audit anchor:
-// the digest renders copyable (IdChip copies the full value).
-//
-// Slice 5 adds the root-only promotion workflow (diff → mandatory reason →
-// promote) BELOW the catalog. The catalog view itself stays read-only; the
-// mutation surface is confined to RatesPromotionSection, mounted only for
-// root sessions (fail-open when /me cannot answer — the server arbitrates).
+function TokenRateStatus({ rates }: { rates: RefModelEntry['rates'] }) {
+  const { t } = useTranslation()
+  switch (tokenRateState(rates)) {
+    case 'known': return t('rates.tokenRateKnown')
+    case 'free': return t('rates.tokenRateFree')
+    case 'unknown': return t('common.unknown')
+  }
+}
+
+function RatesCatalogNotice({ loading, failure, retry }: {
+  loading: boolean
+  failure: RatesCatalogFailure | null
+  retry: () => void
+}) {
+  const { t } = useTranslation()
+  if (loading) return <StateNotice state="loading" />
+  if (!failure || failure.kind === 'unavailable') {
+    return <StateNotice state="empty" message={t('rates.notAvailable')} />
+  }
+  const message = failure.kind === 'session'
+    ? t('rates.sessionRequired')
+    : failure.message || t('rates.loadFailed')
+  return (
+    <StateNotice
+      state="error"
+      title={t('states.failedToLoad')}
+      message={message}
+      action={{ label: t('common.retry'), onClick: retry }}
+    />
+  )
+}
 
 export function RatesPage() {
   const { t } = useTranslation()
   const perms = usePermissions()
   const [catalog, setCatalog] = useState<RatesCatalog | null>(null)
-  const [error, setError] = useState<ApiError | null>(null)
+  const [failure, setFailure] = useState<RatesCatalogFailure | null>(null)
   const [loading, setLoading] = useState(true)
   const { page, setPage, sort, setSort } = useTableUrlState('rates-models', {})
 
@@ -39,11 +57,11 @@ export function RatesPage() {
     try {
       const cat = await getRatesCatalog({ signal })
       setCatalog(cat)
-      setError(null)
+      setFailure(null)
     } catch (e) {
       if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') return
       setCatalog(null)
-      setError(e instanceof ApiError ? e : null)
+      setFailure(ratesCatalogFailure(e))
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
@@ -98,10 +116,9 @@ export function RatesPage() {
     {
       key: 'rates',
       header: t('rates.colRates'),
-      type: 'number',
-      align: 'right',
-      getSortValue: r => r.rates?.length ?? 0,
-      render: r => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatNumber(r.rates?.length ?? 0)}</span>,
+      type: 'text',
+      getSortValue: r => tokenRateState(r.rates),
+      render: r => <TokenRateStatus rates={r.rates} />,
     },
     {
       key: 'effective',
@@ -129,38 +146,9 @@ export function RatesPage() {
     <div className="space-y-6">
       <PageHeader title={t('rates.title')} purpose={t('rates.purpose')} />
 
-      {loading && !catalog && <StateNotice state="loading" />}
-
-      {!loading && !catalog && !error && (
-        <StateNotice state="empty" message={t('rates.notAvailable')} />
-      )}
-
-      {/* 501 = the deployment predates the currencies program — that is a
-          different answer from "failed to load", and it must not render a
-          fake empty catalog. */}
-      {error?.status === 501 && (
-        <StateNotice state="empty" message={t('rates.notAvailable')} />
-      )}
-
-      {error && error.status !== 501 && (
-        error.status === 401 || error.status === 403 ? (
-          <StateNotice
-            state="error"
-            title={t('states.failedToLoad')}
-            message={t('rates.sessionRequired')}
-            action={{ label: t('common.retry'), onClick: () => void load() }}
-          />
-        ) : (
-          <StateNotice
-            state="error"
-            title={t('states.failedToLoad')}
-            message={error.message || t('rates.loadFailed')}
-            action={{ label: t('common.retry'), onClick: () => void load() }}
-          />
-        )
-      )}
-
-      {catalog && (
+      {!catalog ? (
+        <RatesCatalogNotice loading={loading} failure={failure} retry={() => void load()} />
+      ) : (
         <>
           {catalog.ref.notices?.length > 0 && (
             <StateNotice
@@ -170,65 +158,7 @@ export function RatesPage() {
             />
           )}
 
-          <section aria-labelledby="rates-citation-title" className="astra-panel flex flex-col gap-3 p-4">
-            <h2 id="rates-citation-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">
-              {t('rates.citation')}
-            </h2>
-            <div className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
-              <p>
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.version')}: </span>
-                <span className="font-medium" style={{ fontFamily: 'var(--astra-font-code)' }}>{catalog.ref.version}</span>
-              </p>
-              <p>
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.generated')}: </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatDateTime(catalog.ref.generated_at, undefined)}</span>
-              </p>
-              <p className="flex flex-wrap items-center gap-2">
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.digest')}: </span>
-                <IdChip value={catalog.ref.digest} label={t('rates.copyDigest')} />
-              </p>
-              <p className="flex flex-wrap items-center gap-2">
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.packDigest')}: </span>
-                <IdChip value={catalog.ref.pack_digest} label={t('rates.copyDigest')} />
-              </p>
-              <p>
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.reviewSla')}: </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {catalog.ref.review_sla_days > 0
-                    ? t('rates.slaDays', { days: formatNumber(catalog.ref.review_sla_days) })
-                    : '—'}
-                </span>
-              </p>
-              <p className="min-w-0">
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.provenance')}: </span>
-                <span className="break-all" style={{ fontFamily: 'var(--astra-font-code)' }}>{catalog.ref.provenance || '—'}</span>
-              </p>
-              <p>
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.schema')}: </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatNumber(catalog.catalog.schema_version)}</span>
-              </p>
-              <p className="min-w-0">
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.source')}: </span>
-                <span className="break-all" style={{ fontFamily: 'var(--astra-font-code)' }}>{catalog.catalog.source || '—'}</span>
-              </p>
-              <p>
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.reviewer')}: </span>
-                {catalog.catalog.reviewer || <span className="text-[color:var(--astra-text-muted)]">—</span>}
-              </p>
-              <p className="flex flex-wrap items-center gap-2">
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.supersedes')}: </span>
-                {catalog.catalog.supersedes
-                  ? <IdChip value={catalog.catalog.supersedes} label={t('rates.copyDigest')} />
-                  : <span className="text-[color:var(--astra-text-muted)]">—</span>}
-              </p>
-              <p>
-                <span className="text-[color:var(--astra-text-muted)]">{t('rates.models')}: </span>
-                <span className="font-medium" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {t('rates.modelsCount', { count: formatNumber(catalog.catalog.models.length) })}
-                </span>
-              </p>
-            </div>
-          </section>
+          <RatesCatalogCitation catalog={catalog} />
 
           <section aria-labelledby="rates-entries-title" className="flex flex-col gap-3">
             <h2 id="rates-entries-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">
@@ -251,15 +181,77 @@ export function RatesPage() {
             />
           </section>
 
-          {/* Root-only promotion workflow (slice 5). Fail-open when /me
-              cannot answer (me === null after load): the controls render and
-              the server arbitrates — same doctrine as the BudgetsPage gates.
-              A known non-root session never sees the controls at all. */}
+          {/* The server enforces the root-only promotion grant even when /me is unavailable. */}
           {!perms.loading && (perms.isRoot || perms.me === null) && (
             <RatesPromotionSection onPromoted={() => void load()} />
           )}
         </>
       )}
     </div>
+  )
+}
+
+function RatesCatalogCitation({ catalog }: { catalog: RatesCatalog }) {
+  const { t } = useTranslation()
+  return (
+    <section aria-labelledby="rates-citation-title" className="astra-panel flex flex-col gap-3 p-4">
+      <h2 id="rates-citation-title" className="text-lg font-semibold text-[color:var(--astra-ink)]">
+        {t('rates.citation')}
+      </h2>
+      <div className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
+        <p>
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.version')}: </span>
+          <span className="font-medium" style={{ fontFamily: 'var(--astra-font-code)' }}>{catalog.ref.version}</span>
+        </p>
+        <p>
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.generated')}: </span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatDateTime(catalog.ref.generated_at, undefined)}</span>
+        </p>
+        <p className="flex flex-wrap items-center gap-2">
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.digest')}: </span>
+          <IdChip value={catalog.ref.digest} label={t('rates.copyDigest')} />
+        </p>
+        <p className="flex flex-wrap items-center gap-2">
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.packDigest')}: </span>
+          <IdChip value={catalog.ref.pack_digest} label={t('rates.copyDigest')} />
+        </p>
+        <p>
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.reviewSla')}: </span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {catalog.ref.review_sla_days > 0
+              ? t('rates.slaDays', { days: formatNumber(catalog.ref.review_sla_days) })
+              : '—'}
+          </span>
+        </p>
+        <p className="min-w-0">
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.provenance')}: </span>
+          <span className="break-all" style={{ fontFamily: 'var(--astra-font-code)' }}>{catalog.ref.provenance || '—'}</span>
+        </p>
+        <p>
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.schema')}: </span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatNumber(catalog.catalog.schema_version)}</span>
+        </p>
+        <p className="min-w-0">
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.source')}: </span>
+          <span className="break-all" style={{ fontFamily: 'var(--astra-font-code)' }}>{catalog.catalog.source || '—'}</span>
+        </p>
+        <p>
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.reviewer')}: </span>
+          {catalog.catalog.reviewer || <span className="text-[color:var(--astra-text-muted)]">—</span>}
+        </p>
+        <p className="flex flex-wrap items-center gap-2">
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.supersedes')}: </span>
+          {catalog.catalog.supersedes
+            ? <IdChip value={catalog.catalog.supersedes} label={t('rates.copyDigest')} />
+            : <span className="text-[color:var(--astra-text-muted)]">—</span>}
+        </p>
+        <p>
+          <span className="text-[color:var(--astra-text-muted)]">{t('rates.models')}: </span>
+          <span className="font-medium" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {t('rates.modelsCount', { count: formatNumber(catalog.catalog.models.length) })}
+          </span>
+        </p>
+      </div>
+    </section>
   )
 }

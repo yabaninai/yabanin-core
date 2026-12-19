@@ -1,10 +1,12 @@
 package adminstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +184,73 @@ func TestRatesCatalog_FromPackAndTamper(t *testing.T) {
 	if _, err := RefRatesCatalogFromPack(ratesTamperedPack(t, prev)); err == nil {
 		t.Fatal("tampered envelope must error")
 	}
+}
+
+const offlineRatesPack = "../pricing/testdata/offline-rates-next.pack.json"
+
+func TestRatesCatalog_OfflineRatesAndRefusal(t *testing.T) {
+	body, err := os.ReadFile(offlineRatesPack)
+	require.NoError(t, err)
+	rc, err := RefRatesCatalogFromPack(body)
+	require.NoError(t, err)
+	require.Equal(t, "cc5c382afa2fd10282f54f8d6589863c3b56ba226182fb03e25058936189f6bc", rc.Ref.Digest)
+	require.Equal(t, "d835985a339545bfe2261f3f06f0ef830e4ea9e8b69875e2a775f505efb79222", rc.Ref.PackDigest)
+	require.Len(t, rc.Catalog.Models, 3)
+	assertOfflineRatesRow(t, rc.Catalog.Models[0], "free", ptr(0.0), 0)
+	assertOfflineRatesRow(t, rc.Catalog.Models[1], "known", ptr(2.5), 10.75)
+	assertOfflineRatesRow(t, rc.Catalog.Models[2], "unknown", nil, 4)
+
+	tampered := bytes.Replace(body, []byte(`"amount": 2.5`), []byte(`"amount": 9.5`), 1)
+	require.NotEqual(t, body, tampered)
+	rejected, err := RefRatesCatalogFromPack(tampered)
+	require.ErrorContains(t, err, "pack_sha256 mismatch")
+	require.Nil(t, rejected, "a tampered pack must yield no catalog, including no fallback")
+}
+
+func assertOfflineRatesRow(t *testing.T, model pricing.RefModel, name string, in *float64, out float64) {
+	t.Helper()
+	require.Equal(t, "offline-fixture", model.Provider)
+	require.Equal(t, name, model.Model)
+	require.Equal(t, "USD", model.Currency)
+	require.Equal(t, []pricing.RefRate{
+		{Axis: "input", Unit: "per_1m_tokens", Amount: in},
+		{Axis: "output", Unit: "per_1m_tokens", Amount: &out},
+	}, model.Rates)
+}
+
+func TestRatesCatalog_OfflineWrongAnchorLeavesCurrentUnchanged(t *testing.T) {
+	body, err := os.ReadFile(offlineRatesPack)
+	require.NoError(t, err)
+	before, err := CurrentRefRatesCatalog()
+	require.NoError(t, err)
+	original := pricing.DefaultFilePricer()
+	t.Cleanup(func() { pricing.SetDefaultFilePricer(original) })
+
+	promotion, err := PromoteRefCatalog(body)
+	require.ErrorContains(t, err, "catalog chain: next supersedes")
+	require.Nil(t, promotion)
+	require.Same(t, original, pricing.DefaultFilePricer())
+	after, err := CurrentRefRatesCatalog()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestRatesCatalog_OfflineServingProjection(t *testing.T) {
+	body, err := os.ReadFile(offlineRatesPack)
+	require.NoError(t, err)
+	pricer, err := pricing.ServeCatalogFromPackAt(body, time.Date(2026, time.January, 11, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+
+	known, ok := pricer.Lookup("offline-fixture", "known")
+	require.True(t, ok)
+	require.Equal(t, 2.5, known.InputPerM)
+	require.Equal(t, 10.75, known.OutputPerM)
+	free, ok := pricer.Lookup("offline-fixture", "free")
+	require.True(t, ok)
+	require.Zero(t, free.InputPerM)
+	require.Zero(t, free.OutputPerM)
+	_, ok = pricer.Lookup("offline-fixture", "unknown")
+	require.False(t, ok, "the draft catalog row is visible for review, not priced at zero")
 }
 
 // TestRatesDiff_CountersAndRendered pins the happy diff: counters parsed

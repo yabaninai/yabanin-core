@@ -17,15 +17,16 @@ const (
 )
 
 type refPackVerifyReport struct {
-	Verified          bool   `json:"verified"`
-	Models            int    `json:"models"`
-	CatalogVersion    string `json:"catalog_version"`
-	CatalogDigest     string `json:"catalog_digest"`
-	PackSHA256        string `json:"pack_sha256"`
-	PackSchemaVersion int    `json:"pack_schema_version"`
-	GeneratedAt       string `json:"generated_at"`
-	Previous          string `json:"previous"`
-	PreviousDigest    string `json:"previous_digest,omitempty"`
+	Verified          bool               `json:"verified"`
+	Models            int                `json:"models"`
+	TokenRates        refTokenRateCounts `json:"token_rates"`
+	CatalogVersion    string             `json:"catalog_version"`
+	CatalogDigest     string             `json:"catalog_digest"`
+	PackSHA256        string             `json:"pack_sha256"`
+	PackSchemaVersion int                `json:"pack_schema_version"`
+	GeneratedAt       string             `json:"generated_at"`
+	Previous          string             `json:"previous"`
+	PreviousDigest    string             `json:"previous_digest,omitempty"`
 }
 
 func readRefPackSnapshot(path string) ([]byte, error) {
@@ -101,6 +102,7 @@ func writeRefPackVerifyJSON(cmd *cobra.Command, pack *pricing.RefPack, cat prici
 	report := refPackVerifyReport{
 		Verified:          true,
 		Models:            len(cat.Models),
+		TokenRates:        countRefTokenRates(cat.Models),
 		CatalogVersion:    cat.Version,
 		CatalogDigest:     pack.CatalogDigest,
 		PackSHA256:        pack.PackSHA256,
@@ -110,4 +112,28 @@ func writeRefPackVerifyJSON(cmd *cobra.Command, pack *pricing.RefPack, cat prici
 		PreviousDigest:    prev.digest,
 	}
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+}
+
+type refTokenRateCounts struct {
+	Known   int `json:"known"`
+	Free    int `json:"free"`
+	Unknown int `json:"unknown"`
+}
+
+// Count sealed input/output pairs, not currently serveable prices.
+func countRefTokenRates(models []pricing.RefModel) refTokenRateCounts {
+	var counts refTokenRateCounts
+	for i := range models {
+		in, hasInput := pricing.RateAmount(models[i], pricing.AxisInput)
+		out, hasOutput := pricing.RateAmount(models[i], pricing.AxisOutput)
+		switch {
+		case !hasInput || !hasOutput:
+			counts.Unknown++
+		case in == 0 && out == 0:
+			counts.Free++
+		default:
+			counts.Known++
+		}
+	}
+	return counts
 }

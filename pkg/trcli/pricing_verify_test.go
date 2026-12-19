@@ -13,6 +13,76 @@ import (
 	"github.com/reireirei/yabanin/pkg/pricing"
 )
 
+const (
+	offlineRatesPrevious = "../pricing/testdata/offline-rates-prev.pack.json"
+	offlineRatesNext     = "../pricing/testdata/offline-rates-next.pack.json"
+)
+
+func TestPricingVerifyOfflineRates(t *testing.T) {
+	stdout, stderr, err := runPricingVerifyArgs(t, "pricing", "verify",
+		"--pack", offlineRatesNext, "--previous", offlineRatesPrevious, "--json")
+	require.NoError(t, err)
+	require.Empty(t, stderr)
+	require.JSONEq(t, `{
+		"verified": true,
+		"models": 3,
+		"token_rates": {"known": 1, "free": 1, "unknown": 1},
+		"catalog_version": "offline-v2",
+		"catalog_digest": "cc5c382afa2fd10282f54f8d6589863c3b56ba226182fb03e25058936189f6bc",
+		"pack_sha256": "d835985a339545bfe2261f3f06f0ef830e4ea9e8b69875e2a775f505efb79222",
+		"pack_schema_version": 1,
+		"generated_at": "2026-01-11",
+		"previous": "verified",
+		"previous_digest": "0f07e53099ed6baf307f5fabdd34ca3d0fda7892abb76fd9f2a1a2ead3b06de5"
+	}`, stdout)
+}
+
+func TestPricingVerifyOfflineRatesRefusesInvalidPack(t *testing.T) {
+	body, err := os.ReadFile(offlineRatesNext)
+	require.NoError(t, err)
+	tampered := bytes.Replace(body, []byte(`"amount": 2.5`), []byte(`"amount": 9.5`), 1)
+	require.NotEqual(t, body, tampered)
+	dir := t.TempDir()
+	badPath := filepath.Join(dir, "tampered.pack.json")
+	require.NoError(t, os.WriteFile(badPath, tampered, 0o600))
+
+	for _, tc := range []struct{ name, pack, previous, wantErr string }{
+		{"changed rate", badPath, offlineRatesPrevious, "pack_sha256 mismatch"},
+		{"wrong sealed predecessor", offlineRatesNext, offlineRatesNext, "catalog chain: next supersedes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, _, err := runPricingVerifyArgs(t, "pricing", "verify",
+				"--pack", tc.pack, "--previous", tc.previous, "--json")
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Empty(t, stdout)
+		})
+	}
+}
+
+func TestCountRefTokenRates(t *testing.T) {
+	zero, positive := 0.0, 2.5
+	for _, tc := range []struct {
+		name  string
+		rates []pricing.RefRate
+		want  refTokenRateCounts
+	}{
+		{"absent output", []pricing.RefRate{{Axis: pricing.AxisInput, Amount: &zero}}, refTokenRateCounts{Unknown: 1}},
+		{"mixed amounts", []pricing.RefRate{
+			{Axis: pricing.AxisOutput, Amount: &positive},
+			{Axis: pricing.AxisInput, Amount: &zero},
+		}, refTokenRateCounts{Known: 1}},
+		{"nonzero cache does not change the free pair", []pricing.RefRate{
+			{Axis: pricing.AxisInput, Amount: &zero},
+			{Axis: pricing.AxisOutput, Amount: &zero},
+			{Axis: pricing.AxisCacheRead, Amount: &positive},
+		}, refTokenRateCounts{Free: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, countRefTokenRates([]pricing.RefModel{{Rates: tc.rates}}))
+		})
+	}
+}
+
 func TestPricingVerifyPreviousAndJSON(t *testing.T) {
 	dir := t.TempDir()
 
