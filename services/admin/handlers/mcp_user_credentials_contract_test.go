@@ -47,7 +47,7 @@ func TestMC4DeleteReceivesOrgScope(t *testing.T) {
 	t.Cleanup(h.Stop)
 	w := serveMC4(h.sessionAuthMiddleware()(OrgScopeMiddleware(next)), r)
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, "org-1", scope)
+	require.Equal(t, mc4Org, scope)
 }
 
 const mc4DeletePath = mc4Path + "/bridge/agent-1"

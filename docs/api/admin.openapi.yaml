@@ -2137,7 +2137,7 @@ paths:
                 confirmation: {type: string, description: Exact server/agent_id pair from the path}
       responses:
         "204": {description: Credential deleted}
-        "400": {description: Missing or incorrect confirmation}
+        "400": {description: Invalid organization UUID or missing or incorrect confirmation}
         "401": {description: Admin session missing or invalid}
         "403": {description: Root operator or valid CSRF token required}
         "404": {description: MCP server or credential not found}

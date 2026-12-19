@@ -127,10 +127,10 @@ test('deleteMcpGrant DELETEs the per-agent grant route (revoking orphans user cr
 test('listMcpUserCredentials accepts only masked operator rows for the selected org', async () => {
   installFetch(call => {
     assert.equal(call.url, '/api/organizations/org-mc4/mcp/user-credentials')
-    return { status: 200, body: [USER_CRED] }
+    return { status: 200, body: [USER_CRED, { ...USER_CRED, id: 'uc-2', agent_key_id: 'agent-10', kind: 'oauth' }] }
   })
   const rows = await listMcpUserCredentials('org-mc4')
-  assert.equal(rows?.length, 1)
+  assert.deepEqual(rows.map(row => row.kind), ['headers', 'oauth'])
   assert.equal(rows?.[0]?.status, 'active')
   assert.equal(rows?.[0]?.has_secret, true)
   assert.equal(rows?.[0]?.secret_last4, 'xy98')
@@ -152,6 +152,9 @@ test('listMcpUserCredentials accepts only masked operator rows for the selected 
 
   installFetch(() => ({ status: 200, body: [{ ...USER_CRED, secret_ct: 'fixture-ciphertext' }] }))
   await assert.rejects(listMcpUserCredentials('org-mc4'), /credential/i)
+
+  installFetch(() => ({ status: 200, body: [{ ...USER_CRED, kind: 'unknown-kind' }] }))
+  await assert.rejects(listMcpUserCredentials('org-mc4'), /Invalid MCP user credential list/)
 })
 
 test('deleteMcpUserCredential uses the admin session, CSRF and the typed confirmation', async () => {

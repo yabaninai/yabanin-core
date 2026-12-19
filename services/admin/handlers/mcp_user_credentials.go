@@ -49,12 +49,18 @@ func (h *AdminHandlers) deleteMCPUserCredential(w http.ResponseWriter, r *http.R
 	if !h.requireMCPUserCredentialStore(w) {
 		return
 	}
-	org, server, agent := r.PathValue("id"), r.PathValue("server"), r.PathValue("agent_id")
+	server, agent := r.PathValue("server"), r.PathValue("agent_id")
 	var body struct {
 		Confirmation string `json:"confirmation"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil || body.Confirmation != server+"/"+agent {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "confirmation must match server/agent_id"})
+		return
+	}
+	// Gateway version keys use the canonical UUID spelling, not PostgreSQL UUID equality.
+	org, err := adminstore.CanonicalOrgID(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "org_id must be a UUID"})
 		return
 	}
 	audit := adminstore.AuditLogEntryRecord{

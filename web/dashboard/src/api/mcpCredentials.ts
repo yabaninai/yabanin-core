@@ -32,8 +32,10 @@ export { listMcpServers }
 /** Per-user credential statuses (migration 0007 vocabulary, adminstore). */
 export type McpUserCredStatus = 'pending' | 'active' | 'orphaned' | 'needs_reauth' | 'needs_update'
 
+const mcpCredKinds = ['headers', 'oauth'] as const
+
 /** Credential kinds the store validates. */
-export type McpCredKind = 'headers' | 'oauth'
+export type McpCredKind = (typeof mcpCredKinds)[number]
 
 /** Masked server-level credential row (adminstore.MCPServerCredential). */
 export interface McpServerCredential {
@@ -54,7 +56,7 @@ export interface McpUserCredential {
   server_id: string
   server_name: string
   agent_key_id: string
-  kind: string
+  kind: McpCredKind
   secret_last4: string
   status: McpUserCredStatus
   version: number
@@ -122,23 +124,25 @@ export async function deleteMcpGrant(orgId: string, name: string, agentId: strin
 }
 
 const userCredentialTextFields = [
-  'id', 'org_id', 'server_id', 'server_name', 'agent_key_id', 'kind', 'secret_last4', 'created_at', 'updated_at',
+  'id', 'org_id', 'server_id', 'server_name', 'agent_key_id', 'secret_last4', 'created_at', 'updated_at',
 ] as const
+const userCredentialKinds = new Set<unknown>(mcpCredKinds)
 const userCredentialStatuses = new Set<unknown>(['pending', 'active', 'orphaned', 'needs_reauth', 'needs_update'])
-const userCredentialFields = new Set<string>([...userCredentialTextFields, 'status', 'has_secret', 'version', 'expires_at'])
+const userCredentialFields = new Set<string>([...userCredentialTextFields, 'kind', 'status', 'has_secret', 'version', 'expires_at'])
 
-function isMcpUserCredential(value: unknown, orgId: string): value is McpUserCredential {
+function isMcpUserCredential(value: unknown): value is McpUserCredential {
   if (value === null || typeof value !== 'object') return false
   const row = value as Record<string, unknown>
   if (!userCredentialTextFields.every(field => typeof row[field] === 'string')) return false
-  return String(row.org_id).toLowerCase() === orgId.toLowerCase() && Object.keys(row).every(field => userCredentialFields.has(field)) &&
-    userCredentialStatuses.has(row.status) && typeof row.has_secret === 'boolean' && Number.isSafeInteger(row.version) &&
+  return Object.keys(row).every(field => userCredentialFields.has(field)) &&
+    userCredentialKinds.has(row.kind) && userCredentialStatuses.has(row.status) &&
+    typeof row.has_secret === 'boolean' && Number.isSafeInteger(row.version) &&
     (row.expires_at === undefined || typeof row.expires_at === 'string')
 }
 
 export async function listMcpUserCredentials(orgId: string, opts?: RequestOptions): Promise<McpUserCredential[]> {
   const rows = await fetchJSON<unknown>(`/organizations/${encodeURIComponent(orgId)}/mcp/user-credentials`, opts)
-  if (!Array.isArray(rows) || !rows.every((row: unknown) => isMcpUserCredential(row, orgId))) {
+  if (!Array.isArray(rows) || !rows.every(isMcpUserCredential) || rows.some(row => row.org_id.toLowerCase() !== orgId.toLowerCase())) {
     throw new Error('Invalid MCP user credential list')
   }
   return rows
