@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -101,12 +103,20 @@ func (b *BridgeExecutor) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{Status: "error", Error: "bridge_unavailable"}, fmt.Errorf("bridge_unavailable: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeBodyLimit))
+	return decodeBridgeResult(resp)
+}
+
+func decodeBridgeResult(resp *http.Response) (Result, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeBodyLimit+1))
 	if err != nil {
 		return Result{Status: "error"}, err
 	}
+	// A valid prefix cannot establish write state for an oversized response.
+	if len(body) > bridgeBodyLimit {
+		return Result{Status: "error"}, fmt.Errorf("bridge response exceeds body limit")
+	}
 	var out Result
-	if err := json.Unmarshal(body, &out); err != nil {
+	if !unmarshalBridgeReply(body, &out) {
 		return Result{Status: "error"}, fmt.Errorf("bridge returned invalid JSON")
 	}
 	// Any non-2xx status is explicit — the error result carries the
@@ -122,6 +132,49 @@ func (b *BridgeExecutor) Run(ctx context.Context, req Request) (Result, error) {
 		return out, fmt.Errorf("%s", out.Error)
 	}
 	return out, nil
+}
+
+func unmarshalBridgeReply(body []byte, out *Result) bool {
+	// JSON v2 rejects duplicates. Inspect raw members because typed decoding
+	// accepts nulls and would ignore case variants as unknown fields.
+	var members map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(body, &members); err != nil || members == nil {
+		return false
+	}
+	for name, value := range members {
+		if !validBridgeReplyMember(name, value) {
+			return false
+		}
+	}
+	return jsonv2.Unmarshal(body, out) == nil
+}
+
+func validBridgeReplyMember(name string, value jsontext.Value) bool {
+	switch {
+	case strings.EqualFold(name, "status"):
+		return name == "status" && value.Kind() == '"'
+	case strings.EqualFold(name, "write_state"):
+		return name == "write_state" && value.Kind() == '"'
+	case strings.EqualFold(name, "wrote"):
+		return name == "wrote" && (value.Kind() == 't' || value.Kind() == 'f')
+	case strings.EqualFold(name, "changed_files"):
+		return name == "changed_files" && validBridgeChangedFiles(value)
+	default:
+		return true
+	}
+}
+
+func validBridgeChangedFiles(value jsontext.Value) bool {
+	var paths []*string
+	if err := jsonv2.Unmarshal(value, &paths); err != nil || paths == nil {
+		return false
+	}
+	for _, path := range paths {
+		if path == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func isLoopbackBridge(raw string) bool {
