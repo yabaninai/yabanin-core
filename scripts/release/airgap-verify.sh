@@ -215,7 +215,7 @@ check_release_file() {
 	' "$base/SHA256SUMS"
 }
 
-check_residency() {
+check_gateway_packs() {
 	local base="$1" file standalone=0
 	for file in yabanin yabanin-gateway; do
 		if [ -e "$base/$file" ] || [ -L "$base/$file" ]; then
@@ -225,17 +225,20 @@ check_residency() {
 		fi
 	done
 	[ "$standalone" -eq 1 ] || return 0
-	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] || return 1
+	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] && [ ! -L "$base/packs/verticals" ] || return 1
 	for file in id_pdp in_dpdp_rbi jp_appi sg_pdpa_mas; do
 		check_release_file "$base" "packs/residency/$file.json" || return 1
+	done
+	for file in education_ferpa legal_privilege; do
+		check_release_file "$base" "packs/verticals/$file.json" || return 1
 	done
 }
 
 # --- Stage 1: release artifacts (SHA256SUMS) --------------------------------
-if check_residency "$ARTIFACTS"; then
+if check_gateway_packs "$ARTIFACTS"; then
 	check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
 else
-	report FAIL residency "expected regular gateway and residency files, each listed once in SHA256SUMS"
+	report FAIL residency "expected regular gateway, residency and vertical files, each listed once in SHA256SUMS"
 fi
 
 # --- Stage 2: bundle-level manifest (manifest.sha256), when provided --------

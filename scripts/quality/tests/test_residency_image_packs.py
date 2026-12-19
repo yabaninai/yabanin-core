@@ -12,13 +12,15 @@ from pathlib import Path
 
 
 REPO = Path(__file__).resolve().parents[3]
-STAGER = REPO / "scripts/release/stage-residency-packs.sh"
-PACK_DIR = Path("packs/residency")
+STAGER = REPO / "scripts/release/stage-gateway-packs.sh"
+PACK_DIR = Path("packs")
 PACK_DIGESTS = {
-    "sg_pdpa_mas.json": "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
-    "in_dpdp_rbi.json": "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076",
-    "id_pdp.json": "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac",
-    "jp_appi.json": "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e",
+    "residency/sg_pdpa_mas.json": "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
+    "residency/in_dpdp_rbi.json": "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076",
+    "residency/id_pdp.json": "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac",
+    "residency/jp_appi.json": "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e",
+    "verticals/education_ferpa.json": "8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48",
+    "verticals/legal_privilege.json": "0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740",
 }
 EPOCH = 1700000000
 
@@ -32,6 +34,7 @@ class ResidencyImagePacks(unittest.TestCase):
         source.mkdir(parents=True)
         for name, digest in PACK_DIGESTS.items():
             copy = source / name
+            copy.parent.mkdir(exist_ok=True)
             shutil.copyfile(REPO / PACK_DIR / name, copy)
             self.assertEqual(hashlib.sha256(copy.read_bytes()).hexdigest(), digest, name)
         output = cwd / "output"
@@ -58,29 +61,29 @@ class ResidencyImagePacks(unittest.TestCase):
 
     def test_stages_only_pinned_files(self):
         source, output = self._fixture()
-        (source / "extra.json").write_bytes(b"{}\n")
         originals = {}
         for name in PACK_DIGESTS:
             asset = source / name
             originals[name] = asset.read_bytes()
             asset.chmod(0o600)
             os.utime(asset, (EPOCH - 1, EPOCH - 1))
-        for directory in (source.parent, source):
+        for directory in (source, source / "residency", source / "verticals"):
+            (directory / "extra.json").write_bytes(b"{}\n")
             directory.chmod(0o700)
             os.utime(directory, (EPOCH - 1, EPOCH - 1))
 
         result = self._stage(output)
         self.assertEqual(result.returncode, 0, result)
         packs = output / "packs"
-        staged = output / PACK_DIR
         self.assertEqual(set(output.iterdir()), {packs})
         self._assert_metadata(packs, stat.S_IFDIR | 0o755)
-        self.assertEqual(set(packs.iterdir()), {staged})
-        self._assert_metadata(staged, stat.S_IFDIR | 0o755)
-        self.assertEqual({path.name for path in staged.iterdir()}, set(PACK_DIGESTS))
+        self.assertEqual(set(packs.iterdir()), {packs / "residency", packs / "verticals"})
+        for directory in packs.iterdir():
+            self._assert_metadata(directory, stat.S_IFDIR | 0o755)
+        self.assertEqual({str(p.relative_to(packs)) for p in packs.glob("*/*")}, set(PACK_DIGESTS))
         for name, original in originals.items():
-            self._assert_metadata(staged / name, stat.S_IFREG | 0o644)
-            self.assertEqual((staged / name).read_bytes(), original, name)
+            self._assert_metadata(packs / name, stat.S_IFREG | 0o644)
+            self.assertEqual((packs / name).read_bytes(), original, name)
 
     def test_refuses_bad_sources(self):
         for name, fault in product(PACK_DIGESTS, ("absent", "tampered", "symlink")):
@@ -92,7 +95,7 @@ class ResidencyImagePacks(unittest.TestCase):
                 elif fault == "tampered":
                     asset.write_bytes(asset.read_bytes() + b"\n")
                 else:
-                    target = output.parent / name
+                    target = output.parent / asset.name
                     asset.rename(target)
                     asset.symlink_to(target)
 
@@ -100,7 +103,7 @@ class ResidencyImagePacks(unittest.TestCase):
                 self.assertGreater(result.returncode, 0, result)
 
     def test_refuses_linked_source_directories(self):
-        for directory in ("packs", "packs/residency"):
+        for directory in ("packs", "packs/residency", "packs/verticals"):
             with self.subTest(directory=directory):
                 _, output = self._fixture()
                 original = output.parent / directory
@@ -132,7 +135,7 @@ class ResidencyImageRecipes(unittest.TestCase):
     def test_standard_payload(self):
         builder, runtime = self.stages("Dockerfile")
         payload, = (step for step in builder if "tar -C /payload " in step)
-        stage = "&& sh scripts/release/stage-residency-packs.sh /payload/app &&"
+        stage = "&& sh scripts/release/stage-gateway-packs.sh /payload/app &&"
         self.assertIn(stage, payload)
         self.assertLess(payload.index(stage), payload.index("tar -C /payload -cf /payload.tar app usr"))
         self.assertEqual([s for s in runtime if s.startswith("COPY ")],
@@ -144,18 +147,20 @@ class ResidencyImageRecipes(unittest.TestCase):
 
     def test_hardened_payload(self):
         builder, runtime = self.stages("Dockerfile.hardened")
-        stage = "RUN mkdir /residency-root && sh scripts/release/stage-residency-packs.sh /residency-root"
+        stage = "RUN mkdir /gateway-root && sh scripts/release/stage-gateway-packs.sh /gateway-root"
         self.assertIn(stage, builder)
         self.assertEqual([s for s in runtime if s.startswith("COPY ")],
-                         ["COPY --from=builder /out/yabanin /yabanin", "COPY --from=builder /residency-root/ /"])
+                         ["COPY --from=builder /out/yabanin /yabanin", "COPY --from=builder /gateway-root/ /"])
         self.assertIn("USER 65532:65532", runtime)
         self.assertIn('ENTRYPOINT ["/yabanin"]', runtime)
 
     def test_context_limits_local_packs(self):
         rules = (REPO / ".dockerignore").read_text().splitlines()
-        self.assertEqual([line for line in rules if line.lstrip("!").startswith("packs/")],
-                         ["packs/*", "!packs/residency", "packs/residency/*",
-                          *("!packs/residency/" + name for name in PACK_DIGESTS)])
+        expected = ["packs/*"]
+        for directory in ("residency", "verticals"):
+            expected.extend([f"!packs/{directory}", f"packs/{directory}/*"])
+            expected.extend("!packs/" + name for name in PACK_DIGESTS if name.startswith(directory + "/"))
+        self.assertEqual([line for line in rules if line.lstrip("!").startswith("packs/")], expected)
 
 
 if __name__ == "__main__":

@@ -1872,10 +1872,14 @@ def _notice_binding_failures(root: Path, dist: Path, d: dict) -> list:
     return fails
 
 
-_RESIDENCY_PACKS = ("sg_pdpa_mas.json", "in_dpdp_rbi.json", "id_pdp.json", "jp_appi.json")
+_GATEWAY_PACKS = (
+    "packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
+    "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
+    "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json",
+)
 
 
-def _residency_file_failure(source: Path, shipped: Path, digests: list[str]) -> str | None:
+def _pack_file_failure(source: Path, shipped: Path, digests: list[str]) -> str | None:
     if source.is_symlink() or not source.is_file():
         return "source is not a regular file"
     if shipped.is_symlink() or not shipped.is_file():
@@ -1890,18 +1894,17 @@ def _residency_file_failure(source: Path, shipped: Path, digests: list[str]) -> 
     return None
 
 
-def _residency_binding_failures(root: Path, dist: Path, lines: list[str]) -> list[str]:
-    for directory in (root / "packs", root / "packs/residency",
-                      dist / "packs", dist / "packs/residency"):
+def _gateway_pack_failures(root: Path, dist: Path, lines: list[str]) -> list[str]:
+    for directory in (root / "packs", root / "packs/residency", root / "packs/verticals",
+                      dist / "packs", dist / "packs/residency", dist / "packs/verticals"):
         if directory.is_symlink() or not directory.is_dir():
             return [f"distribution: {directory.relative_to(root)} is not a non-symlink directory"]
 
     records = [line.partition(" ") for line in lines]
     fails = []
-    for name in _RESIDENCY_PACKS:
-        rel = f"packs/residency/{name}"
+    for rel in _GATEWAY_PACKS:
         digests = [digest for digest, _, field in records if field in (" " + rel, "*" + rel)]
-        problem = _residency_file_failure(root / rel, dist / rel, digests)
+        problem = _pack_file_failure(root / rel, dist / rel, digests)
         if problem:
             fails.append(f"distribution: {rel}: {problem}")
     return fails
@@ -1925,7 +1928,7 @@ def distribution_failures(root: Path, ev: dict) -> list:
     evb = {b.get("name"): b for b in d.get("binaries", [])}
     fails = _binary_binding_failures(root, dist, actual, evb)
     fails.extend(_notice_binding_failures(root, dist, d))
-    fails.extend(_residency_binding_failures(root, dist, lines))
+    fails.extend(_gateway_pack_failures(root, dist, lines))
     return fails
 
 

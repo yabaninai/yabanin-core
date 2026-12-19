@@ -295,6 +295,7 @@ if strict; then
 fi
 
 mkdir -p "$RELEASE_DIR"
+python3 scripts/residency_bundle.py --stage "$RELEASE_DIR"
 rm -f "$RELEASE_DIR"/yabanin "$RELEASE_DIR"/yabanin-* "$RELEASE_DIR"/SHA256SUMS "$RELEASE_DIR"/SHA256SUMS.sig \
     "$RELEASE_DIR"/SHA256SUMS.sig.bundle "$RELEASE_DIR"/sbom-* "$RELEASE_DIR"/sbom.spdx.json \
     "$RELEASE_DIR"/*.buildinfo "$RELEASE_DIR"/sbom.source \
@@ -305,7 +306,6 @@ rm -f "$RELEASE_DIR"/yabanin "$RELEASE_DIR"/yabanin-* "$RELEASE_DIR"/SHA256SUMS 
 # failed run leaves the exact input record and a completed release dir always
 # carries the A/B-verifier record.
 write_recipe_json || exit 1
-python3 scripts/residency_bundle.py --stage "$RELEASE_DIR"
 for entry in $UNIFIED $SERVICES; do
     name=${entry%%=*}; dir=${entry#*=}
     echo "building $RELEASE_DIR/$name ($dir)"
@@ -318,7 +318,7 @@ for entry in $UNIFIED $SERVICES; do
         -o "$RELEASE_DIR/$name" "./$dir" || exit 1
 done
 echo "computing SHA256SUMS"
-(cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* packs/residency/*.json > SHA256SUMS && cat SHA256SUMS)
+(cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* packs/residency/*.json packs/verticals/*.json > SHA256SUMS && cat SHA256SUMS)
 echo "generating SBOM"
 if command -v syft > /dev/null 2>&1; then
     # An absent scanner permits a fallback. An installed scanner that fails must stop the build.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the offline verifier's standalone residency inventory contract."""
+"""Check the offline verifier's standalone gateway inventory contract."""
 import hashlib
 import os
 import shutil
@@ -14,7 +14,7 @@ VERIFIER = REPO / "scripts/release/airgap-verify.sh"
 BINARIES = ("yabanin", "yabanin-gateway")
 PROFILES = tuple(f"packs/residency/{name}.json" for name in (
     "sg_pdpa_mas", "in_dpdp_rbi", "id_pdp", "jp_appi",
-))
+)) + ("packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json")
 
 
 class ResidencyRelease(unittest.TestCase):
@@ -31,6 +31,7 @@ class ResidencyRelease(unittest.TestCase):
         sentinel.write_bytes(b"#!/bin/sh\nexit 99\n")
         sentinel.chmod(0o755)
         (root / "packs/residency").mkdir(parents=True)
+        (root / "packs/verticals").mkdir()
         for path in PROFILES:
             shutil.copyfile(REPO / path, root / path)
         return root, (binary, *PROFILES)
@@ -70,16 +71,22 @@ class ResidencyRelease(unittest.TestCase):
 
     def test_missing_checksum_entry(self):
         root, inventory = self._standalone()
-        self._assert_refused(root, inventory[:-1])
+        for path in PROFILES:
+            with self.subTest(path=path):
+                self._assert_refused(root, [entry for entry in inventory if entry != path])
 
     def test_missing_file_also_omitted_from_inventory(self):
-        root, inventory = self._standalone()
-        (root / inventory[-1]).unlink()
-        self._assert_refused(root, inventory[:-1])
+        for path in PROFILES:
+            with self.subTest(path=path):
+                root, inventory = self._standalone()
+                (root / path).unlink()
+                self._assert_refused(root, [entry for entry in inventory if entry != path])
 
     def test_duplicate_checksum_entry(self):
         root, inventory = self._standalone()
-        self._assert_refused(root, (*inventory, inventory[-1]))
+        for path in PROFILES:
+            with self.subTest(path=path):
+                self._assert_refused(root, (*inventory, path))
 
     def test_gateway_must_be_bound_once(self):
         for binary in BINARIES:
@@ -92,21 +99,25 @@ class ResidencyRelease(unittest.TestCase):
 
     def test_checksum_for_another_filename_cannot_cover_a_profile(self):
         root, inventory = self._standalone()
-        other = PROFILES[-1] + " "
-        shutil.copyfile(root / PROFILES[-1], root / other)
-        self._assert_refused(root, (*inventory[:-1], other))
+        for path in PROFILES:
+            with self.subTest(path=path):
+                other = path + " "
+                shutil.copyfile(root / path, root / other)
+                self._assert_refused(root, [other if entry == path else entry for entry in inventory])
 
     def test_symlink_directories(self):
-        for directory in ("packs", "packs/residency"):
+        for directory in ("packs", "packs/residency", "packs/verticals"):
             with self.subTest(directory=directory):
                 root, inventory = self._standalone()
                 self._link_outside_artifacts(root, directory)
                 self._assert_refused(root, inventory)
 
     def test_symlink_profile(self):
-        root, inventory = self._standalone()
-        self._link_outside_artifacts(root, PROFILES[-1])
-        self._assert_refused(root, inventory)
+        for path in PROFILES:
+            with self.subTest(path=path):
+                root, inventory = self._standalone()
+                self._link_outside_artifacts(root, path)
+                self._assert_refused(root, inventory)
 
     def test_nonregular_profile_is_rejected_before_hashing(self):
         root, inventory = self._standalone()

@@ -41,7 +41,7 @@ RUN case "${SOURCE_DATE_EPOCH:-}" in \
             exit 1 ;; \
         esac
 RUN touch -d "@${SOURCE_DATE_EPOCH}" /out/*
-RUN mkdir /residency-root && sh scripts/release/stage-residency-packs.sh /residency-root
+RUN mkdir /gateway-root && sh scripts/release/stage-gateway-packs.sh /gateway-root
 # Keep the fail-loud convention of scripts/release/release-artifacts.sh: a
 # missing or non-integer epoch must fail the build instead of silently leaving
 # wall-clock bytes in the OCI layer. Full digest determinism additionally
@@ -56,7 +56,7 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 LABEL org.opencontainers.image.title="yabanin" \
       org.opencontainers.image.description="Yabanin (hardened, non-root)"
 COPY --from=builder /out/yabanin /yabanin
-COPY --from=builder /residency-root/ /
+COPY --from=builder /gateway-root/ /
 USER 65532:65532
 ENTRYPOINT ["/yabanin"]
 CMD ["gateway"]

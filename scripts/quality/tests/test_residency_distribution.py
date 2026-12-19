@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GATE = ROOT / "scripts/release/release_gate_check.sh"
 PROFILES = tuple(f"packs/residency/{name}.json" for name in (
     "sg_pdpa_mas", "in_dpdp_rbi", "id_pdp", "jp_appi",
-))
+)) + ("packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json")
 
 
 def digest(path):
@@ -70,6 +70,7 @@ class DistributionTest(unittest.TestCase):
             with self.subTest(target=name), tempfile.TemporaryDirectory() as base:
                 root = Path(base) / "release"
                 (root / "packs/residency").mkdir(parents=True)
+                (root / "packs/verticals").mkdir()
                 fixture(root, name)
                 for path in PROFILES:
                     shutil.copyfile(ROOT / path, root / path)
@@ -79,8 +80,10 @@ class DistributionTest(unittest.TestCase):
                 for path in PROFILES:
                     with self.subTest(profile=path):
                         self.refused(self.check(root, name, PROFILES, excluded=path), path)
-                        (root / path).unlink()
                         remaining = [p for p in PROFILES if p != path]
+                        self.refused(self.check(root, name, remaining), path)
+                        self.refused(self.check(root, name, [*PROFILES, path]), path)
+                        (root / path).unlink()
                         self.refused(self.check(root, name, remaining), path)
                         (root / path).symlink_to(ROOT / path)
                         self.refused(self.check(root, name, PROFILES), path)
@@ -88,12 +91,17 @@ class DistributionTest(unittest.TestCase):
                         shutil.copyfile(ROOT / path, root / path)
 
     def test_linked_directory_is_rejected_even_when_all_files_match(self):
-        with tempfile.TemporaryDirectory() as base:
-            root = Path(base) / "release"
-            (root / "packs").mkdir(parents=True)
-            fixture(root, "yabanin")
-            (root / "packs/residency").symlink_to(ROOT / "packs/residency", target_is_directory=True)
-            self.refused(self.check(root, "yabanin", PROFILES), "linked residency directory: packs/residency")
+        for directory in ("packs/residency", "packs/verticals"):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as base:
+                root = Path(base) / "release"
+                (root / "packs").mkdir(parents=True)
+                fixture(root, "yabanin")
+                (root / directory).symlink_to(ROOT / directory, target_is_directory=True)
+                for path in PROFILES:
+                    if not path.startswith(directory + "/"):
+                        (root / path).parent.mkdir(exist_ok=True)
+                        shutil.copyfile(ROOT / path, root / path)
+                self.refused(self.check(root, "yabanin", PROFILES), "linked gateway pack directory: " + directory)
 
     def refused(self, result, path):
         self.assertEqual(result.returncode, 1, result)
