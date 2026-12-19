@@ -81,17 +81,19 @@ func TestGuardPacksCompareSampleEqualCounts(t *testing.T) {
 func TestGuardPacksCompareSampleOnlySelectedDetectors(t *testing.T) {
 	p, unchanged := newCoveragePair(t, changedDeclarations)
 	defer unchanged()
-	for sample, matches := range map[string]string{
-		"GPBLOCK_SECRET_TOKEN": `[{"rule_id":"alpha","rule_version":"1","start_byte":0,"end_byte":20}]`,
-		"4111111111111111":     `[]`,
-		" ":                    `[]`,
+	for _, tc := range []struct {
+		sample, matches string
+	}{
+		{"GPBLOCK_SECRET_TOKEN", `[{"rule_id":"alpha","rule_version":"1","start_byte":0,"end_byte":20}]`},
+		{"4111111111111111", `[]`},
+		{" ", `[]`},
 	} {
-		got := p.compareSample(t, p.withSample(t, sample), http.StatusOK)
+		got := p.compareSample(t, p.withSample(t, tc.sample), http.StatusOK)
 		require.JSONEq(t, fmt.Sprintf(`{
 			"current":{"pack_id":"alpha","pack_version":"2","key_id":"rotated","digest":%q,"at_finding_limit":false,"matches":%s},
 			"previous":{"pack_id":"alpha","pack_version":"1","key_id":"publisher","digest":%q,"at_finding_limit":false,"matches":%s},
 			"matches_changed":false,"comparison_at_limit":false
-		}`, p.currentDigest, matches, p.previousDigest, matches), got)
+		}`, p.currentDigest, tc.matches, p.previousDigest, tc.matches), got)
 	}
 }
 
