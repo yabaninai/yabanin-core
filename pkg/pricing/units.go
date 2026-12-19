@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"math"
@@ -130,9 +131,9 @@ func ValidateUnitFile(uf UnitFile) error {
 	return nil
 }
 
-// ParseUnitFile reads and validates a unit file from r. It returns the
-// validated file and the SHA256 hex of the raw bytes (provenance
-// fingerprint).
+// ParseUnitFile rejects duplicate or unknown JSON members and requires an
+// explicit rate in every entry. It returns the validated file and the SHA256
+// hex of the raw bytes (provenance fingerprint).
 func ParseUnitFile(r io.Reader) (UnitFile, string, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
@@ -156,7 +157,7 @@ func decodeUnitFile(data []byte) (UnitFile, error) {
 			Rate *float64 `json:"rate"`
 		} `json:"units"`
 	}
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return UnitFile{}, err
 	}
 	uf := doc.UnitFile

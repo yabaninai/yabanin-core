@@ -200,7 +200,7 @@ func TestParseUnitFile(t *testing.T) {
 	}
 }
 
-func TestParseUnitFileRequiresExplicitRate(t *testing.T) {
+func TestUnitPricingFileRequiresOneExplicitRate(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
 		accepted    bool
@@ -208,6 +208,9 @@ func TestParseUnitFileRequiresExplicitRate(t *testing.T) {
 		{name: "missing"},
 		{name: "null", field: `,"rate":null`},
 		{name: "explicit zero", field: `,"rate":0`, accepted: true},
+		{name: "duplicate zero then nonzero", field: `,"rate":0,"rate":0.0025`},
+		{name: "duplicate nonzero then zero", field: `,"rate":0.0025,"rate":0`},
+		{name: "case variant", field: `,"rate":0,"Rate":0.0025`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"source":"s","date":"2026-12-19","currency":"USD","units":[{"provider":"p","model":"m","unit":"per_character"` + tc.field + `}]}`
@@ -217,7 +220,7 @@ func TestParseUnitFileRequiresExplicitRate(t *testing.T) {
 					t.Fatalf("explicit zero: file=%+v err=%v", uf, err)
 				}
 			} else if err == nil {
-				t.Fatal("unpriced entry was accepted as an explicit zero")
+				t.Fatalf("invalid price accepted: %+v", uf)
 			}
 		})
 	}
