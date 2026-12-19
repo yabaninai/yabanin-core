@@ -98,6 +98,11 @@ func (s *stand) controlRequestOpts(t *testing.T, label, orgID string, opts chatO
 	}
 	if opts.stream {
 		validateChatSSE(t, s, body)
+		// The fixture flushes [DONE] before recording the provider receipt.
+		requireEventually(t, 5*time.Second, 10*time.Millisecond, func() bool {
+			_, _, receipts := s.fixture.Counts(rid)
+			return receipts > 0
+		}, "harness: missing provider receipt for streamed control %s", rid)
 	} else {
 		validateChatReply(t, s, body)
 	}
