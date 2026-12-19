@@ -13,9 +13,15 @@ import (
 )
 
 var (
-	errProfile = errors.New("vertical profile: unavailable or invalid document")
-	token      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	country    = regexp.MustCompile(`^[A-Z]{2}$`)
+	// ErrUnavailable indicates a missing, unreadable or unsafe file.
+	ErrUnavailable = errors.New("vertical profile: file unavailable")
+	// ErrDigestMismatch indicates an invalid pin or unexpected file bytes.
+	ErrDigestMismatch = errors.New("vertical profile: digest mismatch")
+	// ErrInvalid indicates an invalid document or a mismatched identity.
+	ErrInvalid = errors.New("vertical profile: invalid document or identity")
+
+	token   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	country = regexp.MustCompile(`^[A-Z]{2}$`)
 )
 
 type document struct {
@@ -61,21 +67,13 @@ type reportLabels struct {
 // Load verifies the raw SHA-256 and selected identity of dir/<id>.json.
 // The directory must be absolute. Loading does not register or enable a pack.
 func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
-	if !packfile.ValidID(id) || !packfile.ValidDigest(digest) {
-		return nil, errProfile
-	}
-	root, err := packfile.OpenDirectory(dir)
+	data, err := readPinned(dir, id, digest)
 	if err != nil {
-		return nil, errProfile
-	}
-	data, err := packfile.ReadPinned(root, id+".json", digest)
-	closeErr := root.Close()
-	if err != nil || closeErr != nil {
-		return nil, errProfile
+		return nil, err
 	}
 	var doc document
 	if jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)) != nil || !doc.validHeader(id, region) {
-		return nil, errProfile
+		return nil, ErrInvalid
 	}
 	rules, err := doc.Defaults.rules()
 	if err != nil {
@@ -90,6 +88,28 @@ func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
 		name: doc.Name, description: doc.Description,
 		defaults: rules, matcher: match, report: doc.Report,
 	}, nil
+}
+
+func readPinned(dir, id, digest string) ([]byte, error) {
+	if !packfile.ValidID(id) {
+		return nil, ErrInvalid
+	}
+	if !packfile.ValidDigest(digest) {
+		return nil, ErrDigestMismatch
+	}
+	root, err := packfile.OpenDirectory(dir)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	data, err := packfile.ReadPinned(root, id+".json", digest)
+	closeErr := root.Close()
+	if errors.Is(err, packfile.ErrDigestMismatch) {
+		return nil, ErrDigestMismatch
+	}
+	if err != nil || closeErr != nil {
+		return nil, ErrUnavailable
+	}
+	return data, nil
 }
 
 func (d *document) validHeader(id string, region policy.Region) bool {
@@ -121,12 +141,12 @@ func validList[T ~string](items []T, pattern *regexp.Regexp) bool {
 func (d *defaults) rules() (policy.ResidencyRule, error) {
 	if d.CrossBorderAllowed == nil || !country.MatchString(string(d.DataResidency)) ||
 		!validList(d.AllowedJurisdictions, country) || !validList(d.AllowedModelFamilies, token) {
-		return policy.ResidencyRule{}, errProfile
+		return policy.ResidencyRule{}, ErrInvalid
 	}
 	var blocked []policy.Region
 	if d.BlacklistedCountries != nil {
 		if jsonv2.Unmarshal(d.BlacklistedCountries, &blocked) != nil || !validList(blocked, country) {
-			return policy.ResidencyRule{}, errProfile
+			return policy.ResidencyRule{}, ErrInvalid
 		}
 	}
 	return policy.ResidencyRule{
@@ -138,14 +158,14 @@ func (d *defaults) rules() (policy.ResidencyRule, error) {
 
 func (t *transform) compile() (matcher, error) {
 	if t.Source != "prompt" && t.Source != "prompt_system" {
-		return matcher{}, errProfile
+		return matcher{}, ErrInvalid
 	}
 	if len(t.Metadata) == 0 || len(t.Metadata) > 16 {
-		return matcher{}, errProfile
+		return matcher{}, ErrInvalid
 	}
 	for key, value := range t.Metadata {
 		if !token.MatchString(key) || !validText(value, 256) {
-			return matcher{}, errProfile
+			return matcher{}, ErrInvalid
 		}
 	}
 	terms, err := compileMarkers(t.Markers)
@@ -161,14 +181,14 @@ func (t *transform) compile() (matcher, error) {
 
 func compileMarkers(terms []string) ([]marker, error) {
 	if len(terms) == 0 || len(terms) > 64 {
-		return nil, errProfile
+		return nil, ErrInvalid
 	}
 	seen := make(map[string]bool, len(terms))
 	out := make([]marker, 0, len(terms))
 	for _, term := range terms {
 		folded := strings.ToLower(term)
 		if !validText(term, 128) || seen[folded] {
-			return nil, errProfile
+			return nil, ErrInvalid
 		}
 		seen[folded] = true
 		out = append(out, marker{literal: term, folded: folded})
@@ -182,13 +202,13 @@ func (t *transform) denial() (denial, error) {
 	}
 	var d denial
 	if t.Action != "deny" || jsonv2.Unmarshal(t.Deny, &d, jsonv2.RejectUnknownMembers(true)) != nil {
-		return denial{}, errProfile
+		return denial{}, ErrInvalid
 	}
 	if _, exists := t.Metadata[d.MarkerKey]; exists || !token.MatchString(d.MarkerKey) {
-		return denial{}, errProfile
+		return denial{}, ErrInvalid
 	}
 	if !validText(d.ReasonPrefix, 256) || !validText(d.ReasonSuffix, 256) || !validText(d.ErrorPrefix, 256) {
-		return denial{}, errProfile
+		return denial{}, ErrInvalid
 	}
 	return d, nil
 }
