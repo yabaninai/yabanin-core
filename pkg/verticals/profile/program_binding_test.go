@@ -47,8 +47,8 @@ func TestPinnedProgramBinding(t *testing.T) {
 	require.Same(t, p, same)
 	require.Equal(t, pin, rev.Digest())
 	out, err := rev.Report(t.Context(), "org", "", "", "")
-	require.NoError(t, err)
-	require.Equal(t, `{"shelf":"tools","owner":"org","entries":0,"slots":3}`, string(out))
+	require.ErrorIs(t, err, profile.ErrScope)
+	require.Nil(t, out)
 	var legacy installed.Snapshot
 	_, err = legacy.Bind(asset, dir, newPin).Program()
 	require.ErrorIs(t, err, profile.ErrCapability)

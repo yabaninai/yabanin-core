@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -23,6 +24,9 @@ type reportField struct {
 	value func(*Program, reportArgs) (string, error)
 }
 type ReportOptions struct{ AllowAggregate bool }
+
+var ErrScope = errors.New("vertical profile: aggregate report not authorized")
+
 type reportArgs struct {
 	org, from, until string
 	options          ReportOptions
@@ -107,7 +111,8 @@ func (a reportArgs) get(key string) string {
 func cardinality(raw jsontext.Value, p *Program) reportField {
 	var f struct {
 		fieldHeader
-		State string `json:"state"`
+		State     string `json:"state"`
+		Aggregate bool   `json:"aggregate"`
 	}
 	if strict(raw, &f) != nil {
 		return reportField{}
@@ -115,7 +120,13 @@ func cardinality(raw jsontext.Value, p *Program) reportField {
 	if _, err := p.size(f.State); err != nil {
 		return reportField{}
 	}
-	return reportField{f.Name, func(p *Program, _ reportArgs) (string, error) { n, err := p.size(f.State); return strconv.Itoa(n), err }}
+	return reportField{f.Name, func(p *Program, args reportArgs) (string, error) {
+		if p.requestDerived[f.State] && !(f.Aggregate && args.options.AllowAggregate) {
+			return "", ErrScope
+		}
+		n, err := p.size(f.State)
+		return strconv.Itoa(n), err
+	}}
 }
 
 type sumField struct {

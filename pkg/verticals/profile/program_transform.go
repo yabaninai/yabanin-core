@@ -123,6 +123,7 @@ func compileAction(op string, raw jsontext.Value, p *Program) action {
 	case "put_on_match":
 		var put insertion
 		if put.compile(raw, p) {
+			p.requestDerived[put.State] = true
 			return put.apply
 		}
 	case "substitute_if_over":

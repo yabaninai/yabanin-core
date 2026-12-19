@@ -27,15 +27,16 @@ type programDoc struct {
 
 // Program is a verified instruction set and its private mutable records. Do not copy it.
 type Program struct {
-	mu         sync.RWMutex
-	epoch      uint64
-	sets       map[string]map[string]bool
-	tables     map[string]map[string]string
-	matchers   map[string]*detector
-	evaluation evaluation
-	pipeline   pipeline
-	export     export
-	cost       *costModel
+	mu             sync.RWMutex
+	epoch          uint64
+	sets           map[string]map[string]bool
+	tables         map[string]map[string]string
+	requestDerived map[string]bool
+	matchers       map[string]*detector
+	evaluation     evaluation
+	pipeline       pipeline
+	export         export
+	cost           *costModel
 }
 
 func (p *Pack) Program() (*Program, error) {
@@ -113,6 +114,7 @@ func (p *Program) compileFields(d *programDoc) error {
 	if err := p.loadDefinitions(d); err != nil {
 		return err
 	}
+	p.requestDerived = make(map[string]bool)
 	if !p.evaluation.compile(p) {
 		return invalidField("program.evaluate")
 	}

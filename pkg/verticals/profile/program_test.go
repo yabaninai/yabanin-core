@@ -18,7 +18,7 @@ const inventory = `{"schema_version":"vertical.profile.v1","pack_id":"example.lo
 "serial":{"kind":"re2","source":"prompt","collect":"all_occurrences","hint":{"prefix_runes":1,"mask_all_through":2,"suffix":"~"},"rules":[{"id":"serial","pattern":"界[0-9]+","replacement":"item"},{"id":"item","pattern":"item","replacement":"box"}]}},
 "evaluate":{"reason":"join","separator":" | ","checks":[{"op":"family_allow","message":"family %q"},{"op":"region_block_each","message":"blocked %q"},{"op":"region_allow","message":"region %q"},{"op":"set_allow","state":"pool","field":"model_requested","message":"pool %q"}]},
 "transform":{"effect":"mandatory","metadata_init":"on_success","steps":[{"op":"require_member","state":"pool","field":"model_requested","message":"missing %q"},{"op":"put_on_match","matcher":"tags","state":"items","field":"model_requested","prefix":"bin-","bytes":2,"value":"seen"},{"op":"annotate","matcher":"tags","literals":{"flag":"yes"},"count_key":"tags"},{"op":"redact","matcher":"serial","count_from":"original","count_key":"serials","types_key":"kinds"}]},
-"report":{"encoding":"json_v1","fields":[{"name":"shelf","kind":"string","value":"tools"},{"name":"owner","kind":"arg","arg":"org_id"},{"name":"entries","kind":"cardinality","state":"items"},{"name":"slots","kind":"number","value":3}]}}}`
+"report":{"encoding":"json_v1","fields":[{"name":"shelf","kind":"string","value":"tools"},{"name":"owner","kind":"arg","arg":"org_id"},{"name":"entries","kind":"cardinality","state":"items","aggregate":true},{"name":"slots","kind":"number","value":3}]}}}`
 
 func TestInventoryPolicy(t *testing.T) {
 	p := loadExample(t, inventory)
@@ -67,7 +67,7 @@ func TestProgramNumberAndMessageBytes(t *testing.T) {
 	require.NoError(t, r.Add("pool", "one"))
 	d := p.Evaluate(t.Context(), policy.EvalContext{ModelRequested: "two"}, &policy.ResidencyRule{})
 	require.Equal(t, `pool at 50%: "two"`, d.Reason)
-	out, err := p.Report(t.Context(), "a", "", "", "")
+	out, err := r.Report("a", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
 	require.Equal(t, `{"shelf":"tools","owner":"a","entries":0,"slots":9007199254740993}`, string(out))
 }
@@ -92,7 +92,7 @@ func TestInventoryTransform(t *testing.T) {
 	in.ModelRequested = "畑tool"
 	_, _, err = p.Transform(ctx, in)
 	require.NoError(t, err)
-	b, err := p.Report(ctx, `a"<`, "", "", "")
+	b, err := r.Report(`a"<`, "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
 	require.Equal(t, `{"shelf":"tools","owner":"a\"\u003c","entries":1,"slots":3}`, string(b))
 	require.NoError(t, r.Add("pool", "other"))
@@ -172,13 +172,42 @@ func TestMandatoryResidual(t *testing.T) {
 func TestProgramRawExport(t *testing.T) {
 	raw := strings.NewReplacer("json_v1", "legacy_raw_strings", `"reason":"join","separator":" | "`, `"reason":"empty"`).Replace(inventory)
 	p := loadExample(t, raw)
-	b, err := p.Report(t.Context(), "q\"\n<", "", "", "")
+	r, err := p.Program()
+	require.NoError(t, err)
+	b, err := r.Report("q\"\n<", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
 	require.Equal(t, "{\"shelf\":\"tools\",\"owner\":\"q\"\n<\",\"entries\":0,\"slots\":3}", string(b))
 	d := p.Evaluate(t.Context(), policy.EvalContext{}, nil)
 	require.False(t, d.Allowed)
 	require.Empty(t, d.Reason)
 	require.Len(t, d.Violations, 2)
+}
+
+func TestRequestDerivedReportScope(t *testing.T) {
+	for _, declared := range []bool{false, true} {
+		raw := inventory
+		if !declared {
+			raw = strings.Replace(raw, `,"aggregate":true`, "", 1)
+		}
+		pack := loadExample(t, raw)
+		p, err := pack.Program()
+		require.NoError(t, err)
+		for _, prompt := range []string{"clean", "red"} {
+			_, _, err := pack.Transform(t.Context(), verticals.Request{OrgID: "writer", Prompt: prompt, ModelRequested: "model"})
+			require.NoError(t, err)
+			out, err := pack.Report(t.Context(), "reader", "", "", "")
+			require.ErrorIs(t, err, profile.ErrScope)
+			require.Nil(t, out)
+		}
+		out, err := p.Report("reader", "", "", profile.ReportOptions{AllowAggregate: true})
+		if declared {
+			require.NoError(t, err)
+			require.Contains(t, string(out), `"entries":1`)
+		} else {
+			require.ErrorIs(t, err, profile.ErrScope)
+			require.Nil(t, out)
+		}
+	}
 }
 
 func TestPipelineRollback(t *testing.T) {
