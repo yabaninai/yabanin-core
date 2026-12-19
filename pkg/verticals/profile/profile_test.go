@@ -123,7 +123,7 @@ func TestProfileExport(t *testing.T) {
 	p := loadExample(t, example)
 	report, err := p.Report(t.Context(), "org", "first", "last", "saas")
 	require.NoError(t, err)
-	require.Equal(t, `{"vertical":"local","org_id":"org","from":"first","until":"last","compliance":"demo"}`, string(report))
+	require.Equal(t, []byte(`{"vertical":"local","org_id":"org","from":"first","until":"last","compliance":"demo"}`), report)
 	report, err = p.Report(t.Context(), `a","x":"y`, "x\ny", `q\r`, "onprem")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"vertical":"local","org_id":"a\",\"x\":\"y","from":"x\ny","until":"q\\r","compliance":"demo"}`, string(report))

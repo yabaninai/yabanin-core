@@ -16,6 +16,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
+// Asset fixes the expected identity and shipped digest of one profile.
 type Asset struct {
 	ID     string
 	Region policy.Region
@@ -28,6 +29,7 @@ type Snapshot struct {
 	revision Revision
 }
 
+// Revision holds one load result and its instance-local rule override.
 type Revision struct {
 	asset Asset
 	pack  *profile.Pack
@@ -35,6 +37,7 @@ type Revision struct {
 	rules atomic.Pointer[policy.ResidencyRule]
 }
 
+// Bind uses the first directory and pin supplied, even if verification fails.
 func (s *Snapshot) Bind(asset Asset, dir, digest string) *Revision {
 	s.once.Do(func() {
 		s.revision.asset = asset
@@ -73,8 +76,10 @@ func shippedDirectory() string {
 	return filepath.Join(filepath.Dir(path), "packs", "verticals")
 }
 
+// Err reports the original verification failure, if any.
 func (r *Revision) Err() error { return r.err }
 
+// Digest is empty unless the profile matched the selected pin.
 func (r *Revision) Digest() string {
 	if r.pack == nil {
 		return ""
@@ -82,6 +87,7 @@ func (r *Revision) Digest() string {
 	return r.asset.Digest
 }
 
+// Name returns the verified title or an empty string when unavailable.
 func (r *Revision) Name() string {
 	if r.pack == nil {
 		return ""
@@ -89,6 +95,7 @@ func (r *Revision) Name() string {
 	return r.pack.Name()
 }
 
+// Description returns the verified summary or an empty string when unavailable.
 func (r *Revision) Description() string {
 	if r.pack == nil {
 		return ""
@@ -103,6 +110,7 @@ func cloneRules(r policy.ResidencyRule) policy.ResidencyRule {
 	return r
 }
 
+// SetRules stores a private copy only if verification succeeded.
 func (r *Revision) SetRules(in policy.ResidencyRule) {
 	if r.pack != nil {
 		owned := cloneRules(in)
@@ -110,6 +118,7 @@ func (r *Revision) SetRules(in policy.ResidencyRule) {
 	}
 }
 
+// DefaultRules copies the active override or the verified defaults.
 func (r *Revision) DefaultRules() policy.ResidencyRule {
 	if r.pack == nil {
 		return policy.ResidencyRule{}
@@ -122,6 +131,7 @@ func (r *Revision) DefaultRules() policy.ResidencyRule {
 
 const unavailable = "vertical pack unavailable"
 
+// Evaluate denies unavailable profiles even with a caller override.
 func (r *Revision) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	if r.pack == nil {
 		return policy.Decision{PackID: r.asset.ID, Region: r.asset.Region, Reason: unavailable}
@@ -132,6 +142,7 @@ func (r *Revision) Evaluate(ctx context.Context, in policy.EvalContext, override
 	return r.pack.Evaluate(ctx, in, override)
 }
 
+// Transform returns a denial and an error if the profile is unavailable.
 func (r *Revision) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	if r.pack == nil {
 		return ctx, verticals.Response{Deny: true, DenyReason: unavailable}, errors.New(unavailable)
@@ -139,6 +150,7 @@ func (r *Revision) Transform(ctx context.Context, in verticals.Request) (context
 	return r.pack.Transform(ctx, in)
 }
 
+// Report requires a verified profile even for metadata-only exports.
 func (r *Revision) Report(ctx context.Context, org, from, until, mode string) ([]byte, error) {
 	if r.pack == nil {
 		return nil, errors.New(unavailable)

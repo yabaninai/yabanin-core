@@ -36,6 +36,7 @@ func TestLegalProfileRecovery(t *testing.T) {
 }
 
 func testProfileRecovery[R recoveryRule, P recoveryPack[R]](t *testing.T, newPack func() P, load func(string, string) (P, error), lazy P, shippedName string) {
+	t.Helper()
 	t.Run("shipped", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "assets")
 		t.Setenv("YABANIN_VERTICAL_ASSETS", dir)

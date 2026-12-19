@@ -42,6 +42,20 @@ func requireEnabled(t *testing.T, registry *verticals.Registry, org string, want
 	}
 }
 
+func TestVerticalAssignmentsWithoutDatabase(t *testing.T) {
+	verticalTestEnv(t)
+	t.Setenv("YABANIN_VERTICAL_ASSETS", t.TempDir())
+	t.Setenv("YABANIN_VERTICAL_ASSIGNMENTS", "")
+	registry, err := loadVerticalRegistry(config.Gateway{}, false, testLogger())
+	if err != nil || registry == nil {
+		t.Fatalf("registry=%v error=%v", registry, err)
+	}
+	if got := registry.List(); len(got) != 0 {
+		t.Fatalf("unexpected packs without database: %v", got)
+	}
+	requireEnabled(t, registry, assignmentOrgA, nil)
+}
+
 func TestVerticalAssignmentsShipped(t *testing.T) {
 	verticalTestEnv(t)
 	t.Setenv("YABANIN_VERTICAL_ASSIGNMENTS", strings.Join([]string{

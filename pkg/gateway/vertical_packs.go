@@ -62,11 +62,8 @@ func loadVerticalRegistry(cfg config.Gateway, hasDB bool, log *slog.Logger) (*ve
 	if err != nil {
 		return nil, err
 	}
-	if !hasDB {
-		if len(assignments) > 0 {
-			return nil, errors.New("vertical assignments require a database")
-		}
-		return nil, nil
+	if !hasDB && len(assignments) > 0 {
+		return nil, errors.New("vertical assignments require a database")
 	}
 
 	registry := newVerticalRegistry()

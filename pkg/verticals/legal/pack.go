@@ -57,27 +57,40 @@ func Load(dir, digest string) (*Pack, error) {
 	return p, nil
 }
 
-func (p *Pack) ID() string                         { return ID }
-func (p *Pack) Region() policy.Region              { return RegionName }
-func (p *Pack) Name() string                       { return p.current().Name() }
-func (p *Pack) Description() string                { return p.current().Description() }
+// ID is the stable assignment key across profile revisions.
+func (p *Pack) ID() string { return ID }
+
+// Region identifies the profile scope independently of its allowed destinations.
+func (p *Pack) Region() policy.Region { return RegionName }
+
+// Name reads the verified title, or returns an empty string on load failure.
+func (p *Pack) Name() string { return p.current().Name() }
+
+// Description reads the verified summary, or returns an empty string on load failure.
+func (p *Pack) Description() string { return p.current().Description() }
+
+// DefaultRules returns a copy including any instance override.
 func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
 
 // Digest identifies the verified file. It is empty when the profile is unavailable.
 func (p *Pack) Digest() string { return p.current().Digest() }
 
+// SetRules replaces this instance’s residency settings without changing the file pin.
 func (p *Pack) SetRules(r ResidencyRule) {
 	p.current().SetRules(policy.ResidencyRule(r))
 }
 
+// Evaluate checks the model region, preferring an explicit override to instance settings.
 func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	return p.current().Evaluate(ctx, in, override)
 }
 
+// Transform applies the verified prompt and system marker policy.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	return p.current().Transform(ctx, in)
 }
 
+// Report exports the configured compliance label for the requested organization and period.
 func (p *Pack) Report(ctx context.Context, orgID, from, until, mode string) ([]byte, error) {
 	return p.current().Report(ctx, orgID, from, until, mode)
 }
