@@ -50,6 +50,11 @@ func checkPinnedProgram(t *testing.T, id string) {
 }
 
 func TestVerticalRejectsUndeclaredProgramAdapter(t *testing.T) {
+	checkUndeclaredProgram(t)
+}
+
+func checkUndeclaredProgram(t *testing.T) {
+	t.Helper()
 	dir := verticalTestEnv(t)
 	id := "future_program"
 	data := []byte(strings.Replace(string(verticalAsset(t, dir, "healthcare_phi")), `"healthcare_phi"`, `"future_program"`, 1))
@@ -59,10 +64,12 @@ func TestVerticalRejectsUndeclaredProgramAdapter(t *testing.T) {
 	require.NoError(t, err)
 	_, err = p.Program()
 	require.NoError(t, err)
-	reg := verticals.NewRegistry()
-	_, err = registerVerticalPacks(reg, []verticals.Vertical{p}, testLogger())
+	previous := verticalDescriptors
+	verticalDescriptors = append(slices.Clone(previous), packDescriptor{id: id, trafficEligible: true, load: func(string, string) (verticals.Vertical, error) { return p, nil }})
+	t.Cleanup(func() { verticalDescriptors = previous })
+	reg, err := loadVerticalRegistry(config.Gateway{}, true, testLogger())
 	require.ErrorContains(t, err, id)
-	require.Nil(t, reg.Get(id))
+	require.Nil(t, reg)
 }
 
 var libraryIDs = []string{"halal_bpjph", "carbon_brsr", "healthcare_phi", "finance_rbi", "defense_itar"}

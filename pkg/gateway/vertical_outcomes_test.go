@@ -58,6 +58,11 @@ func TestVerticalChatRefusalOmitsTerms(t *testing.T) {
 }
 
 func TestVerticalCollisionCannotInheritAssignment(t *testing.T) {
+	checkVerticalCollision(t)
+}
+
+func checkVerticalCollision(t *testing.T) {
+	t.Helper()
 	verticalTestEnv(t)
 	prev := newVerticalRegistry
 	preexisting := verticals.NewRegistry()
