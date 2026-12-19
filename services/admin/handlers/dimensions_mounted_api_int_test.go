@@ -25,7 +25,7 @@ type mountedDimensionalSQLRow struct {
 	FactorVersion, EventUnix, EffectiveUnix                  string
 	Boundary, AllocationBasis, Precision, Lifecycle          string
 	CorrectsComponentID                                      string
-	CorrectsEventID                                          pgtype.Text
+	CorrectsEventID, CSVExternalID                           pgtype.Text
 	Quantity, BoundsLower, BoundsUpper                       pgtype.Text
 	EventNanos, EffectiveNanos                               int32
 	CoverageMeters                                           []string
@@ -38,7 +38,7 @@ func mountedDimensionalRows(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		meter, unit, quantity_text, bounds_lower_text, bounds_upper_text, source_kind, source_ref, method,
 		formula, factor_version, event_time_unix::text, event_time_nanos, effective_time_unix::text,
 		effective_time_nanos, boundary, allocation_basis, precision_kind, lifecycle, corrects_component_id,
-		corrects_event_id,
+		corrects_event_id, csv_external_id,
 		coverage_meters, created_at FROM dimensional_components WHERE org_id=$1::uuid
 		ORDER BY tenant_id, event_id, component_id`, orgID)
 	require.NoError(t, err)
@@ -51,7 +51,7 @@ func mountedDimensionalRows(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 			&row.Meter, &row.Unit, &row.Quantity, &row.BoundsLower, &row.BoundsUpper, &row.SourceKind, &row.SourceRef,
 			&row.Method, &row.Formula, &row.FactorVersion, &row.EventUnix, &row.EventNanos, &row.EffectiveUnix,
 			&row.EffectiveNanos, &row.Boundary, &row.AllocationBasis, &row.Precision, &row.Lifecycle,
-			&row.CorrectsComponentID, &row.CorrectsEventID, &row.CoverageMeters, &row.CreatedAt)
+			&row.CorrectsComponentID, &row.CorrectsEventID, &row.CSVExternalID, &row.CoverageMeters, &row.CreatedAt)
 		require.NoError(t, err)
 		result = append(result, row)
 	}
@@ -482,13 +482,6 @@ func TestMountedDimensionalComponentsHalfOpenWindow_RealStore(t *testing.T) {
 	}, result.Components, "from is inclusive, to is exclusive, and tenant/request canaries stay excluded")
 }
 
-// TestMountedDimensionalCSVReconcileByExternalID_RealStore drives the
-// reconciliation the CSV contract documents for a delivery of unknown
-// outcome, through the mounted router and the real store: a CSV batch is
-// imported, then the scoped read answers for one external ID of the upload.
-// The import mints each row's event and component IDs, so the external ID is
-// the caller's only handle on a row; the row the read returns is compared
-// with an independent SQL read, never with the store's own answer.
 func TestMountedDimensionalCSVReconcileByExternalID_RealStore(t *testing.T) {
 	pool := testdb.Postgres(t)
 	h, store := dbRBACRouter(t, pool)
@@ -498,14 +491,21 @@ func TestMountedDimensionalCSVReconcileByExternalID_RealStore(t *testing.T) {
 	org, err := store.CreateOrganization(ctx, "CM reconcile "+run, "cm-reconcile-"+run)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, org.ID) })
+	other, err := store.CreateOrganization(ctx, "CM reconcile peer "+run, "cm-reconcile-peer-"+run)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.DeleteOrganization(ctx, other.ID) })
 	cookie := dbSweepIdentity(t, pool, store, run, org.ID, string(adminstore.RoleOperator))
+	otherCookie := dbSweepIdentity(t, pool, store, run, other.ID, string(adminstore.RoleReader))
 	require.Empty(t, mountedDimensionalRows(t, ctx, pool, org.ID), "the run-specific organization is the independent SQL baseline")
+	require.Empty(t, mountedDimensionalRows(t, ctx, pool, other.ID))
 
-	do := func(method, path, contentType, body string) *httptest.ResponseRecorder {
-		t.Helper()
+	do := func(session *http.Cookie, method, path, contentType, body, key string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		req.Host = "dbint.test"
-		req.AddCookie(cookie)
+		req.AddCookie(session)
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
 		if method != http.MethodGet {
 			const csrf = "cm-reconcile-test-csrf"
 			req.AddCookie(&http.Cookie{Name: "yabanin_csrf_token", Value: csrf, Secure: true})
@@ -516,29 +516,28 @@ func TestMountedDimensionalCSVReconcileByExternalID_RealStore(t *testing.T) {
 		router.ServeHTTP(w, req)
 		return w
 	}
-	w := do(http.MethodPost, "/api/admin/meters?org_id="+org.ID, "application/json",
-		`{"meter":"usage.cost","unit":"USD","description":"reconcile fixture","source_kind":"gateway","source_ref":"cm-reconcile","boundary":"measurement"}`)
+	w := do(cookie, http.MethodPost, "/api/admin/meters?org_id="+org.ID, "application/json",
+		`{"meter":"usage.cost","unit":"USD","description":"reconcile fixture","source_kind":"gateway","source_ref":"cm-reconcile","boundary":"measurement"}`, "")
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
-	const instant = "2026-11-24T10:15:30.123456789Z"
-	csvRow := func(externalID, quantity string) string {
-		return externalID + ",request-" + externalID + ",usage.cost,USD," + quantity +
-			",gateway,resp-body,provider-report,,tariff-reconcile," + instant + "," + instant + ",measurement,,exact,provisional\n"
-	}
 	const header = "external_id,request_id,meter,unit,quantity,source_kind,source_ref,method,formula,factor_version,event_time,effective_time,boundary,allocation_basis,precision,lifecycle\n"
-	w = do(http.MethodPost, "/api/admin/dimensions/import/csv?org_id="+org.ID, "text/csv", header+csvRow("reconcile-a", "0.02")+csvRow("reconcile-b", "0.03"))
+	const instant = "2026-11-24T10:15:30.123456789Z"
+	const firstCSV = header + "reconcile-a,request-reconcile-a,usage.cost,USD,0.020000000000000001,gateway,resp-body,provider-report,,tariff-reconcile," + instant + "," + instant + ",measurement,,exact,provisional\n"
+	const key = "reconcile-delivery"
+	importPath := "/api/admin/dimensions/import/csv?org_id=" + org.ID
+	readPath := "/api/admin/dimensions/components?org_id="
+	const filter = "&csv_external_id=reconcile-a"
+	w = do(cookie, http.MethodPost, importPath, "text/csv", firstCSV, key)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.JSONEq(t, `{"imported":2}`, w.Body.String())
-	w = do(http.MethodPost, "/api/admin/dimensions/import/csv?org_id="+org.ID+"&tenant_id=reconcile-sibling", "text/csv", header+csvRow("reconcile-sibling-only", "0.04"))
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	w = do(http.MethodPost, "/api/admin/dimensions/observations?org_id="+org.ID, "application/json",
-		`{"components":[{"component_id":"reconcile-json","event_id":"reconcile-json-event","request_id":"reconcile-json-request","meter":"usage.cost","unit":"USD","quantity":"0.05","source_kind":"gateway","source_ref":"resp-body","method":"provider-report","factor_version":"tariff-reconcile","event_time":"`+instant+`","effective_time":"`+instant+`","boundary":"measurement","precision":"exact","lifecycle":"provisional"}]}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	var wantEventID, wantComponentID string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT event_id, component_id FROM dimensional_components
-		WHERE org_id = $1::uuid AND tenant_id = $2 AND csv_external_id = $3`, org.ID, org.ID, "reconcile-a").
-		Scan(&wantEventID, &wantComponentID))
+	require.JSONEq(t, `{"imported":1}`, w.Body.String())
+	acceptedRows := mountedDimensionalRows(t, ctx, pool, org.ID)
+	require.Len(t, acceptedRows, 1)
+	accepted := acceptedRows[0]
+	require.Equal(t, org.ID, accepted.TenantID)
+	require.Equal(t, pgtype.Text{String: "0.020000000000000001", Valid: true}, accepted.Quantity)
+	require.Equal(t, pgtype.Text{String: "reconcile-a", Valid: true}, accepted.CSVExternalID)
+	require.NotEmpty(t, accepted.EventID)
+	require.NotEmpty(t, accepted.ComponentID)
 
 	type component struct {
 		ComponentID   string  `json:"component_id"`
@@ -550,7 +549,7 @@ func TestMountedDimensionalCSVReconcileByExternalID_RealStore(t *testing.T) {
 	}
 	read := func(query string) (echo string, total int, rows []component) {
 		t.Helper()
-		w := do(http.MethodGet, "/api/admin/dimensions/components?org_id="+org.ID+query, "", "")
+		w := do(cookie, http.MethodGet, readPath+org.ID+query, "", "", "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var result struct {
 			CSVExternalID string      `json:"csv_external_id"`
@@ -560,31 +559,86 @@ func TestMountedDimensionalCSVReconcileByExternalID_RealStore(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 		return result.CSVExternalID, result.Total, result.Components
 	}
-	externalID := func(row component) string {
-		if row.CSVExternalID == nil {
-			return ""
-		}
-		return *row.CSVExternalID
+	assertReadBack := func() {
+		t.Helper()
+		echo, total, rows := read(filter)
+		require.Equal(t, "reconcile-a", echo)
+		require.Equal(t, 1, total)
+		require.Equal(t, []component{{
+			ComponentID: accepted.ComponentID, EventID: accepted.EventID, RequestID: "request-reconcile-a",
+			TenantID: org.ID, Quantity: "0.020000000000000001", CSVExternalID: strPtr("reconcile-a"),
+		}}, rows, "the scoped API must return the exact row the SQL oracle found")
 	}
+	assertReadBack()
 
-	echo, total, rows := read("&csv_external_id=reconcile-a")
-	require.Equal(t, "reconcile-a", echo)
-	require.Equal(t, 1, total)
-	require.Equal(t, []component{{
-		ComponentID: wantComponentID, EventID: wantEventID, RequestID: "request-reconcile-a",
-		TenantID: org.ID, Quantity: "0.02", CSVExternalID: strPtr("reconcile-a"),
-	}}, rows, "the row found by external ID is the row the SQL oracle files under it")
+	conflictingCSV := strings.Replace(firstCSV, ",0.020000000000000001,", ",0.020000000000000002,", 1)
+	require.NotEqual(t, firstCSV, conflictingCSV)
+	// The PostgreSQL identity, not an HTTP idempotency key, arbitrates CSV replays.
+	assertCollision := func(t *testing.T, body, key string) {
+		t.Helper()
+		w := do(cookie, http.MethodPost, importPath, "text/csv", body, key)
+		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+		require.JSONEq(t, `{"error":"CSV identity collision","row":1}`, w.Body.String())
+		require.Equal(t, acceptedRows, mountedDimensionalRows(t, ctx, pool, org.ID), "a replay must not add or replace any row")
+	}
+	t.Run("identical replay with same key", func(t *testing.T) {
+		assertCollision(t, firstCSV, key)
+	})
+	t.Run("different quantity with same key", func(t *testing.T) {
+		assertCollision(t, conflictingCSV, key)
+	})
+	t.Run("replays on a fresh mount", func(t *testing.T) {
+		initialRouter := router
+		t.Cleanup(func() { router = initialRouter })
+		fresh, _ := dbRBACRouter(t, pool)
+		router = fresh.SetupRouter()
+		assertCollision(t, firstCSV, key)
+		assertCollision(t, firstCSV, "reconcile-different-key")
+		assertCollision(t, conflictingCSV, "")
+	})
 
-	echo, total, rows = read("&csv_external_id=reconcile-never-filed")
+	_, total, rows := read("&tenant_id=reconcile-sibling" + filter)
+	require.Zero(t, total)
+	require.Empty(t, rows, "a sibling tenant label does not select the original tenant's rows")
+	w = do(otherCookie, http.MethodGet, readPath+other.ID+"&tenant_id="+org.ID+filter, "", "", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, fmt.Sprintf(`{"org_id":%q,"tenant_id":%q,"csv_external_id":"reconcile-a","total":0,"components":[]}`, other.ID, org.ID), w.Body.String())
+	w = do(otherCookie, http.MethodGet, readPath+org.ID+"&tenant_id="+org.ID+filter, "", "", "")
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	require.JSONEq(t, `{"error":"not found"}`, w.Body.String())
+	require.Empty(t, mountedDimensionalRows(t, ctx, pool, other.ID))
+
+	csvRow := func(externalID, quantity string) string {
+		return externalID + ",request-" + externalID + ",usage.cost,USD," + quantity +
+			",gateway,resp-body,provider-report,,tariff-reconcile," + instant + "," + instant + ",measurement,,exact,provisional\n"
+	}
+	w = do(cookie, http.MethodPost, importPath, "text/csv", header+csvRow("reconcile-b", "0.03"), key)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, `{"imported":1}`, w.Body.String())
+	w = do(cookie, http.MethodPost, importPath+"&tenant_id=reconcile-sibling", "text/csv",
+		header+csvRow("reconcile-sibling-only", "0.04")+csvRow("reconcile-a", "0.06"), "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, `{"imported":2}`, w.Body.String())
+	w = do(cookie, http.MethodPost, "/api/admin/dimensions/observations?org_id="+org.ID, "application/json",
+		`{"components":[{"component_id":"reconcile-json","event_id":"reconcile-json-event","request_id":"reconcile-json-request","meter":"usage.cost","unit":"USD","quantity":"0.05","source_kind":"gateway","source_ref":"resp-body","method":"provider-report","factor_version":"tariff-reconcile","event_time":"`+instant+`","effective_time":"`+instant+`","boundary":"measurement","precision":"exact","lifecycle":"provisional"}]}`, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	assertReadBack()
+	echo, total, rows := read("&csv_external_id=reconcile-never-filed")
 	require.Equal(t, "reconcile-never-filed", echo)
 	require.Equal(t, 0, total, "an ID that was never filed reads as an empty page, not an error")
 	require.Empty(t, rows)
 
 	_, total, rows = read("")
 	require.Equal(t, 3, total)
-	filed := map[string]string{} // external ID → request ID
+	require.Len(t, rows, 3)
+	filed := map[string]string{}
 	for _, row := range rows {
-		filed[externalID(row)] = row.RequestID
+		var id string
+		if row.CSVExternalID != nil {
+			id = *row.CSVExternalID
+		}
+		filed[id] = row.RequestID
 	}
 	require.Equal(t, map[string]string{
 		"reconcile-a": "request-reconcile-a",
@@ -596,9 +650,15 @@ func TestMountedDimensionalCSVReconcileByExternalID_RealStore(t *testing.T) {
 	require.Equal(t, 0, total, "an ID filed under a sibling tenant is not this tenant's row")
 	_, total, rows = read("&tenant_id=reconcile-sibling&csv_external_id=reconcile-sibling-only")
 	require.Equal(t, 1, total)
+	require.Len(t, rows, 1)
 	require.Equal(t, "reconcile-sibling", rows[0].TenantID)
+	_, total, rows = read("&tenant_id=reconcile-sibling" + filter)
+	require.Equal(t, 1, total)
+	require.Len(t, rows, 1)
+	require.Equal(t, "reconcile-sibling", rows[0].TenantID)
+	require.Equal(t, "0.06", rows[0].Quantity)
 
-	w = do(http.MethodGet, "/api/admin/dimensions/components?org_id="+org.ID+"&csv_external_id=", "", "")
+	w = do(cookie, http.MethodGet, readPath+org.ID+"&csv_external_id=", "", "", "")
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.JSONEq(t, `{"error":"csv_external_id must be given once with a non-empty value (omit it to read every row)"}`, w.Body.String())
 }
