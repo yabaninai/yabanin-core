@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import type { DelegateResult, OutputTruncation, Runner, TerminationReason } from "./types.ts";
+import type { DelegateResult, Mode, OutputTruncation, Runner, TerminationReason } from "./types.ts";
 
 export function envTruthy(v: string | undefined): boolean {
   if (!v) return false;
@@ -239,7 +239,7 @@ export async function realCursorRunner(): Promise<Runner> {
         (err as { startup?: boolean }).startup = true;
         throw err;
       }
-      const interrupted = cursorInterrupted(out, signal);
+      const interrupted = cursorInterrupted(out, signal, req.mode);
       if (interrupted) return interrupted;
       if (out.code !== 0) {
         const classified = classifyCursorCliError(out.stderr, out.code);
@@ -258,17 +258,18 @@ export async function realCursorRunner(): Promise<Runner> {
   };
 }
 
-function cursorInterrupted(out: SpawnResult, signal: AbortSignal): DelegateResult | undefined {
+function cursorInterrupted(out: SpawnResult, signal: AbortSignal, mode: Mode): DelegateResult | undefined {
   const canceled = signal.aborted || out.signal === "SIGTERM" || out.signal === "SIGKILL";
   if (!canceled && !out.termination_reason) return;
 
   const result: DelegateResult = {
     status: "error", executor: "cursor", summary: "", changed_files: [],
     error: out.termination_reason === "output_limit" ? "executor_error" : "canceled",
+    truncation: out.truncation,
+    termination_reason: out.termination_reason,
+    termination_signal: out.signal ?? undefined,
   };
-  if (out.truncation) result.truncation = out.truncation;
-  if (out.termination_reason) result.termination_reason = out.termination_reason;
-  if (out.signal) result.termination_signal = out.signal;
+  if (mode === "implement") result.write_state = out.started === false ? "not_started" : "unknown";
   return result;
 }
 
@@ -276,6 +277,7 @@ const OUTPUT_LIMIT_BYTES = 1024 * 1024;
 const TERMINATION_GRACE_MS = 250;
 
 type SpawnResult = {
+  started?: boolean;
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
@@ -310,7 +312,7 @@ export function spawnCaptured(
   opts: { cwd?: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<SpawnResult> {
   if (opts.signal?.aborted) {
-    return Promise.resolve({ code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
+    return Promise.resolve({ started: false, code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
   }
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
@@ -350,6 +352,7 @@ export function spawnCaptured(
       const result: SpawnResult = { code, signal, stdout: stdout.text(), stderr: stderr.text() };
       if (spawnError) Object.assign(result, { code: null, signal: null, error: spawnError });
       if (terminationReason) result.termination_reason = terminationReason;
+      if (terminationReason || signal) result.started = child.pid !== undefined;
       const stdoutBytes = stdout.overflowBytes();
       const stderrBytes = stderr.overflowBytes();
       if (stdoutBytes !== undefined) (result.truncation ??= {}).stdout_bytes = stdoutBytes;

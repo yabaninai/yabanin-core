@@ -20,6 +20,7 @@ export type DelegateResult = {
   diff_summary?: string;
   error?: string;
   wrote?: boolean;
+  write_state?: "not_started" | "unknown";
   run_id?: string;
   truncation?: OutputTruncation;
   termination_reason?: TerminationReason;

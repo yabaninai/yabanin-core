@@ -44,21 +44,43 @@ type Request struct {
 	Timeout   time.Duration
 }
 
+// WriteState describes whether an interrupted implement child could have written.
+type WriteState string
+
+const (
+	WriteStateNotStarted WriteState = "not_started"
+	WriteStateUnknown    WriteState = "unknown"
+)
+
+// OutputTruncation records observed byte counts only for streams that overflowed.
+type OutputTruncation struct {
+	StdoutBytes int64 `json:"stdout_bytes,omitempty"`
+	StderrBytes int64 `json:"stderr_bytes,omitempty"`
+}
+
 // Result is the OpenCode-facing summary of a delegated run.
 type Result struct {
-	Status       string   `json:"status"`
-	Executor     string   `json:"executor"`
-	Summary      string   `json:"summary"`
-	ChangedFiles []string `json:"changed_files"`
-	Validation   string   `json:"validation,omitempty"`
-	DiffSummary  string   `json:"diff_summary,omitempty"`
-	SelectReason string   `json:"select_reason,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	Wrote        bool     `json:"wrote,omitempty"`
+	Status            string            `json:"status"`
+	Executor          string            `json:"executor"`
+	Summary           string            `json:"summary"`
+	ChangedFiles      []string          `json:"changed_files"`
+	Validation        string            `json:"validation,omitempty"`
+	DiffSummary       string            `json:"diff_summary,omitempty"`
+	SelectReason      string            `json:"select_reason,omitempty"`
+	Error             string            `json:"error,omitempty"`
+	Wrote             bool              `json:"wrote,omitempty"`
+	WriteState        WriteState        `json:"write_state,omitempty"`
+	Truncation        *OutputTruncation `json:"truncation,omitempty"`
+	TerminationReason string            `json:"termination_reason,omitempty"`
+	TerminationSignal string            `json:"termination_signal,omitempty"`
 }
 
 func (r Result) wroteFiles() bool {
 	return r.Wrote || len(r.ChangedFiles) > 0
+}
+
+func (r Result) blocksFailover(mode Mode) bool {
+	return r.wroteFiles() || (mode == ModeImplement && r.WriteState == WriteStateUnknown)
 }
 
 // Executor runs one provider. Implementations must not log credentials or the
@@ -223,7 +245,10 @@ func (o *Orchestrator) dispatch(ctx context.Context, req Request) (Result, error
 			return o.runExecutor(ctx, exec, "pinned:"+string(pinned), req)
 		}
 	}
+	return o.dispatchAuto(ctx, req)
+}
 
+func (o *Orchestrator) dispatchAuto(ctx context.Context, req Request) (Result, error) {
 	order := []ProviderName{ProviderCodex, ProviderCursor}
 	var last Result
 	var lastErr error
@@ -239,13 +264,10 @@ func (o *Orchestrator) dispatch(ctx context.Context, req Request) (Result, error
 			reason = "failover:" + string(p)
 		}
 		out, err := o.runExecutor(ctx, e, reason, req)
-		if err == nil {
-			return out, nil
-		}
-		last, lastErr = out, err
-		if out.wroteFiles() {
+		if err == nil || out.blocksFailover(req.Mode) {
 			return out, err
 		}
+		last, lastErr = out, err
 	}
 	if lastErr != nil {
 		return last, lastErr

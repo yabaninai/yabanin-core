@@ -7,6 +7,7 @@ import {
   cursorChildEnv,
   cursorStatusLooksLoggedIn,
   parseCursorPrintJson,
+  realCursorRunner,
   spawnCaptured,
 } from "./runners.ts";
 
@@ -76,10 +77,13 @@ for (const stream of ["stdout", "stderr"] as const) {
 }
 
 const termResistantChild = `
-  process.on("SIGTERM", () => process.stderr.write("ignored SIGTERM"));
-  setTimeout(() => process.exit(23), 3500);
+  const notify = () => process.kill(process.ppid, "SIGUSR2");
+  process.on("SIGTERM", () => process.stderr.write("ignored SIGTERM", () => {
+    if (process.argv[1] === "notify-timeout") notify();
+  }));
+  setTimeout(() => process.exit(23), 5000);
   process.stdout.write(String(process.pid));
-  if (process.argv[1] === "notify") process.kill(process.ppid, "SIGUSR2");
+  notify();
 `;
 
 function assertForcedExit(out: Awaited<ReturnType<typeof spawnCaptured>>, deadline: number) {
@@ -90,20 +94,28 @@ function assertForcedExit(out: Awaited<ReturnType<typeof spawnCaptured>>, deadli
   assert.ok(performance.now() < deadline, "shutdown exceeded deadline");
 }
 
-test("timeout escalates SIGTERM to SIGKILL and reaps the child", async () => {
-  const started = performance.now();
-  const out = await spawnCaptured(process.execPath, ["-e", termResistantChild], {
+test("timeout escalates SIGTERM to SIGKILL and reaps the child", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ready = once(process, "SIGUSR2", { signal: AbortSignal.timeout(4000) });
+  const pending = spawnCaptured(process.execPath, ["-e", termResistantChild, "notify-timeout"], {
     env: {},
     timeoutMs: 1000,
   });
+  await ready;
+  const started = performance.now();
+  const termHandled = once(process, "SIGUSR2", { signal: AbortSignal.timeout(1000) });
+  t.mock.timers.tick(1000);
+  await termHandled;
+  t.mock.timers.tick(250);
+  const out = await pending;
   assert.equal(out.termination_reason, "timeout");
-  assertForcedExit(out, started + 2000);
+  assertForcedExit(out, started + 1500);
 });
 
 test("abort escalates SIGTERM to SIGKILL and reaps the child", async () => {
   const controller = new AbortController();
   const ready = once(process, "SIGUSR2", { signal: AbortSignal.timeout(2500) });
-  const pending = spawnCaptured(process.execPath, ["-e", termResistantChild, "notify"], {
+  const pending = spawnCaptured(process.execPath, ["-e", termResistantChild], {
     env: {},
     signal: controller.signal,
   });
@@ -135,5 +147,20 @@ test("capture preserves spawn errors", async () => {
 
 test("capture does not spawn if already aborted", async () => {
   const out = await spawnCaptured("/dev/null/missing-command", [], { env: {}, signal: AbortSignal.abort() });
-  assert.deepEqual(out, { code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
+  assert.deepEqual(out, { started: false, code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
+});
+
+test("an already aborted implement reports that the child never started", async (t) => {
+  const previous = process.env.YABANIN_CURSOR_AGENT;
+  process.env.YABANIN_CURSOR_AGENT = process.execPath;
+  t.after(() => {
+    if (previous === undefined) delete process.env.YABANIN_CURSOR_AGENT;
+    else process.env.YABANIN_CURSOR_AGENT = previous;
+  });
+  const runner = await realCursorRunner();
+  const out = await runner.run({ provider: "cursor", task: "write", mode: "implement", workspace: process.cwd() }, AbortSignal.abort());
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), {
+    status: "error", executor: "cursor", summary: "", changed_files: [], error: "canceled",
+    termination_reason: "abort", write_state: "not_started",
+  });
 });

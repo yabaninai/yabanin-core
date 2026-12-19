@@ -1,14 +1,20 @@
 package delegation
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBridgeExecutor_LoopbackOnly(t *testing.T) {
@@ -54,6 +60,80 @@ func TestBridgeExecutor_FakeSidecar(t *testing.T) {
 	if out.Status != "ok" || out.Executor != "codex" || len(out.ChangedFiles) != 1 {
 		t.Fatalf("got %+v", out)
 	}
+}
+
+func TestBridgeExecutor_OverflowAfterWriteStopsImplementFailover(t *testing.T) {
+	root := t.TempDir()
+	url := startOverflowBridge(t, root)
+	o := NewOrchestrator(root, NewBridgeExecutor("codex", url), NewBridgeExecutor("cursor", url))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := o.Delegate(ctx, Request{Task: "overflow", Mode: ModeImplement, Provider: ProviderAuto})
+	got, readErr := os.ReadFile(filepath.Join(root, "written-before-overflow"))
+	if readErr != nil || string(got) != "first executor wrote\n" {
+		t.Fatalf("expected workspace write before failure: %q (%v)", got, readErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "fallback-ran")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no fallback write, stat error: %v", statErr)
+	}
+	if err == nil || err.Error() != "executor_error" {
+		t.Fatalf("expected a sanitized overflow error, got %v", err)
+	}
+	assertOverflowResult(t, out)
+}
+
+func assertOverflowResult(t *testing.T, out Result) {
+	t.Helper()
+	body, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "child-output-canary") {
+		t.Fatal("public error response leaked child output")
+	}
+	var public map[string]any
+	if err := json.Unmarshal(body, &public); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"status": "error", "executor": "codex", "summary": "", "changed_files": nil,
+		"error": "executor_error", "select_reason": "auto:codex", "write_state": "unknown",
+		"truncation":         map[string]any{"stdout_bytes": float64(1048577), "stderr_bytes": float64(1048578)},
+		"termination_reason": "output_limit", "termination_signal": "SIGKILL",
+	}
+	if !reflect.DeepEqual(public, want) {
+		t.Fatalf("public overflow response = %s, want %+v", body, want)
+	}
+}
+
+func startOverflowBridge(t *testing.T, root string) string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is needed to run the subscription bridge")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	bridge := exec.CommandContext(ctx, node, "--experimental-strip-types", "testdata/overflow-bridge.mjs", root)
+	bridge.Env = []string{}
+	bridge.Stderr = os.Stderr
+	stdout, err := bridge.StdoutPipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if err := bridge.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = bridge.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read subscription bridge address: %v", err)
+	}
+	return strings.TrimSpace(line)
 }
 
 // The bridge never follows redirects — a 3xx from the sidecar must
