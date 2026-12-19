@@ -18,6 +18,9 @@ const (
 	DigestLen = sha256.Size * 2
 )
 
+// ErrDigestMismatch distinguishes a changed file from a failed read.
+var ErrDigestMismatch = errors.New("packfile: digest mismatch")
+
 var errFileSize = errors.New("packfile: invalid file size")
 
 // ReadPinned reads a regular JSON asset directly under root and verifies its raw
@@ -33,7 +36,7 @@ func ReadPinned(root *os.Root, name, digest string) ([]byte, error) {
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != digest {
-		return nil, errors.New("packfile: digest mismatch")
+		return nil, ErrDigestMismatch
 	}
 	return data, nil
 }
