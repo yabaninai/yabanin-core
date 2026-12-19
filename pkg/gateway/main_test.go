@@ -22,12 +22,18 @@ import (
 // provenance on the default pricer, so the fixture's provenance breaks no
 // pin. Golden files stay byte-identical because the rates are unchanged.
 func TestMain(m *testing.M) {
-	if _, configured := os.LookupEnv("YABANIN_RESIDENCY_ASSETS"); !configured {
-		dir, err := filepath.Abs("../../packs/residency")
+	for key, subdir := range map[string]string{
+		"YABANIN_RESIDENCY_ASSETS": "residency",
+		"YABANIN_VERTICAL_ASSETS":  "verticals",
+	} {
+		if _, configured := os.LookupEnv(key); configured {
+			continue
+		}
+		dir, err := filepath.Abs(filepath.Join("../..", "packs", subdir))
 		if err != nil {
 			panic(err)
 		}
-		if err := os.Setenv("YABANIN_RESIDENCY_ASSETS", dir); err != nil {
+		if err := os.Setenv(key, dir); err != nil {
 			panic(err)
 		}
 	}

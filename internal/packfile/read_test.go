@@ -216,7 +216,9 @@ func TestReadPinnedRejectsChangedBytesAtSameName(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, original, got)
 	writeFixture(t, path, []byte("other"))
-	requirePinnedRejection(t, root, name, digest)
+	got, err = packfile.ReadPinned(root, name, digest)
+	require.ErrorIs(t, err, packfile.ErrDigestMismatch)
+	require.Nil(t, got)
 }
 
 func fixtureDigest(data []byte) string {

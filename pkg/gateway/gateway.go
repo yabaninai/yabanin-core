@@ -71,14 +71,6 @@ import (
 	"github.com/reireirei/yabanin/pkg/upstream"
 	"github.com/reireirei/yabanin/pkg/verifiedchat"
 	"github.com/reireirei/yabanin/pkg/verticals"
-	carbonpack "github.com/reireirei/yabanin/pkg/verticals/carbon"
-	defensepack "github.com/reireirei/yabanin/pkg/verticals/defense"
-	educationpack "github.com/reireirei/yabanin/pkg/verticals/education"
-	financepack "github.com/reireirei/yabanin/pkg/verticals/finance"
-	halalpack "github.com/reireirei/yabanin/pkg/verticals/halal"
-	healthpack "github.com/reireirei/yabanin/pkg/verticals/health"
-	legalpack "github.com/reireirei/yabanin/pkg/verticals/legal"
-	retailpack "github.com/reireirei/yabanin/pkg/verticals/retail"
 	"github.com/reireirei/yabanin/pkg/whitelist"
 )
 
@@ -267,12 +259,17 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	if err != nil {
 		return nil, err
 	}
+	packs, err := loadVerticalPacks(cfg, pool != nil)
+	if err != nil {
+		return nil, err
+	}
 	w, err := newGatewayWiring(cfg, rdb, pool, l, ctx, pw, jwtw, circuits)
 	if err != nil {
 		return nil, err
 	}
 
 	w.residency = residency
+	w.verticalPacks = packs
 	gw := newGatewaySkeleton(ctx, w)
 	if err := buildGatewayEgress(ctx, w, gw); err != nil {
 		return nil, err
@@ -299,16 +296,17 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 // request context is not stored here: every facet builder takes it as its
 // first parameter so it stays inherited end-to-end.
 type gatewayWiring struct {
-	cfg        config.Gateway
-	rdb        *redis.Client
-	pool       *pgxpool.Pool
-	l          *slog.Logger
-	enc        *encryption.Encryptor
-	signer     *auth.CacheSigner
-	pub        *eventpub.RedisPublisher
-	dbPricer   pricing.Pricer
-	adminStore *adminstore.Store
-	residency  *policy.Registry
+	cfg           config.Gateway
+	rdb           *redis.Client
+	pool          *pgxpool.Pool
+	l             *slog.Logger
+	enc           *encryption.Encryptor
+	signer        *auth.CacheSigner
+	pub           *eventpub.RedisPublisher
+	dbPricer      pricing.Pricer
+	adminStore    *adminstore.Store
+	residency     *policy.Registry
+	verticalPacks []verticals.Vertical
 	// policy is the env-resolved wiring (kill-switch mode + callout allow-list);
 	// zero value = pipeline off.
 	policy PolicyWiring
@@ -1308,20 +1306,9 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	}
 }
 
-// registerVerticalPacks fills the vertical compliance registry with the
-// built-in packs; a refused registration is logged and skipped.
 func registerVerticalPacks(w *gatewayWiring, gw *gateway) {
 	vReg := newVerticalRegistry()
-	packs := []verticals.Vertical{
-		halalpack.New(),
-		carbonpack.New(),
-		healthpack.New(),
-		financepack.New(),
-		defensepack.New(),
-		educationpack.New(),
-		legalpack.New(),
-		retailpack.New(),
-	}
+	packs := w.verticalPacks
 	for _, p := range packs {
 		if err := vReg.Register(p); err != nil {
 			w.l.Warn("vertical pack registration failed", "id", p.ID(), "error", err)
@@ -1330,7 +1317,7 @@ func registerVerticalPacks(w *gatewayWiring, gw *gateway) {
 		}
 	}
 	gw.verticalReg = vReg
-	w.l.Info("vertical registry initialized", "packs", len(packs))
+	w.l.Info("vertical registry initialized", "packs", len(vReg.List()))
 }
 
 // wireLineage wires PB1 jurisdictional lineage attestation: the key store

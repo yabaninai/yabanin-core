@@ -102,6 +102,7 @@ func TestGatewayGoldenStartupLogs(t *testing.T) {
 		cmd.Env = append(cmd.Env,
 			"YABANIN_CONFIG="+cfgPath,
 			"YABANIN_RESIDENCY_ASSETS="+filepath.Join(repoRoot, "packs", "residency"),
+			"YABANIN_VERTICAL_ASSETS="+filepath.Join(repoRoot, "packs", "verticals"),
 		)
 		cmd.Dir = dir
 
