@@ -149,7 +149,7 @@ func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
 	if err != nil {
 		return verticals.Response{Deny: true}, err
 	}
-	if len(p.pipeline.actions) == 0 {
+	if len(p.pipeline.actions) == 0 && p.pipeline.Effect == "" {
 		return verticals.Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: in.Metadata}, nil
 	}
 	p.mu.RLock()

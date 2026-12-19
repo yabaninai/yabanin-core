@@ -9,7 +9,10 @@ import (
 var ErrRedaction = errors.New("vertical profile: mandatory redaction still matches")
 
 func (x *pipeline) validateEffect() error {
-	if len(x.rewrites) == 0 && x.Effect == "" {
+	if len(x.rewrites) == 0 {
+		if x.Effect != "" {
+			return invalidField("transform.effect requires a rewrite")
+		}
 		return nil
 	}
 	switch x.Effect {
@@ -87,13 +90,18 @@ func (t *execution) verifyEffect() error {
 		t.text = t.in.Prompt
 		t.annotate("redaction_effect", "advisory")
 	case "mandatory":
-		for _, r := range t.p.pipeline.rewrites {
-			if err := t.w.charge(len(t.text)); err != nil {
-				return err
-			}
-			if r.re.MatchString(t.text) {
-				return ErrRedaction
-			}
+		return verifyResidual(t.text, t.p.pipeline.rewrites, t.w)
+	}
+	return nil
+}
+
+func verifyResidual(text string, rules []expression, w *workBudget) error {
+	for _, r := range rules {
+		if err := w.charge(len(text)); err != nil {
+			return err
+		}
+		if r.re.MatchString(text) {
+			return ErrRedaction
 		}
 	}
 	return nil

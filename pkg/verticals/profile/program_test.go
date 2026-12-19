@@ -111,7 +111,7 @@ func TestInventoryTransform(t *testing.T) {
 func TestProgramMetadataOwnership(t *testing.T) {
 	before, after, _ := strings.Cut(inventory, `"steps":[`)
 	_, after, _ = strings.Cut(after, `]},`)
-	empty := before + `"steps":[]},` + after
+	empty := strings.Replace(before, `"effect":"mandatory",`, "", 1) + `"steps":[]},` + after
 	for _, tc := range []struct {
 		name, raw string
 		init      bool
@@ -167,6 +167,10 @@ func TestMandatoryResidual(t *testing.T) {
 	size, err := r.Size("items")
 	require.NoError(t, err)
 	require.Zero(t, size)
+	text, findings, err := r.Redact("serial", in.Prompt)
+	require.ErrorIs(t, err, profile.ErrRedaction)
+	require.Empty(t, text)
+	require.Nil(t, findings)
 }
 
 func TestProgramRawExport(t *testing.T) {

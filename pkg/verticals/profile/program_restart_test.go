@@ -46,3 +46,15 @@ func TestStaleProgramCommit(t *testing.T) {
 	require.Equal(t, map[string]string{"keep": "yes"}, meta)
 	require.Empty(t, p.tables["items"])
 }
+
+func TestEmptyEffectPipeline(t *testing.T) {
+	for _, effect := range []string{"mandatory", "advisory"} {
+		x := pipeline{Effect: effect}
+		require.ErrorIs(t, x.validateEffect(), ErrInvalid)
+	}
+	p := Program{pipeline: pipeline{Effect: "advisory"}}
+	out, err := p.transform(verticals.Request{Prompt: "original"})
+	require.NoError(t, err)
+	require.Equal(t, "advisory", out.Metadata["redaction_effect"])
+	require.Equal(t, "original", out.Prompt)
+}
