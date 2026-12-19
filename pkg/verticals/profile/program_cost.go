@@ -2,9 +2,14 @@ package profile
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"math"
 	"strconv"
 )
+
+var ErrNumeric = errors.New("vertical profile: invalid numeric operand or result")
+
+func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
 type Factor struct {
 	Key  string  `json:"key"`
@@ -67,6 +72,9 @@ func (p *Program) SetFactor(f Factor) error {
 	if p.cost == nil {
 		return ErrCapability
 	}
+	if !finite(f.Rate) {
+		return ErrNumeric
+	}
 	p.cost.factors[f.Key] = f
 	p.epoch++
 	return nil
@@ -91,6 +99,9 @@ func (p *Program) SetBudget(org string, b Budget) error {
 	if p.cost == nil {
 		return ErrCapability
 	}
+	if !finite(b.Limit) || !finite(b.Usage) || b.Remaining < 0 {
+		return ErrNumeric
+	}
 	p.cost.budgets[org] = b
 	p.epoch++
 	return nil
@@ -107,14 +118,22 @@ func (p *Program) Estimate(key string, units int) (float64, error) {
 	if p.cost == nil {
 		return 0, ErrCapability
 	}
-	return p.cost.estimate(key, units), nil
+	return p.cost.estimate(key, units)
 }
-func (c *costModel) estimate(key string, units int) float64 {
+func (c *costModel) estimate(key string, units int) (float64, error) {
+	if units < 0 {
+		return 0, ErrNumeric
+	}
 	rate := c.factors[key].Rate
 	if rate <= 0 {
-		return c.Fallback
+		return c.Fallback, nil
 	}
-	return rate * float64(units) / c.Scale
+	product := rate * float64(units)
+	result := product / c.Scale
+	if !finite(product) || !finite(result) {
+		return 0, ErrNumeric
+	}
+	return result, nil
 }
 
 type projection struct {
@@ -160,25 +179,35 @@ func (s *substitution) compile(raw jsontext.Value, p *Program) bool {
 	}
 	return true
 }
-func (s *substitution) apply(t *execution) {
+func (s *substitution) apply(t *execution) error {
 	t.p.mu.RLock()
 	defer t.p.mu.RUnlock()
 	c := t.p.cost
 	key := keyValue(c.Field, t.in.OrgID, t.in.ModelRequested)
 	b := c.budget(t.in.OrgID)
-	usage := b.Usage + c.estimate(key, len(t.in.Prompt)/c.Divisor)
-	if !(usage > b.Limit) {
-		return
+	estimate, err := c.estimate(key, len(t.in.Prompt)/c.Divisor)
+	if err != nil {
+		return err
+	}
+	usage := b.Usage + estimate
+	if !finite(usage) {
+		return ErrNumeric
+	}
+	if usage <= b.Limit {
+		return nil
 	}
 	model := s.best(c, key)
 	if model == "" {
-		return
+		return nil
 	}
 	t.model = model
 	for _, v := range s.Metadata {
 		t.annotate(v.Name, v.project(model, usage, b.Limit))
 	}
+	return nil
 }
+
+// Only positive rates qualify; equal minima select the lexicographically first key.
 func (s substitution) best(c *costModel, current string) string {
 	rate := c.factors[current].Rate
 	if rate <= 0 {
@@ -188,7 +217,7 @@ func (s substitution) best(c *costModel, current string) string {
 	best := ""
 	lowest := math.Inf(1)
 	for key, f := range c.factors {
-		if key != current && f.Rate < ceiling && f.Rate < lowest {
+		if key != current && f.Rate > 0 && f.Rate < ceiling && (f.Rate < lowest || (f.Rate == lowest && key < best)) {
 			best = key
 			lowest = f.Rate
 		}

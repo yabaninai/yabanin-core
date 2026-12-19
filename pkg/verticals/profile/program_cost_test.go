@@ -32,7 +32,7 @@ func TestResourceRecords(t *testing.T) {
 	b, err := r.GetBudget("a")
 	require.NoError(t, err)
 	require.Equal(t, profile.Budget{Limit: 30}, b)
-	require.NoError(t, r.SetBudget("a", profile.Budget{Limit: -1, Usage: 3, Remaining: -4}))
+	require.Error(t, r.SetBudget("a", profile.Budget{Limit: -1, Usage: 3, Remaining: -4}))
 	require.NoError(t, r.SetBudget("a", profile.Budget{Remaining: 6}))
 	b, err = r.GetBudget("a")
 	require.NoError(t, err)
@@ -62,8 +62,8 @@ func TestResourceSelection(t *testing.T) {
 		want        []string
 		used        string
 	}{
-		{"at limit", "large", 26, 4, []string{"large"}, ""}, {"above limit tied minimum", "large", 26.1, 4, []string{"small", "tiny"}, "30.10"},
-		{"missing current", "absent", 26, 5, []string{"small", "tiny"}, "33.00"}, {"fraction boundary", "large", 29, 10, []string{"large"}, ""},
+		{"at limit", "large", 26, 4, []string{"large"}, ""}, {"above limit tied minimum", "large", 26.1, 4, []string{"small"}, "30.10"},
+		{"missing current", "absent", 26, 5, []string{"small"}, "33.00"}, {"fraction boundary", "large", 29, 10, []string{"large"}, ""}, {"zero", "large", 29, 0, []string{"large"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := loadExample(t, resourceDoc())
@@ -98,9 +98,24 @@ func TestResourceReport(t *testing.T) {
 		require.Equal(t, `{"begin":"\u003c","end":"\"","stock":`+tc.want+`}`, string(out))
 	}
 	for _, v := range []float64{math.Inf(1), math.NaN()} {
-		require.NoError(t, r.SetBudget("a", profile.Budget{Usage: v}))
-		out, err := p.Report(t.Context(), "all", "", "", "")
-		require.ErrorContains(t, err, "not finite")
-		require.Nil(t, out)
+		require.Error(t, r.SetBudget("a", profile.Budget{Usage: v}))
+		require.Error(t, r.SetBudget("a", profile.Budget{Limit: v}))
+		require.Error(t, r.SetFactor(profile.Factor{Key: "large", Rate: v}))
 	}
+}
+
+func TestNumericRollback(t *testing.T) {
+	p := loadExample(t, resourceDoc())
+	r, err := p.Program()
+	require.NoError(t, err)
+	_, err = r.Estimate("unknown", -1)
+	require.Error(t, err)
+	require.NoError(t, r.SetFactor(profile.Factor{Key: "large", Rate: math.MaxFloat64}))
+	_, err = r.Estimate("large", 2)
+	require.Error(t, err)
+	in := verticals.Request{Prompt: "abcd", ModelRequested: "large", Metadata: map[string]string{"old": "yes"}}
+	_, out, err := p.Transform(t.Context(), in)
+	require.Error(t, err)
+	require.Empty(t, out.Prompt)
+	require.Equal(t, map[string]string{"old": "yes"}, in.Metadata)
 }

@@ -107,7 +107,7 @@ func compileAction(op string, raw jsontext.Value, p *Program) action {
 	case "substitute_if_over":
 		var s substitution
 		if s.compile(raw, p) {
-			return func(t *execution) error { s.apply(t); return nil }
+			return s.apply
 		}
 	}
 	return nil
