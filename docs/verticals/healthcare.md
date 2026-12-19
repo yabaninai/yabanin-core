@@ -21,7 +21,9 @@ fails verification. `Load` returns no pack on failure; `New` returns an
 unavailable pack that denies evaluation and transformation and cannot emit
 a report. Construct a new instance after correcting the file; existing
 instances do not reload it. A new pin authorizes different instructions;
-review those instructions, including the `phi` matcher used by the Go helpers.
+review those instructions. Both constructors require exactly one `redact` step
+using the Go helpers' `phi` matcher and a `mandatory` transform effect. A
+binding mismatch is reported as `profile.ErrInvalid`.
 
 The transform rewrites only the prompt. It applies the five rules in file
 order to progressively rewritten text, so an earlier replacement can remove
@@ -65,20 +67,54 @@ and verified request history for operational review.
 
 ## Compatibility differences
 
+- `phi_types` lists distinct types in deterministic first-finding order,
+  replacing the legacy unspecified Go map order. For example, an email
+  finding followed by a diagnosis finding emits `email,diagnosis`.
 - `SetRules` and the pack's `DefaultRules` now copy slices; the legacy pack
   aliased the caller's and returned slices. An explicit evaluation override
-  still replaces the instance rules for that call.
-- A zero-value `health.Pack{}` is unavailable and fails closed. The legacy
-  zero value had empty rules and no patterns.
+  still replaces the instance rules for that call on an available pack.
+- Construct independent packs with `New` or `Load` instead of copying a `Pack`
+  value: copies share the rule revision and mutable program state.
 - `ID`, `RegionName`, `PackName`, and `Description` remain source-compatible
   Go constants. They are identifiers, not an evaluator or a fallback policy.
 - Resource bounds and mandatory residual checking can reject inputs that the
   legacy implementation accepted.
 
+### Unavailable packs
+
+A zero-value `health.Pack{}` and a `health.New()` instance whose asset was
+missing are both unavailable. The legacy zero value returned constant display
+text, accepted `SetRules`, and had no detection patterns. With a missing file,
+either form of `health.Load` returns a nil pack and an error that matches
+`profile.ErrUnavailable`; there is no instance to use.
+
+| API | Zero-value or unavailable `New()` instance |
+| --- | --- |
+| `ID`, `Region` | Still return `healthcare_phi` and `GLOBAL`. |
+| `Name`, `Description` | Return empty strings. |
+| Pack method `DefaultRules` | Returns a zero-valued `policy.ResidencyRule`. |
+| `SetRules` | Has no effect; it cannot make the pack available. |
+| `Evaluate` | Denies even with an explicit override. The decision contains the pack ID, region, and `profile.ErrUnavailable` message, with no rule violations. |
+| `Transform` | Preserves the context and denies with the `profile.ErrUnavailable` message and an error. It returns no prompt, model, or metadata and leaves input metadata unchanged. |
+| `Report` | Returns nil bytes and an error. |
+| `DetectPHI`, `RedactPHI` | Panic with the underlying error. |
+| `DetectPHIChecked` | Returns nil findings and an error. |
+| `RedactPHIChecked` | Returns an empty string, nil findings, and an error. |
+
+The errors above match `profile.ErrUnavailable` for a zero-value pack or a
+missing asset. Package-level `health.DefaultRules()` loads the shipped file
+independently: it returns the shipped defaults if verified, or a zero-valued
+`health.ResidencyRule` if the file cannot be loaded. It no longer returns
+compiled-in defaults.
+
 ## Integration status
 
 This migration changes the library, not the gateway assignment set. The
 gateway does not support selecting or assigning `healthcare_phi` by digest.
+The gateway image's pack inventory does not stage `healthcare_phi.json`, and
+gateway startup can register an unavailable healthcare instance without an
+error. Supply the asset explicitly for library use. The generic
+`yb evaluate vertical` command does not apply the healthcare adapter's binding check.
 The administrative handler name `healthcare` is not the pack identifier, and
 an administrative HTTP acknowledgement is not evidence of enforcement.
 

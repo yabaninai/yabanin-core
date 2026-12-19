@@ -3,6 +3,9 @@ package health
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
@@ -43,6 +46,7 @@ type PHIError struct {
 }
 
 // Pack holds a pinned snapshot. The zero value is unavailable.
+// Use New or Load for independent instances; value copies share rules and program state.
 type Pack struct {
 	revision *installed.Revision
 	program  *profile.Program
@@ -62,13 +66,33 @@ func Load(dir, digest string) (*Pack, error) {
 }
 
 func bind(dir, digest string) *Pack {
+	if dir == "" && digest == "" {
+		dir, digest = shippedDirectory(), shippedDigest
+		if dir == "" {
+			return &Pack{err: fmt.Errorf("vertical pack %s: %w", ID, profile.ErrUnavailable)}
+		}
+	}
 	var snapshot installed.Snapshot
 	r := snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}, dir, digest)
 	program, err := r.Program()
 	if err != nil {
 		return &Pack{err: err}
 	}
+	if err := verifyRedactionBinding(dir, r.Digest()); err != nil {
+		return &Pack{err: err}
+	}
 	return &Pack{revision: r, program: program}
+}
+
+func shippedDirectory() string {
+	if dir, ok := os.LookupEnv("YABANIN_VERTICAL_ASSETS"); ok {
+		return dir
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), "packs", "verticals")
 }
 
 func (p *Pack) unavailable() error {
