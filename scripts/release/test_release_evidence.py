@@ -285,7 +285,7 @@ def fixture_gateway_packs(root: Path, dist: Path) -> list[str]:
     for rel in ("packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
                 "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
                 "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json"):
-        data = (json.dumps({"fixture": Path(rel).name}) + "\n").encode()
+        data = (HERE.parents[1] / rel).read_bytes()
         (root / rel).write_bytes(data)
         (dist / rel).write_bytes(data)
         sums.append(f"{hashlib.sha256(data).hexdigest()}  {rel}")
@@ -627,6 +627,28 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
                 rest.append(f"{hashlib.sha256(substituted).hexdigest()}  {rel}")
                 self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
                                  [f"distribution: {rel}: release copy differs from source"])
+
+    def test_gateway_profiles_cannot_repin_themselves(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dist = root / "dist/release"
+            lines = fixture_gateway_packs(root, dist)
+            self.assertEqual(len(lines), 6)
+            for line in lines:
+                rel = line.split()[1]
+                with self.subTest(profile=rel):
+                    source, staged = root / rel, dist / rel
+                    original = source.read_bytes()
+                    replacement = original + b" "
+                    source.write_bytes(replacement)
+                    staged.write_bytes(replacement)
+                    changed = f"{hashlib.sha256(replacement).hexdigest()}  {rel}"
+                    updated = [changed if item == line else item for item in lines]
+                    failures = re_ev._gateway_pack_failures(root, dist, updated)
+                    source.write_bytes(original)
+                    staged.write_bytes(original)
+                    self.assertEqual(failures, [f"distribution: {rel}: digest differs from release pin"])
+            self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines), [])
 
     def test_residency_pack_checksum_entry_required(self):
         rel = "packs/residency/sg_pdpa_mas.json"

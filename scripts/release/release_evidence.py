@@ -113,9 +113,11 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/quality"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import license_check  # noqa: E402  (reuse: FORBIDDEN, source_files, source_fingerprint)
+import residency_bundle
 import oci_build_receipt
 import mock_release_receipt
 import dashboard_evidence  # noqa: E402  (single recorded token equivalence)
@@ -1879,7 +1881,7 @@ _GATEWAY_PACKS = (
 )
 
 
-def _pack_file_failure(source: Path, shipped: Path, digests: list[str]) -> str | None:
+def _pack_file_failure(source: Path, shipped: Path, digests: list[str], pin: str | None) -> str | None:
     if source.is_symlink() or not source.is_file():
         return "source is not a regular file"
     if shipped.is_symlink() or not shipped.is_file():
@@ -1891,6 +1893,8 @@ def _pack_file_failure(source: Path, shipped: Path, digests: list[str]) -> str |
         return f"expected exactly one SHA256SUMS entry, found {len(digests)}"
     if digests[0] != hashlib.sha256(data).hexdigest():
         return "sha drift versus SHA256SUMS"
+    if digests[0] != pin:
+        return "digest differs from release pin"
     return None
 
 
@@ -1902,9 +1906,10 @@ def _gateway_pack_failures(root: Path, dist: Path, lines: list[str]) -> list[str
 
     records = [line.partition(" ") for line in lines]
     fails = []
+    pins = dict(residency_bundle.RESIDENCY_INPUTS + residency_bundle.VERTICAL_INPUTS)
     for rel in _GATEWAY_PACKS:
         digests = [digest for digest, _, field in records if field in (" " + rel, "*" + rel)]
-        problem = _pack_file_failure(root / rel, dist / rel, digests)
+        problem = _pack_file_failure(root / rel, dist / rel, digests, pins.get(rel))
         if problem:
             fails.append(f"distribution: {rel}: {problem}")
     return fails
