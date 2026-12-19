@@ -23,15 +23,17 @@ import (
 
 const shippedDigest = "b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29"
 
+// Do not edit the byte-frozen legacy_oracle_test.go; only its package clause
+// differs from pkg/verticals/defense/pack.go at 8a0e096b816bc768577ba0a31f5030e5a28e45ed.
+//
 //go:embed legacy_oracle_test.go
 var legacyOracle []byte
 
 func TestDefenseLegacyOracleSHA256(t *testing.T) {
-	const testClause = "\npackage defense_test\n\n// This frozen oracle keeps the profile asset and program host out of parity expectations.\n"
-	// The digest pins 4e636b476f22940f46bab23d6cc8fdcaabc38a09:pkg/verticals/defense/pack.go.
+	const testClause = "\npackage defense_test\n"
 	const baseDigest = "f5564c53038c157bcdb8b853c1c3441deee414d41e04c75ddb6acc5e5212c46f"
-	require.Equal(t, 1, bytes.Count(legacyOracle, []byte(testClause)))
-	base := bytes.Replace(legacyOracle, []byte(testClause), []byte("\npackage defense\n\n"), 1)
+	require.Equal(t, 1, bytes.Count(legacyOracle, []byte(testClause)), "oracle package clause changed")
+	base := bytes.Replace(legacyOracle, []byte(testClause), []byte("\npackage defense\n"), 1)
 	require.Equal(t, baseDigest, fmt.Sprintf("%x", sha256.Sum256(base)))
 }
 

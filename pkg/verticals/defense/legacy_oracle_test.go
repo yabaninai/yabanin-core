@@ -2,7 +2,6 @@
 // sovereign-only model pool enforcement.
 package defense_test
 
-// This frozen oracle keeps the profile asset and program host out of parity expectations.
 import (
 	"context"
 	"fmt"
