@@ -59,7 +59,7 @@
         {"name": "from", "kind": "arg", "arg": "from"},
         {"name": "until", "kind": "arg", "arg": "until"},
         {"name": "compliance", "kind": "string", "value": "rbi"},
-        {"name": "pending_approvals", "kind": "cardinality", "state": "pending_approvals"}
+        {"name": "pending_approvals", "kind": "cardinality", "state": "pending_approvals", "aggregate": true}
       ]
     }
   }

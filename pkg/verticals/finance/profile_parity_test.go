@@ -1,7 +1,7 @@
-package finance
+package finance_test
 
 import (
-	"context"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -16,33 +16,47 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/finance"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
+func TestFinanceLegacyOracleBytes(t *testing.T) {
+	const baseSHA256 = "0afcc7cbca91dbe2a0e7b7c3ed2ad23b352866a95e1750b2d9f32cb61d632292"
+	const fixtureClause = "\npackage finance_test\n\n// Keep this oracle byte-identical to the legacy source apart from the package clause and this comment.\n"
+	raw, err := os.ReadFile("legacy_oracle_test.go")
+	require.NoError(t, err)
+	require.Equal(t, 1, bytes.Count(raw, []byte(fixtureClause)))
+	base := bytes.Replace(raw, []byte(fixtureClause), []byte("\npackage finance\n\n"), 1)
+	require.Equal(t, baseSHA256, fmt.Sprintf("%x", sha256.Sum256(base)))
+}
+
 func TestFinanceProfileDefaultsParity(t *testing.T) {
-	p := New()
-	old := legacyNew()
+	p, old := finance.New(), New()
 	require.Equal(t, old.ID(), p.ID())
 	require.Equal(t, old.Region(), p.Region())
 	require.Equal(t, old.Name(), p.Name())
 	require.Equal(t, old.Description(), p.Description())
-	require.Equal(t, old.Name(), PackName)
-	require.Equal(t, old.Description(), Description)
+	require.Equal(t, old.Name(), finance.PackName)
+	require.Equal(t, old.Description(), finance.Description)
 	require.Equal(t, old.DefaultRules(), p.DefaultRules())
-	require.Equal(t, ResidencyRule(legacyDefaultRules()), DefaultRules())
-	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(shippedProfile(t))), p.Digest())
+	require.Equal(t, finance.ResidencyRule(DefaultRules()), finance.DefaultRules())
 	custom := policy.ResidencyRule{AllowedJurisdictions: []policy.Region{"CN"}, AllowedModelFamilies: []string{"other"}}
-	p.SetRules(ResidencyRule(custom))
-	old.SetRules(legacyResidencyRule(custom))
+	p.SetRules(finance.ResidencyRule(custom))
+	old.SetRules(ResidencyRule(custom))
 	require.Equal(t, old.DefaultRules(), p.DefaultRules())
 	in := policy.EvalContext{ModelRegion: "CN", UpstreamFamily: "other"}
-	require.Equal(t, policy.Decision{Allowed: true, PackID: legacyID, Region: legacyRegionName}, p.Evaluate(t.Context(), in, nil))
+	require.Equal(t, policy.Decision{Allowed: true, PackID: ID, Region: RegionName}, p.Evaluate(t.Context(), in, nil))
 	require.Equal(t, old.Evaluate(t.Context(), in, nil), p.Evaluate(t.Context(), in, nil))
 }
 
+func TestFinanceDoesNotExposeGatewayAssignmentDigest(t *testing.T) {
+	_, exposed := any(finance.New()).(interface{ Digest() string })
+	require.False(t, exposed)
+}
+
 func TestFinanceApprovalRequestWireFormat(t *testing.T) {
-	in := ApprovalRequest{RequestID: "r", OrgID: "o", ModelUsed: "m", Reason: "review", Status: "pending", CreatedAt: "now"}
-	previous, err := json.Marshal(legacyApprovalRequest(in))
+	in := finance.ApprovalRequest{RequestID: "r", OrgID: "o", ModelUsed: "m", Reason: "review", Status: "pending", CreatedAt: "now"}
+	previous, err := json.Marshal(ApprovalRequest(in))
 	require.NoError(t, err)
 	got, err := json.Marshal(in)
 	require.NoError(t, err)
@@ -51,7 +65,7 @@ func TestFinanceApprovalRequestWireFormat(t *testing.T) {
 }
 
 func TestFinanceProfileEvaluateParity(t *testing.T) {
-	p, old := New(), legacyNew()
+	p, old := finance.New(), New()
 	p.AddToAllowList("approved-model")
 	old.AddToAllowList("approved-model")
 	bad := policy.EvalContext{ModelRegion: "CN", UpstreamFamily: "other", ModelRequested: "x"}
@@ -74,8 +88,39 @@ func TestFinanceProfileEvaluateParity(t *testing.T) {
 	}
 }
 
+func TestFinanceProfileRuleOverrideSequence(t *testing.T) {
+	p, old := finance.New(), New()
+	stored := policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"US"}, AllowedModelFamilies: []string{"custom"},
+		DataResidency: "US", CrossBorderAllowed: false, BlacklistedCountries: []policy.Region{"IN"},
+	}
+	p.SetRules(finance.ResidencyRule(stored))
+	old.SetRules(ResidencyRule(stored))
+	conflict := &policy.ResidencyRule{
+		AllowedJurisdictions: []policy.Region{"IN"}, AllowedModelFamilies: []string{"openai"},
+		DataResidency: "IN", CrossBorderAllowed: true, BlacklistedCountries: []policy.Region{"US"},
+	}
+	in := policy.EvalContext{ModelRegion: "IN", UpstreamFamily: "openai", ModelRequested: "approved-model"}
+	for _, tc := range []struct {
+		name       string
+		override   *policy.ResidencyRule
+		violations []string
+	}{
+		{"full conflicting override", conflict, nil},
+		{"empty override", &policy.ResidencyRule{}, nil},
+		{"nil override restores stored rule", nil, []string{`model region "IN" not in allowed jurisdictions`, `model family "openai" not in allowed families`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := policy.Decision{Allowed: len(tc.violations) == 0, PackID: ID, Region: RegionName, Violations: tc.violations}
+			require.Equal(t, want, old.Evaluate(t.Context(), in, tc.override))
+			require.Equal(t, want, p.Evaluate(t.Context(), in, tc.override))
+			require.Equal(t, stored, p.DefaultRules())
+		})
+	}
+}
+
 func TestFinanceProfileTransformParity(t *testing.T) {
-	p, old := New(), legacyNew()
+	p, old := finance.New(), New()
 	for _, add := range []func(string){p.AddToAllowList, old.AddToAllowList} {
 		add("approved-model")
 		add("approved-model")
@@ -106,8 +151,34 @@ func TestFinanceProfileTransformParity(t *testing.T) {
 	}}, "")
 }
 
+func TestFinanceProfileMetadataIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt string
+		initial      map[string]string
+		want         map[string]string
+	}{
+		{"clean empty", "hello", map[string]string{}, map[string]string{}},
+		{"clean populated", "hello", map[string]string{"keep": "yes"}, map[string]string{"keep": "yes"}},
+		{"sensitive empty", "portfolio", map[string]string{}, approvalFlags()},
+		{"sensitive populated", "portfolio", map[string]string{"keep": "yes", "requires_approval": "false"},
+			map[string]string{"keep": "yes", "requires_approval": "true", "regulatory_decision": "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, pack := range []verticals.Vertical{New(), finance.New()} {
+				input := verticals.Request{ModelRequested: "model", Prompt: tc.prompt, Metadata: maps.Clone(tc.initial)}
+				_, got, err := pack.Transform(t.Context(), input)
+				require.NoError(t, err, "%T", pack)
+				require.Equal(t, verticals.Response{Model: "model", Prompt: tc.prompt, Metadata: tc.want}, got, "%T", pack)
+				require.Equal(t, tc.want, input.Metadata, "%T", pack)
+				got.Metadata["callerSees"] = "mutation"
+				require.Equal(t, "mutation", input.Metadata["callerSees"], "%T", pack)
+			}
+		})
+	}
+}
+
 func TestFinanceProfileReportParity(t *testing.T) {
-	p, old := New(), legacyNew()
+	p, old := finance.New(), New()
 	for i, model := range []string{"abcdefgh-one", "abcdefgh-two", "ijklmnop-three"} {
 		in := verticals.Request{OrgID: []string{"org-a", "org-b", "org-a"}[i], ModelRequested: model, Prompt: "portfolio"}
 		assertTransform(t, p, old, in, verticals.Response{Model: model, Prompt: "portfolio", Metadata: approvalFlags()}, "")
@@ -119,8 +190,39 @@ func TestFinanceProfileReportParity(t *testing.T) {
 	assertReport(t, p, old, "org-b", `q"`, "line\nend", "{\"vertical\":\"finance\",\"org_id\":\"org-b\",\"from\":\"q\"\",\"until\":\"line\nend\",\"compliance\":\"rbi\",\"pending_approvals\":2}")
 }
 
+func TestFinanceProfileReportRequiresBothAggregateOptIns(t *testing.T) {
+	dir := os.Getenv("YABANIN_VERTICAL_ASSETS")
+	raw := shippedProfile(t)
+	loaded, err := profile.Load(dir, finance.ID, finance.RegionName, fmt.Sprintf("%x", sha256.Sum256(raw)))
+	require.NoError(t, err)
+	report, err := loaded.Report(t.Context(), "org-a", "", "", "saas")
+	require.ErrorIs(t, err, profile.ErrScope)
+	require.Nil(t, report)
+
+	withoutDeclaration := bytes.Replace(raw, []byte(`, "aggregate": true`), nil, 1)
+	require.NotEqual(t, raw, withoutDeclaration)
+	dir = t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, finance.ID+".json"), withoutDeclaration, 0o600))
+	p, err := finance.Load(dir, fmt.Sprintf("%x", sha256.Sum256(withoutDeclaration)))
+	require.NoError(t, err)
+	report, err = p.Report(t.Context(), "org-a", "", "", "saas")
+	require.ErrorIs(t, err, profile.ErrScope)
+	require.Nil(t, report)
+}
+
+func TestFinanceProfileRequiresProgramAdmission(t *testing.T) {
+	raw := shippedProfile(t)
+	pin := fmt.Sprintf("%x", sha256.Sum256(raw))
+	dir := os.Getenv("YABANIN_VERTICAL_ASSETS")
+	_, err := finance.Load(dir, pin)
+	require.NoError(t, err)
+	legacy, err := profile.LoadLegacy(dir, finance.ID, finance.RegionName, pin)
+	require.ErrorIs(t, err, profile.ErrInvalid)
+	require.Nil(t, legacy)
+}
+
 func TestFinanceProfileBytePrefix(t *testing.T) {
-	p, old := New(), legacyNew()
+	p, old := finance.New(), New()
 	for _, model := range []string{"abcdefg界", "abcdefg畑"} {
 		in := verticals.Request{ModelRequested: model, Prompt: "KYC"}
 		assertTransform(t, p, old, in, verticals.Response{Model: model, Prompt: "KYC", Metadata: approvalFlags()}, "")
@@ -129,12 +231,12 @@ func TestFinanceProfileBytePrefix(t *testing.T) {
 }
 
 func TestFinanceProfileInstancesAreIsolated(t *testing.T) {
-	p, old := New(), legacyNew()
+	p, old := finance.New(), New()
 	p.AddToAllowList("approved-model")
 	old.AddToAllowList("approved-model")
 	in := verticals.Request{ModelRequested: "approved-model", Prompt: "portfolio"}
 	assertTransform(t, p, old, in, verticals.Response{Model: "approved-model", Prompt: "portfolio", Metadata: approvalFlags()}, "")
-	other, oldOther := New(), legacyNew()
+	other, oldOther := finance.New(), New()
 	require.True(t, other.IsModelAllowed("x"))
 	require.False(t, p.IsModelAllowed("x"))
 	assertReport(t, other, oldOther, "org-a", "", "", `{"vertical":"finance","org_id":"org-a","from":"","until":"","compliance":"rbi","pending_approvals":0}`)
@@ -161,11 +263,11 @@ func TestFinanceProfileRejectsBadAssets(t *testing.T) {
 			if tc.repin {
 				pin = fmt.Sprintf("%x", sha256.Sum256([]byte(tc.contents)))
 			}
-			p, err := Load(dir, pin)
+			p, err := finance.Load(dir, pin)
 			require.Nil(t, p)
 			require.ErrorIs(t, err, tc.want)
 			t.Setenv("YABANIN_VERTICAL_ASSETS", dir)
-			assertUnavailable(t, New())
+			assertUnavailable(t, finance.New())
 		})
 	}
 }
@@ -175,20 +277,18 @@ func TestFinanceProfilePinnedInstance(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "finance_rbi.json")
 	require.NoError(t, os.WriteFile(file, raw, 0o600))
-	pin := fmt.Sprintf("%x", sha256.Sum256(raw))
-	p, err := Load(dir, pin)
+	p, err := finance.Load(dir, fmt.Sprintf("%x", sha256.Sum256(raw)))
 	require.NoError(t, err)
-	require.Equal(t, pin, p.Digest())
 	require.NoError(t, os.Remove(file))
 	p.AddToAllowList("model")
 	require.False(t, p.IsModelAllowed("x"))
-	old := legacyNew()
+	old := New()
 	old.AddToAllowList("model")
 	assertTransform(t, p, old, verticals.Request{ModelRequested: "x"}, verticals.Response{Deny: true}, `model "x" not in finance allow-list`)
 }
 
 func TestFinanceProfileRejectedAdditionFailsClosed(t *testing.T) {
-	p := New()
+	p := finance.New()
 	model := strings.Repeat("x", 513)
 	p.AddToAllowList(model)
 	require.False(t, p.IsModelAllowed("x"))
@@ -199,7 +299,7 @@ func TestFinanceProfileRejectedAdditionFailsClosed(t *testing.T) {
 }
 
 func TestFinanceProfileOversizeRequestFailsBeforePrecheck(t *testing.T) {
-	p, old := New(), legacyNew()
+	p, old := finance.New(), New()
 	p.AddToAllowList("approved-model")
 	old.AddToAllowList("approved-model")
 	in := verticals.Request{ModelRequested: "x", Prompt: "portfolio " + strings.Repeat("x", 1<<20), Metadata: map[string]string{"keep": "yes"}}
@@ -214,7 +314,7 @@ func TestFinanceProfileOversizeRequestFailsBeforePrecheck(t *testing.T) {
 }
 
 func TestFinanceProfileConcurrentMembershipAndTransforms(t *testing.T) {
-	p := New()
+	p := finance.New()
 	p.AddToAllowList("approved-model")
 	var wg sync.WaitGroup
 	errs := make(chan error, 32)
@@ -238,7 +338,7 @@ func TestFinanceProfileConcurrentMembershipAndTransforms(t *testing.T) {
 
 func shippedProfile(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), "finance_rbi.json"))
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), finance.ID+".json"))
 	require.NoError(t, err)
 	return raw
 }
@@ -247,7 +347,7 @@ func approvalFlags() map[string]string {
 	return map[string]string{"regulatory_decision": "true", "requires_approval": "true"}
 }
 
-func assertTransform(t *testing.T, p *Pack, old *legacyPack, in verticals.Request, want verticals.Response, wantErr string) {
+func assertTransform(t *testing.T, p *finance.Pack, old *Pack, in verticals.Request, want verticals.Response, wantErr string) {
 	t.Helper()
 	ctx := t.Context()
 	oldIn := in
@@ -268,7 +368,7 @@ func assertTransform(t *testing.T, p *Pack, old *legacyPack, in verticals.Reques
 	require.EqualError(t, err, wantErr)
 }
 
-func assertReport(t *testing.T, p *Pack, old *legacyPack, org, from, until, want string) {
+func assertReport(t *testing.T, p *finance.Pack, old *Pack, org, from, until, want string) {
 	t.Helper()
 	for _, mode := range []string{"saas", "onprem"} {
 		previous, err := old.Report(t.Context(), org, from, until, mode)
@@ -279,235 +379,3 @@ func assertReport(t *testing.T, p *Pack, old *legacyPack, org, from, until, want
 		require.Equal(t, want, string(got))
 	}
 }
-
-func assertUnavailable(t *testing.T, p *Pack) {
-	t.Helper()
-	require.Empty(t, p.Digest())
-	require.False(t, p.IsModelAllowed("model"))
-	require.False(t, p.Evaluate(t.Context(), policy.EvalContext{}, &policy.ResidencyRule{}).Allowed)
-	_, out, err := p.Transform(t.Context(), verticals.Request{Prompt: "portfolio"})
-	require.Error(t, err)
-	require.Equal(t, verticals.Response{Deny: true}, out)
-	report, err := p.Report(t.Context(), "org", "", "", "saas")
-	require.Error(t, err)
-	require.Nil(t, report)
-}
-
-// The frozen implementation keeps parity expectations independent of the asset and host.
-// Constants.
-const (
-	legacyID          = "finance_rbi"
-	legacyRegionName  = policy.Region("IN")
-	legacyPackName    = "Finance RBI Compliance"
-	legacyDescription = "Indian financial services compliance: model allow-listing, human-in-the-loop regulatory approval for sensitive requests, and RBI audit trail generation."
-)
-
-// ResidencyRule mirrors policy.ResidencyRule.
-type legacyResidencyRule struct {
-	AllowedJurisdictions []policy.Region `json:"allowed_jurisdictions"`
-	AllowedModelFamilies []string        `json:"allowed_model_families"`
-	DataResidency        policy.Region   `json:"data_residency"`
-	CrossBorderAllowed   bool            `json:"cross_border_allowed"`
-	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
-}
-
-// DefaultRules returns the built-in rule set.
-func legacyDefaultRules() legacyResidencyRule {
-	return legacyResidencyRule{
-		AllowedJurisdictions: []policy.Region{"IN", "GLOBAL"},
-		AllowedModelFamilies: []string{"openai", "anthropic", "google", "sovereign_sg", "open_weights"},
-		DataResidency:        "IN", // Financial data must reside in India (RBI DPDP).
-		CrossBorderAllowed:   false,
-		BlacklistedCountries: nil,
-	}
-}
-
-// ApprovalRequest represents a human-in-the-loop approval pend.
-type legacyApprovalRequest struct {
-	RequestID string `json:"request_id"`
-	OrgID     string `json:"org_id"`
-	ModelUsed string `json:"model_used"`
-	Reason    string `json:"reason"`
-	Status    string `json:"status"` // "pending" | "approved" | "rejected"
-	CreatedAt string `json:"created_at"`
-}
-
-// Pack is the Finance vertical pack.
-type legacyPack struct {
-	mu   sync.RWMutex
-	rule legacyResidencyRule
-	// allowList holds models explicitly approved for this org. Empty = all allowed.
-	allowList map[string]bool
-	// pendingApprovals tracks requests needing human sign-off.
-	pendingApprovals map[string]string
-}
-
-// New creates a new Finance pack with default rules.
-func legacyNew() *legacyPack {
-	return &legacyPack{
-		rule:             legacyDefaultRules(),
-		allowList:        make(map[string]bool),
-		pendingApprovals: make(map[string]string),
-	}
-}
-
-// ID implements verticals.Vertical.
-func (p *legacyPack) ID() string { return legacyID }
-
-// Region implements policy.Pack.
-func (p *legacyPack) Region() policy.Region { return legacyRegionName }
-
-// Name returns the human-readable pack name.
-func (p *legacyPack) Name() string { return legacyPackName }
-
-// Description returns a short description of the pack's compliance scope.
-func (p *legacyPack) Description() string { return legacyDescription }
-
-// DefaultRules is exposed for DB seeding / admin UI.
-func (p *legacyPack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
-	}
-}
-
-// SetRules updates the pack's residency rules.
-func (p *legacyPack) SetRules(r legacyResidencyRule) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rule = r
-}
-
-// AddToAllowList adds a model to the org's approved list.
-func (p *legacyPack) AddToAllowList(model string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.allowList[model] = true
-}
-
-// RemoveFromAllowList removes a model from the allow-list.
-func (p *legacyPack) RemoveFromAllowList(model string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	delete(p.allowList, model)
-}
-
-// IsModelAllowed checks if a model is in the org's allow-list.
-func (p *legacyPack) IsModelAllowed(model string) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if len(p.allowList) == 0 {
-		return true // empty allow-list = all allowed (nil maps have len 0)
-	}
-	_, exists := p.allowList[model]
-	return exists
-}
-
-// Evaluate implements policy.Pack.
-func (p *legacyPack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = legacyResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
-	}
-
-	var violations []string
-
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not in allowed jurisdictions", in.ModelRegion))
-	}
-
-	if len(rule.AllowedModelFamilies) > 0 && !policy.FamilyIn(in.UpstreamFamily, rule.AllowedModelFamilies) {
-		violations = append(violations, fmt.Sprintf("model family %q not in allowed families", in.UpstreamFamily))
-	}
-
-	// Check allow-list.
-	p.mu.RLock()
-	if len(p.allowList) > 0 && !p.allowList[in.ModelRequested] {
-		violations = append(violations, fmt.Sprintf("model %q not in RBI allow-list", in.ModelRequested))
-	}
-	p.mu.RUnlock()
-
-	return policy.Decision{
-		Allowed:    len(violations) == 0,
-		Region:     legacyRegionName,
-		PackID:     legacyID,
-		Reason:     "",
-		Violations: violations,
-	}
-}
-
-// Transform implements verticals.Vertical — checks model allow-list and injects
-// regulatory_decision flag for human-in-the-loop approval.
-func (p *legacyPack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	if !p.IsModelAllowed(in.ModelRequested) {
-		return ctx, verticals.Response{
-			Deny:     true,
-			Model:    "",
-			Prompt:   "",
-			Metadata: nil,
-		}, fmt.Errorf("model %q not in finance allow-list", in.ModelRequested)
-	}
-
-	if in.Metadata == nil {
-		in.Metadata = make(map[string]string)
-	}
-
-	// Flag sensitive requests for human-in-the-loop.
-	// In production this would check org config for regulatory_decision=true.
-	if isSensitive(in.Prompt, in.SystemPrompt) {
-		in.Metadata["regulatory_decision"] = "true"
-		in.Metadata["requires_approval"] = "true"
-		p.mu.Lock()
-		reqID := fmt.Sprintf("req-%s", in.ModelRequested[:min(8, len(in.ModelRequested))])
-		p.pendingApprovals[reqID] = "pending"
-		p.mu.Unlock()
-	}
-
-	resp := verticals.Response{
-		Model:    in.ModelRequested,
-		Prompt:   in.Prompt,
-		Metadata: in.Metadata,
-	}
-	return ctx, resp, nil
-}
-
-// isSensitive checks if a request looks like it needs regulatory approval.
-func isSensitive(prompt, systemPrompt string) bool {
-	lower := strings.ToLower(prompt + " " + systemPrompt)
-	sensitiveWords := []string{
-		"credit score", "loan approval", "risk assessment", "AML",
-		"kyc", "fraud detection", "trading strategy", "portfolio",
-		"margin call", "liquidity ratio", "basel",
-	}
-	for _, w := range sensitiveWords {
-		if strings.Contains(lower, w) {
-			return true
-		}
-	}
-	return false
-}
-
-// Report implements verticals.Vertical — generates RBI audit trail.
-func (p *legacyPack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
-	p.mu.RLock()
-	pending := len(p.pendingApprovals)
-	p.mu.RUnlock()
-
-	return []byte(fmt.Sprintf(
-		`{"vertical":"finance","org_id":"%s","from":"%s","until":"%s","compliance":"rbi","pending_approvals":%d}`,
-		orgID, from, until, pending,
-	)), nil
-}
-
-// Ensure Pack implements verticals.Vertical at compile time.
-var _ verticals.Vertical = (*legacyPack)(nil)

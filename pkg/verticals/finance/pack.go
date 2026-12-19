@@ -8,6 +8,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
 const (
@@ -41,32 +42,28 @@ type ApprovalRequest struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// Pack keeps a verified snapshot. Do not copy it after first use.
+// Pack keeps a verified snapshot. Its zero value is unavailable; do not copy it after first use.
 type Pack struct {
-	snapshot installed.Snapshot
+	revision *installed.Revision
 	// Membership changes cannot invalidate an in-flight transform's epoch.
 	mu        sync.RWMutex
 	updateErr error
 }
 
-func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "a1030c0dc863cf4b3011dab2fee44d8612d7d49387d5d8b9ae9c1cf5fbd4ff72"}
+func bind(dir, digest string) *installed.Revision {
+	var snapshot installed.Snapshot
+	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: "08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f"}, dir, digest)
 }
-
-func (p *Pack) current() *installed.Revision { return p.snapshot.Bind(asset(), "", "") }
 
 // New loads the shipped profile. An unavailable profile denies all operations.
 func New() *Pack {
-	p := &Pack{}
-	p.current()
-	return p
+	return &Pack{revision: bind("", "")}
 }
 
 // Load verifies an operator-pinned file. Pass two empty strings for the shipped file.
 func Load(dir, digest string) (*Pack, error) {
-	p := &Pack{}
-	rev := p.snapshot.Bind(asset(), dir, digest)
-	program, err := rev.Program()
+	p := &Pack{revision: bind(dir, digest)}
+	program, err := p.program()
 	if err != nil {
 		return nil, err
 	}
@@ -78,24 +75,48 @@ func Load(dir, digest string) (*Pack, error) {
 
 func (p *Pack) ID() string            { return ID }
 func (p *Pack) Region() policy.Region { return RegionName }
-func (p *Pack) Name() string          { return p.current().Name() }
-func (p *Pack) Description() string   { return p.current().Description() }
+func (p *Pack) Name() string {
+	if p.revision == nil {
+		return ""
+	}
+	return p.revision.Name()
+}
+
+func (p *Pack) Description() string {
+	if p.revision == nil {
+		return ""
+	}
+	return p.revision.Description()
+}
 
 // DefaultRules returns a copy including any instance override.
-func (p *Pack) DefaultRules() policy.ResidencyRule { return p.current().DefaultRules() }
-
-// Digest identifies the verified file. It is empty when the profile is unavailable.
-func (p *Pack) Digest() string { return p.current().Digest() }
+func (p *Pack) DefaultRules() policy.ResidencyRule {
+	if p.revision == nil {
+		return policy.ResidencyRule{}
+	}
+	return p.revision.DefaultRules()
+}
 
 // SetRules replaces this instance's residency settings without changing the file pin.
-func (p *Pack) SetRules(r ResidencyRule) { p.current().SetRules(policy.ResidencyRule(r)) }
+func (p *Pack) SetRules(r ResidencyRule) {
+	if p.revision != nil {
+		p.revision.SetRules(policy.ResidencyRule(r))
+	}
+}
+
+func (p *Pack) program() (*profile.Program, error) {
+	if p.revision == nil {
+		return nil, profile.ErrUnavailable
+	}
+	return p.revision.Program()
+}
 
 // AddToAllowList adds an exact model string to this instance's allow-list.
 // A failed addition blocks admission because this API cannot return the error.
 func (p *Pack) AddToAllowList(model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if program, err := p.current().Program(); err == nil {
+	if program, err := p.program(); err == nil {
 		if err := program.Add(allowListState, model); err != nil {
 			p.updateErr = err
 		}
@@ -106,7 +127,7 @@ func (p *Pack) AddToAllowList(model string) {
 func (p *Pack) RemoveFromAllowList(model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if program, err := p.current().Program(); err == nil {
+	if program, err := p.program(); err == nil {
 		_ = program.Remove(allowListState, model)
 	}
 }
@@ -115,7 +136,7 @@ func (p *Pack) RemoveFromAllowList(model string) {
 func (p *Pack) IsModelAllowed(model string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	program, err := p.current().Program()
+	program, err := p.program()
 	if err != nil || p.updateErr != nil {
 		return false
 	}
@@ -126,26 +147,37 @@ func (p *Pack) IsModelAllowed(model string) bool {
 func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *policy.ResidencyRule) policy.Decision {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.revision == nil {
+		return policy.Decision{PackID: ID, Region: RegionName, Reason: "vertical pack unavailable"}
+	}
 	if p.updateErr != nil {
 		return policy.Decision{PackID: ID, Region: RegionName}
 	}
-	return p.current().Evaluate(ctx, in, override)
+	return p.revision.Evaluate(ctx, in, override)
 }
 
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.revision == nil {
+		return ctx, verticals.Response{Deny: true}, profile.ErrUnavailable
+	}
 	if p.updateErr != nil {
 		return ctx, verticals.Response{Deny: true}, p.updateErr
 	}
-	ctx, out, err := p.current().Transform(ctx, in)
+	ctx, out, err := p.revision.Transform(ctx, in)
 	// The legacy adapter returned the denial detail only in the error.
 	out.DenyReason = ""
 	return ctx, out, err
 }
 
-func (p *Pack) Report(ctx context.Context, orgID, from, until, mode string) ([]byte, error) {
-	return p.current().Report(ctx, orgID, from, until, mode)
+// Report preserves the legacy instance-wide count; orgID is a label, not a tenant filter.
+func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, error) {
+	program, err := p.program()
+	if err != nil {
+		return nil, err
+	}
+	return program.Report(orgID, from, until, profile.ReportOptions{AllowAggregate: true})
 }
 
 var _ verticals.Vertical = (*Pack)(nil)
