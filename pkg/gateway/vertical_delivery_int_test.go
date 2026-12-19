@@ -25,7 +25,7 @@ import (
 const (
 	verticalOrgA              = "ab12cd34-1111-4111-8111-111111111111"
 	verticalOrgB              = "22222222-2222-4222-8222-222222222222"
-	verticalShippedAssignment = verticalOrgA + "=legal_privilege@0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740"
+	verticalShippedAssignment = verticalOrgA + "=legal_privilege@3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424"
 )
 
 type verticalChat struct {
@@ -181,6 +181,8 @@ func TestVerticalDeliveryProfileRestart_Integration(t *testing.T) {
 	data := verticalAsset(t, dir, legalID)
 	revised := bytes.Replace(data, []byte(`"attorney-client"`), []byte(`"project lighthouse"`), 1)
 	require.NotEqual(t, data, revised)
+	revised = bytes.Replace(revised, []byte(`"pack_version": "1"`), []byte(`"pack_version": "2"`), 1)
+	require.Contains(t, string(revised), `"pack_version": "2"`)
 	external := t.TempDir()
 	writeVerticalAsset(t, external, legalID, revised)
 	t.Setenv("YABANIN_VERTICAL_PACK_DIR", external)

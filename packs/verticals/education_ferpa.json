@@ -4,7 +4,7 @@
   "pack_version": "1",
   "region": "US",
   "name": "Education FERPA Compliance",
-  "description": "FERPA student data protection: detects and redacts PII from educational records before upstream inference, enforces US-only data residency for student data.",
+  "description": "Flags education keywords in the last chat message without changing its text. Configure routing separately.",
   "defaults": {
     "allowed_jurisdictions": ["US"],
     "allowed_model_families": ["sovereign_us", "open_weights"],

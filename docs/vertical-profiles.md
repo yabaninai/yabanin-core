@@ -30,8 +30,8 @@ both JSON files. The shipped SHA-256 values still apply.
 
 | File | SHA-256 of the shipped bytes |
 | --- | --- |
-| `education_ferpa.json` | `8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48` |
-| `legal_privilege.json` | `0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740` |
+| `education_ferpa.json` | `67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612` |
+| `legal_privilege.json` | `3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424` |
 
 Missing, modified or invalid required files stop startup even without
 assignments. A gateway without a database needs no vertical files and
@@ -46,7 +46,7 @@ and optionally a string in `system_prompt`. Duplicate and unknown fields
 are invalid.
 
 ```bash
-LEGAL_SHA=0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740
+LEGAL_SHA=3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424
 printf '%s\n' '{"prompt":"Draft note","system_prompt":"Attorney-client"}' |
   yb evaluate vertical --dir "$PWD/packs/verticals" \
     --pack-id legal_privilege --region GLOBAL --expected-digest "$LEGAL_SHA"
@@ -78,6 +78,10 @@ The gateway returns a generic permission error on denial.
 
 ## Enable a revision
 
+The examples below replace the **entire list**. They assume an empty
+configuration. On a shared server, preserve all other entries in both
+lists and update only the intended pairs.
+
 For the shipped profile, set `ORG_ID` to the organization's canonical
 lowercase UUID and use the verified `LEGAL_SHA` above.
 
@@ -92,8 +96,7 @@ There is no wildcard. Remove a pair and restart to disable that assignment.
 An empty list disables both profiles for all organizations.
 
 To select an approved replacement instead, configure both the directory
-and its pins. Update all affected assignments together. This example
-assumes only one assignment. Preserve the other entries on a shared server.
+and its pins. Update all affected assignments together.
 
 ```bash
 export YABANIN_VERTICAL_PACK_DIR="$PWD/proposed"
@@ -102,8 +105,10 @@ export YABANIN_VERTICAL_ASSIGNMENTS="${ORG_ID:?}=legal_privilege@${NEXT_SHA:?}"
 ```
 
 Use lowercase SHA-256 values. Separate multiple pins with commas.
-Profiles without explicit pins still use the shipped files. Unknown IDs,
-duplicate entries and stale assignments stop startup. The running gateway
+Profiles without explicit pins still use the shipped files. Unknown profile IDs,
+duplicate entries and stale assignments stop startup. The gateway checks
+organization UUID syntax at startup. Confirm the target organization
+exists and has the intended UUID before adding an assignment. The running gateway
 keeps its snapshot until restart. To roll back, restore the previous
 files, pins and assignments as one set and restart.
 

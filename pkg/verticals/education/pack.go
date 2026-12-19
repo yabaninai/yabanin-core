@@ -15,7 +15,7 @@ const (
 	ID          = "education_ferpa"
 	RegionName  = policy.Region("US")
 	PackName    = "Education FERPA Compliance"
-	Description = "FERPA student data protection: detects and redacts PII from educational records before upstream inference, enforces US-only data residency for student data."
+	Description = "Flags education keywords in the last chat message without changing its text. Configure routing separately."
 )
 
 // ResidencyRule mirrors policy.ResidencyRule.
@@ -34,7 +34,7 @@ func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 type Pack struct{ snapshot installed.Snapshot }
 
 func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48"}
+	return installed.Asset{ID: ID, Region: RegionName, Digest: "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612"}
 }
 
 func (p *Pack) current() *installed.Revision {

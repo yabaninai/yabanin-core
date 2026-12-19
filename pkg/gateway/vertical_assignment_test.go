@@ -13,8 +13,8 @@ const (
 	assignmentOrgA  = "123e4567-e89b-42d3-a456-426614174000"
 	assignmentOrgB  = "223e4567-e89b-42d3-a456-426614174001"
 	assignmentOrgC  = "323e4567-e89b-42d3-a456-426614174002"
-	educationDigest = "8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48"
-	legalDigest     = "0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740"
+	educationDigest = "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612"
+	legalDigest     = "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424"
 )
 
 func assignment(org, pack, digest string) string {

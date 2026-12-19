@@ -15,7 +15,7 @@ const (
 	ID          = "legal_privilege"
 	RegionName  = policy.Region("GLOBAL")
 	PackName    = "Legal Privilege & Ethics"
-	Description = "Attorney-client privilege protection: detects privileged legal communications, prevents them from reaching upstream models, and enforces strict data residency."
+	Description = "Blocks configured phrases in the last chat message and first system message. Configure routing separately."
 )
 
 // ResidencyRule mirrors policy.ResidencyRule.
@@ -34,7 +34,7 @@ func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 type Pack struct{ snapshot installed.Snapshot }
 
 func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740"}
+	return installed.Asset{ID: ID, Region: RegionName, Digest: "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424"}
 }
 
 func (p *Pack) current() *installed.Revision {

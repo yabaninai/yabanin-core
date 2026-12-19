@@ -4,7 +4,7 @@
   "pack_version": "1",
   "region": "GLOBAL",
   "name": "Legal Privilege & Ethics",
-  "description": "Attorney-client privilege protection: detects privileged legal communications, prevents them from reaching upstream models, and enforces strict data residency.",
+  "description": "Blocks configured phrases in the last chat message and first system message. Configure routing separately.",
   "defaults": {
     "allowed_jurisdictions": ["US", "EU", "SG"],
     "allowed_model_families": ["sovereign_us", "sovereign_sg", "open_weights"],
