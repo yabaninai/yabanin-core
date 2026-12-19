@@ -1,0 +1,27 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "education_ferpa",
+  "pack_version": "1",
+  "region": "US",
+  "name": "Education FERPA Compliance",
+  "description": "FERPA student data protection: detects and redacts PII from educational records before upstream inference, enforces US-only data residency for student data.",
+  "defaults": {
+    "allowed_jurisdictions": ["US"],
+    "allowed_model_families": ["sovereign_us", "open_weights"],
+    "data_residency": "US",
+    "cross_border_allowed": false
+  },
+  "transform": {
+    "source": "prompt",
+    "markers": ["student", "grade", "gpa"],
+    "action": "annotate",
+    "metadata": {
+      "ferpa_flagged": "true",
+      "education_data_detected": "true"
+    }
+  },
+  "report": {
+    "vertical": "education",
+    "compliance": "ferpa"
+  }
+}
