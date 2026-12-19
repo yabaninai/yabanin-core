@@ -8,6 +8,7 @@ import (
 	"sync"
 )
 
+// ErrTrafficIneligible reports that a vertical cannot be enabled for request traffic.
 var ErrTrafficIneligible = errors.New("vertical is not eligible for request traffic")
 
 // TrafficEligibility lets a vertical opt out of request traffic without changing the legacy default.

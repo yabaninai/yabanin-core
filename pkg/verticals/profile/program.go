@@ -39,6 +39,7 @@ type Program struct {
 	cost           *costModel
 }
 
+// Program returns the instance's verified program, or ErrCapability if none is declared.
 func (p *Pack) Program() (*Program, error) {
 	if p == nil || p.id == "" {
 		return nil, ErrUnavailable
@@ -182,6 +183,7 @@ func (p *Program) declareState(name string, raw jsontext.Value) bool {
 	return true
 }
 
+// Add inserts an exact string into the named set, subject to record limits.
 func (p *Program) Add(name, value string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -196,6 +198,8 @@ func (p *Program) Add(name, value string) error {
 	p.epoch++
 	return nil
 }
+
+// Remove deletes an exact string from the named set; absent entries are accepted.
 func (p *Program) Remove(name, value string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -207,6 +211,8 @@ func (p *Program) Remove(name, value string) error {
 	p.epoch++
 	return nil
 }
+
+// Contains checks exact membership in the named set, treating an empty set as unrestricted.
 func (p *Program) Contains(name, value string) (bool, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -217,6 +223,8 @@ func (p *Program) Contains(name, value string) (bool, error) {
 	return member(s, value), nil
 }
 func member(s map[string]bool, value string) bool { return len(s) == 0 || s[value] }
+
+// Size returns the number of entries in a named set or map.
 func (p *Program) Size(name string) (int, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

@@ -6,9 +6,9 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -62,14 +62,12 @@ func TestDefenseProfileIdentity(t *testing.T) {
 }
 
 func TestDefenseExplicitRevision(t *testing.T) {
-	file := ID + ".json"
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), file))
-	require.NoError(t, err)
+	data := shippedDefenseAsset(t)
 	variant := strings.NewReplacer(`"pack_version": "1"`, `"pack_version": "2"`, `"itar",`, `"synthetic marker",`).Replace(string(data))
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(variant), 0o600))
+	root := tempDefenseAssets(t)
+	require.NoError(t, root.WriteFile(ID+".json", []byte(variant), 0o600))
 	pin := fmt.Sprintf("%x", sha256.Sum256([]byte(variant)))
-	p, err := defense.Load(dir, pin)
+	p, err := defense.Load(root.Name(), pin)
 	require.NoError(t, err)
 	require.Nil(t, p.ScreenPrompt("ITAR"))
 	require.Equal(t, []defense.ScreeningError{{Type: "itar_controlled", Message: `potential ITAR-controlled term detected: "synthetic marker"`, Code: 403}}, p.ScreenPrompt("Synthetic Marker"))
@@ -77,6 +75,21 @@ func TestDefenseExplicitRevision(t *testing.T) {
 	in := verticals.Request{ModelRequested: "member", Prompt: "Synthetic Marker"}
 	checkTransform(t, p.Transform, in, verticals.Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: map[string]string{"itar_screened": "true", "flagged_terms": "1"}}, "")
 	checkPoolReport(t, p, "1")
+}
+
+func shippedDefenseAsset(t *testing.T) []byte {
+	t.Helper()
+	data, err := fs.ReadFile(os.DirFS(os.Getenv("YABANIN_VERTICAL_ASSETS")), ID+".json")
+	require.NoError(t, err)
+	return data
+}
+
+func tempDefenseAssets(t *testing.T) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	return root
 }
 
 func TestDefenseDecisionParity(t *testing.T) {
@@ -352,16 +365,15 @@ func TestDefensePoolUpdatesDoNotInterruptMember(t *testing.T) {
 }
 
 func TestDefenseProfileFailClosed(t *testing.T) {
-	file := ID + ".json"
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), file))
-	require.NoError(t, err)
+	const file = ID + ".json"
+	data := shippedDefenseAsset(t)
 	require.Equal(t, shippedDigest, fmt.Sprintf("%x", sha256.Sum256(data)))
-	dir := t.TempDir()
-	path := filepath.Join(dir, file)
+	root := tempDefenseAssets(t)
+	dir := root.Name()
 	t.Setenv("YABANIN_VERTICAL_ASSETS", dir)
-	require.NoError(t, os.WriteFile(path, data, 0o600))
+	require.NoError(t, root.WriteFile(file, data, 0o600))
 	verified := loadShipped(t)
-	require.NoError(t, os.Remove(path))
+	require.NoError(t, root.Remove(file))
 	p, err := defense.Load(dir, shippedDigest)
 	require.ErrorIs(t, err, profile.ErrUnavailable)
 	require.Nil(t, p)
@@ -370,18 +382,18 @@ func TestDefenseProfileFailClosed(t *testing.T) {
 	tampered := append([]byte(nil), data...)
 	tampered[len(tampered)-1] = ' '
 	require.NotEqual(t, data, tampered)
-	require.NoError(t, os.WriteFile(path, tampered, 0o600))
+	require.NoError(t, root.WriteFile(file, tampered, 0o600))
 	p, err = defense.Load(dir, shippedDigest)
 	require.ErrorIs(t, err, profile.ErrDigestMismatch)
 	require.Nil(t, p)
 	checkUnavailableProfile(t, defense.New(), profile.ErrDigestMismatch)
 	wrongID := strings.Replace(string(data), `"pack_id": "defense_itar"`, `"pack_id": "other"`, 1)
 	require.NotEqual(t, string(data), wrongID)
-	require.NoError(t, os.WriteFile(path, []byte(wrongID), 0o600))
+	require.NoError(t, root.WriteFile(file, []byte(wrongID), 0o600))
 	p, err = defense.Load(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(wrongID))))
 	require.ErrorIs(t, err, profile.ErrInvalid)
 	require.Nil(t, p)
-	require.NoError(t, os.WriteFile(path, data, 0o600))
+	require.NoError(t, root.WriteFile(file, data, 0o600))
 	checkUnavailableProfile(t, missing, profile.ErrUnavailable)
 	require.True(t, loadShipped(t).HasProgram())
 	checkPoolReport(t, verified, "0")

@@ -3,6 +3,7 @@ package health_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestHealthcareLegacyOracleBytes(t *testing.T) {
 
 func shippedBytes(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), ID+".json"))
+	data, err := fs.ReadFile(os.DirFS(os.Getenv("YABANIN_VERTICAL_ASSETS")), ID+".json")
 	require.NoError(t, err)
 	require.Equal(t, assetDigest, digest(string(data)))
 	return string(data)
@@ -367,15 +368,15 @@ func TestHealthcareLegacyPromptParity(t *testing.T) {
 
 func checkLegacyHelpers(t *testing.T, tc promptCase, oracle *Pack, pack *health.Pack) {
 	t.Helper()
-	want := oracle.DetectPHI(tc.prompt)
-	require.Equal(t, tc.findings, want)
-	require.Equal(t, want, legacyFindings(pack.DetectPHI(tc.prompt)))
+	previous := oracle.DetectPHI(tc.prompt)
+	require.Equal(t, tc.findings, previous)
+	require.Equal(t, previous, legacyFindings(pack.DetectPHI(tc.prompt)))
 	text, findings := oracle.RedactPHI(tc.prompt)
 	require.Equal(t, tc.rewritten, text)
-	require.Equal(t, want, findings)
+	require.Equal(t, previous, findings)
 	text, got := pack.RedactPHI(tc.prompt)
 	require.Equal(t, tc.rewritten, text)
-	require.Equal(t, want, legacyFindings(got))
+	require.Equal(t, previous, legacyFindings(got))
 }
 
 func legacyFindings(findings []health.PHIError) []PHIError {
@@ -533,11 +534,11 @@ func TestHealthcareCleanPromptAtInputLimit(t *testing.T) {
 	_, out, err := pack.Transform(t.Context(), verticals.Request{Prompt: prompt})
 	require.NoError(t, err)
 	require.False(t, out.Deny)
-	require.True(t, out.Prompt == prompt, "transform changed a clean prompt")
+	require.Equal(t, prompt, out.Prompt, "transform changed a clean prompt")
 	redacted, findings, err := pack.RedactPHIChecked(prompt)
 	require.NoError(t, err)
 	require.Empty(t, findings)
-	require.True(t, redacted == out.Prompt, "helper output differs from transform")
+	require.Equal(t, out.Prompt, redacted, "helper output differs from transform")
 }
 
 func TestHealthcareResidualFailsClosed(t *testing.T) {
@@ -567,12 +568,12 @@ func TestHealthcareReportParity(t *testing.T) {
 		{`org"two`, "", `a\b`, `{"vertical":"healthcare","org_id":"org"two","from":"","until":"a\b","compliance":"hipaa_dpdp_pdpa","redactions":0,"violations":0}`},
 	} {
 		for _, mode := range []string{"saas", "self-hosted"} {
-			want, err := oracle.Report(ctx, tc.org, tc.from, tc.until, mode)
+			previous, err := oracle.Report(ctx, tc.org, tc.from, tc.until, mode)
 			require.NoError(t, err)
-			require.Equal(t, []byte(tc.want), want)
+			require.Equal(t, tc.want, string(previous))
 			got, err := pack.Report(ctx, tc.org, tc.from, tc.until, mode)
 			require.NoError(t, err)
-			require.Equal(t, want, got)
+			require.Equal(t, previous, got)
 		}
 	}
 }

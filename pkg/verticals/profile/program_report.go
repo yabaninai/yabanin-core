@@ -24,8 +24,11 @@ type reportField struct {
 	name  string
 	value func(*Program, reportArgs) (string, error)
 }
+
+// ReportOptions controls whether a report may include aggregates across organizations.
 type ReportOptions struct{ AllowAggregate bool }
 
+// ErrScope reports that a report field requires aggregate access that was not authorized.
 var ErrScope = errors.New("vertical profile: aggregate report not authorized")
 
 type reportArgs struct {
@@ -129,7 +132,7 @@ func cardinality(raw jsontext.Value, p *Program) reportField {
 		return reportField{}
 	}
 	return reportField{f.Name, func(p *Program, args reportArgs) (string, error) {
-		if p.requestDerived[f.State] && !(f.Aggregate && args.options.AllowAggregate) {
+		if p.requestDerived[f.State] && (!f.Aggregate || !args.options.AllowAggregate) {
 			return "", ErrScope
 		}
 		n, err := p.size(f.State)

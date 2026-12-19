@@ -69,7 +69,14 @@ func TestProgramNumberAndMessageBytes(t *testing.T) {
 	require.Equal(t, `pool at 50%: "two"`, d.Reason)
 	out, err := r.Report("a", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
-	require.Equal(t, `{"shelf":"tools","owner":"a","entries":0,"slots":9007199254740993}`, string(out))
+	requireReportBytes(t, `{"shelf":"tools","owner":"a","entries":0,"slots":9007199254740993}`, out)
+}
+
+func requireReportBytes(t *testing.T, want string, report []byte) {
+	t.Helper()
+	if got := string(report); got != want {
+		t.Fatalf("report = %q, want %q", got, want)
+	}
 }
 
 func TestInventoryTransform(t *testing.T) {
@@ -94,7 +101,7 @@ func TestInventoryTransform(t *testing.T) {
 	require.NoError(t, err)
 	b, err := r.Report(`a"<`, "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
-	require.Equal(t, `{"shelf":"tools","owner":"a\"\u003c","entries":1,"slots":3}`, string(b))
+	requireReportBytes(t, `{"shelf":"tools","owner":"a\"\u003c","entries":1,"slots":3}`, b)
 	require.NoError(t, r.Add("pool", "other"))
 	in.Metadata = map[string]string{"old": "keep"}
 	in.ModelRequested = "blocked"
@@ -180,7 +187,7 @@ func TestProgramRawExport(t *testing.T) {
 	require.NoError(t, err)
 	b, err := r.Report("q\"\n<", "", "", profile.ReportOptions{AllowAggregate: true})
 	require.NoError(t, err)
-	require.Equal(t, "{\"shelf\":\"tools\",\"owner\":\"q\"\n<\",\"entries\":0,\"slots\":3}", string(b))
+	requireReportBytes(t, "{\"shelf\":\"tools\",\"owner\":\"q\"\n<\",\"entries\":0,\"slots\":3}", b)
 	d := p.Evaluate(t.Context(), policy.EvalContext{}, nil)
 	require.False(t, d.Allowed)
 	require.Empty(t, d.Reason)

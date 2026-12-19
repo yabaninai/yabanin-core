@@ -172,7 +172,7 @@ func (p *Program) run(in verticals.Request, counts map[string]int) (verticals.Re
 	p.mu.RLock()
 	epoch := p.epoch
 	p.mu.RUnlock()
-	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: w}
+	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: &w}
 	if counts != nil {
 		defer t.countFindings(counts)
 	}

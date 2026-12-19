@@ -14,8 +14,14 @@ import (
 
 func fuzzSeedVerticalStartup(f *fuzzSeedRegistrar) {
 	seedChatReplay(f, []seedChatPosture{seedPackBootRefusals, seedVerticalBindingRefusals, seedVerticalAnnotated,
-		func(t *testing.T, _ string) { checkUndeclaredProgram(t) },
-		func(t *testing.T, _ string) { checkVerticalCollision(t) },
+		func(t *testing.T, _ string) {
+			t.Helper()
+			checkUndeclaredProgram(t)
+		},
+		func(t *testing.T, _ string) {
+			t.Helper()
+			checkVerticalCollision(t)
+		},
 	})
 }
 
@@ -84,6 +90,6 @@ func seedVerticalAnnotated(t *testing.T, text string) {
 	metric := metrics.VerticalChatOutcomesTotal.WithLabelValues("annotated")
 	before := testutil.ToFloat64(metric)
 	require.True(t, (&gateway{verticalReg: reg}).transformChatProjection(t.Context(), rec, cc))
-	require.Equal(t, before+1, testutil.ToFloat64(metric))
+	require.InDelta(t, before+1, testutil.ToFloat64(metric), 0)
 	require.Equal(t, "student "+text, cc.req.Messages[0].Content)
 }
