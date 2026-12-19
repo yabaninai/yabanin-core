@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import { decodeComparison } from '../api/guardPackComparisonJSON.ts'
 import { compareGuardPackCoverage, compareGuardPackSample } from '../api/guardPacks.ts'
 import { resetCsrf } from '../api/transport.ts'
-import { confirmedSampleComparison, sampleBoundaries } from './guardPackSampleComparison.ts'
+import { confirmedSampleComparison, firstMatchDifference, sampleBoundaries } from './guardPackSampleComparison.ts'
 
 const pins = {
   pack_id: 'test-pack',
@@ -27,6 +27,47 @@ function check(reply: unknown) {
   assert.ok(boundaries)
   return confirmedSampleComparison(reply, pins, boundaries)
 }
+
+describe('first returned match difference', () => {
+  it('compares ordered rows by rule, version and both byte offsets', () => {
+    assert.equal(firstMatchDifference([], []), -1)
+    const reordered = { end_byte: 5, start_byte: 1, rule_version: '1.2', rule_id: 'test:code' }
+    assert.equal(firstMatchDifference([first, last], [reordered, { ...last }]), -1)
+    assert.equal(firstMatchDifference([first, last], [last, first]), 0)
+    for (const change of [
+      { rule_id: 'test:Code' }, { rule_version: '1.20' }, { start_byte: 0 }, { end_byte: 1 },
+    ]) {
+      const now = [first, last, { ...first, ...change }, last]
+      assert.equal(firstMatchDifference(now, [first, last, first, first]), 2)
+      assert.equal(firstMatchDifference(now, [first, last, first]), 2)
+    }
+  })
+
+  it('uses the first missing position only after the entire common prefix matches', () => {
+    assert.equal(firstMatchDifference([first], []), 0)
+    assert.equal(firstMatchDifference([], [last]), 0)
+    const prefix = Array(50).fill(first)
+    assert.equal(firstMatchDifference(prefix, [...prefix, first]), 50)
+    assert.equal(firstMatchDifference([...prefix, first, last], prefix), 50)
+    assert.equal(firstMatchDifference([first, first, last], [first, last]), 1)
+  })
+
+  it('distinguishes the last returned match at the limit without extending the response shape', () => {
+    const matches = Array(10_000).fill(first)
+    const changed = matches.slice()
+    changed[9_999] = last
+    assert.equal(firstMatchDifference(matches, matches.slice()), -1)
+    assert.equal(firstMatchDifference(changed, matches), 9_999)
+    const reply = {
+      current: { ...current, matches: changed, at_finding_limit: true },
+      previous: { ...previous, matches, at_finding_limit: true },
+      matches_changed: true, comparison_at_limit: true,
+    }
+    assert.deepEqual(check(reply), reply)
+    assert.equal(check({ ...reply, matches_changed: false }), null)
+    assert.equal(check({ ...reply, first_difference: 0 }), null)
+  })
+})
 
 describe('signed pack sample comparison', () => {
   it('preserves whitespace, enforces the UTF-8 limit and keeps only a boundary map', () => {
