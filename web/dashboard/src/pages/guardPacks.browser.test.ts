@@ -387,6 +387,100 @@ async function expectMatchColumns(current: Locator, previous: Locator) {
   await expect(previous.locator('tbody td')).toHaveText(['marker', 'r1', '[4, 8)'])
 }
 
+async function expectNoMatchJump(page: Page) {
+  await expect(page.getByTestId(/^guardpacks-sample-compare-(jump|difference)-/)).toHaveCount(0)
+  await expect(page.getByText(/First difference at match|No match at this position/)).toHaveCount(0)
+}
+
+async function jumpToDifference(page: Page, side: 'current' | 'previous', key: 'Enter' | 'Space') {
+  const jump = page.getByTestId('guardpacks-sample-compare-jump-' + side)
+  await expect(jump).toHaveAccessibleName('Go to difference in ' + side + ' version')
+  await expect(jump).toHaveJSProperty('tagName', 'BUTTON')
+  await jump.focus()
+  await page.keyboard.press(key)
+  const target = page.getByTestId('guardpacks-sample-compare-difference-' + side)
+  await expect(target).toHaveAttribute('tabindex', '-1')
+  await expect(target).toBeFocused()
+  await expect(target).toBeInViewport({ ratio: 0.9 })
+  return target
+}
+
+function numberedMatches(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    rule_id: 'number-' + (index + 1), rule_version: 'r1', start_byte: 4, end_byte: 8,
+  }))
+}
+
+async function matchNavigationTests(t: TestContext, browser: Browser, code: string) {
+  await t.test('keyboard jumps align independently paged results and focus the first changed version', async t => {
+    const { page, input, run, result, requests, field } = await sampleComparison(t, browser, code)
+    const matches = numberedMatches(123)
+    matches[99].rule_version = 'r2'
+    matches[100].rule_id = 'later'
+    await page.route(compareSampleURL, route => route.fulfill({ json: {
+      ...changedMatches,
+      current: { ...changedMatches.current, matches },
+      previous: { ...changedMatches.previous, matches: numberedMatches(123) },
+    } }))
+    await input.fill(pairText)
+    await clickPost(page, 'compare-sample', run, sampleBody)
+    await expect(input).toHaveValue('')
+    await expect(result).toContainText('First difference at match 100')
+    const now = field('difference-current')
+    const prior = field('difference-previous')
+    await expect(now).toHaveCount(0)
+    await expect(prior).toHaveCount(0)
+    await field('previous-next').click()
+    await expect(prior.getByRole('cell')).toHaveText(['number-100', 'r1', '[4, 8)'])
+    await expect(now).toHaveCount(0)
+    await field('previous-next').click()
+    await expect(prior).toHaveCount(0)
+    await expect(field('previous').locator('tbody tr').first()).toContainText('number-101')
+
+    await jumpToDifference(page, 'current', 'Enter')
+    await expect(now.getByRole('cell')).toHaveText(['number-100', 'r2', '[4, 8)'])
+    await expect(prior.getByRole('cell')).toHaveText(['number-100', 'r1', '[4, 8)'])
+    await field('current-next').click()
+    await expect(now).toHaveCount(0)
+    await expect(prior).toBeVisible()
+    await jumpToDifference(page, 'previous', 'Space')
+    await expect(now.getByRole('cell')).toHaveText(['number-100', 'r2', '[4, 8)'])
+    await expect(input).toHaveValue('')
+    await expectPrivateSample(page)
+    await input.fill(secondSampleBody.sample)
+    await expectNoMatchJump(page)
+    await expect(result).toHaveCount(0)
+    assert.deepEqual(requests, [compareSampleURL])
+  })
+
+  await t.test('a shorter version focuses its missing-match notice on the last full page', async t => {
+    const { page, input, run, result, requests, field } = await sampleComparison(t, browser, code)
+    await page.route(compareSampleURL, route => route.fulfill({ json: {
+      ...changedMatches,
+      current: { ...changedMatches.current, matches: numberedMatches(101) },
+      previous: { ...changedMatches.previous, matches: numberedMatches(100) },
+    } }))
+    await input.fill(pairText)
+    await clickPost(page, 'compare-sample', run, sampleBody)
+    await expect(result).toContainText('First difference at match 101')
+    const notice = await jumpToDifference(page, 'previous', 'Enter')
+    await expect(notice).toContainText('No match at this position')
+    const previousRows = field('previous').locator('tbody tr')
+    await expect(previousRows).toHaveCount(50)
+    await expect(previousRows.first()).toContainText('number-51')
+    await expect(previousRows.last()).toContainText('number-100')
+    await expect(field('previous-next')).toBeDisabled()
+    await expect(field('current').locator('tbody tr')).toHaveCount(1)
+    const match = await jumpToDifference(page, 'current', 'Space')
+    await expect(match.getByRole('cell')).toHaveText(['number-101', 'r1', '[4, 8)'])
+    await expect(input).toHaveValue('')
+    await expectPrivateSample(page)
+    await page.getByTestId('guardpacks-comparison-dismiss').click()
+    await expectNoMatchJump(page)
+    assert.deepEqual(requests, [compareSampleURL])
+  })
+}
+
 async function sampleComparisonTests(t: TestContext, browser: Browser, code: string) {
   await t.test('only an explicit comparison sends the separate sample and shows ordered UTF-8 byte ranges', async t => {
     const { page, input, run, field, submit, previous, result, requests } = await sampleComparison(t, browser, code)
@@ -422,6 +516,7 @@ async function sampleComparisonTests(t: TestContext, browser: Browser, code: str
     await clickPost(page, 'compare-sample', run, secondSampleBody)
     await expect(input).toHaveValue('')
     await expect(result).toContainText('Reported matches are identical.')
+    await expectNoMatchJump(page)
     for (const side of ['current', 'previous']) {
       await expect(field(side).locator('tbody td')).toHaveText(['marker', 'r1', '[4, 8)'])
     }
@@ -457,7 +552,27 @@ async function sampleComparisonTests(t: TestContext, browser: Browser, code: str
     await expect(field('limit')).toBeVisible()
     await field('current-prev').click()
     await expect(rows.first()).toContainText('[0, 1)')
+    const missing = await jumpToDifference(page, 'previous', 'Enter')
+    await expect(missing).toContainText('No match at this position')
+    await expect(field('limit')).toBeVisible()
     await expectComparisonReadOnly(page)
+    assert.deepEqual(requests, [compareSampleURL])
+  })
+
+  await t.test('identical capped reports show the limit without suggesting a jump', async t => {
+    const { page, input, run, field, requests } = await sampleComparison(t, browser, code)
+    const matches = numberedMatches(10_000)
+    await page.route(compareSampleURL, route => route.fulfill({ json: {
+      current: { ...changedMatches.current, matches, at_finding_limit: true },
+      previous: { ...changedMatches.previous, matches, at_finding_limit: true },
+      matches_changed: false, comparison_at_limit: true,
+    } }))
+    await input.fill(pairText)
+    await clickPost(page, 'compare-sample', run, sampleBody)
+    await expect(input).toHaveValue('')
+    await expect(field('limit')).toBeVisible()
+    await expectNoMatchJump(page)
+    await expectPrivateSample(page)
     assert.deepEqual(requests, [compareSampleURL])
   })
 
@@ -514,6 +629,7 @@ async function sampleComparisonTests(t: TestContext, browser: Browser, code: str
       await expect(result).toContainText('Reported matches are identical.')
     }, { action: 'compare-sample', body: sampleBody, reply: changedMatches })
     await expect(result).toContainText('Reported matches are identical.')
+    await expectNoMatchJump(page)
     await expect(claims).toHaveCount(0)
     await expectPrivateSample(page)
     assert.deepEqual(requests, [comparisonURL, compareSampleURL, compareSampleURL])
@@ -748,6 +864,7 @@ test('Guard Packs desktop keeps inventory, review and activation consistent', as
 
   await signedComparisonTests(t, browser, code)
   await sampleComparisonTests(t, browser, code)
+  await matchNavigationTests(t, browser, code)
 
   await t.test('changed simulation and revoked access clear signed reviews before any write', async t => {
     const page = await mount(t, browser, code, { signed: true })
