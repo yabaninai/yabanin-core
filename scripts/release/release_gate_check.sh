@@ -101,14 +101,19 @@ mandate = (targets or ["yabanin"]) + [
     "delivered-inventory/license-bundle/license-bundle-manifest.json",
     "delivered-inventory/sbom-handoff.json"]
 gateways = {"yabanin", "yabanin-gateway"}
-profiles = []
+profiles = {}
 if gateways.intersection(mandate) or any(os.path.lexists(os.path.join(release, g)) for g in gateways):
     for parent in ("packs", "packs/residency", "packs/verticals"):
         if os.path.islink(os.path.join(release, parent)):
             violations.append("linked gateway pack directory: %s" % parent)
-    profiles = ["packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
-                "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
-                "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json"]
+    profiles = {
+        "packs/residency/sg_pdpa_mas.json": "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
+        "packs/residency/in_dpdp_rbi.json": "ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076",
+        "packs/residency/id_pdp.json": "f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac",
+        "packs/residency/jp_appi.json": "4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e",
+        "packs/verticals/education_ferpa.json": "8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48",
+        "packs/verticals/legal_privilege.json": "0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740",
+    }
     mandate.extend(profiles)
     for rel in ["SHA256SUMS", "SHA256SUMS-FULL", *profiles]:
         path = os.path.join(release, rel)
@@ -126,10 +131,10 @@ if violations:
 if profiles:
     with open(os.path.join(release, "SHA256SUMS")) as fh:
         lines = fh.read().splitlines()
-    for rel in profiles:
+    for rel, pin in profiles.items():
         entries = [line[:64] for line in lines if line[64:] in ("  " + rel, " *" + rel)]
-        if entries != [fsha(os.path.join(release, rel))]:
-            violations.append("expected one matching SHA256SUMS entry: %s" % rel)
+        if entries != [pin] or fsha(os.path.join(release, rel)) != pin:
+            violations.append("expected a pinned profile and one matching SHA256SUMS entry: %s" % rel)
 
 # ------------------------------------------------------ SHA256SUMS-FULL
 full = {}

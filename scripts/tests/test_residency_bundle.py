@@ -122,6 +122,15 @@ class ResidencyBundleTest(unittest.TestCase):
         self.assertEqual(self.stage().returncode, 1)
         self.assertEqual(first.read_bytes(), b"custom")
 
+    def test_stage_preserves_an_empty_destination(self):
+        destination = self.output.parent / "packs"
+        destination.mkdir(mode=0o700)
+        before = destination.stat()
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertEqual(destination.stat().st_ino, before.st_ino)
+        self.assertEqual(destination.stat().st_mode, before.st_mode)
+        self.assertEqual(list(destination.iterdir()), [])
+
     def test_stage_preserves_unexpected_destination_files(self):
         self.assertEqual(self.stage().returncode, 0)
         profile = self.output.parent / INDIA
