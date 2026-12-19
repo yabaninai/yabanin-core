@@ -58,3 +58,18 @@ func TestEmptyEffectPipeline(t *testing.T) {
 	require.Equal(t, "advisory", out.Metadata["redaction_effect"])
 	require.Equal(t, "original", out.Prompt)
 }
+
+func TestRedactChecksOtherMandatoryMatchersWithSameRuleID(t *testing.T) {
+	helper := expression{ID: "tag", Pattern: "alpha", Replacement: "clear"}
+	other := expression{ID: "tag", Pattern: "beta", Replacement: "clear"}
+	require.True(t, helper.compile())
+	require.True(t, other.compile())
+	p := Program{
+		matchers: map[string]*detector{"helper": {rules: []expression{helper}}},
+		pipeline: pipeline{Effect: "mandatory", rewrites: []expression{helper, other}},
+	}
+	text, findings, err := p.Redact("helper", "alpha beta")
+	require.ErrorIs(t, err, ErrRedaction)
+	require.Empty(t, text)
+	require.Nil(t, findings)
+}

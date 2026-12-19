@@ -243,13 +243,12 @@ func (p *Program) Redact(name, text string) (string, []Finding, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err := verifyResidual(out, m.rules, w); err != nil {
-		return "", nil, err
-	}
+	var mandatory []expression
 	if p.pipeline.Effect == "mandatory" {
-		if err := verifyResidual(out, p.pipeline.rewrites, w); err != nil {
-			return "", nil, err
-		}
+		mandatory = p.pipeline.rewrites
+	}
+	if err := verifyResidual(out, w, m.rules, mandatory); err != nil {
+		return "", nil, err
 	}
 	return out, f, nil
 }

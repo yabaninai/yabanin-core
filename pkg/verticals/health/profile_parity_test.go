@@ -526,6 +526,20 @@ func checkPanicError(t *testing.T, cause error, f func()) {
 	f()
 }
 
+func TestHealthcareCleanPromptAtInputLimit(t *testing.T) {
+	pack, err := health.Load("", "")
+	require.NoError(t, err)
+	prompt := strings.Repeat(" ", 1<<20)
+	_, out, err := pack.Transform(t.Context(), verticals.Request{Prompt: prompt})
+	require.NoError(t, err)
+	require.False(t, out.Deny)
+	require.True(t, out.Prompt == prompt, "transform changed a clean prompt")
+	redacted, findings, err := pack.RedactPHIChecked(prompt)
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	require.True(t, redacted == out.Prompt, "helper output differs from transform")
+}
+
 func TestHealthcareResidualFailsClosed(t *testing.T) {
 	// The replacement only forms an SSN in context, after the SSN pass has run.
 	const text = "x aspirin 0"

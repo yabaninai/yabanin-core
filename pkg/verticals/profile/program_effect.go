@@ -3,6 +3,7 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"regexp/syntax"
 )
 
@@ -126,18 +127,26 @@ func (t *execution) verifyEffect() error {
 		t.text = t.in.Prompt
 		t.annotate("redaction_effect", "advisory")
 	case "mandatory":
-		return verifyResidual(t.text, t.p.pipeline.rewrites, t.w)
+		return verifyResidual(t.text, t.w, t.p.pipeline.rewrites)
 	}
 	return nil
 }
 
-func verifyResidual(text string, rules []expression, w *workBudget) error {
-	for _, r := range rules {
-		if err := w.charge(len(text)); err != nil {
-			return err
-		}
-		if r.re.MatchString(text) {
-			return ErrRedaction
+func verifyResidual(text string, w *workBudget, groups ...[]expression) error {
+	// Rule IDs are local to each matcher; copies of a rule share its compiled regexp.
+	seen := map[*regexp.Regexp]bool{}
+	for _, rules := range groups {
+		for _, r := range rules {
+			if seen[r.re] {
+				continue
+			}
+			seen[r.re] = true
+			if err := w.charge(len(text)); err != nil {
+				return err
+			}
+			if r.re.MatchString(text) {
+				return ErrRedaction
+			}
 		}
 	}
 	return nil
