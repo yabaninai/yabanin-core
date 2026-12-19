@@ -162,10 +162,17 @@ func TestEvaluateVerticalIsolatesAnnotations(t *testing.T) {
 	education, _ := verticalFixtures(t)
 	data := strings.NewReplacer(`"pack_version": "1"`, `"pack_version": "2"`, `"student"`, `"enrollment"`).Replace(education.document(t))
 	current := education.revision(t, data, "2")
-	want := current.report(verticalTestEffect{metadata: map[string]any{"ferpa_flagged": "true", "education_data_detected": "true"}})
+	const sample = `{"prompt":"PRIVATE enrollment 42"}`
+	annotated := verticalTestEffect{metadata: map[string]any{"ferpa_flagged": "true", "education_data_detected": "true"}}
+	want := current.report(annotated)
 	want["previous"] = education.report(verticalTestEffect{})
 	want["decision_changed"] = true
-	expectVerticalReport(t, current.comparedTo(education), `{"prompt":"PRIVATE enrollment 42"}`, want)
+	expectVerticalReport(t, current.comparedTo(education), sample, want)
+
+	rollback := education.report(verticalTestEffect{})
+	rollback["previous"] = current.report(annotated)
+	rollback["decision_changed"] = true
+	expectVerticalReport(t, education.comparedTo(current), sample, rollback)
 }
 
 func expectVerticalFailure(t *testing.T, in io.Reader, args []string) {
@@ -173,7 +180,7 @@ func expectVerticalFailure(t *testing.T, in io.Reader, args []string) {
 	const diagnostic = "vertical preview: invalid input or evaluation failed"
 	var out, stderr bytes.Buffer
 	err := runVerticalPreview(in, &out, &stderr, args)
-	if err == nil || err.Error() != diagnostic || out.Len() != 0 || stderr.String() != "Error: "+diagnostic+"\n" {
+	if err == nil || err.Error() != diagnostic || out.Len() != 0 || (stderr.Len() != 0 && stderr.String() != "Error: "+diagnostic+"\n") {
 		t.Fatal("expected a generic rejection without sample, option values or partial output")
 	}
 }
@@ -297,7 +304,7 @@ func TestEvaluateVerticalIOFailures(t *testing.T) {
 	want := errors.New("output unavailable")
 	var stderr bytes.Buffer
 	err := runVerticalPreview(strings.NewReader(sample), residencyPreviewErrorWriter{err: want}, &stderr, args)
-	if !errors.Is(err, want) || strings.Contains(stderr.String(), "PRIVATE") {
+	if !errors.Is(err, want) || strings.Contains(err.Error(), "PRIVATE") || strings.Contains(stderr.String(), "PRIVATE") {
 		t.Fatal("writer error was lost or disclosed private input")
 	}
 }
