@@ -3,18 +3,20 @@ package carbon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -66,6 +68,14 @@ func TestCarbonEstimateTokens(t *testing.T) {
 	if got < 1 || got > 20 {
 		t.Errorf("unexpected token count: %d", got)
 	}
+}
+
+func TestCarbonEstimateTokensLoadFailure(t *testing.T) {
+	t.Setenv("YABANIN_VERTICAL_ASSETS", t.TempDir())
+	prior := shippedEstimator
+	shippedEstimator = sync.OnceValue(loadShippedEstimator)
+	t.Cleanup(func() { shippedEstimator = prior })
+	require.PanicsWithError(t, "vertical pack carbon_brsr: vertical profile: file unavailable", func() { EstimateTokens("text") })
 }
 
 func TestCarbonEstimateGrams(t *testing.T) {
@@ -146,10 +156,10 @@ func TestCarbonSetFactor(t *testing.T) {
 
 func TestCarbonPreferLowCarbon(t *testing.T) {
 	p := New()
-	best := p.preferLowCarbon("gpt-4o") // 50g per 1M
-	if best != "claude-haiku" {
-		t.Errorf("best model = %q, want claude-haiku", best)
-	}
+	p.SetBudget("org", 1)
+	_, resp, err := p.Transform(t.Context(), verticals.Request{OrgID: "org", ModelRequested: "gpt-4o", Prompt: strings.Repeat("x", 400_000)})
+	require.NoError(t, err)
+	require.Equal(t, "claude-haiku", resp.Model)
 }
 
 // TestCarbonDescription_NoComplianceOrEnforcementClaim pins the pack copy to
@@ -191,9 +201,8 @@ func decodeReport(t *testing.T, report []byte) map[string]any {
 // standard JSON parser: the caller's labels stay values, never syntax.
 func TestCarbonReport_EncodedEnvelopeRoundTrip(t *testing.T) {
 	p := New()
-	// Hand-summed usage: 12.5 + 7.25 = 19.75 grams.
-	p.budgets["org-a"] = Budget{LimitGrams: 1000, UsedGrams: 12.5}
-	p.budgets["org-b"] = Budget{LimitGrams: 1000, UsedGrams: 7.25}
+	SeedBudgetForTest(t, p, "org-a", Budget{LimitGrams: 1000, UsedGrams: 12.5})
+	SeedBudgetForTest(t, p, "org-b", Budget{LimitGrams: 1000, UsedGrams: 7.25})
 
 	cases := []struct {
 		name      string
@@ -244,7 +253,7 @@ func TestCarbonReport_TotalKeepsFourDecimals(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := New()
-			p.budgets["org-fine"] = Budget{LimitGrams: 1000, UsedGrams: tc.usage}
+			SeedBudgetForTest(t, p, "org-fine", Budget{LimitGrams: 1000, UsedGrams: tc.usage})
 
 			report, err := p.Report(context.Background(), "all", "2026-01-01", "2026-01-31", "saas")
 			if err != nil {
@@ -261,41 +270,34 @@ func TestCarbonReport_TotalKeepsFourDecimals(t *testing.T) {
 	}
 }
 
-// TestCarbonReport_RefusesNonFiniteTotal pins that a nonfinite computed
-// total is an error with no report, rather than an invalid JSON token, and
-// that the rejected call leaves the budgets untouched.
 func TestCarbonReport_RefusesNonFiniteTotal(t *testing.T) {
-	cases := []struct {
-		name    string
-		budgets map[string]Budget
-	}{
-		{"NaN usage", map[string]Budget{"org-bad": {LimitGrams: 1000, UsedGrams: math.NaN()}}},
-		{"positive infinite usage", map[string]Budget{"org-bad": {LimitGrams: 1000, UsedGrams: math.Inf(1)}}},
-		{"negative infinite usage", map[string]Budget{"org-bad": {LimitGrams: 1000, UsedGrams: math.Inf(-1)}}},
-		// Each addend is finite; only their sum overflows.
-		{"finite addends whose sum overflows", map[string]Budget{
-			"org-a": {LimitGrams: 1000, UsedGrams: math.MaxFloat64},
-			"org-b": {LimitGrams: 1000, UsedGrams: math.MaxFloat64},
-		}},
+	p := New()
+	b := Budget{LimitGrams: 1000, UsedGrams: math.MaxFloat64}
+	for _, org := range []string{"org-a", "org-b"} {
+		SeedBudgetForTest(t, p, org, b)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p := New()
-			maps.Copy(p.budgets, tc.budgets)
-			before := maps.Clone(p.budgets)
+	for _, org := range []string{"", "all"} {
+		report, err := p.Report(t.Context(), org, "F", "U", "saas")
+		require.Nil(t, report)
+		var marshalErr *json.MarshalerError
+		require.ErrorAs(t, err, &marshalErr)
+		require.EqualError(t, err, "json: error calling MarshalJSON for type carbon.reportGrams: carbon report total is not finite: +Inf")
+	}
+	for _, org := range []string{"org-a", "org-b"} {
+		data, err := p.Report(t.Context(), org, "F", "U", "saas")
+		require.NoError(t, err)
+		require.Equal(t, 0.0, decodeReport(t, data)["total_gco2e_grams"])
+		require.Equal(t, b, p.GetBudget(org))
+	}
+}
 
-			report, err := p.Report(context.Background(), "all", "2026-01-01", "2026-01-31", "saas")
-			if err == nil {
-				t.Fatalf("budgets %v produced the report %s, want an error", tc.budgets, report)
-			}
-			if report != nil {
-				t.Errorf("rejected report = %s, want nil", report)
-			}
-			// NaN never compares equal to itself, so the unchanged check must
-			// equate NaN with NaN or the NaN case would always look changed.
-			if !cmp.Equal(before, p.budgets, cmpopts.EquateNaNs()) {
-				t.Errorf("rejected report changed the budgets: %s", cmp.Diff(before, p.budgets, cmpopts.EquateNaNs()))
-			}
+func TestCarbonReport_RejectsNonFiniteUsageAtInjection(t *testing.T) {
+	for _, usage := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		t.Run(fmt.Sprint(usage), func(t *testing.T) {
+			p := New()
+			p.SetBudget("org", 1)
+			require.ErrorIs(t, p.program.SetBudget("org", profile.Budget{Usage: usage}), profile.ErrNumeric)
+			require.Equal(t, Budget{LimitGrams: 1}, p.GetBudget("org"))
 		})
 	}
 }

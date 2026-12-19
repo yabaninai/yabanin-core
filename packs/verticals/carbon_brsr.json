@@ -61,7 +61,7 @@
         {"name": "org_id", "kind": "arg", "arg": "org_id"},
         {"name": "from", "kind": "arg", "arg": "from"},
         {"name": "until", "kind": "arg", "arg": "until"},
-        {"name": "total_gco2e_grams", "kind": "sum_usage", "aggregate": true, "decimals": 4},
+        {"name": "total_gco2e_grams", "kind": "sum", "keys": ["", "all"], "default": "0.0000"},
         {"name": "status", "kind": "string", "value": "experimental"},
         {"name": "data", "kind": "string", "value": "in_memory_estimates"}
       ]
