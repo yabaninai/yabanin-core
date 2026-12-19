@@ -6,17 +6,18 @@ import (
 	"fmt"
 	"maps"
 	"sync"
-
-	"github.com/reireirei/yabanin/pkg/verticals/internal/library"
 )
 
 var ErrTrafficIneligible = errors.New("vertical is not eligible for request traffic")
 
+// TrafficEligibility lets a vertical opt out of request traffic without changing the legacy default.
+type TrafficEligibility interface {
+	TrafficEligible() bool
+}
+
 func trafficEligible(v Vertical) bool {
-	if marker, marked := v.(interface{ TrafficEligible() bool }); marked && !marker.TrafficEligible() {
-		return false
-	}
-	return !library.Contains(v.ID())
+	marker, marked := v.(TrafficEligibility)
+	return !marked || marker.TrafficEligible()
 }
 
 // Registry manages the lifecycle of all registered vertical packs.

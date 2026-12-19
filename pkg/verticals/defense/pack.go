@@ -50,7 +50,7 @@ const (
 )
 
 func asset() installed.Asset {
-	return installed.Asset{ID: ID, Region: RegionName, Digest: "b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29"}
+	return installed.Asset{ID: ID, Region: RegionName, Digest: "b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29", AllowProgram: true}
 }
 
 func bind(dir, digest string) *Pack {

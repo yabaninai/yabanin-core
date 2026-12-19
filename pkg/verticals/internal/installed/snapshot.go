@@ -13,7 +13,6 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
-	"github.com/reireirei/yabanin/pkg/verticals/internal/library"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
@@ -65,7 +64,7 @@ func (a Asset) load(dir, digest string) (*profile.Pack, error) {
 		dir = shippedDirectory()
 		digest = a.Digest
 	}
-	if !a.LegacyOnly && (a.AllowProgram || library.Contains(a.ID)) {
+	if !a.LegacyOnly && a.AllowProgram {
 		return profile.Load(dir, a.ID, a.Region, digest)
 	}
 	return profile.LoadLegacy(dir, a.ID, a.Region, digest)

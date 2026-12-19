@@ -54,7 +54,7 @@ func Load(dir, digest string) (*Pack, error) {
 }
 
 func bind(dir, digest string) *Pack {
-	r := new(installed.Snapshot).Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}, dir, digest)
+	r := new(installed.Snapshot).Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest, AllowProgram: true}, dir, digest)
 	program, err := r.Program()
 	if err == nil {
 		_, err = program.EstimateUnits("")

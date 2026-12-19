@@ -1,17 +1,23 @@
-package verticals
+package verticals_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/reireirei/yabanin/pkg/policy"
+	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
 // TestRegistry registers and retrieves verticals.
 func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
+	reg := verticals.NewRegistry()
 
 	// Register a test vertical.
 	testV := &testVertical{id: "test_v1"}
@@ -57,7 +63,7 @@ func TestRegistry(t *testing.T) {
 
 // TestRegistryEnableFor tests org-level enable/disable.
 func TestRegistryEnableFor(t *testing.T) {
-	reg := NewRegistry()
+	reg := verticals.NewRegistry()
 
 	testV := &testVertical{id: "v1"}
 	if err := reg.Register(testV); err != nil {
@@ -95,7 +101,7 @@ func TestRegistryEnableFor(t *testing.T) {
 
 // TestRegistryPreTransform runs Transform on all enabled verticals.
 func TestRegistryPreTransform(t *testing.T) {
-	reg := NewRegistry()
+	reg := verticals.NewRegistry()
 
 	testV := &testVertical{id: "v1"}
 	if err := reg.Register(testV); err != nil {
@@ -106,7 +112,7 @@ func TestRegistryPreTransform(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	in := Request{
+	in := verticals.Request{
 		OrgID:          "org-1",
 		ModelRequested: "gpt-4o",
 		Prompt:         "hello",
@@ -144,9 +150,9 @@ func (v *testVertical) DefaultRules() policy.ResidencyRule {
 func (v *testVertical) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
 	return policy.Decision{Allowed: true, Region: "GLOBAL", PackID: v.id}
 }
-func (v *testVertical) Transform(ctx context.Context, in Request) (context.Context, Response, error) {
+func (v *testVertical) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
 	in.Metadata["v1_transformed"] = "true"
-	return ctx, Response{Model: in.ModelRequested, Prompt: in.Prompt}, nil
+	return ctx, verticals.Response{Model: in.ModelRequested, Prompt: in.Prompt}, nil
 }
 func (v *testVertical) Report(_ context.Context, orgID, from, until, mode string) ([]byte, error) {
 	return []byte(`{"vertical":"test","org_id":"` + orgID + `"}`), nil
@@ -154,8 +160,8 @@ func (v *testVertical) Report(_ context.Context, orgID, from, until, mode string
 
 type sparseVertical struct{ *testVertical }
 
-func (v *sparseVertical) Transform(ctx context.Context, in Request) (context.Context, Response, error) {
-	return ctx, Response{
+func (v *sparseVertical) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
+	return ctx, verticals.Response{
 		Model:    in.ModelRequested,
 		Prompt:   in.Prompt,
 		Metadata: map[string]string{"seen": in.Metadata["v1_transformed"]},
@@ -163,13 +169,13 @@ func (v *sparseVertical) Transform(ctx context.Context, in Request) (context.Con
 }
 
 func TestRegistryMetadataChain(t *testing.T) {
-	reg := NewRegistry()
-	for _, v := range []Vertical{&testVertical{id: "first"}, &sparseVertical{&testVertical{id: "next"}}} {
+	reg := verticals.NewRegistry()
+	for _, v := range []verticals.Vertical{&testVertical{id: "first"}, &sparseVertical{&testVertical{id: "next"}}} {
 		require.NoError(t, reg.Register(v))
 		require.NoError(t, reg.EnableFor("selected", v.ID()))
 	}
 
-	in := Request{Metadata: map[string]string{"source": "caller"}}
+	in := verticals.Request{Metadata: map[string]string{"source": "caller"}}
 	_, out, err := reg.PreTransform(t.Context(), "selected", in)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"source": "caller", "v1_transformed": "true", "seen": "true"}, out.Metadata)
@@ -186,22 +192,84 @@ type replacementVertical struct {
 
 func (*replacementVertical) ReplacesMetadata() bool { return true }
 
-func (v *replacementVertical) Transform(ctx context.Context, in Request) (context.Context, Response, error) {
-	return ctx, Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: v.fields}, nil
+func (v *replacementVertical) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
+	return ctx, verticals.Response{Model: in.ModelRequested, Prompt: in.Prompt, Metadata: v.fields}, nil
 }
 
 func TestRegistryOwnsReplacementMetadata(t *testing.T) {
-	reg := NewRegistry()
+	reg := verticals.NewRegistry()
 	source := &replacementVertical{&testVertical{id: "replace"}, map[string]string{"v1_transformed": "owned"}}
-	for _, v := range []Vertical{source, &sparseVertical{&testVertical{id: "merge"}}} {
+	for _, v := range []verticals.Vertical{source, &sparseVertical{&testVertical{id: "merge"}}} {
 		require.NoError(t, reg.Register(v))
 		require.NoError(t, reg.EnableFor("selected", v.ID()))
 	}
-	in := Request{Metadata: map[string]string{"obsolete": "old"}}
+	in := verticals.Request{Metadata: map[string]string{"obsolete": "old"}}
 	_, out, err := reg.PreTransform(t.Context(), "selected", in)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"seen": "owned", "v1_transformed": "owned"}, out.Metadata)
 	out.Metadata["v1_transformed"] = "consumer"
 	require.Equal(t, map[string]string{"v1_transformed": "owned"}, source.fields)
 	require.Equal(t, map[string]string{"obsolete": "old"}, in.Metadata)
+}
+
+type markedProgram struct {
+	*profile.Pack
+	eligible bool
+}
+
+func (p *markedProgram) TrafficEligible() bool { return p.eligible }
+
+func TestRegistryProgramWithoutTrafficMarker(t *testing.T) {
+	p := registryProgram(t)
+	reg := verticals.NewRegistry()
+	require.NoError(t, reg.Register(p))
+	require.NoError(t, reg.EnableFor("org", p.ID()))
+	in := verticals.Request{OrgID: "org", Prompt: "sample"}
+	_, out, err := reg.PreTransform(t.Context(), "org", in)
+	require.NoError(t, err)
+	want := map[string]string{"checked": "yes"}
+	require.Equal(t, want, out.Metadata)
+	_, resp, err := verticals.EvaluateRequest(t.Context(), p, in, nil)
+	require.NoError(t, err)
+	require.False(t, resp.Deny)
+	require.Equal(t, want, resp.Metadata)
+}
+
+func TestRegistryProgramWithTrafficMarker(t *testing.T) {
+	p := &markedProgram{Pack: registryProgram(t), eligible: true}
+	reg := verticals.NewRegistry()
+	require.NoError(t, reg.Register(p))
+	require.NoError(t, reg.EnableFor("existing", p.ID()))
+	p.eligible = false
+	require.ErrorIs(t, reg.EnableFor("new", p.ID()), verticals.ErrTrafficIneligible)
+	require.Empty(t, reg.EnabledFor("new"))
+	in := verticals.Request{OrgID: "existing", Prompt: "sample"}
+	_, out, err := reg.PreTransform(t.Context(), "existing", in)
+	require.NoError(t, err)
+	require.Equal(t, in, out)
+	_, resp, err := verticals.EvaluateRequest(t.Context(), p, in, nil)
+	require.ErrorIs(t, err, verticals.ErrTrafficIneligible)
+	require.True(t, resp.Deny)
+	require.Empty(t, resp.Metadata)
+}
+
+func registryProgram(t *testing.T) *profile.Pack {
+	t.Helper()
+	const id = "registry_test"
+	body := []byte(`{
+		"schema_version":"vertical.profile.v1", "pack_id":"registry_test", "pack_version":"1",
+		"region":"GLOBAL", "name":"Registry test", "description":"Request annotation",
+		"defaults":{"allowed_jurisdictions":["GLOBAL"],"allowed_model_families":["demo"],"data_residency":"GLOBAL","cross_border_allowed":false},
+		"program":{
+			"version":1, "requires":{"local_operators":{"min_major":1,"max_major":1}},
+			"evaluate":{"reason":"empty","checks":[]},
+			"transform":{"metadata_init":"on_write","steps":[{"op":"annotate","literals":{"checked":"yes"}}]},
+			"report":{"encoding":"json_v1","fields":[{"name":"sample","kind":"number","value":1}]}
+		}
+	}`)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".json"), body, 0o600))
+	p, err := profile.Load(dir, id, "GLOBAL", fmt.Sprintf("%x", sha256.Sum256(body)))
+	require.NoError(t, err)
+	return p
 }

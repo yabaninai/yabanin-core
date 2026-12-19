@@ -38,7 +38,7 @@ const shippedDigest = "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895e
 
 func bind(dir, digest string) *installed.Revision {
 	var snapshot installed.Snapshot
-	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}, dir, digest)
+	return snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest, AllowProgram: true}, dir, digest)
 }
 
 var unavailableRevision installed.Revision

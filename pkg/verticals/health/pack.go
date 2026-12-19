@@ -63,7 +63,7 @@ func Load(dir, digest string) (*Pack, error) {
 
 func bind(dir, digest string) *Pack {
 	var snapshot installed.Snapshot
-	r := snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}, dir, digest)
+	r := snapshot.Bind(installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest, AllowProgram: true}, dir, digest)
 	program, err := r.Program()
 	if err != nil {
 		return &Pack{err: err}
