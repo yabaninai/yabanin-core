@@ -17,7 +17,7 @@ const orgA = "aaa01111-1111-4111-8111-111111111111"
 const orgB = "bbb02222-2222-4222-8222-222222222222"
 const pinI = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const pinO = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-const binding = `{"org_id":"` + orgA + `","id":"sample","target":"node","revision":"one","method":"POST","origin":"https://a.example.test","path":"/check","enabled":true,"operation":"chat_input_text","purpose":"check","data_class":"sample","recipient_role":"processor","permitted_fields":["prompt"],"processing_location":"XA","storage_location":"XA","evidence_expires":"2030-01-01T00:00:00Z","input":{"id":"i","sha256":"` + pinI + `"},"output":{"id":"o","sha256":"` + pinO + `"},"credential_ref":"cred-a","deadline":"100ms","request_byte_cap":64,"reply_byte_cap":256,"max_in_flight":1,"max_cost":0}`
+const binding = `{"org_id":"` + orgA + `","id":"sample","target":"node","revision":"one","method":"POST","origin":"https://a.example.test","path":"/check","enabled":true,"operation":"chat_input_text","purpose":"check","data_class":"sample","recipient_role":"processor","permitted_fields":["prompt"],"processing_location":"SG","storage_location":"SG","evidence_expires":"2030-01-01T00:00:00Z","input":{"id":"i","sha256":"` + pinI + `"},"output":{"id":"o","sha256":"` + pinO + `"},"credential_ref":"cred-a","deadline":"100ms","request_byte_cap":64,"reply_byte_cap":256,"max_in_flight":1,"max_cost":0}`
 
 func readBindings(t *testing.T, rows ...string) ([]config.PackService, error) {
 	t.Helper()
@@ -40,7 +40,7 @@ func TestPackServiceFileRefusals(t *testing.T) {
 }
 
 func grant(org, id string) (resolver.ServiceGrant, bool) {
-	return resolver.ServiceGrant{Declaration: profile.ServiceDecl{ID: id, Channel: "chat_input_text", Input: profile.SchemaPin{ID: "i", SHA256: pinI}, Output: profile.SchemaPin{ID: "o", SHA256: pinO}, Projection: profile.ServiceProjection{Field: "prompt", Wire: "text", Type: "string"}, Deadline: time.Second, RequestByteCap: 64, ReplyByteCap: 256, MaxInFlight: 2, MaxCost: 1}, Purpose: "check", DataClass: "sample", RecipientRole: "processor", Locations: []string{"XA"}}, org == orgA || org == orgB
+	return resolver.ServiceGrant{Declaration: profile.ServiceDecl{ID: id, Channel: "chat_input_text", Input: profile.SchemaPin{ID: "i", SHA256: pinI}, Output: profile.SchemaPin{ID: "o", SHA256: pinO}, Projection: profile.ServiceProjection{Field: "prompt", Wire: "text", Type: "string"}, Deadline: time.Second, RequestByteCap: 64, ReplyByteCap: 256, MaxInFlight: 2, MaxCost: 1}, Purpose: "check", DataClass: "sample", RecipientRole: "processor", Locations: []string{"SG"}}, org == orgA || org == orgB
 }
 
 func TestScopedPackService(t *testing.T) {
@@ -80,13 +80,30 @@ func TestServiceDenialsAtPinnedOrigin(t *testing.T) {
 		from, to string
 		err      error
 	}{
-		{`"storage_location":"XA"`, `"storage_location":"XB"`, resolver.ErrServiceLocation}, {`"processing_location":"XA"`, `"processing_location":"GLOBAL"`, resolver.ErrServiceLocation}, {`"processing_location":"XA"`, `"processing_location":""`, resolver.ErrServiceLocation}, {"2030-01-01", "2029-01-01", resolver.ErrServiceEvidenceExpired}, {`"enabled":true`, `"enabled":false`, resolver.ErrServiceDisabled},
+		{`"storage_location":"SG"`, `"storage_location":"JP"`, resolver.ErrServiceLocation}, {`"processing_location":"SG"`, `"processing_location":"GLOBAL"`, resolver.ErrServiceLocation}, {`"processing_location":"SG"`, `"processing_location":""`, resolver.ErrServiceLocation}, {"2030-01-01", "2029-01-01", resolver.ErrServiceEvidenceExpired}, {`"enabled":true`, `"enabled":false`, resolver.ErrServiceDisabled},
 	} {
 		rows, err := readBindings(t, strings.Replace(binding, tc.from, tc.to, 1))
 		require.NoError(t, err)
 		r, err := resolver.NewServiceResolver(rows, grant, func() time.Time { return time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC) })
 		require.NoError(t, err)
 		assertServiceDenied(t, r, orgA, "sample", tc.err)
+	}
+}
+
+func TestServiceRejectsGrantedUnknownLocation(t *testing.T) {
+	grantUnknown := func(org, id string) (resolver.ServiceGrant, bool) {
+		g, ok := grant(org, id)
+		g.Locations = append(g.Locations, "ZZ")
+		return g, ok
+	}
+	for _, field := range []string{"processing_location", "storage_location"} {
+		t.Run(field, func(t *testing.T) {
+			rows, err := readBindings(t, strings.Replace(binding, `"`+field+`":"SG"`, `"`+field+`":"ZZ"`, 1))
+			require.NoError(t, err)
+			r, err := resolver.NewServiceResolver(rows, grantUnknown, func() time.Time { return time.Unix(1, 0) })
+			require.NoError(t, err)
+			assertServiceDenied(t, r, orgA, "sample", resolver.ErrServiceLocation)
+		})
 	}
 }
 

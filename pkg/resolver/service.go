@@ -3,11 +3,11 @@ package resolver
 import (
 	"context"
 	"errors"
-	"regexp"
 	"slices"
 	"time"
 
 	"github.com/reireirei/yabanin/pkg/config"
+	"github.com/reireirei/yabanin/pkg/policystore"
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
@@ -79,10 +79,8 @@ func withinServiceLimits(b ServiceBinding, d profile.ServiceDecl) bool {
 	return b.Deadline <= d.Deadline && b.RequestByteCap <= d.RequestByteCap && b.ReplyByteCap <= d.ReplyByteCap && b.MaxInFlight <= d.MaxInFlight && b.MaxCost <= d.MaxCost
 }
 
-var serviceLocationCode = regexp.MustCompile(`^[A-Z]{2}$`)
-
 func (g ServiceGrant) allowsLocation(code string) bool {
-	return serviceLocationCode.MatchString(code) && slices.Contains(g.Locations, code)
+	return policystore.IsValidRegion(code) && slices.Contains(g.Locations, code)
 }
 
 func (r *ServiceResolver) ResolveService(ctx context.Context, orgID, logicalID string) (ServiceBinding, error) {
