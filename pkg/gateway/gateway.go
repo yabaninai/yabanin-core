@@ -259,7 +259,7 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	if err != nil {
 		return nil, err
 	}
-	packs, err := loadVerticalPacks(cfg, pool != nil)
+	registry, err := loadVerticalRegistry(cfg, pool != nil, l)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	}
 
 	w.residency = residency
-	w.verticalPacks = packs
+	w.verticalReg = registry
 	gw := newGatewaySkeleton(ctx, w)
 	if err := buildGatewayEgress(ctx, w, gw); err != nil {
 		return nil, err
@@ -296,17 +296,17 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 // request context is not stored here: every facet builder takes it as its
 // first parameter so it stays inherited end-to-end.
 type gatewayWiring struct {
-	cfg           config.Gateway
-	rdb           *redis.Client
-	pool          *pgxpool.Pool
-	l             *slog.Logger
-	enc           *encryption.Encryptor
-	signer        *auth.CacheSigner
-	pub           *eventpub.RedisPublisher
-	dbPricer      pricing.Pricer
-	adminStore    *adminstore.Store
-	residency     *policy.Registry
-	verticalPacks []verticals.Vertical
+	cfg         config.Gateway
+	rdb         *redis.Client
+	pool        *pgxpool.Pool
+	l           *slog.Logger
+	enc         *encryption.Encryptor
+	signer      *auth.CacheSigner
+	pub         *eventpub.RedisPublisher
+	dbPricer    pricing.Pricer
+	adminStore  *adminstore.Store
+	residency   *policy.Registry
+	verticalReg *verticals.Registry
 	// policy is the env-resolved wiring (kill-switch mode + callout allow-list);
 	// zero value = pipeline off.
 	policy PolicyWiring
@@ -1273,8 +1273,7 @@ func wireClassifier(ctx context.Context, w *gatewayWiring, gw *gateway) (*classi
 // PB1 jurisdictional lineage attestation behind its own LineageEnabled gate.
 func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) {
 	if w.pool != nil {
-		// PC2: register vertical compliance packs.
-		registerVerticalPacks(w, gw)
+		gw.verticalReg = w.verticalReg
 
 		// CI task tag (YABANIN_TASK). A value that does not match the task-tag
 		// format is ignored (warn + off): the per-request header path validates its
@@ -1304,20 +1303,6 @@ func buildGatewayCompliance(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	if w.cfg.LineageEnabled && w.pool != nil {
 		wireLineage(ctx, w, gw)
 	}
-}
-
-func registerVerticalPacks(w *gatewayWiring, gw *gateway) {
-	vReg := newVerticalRegistry()
-	packs := w.verticalPacks
-	for _, p := range packs {
-		if err := vReg.Register(p); err != nil {
-			w.l.Warn("vertical pack registration failed", "id", p.ID(), "error", err)
-		} else {
-			w.l.Info("vertical pack registered", "id", p.ID())
-		}
-	}
-	gw.verticalReg = vReg
-	w.l.Info("vertical registry initialized", "packs", len(vReg.List()))
 }
 
 // wireLineage wires PB1 jurisdictional lineage attestation: the key store

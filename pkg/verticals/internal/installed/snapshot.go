@@ -43,6 +43,9 @@ func (s *Snapshot) Bind(asset Asset, dir, digest string) *Revision {
 			s.revision.err = fmt.Errorf("vertical pack %s: %w", asset.ID, err)
 			return
 		}
+		if digest != "" {
+			s.revision.asset.Digest = digest
+		}
 		s.revision.pack = p
 	})
 	return &s.revision
@@ -71,6 +74,13 @@ func shippedDirectory() string {
 }
 
 func (r *Revision) Err() error { return r.err }
+
+func (r *Revision) Digest() string {
+	if r.pack == nil {
+		return ""
+	}
+	return r.asset.Digest
+}
 
 func (r *Revision) Name() string {
 	if r.pack == nil {

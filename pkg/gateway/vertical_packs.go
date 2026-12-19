@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"log/slog"
 
 	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/verticals"
@@ -50,4 +51,65 @@ func verticalSource(dir, pin string) (string, string) {
 		return "", ""
 	}
 	return dir, pin
+}
+
+func loadVerticalRegistry(cfg config.Gateway, hasDB bool, log *slog.Logger) (*verticals.Registry, error) {
+	assignments, err := cfg.VerticalAssignments()
+	if err != nil {
+		return nil, err
+	}
+	packs, err := loadVerticalPacks(cfg, hasDB)
+	if err != nil {
+		return nil, err
+	}
+	if !hasDB {
+		if len(assignments) > 0 {
+			return nil, errors.New("vertical assignments require a database")
+		}
+		return nil, nil
+	}
+
+	registry := newVerticalRegistry()
+	registered := registerVerticalPacks(registry, packs, log)
+	if err := enableVerticalProfiles(registry, registered, assignments); err != nil {
+		return nil, err
+	}
+	for _, p := range registered {
+		log.Info("vertical pack registered", "id", p.ID())
+	}
+	log.Info("vertical registry initialized", "packs", len(registry.List()))
+	return registry, nil
+}
+
+func registerVerticalPacks(registry *verticals.Registry, packs []verticals.Vertical, log *slog.Logger) []verticals.Vertical {
+	registered := make([]verticals.Vertical, 0, len(packs))
+	for _, p := range packs {
+		if err := registry.Register(p); err != nil {
+			log.Warn("vertical pack registration failed", "id", p.ID(), "error", err)
+			continue
+		}
+		registered = append(registered, p)
+	}
+	return registered
+}
+
+func enableVerticalProfiles(registry *verticals.Registry, packs []verticals.Vertical, assignments []config.VerticalAssignment) error {
+	// An existing colliding registration must never inherit a new assignment.
+	digests := make(map[string]string)
+	for _, p := range packs {
+		if verified, ok := p.(interface{ Digest() string }); ok {
+			digests[p.ID()] = verified.Digest()
+		}
+	}
+	for _, a := range assignments {
+		if digests[a.PackID] != a.Digest {
+			return errors.New("vertical assignment does not match a loaded profile revision")
+		}
+	}
+	for _, a := range assignments {
+		if err := registry.EnableFor(a.OrgID, a.PackID); err != nil {
+			return errors.New("cannot enable vertical profile")
+		}
+	}
+	return nil
 }
