@@ -8,9 +8,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/policy"
@@ -70,12 +70,30 @@ func TestCarbonEstimateTokens(t *testing.T) {
 	}
 }
 
-func TestCarbonEstimateTokensLoadFailure(t *testing.T) {
-	t.Setenv("YABANIN_VERTICAL_ASSETS", t.TempDir())
+func TestCarbonEstimateTokensRecoversAfterAssetRepair(t *testing.T) {
+	asset := ID + ".json"
+	data, err := os.ReadFile(filepath.Join(os.Getenv("YABANIN_VERTICAL_ASSETS"), asset))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	t.Setenv("YABANIN_VERTICAL_ASSETS", dir)
 	prior := shippedEstimator
-	shippedEstimator = sync.OnceValue(loadShippedEstimator)
+	shippedEstimator = new(estimatorCache)
 	t.Cleanup(func() { shippedEstimator = prior })
-	require.PanicsWithError(t, "vertical pack carbon_brsr: vertical profile: file unavailable", func() { EstimateTokens("text") })
+	n, err := EstimateTokensChecked("ééabcdx")
+	require.Zero(t, n)
+	require.ErrorIs(t, err, profile.ErrUnavailable)
+	require.EqualError(t, err, "vertical pack carbon_brsr: vertical profile: file unavailable")
+	func() {
+		defer func() { require.Equal(t, err, recover()) }()
+		EstimateTokens("ééabcdx")
+	}()
+	path := filepath.Join(dir, asset)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	n, err = EstimateTokensChecked("ééabcdx")
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	require.NoError(t, os.Remove(path))
+	require.Equal(t, 2, EstimateTokens("ééabcdx"))
 }
 
 func TestCarbonEstimateGrams(t *testing.T) {
@@ -281,6 +299,7 @@ func TestCarbonReport_RefusesNonFiniteTotal(t *testing.T) {
 		require.Nil(t, report)
 		var marshalErr *json.MarshalerError
 		require.ErrorAs(t, err, &marshalErr)
+		require.Equal(t, reflect.Float64, marshalErr.Type.Kind())
 		require.EqualError(t, err, "json: error calling MarshalJSON for type carbon.reportGrams: carbon report total is not finite: +Inf")
 	}
 	for _, org := range []string{"org-a", "org-b"} {

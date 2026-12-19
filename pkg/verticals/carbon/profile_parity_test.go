@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,15 +17,16 @@ import (
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 	"github.com/reireirei/yabanin/pkg/verticals/carbon"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
+// Only the package clause can differ from the legacy pack at 8a0e096b816bc768577ba0a31f5030e5a28e45ed.
 func TestLegacyOracleBytes(t *testing.T) {
 	data, err := os.ReadFile("legacy_oracle_test.go")
 	require.NoError(t, err)
 	clause, rest, ok := bytes.Cut(data, []byte("\n"))
 	require.True(t, ok)
 	require.Equal(t, "package carbon_test", string(clause))
-	// The digest is of pack.go at 4e636b476f22940f46bab23d6cc8fdcaabc38a09.
 	require.Equal(t, "e3be51a79e875f16cb26bdb82f8a94acbccdc6a101760bd1e0fc80374dccd373",
 		fmt.Sprintf("%x", sha256.Sum256(append([]byte("package carbon\n"), rest...))))
 }
@@ -177,6 +179,31 @@ func TestProfileParityMissingCurrentFactor(t *testing.T) {
 	assertTransform(t, p, in, want)
 }
 
+func TestProfileEmptyModelUsesPinnedFallback(t *testing.T) {
+	const pin = "2469bdc934cdac84d862acf85963889db00adf924d9209a3f1953b6b0f24f012"
+	dir := os.Getenv("YABANIN_VERTICAL_ASSETS")
+	p, err := carbon.Load(dir, pin)
+	require.NoError(t, err)
+	raw, err := profile.Load(dir, "carbon_brsr", "GLOBAL", pin)
+	require.NoError(t, err)
+	program, err := raw.Program()
+	require.NoError(t, err)
+	legacy := New()
+	p.SetBudget("org-a", 1)
+	legacy.SetBudget("org-a", 1)
+	require.NoError(t, program.SetBudget("org-a", profile.Budget{Limit: 1}))
+	in := verticals.Request{OrgID: "org-a", Prompt: "text"}
+	metadata := remapMetadata("claude-haiku")
+	metadata["current_usage_grams"] = "50.00"
+	want := verticals.Response{Model: "claude-haiku", Prompt: "text", Metadata: metadata}
+	assertTransform(t, legacy, in, want)
+	assertTransform(t, p, in, want)
+	got, counts, err := program.TransformWithCounts(in)
+	require.NoError(t, err)
+	require.Empty(t, counts)
+	require.Equal(t, want, got)
+}
+
 func TestProfileParityExistingMetadata(t *testing.T) {
 	p, legacy := carbon.New(), New()
 	p.SetBudget("org-a", 1)
@@ -245,6 +272,29 @@ func assertReportBytes(t *testing.T, p *carbon.Pack, legacy *Pack, org, total st
 	}
 }
 
+func TestProfileReportAccumulatesBySortedBudgetKey(t *testing.T) {
+	for _, tc := range []struct {
+		largeKey, total string
+	}{
+		{"a", "9007199254740992.0000"}, // Each trailing 1 rounds away at 2^53.
+		{"z", "9007199254740994.0000"}, // 1 + 1 is exact before adding 2^53.
+	} {
+		t.Run(tc.largeKey, func(t *testing.T) {
+			p := carbon.New()
+			// Usage is injected because the public carbon API cannot increment it.
+			carbon.SeedBudgetForTest(t, p, "b", carbon.Budget{UsedGrams: 1})
+			carbon.SeedBudgetForTest(t, p, tc.largeKey, carbon.Budget{UsedGrams: 1 << 53})
+			carbon.SeedBudgetForTest(t, p, "c", carbon.Budget{UsedGrams: 1})
+			want := `{"vertical":"carbon","org_id":"all","from":"F","until":"U","total_gco2e_grams":` + tc.total + `,"status":"experimental","data":"in_memory_estimates"}`
+			for range 16 {
+				got, err := p.Report(t.Context(), "all", "F", "U", "")
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
+		})
+	}
+}
+
 func TestProfileParityNonFiniteReport(t *testing.T) {
 	for _, tc := range []struct {
 		value float64
@@ -260,6 +310,13 @@ func TestProfileParityNonFiniteReport(t *testing.T) {
 			err := carbon.AdaptReportErrorForTest(tc.value)
 			var newMarshal *json.MarshalerError
 			require.ErrorAs(t, err, &newMarshal)
+			// The v2-backed oracle encoder can surface a pointer to the legacy marshaler type.
+			oldType := oldMarshal.Type
+			if oldType.Kind() == reflect.Pointer {
+				oldType = oldType.Elem()
+			}
+			require.Equal(t, reflect.Float64, oldType.Kind())
+			require.Equal(t, reflect.Float64, newMarshal.Type.Kind())
 			require.Equal(t, "carbon.reportGrams", newMarshal.Type.String())
 			require.EqualError(t, newMarshal.Err, "carbon report total is not finite: "+tc.text)
 			require.Equal(t, oldMarshal.Err.Error(), newMarshal.Err.Error())

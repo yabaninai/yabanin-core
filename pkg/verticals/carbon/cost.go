@@ -34,19 +34,28 @@ func (p *Pack) SetFactorChecked(model, provider string, gramsPer1M float64) erro
 	return p.program.SetFactor(profile.Factor{Key: model, Unit: provider, Rate: gramsPer1M})
 }
 
-// GetFactor returns the model's factor, or a zero record if the model is absent.
+// GetFactor returns the model's factor (zero if absent) and panics on error.
 func (p *Pack) GetFactor(model string) EmissionFactor {
-	if err := p.readyErr(); err != nil {
-		panic(err)
-	}
-	if model == "" {
-		panic(profile.ErrNumeric)
-	}
-	f, err := p.program.GetFactor(model)
+	f, err := p.GetFactorChecked(model)
 	if err != nil {
 		panic(err)
 	}
-	return EmissionFactor{Model: f.Key, Provider: f.Unit, GramsPer1M: f.Rate}
+	return f
+}
+
+// GetFactorChecked returns a zero record without error if a nonempty model is absent.
+func (p *Pack) GetFactorChecked(model string) (EmissionFactor, error) {
+	if err := p.readyErr(); err != nil {
+		return EmissionFactor{}, err
+	}
+	if model == "" {
+		return EmissionFactor{}, profile.ErrNumeric
+	}
+	f, err := p.program.GetFactor(model)
+	if err != nil {
+		return EmissionFactor{}, err
+	}
+	return EmissionFactor{Model: f.Key, Provider: f.Unit, GramsPer1M: f.Rate}, nil
 }
 
 // SetBudget resets the org's budget and panics on invalid input or unavailable state.
@@ -64,16 +73,25 @@ func (p *Pack) SetBudgetChecked(orgID string, limitGrams float64) error {
 	return p.program.SetBudget(orgID, profile.Budget{Limit: limitGrams})
 }
 
-// GetBudget returns the org's stored budget or the profile default.
+// GetBudget returns the org's budget (the profile default if absent) and panics on error.
 func (p *Pack) GetBudget(orgID string) Budget {
-	if err := p.readyErr(); err != nil {
-		panic(err)
-	}
-	b, err := p.program.GetBudget(orgID)
+	b, err := p.GetBudgetChecked(orgID)
 	if err != nil {
 		panic(err)
 	}
-	return Budget{LimitGrams: b.Limit, UsedGrams: b.Usage, DaysRemaining: b.Remaining}
+	return b
+}
+
+// GetBudgetChecked returns the profile default without error if no budget is stored.
+func (p *Pack) GetBudgetChecked(orgID string) (Budget, error) {
+	if err := p.readyErr(); err != nil {
+		return Budget{}, err
+	}
+	b, err := p.program.GetBudget(orgID)
+	if err != nil {
+		return Budget{}, err
+	}
+	return Budget{LimitGrams: b.Limit, UsedGrams: b.Usage, DaysRemaining: b.Remaining}, nil
 }
 
 // EstimateGrams returns the estimate and panics on invalid input or unavailable state.

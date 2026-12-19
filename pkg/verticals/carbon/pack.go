@@ -31,7 +31,8 @@ type ResidencyRule struct {
 // DefaultRules reads a copy of the shipped residency rules.
 func DefaultRules() ResidencyRule { return ResidencyRule(New().DefaultRules()) }
 
-// Pack binds a verified revision to private in-memory state. Its zero value is unavailable.
+// Pack binds a verified revision to in-memory state. Value copies share that
+// state; New and Load create independent instances. The zero value is unavailable.
 type Pack struct {
 	revision *installed.Revision
 	program  *profile.Program
@@ -119,33 +120,49 @@ func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, override *po
 
 // Transform can substitute a lower-factor model without changing the prompt or budget.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	err := p.readyErr()
-	if err == nil && in.ModelRequested == "" {
-		err = profile.ErrNumeric
-	}
-	if err != nil {
+	if err := p.readyErr(); err != nil {
 		return ctx, verticals.Response{Deny: true, DenyReason: err.Error()}, err
 	}
 	return p.revision.Transform(ctx, in)
 }
 
-var shippedEstimator = sync.OnceValue(loadShippedEstimator)
+var shippedEstimator = new(estimatorCache)
 
-func loadShippedEstimator() *profile.Program {
+type estimatorCache struct {
+	mu      sync.Mutex
+	program *profile.Program
+}
+
+func (c *estimatorCache) load() (*profile.Program, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.program != nil {
+		return c.program, nil
+	}
 	p, err := Load("", "")
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	return p.program
+	c.program = p.program
+	return c.program, nil
 }
 
 // EstimateTokens uses the shipped byte-length estimator and panics on load failure.
 func EstimateTokens(prompt string) int {
-	n, err := shippedEstimator().EstimateUnits(prompt)
+	n, err := EstimateTokensChecked(prompt)
 	if err != nil {
 		panic(err)
 	}
 	return n
+}
+
+// EstimateTokensChecked caches the shipped estimator after successful verification only.
+func EstimateTokensChecked(prompt string) (int, error) {
+	p, err := shippedEstimator.load()
+	if err != nil {
+		return 0, err
+	}
+	return p.EstimateUnits(prompt)
 }
 
 var (

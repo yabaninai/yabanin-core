@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
@@ -22,10 +24,10 @@ func (p *Pack) Report(_ context.Context, orgID, from, until, _ string) ([]byte, 
 }
 
 // reportGrams is used only to keep the legacy JSON error's marshaler identity.
-type reportGrams string
+type reportGrams float64
 
 func (g reportGrams) MarshalJSON() ([]byte, error) {
-	return nil, fmt.Errorf("carbon report total is not finite: %s", g)
+	return nil, fmt.Errorf("carbon report total is not finite: %v", float64(g))
 }
 
 func reportError(err error) error {
@@ -33,13 +35,15 @@ func reportError(err error) error {
 		return err
 	}
 	// The host wraps ErrNumeric with the total's text rather than a value field.
-	total, _ := strings.CutPrefix(err.Error(), profile.ErrNumeric.Error()+": usage total ")
-	switch total {
-	case "NaN", "+Inf", "-Inf":
-		g := reportGrams(total)
-		_, inner := g.MarshalJSON()
-		return &json.MarshalerError{Type: reflect.TypeFor[reportGrams](), Err: inner}
-	default:
+	text, ok := strings.CutPrefix(err.Error(), profile.ErrNumeric.Error()+": usage total ")
+	if !ok {
 		return err
 	}
+	total, parseErr := strconv.ParseFloat(text, 64)
+	if parseErr != nil || !(math.IsNaN(total) || math.IsInf(total, 0)) {
+		return err
+	}
+	// Construct the wrapper explicitly so JSON encoder versions cannot change the type to *reportGrams.
+	_, inner := reportGrams(total).MarshalJSON()
+	return &json.MarshalerError{Type: reflect.TypeFor[reportGrams](), Err: inner}
 }

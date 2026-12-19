@@ -93,6 +93,7 @@ func TestMissingAssetFailsClosed(t *testing.T) {
 	assets := os.Getenv("YABANIN_VERTICAL_ASSETS")
 	t.Setenv("YABANIN_VERTICAL_ASSETS", t.TempDir())
 	p := carbon.New()
+	require.Equal(t, carbon.ResidencyRule{}, carbon.DefaultRules())
 	assertUnavailable(t, p)
 	assertLoadError(t, "", "", profile.ErrUnavailable)
 	t.Setenv("YABANIN_VERTICAL_ASSETS", assets)
@@ -103,24 +104,44 @@ func TestMissingAssetFailsClosed(t *testing.T) {
 
 func assertUnavailable(t *testing.T, p *carbon.Pack) {
 	t.Helper()
-	p.SetRules(carbon.ResidencyRule{})
+	require.Equal(t, "carbon_brsr", p.ID())
+	require.Equal(t, policy.Region("GLOBAL"), p.Region())
 	require.Empty(t, p.Name())
 	require.Empty(t, p.Description())
-	require.Empty(t, p.DefaultRules())
+	p.SetRules(carbon.ResidencyRule{AllowedJurisdictions: []policy.Region{"GLOBAL"}, CrossBorderAllowed: true})
+	require.Equal(t, policy.ResidencyRule{}, p.DefaultRules())
 	decision := p.Evaluate(t.Context(), policy.EvalContext{ModelRegion: "GLOBAL"}, &policy.ResidencyRule{})
-	require.False(t, decision.Allowed)
-	require.Contains(t, decision.Reason, profile.ErrUnavailable.Error())
-	ctx, resp, err := p.Transform(t.Context(), verticals.Request{ModelRequested: "gpt-4o"})
-	require.Same(t, t.Context(), ctx)
-	require.True(t, resp.Deny)
+	in := verticals.Request{ModelRequested: "gpt-4o", Metadata: map[string]string{"keep": "yes"}}
+	ctx, resp, err := p.Transform(t.Context(), in)
 	require.ErrorIs(t, err, profile.ErrUnavailable)
+	require.Same(t, t.Context(), ctx)
+	require.Equal(t, verticals.Response{Deny: true, DenyReason: err.Error()}, resp)
+	require.Equal(t, policy.Decision{PackID: "carbon_brsr", Region: "GLOBAL", Reason: err.Error()}, decision)
+	require.Equal(t, map[string]string{"keep": "yes"}, in.Metadata)
 	data, err := p.Report(t.Context(), "all", "", "", "")
 	require.Nil(t, data)
 	require.ErrorIs(t, err, profile.ErrUnavailable)
-	require.ErrorIs(t, p.SetFactorChecked("model", "", 1), profile.ErrUnavailable)
-	require.ErrorIs(t, p.SetBudgetChecked("org", 1), profile.ErrUnavailable)
-	_, err = p.EstimateGramsChecked("model", 1)
-	require.ErrorIs(t, err, profile.ErrUnavailable)
+	assertUnavailableCostHelpers(t, p, err)
+}
+
+func assertUnavailableCostHelpers(t *testing.T, p *carbon.Pack, want error) {
+	t.Helper()
+	require.Equal(t, want, p.SetFactorChecked("model", "", 1))
+	require.Equal(t, want, p.SetBudgetChecked("org", 1))
+	factor, err := p.GetFactorChecked("model")
+	require.Zero(t, factor)
+	require.Equal(t, want, err)
+	budget, err := p.GetBudgetChecked("org")
+	require.Zero(t, budget)
+	require.Equal(t, want, err)
+	grams, err := p.EstimateGramsChecked("model", 1)
+	require.Zero(t, grams)
+	require.Equal(t, want, err)
+	require.PanicsWithValue(t, want, func() { p.SetFactor("model", "", 1) })
+	require.PanicsWithValue(t, want, func() { p.SetBudget("org", 1) })
+	require.PanicsWithValue(t, want, func() { p.GetFactor("model") })
+	require.PanicsWithValue(t, want, func() { p.GetBudget("org") })
+	require.PanicsWithValue(t, want, func() { p.EstimateGrams("model", 1) })
 }
 
 func TestProfileRulesCopySlices(t *testing.T) {
@@ -134,6 +155,32 @@ func TestProfileRulesCopySlices(t *testing.T) {
 	out := p.DefaultRules()
 	out.AllowedJurisdictions[0], out.AllowedModelFamilies[0], out.BlacklistedCountries[0] = "ZZ", "changed again", "ZZ"
 	require.Equal(t, policy.ResidencyRule{AllowedJurisdictions: []policy.Region{"US"}, AllowedModelFamilies: []string{"test"}, BlacklistedCountries: []policy.Region{"CA"}}, p.DefaultRules())
+}
+
+func TestProfileValueCopySharesStateButNewAndLoadAreIndependent(t *testing.T) {
+	p := carbon.New()
+	loaded, err := carbon.Load("", "")
+	require.NoError(t, err)
+	copy := *p
+	copy.SetRules(carbon.ResidencyRule{AllowedJurisdictions: []policy.Region{"US"}})
+	require.NoError(t, copy.SetFactorChecked("custom", "test", 2))
+	require.NoError(t, copy.SetBudgetChecked("org", 3))
+	require.Equal(t, []policy.Region{"US"}, p.DefaultRules().AllowedJurisdictions)
+	factor, err := p.GetFactorChecked("custom")
+	require.NoError(t, err)
+	require.Equal(t, carbon.EmissionFactor{Model: "custom", Provider: "test", GramsPer1M: 2}, factor)
+	budget, err := p.GetBudgetChecked("org")
+	require.NoError(t, err)
+	require.Equal(t, carbon.Budget{LimitGrams: 3}, budget)
+	for _, fresh := range []*carbon.Pack{loaded, carbon.New()} {
+		require.Equal(t, []policy.Region{"GLOBAL"}, fresh.DefaultRules().AllowedJurisdictions)
+		factor, err := fresh.GetFactorChecked("custom")
+		require.NoError(t, err)
+		require.Zero(t, factor)
+		budget, err := fresh.GetBudgetChecked("org")
+		require.NoError(t, err)
+		require.Equal(t, carbon.Budget{LimitGrams: 1000}, budget)
+	}
 }
 
 func TestProfilePositiveAndDeterministicCandidates(t *testing.T) {
@@ -171,6 +218,9 @@ func TestProfileInvalidNumericInputIsAtomic(t *testing.T) {
 	}
 	require.ErrorIs(t, p.SetFactorChecked("", "test", 1), profile.ErrNumeric)
 	require.PanicsWithValue(t, profile.ErrNumeric, func() { p.SetFactor("", "test", 1) })
+	factor, err := p.GetFactorChecked("")
+	require.Zero(t, factor)
+	require.ErrorIs(t, err, profile.ErrNumeric)
 	require.PanicsWithValue(t, profile.ErrNumeric, func() { p.GetFactor("") })
 }
 
@@ -186,14 +236,12 @@ func TestProfileInvalidEstimateAndTransform(t *testing.T) {
 		require.ErrorIs(t, err, profile.ErrNumeric)
 		require.PanicsWithValue(t, profile.ErrNumeric, func() { p.EstimateGrams(tc.model, tc.units) })
 	}
-	for _, model := range []string{"", "overflow"} {
-		in := verticals.Request{OrgID: "org-a", ModelRequested: model, Prompt: "abcdefgh", Metadata: map[string]string{"keep": "yes"}}
-		_, resp, err := p.Transform(t.Context(), in)
-		require.ErrorIs(t, err, profile.ErrNumeric)
-		require.True(t, resp.Deny)
-		require.Equal(t, map[string]string{"keep": "yes"}, in.Metadata)
-		require.Equal(t, carbon.Budget{LimitGrams: 1000}, p.GetBudget("org-a"))
-	}
+	in := verticals.Request{OrgID: "org-a", ModelRequested: "overflow", Prompt: "abcdefgh", Metadata: map[string]string{"keep": "yes"}}
+	_, resp, err := p.Transform(t.Context(), in)
+	require.ErrorIs(t, err, profile.ErrNumeric)
+	require.True(t, resp.Deny)
+	require.Equal(t, map[string]string{"keep": "yes"}, in.Metadata)
+	require.Equal(t, carbon.Budget{LimitGrams: 1000}, p.GetBudget("org-a"))
 }
 
 func TestProfileTransformTextBound(t *testing.T) {
