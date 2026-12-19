@@ -1,0 +1,70 @@
+{
+  "schema_version": "vertical.profile.v1",
+  "pack_id": "carbon_brsr",
+  "pack_version": "1",
+  "region": "GLOBAL",
+  "name": "Carbon Emissions Tracking",
+  "description": "Carbon emission estimates and model-selection helpers: estimates gCO2e per request from an in-memory factor library and prefers lower-carbon models when estimated usage would exceed an in-memory budget. Estimates only — not a verified emissions inventory and not a compliance capability.",
+  "defaults": {
+    "allowed_jurisdictions": ["GLOBAL"],
+    "allowed_model_families": ["openai", "anthropic", "google", "sovereign_sg", "open_weights"],
+    "data_residency": "GLOBAL",
+    "cross_border_allowed": true
+  },
+  "program": {
+    "version": 1,
+    "requires": {
+      "local_operators": {"min_major": 1, "max_major": 1},
+      "cost_records": {"min_major": 1, "max_major": 1}
+    },
+    "estimate": {
+      "field": "model_requested",
+      "divisor": 4,
+      "scale": 1000000,
+      "fallback": 50,
+      "default_limit": 1000,
+      "rows": [
+        {"key": "gpt-4o", "unit": "openai", "rate": 50},
+        {"key": "gpt-4o-mini", "unit": "openai", "rate": 16},
+        {"key": "claude-sonnet-4", "unit": "anthropic", "rate": 35},
+        {"key": "claude-haiku", "unit": "anthropic", "rate": 12},
+        {"key": "gemini-pro", "unit": "google", "rate": 25},
+        {"key": "llama-3-70b", "unit": "open_weights", "rate": 80},
+        {"key": "mistral-large", "unit": "openai", "rate": 45}
+      ]
+    },
+    "evaluate": {
+      "reason": "empty",
+      "checks": [{"op": "region_allow", "message": "model region %q not allowed"}]
+    },
+    "transform": {
+      "metadata_init": "on_write",
+      "steps": [
+        {
+          "op": "substitute_if_over",
+          "fraction": 0.7,
+          "missing_current": 50,
+          "metadata": [
+            {"name": "carbon_remapped", "kind": "string", "value": "true"},
+            {"name": "original_model", "kind": "model"},
+            {"name": "budget_limit_grams", "kind": "limit", "decimals": 2},
+            {"name": "current_usage_grams", "kind": "usage", "decimals": 2}
+          ]
+        }
+      ],
+      "response": {"model": "selected", "prompt": "original"}
+    },
+    "report": {
+      "encoding": "json_v1",
+      "fields": [
+        {"name": "vertical", "kind": "string", "value": "carbon"},
+        {"name": "org_id", "kind": "arg", "arg": "org_id"},
+        {"name": "from", "kind": "arg", "arg": "from"},
+        {"name": "until", "kind": "arg", "arg": "until"},
+        {"name": "total_gco2e_grams", "kind": "sum_usage", "aggregate": true, "decimals": 4},
+        {"name": "status", "kind": "string", "value": "experimental"},
+        {"name": "data", "kind": "string", "value": "in_memory_estimates"}
+      ]
+    }
+  }
+}

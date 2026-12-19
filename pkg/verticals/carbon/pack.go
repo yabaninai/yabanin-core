@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"sync"
 
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
+	"github.com/reireirei/yabanin/pkg/verticals/internal/installed"
+	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
 // Constants.
@@ -29,15 +32,9 @@ type ResidencyRule struct {
 	BlacklistedCountries []policy.Region `json:"blacklisted_countries"`
 }
 
-// DefaultRules returns the built-in rule set.
+// DefaultRules reads a copy of the shipped residency rules.
 func DefaultRules() ResidencyRule {
-	return ResidencyRule{
-		AllowedJurisdictions: []policy.Region{"GLOBAL"},
-		AllowedModelFamilies: []string{"openai", "anthropic", "google", "sovereign_sg", "open_weights"},
-		DataResidency:        "GLOBAL",
-		CrossBorderAllowed:   true,
-		BlacklistedCountries: nil,
-	}
+	return ResidencyRule(new(installed.Snapshot).Bind(asset(), "", "").DefaultRules())
 }
 
 // EmissionFactor represents the carbon intensity of a model.
@@ -54,22 +51,66 @@ type Budget struct {
 	DaysRemaining int     `json:"days_remaining"` // days left in window
 }
 
-// Pack is the Carbon vertical pack.
+// Pack binds a verified revision to private in-memory state. Do not copy it.
 type Pack struct {
-	mu      sync.RWMutex
-	rule    ResidencyRule
-	factors map[string]EmissionFactor // model_name -> factor
-	budgets map[string]Budget         // orgID -> budget
+	once     sync.Once
+	revision *installed.Revision
+	program  *profile.Program
+	loadErr  error
+	mu       sync.RWMutex
+	rule     policy.ResidencyRule
+	factors  map[string]EmissionFactor
+	budgets  map[string]Budget
 }
 
-// New creates a new Carbon pack with default rules and seed factors.
+const shippedDigest = "4388f70b5a97d31d9e88114b5d9e495404b9081e337d9bca51f2cbf4aedba456"
+
+func asset() installed.Asset {
+	return installed.Asset{ID: ID, Region: RegionName, Digest: shippedDigest}
+}
+
+// New binds the shipped profile. An unavailable profile denies operations.
 func New() *Pack {
-	p := &Pack{
-		rule:    DefaultRules(),
-		factors: make(map[string]EmissionFactor),
-		budgets: make(map[string]Budget),
+	p := &Pack{}
+	p.bind("", "")
+	return p
+}
+
+// Load verifies the shipped revision from the given directory and pin.
+// Pass two empty strings to use the installed location and pin.
+func Load(dir, digest string) (*Pack, error) {
+	p := &Pack{}
+	p.bind(dir, digest)
+	if p.loadErr != nil {
+		return nil, p.loadErr
 	}
-	// Seed with representative emission factors (gCO2e per 1M tokens).
+	return p, nil
+}
+
+func (p *Pack) bind(dir, digest string) {
+	p.once.Do(func() { p.load(dir, digest) })
+}
+
+func (p *Pack) load(dir, digest string) {
+	r := new(installed.Snapshot).Bind(asset(), dir, digest)
+	p.revision, p.loadErr = r, r.Err()
+	if p.loadErr != nil {
+		return
+	}
+	// Do not admit a revision whose cost and report rules the adapter cannot execute.
+	if r.Digest() != shippedDigest {
+		p.loadErr = fmt.Errorf("vertical pack %s: %w: only the shipped cost and report contract is supported", ID, profile.ErrCapability)
+		return
+	}
+	p.program, p.loadErr = r.Program()
+	if p.loadErr == nil {
+		p.rule = r.DefaultRules()
+		p.factors = seedFactors()
+		p.budgets = make(map[string]Budget)
+	}
+}
+
+func seedFactors() map[string]EmissionFactor {
 	seed := []EmissionFactor{
 		{"gpt-4o", "openai", 50.0},
 		{"gpt-4o-mini", "openai", 16.0},
@@ -79,10 +120,25 @@ func New() *Pack {
 		{"llama-3-70b", "open_weights", 80.0},
 		{"mistral-large", "openai", 45.0},
 	}
+	factors := make(map[string]EmissionFactor, len(seed))
 	for _, f := range seed {
-		p.factors[f.Model] = f
+		factors[f.Model] = f
 	}
-	return p
+	return factors
+}
+
+func (p *Pack) readyErr() error {
+	if p == nil {
+		return profile.ErrUnavailable
+	}
+	p.bind("", "")
+	return p.loadErr
+}
+
+func (p *Pack) requireReady() {
+	if err := p.readyErr(); err != nil {
+		panic(err)
+	}
 }
 
 // ID implements verticals.Vertical.
@@ -91,60 +147,65 @@ func (p *Pack) ID() string { return ID }
 // Region implements policy.Pack.
 func (p *Pack) Region() policy.Region { return RegionName }
 
-// Name returns the human-readable pack name.
-func (p *Pack) Name() string { return PackName }
-
-// Description returns a short description of the pack's compliance scope.
-func (p *Pack) Description() string { return Description }
-
-// DefaultRules is exposed for DB seeding / admin UI.
-func (p *Pack) DefaultRules() policy.ResidencyRule {
-	r := p.rule
-	return policy.ResidencyRule{
-		AllowedJurisdictions: r.AllowedJurisdictions,
-		AllowedModelFamilies: r.AllowedModelFamilies,
-		DataResidency:        r.DataResidency,
-		CrossBorderAllowed:   r.CrossBorderAllowed,
-		BlacklistedCountries: r.BlacklistedCountries,
+// Name reads the verified title, or returns an empty string on load failure.
+func (p *Pack) Name() string {
+	if p.readyErr() != nil {
+		return ""
 	}
+	return p.revision.Name()
+}
+
+// Description reads the verified summary, or returns an empty string on load failure.
+func (p *Pack) Description() string {
+	if p.readyErr() != nil {
+		return ""
+	}
+	return p.revision.Description()
+}
+
+// Digest identifies the verified file, or is empty on load failure.
+func (p *Pack) Digest() string {
+	if p.readyErr() != nil {
+		return ""
+	}
+	return p.revision.Digest()
+}
+
+// DefaultRules returns the instance rules, retaining the slice aliases.
+func (p *Pack) DefaultRules() policy.ResidencyRule {
+	if p.readyErr() != nil {
+		return policy.ResidencyRule{}
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.rule
 }
 
 // SetRules updates the pack's residency rules.
 func (p *Pack) SetRules(r ResidencyRule) {
+	if p.readyErr() != nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.rule = r
+	p.rule = policy.ResidencyRule(r)
 }
 
-// Evaluate implements policy.Pack — carbon pack never denies on residency alone.
-func (p *Pack) Evaluate(_ context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
-	rule := p.rule
-	if overrideRules != nil {
-		rule = ResidencyRule{
-			AllowedJurisdictions: overrideRules.AllowedJurisdictions,
-			AllowedModelFamilies: overrideRules.AllowedModelFamilies,
-			DataResidency:        overrideRules.DataResidency,
-			CrossBorderAllowed:   overrideRules.CrossBorderAllowed,
-			BlacklistedCountries: overrideRules.BlacklistedCountries,
-		}
+// Evaluate checks jurisdiction, preferring an explicit override to instance rules.
+func (p *Pack) Evaluate(ctx context.Context, in policy.EvalContext, overrideRules *policy.ResidencyRule) policy.Decision {
+	if err := p.readyErr(); err != nil {
+		return policy.Decision{PackID: ID, Region: RegionName, Reason: err.Error()}
 	}
-
-	var violations []string
-	if len(rule.AllowedJurisdictions) > 0 && !policy.RegionIn(in.ModelRegion, rule.AllowedJurisdictions) {
-		violations = append(violations, fmt.Sprintf("model region %q not allowed", in.ModelRegion))
+	if overrideRules == nil {
+		rules := p.DefaultRules()
+		overrideRules = &rules
 	}
-
-	return policy.Decision{
-		Allowed:    len(violations) == 0,
-		Region:     RegionName,
-		PackID:     ID,
-		Reason:     "",
-		Violations: violations,
-	}
+	return p.revision.Evaluate(ctx, in, overrideRules)
 }
 
-// SetFactor registers an emission factor for a model/provider pair.
+// SetFactor replaces the factor keyed by model, regardless of provider.
 func (p *Pack) SetFactor(model, provider string, gramsPer1M float64) {
+	p.requireReady()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.factors[model] = EmissionFactor{Model: model, Provider: provider, GramsPer1M: gramsPer1M}
@@ -152,6 +213,7 @@ func (p *Pack) SetFactor(model, provider string, gramsPer1M float64) {
 
 // GetFactor returns the emission factor for a model.
 func (p *Pack) GetFactor(model string) EmissionFactor {
+	p.requireReady()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.factors[model]
@@ -159,6 +221,7 @@ func (p *Pack) GetFactor(model string) EmissionFactor {
 
 // SetBudget sets a carbon budget for an org.
 func (p *Pack) SetBudget(orgID string, limitGrams float64) {
+	p.requireReady()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.budgets[orgID] = Budget{LimitGrams: limitGrams, UsedGrams: 0}
@@ -166,6 +229,7 @@ func (p *Pack) SetBudget(orgID string, limitGrams float64) {
 
 // GetBudget returns the carbon budget for an org.
 func (p *Pack) GetBudget(orgID string) Budget {
+	p.requireReady()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	b, ok := p.budgets[orgID]
@@ -175,13 +239,28 @@ func (p *Pack) GetBudget(orgID string) Budget {
 	return b
 }
 
-// EstimateTokens returns estimated token count from prompt length.
-func EstimateTokens(prompt string) int {
-	// Rough heuristic: ~4 chars per token for English text.
-	if len(prompt) == 0 {
-		return 0
+var shippedEstimator = sync.OnceValue(loadShippedEstimator)
+
+func loadShippedEstimator() *profile.Program {
+	r := new(installed.Snapshot).Bind(asset(), "", "")
+	p, err := r.Program()
+	if err != nil {
+		panic(err)
 	}
-	return len(prompt) / 4
+	return p
+}
+
+// EstimateTokens uses the shipped byte-length estimator and panics on load failure.
+func EstimateTokens(prompt string) int {
+	return estimateTokens(shippedEstimator(), prompt)
+}
+
+func estimateTokens(p *profile.Program, prompt string) int {
+	n, err := p.EstimateUnits(prompt)
+	if err != nil {
+		panic(err)
+	}
+	return n
 }
 
 // EstimateGrams returns grams CO2e for the given model and token count.
@@ -193,15 +272,16 @@ func (p *Pack) EstimateGrams(model string, tokens int) float64 {
 	return f.GramsPer1M * float64(tokens) / 1_000_000.0
 }
 
-// Transform implements verticals.Vertical — carbon-aware model swapping.
-// If budget exceeded, remaps to a lower-carbon alternative from the same quality tier.
+// Transform can substitute a lower-factor model without changing the prompt or budget.
 func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Context, verticals.Response, error) {
-	tokens := EstimateTokens(in.Prompt)
+	if err := p.readyErr(); err != nil {
+		return ctx, verticals.Response{Deny: true, DenyReason: err.Error()}, err
+	}
+	tokens := estimateTokens(p.program, in.Prompt)
 	grams := p.EstimateGrams(in.ModelRequested, tokens)
 
 	budget := p.GetBudget(in.OrgID)
 	if budget.UsedGrams+grams > budget.LimitGrams {
-		// Budget exceeded — remap to lower-carbon model.
 		lowCarbon := p.preferLowCarbon(in.ModelRequested)
 		if lowCarbon != "" {
 			in.ModelRequested = lowCarbon
@@ -209,7 +289,7 @@ func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Con
 				in.Metadata = make(map[string]string)
 			}
 			in.Metadata["carbon_remapped"] = "true"
-			in.Metadata["original_model"] = in.ModelRequested // keep track before swap below
+			in.Metadata["original_model"] = in.ModelRequested // Compatibility requires the replacement here.
 			in.Metadata["budget_limit_grams"] = fmt.Sprintf("%.2f", budget.LimitGrams)
 			in.Metadata["current_usage_grams"] = fmt.Sprintf("%.2f", budget.UsedGrams+grams)
 		}
@@ -223,7 +303,7 @@ func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Con
 	return ctx, resp, nil
 }
 
-// preferLowCarbon finds a lower-carbon alternative to the given model.
+// Equal minima select the lexicographically first model key.
 func (p *Pack) preferLowCarbon(currentModel string) string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -239,17 +319,16 @@ func (p *Pack) preferLowCarbon(currentModel string) string {
 		if modelName == currentModel {
 			continue
 		}
-		if factor.GramsPer1M < bestGrams && factor.GramsPer1M < current.GramsPer1M*0.7 {
+		rate := factor.GramsPer1M
+		if rate < current.GramsPer1M*0.7 && (rate < bestGrams || (rate == bestGrams && modelName < best)) {
 			best = modelName
-			bestGrams = factor.GramsPer1M
+			bestGrams = rate
 		}
 	}
 	return best
 }
 
-// reportEnvelope is the fixed field set of Report. Encoding it as JSON keeps
-// the echoed caller strings inside their own members, so they can neither
-// add nor reshape top-level fields (docs/verticals/carbon.md).
+// reportEnvelope keeps echoed caller strings from changing the report's field set.
 type reportEnvelope struct {
 	Vertical   string      `json:"vertical"`
 	OrgID      string      `json:"org_id"`
@@ -260,13 +339,9 @@ type reportEnvelope struct {
 	Data       string      `json:"data"`
 }
 
-// reportGrams is the report total. The report publishes it as a fixed
-// four-decimal number; a plain JSON float would widen it to every decimal
-// place the in-memory estimate happens to carry.
+// reportGrams preserves the fixed precision and the JSON marshaler error type.
 type reportGrams float64
 
-// MarshalJSON writes the four-decimal form and refuses a nonfinite total
-// instead of emitting an invalid JSON token.
 func (g reportGrams) MarshalJSON() ([]byte, error) {
 	if math.IsNaN(float64(g)) || math.IsInf(float64(g), 0) {
 		return nil, fmt.Errorf("carbon report total is not finite: %v", float64(g))
@@ -274,11 +349,11 @@ func (g reportGrams) MarshalJSON() ([]byte, error) {
 	return []byte(strconv.FormatFloat(float64(g), 'f', 4, 64)), nil
 }
 
-// Report implements verticals.Vertical — returns the current in-memory carbon
-// estimate totals, not an audited, date-filtered request history: the date
-// arguments are echoed and never select usage, and no field is a compliance
-// claim (docs/verticals/carbon.md).
+// Report echoes date labels without filtering the in-memory totals by date.
 func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode string) ([]byte, error) {
+	if err := p.readyErr(); err != nil {
+		return nil, err
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -290,7 +365,7 @@ func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode 
 		}
 	}
 
-	return json.Marshal(reportEnvelope{
+	data, err := json.Marshal(reportEnvelope{
 		Vertical:   "carbon",
 		OrgID:      orgID,
 		From:       from,
@@ -299,7 +374,11 @@ func (p *Pack) Report(_ context.Context, orgID string, from, until string, mode 
 		Status:     "experimental",
 		Data:       "in_memory_estimates",
 	})
+	// JSON encoders may dispatch through a pointer; callers rely on the named value type.
+	if marshalErr, ok := err.(*json.MarshalerError); ok {
+		marshalErr.Type = reflect.TypeFor[reportGrams]()
+	}
+	return data, err
 }
 
-// Ensure Pack implements verticals.Vertical at compile time.
 var _ verticals.Vertical = (*Pack)(nil)

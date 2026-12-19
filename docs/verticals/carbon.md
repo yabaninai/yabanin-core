@@ -6,20 +6,32 @@ verified emissions inventory. Its administrative handler name is `carbon`.
 
 ## Current implementation
 
-`pkg/verticals/carbon/pack.go` stores model factors and organization budgets
-in memory. It estimates prompt tokens from byte length divided by four and
-uses a configured factor to estimate grams. These are estimates, not measured
+The Go preset reads its residency policy and byte-based token estimator from
+the Apache-2.0 [`carbon_brsr.json`](../../packs/verticals/carbon_brsr.json) profile.
+The file must match the shipped SHA-256 pin. Keep it in `packs/verticals` next to
+the executable or set `YABANIN_VERTICAL_ASSETS` to its absolute directory.
+`carbon.Load` returns verification errors, `Digest` identifies the loaded file,
+and `EstimateTokens` panics if it cannot initialize from the shipped asset.
+Only the shipped revision is supported while cost and report execution remain
+in Go.
+
+Each pack instance has its own in-memory model factors and organization budgets.
+Changing them does not affect other instances, and a new instance starts with
+the seed factors and no stored budgets. These values are estimates, not measured
 energy or provider-reported request emissions.
 
 When estimated usage would exceed a budget, the transform can choose a
 configured model whose factor is below 70% of the current model's factor.
+Among equal lowest factors it selects the lexicographically first model key.
+For compatibility, remap metadata names the replacement in `original_model`.
 It does not validate equivalent model quality or capabilities. It does not
 hard-deny a request when no alternative exists, and the transform does not
 increment a durable monthly usage ledger or reset monthly windows.
 
 The report reads in-memory budget data rather than an audited, date-filtered
-request history. Its date arguments do not establish a reporting-period
-calculation. It carries no compliance field and no hard-coded budget; its
+request history. Only an empty organization ID or `all` returns aggregate
+usage; other IDs report zero. No public API increments usage. Date arguments
+are labels, not filters. The report carries no compliance field or budget; its
 `total_gco2e_grams` member is a JSON number with four decimal places, and its
 totals are estimates that must not be used as evidence of regulatory
 readiness. An operational carbon program requires validated factors, usage

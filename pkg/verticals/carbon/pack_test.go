@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,19 @@ import (
 	"github.com/reireirei/yabanin/pkg/policy"
 	"github.com/reireirei/yabanin/pkg/verticals"
 )
+
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv("YABANIN_VERTICAL_ASSETS"); !ok {
+		dir, err := filepath.Abs("../../../packs/verticals")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("YABANIN_VERTICAL_ASSETS", dir); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestCarbonID(t *testing.T) {
 	p := New()
@@ -44,7 +59,6 @@ func TestCarbonEvaluate(t *testing.T) {
 }
 
 func TestCarbonEstimateTokens(t *testing.T) {
-	// ~4 chars per token heuristic.
 	if EstimateTokens("") != 0 {
 		t.Error("empty prompt should have 0 tokens")
 	}
@@ -66,7 +80,7 @@ func TestCarbonEstimateGrams(t *testing.T) {
 		t.Errorf("expected 5.0g for 100K tokens, got %.2f", grams)
 	}
 
-	// Unknown model uses default 50g per 1M.
+	// A missing factor is a flat estimate, independent of token count.
 	grams = p.EstimateGrams("unknown-model", 1_000_000)
 	if grams != 50.0 {
 		t.Errorf("expected 50.0g for unknown model, got %.2f", grams)
@@ -104,7 +118,7 @@ func TestCarbonTransform(t *testing.T) {
 		t.Fatalf("transform error: %v", err)
 	}
 	if resp.Metadata["carbon_remapped"] != "true" {
-		t.Log("budget exceeded but no remap found — OK if no lower-carbon alternative exists")
+		t.Error("expected the tight budget to trigger a remap")
 	}
 
 	// Report should produce valid JSON.
@@ -133,13 +147,8 @@ func TestCarbonSetFactor(t *testing.T) {
 func TestCarbonPreferLowCarbon(t *testing.T) {
 	p := New()
 	best := p.preferLowCarbon("gpt-4o") // 50g per 1M
-	if best == "" {
-		t.Log("no lower-carbon alternative found — acceptable depending on seed data")
-	} else {
-		factor := p.GetFactor(best)
-		if factor.GramsPer1M >= 35.0 { // should be < 70% of 50 = 35
-			t.Errorf("best model %s has %.2fg, expected < 35g", best, factor.GramsPer1M)
-		}
+	if best != "claude-haiku" {
+		t.Errorf("best model = %q, want claude-haiku", best)
 	}
 }
 
