@@ -63,12 +63,15 @@ function validSide(
     && Array.from(rows).every(row => validMatch(row, boundaries))
 }
 
-function matchesChanged(current: Match[], previous: Match[]): boolean {
-  return current.length !== previous.length || current.some((row, i) => {
+export function firstMatchDifference(current: Match[], previous: Match[]): number {
+  const shared = Math.min(current.length, previous.length)
+  for (let i = 0; i < shared; i++) {
+    const row = current[i]
     const before = previous[i]
-    return row.rule_id !== before.rule_id || row.rule_version !== before.rule_version
-      || row.start_byte !== before.start_byte || row.end_byte !== before.end_byte
-  })
+    if (row.rule_id !== before.rule_id || row.rule_version !== before.rule_version
+      || row.start_byte !== before.start_byte || row.end_byte !== before.end_byte) return i
+  }
+  return current.length === previous.length ? -1 : shared
 }
 
 export function confirmedSampleComparison(
@@ -78,7 +81,7 @@ export function confirmedSampleComparison(
   const { current, previous } = value
   if (!validSide(current, pins.pack_id, pins.current, boundaries)) return null
   if (!validSide(previous, pins.pack_id, pins.previous, boundaries)) return null
-  const changed = matchesChanged(current.matches, previous.matches)
+  const changed = firstMatchDifference(current.matches, previous.matches) >= 0
   const limited = current.at_finding_limit || previous.at_finding_limit
   if (value.matches_changed !== changed || value.comparison_at_limit !== limited) return null
   return { current, previous, matches_changed: changed, comparison_at_limit: limited }
